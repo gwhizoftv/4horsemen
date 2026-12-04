@@ -1,0 +1,29 @@
+{
+  "actionId": "773c27a3-f63b-4076-a3d3-f141f6cc747b",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "antigravity",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b413a49d3cf13f3429805d6e44ab11ad71f5bda6",
+      "path": ".signals/issue-280/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8603708cf366e5330705859ebfa94b71da479775",
+      "path": ".signals/issue-280/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1e0d4163747e0a89ded5a7490a52f19e85b41baf",
+      "path": ".signals/issue-280/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "0706032532fbff9e45c88a11c3ae43b14d907167b5b1a9d2f23604ebd30f4db5",
+  "issue": 280,
+  "issueSessionId": "issue-280:b8b02affc9b3f2ca12d7a72620d3b73e91a38c42",
+  "protocolVersion": 2,
+  "rationale": "Antigravity's pin is the only implementation that avoids both the $HOME/$lib/$(pwd) prose extraction leak and the case-sensitive coordination-root regression while keeping existing protocol test assertions intact and adding the literal-vs-glob regression test.",
+  "responseSha256": "6d2a901ba6170f8390fa6b53a8f6688e389d5701124cac7c1de09017bfa2b765"
+}
