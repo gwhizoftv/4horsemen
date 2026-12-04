@@ -1,0 +1,14 @@
+{
+  "actionId": "d5b597b7-a007-4953-947a-87134783c057",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "eb30bfedf47cb782c024851ab1c8eeaa6b4202139f09e46b1231895ab502cbe5",
+  "issue": 279,
+  "issueSessionId": "issue-279:fdfc20eff841d7db864bab5d5569141c4eea67ff",
+  "protocolVersion": 2,
+  "rationale": "The revision preserves hook order across restarts, stops a verified overdue grader at its original deadline, and defers teardown when the grader’s identity is uncertain.",
+  "responseSha256": "a114060a1d915d97be454e3917c2ded8632d8b6157822cab663cdb636da651d1",
+  "revisionCommitSha": "fa855888904b7cd565abcb69f8188a72bbc43e31",
+  "round": 1
+}

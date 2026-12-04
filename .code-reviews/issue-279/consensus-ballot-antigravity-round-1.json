@@ -1,0 +1,14 @@
+{
+  "actionId": "2898d8b8-5c1b-4559-a7f8-dc7ea955bd6c",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "eb30bfedf47cb782c024851ab1c8eeaa6b4202139f09e46b1231895ab502cbe5",
+  "issue": 279,
+  "issueSessionId": "issue-279:fdfc20eff841d7db864bab5d5569141c4eea67ff",
+  "protocolVersion": 2,
+  "rationale": "Revision fa855888904b7cd565abcb69f8188a72bbc43e31 stays strictly within the approved 14 paths and cleanly resolves every reported finding—non-throwing interrupted-hook recovery with deadline/process-identity checks and deferred teardown, realpath-safe agent-clone exclusion, empty/truncated cursor array handling, non-blocking runTick with cancellable run() waits, safe postCompleteCwd and unique wx logs, timeout error wording, and deduplicated binding-based doctor checks—with focused tests and matching docs.",
+  "responseSha256": "77bbbf2edb29815111a689167f90b3f7e5d371aa4698732cc0bb4827c7043dbe",
+  "revisionCommitSha": "fa855888904b7cd565abcb69f8188a72bbc43e31",
+  "round": 1
+}
