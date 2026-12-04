@@ -133,11 +133,46 @@ export const consensusBallotResponseSchema = z
   })
   .strict();
 
+/** One plain path segment: letters, digits, and the punctuation Git trees commonly use. */
+export const BASE_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.@+-]+$/;
+
+/**
+ * A plain segment plus the literal route delimiters web frameworks put in file
+ * names (`[id]`, `[[...slug]]`, `(group)`, `$id`). Approved paths are matched
+ * literally, never as globs, so `[` and `(` carry no pattern meaning here.
+ */
+const PRODUCT_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.@+$[\]()-]+$/;
+
+/** Top-level directories that hold coordination evidence rather than product files. */
+export const COORDINATION_ROOT_SEGMENTS: ReadonlySet<string> = new Set([".plans", ".signals", ".code-reviews"]);
+
+/** True when every `[`/`(` closes with its own `]`/`)` around a non-empty body. */
+const hasBalancedNonEmptyDelimiters = (segment: string): boolean => {
+  const open: { close: string; at: number }[] = [];
+  for (let index = 0; index < segment.length; index += 1) {
+    const character = segment[index];
+    if (character === "[" || character === "(") {
+      open.push({ close: character === "[" ? "]" : ")", at: index });
+    } else if (character === "]" || character === ")") {
+      const opened = open.pop();
+      if (opened === undefined || opened.close !== character || opened.at === index - 1) return false;
+    }
+  }
+  return open.length === 0;
+};
+
+/** One exact product path segment: no traversal, `.git`, wildcard, or malformed delimiter. */
+export const isProductPathSegment = (segment: string): boolean =>
+  PRODUCT_PATH_SEGMENT_PATTERN.test(segment) &&
+  segment !== "." &&
+  segment !== ".." &&
+  segment.toLowerCase() !== ".git" &&
+  hasBalancedNonEmptyDelimiters(segment);
+
 const amendmentReasonSchema = rationaleSchema.refine((value) => value.trim().length > 0, "reason must not be blank");
 export const amendmentPathSchema = repositoryPathSchema.refine((path) => {
   const segments = path.split("/");
-  return segments.every((segment) => /^[A-Za-z0-9_.@+-]+$/.test(segment) && segment !== "." && segment !== ".." && segment.toLowerCase() !== ".git") &&
-    ![".plans", ".signals", ".code-reviews"].includes(segments[0] ?? "");
+  return segments.every(isProductPathSegment) && !COORDINATION_ROOT_SEGMENTS.has((segments[0] ?? "").toLowerCase());
 }, "expected an exact product file path, not a directory, pattern, or coordination path");
 
 export const planAmendmentRequestSchema = z.object({

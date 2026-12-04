@@ -5,9 +5,12 @@ import { agentFacingSubject } from "./agentLanguage.js";
 import { sha256 } from "./hash.js";
 import type { FetchResult } from "./mirror.js";
 import {
+  BASE_PATH_SEGMENT_PATTERN,
+  COORDINATION_ROOT_SEGMENTS,
   finalizationArtifactSchema,
   followUpIssueArtifactSchema,
   implementationReadyArtifactSchema,
+  isProductPathSegment,
   participationReadyArtifactSchema,
   planAmendmentRequestSchema,
   parseJsonWithSchema,
@@ -73,36 +76,33 @@ const checkPlan = (raw: string): string[] => {
     .map((headings) => `plan is missing a non-empty ${headings[0]} section`);
 };
 
-/** One path segment: letters, digits, and the punctuation git trees actually use. */
-const FILE_MAP_SEGMENT = /^[A-Za-z0-9_.@+-]+$/;
-
 /**
  * True when a backticked plan token is a repository-relative file-map path.
  *
  * Nested paths (`packages/…`, `apps/…`, `src/…`) and directory globs (`dir/`,
- * `dir/**`) are accepted regardless of the first directory name. A single
- * segment is kept only when it looks like a root file (`package.json`), so
- * identifiers (`VIDEO_DOMAINS`, `toDomain`) are not treated as paths.
+ * `dir/**`) are accepted regardless of the first directory name, including
+ * framework route segments (`app/[id]/page.tsx`, `app/(group)/page.tsx`). A
+ * single segment stays on the plain pattern and is kept only when it looks
+ * like a root file (`package.json`) or names a directory, so identifiers
+ * (`VIDEO_DOMAINS`, `toDomain`) and code (`items[0]`, `fn(x)`) are not paths.
+ * Shell variables, command substitutions, and `$`-prefixed import aliases in
+ * prose (`$HOME/…`, `$(pwd)/…`, `$lib/…`) are not paths either; a route such
+ * as `app/routes/$id.tsx` keeps its `$` below the first segment. A genuine
+ * root `$` directory can still be added through an amendment request.
  */
 export const isFileMapPath = (candidate: string): boolean => {
-  if (
-    candidate.includes(" ") ||
-    candidate.startsWith("/") ||
-    candidate.split("/").includes("..") ||
-    candidate.startsWith(".plans/") ||
-    candidate.startsWith(".signals/") ||
-    candidate.startsWith(".code-reviews/")
-  ) {
-    return false;
-  }
+  if (candidate.includes(" ") || candidate.startsWith("/")) return false;
   const glob = candidate.endsWith("/**");
   const directory = !glob && candidate.endsWith("/");
   const body = glob ? candidate.slice(0, -3) : directory ? candidate.slice(0, -1) : candidate;
   if (body === "" || body.startsWith("/") || body.endsWith("/") || body.includes("//")) return false;
   const segments = body.split("/");
-  if (!segments.every((segment) => FILE_MAP_SEGMENT.test(segment))) return false;
-  if (segments.length >= 2 || glob || directory) return true;
-  return body.includes(".");
+  if (COORDINATION_ROOT_SEGMENTS.has((segments[0] ?? "").toLowerCase())) return false;
+  if (!segments.every(isProductPathSegment)) return false;
+  if (segments.length >= 2) {
+    return !(segments[0] ?? "").startsWith("$") && !segments.some((segment) => segment.includes("$("));
+  }
+  return BASE_PATH_SEGMENT_PATTERN.test(body) && (glob || directory || body.includes("."));
 };
 
 /**
