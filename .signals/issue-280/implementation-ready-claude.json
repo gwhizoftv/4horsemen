@@ -1,0 +1,16 @@
+{
+  "protocolVersion": 1,
+  "issue": 280,
+  "issueSessionId": "issue-280:b8b02affc9b3f2ca12d7a72620d3b73e91a38c42",
+  "agent": "claude",
+  "inputSetHash": "4b92e8bbe2e8ba32ca9fca42f0f2bc11de96615a5bbb9bec231fb7659e684627",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "8603708cf366e5330705859ebfa94b71da479775",
+  "scopeHash": "6fe13068d41dc6d3e4a5e986d94bff254d52e2acb67f86bfb3f0dafc427ba5f2",
+  "approvedPaths": [
+    "src/evidence.ts",
+    "src/protocol.ts",
+    "test/evidence.test.ts",
+    "test/protocol.test.ts"
+  ]
+}
