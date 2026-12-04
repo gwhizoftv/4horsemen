@@ -32,6 +32,29 @@ describe("published protocol schemas", () => {
     for (const path of ["/test/a.ts", "../a.ts", "test/./a.ts", "test//a.ts", "test/", "test/**", "test/{a,b}.ts", ".git/config", ".plans/issue-1/plan.md"]) {
       expect(planAmendmentRequestSchema.safeParse({ ...request, additionalPaths: [{ path, reason: "needed" }] }).success, path).toBe(false);
     }
+  });
+  it("accepts literal framework route paths and still rejects patterns and malformed delimiters", () => {
+    const request = { ...common, artifact: "plan-amendment-request", actionId, inputSetHash: digest,
+      scopeHash: digest, explanation: "The selected plan omitted the dynamic route handler.",
+      additionalPaths: [{ path: "test/product.test.ts", reason: "Existing assertion needs updating." }] };
+    const parses = (path: string): boolean =>
+      planAmendmentRequestSchema.safeParse({ ...request, additionalPaths: [{ path, reason: "needed" }] }).success;
+    for (const path of [
+      "environment/app/app/api/exceptions/[id]/resolve/route.ts", "app/(dashboard)/page.tsx", "app/docs/[...slug]/page.tsx",
+      "app/docs/[[...slug]]/page.tsx", "app/@modal/(..)photo/[id]/page.tsx", "pages/[id].vue", "src/routes/+page@(app).svelte",
+      "app/routes/$id.tsx", "app/routes/($lang)._index.tsx"
+    ]) {
+      expect(parses(path), path).toBe(true);
+    }
+    for (const path of [
+      "app/[id]/*", "app/[id]/**", "app/[id]/?.ts", "app/[id]/{a,b}.ts", "app/[!a]/page.tsx", "app/[^a]/page.tsx",
+      "app/[id]/", "app/(dashboard)/", ".", "..", "app/[id]/../secret.ts", "app/./[id]/page.tsx", "app/[id]/.GIT/hooks",
+      ".plans/[id]/plan.md", ".signals/issue-1/ready.json", ".code-reviews/issue-1/review.md", "app/[id/page.tsx",
+      "app/id]/page.tsx", "app/[[id]/page.tsx", "app/[id]]/page.tsx", "app/(dashboard/page.tsx", "app/([id)]/page.tsx",
+      "app/[]/page.tsx", "app/[[]]/page.tsx", "app/()/page.tsx"
+    ]) {
+      expect(parses(path), path).toBe(false);
+    }
     for (const patch of [{ explanation: " " }, { explanation: undefined },
       { explanation: undefined, rationale: request.explanation }, { rationale: request.explanation }, { additionalPaths: [] },
       { additionalPaths: [...request.additionalPaths, ...request.additionalPaths] },

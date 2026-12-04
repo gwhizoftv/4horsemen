@@ -81,6 +81,17 @@ describe("agreed file-map amendments", () => {
     expect((await verify(amended, ready, ["test/product.test.ts/child"])).status).toBe("rejected");
     expect((await verify(amended, ready, ["src/other.ts"])).status).toBe("rejected");
   });
+
+  it("admits a request for a bracketed framework route file", async () => {
+    const action = order({ stepId: "R4.implement", evidenceId: "implementation-pinned", approvedPaths: ["src/product.ts"],
+      scopeHash: "a".repeat(64) });
+    const request = { protocolVersion: 1, artifact: "plan-amendment-request", issue: 1, agent: action.agent,
+      issueSessionId: action.issueSessionId, actionId: action.actionId, inputSetHash: computeInputSetHash(action.inputs),
+      scopeHash: action.scopeHash, explanation: "The selected plan omitted the dynamic route handler.",
+      additionalPaths: [{ path: "environment/app/app/api/exceptions/[id]/resolve/route.ts", reason: "Handles the route." }] };
+    expect(await evaluateEvidence(action, sha("e"), mirror(JSON.stringify(request))))
+      .toMatchObject({ status: "satisfied", amendmentRequest: request });
+  });
 });
 
 describe("plan file-map path extraction", () => {
@@ -146,6 +157,46 @@ describe("plan file-map path extraction", () => {
   it("does not treat nested or empty brace groups as file-map paths", () => {
     expect(extractApprovedPaths("- `scripts/{a,{b,c}}.sh`\n")).toEqual([]);
     expect(extractApprovedPaths("- `scripts/{a,}.sh`\n")).toEqual([]);
+  });
+
+  it("accepts framework route files, directories, and trees with bracket, group, and dollar segments", () => {
+    for (const path of [
+      "app/api/exceptions/[id]/resolve/route.ts", "app/(dashboard)/page.tsx", "app/docs/[...slug]/page.tsx",
+      "app/docs/[[...slug]]/page.tsx", "app/@modal/(.)photo/[id]/page.tsx", "app/@modal/(..)photo/[id]/page.tsx",
+      "pages/[id].vue", "src/routes/+page@(app).svelte", "app/routes/$id.tsx", "app/routes/($lang)._index.tsx",
+      "app/api/exceptions/[id]/", "app/(dashboard)/**", "automation/", "automation/**", ".gitignore", ".github/workflows/ci.yml"
+    ]) {
+      expect(isFileMapPath(path), path).toBe(true);
+    }
+  });
+
+  it("rejects code expressions, single-segment route tokens, malformed delimiters, globs, and reserved segments", () => {
+    for (const path of [
+      "items[0]", "fn(x)", "fn()", "additionalPaths[0].path", "foo.bar(baz)", "$foo.bar", "[id]", "(group)", "[id]/",
+      "(group)/", "[...slug]/**", "app/[]/page.tsx", "app/()/page.tsx", "app/[id/page.tsx", "app/[[id]/page.tsx",
+      "app/[id]]/page.tsx", "app/([id)]/page.tsx", "isFileMapPath()/extractApprovedPaths()", "app/[id]/*.ts",
+      "app/[id]/?.ts", "app/[!a]/page.tsx", "app/[a,b]/page.tsx", ".", "..", "./app/[id]/page.tsx", "app/./[id]/page.tsx",
+      "app/[id]/../secret.ts", ".git/config", "app/[id]/.GIT/config", ".plans", ".plans/[id]/plan.md"
+    ]) {
+      expect(isFileMapPath(path), path).toBe(false);
+    }
+  });
+
+  it("extracts framework route paths from a plan but not backticked code prose", () => {
+    const plan = `# Plan
+## Exact File Map
+- \`app/api/exceptions/[id]/{resolve,dismiss}/route.ts\`
+- \`app/(dashboard)/page.tsx\`
+- \`app/docs/[[...slug]]/page.tsx\`
+
+Reads \`items[0]\`, calls \`fn(x)\`, \`additionalPaths[0].path\`, \`foo.bar(baz)\`, and \`isFileMapPath()/extractApprovedPaths()\`.
+`;
+    expect(extractApprovedPaths(plan)).toEqual([
+      "app/(dashboard)/page.tsx",
+      "app/api/exceptions/[id]/dismiss/route.ts",
+      "app/api/exceptions/[id]/resolve/route.ts",
+      "app/docs/[[...slug]]/page.tsx"
+    ]);
   });
 });
 
@@ -365,6 +416,43 @@ Implement it.
     );
     expect(result.status).toBe("rejected");
     expect(result.outstanding.join(" ")).toContain("docs/unapproved.md");
+  });
+
+  it("extracts a bracketed route from a plan and matches it literally, not as a glob class", async () => {
+    const route = "app/api/exceptions/[id]/resolve/route.ts";
+    const plan = `# Plan
+
+## Exact File Map
+- \`${route}\`
+
+## Reuse and Scope
+Reuse the existing handler.
+
+## Tests
+Run tests.
+
+## Alternatives Rejected
+None.
+
+## Risks and Mitigations
+None.
+
+## Conclusion
+Implement it.
+`;
+    expect(await evaluateEvidence(order(), sha("c"), mirror(plan))).toMatchObject({ status: "satisfied", approvedPaths: [route] });
+    const inputs = [{ agent: "codex", commitSha: sha("2"), path: ".plans/issue-1/plan.md", kind: "selected-plan" }];
+    const action = order({ stepId: "R4.implement", evidenceId: "implementation-pinned",
+      requiredPath: ".signals/issue-1/implementation-ready-codex.json", inputs, approvedPaths: [route] });
+    const blob = JSON.stringify({ protocolVersion: 1, artifact: "implementation-ready", issue: 1,
+      issueSessionId: action.issueSessionId, agent: "codex", inputSetHash: computeInputSetHash(inputs),
+      implementationCommitSha: sha("d"), approvedPaths: [route] });
+    const verify = (changed: string[]) => evaluateEvidence(action, sha("e"), mirror(blob, { changedPaths: async () => changed }));
+    expect((await verify([route])).status).toBe("satisfied");
+    // A glob character class `[id]` would match the one-letter directory `i`; literal matching must not.
+    const globbed = await verify(["app/api/exceptions/i/resolve/route.ts"]);
+    expect(globbed.status).toBe("rejected");
+    expect(globbed.outstanding.join(" ")).toContain("app/api/exceptions/i/resolve/route.ts");
   });
 
   it.each(["automation", "automation/", "automation/**"] as const)(
