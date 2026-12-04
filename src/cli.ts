@@ -27,7 +27,7 @@ import {
   type GitHubAccess,
   type GitHubProfile
 } from "./githubAuth.js";
-import { cloneGitHubWiringProblem } from "./setupWorkspace.js";
+import { cloneGitHubWiringProblem, postCompleteProductRoot } from "./setupWorkspace.js";
 import { sha256 } from "./hash.js";
 import { assertRequiredArtifact, renderHookScope, resolveHookBinding, resolveWorkspaceConfig, runVerifyPhase, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { inspectOutgoingChanges, inspectStagedChanges } from "./changeClassification.js";
@@ -1294,6 +1294,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         agents: roster,
         agentVersions,
         checks: effective.checks,
+        ...(config.postComplete?.length ? {
+          postComplete: config.postComplete, project: config.project,
+          productRoot: postCompleteProductRoot(config, configPath, io.cwd)
+        } : {}),
         verify: config.verify,
         pendingChecks: effective.pending,
         documentation: config.documentation,

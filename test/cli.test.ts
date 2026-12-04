@@ -2526,6 +2526,7 @@ it("freezes local hooks for a running issue when saved settings change", async (
   const configPath = join(f.runtime, "config.json"); mkdirSync(f.runtime);
   const config = JSON.parse(readFileSync(f.configPath, "utf8"));
   for (const agent of config.agents) agent.root = join(f.root, agent.root);
+  config.postComplete = [{ name: "notify", argv: ["true"] }];
   config.verify = { precommit: [{ name: "old", argv: ["true"] }], prepush: [] };
   writeFileSync(configPath, JSON.stringify(config));
   expect(await runCli(["start", "1", "--profile", "solo", "--config", configPath, "--coord-runtime", f.runtime], {
@@ -2536,6 +2537,10 @@ it("freezes local hooks for a running issue when saved settings change", async (
   fixtureGit(clone, "config", "consensus.agentId", "codex");
   const frozen = readStartState(issueRuntimePaths(f.runtime, 1));
   expect(frozen.verify).toEqual(config.verify);
+  expect(frozen.postComplete).toEqual(config.postComplete);
+  expect(frozen.project).toBe(config.project);
+  expect(frozen.productRoot).toBeUndefined();
+  config.postComplete = [{ name: "later", argv: ["false"] }];
   config.verify = { precommit: [{ name: "new", argv: ["false"] }], prepush: [] };
   writeFileSync(configPath, JSON.stringify(config));
   expect(resolveHookBinding({ clone, configPath, phase: "precommit" })).toMatchObject({ bound: true, kind: "frozen", commands: frozen.verify });
@@ -2544,4 +2549,6 @@ it("freezes local hooks for a running issue when saved settings change", async (
     makeRunLoop: fakeLoop, processRunner: successfulStartGit, io: { stdout: () => undefined }
   })).toBe(0);
   expect(readStartState(issueRuntimePaths(f.runtime, 2)).verify).toEqual(config.verify);
+  expect(readStartState(issueRuntimePaths(f.runtime, 2)).postComplete).toEqual(config.postComplete);
+  expect(readStartState(issueRuntimePaths(f.runtime, 1)).postComplete).toEqual(frozen.postComplete);
 });

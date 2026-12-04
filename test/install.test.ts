@@ -566,6 +566,21 @@ describe("coord install — emitted config", () => {
     expect(config.agents[0]?.launcher).toBe("start-claude.sh");
   });
 
+  it("installs, preserves and explicitly clears the owner's post-completion hooks", () => {
+    const fixture = product();
+    const postComplete = [{ name: "grade", argv: ["./grade", "literal *"], timeoutMs: 5000 }, { name: "notify", argv: ["true"] }];
+    const declare = (entries: unknown) => writeDeclaration(fixture.workspaceRoot, { checks: [], verify: passingVerify, postComplete: entries }, "owner");
+    for (const invalid of [{ argv: [] }, { argv: [" "] }, { argv: ["true"], timeoutMs: 0 }, { argv: ["true"], retry: 1 }]) {
+      expect(() => installOnce(fixture, { declarePath: declare([{ name: "invalid", ...invalid }]) })).toThrow(/Invalid --declare/);
+    }
+    const { configPath } = installOnce(fixture, { declarePath: declare(postComplete) });
+    expect(readConfig(configPath).postComplete).toEqual(postComplete);
+    installOnce(fixture, { declarePath: undefined });
+    expect(readConfig(configPath).postComplete).toEqual(postComplete);
+    installOnce(fixture, { declarePath: declare([]) });
+    expect(readConfig(configPath).postComplete).toEqual([]);
+  });
+
   it("records the install stamp under coord-runtime, never in the product tree", () => {
     const fixture = product();
     const result = installOnce(fixture);

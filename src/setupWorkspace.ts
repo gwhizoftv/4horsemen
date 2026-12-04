@@ -233,6 +233,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     digestPaths: declared.digestPaths ?? [],
     contextPaths: declared.contextPaths ?? [],
     checks,
+    postComplete: declared.postComplete,
     ...(input.saved?.adoptedChecks === undefined ? {} : { adoptedChecks: input.saved.adoptedChecks }),
     pollIntervalMs: declared.pollIntervalMs ?? 1_000,
     ...(toolchain === undefined ? {} : { toolchain }),
@@ -297,6 +298,16 @@ const sameRemote = (left: string, right: string): boolean => {
   const strip = (value: string): string =>
     value.replace(/^https:\/\/[^/@:]+@/, "https://").replace(/\.git$/, "").replace(/\/+$/, "");
   return strip(left) === strip(right) || strip(resolve(left)) === strip(resolve(right));
+};
+
+/** An explicit, unstamped workspace may have no local owner checkout at all. */
+export const postCompleteProductRoot = (config: CoordinatorConfig, configPath: string, cwd: string): string | undefined => {
+  if (config.coordination) return resolve(config.coordination.productRoot);
+  if (!config.postComplete?.length) return undefined;
+  const root = worktreeRoot(cwd);
+  if (!root || config.agents.some(agent => resolve(dirname(configPath), agent.root) === root)) return undefined;
+  const origin = localConfigGet(root, "remote.origin.url");
+  return origin && sameRemote(origin, config.origin) ? root : undefined;
 };
 
 /**

@@ -150,6 +150,39 @@ runner cannot stall this coordinator, and the key never has two live runners.
 inside the tick, as finalization always has, with authority re-checked between
 steps; while a suite runs, other agents' completions wait for the next tick.
 
+### Post-completion hooks
+
+Declare ordered owner commands in `postComplete`. After the final branch and
+draft PR are published (or the PR is merged with `coord-merged`), the coordinator
+saves issue completion and runs each hook before automatic teardown. Abandoned
+issues skip hooks. The frozen hook list is independent of agent check proposals.
+A hook failure appears in the owner terminal and the next pending hook runs.
+The accepted final pin and publication outcome stay intact.
+
+| Hook environment | Value |
+| --- | --- |
+| `COORD_ISSUE`, `COORD_PROJECT` | Issue number and configured project name |
+| `COORD_RUNTIME_ROOT`, `COORD_ISSUE_DIR` | Workspace runtime and the current issue directory |
+| `COORD_PRODUCT_ROOT` | Owner checkout, or empty if unavailable in an unstamped workspace |
+| `COORD_MIRROR_PATH`, `COORD_FINAL_SHA` | Bare mirror and published product commit. Use these to inspect the exact tree being graded. |
+| `COORD_CONSENSUS_SHA` | Derived consensus commit, or empty for a workflow without a consensus decision |
+| `COORD_FINAL_BRANCH`, `COORD_PR_URL` | Final branch and PR URL when available, otherwise empty |
+| `COORD_OUTCOME` | `completed` |
+
+The owner can inspect each command’s combined stdout and stderr in
+`issue-N/post-complete/<position>.log`, numbered from one. The hook records in
+`cursors.json` and `journal.jsonl` give its status, log path and exit code. A timeout records 124. Actions sent to agents omit hook declarations and results.
+
+On restart, the coordinator skips terminal results and resumes pending commands
+in order. If a hook was interrupted, it recovers a journaled result first.
+Otherwise it waits for a surviving process group to exit, records an unknown
+exit as failed and continues. In the brief interval between reserving a hook
+and saving its process ID, a crash can leave the process identity unknown.
+Verify that the command has stopped, create the indicated
+`issue-N/post-complete-<position>.stopped` file and rerun `coord N` to continue.
+Inspect the log and any external effect before manually repeating a command.
+
+
 ## Advisory sections in `action.md`
 
 Two body sections are rendered only when they have content, so a step with

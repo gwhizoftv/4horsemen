@@ -104,7 +104,7 @@ const isExecutableFile = (path: string): boolean => {
  * accepted a directory or a non-executable file that the first hook then failed
  * to spawn.
  */
-const resolves = (command: string, cwd: string, env: NodeJS.ProcessEnv): boolean => {
+export const resolvesExecutable = (command: string, cwd: string, env: NodeJS.ProcessEnv): boolean => {
   if (command.includes("/")) return isExecutableFile(resolve(cwd, command));
   const entries = (env.PATH ?? "").split(delimiter).filter((entry) => entry !== "");
   return entries.some((entry) => isExecutableFile(resolve(cwd, entry, command)));
@@ -135,7 +135,7 @@ export const unresolvableCommands = (config: CoordinatorConfig, cwd: string): st
   }
   for (const command of commands) {
     const executable = command.argv[0] as string;
-    if (!resolves(executable, cwd, env)) missing.add(executable);
+    if (!resolvesExecutable(executable, cwd, env)) missing.add(executable);
   }
   return [...missing].sort();
 };
