@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -3203,6 +3203,196 @@ describe("effectful run loop", () => {
     expect(pushes).toBe(2);
     expect(opens).toBe(2);
     expect(readJournal(paths).filter((event) => event.type === "pr-created")).toHaveLength(1);
+  });
+
+  it("streams owner hooks after durable publication, isolates failures and keeps results on restart", async () => {
+    const { paths, root } = fixture({ prPolicy: "coord-merged", origin: "https://github.com/example/project.git" });
+    const { finalSha } = seedPendingPublication(paths);
+    const start = readStartState(paths);
+    const current = readCursorsState(paths);
+    const implementation = { ...current.accepted[0]!, stepId: "R4.implement" as const, productPin: "e".repeat(40) };
+    writeCursorsState(paths, { ...current, accepted: [implementation, ...current.accepted] });
+    const literal = "$(not-a-shell) *";
+    const script = `const fs = require('node:fs');
+      const e = process.env;
+      const c = JSON.parse(fs.readFileSync(e.COORD_ISSUE_DIR + '/cursors.json'));
+      console.log(JSON.stringify([process.argv[1], c.completed, c.publication.status,
+        e.COORD_ISSUE, e.COORD_PROJECT, e.COORD_RUNTIME_ROOT, e.COORD_ISSUE_DIR, e.COORD_PRODUCT_ROOT,
+        e.COORD_MIRROR_PATH, e.COORD_FINAL_SHA, e.COORD_CONSENSUS_SHA, e.COORD_PR_URL, e.COORD_FINAL_BRANCH, e.COORD_OUTCOME]));
+      console.log('x'.repeat(64000));
+      console.error('owner-only diagnostic'); process.exitCode = 3;`;
+    const postComplete = [
+      { name: "grade", argv: [process.execPath, "-e", script, literal] },
+      { name: "timeout", argv: [process.execPath, "-e", "setInterval(() => {}, 500)"], timeoutMs: 50 },
+      { name: "missing", argv: [join(root, "unavailable")] },
+      { name: "notify", argv: [process.execPath, "-e", "console.log('sent')"] }
+    ];
+    writeFileSync(paths.start, JSON.stringify({ ...start, project: "product", productRoot: root, postComplete }));
+    const mirror = new BareMirror(paths.mirror, start.origin, async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" }));
+    const url = "https://github.com/example/project/pull/12";
+    const messages: string[] = [];
+    const dependencies = { mirror, tmux: null, log: (line: string) => messages.push(line),
+      pullRequestOpener: async () => ({ url }), pullRequestMerger: vi.fn().mockRejectedValueOnce(new Error("merge failed")).mockResolvedValue(undefined) };
+    const failed = await new CoordinatorRunLoop(paths, dependencies).runTick();
+    expect(failed.publication.status).toBe("failed");
+    expect(failed.postComplete).toBeUndefined();
+    writeCursorsState(paths, { ...failed, postComplete: [] });
+
+    const result = await new CoordinatorRunLoop(paths, dependencies).runTick();
+    expect(result.completed).toBe(true);
+    expect(result.publication).toMatchObject({ status: "completed", finalSha, url });
+    expect(result.postComplete?.map(row => [row.status, row.exitCode])).toEqual([
+      ["failed", 3], ["failed", 124], ["failed", null], ["succeeded", 0]
+    ]);
+    const log = readFileSync(result.postComplete![0]!.logPath!, "utf8");
+    expect(JSON.parse(log.split("\n")[0]!)).toEqual([literal, true, "completed", "1", "product", root, paths.issueRoot,
+      root, paths.mirror, finalSha, implementation.productPin, url, result.publication.branch, "completed"]);
+    expect(log).toContain("x".repeat(64000));
+    expect(log).toContain("owner-only diagnostic");
+    expect(readFileSync(result.postComplete![2]!.logPath!, "utf8")).toContain("ENOENT");
+    expect(messages.join("\n")).toMatch(/WARN.*grade.*code 3/);
+    expect(messages.join("\n")).toMatch(/WARN.*timeout.*Timed out after 50 ms/);
+    expect(result.postComplete![1]!.error).toBe("Timed out after 50 ms.");
+    expect(existsSync(agentRuntimePaths(paths, "codex").action)).toBe(false);
+    const events = readJournal(paths).filter(event => event.type === "post-complete-hook");
+    expect(events).toHaveLength(12);
+    await new CoordinatorRunLoop(paths, { ...dependencies, processRunner: () => { throw new Error("unexpected replay"); } }).run();
+    expect(readCursorsState(paths)).toEqual(result);
+    expect(readJournal(paths).filter(event => event.type === "post-complete-hook")).toEqual(events);
+    writeCursorsState(paths, { ...result, postComplete: result.postComplete!.slice(0, 1) });
+    await new CoordinatorRunLoop(paths, { ...dependencies, processRunner: vi.fn(() => { throw new Error("unexpected replay"); }) }).run();
+    expect(readCursorsState(paths).postComplete).toEqual(result.postComplete);
+    expect(readJournal(paths).filter(event => event.type === "post-complete-hook")).toEqual(events);
+  });
+
+  it("keeps relative graders out of the fallback directory if the owner checkout disappears", async () => {
+    const { root, paths } = fixture();
+    const { finalSha } = seedPendingPublication(paths);
+    const current = readCursorsState(paths);
+    writeCursorsState(paths, { ...current, completed: true, publication: { ...current.publication, status: "completed", finalSha } });
+    writeFileSync(join(root, "grade"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    const postComplete = [{ name: "relative", argv: ["./grade"] }, { name: "absolute", argv: [process.execPath, "-e", "console.log('sent')"] }];
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), productRoot: join(root, "gone"), postComplete }));
+    const result = await new CoordinatorRunLoop(paths, { tmux: null, log: () => undefined }).runTick();
+    expect(result.postComplete).toMatchObject([
+      { status: "failed", exitCode: null, error: expect.stringContaining("needs the frozen owner checkout") },
+      { status: "succeeded", exitCode: 0 }
+    ]);
+  });
+
+  it("waits for a live hook owner, merges an unrelated cursor update and recovers the journaled result", async () => {
+    const { paths } = fixture({ origin: "https://github.com/example/project.git" });
+    seedPendingPublication(paths);
+    const start = readStartState(paths);
+    writeFileSync(paths.start, JSON.stringify({ ...start, postComplete: [{ name: "audit", argv: ["audit"] }] }));
+    const mirror = new BareMirror(paths.mirror, start.origin, async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" }));
+    let finish!: () => void;
+    const child = new Promise<void>(resolve => { finish = resolve; });
+    const processRunner = vi.fn(async () => { await child; return { exitCode: 0, stdout: "once", stderr: "" }; });
+    const makeLoop = () => new CoordinatorRunLoop(paths, { mirror, tmux: null, processRunner, log: () => undefined,
+      pullRequestOpener: async () => ({ url: "https://github.com/example/project/pull/1" }) });
+    const first = makeLoop().runTick();
+    await vi.waitFor(() => expect(processRunner).toHaveBeenCalledTimes(1));
+    const running = readCursorsState(paths);
+    expect(running.postComplete![0]!.status).toBe("running");
+    expect((await makeLoop().runTick()).postComplete).toEqual(running.postComplete);
+    const second = makeLoop().run();
+    const controller = new AbortController();
+    const interruptedWait = new CoordinatorRunLoop(paths, { tmux: null, log: () => undefined,
+      sleep: () => new Promise<void>(() => undefined) }).run(controller.signal);
+    controller.abort();
+    await interruptedWait;
+    setOwnerPause(paths, true);
+    finish();
+    await Promise.all([first, second]);
+    const saved = readCursorsState(paths);
+    expect(saved.paused).toBe(true);
+    expect(saved.postComplete![0]!.exitCode).toBe(0);
+    // Restore the cursor as if the final journal append survived a crash before cursor replacement.
+    writeCursorsState(paths, { ...saved, postComplete: running.postComplete });
+    await makeLoop().run();
+    expect(readCursorsState(paths).postComplete).toEqual(saved.postComplete);
+    expect(processRunner).toHaveBeenCalledTimes(1);
+    expect(readJournal(paths).filter(e => e.type === "post-complete-hook")).toHaveLength(3);
+  });
+
+  it.skipIf(process.platform === "win32").each(["exits", "times out"])("resumes pending hooks only after an interrupted process group %s", async (outcome) => {
+    const { paths } = fixture();
+    const start = readStartState(paths);
+    const hooks = [{ name: "grade", argv: ["grade"], timeoutMs: outcome === "exits" ? 30_000 : 200 }, { name: "notify", argv: ["notify"] }];
+    writeFileSync(paths.start, JSON.stringify({ ...start, postComplete: hooks }));
+    const { finalSha } = seedPendingPublication(paths);
+    const current = readCursorsState(paths);
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
+    const exited = new Promise<void>(resolve => child.once("close", () => resolve()));
+    try {
+      const pid = child.pid!;
+      // Capture the real cursor and journal at PID registration, then restore
+      // those bytes to simulate losing the coordinator before the runner returns.
+      let claimed!: ReturnType<typeof readCursorsState>;
+      let journal!: string;
+      writeCursorsState(paths, { ...current, completed: true, publication: { ...current.publication, status: "completed", finalSha } });
+      await new CoordinatorRunLoop(paths, { tmux: null, log: () => undefined, processRunner: async (argv, _cwd, options) => {
+        if (argv[0] === "grade") {
+          options?.onSpawn?.(pid);
+          claimed = readCursorsState(paths);
+          journal = readFileSync(paths.journal, "utf8");
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      } }).runTick();
+      writeCursorsState(paths, claimed);
+      writeFileSync(paths.journal, journal);
+      expect(claimed.postComplete![0]).toMatchObject({ pid, deadlineAt: expect.any(String) });
+      const canInspect = spawnSync("/bin/ps", ["-p", String(pid), "-o", "pid="]).status === 0;
+      expect(claimed.postComplete![0]!.processIdentity !== undefined).toBe(canInspect);
+      const log = vi.fn();
+      const runner = vi.fn(async () => ({ exitCode: 0, stdout: "notified", stderr: "" }));
+      const loop = new CoordinatorRunLoop(paths, { tmux: null, log, processRunner: runner });
+      const pass = loop.run();
+      await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining("live process group")));
+      expect(runner).not.toHaveBeenCalled();
+      if (outcome === "exits") child.stdin.end();
+      await pass;
+      const identified = claimed.postComplete![0]!.processIdentity !== undefined;
+      if (outcome === "times out" && !identified) {
+        // Restricted hosts may deny process inspection. Leave the child and
+        // pending cleanup alone until the owner can establish it has stopped.
+        expect(log).toHaveBeenCalledWith(expect.stringContaining("could not be verified as stopped"));
+        expect(runner).not.toHaveBeenCalled();
+        child.stdin.end();
+        await exited;
+        await loop.run();
+      }
+      expect(runner).toHaveBeenCalledTimes(1);
+      expect(readCursorsState(paths).postComplete).toMatchObject([
+        { name: "grade", status: "failed", exitCode: outcome === "times out" && identified ? 124 : null }, { name: "notify", status: "succeeded", exitCode: 0 }
+      ]);
+    } finally {
+      child.stdin.end();
+      await exited;
+    }
+  });
+
+  it("requires a completed issue and a frozen pin before recovering an interrupted hook", async () => {
+    const { paths } = fixture({ prPolicy: "owner-only" });
+    const start = readStartState(paths);
+    writeFileSync(paths.start, JSON.stringify({ ...start, postComplete: [{ name: "grade", argv: ["grade"] }] }));
+    const initial = readCursorsState(paths);
+    const processRunner = vi.fn(async () => ({ exitCode: 0, stdout: "", stderr: "" }));
+    const loop = new CoordinatorRunLoop(paths, { tmux: null, processRunner, log: () => undefined });
+    writeCursorsState(paths, { ...initial, completed: true }); // No accepted finalization.
+    expect((await loop.runTick()).postComplete).toBeUndefined();
+    seedPendingPublication(paths);
+    const accepted = { ...readCursorsState(paths), completed: true, publication: initial.publication };
+    writeCursorsState(paths, { ...accepted, abandoned: true });
+    expect((await loop.runTick()).postComplete).toBeUndefined();
+    const row = { name: "grade", status: "running" as const, exitCode: null, pid: null, logPath: null, error: null };
+    writeCursorsState(paths, { ...accepted, postComplete: [row] });
+    expect((await loop.runTick()).postComplete).toEqual([row]);
+    await loop.run();
+    writeFileSync(join(paths.issueRoot, "post-complete-1.stopped"), "");
+    expect((await loop.runTick()).postComplete).toMatchObject([{ status: "failed", exitCode: null }]);
+    expect(processRunner).not.toHaveBeenCalled();
   });
 
   it("opens a draft PR under legacy owner-only", async () => {

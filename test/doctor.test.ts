@@ -72,6 +72,7 @@ describe("coord doctor", () => {
       automationDigest: "b".repeat(64), automationDigestScheme: "sha256-length-prefixed-v1",
       automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }], trustedSourceCommit: "c".repeat(40),
       origin: config.origin, coordRoot: dirname(configPath), configPath, agents: config.agents,
+      postComplete: [{ name: "audit", argv: ["./owner-audit"] }, { name: "repeat", argv: ["./owner-audit"] }], productRoot: fixture.productRoot,
       checks: [{ name: "frozen-final", argv: ["missing-frozen-check-261"] }],
       verify: mode === "local" ? passingVerify : { precommit: [{ name: "unused-local", argv: ["unused-local-check-261"] }], prepush: [] },
       ...(mode === "coordinator" ? { verification: { mode, coordinated: passingVerify, maxConcurrentExpensive: 1,
@@ -84,11 +85,13 @@ describe("coord doctor", () => {
       saved.verify = { precommit: [{ name: "future", argv: ["missing-future-check-261"] }], prepush: [] };
     });
     const active = report(fixture).findings.filter((entry) => entry.class === "toolchain");
-    expect(active.map((entry) => entry.subject)).toEqual(["missing-frozen-check-261"]);
+    expect(active.map((entry) => entry.subject)).toEqual(["missing-frozen-check-261", "./owner-audit"]);
+    writeFileSync(join(fixture.productRoot, "owner-audit"), "#!/bin/sh\nexit 7\n", { mode: 0o700 });
+    expect(report(fixture).findings.some(entry => entry.subject === "./owner-audit")).toBe(false);
     expect(active[0]?.message).toContain("Active issue 161");
     const startup = inspectStartupAgent(start, config.agents[0]!).join("\n");
     expect(startup).toContain("missing-frozen-check-261");
-    expect(startup).not.toMatch(/missing-future|unused-local/);
+    expect(startup).not.toMatch(/missing-future|unused-local|owner-audit/);
     writeCursorsState(paths, { ...cursors, completed: true });
     expect(report(fixture).findings.filter((entry) => entry.class === "toolchain").map((entry) => entry.subject))
       .toEqual(["missing-future-check-261"]);

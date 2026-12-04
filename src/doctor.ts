@@ -3,9 +3,9 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { git, localConfigGet, worktreeRoot } from "./gitExec.js";
 import { canonicalSourceDigest, inspectCloneHooks, readHookManifest } from "./hookSync.js";
-import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, resolveHookBinding, unresolvableCommands, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
+import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, resolveHookBinding, resolvesExecutable, unresolvableCommands, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
-import { GIT_WRAPPER_RELATIVE_PATH, hasTerminalDeliveryAdapter, productName } from "./setupWorkspace.js";
+import { GIT_WRAPPER_RELATIVE_PATH, hasTerminalDeliveryAdapter, postCompleteCwd, postCompleteProductRoot, productName } from "./setupWorkspace.js";
 import { readConfig, type CoordinatorConfig, type StartState } from "./state.js";
 import { resolveWorkspaceLocation } from "./workspace.js";
 import { inspectAgentLifecycleHooks } from "./agentHookSync.js";
@@ -537,13 +537,31 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
       : [])
     : checkDeclarations(config, configPath, dirname(configPath));
 
+  // Check workspace hooks once per active issue, using the same cwd and PATH as the owner runner.
+  const boundPolicies = new Map(bindings.flatMap(({ binding }) =>
+    binding.bound && binding.ownerHooks ? [[binding.issue, binding.ownerHooks] as const] : []));
+  const hookPolicies = boundPolicies.size ? [...boundPolicies.values()] : [{
+    postComplete: config.postComplete, configPath, productRoot: postCompleteProductRoot(config, configPath, options.productRoot ?? process.cwd())
+  }];
+  const postCompleteFindings = hookPolicies.flatMap(policy => {
+    const executables = new Set(policy.postComplete?.map(hook => hook.argv[0]!));
+    return [...executables].flatMap(command => {
+      const cwd = postCompleteCwd(command, policy.productRoot, policy.configPath);
+      if (cwd && resolvesExecutable(command, cwd, process.env)) return [];
+      return [finding("toolchain", command, cwd ? `Post-completion executable '${command}' is unavailable from ${cwd}.` :
+        `Post-completion executable '${command}' requires the owner checkout.`,
+        `Install the executable or correct the owner declaration in ${configPath}.`)];
+    });
+  });
+
   const findings = [
     ...checkInstallRoot(config),
     ...config.agents.flatMap((agent) => checkClone({
       config, configPath, agent, installDigest, home: options.home === undefined ? homedir() : options.home
     })),
     ...checkStartCompatibility(config, configPath),
-    ...declarations
+    ...declarations,
+    ...postCompleteFindings
   ];
 
   const exitCode = findings.length === 0 ? 0 : Math.min(...findings.map((item) => item.code));

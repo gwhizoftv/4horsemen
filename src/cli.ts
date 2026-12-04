@@ -27,7 +27,7 @@ import {
   type GitHubAccess,
   type GitHubProfile
 } from "./githubAuth.js";
-import { cloneGitHubWiringProblem } from "./setupWorkspace.js";
+import { cloneGitHubWiringProblem, postCompleteCwd, postCompleteProductRoot } from "./setupWorkspace.js";
 import { sha256 } from "./hash.js";
 import { assertRequiredArtifact, renderHookScope, resolveHookBinding, resolveWorkspaceConfig, runVerifyPhase, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { inspectOutgoingChanges, inspectStagedChanges } from "./changeClassification.js";
@@ -806,6 +806,10 @@ const defaultManualUi = async (input: {
 const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo): Promise<number> => {
   const cursors = readCursorsState(paths);
   if (!cursors.completed) return 0;
+  if (cursors.postComplete?.some(row => row.status === "running" || row.status === "pending")) {
+    io.stdout("Automatic teardown deferred while post-completion hooks are outstanding.\n");
+    return 0;
+  }
   const start = readStartState(paths);
   const outcome = await detachIssue({
     issue: start.issue,
@@ -1194,6 +1198,13 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     if (roster.length === 0) throw new Error(`Profile ${profile} requires at least one configured agent.`);
     await assertNoManualSession(resolution.runtimeRoot, manualCleanup(config, configPath));
     for (const agent of roster) resolveAgentLauncher(agent);
+    const postComplete = config.postComplete ?? [];
+    const productRoot = postComplete.length ? postCompleteProductRoot(config, configPath, io.cwd) : undefined;
+    for (const hook of postComplete) {
+      if (!postCompleteCwd(hook.argv[0]!, productRoot, configPath)) {
+        throw new Error(`Post-completion hook '${hook.name}' needs the owner checkout for '${hook.argv[0]}'. Start from the owner checkout or declare an absolute executable.`);
+      }
+    }
     const coordRoot = resolveSafeCoordRoot({
       coordRoot: resolution.runtimeRoot,
       agentRoots: agents.map((agent) => agent.root),
@@ -1294,6 +1305,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         agents: roster,
         agentVersions,
         checks: effective.checks,
+        ...(postComplete.length ? { postComplete, project: config.project, productRoot } : {}),
         verify: config.verify,
         pendingChecks: effective.pending,
         documentation: config.documentation,

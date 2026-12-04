@@ -1698,6 +1698,15 @@ describe("CLI", () => {
     mkdirSync(join(clone, ".plans", "issue-1"), { recursive: true });
     writeFileSync(join(clone, ".plans", "issue-1", "plan.md"), "unfinished\n");
     const current = readCursorsState(paths);
+    writeCursorsState(paths, { ...current, completed: true, postComplete: [
+      { name: "grade", status: "running", pid: null, logPath: null, exitCode: null, error: null }
+    ] });
+    const heldOutput: string[] = [];
+    expect(await runCli(["1", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
+      io: { stdout: line => heldOutput.push(line) }, makeRunLoop: fakeLoop
+    })).toBe(0);
+    expect(heldOutput.join("")).toContain("teardown deferred");
+    expect(readFileSync(join(clone, "published.txt"), "utf8")).toBe("unfinished\n");
     writeCursorsState(paths, cursorsStateSchema.parse({ ...current, completed: true }));
     const output: string[] = [];
     expect(
@@ -2526,6 +2535,23 @@ it("freezes local hooks for a running issue when saved settings change", async (
   const configPath = join(f.runtime, "config.json"); mkdirSync(f.runtime);
   const config = JSON.parse(readFileSync(f.configPath, "utf8"));
   for (const agent of config.agents) agent.root = join(f.root, agent.root);
+  const ownerAlias = join(f.root, "agent-alias");
+  const registered = config.agents[0].root;
+  symlinkSync(f.root, ownerAlias);
+  config.agents[0].root = join(ownerAlias, "clone-codex");
+  fixtureGit(registered, "init", "-q", "--initial-branch=main");
+  fixtureGit(registered, "remote", "add", "origin", config.origin);
+  config.postComplete = [{ name: "grade", argv: ["./grade"] }];
+  writeFileSync(configPath, JSON.stringify(config));
+  const diagnostics: string[] = [];
+  expect(await runCli(["start", "1", "--profile", "solo", "--config", configPath, "--coord-runtime", f.runtime], {
+    makeRunLoop: fakeLoop, processRunner: successfulStartGit, io: { cwd: registered, stdout: () => undefined, stderr: line => diagnostics.push(line) }
+  })).toBe(2);
+  expect(diagnostics.join("")).toContain("needs the owner checkout");
+  expect(existsSync(issueRuntimePaths(f.runtime, 1).start)).toBe(false);
+  rmSync(join(registered, ".git"), { recursive: true, force: true });
+  config.agents[0].root = registered;
+  config.postComplete = [{ name: "notify", argv: ["true"] }];
   config.verify = { precommit: [{ name: "old", argv: ["true"] }], prepush: [] };
   writeFileSync(configPath, JSON.stringify(config));
   expect(await runCli(["start", "1", "--profile", "solo", "--config", configPath, "--coord-runtime", f.runtime], {
@@ -2536,6 +2562,10 @@ it("freezes local hooks for a running issue when saved settings change", async (
   fixtureGit(clone, "config", "consensus.agentId", "codex");
   const frozen = readStartState(issueRuntimePaths(f.runtime, 1));
   expect(frozen.verify).toEqual(config.verify);
+  expect(frozen.postComplete).toEqual(config.postComplete);
+  expect(frozen.project).toBe(config.project);
+  expect(frozen.productRoot).toBeUndefined();
+  config.postComplete = [{ name: "later", argv: ["false"] }];
   config.verify = { precommit: [{ name: "new", argv: ["false"] }], prepush: [] };
   writeFileSync(configPath, JSON.stringify(config));
   expect(resolveHookBinding({ clone, configPath, phase: "precommit" })).toMatchObject({ bound: true, kind: "frozen", commands: frozen.verify });
@@ -2544,4 +2574,6 @@ it("freezes local hooks for a running issue when saved settings change", async (
     makeRunLoop: fakeLoop, processRunner: successfulStartGit, io: { stdout: () => undefined }
   })).toBe(0);
   expect(readStartState(issueRuntimePaths(f.runtime, 2)).verify).toEqual(config.verify);
+  expect(readStartState(issueRuntimePaths(f.runtime, 2)).postComplete).toEqual(config.postComplete);
+  expect(readStartState(issueRuntimePaths(f.runtime, 1)).postComplete).toEqual(frozen.postComplete);
 });

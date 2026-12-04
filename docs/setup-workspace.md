@@ -277,6 +277,26 @@ verification, caching, documentation and other policy overrides. Keep that
 declaration and pass it again when reinstalling: setup regenerates `config.json`
 from the declaration and current proposals, so hand-edited policy is not retained.
 
+To run an evaluator or send a notification after issue completion, add an ordered
+`postComplete` list to the owner’s workspace config or supply a declaration such as
+
+```json
+{
+  "postComplete": [
+    { "name": "grade", "argv": ["/path/to/owner/grade", "--format", "json"], "timeoutMs": 600000 }
+  ]
+}
+```
+
+`coord start` saves the list for that issue. Reinstalling preserves the saved
+list when the declaration omits it. Supply an empty list to clear it for future
+issues. Each command receives literal arguments and the owner’s PATH. Executables such as
+`./grade` require the owner product checkout. Headless workspaces can declare
+absolute executables or commands on PATH and use the config directory as their working directory. `coord doctor`
+checks that each executable can be found there. The default timeout is ten
+minutes per hook. Keep private evaluators outside product and agent checkouts.
+See [post-completion hooks](coord-driver.md#post-completion-hooks) for runtime details.
+
 Install/onboard persist folder trust for each selected agent in its user
 configuration. They trust the product repository's parent when it has at least
 three path components and is neither home nor an ancestor of home. Otherwise,

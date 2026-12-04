@@ -269,6 +269,23 @@ export const checkAmendmentSchema = z.object({
 }).strict();
 export type CheckAmendment = z.infer<typeof checkAmendmentSchema>;
 
+const postCompleteCommands = z.array(checkCommandSchema.pick({ name: true, argv: true }).extend({
+  name: z.string().trim().min(1),
+  timeoutMs: z.number().int().positive().max(2_147_483_647).optional()
+}).strict());
+
+export const postCompleteRecordSchema = z.object({
+  name: z.string().min(1),
+  status: z.enum(["pending", "running", "succeeded", "failed"]),
+  exitCode: z.number().int().nullable(),
+  logPath: z.string().nullable(),
+  error: z.string().nullable(),
+  pid: z.number().int().positive().nullable(),
+  deadlineAt: timestampSchema.optional(),
+  processIdentity: z.string().optional()
+}).strict();
+export type PostCompleteRecord = z.infer<typeof postCompleteRecordSchema>;
+
 export const coordinatorConfigSchema = z
   .object({
     project: z.string().min(1),
@@ -296,6 +313,7 @@ export const coordinatorConfigSchema = z
       )
       .default([]),
     checks: z.array(checkCommandSchema),
+    postComplete: postCompleteCommands.optional(),
     adoptedChecks: z.array(adoptedCheckSchema).optional(),
     pollIntervalMs: z.number().int().min(100).max(60_000).default(1_000),
     toolchain: z.string().min(1).optional(),
@@ -395,6 +413,7 @@ export const workspaceDeclarationSchema = z
     workflowCriticalPrefixes: z.array(pathTokenSchema).optional(),
     workflowCriticalFiles: z.array(pathTokenSchema).optional(),
     checks: z.array(checkCommandSchema).optional(),
+    postComplete: postCompleteCommands.optional(),
     branch: z
       .string()
       .refine((value) => value.includes("{issue}") && value.includes("{agent}"))
@@ -470,6 +489,9 @@ export const startStateSchema = z
     checks: z.array(checkCommandSchema),
     verify: verifyConfigSchema.optional(),
     pendingChecks: z.array(z.string()).optional(),
+    postComplete: postCompleteCommands.optional(),
+    project: z.string().min(1).optional(),
+    productRoot: z.string().min(1).optional(),
     pollIntervalMs: z.number().int().min(100).max(60_000),
     documentation: documentationProfileSchema.optional(),
     /**
@@ -827,6 +849,7 @@ export const cursorsStateSchema = z
     pendingAmendment: pendingAmendmentSchema.nullable().default(null),
     amendments: z.array(amendmentDecisionSchema).default([]),
     checkAmendments: z.array(checkAmendmentSchema).optional(),
+    postComplete: z.array(postCompleteRecordSchema).optional(),
     finalRetry: z.object({
       issueSessionId: z.string(), actionId: actionIdSchema, agent: agentIdSchema, submissionSha: gitShaSchema,
       consensusSha: gitShaSchema, finalSha: gitShaSchema, baselineSha: gitShaSchema, policyDigest: digestSchema,
@@ -918,6 +941,7 @@ const journalEventTypeSchema = z.enum([
   "candidate-check",
   "verification-reused",
   "verification-joined",
+  "post-complete-hook",
   "publication-pending",
   "publication-failed",
   "pr-created",

@@ -150,6 +150,41 @@ runner cannot stall this coordinator, and the key never has two live runners.
 inside the tick, as finalization always has, with authority re-checked between
 steps; while a suite runs, other agents' completions wait for the next tick.
 
+### Post-completion hooks
+
+Declare ordered owner commands in `postComplete`. After the final branch and
+draft PR are published (or the PR is merged with `coord-merged`), the coordinator
+saves issue completion and runs each hook before automatic teardown. Abandoned
+issues skip hooks. The frozen hook list is independent of agent check proposals.
+A hook failure appears in the owner terminal and the next pending hook runs.
+The accepted final pin and publication outcome stay intact.
+
+| Hook environment | Value |
+| --- | --- |
+| `COORD_ISSUE`, `COORD_PROJECT` | Issue number and configured project name |
+| `COORD_RUNTIME_ROOT`, `COORD_ISSUE_DIR` | Workspace runtime and the current issue directory |
+| `COORD_PRODUCT_ROOT` | Owner checkout, or empty if unavailable in an unstamped workspace |
+| `COORD_MIRROR_PATH`, `COORD_FINAL_SHA` | Bare mirror and published product commit. Use these to inspect the exact tree being graded. |
+| `COORD_CONSENSUS_SHA` | Consensus commit bound at finalization, including the selected implementation in solo and reviewed runs. Empty when no pin was bound. |
+| `COORD_FINAL_BRANCH`, `COORD_PR_URL` | Final branch and PR URL when available, otherwise empty |
+| `COORD_OUTCOME` | `completed` |
+
+The owner can inspect each command’s combined stdout and stderr in
+`issue-N/post-complete/<position>-<attempt-id>.log`, numbered from one. The hook records in
+`cursors.json` and `journal.jsonl` give its status, log path and exit code. A timeout records 124. Actions sent to agents omit hook declarations and results.
+
+On restart, the coordinator skips terminal results and resumes pending commands
+in order. If a hook was interrupted, it recovers a journaled result first.
+A foreground run waits for a surviving process group up to the original deadline.
+On POSIX it stops the group at timeout if it can verify the original leader
+and records exit 124 after the group exits. An unknown exit is recorded as failed.
+One-shot ticks yield to a live coordinator. If the PID was never saved, or if
+the process group cannot be identified or stopped at its deadline, the owner
+gets a warning and teardown is deferred. Verify that the command has stopped, create the indicated
+`issue-N/post-complete-<position>.stopped` file and rerun `coord N` to continue.
+Inspect the log and any external effect before manually repeating a command.
+
+
 ## Advisory sections in `action.md`
 
 Two body sections are rendered only when they have content, so a step with

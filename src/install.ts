@@ -284,6 +284,7 @@ const logProjectPolicy = (
     `  critical prefixes (${source("workflowCriticalPrefixes")}): ${JSON.stringify(config.workflowCriticalPrefixes)}`,
     `  critical files (${source("workflowCriticalFiles")}): ${JSON.stringify(config.workflowCriticalFiles)}`
   ];
+  if (config.postComplete?.length) lines.push(`  Owner commands after completion: ${commands(config.postComplete)}`);
   if (config.verify === undefined) lines.push("  Local hooks block product changes until verify is declared.");
   if (config.documentation !== undefined) {
     const docs = config.documentation;
