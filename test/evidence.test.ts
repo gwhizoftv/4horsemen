@@ -49,8 +49,11 @@ describe("agreed file-map amendments", () => {
       approvedPaths: ["src/product.ts"], scopeHash: "a".repeat(64) });
     const request = { protocolVersion: 1, artifact: "plan-amendment-request", issue: 1, agent: action.agent,
       issueSessionId: action.issueSessionId, actionId: action.actionId, inputSetHash: computeInputSetHash(action.inputs),
-      scopeHash: action.scopeHash, explanation: "The regression assertion was omitted.",
-      additionalPaths: [{ path: "test/product.test.ts", reason: "Tests the changed behavior." }] };
+      scopeHash: action.scopeHash, explanation: "The route and regression assertion were omitted.",
+      additionalPaths: [
+        { path: "environment/app/app/api/exceptions/[id]/resolve/route.ts", reason: "Update the route handler." },
+        { path: "test/product.test.ts", reason: "Tests the changed behavior." }
+      ] };
     const accepted = await evaluateEvidence(action, sha("e"), mirror(JSON.stringify(request)));
     expect(accepted).toMatchObject({ status: "satisfied", amendmentRequest: request });
     expect(accepted.productPin).toBeUndefined();
@@ -93,6 +96,26 @@ describe("plan file-map path extraction", () => {
     expect(isFileMapPath("packages/core/src/**")).toBe(true);
     expect(isFileMapPath("apps/web/")).toBe(true);
     expect(isFileMapPath("package.json")).toBe(true);
+  });
+
+  it("extracts literal route files and directories while ignoring expressions and invalid paths", () => {
+    const paths = [
+      "app/(dashboard)/**", "app/(dashboard)/page.tsx", "app/@modal/(.)photo/[id]/page.tsx",
+      "app/api/exceptions/[id]/", "app/docs/[...slug]/page.tsx", "app/docs/[[...slug]]/page.tsx",
+      "app/routes/($lang)._index.tsx", "app/routes/$id.tsx", "pages/[id].vue",
+      "src/pages/[...slug].astro", "src/routes/+page@(app).svelte", ".gitignore", "automation/", "automation/**"
+    ];
+    const ignored = [
+      "items[0]", "fn(x)", "additionalPaths[0].path", "foo.bar(baz)", "$foo.bar", "fn()/map()",
+      "[id]", "(group)/", "[...slug]/**", "app/([id)]/page.tsx", "app/[]/page.tsx", "app/[id/page.tsx",
+      "app/[id]/*.ts", "app/[id]/?.ts", "app/[!a]/page.tsx", "app/[a,b]/page.tsx", ".", ".plans",
+      ".Signals/[id]/ready.json", "./app/[id]/page.tsx", "app/[id]/../secret.ts", "app/[id]/.GIT/config"
+    ];
+    const tokens = [...paths, ...ignored, "app/api/exceptions/[id]/{resolve,dismiss}/route.ts"];
+    const plan = tokens.map((token) => "`" + token + "`").join("\n");
+    expect(extractApprovedPaths(plan)).toEqual([
+      ...paths, "app/api/exceptions/[id]/resolve/route.ts", "app/api/exceptions/[id]/dismiss/route.ts"
+    ].sort());
   });
 
   it("rejects identifiers, escapes, and coordination prefixes", () => {
@@ -156,6 +179,7 @@ describe("evidence evaluation", () => {
 ## Exact File Map
 - \`src/product.ts\`
 - \`test/product.test.ts\`
+- \`app/api/exceptions/[id]/resolve/route.ts\`
 
 ## Reuse and Scope
 ### Existing helper
@@ -176,7 +200,7 @@ Implement it.
     const result = await evaluateEvidence(order(), sha("c"), mirror(plan));
     expect(result).toMatchObject({
       status: "satisfied",
-      approvedPaths: ["src/product.ts", "test/product.test.ts"]
+      approvedPaths: ["app/api/exceptions/[id]/resolve/route.ts", "src/product.ts", "test/product.test.ts"]
     });
   });
 
@@ -270,9 +294,9 @@ Implement it.
     });
   });
 
-  it("accepts implementation changes under an extracted packages/ file-map entry", async () => {
+  it("matches implementation changes against literal file-map entries", async () => {
     const inputs = [{ agent: "codex", commitSha: sha("2"), path: ".plans/issue-1/plan.md", kind: "selected-plan" }];
-    const approvedPaths = ["packages/core/src/domain/model.ts"];
+    const approvedPaths = ["packages/core/src/domain/model.ts", "app/api/exceptions/[id]/resolve/route.ts"];
     const action = order({
       stepId: "R4.implement",
       evidenceId: "implementation-pinned",
@@ -294,9 +318,14 @@ Implement it.
       await evaluateEvidence(
         action,
         sha("e"),
-        mirror(blob, { changedPaths: async () => ["packages/core/src/domain/model.ts"] })
+        mirror(blob, { changedPaths: async () => approvedPaths })
       )
     ).toMatchObject({ status: "satisfied", productPin: sha("d") });
+    for (const value of ["i", "123"]) {
+      const changedPath = `app/api/exceptions/${value}/resolve/route.ts`;
+      const result = await evaluateEvidence(action, sha("e"), mirror(blob, { changedPaths: async () => [changedPath] }));
+      expect(result.status, changedPath).toBe("rejected");
+    }
   });
 
   it("returns retry without an artifact verdict when origin fetch fails", async () => {

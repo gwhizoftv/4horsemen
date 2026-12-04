@@ -134,11 +134,39 @@ export const consensusBallotResponseSchema = z
   .strict();
 
 const amendmentReasonSchema = rationaleSchema.refine((value) => value.trim().length > 0, "reason must not be blank");
-export const amendmentPathSchema = repositoryPathSchema.refine((path) => {
+
+export const BASE_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.@+-]+$/;
+const PRODUCT_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.@+$[\]()-]+$/;
+const COORDINATION_ROOT_SEGMENTS = new Set([".plans", ".signals", ".code-reviews"]);
+
+const hasBalancedNonEmptyDelimiters = (segment: string): boolean => {
+  const openings: string[] = [];
+  for (let index = 0; index < segment.length; index++) {
+    const char = segment[index];
+    if (char === "[" || char === "(") {
+      openings.push(char);
+    } else if (char === "]" || char === ")") {
+      const opening = char === "]" ? "[" : "(";
+      if (openings.pop() !== opening || segment[index - 1] === opening) return false;
+    }
+  }
+  return openings.length === 0;
+};
+
+const isProductPathSegment = (segment: string): boolean =>
+  PRODUCT_PATH_SEGMENT_PATTERN.test(segment) &&
+  segment !== "." && segment !== ".." && segment.toLowerCase() !== ".git" &&
+  hasBalancedNonEmptyDelimiters(segment);
+
+/** The literal body shared by plan entries and exact amendment paths. */
+export const isLiteralProductPath = (path: string): boolean => {
   const segments = path.split("/");
-  return segments.every((segment) => /^[A-Za-z0-9_.@+-]+$/.test(segment) && segment !== "." && segment !== ".." && segment.toLowerCase() !== ".git") &&
-    ![".plans", ".signals", ".code-reviews"].includes(segments[0] ?? "");
-}, "expected an exact product file path, not a directory, pattern, or coordination path");
+  return !COORDINATION_ROOT_SEGMENTS.has((segments[0] ?? "").toLowerCase()) && segments.every(isProductPathSegment);
+};
+
+export const amendmentPathSchema = repositoryPathSchema.refine(
+  isLiteralProductPath, "expected an exact product file path, not a directory, pattern, or coordination path"
+);
 
 export const planAmendmentRequestSchema = z.object({
   ...commonArtifactFields,
