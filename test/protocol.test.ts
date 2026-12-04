@@ -29,7 +29,28 @@ describe("published protocol schemas", () => {
       scopeHash: digest, explanation: "The original behavior needs its regression test.",
       additionalPaths: [{ path: "test/product.test.ts", reason: "Existing assertion needs updating." }] };
     expect(planAmendmentRequestSchema.parse(request)).toEqual(request);
-    for (const path of ["/test/a.ts", "../a.ts", "test/./a.ts", "test//a.ts", "test/", "test/**", "test/{a,b}.ts", ".git/config", ".plans/issue-1/plan.md"]) {
+    for (const path of [
+      "environment/app/app/api/exceptions/[id]/resolve/route.ts",
+      "app/(dashboard)/page.tsx",
+      "app/docs/[...slug]/page.tsx",
+      "app/docs/[[...slug]]/page.tsx",
+      "app/@modal/(..)photo/[id]/page.tsx",
+      "pages/[id].vue",
+      "src/routes/+page@(app).svelte",
+      "app/routes/$id.tsx",
+      "app/routes/($lang)._index.tsx"
+    ]) {
+      expect(planAmendmentRequestSchema.safeParse({ ...request, additionalPaths: [{ path, reason: "needed" }] }).success, path).toBe(true);
+    }
+    for (const path of [
+      "/test/a.ts", "../a.ts", "test/./a.ts", "test//a.ts", "test/", "test/**", "test/*.ts", "test/{a,b}.ts",
+      "app/[id]/", "app/(dashboard)/", "app/[id]/*", "app/[id]/**", "app/[id]/?.ts", "app/[id]/{a,b}.ts",
+      "app/[!a]/page.tsx", "app/[^a]/page.tsx", ".", "..", "app/[id]/../secret.ts", "app/./[id]/page.tsx",
+      ".git/config", "app/[id]/.GIT/hooks", ".plans/issue-1/plan.md", ".plans/[id]/plan.md",
+      ".signals/issue-1/ready.json", ".code-reviews/issue-1/review.md",
+      "app/[id/page.tsx", "app/id]/page.tsx", "app/[[id]/page.tsx", "app/[id]]/page.tsx",
+      "app/(dashboard/page.tsx", "app/([id)]/page.tsx", "app/[]/page.tsx", "app/[[]]/page.tsx", "app/()/page.tsx"
+    ]) {
       expect(planAmendmentRequestSchema.safeParse({ ...request, additionalPaths: [{ path, reason: "needed" }] }).success, path).toBe(false);
     }
     for (const patch of [{ explanation: " " }, { explanation: undefined },

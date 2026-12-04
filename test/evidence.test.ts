@@ -147,6 +147,66 @@ describe("plan file-map path extraction", () => {
     expect(extractApprovedPaths("- `scripts/{a,{b,c}}.sh`\n")).toEqual([]);
     expect(extractApprovedPaths("- `scripts/{a,}.sh`\n")).toEqual([]);
   });
+
+  it("accepts multi-segment framework bracket, group, and dollar paths and rejects prose or malformed tokens", () => {
+    for (const path of [
+      "app/api/exceptions/[id]/resolve/route.ts",
+      "app/(dashboard)/page.tsx",
+      "app/docs/[...slug]/page.tsx",
+      "app/docs/[[...slug]]/page.tsx",
+      "app/@modal/(.)photo/[id]/page.tsx",
+      "app/@modal/(..)photo/[id]/page.tsx",
+      "pages/[id].vue",
+      "src/routes/+page@(app).svelte",
+      "app/routes/$id.tsx",
+      "app/routes/($lang)._index.tsx",
+      "app/api/exceptions/[id]/",
+      "app/(dashboard)/**",
+      "automation/",
+      "automation/**",
+      ".gitignore"
+    ]) {
+      expect(isFileMapPath(path), path).toBe(true);
+    }
+    for (const token of [
+      "items[0]", "fn(x)", "fn()", "additionalPaths[0].path", "foo.bar(baz)", "$page.url",
+      "[id]", "(group)", "[id]/", "(group)/", "[...slug]/**",
+      "$HOME/.config/tool.json", "$lib/server/db.ts", "$(pwd)/scripts/setup.sh", "scripts/$(pwd)/setup.sh",
+      "isFileMapPath()/extractApprovedPaths()", "app/[]/page.tsx", "app/()/page.tsx",
+      "app/[id/page.tsx", "app/[[id]/page.tsx", "app/[id]]/page.tsx", "app/([id)]/page.tsx",
+      "app/[id]/*.ts", "app/[id]/?.ts", "app/[!a]/page.tsx",
+      ".", "..", "./app/[id]/page.tsx", "app/./[id]/page.tsx", "app/[id]/../secret.ts",
+      ".git/config", "app/[id]/.GIT/config", ".plans", ".plans/[id]/plan.md"
+    ]) {
+      expect(isFileMapPath(token), token).toBe(false);
+    }
+  });
+
+  it("extracts framework route paths and brace expansions from a plan while ignoring code prose", () => {
+    const plan = `# Plan
+
+## Exact File Map
+- \`environment/app/app/api/exceptions/[id]/resolve/route.ts\`
+- \`app/(dashboard)/page.tsx\`
+- \`app/docs/[...slug]/page.tsx\`
+- \`app/docs/[[...slug]]/page.tsx\`
+- \`app/api/exceptions/[id]/{resolve,dismiss}/route.ts\`
+- \`app/routes/$id.tsx\`
+
+## Tests
+Ignore prose like \`items[0]\`, \`fn(x)\`, \`additionalPaths[0].path\`, \`foo.bar(baz)\`,
+\`$page.url\`, \`$HOME/.config/tool.json\`, \`$lib/server/db.ts\`, and \`isFileMapPath()/extractApprovedPaths()\`.
+`;
+    expect(extractApprovedPaths(plan)).toEqual([
+      "app/(dashboard)/page.tsx",
+      "app/api/exceptions/[id]/dismiss/route.ts",
+      "app/api/exceptions/[id]/resolve/route.ts",
+      "app/docs/[...slug]/page.tsx",
+      "app/docs/[[...slug]]/page.tsx",
+      "app/routes/$id.tsx",
+      "environment/app/app/api/exceptions/[id]/resolve/route.ts"
+    ]);
+  });
 });
 
 describe("evidence evaluation", () => {
@@ -297,6 +357,50 @@ Implement it.
         mirror(blob, { changedPaths: async () => ["packages/core/src/domain/model.ts"] })
       )
     ).toMatchObject({ status: "satisfied", productPin: sha("d") });
+  });
+
+  it("matches approved framework route paths literally and admits framework path amendments", async () => {
+    const inputs = [{ agent: "codex", commitSha: sha("2"), path: ".plans/issue-1/plan.md", kind: "selected-plan" }];
+    const route = "app/api/exceptions/[id]/resolve/route.ts";
+    const action = order({
+      stepId: "R4.implement",
+      evidenceId: "implementation-pinned",
+      requiredPath: ".signals/issue-1/implementation-ready-codex.json",
+      inputs,
+      approvedPaths: [route],
+      scopeHash: "a".repeat(64)
+    });
+    const ready = JSON.stringify({
+      protocolVersion: 1,
+      artifact: "implementation-ready",
+      issue: 1,
+      issueSessionId: action.issueSessionId,
+      agent: "codex",
+      inputSetHash: computeInputSetHash(inputs),
+      implementationCommitSha: sha("d"),
+      scopeHash: action.scopeHash,
+      approvedPaths: [route]
+    });
+    expect(await evaluateEvidence(action, sha("e"), mirror(ready, { changedPaths: async () => [route] })))
+      .toMatchObject({ status: "satisfied", productPin: sha("d") });
+    // Single-character `i` would match glob `[id]` if matching were not literal.
+    expect((await evaluateEvidence(action, sha("e"), mirror(ready, { changedPaths: async () => ["app/api/exceptions/i/resolve/route.ts"] }))).status)
+      .toBe("rejected");
+
+    const amendment = {
+      protocolVersion: 1,
+      artifact: "plan-amendment-request",
+      issue: 1,
+      agent: "codex",
+      issueSessionId: action.issueSessionId,
+      actionId: action.actionId,
+      inputSetHash: computeInputSetHash(inputs),
+      scopeHash: action.scopeHash,
+      explanation: "Add dynamic catch-all route file.",
+      additionalPaths: [{ path: "environment/app/app/api/exceptions/[id]/resolve/route.ts", reason: "Needed for resolution handler." }]
+    };
+    expect(await evaluateEvidence(action, sha("e"), mirror(JSON.stringify(amendment))))
+      .toMatchObject({ status: "satisfied", amendmentRequest: amendment });
   });
 
   it("returns retry without an artifact verdict when origin fetch fails", async () => {

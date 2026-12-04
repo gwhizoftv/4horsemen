@@ -133,11 +133,48 @@ export const consensusBallotResponseSchema = z
   })
   .strict();
 
+/** Plain path segment without framework brackets, parentheses, or `$`. */
+export const BASE_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.@+-]+$/;
+
+/**
+ * Literal product path segment, including web-framework route characters
+ * (`[id]`, `[...slug]`, `[[...slug]]`, `(group)`, `$id`). Callers must match
+ * approved paths literally rather than as glob patterns.
+ */
+const PRODUCT_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.@+$[\]()-]+$/;
+
+export const COORDINATION_ROOT_SEGMENTS: ReadonlySet<string> = new Set([
+  ".plans",
+  ".signals",
+  ".code-reviews"
+]);
+
+const hasBalancedNonEmptyDelimiters = (segment: string): boolean => {
+  const expectedClosers: string[] = [];
+  for (let index = 0; index < segment.length; index += 1) {
+    const ch = segment[index];
+    if (ch === "[" || ch === "(") {
+      expectedClosers.push(ch === "[" ? "]" : ")");
+    } else if (ch === "]" || ch === ")") {
+      if (expectedClosers.pop() !== ch) return false;
+      const previous = segment[index - 1];
+      if ((ch === "]" && previous === "[") || (ch === ")" && previous === "(")) return false;
+    }
+  }
+  return expectedClosers.length === 0;
+};
+
+export const isProductPathSegment = (segment: string): boolean =>
+  PRODUCT_PATH_SEGMENT_PATTERN.test(segment) &&
+  segment !== "." &&
+  segment !== ".." &&
+  segment.toLowerCase() !== ".git" &&
+  hasBalancedNonEmptyDelimiters(segment);
+
 const amendmentReasonSchema = rationaleSchema.refine((value) => value.trim().length > 0, "reason must not be blank");
 export const amendmentPathSchema = repositoryPathSchema.refine((path) => {
   const segments = path.split("/");
-  return segments.every((segment) => /^[A-Za-z0-9_.@+-]+$/.test(segment) && segment !== "." && segment !== ".." && segment.toLowerCase() !== ".git") &&
-    ![".plans", ".signals", ".code-reviews"].includes(segments[0] ?? "");
+  return segments.every(isProductPathSegment) && !COORDINATION_ROOT_SEGMENTS.has(segments[0] ?? "");
 }, "expected an exact product file path, not a directory, pattern, or coordination path");
 
 export const planAmendmentRequestSchema = z.object({
