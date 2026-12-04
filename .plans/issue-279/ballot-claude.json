@@ -1,0 +1,46 @@
+{
+  "actionId": "ea0caa9c-2671-4703-ac87-d6bf2ca0f19e",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "446a967ac6de7b8a9a2ceb66a4fe762a4a6a6c6a37bbf9b3704bf188053640d1",
+  "issue": 279,
+  "issueSessionId": "issue-279:fdfc20eff841d7db864bab5d5569141c4eea67ff",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "ddebeddd872d1cf6c7dfce2214504422541c3011",
+      "path": ".plans/issue-279/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "88647832b5750a268578850020ac8875f620de13",
+      "path": ".plans/issue-279/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "02a6e7682fc5e4a4706ae3ffef90d527d89f3f5a",
+      "path": ".plans/issue-279/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan alone freezes the hook list at start, uses a live-owner lock so a hook is never launched twice or replayed after a crash, keeps interrupted hooks from blocking later ones, and runs hooks on both run() and runTick() completion paths, leaving only fixable gaps (no start refusal on a missing product root, runArgv default path kept unchanged, terminal result written against latest state) versus the claude plan's replay and lost-result defects and antigravity's missing default timeout and permanent running-state block.",
+  "responseSha256": "f855e536db64a7dce9a2ea125f8d8db97c437fb42c706812d3372ebb9154eac0",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "24bf604b6095c7782edec349737243a1f8d7d4fc",
+      "path": ".plans/issue-279/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "497ed0a35e9e9da73143e376d5bae3a46e72d5a2",
+      "path": ".plans/issue-279/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "9eb3962cb2ec361872ea5727b8cf1d407bc62036",
+      "path": ".plans/issue-279/review.md"
+    }
+  ]
+}

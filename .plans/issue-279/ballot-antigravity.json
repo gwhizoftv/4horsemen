@@ -1,0 +1,46 @@
+{
+  "actionId": "8162b9b0-2d7e-479c-a6f7-b1500aea6cdd",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "446a967ac6de7b8a9a2ceb66a4fe762a4a6a6c6a37bbf9b3704bf188053640d1",
+  "issue": 279,
+  "issueSessionId": "issue-279:fdfc20eff841d7db864bab5d5569141c4eea67ff",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "ddebeddd872d1cf6c7dfce2214504422541c3011",
+      "path": ".plans/issue-279/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "88647832b5750a268578850020ac8875f620de13",
+      "path": ".plans/issue-279/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "02a6e7682fc5e4a4706ae3ffef90d527d89f3f5a",
+      "path": ".plans/issue-279/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan has the cleanest file map and strongest operational foundation—freezing postComplete in start.json, using a live-owner lock with journal reconciliation, bounding untimed hooks with a finite default timeout, streaming full logs, and covering both run() and runTick()—while its minor review findings (unstamped coord start fallback, attempt-matched result writes, derived-only COORD_CONSENSUS_SHA, and cancellable lock wait) fit cleanly within its file list.",
+  "responseSha256": "0309991e310df864eab696e6ffacaff573327cb62825f6eff818696f82e09a15",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "24bf604b6095c7782edec349737243a1f8d7d4fc",
+      "path": ".plans/issue-279/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "497ed0a35e9e9da73143e376d5bae3a46e72d5a2",
+      "path": ".plans/issue-279/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "9eb3962cb2ec361872ea5727b8cf1d407bc62036",
+      "path": ".plans/issue-279/review.md"
+    }
+  ]
+}

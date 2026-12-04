@@ -1,0 +1,46 @@
+{
+  "actionId": "ebf2596e-fbc1-4b3f-88ed-f6462147620c",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "446a967ac6de7b8a9a2ceb66a4fe762a4a6a6c6a37bbf9b3704bf188053640d1",
+  "issue": 279,
+  "issueSessionId": "issue-279:fdfc20eff841d7db864bab5d5569141c4eea67ff",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "ddebeddd872d1cf6c7dfce2214504422541c3011",
+      "path": ".plans/issue-279/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "88647832b5750a268578850020ac8875f620de13",
+      "path": ".plans/issue-279/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "02a6e7682fc5e4a4706ae3ffef90d527d89f3f5a",
+      "path": ".plans/issue-279/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Codex plan covers both completion paths, serializes hook execution across coordinators, and streams full logs, with the reviews identifying corrections for headless startup and interrupted hooks.",
+  "responseSha256": "8fed6d47fa7c3b9673b6c55b54f7ef407bd64d9bea0b4a8109fd739c07015a58",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "24bf604b6095c7782edec349737243a1f8d7d4fc",
+      "path": ".plans/issue-279/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "497ed0a35e9e9da73143e376d5bae3a46e72d5a2",
+      "path": ".plans/issue-279/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "9eb3962cb2ec361872ea5727b8cf1d407bc62036",
+      "path": ".plans/issue-279/review.md"
+    }
+  ]
+}
