@@ -1,0 +1,29 @@
+{
+  "actionId": "90527cc0-c7cd-4cd6-a665-ffd29d522df1",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "173d2ee867cfc88b0947bb6f86c9b984c6b13e67",
+      "path": ".signals/issue-279/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "3fa0b7720a21465a6de638e405f77ae05f675222",
+      "path": ".signals/issue-279/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "bc1041d20d0e840418e0877e05c38dbb6178f0c9",
+      "path": ".signals/issue-279/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "4849f9a08c75ee1df2fe0bd64da32271f46a9e72eacb41d0ee2c861a5ff59c74",
+  "issue": 279,
+  "issueSessionId": "issue-279:fdfc20eff841d7db864bab5d5569141c4eea67ff",
+  "protocolVersion": 2,
+  "rationale": "Codex waits for a surviving grader to exit before starting cleanup and resumes pending hooks in the same run, although recovery still needs to enforce the configured timeout.",
+  "responseSha256": "491770b0d6a19f565443642f2b0a50b40f092803075d6aea37ddd8435e3c2c67"
+}
