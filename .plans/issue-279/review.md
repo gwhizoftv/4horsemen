@@ -1,8 +1,9 @@
 # Plan Review — Issue #279
 
-Reviewed bound peer plans:
+Reviewed bound plans:
 - **codex** (`02a6e7682fc5e4a4706ae3ffef90d527d89f3f5a`) at `.plans/issue-279/plan.md`
 - **claude** (`88647832b5750a268578850020ac8875f620de13`) at `.plans/issue-279/plan.md`
+- **antigravity** (`ddebeddd872d1cf6c7dfce2214504422541c3011`) at `.plans/issue-279/plan.md`
 
 ## Findings
 
@@ -77,9 +78,27 @@ Reviewed bound peer plans:
    - Stays strictly within Issue #279 with zero new files and minimal footprint, reusing `runArgv`, `containedPath`, `buildWorkspaceConfig`, `readDeclaration`, and existing test helpers cleanly.
    - However, avoiding edits to `src/cli.ts`, `src/doctor.ts`, and `src/install.ts` introduces the concrete failures in Findings 3–7 above, and the test plan omits real `runArgv` execution, publication-transition integration, and `--declare` install coverage.
 
+---
+
+### Antigravity plan (`ddebeddd872d1cf6c7dfce2214504422541c3011`)
+
+1. **`Exact File List` (`src/doctor.ts`) — per-clone deduplication of `postComplete` findings during active issues**
+   - **Rule**: When an issue is active with multiple bound agent clones, `coord doctor` (`src/doctor.ts:533-537`) must not emit duplicate identical `toolchain` findings for the workspace-level `postComplete` hooks once per bound clone, nor misattribute them to agent first-commit failures.
+   - **Concrete failure**: Passing `postComplete` through `checkDeclarations` inside `bindings.flatMap(...)` without deduplicating workspace-level `postComplete` checks emits N identical findings for N active agents (and triggers `inspectStartupAgent` per agent with the same warning N times).
+   - **Smallest correction**: Keep `unresolvableCommands` validating `postComplete` against `postCompleteCwd`, emit a distinct post-completion message for `postComplete`-only executables, and validate `postComplete` once per active issue rather than duplicating findings per clone.
+
+2. **`Exact File List` (`src/runLoop.ts`) & `Risks and Mitigations` (concurrent second `coord run` teardown while a hook is `"running"`)**
+   - **Rule**: A second `coord run` started on a completed issue while the first runner is still executing a long-running `postComplete` hook should not exit cleanly into `detachCompletedIssue` before the first runner finishes if an execution lock can coordinate them.
+   - **Concrete failure**: Returning immediately when seeing `status === "running"` prevents duplicate hook execution, but lets a second `coord run` return from `run()` and proceed to `detachCompletedIssue` (`src/cli.ts:1152`) while the first runner's hook is still running.
+   - **Smallest correction**: Either acquire a non-blocking/cancellable issue-local lock (reusing `tryAcquireLock`/`releaseLock` from `src/verificationReceipts.ts` with `signal`) or keep returning safely with `[WARN]` when no lock is added.
+
+3. **Scope, reuse, new-file justification, and test focus (Antigravity)**
+   - Stays within Issue #279 with zero new files, reuses existing state/doctor/runner/report/test helpers, freezes policy in `start.json`, handles all four hook states (`pending`/`running`/`succeeded`/`failed`), preserves failure isolation and restart idempotency, and includes focused tests in existing suites (`test/state.test.ts`, `test/verify-config.test.ts`, `test/doctor.test.ts`, `test/install.test.ts`, `test/cli.test.ts`, `test/runLoop.test.ts`, `test/issueReport.test.ts`).
+
 ## Conclusion
 
-Both peer plans stay within the scope of Issue #279, reuse existing infrastructure well, and propose focused tests in existing test files.
+All three bound plans stay within the scope of Issue #279 and reuse existing infrastructure well:
 
-- **Codex (`02a6e7682fc5e4a4706ae3ffef90d527d89f3f5a`)** has the stronger operational and crash-recovery design: it freezes `postComplete` in `start.json`, includes all four states (`pending`/`running`/`succeeded`/`failed`), prevents concurrent/crash replay via a lock and journal reconciliation, handles both `run()` and `runTick()`, and tests real `runArgv` + publication transitions. Its main concrete defects to fix before implementation are refusing `coord start` on unstamped configs lacking a local product checkout (Finding 1), not checking frozen `start.postComplete` during active-issue `coord doctor` runs (Finding 2), skipping legacy `publication.status === "not-required"` completed states (Finding 3), and omitting `signal`/`sleep` on the lock-wait path (Finding 4).
+- **Antigravity (`ddebeddd872d1cf6c7dfce2214504422541c3011`)** covers all acceptance criteria with zero new files, freezes `project`/`productRoot`/`postComplete` in `start.json` without blocking unstamped headless starts, handles all four hook states (`pending`/`running`/`succeeded`/`failed`), protects terminal result writes against `stateRevision` bumps, covers both `run()` and `runTick()` plus legacy `not-required` publication, surfaces hook status in `renderIssueReport`, and exercises real `runArgv`, publication transitions, `--declare`, and `doctor`; during implementation it should deduplicate active-issue `postComplete` findings across clones in `src/doctor.ts`.
+- **Codex (`02a6e7682fc5e4a4706ae3ffef90d527d89f3f5a`)** has a strong operational and crash-recovery design (freezing in `start.json`, 4 states, live-owner lock + journal reconciliation, full streamed log capture, real `runArgv` + publication tests). Its concrete defects to fix before implementation are refusing `coord start` on unstamped configs lacking a local product checkout (Finding 1), not checking frozen `start.postComplete` during active-issue `coord doctor` runs (Finding 2), skipping legacy `publication.status === "not-required"` completed states (Finding 3), and omitting `signal`/`sleep` on the lock-wait path (Finding 4).
 - **Claude (`88647832b5750a268578850020ac8875f620de13`)** is concise and adds zero new files, but has more serious concrete defects as written: blindly re-running `"running"` and `"failed"` hooks while overwriting a single `${name}.log` file causes concurrent double-execution and audit-log loss (Findings 1–2), revision-checked completion `this.mutate` can drop a finished hook's result on unrelated `stateRevision` bumps (Finding 3), skipping `runTick()` misses single-tick completion paths (Finding 4), merging `postComplete` into `unresolvableCommands` without updating `src/doctor.ts` causes `.nvmrc` mismatches and duplicate agent-commit warnings (Finding 5), and reading live `config.json` breaks policy freezing (Finding 6).
