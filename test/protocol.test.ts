@@ -32,6 +32,12 @@ describe("published protocol schemas", () => {
     for (const path of ["/test/a.ts", "../a.ts", "test/./a.ts", "test//a.ts", "test/", "test/**", "test/{a,b}.ts", ".git/config", ".plans/issue-1/plan.md"]) {
       expect(planAmendmentRequestSchema.safeParse({ ...request, additionalPaths: [{ path, reason: "needed" }] }).success, path).toBe(false);
     }
+    for (const patch of [{ explanation: " " }, { explanation: undefined },
+      { explanation: undefined, rationale: request.explanation }, { rationale: request.explanation }, { additionalPaths: [] },
+      { additionalPaths: [...request.additionalPaths, ...request.additionalPaths] },
+      { additionalPaths: [{ path: "test/a.ts", reason: " " }] }, { surprise: true }]) {
+      expect(planAmendmentRequestSchema.safeParse({ ...request, ...patch }).success).toBe(false);
+    }
   });
   it("accepts literal framework route paths and still rejects patterns and malformed delimiters", () => {
     const request = { ...common, artifact: "plan-amendment-request", actionId, inputSetHash: digest,
@@ -54,12 +60,6 @@ describe("published protocol schemas", () => {
       "app/[]/page.tsx", "app/[[]]/page.tsx", "app/()/page.tsx"
     ]) {
       expect(parses(path), path).toBe(false);
-    }
-    for (const patch of [{ explanation: " " }, { explanation: undefined },
-      { explanation: undefined, rationale: request.explanation }, { rationale: request.explanation }, { additionalPaths: [] },
-      { additionalPaths: [...request.additionalPaths, ...request.additionalPaths] },
-      { additionalPaths: [{ path: "test/a.ts", reason: " " }] }, { surprise: true }]) {
-      expect(planAmendmentRequestSchema.safeParse({ ...request, ...patch }).success).toBe(false);
     }
   });
   it("accepts a strict participation-readiness artifact and rejects unknown or stale shapes", () => {

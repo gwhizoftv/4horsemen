@@ -176,7 +176,8 @@ describe("plan file-map path extraction", () => {
       "(group)/", "[...slug]/**", "app/[]/page.tsx", "app/()/page.tsx", "app/[id/page.tsx", "app/[[id]/page.tsx",
       "app/[id]]/page.tsx", "app/([id)]/page.tsx", "isFileMapPath()/extractApprovedPaths()", "app/[id]/*.ts",
       "app/[id]/?.ts", "app/[!a]/page.tsx", "app/[a,b]/page.tsx", ".", "..", "./app/[id]/page.tsx", "app/./[id]/page.tsx",
-      "app/[id]/../secret.ts", ".git/config", "app/[id]/.GIT/config", ".plans", ".plans/[id]/plan.md"
+      "app/[id]/../secret.ts", ".git/config", "app/[id]/.GIT/config", ".plans", ".plans/[id]/plan.md",
+      "$HOME/.config/tool.json", "$lib/server/db.ts", "$(pwd)/scripts/setup.sh", "scripts/$(pwd)/setup.sh"
     ]) {
       expect(isFileMapPath(path), path).toBe(false);
     }
@@ -188,14 +189,17 @@ describe("plan file-map path extraction", () => {
 - \`app/api/exceptions/[id]/{resolve,dismiss}/route.ts\`
 - \`app/(dashboard)/page.tsx\`
 - \`app/docs/[[...slug]]/page.tsx\`
+- \`app/routes/$id.tsx\`
 
 Reads \`items[0]\`, calls \`fn(x)\`, \`additionalPaths[0].path\`, \`foo.bar(baz)\`, and \`isFileMapPath()/extractApprovedPaths()\`.
+Writes \`$HOME/.config/tool.json\` from \`$(pwd)/scripts/setup.sh\` and imports \`$lib/server/db.ts\`.
 `;
     expect(extractApprovedPaths(plan)).toEqual([
       "app/(dashboard)/page.tsx",
       "app/api/exceptions/[id]/dismiss/route.ts",
       "app/api/exceptions/[id]/resolve/route.ts",
-      "app/docs/[[...slug]]/page.tsx"
+      "app/docs/[[...slug]]/page.tsx",
+      "app/routes/$id.tsx"
     ]);
   });
 });

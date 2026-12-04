@@ -85,6 +85,10 @@ const checkPlan = (raw: string): string[] => {
  * single segment stays on the plain pattern and is kept only when it looks
  * like a root file (`package.json`) or names a directory, so identifiers
  * (`VIDEO_DOMAINS`, `toDomain`) and code (`items[0]`, `fn(x)`) are not paths.
+ * Shell variables, command substitutions, and `$`-prefixed import aliases in
+ * prose (`$HOME/…`, `$(pwd)/…`, `$lib/…`) are not paths either; a route such
+ * as `app/routes/$id.tsx` keeps its `$` below the first segment. A genuine
+ * root `$` directory can still be added through an amendment request.
  */
 export const isFileMapPath = (candidate: string): boolean => {
   if (candidate.includes(" ") || candidate.startsWith("/")) return false;
@@ -95,7 +99,9 @@ export const isFileMapPath = (candidate: string): boolean => {
   const segments = body.split("/");
   if (COORDINATION_ROOT_SEGMENTS.has((segments[0] ?? "").toLowerCase())) return false;
   if (!segments.every(isProductPathSegment)) return false;
-  if (segments.length >= 2) return true;
+  if (segments.length >= 2) {
+    return !(segments[0] ?? "").startsWith("$") && !segments.some((segment) => segment.includes("$("));
+  }
   return BASE_PATH_SEGMENT_PATTERN.test(body) && (glob || directory || body.includes("."));
 };
 
