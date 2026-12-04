@@ -2,7 +2,7 @@ import { addCheckCommands, effectiveCheckDigest, persistCheckAdditions, recordCh
 import { NO_CHECKS } from "./projectChecks.js";
 import type { CheckProposal } from "./protocol.js";
 import { randomUUID } from "node:crypto";
-import { existsSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -123,9 +123,15 @@ import { prepareAgentIssueBranches } from "./prepareAgentBranch.js";
 import { coordCliEntry, withGitHubAccount, type GitHubProfile } from "./githubAuth.js";
 import { harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, TmuxController, type OwnerReminderOutcome } from "./tmux.js";
 import { sha256, sha256OfFile } from "./hash.js";
+import { runPostCompleteHooks } from "./postComplete.js";
 
 export type ProcessResult = { exitCode: number; stdout: string; stderr: string };
-export type ProcessOptions = { timeoutMs?: number; env?: NodeJS.ProcessEnv };
+export type ProcessOptions = {
+  timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
+  /** Also append both streams, complete and as they arrive, to this open descriptor. */
+  logFd?: number;
+};
 export type ProcessRunner = (argv: readonly string[], cwd: string, options?: ProcessOptions) => Promise<ProcessResult>;
 
 export const runArgv: ProcessRunner = (argv, cwd, options = {}) =>
@@ -154,8 +160,12 @@ export const runArgv: ProcessRunner = (argv, cwd, options = {}) =>
       if (typeof prior === "string") return prior + chunk;
       return Buffer.concat([prior, Buffer.from(chunk)]).subarray(-32 * 1024);
     };
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout = capture(stdout, chunk); });
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = capture(stderr, chunk); });
+    // A failed log write must not crash the coordinator mid-command; the bounded capture remains.
+    const record = options.logFd === undefined ? undefined : (chunk: string): void => {
+      try { writeSync(options.logFd as number, chunk); } catch { /* reported by the caller from its result */ }
+    };
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout = capture(stdout, chunk); record?.(chunk); });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = capture(stderr, chunk); record?.(chunk); });
     let deadline: NodeJS.Timeout | undefined, escalation: NodeJS.Timeout | undefined;
     let closed = false, timedOut = false, cleanupFinished = false, settled = false;
     let exitCode = 1;
@@ -3023,6 +3033,17 @@ export class CoordinatorRunLoop {
     });
   }
 
+  /**
+   * Owner post-completion hooks (#279). `run()` passes its signal and waits for
+   * another live runner; a single tick leaves running hooks to their owner.
+   */
+  private async servicePostComplete(start: StartState, wait?: { signal: AbortSignal | undefined }): Promise<CursorsState> {
+    return runPostCompleteHooks({
+      paths: this.paths, start, runner: this.processRunner, now: this.now, log: this.log,
+      ...(wait === undefined ? {} : { wait: { sleep: this.sleep, pollMs: start.pollIntervalMs, signal: wait.signal } })
+    });
+  }
+
   private async publishAcceptedFinalization(start: StartState, cursors: CursorsState): Promise<CursorsState> {
     if (cursors.publication.status !== "pending" && cursors.publication.status !== "failed") return cursors;
     const { finalSha, branch } = cursors.publication;
@@ -3336,7 +3357,8 @@ export class CoordinatorRunLoop {
         await this.sendOwnerReminder(start, request);
       }
       let cursors = readCursorsState(this.paths);
-        if (cursors.abandoned || cursors.completed) return cursors;
+      if (cursors.abandoned) return cursors;
+      if (cursors.completed) return options.observeOnly ? cursors : await this.servicePostComplete(start);
       this.logPhase(start, cursors, undefined, false);
       for (const agent of start.agents) {
         if (cursors.activeRoster.includes(agent.id)) {
@@ -3586,6 +3608,8 @@ export class CoordinatorRunLoop {
         }
         if (decisions.every((decision) => decision.type === "owner-action-required")) break;
       }
+      // Outside the publication handler: a hook failure is owner history, never a workflow outcome.
+      if (cursors.completed) return await this.servicePostComplete(start);
       const waiting = cursors.activeRoster
         .map((agent) => {
           const cursor = cursors.agents[agent];
@@ -3613,6 +3637,8 @@ export class CoordinatorRunLoop {
     let cursors = readCursorsState(this.paths);
     const finished = (state: CursorsState): boolean => state.completed || state.abandoned;
     if (finished(cursors)) {
+      // A completed-state restart services pending hooks before any terminal or agent effect.
+      if (cursors.completed) cursors = await this.servicePostComplete(start, { signal });
       this.log(renderIssueReport(start, cursors, readAgentLifecycle(this.paths)).trimEnd());
       return;
     }
@@ -3647,6 +3673,8 @@ export class CoordinatorRunLoop {
       }
       if (stopped()) return;
       if (finished(cursors)) {
+        // Teardown follows return, so wait out another live runner's hooks first.
+        if (cursors.completed) cursors = await this.servicePostComplete(start, { signal });
         this.log(renderIssueReport(start, cursors, readAgentLifecycle(this.paths)).trimEnd());
         return;
       }

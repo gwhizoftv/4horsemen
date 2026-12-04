@@ -27,7 +27,7 @@ import {
   type GitHubAccess,
   type GitHubProfile
 } from "./githubAuth.js";
-import { cloneGitHubWiringProblem } from "./setupWorkspace.js";
+import { cloneGitHubWiringProblem, resolveProductCheckout } from "./setupWorkspace.js";
 import { sha256 } from "./hash.js";
 import { assertRequiredArtifact, renderHookScope, resolveHookBinding, resolveWorkspaceConfig, runVerifyPhase, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { inspectOutgoingChanges, inspectStagedChanges } from "./changeClassification.js";
@@ -1194,6 +1194,16 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     if (roster.length === 0) throw new Error(`Profile ${profile} requires at least one configured agent.`);
     await assertNoManualSession(resolution.runtimeRoot, manualCleanup(config, configPath));
     for (const agent of roster) resolveAgentLauncher(agent);
+    // Post-completion hooks run in the owner's product checkout, frozen with
+    // the hooks themselves. Resolve it before any effect, and only when needed.
+    const postComplete = config.postComplete ?? [];
+    const productRoot = postComplete.length === 0 ? null : resolveProductCheckout(config, configPath, io.cwd);
+    if (postComplete.length > 0 && productRoot === null) {
+      throw new Error(
+        `postComplete hooks are declared in ${configPath}, but no product checkout is recorded or identifiable. ` +
+          "Re-run coord install to record it, or start coord from a clone of the configured origin that is not an agent clone."
+      );
+    }
     const coordRoot = resolveSafeCoordRoot({
       coordRoot: resolution.runtimeRoot,
       agentRoots: agents.map((agent) => agent.root),
@@ -1305,7 +1315,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         workflowCriticalPrefixes: config.workflowCriticalPrefixes,
         workflowCriticalFiles: config.workflowCriticalFiles,
         pollIntervalMs: config.pollIntervalMs,
-        contextPaths: config.contextPaths
+        contextPaths: config.contextPaths,
+        ...(productRoot === null ? {} : { project: config.project, productRoot, postComplete })
       });
       initializeAgentLifecycle(paths, roster.map((agent) => agent.id));
       // Start the CLIs only after their owner runtime exists. SessionStart

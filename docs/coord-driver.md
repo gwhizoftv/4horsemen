@@ -104,6 +104,9 @@ Start from `config.example.json`:
   mid-run without invalidating every published artifact.
 - `checks[]`: explicit argv arrays executed in a clean worktree at the final
   pin; no shell is invoked
+- `postComplete[]`: optional owner commands run in order after the issue
+  completes (see [Post-completion hooks](#post-completion-hooks)); frozen into
+  `start.json` at `coord start` and never shown to an agent
 - `pollIntervalMs`: bounded completion-file polling interval
 
 Any `{worktree}` token in one check argument is replaced with the verification
@@ -1024,3 +1027,52 @@ legacy `owner-only`) leaves that PR as a draft for the owner to merge.
 `coord-merged` marks it ready and merges it. Publication failures never discard
 accepted finalization. `coord status` and a completed `coord N` print the
 chosen agent, final pin, published branch, evidence branch/tip, and PR URL.
+
+### Post-completion hooks
+
+Hooks run only when the issue is completed, not abandoned, and its publication
+succeeded with a final pin: after the draft PR opens under
+`coord-open-unmerged` and legacy `owner-only`, and after the merge under
+`coord-merged`. A failed or pending publication and an abandoned issue run
+none, and so does an issue whose `start.json` predates the feature. They run
+on the tick that completes the issue, whether that is `coord run` or an owner
+command such as `coord drop` or `coord answer`. A later `coord N` on the
+completed issue services any that are still pending before it does anything
+else.
+
+They run in declared order from the frozen product checkout. Each inherits the
+owner's environment, with these values set (an absent value is an empty string,
+and a stale inherited value is overwritten):
+
+| Variable | Value |
+| --- | --- |
+| `COORD_ISSUE` | issue number |
+| `COORD_PROJECT` | frozen project name |
+| `COORD_RUNTIME_ROOT` | the coordinator runtime root |
+| `COORD_ISSUE_DIR` | `<runtime>/issue-<n>` |
+| `COORD_PRODUCT_ROOT` | frozen product checkout |
+| `COORD_MIRROR_PATH` | `<runtime>/mirror.git` |
+| `COORD_FINAL_SHA` | published final pin |
+| `COORD_CONSENSUS_SHA` | derived consensus pin; empty for solo and reviewed runs |
+| `COORD_PR_URL` | published PR URL |
+| `COORD_FINAL_BRANCH` | pushed final branch |
+| `COORD_OUTCOME` | `completed` |
+
+Both output streams go, complete, to a private log at
+`issue-<n>/post-complete/<position>.log`. A nonzero exit, a timeout, a launch
+error or a log that cannot be created marks that hook failed. The owner
+terminal names the hook, the reason and the log, and the next hook still runs.
+A failure never changes `publication`, `completed`, ballots or any agent
+cursor, never issues an action, and is never shown to an agent.
+
+Each hook's state (`pending`, `running`, `succeeded`, `failed`, with exit code,
+log path and reason) is in `cursors.json` under `postComplete`, and every
+transition is a `post-complete-hook` journal event. Succeeded and failed hooks
+are never run again for the same final pin. A hook is claimed `running` before
+it is spawned, by the one coordinator holding the issue's hook lock; a second
+`coord N` waits for that coordinator, and a single owner command leaves the
+hooks to it. A `running` hook whose coordinator died is never relaunched: its
+journaled outcome is adopted if one was written, and otherwise it is recorded
+as failed with an unknown exit. Inspect its log and reconcile any external
+effect before running it again by hand. Hooks should be safe to repeat where
+possible.

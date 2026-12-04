@@ -269,6 +269,41 @@ export const checkAmendmentSchema = z.object({
 }).strict();
 export type CheckAmendment = z.infer<typeof checkAmendmentSchema>;
 
+/** Node's timers overflow above a signed 32-bit millisecond count. */
+export const POST_COMPLETE_MAX_TIMEOUT_MS = 2_147_483_647;
+export const POST_COMPLETE_DEFAULT_TIMEOUT_MS = 600_000;
+
+/**
+ * An owner command run after an issue completes (#279). Declared only by the
+ * owner's config or `--declare`; it is deliberately not part of an agent's
+ * check proposal. Argument vectors are spawned literally, never through a shell.
+ */
+export const postCompleteCommandSchema = z
+  .object({
+    name: checkCommandSchema.shape.name.refine((name) => name.trim() !== "", "hook name must not be blank"),
+    argv: checkCommandSchema.shape.argv,
+    timeoutMs: z.number().int().positive().max(POST_COMPLETE_MAX_TIMEOUT_MS).optional()
+  })
+  .strict();
+export type PostCompleteCommand = z.infer<typeof postCompleteCommandSchema>;
+
+/**
+ * One row per frozen declaration index. A running row is a claim made before
+ * the child was spawned; it is never relaunched automatically.
+ */
+export const postCompleteHookStateSchema = z
+  .object({
+    name: z.string().min(1),
+    status: z.enum(["pending", "running", "succeeded", "failed"]),
+    exitCode: z.number().int().nullable(),
+    logPath: z.string().min(1).nullable(),
+    error: z.string().min(1).nullable(),
+    startedAt: timestampSchema.nullable(),
+    finishedAt: timestampSchema.nullable()
+  })
+  .strict();
+export type PostCompleteHookState = z.infer<typeof postCompleteHookStateSchema>;
+
 export const coordinatorConfigSchema = z
   .object({
     project: z.string().min(1),
@@ -297,6 +332,8 @@ export const coordinatorConfigSchema = z
       .default([]),
     checks: z.array(checkCommandSchema),
     adoptedChecks: z.array(adoptedCheckSchema).optional(),
+    /** Owner commands run in order after the issue completes; never agent-visible. */
+    postComplete: z.array(postCompleteCommandSchema).optional(),
     pollIntervalMs: z.number().int().min(100).max(60_000).default(1_000),
     toolchain: z.string().min(1).optional(),
     verify: verifyConfigSchema.optional(),
@@ -395,6 +432,8 @@ export const workspaceDeclarationSchema = z
     workflowCriticalPrefixes: z.array(pathTokenSchema).optional(),
     workflowCriticalFiles: z.array(pathTokenSchema).optional(),
     checks: z.array(checkCommandSchema).optional(),
+    /** Replaces the saved list when present; an empty list clears it. */
+    postComplete: z.array(postCompleteCommandSchema).optional(),
     branch: z
       .string()
       .refine((value) => value.includes("{issue}") && value.includes("{agent}"))
@@ -486,6 +525,13 @@ export const startStateSchema = z
      * strict schema; see `StartStateInput` for the construction boundary.
      */
     contextPaths: z.array(z.string().min(1)).default([]),
+    /**
+     * Post-completion hooks frozen at start with the values they are given.
+     * Optional: an older start.json has none and runs none.
+     */
+    project: z.string().min(1).optional(),
+    productRoot: z.string().min(1).optional(),
+    postComplete: z.array(postCompleteCommandSchema).optional(),
     createdAt: timestampSchema
   })
   .strict()
@@ -881,6 +927,8 @@ export const cursorsStateSchema = z
     accepted: z.array(acceptedSubmissionSchema),
     acceptedResponses: z.array(acceptedResponseSchema),
     ballotBatches: z.array(ballotBatchSchema),
+    /** Owner hook execution for the published final pin; absent until hooks run. */
+    postComplete: z.object({ finalSha: gitShaSchema, hooks: z.array(postCompleteHookStateSchema) }).strict().optional(),
     updatedAt: timestampSchema
   })
   .strict();
@@ -930,7 +978,8 @@ const journalEventTypeSchema = z.enum([
   "ballot-batch-invalidated",
   "clone-readiness-refused",
   "amendment-requested",
-  "amendment-decided"
+  "amendment-decided",
+  "post-complete-hook"
 ]);
 
 export const journalEventSchema = z

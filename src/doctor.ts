@@ -3,9 +3,9 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { git, localConfigGet, worktreeRoot } from "./gitExec.js";
 import { canonicalSourceDigest, inspectCloneHooks, readHookManifest } from "./hookSync.js";
-import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, resolveHookBinding, unresolvableCommands, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
+import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, resolveHookBinding, resolves, unresolvableCommands, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
-import { GIT_WRAPPER_RELATIVE_PATH, hasTerminalDeliveryAdapter, productName } from "./setupWorkspace.js";
+import { GIT_WRAPPER_RELATIVE_PATH, hasTerminalDeliveryAdapter, productName, resolveProductCheckout } from "./setupWorkspace.js";
 import { readConfig, type CoordinatorConfig, type StartState } from "./state.js";
 import { resolveWorkspaceLocation } from "./workspace.js";
 import { inspectAgentLifecycleHooks } from "./agentHookSync.js";
@@ -477,6 +477,27 @@ const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: s
   return findings;
 };
 
+/**
+ * Post-completion hooks are owner commands, checked once per workspace where
+ * they will run: the product checkout, on the owner's PATH. Agent commit and
+ * startup diagnostics keep to their own commands.
+ */
+const checkPostComplete = (config: CoordinatorConfig, configPath: string, invocation: string): DoctorFinding[] => {
+  const hooks = config.postComplete ?? [];
+  if (hooks.length === 0) return [];
+  const productRoot = resolveProductCheckout(config, configPath, invocation);
+  if (productRoot === null) {
+    return [finding("startCompatibility", configPath,
+      "postComplete hooks are declared, but no product checkout is recorded or identifiable, so coord start would refuse to freeze them.",
+      "Re-run coord install to record the product checkout, or run coord from a clone of the configured origin.")];
+  }
+  const missing = [...new Set(hooks.map((hook) => hook.argv[0] as string))]
+    .filter((executable) => !resolves(executable, productRoot, process.env)).sort();
+  return missing.map((executable) => finding("toolchain", executable,
+    `Post-completion hook command '${executable}' does not resolve from ${productRoot} on the owner's PATH, so that hook would fail after the issue completes.`,
+    `Install ${executable}, or change postComplete in ${configPath}.`));
+};
+
 export type DoctorOptions = {
   coordRoot: string;
   /** Owner home for Claude's user settings layer; tests pass their own. */
@@ -543,7 +564,8 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
       config, configPath, agent, installDigest, home: options.home === undefined ? homedir() : options.home
     })),
     ...checkStartCompatibility(config, configPath),
-    ...declarations
+    ...declarations,
+    ...checkPostComplete(config, configPath, options.productRoot === undefined ? process.cwd() : resolve(options.productRoot))
   ];
 
   const exitCode = findings.length === 0 ? 0 : Math.min(...findings.map((item) => item.code));

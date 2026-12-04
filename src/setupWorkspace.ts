@@ -234,6 +234,8 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     contextPaths: declared.contextPaths ?? [],
     checks,
     ...(input.saved?.adoptedChecks === undefined ? {} : { adoptedChecks: input.saved.adoptedChecks }),
+    // A declaration replaces the saved list (empty clears it); omission keeps it.
+    ...(declared.postComplete === undefined ? {} : { postComplete: declared.postComplete }),
     pollIntervalMs: declared.pollIntervalMs ?? 1_000,
     ...(toolchain === undefined ? {} : { toolchain }),
     ...(verify === undefined ? {} : { verify }),
@@ -297,6 +299,23 @@ const sameRemote = (left: string, right: string): boolean => {
   const strip = (value: string): string =>
     value.replace(/^https:\/\/[^/@:]+@/, "https://").replace(/\.git$/, "").replace(/\/+$/, "");
   return strip(left) === strip(right) || strip(resolve(left)) === strip(resolve(right));
+};
+
+/**
+ * The owner's product checkout, where post-completion hooks run (#279). An
+ * installed workspace records it; an unstamped config falls back to the
+ * worktree the owner invoked coord from, if that is a clone of the configured
+ * origin and not one of the agents' clones. Null when neither identifies it.
+ */
+export const resolveProductCheckout = (config: CoordinatorConfig, configPath: string, cwd: string): string | null => {
+  if (config.coordination?.productRoot !== undefined) return resolve(config.coordination.productRoot);
+  const root = worktreeRoot(cwd);
+  if (root === null) return null;
+  // Git reports the real path; compare clones the same way (macOS /var → /private/var).
+  const real = (path: string): string => { try { return realpathSync(path); } catch { return resolve(path); } };
+  if (config.agents.some((agent) => real(resolve(dirname(configPath), agent.root)) === real(root))) return null;
+  const remote = localConfigGet(root, "remote.origin.url");
+  return remote !== null && sameRemote(remote, config.origin) ? resolve(root) : null;
 };
 
 /**

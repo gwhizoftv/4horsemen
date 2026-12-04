@@ -1,4 +1,4 @@
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { writeCloneAgentsProtocol } from "../src/agentsProtocol.js";
@@ -247,6 +247,25 @@ describe("coord doctor", () => {
     const findings = report(fixture).findings;
     expect(findings.map((item) => item.code)).toContain(DOCTOR_CODES.toolchain);
     expect(findings.find((item) => item.class === "toolchain")?.subject).toBe("definitely-not-a-real-binary-xyz");
+  });
+
+  it("checks post-completion hook executables once, from the owner checkout, without running them", () => {
+    const { fixture, configPath } = installed();
+    const marker = join(fixture.workspaceRoot, "hook-ran");
+    mkdirSync(join(fixture.productRoot, "owner-scripts"));
+    writeFileSync(join(fixture.productRoot, "owner-scripts", "grade.sh"), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
+    editConfig(configPath, (config) => {
+      config.postComplete = [
+        { name: "grade", argv: ["./owner-scripts/grade.sh"] },
+        { name: "notify", argv: ["definitely-not-a-post-complete-binary"] },
+        { name: "notify-again", argv: ["definitely-not-a-post-complete-binary"] }
+      ];
+    });
+    const findings = report(fixture).findings.filter((item) => item.class === "toolchain");
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ code: DOCTOR_CODES.toolchain, subject: "definitely-not-a-post-complete-binary" });
+    expect(findings[0]?.message).toContain("after the issue completes");
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("accepts intentional empty local checks but reports truly undeclared verify", () => {

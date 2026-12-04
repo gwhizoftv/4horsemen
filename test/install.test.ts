@@ -1,11 +1,12 @@
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { findAgentLanguageViolations } from "../src/agentLanguage.js";
 import { syncAgentTrust } from "../src/agentTrust.js";
-import { assertInstallDeletionAllowed, install, uninstall } from "../src/install.js";
+import { assertInstallDeletionAllowed, install, readDeclaration, uninstall } from "../src/install.js";
 import { readConfig } from "../src/state.js";
 import { cloneGitHubWiringProblem } from "../src/setupWorkspace.js";
 import { nestedConfigPath } from "../src/workspace.js";
@@ -1528,6 +1529,35 @@ describe("generated agent launchers", () => {
     // The user-global status line lands in the fixture, never the owner's home.
     expect(existsSync(join(fixture.workspaceRoot, "home", ".gemini", "antigravity-cli", "settings.json"))).toBe(true);
   });
+});
+
+it("declares ordered post-completion hooks, keeps them on reinstall, and clears them explicitly", () => {
+  const fixture = product("plain");
+  const hooks = [{ name: "grade", argv: ["/path/to/grade.sh", "$HOME"], timeoutMs: 600000 }, { name: "notify", argv: ["notify"] }];
+  const io = silence();
+  const first = installOnce(fixture, { log: io.log,
+    declarePath: writeDeclaration(fixture.workspaceRoot, { checks: declaredChecks, verify: passingVerify, postComplete: hooks }, "hooks") });
+  expect(readConfig(first.configPath).postComplete).toEqual(hooks);
+  expect(io.lines.join("")).toContain('post-completion hooks (declared): grade ["/path/to/grade.sh","$HOME"]; notify ["notify"]');
+  installOnce(fixture, { declarePath: undefined });
+  expect(readConfig(first.configPath).postComplete).toEqual(hooks);
+  installOnce(fixture, { declarePath: writeDeclaration(fixture.workspaceRoot, { checks: declaredChecks, verify: passingVerify, postComplete: [] }, "clear") });
+  expect(readConfig(first.configPath).postComplete).toEqual([]);
+});
+
+it.each([
+  ["empty argv", { name: "grade", argv: [] }],
+  ["blank executable", { name: "grade", argv: [" "] }],
+  ["blank name", { name: " ", argv: ["grade"] }],
+  ["shell string", { name: "grade", argv: "grade.sh && notify" }],
+  ["zero timeout", { name: "grade", argv: ["grade"], timeoutMs: 0 }],
+  ["overflowing timeout", { name: "grade", argv: ["grade"], timeoutMs: 2 ** 31 }],
+  ["check-only field", { name: "grade", argv: ["grade"], cache: { reuse: "never" } }]
+])("refuses a post-completion hook with %s", (_label, hook) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "coord-declare-")));
+  try {
+    expect(() => readDeclaration(writeDeclaration(dir, { postComplete: [hook] }))).toThrow(/Invalid --declare/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 it("preserves chosen timing on reinstall and refuses malformed saved settings", () => {

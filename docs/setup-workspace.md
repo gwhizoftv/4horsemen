@@ -750,10 +750,16 @@ three tiers that are easy to conflate:
 | 1 | coordination's own | the coordination repo | blocks coordination development |
 | 2 | product-declared `verify` | the agent's clone, via its hooks | blocks that agent's commit or push |
 | 3 | product-declared `checks` | a throwaway worktree at the exact approved commit | blocks pull-request creation |
+| — | owner-declared `postComplete` | the owner's product checkout, after the issue completes | recorded for the owner; changes nothing |
 
 Tiers 2 and 3 run the product's own suite and answer different questions. Tier 2
 is fast feedback in a dirty worktree; tier 3 is hermetic and is what gates
 publication. The journal records which tier failed.
+
+`postComplete` is not a gate. Use it for work that must happen after every agent
+turn is over and must never feed back to an agent: a hidden grader, an audit, an
+analytics export, a notification. See
+[Post-completion hooks](#post-completion-hooks).
 
 ### Product languages
 
@@ -905,6 +911,35 @@ paths are placeholders to replace, not shell variables or real install stamps.
   noninteractive run without a recognized command announces that decision.
 - `coord doctor` fails when a declared `argv[0]` is not on PATH, at install time
   rather than at an agent's first commit.
+
+### Post-completion hooks
+
+```jsonc
+"postComplete": [
+  { "name": "grade-and-audit", "argv": ["/path/to/post-issue.sh"], "timeoutMs": 600000 },
+  { "name": "notify", "argv": ["notify-owner", "--quiet"] }
+]
+```
+
+- Declare it in the workspace config or in a `--declare` file. A declared list
+  replaces the saved one, an empty list clears it, and a reinstall without one
+  keeps it. Agents cannot propose or change it.
+- Each entry is an argument vector, spawned without a shell: `$HOME` or `&&` in
+  an argument is passed literally. `timeoutMs` is optional (default 600000, ten
+  minutes; at most 2147483647). A timed-out hook's process group is terminated.
+- `coord start` freezes the list, the project name and the product checkout into
+  the issue, so a later config edit affects only later issues. An installed
+  workspace uses its recorded product checkout. An unstamped config uses the
+  checkout `coord start` was run from when it is a clone of the configured
+  origin and not an agent clone; otherwise start refuses before creating the
+  issue, and says so.
+- Hooks run from that product checkout, on the owner's PATH. A relative
+  `argv[0]` such as `./scripts/post-issue.sh` is resolved there. Your checkout
+  may be on another revision than the published one: read the published pin
+  from `$COORD_FINAL_SHA` (it exists in the mirror at `$COORD_MIRROR_PATH`), and
+  keep a hidden grader's scripts outside the product checkout.
+- `coord doctor` resolves each `argv[0]` once, from that checkout, without
+  running it.
 
 `coord install` proposes a `verify` / `checks` / critical-path set from the
 product's obvious ecosystem (cargo, go, pnpm/npm/yarn, make, Python, or Flutter) and writes it into

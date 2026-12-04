@@ -2,7 +2,7 @@ import { resolveHookBinding } from "../src/hookPolicy.js";
 import { activateCheckAdditions, recordCheckAddition, persistCheckAdditions } from "../src/checkAmendments.js";
 import { coordinatorConfigSchema } from "../src/state.js";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -2527,21 +2527,43 @@ it("freezes local hooks for a running issue when saved settings change", async (
   const config = JSON.parse(readFileSync(f.configPath, "utf8"));
   for (const agent of config.agents) agent.root = join(f.root, agent.root);
   config.verify = { precommit: [{ name: "old", argv: ["true"] }], prepush: [] };
+  config.postComplete = [{ name: "grade", argv: ["/bin/echo", "$HOME"], timeoutMs: 1000 }, { name: "notify", argv: ["true"] }];
   writeFileSync(configPath, JSON.stringify(config));
+  // An unstamped config freezes the owner's invocation checkout of the origin, never an agent clone.
+  const product = join(f.root, "product");
+  fixtureGit(f.root, "init", "-q", product);
+  fixtureGit(product, "remote", "add", "origin", config.origin);
+  const io = { stdout: () => undefined, cwd: join(product, ".") };
+  let refused = "";
   expect(await runCli(["start", "1", "--profile", "solo", "--config", configPath, "--coord-runtime", f.runtime], {
-    makeRunLoop: fakeLoop, processRunner: successfulStartGit, io: { stdout: () => undefined }
+    makeRunLoop: fakeLoop, processRunner: successfulStartGit,
+    io: { stdout: () => undefined, stderr: (message) => { refused += message; }, cwd: f.root }
+  })).toBe(2);
+  expect(refused).toMatch(/postComplete hooks are declared.*no product checkout/);
+  expect(existsSync(issueRuntimePaths(f.runtime, 1).issueRoot)).toBe(false);
+  expect(await runCli(["start", "1", "--profile", "solo", "--config", configPath, "--coord-runtime", f.runtime], {
+    makeRunLoop: fakeLoop, processRunner: successfulStartGit, io
   })).toBe(0);
   const clone = join(f.root, "clone-codex");
   fixtureGit(clone, "init", "-q", "--initial-branch=issue-1/codex");
   fixtureGit(clone, "config", "consensus.agentId", "codex");
   const frozen = readStartState(issueRuntimePaths(f.runtime, 1));
   expect(frozen.verify).toEqual(config.verify);
+  expect(frozen).toMatchObject({ project: "fixture", productRoot: realpathSync(product), postComplete: config.postComplete });
   config.verify = { precommit: [{ name: "new", argv: ["false"] }], prepush: [] };
+  config.postComplete = [{ name: "notify", argv: ["false"] }];
   writeFileSync(configPath, JSON.stringify(config));
+  expect(readStartState(issueRuntimePaths(f.runtime, 1)).postComplete).toEqual(frozen.postComplete);
   expect(resolveHookBinding({ clone, configPath, phase: "precommit" })).toMatchObject({ bound: true, kind: "frozen", commands: frozen.verify });
   rmSync(join(clone, ".git"), { recursive: true, force: true });
   expect(await runCli(["start", "2", "--profile", "solo", "--config", configPath, "--coord-runtime", f.runtime], {
-    makeRunLoop: fakeLoop, processRunner: successfulStartGit, io: { stdout: () => undefined }
+    makeRunLoop: fakeLoop, processRunner: successfulStartGit, io
   })).toBe(0);
   expect(readStartState(issueRuntimePaths(f.runtime, 2)).verify).toEqual(config.verify);
+  expect(readStartState(issueRuntimePaths(f.runtime, 2)).postComplete).toEqual(config.postComplete);
+  // A start.json from before #279 has none of these fields and stays readable and inert.
+  const legacy = JSON.parse(readFileSync(issueRuntimePaths(f.runtime, 2).start, "utf8")) as Record<string, unknown>;
+  delete legacy.project; delete legacy.productRoot; delete legacy.postComplete;
+  writeFileSync(issueRuntimePaths(f.runtime, 2).start, JSON.stringify(legacy));
+  expect(readStartState(issueRuntimePaths(f.runtime, 2)).postComplete).toBeUndefined();
 });
