@@ -1,0 +1,26 @@
+{
+  "protocolVersion": 1,
+  "issue": 279,
+  "issueSessionId": "issue-279:fdfc20eff841d7db864bab5d5569141c4eea67ff",
+  "agent": "codex",
+  "inputSetHash": "4f9ed74742071ec68e6c7947b3a15caa0dc3a39b948221e2a806df4a29d3da9d",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "bc1041d20d0e840418e0877e05c38dbb6178f0c9",
+  "scopeHash": "b6997ef0f77799011bf133585a195554ba6542343c79f0618b00cd1413fb9a94",
+  "approvedPaths": [
+    "docs/coord-driver.md",
+    "docs/setup-workspace.md",
+    "src/cli.ts",
+    "src/doctor.ts",
+    "src/hookPolicy.ts",
+    "src/install.ts",
+    "src/postComplete.ts",
+    "src/runLoop.ts",
+    "src/setupWorkspace.ts",
+    "src/state.ts",
+    "test/cli.test.ts",
+    "test/doctor.test.ts",
+    "test/install.test.ts",
+    "test/runLoop.test.ts"
+  ]
+}
