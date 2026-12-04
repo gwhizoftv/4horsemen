@@ -1,0 +1,14 @@
+{
+  "actionId": "ed12e0c6-5805-446c-8540-1e6f68e525e7",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "d09608ab6e886d815826fac4d4de6b647ed990144f8eee692fb10473f973970d",
+  "issue": 280,
+  "issueSessionId": "issue-280:b8b02affc9b3f2ca12d7a72620d3b73e91a38c42",
+  "protocolVersion": 2,
+  "rationale": "Claude's revision 6808f802c61dbae41a289dbac558a119ebd24a74 cleanly satisfies all Issue 280 acceptance criteria across the four approved files, resolves the $HOME/$lib/$(pwd) prose extraction leak, restores the original protocol test assertions, and preserves balanced-delimiter, traversal, .git, and glob rejections.",
+  "responseSha256": "467cd5a2348ce38194e694d8acf47a5430f71956b0a9ee3be868ae91073d2a9a",
+  "revisionCommitSha": "6808f802c61dbae41a289dbac558a119ebd24a74",
+  "round": 1
+}

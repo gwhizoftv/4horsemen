@@ -1,0 +1,14 @@
+{
+  "actionId": "723eace1-d385-4132-be94-039c40cb2a7b",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "d09608ab6e886d815826fac4d4de6b647ed990144f8eee692fb10473f973970d",
+  "issue": 280,
+  "issueSessionId": "issue-280:b8b02affc9b3f2ca12d7a72620d3b73e91a38c42",
+  "protocolVersion": 2,
+  "rationale": "Revision 6808f802 keeps every planned behaviour of 8603708c, adds the shell/alias prose guard both peer comparisons requested ($HOME/..., $lib/..., $(pwd)/... no longer become plan scope while app/routes/$id.tsx still does), restores the blank-reason and duplicate-path assertions to their original protocol test, stays within the four approved files, and passed the pre-commit check:fast hook (lint, typecheck, 926 fast and 295 system tests).",
+  "responseSha256": "d88b7f6e4fb4ebc084b77a6559fb2b27763fa9a2722a735a22e14382475c90e2",
+  "revisionCommitSha": "6808f802c61dbae41a289dbac558a119ebd24a74",
+  "round": 1
+}

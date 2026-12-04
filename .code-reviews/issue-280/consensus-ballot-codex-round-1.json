@@ -1,0 +1,14 @@
+{
+  "actionId": "2476e622-df99-4883-ba94-cd6bf6820444",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "d09608ab6e886d815826fac4d4de6b647ed990144f8eee692fb10473f973970d",
+  "issue": 280,
+  "issueSessionId": "issue-280:b8b02affc9b3f2ca12d7a72620d3b73e91a38c42",
+  "protocolVersion": 2,
+  "rationale": "The bound revision accepts the reported dynamic, grouped and catch-all routes in plans and amendments, filters the cited prose examples, and allows an exact amendment for a literal route whose first directory begins with a dollar sign.",
+  "responseSha256": "8b9efc67385a91d18180574fdbbef4cf50c98444816f7fa40620f32f62768a6f",
+  "revisionCommitSha": "6808f802c61dbae41a289dbac558a119ebd24a74",
+  "round": 1
+}
