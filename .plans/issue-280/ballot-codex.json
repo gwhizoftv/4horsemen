@@ -1,0 +1,46 @@
+{
+  "actionId": "6f24fd7f-d381-4644-9657-909ea010cbd6",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "antigravity",
+  "inputSetHash": "7a2a5384f48bb8afa7c545134d0fcb398966b56ee216d4f8f0381633d455665e",
+  "issue": 280,
+  "issueSessionId": "issue-280:b8b02affc9b3f2ca12d7a72620d3b73e91a38c42",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d11b63615738fcb67ce27ee7cb418aff66f8621d",
+      "path": ".plans/issue-280/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "c961e45301c2e953a22c1b03f2904d82981a0f16",
+      "path": ".plans/issue-280/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d22757aabd64f935d9749ded14beaa986f685abd",
+      "path": ".plans/issue-280/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Antigravity keeps the approved scope to four files and rejects dotted code expressions and empty calls while supporting framework routes in both validators, though the implementation should preserve case-sensitive coordination-root names and exclude shell-variable examples from plan extraction.",
+  "responseSha256": "f6a9ad0878501fd150682ea8cbd43e651d2e4e406a6295dc348710f757813916",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c56267fe367228fa75a4f5f41f3d00f0b3d3a6f7",
+      "path": ".plans/issue-280/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "823fc0586f7bba082e6dc732ac1dc5884c2d5eff",
+      "path": ".plans/issue-280/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "dcd1e9ab544de63cbec01bb4ef87b903cdb66ef7",
+      "path": ".plans/issue-280/review.md"
+    }
+  ]
+}

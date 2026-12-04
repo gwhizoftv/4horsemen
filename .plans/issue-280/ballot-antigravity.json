@@ -1,0 +1,46 @@
+{
+  "actionId": "c117aff4-d3e9-4f53-9063-21f6db53feb8",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "antigravity",
+  "inputSetHash": "7a2a5384f48bb8afa7c545134d0fcb398966b56ee216d4f8f0381633d455665e",
+  "issue": 280,
+  "issueSessionId": "issue-280:b8b02affc9b3f2ca12d7a72620d3b73e91a38c42",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d11b63615738fcb67ce27ee7cb418aff66f8621d",
+      "path": ".plans/issue-280/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "c961e45301c2e953a22c1b03f2904d82981a0f16",
+      "path": ".plans/issue-280/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d22757aabd64f935d9749ded14beaa986f685abd",
+      "path": ".plans/issue-280/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Antigravity's plan extracts the exact four target files cleanly, shares a single balanced non-empty delimiter validator across protocol and evidence, rejects dot/.git/coordination segments in both entry points, and guards all single-segment tokens against prose leaks without Codex's unbalanced-delimiter and single-segment $ gaps or Claude's 11-path scope pollution.",
+  "responseSha256": "2d930abe4e33612a4fcbb09a2ef9c5167c94f35926f6e0dcffdae4dd8ecdc7bd",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c56267fe367228fa75a4f5f41f3d00f0b3d3a6f7",
+      "path": ".plans/issue-280/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "823fc0586f7bba082e6dc732ac1dc5884c2d5eff",
+      "path": ".plans/issue-280/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "dcd1e9ab544de63cbec01bb4ef87b903cdb66ef7",
+      "path": ".plans/issue-280/review.md"
+    }
+  ]
+}
