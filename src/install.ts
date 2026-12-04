@@ -272,7 +272,7 @@ const logProjectPolicy = (
   options: EffectOptions
 ): void => {
   const source = (field: keyof WorkspaceDeclaration): string => declared?.[field] === undefined ? "inferred" : "declared";
-  const commands = (checks: CoordinatorConfig["checks"] | undefined): string => checks === undefined
+  const commands = (checks: readonly { name: string; argv: readonly string[] }[] | undefined): string => checks === undefined
     ? "not configured"
     : checks.length === 0 ? "none" : checks.map((check) => `${check.name} ${JSON.stringify(check.argv)}`).join("; ");
   const lines = [
@@ -295,6 +295,9 @@ const logProjectPolicy = (
       `    coordinated precommit (declared): ${commands(config.verification.coordinated?.precommit)}`,
       `    coordinated prepush (declared): ${commands(config.verification.coordinated?.prepush)}`,
       `    candidate checks (declared): ${commands(config.verification.candidate?.checks)}`);
+  }
+  if (config.postComplete !== undefined) {
+    lines.push(`  postComplete (${declared?.postComplete === undefined ? "saved" : "declared"}): ${commands(config.postComplete)}`);
   }
   lines.push("  These commands are recorded, not run during installation; product dependencies are not installed.",
     "  Make tools and dependencies available to agent clones and fresh finalization worktrees.",

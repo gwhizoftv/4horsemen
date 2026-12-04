@@ -6,7 +6,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { findAgentLanguageViolations } from "../src/agentLanguage.js";
 import { syncAgentTrust } from "../src/agentTrust.js";
 import { assertInstallDeletionAllowed, install, uninstall } from "../src/install.js";
-import { readConfig } from "../src/state.js";
+import {
+  coordinatorConfigSchema,
+  POST_COMPLETE_MAX_TIMEOUT_MS,
+  readConfig,
+  workspaceDeclarationSchema
+} from "../src/state.js";
 import { cloneGitHubWiringProblem } from "../src/setupWorkspace.js";
 import { nestedConfigPath } from "../src/workspace.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
@@ -1545,4 +1550,100 @@ it("preserves chosen timing on reinstall and refuses malformed saved settings", 
   expect(readConfig(first.configPath).checks).toEqual(settings.checks);
   writeFileSync(first.configPath, "{");
   expect(() => installOnce(fixture, { declarePath: undefined })).toThrow();
+});
+
+describe("postComplete declarations", () => {
+  it("validates argv-only postComplete entries and rejects malformed or check-only fields", () => {
+    const valid = [
+      { name: "grade-and-audit", argv: ["/path/to/post-issue.sh", "--flag", "a b"], timeoutMs: 600_000 },
+      { name: "notify", argv: ["true"] }
+    ];
+    expect(workspaceDeclarationSchema.parse({ postComplete: valid }).postComplete).toEqual(valid);
+    expect(workspaceDeclarationSchema.parse({ postComplete: [] }).postComplete).toEqual([]);
+
+    const invalidCases = [
+      [{ name: "", argv: ["true"] }],
+      [{ name: "   ", argv: ["true"] }],
+      [{ name: "empty-argv", argv: [] }],
+      [{ name: "blank-exec", argv: ["   "] }],
+      [{ name: "bad-timeout-zero", argv: ["true"], timeoutMs: 0 }],
+      [{ name: "bad-timeout-negative", argv: ["true"], timeoutMs: -1 }],
+      [{ name: "bad-timeout-float", argv: ["true"], timeoutMs: 1.5 }],
+      [{ name: "bad-timeout-overflow", argv: ["true"], timeoutMs: POST_COMPLETE_MAX_TIMEOUT_MS + 1 }],
+      [{ name: "shell-form", command: "echo hi" }],
+      [{ name: "check-cache", argv: ["true"], cache: { inputs: "tree" } }],
+      [{ name: "check-expensive", argv: ["true"], expensive: true }],
+      [{ name: "check-retry", argv: ["true"], retry: 1 }]
+    ];
+    for (const bad of invalidCases) {
+      expect(workspaceDeclarationSchema.safeParse({ postComplete: bad }).success, JSON.stringify(bad)).toBe(false);
+      expect(
+        coordinatorConfigSchema.safeParse({
+          project: "p",
+          origin: "https://github.com/example/p.git",
+          agents: [{ id: "claude", root: "../p-claude", launcher: "start-claude.sh" }],
+          branch: "issue-{issue}/{agent}",
+          checks: [],
+          postComplete: bad
+        }).success,
+        JSON.stringify(bad)
+      ).toBe(false);
+    }
+  });
+
+  it("carries declared postComplete through install, preserves on reinstall, and clears with empty list", () => {
+    const fixture = product("plain");
+    const hooks = [
+      { name: "grade", argv: ["/usr/bin/env", "true"], timeoutMs: 30_000 },
+      { name: "notify", argv: ["true"] }
+    ];
+    const log1 = silence();
+    const first = installOnce(fixture, {
+      log: log1.log,
+      declarePath: writeDeclaration(
+        fixture.workspaceRoot,
+        {
+          checks: declaredChecks,
+          verify: passingVerify,
+          postComplete: hooks
+        },
+        "post-complete-1"
+      )
+    });
+    expect(readConfig(first.configPath).postComplete).toEqual(hooks);
+    expect(log1.lines.join("")).toContain("postComplete (declared):");
+
+    // Reinstall without --declare preserves saved postComplete.
+    const log2 = silence();
+    installOnce(fixture, { log: log2.log, declarePath: undefined });
+    expect(readConfig(first.configPath).postComplete).toEqual(hooks);
+    expect(log2.lines.join("")).toContain("postComplete (saved):");
+
+    // Reinstall with --declare omitting postComplete preserves saved postComplete.
+    installOnce(fixture, {
+      declarePath: writeDeclaration(
+        fixture.workspaceRoot,
+        {
+          checks: declaredChecks,
+          verify: passingVerify
+        },
+        "post-complete-omit"
+      )
+    });
+    expect(readConfig(first.configPath).postComplete).toEqual(hooks);
+
+    // Explicit empty list clears saved postComplete.
+    installOnce(fixture, {
+      declarePath: writeDeclaration(
+        fixture.workspaceRoot,
+        {
+          checks: declaredChecks,
+          verify: passingVerify,
+          postComplete: []
+        },
+        "post-complete-clear"
+      )
+    });
+    expect(readConfig(first.configPath).postComplete).toEqual([]);
+  });
 });

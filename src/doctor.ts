@@ -3,10 +3,23 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { git, localConfigGet, worktreeRoot } from "./gitExec.js";
 import { canonicalSourceDigest, inspectCloneHooks, readHookManifest } from "./hookSync.js";
-import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, resolveHookBinding, unresolvableCommands, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
+import {
+  CLI_ENTRY_KEY,
+  commandResolves,
+  INSTALL_ROOT_KEY,
+  resolveHookBinding,
+  unresolvableCommands,
+  WORKSPACE_CONFIG_KEY
+} from "./hookPolicy.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
-import { GIT_WRAPPER_RELATIVE_PATH, hasTerminalDeliveryAdapter, productName } from "./setupWorkspace.js";
-import { readConfig, type CoordinatorConfig, type StartState } from "./state.js";
+import { issueRuntimePaths } from "./paths.js";
+import {
+  GIT_WRAPPER_RELATIVE_PATH,
+  hasTerminalDeliveryAdapter,
+  productName,
+  resolveProductRootForConfig
+} from "./setupWorkspace.js";
+import { readConfig, readStartState, type CoordinatorConfig, type PostCompleteCommand, type StartState } from "./state.js";
 import { resolveWorkspaceLocation } from "./workspace.js";
 import { inspectAgentLifecycleHooks } from "./agentHookSync.js";
 import { cloneAgentsProtocolState } from "./agentsProtocol.js";
@@ -477,6 +490,29 @@ const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: s
   return findings;
 };
 
+const checkPostCompleteDeclarations = (
+  hooks: readonly PostCompleteCommand[] | undefined,
+  configPath: string,
+  cwd: string,
+  issue?: number
+): DoctorFinding[] => {
+  if (hooks === undefined || hooks.length === 0) return [];
+  const missing = new Set<string>();
+  for (const hook of hooks) {
+    const executable = hook.argv[0] as string;
+    if (!commandResolves(executable, cwd, process.env)) missing.add(executable);
+  }
+  const prefix = issue === undefined ? "" : `Active issue ${issue}: `;
+  return [...missing].sort().map((executable) =>
+    finding(
+      "toolchain",
+      executable,
+      `${prefix}Declared postComplete command '${executable}' is not executable or not on PATH, so it would fail after issue completion rather than now.`,
+      `Install or make ${executable} executable, or change postComplete in ${configPath}.`
+    )
+  );
+};
+
 export type DoctorOptions = {
   coordRoot: string;
   /** Owner home for Claude's user settings layer; tests pass their own. */
@@ -537,13 +573,31 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
       : [])
     : checkDeclarations(config, configPath, dirname(configPath));
 
+  const ownerCwd =
+    resolveProductRootForConfig(config, configPath, options.productRoot) ??
+    (options.productRoot !== undefined && existsSync(resolve(options.productRoot))
+      ? resolve(options.productRoot)
+      : dirname(configPath));
+  const activeIssues = [...new Set(bindings.flatMap(({ binding }) => (binding.bound ? [binding.issue] : [])))];
+  const postCompleteFindings = activeIssues.length > 0
+    ? activeIssues.flatMap((issue) => {
+        try {
+          const start = readStartState(issueRuntimePaths(workspace.workspaceRoot, issue));
+          return checkPostCompleteDeclarations(start.postComplete, configPath, start.productRoot ?? ownerCwd, issue);
+        } catch {
+          return [];
+        }
+      })
+    : checkPostCompleteDeclarations(config.postComplete, configPath, ownerCwd);
+
   const findings = [
     ...checkInstallRoot(config),
     ...config.agents.flatMap((agent) => checkClone({
       config, configPath, agent, installDigest, home: options.home === undefined ? homedir() : options.home
     })),
     ...checkStartCompatibility(config, configPath),
-    ...declarations
+    ...declarations,
+    ...postCompleteFindings
   ];
 
   const exitCode = findings.length === 0 ? 0 : Math.min(...findings.map((item) => item.code));

@@ -750,10 +750,13 @@ three tiers that are easy to conflate:
 | 1 | coordination's own | the coordination repo | blocks coordination development |
 | 2 | product-declared `verify` | the agent's clone, via its hooks | blocks that agent's commit or push |
 | 3 | product-declared `checks` | a throwaway worktree at the exact approved commit | blocks pull-request creation |
+| 4 | owner-declared `postComplete` | owner environment after publication and completion | logged to owner only; never blocks PR or notifies agents |
 
 Tiers 2 and 3 run the product's own suite and answer different questions. Tier 2
 is fast feedback in a dirty worktree; tier 3 is hermetic and is what gates
-publication. The journal records which tier failed.
+publication. Tier 4 (`postComplete`) is strictly owner-controlled post-issue
+automation (evaluators, audits, notifications, cleanup) that runs only after the
+final commit SHA is frozen and published. The journal records each outcome.
 
 ### Product languages
 
@@ -910,6 +913,48 @@ paths are placeholders to replace, not shell variables or real install stamps.
 product's obvious ecosystem (cargo, go, pnpm/npm/yarn, make, Python, or Flutter) and writes it into
 the config for review. That detection happens once, in the installer, and is
 recorded. Hooks never sniff.
+
+### Post-completion hooks (`postComplete`)
+
+To run owner-controlled scripts automatically after an issue is finalized and
+published (for example, hidden benchmark grading, hygiene audits, analytics
+export, or notifications), declare optional `postComplete` entries in
+`coord-runtime/config.json` or pass them via `--declare <file.json>`:
+
+```json
+{
+  "postComplete": [
+    {
+      "name": "grade-and-audit",
+      "argv": ["/path/to/post-issue.sh", "--strict"],
+      "timeoutMs": 600000
+    }
+  ]
+}
+```
+
+- **Argv-only:** each entry requires a non-blank `name` and non-empty `argv`
+  array with a non-blank executable at `argv[0]`. Arguments are passed
+  verbatim with no implicit shell expansion.
+- **Timeouts:** `timeoutMs` is optional (positive integer up to `2147483647` ms)
+  and defaults to `600000` ms (10 minutes). Timed-out commands receive
+  `SIGTERM` then `SIGKILL` across their detached process group and record exit
+  code `124`.
+- **Reinstall semantics:** an explicit `postComplete` array in `--declare`
+  replaces any saved list (use `"postComplete": []` to clear); omitting
+  `postComplete` preserves the saved list on reinstall.
+- **Working directory and executable lookup:** `coord doctor` validates every
+  declared `postComplete` `argv[0]` against the owner's `PATH` (for bare
+  names) or as an executable regular file (for absolute paths or paths
+  relative to the workspace product root, or config directory when unstamped)
+  without executing the script, reporting missing or non-executable targets
+  under exit code `16` (`toolchain`). During an active issue, doctor checks the
+  active issue's frozen `start.json` declarations rather than later config edits.
+- **Security and containment:** `postComplete` is declared only by the owner in
+  `config.json` / `--declare`. Agents cannot add or alter it via
+  `checkProposal`, and `postComplete` is never included in agent-facing
+  `action.md` prompts. Keep hidden grading scripts outside the product
+  repository so agents cannot inspect them.
 
 ### Scoping verification
 

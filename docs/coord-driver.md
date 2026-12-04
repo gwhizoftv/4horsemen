@@ -30,6 +30,7 @@ within derived runtime paths are rejected.
                      acceptedResponses, ballotBatches, evidence tip
     agent-lifecycle.json  coordinator-owned CLI delivery/activity observations
     journal.jsonl    append-only owner/effect audit
+    post-complete-logs/  owner-only (0700/0600) captured logs from postComplete hooks
     accepted-responses/  coordinator-owned archive of accepted ballot bytes
     agents/<agent>/
       action.md      restricted public order
@@ -104,6 +105,9 @@ Start from `config.example.json`:
   mid-run without invalidating every published artifact.
 - `checks[]`: explicit argv arrays executed in a clean worktree at the final
   pin; no shell is invoked
+- `postComplete[]`: optional owner-only argv entries (`name`, `argv`, optional
+  `timeoutMs`) frozen into `start.json` at `coord start` and executed in order
+  strictly after publication and issue completion
 - `pollIntervalMs`: bounded completion-file polling interval
 
 Any `{worktree}` token in one check argument is replaced with the verification
@@ -149,6 +153,88 @@ runner cannot stall this coordinator, and the key never has two live runners.
 (same host, dead process); age alone never reclaims it. Verification runs
 inside the tick, as finalization always has, with authority re-checked between
 steps; while a suite runs, other agents' completions wait for the next tick.
+
+### Post-completion hooks (`postComplete`)
+
+`postComplete` entries declared in `config.json` (or `--declare`) are frozen
+into `start.json` alongside the project name and product checkout root when an
+issue starts, so mid-issue config edits never alter or reorder hooks for an
+already-running issue.
+
+#### Execution timing
+
+Hooks execute sequentially in declared order only after the issue reaches
+`completed: true` (never on `abandoned: true` or failed/pending publication)
+and a frozen final commit SHA exists:
+
+- Under `coord-open-unmerged` and legacy `owner-only`: after
+  `publishAcceptedFinalization()` pushes the final branch, opens the draft PR,
+  and marks `publication.status === "completed"` (as well as legacy completed
+  `owner-only` runtimes whose `publication.status === "not-required"` with an
+  accepted `R7.finalize` product pin).
+- Under `coord-merged`: only after the PR is also merged and
+  `publication.status === "completed"`.
+
+Both `CoordinatorRunLoop.run()` and `CoordinatorRunLoop.runTick()` invoke the
+post-completion runner once completion holds, before returning to CLI teardown.
+
+#### Environment variables and working directory
+
+Hooks run from the frozen product checkout root when available (falling back to
+the workspace config directory or `issue-<N>` directory for unstamped headless
+runs). The owner's ambient environment is overlaid with all 11 variables below,
+explicitly overwriting any inherited `COORD_*` values (using an empty string
+when an optional field is absent):
+
+| Variable | Value |
+| --- | --- |
+| `COORD_ISSUE` | Issue number |
+| `COORD_PROJECT` | Frozen project name |
+| `COORD_RUNTIME_ROOT` | Workspace runtime root (`coord-runtime`) |
+| `COORD_ISSUE_DIR` | Issue runtime directory (`coord-runtime/issue-<N>`) |
+| `COORD_PRODUCT_ROOT` | Frozen product checkout root (empty if unstamped/unavailable) |
+| `COORD_MIRROR_PATH` | Bare mirror path (`coord-runtime/mirror.git`) |
+| `COORD_FINAL_SHA` | Finalized product commit SHA (`publication.finalSha`) |
+| `COORD_CONSENSUS_SHA` | Derived consensus pin (`derived.consensus.consensusPin`, empty when no consensus step ran) |
+| `COORD_PR_URL` | Published PR URL (empty when not applicable) |
+| `COORD_FINAL_BRANCH` | Pushed final branch name (empty when not applicable) |
+| `COORD_OUTCOME` | `completed` |
+
+The owner checkout at `COORD_PRODUCT_ROOT` may sit on a different branch than
+`COORD_FINAL_SHA`. Evaluators that grade the exact submitted code should read
+`COORD_FINAL_SHA` from `COORD_MIRROR_PATH` (for example via `git archive` or a
+temporary detached worktree) and keep hidden grading scripts outside the
+product repository.
+
+#### Logs, failure isolation, and interrupted-run recovery
+
+Each hook streams its combined stdout and stderr directly to a private (`0600`)
+file under `issue-<N>/post-complete-logs/` (not truncated to `runArgv`'s 32 KiB
+diagnostic tail) and enforces a finite deadline (`timeoutMs`, defaulting to
+`600000` ms, with process-group `SIGTERM`/`SIGKILL` cleanup and exit code
+`124`). Outcomes are persisted per declaration index in `cursors.json`
+(`postComplete[]` with `status`: `pending` | `running` | `succeeded` | `failed`,
+`attempts`, `exitCode`, `logPath`, `error`, `startedAt`, `completedAt`) and
+recorded as `post-complete-hook` events in `journal.jsonl`.
+
+Failures (non-zero exit, timeout, spawn failure, or log-setup error) are logged
+clearly to the owner terminal and recorded in `cursors.json` / `journal.jsonl`.
+They **never** reject `R7.finalize`, mutate `publication.status` or
+`completed`, reopen ballots, or issue new agent actions; independent subsequent
+hooks still execute in order. `postComplete` is excluded from agent-facing
+`action.md` prompts and cannot be added or modified via agent `checkProposal`.
+
+An issue-local live-owner lock (`issue-<N>/post-complete.lock`) serializes
+concurrent runners: a second `coord run` waits (honoring `AbortSignal`) until
+the active owner finishes instead of launching duplicate hooks or racing into
+teardown. Re-running `coord` on a completed issue skips already-`succeeded` and
+already-`failed` hooks and runs only remaining `pending` hooks. After a crash
+mid-hook, recovery first reconciles any durable terminal `post-complete-hook`
+journal event into `cursors.json`; if no terminal event exists and the recorded
+detached child process group is still alive, recovery refuses to launch
+subsequent hooks and warns the owner; otherwise the interrupted attempt is
+marked `failed` (unknown exit, never replayed automatically, directing the
+owner to its log) before continuing to independent remaining `pending` hooks.
 
 ## Advisory sections in `action.md`
 

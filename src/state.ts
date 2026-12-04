@@ -97,6 +97,42 @@ const timestampSchema = z.string().datetime({ offset: true });
 
 export { checkCommandSchema, checkCacheSchema } from "./protocol.js";
 
+/** Default and upper-bound (32-bit Node.js timer limit) timeout for owner postComplete hooks. */
+export const POST_COMPLETE_DEFAULT_TIMEOUT_MS = 600_000;
+export const POST_COMPLETE_MAX_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * Owner-only command executed after issue publication and completion (#279).
+ * Argv-only without shell expansion, intentionally outside agent check proposals.
+ */
+export const postCompleteCommandSchema = checkCommandSchema
+  .pick({ name: true, argv: true })
+  .extend({
+    name: z.string().min(1).refine((value) => value.trim().length > 0, "hook name must not be blank"),
+    timeoutMs: z.number().int().min(1).max(POST_COMPLETE_MAX_TIMEOUT_MS).optional()
+  })
+  .strict();
+
+export const postCompleteStatusSchema = z.enum(["pending", "running", "succeeded", "failed"]);
+
+export const postCompleteHookStateSchema = z
+  .object({
+    index: z.number().int().nonnegative(),
+    name: z.string().min(1).refine((value) => value.trim().length > 0, "hook name must not be blank"),
+    argv: checkCommandSchema.shape.argv,
+    timeoutMs: z.number().int().min(1).max(POST_COMPLETE_MAX_TIMEOUT_MS).optional(),
+    status: postCompleteStatusSchema,
+    attempts: z.number().int().nonnegative(),
+    exitCode: z.number().int().nullable(),
+    logPath: z.string().min(1).nullable(),
+    error: z.string().min(1).nullable(),
+    startedAt: timestampSchema.nullable(),
+    completedAt: timestampSchema.nullable(),
+    /** Detached child process group id while running, used for crash-survival detection. */
+    pid: z.number().int().positive().nullable().optional()
+  })
+  .strict();
+
 /**
  * Local verification the agent-clone hooks run, declared as argument vectors so
  * the hook bodies never branch on an ecosystem marker or grep the product for a
@@ -297,6 +333,7 @@ export const coordinatorConfigSchema = z
       .default([]),
     checks: z.array(checkCommandSchema),
     adoptedChecks: z.array(adoptedCheckSchema).optional(),
+    postComplete: z.array(postCompleteCommandSchema).optional(),
     pollIntervalMs: z.number().int().min(100).max(60_000).default(1_000),
     toolchain: z.string().min(1).optional(),
     verify: verifyConfigSchema.optional(),
@@ -395,6 +432,7 @@ export const workspaceDeclarationSchema = z
     workflowCriticalPrefixes: z.array(pathTokenSchema).optional(),
     workflowCriticalFiles: z.array(pathTokenSchema).optional(),
     checks: z.array(checkCommandSchema).optional(),
+    postComplete: z.array(postCompleteCommandSchema).optional(),
     branch: z
       .string()
       .refine((value) => value.includes("{issue}") && value.includes("{agent}"))
@@ -468,6 +506,11 @@ export const startStateSchema = z
     /** Observed after fresh-start updates, before launch; absent on older runs. */
     agentVersions: z.record(agentIdSchema, z.string().trim().min(1).nullable()).optional(),
     checks: z.array(checkCommandSchema),
+    /** Frozen project name and checkout root for postComplete environment; absent on older runs. */
+    project: z.string().min(1).optional(),
+    productRoot: z.string().min(1).optional(),
+    /** Frozen at start so mid-issue config edits do not change post-completion hooks under a running issue. */
+    postComplete: z.array(postCompleteCommandSchema).optional(),
     verify: verifyConfigSchema.optional(),
     pendingChecks: z.array(z.string()).optional(),
     pollIntervalMs: z.number().int().min(100).max(60_000),
@@ -877,6 +920,7 @@ export const cursorsStateSchema = z
     resourceBindingChecks: z.record(agentIdSchema, timestampSchema).default({}),
     abandoned: z.boolean(),
     completed: z.boolean(),
+    postComplete: z.array(postCompleteHookStateSchema).optional(),
     agents: z.record(agentIdSchema, agentCursorSchema),
     accepted: z.array(acceptedSubmissionSchema),
     acceptedResponses: z.array(acceptedResponseSchema),
@@ -930,7 +974,8 @@ const journalEventTypeSchema = z.enum([
   "ballot-batch-invalidated",
   "clone-readiness-refused",
   "amendment-requested",
-  "amendment-decided"
+  "amendment-decided",
+  "post-complete-hook"
 ]);
 
 export const journalEventSchema = z
@@ -952,6 +997,9 @@ export const journalEventSchema = z
 export type CoordinatorConfig = z.infer<typeof coordinatorConfigSchema>;
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
 export type CheckCommand = z.infer<typeof checkCommandSchema>;
+export type PostCompleteCommand = z.infer<typeof postCompleteCommandSchema>;
+export type PostCompleteStatus = z.infer<typeof postCompleteStatusSchema>;
+export type PostCompleteHookState = z.infer<typeof postCompleteHookStateSchema>;
 export type VerifyConfig = z.infer<typeof verifyConfigSchema>;
 export type VerifyPhase = z.infer<typeof verifyPhaseSchema>;
 export type VerificationPolicy = z.infer<typeof verificationPolicySchema>;

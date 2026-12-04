@@ -27,7 +27,7 @@ import {
   type GitHubAccess,
   type GitHubProfile
 } from "./githubAuth.js";
-import { cloneGitHubWiringProblem } from "./setupWorkspace.js";
+import { cloneGitHubWiringProblem, resolveProductRootForConfig } from "./setupWorkspace.js";
 import { sha256 } from "./hash.js";
 import { assertRequiredArtifact, renderHookScope, resolveHookBinding, resolveWorkspaceConfig, runVerifyPhase, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { inspectOutgoingChanges, inspectStagedChanges } from "./changeClassification.js";
@@ -1273,8 +1273,12 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     createIssueRuntime(paths, roster.map((agent) => agent.id));
     try {
       atomicWriteJson(paths.coordRoot, paths.issueSnapshot, snapshot);
+      const productRoot = resolveProductRootForConfig(config, configPath, io.cwd);
       initializeOperationalState(paths, {
         issue,
+        project: config.project,
+        ...(productRoot === null ? {} : { productRoot }),
+        ...(config.postComplete === undefined ? {} : { postComplete: config.postComplete }),
         issueSessionId: `issue-${issue}:${parsedBaseline.data}`,
         baselineSha: parsedBaseline.data,
         profile,

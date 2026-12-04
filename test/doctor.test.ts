@@ -1,4 +1,4 @@
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { writeCloneAgentsProtocol } from "../src/agentsProtocol.js";
@@ -359,5 +359,92 @@ describe("coord doctor — broken clones and configs", () => {
     manifest.files["../../../victim"] = "a".repeat(64);
     writeFileSync(manifestFile, JSON.stringify(manifest, null, 2));
     expect(report(fixture).findings.map((item) => item.code)).toContain(DOCTOR_CODES.hooks);
+  });
+
+  it("validates postComplete executables from the owner checkout without invoking them and honors frozen active policy", () => {
+    const marker = "SHOULD-NOT-RUN-IN-DOCTOR";
+    const { fixture, clone, configPath } = installed(
+      {
+        checks: declaredChecks,
+        verify: passingVerify,
+        postComplete: [
+          { name: "rel", argv: ["./scripts/post-issue.sh"] },
+          { name: "missing-bin", argv: ["definitely-not-a-real-post-complete-bin-279"] }
+        ]
+      },
+      "plain",
+      ["claude", "codex"]
+    );
+    const scriptPath = join(fixture.productRoot, "scripts", "post-issue.sh");
+    const markerPath = join(fixture.workspaceRoot, marker);
+
+    // Both relative script (missing) and missing PATH binary are reported once per workspace.
+    let findings = report(fixture).findings.filter((item) => item.class === "toolchain");
+    expect(findings.map((item) => item.subject)).toEqual([
+      "./scripts/post-issue.sh",
+      "definitely-not-a-real-post-complete-bin-279"
+    ]);
+    expect(findings.every((item) => item.code === DOCTOR_CODES.toolchain && item.message.includes("postComplete"))).toBe(true);
+
+    // Present but non-executable is still reported.
+    mkdirSync(join(fixture.productRoot, "scripts"), { recursive: true });
+    writeFileSync(scriptPath, `#!/bin/sh\ntouch ${JSON.stringify(markerPath)}\n`, { mode: 0o644 });
+    findings = report(fixture).findings.filter((item) => item.class === "toolchain");
+    expect(findings.map((item) => item.subject)).toContain("./scripts/post-issue.sh");
+
+    // Executable script passes and is never invoked by doctor.
+    chmodSync(scriptPath, 0o755);
+    editConfig(configPath, (saved) => {
+      saved.postComplete = [{ name: "rel", argv: ["./scripts/post-issue.sh"] }];
+    });
+    expect(report(fixture)).toMatchObject({ findings: [], exitCode: 0 });
+    expect(existsSync(markerPath)).toBe(false);
+
+    // During an active issue, doctor checks frozen start.postComplete once (not duplicated per clone)
+    // and keeps agent startup diagnostics scoped to agent commands.
+    const config = readConfig(configPath);
+    const paths = issueRuntimePaths(dirname(configPath), 279, join(fixture.workspaceRoot, "completes"));
+    createIssueRuntime(paths, ["claude", "codex"]);
+    const { start, cursors } = initializeOperationalState(paths, {
+      issue: 279,
+      project: config.project,
+      productRoot: fixture.productRoot,
+      issueSessionId: `issue-279:${"a".repeat(40)}`,
+      baselineSha: "a".repeat(40),
+      profile: "consensus",
+      originalRoster: ["claude", "codex"],
+      branchTemplate: config.branch,
+      baseBranch: config.baseBranch,
+      maxRevisionRounds: 3,
+      prPolicy: "coord-open-unmerged",
+      automationDigest: "b".repeat(64),
+      automationDigestScheme: "sha256-length-prefixed-v1",
+      automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }],
+      trustedSourceCommit: "c".repeat(40),
+      origin: config.origin,
+      coordRoot: dirname(configPath),
+      configPath,
+      agents: config.agents,
+      checks: declaredChecks,
+      verify: passingVerify,
+      postComplete: [{ name: "frozen-missing", argv: ["missing-frozen-post-complete-279"] }],
+      pollIntervalMs: 100
+    });
+    git(clone, "checkout", "-qb", "issue-279/claude");
+    const codexClone = join(fixture.workspaceRoot, `${config.project}-codex`);
+    git(codexClone, "checkout", "-qb", "issue-279/codex");
+
+    const active = report(fixture).findings.filter((item) => item.class === "toolchain");
+    expect(active).toHaveLength(1);
+    expect(active[0]).toMatchObject({
+      code: DOCTOR_CODES.toolchain,
+      subject: "missing-frozen-post-complete-279"
+    });
+    expect(active[0]?.message).toContain("Active issue 279");
+    expect(inspectStartupAgent(start, config.agents[0]!).join("\n")).not.toContain("missing-frozen-post-complete-279");
+
+    // Once completed, doctor returns to checking saved config.postComplete.
+    writeCursorsState(paths, { ...cursors, completed: true });
+    expect(report(fixture).findings.filter((item) => item.class === "toolchain")).toEqual([]);
   });
 });

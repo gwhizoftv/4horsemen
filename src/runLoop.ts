@@ -123,9 +123,17 @@ import { prepareAgentIssueBranches } from "./prepareAgentBranch.js";
 import { coordCliEntry, withGitHubAccount, type GitHubProfile } from "./githubAuth.js";
 import { harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, TmuxController, type OwnerReminderOutcome } from "./tmux.js";
 import { sha256, sha256OfFile } from "./hash.js";
+import { runPostCompleteHooks } from "./postComplete.js";
 
 export type ProcessResult = { exitCode: number; stdout: string; stderr: string };
-export type ProcessOptions = { timeoutMs?: number; env?: NodeJS.ProcessEnv };
+export type ProcessOptions = {
+  timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
+  /** Optional open file descriptor to stream both stdout and stderr directly to disk. */
+  outputFd?: number;
+  /** Optional synchronous callback fired immediately after spawn with the child PID. */
+  onSpawn?: (pid: number) => void;
+};
 export type ProcessRunner = (argv: readonly string[], cwd: string, options?: ProcessOptions) => Promise<ProcessResult>;
 
 export const runArgv: ProcessRunner = (argv, cwd, options = {}) =>
@@ -141,21 +149,27 @@ export const runArgv: ProcessRunner = (argv, cwd, options = {}) =>
       return;
     }
     const grouped = timeout !== undefined && process.platform !== "win32";
+    const streamed = options.outputFd !== undefined;
     const child = spawn(command, args, {
       cwd,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: streamed ? ["ignore", options.outputFd as number, options.outputFd as number] : ["ignore", "pipe", "pipe"],
       detached: grouped,
       env: command === "git" ? hermeticGitEnv(options.env) : options.env ?? process.env
     });
+    if (child.pid !== undefined) {
+      try { options.onSpawn?.(child.pid); } catch { /* never let observer errors abort spawn handling */ }
+    }
     let stdout: string | Buffer = timeout === undefined ? "" : Buffer.alloc(0);
     let stderr: string | Buffer = timeout === undefined ? "" : Buffer.alloc(0);
-    // Bound retained diagnostics, but keep draining both pipes until close.
-    const capture = (prior: string | Buffer, chunk: string): string | Buffer => {
-      if (typeof prior === "string") return prior + chunk;
-      return Buffer.concat([prior, Buffer.from(chunk)]).subarray(-32 * 1024);
-    };
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout = capture(stdout, chunk); });
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = capture(stderr, chunk); });
+    if (!streamed) {
+      // Bound retained diagnostics, but keep draining both pipes until close.
+      const capture = (prior: string | Buffer, chunk: string): string | Buffer => {
+        if (typeof prior === "string") return prior + chunk;
+        return Buffer.concat([prior, Buffer.from(chunk)]).subarray(-32 * 1024);
+      };
+      child.stdout!.setEncoding("utf8").on("data", (chunk: string) => { stdout = capture(stdout, chunk); });
+      child.stderr!.setEncoding("utf8").on("data", (chunk: string) => { stderr = capture(stderr, chunk); });
+    }
     let deadline: NodeJS.Timeout | undefined, escalation: NodeJS.Timeout | undefined;
     let closed = false, timedOut = false, cleanupFinished = false, settled = false;
     let exitCode = 1;
@@ -3327,7 +3341,20 @@ export class CoordinatorRunLoop {
     return next;
   }
 
-  async runTick(options: { observeOnly?: boolean } = {}): Promise<CursorsState> {
+  private runPostComplete(start: StartState, cursors: CursorsState, signal?: AbortSignal): Promise<CursorsState> {
+    return runPostCompleteHooks({
+      paths: this.paths,
+      start,
+      cursors,
+      processRunner: this.processRunner,
+      now: this.now,
+      sleep: this.sleep,
+      log: this.log,
+      ...(signal === undefined ? {} : { signal })
+    });
+  }
+
+  async runTick(options: { observeOnly?: boolean; signal?: AbortSignal } = {}): Promise<CursorsState> {
     const start = readStartState(this.paths);
     try {
       this.ownerAttemptsThisTick.clear();
@@ -3336,7 +3363,10 @@ export class CoordinatorRunLoop {
         await this.sendOwnerReminder(start, request);
       }
       let cursors = readCursorsState(this.paths);
-        if (cursors.abandoned || cursors.completed) return cursors;
+      if (cursors.abandoned) return cursors;
+      if (cursors.completed) {
+        return options.observeOnly === true ? cursors : await this.runPostComplete(start, cursors, options.signal);
+      }
       this.logPhase(start, cursors, undefined, false);
       for (const agent of start.agents) {
         if (cursors.activeRoster.includes(agent.id)) {
@@ -3586,6 +3616,9 @@ export class CoordinatorRunLoop {
         }
         if (decisions.every((decision) => decision.type === "owner-action-required")) break;
       }
+      if (cursors.completed && !cursors.abandoned) {
+        cursors = await this.runPostComplete(start, cursors, options.signal);
+      }
       const waiting = cursors.activeRoster
         .map((agent) => {
           const cursor = cursors.agents[agent];
@@ -3613,6 +3646,9 @@ export class CoordinatorRunLoop {
     let cursors = readCursorsState(this.paths);
     const finished = (state: CursorsState): boolean => state.completed || state.abandoned;
     if (finished(cursors)) {
+      if (cursors.completed && !cursors.abandoned) {
+        cursors = await this.runPostComplete(start, cursors, signal);
+      }
       this.log(renderIssueReport(start, cursors, readAgentLifecycle(this.paths)).trimEnd());
       return;
     }
@@ -3637,7 +3673,7 @@ export class CoordinatorRunLoop {
           }
           if (!diagnosed) { await this.reportStartup(); diagnosed = true; }
           if (stopped()) return;
-          cursors = await this.runTick({ observeOnly: !initialized });
+          cursors = await this.runTick({ observeOnly: !initialized, ...(signal === undefined ? {} : { signal }) });
         }
       } catch (error) {
         // An owner command can revoke initialization authority during a slow
@@ -3647,6 +3683,9 @@ export class CoordinatorRunLoop {
       }
       if (stopped()) return;
       if (finished(cursors)) {
+        if (cursors.completed && !cursors.abandoned) {
+          cursors = await this.runPostComplete(start, cursors, signal);
+        }
         this.log(renderIssueReport(start, cursors, readAgentLifecycle(this.paths)).trimEnd());
         return;
       }

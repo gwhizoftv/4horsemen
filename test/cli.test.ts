@@ -2,7 +2,7 @@ import { resolveHookBinding } from "../src/hookPolicy.js";
 import { activateCheckAdditions, recordCheckAddition, persistCheckAdditions } from "../src/checkAmendments.js";
 import { coordinatorConfigSchema } from "../src/state.js";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,6 +10,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
+import { resolveProductRootForConfig } from "../src/setupWorkspace.js";
 import { agentRuntimePaths, issueRuntimePaths } from "../src/paths.js";
 import { buildOrder, runArgv, type ProcessRunner } from "../src/runLoop.js";
 import type { TerminalInput, TerminalOutput } from "../src/interactive.js";
@@ -2544,4 +2545,81 @@ it("freezes local hooks for a running issue when saved settings change", async (
     makeRunLoop: fakeLoop, processRunner: successfulStartGit, io: { stdout: () => undefined }
   })).toBe(0);
   expect(readStartState(issueRuntimePaths(f.runtime, 2)).verify).toEqual(config.verify);
+});
+
+it("freezes postComplete, project, and productRoot at start across stamped, owner-checkout, and headless starts", async () => {
+  const f = setup();
+  const configPath = join(f.runtime, "config.json");
+  mkdirSync(f.runtime);
+  const config = JSON.parse(readFileSync(f.configPath, "utf8")) as Record<string, unknown> & {
+    project: string;
+    origin: string;
+    agents: Array<{ id: string; root: string }>;
+    postComplete?: Array<{ name: string; argv: string[]; timeoutMs?: number }>;
+  };
+  for (const agent of config.agents) agent.root = join(f.root, agent.root);
+  const firstHooks = [
+    { name: "grade", argv: ["/usr/bin/env", "true"], timeoutMs: 45_000 },
+    { name: "notify", argv: ["true"] }
+  ];
+  config.postComplete = firstHooks;
+  writeFileSync(configPath, JSON.stringify(config));
+
+  // Unstamped config started from a non-product directory still succeeds with productRoot omitted.
+  const neutralDir = join(f.root, "headless");
+  mkdirSync(neutralDir);
+  expect(
+    await runCli(["start", "1", "--profile", "solo", "--config", configPath, "--coord-runtime", f.runtime], {
+      makeRunLoop: fakeLoop,
+      processRunner: successfulStartGit,
+      io: { cwd: neutralDir, stdout: () => undefined }
+    })
+  ).toBe(0);
+  const issue1Paths = issueRuntimePaths(f.runtime, 1);
+  const frozen1 = readStartState(issue1Paths);
+  expect(frozen1.project).toBe(config.project);
+  expect(frozen1.productRoot).toBeUndefined();
+  expect(frozen1.postComplete).toEqual(firstHooks);
+
+  // Unstamped config started inside a matching owner product checkout resolves productRoot (while agent clones are excluded).
+  const ownerCheckout = join(f.root, "owner-checkout");
+  mkdirSync(ownerCheckout);
+  fixtureGit(ownerCheckout, "init", "-q");
+  fixtureGit(ownerCheckout, "remote", "add", "origin", config.origin);
+  const updatedHooks = [{ name: "audit", argv: ["true"] }];
+  config.postComplete = updatedHooks;
+  writeFileSync(configPath, JSON.stringify(config));
+
+  expect(
+    await runCli(["start", "2", "--profile", "solo", "--config", configPath, "--coord-runtime", f.runtime], {
+      makeRunLoop: fakeLoop,
+      processRunner: successfulStartGit,
+      io: { cwd: ownerCheckout, stdout: () => undefined }
+    })
+  ).toBe(0);
+  // Issue 1 retained its original frozen hooks; issue 2 sees the updated list and owner checkout.
+  expect(readStartState(issue1Paths).postComplete).toEqual(firstHooks);
+  const frozen2 = readStartState(issueRuntimePaths(f.runtime, 2));
+  expect(frozen2.project).toBe(config.project);
+  expect(frozen2.productRoot).toBe(realpathSync(ownerCheckout));
+  expect(frozen2.postComplete).toEqual(updatedHooks);
+
+  // Invoking from a registered agent clone does not mistake the clone for the owner product checkout.
+  const codexClone = join(f.root, "clone-codex");
+  fixtureGit(codexClone, "init", "-q");
+  fixtureGit(codexClone, "remote", "add", "origin", config.origin);
+  expect(resolveProductRootForConfig(readConfig(configPath), configPath, codexClone)).toBeNull();
+  expect(resolveProductRootForConfig(readConfig(configPath), configPath, ownerCheckout)).toBe(realpathSync(ownerCheckout));
+  rmSync(join(codexClone, ".git"), { recursive: true, force: true });
+
+  // Legacy start.json without project, productRoot, or postComplete remains readable.
+  const legacy = JSON.parse(readFileSync(issue1Paths.start, "utf8")) as Record<string, unknown>;
+  delete legacy.project;
+  delete legacy.productRoot;
+  delete legacy.postComplete;
+  writeFileSync(issue1Paths.start, JSON.stringify(legacy));
+  const parsedLegacy = readStartState(issue1Paths);
+  expect(parsedLegacy.project).toBeUndefined();
+  expect(parsedLegacy.productRoot).toBeUndefined();
+  expect(parsedLegacy.postComplete).toBeUndefined();
 });

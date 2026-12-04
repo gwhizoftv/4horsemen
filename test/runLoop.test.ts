@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, realpathSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -53,7 +53,7 @@ import type { RunLoopDependencies } from "../src/runLoop.js";
 import { writeAgentResponse } from "../src/ballotResponse.js";
 import { applyOwnerAnswer, setOwnerPause, dropOwnerAgent, queueOwnerGuidance } from "../src/ownerControls.js";
 import type { ConsensusBallotResponse } from "../src/protocol.js";
-import type { AcceptedResponse, BallotBatch } from "../src/state.js";
+import type { AcceptedResponse, BallotBatch, PostCompleteCommand } from "../src/state.js";
 import { decide } from "../src/machine.js";
 import { followUpKey } from "../src/githubIssue.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -4903,5 +4903,582 @@ describe("ready-driven delivery and stall watchdog", () => {
     expect(readAgentLifecycle(f.paths).agents.codex!.action!.resentAt).not.toBeNull();
     expect(readJournal(f.paths)).toContainEqual(expect.objectContaining({ type: "nudged",
       details: expect.objectContaining({ resend: true, readiness: "pending-prompt-submitted" }) }));
+  });
+});
+
+describe("postComplete hooks", () => {
+  const withFrozenPostComplete = (
+    paths: ReturnType<typeof fixture>["paths"],
+    patch: { project?: string; productRoot?: string; postComplete?: PostCompleteCommand[] }
+  ) => {
+    const start = readStartState(paths);
+    writeFileSync(paths.start, `${JSON.stringify({ ...start, ...patch }, null, 2)}\n`);
+  };
+
+  it("keeps default runArgv capture unchanged while streaming full >32 KiB output to outputFd", async () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-runargv-fd-"));
+    roots.push(root);
+    const script = 'process.stdout.write("START_MARKER\\n" + "x".repeat(40000) + "\\nEND_MARKER\\n"); process.stderr.write("STDERR_LINE\\n");';
+
+    // Default timed capture still bounds stdout to the last 32 KiB without an outputFd.
+    const piped = await runArgv([process.execPath, "-e", script], root, { timeoutMs: 5_000 });
+    expect(piped.exitCode).toBe(0);
+    expect(piped.stdout).not.toContain("START_MARKER");
+    expect(piped.stdout).toContain("END_MARKER");
+    expect(piped.stderr).toContain("STDERR_LINE");
+
+    // Streaming to outputFd retains both the early marker and stderr without truncation.
+    const logFile = join(root, "streamed.log");
+    const fd = openSync(logFile, "wx", 0o600);
+    try {
+      const streamed = await runArgv([process.execPath, "-e", script], root, { timeoutMs: 5_000, outputFd: fd });
+      expect(streamed).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+    } finally {
+      closeSync(fd);
+    }
+    const content = readFileSync(logFile, "utf8");
+    expect(content).toContain("START_MARKER");
+    expect(content).toContain("END_MARKER");
+    expect(content).toContain("STDERR_LINE");
+  });
+
+  it.each(["coord-open-unmerged", "coord-merged"] as const)(
+    "runs postComplete hooks in order strictly after %s publication with exact COORD_* env, literal args, and full private logs",
+    async (prPolicy) => {
+      const { root, paths } = fixture({ prPolicy, origin: "https://github.com/example/project.git" });
+      const finalSha = "f".repeat(40);
+      const consensusSha = "d".repeat(40);
+      seedPendingPublication(paths, finalSha);
+      const current = readCursorsState(paths);
+      writeCursorsState(
+        paths,
+        cursorsStateSchema.parse({
+          ...current,
+          derived: {
+            ...current.derived,
+            consensus: {
+              kind: "consensus",
+              algorithm: "unanimous-active-roster-v1",
+              inputSetHash: "c".repeat(64),
+              activeRoster: current.activeRoster,
+              inputs: [{ kind: "revision", agent: "codex", submissionSha: "e".repeat(40), productPin: consensusSha, path: ".signals/issue-1/revision.json" }],
+              decisionId: `consensus:${"c".repeat(64)}:r1`,
+              supersedes: null,
+              round: 1,
+              consensusPin: consensusSha,
+              decidedAt: current.updatedAt
+            }
+          }
+        })
+      );
+
+      const productRoot = join(root, "owner-product");
+      mkdirSync(productRoot, { recursive: true });
+      const captureFile = join(root, "hook-captures.jsonl");
+      const hookScript = join(root, "post-issue.cjs");
+      writeFileSync(
+        hookScript,
+        `#!${process.execPath}\n` +
+          'const fs = require("node:fs");\n' +
+          'const cursors = JSON.parse(fs.readFileSync(process.env.COORD_ISSUE_DIR + "/cursors.json", "utf8"));\n' +
+          'const record = {\n' +
+          '  tag: process.argv[2], literal: process.argv[3], cwd: process.cwd(),\n' +
+          '  completedOnDisk: cursors.completed, pubStatusOnDisk: cursors.publication.status,\n' +
+          '  env: Object.fromEntries(["COORD_ISSUE","COORD_PROJECT","COORD_RUNTIME_ROOT","COORD_ISSUE_DIR","COORD_PRODUCT_ROOT","COORD_MIRROR_PATH","COORD_FINAL_SHA","COORD_CONSENSUS_SHA","COORD_PR_URL","COORD_FINAL_BRANCH","COORD_OUTCOME"].map(k => [k, process.env[k]]))\n' +
+          '};\n' +
+          'fs.appendFileSync(process.argv[4], JSON.stringify(record) + "\\n");\n' +
+          'process.stdout.write("EARLY_HOOK_MARKER_" + process.argv[2] + "\\n" + "a".repeat(40000) + "\\nLATE_HOOK_MARKER\\n");\n' +
+          'process.stderr.write("HOOK_STDERR_" + process.argv[2] + "\\n");\n',
+        { mode: 0o755 }
+      );
+
+      const literalArg = "$(touch SHOULD-NOT-EXPAND); 'quoted' `backtick`";
+      withFrozenPostComplete(paths, {
+        project: "bench-project",
+        productRoot,
+        postComplete: [
+          { name: "grade-and-audit", argv: [hookScript, "first", literalArg, captureFile], timeoutMs: 15_000 },
+          { name: "export-analytics", argv: [hookScript, "second", literalArg, captureFile] }
+        ]
+      });
+
+      // Stale ambient COORD_* values must be overwritten.
+      vi.stubEnv("COORD_PR_URL", "https://stale.example/pr/999");
+      vi.stubEnv("COORD_CONSENSUS_SHA", "stale-consensus");
+
+      const mirror = new BareMirror(paths.mirror, "https://github.com/example/project.git", async () => ({
+        exitCode: 0,
+        stdout: Buffer.alloc(0),
+        stderr: ""
+      }));
+
+      // Step 1: Publication failure must NOT trigger any postComplete hooks.
+      const failedPub = await new CoordinatorRunLoop(paths, {
+        tmux: null,
+        mirror,
+        pullRequestOpener: async () => {
+          throw new Error("GitHub unavailable");
+        }
+      }).runTick();
+      expect(failedPub.publication.status).toBe("failed");
+      expect(failedPub.completed).toBe(false);
+      expect(failedPub.postComplete).toBeUndefined();
+      expect(existsSync(captureFile)).toBe(false);
+
+      // Step 2: Publication succeeds (including merge for coord-merged) -> hooks run in order.
+      let merged = false;
+      const logs: string[] = [];
+      const completed = await new CoordinatorRunLoop(paths, {
+        tmux: null,
+        mirror,
+        log: (line) => logs.push(line),
+        pullRequestOpener: async () => ({ url: "https://github.com/example/project/pull/42" }),
+        pullRequestMerger: async () => {
+          expect(existsSync(captureFile)).toBe(false);
+          merged = true;
+        }
+      }).runTick();
+
+      if (prPolicy === "coord-merged") expect(merged).toBe(true);
+      expect(completed.completed).toBe(true);
+      expect(completed.publication.status).toBe("completed");
+      expect(completed.postComplete).toHaveLength(2);
+      expect(completed.postComplete?.map((entry) => ({ index: entry.index, name: entry.name, status: entry.status, exitCode: entry.exitCode }))).toEqual([
+        { index: 0, name: "grade-and-audit", status: "succeeded", exitCode: 0 },
+        { index: 1, name: "export-analytics", status: "succeeded", exitCode: 0 }
+      ]);
+
+      const captures = readFileSync(captureFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(captures).toHaveLength(2);
+      expect(captures.map((entry) => entry.tag)).toEqual(["first", "second"]);
+      expect(captures[0]).toMatchObject({
+        literal: literalArg,
+        cwd: realpathSync(productRoot),
+        completedOnDisk: true,
+        pubStatusOnDisk: "completed",
+        env: {
+          COORD_ISSUE: "1",
+          COORD_PROJECT: "bench-project",
+          COORD_RUNTIME_ROOT: paths.coordRoot,
+          COORD_ISSUE_DIR: paths.issueRoot,
+          COORD_PRODUCT_ROOT: productRoot,
+          COORD_MIRROR_PATH: paths.mirror,
+          COORD_FINAL_SHA: finalSha,
+          COORD_CONSENSUS_SHA: consensusSha,
+          COORD_PR_URL: "https://github.com/example/project/pull/42",
+          COORD_FINAL_BRANCH: "issue-1/codex-final",
+          COORD_OUTCOME: "completed"
+        }
+      });
+
+      for (const entry of completed.postComplete!) {
+        expect(entry.logPath).toContain(join(paths.issueRoot, "post-complete-logs"));
+        expect(statSync(entry.logPath!).mode & 0o777).toBe(0o600);
+        const content = readFileSync(entry.logPath!, "utf8");
+        expect(content).toContain("EARLY_HOOK_MARKER_");
+        expect(content).toContain("LATE_HOOK_MARKER");
+        expect(content).toContain("HOOK_STDERR_");
+        expect(content).toContain("exit 0");
+      }
+
+      const hookEvents = readJournal(paths).filter((event) => event.type === "post-complete-hook");
+      expect(hookEvents.map((event) => [event.details.index, event.details.status])).toEqual([
+        [0, "running"],
+        [0, "succeeded"],
+        [1, "running"],
+        [1, "succeeded"]
+      ]);
+      expect(logs.join("\n")).toContain("Post-complete hook 'grade-and-audit' succeeded");
+    }
+  );
+
+  it("sets empty COORD_CONSENSUS_SHA and COORD_PR_URL for solo/legacy completed states and skips abandoned issues", async () => {
+    const { paths } = fixture({ prPolicy: "owner-only", origin: "https://github.com/example/project.git" });
+    const finalSha = "f".repeat(40);
+    withFrozenPostComplete(paths, {
+      project: "solo-proj",
+      postComplete: [{ name: "audit", argv: ["audit-tool"] }]
+    });
+
+    // Abandoned issue executes zero hooks.
+    const base = readCursorsState(paths);
+    writeCursorsState(paths, cursorsStateSchema.parse({ ...base, abandoned: true }));
+    let calls = 0;
+    await new CoordinatorRunLoop(paths, {
+      tmux: null,
+      processRunner: async () => {
+        calls += 1;
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+    }).run();
+    expect(calls).toBe(0);
+
+    // Legacy completed issue with publication.status === "not-required" and no derived consensus.
+    vi.stubEnv("COORD_CONSENSUS_SHA", "stale-consensus");
+    vi.stubEnv("COORD_PR_URL", "https://stale.example/pr/1");
+    writeCursorsState(
+      paths,
+      cursorsStateSchema.parse({
+        ...base,
+        abandoned: false,
+        completed: true,
+        publication: { status: "not-required", finalSha: null, branch: null, url: null, error: null, attempts: 0 },
+        accepted: [
+          {
+            stepId: "R7.finalize",
+            agent: "codex",
+            round: null,
+            submissionSha: "e".repeat(40),
+            productPin: finalSha,
+            path: ".signals/issue-1/finalization-ready-codex.json",
+            acceptedAt: base.updatedAt
+          }
+        ]
+      })
+    );
+    const seenEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+    await new CoordinatorRunLoop(paths, {
+      tmux: null,
+      processRunner: async (_argv, _cwd, options) => {
+        seenEnvs.push(options?.env);
+        return { exitCode: 0, stdout: "ok\n", stderr: "" };
+      }
+    }).run();
+    expect(seenEnvs).toHaveLength(1);
+    expect(seenEnvs[0]).toMatchObject({
+      COORD_FINAL_SHA: finalSha,
+      COORD_CONSENSUS_SHA: "",
+      COORD_PR_URL: "",
+      COORD_PRODUCT_ROOT: "",
+      COORD_OUTCOME: "completed"
+    });
+  });
+
+  it.each(["nonzero", "timeout", "spawn-error"] as const)(
+    "isolates %s hook failure, still runs later hooks, preserves publication and completion, and excludes postComplete from action.md",
+    async (mode) => {
+      const { root, paths } = fixture({ prPolicy: "coord-open-unmerged", origin: "https://github.com/example/project.git" });
+      const finalSha = "f".repeat(40);
+      const hooks: PostCompleteCommand[] = [
+        mode === "nonzero"
+          ? {
+              name: "failing-hook",
+              argv: [process.execPath, "-e", 'process.stdout.write("START_FAIL\\n" + "z".repeat(40000)); process.stderr.write("BAD_ERR\\n"); process.exit(7);'],
+              timeoutMs: 10_000
+            }
+          : mode === "timeout"
+            ? {
+                name: "failing-hook",
+                argv: [process.execPath, "-e", 'process.stdout.write("BEFORE_TIMEOUT\\n"); setTimeout(() => {}, 10000);'],
+                timeoutMs: 250
+              }
+            : {
+                name: "failing-hook",
+                argv: [join(root, "does-not-exist-hook-binary")],
+                timeoutMs: 5_000
+              },
+        {
+          name: "following-hook",
+          argv: [process.execPath, "-e", 'process.stdout.write("SECOND_RAN\\n");'],
+          timeoutMs: 10_000
+        }
+      ];
+      withFrozenPostComplete(paths, { project: "iso-proj", productRoot: root, postComplete: hooks });
+
+      // Agent-facing action.md must never mention postComplete declarations.
+      const sampleOrder = buildOrder(paths, readStartState(paths), readCursorsState(paths), "codex", "R1.join", null, "10000000-0000-4000-8000-000000000001", []);
+      const sampleActionPath = agentRuntimePaths(paths, "codex").action;
+      writeAction(paths.coordRoot, sampleActionPath, sampleOrder);
+      const renderedAction = readFileSync(sampleActionPath, "utf8");
+      expect(renderedAction).not.toContain("postComplete");
+      expect(renderedAction).not.toContain("failing-hook");
+      expect(renderedAction).not.toContain("following-hook");
+      rmSync(sampleActionPath);
+
+      const base = readCursorsState(paths);
+      const completedBefore = cursorsStateSchema.parse({
+        ...base,
+        completed: true,
+        issueCursor: { stepId: "R7.finalize", gateId: "gate-7-finalized", round: null },
+        publication: {
+          status: "completed",
+          finalSha,
+          branch: "issue-1/codex-final",
+          url: "https://github.com/example/project/pull/7",
+          error: null,
+          attempts: 1
+        },
+        agents: {
+          claude: { ...base.agents.claude!, status: "complete", actionId: null },
+          codex: { ...base.agents.codex!, status: "complete", actionId: null }
+        }
+      });
+      writeCursorsState(paths, completedBefore);
+
+      const logs: string[] = [];
+      const after = await new CoordinatorRunLoop(paths, {
+        tmux: null,
+        log: (line) => logs.push(line)
+      }).runTick();
+
+      expect(after.completed).toBe(true);
+      expect(after.publication).toEqual(completedBefore.publication);
+      expect(after.issueCursor).toEqual(completedBefore.issueCursor);
+      expect(after.agents).toEqual(completedBefore.agents);
+      expect(after.ownerQuestion).toBeNull();
+      expect(existsSync(agentRuntimePaths(paths, "codex").action)).toBe(false);
+      expect(existsSync(agentRuntimePaths(paths, "claude").action)).toBe(false);
+
+      expect(after.postComplete).toHaveLength(2);
+      expect(after.postComplete?.[0]).toMatchObject({
+        index: 0,
+        name: "failing-hook",
+        status: "failed",
+        exitCode: mode === "nonzero" ? 7 : mode === "timeout" ? 124 : null
+      });
+      expect(after.postComplete?.[1]).toMatchObject({
+        index: 1,
+        name: "following-hook",
+        status: "succeeded",
+        exitCode: 0
+      });
+      const firstLog = readFileSync(after.postComplete![0]!.logPath!, "utf8");
+      if (mode === "nonzero") {
+        expect(firstLog).toContain("START_FAIL");
+        expect(firstLog).toContain("BAD_ERR");
+      } else if (mode === "timeout") {
+        expect(firstLog).toContain("Timed out after 250 ms.");
+      } else {
+        expect(firstLog).toContain("ENOENT");
+      }
+      expect(readFileSync(after.postComplete![1]!.logPath!, "utf8")).toContain("SECOND_RAN");
+      expect(logs.join("\n")).toContain("[WARN] Post-complete hook 'failing-hook' failed");
+      expect(logs.join("\n")).toContain("Publication and completion are unchanged");
+    }
+  );
+
+  it("preserves a finished hook result across an unrelated cursor revision bump during execution", async () => {
+    const { paths } = fixture({ prPolicy: "coord-open-unmerged", origin: "https://github.com/example/project.git" });
+    const finalSha = "f".repeat(40);
+    withFrozenPostComplete(paths, {
+      project: "rev-proj",
+      postComplete: [{ name: "slow-hook", argv: ["slow-tool"] }]
+    });
+    const base = readCursorsState(paths);
+    writeCursorsState(
+      paths,
+      cursorsStateSchema.parse({
+        ...base,
+        completed: true,
+        publication: {
+          status: "completed",
+          finalSha,
+          branch: "issue-1/codex-final",
+          url: "https://github.com/example/project/pull/9",
+          error: null,
+          attempts: 1
+        }
+      })
+    );
+
+    const after = await new CoordinatorRunLoop(paths, {
+      tmux: null,
+      processRunner: async () => {
+        // Simulate an unrelated owner mutation bumping stateRevision while the hook runs.
+        setOwnerPause(paths, true);
+        return { exitCode: 0, stdout: "finished-ok\n", stderr: "" };
+      }
+    }).runTick();
+
+    expect(after.postComplete).toEqual([
+      expect.objectContaining({ index: 0, name: "slow-hook", status: "succeeded", exitCode: 0 })
+    ]);
+    expect(readJournal(paths)).toContainEqual(
+      expect.objectContaining({
+        type: "post-complete-hook",
+        details: expect.objectContaining({ index: 0, status: "succeeded", exitCode: 0 })
+      })
+    );
+  });
+
+  it("enforces restart idempotency, journal reconciliation, interrupted-run recovery, surviving-child protection, and live-owner locking", async () => {
+    const { paths } = fixture({ prPolicy: "coord-open-unmerged", origin: "https://github.com/example/project.git" });
+    const finalSha = "f".repeat(40);
+    const hooks: PostCompleteCommand[] = [
+      { name: "h0", argv: ["tool-0"] },
+      { name: "h1", argv: ["tool-1"] },
+      { name: "h2", argv: ["tool-2"] }
+    ];
+    withFrozenPostComplete(paths, { project: "rec-proj", postComplete: hooks });
+    const base = readCursorsState(paths);
+    const completedState = cursorsStateSchema.parse({
+      ...base,
+      completed: true,
+      publication: {
+        status: "completed",
+        finalSha,
+        branch: "issue-1/codex-final",
+        url: "https://github.com/example/project/pull/10",
+        error: null,
+        attempts: 1
+      }
+    });
+
+    // Case 1: Journal already holds terminal succeeded event for a running row; h1 already failed; h2 is pending.
+    appendJournal(
+      paths,
+      {
+        type: "post-complete-hook",
+        details: {
+          eventId: `post-complete:${finalSha}:0:1:succeeded`,
+          finalSha,
+          index: 0,
+          name: "h0",
+          argv: ["tool-0"],
+          attempt: 1,
+          status: "succeeded",
+          exitCode: 0,
+          logPath: join(paths.issueRoot, "post-complete-logs", "h0.log"),
+          error: null
+        }
+      },
+      "2026-08-11T17:05:00.000Z"
+    );
+    writeCursorsState(
+      paths,
+      cursorsStateSchema.parse({
+        ...completedState,
+        postComplete: [
+          { index: 0, name: "h0", argv: ["tool-0"], status: "running", attempts: 1, exitCode: null, logPath: join(paths.issueRoot, "post-complete-logs", "h0.log"), error: null, startedAt: "2026-08-11T17:04:00.000Z", completedAt: null, pid: null },
+          { index: 1, name: "h1", argv: ["tool-1"], status: "failed", attempts: 1, exitCode: 2, logPath: join(paths.issueRoot, "post-complete-logs", "h1.log"), error: "exited with code 2", startedAt: "2026-08-11T17:05:00.000Z", completedAt: "2026-08-11T17:05:01.000Z", pid: null },
+          { index: 2, name: "h2", argv: ["tool-2"], status: "pending", attempts: 0, exitCode: null, logPath: null, error: null, startedAt: null, completedAt: null, pid: null }
+        ]
+      })
+    );
+
+    const ran: string[] = [];
+    const runner = async (argv: readonly string[]) => {
+      ran.push(argv[0]!);
+      return { exitCode: 0, stdout: "ok\n", stderr: "" };
+    };
+    const recovered = await new CoordinatorRunLoop(paths, { tmux: null, processRunner: runner }).runTick();
+    expect(ran).toEqual(["tool-2"]);
+    expect(recovered.postComplete?.map((entry) => entry.status)).toEqual(["succeeded", "failed", "succeeded"]);
+
+    // Re-running run() and runTick() on the completed issue executes zero hooks.
+    await new CoordinatorRunLoop(paths, { tmux: null, processRunner: runner }).run();
+    await new CoordinatorRunLoop(paths, { tmux: null, processRunner: runner }).runTick();
+    expect(ran).toEqual(["tool-2"]);
+
+    // Case 2: Interrupted running row with no terminal journal event and dead/no PID -> marked failed (not replayed) and runs remaining pending hook.
+    writeCursorsState(
+      paths,
+      cursorsStateSchema.parse({
+        ...completedState,
+        postComplete: [
+          { index: 0, name: "h0", argv: ["tool-0"], status: "running", attempts: 2, exitCode: null, logPath: join(paths.issueRoot, "post-complete-logs", "h0-2.log"), error: null, startedAt: "2026-08-11T17:06:00.000Z", completedAt: null, pid: null },
+          { index: 1, name: "h1", argv: ["tool-1"], status: "pending", attempts: 0, exitCode: null, logPath: null, error: null, startedAt: null, completedAt: null, pid: null },
+          { index: 2, name: "h2", argv: ["tool-2"], status: "succeeded", attempts: 1, exitCode: 0, logPath: join(paths.issueRoot, "post-complete-logs", "h2.log"), error: null, startedAt: "2026-08-11T17:05:02.000Z", completedAt: "2026-08-11T17:05:03.000Z", pid: null }
+        ]
+      })
+    );
+    const ran2: string[] = [];
+    const logs2: string[] = [];
+    const recovered2 = await new CoordinatorRunLoop(paths, {
+      tmux: null,
+      log: (line) => logs2.push(line),
+      processRunner: async (argv) => {
+        ran2.push(argv[0]!);
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+    }).runTick();
+    expect(ran2).toEqual(["tool-1"]);
+    expect(recovered2.postComplete?.map((entry) => entry.status)).toEqual(["failed", "succeeded", "succeeded"]);
+    expect(logs2.join("\n")).toContain("was interrupted before completion");
+
+    // Case 3: Interrupted running row whose detached child process group is still alive halts without starting pending hooks.
+    const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000);"], {
+      detached: process.platform !== "win32",
+      stdio: "ignore"
+    });
+    try {
+      expect(sleeper.pid).toBeDefined();
+      writeCursorsState(
+        paths,
+        cursorsStateSchema.parse({
+          ...completedState,
+          postComplete: [
+            { index: 0, name: "h0", argv: ["tool-0"], status: "running", attempts: 3, exitCode: null, logPath: join(paths.issueRoot, "post-complete-logs", "h0-3.log"), error: null, startedAt: "2026-08-11T17:07:00.000Z", completedAt: null, pid: sleeper.pid! },
+            { index: 1, name: "h1", argv: ["tool-1"], status: "pending", attempts: 0, exitCode: null, logPath: null, error: null, startedAt: null, completedAt: null, pid: null },
+            { index: 2, name: "h2", argv: ["tool-2"], status: "pending", attempts: 0, exitCode: null, logPath: null, error: null, startedAt: null, completedAt: null, pid: null }
+          ]
+        })
+      );
+      const ran3: string[] = [];
+      const logs3: string[] = [];
+      const halted = await new CoordinatorRunLoop(paths, {
+        tmux: null,
+        log: (line) => logs3.push(line),
+        processRunner: async (argv) => {
+          ran3.push(argv[0]!);
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+      }).runTick();
+      expect(ran3).toEqual([]);
+      expect(halted.postComplete?.map((entry) => entry.status)).toEqual(["running", "pending", "pending"]);
+      expect(logs3.join("\n")).toContain("may still be running");
+    } finally {
+      if (sleeper.pid !== undefined) {
+        try {
+          if (process.platform !== "win32") process.kill(-sleeper.pid, "SIGKILL");
+          else sleeper.kill("SIGKILL");
+        } catch {
+          // Process already exited.
+        }
+      }
+    }
+
+    // Case 4: Two concurrent live runners serialize on post-complete.lock (second waits and launches zero duplicates).
+    withFrozenPostComplete(paths, { project: "rec-proj", postComplete: [{ name: "only", argv: ["tool-only"] }] });
+    writeCursorsState(paths, completedState);
+    let releaseFirst!: () => void;
+    let firstStarted!: () => void;
+    const firstReady = new Promise<void>((resolve) => { firstStarted = resolve; });
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const concurrentRuns: string[] = [];
+    const loopA = new CoordinatorRunLoop(paths, {
+      tmux: null,
+      processRunner: async (argv) => {
+        concurrentRuns.push(`A:${argv[0]}`);
+        firstStarted();
+        await firstGate;
+        return { exitCode: 0, stdout: "done\n", stderr: "" };
+      }
+    });
+    const loopBLogs: string[] = [];
+    const loopB = new CoordinatorRunLoop(paths, {
+      tmux: null,
+      log: (line) => loopBLogs.push(line),
+      processRunner: async (argv) => {
+        concurrentRuns.push(`B:${argv[0]}`);
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+    });
+
+    const promiseA = loopA.run();
+    await firstReady;
+    let bFinished = false;
+    const promiseB = loopB.run().then(() => { bFinished = true; });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(bFinished).toBe(false);
+    expect(loopBLogs.join("\n")).toContain("Another coordinator is running post-complete hooks");
+
+    releaseFirst();
+    await Promise.all([promiseA, promiseB]);
+    expect(bFinished).toBe(true);
+    expect(concurrentRuns).toEqual(["A:tool-only"]);
   });
 });

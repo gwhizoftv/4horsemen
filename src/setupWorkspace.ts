@@ -210,6 +210,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
   const verify = declared.verify ?? (input.saved ? undefined : input.proposal.verify ?? { precommit: [], prepush: [] });
   const toolchain = declared.toolchain ?? input.proposal.toolchain;
   const documentation = declared.documentation ?? input.proposal.documentation;
+  const postComplete = input.declared?.postComplete ?? input.saved?.postComplete;
 
   return coordinatorConfigSchema.parse({
     project: input.project,
@@ -234,6 +235,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     contextPaths: declared.contextPaths ?? [],
     checks,
     ...(input.saved?.adoptedChecks === undefined ? {} : { adoptedChecks: input.saved.adoptedChecks }),
+    ...(postComplete === undefined ? {} : { postComplete }),
     pollIntervalMs: declared.pollIntervalMs ?? 1_000,
     ...(toolchain === undefined ? {} : { toolchain }),
     ...(verify === undefined ? {} : { verify }),
@@ -297,6 +299,34 @@ const sameRemote = (left: string, right: string): boolean => {
   const strip = (value: string): string =>
     value.replace(/^https:\/\/[^/@:]+@/, "https://").replace(/\.git$/, "").replace(/\/+$/, "");
   return strip(left) === strip(right) || strip(resolve(left)) === strip(resolve(right));
+};
+
+const canonicalPath = (path: string): string => {
+  const resolved = resolve(path);
+  return existsSync(resolved) ? realpathSync(resolved) : resolved;
+};
+
+/**
+ * Resolve the owner product checkout for a workspace config: use the install
+ * stamp when present; otherwise accept the invocation worktree only when it
+ * matches the configured origin and is not a registered agent clone.
+ */
+export const resolveProductRootForConfig = (
+  config: Pick<CoordinatorConfig, "coordination" | "origin" | "agents">,
+  configPath: string,
+  cwd?: string
+): string | null => {
+  if (config.coordination?.productRoot !== undefined) return resolve(config.coordination.productRoot);
+  if (cwd === undefined) return null;
+  const toplevel = worktreeRoot(cwd);
+  if (toplevel === null) return null;
+  const remote = localConfigGet(toplevel, "remote.origin.url");
+  if (remote === null || !sameRemote(remote, config.origin)) return null;
+  const candidate = canonicalPath(toplevel);
+  const configDir = dirname(resolve(configPath));
+  const agentRoots = new Set(config.agents.map((agent) => canonicalPath(resolve(configDir, agent.root))));
+  if (agentRoots.has(candidate)) return null;
+  return resolve(toplevel);
 };
 
 /**
