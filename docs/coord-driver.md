@@ -165,20 +165,22 @@ The accepted final pin and publication outcome stay intact.
 | `COORD_RUNTIME_ROOT`, `COORD_ISSUE_DIR` | Workspace runtime and the current issue directory |
 | `COORD_PRODUCT_ROOT` | Owner checkout, or empty if unavailable in an unstamped workspace |
 | `COORD_MIRROR_PATH`, `COORD_FINAL_SHA` | Bare mirror and published product commit. Use these to inspect the exact tree being graded. |
-| `COORD_CONSENSUS_SHA` | Derived consensus commit, or empty for a workflow without a consensus decision |
+| `COORD_CONSENSUS_SHA` | Consensus commit bound at finalization, including the selected implementation in solo and reviewed runs. Empty when no pin was bound. |
 | `COORD_FINAL_BRANCH`, `COORD_PR_URL` | Final branch and PR URL when available, otherwise empty |
 | `COORD_OUTCOME` | `completed` |
 
 The owner can inspect each command’s combined stdout and stderr in
-`issue-N/post-complete/<position>.log`, numbered from one. The hook records in
+`issue-N/post-complete/<position>-<attempt-id>.log`, numbered from one. The hook records in
 `cursors.json` and `journal.jsonl` give its status, log path and exit code. A timeout records 124. Actions sent to agents omit hook declarations and results.
 
 On restart, the coordinator skips terminal results and resumes pending commands
 in order. If a hook was interrupted, it recovers a journaled result first.
-Otherwise it waits for a surviving process group to exit, records an unknown
-exit as failed and continues. In the brief interval between reserving a hook
-and saving its process ID, a crash can leave the process identity unknown.
-Verify that the command has stopped, create the indicated
+A foreground run waits for a surviving process group up to the original deadline.
+On POSIX it stops the group at timeout if it can verify the original leader
+and records exit 124 after the group exits. An unknown exit is recorded as failed.
+One-shot ticks yield to a live coordinator. If the PID was never saved, or if
+the process group cannot be identified or stopped at its deadline, the owner
+gets a warning and teardown is deferred. Verify that the command has stopped, create the indicated
 `issue-N/post-complete-<position>.stopped` file and rerun `coord N` to continue.
 Inspect the log and any external effect before manually repeating a command.
 

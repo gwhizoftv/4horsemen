@@ -5,9 +5,8 @@ import { git, localConfigGet, worktreeRoot } from "./gitExec.js";
 import { canonicalSourceDigest, inspectCloneHooks, readHookManifest } from "./hookSync.js";
 import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, resolveHookBinding, resolvesExecutable, unresolvableCommands, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
-import { GIT_WRAPPER_RELATIVE_PATH, hasTerminalDeliveryAdapter, postCompleteProductRoot, productName } from "./setupWorkspace.js";
-import { issueRuntimePaths } from "./paths.js";
-import { readConfig, readStartState, type CoordinatorConfig, type StartState } from "./state.js";
+import { GIT_WRAPPER_RELATIVE_PATH, hasTerminalDeliveryAdapter, postCompleteCwd, postCompleteProductRoot, productName } from "./setupWorkspace.js";
+import { readConfig, type CoordinatorConfig, type StartState } from "./state.js";
 import { resolveWorkspaceLocation } from "./workspace.js";
 import { inspectAgentLifecycleHooks } from "./agentHookSync.js";
 import { cloneAgentsProtocolState } from "./agentsProtocol.js";
@@ -539,15 +538,21 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
     : checkDeclarations(config, configPath, dirname(configPath));
 
   // Check workspace hooks once per active issue, using the same cwd and PATH as the owner runner.
-  const activeIssues = new Set(bindings.flatMap(({ binding }) => binding.bound ? [binding.issue] : []));
-  const hookPolicies = activeIssues.size ? Array.from(activeIssues, issue => {
-    const start = readStartState(issueRuntimePaths(workspace.workspaceRoot, issue));
-    return { hooks: start.postComplete, cwd: start.productRoot ?? dirname(start.configPath) };
-  }) : [{ hooks: config.postComplete, cwd: postCompleteProductRoot(config, configPath, options.productRoot ?? process.cwd()) ?? dirname(configPath) }];
-  const postCompleteFindings = hookPolicies.flatMap(({ hooks, cwd }) =>
-    (hooks ?? []).filter(hook => !resolvesExecutable(hook.argv[0]!, cwd, process.env)).map(hook =>
-      finding("toolchain", hook.argv[0]!, `Post-completion hook '${hook.name}' cannot run '${hook.argv[0]}' from ${cwd}.`,
-        `Install the executable or correct the owner declaration in ${configPath}.`)));
+  const boundPolicies = new Map(bindings.flatMap(({ binding }) =>
+    binding.bound && binding.ownerHooks ? [[binding.issue, binding.ownerHooks] as const] : []));
+  const hookPolicies = boundPolicies.size ? [...boundPolicies.values()] : [{
+    postComplete: config.postComplete, configPath, productRoot: postCompleteProductRoot(config, configPath, options.productRoot ?? process.cwd())
+  }];
+  const postCompleteFindings = hookPolicies.flatMap(policy => {
+    const executables = new Set(policy.postComplete?.map(hook => hook.argv[0]!));
+    return [...executables].flatMap(command => {
+      const cwd = postCompleteCwd(command, policy.productRoot, policy.configPath);
+      if (cwd && resolvesExecutable(command, cwd, process.env)) return [];
+      return [finding("toolchain", command, cwd ? `Post-completion executable '${command}' is unavailable from ${cwd}.` :
+        `Post-completion executable '${command}' requires the owner checkout.`,
+        `Install the executable or correct the owner declaration in ${configPath}.`)];
+    });
+  });
 
   const findings = [
     ...checkInstallRoot(config),

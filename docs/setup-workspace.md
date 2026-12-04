@@ -290,9 +290,9 @@ To run an evaluator or send a notification after issue completion, add an ordere
 
 `coord start` saves the list for that issue. Reinstalling preserves the saved
 list when the declaration omits it. Supply an empty list to clear it for future
-issues. Each command receives literal arguments and the owner’s PATH. Relative
-executables resolve from the owner product checkout, or from the config
-directory for headless workspaces without an owner checkout. `coord doctor`
+issues. Each command receives literal arguments and the owner’s PATH. Executables such as
+`./grade` require the owner product checkout. Headless workspaces can declare
+absolute executables or commands on PATH and use the config directory as their working directory. `coord doctor`
 checks that each executable can be found there. The default timeout is ten
 minutes per hook. Keep private evaluators outside product and agent checkouts.
 See [post-completion hooks](coord-driver.md#post-completion-hooks) for runtime details.

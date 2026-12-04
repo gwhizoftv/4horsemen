@@ -3341,9 +3341,22 @@ export class CoordinatorRunLoop {
     return next;
   }
 
-  private finishHooks(start: StartState, cursors: CursorsState, signal?: AbortSignal): Promise<CursorsState> {
+  private async waitForPoll(milliseconds: number, signal?: AbortSignal): Promise<void> {
+    if (!signal) return this.sleep(milliseconds);
+    if (signal.aborted) return;
+    let onAbort!: () => void;
+    const aborted = new Promise<void>(resolve => { onAbort = resolve; });
+    signal.addEventListener("abort", onAbort, { once: true });
+    try { await Promise.race([aborted, this.sleep(milliseconds, signal)]); }
+    finally { signal.removeEventListener("abort", onAbort); }
+  }
+
+  private finishHooks(start: StartState, cursors: CursorsState, wait: boolean, signal?: AbortSignal): Promise<CursorsState> {
+    if (!start.postComplete?.length) return Promise.resolve(cursors);
+    const consensusSha = cursors.derived.consensus?.consensusPin ??
+      deriveBoundInputs(start, cursors, "R7.finalize", null).find(input => input.kind === "consensus")?.commitSha ?? "";
     return runPostComplete(this.paths, start, cursors, {
-      runner: this.processRunner, now: this.now, log: this.log, sleep: this.sleep, signal
+      runner: this.processRunner, now: this.now, log: this.log, sleep: (ms, stop) => this.waitForPoll(ms, stop), wait, signal, consensusSha
     });
   }
 
@@ -3359,7 +3372,7 @@ export class CoordinatorRunLoop {
         cursors = readCursorsState(this.paths);
       }
       if (cursors.abandoned) return cursors;
-      if (cursors.completed) return options.observeOnly ? cursors : await this.finishHooks(start, cursors, options.signal);
+      if (cursors.completed) return options.observeOnly ? cursors : await this.finishHooks(start, cursors, false, options.signal);
       this.logPhase(start, cursors, undefined, false);
       for (const agent of start.agents) {
         if (cursors.activeRoster.includes(agent.id)) {
@@ -3620,7 +3633,7 @@ export class CoordinatorRunLoop {
       this.verbose(
         `tick ${cursors.issueCursor.stepId ?? "done"} roster=${cursors.activeRoster.join(",")} waiting=${waiting.join(";") || "none"}`
       );
-      return cursors.completed ? await this.finishHooks(start, cursors, options.signal) : cursors;
+      return cursors.completed ? await this.finishHooks(start, cursors, false, options.signal) : cursors;
     } catch (error) {
       if (error instanceof StateConflictError) return readCursorsState(this.paths);
       throw error;
@@ -3636,7 +3649,7 @@ export class CoordinatorRunLoop {
     let cursors = readCursorsState(this.paths);
     const finished = (state: CursorsState): boolean => state.completed || state.abandoned;
     if (finished(cursors)) {
-      cursors = await this.finishHooks(start, cursors, signal);
+      cursors = await this.finishHooks(start, cursors, true, signal);
       this.log(renderIssueReport(start, cursors, readAgentLifecycle(this.paths)).trimEnd());
       return;
     }
@@ -3671,28 +3684,14 @@ export class CoordinatorRunLoop {
       }
       if (stopped()) return;
       if (finished(cursors)) {
-        cursors = await this.finishHooks(start, cursors, signal);
+        cursors = await this.finishHooks(start, cursors, true, signal);
         this.log(renderIssueReport(start, cursors, readAgentLifecycle(this.paths)).trimEnd());
         return;
       }
       const report = cursors.paused ? renderIssueReport(start, cursors, readAgentLifecycle(this.paths)).trimEnd() : null;
       if (report !== null && report !== lastPausedReport) this.log(report);
       lastPausedReport = report;
-      // The default sleep cancels its timer; the wrapper also permits injected
-      // sleeps that do not implement cancellation, without retaining listeners.
-      let onAbort: (() => void) | undefined;
-      try {
-        await Promise.race([
-          this.sleep(start.pollIntervalMs, signal),
-          new Promise<void>((resolve) => {
-            onAbort = resolve;
-            if (stopped()) resolve();
-            else signal?.addEventListener("abort", onAbort, { once: true });
-          })
-        ]);
-      } finally {
-        if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
-      }
+      await this.waitForPoll(start.pollIntervalMs, signal);
     }
   }
 }

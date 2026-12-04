@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { proposeToolchainPolicy } from "./projectChecks.js";
 import {
   git,
@@ -305,10 +305,22 @@ export const postCompleteProductRoot = (config: CoordinatorConfig, configPath: s
   if (config.coordination) return resolve(config.coordination.productRoot);
   if (!config.postComplete?.length) return undefined;
   const root = worktreeRoot(cwd);
-  if (!root || config.agents.some(agent => resolve(dirname(configPath), agent.root) === root)) return undefined;
+  if (!root) return undefined;
+  const owner = realpathSync(root);
+  if (config.agents.some(agent => {
+    const clone = resolve(dirname(configPath), agent.root);
+    return existsSync(clone) && realpathSync(clone) === owner;
+  })) return undefined;
   const origin = localConfigGet(root, "remote.origin.url");
-  return origin && sameRemote(origin, config.origin) ? root : undefined;
+  return origin && sameRemote(origin, config.origin) ? owner : undefined;
 };
+
+/** A checkout-relative executable must never resolve against a different directory. */
+export function postCompleteCwd(command: string, productRoot: string | undefined, configPath: string): string | undefined {
+  if (productRoot && existsSync(productRoot)) return productRoot;
+  if (!isAbsolute(command) && command.includes("/")) return undefined;
+  return dirname(configPath);
+}
 
 /**
  * Adopt or create the agent clone.

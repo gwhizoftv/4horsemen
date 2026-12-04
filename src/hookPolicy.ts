@@ -13,6 +13,7 @@ import {
   readStartState,
   type CheckCommand,
   type CoordinatorConfig,
+  type StartState,
   type VerifyConfig,
   type VerifyPhase
 } from "./state.js";
@@ -140,7 +141,7 @@ export const unresolvableCommands = (config: CoordinatorConfig, cwd: string): st
   return [...missing].sort();
 };
 
-export type HookBinding = { bound: true; issue: number; commands: VerifyConfig; kind?: "frozen" | "coordinated"; policy?: Pick<CoordinatorConfig, "checks" | "verification" | "documentation" | "workflowCriticalFiles" | "workflowCriticalPrefixes"> } | { bound: false; reason: string };
+export type HookBinding = { bound: true; issue: number; ownerHooks?: Pick<StartState, "postComplete" | "productRoot" | "configPath">; commands: VerifyConfig; kind?: "frozen" | "coordinated"; policy?: Pick<CoordinatorConfig, "checks" | "verification" | "documentation" | "workflowCriticalFiles" | "workflowCriticalPrefixes"> } | { bound: false; reason: string };
 
 /**
  * Coordinated hook lists apply only to a provably active coordinator run for
@@ -183,7 +184,8 @@ export const resolveHookBinding = (input: {
     if (coordinated === undefined) return { bound: false, reason: `issue ${issue} is not in coordinator verification mode` };
     if (cursors.completed || cursors.abandoned) return { bound: false, reason: `issue ${issue} is no longer active` };
     if (!cursors.activeRoster.includes(agent)) return { bound: false, reason: `${agent} is not on issue ${issue}'s active roster` };
-    return { bound: true, issue, commands: coordinated, kind: start.verification?.mode === "coordinator" ? "coordinated" : "frozen",
+    return { bound: true, issue, ownerHooks: { postComplete: start.postComplete, productRoot: start.productRoot, configPath: start.configPath },
+      commands: coordinated, kind: start.verification?.mode === "coordinator" ? "coordinated" : "frozen",
       policy: { checks: start.checks, verification: start.verification, documentation: start.documentation,
         workflowCriticalFiles: start.workflowCriticalFiles ?? [], workflowCriticalPrefixes: start.workflowCriticalPrefixes ?? [] } };
   } catch (error) {

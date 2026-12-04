@@ -72,7 +72,7 @@ describe("coord doctor", () => {
       automationDigest: "b".repeat(64), automationDigestScheme: "sha256-length-prefixed-v1",
       automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }], trustedSourceCommit: "c".repeat(40),
       origin: config.origin, coordRoot: dirname(configPath), configPath, agents: config.agents,
-      postComplete: [{ name: "audit", argv: ["./owner-audit"] }], productRoot: fixture.productRoot,
+      postComplete: [{ name: "audit", argv: ["./owner-audit"] }, { name: "repeat", argv: ["./owner-audit"] }], productRoot: fixture.productRoot,
       checks: [{ name: "frozen-final", argv: ["missing-frozen-check-261"] }],
       verify: mode === "local" ? passingVerify : { precommit: [{ name: "unused-local", argv: ["unused-local-check-261"] }], prepush: [] },
       ...(mode === "coordinator" ? { verification: { mode, coordinated: passingVerify, maxConcurrentExpensive: 1,

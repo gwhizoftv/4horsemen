@@ -280,7 +280,9 @@ export const postCompleteRecordSchema = z.object({
   exitCode: z.number().int().nullable(),
   logPath: z.string().nullable(),
   error: z.string().nullable(),
-  pid: z.number().int().positive().nullable()
+  pid: z.number().int().positive().nullable(),
+  deadlineAt: timestampSchema.optional(),
+  processIdentity: z.string().optional()
 }).strict();
 export type PostCompleteRecord = z.infer<typeof postCompleteRecordSchema>;
 
