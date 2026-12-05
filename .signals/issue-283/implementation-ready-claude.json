@@ -5,10 +5,11 @@
   "agent": "claude",
   "inputSetHash": "4a67a64c5e8ddda40bb712c669b634a7ca2e5be5ca2b35a597e19b8dc9248d56",
   "artifact": "implementation-ready",
-  "implementationCommitSha": "fa3f6543866ee1d5568c490a53024745fb73d1bb",
-  "scopeHash": "6d45fbc2ea210751d247c35800ea9d3d028bf0a6cc7a51cb627e6d7a37babb90",
+  "implementationCommitSha": "0455fe9ba97463b2093438a248322e9d3fb930e2",
+  "scopeHash": "a729039a19b63e7403f7010ac8fbfb8ab66f1cb9cc77c02b9603b23bae329479",
   "approvedPaths": [
     "TmuxController.nudge",
+    "docs/readiness-policy.md",
     "src/runLoop.ts",
     "src/tmux.ts",
     "test/runLoop.test.ts",
