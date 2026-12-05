@@ -960,17 +960,17 @@ const DEFERRAL_RATIONALE: Readonly<Record<string, string>> = {
   "input-off": "the pane has input disabled",
   "foreground-mismatch": "the foreground process is not this agent's harness",
   "trust-dialog": "the application is waiting for you to answer its folder-trust prompt; inspect its terminal",
-  "claude-no-prompt": "no idle prompt is visible in the pane",
+  "claude-no-prompt": "no idle indication is visible in the pane",
   "claude-usage-wait": "Claude is waiting for a usage limit; coordinator input is blocked",
   "cursor-turn-chrome": "the agent is still working; no intervention needed",
   "antigravity-turn-chrome": "the agent is still working; no intervention needed",
   "antigravity-verify-overlay": "the account-verify overlay is up and discards keystrokes",
-  "antigravity-no-prompt": "no idle prompt is visible in the pane",
+  "antigravity-no-prompt": "no idle indication is visible in the pane",
   "codex-turn-chrome": "the agent is still working; no intervention needed",
-  "codex-composer-not-ready": "coord could not confirm an empty Codex composer",
+  "codex-composer-not-ready": "coord could not confirm an empty Codex prompt box",
   "muse-turn-chrome": "the agent is still working; no intervention needed",
   "muse-no-prompt": "no idle Muse prompt is visible in the pane",
-  "muse-composer-not-ready": "the Muse composer holds a draft that is not this action's message",
+  "muse-composer-not-ready": "the Muse prompt box holds text that is not this action's message",
   "pane-capture-unavailable": "coord cannot read the terminal to check whether input is safe; inspect the agent terminal"
 };
 
