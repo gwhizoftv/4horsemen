@@ -155,7 +155,7 @@ Prompt readiness (`PromptBlockedReason`):
 | `antigravity-verify-overlay` | the account-verify overlay is up and discards keys |
 | `antigravity-no-prompt` | splash or no prompt yet |
 | `codex-turn-chrome` | Codex's `Working (… esc to interrupt)` status line is up |
-| `codex-composer-not-ready` | the Codex composer holds a draft that is not this action's message |
+| `codex-composer-not-ready` | Draft text or an unrecognized layout prevented coord from confirming an empty prompt. The wait message includes a redacted observation. Inspect the Codex window and clear any draft to resume delivery, or press `n` and select Codex to send an owner reminder. |
 | `muse-turn-chrome` | Muse's busy line with its elapsed timer (`(3s · esc to interrupt)`, possibly shortened or clipped) is up; Enter would steer that turn |
 | `muse-no-prompt` | no Muse composer, or an unknown screen (splash, menu, dialog, missing or replaced status footer) |
 | `muse-composer-not-ready` | the Muse composer holds text other than this action's complete current prompt, or changed before the final recapture |

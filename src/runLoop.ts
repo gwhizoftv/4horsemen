@@ -967,15 +967,19 @@ const DEFERRAL_RATIONALE: Readonly<Record<string, string>> = {
   "antigravity-verify-overlay": "the account-verify overlay is up and discards keystrokes",
   "antigravity-no-prompt": "no idle prompt is visible in the pane",
   "codex-turn-chrome": "the agent is still working; no intervention needed",
-  "codex-composer-not-ready": "the Codex composer holds a draft that is not this action's message",
+  "codex-composer-not-ready": "coord could not confirm an empty Codex composer",
   "muse-turn-chrome": "the agent is still working; no intervention needed",
   "muse-no-prompt": "no idle Muse prompt is visible in the pane",
   "muse-composer-not-ready": "the Muse composer holds a draft that is not this action's message",
   "pane-capture-unavailable": "coord cannot read the terminal to check whether input is safe; inspect the agent terminal"
 };
 
-const deferralRationale = (code: string): string =>
-  DEFERRAL_RATIONALE[code] ?? "the terminal refused delivery";
+const deferralRationale = (code: string, detail?: string): string => {
+  const rationale = DEFERRAL_RATIONALE[code] ?? "the terminal refused delivery";
+  if (code !== "codex-composer-not-ready") return rationale;
+  return rationale + (detail ? ` (${detail})` : "") +
+    ". Inspect the Codex window and clear any draft to resume delivery, or press n and select Codex to send an owner reminder.";
+};
 
 // Delivery protection is independent of the wait before checking for lost delivery.
 const NUDGE_REPEAT_DELAYS_MS = [60_000, 120_000, 240_000];
@@ -1447,7 +1451,7 @@ export class CoordinatorRunLoop {
     if (result.status === "gone") return this.hold(cursors, agent, "harness-gone", this.observationEvidence(agent, actionId));
     if (result.status === "busy") {
       return this.journalDeferral(start, cursors, agent, actionId, actionDigest, "scrape", result.reason,
-        deferralRationale(result.reason), result.detail);
+        deferralRationale(result.reason, result.detail), result.detail);
     }
     return cursors;
   }

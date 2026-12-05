@@ -114,6 +114,7 @@ const codexTurnChrome = (plain: string): boolean =>
     .some((line) => /^[\s•⠀-⣿]*Working \(.*esc to interrupt/.test(line));
 
 const CODEX_FOOTER = /^(?:(?:←\s+for agents\s+·\s+)?\?\s+for shortcuts|Context \d+% left|\d+% context left)/;
+const CODEX_RULE = /^[─━═┄┅┈┉]+$/;
 
 /**
  * Ignore each vendor's measured placeholder styling: Codex paints it dim
@@ -169,15 +170,32 @@ const codexTail = (paneText: string): { composer: PaneLine[]; footer: PaneLine[]
   const footerAt = after.findIndex((line) => CODEX_FOOTER.test(line.plain));
   const composer = footerAt < 0 ? after : after.slice(0, footerAt);
   const footer = footerAt < 0 ? [] : after.slice(footerAt);
+  // Codex 0.174.0 frames the input with two matching rules. Only the last
+  // row before the footer is the frame; a divider inside the box is a draft.
+  const top = lines[composerAt - 1];
+  if (footerAt > 1 && top && CODEX_RULE.test(top.plain) &&
+    stripAnsi(top.raw).trimEnd() === stripAnsi(composer.at(-1)!.raw).trimEnd()) {
+    composer.pop();
+  }
   return composer[0]?.plain.startsWith("›") === true && footer.every((line) => CODEX_FOOTER.test(line.plain))
     ? { composer, footer }
     : null;
 };
 
 /** An empty Codex composer: an owner draft would be submitted with the prompt. */
-const codexComposerEmpty = (paneText: string): boolean => {
-  const tail = codexTail(paneText);
-  return tail !== null && tail.composer.length === 1 && composerLineEmpty(tail.composer[0]!.raw);
+const codexComposerEmpty = (composer: PaneLine[] | undefined): boolean =>
+  composer?.length === 1 && composerLineEmpty(composer[0]!.raw);
+
+/** This observation is journalled. Only allowlisted divider glyphs can be echoed. */
+const codexComposerDetail = (composer: PaneLine[] | undefined): string => {
+  if (!composer) return "unrecognized Codex composer layout";
+  const first = composer[0]!;
+  const continuation = composer.length > 1 && composerLineEmpty(first.raw);
+  const content = continuation ? composer[1]!.plain : first.plain.slice(1).trim();
+  const preview = CODEX_RULE.test(content)
+    ? content.slice(0, 8) + (content.length > 8 ? "…" : "")
+    : "[text redacted]";
+  return `${composer.length} composer line${composer.length === 1 ? "" : "s"}, line ${continuation ? 2 : 1} ${preview}`;
 };
 
 /** Codex's footer names its vim mode; the `i` prelude is only needed to leave NORMAL. */
@@ -1352,23 +1370,32 @@ export class TmuxController {
       return !readiness.ready && ["codex-turn-chrome", "cursor-turn-chrome"].includes(readiness.reason) &&
         ![...prelude, ...submit].includes("Escape") ? { ready: true, reason: "vendor-prompt" } : readiness;
     };
-    const proofRefusal = (text: string): PromptBlockedReason | null => {
+    const proofRefusal = (text: string, stage: "prompt" | "antigravity-recapture" | "mid-send"): NudgeOutcome | null => {
       const readiness = readinessFor(text);
-      if (!readiness.ready) return readiness.reason;
-      if (agent.id === "codex" && !codexComposerEmpty(text) && !promptPending(text)) return "codex-composer-not-ready";
-      return agent.id === "muse" && !museComposerEmpty(text) && !promptPending(text) ? "muse-composer-not-ready" : null;
+      if (!readiness.ready) return { status: "busy", reason: readiness.reason, stage };
+      if (stage === "mid-send") return null;
+      if (agent.id === "codex") {
+        const composer = codexTail(text)?.composer;
+        if (!codexComposerEmpty(composer) && !promptPending(text)) {
+          return { status: "busy", reason: "codex-composer-not-ready", stage, detail: codexComposerDetail(composer) };
+        }
+      }
+      if (agent.id === "muse" && !museComposerEmpty(text) && !promptPending(text)) {
+        return { status: "busy", reason: "muse-composer-not-ready", stage };
+      }
+      return null;
     };
     let paneText = await this.capturePane(target);
     assertAuthority();
-    const refused = proofRefusal(paneText);
-    if (refused !== null) return { status: "busy", reason: refused, stage: "prompt" };
+    const refused = proofRefusal(paneText, "prompt");
+    if (refused !== null) return refused;
     if (agent.id === "antigravity") {
       await this.sleep(NUDGE_BEFORE_ANTIGRAVITY_MS);
       assertAuthority();
       paneText = await this.capturePane(target);
       assertAuthority();
-      const refused = proofRefusal(paneText);
-      if (refused !== null) return { status: "busy", reason: refused, stage: "antigravity-recapture" };
+      const refused = proofRefusal(paneText, "antigravity-recapture");
+      if (refused !== null) return refused;
     }
     // A prompt still sitting in the composer is submitted, not typed again.
     const submitOnly = promptPending(paneText);
@@ -1383,9 +1410,8 @@ export class TmuxController {
       if (agent.id === "claude" || agent.id === "codex" || agent.id === "muse") {
         const latest = await this.capturePane(target);
         assertAuthority();
-        const readiness = readinessFor(latest);
-        const refused = began ? (!readiness.ready ? readiness.reason : null) : proofRefusal(latest);
-        if (refused !== null) return { status: "busy", reason: refused, stage: began ? "mid-send" : "prompt" };
+        const refused = proofRefusal(latest, began ? "mid-send" : "prompt");
+        if (refused !== null) return refused;
         // The batch was chosen from the first capture. A prompt that appeared or was
         // submitted since would be typed twice or answered with a bare Enter: defer
         // before spending credit and choose again on the next poll.

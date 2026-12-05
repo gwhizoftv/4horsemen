@@ -1063,6 +1063,54 @@ describe("tmux boundary", () => {
   const codexPane = (body: string, draft = "", vim = "Insert") =>
     `• Explored\n  └ Read action.md\n\n${body}\n\n${codexComposer(draft)}\n\n${codexFooter.replace("Vim: Insert", `Vim: ${vim}`)}`;
 
+  // Codex 0.174.0 capture from issue 283. Only the editable text varies.
+  const boxedCodexPane = (input = `${esc}[2mAsk Codex to do anything${esc}[0m`) => {
+    const rule = `${esc}[38;2;128;128;128m${"─".repeat(80)}`;
+    return [
+      rule,
+      `${esc}[1m${esc}[39m›${esc}[0m ${input}`,
+      rule,
+      `${esc}[39m  ${esc}[38;2;242;181;144mContext 87% left${esc}[39m · ${esc}[38;2;233;144;169mweekly 91% left` +
+        `${esc}[39m · ${esc}[38;2;242;181;144m258K window${esc}[39m · ${esc}[38;2;242;181;144m37.5K used${esc}[39m · ${esc}[38;2;246;226;183mGPT-6.2-Astra…`,
+      `${esc}[39m  ${esc}[1m←${esc}[0m for agents · ${esc}[1m?${esc}[0m for shortcuts                       ⚠ ` +
+        `${esc}[38;2;196;167;103m1 warning${esc}[39m · ${esc}[1mf2${esc}[0m to view`
+    ].join("\n");
+  };
+
+  it("sends once for an empty boxed Codex composer and submits a wrapped pending prompt with Enter alone", async () => {
+    const action = "11111111-2222-3333-4444-555555555555";
+    const prompt = renderNudgeText("/a", action);
+    const wrapped = boxedCodexPane(prompt.replace("2222-3333", "2222-\n  3333"));
+    expect(pendingPromptInComposer(wrapped, "codex", action)).toBe(true);
+    expect(pendingPromptInComposer(`› ${prompt}\n${boxedCodexPane()} · ${action}`, "codex", action)).toBe(false);
+    expect(pendingPromptInComposer(boxedCodexPane(), "codex", "────")).toBe(false);
+    for (const [pane, keys] of [
+      [boxedCodexPane(), [prompt, "Enter"]],
+      [boxedCodexPane().replaceAll("─", "═").replaceAll("\n", "\n  \n"), [prompt, "Enter"]],
+      [wrapped, ["Enter"]]
+    ] as const) {
+      const calls: Array<{ args: readonly string[] }> = [];
+      const controller = new TmuxController(runnerWithPrompt(calls, "0\tcodex\t0\t0", pane), null, null, null, noopSleep);
+      expect(await controller.nudge(1, { id: "codex", root: "/clone", launcher: "codex", delivery: "both" }, "/a", undefined, action))
+        .toMatchObject({ status: "sent" });
+      expect(calls.flatMap(({ args }) => commandsIn(args)).filter((args) => args[0] === "send-keys").map((args) => args.at(-1))).toEqual(keys);
+    }
+  });
+
+  it.each([
+    [boxedCodexPane("Ask Codex to do anything"), "1 composer line, line 1 [text redacted]"],
+    [boxedCodexPane("\n  private continuation"), "2 composer lines, line 2 [text redacted]"],
+    [boxedCodexPane("\n  ────────────"), "2 composer lines, line 2 ────────…"],
+    [codexPane("─".repeat(80), "\n  ───"), "2 composer lines, line 2 ───"],
+    [boxedCodexPane() + "\nUnexpected dialog", "unrecognized Codex composer layout"]
+  ])("protects drafts and unknown layouts (case %#)", async (pane, detail) => {
+    const calls: Array<{ args: readonly string[] }> = [];
+    const controller = new TmuxController(runnerWithPrompt(calls, "0\tcodex\t0\t0", pane), null, null, null, noopSleep);
+    expect(await controller.nudge(1, { id: "codex", root: "/clone", launcher: "codex", delivery: "both" }, "/a"))
+      .toEqual({ status: "busy", stage: "prompt", reason: "codex-composer-not-ready", detail });
+    expect(calls.some(({ args }) => args.includes("send-keys"))).toBe(false);
+  });
+
   it("vetoes a live Codex turn but not prose about one, and ignores the retired idle line", () => {
     expect(harnessPromptReadiness(codexPane("• Working (2m 27s • esc to interrupt)\n  └ Tip: run ! commands"), "codex"))
       .toEqual({ ready: false, reason: "codex-turn-chrome" });
@@ -1112,7 +1160,7 @@ describe("tmux boundary", () => {
       .toMatchObject({ outcome: { status: "sent" }, keys: [prompt, "Enter"] });
     // The owner starts a draft before the first key: nothing is typed.
     expect(await attempt({ onCapture: (index, pane) => { if (index === 1) pane.draft = "owner draft"; } }))
-      .toMatchObject({ outcome: { status: "busy", reason: "codex-composer-not-ready", stage: "prompt" }, keys: [] });
+      .toMatchObject({ outcome: { status: "busy", reason: "codex-composer-not-ready", stage: "prompt", detail: "1 composer line, line 1 [text redacted]" }, keys: [] });
     expect(await attempt()).toMatchObject({ outcome: { status: "sent" }, keys: [prompt, "Enter"] });
     expect((await attempt()).outcome).not.toHaveProperty("detail");
     // A vim prelude key that lands in the composer anyway stays apart from the prompt.
