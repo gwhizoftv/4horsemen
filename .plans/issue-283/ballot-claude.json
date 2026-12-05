@@ -1,0 +1,46 @@
+{
+  "actionId": "f0a5128c-98c9-4aa1-82db-7ac43b6f59da",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "63d906fc8d84a2a6bcfd38ce3fd46ad130a4f1f7066178d257221b0324ac0791",
+  "issue": 283,
+  "issueSessionId": "issue-283:262d890ed62644b27e6d97352707b6064503f492",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6621b86686ad200745b7d27e311d4a7908b4c247",
+      "path": ".plans/issue-283/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "00d4b49274df3e7f598dc5545232b8599bd6911a",
+      "path": ".plans/issue-283/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "9b5f445b2edb911425eae5280ab8654705a7d84c",
+      "path": ".plans/issue-283/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan alone consumes only the single verified bottom frame row and keeps CODEX_FOOTER unchanged, so owner-typed divider rows and shortcut-like draft text still refuse delivery (the fail-open both other plans share, confirmed independently by the codex and claude reviews), and it meets the owner's UX note with a content-free row summary plus recovery hint, needing only the docs/readiness-policy.md row and the matching-frame-geometry check raised in review.",
+  "responseSha256": "c25eeb6e35bf6b46b132b8bae0d6bc8cd0cadc66181527fe44066f2d9cda15bf",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "e682425074a655e14ec76fa4ea7a40f570cb40bc",
+      "path": ".plans/issue-283/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "04e595837b626a64e8dcea1deda8dff03df660fe",
+      "path": ".plans/issue-283/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "65284ad24defc6ceac322950b12d2514dd05b195",
+      "path": ".plans/issue-283/review.md"
+    }
+  ]
+}
