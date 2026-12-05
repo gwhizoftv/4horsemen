@@ -4,14 +4,15 @@
   "issueSessionId": "issue-283:262d890ed62644b27e6d97352707b6064503f492",
   "agent": "antigravity",
   "inputSetHash": "4a67a64c5e8ddda40bb712c669b634a7ca2e5be5ca2b35a597e19b8dc9248d56",
-  "artifact": "plan-amendment-request",
-  "actionId": "79efeeb3-ceff-43b8-86a3-3f110bccafbb",
-  "scopeHash": "6d45fbc2ea210751d247c35800ea9d3d028bf0a6cc7a51cb627e6d7a37babb90",
-  "explanation": "All three plan reviews identified that the selected plan updates codex-composer-not-ready behavior and rationale in src/tmux.ts and src/runLoop.ts while omitting docs/readiness-policy.md, which documents the obsolete 'holds a draft' meaning of codex-composer-not-ready and the Codex readiness rule.",
-  "additionalPaths": [
-    {
-      "path": "docs/readiness-policy.md",
-      "reason": "Keep the PromptBlockedReason table row for codex-composer-not-ready (line 158) and the Codex keystroke-safety bullet (lines 81-82) consistent with the updated boxed-composer readiness check and operator deferral rationale."
-    }
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "c49ad1eb6b9d523988688aabfe25fc5ee0834ef1",
+  "scopeHash": "a729039a19b63e7403f7010ac8fbfb8ab66f1cb9cc77c02b9603b23bae329479",
+  "approvedPaths": [
+    "TmuxController.nudge",
+    "docs/readiness-policy.md",
+    "src/runLoop.ts",
+    "src/tmux.ts",
+    "test/runLoop.test.ts",
+    "test/tmux.test.ts"
   ]
 }
