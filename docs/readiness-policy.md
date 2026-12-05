@@ -79,7 +79,9 @@ Every automatic send passes these checks, re-read before each key batch:
   Antigravity's verify overlay, a visible prompt after startup, and live turn
   chrome where an Escape-bearing submit would cancel the turn;
 - vim/INSERT prelude selection, and for Codex an empty composer (an owner draft
-  would be submitted with the prompt).
+  would be submitted with the prompt). In a boxed prompt, coord excludes the
+  divider just above the footer when it matches the top divider and both start
+  in the `›` marker's column.
 
 A refusal before any key costs nothing and is retried on a later poll. A
 transport failure after reservation keeps its durable charge and creates a
@@ -155,7 +157,7 @@ Prompt readiness (`PromptBlockedReason`):
 | `antigravity-verify-overlay` | the account-verify overlay is up and discards keys |
 | `antigravity-no-prompt` | splash or no prompt yet |
 | `codex-turn-chrome` | Codex's `Working (… esc to interrupt)` status line is up |
-| `codex-composer-not-ready` | the Codex composer holds a draft that is not this action's message |
+| `codex-composer-not-ready` | draft text or an unrecognized layout prevented coord from confirming an empty Codex prompt |
 | `muse-turn-chrome` | Muse's busy line with its elapsed timer (`(3s · esc to interrupt)`, possibly shortened or clipped) is up; Enter would steer that turn |
 | `muse-no-prompt` | no Muse composer, or an unknown screen (splash, menu, dialog, missing or replaced status footer) |
 | `muse-composer-not-ready` | the Muse composer holds text other than this action's complete current prompt, or changed before the final recapture |

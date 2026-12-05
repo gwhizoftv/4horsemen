@@ -2520,6 +2520,34 @@ describe("effectful run loop", () => {
     expect(messages.filter((message) => message.includes("the foreground process is not this agent's harness"))).toHaveLength(1);
   });
 
+  it("explains a Codex composer deferral once without printing or journalling the draft", async () => {
+    const { paths } = fixture();
+    const start = readStartState(paths);
+    writeFileSync(paths.start, JSON.stringify({ ...start, agents: start.agents.map((agent) =>
+      agent.id === "codex" ? { ...agent, delivery: "both", harnessProcess: "codex" } : agent) }));
+    const draft = "private meeting notes";
+    const tmux = new TmuxController(async (args) => {
+      if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tcodex\t0\t0", stderr: "" };
+      if (args[0] === "capture-pane") return { exitCode: 0, stdout: `›\n  ${draft}\n? for shortcuts`, stderr: "" };
+      return { exitCode: 0, stdout: "", stderr: "" };
+    });
+    const messages: string[] = [];
+    const loop = new CoordinatorRunLoop(paths, { tmux, log: (message) => messages.push(message) });
+    await loop.runTick();
+    await loop.runTick();
+    const events = readJournal(paths).filter((event) => event.type === "nudge-deferred" && event.agent === "codex");
+    expect(events).toHaveLength(1);
+    const detail = "2 composer lines, line 2 [text redacted]";
+    expect(events[0]?.details).toMatchObject({ code: "codex-composer-not-ready", detail });
+    const waits = messages.filter((message) => message.includes("waiting to send to codex"));
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toContain(detail);
+    expect(waits[0]).toContain("clear any draft");
+    expect(waits[0]).toContain("press n and select codex");
+    expect(messages.join("\n")).not.toContain(draft);
+    expect(JSON.stringify(events)).not.toContain(draft);
+  });
+
   it.each(["accepted", "reread"] as const)("does not report %s work as waiting to send", async (state) => {
     const { paths } = fixture();
     const start = readStartState(paths);
