@@ -2543,7 +2543,7 @@ describe("effectful run loop", () => {
     expect(waits).toHaveLength(1);
     expect(waits[0]).toContain(detail);
     expect(waits[0]).toContain("clear any draft");
-    expect(waits[0]).toContain("press n");
+    expect(waits[0]).toContain("press n and select codex");
     expect(messages.join("\n")).not.toContain(draft);
     expect(JSON.stringify(events)).not.toContain(draft);
   });

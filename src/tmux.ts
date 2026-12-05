@@ -170,12 +170,15 @@ const codexTail = (paneText: string): { composer: PaneLine[]; footer: PaneLine[]
   const footerAt = after.findIndex((line) => CODEX_FOOTER.test(line.plain));
   const composer = footerAt < 0 ? after : after.slice(0, footerAt);
   const footer = footerAt < 0 ? [] : after.slice(footerAt);
-  // Codex 0.174.0 frames the input with two matching rules. Only the last
-  // row before the footer is the frame; a divider inside the box is a draft.
+  // In the 0.174.0 box, both rules start in the marker's column. Matching
+  // only the rules can discard an indented divider typed under an unboxed prompt.
   const top = lines[composerAt - 1];
-  if (footerAt > 1 && top && CODEX_RULE.test(top.plain) &&
-    stripAnsi(top.raw).trimEnd() === stripAnsi(composer.at(-1)!.raw).trimEnd()) {
-    composer.pop();
+  if (footerAt > 1 && top && CODEX_RULE.test(top.plain)) {
+    const marker = stripAnsi(after[0]!.raw);
+    const edge = marker.slice(0, marker.indexOf("›")) + top.plain;
+    if (stripAnsi(top.raw).trimEnd() === edge && stripAnsi(composer.at(-1)!.raw).trimEnd() === edge) {
+      composer.pop();
+    }
   }
   return composer[0]?.plain.startsWith("›") === true && footer.every((line) => CODEX_FOOTER.test(line.plain))
     ? { composer, footer }

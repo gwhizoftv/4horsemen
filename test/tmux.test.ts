@@ -1087,6 +1087,8 @@ describe("tmux boundary", () => {
     for (const [pane, keys] of [
       [boxedCodexPane(), [prompt, "Enter"]],
       [boxedCodexPane().replaceAll("─", "═").replaceAll("\n", "\n  \n"), [prompt, "Enter"]],
+      [boxedCodexPane().replace(/^/gm, "  "), [prompt, "Enter"]],
+      [boxedCodexPane().replace("GPT-6.2-Astra…", "Vim: Normal"), ["i", ` ${prompt}`, "Enter"]],
       [wrapped, ["Enter"]]
     ] as const) {
       const calls: Array<{ args: readonly string[] }> = [];
@@ -1099,9 +1101,13 @@ describe("tmux boundary", () => {
 
   it.each([
     [boxedCodexPane("Ask Codex to do anything"), "1 composer line, line 1 [text redacted]"],
+    [boxedCodexPane("first draft row\n  wrapped row"), "2 composer lines, line 1 [text redacted]"],
     [boxedCodexPane("\n  private continuation"), "2 composer lines, line 2 [text redacted]"],
     [boxedCodexPane("\n  ────────────"), "2 composer lines, line 2 ────────…"],
     [codexPane("─".repeat(80), "\n  ───"), "2 composer lines, line 2 ───"],
+    // A typed divider can match the transcript divider's width, or both its width and indentation.
+    [codexPane("────────────", "\n  ────────────"), "2 composer lines, line 2 ────────…"],
+    [codexPane("  ────────────", "\n  ────────────"), "2 composer lines, line 2 ────────…"],
     [boxedCodexPane() + "\nUnexpected dialog", "unrecognized Codex composer layout"]
   ])("protects drafts and unknown layouts (case %#)", async (pane, detail) => {
     const calls: Array<{ args: readonly string[] }> = [];
