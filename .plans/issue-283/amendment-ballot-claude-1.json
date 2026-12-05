@@ -1,0 +1,26 @@
+{
+  "actionId": "5044fda7-9081-4e56-9e98-1d17e7d370ce",
+  "agent": "claude",
+  "artifact": "amendment-ballot",
+  "disposition": "approve",
+  "inputSetHash": "aa81656b77f85411257879f03a549961a72a3b0810b646bce4949fcd8a28f51d",
+  "issue": 283,
+  "issueSessionId": "issue-283:262d890ed62644b27e6d97352707b6064503f492",
+  "plans": [
+    {
+      "agent": "codex",
+      "commitSha": "9b5f445b2edb911425eae5280ab8654705a7d84c",
+      "path": ".plans/issue-283/plan.md"
+    }
+  ],
+  "priorApprovals": [],
+  "protocolVersion": 2,
+  "rationale": "The selected plan deliberately changes what codex-composer-not-ready tells the operator (a draft or an unrecognized layout, not always a draft), so the one docs/readiness-policy.md table row that documents that code must change with it to keep the original intent consistent; this is the same omission all three plan reviews flagged and adds no new behavior.",
+  "request": {
+    "agent": "codex",
+    "commitSha": "2cb22c966fdafeeb0727a3e04cd808d651d6a5ff",
+    "path": ".signals/issue-283/implementation-ready-codex.json"
+  },
+  "responseSha256": "705183ca04d974fa74a22b30b1534b15a78699af715f0df9bc925cacb78fb429",
+  "sequence": 1
+}

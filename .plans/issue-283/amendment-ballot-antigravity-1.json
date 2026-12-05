@@ -1,0 +1,26 @@
+{
+  "actionId": "3d5c66ef-d042-4f41-8a09-31ff3d6da2d4",
+  "agent": "antigravity",
+  "artifact": "amendment-ballot",
+  "disposition": "approve",
+  "inputSetHash": "aa81656b77f85411257879f03a549961a72a3b0810b646bce4949fcd8a28f51d",
+  "issue": 283,
+  "issueSessionId": "issue-283:262d890ed62644b27e6d97352707b6064503f492",
+  "plans": [
+    {
+      "agent": "codex",
+      "commitSha": "9b5f445b2edb911425eae5280ab8654705a7d84c",
+      "path": ".plans/issue-283/plan.md"
+    }
+  ],
+  "priorApprovals": [],
+  "protocolVersion": 2,
+  "rationale": "Adding docs/readiness-policy.md is necessary to keep the documented codex-composer-not-ready meaning aligned with the updated readiness check and operator wait message in the selected plan.",
+  "request": {
+    "agent": "codex",
+    "commitSha": "2cb22c966fdafeeb0727a3e04cd808d651d6a5ff",
+    "path": ".signals/issue-283/implementation-ready-codex.json"
+  },
+  "responseSha256": "868509836a70fae49107e74ebf8f1cf855b6994f4bab660641d31df1e92f0bcc",
+  "sequence": 1
+}

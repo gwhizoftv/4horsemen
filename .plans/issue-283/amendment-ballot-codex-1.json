@@ -1,0 +1,26 @@
+{
+  "actionId": "02162133-738b-4cfe-9c8b-153d803c6a52",
+  "agent": "codex",
+  "artifact": "amendment-ballot",
+  "disposition": "approve",
+  "inputSetHash": "aa81656b77f85411257879f03a549961a72a3b0810b646bce4949fcd8a28f51d",
+  "issue": 283,
+  "issueSessionId": "issue-283:262d890ed62644b27e6d97352707b6064503f492",
+  "plans": [
+    {
+      "agent": "codex",
+      "commitSha": "9b5f445b2edb911425eae5280ab8654705a7d84c",
+      "path": ".plans/issue-283/plan.md"
+    }
+  ],
+  "priorApprovals": [],
+  "protocolVersion": 2,
+  "rationale": "The readiness guide must explain that an unrecognized composer layout can also trigger this refusal so operators receive the same diagnosis in the guide and the wait message.",
+  "request": {
+    "agent": "codex",
+    "commitSha": "2cb22c966fdafeeb0727a3e04cd808d651d6a5ff",
+    "path": ".signals/issue-283/implementation-ready-codex.json"
+  },
+  "responseSha256": "0acef92a913c94737eae4e4da869220fd94fedac9872a2c35bdedcfe12e7db83",
+  "sequence": 1
+}
