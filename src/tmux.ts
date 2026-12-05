@@ -191,7 +191,7 @@ const codexComposerEmpty = (composer: PaneLine[] | undefined): boolean =>
 
 /** This observation is journalled. Only allowlisted divider glyphs can be echoed. */
 const codexComposerDetail = (composer: PaneLine[] | undefined): string => {
-  if (!composer) return "unrecognized Codex composer layout";
+  if (!composer) return "unrecognized Codex prompt box layout";
   const first = composer[0]!;
   const continuation = composer.length > 1 && composerLineEmpty(first.raw);
   const content = continuation ? composer[1]!.plain : first.plain.slice(1).trim();
