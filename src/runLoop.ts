@@ -978,7 +978,7 @@ const deferralRationale = (code: string, detail?: string): string => {
   const rationale = DEFERRAL_RATIONALE[code] ?? "the terminal refused delivery";
   if (code !== "codex-composer-not-ready") return rationale;
   return rationale + (detail ? ` (${detail})` : "") +
-    ". Inspect the Codex window and clear any draft to resume delivery, or press n and select codex to send an owner reminder.";
+    ". Inspect the Codex window and clear any text in the prompt box to resume coord message delivery, or press n and select codex to send an owner reminder.";
 };
 
 // Delivery protection is independent of the wait before checking for lost delivery.
