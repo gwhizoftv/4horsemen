@@ -1050,6 +1050,10 @@ describe("tmux boundary", () => {
     // An already-submitted prompt above an empty composer is history, not a pending prompt.
     expect(pendingPromptInComposer(`❯ ${prompt}\n⎿ API Error: overloaded\n❯ \n  ? for shortcuts`, "claude", action)).toBe(false);
     expect(pendingPromptInComposer(`→ ${prompt}\nRequest failed\n→ Plan, search, build anything\nAuto · 1%`, "cursor", action)).toBe(false);
+    // Codex 0.174.0 boxed composer: a prompt split across rows is pending; the ID above it or in its footer is not.
+    expect(pendingPromptInComposer(codexBoxedPane("• done", prompt.replace("2222-", "2222-\n  ")), "codex", action)).toBe(true);
+    expect(pendingPromptInComposer(codexBoxedPane(`• ${prompt}`), "codex", action)).toBe(false);
+    expect(pendingPromptInComposer(codexBoxedPane("• done").replace("37.5K used", action), "codex", action)).toBe(false);
   });
 
   // Modelled on the live Codex capture in issue 181: dim placeholder composer, two footer lines.
@@ -1062,6 +1066,20 @@ describe("tmux boundary", () => {
   const turnSummary = "  Worked for 5m 21s • 5:42 AM";
   const codexPane = (body: string, draft = "", vim = "Insert") =>
     `• Explored\n  └ Read action.md\n\n${body}\n\n${codexComposer(draft)}\n\n${codexFooter.replace("Vim: Insert", `Vim: ${vim}`)}`;
+  // The live codex-cli 0.174.0 capture from issue 283: two equal 80-column rules box the composer.
+  const codexRule = (glyph = "─") => `${esc}[38;2;128;128;128m${glyph.repeat(80)}`;
+  const codexBoxedFooter =
+    `${esc}[39m  ${esc}[38;2;242;181;144mContext 87% left${esc}[39m · ${esc}[38;2;233;144;169mweekly 91% left${esc}[39m · ` +
+    `${esc}[38;2;242;181;144m258K window${esc}[39m · ${esc}[38;2;242;181;144m37.5K used${esc}[39m · ` +
+    `${esc}[38;2;246;226;183mGPT-6.2-Astra…\n` +
+    `${esc}[39m  ${esc}[1m←${esc}[0m for agents · ${esc}[1m?${esc}[0m for shortcuts                       ⚠ ` +
+    `${esc}[38;2;196;167;103m1 warning${esc}[39m · ${esc}[1mf2${esc}[0m to view`;
+  const codexBoxedPane = (body: string, draft = "", options: { glyph?: string; padding?: string } = {}) => {
+    const pad = options.padding ?? "";
+    return `• Explored\n  └ Read action.md\n\n${body}\n\n${codexRule(options.glyph)}\n` +
+      `${esc}[1m${esc}[39m›${esc}[0m ${draft === "" ? `${esc}[2mAsk Codex to do anything${esc}[0m` : draft}\n` +
+      `${pad}${codexRule(options.glyph)}\n${pad}${codexBoxedFooter}`;
+  };
 
   it("vetoes a live Codex turn but not prose about one, and ignores the retired idle line", () => {
     expect(harnessPromptReadiness(codexPane("• Working (2m 27s • esc to interrupt)\n  └ Tip: run ! commands"), "codex"))
@@ -1080,6 +1098,7 @@ describe("tmux boundary", () => {
     // A minimal Codex: typed text lands in the composer; `onCapture` lets a test change the pane between keys.
     const attempt = async (options: {
       body?: string; draft?: string; vim?: string; gate?: string; resend?: boolean;
+      render?: (body: string, draft: string) => string;
       onCapture?: (index: number, pane: { body: string; draft: string }) => void;
     } = {}) => {
       const pane = { body: options.body ?? "• done", draft: options.draft ?? "" };
@@ -1089,7 +1108,7 @@ describe("tmux boundary", () => {
         if (args[0] === "display-message") return ok(options.gate ?? "0\tcodex\t0\t0\n");
         if (args[0] === "capture-pane") {
           options.onCapture?.(captures++, pane);
-          return ok(codexPane(pane.body, pane.draft, options.vim));
+          return ok(options.render?.(pane.body, pane.draft) ?? codexPane(pane.body, pane.draft, options.vim));
         }
         if (args.includes("send-keys")) {
           for (const command of commandsIn(args)) {
@@ -1120,6 +1139,40 @@ describe("tmux boundary", () => {
     // A resend names the shortcut; a prompt still in the composer is submitted, never typed twice.
     expect((await attempt({ resend: true })).keys[0]).toBe(`If you already wrote complete for this action, only write its ready file. ${prompt}`);
     expect(await attempt({ draft: prompt, vim: "Normal", resend: true }))
+      .toMatchObject({ outcome: { status: "sent", detail: "pending-prompt-submitted" }, keys: ["Enter"] });
+
+    // Codex 0.174.0 boxes its composer: the bottom frame edge is chrome, not a draft.
+    const boxed = (options: { glyph?: string; padding?: string } = {}) =>
+      (body: string, draft: string) => codexBoxedPane(body, draft, options);
+    for (const options of [{}, { padding: "\n\n" }, { glyph: "━" }]) {
+      expect(await attempt({ render: boxed(options) })).toMatchObject({ outcome: { status: "sent" }, keys: [prompt, "Enter"] });
+    }
+    // Owner input inside the box still refuses, and the observation never copies its text.
+    const refusals: [string, string][] = [
+      ["Ask Codex to do anything", "1 composer line; line 1: text hidden"],
+      ["Owner draft that wraps\n  onto a second row", "2 composer lines; line 1: text hidden"],
+      ["\n  private continuation", "2 composer lines; line 2: text hidden"],
+      ["\n" + "─".repeat(12), "2 composer lines; line 2: \"────────…\""]
+    ];
+    for (const [draft, detail] of refusals) {
+      const refused = await attempt({ render: boxed(), draft });
+      expect(refused).toMatchObject({ outcome: { status: "busy", reason: "codex-composer-not-ready", stage: "prompt", detail }, keys: [] });
+      expect(refused.outcome.detail).not.toMatch(/private|Owner|Ask Codex/);
+    }
+    // A transcript rule above an unboxed prompt is not a box: a typed divider stays a draft.
+    expect(await attempt({ body: "─".repeat(80), draft: "\n───" }))
+      .toMatchObject({ outcome: { status: "busy", reason: "codex-composer-not-ready", detail: "2 composer lines; line 2: \"───\"" }, keys: [] });
+    // An unknown row below the footer is an unrecognized screen.
+    expect(await attempt({ render: (body, draft) => `${codexBoxedPane(body, draft)}\nApprove? [y/N]` })).toMatchObject({
+      outcome: { status: "busy", reason: "codex-composer-not-ready",
+        detail: "no Codex prompt with its known status footer at the bottom of the pane" }, keys: [] });
+    // The pre-send recapture describes the capture that failed.
+    expect(await attempt({ render: boxed(), onCapture: (index, pane) => { if (index === 1) pane.draft = "late draft"; } }))
+      .toMatchObject({ outcome: { status: "busy", reason: "codex-composer-not-ready", stage: "prompt",
+        detail: "1 composer line; line 1: text hidden" }, keys: [] });
+    // This action's prompt wrapped inside the box is submitted, not typed again.
+    const wrapped = prompt.replace("2222-", "2222-\n  ");
+    expect(await attempt({ render: boxed(), draft: wrapped, resend: true }))
       .toMatchObject({ outcome: { status: "sent", detail: "pending-prompt-submitted" }, keys: ["Enter"] });
   });
 

@@ -156,10 +156,15 @@ const paneLines = (paneText: string): PaneLine[] => paneText.split("\n")
   .map((raw) => ({ raw, plain: stripAnsi(raw).trim() }))
   .filter((line) => line.plain !== "");
 
+/** A horizontal box-drawing rule: a whole visible line of one or more of these glyphs. */
+const CODEX_RULE = /^[─━═┄┅┈┉]+$/;
+
 /**
  * Codex's composer (which may wrap) and the known footer lines below it;
  * anything else after the composer — a dialog, a new transcript item — fails
- * closed.
+ * closed. Codex 0.174.0 boxes the composer between two identical rules: only
+ * that measured bottom edge is chrome, so a rule the owner typed inside the
+ * box (or below an unboxed prompt) stays composer text.
  */
 const codexTail = (paneText: string): { composer: PaneLine[]; footer: PaneLine[] } | null => {
   const lines = paneLines(paneText);
@@ -167,7 +172,9 @@ const codexTail = (paneText: string): { composer: PaneLine[]; footer: PaneLine[]
   if (composerAt < 0) return null;
   const after = lines.slice(composerAt);
   const footerAt = after.findIndex((line) => CODEX_FOOTER.test(line.plain));
-  const composer = footerAt < 0 ? after : after.slice(0, footerAt);
+  const top = lines[composerAt - 1]?.plain;
+  const boxed = footerAt > 1 && top !== undefined && CODEX_RULE.test(top) && after[footerAt - 1]!.plain === top;
+  const composer = footerAt < 0 ? after : after.slice(0, boxed ? footerAt - 1 : footerAt);
   const footer = footerAt < 0 ? [] : after.slice(footerAt);
   return composer[0]?.plain.startsWith("›") === true && footer.every((line) => CODEX_FOOTER.test(line.plain))
     ? { composer, footer }
@@ -178,6 +185,22 @@ const codexTail = (paneText: string): { composer: PaneLine[]; footer: PaneLine[]
 const codexComposerEmpty = (paneText: string): boolean => {
   const tail = codexTail(paneText);
   return tail !== null && tail.composer.length === 1 && composerLineEmpty(tail.composer[0]!.raw);
+};
+
+/**
+ * What a `codex-composer-not-ready` refusal saw, safe to journal and print: the
+ * composer's row count and its first unexpected row, shown only when it is a
+ * rule (at most eight glyphs). Text is never copied: it may be an owner draft.
+ */
+const codexComposerObservation = (paneText: string): string => {
+  const tail = codexTail(paneText);
+  if (tail === null) return "no Codex prompt with its known status footer at the bottom of the pane";
+  const { composer } = tail;
+  const row = composerLineEmpty(composer[0]!.raw) ? 1 : 0;
+  const glyphs = Array.from(composer[row]?.plain ?? "");
+  const shown = CODEX_RULE.test(composer[row]?.plain ?? "")
+    ? `"${glyphs.slice(0, 8).join("")}${glyphs.length > 8 ? "…" : ""}"` : "text hidden";
+  return `${composer.length} composer line${composer.length === 1 ? "" : "s"}; line ${row + 1}: ${shown}`;
 };
 
 /** Codex's footer names its vim mode; the `i` prelude is only needed to leave NORMAL. */
@@ -1358,10 +1381,15 @@ export class TmuxController {
       if (agent.id === "codex" && !codexComposerEmpty(text) && !promptPending(text)) return "codex-composer-not-ready";
       return agent.id === "muse" && !museComposerEmpty(text) && !promptPending(text) ? "muse-composer-not-ready" : null;
     };
+    // A Codex composer refusal names what was seen in the capture that failed.
+    const busy = (reason: PromptBlockedReason, text: string, stage: NudgeOutcome["stage"]): NudgeOutcome => ({
+      status: "busy", reason, stage,
+      ...(reason === "codex-composer-not-ready" ? { detail: codexComposerObservation(text) } : {})
+    });
     let paneText = await this.capturePane(target);
     assertAuthority();
     const refused = proofRefusal(paneText);
-    if (refused !== null) return { status: "busy", reason: refused, stage: "prompt" };
+    if (refused !== null) return busy(refused, paneText, "prompt");
     if (agent.id === "antigravity") {
       await this.sleep(NUDGE_BEFORE_ANTIGRAVITY_MS);
       assertAuthority();
@@ -1385,7 +1413,7 @@ export class TmuxController {
         assertAuthority();
         const readiness = readinessFor(latest);
         const refused = began ? (!readiness.ready ? readiness.reason : null) : proofRefusal(latest);
-        if (refused !== null) return { status: "busy", reason: refused, stage: began ? "mid-send" : "prompt" };
+        if (refused !== null) return busy(refused, latest, began ? "mid-send" : "prompt");
         // The batch was chosen from the first capture. A prompt that appeared or was
         // submitted since would be typed twice or answered with a bare Enter: defer
         // before spending credit and choose again on the next poll.

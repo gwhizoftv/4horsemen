@@ -2520,6 +2520,32 @@ describe("effectful run loop", () => {
     expect(messages.filter((message) => message.includes("the foreground process is not this agent's harness"))).toHaveLength(1);
   });
 
+  it("explains a Codex composer deferral without copying the draft", async () => {
+    const { paths } = fixture();
+    const start = readStartState(paths);
+    writeFileSync(paths.start, `${JSON.stringify({ ...start, agents: start.agents.map((agent) =>
+      agent.id === "codex" ? { ...agent, delivery: "both", harnessProcess: "codex" } : agent) }, null, 2)}\n`);
+    const rule = "─".repeat(80);
+    const pane = `• done\n${rule}\n› private-draft-7731\n${rule}\n  Context 87% left · weekly 91% left\n  ← for agents · ? for shortcuts`;
+    const messages: string[] = [];
+    const tmux = new TmuxController(async (args) => {
+      if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tcodex\t0\t0\n", stderr: "" };
+      if (args[0] === "capture-pane") return { exitCode: 0, stdout: pane, stderr: "" };
+      return { exitCode: 0, stdout: "", stderr: "" };
+    });
+    const loop = new CoordinatorRunLoop(paths, { tmux, log: (message) => messages.push(message) });
+    await loop.runTick();
+    await loop.runTick();
+    const deferred = readJournal(paths).filter((event) => event.type === "nudge-deferred" && event.agent === "codex");
+    expect(deferred).toHaveLength(1);
+    expect(deferred[0]?.details).toMatchObject({ code: "codex-composer-not-ready", detail: "1 composer line; line 1: text hidden" });
+    const waits = messages.filter((message) => message.includes("waiting to send to codex"));
+    expect(waits).toEqual([expect.stringContaining(
+      "coord could not confirm an empty Codex prompt (saw 1 composer line; line 1: text hidden); inspect the Codex window, " +
+      "clear any draft to resume automatic delivery, or press n and select codex to send an owner reminder")]);
+    expect(JSON.stringify(readJournal(paths)) + messages.join("\n")).not.toContain("private-draft-7731");
+  });
+
   it.each(["accepted", "reread"] as const)("does not report %s work as waiting to send", async (state) => {
     const { paths } = fixture();
     const start = readStartState(paths);
