@@ -1,0 +1,29 @@
+{
+  "actionId": "b7a601e7-6f8c-4faa-849f-6a56e4f072c6",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c49ad1eb6b9d523988688aabfe25fc5ee0834ef1",
+      "path": ".signals/issue-283/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "0455fe9ba97463b2093438a248322e9d3fb930e2",
+      "path": ".signals/issue-283/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "32d781bc32ec44426d6abef92d8f955ddca03ce7",
+      "path": ".signals/issue-283/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "a95365524faca5a6637ae9bdf1f375aad677a1740ae244989f7f283eb44e046f",
+  "issue": 283,
+  "issueSessionId": "issue-283:262d890ed62644b27e6d97352707b6064503f492",
+  "protocolVersion": 2,
+  "rationale": "All three pins make identical delivery decisions on the issue's capture and every draft, divider, pending-prompt and unknown-layout case, so the tiebreak is scope: claude meets every acceptance criterion and the owner's UX note with the smallest diff, leaving proofRefusal and the module's exports untouched (unlike codex's cross-vendor proofRefusal rewrite and antigravity's test-only export), keeping the recovery hint in one constant (antigravity duplicates it), and updating both readiness-policy locations.",
+  "responseSha256": "3ae4f4fd4e88aebaf2ff5a40dc7c5a00d9b89d220e5b17cf32ffa4a755be8e8d"
+}

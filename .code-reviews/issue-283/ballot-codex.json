@@ -1,0 +1,29 @@
+{
+  "actionId": "6337439a-d41b-44b1-83e5-d209664b1d7b",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c49ad1eb6b9d523988688aabfe25fc5ee0834ef1",
+      "path": ".signals/issue-283/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "0455fe9ba97463b2093438a248322e9d3fb930e2",
+      "path": ".signals/issue-283/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "32d781bc32ec44426d6abef92d8f955ddca03ce7",
+      "path": ".signals/issue-283/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "a95365524faca5a6637ae9bdf1f375aad677a1740ae244989f7f283eb44e046f",
+  "issue": 283,
+  "issueSessionId": "issue-283:262d890ed62644b27e6d97352707b6064503f492",
+  "protocolVersion": 2,
+  "rationale": "Codex alone preserves the typed divider when the two rules start in different columns, making it the best basis for fixing the remaining case where both rules are indented relative to the prompt.",
+  "responseSha256": "1fb6e925f3b7f43c3b0326811a63517f47b75a7651f6425af98717528fc7bb42"
+}

@@ -1,0 +1,29 @@
+{
+  "actionId": "4a2dc49f-5978-4858-a2af-1604956d20f4",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c49ad1eb6b9d523988688aabfe25fc5ee0834ef1",
+      "path": ".signals/issue-283/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "0455fe9ba97463b2093438a248322e9d3fb930e2",
+      "path": ".signals/issue-283/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "32d781bc32ec44426d6abef92d8f955ddca03ce7",
+      "path": ".signals/issue-283/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "a95365524faca5a6637ae9bdf1f375aad677a1740ae244989f7f283eb44e046f",
+  "issue": 283,
+  "issueSessionId": "issue-283:262d890ed62644b27e6d97352707b6064503f492",
+  "protocolVersion": 2,
+  "rationale": "Codex's implementation is the only one that preserves leading-column alignment on matched frame rules to avoid failing open on indented continuation dividers, while parsing codexTail once per refusal, handling line-1 rule observations cleanly, avoiding rationale duplication, and verifying border exclusion in pendingPromptInComposer.",
+  "responseSha256": "1857c0fa0541292139adf7d3e3ac06652cfc6f1b64bbafff37215648f275edc2"
+}
