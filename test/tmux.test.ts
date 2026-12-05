@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   agentClientAttachCommand,
+  codexComposerEmpty,
   defaultClipboardCommand,
   harnessLooksReady,
   harnessPromptReadiness,
@@ -1043,6 +1044,14 @@ describe("tmux boundary", () => {
     expect(pendingPromptInComposer(codexPane("• done", "owner draft"), "codex", action)).toBe(false);
     // An action mentioned only above the composer was already submitted.
     expect(pendingPromptInComposer(codexPane(`› ${prompt}\n• Working on it`, ""), "codex", action)).toBe(false);
+    // Boxed Codex 0.174.0 composer: wrapped UUID matches; trailing rule, history, and footer do not.
+    const wrappedPrompt = "Read and execute coordinator action 11111111-2222-\n  3333-4444-555555555555 at /a";
+    expect(pendingPromptInComposer(codexBoxedPane("• done", wrappedPrompt), "codex", action)).toBe(true);
+    expect(pendingPromptInComposer(codexBoxedPane("• done", ""), "codex", "─".repeat(80))).toBe(false);
+    expect(pendingPromptInComposer(codexBoxedPane(`› ${prompt}\n• Working on it`, ""), "codex", action)).toBe(false);
+    expect(pendingPromptInComposer(codexBoxedPane("• done", "", {
+      footer: `  Context 87% left · ${action}\n  ← for agents · ? for shortcuts`
+    }), "codex", action)).toBe(false);
     // Cursor wraps the prompt across lines, splitting the UUID.
     expect(pendingPromptInComposer(`Auto · 1%\n→ Read and execute coordinator action 11111111-2222-\n  3333-4444-555555555555 at /a\nRun Everything`,
       "cursor", action)).toBe(true);
@@ -1062,6 +1071,24 @@ describe("tmux boundary", () => {
   const turnSummary = "  Worked for 5m 21s • 5:42 AM";
   const codexPane = (body: string, draft = "", vim = "Insert") =>
     `• Explored\n  └ Read action.md\n\n${body}\n\n${codexComposer(draft)}\n\n${codexFooter.replace("Vim: Insert", `Vim: ${vim}`)}`;
+  // Exact live codex-cli 0.174.0 ANSI capture from issue 283: matching rules frame the composer.
+  const codexBoxRule = (glyph = "─", width = 80) => `${esc}[38;2;128;128;128m${glyph.repeat(width)}`;
+  const codexBoxComposer = (draft: string) =>
+    `${esc}[1m${esc}[39m›${esc}[0m ${draft === "" ? `${esc}[2mAsk Codex to do anything${esc}[0m` : draft}`;
+  const codexBoxFooter =
+    `${esc}[39m  ${esc}[38;2;242;181;144mContext 87% left${esc}[39m · ${esc}[38;2;233;144;169mweekly 91% left${esc}[39m · ` +
+    `${esc}[38;2;242;181;144m258K window${esc}[39m · ${esc}[38;2;242;181;144m37.5K used${esc}[39m · ${esc}[38;2;246;226;183mGPT-6.2-Astra…\n` +
+    `${esc}[39m  ${esc}[1m←${esc}[0m for agents · ${esc}[1m?${esc}[0m for shortcuts                       ⚠ ` +
+    `${esc}[38;2;196;167;103m1 warning${esc}[39m · ${esc}[1mf2${esc}[0m to view`;
+  const codexBoxedPane = (
+    body: string,
+    draft = "",
+    options: { rule?: string; footer?: string; padding?: string } = {}
+  ) => {
+    const rule = options.rule ?? codexBoxRule();
+    const pad = options.padding ?? "";
+    return `${body === "" ? "" : `${body}\n`}${rule}\n${pad}${codexBoxComposer(draft)}\n${pad}${rule}\n${options.footer ?? codexBoxFooter}\n`;
+  };
 
   it("vetoes a live Codex turn but not prose about one, and ignores the retired idle line", () => {
     expect(harnessPromptReadiness(codexPane("• Working (2m 27s • esc to interrupt)\n  └ Tip: run ! commands"), "codex"))
@@ -1080,16 +1107,17 @@ describe("tmux boundary", () => {
     // A minimal Codex: typed text lands in the composer; `onCapture` lets a test change the pane between keys.
     const attempt = async (options: {
       body?: string; draft?: string; vim?: string; gate?: string; resend?: boolean;
-      onCapture?: (index: number, pane: { body: string; draft: string }) => void;
+      capture?: string;
+      onCapture?: (index: number, pane: { body: string; draft: string; capture?: string }) => void;
     } = {}) => {
-      const pane = { body: options.body ?? "• done", draft: options.draft ?? "" };
+      const pane = { body: options.body ?? "• done", draft: options.draft ?? "", capture: options.capture };
       const keys: string[] = [];
       let captures = 0;
       const controller = new TmuxController(async (args) => {
         if (args[0] === "display-message") return ok(options.gate ?? "0\tcodex\t0\t0\n");
         if (args[0] === "capture-pane") {
           options.onCapture?.(captures++, pane);
-          return ok(codexPane(pane.body, pane.draft, options.vim));
+          return ok(pane.capture ?? codexPane(pane.body, pane.draft, options.vim));
         }
         if (args.includes("send-keys")) {
           for (const command of commandsIn(args)) {
@@ -1102,7 +1130,10 @@ describe("tmux boundary", () => {
       return { outcome, keys };
     };
     const prompt = `Read and execute coordinator action ${action} digest ${"a".repeat(64)} at /a`;
-    expect(await attempt({ draft: "Owner draft" })).toMatchObject({ outcome: { status: "busy", reason: "codex-composer-not-ready" }, keys: [] });
+    expect(await attempt({ draft: "Owner draft" })).toMatchObject({
+      outcome: { status: "busy", reason: "codex-composer-not-ready", detail: "1 line detected; line 1: [redacted text]" },
+      keys: []
+    });
     expect(await attempt({ body: "Trust this folder?" })).toMatchObject({ outcome: { status: "busy", reason: "trust-dialog" }, keys: [] });
     for (const [gate, reason] of [["0\tbash\t0\t0\n", "foreground-mismatch"], ["0\tcodex\t1\t0\n", "owner-typing"], ["0\tcodex\t0\t1\n", "input-off"]]) {
       expect(await attempt({ gate })).toMatchObject({ outcome: { status: "busy", reason }, keys: [] });
@@ -1110,9 +1141,12 @@ describe("tmux boundary", () => {
     // Codex queues a prompt typed mid-turn: its Enter-only submit is sent despite live turn chrome.
     expect(await attempt({ onCapture: (index, pane) => { if (index === 1) pane.body = "• Working (1s • esc to interrupt)"; } }))
       .toMatchObject({ outcome: { status: "sent" }, keys: [prompt, "Enter"] });
-    // The owner starts a draft before the first key: nothing is typed.
+    // The owner starts a draft before the first key: nothing is typed and detail describes the failing recapture.
     expect(await attempt({ onCapture: (index, pane) => { if (index === 1) pane.draft = "owner draft"; } }))
-      .toMatchObject({ outcome: { status: "busy", reason: "codex-composer-not-ready", stage: "prompt" }, keys: [] });
+      .toMatchObject({
+        outcome: { status: "busy", reason: "codex-composer-not-ready", stage: "prompt", detail: "1 line detected; line 1: [redacted text]" },
+        keys: []
+      });
     expect(await attempt()).toMatchObject({ outcome: { status: "sent" }, keys: [prompt, "Enter"] });
     expect((await attempt()).outcome).not.toHaveProperty("detail");
     // A vim prelude key that lands in the composer anyway stays apart from the prompt.
@@ -1121,6 +1155,43 @@ describe("tmux boundary", () => {
     expect((await attempt({ resend: true })).keys[0]).toBe(`If you already wrote complete for this action, only write its ready file. ${prompt}`);
     expect(await attempt({ draft: prompt, vim: "Normal", resend: true }))
       .toMatchObject({ outcome: { status: "sent", detail: "pending-prompt-submitted" }, keys: ["Enter"] });
+
+    // Codex 0.174.0 boxed composer capture, padding/rule variants, and draft/layout guards.
+    const emptyBox = codexBoxedPane("");
+    const paddedBox = codexBoxedPane("", "", { padding: "\n" });
+    const heavyRuleBox = codexBoxedPane("", "", { rule: codexBoxRule("━", 80) });
+    expect(codexComposerEmpty(emptyBox)).toBe(true);
+    expect(codexComposerEmpty(paddedBox)).toBe(true);
+    expect(codexComposerEmpty(heavyRuleBox)).toBe(true);
+    expect(codexComposerEmpty(codexPane("• done", ""))).toBe(true);
+    for (const capture of [emptyBox, paddedBox, heavyRuleBox]) {
+      const delivered = await attempt({ capture });
+      expect(delivered).toMatchObject({ outcome: { status: "sent" }, keys: [prompt, "Enter"] });
+      expect(delivered.outcome).not.toHaveProperty("detail");
+    }
+    expect(await attempt({ capture: codexBoxedPane("", "", { footer: codexFooter.replace("Vim: Insert", "Vim: Normal") }) }))
+      .toMatchObject({ outcome: { status: "sent" }, keys: ["i", ` ${prompt}`, "Enter"] });
+    const wrappedPrompt = `Read and execute coordinator action ${action.slice(0, 14)}\n  ${action.slice(14)} digest ${"a".repeat(64)} at /a`;
+    expect(await attempt({ capture: codexBoxedPane("• done", wrappedPrompt), resend: true }))
+      .toMatchObject({ outcome: { status: "sent", detail: "pending-prompt-submitted" }, keys: ["Enter"] });
+
+    const refusedCases = [
+      { capture: codexBoxedPane("", "Ask Codex to do anything"), detail: "1 line detected; line 1: [redacted text]" },
+      { capture: codexBoxedPane("", "private secret draft"), detail: "1 line detected; line 1: [redacted text]" },
+      { capture: codexBoxedPane("", "\n  wrapped continuation"), detail: "2 lines detected; line 2: [redacted text]" },
+      { capture: codexBoxedPane("", `\n${"─".repeat(12)}`), detail: '2 lines detected; line 2: "────────…"' },
+      { capture: codexBoxedPane("", "\n━━━"), detail: '2 lines detected; line 2: "━━━"' },
+      // Unboxed prompt below an 80-col transcript divider with a 3-char typed divider must not pair as a box.
+      { capture: `${"─".repeat(80)}\n› \n───\n  ? for shortcuts\n`, detail: '2 lines detected; line 2: "───"' },
+      { capture: `${codexBoxedPane("")}Approve command? [y/N]\n`, detail: "unrecognized Codex prompt layout" }
+    ];
+    for (const { capture, detail } of refusedCases) {
+      expect(codexComposerEmpty(capture)).toBe(false);
+      expect(await attempt({ capture })).toMatchObject({
+        outcome: { status: "busy", reason: "codex-composer-not-ready", detail },
+        keys: []
+      });
+    }
   });
 
   it.each(["Insert", "Normal"])("sends Codex text and Enter once in %s mode without waiting for paint", async (vim) => {

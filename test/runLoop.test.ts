@@ -2520,6 +2520,59 @@ describe("effectful run loop", () => {
     expect(messages.filter((message) => message.includes("the foreground process is not this agent's harness"))).toHaveLength(1);
   });
 
+  it("reports a redacted observation and recovery hint when the Codex composer is not ready", async () => {
+    const { paths } = fixture();
+    const start = readStartState(paths);
+    writeFileSync(
+      paths.start,
+      `${JSON.stringify(
+        {
+          ...start,
+          agents: start.agents.map((agent) =>
+            agent.id === "codex" ? { ...agent, delivery: "both", harnessProcess: "codex" } : agent
+          )
+        },
+        null,
+        2
+      )}\n`
+    );
+    const secretDraft = "private-owner-draft-do-not-log";
+    const rule = "─".repeat(80);
+    const messages: string[] = [];
+    const tmux = new TmuxController(async (args) => {
+      if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tcodex\t0\t0\n", stderr: "" };
+      if (args[0] === "capture-pane") {
+        return {
+          exitCode: 0,
+          stdout: `${rule}\n› ${secretDraft}\n${rule}\n  Context 87% left\n  ← for agents · ? for shortcuts\n`,
+          stderr: ""
+        };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    });
+    const loop = new CoordinatorRunLoop(paths, { tmux, log: (message) => messages.push(message) });
+    await loop.runTick();
+    const deferred = readJournal(paths).filter((event) => event.type === "nudge-deferred" && event.agent === "codex");
+    expect(deferred).toHaveLength(1);
+    expect(deferred[0]?.details).toMatchObject({
+      layer: "scrape",
+      code: "codex-composer-not-ready",
+      detail: "1 line detected; line 1: [redacted text]",
+      gateWaiting: true
+    });
+    expect(deferred[0]?.details.human).toContain("1 line detected; line 1: [redacted text]");
+    expect(deferred[0]?.details.human).toContain("press 'n'");
+    expect(JSON.stringify(deferred[0])).not.toContain(secretDraft);
+    const waitLines = messages.filter((message) => message.includes("waiting to send to codex"));
+    expect(waitLines).toHaveLength(1);
+    expect(waitLines[0]).toContain("1 line detected; line 1: [redacted text]");
+    expect(waitLines[0]).toContain("press 'n'");
+    expect(waitLines[0]).not.toContain(secretDraft);
+    await loop.runTick();
+    expect(readJournal(paths).filter((event) => event.type === "nudge-deferred" && event.agent === "codex")).toHaveLength(1);
+    expect(messages.filter((message) => message.includes("waiting to send to codex"))).toHaveLength(1);
+  });
+
   it.each(["accepted", "reread"] as const)("does not report %s work as waiting to send", async (state) => {
     const { paths } = fixture();
     const start = readStartState(paths);
