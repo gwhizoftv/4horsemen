@@ -28,6 +28,7 @@ import {
   type TmuxResult,
   type TmuxRunner
 } from "../src/tmux.js";
+import { shellQuote } from "../src/agentHookSync.js";
 
 const ok = (stdout = ""): TmuxResult => ({ exitCode: 0, stdout, stderr: "" });
 const commandsIn = (args: readonly string[]): string[][] => {
@@ -39,6 +40,17 @@ const commandsIn = (args: readonly string[]): string[][] => {
   return commands;
 };
 const noopSleep = async (): Promise<void> => undefined;
+/** Expected window-driven clipboard sync for one session: three session hooks, then an immediate sync. */
+const clipboardSyncCommands = (session: string): string[][] => {
+  const condition = "#{==:#{@coord-copy-to-clipboard},1}";
+  const grant = `set-environment -t =${session} COORD_COPY_TO_CLIPBOARD 1`;
+  const revoke = `set-environment -r -t =${session} COORD_COPY_TO_CLIPBOARD`;
+  return [
+    ...["session-window-changed", "after-select-window", "after-copy-mode"].map((hook) =>
+      ["set-hook", "-t", `=${session}:`, hook, `if-shell -F '${condition}' '${grant}' '${revoke}'`]),
+    ["if-shell", "-F", "-t", `=${session}:`, condition, grant, revoke]
+  ];
+};
 const harnessPromptReady = (paneText: string, agentId: string): boolean => harnessPromptReadiness(paneText, agentId).ready;
 /** Measured Muse Code 1.4.10 tail: transcript, voice-input rule, composer, rule and status footer. */
 const musePane = (above: string, composer = ""): string =>
@@ -427,37 +439,29 @@ describe("tmux boundary", () => {
       { id: "claude", root: "/c", launcher: "start-claude.sh", delivery: "both", terminalProfile: "Pro" },
       { id: "codex", root: "/x", launcher: "start-codex.sh", delivery: "both", terminalProfile: "Grass" }
     ])).toEqual([
-      {
-        agentId: "claude",
-        command:
-          "tmux new-session -A -s coord-7-claude -t coord-7 ';' select-window -t claude ';' set-option destroy-unattached on" +
-          " ';' set-option -t coord-7-claude history-limit 50000 ';' set-option -t coord-7-claude mouse on" +
-          " ';' set-environment -t coord-7-claude COORD_COPY_TO_CLIPBOARD 1" +
-          " ';' set-option -w -q -t coord-7-claude:claude pane-scrollbars on",
-        terminalProfile: "Pro",
-        windowTitle: "coord-7/claude"
-      },
-      {
-        agentId: "codex",
-        command:
-          "tmux new-session -A -s coord-7-codex -t coord-7 ';' select-window -t codex ';' set-option destroy-unattached on" +
-          " ';' set-option -t coord-7-codex history-limit 50000 ';' set-option -t coord-7-codex mouse on" +
-          " ';' set-environment -t coord-7-codex COORD_COPY_TO_CLIPBOARD 1",
-        terminalProfile: "Grass",
-        windowTitle: "coord-7/codex"
-      }
+      { agentId: "claude", command: agentClientAttachCommand("coord-7", "claude"), terminalProfile: "Pro", windowTitle: "coord-7/claude" },
+      { agentId: "codex", command: agentClientAttachCommand("coord-7", "codex"), terminalProfile: "Grass", windowTitle: "coord-7/codex" }
     ]);
-    for (const id of ["claude", "codex", "cursor"]) {
+    const sync = (client: string): string =>
+      `'#{==:#{@coord-copy-to-clipboard},1}' 'set-environment -t =${client} COORD_COPY_TO_CLIPBOARD 1'` +
+      ` 'set-environment -r -t =${client} COORD_COPY_TO_CLIPBOARD'`;
+    expect(agentClientAttachCommand("coord-7", "codex")).toBe(
+      "tmux new-session -A -s coord-7-codex -t coord-7 ';' select-window -t codex ';' set-option destroy-unattached on" +
+        " ';' set-option -t coord-7-codex history-limit 50000 ';' set-option -t coord-7-codex mouse on" +
+        " ';' set-option -w -t coord-7-codex:codex @coord-copy-to-clipboard 1" +
+        ["session-window-changed", "after-select-window", "after-copy-mode"].map((hook) =>
+          ` ';' set-hook -t '=coord-7-codex:' ${hook} ${shellQuote(`if-shell -F ${sync("coord-7-codex")}`)}`).join("") +
+        ` ';' if-shell -F -t '=coord-7-codex:' ${sync("coord-7-codex")}`
+    );
+    // Every linked agent client gets mouse delivery and window-driven clipboard sync, never a session-wide grant.
+    for (const id of ["codex", "cursor", "claude", "antigravity", "muse", "gemini", "opencode"]) {
       const command = agentClientAttachCommand("coord-7", id);
-      expect(command).toContain(`set-option -t coord-7-${id} mouse on`);
-      expect(command).toContain(`set-environment -t coord-7-${id} COORD_COPY_TO_CLIPBOARD 1`);
-      if (id !== "codex") expect(command).toContain(`set-option -w -q -t coord-7-${id}:${id} pane-scrollbars on`);
-    }
-    for (const id of ["antigravity", "muse", "gemini", "opencode"]) {
-      const command = agentClientAttachCommand("coord-7", id);
-      expect(command).toContain(`set-option -t coord-7-${id} history-limit 50000`);
-      expect(command).toContain(`set-environment -t coord-7-${id} COORD_COPY_TO_CLIPBOARD 1`);
-      expect(command).not.toMatch(/mouse|pane-scrollbars| -g /);
+      expect(command).toContain(`set-option -t coord-7-${id} history-limit 50000 ';' set-option -t coord-7-${id} mouse on`);
+      expect(command).toContain(`set-option -w -t coord-7-${id}:${id} @coord-copy-to-clipboard 1`);
+      expect(command.indexOf("@coord-copy-to-clipboard 1")).toBeLessThan(command.indexOf("set-hook"));
+      expect(command).not.toContain(`set-environment -t coord-7-${id} COORD_COPY_TO_CLIPBOARD 1`);
+      expect(command.includes("pane-scrollbars on")).toBe(["claude", "cursor"].includes(id));
+      expect(command).not.toMatch(/ -g |bind-key/);
     }
   });
 
@@ -595,10 +599,17 @@ describe("tmux boundary", () => {
       ["set-option", "-t", "coord-3", "mouse", "on"],
       ["set-option", "-t", "coord-3-claude", "history-limit", "50000"],
       ["set-option", "-t", "coord-3-claude", "mouse", "on"],
-      ["set-environment", "-t", "coord-3-claude", "COORD_COPY_TO_CLIPBOARD", "1"],
-      ["set-option", "-w", "-q", "-t", "coord-3:claude", "pane-scrollbars", "on"]
+      ["set-option", "-w", "-q", "-t", "coord-3:claude", "pane-scrollbars", "on"],
+      ["set-option", "-w", "-t", "coord-3:claude", "@coord-copy-to-clipboard", "1"],
+      ...clipboardSyncCommands("coord-3"),
+      ...clipboardSyncCommands("coord-3-claude")
     ]));
-    expect(calls.flatMap(commandsIn)).not.toContainEqual(["set-environment", "-t", "coord-3", "COORD_COPY_TO_CLIPBOARD", "1"]);
+    // An open linked client is synced only after its agent window carries the marker.
+    const repaired = calls.flatMap(commandsIn).map((command) => JSON.stringify(command));
+    expect(repaired.indexOf(JSON.stringify(["set-option", "-w", "-t", "coord-3:claude", "@coord-copy-to-clipboard", "1"])))
+      .toBeLessThan(repaired.indexOf(JSON.stringify(clipboardSyncCommands("coord-3-claude").at(-1))));
+    expect(calls.flatMap(commandsIn).some((command) => command[0] === "set-environment" && command.includes("COORD_COPY_TO_CLIPBOARD")))
+      .toBe(false);
     expect(calls.some((args) => args.includes("-g") || args[0] === "bind-key")).toBe(false);
   });
 
@@ -637,17 +648,22 @@ describe("tmux boundary", () => {
     const flattened = configured.flatMap(commandsIn);
     expect(flattened).toContainEqual(["show-options", "-sv", "copy-command"]);
     expect(flattened).toContainEqual(["set-option", "-s", "-q", "copy-command", expectedCopyCommand]);
-    // Primary session (which holds the control window) is never tagged for clipboard writes.
-    expect(flattened).not.toContainEqual(["set-environment", "-t", "coord-3", "COORD_COPY_TO_CLIPBOARD", "1"]);
-    for (const id of ["codex", "cursor", "claude"]) {
-      expect(flattened).toContainEqual(["set-option", "-t", `coord-3-${id}`, "mouse", "on"]);
-      expect(flattened).toContainEqual(["set-environment", "-t", `coord-3-${id}`, "COORD_COPY_TO_CLIPBOARD", "1"]);
+    // No session gets a session-wide grant; the primary and every linked client follow the window instead.
+    expect(flattened.some((cmd) => cmd[0] === "set-environment" && cmd.includes("COORD_COPY_TO_CLIPBOARD"))).toBe(false);
+    expect(flattened).toEqual(expect.arrayContaining(clipboardSyncCommands("coord-3")));
+    expect(flattened.some((cmd) => cmd.includes("coord-3:control"))).toBe(false);
+    for (const id of ["codex", "cursor", "claude", "antigravity", "muse", "gemini", "opencode"]) {
+      expect(flattened).toEqual(expect.arrayContaining([
+        ["set-option", "-t", `coord-3-${id}`, "history-limit", "50000"],
+        ["set-option", "-t", `coord-3-${id}`, "mouse", "on"],
+        ["set-option", "-w", "-t", `coord-3:${id}`, "@coord-copy-to-clipboard", "1"],
+        ...clipboardSyncCommands(`coord-3-${id}`)
+      ]));
     }
-    for (const id of ["antigravity", "muse", "gemini", "opencode"]) {
-      expect(flattened).toContainEqual(["set-option", "-t", `coord-3-${id}`, "history-limit", "50000"]);
-      expect(flattened).toContainEqual(["set-environment", "-t", `coord-3-${id}`, "COORD_COPY_TO_CLIPBOARD", "1"]);
-      expect(flattened.some((cmd) => cmd.includes(`coord-3-${id}`) && cmd.includes("mouse"))).toBe(false);
-    }
+    const started = (await runSession("start", ok("\n"))).flatMap(commandsIn).map((cmd) => JSON.stringify(cmd));
+    // startSession marks agent windows while launching them, then syncs the primary session.
+    expect(started.indexOf(JSON.stringify(["set-option", "-w", "-t", "coord-3:opencode", "@coord-copy-to-clipboard", "1"])))
+      .toBeLessThan(started.indexOf(JSON.stringify(clipboardSyncCommands("coord-3").at(-1))));
     expect(configured.some((args) => args.includes("-g") || args[0] === "bind-key")).toBe(false);
 
     // Both startSession and ensureSession set an empty copy-command, preserve owner config,
@@ -1108,7 +1124,7 @@ describe("tmux boundary", () => {
     // A typed divider can match the transcript divider's width, or both its width and indentation.
     [codexPane("────────────", "\n  ────────────"), "2 composer lines, line 2 ────────…"],
     [codexPane("  ────────────", "\n  ────────────"), "2 composer lines, line 2 ────────…"],
-    [boxedCodexPane() + "\nUnexpected dialog", "unrecognized Codex composer layout"]
+    [boxedCodexPane() + "\nUnexpected dialog", "unrecognized Codex prompt box layout"]
   ])("protects drafts and unknown layouts (case %#)", async (pane, detail) => {
     const calls: Array<{ args: readonly string[] }> = [];
     const controller = new TmuxController(runnerWithPrompt(calls, "0\tcodex\t0\t0", pane), null, null, null, noopSleep);
@@ -1815,18 +1831,21 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     expect(exitOf("third")).toMatchObject({ status: null, signal: expect.any(String) });
   });
 
-  it("pipes copy-mode selections to the clipboard sink only from coord sessions across all supported agents", async () => {
+  it("copies real mouse drags from every linked agent window and never from control", async () => {
     const root = mkdtempSync(join(tmpdir(), "coord-tmux-copy-"));
     roots.push(root);
     const clone = join(root, "clone");
     mkdirSync(clone);
     const clipFile = join(root, "clipboard.txt");
     const socket = `coord-copy-test-${process.pid}-${Date.now()}`;
+    const ptySocket = `${socket}-pty`;
     const cleanEnv = { ...process.env };
     delete cleanEnv.TMUX;
     delete cleanEnv.TMUX_PANE;
     delete cleanEnv.COORD_COPY_TO_CLIPBOARD;
     const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input, cleanEnv);
+    // A second private server's pane is the real pseudo-terminal client that receives mouse bytes.
+    const pty: TmuxRunner = (args) => runTmux(["-L", ptySocket, "-f", "/dev/null", ...args], undefined, cleanEnv);
     const allIds = ["codex", "cursor", "claude", "antigravity", "muse", "gemini", "opencode"] as const;
     const agents = allIds.map((id) => {
       const prefix = id === "codex"
@@ -1837,70 +1856,121 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     });
     const sink = `cat > '${clipFile.replaceAll("'", "'\\''")}'`;
     const controller = new TmuxController(runner, null, null, null, noopSleep, "grp", null, sink);
-    const copyLine = async (target: string, motion: "top-line" | "history-top" = "top-line"): Promise<void> => {
+    const display = async (target: string, format: string): Promise<string> =>
+      (await runner(["display-message", "-p", "-t", target, format])).stdout.trim();
+    const grant = async (session: string): Promise<string> =>
+      (await runner(["show-environment", "-t", session, "COORD_COPY_TO_CLIPBOARD"])).stdout.trim();
+    const copyLine = async (target: string, after: string[] = []): Promise<void> => {
       const copied = await runner([
         "copy-mode", "-t", target,
-        ";", "send-keys", "-t", target, "-X", motion,
+        ";", "send-keys", "-t", target, "-X", "top-line",
         ";", "send-keys", "-t", target, "-X", "begin-selection",
         ";", "send-keys", "-t", target, "-X", "end-of-line",
-        ";", "send-keys", "-t", target, "-X", "copy-pipe-and-cancel"
+        ";", "send-keys", "-t", target, "-X", "copy-pipe-and-cancel",
+        ...after
       ]);
       expect(copied.exitCode, copied.stderr).toBe(0);
     };
+    const attach = async (session: string): Promise<void> => {
+      const attached = await pty(["respawn-pane", "-k", "-t", "pty", `env -u TMUX tmux -L ${socket} -f /dev/null attach -t =${session}`]);
+      expect(attached.exitCode, attached.stderr).toBe(0);
+      await expect.poll(async () => (await runner(["list-clients", "-t", `=${session}`, "-F", "#{client_session}"])).stdout.trim(), { timeout: 4000 })
+        .toBe(session);
+    };
+    const mouse = async (...events: string[]): Promise<void> => {
+      for (const event of events) {
+        const sent = await pty(["send-keys", "-t", "pty", "-l", event]);
+        expect(sent.exitCode, sent.stderr).toBe(0);
+      }
+    };
+    // Press, drag and release with the left button across `text` where the attached client shows it.
+    const drag = async (session: string, text: string): Promise<void> => {
+      const lines = (await runner(["capture-pane", "-p", "-t", session])).stdout.split("\n");
+      const row = lines.findIndex((line) => line.includes(text)) + 1;
+      expect(row, `${text} visible in ${session}`).toBeGreaterThan(0);
+      const start = lines[row - 1]!.indexOf(text) + 1;
+      const end = start + text.length;
+      await mouse(`\u001b[<0;${start};${row}M`, `\u001b[<32;${start + 2};${row}M`, `\u001b[<32;${end};${row}M`, `\u001b[<0;${end};${row}m`);
+    };
+    const wheel = (button: 64 | 65): string => `\u001b[<${button};5;5M`;
+    const keyTables = async (): Promise<string> =>
+      (await Promise.all(["root", "copy-mode", "copy-mode-vi"].map(async (table) => (await runner(["list-keys", "-T", table])).stdout))).join("\n");
     try {
       await runner(["new-session", "-d", "-s", "hook-holder", "printf 'unrelated-session-text\\n'; exec sleep 60"]);
-      const stockRootKeys = (await runner(["list-keys", "-T", "root"])).stdout;
+      const stockKeys = await keyTables();
       await controller.startSession(9, agents);
-      // Wait for all seven panes to print their marker line.
       for (const id of allIds) {
         await expect.poll(async () => (await runner(["capture-pane", "-p", "-t", `coord-9:${id}`])).stdout, { timeout: 4000 })
           .toContain(`${id}-drag-selection`);
       }
       await expect.poll(async () => (await runner(["capture-pane", "-p", "-t", "hook-holder"])).stdout, { timeout: 4000 })
         .toContain("unrelated-session-text");
+      const outer = await pty(["new-session", "-d", "-s", "pty", "-x", "100", "-y", "30", "sleep 60"]);
+      expect(outer.exitCode, outer.stderr).toBe(0);
 
-      // Exercise both paths: fresh agentClientAttachCommand for cursor and ensureSession repair for the rest.
-      const cursorAttachArgs = agentClientAttachCommand("coord-9", "cursor")
-        .split(" ';' ")
-        .filter((part) => part !== "set-option destroy-unattached on")
-        .flatMap((part, index) => {
-          const tokens = (index === 0 ? part.replace(/^tmux /, "").replace(" -A ", " -d ") : part).split(" ");
-          return index === 0 ? tokens : [";", ...tokens];
-        });
-      const freshCursor = await runner(cursorAttachArgs);
-      expect(freshCursor.exitCode, freshCursor.stderr).toBe(0);
+      // Fresh attach: run the real Terminal command through a shell for Muse before any repair can mask it.
+      const attachCommand = agentClientAttachCommand("coord-9", "muse")
+        .replace(/^tmux /, `tmux -L ${socket} -f /dev/null `)
+        .replace(" new-session -A ", " new-session -d ")
+        .replace(" ';' set-option destroy-unattached on", "");
+      const fresh = spawnSync("/bin/sh", ["-c", attachCommand], { env: cleanEnv, encoding: "utf8" });
+      expect(fresh.status, fresh.stderr).toBe(0);
+      expect(await display("coord-9-muse", "#{window_name} #{mouse} #{history_limit}")).toBe("muse 1 50000");
+      expect(await grant("coord-9-muse")).toBe("COORD_COPY_TO_CLIPBOARD=1");
+
+      // Pre-upgrade links: mouse off and a session-wide grant; Gemini's client is parked on control.
       for (const id of allIds) {
-        if (id === "cursor") continue;
-        const linked = await runner(["new-session", "-d", "-s", `coord-9-${id}`, "-t", "coord-9", ";", "select-window", "-t", `coord-9-${id}:${id}`]);
+        if (id === "muse") continue;
+        const linked = await runner([
+          "new-session", "-d", "-s", `coord-9-${id}`, "-t", "coord-9",
+          ...(id === "gemini" ? [] : [";", "select-window", "-t", `coord-9-${id}:${id}`]),
+          ";", "set-option", "-t", `coord-9-${id}`, "mouse", "off",
+          ";", "set-environment", "-t", `coord-9-${id}`, "COORD_COPY_TO_CLIPBOARD", "1"
+        ]);
         expect(linked.exitCode, linked.stderr).toBe(0);
       }
       await controller.ensureSession(9, agents);
+      expect(await display("coord-9-gemini", "#{window_name}")).toBe("control");
+      expect(await grant("coord-9-gemini")).toBe("-COORD_COPY_TO_CLIPBOARD");
+      await runner(["select-window", "-t", "coord-9-gemini:gemini"]);
+      expect(await grant("coord-9-gemini")).toBe("COORD_COPY_TO_CLIPBOARD=1");
+      expect(await grant("coord-9")).toBe("-COORD_COPY_TO_CLIPBOARD");
 
-      // Server root key table (including MouseDrag1Pane for mouse-tracking apps like Claude/OpenCode) stays untouched.
-      expect((await runner(["list-keys", "-T", "root"])).stdout).toBe(stockRootKeys);
-
-      // All seven linked agent clients copy to the clipboard sink and exit copy-mode;
-      // mouse stays on for codex/cursor/claude and off for native-selection clients.
+      // An ordinary press, drag and release copies the exact text in all seven linked agent windows.
       for (const id of allIds) {
-        const expectedMouse = ["codex", "cursor", "claude"].includes(id) ? "1" : "0";
-        expect((await runner(["display-message", "-p", "-t", `coord-9-${id}`, "#{mouse} #{history_limit}"])).stdout.trim())
-          .toBe(`${expectedMouse} 50000`);
-        writeFileSync(clipFile, "before-copy");
-        await copyLine(`coord-9-${id}`, id === "codex" ? "history-top" : "top-line");
-        const expectedText = id === "codex" ? "codex-scrollback-history" : `${id}-drag-selection`;
-        await expect.poll(() => readFileSync(clipFile, "utf8"), { timeout: 4000 }).toBe(expectedText);
-        expect((await runner(["display-message", "-p", "-t", `coord-9-${id}`, "#{pane_in_mode}"])).stdout.trim()).toBe("0");
+        expect(await display(`coord-9-${id}`, "#{mouse} #{history_limit}")).toBe("1 50000");
+        await attach(`coord-9-${id}`);
+        writeFileSync(clipFile, "before-drag");
+        await drag(`coord-9-${id}`, `${id}-drag-selection`);
+        await expect.poll(() => readFileSync(clipFile, "utf8"), { timeout: 4000 }).toBe(`${id}-drag-selection`);
+        await expect.poll(() => display(`coord-9-${id}`, "#{pane_in_mode}"), { timeout: 4000 }).toBe("0");
       }
 
-      // Neither the primary session's control window nor an unrelated session on the same
-      // tmux server may overwrite the clipboard sink. Append a deterministic completion marker
-      // after the installed copy-command so we wait for each negative copy job to finish.
+      // Wheel scrolling reaches scrollback, a drag there copies it, and wheel-down leaves copy mode.
+      await attach("coord-9-codex");
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        if (await display("coord-9-codex", "#{&&:#{pane_in_mode},#{==:#{scroll_position},#{history_size}}}") === "1") break;
+        await mouse(wheel(64));
+      }
+      expect(await display("coord-9-codex", "#{pane_in_mode} #{e|>:#{scroll_position},0}")).toBe("1 1");
+      writeFileSync(clipFile, "before-scrollback");
+      await mouse("\u001b[<0;1;1M", "\u001b[<32;8;1M", "\u001b[<32;25;1M", "\u001b[<0;25;1m");
+      await expect.poll(() => readFileSync(clipFile, "utf8"), { timeout: 4000 }).toBe("codex-scrollback-history");
+      await expect.poll(() => display("coord-9-codex", "#{pane_in_mode}"), { timeout: 4000 }).toBe("0");
+      await mouse(wheel(64));
+      await expect.poll(() => display("coord-9-codex", "#{pane_in_mode}"), { timeout: 4000 }).toBe("1");
+      await mouse(wheel(65), wheel(65));
+      await expect.poll(() => display("coord-9-codex", "#{pane_in_mode}"), { timeout: 4000 }).toBe("0");
+
+      // Control never writes through a linked agent client, even when the switch back follows at once.
+      // A slow sink plus a completion marker proves each negative copy job finished.
       const installedCopy = (await runner(["show-options", "-sv", "copy-command"])).stdout.trim();
-      const assertNoClipboardWrite = async (target: string, expectedBuffer: string, markerName: string): Promise<void> => {
-        const doneFile = join(root, markerName);
-        await runner(["set-option", "-s", "copy-command", `${installedCopy}; printf done > '${doneFile.replaceAll("'", "'\\''")}'`]);
+      let job = 0;
+      const assertNoClipboardWrite = async (copy: () => Promise<void>, expectedBuffer: string): Promise<void> => {
+        const doneFile = join(root, `copy-done-${job += 1}`);
+        await runner(["set-option", "-s", "copy-command", `sleep 0.2; ${installedCopy}; printf done > '${doneFile.replaceAll("'", "'\\''")}'`]);
         writeFileSync(clipFile, "sentinel-untouched");
-        await copyLine(target);
+        await copy();
         await expect.poll(() => existsSync(doneFile), { timeout: 4000 }).toBe(true);
         expect(readFileSync(clipFile, "utf8")).toBe("sentinel-untouched");
         expect((await runner(["show-buffer"])).stdout).toContain(expectedBuffer);
@@ -1909,17 +1979,59 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       expect(respawnControl.exitCode, respawnControl.stderr).toBe(0);
       await expect.poll(async () => (await runner(["capture-pane", "-p", "-t", "coord-9:control"])).stdout, { timeout: 4000 })
         .toContain("control-window-text");
-      await assertNoClipboardWrite("coord-9:control", "control-window-text", "control-copy-done");
-      await assertNoClipboardWrite("hook-holder", "unrelated-session-text", "holder-copy-done");
+      await attach("coord-9-muse");
+      await runner(["select-window", "-t", "coord-9-muse:control"]);
+      // Drag in control, then the prefix's last-window key returns to Muse in the same client write.
+      await assertNoClipboardWrite(async () => {
+        const lines = (await runner(["capture-pane", "-p", "-t", "coord-9-muse"])).stdout.split("\n");
+        const row = lines.findIndex((line) => line.includes("control-window-text")) + 1;
+        expect(row).toBeGreaterThan(0);
+        await mouse(`\u001b[<0;1;${row}M`, `\u001b[<32;4;${row}M`, `\u001b[<32;20;${row}M`, `\u001b[<0;20;${row}m\u0002l`);
+      }, "control-window-text");
+      await expect.poll(() => display("coord-9-muse", "#{window_name}"), { timeout: 4000 }).toBe("muse");
+      // Switch, copy and switch back in one command list.
+      await assertNoClipboardWrite(
+        () => runner(["select-window", "-t", "coord-9-muse:control"]).then(() => copyLine("coord-9-muse", [";", "select-window", "-t", "coord-9-muse:muse"])),
+        "control-window-text"
+      );
+      await assertNoClipboardWrite(async () => {
+        const copied = await runner([
+          "select-window", "-t", "coord-9-muse:control",
+          ";", "copy-mode", "-t", "coord-9-muse",
+          ";", "send-keys", "-t", "coord-9-muse", "-X", "top-line",
+          ";", "send-keys", "-t", "coord-9-muse", "-X", "begin-selection",
+          ";", "send-keys", "-t", "coord-9-muse", "-X", "end-of-line",
+          ";", "send-keys", "-t", "coord-9-muse", "-X", "copy-pipe-and-cancel",
+          ";", "select-window", "-t", "coord-9-muse:muse"
+        ]);
+        expect(copied.exitCode, copied.stderr).toBe(0);
+      }, "control-window-text");
+      // Copy mode aimed at control while the linked client still shows Muse.
+      await assertNoClipboardWrite(() => copyLine("coord-9-muse:control"), "control-window-text");
+      expect(await display("coord-9-muse", "#{window_name}")).toBe("muse");
+      // Muse still copies right after, including when the switch to control follows the copy at once.
+      await runner(["set-option", "-s", "copy-command", installedCopy]);
+      writeFileSync(clipFile, "before-muse");
+      await drag("coord-9-muse", "muse-drag-selection");
+      await expect.poll(() => readFileSync(clipFile, "utf8"), { timeout: 4000 }).toBe("muse-drag-selection");
+      writeFileSync(clipFile, "before-muse-switch");
+      await copyLine("coord-9-muse", [";", "select-window", "-t", "coord-9-muse:control"]);
+      await expect.poll(() => readFileSync(clipFile, "utf8"), { timeout: 4000 }).toBe("muse-drag-selection");
 
-      // An owner-configured server copy-command is preserved across ensureSession.
+      // Neither the primary session's control window nor an unrelated session writes.
+      await assertNoClipboardWrite(() => copyLine("coord-9:control"), "control-window-text");
+      await assertNoClipboardWrite(() => copyLine("hook-holder"), "unrelated-session-text");
+
+      // Server key tables stay stock, and an owner-configured copy-command survives ensureSession.
+      expect(await keyTables()).toBe(stockKeys);
       await runner(["set-option", "-s", "copy-command", "owner-custom-copy"]);
       await controller.ensureSession(9, agents);
       expect((await runner(["show-options", "-sv", "copy-command"])).stdout.trim()).toBe("owner-custom-copy");
     } finally {
+      await pty(["kill-server"]);
       await runner(["kill-server"]);
     }
-  });
+  }, 60_000);
 });
 
 describe("runTmux", () => {

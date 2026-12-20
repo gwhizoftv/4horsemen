@@ -547,9 +547,9 @@ export const resolveTerminalProfile = (agent: AgentConfig): string =>
 /** @deprecated Prefer resolveNudgeKeys(agent). */
 export const nudgePreludeKeys = (agentId: string): readonly string[] => agentNudgeKeyDefaults(agentId).nudgePrelude;
 
-const mouseScrollingAgent = (agentId: string): boolean => ["claude", "cursor", "codex"].includes(agentId);
-
 const COORD_COPY_TO_CLIPBOARD_ENV = "COORD_COPY_TO_CLIPBOARD";
+/** Window option marking coordinator-managed agent windows; never set on `control`. */
+const COORD_COPY_WINDOW_OPTION = "@coord-copy-to-clipboard";
 
 /** System clipboard sink for tmux copy-mode on macOS, where Terminal.app ignores OSC 52. */
 export const defaultClipboardCommand = (osPlatform: NodeJS.Platform = platform()): string | null =>
@@ -562,16 +562,51 @@ export const defaultClipboardCommand = (osPlatform: NodeJS.Platform = platform()
 export const scopedCopyCommand = (clipboardCommand: string): string =>
   `if [ "\${${COORD_COPY_TO_CLIPBOARD_ENV}:-}" = 1 ]; then ${clipboardCommand}; else cat >/dev/null; fi`;
 
-const sessionScrollOptions = (session: string, mouse = true, clipboard = false): string[][] => [
+const sessionScrollOptions = (session: string): string[][] => [
   ["set-option", "-t", session, "history-limit", "50000"],
-  ...(mouse ? [["set-option", "-t", session, "mouse", "on"]] : []),
-  ...(clipboard ? [["set-environment", "-t", session, COORD_COPY_TO_CLIPBOARD_ENV, "1"]] : [])
+  ["set-option", "-t", session, "mouse", "on"]
 ];
 
-// Older tmux lacks scrollbars; -q ignores only unknown/ambiguous options.
-const windowScrollOptions = (target: string, agentId: string): string[][] =>
-  ["claude", "cursor"].includes(agentId)
-    ? [["set-option", "-w", "-q", "-t", target, "pane-scrollbars", "on"]] : [];
+/**
+ * Agent window options. Older tmux lacks scrollbars; -q ignores only
+ * unknown/ambiguous options. The clipboard marker lets a session decide
+ * clipboard access from the window being copied, not from the session.
+ */
+const windowScrollOptions = (target: string, agentId: string): string[][] => [
+  ...(["claude", "cursor"].includes(agentId) ? [["set-option", "-w", "-q", "-t", target, "pane-scrollbars", "on"]] : []),
+  ["set-option", "-w", "-t", target, COORD_COPY_WINDOW_OPTION, "1"]
+];
+
+const CLIPBOARD_SYNC_HOOKS = ["session-window-changed", "after-select-window", "after-copy-mode"] as const;
+
+/** `if-shell -F` arguments granting the clipboard only while the evaluated window is a marked agent window. */
+const clipboardSyncArgs = (session: string): string[] => [
+  `#{==:#{${COORD_COPY_WINDOW_OPTION}},1}`,
+  `set-environment -t =${session} ${COORD_COPY_TO_CLIPBOARD_ENV} 1`,
+  // -r (not -u) so a value in the tmux server's global environment cannot leak through.
+  `set-environment -r -t =${session} ${COORD_COPY_TO_CLIPBOARD_ENV}`
+];
+
+/**
+ * Keep `COORD_COPY_TO_CLIPBOARD` in step with the window a session shows or
+ * copies from. tmux snapshots the session environment when `copy-pipe` forks
+ * `copy-command`, so a switch after the copy cannot change its decision; the
+ * `after-*` hooks run before the next command in the same list, and
+ * `after-copy-mode` evaluates the window copy mode was entered in. Hooks are
+ * session-scoped, so other sessions and the server's key tables are untouched.
+ */
+const sessionClipboardOptions = (session: string): string[][] => {
+  const [condition, grant, revoke] = clipboardSyncArgs(session) as [string, string, string];
+  // Session names are [A-Za-z0-9_-], so tmux single quotes need no escaping.
+  const hook = `if-shell -F '${condition}' '${grant}' '${revoke}'`;
+  return [
+    ...CLIPBOARD_SYNC_HOOKS.map((name) => ["set-hook", "-t", `=${session}:`, name, hook]),
+    ["if-shell", "-F", "-t", `=${session}:`, condition, grant, revoke]
+  ];
+};
+
+/** Shell word for one tmux argument; quotes `#{}`, spaces, quotes and a leading `=` (zsh EQUALS). */
+const shellQuoteTmuxArg = (arg: string): string => (/^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$/.test(arg) ? arg : shellQuote(arg));
 
 /**
  * Shell command that attaches a dedicated tmux client focused on one agent window.
@@ -588,8 +623,12 @@ export const agentClientAttachCommand = (session: string, agentId: string): stri
     `tmux new-session -A -s ${client} -t ${session}`,
     `select-window -t ${window}`,
     "set-option destroy-unattached on",
-    ...sessionScrollOptions(client, mouseScrollingAgent(agentId), true).map((args) => args.join(" ")),
-    ...windowScrollOptions(`${client}:${window}`, agentId).map((args) => args.join(" "))
+    // Mark the agent window before the clipboard sync reads the marker.
+    ...[
+      ...sessionScrollOptions(client),
+      ...windowScrollOptions(`${client}:${window}`, agentId),
+      ...sessionClipboardOptions(client)
+    ].map((args) => args.map(shellQuoteTmuxArg).join(" "))
   ].join(" ';' ");
 };
 
@@ -1018,16 +1057,26 @@ export class TmuxController {
         const launched = window.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id)) : window;
         if (launched.exitCode !== 0) throw new Error(`cannot launch ${agent.id} in ${target}: ${launched.stderr}`);
       }
+      // After every agent window carries its marker; the primary session starts on `control`.
+      await this.configureSessionClipboard(session);
     } catch (error) {
       await this.runner(["kill-session", "-t", session]);
       throw error;
     }
   }
 
-  private async configureSessionScrolling(session: string, mouse = true, clipboard = false): Promise<void> {
-    const commands = sessionScrollOptions(session, mouse, clipboard);
+  private async configureSessionScrolling(session: string): Promise<void> {
+    const commands = sessionScrollOptions(session);
     const result = await this.runner(commands.flatMap((args, index) => index === 0 ? args : [";", ...args]));
     if (result.exitCode !== 0) throw new Error(`cannot configure scrolling in ${session}: ${result.stderr}`);
+  }
+
+  /** Install the window-driven clipboard hooks on one session and sync it to its current window. */
+  private async configureSessionClipboard(session: string, assertAuthority: () => void = () => undefined): Promise<void> {
+    const commands = sessionClipboardOptions(session);
+    const result = await this.runner(commands.flatMap((args, index) => index === 0 ? args : [";", ...args]));
+    assertAuthority();
+    if (result.exitCode !== 0) throw new Error(`cannot configure clipboard copy in ${session}: ${result.stderr}`);
   }
 
   /**
@@ -1180,14 +1229,6 @@ export class TmuxController {
     }
     for (const agent of agents) {
       const target = `${session}:${safeName(agent.id)}`;
-      const client = `${session}-${safeName(agent.id)}`;
-      const attached = await this.runner(["has-session", "-t", `=${client}`]);
-      assertAuthority();
-      if (attached.exitCode === 0) {
-        // Grouped clients have independent session options and may stay open on resume.
-        await this.configureSessionScrolling(client, mouseScrollingAgent(agent.id), true);
-        assertAuthority();
-      }
       const present = await this.runner(["list-windows", "-t", session, "-F", "#{window_name}"]);
       assertAuthority();
       if (present.exitCode !== 0) throw new Error(`cannot inspect tmux session ${session}: ${present.stderr}`);
@@ -1231,6 +1272,19 @@ export class TmuxController {
       const created = window.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id)) : window;
       assertAuthority();
       if (created.exitCode !== 0) throw new Error(`cannot launch ${agent.id} in ${target}: ${created.stderr}`);
+    }
+    // Sync only after every agent window carries its marker, so a client parked
+    // on `control` stays blocked and one showing an agent window is granted.
+    await this.configureSessionClipboard(session, assertAuthority);
+    for (const agent of agents) {
+      const client = `${session}-${safeName(agent.id)}`;
+      const attached = await this.runner(["has-session", "-t", `=${client}`]);
+      assertAuthority();
+      if (attached.exitCode !== 0) continue;
+      // Grouped clients have independent session options and may stay open on resume.
+      await this.configureSessionScrolling(client);
+      assertAuthority();
+      await this.configureSessionClipboard(client, assertAuthority);
     }
   }
 
