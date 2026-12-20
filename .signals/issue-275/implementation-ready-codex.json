@@ -4,14 +4,12 @@
   "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
   "agent": "codex",
   "inputSetHash": "b6913c36f77c3c80852262f724ba88bc02fe0a1f69f6a7e313419a436912d6ca",
-  "artifact": "plan-amendment-request",
-  "actionId": "cc7c9622-9bc9-4924-b54e-da67cde7a91a",
-  "scopeHash": "8102e0260c5d38627bc2cfe68cbb5d5cbe7f00245b2f103a60d59935866e4c55",
-  "explanation": "The selected plan covers the tmux controller and its tests but missed a stale assertion in the mandatory precommit suite. All 133 focused tmux tests passed. The hook blocked the issue 275 product commit with 935 of 936 fast tests passing. The only failure was test/runLoop.test.ts line 2545, which already disagrees with src/runLoop.ts line 981 at the frozen baseline 1eef4bad397d853a25f0f286b095a81e1a13b78f.",
-  "additionalPaths": [
-    {
-      "path": "test/runLoop.test.ts",
-      "reason": "Update the single Codex deferral expectation from “clear any draft” to the existing “clear any text in the prompt box” message so the required check can pass. Keep the draft redaction, reminder and single-notification assertions intact. No runtime change is needed."
-    }
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "0df888ecbd197f48257fe4b29d69a378c2b36c97",
+  "scopeHash": "a329ad0b1f65073ad814dcea35289d8a51ce2f6af46c9e4fbedde72816976598",
+  "approvedPaths": [
+    "src/tmux.ts",
+    "test/runLoop.test.ts",
+    "test/tmux.test.ts"
   ]
 }
