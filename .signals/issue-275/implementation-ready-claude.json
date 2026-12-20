@@ -1,0 +1,17 @@
+{
+  "protocolVersion": 1,
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "agent": "claude",
+  "inputSetHash": "b6913c36f77c3c80852262f724ba88bc02fe0a1f69f6a7e313419a436912d6ca",
+  "artifact": "plan-amendment-request",
+  "actionId": "d896f8ce-09e8-4d20-af39-bc47034b6e7f",
+  "scopeHash": "8102e0260c5d38627bc2cfe68cbb5d5cbe7f00245b2f103a60d59935866e4c55",
+  "explanation": "The frozen baseline 1eef4bad already fails the mandatory precommit check (pnpm run check:fast), so no product commit for this issue can pass the hook. Two message-only commits on main (cf34373 'Update deferral message for clarity' and fa1bc0b 'Update error message for unrecognized composer layout') changed src/runLoop.ts:981 and src/tmux.ts:194 without their tests. I reproduced both failures with the baseline src/tmux.ts and unchanged tests: test/runLoop.test.ts 'explains a Codex composer deferral once without printing or journalling the draft' expects 'clear any draft' but the source now says 'clear any text in the prompt box'; test/tmux.test.ts 'protects drafts and unknown layouts (case 7)' expects 'unrecognized Codex composer layout' but the source now says 'unrecognized Codex prompt box layout'. The issue 275 implementation is otherwise complete in the approved files (focused tmux tests, lint and both typechecks pass), but the precommit hook blocked its commit on exactly these two baseline failures. The tmux.test.ts expectation is inside the approved map; the runLoop.test.ts expectation is not. Updating only those two stale expectation strings to the messages main now ships, with no product behavior change, is the minimum needed to commit the planned work through the required check.",
+  "additionalPaths": [
+    {
+      "path": "test/runLoop.test.ts",
+      "reason": "Line 2545 asserts 'clear any draft', but baseline src/runLoop.ts:981 (cf34373) prints 'clear any text in the prompt box', so pnpm run check:fast fails at the baseline and the precommit hook blocks the issue 275 product commit. The plan's product change can only be committed if this one expectation is updated to the shipped message."
+    }
+  ]
+}
