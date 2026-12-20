@@ -1,0 +1,29 @@
+{
+  "actionId": "61c84d05-4e57-4be9-9cef-9fa2f0fe7ced",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "7b38aaa0037e0d299a883412f88a27b6a62b7931",
+      "path": ".signals/issue-275/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "1b638c3f7f5b697a6ee8792b6719eb2750a16507",
+      "path": ".signals/issue-275/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "0df888ecbd197f48257fe4b29d69a378c2b36c97",
+      "path": ".signals/issue-275/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "ac4d196eb2099a8cb00e022633944981e49a1693582f6bd1e21dc94a77aa46d5",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "protocolVersion": 2,
+  "rationale": "Codex (0df888ec) has zero production defects and folds in every in-scope planning objection (outer-tmux PTY without python3, direct shellQuote, window_active guard against concurrent background copy-mode, indexed hooks preserving local owner hooks, and VISUAL/EDITOR=emacs isolation so the drag test passes on vi-mode hosts), whereas Claude misses window_active and indexed hooks and Antigravity's drag test fails under EDITOR=vim (while all three intentionally leave server-global root key bindings untouched for alt-screen/mouse-tracking TUIs).",
+  "responseSha256": "1ec7c748013428f43a778b522d98dde4969cd492f05288da9108ed62772b1647"
+}

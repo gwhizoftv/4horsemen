@@ -1,0 +1,29 @@
+{
+  "actionId": "344a94b1-7f4a-44de-aa07-a9f0e4507f91",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "7b38aaa0037e0d299a883412f88a27b6a62b7931",
+      "path": ".signals/issue-275/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "1b638c3f7f5b697a6ee8792b6719eb2750a16507",
+      "path": ".signals/issue-275/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "0df888ecbd197f48257fe4b29d69a378c2b36c97",
+      "path": ".signals/issue-275/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "ac4d196eb2099a8cb00e022633944981e49a1693582f6bd1e21dc94a77aa46d5",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "protocolVersion": 2,
+  "rationale": "Codex's pin is the only one with no reproduced product defect and an EDITOR-independent test, adopting the planning-review corrections (window_active gating against the background copy-mode overlap leak, indexed hook slots that keep owner hooks, tmux-based pty instead of python3, untouched key tables) that claude's pin misses (F1/F2) and that antigravity matches in code but whose vi-mode-sensitive drag test fails under EDITOR=vim (F3); the remaining planning objections are unaddressed by all three pins, namely the accepted Antigravity alternate-screen wheel loss (documented in code only by antigravity) and no mouse-reporting fixture for Claude-style apps.",
+  "responseSha256": "c5ca17cdcab673854a5f6ffe6a89f0e5fa5dbfc1e94d2f4d86a87e516b566f69"
+}

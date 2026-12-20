@@ -1,0 +1,29 @@
+{
+  "actionId": "8b7e7a6f-cec0-4cfd-9c2a-87cc69065059",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "7b38aaa0037e0d299a883412f88a27b6a62b7931",
+      "path": ".signals/issue-275/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "1b638c3f7f5b697a6ee8792b6719eb2750a16507",
+      "path": ".signals/issue-275/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "0df888ecbd197f48257fe4b29d69a378c2b36c97",
+      "path": ".signals/issue-275/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "ac4d196eb2099a8cb00e022633944981e49a1693582f6bd1e21dc94a77aa46d5",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "protocolVersion": 2,
+  "rationale": "Codex preserves existing hook entries and tests a fresh Muse drag before repair, though all three still need to prevent targeted copies of pending control selections after switching windows and address lost alternate-screen wheel events and drags intercepted by mouse-aware apps.",
+  "responseSha256": "cbc25e61c051ef74fc1cf85b7f23ee4dc07b519463db0b8e5815c4a07430fbe2"
+}
