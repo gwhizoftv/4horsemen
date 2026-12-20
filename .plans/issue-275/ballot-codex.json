@@ -1,0 +1,46 @@
+{
+  "actionId": "6d0ef69c-c27f-4f75-8007-02217edbf61b",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "9ab5ad09a402c01baeddcd6a741db82fe30535215d1b37ed3058a830489a97fd",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "baeeabf633e3f1c72c968b8e2e3a847083ae2829",
+      "path": ".plans/issue-275/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "91663a112b6d56ac9051ee61c097af81eaed64d7",
+      "path": ".plans/issue-275/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "398079fff7dac70ee88f1136151507f5de7b80d0",
+      "path": ".plans/issue-275/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Resolving the destination in the copying pane avoids the control-text leaks reproduced with both session-hook designs, though implementation still needs to preserve existing copy gestures and alternate-screen scrolling and use a reliable tmux test client.",
+  "responseSha256": "6b5efd289b2d49252dca2a53c57bdfd18cc7d87c1d328855dcb3968ab8ce97eb",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "9f107dcdadf58fba7ec81ee46a4842414827df26",
+      "path": ".plans/issue-275/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "40fbebb75ddabbb9731212b5948e28c2054f3099",
+      "path": ".plans/issue-275/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "b9416f19323e947a5cccc494a94dad779307cea0",
+      "path": ".plans/issue-275/review.md"
+    }
+  ]
+}

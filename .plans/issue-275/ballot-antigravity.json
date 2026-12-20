@@ -1,0 +1,46 @@
+{
+  "actionId": "ab171257-b263-43d5-a7aa-b7878ce22286",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "antigravity",
+  "inputSetHash": "9ab5ad09a402c01baeddcd6a741db82fe30535215d1b37ed3058a830489a97fd",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "baeeabf633e3f1c72c968b8e2e3a847083ae2829",
+      "path": ".plans/issue-275/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "91663a112b6d56ac9051ee61c097af81eaed64d7",
+      "path": ".plans/issue-275/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "398079fff7dac70ee88f1136151507f5de7b80d0",
+      "path": ".plans/issue-275/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Antigravity's plan keeps an exact two-file scope and preserves stock double/triple-click and bare copy-pipe-and-cancel without server-global bind-key mutations while closing Claude's single-batch and background-control leaks and Codex's failing macOS script PTY harness, and can cleanly adopt Claude's zero-dependency outer-tmux PTY client during implementation.",
+  "responseSha256": "56c1c1463dc868f5e0dfbcbb1b8a9ce0613114bc02bc6e6f7580efc34b06b5c2",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "9f107dcdadf58fba7ec81ee46a4842414827df26",
+      "path": ".plans/issue-275/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "40fbebb75ddabbb9731212b5948e28c2054f3099",
+      "path": ".plans/issue-275/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "b9416f19323e947a5cccc494a94dad779307cea0",
+      "path": ".plans/issue-275/review.md"
+    }
+  ]
+}
