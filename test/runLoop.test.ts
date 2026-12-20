@@ -2542,7 +2542,7 @@ describe("effectful run loop", () => {
     const waits = messages.filter((message) => message.includes("waiting to send to codex"));
     expect(waits).toHaveLength(1);
     expect(waits[0]).toContain(detail);
-    expect(waits[0]).toContain("clear any draft");
+    expect(waits[0]).toContain("clear any text in the prompt box");
     expect(waits[0]).toContain("press n and select codex");
     expect(messages.join("\n")).not.toContain(draft);
     expect(JSON.stringify(events)).not.toContain(draft);
