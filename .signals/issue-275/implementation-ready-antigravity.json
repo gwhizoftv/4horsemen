@@ -4,14 +4,12 @@
   "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
   "agent": "antigravity",
   "inputSetHash": "b6913c36f77c3c80852262f724ba88bc02fe0a1f69f6a7e313419a436912d6ca",
-  "artifact": "plan-amendment-request",
-  "actionId": "ee72a507-7430-4c2f-bb0e-82e50eb1b56f",
-  "scopeHash": "8102e0260c5d38627bc2cfe68cbb5d5cbe7f00245b2f103a60d59935866e4c55",
-  "explanation": "The frozen issue baseline (1eef4bad397d853a25f0f286b095a81e1a13b78f) contains two pre-existing stale test expectations from PR #284 commits cf34373 and fa1bc0b that cause the mandatory pre-commit check (pnpm run check:fast) to fail and block committing our issue-275 implementation: test/runLoop.test.ts:2545 (expects 'clear any draft' instead of 'clear any text in the prompt box') and test/tmux.test.ts:1146 (expects 'unrecognized Codex composer layout' instead of 'unrecognized Codex prompt box layout'). All other 934 fast tests and all 295 system tests pass. Because test/runLoop.test.ts is outside the approved file map, we request adding it solely to fix line 2545 so pnpm run check:fast passes cleanly without bypassing hooks.",
-  "additionalPaths": [
-    {
-      "path": "test/runLoop.test.ts",
-      "reason": "Required to update the single stale baseline expectation at test/runLoop.test.ts:2545 ('clear any draft' -> 'clear any text in the prompt box', broken by baseline commit cf34373) so the mandatory pre-commit hook (pnpm run check:fast) passes and permits committing the issue-275 product changes."
-    }
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "7b38aaa0037e0d299a883412f88a27b6a62b7931",
+  "scopeHash": "a329ad0b1f65073ad814dcea35289d8a51ce2f6af46c9e4fbedde72816976598",
+  "approvedPaths": [
+    "src/tmux.ts",
+    "test/runLoop.test.ts",
+    "test/tmux.test.ts"
   ]
 }
