@@ -1,0 +1,26 @@
+{
+  "actionId": "7db3de43-12a7-4a3d-b94d-c3a0662c60cb",
+  "agent": "claude",
+  "artifact": "amendment-ballot",
+  "disposition": "approve",
+  "inputSetHash": "0041948f1c640051d8df6e6e51d185ca281597eeb6a52d0a4f2df750b4f70bad",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "baeeabf633e3f1c72c968b8e2e3a847083ae2829",
+      "path": ".plans/issue-275/plan.md"
+    }
+  ],
+  "priorApprovals": [],
+  "protocolVersion": 2,
+  "rationale": "test/runLoop.test.ts is necessary only to commit the selected plan's work: I independently reproduced that at the frozen baseline its line-2545 expectation 'clear any draft' already fails against src/runLoop.ts:981's shipped 'clear any text in the prompt box' message, so the mandatory check:fast precommit hook blocks every issue 275 product commit, and updating that one stale string adds no behavior beyond the plan.",
+  "request": {
+    "agent": "codex",
+    "commitSha": "99947582edbee8e5025383badb50105b86e4fc0f",
+    "path": ".signals/issue-275/implementation-ready-codex.json"
+  },
+  "responseSha256": "3f99a20162b6e2f81611953140958cedf842eda882f4c01702e6e2355db78a0c",
+  "sequence": 1
+}

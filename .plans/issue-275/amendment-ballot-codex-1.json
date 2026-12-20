@@ -1,0 +1,26 @@
+{
+  "actionId": "97554a5d-cd33-458d-9766-cdad26cd8575",
+  "agent": "codex",
+  "artifact": "amendment-ballot",
+  "disposition": "approve",
+  "inputSetHash": "0041948f1c640051d8df6e6e51d185ca281597eeb6a52d0a4f2df750b4f70bad",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "baeeabf633e3f1c72c968b8e2e3a847083ae2829",
+      "path": ".plans/issue-275/plan.md"
+    }
+  ],
+  "priorApprovals": [],
+  "protocolVersion": 2,
+  "rationale": "Updating the single stale deferral assertion is necessary for the mandatory precommit check to pass and preserves runtime behavior and draft redaction coverage.",
+  "request": {
+    "agent": "codex",
+    "commitSha": "99947582edbee8e5025383badb50105b86e4fc0f",
+    "path": ".signals/issue-275/implementation-ready-codex.json"
+  },
+  "responseSha256": "bc8abe0dc48c64eb9c74d6de290140b91d9b41bf6dd64c673e3c88d030124647",
+  "sequence": 1
+}
