@@ -1,0 +1,29 @@
+{
+  "actionId": "e2cf873b-b62b-4e06-9d45-f3001fffd427",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "991f9e942a299f380239c852e9b9e0b5ec9cf6b6",
+      "path": ".signals/issue-287/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a3122b21dd136de34712ecde4599e3c35a8fd241",
+      "path": ".signals/issue-287/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "bb13d8120dad5699628d4b5313ac2f0615042502",
+      "path": ".signals/issue-287/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "d0981ac1951af28f79e74d34925d8de5e0dd33fdf504f8a1a63ef51c60274c1a",
+  "issue": 287,
+  "issueSessionId": "issue-287:7e622197891eb9320ec6002415a535526b000658",
+  "protocolVersion": 2,
+  "rationale": "Codex bb13d812 is the only pin that passed every probe I ran: it keeps a published plan approval through a drop, clears stale completion files, and reads fenced, inline-code and CRLF plans correctly, with the smallest source change; in revision it should (1) give plan-loop owner questions their own kinds instead of reusing ballot-escalation and revision-limit, (2) raise RESPONSE_MAX_BYTES so a ballot whose fields are all valid always fits, and (3) keep the acceptance-cleanup rerouting but state why, since it is outside the selected plan. Claude still reads a stale completion file as the next submission and mishandles CRLF, and antigravity can discard an approved plan on a drop.",
+  "responseSha256": "86ec5990fce255c380f89f906e24d475942ffbeb21379eb0627b45d78c525c6a"
+}

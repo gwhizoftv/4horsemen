@@ -1,0 +1,29 @@
+{
+  "actionId": "4b353ffd-5474-4663-82e7-e613e454ae50",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "991f9e942a299f380239c852e9b9e0b5ec9cf6b6",
+      "path": ".signals/issue-287/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a3122b21dd136de34712ecde4599e3c35a8fd241",
+      "path": ".signals/issue-287/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "bb13d8120dad5699628d4b5313ac2f0615042502",
+      "path": ".signals/issue-287/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "d0981ac1951af28f79e74d34925d8de5e0dd33fdf504f8a1a63ef51c60274c1a",
+  "issue": 287,
+  "issueSessionId": "issue-287:7e622197891eb9320ec6002415a535526b000658",
+  "protocolVersion": 2,
+  "rationale": "Codex (bb13d812) best satisfies the core state-machine, evidence, and drop-preservation invariants while following the selected plan's derived-approval design; in R6.revise, raise RESPONSE_MAX_BYTES to 131_072 (with an escaped-JSON test and matching scaffold/doc limit), add assertAuthority() after mirror.isAncestor at src/evidence.ts:338, and remove the duplicate preservation paragraph at src/orderScaffold.ts:137.",
+  "responseSha256": "ee78207e4637e6102ac0a1fd0ee7832c92c5714f44b7d75e3a4e4f5cfe6488d1"
+}

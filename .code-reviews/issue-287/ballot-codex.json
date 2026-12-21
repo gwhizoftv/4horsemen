@@ -1,0 +1,29 @@
+{
+  "actionId": "d3c6acd8-c08f-4369-968e-fae11e54ca98",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "991f9e942a299f380239c852e9b9e0b5ec9cf6b6",
+      "path": ".signals/issue-287/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a3122b21dd136de34712ecde4599e3c35a8fd241",
+      "path": ".signals/issue-287/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "bb13d8120dad5699628d4b5313ac2f0615042502",
+      "path": ".signals/issue-287/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "d0981ac1951af28f79e74d34925d8de5e0dd33fdf504f8a1a63ef51c60274c1a",
+  "issue": 287,
+  "issueSessionId": "issue-287:7e622197891eb9320ec6002415a535526b000658",
+  "protocolVersion": 2,
+  "rationale": "Codex alone preserved both the approved file map across a peer drop and pending evidence across interrupted acceptance, with focused revisions needed to distinguish separate approvals of the same SHA, clear stale round labels after resets, and accommodate Unicode-escaped ballots.",
+  "responseSha256": "eac873789fd9ddee729a8b282c8f3d0b2e3dfffbd5fa0ed37a50d4759cf45583"
+}
