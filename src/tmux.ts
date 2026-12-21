@@ -563,11 +563,22 @@ export const scopedCopyCommand = (clipboardCommand: string): string =>
 
 const sessionScrollOptions = (session: string): string[][] => [
   ["set-option", "-t", session, "history-limit", "50000"],
-  // Keep the owner's mouse bindings. With stock tmux, mouse-aware apps get
-  // gestures until copy mode is entered. Alternate-screen apps that don't
-  // track the mouse may ignore wheel events instead of getting arrow keys.
   ["set-option", "-t", session, "mouse", "on"]
 ];
+
+// Terminal.app normally sends arrows to Antigravity's alternate screen.
+// With mouse on, stock tmux drops wheel events there. Use a private table
+// only in this link and leave any custom session key table in place.
+const COORD_WHEEL_TABLE = "@coord-wheel-table";
+const clientWheelOptions = (client: string, agentId: string): string[][] => {
+  if (agentId !== "antigravity") return [];
+  const target = `=${client}:antigravity`;
+  return [[
+    "if-shell", "-F", "-t", target,
+    `#{&&:#{${COORD_WHEEL_TABLE}},#{||:#{==:#{key-table},root},#{m/r:^coord-wheel-[0-9a-f]+$,#{key-table}}}}`,
+    `set-option -F -t ${target} key-table '#{${COORD_WHEEL_TABLE}}'`
+  ]];
+};
 
 const windowScrollOptions = (target: string, agentId: string): string[][] => [
   ["set-option", "-w", "-t", target, COORD_COPY_WINDOW_OPTION, "1"],
@@ -578,13 +589,13 @@ const windowScrollOptions = (target: string, agentId: string): string[][] => [
 
 // A pending control selection can be finished with send-keys -t even after
 // switching away. The bare copy command sees only the session environment,
-// so withhold permission while any unmarked pane is in copy mode.
+// so block pending selections in unmarked panes while allowing scrollback.
 const sessionClipboardSyncOptions = (session: string, primary = session): string[][] => {
   const target = `=${session}:`;
   const agent = `#{==:#{${COORD_COPY_WINDOW_OPTION}},1}`;
-  const copying = "#{?#{==:#{pane_mode},copy-mode},1,}";
-  const unmarkedCopies = `#{W:#{?${agent},,#{P:${copying}}}}`;
-  const condition = `#{&&:#{&&:#{window_active},${agent}},#{==:${unmarkedCopies},}}`;
+  const selection = "#{?#{||:#{selection_active},#{selection_present}},1,}";
+  const pending = `#{W:#{?${agent},,#{P:${selection}}}}`;
+  const condition = `#{&&:#{&&:#{window_active},${agent}},#{==:${pending},}}`;
   const allow = `set-environment -t =${session} ${COORD_COPY_TO_CLIPBOARD_ENV} 1`;
   const revoke = (id: string) => `set-environment -r -t ${id} ${COORD_COPY_TO_CLIPBOARD_ENV}`;
   const deny = revoke(`=${session}`);
@@ -594,14 +605,16 @@ const sessionClipboardSyncOptions = (session: string, primary = session): string
   // server-assigned session IDs, without passing names or text to a shell.
   const group = "@coord-copy-group";
   const revokeGroup = `#{S:#{?#{==:#{${group}},${primary}},${revoke("#{session_id}")} ; ,}}`;
-  // Defer parsing -C on older servers that also predate copy-command.
-  const onCopy = `if-shell -F "${agent}" { ${sync} } 'run-shell -C "${revokeGroup}"'`;
+  // A selection can begin in an already scrolled pane without entering
+  // copy mode again. Recheck after send-keys before the next queued copy.
+  const revokePending = `if-shell -F "${pending}" 'run-shell -C "${revokeGroup}"'`;
   // A fixed slot makes repair idempotent without replacing the owner's hook array.
   return [
     ["set-option", "-t", target, group, primary],
     ...["session-window-changed", "after-select-window"].map((hook) =>
       ["set-hook", "-t", target, `${hook}[275]`, sync]),
-    ["set-hook", "-t", target, "after-copy-mode[275]", onCopy],
+    ["set-hook", "-t", target, "after-copy-mode[275]", `${revokePending} { ${sync} }`],
+    ["set-hook", "-t", target, "after-send-keys[275]", revokePending],
     ["if-shell", "-F", "-t", target, condition, allow, deny]
   ];
 };
@@ -624,7 +637,8 @@ export const agentClientAttachCommand = (session: string, agentId: string): stri
     ...sessionScrollOptions(client).map((args) => args.join(" ")),
     ...windowScrollOptions(`${client}:${window}`, agentId).map((args) => args.join(" ")),
     // Quote exact targets (= is special to zsh), hook indices, formats and command strings.
-    ...sessionClipboardSyncOptions(client, session).map((args) => args.map(shellQuote).join(" "))
+    ...[...clientWheelOptions(client, agentId), ...sessionClipboardSyncOptions(client, session)]
+      .map((args) => args.map(shellQuote).join(" "))
   ].join(" ';' ");
 };
 
@@ -1053,6 +1067,7 @@ export class TmuxController {
         const launched = window.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id)) : window;
         if (launched.exitCode !== 0) throw new Error(`cannot launch ${agent.id} in ${target}: ${launched.stderr}`);
       }
+      await this.configureAntigravityWheel(session, agents);
       await this.configureSessionOptions(session, sessionClipboardSyncOptions(session));
     } catch (error) {
       await this.runner(["kill-session", "-t", session]);
@@ -1063,6 +1078,42 @@ export class TmuxController {
   private async configureSessionOptions(session: string, commands: string[][]): Promise<void> {
     const result = await this.runner(commands.flatMap((args, index) => index === 0 ? args : [";", ...args]));
     if (result.exitCode !== 0) throw new Error(`cannot configure tmux session ${session}: ${result.stderr}`);
+  }
+
+  private async configureAntigravityWheel(
+    session: string, agents: readonly AgentConfig[], assertAuthority: () => void = () => undefined
+  ): Promise<void> {
+    if (!agents.some((agent) => agent.id === "antigravity")) return;
+    const keys = await this.runner(["list-keys", "-T", "root"]);
+    assertAuthority();
+    if (keys.exitCode !== 0 || keys.stdout.trim() === "") return;
+    // A custom table has no fallback to root. Retain the owner's bindings
+    // and only translate the stock wheel pair, never editing root itself.
+    const lines = keys.stdout.trimEnd().split("\n");
+    const binding = /^(bind-key\s+(?:-r\s+)?-T )root /;
+    const stockUp = 'if-shell -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }';
+    const target = `=${session}:antigravity`;
+    const selectTable = (table: string) => this.configureSessionOptions(session, [
+      ["set-option", "-w", "-t", target, COORD_WHEEL_TABLE, table]
+    ]);
+    const wheelUp = /^bind-key\s+-T root WheelUpPane\s+/;
+    if (!lines.every((line) => binding.test(line)) ||
+        lines.find((line) => wheelUp.test(line))?.replace(wheelUp, "") !== stockUp ||
+        lines.some((line) => /^bind-key\s+(?:-r\s+)?-T root WheelDownPane\s/.test(line))) return selectTable("root");
+
+    // Identical configurations share one table. Removed owner bindings
+    // must not linger on the next repair or affect another active session.
+    const table = `coord-wheel-${sha256(keys.stdout).slice(0, 16)}`;
+    const translate = `#{&&:#{==:#{${COORD_WHEEL_TABLE}},${table}},#{alternate_on},#{!:#{||:#{pane_in_mode},#{mouse_any_flag}}}}`;
+    const source = [
+      ...lines.filter((line) => !wheelUp.test(line)).map((line) => line.replace(binding, `$1${table} `)),
+      `bind-key -T ${table} WheelUpPane if-shell -F -t = "${translate}" { send-keys -t = Up } { ${stockUp} }`,
+      `bind-key -T ${table} WheelDownPane if-shell -F -t = "${translate}" { send-keys -t = Down } { send-keys -M }`
+    ];
+    const installed = await this.runner(["source-file", "-"], source.join("\n") + "\n");
+    assertAuthority();
+    if (installed.exitCode !== 0) throw new Error(`cannot configure tmux wheel input for ${target}: ${installed.stderr}`);
+    await selectTable(table);
   }
 
   /**
@@ -1261,6 +1312,8 @@ export class TmuxController {
     }
     // A surviving client may be looking at any of the shared windows. Mark
     // them all before replacing the old unconditional per-client grant.
+    await this.configureAntigravityWheel(session, agents, assertAuthority);
+    assertAuthority();
     await this.configureSessionOptions(session, sessionClipboardSyncOptions(session));
     assertAuthority();
     for (const agent of agents) {
@@ -1268,7 +1321,9 @@ export class TmuxController {
       const attached = await this.runner(["has-session", "-t", `=${client}`]);
       assertAuthority();
       if (attached.exitCode === 0) {
-        await this.configureSessionOptions(client, [...sessionScrollOptions(client), ...sessionClipboardSyncOptions(client, session)]);
+        await this.configureSessionOptions(client, [
+          ...sessionScrollOptions(client), ...clientWheelOptions(client, agent.id), ...sessionClipboardSyncOptions(client, session)
+        ]);
         assertAuthority();
       }
     }

@@ -448,7 +448,8 @@ describe("tmux boundary", () => {
       expect(command).toContain(`set-option -t ${client} history-limit 50000 ';' set-option -t ${client} mouse on`);
       expect(command).toContain(`set-option -w -t ${client}:${id} @coord-copy-to-clipboard 1`);
       expect(command.includes("pane-scrollbars on")).toBe(id === "claude" || id === "cursor");
-      for (const hook of ["session-window-changed", "after-select-window", "after-copy-mode"]) {
+      expect(command.includes("@coord-wheel-table")).toBe(id === "antigravity");
+      for (const hook of ["session-window-changed", "after-select-window", "after-copy-mode", "after-send-keys"]) {
         expect(command).toContain(`'set-hook' '-t' '=${client}:' '${hook}[`);
       }
       expect(command).toContain(`'if-shell' '-F' '-t' '=${client}:'`);
@@ -641,7 +642,8 @@ describe("tmux boundary", () => {
       expect(flattened).toContainEqual(["set-option", "-t", session, "history-limit", "50000"]);
       expect(flattened).toContainEqual(["set-option", "-t", session, "mouse", "on"]);
       const hooks = flattened.filter((cmd) => cmd[0] === "set-hook" && cmd[2] === `=${session}:`);
-      expect(hooks.map((cmd) => cmd[3].split("[")[0])).toEqual(["session-window-changed", "after-select-window", "after-copy-mode"]);
+      expect(hooks.map((cmd) => cmd[3].split("[")[0]))
+        .toEqual(["session-window-changed", "after-select-window", "after-copy-mode", "after-send-keys"]);
       expect(flattened).toContainEqual([
         "if-shell", "-F", "-t", `=${session}:`, expect.stringContaining("#{@coord-copy-to-clipboard}"),
         `set-environment -t =${session} COORD_COPY_TO_CLIPBOARD 1`, `set-environment -r -t =${session} COORD_COPY_TO_CLIPBOARD`
@@ -1832,8 +1834,9 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     const agents = clipboardAgents.map((id) => {
       const prefix = id === "codex"
         ? "printf 'codex-scrollback-history\\n'; i=0; while [ $i -lt 40 ]; do echo filler-$i; i=$((i+1)); done\n"
-        : id === "antigravity" ? "printf '\\033[?1049h'\n" : "";
-      const script = `#!/bin/sh\n${prefix}printf 'AA ${id}-drag-selection ZZ\\n'\nexec sleep 60\n`;
+        : id === "antigravity" ? "stty raw -echo; printf '\\033[?1049h'\n" : "";
+      const command = id === "antigravity" ? "cat > wheel-input" : "sleep 60";
+      const script = `#!/bin/sh\n${prefix}printf 'AA ${id}-drag-selection ZZ\\n'\nexec ${command}\n`;
       writeFileSync(join(clone, `start-${id}.sh`), script, { mode: 0o700 });
       return { id, root: clone, launcher: `start-${id}.sh`, delivery: "both" as const };
     });
@@ -1865,19 +1868,23 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       await expect.poll(() => readFileSync(clipFile, "utf8"), { timeout: 4000 }).toBe(text);
       expect(await display(session, "#{pane_in_mode}")).toBe("0");
     };
-    const selectLine = (target: string, motion = "top-line") => [
-      "copy-mode", "-t", target,
-      ";", "send-keys", "-t", target, "-X", motion,
+    const markLine = (target: string, motion: string) => [
+      "send-keys", "-t", target, "-X", motion,
       ";", "send-keys", "-t", target, "-X", "begin-selection",
       ";", "send-keys", "-t", target, "-X", "end-of-line"
     ];
+    const selectLine = (target: string, motion = "top-line") => ["copy-mode", "-t", target, ";", ...markLine(target, motion)];
     const release = (target: string) => ["send-keys", "-t", target, "-X", "copy-pipe-and-cancel"];
     const copyLine = (target: string) => run(runner, ...selectLine(target), ";", ...release(target));
     try {
       await run(runner, "new-session", "-d", "-s", "hook-holder", "printf 'unrelated-session-text\\n'; exec sleep 60");
-      const stockKeys = await run(runner, "list-keys");
+      await run(runner, "bind-key", "-T", "root", "F2", "set-option -t coord-9-antigravity @owner-shortcut ran");
+      const originalKeys = () => run(runner, "list-keys", "-T", "root", ";", "list-keys", "-T", "prefix",
+        ";", "list-keys", "-T", "copy-mode", ";", "list-keys", "-T", "copy-mode-vi");
+      const initialKeys = await originalKeys();
       await controller.startSession(9, agents);
-      await run(runner, "respawn-pane", "-k", "-t", "coord-9:control", "printf 'control-window-text\\n'; exec sleep 60");
+      await run(runner, "respawn-pane", "-k", "-t", "coord-9:control",
+        "i=0; while [ $i -lt 60 ]; do echo filler-$i; i=$((i+1)); done; exec sleep 60");
       // Simulate pre-upgrade links, including one parked on control with a stale grant.
       for (const id of clipboardAgents) {
         if (id === "muse") continue;
@@ -1900,7 +1907,12 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
         "env", "-u", "TMUX", "-u", "TMUX_PANE", "TERM=xterm-256color", "/bin/sh", "-c", attach);
       await expectDrag(muse, "muse-drag-selection");
       expect(await display(muse, "#{mouse} #{history_limit}")).toBe("1 50000");
-      expect(await run(runner, "list-keys")).toBe(stockKeys);
+      expect(await originalKeys()).toBe(initialKeys);
+
+      // An agent can copy while another client reads control history.
+      await run(runner, "copy-mode", "-u", "-t", "coord-9:control");
+      expect(await display("coord-9:control", "#{selection_present} #{scroll_position}")).toMatch(/^0 [1-9]/);
+      await expectDrag(muse, "muse-drag-selection");
 
       // Wait for each delayed copy job, even when it should only drain stdin.
       const installedCopy = (await run(runner, "show-options", "-sv", "copy-command")).trim();
@@ -1914,11 +1926,12 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
         expect(readFileSync(clipFile, "utf8")).toBe("sentinel-untouched");
         expect(await run(runner, "show-buffer")).toBe(expected);
       };
-      // Start through the primary and finish through a different, already authorized link.
+      // Start a selection within that scrollback and finish through an authorized link.
       expect((await run(runner, "show-environment", "-t", "coord-9-gemini", "COORD_COPY_TO_CLIPBOARD")).trim())
         .toBe("COORD_COPY_TO_CLIPBOARD=1");
-      await assertNoClipboardWrite("shared", "control-window-text", () => run(runner,
-        ...selectLine("coord-9:control"), ";", ...release("coord-9-gemini:control")));
+      await assertNoClipboardWrite("shared", "filler-0", () => run(runner,
+        ...markLine("coord-9:control", "history-top"), ";", ...release("coord-9-gemini:control")));
+      await run(runner, "respawn-pane", "-k", "-t", "coord-9:control", "printf 'control-window-text\\n'; exec sleep 60");
       await run(runner, "select-window", "-t", `${muse}:control`);
       await assertNoClipboardWrite("drag", "control-window-text", () => drag("control-window-text", "\x02l"));
       expect(await display(muse, "#{window_name}")).toBe("muse");
@@ -1945,21 +1958,30 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
 
       // Switch this PTY to each repaired link. Leaving Muse destroys its fresh client session.
       const tty = (await run(runner, "list-clients", "-F", "#{client_name}")).trim();
+      const wheel = "\x1b[<64;5;5M\x1b[<65;5;5M";
       for (const id of clipboardAgents) {
         if (id === "muse") continue;
         const session = `coord-9-${id}`;
         await run(runner, "switch-client", "-c", tty, "-t", session);
         expect(await display(session, "#{mouse} #{history_limit}")).toBe("1 50000");
-        if (id === "antigravity") expect(await display(session, "#{alternate_on}")).toBe("1");
+        if (id === "antigravity") {
+          expect(await display(session, "#{alternate_on} #{mouse_any_flag}")).toBe("1 0");
+          await input(wheel);
+          await expect.poll(() => readFileSync(join(clone, "wheel-input"), "utf8")).toBe("\x1b[A\x1b[B");
+          await run(terminal, "send-keys", "F2");
+          await expect.poll(() => display(session, "#{@owner-shortcut}")).toBe("ran");
+        } else {
+          expect(await display(session, "#{key-table}")).toBe("root");
+        }
         await expectDrag(session, `${id}-drag-selection`);
-        if (id === "claude") {
+        if (id === "claude" || id === "antigravity") {
           // A mouse-tracking app owns the wheel. Enter tmux copy mode to
           // select its output without changing the app's mouse bindings.
           await run(runner, "respawn-pane", "-k", "-t", session, "-c", clone,
-            "stty raw -echo; printf '\\033[?1002h\\033[?1006hAA tracking-selection ZZ'; exec cat > mouse-input");
+            `stty raw -echo; printf '\\033[?1049h\\033[?1002h\\033[?1006hAA tracking-selection ZZ'; exec cat > ${id}-input`);
           await expect.poll(() => display(session, "#{mouse_any_flag}")).toBe("1");
-          await input("\x1b[<64;5;5M");
-          await expect.poll(() => readFileSync(join(clone, "mouse-input"), "utf8")).toContain("\x1b[<64;5;5M");
+          await input(wheel);
+          await expect.poll(() => readFileSync(join(clone, `${id}-input`), "utf8")).toBe(wheel);
           await input("\x02[");
           await expect.poll(() => display(session, "#{pane_in_mode}")).toBe("1");
           await expectDrag(session, "tracking-selection");
@@ -1981,9 +2003,13 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
         }
       }
 
-      // An owner-configured server copy-command is preserved across ensureSession.
+      // Owner wheel bindings and copy-command take precedence on repair.
+      await run(runner, "bind-key", "-T", "root", "WheelUpPane", "display-message owner-wheel");
+      const ownerKeys = await originalKeys();
       await run(runner, "set-option", "-s", "copy-command", "owner-custom-copy");
       await controller.ensureSession(9, agents);
+      expect(await display("coord-9-antigravity", "#{key-table}")).toBe("root");
+      expect(await originalKeys()).toBe(ownerKeys);
       expect((await run(runner, "show-options", "-sv", "copy-command")).trim()).toBe("owner-custom-copy");
     } finally {
       await terminal(["kill-server"]);
