@@ -1927,7 +1927,9 @@ describe("effectful run loop", () => {
 
     it.each([
       ["keeps an approved draft", [{ sha: draft1, votes: ["approve", "approve"] }], { stepId: "R4.implement", round: null }, "3"],
+      ["keeps a just-published approval", [{ sha: draft1, votes: ["approve", "approve"] }], { stepId: "R3.plan-verify", round: 1 }, "3"],
       ["discards a rejected draft", [{ sha: draft1, votes: ["revise", "approve"] }], { stepId: "R3.plan-revise", round: 2 }, "1"],
+      ["discards a just-published rejection", [{ sha: draft1, votes: ["revise", "approve"] }], { stepId: "R3.plan-verify", round: 1 }, "1"],
       ["discards an unvoted draft", [{ sha: draft1, votes: null }], { stepId: "R3.plan-verify", round: 1 }, "1"]
     ] as [string, Parameters<typeof seed>[0], Parameters<typeof seed>[1], string][])(
       "%s when a drop leaves only its author", async (_label, rounds, cursor, expected) => {

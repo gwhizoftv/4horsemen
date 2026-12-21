@@ -1611,8 +1611,12 @@ export const dropAgent = (cursors: CursorsState, agent: string, now = new Date()
     accepted: cursors.accepted.filter(
       (submission) => submission.agent !== agent || submission.stepId !== cursors.issueCursor.stepId
     ),
+    // A published plan approval is proven by every vote in its batch, so a vote
+    // already published there survives even while the cursor is still on the step.
     acceptedResponses: cursors.acceptedResponses.filter(
-      (response) => response.agent !== agent || response.stepId !== cursors.issueCursor.stepId
+      (response) => response.agent !== agent || response.stepId !== cursors.issueCursor.stepId ||
+        cursors.ballotBatches.some((batch) => batch.kind === "plan-verify-ballot-batch" && batch.status === "published" &&
+          batch.responses.some((entry) => entry.actionId === response.actionId))
     ),
     ballotBatches: cursors.ballotBatches.map((batch) =>
       batch.status === "published" || batch.status === "invalidated"
