@@ -563,6 +563,9 @@ export const scopedCopyCommand = (clipboardCommand: string): string =>
 
 const sessionScrollOptions = (session: string): string[][] => [
   ["set-option", "-t", session, "history-limit", "50000"],
+  // Keep the owner's mouse bindings. With stock tmux, mouse-aware apps get
+  // gestures until copy mode is entered. Alternate-screen apps that don't
+  // track the mouse may ignore wheel events instead of getting arrow keys.
   ["set-option", "-t", session, "mouse", "on"]
 ];
 
@@ -573,20 +576,32 @@ const windowScrollOptions = (target: string, agentId: string): string[][] => [
     ? [["set-option", "-w", "-q", "-t", target, "pane-scrollbars", "on"]] : [])
 ];
 
-// Grouped sessions share windows but each has its own current window. The
-// notification covers ordinary navigation. The after-hooks also run inside a
-// command list, before a following copy. An inactive pane must never grant
-// clipboard access to a selection still open in the visible control window.
-const sessionClipboardSyncOptions = (session: string): string[][] => {
+// A pending control selection can be finished with send-keys -t even after
+// switching away. The bare copy command sees only the session environment,
+// so withhold permission while any unmarked pane is in copy mode.
+const sessionClipboardSyncOptions = (session: string, primary = session): string[][] => {
   const target = `=${session}:`;
-  const condition = `#{&&:#{window_active},#{==:#{${COORD_COPY_WINDOW_OPTION}},1}}`;
+  const agent = `#{==:#{${COORD_COPY_WINDOW_OPTION}},1}`;
+  const copying = "#{?#{==:#{pane_mode},copy-mode},1,}";
+  const unmarkedCopies = `#{W:#{?${agent},,#{P:${copying}}}}`;
+  const condition = `#{&&:#{&&:#{window_active},${agent}},#{==:${unmarkedCopies},}}`;
   const allow = `set-environment -t =${session} ${COORD_COPY_TO_CLIPBOARD_ENV} 1`;
-  const deny = `set-environment -r -t =${session} ${COORD_COPY_TO_CLIPBOARD_ENV}`;
+  const revoke = (id: string) => `set-environment -r -t ${id} ${COORD_COPY_TO_CLIPBOARD_ENV}`;
+  const deny = revoke(`=${session}`);
   const sync = `if-shell -F "${condition}" "${allow}" "${deny}"`;
+  // The same pane can be selected through one link and copied through another.
+  // Revoke in all managed links synchronously. -C runs tmux commands using
+  // server-assigned session IDs, without passing names or text to a shell.
+  const group = "@coord-copy-group";
+  const revokeGroup = `#{S:#{?#{==:#{${group}},${primary}},${revoke("#{session_id}")} ; ,}}`;
+  // Defer parsing -C on older servers that also predate copy-command.
+  const onCopy = `if-shell -F "${agent}" { ${sync} } 'run-shell -C "${revokeGroup}"'`;
   // A fixed slot makes repair idempotent without replacing the owner's hook array.
   return [
-    ...["session-window-changed", "after-select-window", "after-copy-mode"].map((hook) =>
+    ["set-option", "-t", target, group, primary],
+    ...["session-window-changed", "after-select-window"].map((hook) =>
       ["set-hook", "-t", target, `${hook}[275]`, sync]),
+    ["set-hook", "-t", target, "after-copy-mode[275]", onCopy],
     ["if-shell", "-F", "-t", target, condition, allow, deny]
   ];
 };
@@ -609,7 +624,7 @@ export const agentClientAttachCommand = (session: string, agentId: string): stri
     ...sessionScrollOptions(client).map((args) => args.join(" ")),
     ...windowScrollOptions(`${client}:${window}`, agentId).map((args) => args.join(" ")),
     // Quote exact targets (= is special to zsh), hook indices, formats and command strings.
-    ...sessionClipboardSyncOptions(client).map((args) => args.map(shellQuote).join(" "))
+    ...sessionClipboardSyncOptions(client, session).map((args) => args.map(shellQuote).join(" "))
   ].join(" ';' ");
 };
 
@@ -1253,7 +1268,7 @@ export class TmuxController {
       const attached = await this.runner(["has-session", "-t", `=${client}`]);
       assertAuthority();
       if (attached.exitCode === 0) {
-        await this.configureSessionOptions(client, [...sessionScrollOptions(client), ...sessionClipboardSyncOptions(client)]);
+        await this.configureSessionOptions(client, [...sessionScrollOptions(client), ...sessionClipboardSyncOptions(client, session)]);
         assertAuthority();
       }
     }

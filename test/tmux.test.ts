@@ -1832,8 +1832,9 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     const agents = clipboardAgents.map((id) => {
       const prefix = id === "codex"
         ? "printf 'codex-scrollback-history\\n'; i=0; while [ $i -lt 40 ]; do echo filler-$i; i=$((i+1)); done\n"
-        : "";
-      writeFileSync(join(clone, `start-${id}.sh`), `#!/bin/sh\n${prefix}printf '${id}-drag-selection\\n'\nexec sleep 60\n`, { mode: 0o700 });
+        : id === "antigravity" ? "printf '\\033[?1049h'\n" : "";
+      const script = `#!/bin/sh\n${prefix}printf 'AA ${id}-drag-selection ZZ\\n'\nexec sleep 60\n`;
+      writeFileSync(join(clone, `start-${id}.sh`), script, { mode: 0o700 });
       return { id, root: clone, launcher: `start-${id}.sh`, delivery: "both" as const };
     });
     const sink = `cat > '${clipFile.replaceAll("'", "'\\''")}'`;
@@ -1846,19 +1847,17 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     const display = async (target: string, format: string) =>
       (await run(runner, "display-message", "-p", "-t", target, format)).trim();
     const input = (bytes: string) => run(terminal, "send-keys", "-l", "--", bytes);
-    const rowOf = async (text: string) => {
-      let row = 0;
-      await expect.poll(async () => {
-        const screen = await run(terminal, "capture-pane", "-p");
-        row = screen.split("\n").findIndex((line) => line.startsWith(text)) + 1;
-        return row;
-      }, { timeout: 4000 }).toBeGreaterThan(0);
-      return row;
-    };
     const drag = async (text: string, suffix = "") => {
-      const y = await rowOf(text);
-      const end = text.length + 1; // emacs mode excludes the last column
-      await input(`\x1b[<0;1;${y}M\x1b[<32;2;${y}M\x1b[<32;${end};${y}M\x1b[<0;${end};${y}m${suffix}`);
+      let x = 0;
+      let y = 0;
+      await expect.poll(async () => {
+        const lines = (await run(terminal, "capture-pane", "-p")).split("\n");
+        y = lines.findIndex((line) => line.includes(text)) + 1;
+        x = y ? lines[y - 1].indexOf(text) + 1 : 0;
+        return y;
+      }, { timeout: 4000 }).toBeGreaterThan(0);
+      const end = x + text.length; // emacs mode excludes the last column
+      await input(`\x1b[<0;${x};${y}M\x1b[<32;${x + 1};${y}M\x1b[<32;${end};${y}M\x1b[<0;${end};${y}m${suffix}`);
     };
     const expectDrag = async (session: string, text: string) => {
       writeFileSync(clipFile, "before-copy");
@@ -1872,8 +1871,8 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       ";", "send-keys", "-t", target, "-X", "begin-selection",
       ";", "send-keys", "-t", target, "-X", "end-of-line"
     ];
-    const release = (target: string) => [";", "send-keys", "-t", target, "-X", "copy-pipe-and-cancel"];
-    const copyLine = (target: string) => run(runner, ...selectLine(target), ...release(target));
+    const release = (target: string) => ["send-keys", "-t", target, "-X", "copy-pipe-and-cancel"];
+    const copyLine = (target: string) => run(runner, ...selectLine(target), ";", ...release(target));
     try {
       await run(runner, "new-session", "-d", "-s", "hook-holder", "printf 'unrelated-session-text\\n'; exec sleep 60");
       const stockKeys = await run(runner, "list-keys");
@@ -1915,20 +1914,31 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
         expect(readFileSync(clipFile, "utf8")).toBe("sentinel-untouched");
         expect(await run(runner, "show-buffer")).toBe(expected);
       };
+      // Start through the primary and finish through a different, already authorized link.
+      expect((await run(runner, "show-environment", "-t", "coord-9-gemini", "COORD_COPY_TO_CLIPBOARD")).trim())
+        .toBe("COORD_COPY_TO_CLIPBOARD=1");
+      await assertNoClipboardWrite("shared", "control-window-text", () => run(runner,
+        ...selectLine("coord-9:control"), ";", ...release("coord-9-gemini:control")));
       await run(runner, "select-window", "-t", `${muse}:control`);
       await assertNoClipboardWrite("drag", "control-window-text", () => drag("control-window-text", "\x02l"));
       expect(await display(muse, "#{window_name}")).toBe("muse");
       await assertNoClipboardWrite("switch", "control-window-text", () => run(runner,
-        "select-window", "-t", `${muse}:control`, ";", ...selectLine(muse), ...release(muse),
+        "select-window", "-t", `${muse}:control`, ";", ...selectLine(muse), ";", ...release(muse),
         ";", "select-window", "-t", `${muse}:muse`));
       expect(await display(muse, "#{window_name}")).toBe("muse");
       await assertNoClipboardWrite("inactive", "control-window-text", () => copyLine(`${muse}:control`));
+      // A targeted copy can also finish a pending selection after switching away.
+      await run(runner, "select-window", "-t", `${muse}:control`, ";", ...selectLine(muse));
+      await run(runner, "select-window", "-t", `${muse}:muse`);
+      await assertNoClipboardWrite("pending", "control-window-text", () => run(runner, ...release(`${muse}:control`)));
       // Starting copy mode in an inactive agent must not authorize the pending control selection.
       await run(runner, "select-window", "-t", `${muse}:control`);
       await assertNoClipboardWrite("overlap", "control-window-text", () => run(runner,
-        ...selectLine(muse), ";", "copy-mode", "-t", `${muse}:muse`, ...release(muse),
+        ...selectLine(muse), ";", "copy-mode", "-t", `${muse}:muse`, ";", ...release(muse),
         ";", "select-window", "-t", `${muse}:muse`, ";", "send-keys", "-t", muse, "-X", "cancel"));
+      await run(runner, "set-environment", "-g", "COORD_COPY_TO_CLIPBOARD", "1");
       await assertNoClipboardWrite("primary", "control-window-text", () => copyLine("coord-9:control"));
+      await run(runner, "set-environment", "-gu", "COORD_COPY_TO_CLIPBOARD");
       await assertNoClipboardWrite("other", "unrelated-session-text", () => copyLine("hook-holder"));
       await run(runner, "set-option", "-s", "copy-command", installedCopy);
       await expectDrag(muse, "muse-drag-selection");
@@ -1940,7 +1950,20 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
         const session = `coord-9-${id}`;
         await run(runner, "switch-client", "-c", tty, "-t", session);
         expect(await display(session, "#{mouse} #{history_limit}")).toBe("1 50000");
+        if (id === "antigravity") expect(await display(session, "#{alternate_on}")).toBe("1");
         await expectDrag(session, `${id}-drag-selection`);
+        if (id === "claude") {
+          // A mouse-tracking app owns the wheel. Enter tmux copy mode to
+          // select its output without changing the app's mouse bindings.
+          await run(runner, "respawn-pane", "-k", "-t", session, "-c", clone,
+            "stty raw -echo; printf '\\033[?1002h\\033[?1006hAA tracking-selection ZZ'; exec cat > mouse-input");
+          await expect.poll(() => display(session, "#{mouse_any_flag}")).toBe("1");
+          await input("\x1b[<64;5;5M");
+          await expect.poll(() => readFileSync(join(clone, "mouse-input"), "utf8")).toContain("\x1b[<64;5;5M");
+          await input("\x02[");
+          await expect.poll(() => display(session, "#{pane_in_mode}")).toBe("1");
+          await expectDrag(session, "tracking-selection");
+        }
         if (id === "codex") {
           const wheelUp = "\x1b[<64;5;5M";
           await input(wheelUp.repeat(10));
@@ -1952,7 +1975,7 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
           await expect.poll(() => display(session, "#{pane_in_mode}")).toBe("0");
           // Bare copies still use the agent selection even if the next command switches away.
           writeFileSync(clipFile, "before-copy");
-          await run(runner, ...selectLine(session, "history-top"), ...release(session),
+          await run(runner, ...selectLine(session, "history-top"), ";", ...release(session),
             ";", "select-window", "-t", `${session}:control`);
           await expect.poll(() => readFileSync(clipFile, "utf8")).toBe("codex-scrollback-history");
         }
