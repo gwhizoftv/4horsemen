@@ -27,7 +27,7 @@ import {
   readStartState,
   writeCursorsState
 } from "../src/state.js";
-import { STEP_DEFINITIONS, type WorkflowStepId } from "../src/steps.js";
+import { PRESERVATION_NOTE, STEP_DEFINITIONS, type WorkflowStepId } from "../src/steps.js";
 import { renderNudgeText } from "../src/tmux.js";
 
 const repoRoot = new URL("..", import.meta.url).pathname;
@@ -101,6 +101,15 @@ const seedAcceptedSubmissions = (paths: ReturnType<typeof fixture>) => {
       path: `.plans/issue-1/ballot-${agent}.json`,
       acceptedAt: now
     })),
+    {
+      stepId: "R3.plan-revise" as const,
+      agent: "claude",
+      round: 1,
+      submissionSha: "a".repeat(40),
+      path: ".plans/issue-1/plan.md",
+      approvedPaths: ["src/steps.ts"],
+      acceptedAt: now
+    },
     ...current.activeRoster.map((agent) => ({
       stepId: "R4.implement" as const,
       agent,
@@ -185,13 +194,54 @@ const seedAcceptedSubmissions = (paths: ReturnType<typeof fixture>) => {
         consensus: null
       },
       accepted,
+      acceptedResponses: current.activeRoster.map((agent, index) => ({
+        stepId: "R3.plan-ballot" as const,
+        agent,
+        actionId: `10000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+        round: null,
+        responseSha256: String(index + 1).repeat(64),
+        choice: "claude",
+        rationale: "Prefer this plan.",
+        requiredChanges: ["Add fired guard"],
+        path: `.plans/issue-1/ballot-${agent}.json`,
+        acceptedAt: now
+      })),
+      ballotBatches: [
+        {
+          batchId: "20000000-0000-4000-8000-000000000001",
+          kind: "plan-ballot-batch" as const,
+          round: null,
+          inputSetHash: "e".repeat(64),
+          activeRoster: current.activeRoster,
+          responses: current.activeRoster.map((agent, index) => ({
+            agent,
+            actionId: `10000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+            responseSha256: String(index + 1).repeat(64)
+          })),
+          paths: current.activeRoster.map((agent) => `.plans/issue-1/ballot-${agent}.json`),
+          branch: "issue-1/coordinator-evidence",
+          parentSha: "a".repeat(40),
+          commitSha: "e".repeat(40),
+          status: "published" as const,
+          attempts: 1,
+          error: null,
+          supersedes: null,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
       updatedAt: now
     })
   );
 };
 
 const everyStep = Object.keys(STEP_DEFINITIONS) as WorkflowStepId[];
-const roundOf = (stepId: WorkflowStepId): number | null => (stepId === "R6.follow-up" ? 3 : stepId.startsWith("R6.") ? 1 : null);
+const roundOf = (stepId: WorkflowStepId): number | null =>
+  stepId === "R6.follow-up"
+    ? 3
+    : stepId.startsWith("R6.") || stepId === "R3.plan-revise" || stepId === "R3.plan-verify"
+      ? 1
+      : null;
 
 const sampleChangeScope = [
   { agent: "claude", commitSha: "1".repeat(40), paths: ["src/steps.ts"], truncated: false }
@@ -254,6 +304,9 @@ describe("agent-facing language", () => {
     expect(rendered.get("R3.plan-ballot")).not.toContain('"artifact": "plan-ballot"');
     expect(rendered.get("R3.plan-ballot")).toContain("1".repeat(40));
     expect(rendered.get("R3.plan-ballot")).toContain("submissionMode: response");
+    expect(rendered.get("R3.plan-revise")).toContain("[ballot:claude#1]");
+    expect(rendered.get("R3.plan-verify")).toContain("a".repeat(40));
+    expect(rendered.get("R3.plan-verify")).toContain("submissionMode: response");
     for (const [stepId, body] of rendered) {
       expect(findAgentLanguageViolations(body), stepId).toEqual([]);
     }
@@ -327,14 +380,14 @@ describe("agent-facing language", () => {
   });
 
   it("covers every workflow step and every evidence id", () => {
-    expect(everyStep).toHaveLength(12);
+    expect(everyStep).toHaveLength(14);
     const subjects = new Set<string>();
     for (const stepId of everyStep) {
       const subject = agentFacingSubject(STEP_DEFINITIONS[stepId].evidenceId);
       expect(subject, stepId).toBeTruthy();
       subjects.add(subject);
     }
-    expect(subjects.size).toBe(12);
+    expect(subjects.size).toBe(14);
     for (const subject of agentFacingSubjects()) {
       expect(findAgentLanguageViolations(subject), subject).toEqual([]);
     }
@@ -440,7 +493,11 @@ describe("agent-facing language", () => {
   });
 
   it("keeps internal vocabulary out of the installed agent guidance", () => {
-    expect(findAgentLanguageViolations(renderAgentsProtocolBlock(repoRoot))).toEqual([]);
+    const block = renderAgentsProtocolBlock(repoRoot);
+    expect(findAgentLanguageViolations(block)).toEqual([]);
+    expect(block.replace(/\s+/g, " ")).toContain(PRESERVATION_NOTE);
+    expect(block).toContain("## Review Dispositions");
+    expect(block).toContain("requiredChanges");
     expect(
       findAgentLanguageViolations(readFileSync(join(repoRoot, "templates/product/AGENTS.md"), "utf8"))
     ).toEqual([]);

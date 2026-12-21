@@ -643,27 +643,71 @@ COORD_AGENT=codex coord next --issue 42 --coord-runtime /path/to/runtime
 ## Profiles
 
 - `solo`: the first configured agent; plan, implementation, and finalization use solo
-  checks.
-- `reviewed`: all configured reviewers participate in plan selection, one
-  designated implementer continues with solo final checks.
-- `consensus`: every active agent joins, plans, reviews, implements, compares,
-  and ballots; one reviser prepares up to three rounds.
+  checks. Plan revision and plan verification are no-ops.
+- `reviewed`: all configured reviewers participate in plan selection, plan
+  revision verification, and one designated implementer continues with solo
+  final checks.
+- `consensus`: every active agent joins, plans, reviews, ballots on plans,
+  verifies the revised selected plan, implements, compares, and ballots; one
+  reviser prepares up to three rounds.
+
+Plan, comparison, consensus, and plan-verification ballots support a structured
+`requiredChanges` array (up to 16 trimmed non-empty strings, each bounded by the
+rationale length rule, defaulting to `[]`; private responses must fit within
+64 KiB). `requiredChanges` is forbidden on `"approve"` consensus and
+plan-verification ballots, and is required non-empty on `"revise"`
+plan-verification ballots. Accepted `requiredChanges` arrays are persisted in
+`cursors.json` (`acceptedResponses`) and published in canonical protocol-v2
+ballot files on `issue-<n>/coordinator-evidence`.
 
 Plan and implementation choices are tallied from the exact accepted active
 ballot set after the coordinator publishes that gate's evidence batch. Agents
 submit private responses; the coordinator archives them, builds one
 fast-forward commit on `issue-<n>/coordinator-evidence`, and only then derives
 selection or advances. The highest vote count wins; ties use persisted
-active-roster order. Selected plans, the implementation owner/pin, and the
-authorized reviser are stored separately. Round 1 binds the selected implementation
-as its single product parent, plus the published comparison-ballot batch and
+active-roster order.
+
+In `reviewed` and `consensus` profiles, `R3.plan-ballot` advances to
+`R3.plan-revise` (round 1) for the winning plan author, followed by
+`R3.plan-verify` (all active agents, private response ballot published as
+`plan-verify-ballot-batch` at `.plans/issue-<n>/verify-ballot-<agent>-round-<r>.json`).
+`R3.plan-revise` binds the selected plan (or prior revised plan on round > 1),
+all published `R3.plan-ballot` files, all accepted `R3.review` files, and all
+earlier rounds' published `R3.plan-verify` ballots as materialized files under
+`## Bound input files`. The revised `.plans/issue-<n>/plan.md` must be a new
+commit descending from the bound plan commit, preserve all required plan
+headings, and include a non-empty `## Review Dispositions` section citing every
+bound review commit SHA and every stipulated change identifier (`[ballot:<agent>#<n>]`,
+`[verification-<r>:<agent>#<n>]`); paths cited only inside `## Review Dispositions`
+or `## Reuse and Scope` (respecting Markdown code fences) do not expand the
+approved file map.
+
+In `R3.plan-verify`, any `"escalate"` opens a `plan-ballot-escalation` owner
+question; otherwise any `"revise"` loops back to `R3.plan-revise` (round + 1) up
+to `maxRevisionRounds` (3), opening a `plan-revision-limit` owner question
+(`retry` or `abandon`) on exhaustion. `coord answer` routes plan-verification
+answers back to `R3.plan-verify` (`retry`) or `R3.plan-revise` (`revise`) without
+triggering `R6.follow-up`. Only unanimous `"approve"` followed by evidence
+publication records `approvedPlanSha` and `approvedPlanRound` on
+`derived.planSelection` (with an idempotent `plan-approval` journal record) and
+advances to `R4.implement`. `R4.implement`, `R4.amend-ballot`, and `R6.revise`
+bind that exact approved revised plan commit and extract `approvedPaths` and
+`scopeHash` from it (falling back to the winning `R2.plan` commit only for
+`solo` or pre-upgrade format-4 runs already past plan selection).
+
+Selected plans, the implementation owner/pin, and the authorized reviser are
+stored separately. Round 1 of `R6.revise` binds the selected implementation as
+its single product parent, plus the published comparison-ballot batch and
 accepted comparisons as feedback. The ballots and comparisons are materialized
 as readable files under the action's Bound input files section. Later rounds bind
 the preceding accepted revision as the single product parent and also bind the
 previous round's published consensus ballot batch.
 
 When drops leave one active agent, future unresolved work degrades to the solo
-sequence. Completed historical gates and immutable product pins are retained.
+sequence. If the surviving agent owns an already-verified `approvedPlanSha`,
+that approved plan authority is preserved; unverified or rejected plan-revision
+drafts are discarded before degrading to solo. Completed historical gates and
+immutable product pins are retained.
 
 ## Additive file-map amendments
 

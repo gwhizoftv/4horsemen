@@ -1949,22 +1949,43 @@ describe("CLI", () => {
             selectedAgents: ["codex"]
           }
         },
-        accepted: current.activeRoster.map((agent, index) => ({
-          stepId: "R2.plan" as const,
-          agent,
-          round: null,
-          submissionSha: String(index + 1).repeat(40),
-          path: `.plans/issue-1/plan-${agent}.md`,
-          acceptedAt: now
-        })),
-        acceptedResponses: current.activeRoster.map((agent) =>
-          acceptedResponseFixture({
-            stepId: "R3.plan-ballot",
+        accepted: [
+          ...current.activeRoster.map((agent, index) => ({
+            stepId: "R2.plan" as const,
             agent,
-            choice: agent === "claude" ? "claude" : "codex",
+            round: null,
+            submissionSha: String(index + 1).repeat(40),
+            path: `.plans/issue-1/plan-${agent}.md`,
             acceptedAt: now
-          })
-        ),
+          })),
+          {
+            stepId: "R3.plan-revise" as const,
+            agent: "codex",
+            round: 1,
+            submissionSha: "e".repeat(40),
+            path: ".plans/issue-1/plan.md",
+            acceptedAt: now
+          }
+        ],
+        acceptedResponses: [
+          ...current.activeRoster.map((agent) =>
+            acceptedResponseFixture({
+              stepId: "R3.plan-ballot",
+              agent,
+              choice: agent === "claude" ? "claude" : "codex",
+              acceptedAt: now
+            })
+          ),
+          ...current.activeRoster.map((agent) =>
+            acceptedResponseFixture({
+              stepId: "R3.plan-verify",
+              agent,
+              round: 1,
+              disposition: "approve",
+              acceptedAt: now
+            })
+          )
+        ],
         ballotBatches: [priorBatch],
         evidence: { branch: "issue-1/coordinator-evidence", tip: "9".repeat(40) },
         updatedAt: now
@@ -2001,6 +2022,8 @@ describe("CLI", () => {
     expect(after.activeRoster).toEqual(["codex", "claude"]);
     expect(after.issueCursor.stepId).toBe("R3.plan-ballot");
     expect(after.derived.planSelection).toBeNull();
+    expect(after.accepted.some((s) => s.stepId === "R3.plan-revise")).toBe(false);
+    expect(after.acceptedResponses.some((r) => r.stepId === "R3.plan-verify")).toBe(false);
     if (amendment) {
       expect(after.pendingAmendment).toBeNull();
       expect(after.amendments?.at(-1)?.outcome).toBe("cancelled");
@@ -2124,6 +2147,43 @@ describe("CLI", () => {
     ).toBe(2);
     expect(errors.join("")).toContain("not allowed");
     expect(readCursorsState(paths).issueCursor.round).toBe(3);
+
+    // Plan-verification owner answers return to R3.plan-revise / R3.plan-verify (including round-3 retry).
+    const planEsc = "10000000-0000-4000-8000-000000000003";
+    writeCursorsState(
+      paths,
+      cursorsStateSchema.parse({
+        ...readCursorsState(paths),
+        issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 1 },
+        ownerQuestion: {
+          id: planEsc,
+          kind: "plan-ballot-escalation",
+          round: 1,
+          allowedAnswers: ["retry", "revise", "abandon"],
+          createdAt: "2026-08-11T17:02:00.000Z"
+        }
+      })
+    );
+    expect(await runCli(["answer", planEsc, "revise", "--issue", "1", "--coord-runtime", fixture.runtime], { makeRunLoop: fakeLoop })).toBe(0);
+    expect(readCursorsState(paths).issueCursor).toEqual({ stepId: "R3.plan-revise", gateId: "gate-3-selection", round: 2 });
+
+    const planLimit = "10000000-0000-4000-8000-000000000004";
+    writeCursorsState(
+      paths,
+      cursorsStateSchema.parse({
+        ...readCursorsState(paths),
+        issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 3 },
+        ownerQuestion: {
+          id: planLimit,
+          kind: "plan-revision-limit",
+          round: 3,
+          allowedAnswers: ["retry", "abandon"],
+          createdAt: "2026-08-11T17:03:00.000Z"
+        }
+      })
+    );
+    expect(await runCli(["answer", planLimit, "retry", "--issue", "1", "--coord-runtime", fixture.runtime], { makeRunLoop: fakeLoop })).toBe(0);
+    expect(readCursorsState(paths).issueCursor).toEqual({ stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 3 });
   });
 });
 

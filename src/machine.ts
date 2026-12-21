@@ -22,6 +22,8 @@ const globalOrder: readonly WorkflowStepId[] = [
   "R2.plan",
   "R3.review",
   "R3.plan-ballot",
+  "R3.plan-revise",
+  "R3.plan-verify",
   "R4.implement",
   "R5.compare",
   "R5.compare-ballot",
@@ -66,13 +68,15 @@ const hasPublishedBatch = (cursors: CursorsState, stepId: WorkflowStepId, round:
   const kind =
     stepId === "R3.plan-ballot"
       ? "plan-ballot-batch"
-      : stepId === "R5.compare-ballot"
-        ? "comparison-ballot-batch"
-        : stepId === "R4.amend-ballot"
-          ? "amendment-ballot-batch"
-        : stepId === "R6.ballot"
-          ? "consensus-ballot-batch"
-          : null;
+      : stepId === "R3.plan-verify"
+        ? "plan-verify-ballot-batch"
+        : stepId === "R5.compare-ballot"
+          ? "comparison-ballot-batch"
+          : stepId === "R4.amend-ballot"
+            ? "amendment-ballot-batch"
+            : stepId === "R6.ballot"
+              ? "consensus-ballot-batch"
+              : null;
   if (kind === null) return true;
   if (!isBallotStep(stepId)) return true;
   const closed = cursors.activeRoster.map((agent) =>
@@ -150,7 +154,8 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
         responseSha256: observation.responseSha256,
         rationale: observation.rationale,
         ...(observation.disposition === undefined ? {} : { disposition: observation.disposition }),
-        ...(observation.choice === undefined ? {} : { choice: observation.choice })
+        ...(observation.choice === undefined ? {} : { choice: observation.choice }),
+        ...(observation.requiredChanges === undefined ? {} : { requiredChanges: observation.requiredChanges })
       });
     } else {
       decisions.push({
@@ -203,10 +208,13 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
   }
   // Finish missing terminal evidence without erasing an old question or re-voting.
   if (cursors.ownerQuestion !== null && !terminalQuestion) {
+    const isPlanQuestion =
+      cursors.ownerQuestion.kind === "plan-ballot-escalation" ||
+      cursors.ownerQuestion.kind === "plan-revision-limit";
     return [
       {
         type: "owner-action-required",
-        reason: `${cursors.ownerQuestion.kind} at revision round ${cursors.ownerQuestion.round}`,
+        reason: `${cursors.ownerQuestion.kind} at ${isPlanQuestion ? "plan revision" : "revision"} round ${cursors.ownerQuestion.round}`,
         kind: cursors.ownerQuestion.kind,
         round: cursors.ownerQuestion.round,
         allowedAnswers: cursors.ownerQuestion.allowedAnswers
@@ -235,12 +243,23 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
   const normalized = normalizeCurrentStep(current, profile);
   if (normalized === null) return [{ type: "advance-step", from: current, to: null, round: null }];
   if (normalized !== current) {
-    const round = normalized === "R6.revise" || normalized === "R6.ballot" ? (cursors.issueCursor.round ?? 1) : null;
+    const round = roundForStep(normalized, cursors.issueCursor.round);
     return [{ type: "advance-step", from: current, to: normalized, round }];
   }
 
-  if (current === "R4.implement" && profile !== "solo" && needsPlanSelectionDerive(cursors, profile)) {
+  if (
+    (current === "R3.plan-revise" || current === "R3.plan-verify" || current === "R4.implement") &&
+    profile !== "solo" &&
+    needsPlanSelectionDerive(cursors, profile)
+  ) {
     return [{ type: "wait", reason: "canonical plan selection is missing or stale" }];
+  }
+  if (current === "R3.plan-verify") {
+    const winner = cursors.derived.planSelection?.selectedAgents[0];
+    const verifyRound = roundForStep(current, cursors.issueCursor.round);
+    if (winner === undefined || !hasAccepted(cursors, "R3.plan-revise", winner, verifyRound)) {
+      return [{ type: "wait", reason: "revised plan for current round is missing" }];
+    }
   }
   if ((current === "R6.revise" || current === "R6.ballot") && needsImplementationSelectionDerive(cursors) &&
     !(current === "R6.ballot" && cursors.derived.consensus?.round === start.maxRevisionRounds)) {
@@ -263,19 +282,21 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
   }
 
   const designated =
-    current === "R4.implement"
-      ? profile === "solo"
-        ? cursors.activeRoster[0]
-        : cursors.derived.planSelection?.selectedAgents[0]
-      : current === "R6.revise"
-        ? cursors.derived.implementationSelection?.reviser
-        : current === "R7.finalize"
-          ? profile === "consensus"
-            ? cursors.derived.implementationSelection?.reviser
-            : profile === "reviewed"
-              ? cursors.derived.planSelection?.selectedAgents[0]
-              : cursors.activeRoster[0]
-        : cursors.activeRoster[0];
+    current === "R3.plan-revise"
+      ? cursors.derived.planSelection?.selectedAgents[0]
+      : current === "R4.implement"
+        ? profile === "solo"
+          ? cursors.activeRoster[0]
+          : cursors.derived.planSelection?.selectedAgents[0]
+        : current === "R6.revise"
+          ? cursors.derived.implementationSelection?.reviser
+          : current === "R7.finalize"
+            ? profile === "consensus"
+              ? cursors.derived.implementationSelection?.reviser
+              : profile === "reviewed"
+                ? cursors.derived.planSelection?.selectedAgents[0]
+                : cursors.activeRoster[0]
+            : cursors.activeRoster[0];
   const participants = participantsForStep(current, profile, cursors.activeRoster, designated);
   const round = roundForStep(current, cursors.issueCursor.round);
   const complete = participants.every((agent) =>
@@ -288,11 +309,62 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
         (batch) =>
           batch.status === "pending" &&
           ((current === "R3.plan-ballot" && batch.kind === "plan-ballot-batch") ||
+            (current === "R3.plan-verify" && batch.kind === "plan-verify-ballot-batch" && batch.round === round) ||
             (current === "R5.compare-ballot" && batch.kind === "comparison-ballot-batch") ||
             (current === "R6.ballot" && batch.kind === "consensus-ballot-batch" && batch.round === round))
       );
       if (pending) return [{ type: "wait", reason: "ballot evidence publication pending" }];
       return [{ type: "publish-ballot-batch", stepId: current, round }];
+    }
+
+    if (current === "R3.plan-verify") {
+      const currentRound = round ?? 1;
+      const ballots = cursors.acceptedResponses.filter(
+        (response) => response.stepId === current && response.round === currentRound && participants.includes(response.agent)
+      );
+      if (ballots.some((ballot) => ballot.disposition === "escalate")) {
+        return [
+          {
+            type: "owner-action-required",
+            reason: `plan verification ballot round ${currentRound} requested escalation`,
+            kind: "plan-ballot-escalation",
+            round: currentRound,
+            allowedAnswers:
+              currentRound < start.maxRevisionRounds ? ["retry", "revise", "abandon"] : ["retry", "abandon"]
+          }
+        ];
+      }
+      if (ballots.some((ballot) => ballot.disposition === "revise")) {
+        if (currentRound < start.maxRevisionRounds) {
+          return [{ type: "advance-step", from: current, to: "R3.plan-revise", round: currentRound + 1 }];
+        }
+        return [
+          {
+            type: "owner-action-required",
+            reason: `plan verification reached revision limit at round ${currentRound}`,
+            kind: "plan-revision-limit",
+            round: currentRound,
+            allowedAnswers: ["retry", "abandon"]
+          }
+        ];
+      }
+      const winner = cursors.derived.planSelection?.selectedAgents[0];
+      const revised = cursors.accepted.find(
+        (submission) =>
+          submission.stepId === "R3.plan-revise" &&
+          submission.agent === winner &&
+          submission.round === currentRound
+      );
+      if (revised === undefined) {
+        return [{ type: "wait", reason: "revised plan for current round is missing" }];
+      }
+      if (
+        cursors.derived.planSelection?.approvedPlanSha !== revised.submissionSha ||
+        cursors.derived.planSelection?.approvedPlanRound !== currentRound
+      ) {
+        return [{ type: "approve-plan-revision", round: currentRound }];
+      }
+      return [{ type: "advance-step", from: current, to: "R4.implement", round: null }];
     }
 
     if (current === "R6.ballot") {
@@ -335,7 +407,7 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
     }
 
     const next = nextStep(current, profile);
-    const nextRound = next === "R6.revise" || next === "R6.ballot" ? (round ?? 1) : null;
+    const nextRound = next === null ? null : roundForStep(next, round);
     return [{ type: "advance-step", from: current, to: next, round: nextRound }];
   }
 

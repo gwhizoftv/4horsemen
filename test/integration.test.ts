@@ -178,7 +178,9 @@ describe("four-agent coordinator canary", () => {
 
       const respond = (
         agent: string,
-        body: { choice: string; rationale: string } | { disposition: "approve" | "revise" | "escalate"; rationale: string }
+        body:
+          | { choice: string; rationale: string; requiredChanges?: string[] }
+          | { disposition: "approve" | "revise" | "escalate"; rationale: string; requiredChanges?: string[] }
       ): void => {
         const order = currentOrder(agent);
         expect(order.submissionMode).toBe("response");
@@ -254,12 +256,15 @@ Implement the selected product files.
       expect(existsSync(cursorPendingPlan)).toBe(false);
 
       expectStep("R3.review");
+      const reviewShas: string[] = [];
       for (const agent of activeAfterDrop) {
         const order = currentOrder(agent);
         expect(order.inputs.every((input) => input.agent !== "antigravity")).toBe(true);
-        submit(
-          agent,
-          `# Review\n\n## Findings\n${order.inputs.map((input) => `- ${input.commitSha}`).join("\n")}\n\n## Verdict\nProceed.\n`
+        reviewShas.push(
+          submit(
+            agent,
+            `# Review\n\n## Findings\n${order.inputs.map((input) => `- ${input.commitSha}`).join("\n")}\n\n## Verdict\nProceed.\n`
+          )
         );
       }
       await loop.runTick();
@@ -268,13 +273,13 @@ Implement the selected product files.
       for (const agent of activeAfterDrop) {
         respond(agent, {
           choice: "codex",
-          rationale: "The plans are mechanically complete."
+          rationale: "The plans are mechanically complete.",
+          requiredChanges: agent === "claude" ? ["Add src/plan-revised.txt to the file map"] : []
         });
       }
       await loop.runTick();
 
-      expectStep("R4.implement");
-      expect(currentOrder("codex").task).toContain("smallest change that fully solves it");
+      expectStep("R3.plan-revise");
       {
         const afterBallot = readCursorsState(paths);
         expect(afterBallot.derived.planSelection?.selectedAgents).toEqual(["codex"]);
@@ -285,9 +290,84 @@ Implement the selected product files.
             (batch) => batch.kind === "plan-ballot-batch" && batch.status === "published"
           )
         ).toBe(true);
+        expect(
+          afterBallot.acceptedResponses.find((r) => r.stepId === "R3.plan-ballot" && r.agent === "claude")?.requiredChanges
+        ).toEqual(["Add src/plan-revised.txt to the file map"]);
       }
       expect(readJournal(paths).some((event) => event.type === "decision-derived")).toBe(true);
       expect(readJournal(paths).some((event) => event.type === "ballot-batch-published")).toBe(true);
+      expect(existsSync(agentRuntimePaths(paths, "claude").action)).toBe(false);
+      expect(existsSync(agentRuntimePaths(paths, "cursor").action)).toBe(false);
+      {
+        const reviseOrder = currentOrder("codex");
+        expect(reviseOrder.round).toBe(1);
+        expect(reviseOrder.requiredChangeIds).toEqual(["[ballot:claude#1]"]);
+        const reviseAction = readFileSync(agentRuntimePaths(paths, "codex").action, "utf8");
+        expect(reviseAction).toContain("## Bound input files");
+        expect(reviseAction).toContain("plan-ballot from claude");
+        submit(
+          "codex",
+          `${plan}\n## Review Dispositions\n${reviewShas.map((s) => `- Review ${s}: addressed.`).join("\n")}\n- [ballot:claude#1]: deferred first pass.\n`
+        );
+      }
+      await loop.runTick();
+
+      expectStep("R3.plan-verify");
+      respond("claude", {
+        disposition: "revise",
+        rationale: "Add the stipulated path to the file map.",
+        requiredChanges: ["Include src/plan-revised.txt in Exact File Map"]
+      });
+      await loop.runTick();
+      loop = new CoordinatorRunLoop(paths, dependencies); // restart mid-verify ballot
+      for (const agent of ["codex", "cursor"] as const) {
+        respond(agent, { disposition: "approve", rationale: "Looks good.", requiredChanges: [] });
+      }
+      await loop.runTick();
+
+      expectStep("R3.plan-revise");
+      let approvedPlanSha = "";
+      {
+        const revise2Order = currentOrder("codex");
+        expect(revise2Order.round).toBe(2);
+        expect(revise2Order.requiredChangeIds).toEqual(["[ballot:claude#1]", "[verification-1:claude#1]"]);
+        const revisedPlan = plan.replace(
+          "- `src/revision.txt`",
+          "- `src/revision.txt`\n- `src/plan-revised.txt`"
+        );
+        approvedPlanSha = submit(
+          "codex",
+          `${revisedPlan}\n## Review Dispositions\n${reviewShas.map((s) => `- Review ${s}: incorporated.`).join("\n")}\n- [ballot:claude#1]: incorporated in Exact File Map.\n- [verification-1:claude#1]: added \`src/plan-revised.txt\` and rejected \`src/never-approved.txt\`.\n`
+        );
+      }
+      await loop.runTick();
+
+      expectStep("R3.plan-verify");
+      for (const agent of activeAfterDrop) {
+        respond(agent, { disposition: "approve", rationale: "All changes reflected.", requiredChanges: [] });
+      }
+      await loop.runTick();
+
+      expectStep("R4.implement");
+      expect(currentOrder("codex").task).toContain("smallest change that fully solves it");
+      {
+        const afterApprove = readCursorsState(paths);
+        expect(afterApprove.derived.planSelection).toMatchObject({
+          selectedAgents: ["codex"],
+          approvedPlanSha,
+          approvedPlanRound: 2
+        });
+        expect(
+          afterApprove.ballotBatches.some(
+            (batch) => batch.kind === "plan-verify-ballot-batch" && batch.round === 2 && batch.status === "published"
+          )
+        ).toBe(true);
+      }
+      expect(currentOrder("claude").inputs).toEqual([
+        { kind: "selected-plan", agent: "codex", commitSha: approvedPlanSha, path: ".plans/issue-1/plan.md" }
+      ]);
+      expect(currentOrder("claude").approvedPaths).toContain("src/plan-revised.txt");
+      expect(currentOrder("claude").approvedPaths).not.toContain("src/never-approved.txt");
       const claudeOrder = currentOrder("claude");
       const claudePin = commitAndPush("claude", "src/product-claude.txt", "claude product\n", "product claude");
       submit("claude", JSON.stringify({ ...commonArtifact(claudeOrder, "implementation-ready"),

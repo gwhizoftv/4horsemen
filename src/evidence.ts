@@ -55,6 +55,8 @@ const markdownSection = (raw: string, alternatives: readonly string[]): boolean 
   alternatives.some((heading) => new RegExp(`^#{1,6}\\s+${heading}\\s*$`, "im").test(raw));
 
 const REUSE_SECTION_HEADINGS = ["Reuse and Scope", "Reuse", "Scope and Reuse"] as const;
+const REVIEW_DISPOSITIONS_HEADINGS = ["Review Dispositions", "Review Disposition"] as const;
+const EXCLUDED_PATH_SECTION_HEADINGS = [...REUSE_SECTION_HEADINGS, ...REVIEW_DISPOSITIONS_HEADINGS] as const;
 
 const checkPlan = (raw: string): string[] => {
   // Legacy "Exact File Map" (and aliases) still satisfy both of the split list headings.
@@ -121,19 +123,49 @@ export const expandFileMapBraces = (candidate: string): string[] => {
 };
 
 /**
- * Remove named Markdown sections while retaining every other line. A section
- * ends at the next sibling-or-parent ATX heading. A depth-1 section also ends
- * at the next heading because accepted plan sections may use depth 2 beneath it.
+ * Partition named Markdown sections while respecting fenced code blocks so a
+ * heading inside a fenced example cannot terminate a skipped or extracted
+ * section early. A section ends at the next sibling-or-parent ATX heading
+ * outside any fence; a depth-1 section ends at the next heading because
+ * accepted plan sections may use depth 2 beneath it.
  */
-const stripSections = (raw: string, headings: readonly string[]): string => {
+const partitionMarkdownSections = (
+  raw: string,
+  headings: readonly string[]
+): { kept: string; extracted: string[] } => {
   const targets = new Set(headings.map((heading) => heading.toLowerCase()));
   const kept: string[] = [];
+  const extracted: string[] = [];
   let skippedDepth: number | null = null;
-  for (const line of raw.split("\n")) {
+  let fence: { char: string; length: number } | null = null;
+  for (const line of raw.split(/\r?\n/)) {
+    if (fence !== null) {
+      if (new RegExp(`^[ ]{0,3}${fence.char}{${fence.length},}[ \\t]*$`).test(line)) {
+        fence = null;
+      }
+      if (skippedDepth !== null) extracted.push(line);
+      else kept.push(line);
+      continue;
+    }
+    const fenceStart = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line);
+    if (fenceStart?.[1] !== undefined) {
+      const marker = fenceStart[1];
+      const char = marker[0] as string;
+      const rest = line.slice(fenceStart[0].length);
+      if (!(char === "`" && rest.includes("`"))) {
+        fence = { char, length: marker.length };
+      }
+      if (skippedDepth !== null) extracted.push(line);
+      else kept.push(line);
+      continue;
+    }
     const matched = /^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/.exec(line);
     const depth = matched?.[1]?.length;
     if (skippedDepth !== null) {
-      if (depth === undefined || (skippedDepth > 1 && depth > skippedDepth)) continue;
+      if (depth === undefined || (skippedDepth > 1 && depth > skippedDepth)) {
+        extracted.push(line);
+        continue;
+      }
       skippedDepth = null;
     }
     const title = matched?.[2]?.trim().toLowerCase();
@@ -143,12 +175,15 @@ const stripSections = (raw: string, headings: readonly string[]): string => {
     }
     kept.push(line);
   }
-  return kept.join("\n");
+  return { kept: kept.join("\n"), extracted };
 };
+
+const stripSections = (raw: string, headings: readonly string[]): string =>
+  partitionMarkdownSections(raw, headings).kept;
 
 export const extractApprovedPaths = (raw: string): string[] => {
   const paths = new Set<string>();
-  for (const match of stripSections(raw, REUSE_SECTION_HEADINGS).matchAll(/`([^`\n]+)`/g)) {
+  for (const match of stripSections(raw, EXCLUDED_PATH_SECTION_HEADINGS).matchAll(/`([^`\n]+)`/g)) {
     const candidate = match[1];
     if (candidate === undefined) continue;
     for (const expanded of expandFileMapBraces(candidate)) {
@@ -156,6 +191,31 @@ export const extractApprovedPaths = (raw: string): string[] => {
     }
   }
   return [...paths].sort();
+};
+
+const checkPlanRevision = (raw: string, order: InternalOrder): string[] => {
+  const errors = checkPlan(raw);
+  const bodyLines = partitionMarkdownSections(raw, REVIEW_DISPOSITIONS_HEADINGS).extracted;
+  const hasContent = bodyLines.some((line) => {
+    const trimmed = line.trim();
+    return trimmed.length > 0 && !/^#{1,6}\s/.test(trimmed);
+  });
+  if (!hasContent) {
+    errors.push("revised plan is missing a non-empty Review Dispositions section");
+    return errors;
+  }
+  const body = bodyLines.join("\n");
+  for (const input of order.inputs) {
+    if (input.kind === "review" && !body.includes(input.commitSha)) {
+      errors.push(`revised plan Review Dispositions does not cite bound review commit ${input.commitSha}`);
+    }
+  }
+  for (const id of order.requiredChangeIds ?? []) {
+    if (!body.includes(id)) {
+      errors.push(`revised plan Review Dispositions does not account for ${id}`);
+    }
+  }
+  return errors;
 };
 
 const checkReview = (raw: string): string[] => {
@@ -310,6 +370,25 @@ export const evaluateEvidence = async (
 
   if (order.evidenceId === "plan-published") {
     const errors = checkPlan(blob);
+    const approvedPaths = extractApprovedPaths(blob);
+    if (approvedPaths.length === 0) errors.push("plan file map does not name any repository paths in backticks");
+    return errors.length === 0
+      ? { ...satisfied(order, submissionSha), approvedPaths }
+      : rejected(order, submissionSha, errors);
+  }
+  if (order.evidenceId === "plan-revision-published") {
+    const errors = checkPlanRevision(blob, order);
+    const priorPlan = order.inputs.find((input) => input.kind === "selected-plan");
+    if (priorPlan !== undefined) {
+      if (submissionSha === priorPlan.commitSha) {
+        errors.push("revised plan must be a new commit, not the unchanged prior plan commit");
+      } else if (!(await mirror.isAncestor(priorPlan.commitSha, submissionSha))) {
+        errors.push("revised plan commit does not descend from the bound plan commit");
+      }
+    }
+    if (!(await mirror.isAncestor(order.baselineSha, submissionSha))) {
+      errors.push("revised plan commit does not descend from the issue baseline");
+    }
     const approvedPaths = extractApprovedPaths(blob);
     if (approvedPaths.length === 0) errors.push("plan file map does not name any repository paths in backticks");
     return errors.length === 0

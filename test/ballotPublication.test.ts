@@ -70,10 +70,81 @@ describe("ballotPublication", () => {
     expect(artifact.protocolVersion).toBe(2);
     expect(artifact.actionId).toBe(actionId);
     expect(artifact.responseSha256).toBe(digest);
+    expect(artifact.requiredChanges).toEqual([]);
     expect(canonicalBallotPath("plan-ballot-batch", 1, "codex", null)).toBe(
       ".plans/issue-1/ballot-codex.json"
     );
+    expect(canonicalBallotPath("plan-verify-ballot-batch", 1, "codex", 2)).toBe(
+      ".plans/issue-1/verify-ballot-codex-round-2.json"
+    );
+    expect(evidenceCommitMessage("plan-verify-ballot-batch", 1, 2)).toContain("round 2");
     expect(serializeCanonicalJson({ b: 1, a: 2 })).toBe('{\n  "a": 2,\n  "b": 1\n}\n');
+  });
+
+  it("persists requiredChanges in canonical plan, comparison, consensus, and plan-verify batches", () => {
+    const verifyBatch = prepareBallotBatch({
+      kind: "plan-verify-ballot-batch",
+      issue: 1,
+      issueSessionId: `issue-1:${sha("a")}`,
+      round: 2,
+      activeRoster: ["claude", "codex"],
+      boundInputs: [
+        { kind: "plan-revision", agent: "claude", commitSha: sha("4"), path: ".plans/issue-1/plan.md" }
+      ],
+      responses: [
+        {
+          agent: "claude",
+          actionId: "11111111-1111-4111-8111-111111111111",
+          responseSha256: "1".repeat(64),
+          rationale: "Updated.",
+          disposition: "approve",
+          requiredChanges: []
+        },
+        {
+          agent: "codex",
+          actionId: "22222222-2222-4222-8222-222222222222",
+          responseSha256: "2".repeat(64),
+          rationale: "Missing edge case.",
+          disposition: "revise",
+          requiredChanges: ["Add watermark test"]
+        }
+      ]
+    });
+    expect(verifyBatch.paths).toEqual([
+      ".plans/issue-1/verify-ballot-claude-round-2.json",
+      ".plans/issue-1/verify-ballot-codex-round-2.json"
+    ]);
+    expect(verifyBatch.message).toBe("Coordinator: publish plan-verify-ballot-batch evidence for issue 1 round 2");
+    expect(JSON.parse(verifyBatch.files[1]!.content)).toMatchObject({
+      artifact: "plan-verify-ballot",
+      round: 2,
+      revisedPlan: { agent: "claude", commitSha: sha("4"), path: ".plans/issue-1/plan.md" },
+      disposition: "revise",
+      requiredChanges: ["Add watermark test"]
+    });
+
+    const planBatch = prepareBallotBatch({
+      kind: "plan-ballot-batch",
+      issue: 1,
+      issueSessionId: `issue-1:${sha("a")}`,
+      round: null,
+      activeRoster: ["codex"],
+      boundInputs: [{ kind: "plan", agent: "codex", commitSha: sha("1"), path: ".plans/issue-1/plan.md" }],
+      responses: [
+        {
+          agent: "codex",
+          actionId,
+          responseSha256: digest,
+          rationale: "Good basis.",
+          choice: "codex",
+          requiredChanges: ["Add fired guard"]
+        }
+      ]
+    });
+    expect(JSON.parse(planBatch.files[0]!.content)).toMatchObject({
+      artifact: "plan-ballot",
+      requiredChanges: ["Add fired guard"]
+    });
   });
 
   it("freezes one batch for the active roster with a stable input-set hash", () => {

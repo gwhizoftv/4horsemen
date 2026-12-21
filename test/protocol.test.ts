@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   comparisonBallotArtifactSchema,
+  consensusBallotArtifactSchema,
   checkProposalSchema,
   planAmendmentRequestSchema,
   consensusBallotResponseSchema,
@@ -9,7 +10,11 @@ import {
   parseJsonWithSchema,
   planBallotArtifactSchema,
   planComparisonBallotResponseSchema,
+  planVerifyBallotArtifactSchema,
+  planVerifyBallotResponseSchema,
   publishedArtifactSchema,
+  RATIONALE_MAX_NON_WHITESPACE_UTF16,
+  REQUIRED_CHANGES_MAX_ITEMS,
   revisionReadyArtifactSchema
 } from "../src/protocol.js";
 
@@ -159,7 +164,7 @@ describe("published protocol schemas", () => {
       reviews: [],
       choice: "claude"
     };
-    expect(planBallotArtifactSchema.parse(plan)).toEqual(plan);
+    expect(planBallotArtifactSchema.parse(plan)).toEqual({ ...plan, requiredChanges: [] });
     expect(planBallotArtifactSchema.safeParse({ ...plan, protocolVersion: 1 }).success).toBe(false);
     expect(
       comparisonBallotArtifactSchema.safeParse({
@@ -168,6 +173,127 @@ describe("published protocol schemas", () => {
         implementations: [{ agent: "claude", commitSha: "a".repeat(40), path: ".signals/x.json" }],
         plans: undefined,
         reviews: undefined
+      }).success
+    ).toBe(false);
+  });
+
+  it("validates structured requiredChanges across private and published ballot schemas", () => {
+    expect(
+      planComparisonBallotResponseSchema.parse({
+        actionId,
+        choice: "claude",
+        rationale: "Good basis.",
+        requiredChanges: ["  Add fired guard to force_gc_eligible  "]
+      })
+    ).toMatchObject({ requiredChanges: ["Add fired guard to force_gc_eligible"] });
+    expect(
+      planComparisonBallotResponseSchema.parse({ actionId, choice: "claude", rationale: "Clean." }).requiredChanges
+    ).toEqual([]);
+    for (const bad of [
+      ["   "],
+      Array.from({ length: REQUIRED_CHANGES_MAX_ITEMS + 1 }, (_, i) => `item ${i}`),
+      ["x".repeat(RATIONALE_MAX_NON_WHITESPACE_UTF16 + 1)]
+    ]) {
+      expect(
+        planComparisonBallotResponseSchema.safeParse({
+          actionId,
+          choice: "claude",
+          rationale: "Bad list.",
+          requiredChanges: bad
+        }).success
+      ).toBe(false);
+    }
+
+    expect(
+      consensusBallotResponseSchema.safeParse({
+        actionId,
+        disposition: "approve",
+        rationale: "LGTM.",
+        requiredChanges: ["Do not allow this"]
+      }).success
+    ).toBe(false);
+    expect(
+      consensusBallotResponseSchema.parse({
+        actionId,
+        disposition: "revise",
+        rationale: "Fix guard.",
+        requiredChanges: ["Add guard"]
+      }).requiredChanges
+    ).toEqual(["Add guard"]);
+
+    expect(
+      planVerifyBallotResponseSchema.safeParse({
+        actionId,
+        disposition: "approve",
+        rationale: "Verified.",
+        requiredChanges: []
+      }).success
+    ).toBe(true);
+    expect(
+      planVerifyBallotResponseSchema.safeParse({
+        actionId,
+        disposition: "approve",
+        rationale: "Verified.",
+        requiredChanges: ["Still want X"]
+      }).success
+    ).toBe(false);
+    expect(
+      planVerifyBallotResponseSchema.safeParse({
+        actionId,
+        disposition: "revise",
+        rationale: "Missing item.",
+        requiredChanges: []
+      }).success
+    ).toBe(false);
+    expect(
+      planVerifyBallotResponseSchema.safeParse({
+        actionId,
+        disposition: "revise",
+        rationale: "Missing item.",
+        requiredChanges: ["Account for review finding 2"]
+      }).success
+    ).toBe(true);
+    expect(
+      planVerifyBallotResponseSchema.safeParse({
+        actionId,
+        disposition: "escalate",
+        rationale: "Conflicting requirements.",
+        requiredChanges: []
+      }).success
+    ).toBe(true);
+
+    const publishedVerify = {
+      protocolVersion: 2 as const,
+      issue: 1,
+      issueSessionId: common.issueSessionId,
+      agent: "codex",
+      inputSetHash: digest,
+      actionId,
+      responseSha256: digest,
+      rationale: "Needs fix.",
+      artifact: "plan-verify-ballot" as const,
+      round: 1,
+      revisedPlan: { agent: "claude", commitSha: "b".repeat(40), path: ".plans/issue-1/plan.md" },
+      disposition: "revise" as const,
+      requiredChanges: ["Include test for watermark"]
+    };
+    expect(publishedArtifactSchema.parse(publishedVerify)).toEqual(publishedVerify);
+    expect(planVerifyBallotArtifactSchema.safeParse({ ...publishedVerify, requiredChanges: [] }).success).toBe(false);
+    expect(
+      consensusBallotArtifactSchema.safeParse({
+        protocolVersion: 2,
+        issue: 1,
+        issueSessionId: common.issueSessionId,
+        agent: "codex",
+        inputSetHash: digest,
+        actionId,
+        responseSha256: digest,
+        rationale: "Done.",
+        artifact: "consensus-ballot",
+        round: 1,
+        revisionCommitSha: "b".repeat(40),
+        disposition: "approve",
+        requiredChanges: ["forbidden on approve"]
       }).success
     ).toBe(false);
   });

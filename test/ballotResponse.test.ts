@@ -50,7 +50,7 @@ describe("ballotResponse", () => {
     );
     expect(ok).toEqual({
       ok: true,
-      value: { actionId, choice: "claude", rationale: "Prefer the complete plan." }
+      value: { actionId, choice: "claude", rationale: "Prefer the complete plan.", requiredChanges: [] }
     });
     const ineligible = parseBallotResponse(
       JSON.stringify({ actionId, choice: "cursor", rationale: "nope" }),
@@ -143,6 +143,77 @@ describe("ballotResponse", () => {
     writeFileSync(target, "{}\n");
     symlinkSync(target, path);
     expect(readAgentResponse(path, paths.issueRoot).status).toBe("symlink");
+  });
+
+  it("parses plan-verify dispositions and accepts large schema-valid requiredChanges lists", () => {
+    expect(
+      parseBallotResponse(
+        JSON.stringify({ actionId, disposition: "approve", rationale: "Verified.", requiredChanges: [] }),
+        "R3.plan-verify",
+        actionId,
+        []
+      )
+    ).toEqual({
+      ok: true,
+      value: { actionId, disposition: "approve", rationale: "Verified.", requiredChanges: [] }
+    });
+    expect(
+      parseBallotResponse(
+        JSON.stringify({ actionId, disposition: "revise", rationale: "Missing item.", requiredChanges: [] }),
+        "R3.plan-verify",
+        actionId,
+        []
+      ).ok
+    ).toBe(false);
+    expect(
+      parseBallotResponse(
+        JSON.stringify({
+          actionId,
+          disposition: "approve",
+          rationale: "Contradiction.",
+          requiredChanges: ["Cannot stipulate on approve"]
+        }),
+        "R3.plan-verify",
+        actionId,
+        []
+      ).ok
+    ).toBe(false);
+    expect(
+      parseBallotResponse(
+        JSON.stringify({
+          actionId,
+          disposition: "revise",
+          rationale: "Still missing guard.",
+          requiredChanges: ["Add fired guard"]
+        }),
+        "R3.plan-verify",
+        actionId,
+        []
+      )
+    ).toEqual({
+      ok: true,
+      value: {
+        actionId,
+        disposition: "revise",
+        rationale: "Still missing guard.",
+        requiredChanges: ["Add fired guard"]
+      }
+    });
+
+    const paths = fixture();
+    const path = agentResponsePath(paths, "codex", actionId);
+    const largeChanges = Array.from({ length: 16 }, (_, i) => `item-${i}-${"a".repeat(900)}`);
+    writeAgentResponse(path, paths.issueRoot, {
+      actionId,
+      choice: "claude",
+      rationale: "r".repeat(900),
+      requiredChanges: largeChanges
+    });
+    const read = readAgentResponse(path, paths.issueRoot);
+    expect(read.status).toBe("read");
+    if (read.status === "read") {
+      expect(parseBallotResponse(read.bytes.toString("utf8"), "R3.plan-ballot", actionId, ["claude"]).ok).toBe(true);
+    }
   });
 
   it("refuses to overwrite an archive with different bytes", () => {

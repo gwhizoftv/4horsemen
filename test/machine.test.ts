@@ -66,9 +66,11 @@ const publishedBallotBatchFixture = (input: {
     paths: input.activeRoster.map((agent) =>
       input.kind === "plan-ballot-batch"
         ? `.plans/issue-1/ballot-${agent}.json`
-        : input.kind === "comparison-ballot-batch"
-          ? `.code-reviews/issue-1/ballot-${agent}.json`
-          : `.code-reviews/issue-1/consensus-ballot-${agent}-round-${round ?? 1}.json`
+        : input.kind === "plan-verify-ballot-batch"
+          ? `.plans/issue-1/verify-ballot-${agent}-round-${round ?? 1}.json`
+          : input.kind === "comparison-ballot-batch"
+            ? `.code-reviews/issue-1/ballot-${agent}.json`
+            : `.code-reviews/issue-1/consensus-ballot-${agent}-round-${round ?? 1}.json`
     ),
     branch: "issue-1/coordinator-evidence",
     parentSha: gitSha("a"),
@@ -509,6 +511,158 @@ describe("pure workflow machine", () => {
         rationale: "Looks good.",
         disposition: "approve"
       }
+    ]);
+  });
+
+  it.each(["consensus", "reviewed"] as const)(
+    "drives plan revision and verification rounds with escalation, limit, and approval under %s",
+    (profile) => {
+      const context = startStateSchema.parse({ ...start, profile });
+      const base = initialCursors(context, now);
+      const planSelection = {
+        kind: "plan-selection" as const,
+        algorithm: "plurality-active-roster-v1" as const,
+        inputSetHash: "a".repeat(64),
+        activeRoster: roster,
+        inputs: [{ kind: "plan" as const, agent: "cursor", submissionSha: "1".repeat(40), path: ".plans/issue-1/plan.md" }],
+        decisionId: `plan-selection:${"a".repeat(64)}`,
+        supersedes: null,
+        decidedAt: now,
+        selectedAgents: ["cursor"]
+      };
+
+      // R3.plan-revise orders only the selected winner.
+      const revising = cursorsStateSchema.parse({
+        ...base,
+        issueCursor: { stepId: "R3.plan-revise", gateId: "gate-3-selection", round: 1 },
+        derived: { ...base.derived, planSelection }
+      });
+      expect(decide({ start: context, cursors: revising })).toEqual([
+        { type: "prepare-action", agent: "cursor", stepId: "R3.plan-revise", round: 1 }
+      ]);
+
+      // Accepted R3.plan-revise round 1 advances to R3.plan-verify round 1.
+      const rev1 = { ...accepted("R3.plan-revise", "cursor", 1), submissionSha: "2".repeat(40), path: ".plans/issue-1/plan.md" };
+      expect(decide({ start: context, cursors: { ...revising, accepted: [rev1] } })).toEqual([
+        { type: "advance-step", from: "R3.plan-revise", to: "R3.plan-verify", round: 1 }
+      ]);
+
+      // R3.plan-verify requires all active agents and published batch for the matching round.
+      const verifyResponses = (round: number, reviseAgent: string | null, escalateAgent: string | null = null) =>
+        roster.map((agent) =>
+          acceptedResponseFixture({
+            stepId: "R3.plan-verify",
+            agent,
+            round,
+            disposition: agent === escalateAgent ? "escalate" : agent === reviseAgent ? "revise" : "approve"
+          })
+        );
+      const verifyBase = cursorsStateSchema.parse({
+        ...revising,
+        issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 1 },
+        accepted: [rev1],
+        acceptedResponses: verifyResponses(1, "codex")
+      });
+      expect(decide({ start: context, cursors: verifyBase })).toEqual([
+        { type: "publish-ballot-batch", stepId: "R3.plan-verify", round: 1 }
+      ]);
+
+      // Published round-1 revise loops to round 2.
+      const verifyRound1Batch = publishedBallotBatchFixture({ kind: "plan-verify-ballot-batch", activeRoster: roster, round: 1 });
+      expect(decide({ start: context, cursors: { ...verifyBase, ballotBatches: [verifyRound1Batch] } })).toEqual([
+        { type: "advance-step", from: "R3.plan-verify", to: "R3.plan-revise", round: 2 }
+      ]);
+
+      // Pending batch from round 1 does not block round 2 publication.
+      const rev2 = { ...accepted("R3.plan-revise", "cursor", 2), submissionSha: "3".repeat(40), path: ".plans/issue-1/plan.md" };
+      const pendingRound1 = { ...verifyRound1Batch, status: "pending" as const };
+      const verifyRound2 = cursorsStateSchema.parse({
+        ...verifyBase,
+        issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 2 },
+        accepted: [rev1, rev2],
+        acceptedResponses: [...verifyResponses(1, "codex"), ...verifyResponses(2, null)],
+        ballotBatches: [pendingRound1]
+      });
+      expect(decide({ start: context, cursors: verifyRound2 })).toEqual([
+        { type: "publish-ballot-batch", stepId: "R3.plan-verify", round: 2 }
+      ]);
+
+      // Unanimous round 2 emits approve-plan-revision, then advances to R4.implement once recorded.
+      const verifyRound2Batch = publishedBallotBatchFixture({ kind: "plan-verify-ballot-batch", activeRoster: roster, round: 2 });
+      expect(decide({ start: context, cursors: { ...verifyRound2, ballotBatches: [verifyRound1Batch, verifyRound2Batch] } })).toEqual([
+        { type: "approve-plan-revision", round: 2 }
+      ]);
+      expect(
+        decide({
+          start: context,
+          cursors: {
+            ...verifyRound2,
+            derived: { ...verifyRound2.derived, planSelection: { ...planSelection, approvedPlanSha: rev2.submissionSha, approvedPlanRound: 2 } },
+            ballotBatches: [verifyRound1Batch, verifyRound2Batch]
+          }
+        })
+      ).toEqual([{ type: "advance-step", from: "R3.plan-verify", to: "R4.implement", round: null }]);
+
+      // Escalate opens plan-ballot-escalation; round-3 revise opens plan-revision-limit.
+      expect(
+        decide({
+          start: context,
+          cursors: { ...verifyBase, acceptedResponses: verifyResponses(1, null, "claude"), ballotBatches: [verifyRound1Batch] }
+        })
+      ).toEqual([
+        {
+          type: "owner-action-required",
+          reason: "plan verification ballot round 1 requested escalation",
+          kind: "plan-ballot-escalation",
+          round: 1,
+          allowedAnswers: ["retry", "revise", "abandon"]
+        }
+      ]);
+      const rev3 = { ...accepted("R3.plan-revise", "cursor", 3), submissionSha: "4".repeat(40), path: ".plans/issue-1/plan.md" };
+      const verifyRound3Batch = publishedBallotBatchFixture({ kind: "plan-verify-ballot-batch", activeRoster: roster, round: 3 });
+      expect(
+        decide({
+          start: context,
+          cursors: {
+            ...verifyBase,
+            issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 3 },
+            accepted: [rev1, rev2, rev3],
+            acceptedResponses: verifyResponses(3, "codex"),
+            ballotBatches: [verifyRound3Batch]
+          }
+        })
+      ).toEqual([
+        {
+          type: "owner-action-required",
+          reason: "plan verification reached revision limit at round 3",
+          kind: "plan-revision-limit",
+          round: 3,
+          allowedAnswers: ["retry", "abandon"]
+        }
+      ]);
+    }
+  );
+
+  it("keeps solo unaffected and normalizes 1-agent degradation during plan revision to R4.implement", () => {
+    const soloStart = startStateSchema.parse({ ...start, profile: "solo", originalRoster: ["codex"] });
+    const soloBase = initialCursors(soloStart, now);
+    const afterPlan = cursorsStateSchema.parse({
+      ...soloBase,
+      issueCursor: { stepId: "R2.plan", gateId: "gate-2-plans", round: null },
+      accepted: [accepted("R2.plan", "codex")]
+    });
+    expect(decide({ start: soloStart, cursors: afterPlan })).toEqual([
+      { type: "advance-step", from: "R2.plan", to: "R4.implement", round: null }
+    ]);
+
+    const degraded = cursorsStateSchema.parse({
+      ...initialCursors(start, now),
+      activeRoster: ["codex"],
+      droppedAgents: ["claude", "cursor", "antigravity"],
+      issueCursor: { stepId: "R3.plan-revise", gateId: "gate-3-selection", round: 1 }
+    });
+    expect(decide({ start, cursors: degraded })).toEqual([
+      { type: "advance-step", from: "R3.plan-revise", to: "R4.implement", round: null }
     ]);
   });
 });

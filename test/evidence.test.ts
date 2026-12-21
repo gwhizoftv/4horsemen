@@ -889,3 +889,88 @@ it.each(["R4.implement", "R6.revise"] as const)("binds additive check proposals 
   expect((await check({ ...checkProposal, entryPointPaths: [".signals/issue-1/ready.json"] })).status).toBe("rejected");
   expect((await check({ ...checkProposal, commands: [{ name: "existing", argv: ["replacement"] }] })).status).toBe("rejected");
 });
+
+describe("revised plan evaluation and disposition path exclusion", () => {
+  const reviewSha = sha("3");
+  const priorPlanSha = sha("2");
+  const baseReviseOrder = () =>
+    order({
+      stepId: "R3.plan-revise",
+      evidenceId: "plan-revision-published",
+      round: 1,
+      requiredPath: ".plans/issue-1/plan.md",
+      inputs: [
+        { kind: "selected-plan", agent: "codex", commitSha: priorPlanSha, path: ".plans/issue-1/plan.md" },
+        { kind: "review", agent: "claude", commitSha: reviewSha, path: ".plans/issue-1/review.md" }
+      ],
+      requiredChangeIds: ["[ballot:claude#1]", "[ballot:claude#10]"]
+    });
+
+  const validRevisedPlan = (dispositions: string) => `# Revised Plan
+
+## Exact File Map
+- \`src/product.ts\`
+- \`src/added.ts\`
+
+## Reuse and Scope
+Reuse \`src/read-only.ts\`.
+
+## Tests
+Add focused regression coverage.
+
+## Alternatives Rejected
+Do not rewrite the worker loop.
+
+## Risks and Mitigations
+Keep scope tight.
+
+## Conclusion
+Proceed.
+
+## Review Dispositions
+${dispositions}
+`;
+
+  it("validates Review Dispositions coverage, strict ancestry, and excludes quoted paths even across code fences", async () => {
+    const dispositions = [
+      `- Review \`${reviewSha}\`: incorporated finding 1 into \`src/added.ts\`.`,
+      "- `[ballot:claude#1]`: incorporated into file map.",
+      "- `[ballot:claude#10]`: rejected suggestion to edit `src/rejected-only.ts` because existing worker loop holds.",
+      "```markdown",
+      "## Prior claim",
+      "Quoted example mentioning `src/fenced-rejected.ts`.",
+      "```",
+      "Trailing note mentioning `src/after-fence-rejected.ts`."
+    ].join("\n");
+    const plan = validRevisedPlan(dispositions);
+    const ok = await evaluateEvidence(baseReviseOrder(), sha("4"), mirror(plan));
+    expect(ok).toMatchObject({
+      status: "satisfied",
+      approvedPaths: ["src/added.ts", "src/product.ts"]
+    });
+
+    // Reject missing Review Dispositions, empty body, missing review SHA, missing exact ID (#1 vs #10), unchanged SHA, or non-descendant SHA.
+    const noSection = plan.split("## Review Dispositions")[0]!;
+    expect((await evaluateEvidence(baseReviseOrder(), sha("4"), mirror(noSection))).status).toBe("rejected");
+    expect((await evaluateEvidence(baseReviseOrder(), sha("4"), mirror(validRevisedPlan("   ")))).status).toBe("rejected");
+    expect(
+      (await evaluateEvidence(baseReviseOrder(), sha("4"), mirror(validRevisedPlan("- `[ballot:claude#1]` `[ballot:claude#10]`")))).status
+    ).toBe("rejected");
+    const onlyTen = validRevisedPlan(`- Review ${reviewSha}\n- \`[ballot:claude#10]\` addressed.`);
+    const missingOne = await evaluateEvidence(baseReviseOrder(), sha("4"), mirror(onlyTen));
+    expect(missingOne.status).toBe("rejected");
+    expect(missingOne.outstanding).toContain("revised plan Review Dispositions does not account for [ballot:claude#1]");
+
+    const sameSha = await evaluateEvidence(baseReviseOrder(), priorPlanSha, mirror(plan));
+    expect(sameSha.status).toBe("rejected");
+    expect(sameSha.outstanding).toContain("revised plan must be a new commit, not the unchanged prior plan commit");
+
+    const nonDescendant = await evaluateEvidence(
+      baseReviseOrder(),
+      sha("5"),
+      mirror(plan, { isAncestor: async (base) => base !== priorPlanSha })
+    );
+    expect(nonDescendant.status).toBe("rejected");
+    expect(nonDescendant.outstanding).toContain("revised plan commit does not descend from the bound plan commit");
+  });
+});

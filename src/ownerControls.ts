@@ -166,21 +166,44 @@ const rederiveAfterDrop = (
     }));
   };
 
+  const downstreamOfPlanSelection: readonly WorkflowStepId[] = [
+    "R3.plan-revise",
+    "R3.plan-verify",
+    "R4.implement",
+    "R5.compare",
+    "R5.compare-ballot",
+    "R6.revise",
+    "R6.ballot",
+    "R6.follow-up",
+    "R7.finalize"
+  ];
+
   let reset = false;
   if (priorPlan !== null) {
     if (next.activeRoster.length === 1) {
       if (priorPlan.selectedAgents[0] !== next.activeRoster[0]) {
-        next = resetTo(next, "R4.implement", null, (step) =>
-          ["R4.implement", "R5.compare", "R5.compare-ballot", "R6.revise", "R6.ballot", "R6.follow-up", "R7.finalize"].includes(step)
-        );
+        next = resetTo(next, "R4.implement", null, (step) => downstreamOfPlanSelection.includes(step));
         reset = true;
+      } else if (priorPlan.approvedPlanSha !== undefined) {
+        // The surviving agent owns an already-verified plan; keep its approved SHA intact.
+        next = cursorsStateSchema.parse({
+          ...next,
+          derived: { ...next.derived, planSelection: priorPlan },
+          updatedAt: now
+        });
+      } else {
+        // Discard unverified or rejected plan-revision drafts before degrading to solo.
+        next = cursorsStateSchema.parse({
+          ...next,
+          accepted: next.accepted.filter((submission) => submission.stepId !== "R3.plan-revise" && submission.stepId !== "R3.plan-verify"),
+          acceptedResponses: next.acceptedResponses.filter((response) => response.stepId !== "R3.plan-verify"),
+          updatedAt: now
+        });
       }
     } else {
       const plan = computePlanSelectionDerived(next, now, priorPlan.decisionId);
       if (plan === null) {
-        next = resetTo(next, "R3.plan-ballot", null, (step) =>
-          ["R4.implement", "R5.compare", "R5.compare-ballot", "R6.revise", "R6.ballot", "R6.follow-up", "R7.finalize"].includes(step)
-        );
+        next = resetTo(next, "R3.plan-ballot", null, (step) => downstreamOfPlanSelection.includes(step));
         reset = true;
       } else {
         next = cursorsStateSchema.parse({
@@ -188,12 +211,8 @@ const rederiveAfterDrop = (
           derived: { ...next.derived, planSelection: persistDecision(plan) },
           updatedAt: now
         });
-        if (plan.selectedAgents[0] !== priorPlan.selectedAgents[0]) {
-          next = resetTo(next, "R4.implement", null, (step) =>
-            ["R4.implement", "R5.compare", "R5.compare-ballot", "R6.revise", "R6.ballot", "R6.follow-up", "R7.finalize"].includes(step)
-          );
-          reset = true;
-        }
+        next = resetTo(next, "R3.plan-revise", 1, (step) => downstreamOfPlanSelection.includes(step));
+        reset = true;
       }
     }
   }
@@ -291,7 +310,11 @@ export const applyOwnerAnswer = (
         const question = current.ownerQuestion;
         if (current.holds.length > 0 && answer !== "abandon") throw new Error("Release active holds explicitly before advancing an owner question.");
         if (question === null || question.id !== questionId) throw new Error(`Owner question ${questionId} is stale or unknown.`);
-        if (answer === "retry" && question.round === readStartState(paths).maxRevisionRounds) {
+        const isPlanQuestion =
+          question.kind === "plan-ballot-escalation" ||
+          question.kind === "plan-revision-limit" ||
+          current.issueCursor.stepId === "R3.plan-verify";
+        if (!isPlanQuestion && answer === "retry" && question.round === readStartState(paths).maxRevisionRounds) {
           throw new Error("The third revision concludes automatically after its final evidence is complete; retry cannot discard its ballots.");
         }
         if (!question.allowedAnswers.includes(answer)) {
@@ -310,20 +333,24 @@ export const applyOwnerAnswer = (
         if (answer === "retry" || answer === "revise") {
           const targetRound = answer === "revise" ? question.round + 1 : question.round;
           if (targetRound > readStartState(paths).maxRevisionRounds) throw new Error("Owner answer cannot enter revision round 4.");
-          const stepId = answer === "revise" ? "R6.revise" : "R6.ballot";
+          const stepId = isPlanQuestion
+            ? (answer === "revise" ? "R3.plan-revise" : "R3.plan-verify")
+            : (answer === "revise" ? "R6.revise" : "R6.ballot");
+          const gateId = isPlanQuestion ? "gate-3-selection" : "gate-6-consensus";
+          const retryBallotStep = isPlanQuestion ? "R3.plan-verify" : "R6.ballot";
           next = cursorsStateSchema.parse({
             ...next,
-            issueCursor: { stepId, gateId: "gate-6-consensus", round: targetRound },
+            issueCursor: { stepId, gateId, round: targetRound },
             accepted:
               answer === "retry"
                 ? next.accepted.filter(
-                    (submission) => !(submission.stepId === "R6.ballot" && submission.round === question.round)
+                    (submission) => !(submission.stepId === retryBallotStep && submission.round === question.round)
                   )
                 : next.accepted,
             acceptedResponses:
               answer === "retry"
                 ? next.acceptedResponses.filter(
-                    (response) => !(response.stepId === "R6.ballot" && response.round === question.round)
+                    (response) => !(response.stepId === retryBallotStep && response.round === question.round)
                   )
                 : next.acceptedResponses,
             // Retain published batch history; invalidate only unpublished stale batches.

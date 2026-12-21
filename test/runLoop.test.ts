@@ -177,9 +177,11 @@ const publishedBallotBatchFixture = (input: {
     paths: input.activeRoster.map((agent) =>
       input.kind === "plan-ballot-batch"
         ? `.plans/issue-1/ballot-${agent}.json`
-        : input.kind === "comparison-ballot-batch"
-          ? `.code-reviews/issue-1/ballot-${agent}.json`
-          : `.code-reviews/issue-1/consensus-ballot-${agent}-round-${round ?? 1}.json`
+        : input.kind === "plan-verify-ballot-batch"
+          ? `.plans/issue-1/verify-ballot-${agent}-round-${round ?? 1}.json`
+          : input.kind === "comparison-ballot-batch"
+            ? `.code-reviews/issue-1/ballot-${agent}.json`
+            : `.code-reviews/issue-1/consensus-ballot-${agent}-round-${round ?? 1}.json`
     ),
     branch: "issue-1/coordinator-evidence",
     parentSha: input.parentSha ?? gitShaFixture("a"),
@@ -1845,7 +1847,8 @@ describe("effectful run loop", () => {
     appendJournal(paths, { type: "decision-derived", details: derivedDecisionJournalDetails(record!) }, now);
 
     const after = await new CoordinatorRunLoop(paths, { tmux: null, now: () => now }).runTick();
-    expect(after.issueCursor.stepId).toBe("R4.implement");
+    expect(after.issueCursor.stepId).toBe("R3.plan-revise");
+    expect(after.issueCursor.round).toBe(1);
     expect(after.derived.planSelection?.decidedAt).toBe(now);
     expect(readJournal(paths).filter((event) => event.type === "decision-derived")).toHaveLength(1);
   });
@@ -3069,7 +3072,8 @@ describe("effectful run loop", () => {
     const response: ConsensusBallotResponse = {
       actionId,
       disposition: "approve",
-      rationale: "The revision is ready."
+      rationale: "The revision is ready.",
+      requiredChanges: []
     };
     const responsePath = agentResponsePath(paths, "claude", actionId);
     writeAgentResponse(responsePath, paths.issueRoot, response);
@@ -5121,5 +5125,177 @@ describe("ready-driven delivery and stall watchdog", () => {
     expect(readAgentLifecycle(f.paths).agents.codex!.action!.resentAt).not.toBeNull();
     expect(readJournal(f.paths)).toContainEqual(expect.objectContaining({ type: "nudged",
       details: expect.objectContaining({ resend: true, readiness: "pending-prompt-submitted" }) }));
+  });
+});
+
+describe("plan revision, verification, and updated plan binding", () => {
+  it("binds all prior feedback into R3.plan-revise/R3.plan-verify and anchors R4.implement/R6.revise to approvedPlanSha", async () => {
+    const { paths } = fixture();
+    const start = readStartState(paths);
+    const now = "2026-08-11T17:00:00.000Z";
+    const r2Sha = "1".repeat(40);
+    const reviewShaClaude = "2".repeat(40);
+    const reviewShaCodex = "3".repeat(40);
+    const rev1Sha = "4".repeat(40);
+    const rev2Sha = "5".repeat(40);
+    const planBatchSha = "6".repeat(40);
+    const verify1BatchSha = "7".repeat(40);
+    const verify2BatchSha = "8".repeat(40);
+
+    const planResponses = [
+      { ...acceptedResponseFixture({ stepId: "R3.plan-ballot", agent: "claude", choice: "codex", acceptedAt: now }), requiredChanges: ["Add fired guard"] },
+      { ...acceptedResponseFixture({ stepId: "R3.plan-ballot", agent: "codex", choice: "codex", acceptedAt: now }), requiredChanges: [] }
+    ];
+    const planBatch = publishedBallotBatchFixture({ kind: "plan-ballot-batch", activeRoster: ["claude", "codex"], createdAt: now, commitSha: planBatchSha });
+    const verify1Responses = [
+      { ...acceptedResponseFixture({ stepId: "R3.plan-verify", agent: "claude", round: 1, disposition: "revise", acceptedAt: now }), requiredChanges: ["Add watermark test"] },
+      { ...acceptedResponseFixture({ stepId: "R3.plan-verify", agent: "codex", round: 1, disposition: "approve", acceptedAt: now }), requiredChanges: [] }
+    ];
+    const verify1Batch = publishedBallotBatchFixture({ kind: "plan-verify-ballot-batch", activeRoster: ["claude", "codex"], round: 1, createdAt: now, commitSha: verify1BatchSha });
+    const verify2Responses = [
+      { ...acceptedResponseFixture({ stepId: "R3.plan-verify", agent: "claude", round: 2, disposition: "approve", acceptedAt: now }), requiredChanges: [] },
+      { ...acceptedResponseFixture({ stepId: "R3.plan-verify", agent: "codex", round: 2, disposition: "approve", acceptedAt: now }), requiredChanges: [] }
+    ];
+    const verify2Batch = publishedBallotBatchFixture({ kind: "plan-verify-ballot-batch", activeRoster: ["claude", "codex"], round: 2, createdAt: now, commitSha: verify2BatchSha });
+
+    const base = readCursorsState(paths);
+    const planSelection = {
+      kind: "plan-selection" as const,
+      algorithm: "plurality-active-roster-v1" as const,
+      inputSetHash: "a".repeat(64),
+      activeRoster: ["claude", "codex"],
+      inputs: [{ kind: "plan" as const, agent: "codex", submissionSha: r2Sha, path: ".plans/issue-1/plan.md" }],
+      decisionId: `plan-selection:${"a".repeat(64)}`,
+      supersedes: null,
+      decidedAt: now,
+      selectedAgents: ["codex"]
+    };
+    const seeded = cursorsStateSchema.parse({
+      ...base,
+      issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 2 },
+      derived: { ...base.derived, planSelection },
+      accepted: [
+        { stepId: "R2.plan", agent: "codex", round: null, submissionSha: r2Sha, path: ".plans/issue-1/plan.md", approvedPaths: ["src/old.ts"], acceptedAt: now },
+        { stepId: "R3.review", agent: "claude", round: null, submissionSha: reviewShaClaude, path: ".plans/issue-1/review.md", acceptedAt: now },
+        { stepId: "R3.review", agent: "codex", round: null, submissionSha: reviewShaCodex, path: ".plans/issue-1/review.md", acceptedAt: now },
+        { stepId: "R3.plan-revise", agent: "codex", round: 1, submissionSha: rev1Sha, path: ".plans/issue-1/plan.md", approvedPaths: ["src/old.ts", "src/r1.ts"], acceptedAt: now },
+        { stepId: "R3.plan-revise", agent: "codex", round: 2, submissionSha: rev2Sha, path: ".plans/issue-1/plan.md", approvedPaths: ["src/new.ts", "test/new.test.ts"], acceptedAt: now }
+      ],
+      acceptedResponses: [...planResponses, ...verify1Responses, ...verify2Responses],
+      ballotBatches: [planBatch, verify1Batch, verify2Batch],
+      evidence: { branch: "issue-1/coordinator-evidence", tip: verify2BatchSha }
+    });
+    writeCursorsState(paths, seeded);
+
+    // Round 2 R3.plan-revise binds prior revision + plan-ballot + reviews + round-1 verification ballots + IDs.
+    const r2ReviseOrder = buildOrder(paths, start, seeded, "codex", "R3.plan-revise", 2);
+    expect(r2ReviseOrder.inputs.map((i) => [i.kind, i.commitSha])).toEqual([
+      ["selected-plan", rev1Sha],
+      ["plan-ballot", planBatchSha],
+      ["plan-ballot", planBatchSha],
+      ["review", reviewShaClaude],
+      ["review", reviewShaCodex],
+      ["plan-verify-ballot", verify1BatchSha],
+      ["plan-verify-ballot", verify1BatchSha]
+    ]);
+    expect(r2ReviseOrder.requiredChangeIds).toEqual(["[ballot:claude#1]", "[verification-1:claude#1]"]);
+
+    // Round 2 R3.plan-verify binds rev2Sha as plan-revision plus all earlier feedback.
+    const r2VerifyOrder = buildOrder(paths, start, seeded, "claude", "R3.plan-verify", 2);
+    expect(r2VerifyOrder.inputs[0]).toEqual({ kind: "plan-revision", agent: "codex", commitSha: rev2Sha, path: ".plans/issue-1/plan.md" });
+    expect(r2VerifyOrder.inputs.some((i) => i.kind === "plan-verify-ballot" && i.commitSha === verify1BatchSha)).toBe(true);
+
+    // Running a tick approves round 2, journals plan-approval once, and advances to R4.implement binding rev2Sha (not r2Sha).
+    const r2Blob = "# Plan\n## Exact File Map\n- `src/old.ts`\n";
+    const rev2Blob = "# Revised\n## Exact File Map\n- `src/new.ts`\n- `test/new.test.ts`\n## Review Dispositions\nRejected `src/ignored.ts`.\n";
+    const mirror = new BareMirror(paths.mirror, start.origin, async (args) => {
+      if (args[2] === "show") {
+        const spec = args[3] ?? "";
+        return { exitCode: 0, stdout: Buffer.from(spec.startsWith(rev2Sha) ? rev2Blob : r2Blob), stderr: "" };
+      }
+      return { exitCode: 0, stdout: Buffer.alloc(0), stderr: "" };
+    });
+    const after = await new CoordinatorRunLoop(paths, { tmux: null, mirror, now: () => now }).runTick();
+    expect(after.issueCursor.stepId).toBe("R4.implement");
+    expect(after.derived.planSelection).toMatchObject({ approvedPlanSha: rev2Sha, approvedPlanRound: 2 });
+    expect(readJournal(paths).filter((e) => e.type === "decision-derived" && e.details.kind === "plan-approval")).toHaveLength(1);
+
+    const implOrder = buildOrder(paths, start, after, "claude", "R4.implement", null);
+    expect(implOrder.inputs).toEqual([{ kind: "selected-plan", agent: "codex", commitSha: rev2Sha, path: ".plans/issue-1/plan.md" }]);
+    expect(implOrder.approvedPaths).toEqual(["src/new.ts", "test/new.test.ts"]);
+    expect(await resolveApprovedPaths({ readBlob: async (sha) => (sha === rev2Sha ? rev2Blob : r2Blob) }, after, "R4.implement"))
+      .toEqual(["src/new.ts", "test/new.test.ts"]);
+    expect(await resolveApprovedPaths({ readBlob: async (sha) => (sha === rev2Sha ? rev2Blob : r2Blob) }, after, "R6.revise"))
+      .toEqual(["src/new.ts", "test/new.test.ts"]);
+
+    // Dropping the non-winner during R4.implement preserves the surviving winner's approvedPlanSha (does not revert to r2Sha).
+    const afterDrop = dropOwnerAgent(paths, "claude", now);
+    expect(afterDrop.activeRoster).toEqual(["codex"]);
+    expect(afterDrop.derived.planSelection?.approvedPlanSha).toBe(rev2Sha);
+    expect(buildOrder(paths, start, afterDrop, "codex", "R4.implement", null).inputs).toEqual([
+      { kind: "selected-plan", agent: "codex", commitSha: rev2Sha, path: ".plans/issue-1/plan.md" }
+    ]);
+  });
+
+  it("discards unapproved plan-revision drafts on drop to one agent and routes plan owner answers back to the plan loop", () => {
+    const { paths } = fixture();
+    const start = readStartState(paths);
+    const now = "2026-08-11T17:00:00.000Z";
+    const r2Sha = "1".repeat(40);
+    const rejectedDraftSha = "4".repeat(40);
+    const base = readCursorsState(paths);
+    const planSelection = {
+      kind: "plan-selection" as const,
+      algorithm: "plurality-active-roster-v1" as const,
+      inputSetHash: "a".repeat(64),
+      activeRoster: ["claude", "codex"],
+      inputs: [{ kind: "plan" as const, agent: "codex", submissionSha: r2Sha, path: ".plans/issue-1/plan.md" }],
+      decisionId: `plan-selection:${"a".repeat(64)}`,
+      supersedes: null,
+      decidedAt: now,
+      selectedAgents: ["codex"]
+    };
+    const q1 = "10000000-0000-4000-8000-000000000011";
+    const q2 = "10000000-0000-4000-8000-000000000012";
+    writeCursorsState(
+      paths,
+      cursorsStateSchema.parse({
+        ...base,
+        issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 1 },
+        derived: { ...base.derived, planSelection },
+        accepted: [
+          { stepId: "R2.plan", agent: "codex", round: null, submissionSha: r2Sha, path: ".plans/issue-1/plan.md", approvedPaths: ["src/r2.ts"], acceptedAt: now },
+          { stepId: "R3.plan-revise", agent: "codex", round: 1, submissionSha: rejectedDraftSha, path: ".plans/issue-1/plan.md", approvedPaths: ["src/bad.ts"], acceptedAt: now }
+        ],
+        acceptedResponses: [
+          acceptedResponseFixture({ stepId: "R3.plan-verify", agent: "claude", round: 1, disposition: "escalate", acceptedAt: now }),
+          acceptedResponseFixture({ stepId: "R3.plan-verify", agent: "codex", round: 1, disposition: "approve", acceptedAt: now })
+        ],
+        ownerQuestion: { id: q1, kind: "plan-ballot-escalation", round: 1, allowedAnswers: ["retry", "revise", "abandon"], createdAt: now }
+      })
+    );
+
+    const retried = applyOwnerAnswer(paths, q1, "retry", now).state;
+    expect(retried.issueCursor).toEqual({ stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 1 });
+    expect(retried.acceptedResponses.filter((r) => r.stepId === "R3.plan-verify")).toEqual([]);
+
+    writeCursorsState(
+      paths,
+      cursorsStateSchema.parse({
+        ...retried,
+        issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 3 },
+        ownerQuestion: { id: q2, kind: "plan-revision-limit", round: 3, allowedAnswers: ["retry", "abandon"], createdAt: now }
+      })
+    );
+    const limitRetried = applyOwnerAnswer(paths, q2, "retry", now).state;
+    expect(limitRetried.issueCursor).toEqual({ stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 3 });
+
+    // Dropping claude while codex's draft is unapproved discards the draft so solo falls back to R2.plan.
+    const solo = dropOwnerAgent(paths, "claude", now);
+    expect(solo.activeRoster).toEqual(["codex"]);
+    expect(solo.accepted.some((s) => s.stepId === "R3.plan-revise")).toBe(false);
+    expect(buildOrder(paths, start, solo, "codex", "R4.implement", null).inputs).toEqual([
+      { kind: "selected-plan", agent: "codex", commitSha: r2Sha, path: ".plans/issue-1/plan.md" }
+    ]);
   });
 });

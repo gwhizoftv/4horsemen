@@ -27,7 +27,8 @@ import {
   followUpEvidenceSchema,
   issueSchema,
   issueSessionIdSchema,
-  repositoryPathSchema
+  repositoryPathSchema,
+  requiredChangesListSchema
 } from "./protocol.js";
 import { githubLoginSchema, githubProfileSchema } from "./githubAuth.js";
 import { assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
@@ -60,6 +61,8 @@ const stepIdSchema = z.enum([
   "R2.plan",
   "R3.review",
   "R3.plan-ballot",
+  "R3.plan-revise",
+  "R3.plan-verify",
   "R4.implement",
   "R4.amend-ballot",
   "R5.compare",
@@ -83,6 +86,8 @@ const evidenceIdSchema = z.enum([
   "plan-published",
   "review-published",
   "plan-response-accepted",
+  "plan-revision-published",
+  "plan-verification-accepted",
   "implementation-pinned",
   "amendment-response-accepted",
   "comparison-published",
@@ -92,7 +97,7 @@ const evidenceIdSchema = z.enum([
   "follow-up-published",
   "finalization-verified"
 ]);
-const ballotStepIdSchema = z.enum(["R3.plan-ballot", "R5.compare-ballot", "R6.ballot", "R4.amend-ballot"]);
+const ballotStepIdSchema = z.enum(["R3.plan-ballot", "R3.plan-verify", "R5.compare-ballot", "R6.ballot", "R4.amend-ballot"]);
 const timestampSchema = z.string().datetime({ offset: true });
 
 export { checkCommandSchema, checkCacheSchema } from "./protocol.js";
@@ -603,7 +608,9 @@ export const planSelectionDerivedSchema = derivedDecisionBaseSchema
     algorithm: z.literal("plurality-active-roster-v1"),
     decisionId: planSelectionDecisionIdSchema,
     supersedes: planSelectionDecisionIdSchema.nullable(),
-    selectedAgents: z.array(agentIdSchema).min(1)
+    selectedAgents: z.array(agentIdSchema).min(1),
+    approvedPlanSha: gitShaSchema.optional(),
+    approvedPlanRound: z.number().int().min(1).nullable().optional()
   })
   .strict()
   .refine((record) => record.decisionId === `plan-selection:${record.inputSetHash}`, {
@@ -700,6 +707,7 @@ export const acceptedResponseSchema = z
     choice: agentIdSchema.optional(),
     disposition: z.enum(["approve", "revise", "escalate"]).optional(),
     rationale: z.string().min(1),
+    requiredChanges: requiredChangesListSchema.optional(),
     path: z.string().min(1),
     acceptedAt: timestampSchema
   })
@@ -708,7 +716,13 @@ export const acceptedResponseSchema = z
 export const ballotBatchSchema = z
   .object({
     batchId: z.string().uuid(),
-    kind: z.enum(["plan-ballot-batch", "comparison-ballot-batch", "consensus-ballot-batch", "amendment-ballot-batch"]),
+    kind: z.enum([
+      "plan-ballot-batch",
+      "plan-verify-ballot-batch",
+      "comparison-ballot-batch",
+      "consensus-ballot-batch",
+      "amendment-ballot-batch"
+    ]),
     round: z.number().int().min(1).nullable(),
     inputSetHash: digestSchema,
     activeRoster: z.array(agentIdSchema),
@@ -861,7 +875,7 @@ export const cursorsStateSchema = z
     ownerQuestion: z
       .object({
         id: z.string().uuid(),
-        kind: z.enum(["ballot-escalation", "revision-limit"]),
+        kind: z.enum(["ballot-escalation", "revision-limit", "plan-ballot-escalation", "plan-revision-limit"]),
         round: z.number().int().min(1),
         allowedAnswers: z.array(z.enum(["retry", "revise", "abandon"])).min(1),
         createdAt: timestampSchema

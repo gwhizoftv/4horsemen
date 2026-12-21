@@ -79,6 +79,7 @@ export const rationaleNonWhitespaceUtf16Length = (rationale: string): number =>
   rationale.replace(/\s/gu, "").length;
 
 export const RATIONALE_MAX_NON_WHITESPACE_UTF16 = 1000;
+export const REQUIRED_CHANGES_MAX_ITEMS = 16;
 
 const rationaleSchema = z
   .string()
@@ -87,6 +88,21 @@ const rationaleSchema = z
     (value) => rationaleNonWhitespaceUtf16Length(value) <= RATIONALE_MAX_NON_WHITESPACE_UTF16,
     `rationale non-whitespace content must be at most ${RATIONALE_MAX_NON_WHITESPACE_UTF16} UTF-16 code units`
   );
+
+const requiredChangeItemSchema = z
+  .string()
+  .trim()
+  .min(1, "required change must not be blank")
+  .refine(
+    (value) => rationaleNonWhitespaceUtf16Length(value) <= RATIONALE_MAX_NON_WHITESPACE_UTF16,
+    `required change non-whitespace content must be at most ${RATIONALE_MAX_NON_WHITESPACE_UTF16} UTF-16 code units`
+  );
+
+export const requiredChangesListSchema = z
+  .array(requiredChangeItemSchema)
+  .max(REQUIRED_CHANGES_MAX_ITEMS, `requiredChanges may contain at most ${REQUIRED_CHANGES_MAX_ITEMS} items`);
+
+export const requiredChangesSchema = requiredChangesListSchema.default([]);
 
 const commonArtifactFields = {
   protocolVersion: z.literal(1),
@@ -120,7 +136,8 @@ export const planComparisonBallotResponseSchema = z
   .object({
     actionId: actionIdSchema,
     choice: agentIdSchema,
-    rationale: rationaleSchema
+    rationale: rationaleSchema,
+    requiredChanges: requiredChangesSchema
   })
   .strict();
 
@@ -129,9 +146,40 @@ export const consensusBallotResponseSchema = z
   .object({
     actionId: actionIdSchema,
     disposition: z.enum(["approve", "revise", "escalate"]),
-    rationale: rationaleSchema
+    rationale: rationaleSchema,
+    requiredChanges: requiredChangesSchema
   })
-  .strict();
+  .strict()
+  .refine(
+    (value) => value.disposition !== "approve" || value.requiredChanges.length === 0,
+    { path: ["requiredChanges"], message: "approve ballots must not include requiredChanges" }
+  );
+
+/** Private agent response for plan-verification ballots. */
+export const planVerifyBallotResponseSchema = z
+  .object({
+    actionId: actionIdSchema,
+    disposition: z.enum(["approve", "revise", "escalate"]),
+    rationale: rationaleSchema,
+    requiredChanges: requiredChangesSchema
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.disposition === "approve" && value.requiredChanges.length > 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["requiredChanges"],
+        message: "approve ballots must not include requiredChanges"
+      });
+    }
+    if (value.disposition === "revise" && value.requiredChanges.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["requiredChanges"],
+        message: "revise plan-verification ballots require at least one requiredChanges entry"
+      });
+    }
+  });
 
 /** One plain path segment: letters, digits, and the punctuation Git trees commonly use. */
 export const BASE_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.@+-]+$/;
@@ -212,9 +260,38 @@ export const planBallotArtifactSchema = z
     artifact: z.literal("plan-ballot"),
     plans: z.array(artifactCitationSchema).min(1),
     reviews: z.array(artifactCitationSchema),
-    choice: agentIdSchema
+    choice: agentIdSchema,
+    requiredChanges: requiredChangesSchema
   })
   .strict();
+
+/** Coordinator-published canonical plan-verification ballot (protocol version 2). */
+export const planVerifyBallotArtifactSchema = z
+  .object({
+    ...commonPublishedBallotFields,
+    artifact: z.literal("plan-verify-ballot"),
+    round: z.number().int().min(1),
+    revisedPlan: artifactCitationSchema,
+    disposition: z.enum(["approve", "revise", "escalate"]),
+    requiredChanges: requiredChangesSchema
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.disposition === "approve" && value.requiredChanges.length > 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["requiredChanges"],
+        message: "approve ballots must not include requiredChanges"
+      });
+    }
+    if (value.disposition === "revise" && value.requiredChanges.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["requiredChanges"],
+        message: "revise plan-verification ballots require at least one requiredChanges entry"
+      });
+    }
+  });
 
 export const implementationReadyArtifactSchema = z
   .object({
@@ -234,7 +311,8 @@ export const comparisonBallotArtifactSchema = z
     ...commonPublishedBallotFields,
     artifact: z.literal("comparison-ballot"),
     implementations: z.array(artifactCitationSchema).min(1),
-    choice: agentIdSchema
+    choice: agentIdSchema,
+    requiredChanges: requiredChangesSchema
   })
   .strict();
 
@@ -258,9 +336,14 @@ export const consensusBallotArtifactSchema = z
     artifact: z.literal("consensus-ballot"),
     round: z.number().int().min(1),
     revisionCommitSha: gitShaSchema,
-    disposition: z.enum(["approve", "revise", "escalate"])
+    disposition: z.enum(["approve", "revise", "escalate"]),
+    requiredChanges: requiredChangesSchema
   })
-  .strict();
+  .strict()
+  .refine(
+    (value) => value.disposition !== "approve" || value.requiredChanges.length === 0,
+    { path: ["requiredChanges"], message: "approve ballots must not include requiredChanges" }
+  );
 
 /** Agent-published proof of filing after the final ballot batch is public. */
 export const followUpIssueArtifactSchema = z.object({
@@ -302,6 +385,7 @@ export const finalizationArtifactSchema = z
 export const publishedArtifactSchema = z.discriminatedUnion("artifact", [
   participationReadyArtifactSchema,
   planBallotArtifactSchema,
+  planVerifyBallotArtifactSchema,
   implementationReadyArtifactSchema,
   comparisonBallotArtifactSchema,
   revisionReadyArtifactSchema,
@@ -315,7 +399,14 @@ export const publishedArtifactSchema = z.discriminatedUnion("artifact", [
 export type ParticipationReadyArtifact = z.infer<typeof participationReadyArtifactSchema>;
 export type PlanComparisonBallotResponse = z.infer<typeof planComparisonBallotResponseSchema>;
 export type ConsensusBallotResponse = z.infer<typeof consensusBallotResponseSchema>;
+export type PlanVerifyBallotResponse = z.infer<typeof planVerifyBallotResponseSchema>;
+export type AmendmentBallotResponse = z.infer<typeof amendmentBallotResponseSchema>;
+export type PlanComparisonBallotResponseInput = z.input<typeof planComparisonBallotResponseSchema>;
+export type ConsensusBallotResponseInput = z.input<typeof consensusBallotResponseSchema>;
+export type PlanVerifyBallotResponseInput = z.input<typeof planVerifyBallotResponseSchema>;
+export type AmendmentBallotResponseInput = z.input<typeof amendmentBallotResponseSchema>;
 export type PlanBallotArtifact = z.infer<typeof planBallotArtifactSchema>;
+export type PlanVerifyBallotArtifact = z.infer<typeof planVerifyBallotArtifactSchema>;
 export type ImplementationReadyArtifact = z.infer<typeof implementationReadyArtifactSchema>;
 export type ComparisonBallotArtifact = z.infer<typeof comparisonBallotArtifactSchema>;
 export type RevisionReadyArtifact = z.infer<typeof revisionReadyArtifactSchema>;

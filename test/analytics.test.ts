@@ -386,6 +386,29 @@ describe("analytics aggregation", () => {
     expect(rendered.match(/R6\.revise round 2/g)).toHaveLength(3);
   });
 
+  it("retains round numbers on repeated R3 plan-revise and plan-verify phases", () => {
+    const raw = [
+      { sequence: 0, at: "2026-08-21T00:00:00.000Z", type: "started", details: { issue: 89, profile: "consensus" } },
+      { sequence: 1, at: "2026-08-21T00:00:01.000Z", type: "gate-advanced", details: { from: "R3.plan-ballot", to: "R3.plan-revise", round: 1 } },
+      { sequence: 2, at: "2026-08-21T00:00:02.000Z", type: "gate-advanced", details: { from: "R3.plan-revise", to: "R3.plan-verify", round: 1 } },
+      { sequence: 3, at: "2026-08-21T00:00:03.000Z", type: "gate-advanced", details: { from: "R3.plan-verify", to: "R3.plan-revise", round: 2 } },
+      { sequence: 4, at: "2026-08-21T00:00:04.000Z", type: "gate-advanced", details: { from: "R3.plan-revise", to: "R3.plan-verify", round: 2 } },
+      { sequence: 5, at: "2026-08-21T00:00:05.000Z", type: "gate-advanced", details: { from: "R3.plan-verify", to: "R4.implement", round: null } }
+    ];
+    const journal = raw.map((event) => journalEventSchema.parse({ formatVersion: 4, ...event }));
+    const report = buildAnalytics({ start, journal, activeRoster: ["claude"], transcriptRoots: transcriptRoots() });
+    expect(
+      report.phases
+        .filter((phase) => phase.name === "R3.plan-revise" || phase.name === "R3.plan-verify")
+        .map((phase) => [phase.name, phase.round])
+    ).toEqual([
+      ["R3.plan-revise", 1],
+      ["R3.plan-verify", 1],
+      ["R3.plan-revise", 2],
+      ["R3.plan-verify", 2]
+    ]);
+  });
+
   it("labels a timestamp-window attribution partial and leaves unmatched records unassigned", () => {
     const journal = readJournalFixture().map((event) =>
       event.type === "agent-lifecycle" && event.agent === "claude" && event.details.kind === "stopped"

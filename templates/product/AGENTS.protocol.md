@@ -113,6 +113,22 @@ fixtures the implementation will reuse, and justify every new file. A path
 cited only in that section does not expand what the implementation may change;
 also list every path intended for change in a file-list section.
 
+When revising a selected plan (`.plans/issue-<n>/plan.md`), publish a new commit
+descending from the bound plan commit, keep all required plan headings above,
+and include a non-empty `## Review Dispositions` section (accepted alias:
+`Review Disposition`). Cite every bound review commit SHA and account for every
+stipulated `requiredChanges` identifier from the bound ballots, marking each
+finding or item as incorporated (pointing to where the plan, file lists, or
+tests were updated) or rejected/deferred with a concrete justification (and a
+test or boundary where applicable). Paths cited only in `## Review Dispositions`
+or `## Reuse and Scope` do not expand the approved file map.
+
+Private plan, comparison, consensus, and plan-verification ballots accept a
+structured `requiredChanges` array of non-empty trimmed strings (default `[]`
+when none). On consensus and plan-verification ballots, `requiredChanges` must
+be `[]` when `disposition` is `"approve"`; on plan-verification ballots,
+`requiredChanges` must be non-empty when `disposition` is `"revise"`.
+
 A **plan review** (`.plans/issue-<n>/review.md`) must include:
 
 ```markdown
@@ -166,7 +182,11 @@ it. Inspect and reuse existing functions, types, helpers, tests, and fixtures
 before creating new ones. Justify every new file, abstraction, and dependency;
 avoid unrelated cleanup and speculative flexibility. Add the fewest focused
 tests needed, prefer extending an existing test file, and still run every
-required check.
+required check. Preserve existing working mechanisms (concurrency models,
+worker/queue topologies, lock hierarchies, scheduling order, and public
+lifecycles) unless an explicit requirement or a concrete baseline failure proves
+the existing mechanism cannot work; do not replace working architecture to
+defend against speculative edge cases not required by the issue.
 
 ## Necessary files missing from the approved plan
 
