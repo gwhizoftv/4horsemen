@@ -1,0 +1,14 @@
+{
+  "actionId": "52e3ef0b-18b3-4232-a2d8-f34f50a08edb",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "71f3464c434157290b47ccf493cddee3fba16955738dd573006fa7a680d82fbc",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "protocolVersion": 2,
+  "rationale": "Codex's round-1 revision at 58d295725099484debf460dbb4832b10484b8bdc strengthens control-window protection and adds the requested mouse-tracking fixture, but it still ships the Antigravity wheel regression the owner has rejected (\"we don't want a regression\"): its own src/tmux.ts:566-568 comment concedes that alternate-screen apps that don't track the mouse lose wheel input once mouse is on, I reproduced on tmux 3.7b that such a pane receives no bytes from a wheel event where today Terminal.app delivers Up/Down arrows, and its tests never exercise the wheel in the Antigravity window, so it needs a scoped wheel-to-arrow translation for marked alternate-screen non-tracking agent windows (or another owner-approved fix) before acceptance.",
+  "responseSha256": "3a4795501c196ae0ba6c33bfa904f5a84416486d6363ab33fa483af9aa7cd628",
+  "revisionCommitSha": "58d295725099484debf460dbb4832b10484b8bdc",
+  "round": 1
+}

@@ -1,0 +1,14 @@
+{
+  "actionId": "32313f4e-779c-4007-a51f-f044d7909d17",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "71f3464c434157290b47ccf493cddee3fba16955738dd573006fa7a680d82fbc",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "protocolVersion": 2,
+  "rationale": "At src/tmux.ts:585–587, copying must depend on the selection’s source window, but I reproduced a Muse drag reaching only the tmux buffer while primary control was scrolled back with no selection, and the identical drag reached the clipboard both before and after control left copy mode.",
+  "responseSha256": "1a06a5bde713e36fa55b2c39ad7aeb6a14465c6c8a6a3e6b5821904851116c88",
+  "revisionCommitSha": "58d295725099484debf460dbb4832b10484b8bdc",
+  "round": 1
+}

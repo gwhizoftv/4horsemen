@@ -1,0 +1,14 @@
+{
+  "actionId": "456ecbc0-69cb-4955-a436-2882047ff68b",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "71f3464c434157290b47ccf493cddee3fba16955738dd573006fa7a680d82fbc",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "protocolVersion": 2,
+  "rationale": "Codex revision 58d29572 stays strictly within the three approved files, keeps all server key tables and owner config/local hooks intact, verifies exact substring drag-to-copy across all seven linked agent windows (including alt-screen, mouse-tracking, wheel scrollback, and EDITOR=vim hosts), and blocks control-window clipboard writes across immediate switches, polluted global env, and cross-link/pending copy-mode scenarios.",
+  "responseSha256": "f173cbff4096326f85b663c7827bbc80f37fe641c1bfba1c5484c1b4a4bf8352",
+  "revisionCommitSha": "58d295725099484debf460dbb4832b10484b8bdc",
+  "round": 1
+}
