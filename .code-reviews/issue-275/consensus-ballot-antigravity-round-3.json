@@ -1,0 +1,14 @@
+{
+  "actionId": "18897775-79ef-415f-bd4a-f76caf6e583d",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "e957f1dc55d20349873423ac4efb3354c982e5b3028a0f2c1bf382955cf5a9ab",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "protocolVersion": 2,
+  "rationale": "Codex round-3 revision 9674f5cf stays within the three approved files, closes selection-less copy-pipe-line/end-of-line leaks from inactive control history while keeping active agent whole-line copies, fresh drags, and scrollback selections working via after-send-keys re-sync, preserves Antigravity alternate-screen wheel scrolling and untouched server key tables/owner overrides, and passes all focused tests including under EDITOR=vim.",
+  "responseSha256": "9e157db1541098ca90932fc05f9512edf78cdb81d66e98485346400c3c24c778",
+  "revisionCommitSha": "9674f5cf5dc362531c24ccb4cf2dea1f88adbf3b",
+  "round": 3
+}

@@ -1,0 +1,14 @@
+{
+  "actionId": "bb814f43-b9d7-4267-bb8d-0284bcd1917a",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "e957f1dc55d20349873423ac4efb3354c982e5b3028a0f2c1bf382955cf5a9ab",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "protocolVersion": 2,
+  "rationale": "At src/tmux.ts:600–605, an agent selection must authorize only its own window, but after scrolling linked control to history-top and switching to Muse, running select-line in Muse before send-keys -t coord-9-muse:control -X copy-pipe-line-and-cancel wrote control text line-0 to the isolated clipboard file, whereas leaving Muse unselected preserved the sentinel.",
+  "responseSha256": "7cb989c2736c060bbba893e8cf6ba1941879035004819338d792b26ad3e6ab73",
+  "revisionCommitSha": "9674f5cf5dc362531c24ccb4cf2dea1f88adbf3b",
+  "round": 3
+}

@@ -1,0 +1,14 @@
+{
+  "actionId": "a66db169-7576-4b6b-b91f-fb3717749cef",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "e957f1dc55d20349873423ac4efb3354c982e5b3028a0f2c1bf382955cf5a9ab",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "protocolVersion": 2,
+  "rationale": "Codex's round-3 revision at 9674f5cf5dc362531c24ccb4cf2dea1f88adbf3b keeps round 2's owner-approved Antigravity wheel fix unchanged (private per-session key table, root untouched) and only tightens the sync condition so a selection-free whole-line copy from inactive control history can no longer write, with isolated tests showing agent whole-line copies and fresh drags still reach the clipboard while control history is open; the accepted trade-off is that, while any non-agent pane sits in copy mode, an agent copy that has no selection fails closed rather than leaking.",
+  "responseSha256": "a197cbb487185456617f067ab33bb86fa686de10643d187acfe035c03b482732",
+  "revisionCommitSha": "9674f5cf5dc362531c24ccb4cf2dea1f88adbf3b",
+  "round": 3
+}
