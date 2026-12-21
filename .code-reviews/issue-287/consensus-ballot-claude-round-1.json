@@ -1,0 +1,14 @@
+{
+  "actionId": "70d7709d-533d-42ac-aeb3-9434a8180a83",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "89439f8bca31b8de6b892a5bcbae4abfb6d28efe39a210efb5173d3f095a3eb1",
+  "issue": 287,
+  "issueSessionId": "issue-287:7e622197891eb9320ec6002415a535526b000658",
+  "protocolVersion": 2,
+  "rationale": "Revision 3cf6a059 resolves all three of my comparison requests (separate plan question kinds, a 131,072-byte response limit, and a documented reason for the shared acceptance cleanup); on a scratch copy it still passed my drop, stale-marker, Markdown and CRLF probes and the end-to-end canary, and the recorded check:fast pass matches this exact tree. Non-blocking note for later: when a drop cancels an open amendment vote, analytics now labels the implementation time before that vote as R4.amend-ballot, because derivePhases does not start a phase at amendment-requested; this affects reporting only.",
+  "responseSha256": "9f7cc77a414a76bde1ae26634e8be6255afc157bdadf697a99d31a83b5fe5fe2",
+  "revisionCommitSha": "3cf6a059c6fbe828cb40d55ddf5a6d846a0e3bed",
+  "round": 1
+}

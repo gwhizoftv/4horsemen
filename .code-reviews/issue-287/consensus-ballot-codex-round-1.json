@@ -1,0 +1,14 @@
+{
+  "actionId": "777fc885-3b7c-4d69-b310-54770864571d",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "89439f8bca31b8de6b892a5bcbae4abfb6d28efe39a210efb5173d3f095a3eb1",
+  "issue": 287,
+  "issueSessionId": "issue-287:7e622197891eb9320ec6002415a535526b000658",
+  "protocolVersion": 2,
+  "rationale": "The revision resolves the review findings on approval replay, round tracking, ballot encoding, authority checks and plan prompts, preserves restart-safe cleanup, and has passing check:fast and end-to-end hook records.",
+  "responseSha256": "340394334d543712330eb1db12657353000be7da1478182bac98c8a198da91d8",
+  "revisionCommitSha": "3cf6a059c6fbe828cb40d55ddf5a6d846a0e3bed",
+  "round": 1
+}

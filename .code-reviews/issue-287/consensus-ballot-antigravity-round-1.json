@@ -1,0 +1,14 @@
+{
+  "actionId": "72e6ef71-a2b7-482d-9069-a51d2b8759b9",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "89439f8bca31b8de6b892a5bcbae4abfb6d28efe39a210efb5173d3f095a3eb1",
+  "issue": 287,
+  "issueSessionId": "issue-287:7e622197891eb9320ec6002415a535526b000658",
+  "protocolVersion": 2,
+  "rationale": "Revision 3cf6a059c6fbe828cb40d55ddf5a6d846a0e3bed resolves all comparison findings—raising RESPONSE_MAX_BYTES to 131,072 with 6-byte escape test coverage and matching docs/scaffold text, adding assertAuthority() after plan-revision ancestry checks, removing the duplicate preservation note, and using distinct plan-ballot-escalation/plan-revision-limit question kinds—and cleanly satisfies issue #287.",
+  "responseSha256": "d39f878496f557c24f8641b5ae06f4c463c5960fda646b6733778037308b9d59",
+  "revisionCommitSha": "3cf6a059c6fbe828cb40d55ddf5a6d846a0e3bed",
+  "round": 1
+}
