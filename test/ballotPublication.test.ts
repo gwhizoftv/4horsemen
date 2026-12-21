@@ -145,6 +145,53 @@ describe("ballotPublication", () => {
       artifact: "plan-ballot",
       requiredChanges: ["Add fired guard"]
     });
+
+    const comparisonBatch = prepareBallotBatch({
+      kind: "comparison-ballot-batch",
+      issue: 1,
+      issueSessionId: `issue-1:${sha("a")}`,
+      round: null,
+      activeRoster: ["codex"],
+      boundInputs: [{ kind: "implementation", agent: "claude", commitSha: sha("2"), path: ".signals/issue-1/implementation-ready-claude.json" }],
+      responses: [
+        {
+          agent: "codex",
+          actionId,
+          responseSha256: digest,
+          rationale: "Cleanest base.",
+          choice: "claude",
+          requiredChanges: ["Handle CRLF headings"]
+        }
+      ]
+    });
+    expect(JSON.parse(comparisonBatch.files[0]!.content)).toMatchObject({
+      artifact: "comparison-ballot",
+      requiredChanges: ["Handle CRLF headings"]
+    });
+
+    const consensusBatch = prepareBallotBatch({
+      kind: "consensus-ballot-batch",
+      issue: 1,
+      issueSessionId: `issue-1:${sha("a")}`,
+      round: 1,
+      activeRoster: ["codex"],
+      boundInputs: [{ kind: "revision", agent: "claude", commitSha: sha("3"), path: ".signals/issue-1/revision-ready-claude-round-1.json" }],
+      responses: [
+        {
+          agent: "codex",
+          actionId,
+          responseSha256: digest,
+          rationale: "One fix remaining.",
+          disposition: "revise",
+          requiredChanges: ["Clear complete marker on solo drop"]
+        }
+      ]
+    });
+    expect(JSON.parse(consensusBatch.files[0]!.content)).toMatchObject({
+      artifact: "consensus-ballot",
+      round: 1,
+      requiredChanges: ["Clear complete marker on solo drop"]
+    });
   });
 
   it("freezes one batch for the active roster with a stable input-set hash", () => {

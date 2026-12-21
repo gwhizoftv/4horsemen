@@ -128,8 +128,7 @@ const PLAN_HEADINGS_BODY =
   "(or Reuse / Scope and Reuse)\n" +
   "Name the existing functions, types, helpers, tests, and fixtures the implementation will reuse, " +
   "and justify every new file. Paths cited only here do not expand what the implementation may change; " +
-  "also list every path intended for change in a file-list section above. " +
-  `${PRESERVATION_NOTE}\n\n` +
+  "also list every path intended for change in a file-list section above.\n\n" +
   "## Tests\n" +
   "(or Test / Validation)\n" +
   "Propose the fewest focused tests that fail before the change and pass after it, and name the existing " +
@@ -219,11 +218,11 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
     ctx.stepId === "R4.amend-ballot";
   const requiredChangesNote =
     ctx.stepId === "R3.plan-verify"
-      ? "\n\nUse `requiredChanges` to list each concrete missing change (non-empty array required when `disposition` is `\"revise\"`; must be `[]` when `disposition` is `\"approve\"`). The complete JSON response must fit within 64 KiB."
+      ? "\n\nUse `requiredChanges` to list each concrete missing change (non-empty array required when `disposition` is `\"revise\"`; must be `[]` when `disposition` is `\"approve\"`). The complete JSON response must fit within 128 KiB."
       : ctx.stepId === "R6.ballot"
-        ? "\n\nUse `requiredChanges` to list concrete changes required on `\"revise\"` or `\"escalate\"`; it must be `[]` when `disposition` is `\"approve\"`. The complete JSON response must fit within 64 KiB."
+        ? "\n\nUse `requiredChanges` to list concrete changes required on `\"revise\"` or `\"escalate\"`; it must be `[]` when `disposition` is `\"approve\"`. The complete JSON response must fit within 128 KiB."
         : ctx.stepId === "R3.plan-ballot" || ctx.stepId === "R5.compare-ballot"
-          ? "\n\nUse `requiredChanges` to list concrete changes that must be incorporated before acceptance (or `[]` when none). The complete JSON response must fit within 64 KiB."
+          ? "\n\nUse `requiredChanges` to list concrete changes that must be incorporated before acceptance (or `[]` when none). The complete JSON response must fit within 128 KiB."
           : "";
   const preamble = isResponse
     ? `${requiredChangesNote}\n\nWrite this JSON to the response path (replace any \`<...>\` placeholders):\n\n`

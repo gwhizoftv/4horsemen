@@ -5290,11 +5290,28 @@ describe("plan revision, verification, and updated plan binding", () => {
     const limitRetried = applyOwnerAnswer(paths, q2, "retry", now).state;
     expect(limitRetried.issueCursor).toEqual({ stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 3 });
 
-    // Dropping claude while codex's draft is unapproved discards the draft so solo falls back to R2.plan.
+    // Dropping claude while codex's draft is unapproved discards the draft, clears stale complete markers, and resets cleanly to R4.implement.
+    const codexRuntime = agentRuntimePaths(paths, "codex");
+    writeFileSync(codexRuntime.complete, `response ${q2}\n`);
     const solo = dropOwnerAgent(paths, "claude", now);
     expect(solo.activeRoster).toEqual(["codex"]);
+    expect(solo.issueCursor).toEqual({ stepId: "R4.implement", gateId: "gate-4-implementations", round: null });
+    expect(existsSync(codexRuntime.complete)).toBe(false);
     expect(solo.accepted.some((s) => s.stepId === "R3.plan-revise")).toBe(false);
     expect(buildOrder(paths, start, solo, "codex", "R4.implement", null).inputs).toEqual([
+      { kind: "selected-plan", agent: "codex", commitSha: r2Sha, path: ".plans/issue-1/plan.md" }
+    ]);
+
+    // Pre-upgrade format-4 state already at R4.implement without approvedPlanSha falls back to the winning R2.plan.
+    const preUpgrade = cursorsStateSchema.parse({
+      ...base,
+      issueCursor: { stepId: "R4.implement", gateId: "gate-4-implementations", round: null },
+      derived: { ...base.derived, planSelection },
+      accepted: [
+        { stepId: "R2.plan", agent: "codex", round: null, submissionSha: r2Sha, path: ".plans/issue-1/plan.md", approvedPaths: ["src/r2.ts"], acceptedAt: now }
+      ]
+    });
+    expect(buildOrder(paths, start, preUpgrade, "claude", "R4.implement", null).inputs).toEqual([
       { kind: "selected-plan", agent: "codex", commitSha: r2Sha, path: ".plans/issue-1/plan.md" }
     ]);
   });

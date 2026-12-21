@@ -194,8 +194,8 @@ export const extractApprovedPaths = (raw: string): string[] => {
 };
 
 const checkPlanRevision = (raw: string, order: InternalOrder): string[] => {
-  const errors = checkPlan(raw);
-  const bodyLines = partitionMarkdownSections(raw, REVIEW_DISPOSITIONS_HEADINGS).extracted;
+  const { kept, extracted: bodyLines } = partitionMarkdownSections(raw, REVIEW_DISPOSITIONS_HEADINGS);
+  const errors = checkPlan(kept);
   const hasContent = bodyLines.some((line) => {
     const trimmed = line.trim();
     return trimmed.length > 0 && !/^#{1,6}\s/.test(trimmed);
@@ -379,16 +379,17 @@ export const evaluateEvidence = async (
   if (order.evidenceId === "plan-revision-published") {
     const errors = checkPlanRevision(blob, order);
     const priorPlan = order.inputs.find((input) => input.kind === "selected-plan");
-    if (priorPlan !== undefined) {
-      if (submissionSha === priorPlan.commitSha) {
-        errors.push("revised plan must be a new commit, not the unchanged prior plan commit");
-      } else if (!(await mirror.isAncestor(priorPlan.commitSha, submissionSha))) {
-        errors.push("revised plan commit does not descend from the bound plan commit");
-      }
+    if (priorPlan === undefined) {
+      errors.push("no bound plan commit is available for revision");
+    } else if (submissionSha === priorPlan.commitSha) {
+      errors.push("revised plan must be a new commit, not the unchanged prior plan commit");
+    } else if (!(await mirror.isAncestor(priorPlan.commitSha, submissionSha))) {
+      errors.push("revised plan commit does not descend from the bound plan commit");
     }
     if (!(await mirror.isAncestor(order.baselineSha, submissionSha))) {
       errors.push("revised plan commit does not descend from the issue baseline");
     }
+    assertAuthority();
     const approvedPaths = extractApprovedPaths(blob);
     if (approvedPaths.length === 0) errors.push("plan file map does not name any repository paths in backticks");
     return errors.length === 0

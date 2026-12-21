@@ -531,19 +531,36 @@ describe("pure workflow machine", () => {
         selectedAgents: ["cursor"]
       };
 
-      // R3.plan-revise orders only the selected winner.
-      const revising = cursorsStateSchema.parse({
+      // R3.plan-revise waits if the selected winner's prior plan is missing, and orders only the winner once present.
+      const r2Plan = { ...accepted("R2.plan", "cursor"), submissionSha: "1".repeat(40), path: ".plans/issue-1/plan.md" };
+      const revisingMissingPrior = cursorsStateSchema.parse({
         ...base,
         issueCursor: { stepId: "R3.plan-revise", gateId: "gate-3-selection", round: 1 },
         derived: { ...base.derived, planSelection }
       });
+      expect(decide({ start: context, cursors: revisingMissingPrior })).toEqual([
+        { type: "wait", reason: "prior plan for revision is missing" }
+      ]);
+      const revising = cursorsStateSchema.parse({
+        ...revisingMissingPrior,
+        accepted: [r2Plan]
+      });
       expect(decide({ start: context, cursors: revising })).toEqual([
         { type: "prepare-action", agent: "cursor", stepId: "R3.plan-revise", round: 1 }
       ]);
+      expect(
+        decide({
+          start: context,
+          cursors: cursorsStateSchema.parse({
+            ...revising,
+            issueCursor: { stepId: "R3.plan-revise", gateId: "gate-3-selection", round: 2 }
+          })
+        })
+      ).toEqual([{ type: "wait", reason: "prior plan for revision is missing" }]);
 
       // Accepted R3.plan-revise round 1 advances to R3.plan-verify round 1.
       const rev1 = { ...accepted("R3.plan-revise", "cursor", 1), submissionSha: "2".repeat(40), path: ".plans/issue-1/plan.md" };
-      expect(decide({ start: context, cursors: { ...revising, accepted: [rev1] } })).toEqual([
+      expect(decide({ start: context, cursors: { ...revising, accepted: [r2Plan, rev1] } })).toEqual([
         { type: "advance-step", from: "R3.plan-revise", to: "R3.plan-verify", round: 1 }
       ]);
 
@@ -636,6 +653,26 @@ describe("pure workflow machine", () => {
           type: "owner-action-required",
           reason: "plan verification reached revision limit at round 3",
           kind: "plan-revision-limit",
+          round: 3,
+          allowedAnswers: ["retry", "abandon"]
+        }
+      ]);
+      expect(
+        decide({
+          start: context,
+          cursors: {
+            ...verifyBase,
+            issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 3 },
+            accepted: [rev1, rev2, rev3],
+            acceptedResponses: verifyResponses(3, null, "claude"),
+            ballotBatches: [verifyRound3Batch]
+          }
+        })
+      ).toEqual([
+        {
+          type: "owner-action-required",
+          reason: "plan verification ballot round 3 requested escalation",
+          kind: "plan-ballot-escalation",
           round: 3,
           allowedAnswers: ["retry", "abandon"]
         }

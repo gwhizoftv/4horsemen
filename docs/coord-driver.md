@@ -654,7 +654,7 @@ COORD_AGENT=codex coord next --issue 42 --coord-runtime /path/to/runtime
 Plan, comparison, consensus, and plan-verification ballots support a structured
 `requiredChanges` array (up to 16 trimmed non-empty strings, each bounded by the
 rationale length rule, defaulting to `[]`; private responses must fit within
-64 KiB). `requiredChanges` is forbidden on `"approve"` consensus and
+128 KiB). `requiredChanges` is forbidden on `"approve"` consensus and
 plan-verification ballots, and is required non-empty on `"revise"`
 plan-verification ballots. Accepted `requiredChanges` arrays are persisted in
 `cursors.json` (`acceptedResponses`) and published in canonical protocol-v2

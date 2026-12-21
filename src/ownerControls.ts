@@ -181,6 +181,8 @@ const rederiveAfterDrop = (
   let reset = false;
   if (priorPlan !== null) {
     if (next.activeRoster.length === 1) {
+      const inPlanLoop =
+        cursors.issueCursor.stepId === "R3.plan-revise" || cursors.issueCursor.stepId === "R3.plan-verify";
       if (priorPlan.selectedAgents[0] !== next.activeRoster[0]) {
         next = resetTo(next, "R4.implement", null, (step) => downstreamOfPlanSelection.includes(step));
         reset = true;
@@ -191,14 +193,14 @@ const rederiveAfterDrop = (
           derived: { ...next.derived, planSelection: priorPlan },
           updatedAt: now
         });
-      } else {
-        // Discard unverified or rejected plan-revision drafts before degrading to solo.
-        next = cursorsStateSchema.parse({
-          ...next,
-          accepted: next.accepted.filter((submission) => submission.stepId !== "R3.plan-revise" && submission.stepId !== "R3.plan-verify"),
-          acceptedResponses: next.acceptedResponses.filter((response) => response.stepId !== "R3.plan-verify"),
-          updatedAt: now
-        });
+        if (inPlanLoop) {
+          next = resetTo(next, "R4.implement", null, () => false);
+          reset = true;
+        }
+      } else if (inPlanLoop) {
+        // Discard unverified or rejected plan-revision drafts and clear local markers before solo R4.implement.
+        next = resetTo(next, "R4.implement", null, (step) => downstreamOfPlanSelection.includes(step));
+        reset = true;
       }
     } else {
       const plan = computePlanSelectionDerived(next, now, priorPlan.decisionId);
@@ -206,13 +208,25 @@ const rederiveAfterDrop = (
         next = resetTo(next, "R3.plan-ballot", null, (step) => downstreamOfPlanSelection.includes(step));
         reset = true;
       } else {
+        const sameWinner = plan.selectedAgents[0] === priorPlan.selectedAgents[0];
+        const persisted = persistDecision(
+          sameWinner && priorPlan.approvedPlanSha !== undefined
+            ? {
+                ...plan,
+                approvedPlanSha: priorPlan.approvedPlanSha,
+                approvedPlanRound: priorPlan.approvedPlanRound
+              }
+            : plan
+        );
         next = cursorsStateSchema.parse({
           ...next,
-          derived: { ...next.derived, planSelection: persistDecision(plan) },
+          derived: { ...next.derived, planSelection: persisted },
           updatedAt: now
         });
-        next = resetTo(next, "R3.plan-revise", 1, (step) => downstreamOfPlanSelection.includes(step));
-        reset = true;
+        if (!sameWinner) {
+          next = resetTo(next, "R3.plan-revise", 1, (step) => downstreamOfPlanSelection.includes(step));
+          reset = true;
+        }
       }
     }
   }

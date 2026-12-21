@@ -972,5 +972,28 @@ ${dispositions}
     );
     expect(nonDescendant.status).toBe("rejected");
     expect(nonDescendant.outstanding).toContain("revised plan commit does not descend from the bound plan commit");
+
+    // Fail closed when selected-plan is missing from order.inputs.
+    const missingPrior = await evaluateEvidence(
+      order({
+        ...baseReviseOrder(),
+        inputs: [{ kind: "review", agent: "claude", commitSha: reviewSha, path: ".plans/issue-1/review.md" }]
+      }),
+      sha("4"),
+      mirror(plan)
+    );
+    expect(missingPrior.status).toBe("rejected");
+    expect(missingPrior.outstanding).toContain("no bound plan commit is available for revision");
+
+    // Reject citations placed only outside ## Review Dispositions, and reject required plan headings placed only inside it.
+    const outsideCitations = validRevisedPlan("All feedback addressed.").replace(
+      "Proceed.",
+      `Proceed after ${reviewSha}, [ballot:claude#1], [ballot:claude#10].`
+    );
+    expect((await evaluateEvidence(baseReviseOrder(), sha("4"), mirror(outsideCitations))).status).toBe("rejected");
+    const conclusionInsideDispositions = validRevisedPlan(
+      `- Review ${reviewSha}\n- [ballot:claude#1]\n- [ballot:claude#10]\n### Conclusion\nHidden.`
+    ).replace("## Conclusion\nProceed.\n\n", "");
+    expect((await evaluateEvidence(baseReviseOrder(), sha("4"), mirror(conclusionInsideDispositions))).status).toBe("rejected");
   });
 });

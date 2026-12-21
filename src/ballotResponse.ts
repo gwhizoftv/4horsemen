@@ -31,7 +31,8 @@ import {
 } from "./protocol.js";
 import { isBallotStep, type WorkflowStepId } from "./steps.js";
 
-export const RESPONSE_MAX_BYTES = 65536;
+/** Fits a max-size rationale + 16 max-length requiredChanges even under 6-byte JSON escapes. */
+export const RESPONSE_MAX_BYTES = 131_072;
 
 export type BallotResponseValue =
   | PlanComparisonBallotResponse

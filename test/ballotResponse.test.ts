@@ -214,6 +214,17 @@ describe("ballotResponse", () => {
     if (read.status === "read") {
       expect(parseBallotResponse(read.bytes.toString("utf8"), "R3.plan-ballot", actionId, ["claude"]).ok).toBe(true);
     }
+
+    // Worst-case 6-byte JSON escapes (\u2014) for 16 × 1000-unit entries + 1000-unit rationale (~102 KiB).
+    const escapedUnit = "\\u2014".repeat(1000);
+    const escapedJson = `{"actionId":"${actionId}","choice":"claude","rationale":"${escapedUnit}","requiredChanges":[${Array.from({ length: 16 }, () => `"${escapedUnit}"`).join(",")}]}\n`;
+    expect(Buffer.byteLength(escapedJson, "utf8")).toBeGreaterThan(65_536);
+    writeFileSync(path, escapedJson, "utf8");
+    const escapedRead = readAgentResponse(path, paths.issueRoot);
+    expect(escapedRead.status).toBe("read");
+    if (escapedRead.status === "read") {
+      expect(parseBallotResponse(escapedRead.bytes.toString("utf8"), "R3.plan-ballot", actionId, ["claude"]).ok).toBe(true);
+    }
   });
 
   it("refuses to overwrite an archive with different bytes", () => {

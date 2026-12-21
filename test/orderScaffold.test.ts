@@ -284,13 +284,14 @@ describe("orderScaffold", () => {
     expect(revised).toContain("[ballot:codex#1]");
     expect(revised).toContain("[verification-1:claude#1]");
     expect(revised).toContain("Paths cited only in `## Review Dispositions` or `## Reuse and Scope` do not expand");
-    expect(revised).toContain(PRESERVATION_NOTE);
 
-    for (const stepId of ["R2.plan", "R3.review", "R5.compare"] as const) {
+    for (const stepId of ["R3.review", "R5.compare"] as const) {
       expect(renderArtifactScaffold({ ...base, stepId, round: null }), stepId).toContain(PRESERVATION_NOTE);
     }
     expect(BUILD_DISCIPLINE_NOTE).toContain(PRESERVATION_NOTE);
-    expect(STEP_DEFINITIONS["R3.plan-ballot"].task).toContain(PRESERVATION_NOTE);
+    for (const stepId of ["R2.plan", "R3.plan-ballot", "R3.plan-revise", "R4.implement", "R6.revise"] as const) {
+      expect(STEP_DEFINITIONS[stepId].task, stepId).toContain(PRESERVATION_NOTE);
+    }
   });
 
   it("limits build discipline to planning, implementation, and revision tasks", () => {

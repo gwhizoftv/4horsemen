@@ -616,6 +616,10 @@ export const planSelectionDerivedSchema = derivedDecisionBaseSchema
   .refine((record) => record.decisionId === `plan-selection:${record.inputSetHash}`, {
     path: ["decisionId"],
     message: "decision identity must match the plan-selection input hash"
+  })
+  .refine((record) => (record.approvedPlanSha === undefined) === (record.approvedPlanRound === undefined), {
+    path: ["approvedPlanRound"],
+    message: "approvedPlanSha and approvedPlanRound must be set together"
   });
 
 export const implementationSelectionDerivedSchema = derivedDecisionBaseSchema

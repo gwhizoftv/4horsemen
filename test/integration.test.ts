@@ -362,6 +362,24 @@ Implement the selected product files.
             (batch) => batch.kind === "plan-verify-ballot-batch" && batch.round === 2 && batch.status === "published"
           )
         ).toBe(true);
+        const planBatch = afterApprove.ballotBatches.find(
+          (batch) => batch.kind === "plan-ballot-batch" && batch.status === "published"
+        )!;
+        const verify1Batch = afterApprove.ballotBatches.find(
+          (batch) => batch.kind === "plan-verify-ballot-batch" && batch.round === 1 && batch.status === "published"
+        )!;
+        expect(JSON.parse((await mirror.readBlob(planBatch.commitSha, ".plans/issue-1/ballot-claude.json"))!)).toMatchObject({
+          artifact: "plan-ballot",
+          requiredChanges: ["Add src/plan-revised.txt to file map"]
+        });
+        expect(
+          JSON.parse((await mirror.readBlob(verify1Batch.commitSha, ".plans/issue-1/verify-ballot-claude-round-1.json"))!)
+        ).toMatchObject({
+          artifact: "plan-verify-ballot",
+          round: 1,
+          disposition: "revise",
+          requiredChanges: ["Include src/plan-revised.txt in Exact File Map"]
+        });
       }
       expect(currentOrder("claude").inputs).toEqual([
         { kind: "selected-plan", agent: "codex", commitSha: approvedPlanSha, path: ".plans/issue-1/plan.md" }
@@ -388,6 +406,9 @@ Implement the selected product files.
       const proposalSha = request("codex", "test/product.test.ts");
       await loop.runTick();
       expectStep("R4.amend-ballot");
+      expect(currentOrder("cursor").inputs).toContainEqual(
+        expect.objectContaining({ kind: "selected-plan", commitSha: approvedPlanSha })
+      );
       expect(currentOrder("claude").inputs.some((input) => input.commitSha === proposalSha)).toBe(true);
       expect(readCursorsState(paths).accepted.find((entry) => entry.agent === "claude" && entry.stepId === "R4.implement")?.productPin).toBe(claudePin);
       expect(readFileSync(wip, "utf8")).toBe("unfinished product\n");

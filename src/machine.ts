@@ -254,6 +254,18 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
   ) {
     return [{ type: "wait", reason: "canonical plan selection is missing or stale" }];
   }
+  if (current === "R3.plan-revise") {
+    const winner = cursors.derived.planSelection?.selectedAgents[0];
+    const reviseRound = roundForStep(current, cursors.issueCursor.round) ?? 1;
+    const hasPriorPlan =
+      winner !== undefined &&
+      (reviseRound > 1
+        ? hasAccepted(cursors, "R3.plan-revise", winner, reviseRound - 1)
+        : hasAccepted(cursors, "R2.plan", winner, null));
+    if (!hasPriorPlan) {
+      return [{ type: "wait", reason: "prior plan for revision is missing" }];
+    }
+  }
   if (current === "R3.plan-verify") {
     const winner = cursors.derived.planSelection?.selectedAgents[0];
     const verifyRound = roundForStep(current, cursors.issueCursor.round);
@@ -308,6 +320,7 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
       const pending = cursors.ballotBatches.some(
         (batch) =>
           batch.status === "pending" &&
+          sameRoster(batch.activeRoster, cursors.activeRoster) &&
           ((current === "R3.plan-ballot" && batch.kind === "plan-ballot-batch") ||
             (current === "R3.plan-verify" && batch.kind === "plan-verify-ballot-batch" && batch.round === round) ||
             (current === "R5.compare-ballot" && batch.kind === "comparison-ballot-batch") ||
