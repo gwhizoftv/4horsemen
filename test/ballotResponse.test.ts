@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   archiveAcceptedResponse,
@@ -50,7 +50,7 @@ describe("ballotResponse", () => {
     );
     expect(ok).toEqual({
       ok: true,
-      value: { actionId, choice: "claude", rationale: "Prefer the complete plan." }
+      value: { actionId, choice: "claude", rationale: "Prefer the complete plan.", requiredChanges: [] }
     });
     const ineligible = parseBallotResponse(
       JSON.stringify({ actionId, choice: "cursor", rationale: "nope" }),
@@ -78,6 +78,27 @@ describe("ballotResponse", () => {
         []
       ).ok
     ).toBe(false);
+  });
+
+  it("parses revised-plan judgments and never calls a full valid list oversized", () => {
+    const vote = { actionId, disposition: "revise" as const, rationale: "A test was dropped.", requiredChanges: ["Restore it."] };
+    expect(parseBallotResponse(JSON.stringify(vote), "R3.plan-verify", actionId, [])).toEqual({ ok: true, value: vote });
+    const empty = parseBallotResponse(JSON.stringify({ ...vote, requiredChanges: [] }), "R3.plan-verify", actionId, []);
+    expect(empty).toMatchObject({ ok: false, outstanding: [expect.stringContaining("at least one change")] });
+
+    const paths = fixture();
+    const path = agentResponsePath(paths, "codex", actionId);
+    mkdirSync(dirname(path), { recursive: true });
+    const long = "\u8a08".repeat(1000);
+    // Escaped JSON is the longest valid spelling of the same strings.
+    const escaped = JSON.stringify({ ...vote, rationale: long, requiredChanges: Array(16).fill(long) })
+      .replace(/\u8a08/g, "\\u8a08");
+    writeFileSync(path, escaped);
+    const read = readAgentResponse(path, paths.issueRoot);
+    expect(read.status).toBe("read");
+    if (read.status === "read") {
+      expect(parseBallotResponse(read.bytes.toString("utf8"), "R3.plan-verify", actionId, []).ok).toBe(true);
+    }
   });
 
   it("rejects action-id mismatch, envelope fields, and oversized payloads", () => {

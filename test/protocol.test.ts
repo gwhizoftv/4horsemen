@@ -9,6 +9,8 @@ import {
   parseJsonWithSchema,
   planBallotArtifactSchema,
   planComparisonBallotResponseSchema,
+  planVerifyBallotArtifactSchema,
+  planVerifyBallotResponseSchema,
   publishedArtifactSchema,
   revisionReadyArtifactSchema
 } from "../src/protocol.js";
@@ -144,6 +146,24 @@ describe("published protocol schemas", () => {
     ).toBe(true);
   });
 
+  it("bounds requiredChanges and ties it to the disposition", () => {
+    const choice = { actionId, choice: "claude", rationale: "Prefer this plan." };
+    const vote = { actionId, disposition: "revise", rationale: "Needs another pass." };
+    expect(planComparisonBallotResponseSchema.parse(choice).requiredChanges).toEqual([]);
+    for (const requiredChanges of [[" \n"], Array<string>(17).fill("x"), ["x".repeat(1001)]]) {
+      expect(planComparisonBallotResponseSchema.safeParse({ ...choice, requiredChanges }).success).toBe(false);
+    }
+    expect(planComparisonBallotResponseSchema.safeParse({ ...choice, requiredChanges: Array(16).fill("x".repeat(1000)) }).success).toBe(true);
+    for (const schema of [consensusBallotResponseSchema, planVerifyBallotResponseSchema]) {
+      expect(schema.safeParse({ ...vote, requiredChanges: ["Fix it."] }).success).toBe(true);
+      expect(schema.safeParse({ ...vote, disposition: "approve" }).success).toBe(true);
+      expect(schema.safeParse({ ...vote, disposition: "approve", requiredChanges: ["Fix it."] }).success).toBe(false);
+    }
+    // An in-flight product ballot written before the field existed stays valid.
+    expect(consensusBallotResponseSchema.safeParse(vote).success).toBe(true);
+    expect(planVerifyBallotResponseSchema.safeParse(vote).success).toBe(false);
+  });
+
   it("requires protocol v2 provenance on published ballot artifacts", () => {
     const plan = {
       protocolVersion: 2 as const,
@@ -159,7 +179,14 @@ describe("published protocol schemas", () => {
       reviews: [],
       choice: "claude"
     };
-    expect(planBallotArtifactSchema.parse(plan)).toEqual(plan);
+    // Ballots published before requiredChanges existed still parse.
+    expect(planBallotArtifactSchema.parse(plan)).toEqual({ ...plan, requiredChanges: [] });
+    const verify = { ...common, protocolVersion: 2 as const, inputSetHash: digest, actionId, responseSha256: digest,
+      rationale: "Not ready.", artifact: "plan-verify-ballot" as const, round: 2, revisedPlan: plan.plans[0],
+      disposition: "revise" as const, requiredChanges: ["Restore the dropped test."] };
+    expect(publishedArtifactSchema.parse(verify)).toEqual(verify);
+    expect(planVerifyBallotArtifactSchema.safeParse({ ...verify, requiredChanges: [] }).success).toBe(false);
+    expect(planVerifyBallotArtifactSchema.safeParse({ ...verify, disposition: "approve" }).success).toBe(false);
     expect(planBallotArtifactSchema.safeParse({ ...plan, protocolVersion: 1 }).success).toBe(false);
     expect(
       comparisonBallotArtifactSchema.safeParse({

@@ -10,10 +10,12 @@ import {
   consensusBallotArtifactSchema,
   gitShaSchema,
   planBallotArtifactSchema,
+  planVerifyBallotArtifactSchema,
   repositoryPathSchema,
   type ComparisonBallotArtifact,
   type ConsensusBallotArtifact,
-  type PlanBallotArtifact
+  type PlanBallotArtifact,
+  type PlanVerifyBallotArtifact
 } from "./protocol.js";
 import type { BoundInput, WorkflowStepId } from "./steps.js";
 
@@ -23,7 +25,12 @@ export const COORDINATOR_EVIDENCE_AUTHOR = {
   email: "coordination@local"
 } as const;
 
-export type BallotBatchKind = "plan-ballot-batch" | "comparison-ballot-batch" | "consensus-ballot-batch" | "amendment-ballot-batch";
+export type BallotBatchKind =
+  | "plan-ballot-batch"
+  | "plan-verify-ballot-batch"
+  | "comparison-ballot-batch"
+  | "consensus-ballot-batch"
+  | "amendment-ballot-batch";
 
 export type BallotBatchStatus = "pending" | "published" | "failed" | "invalidated";
 
@@ -61,6 +68,8 @@ export type BallotAcceptedSemantics = {
   rationale: string;
   choice?: string;
   disposition?: "approve" | "revise" | "escalate";
+  /** Absent for amendment ballots and for responses accepted before the field existed. */
+  requiredChanges?: readonly string[];
 };
 
 export type ArtifactCitation = {
@@ -172,6 +181,7 @@ export const canonicalBallotPath = (
   round: number | null
 ): string => {
   if (kind === "plan-ballot-batch") return `.plans/issue-${issue}/ballot-${agent}.json`;
+  if (kind === "plan-verify-ballot-batch") return `.plans/issue-${issue}/verify-ballot-${agent}-round-${round ?? 1}.json`;
   if (kind === "amendment-ballot-batch") return `.plans/issue-${issue}/amendment-ballot-${agent}-${round ?? 1}.json`;
   if (kind === "comparison-ballot-batch") return `.code-reviews/issue-${issue}/ballot-${agent}.json`;
   return `.code-reviews/issue-${issue}/consensus-ballot-${agent}-round-${round ?? 1}.json`;
@@ -179,6 +189,7 @@ export const canonicalBallotPath = (
 
 export const ballotBatchKindForStep = (stepId: WorkflowStepId): BallotBatchKind => {
   if (stepId === "R3.plan-ballot") return "plan-ballot-batch";
+  if (stepId === "R3.plan-verify") return "plan-verify-ballot-batch";
   if (stepId === "R5.compare-ballot") return "comparison-ballot-batch";
   if (stepId === "R6.ballot") return "consensus-ballot-batch";
   if (stepId === "R4.amend-ballot") return "amendment-ballot-batch";
@@ -190,7 +201,7 @@ export const evidenceCommitMessage = (
   issue: number,
   round: number | null
 ): string => {
-  const roundSuffix = kind === "consensus-ballot-batch" ? ` round ${round ?? 1}` : "";
+  const roundSuffix = kind === "consensus-ballot-batch" || kind === "plan-verify-ballot-batch" ? ` round ${round ?? 1}` : "";
   return `Coordinator: publish ${kind} evidence for issue ${issue}${roundSuffix}`;
 };
 
@@ -233,6 +244,7 @@ export const buildCanonicalPlanBallot = (input: {
   responseSha256: string;
   rationale: string;
   choice: string;
+  requiredChanges?: readonly string[];
   inputSetHash: string;
   plans: readonly ArtifactCitation[];
   reviews: readonly ArtifactCitation[];
@@ -249,7 +261,8 @@ export const buildCanonicalPlanBallot = (input: {
     artifact: "plan-ballot",
     plans: sortCitations(input.plans),
     reviews: sortCitations(input.reviews),
-    choice: input.choice
+    choice: input.choice,
+    requiredChanges: input.requiredChanges
   });
 
 export const buildCanonicalComparisonBallot = (input: {
@@ -260,6 +273,7 @@ export const buildCanonicalComparisonBallot = (input: {
   responseSha256: string;
   rationale: string;
   choice: string;
+  requiredChanges?: readonly string[];
   inputSetHash: string;
   implementations: readonly ArtifactCitation[];
 }): ComparisonBallotArtifact =>
@@ -274,7 +288,8 @@ export const buildCanonicalComparisonBallot = (input: {
     rationale: input.rationale,
     artifact: "comparison-ballot",
     implementations: sortCitations(input.implementations),
-    choice: input.choice
+    choice: input.choice,
+    requiredChanges: input.requiredChanges
   });
 
 export const buildCanonicalConsensusBallot = (input: {
@@ -285,6 +300,7 @@ export const buildCanonicalConsensusBallot = (input: {
   responseSha256: string;
   rationale: string;
   disposition: "approve" | "revise" | "escalate";
+  requiredChanges?: readonly string[];
   inputSetHash: string;
   round: number;
   revisionCommitSha: string;
@@ -301,7 +317,8 @@ export const buildCanonicalConsensusBallot = (input: {
     artifact: "consensus-ballot",
     round: input.round,
     revisionCommitSha: input.revisionCommitSha,
-    disposition: input.disposition
+    disposition: input.disposition,
+    requiredChanges: input.requiredChanges
   });
 
 /** Build the path → canonical-bytes map for one completed active-roster batch. */
@@ -328,7 +345,7 @@ export const buildBallotBatchFileMap = (input: {
 
   return ordered.map((response) => {
     const path = canonicalBallotPath(input.kind, input.issue, response.agent, input.round);
-    let artifact: PlanBallotArtifact | ComparisonBallotArtifact | ConsensusBallotArtifact | AmendmentBallotArtifact;
+    let artifact: PlanBallotArtifact | PlanVerifyBallotArtifact | ComparisonBallotArtifact | ConsensusBallotArtifact | AmendmentBallotArtifact;
     if (input.kind === "amendment-ballot-batch") {
       artifact = amendmentBallotArtifactSchema.parse({
         protocolVersion: 2,
@@ -340,6 +357,16 @@ export const buildBallotBatchFileMap = (input: {
         plans: citationsFromBoundInputs(input.boundInputs, "selected-plan"),
         priorApprovals: citationsFromBoundInputs(input.boundInputs, "amendment-approval"),
         disposition: response.disposition
+      });
+    } else if (input.kind === "plan-verify-ballot-batch") {
+      artifact = planVerifyBallotArtifactSchema.parse({
+        protocolVersion: 2,
+        issue: input.issue, issueSessionId: input.issueSessionId,
+        agent: response.agent, actionId: response.actionId, responseSha256: response.responseSha256,
+        rationale: response.rationale, inputSetHash: input.inputSetHash,
+        artifact: "plan-verify-ballot", round: input.round,
+        revisedPlan: citationsFromBoundInputs(input.boundInputs, "plan-revision")[0],
+        disposition: response.disposition, requiredChanges: response.requiredChanges
       });
     } else if (input.kind === "plan-ballot-batch") {
       if (response.choice === undefined) {
@@ -353,6 +380,7 @@ export const buildBallotBatchFileMap = (input: {
         responseSha256: response.responseSha256,
         rationale: response.rationale,
         choice: response.choice,
+        requiredChanges: response.requiredChanges,
         inputSetHash: input.inputSetHash,
         plans: citationsFromBoundInputs(input.boundInputs, "plan"),
         reviews: citationsFromBoundInputs(input.boundInputs, "review")
@@ -369,6 +397,7 @@ export const buildBallotBatchFileMap = (input: {
         responseSha256: response.responseSha256,
         rationale: response.rationale,
         choice: response.choice,
+        requiredChanges: response.requiredChanges,
         inputSetHash: input.inputSetHash,
         implementations: citationsFromBoundInputs(input.boundInputs, "implementation")
       });
@@ -388,6 +417,7 @@ export const buildBallotBatchFileMap = (input: {
         responseSha256: response.responseSha256,
         rationale: response.rationale,
         disposition: response.disposition,
+        requiredChanges: response.requiredChanges,
         inputSetHash: input.inputSetHash,
         round: input.round ?? 1,
         revisionCommitSha: revision.commitSha

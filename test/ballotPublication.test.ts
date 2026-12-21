@@ -42,6 +42,30 @@ describe("ballotPublication", () => {
     expect(JSON.parse(first.files[0]!.content)).toMatchObject({ artifact: "amendment-ballot", sequence: 1,
       request: { commitSha: sha("1") }, plans: [{ commitSha: sha("2") }], disposition: "approve" });
   });
+  it("publishes requiredChanges on every selection and revision ballot", () => {
+    const base = { issue: 1, issueSessionId: "issue-1", activeRoster: ["codex"] };
+    const plan = { kind: "plan", agent: "codex", commitSha: sha("1"), path: ".plans/issue-1/plan.md" };
+    const response = { agent: "codex", actionId, responseSha256: digest, rationale: "Needed.", requiredChanges: ["Add the test."] };
+    const publish = (input: Pick<Parameters<typeof prepareBallotBatch>[0], "kind" | "round" | "boundInputs">, vote: object) =>
+      prepareBallotBatch({ ...base, ...input, responses: [{ ...response, ...vote }] });
+    const verify = (round: number) => publish(
+      { kind: "plan-verify-ballot-batch", round, boundInputs: [{ ...plan, kind: "plan-revision" }] }, { disposition: "revise" });
+    const batches = [
+      publish({ kind: "plan-ballot-batch", round: null, boundInputs: [plan] }, { choice: "codex" }),
+      publish({ kind: "comparison-ballot-batch", round: null, boundInputs: [{ ...plan, kind: "implementation" }] }, { choice: "codex" }),
+      publish({ kind: "consensus-ballot-batch", round: 1, boundInputs: [{ ...plan, kind: "revision" }] }, { disposition: "revise" }),
+      verify(2)
+    ];
+    for (const batch of batches) {
+      expect(JSON.parse(batch.files[0]!.content), batch.kind).toMatchObject({ requiredChanges: ["Add the test."] });
+    }
+    expect(JSON.parse(batches[3]!.files[0]!.content)).toMatchObject({ artifact: "plan-verify-ballot", round: 2,
+      revisedPlan: { agent: "codex", commitSha: sha("1"), path: ".plans/issue-1/plan.md" }, disposition: "revise" });
+    expect(batches[3]!.paths).toEqual([".plans/issue-1/verify-ballot-codex-round-2.json"]);
+    expect(batches[3]!.message).toContain("round 2");
+    expect(batches[3]!.inputSetHash).not.toBe(verify(1).inputSetHash);
+  });
+
   it("derives a reserved evidence branch and rejects agent collisions", () => {
     expect(deriveEvidenceBranch("issue-{issue}/{agent}", 12)).toBe("issue-12/coordinator-evidence");
     expect(() =>

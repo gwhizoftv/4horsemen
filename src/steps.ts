@@ -14,6 +14,8 @@ export type EvidenceId =
   | "plan-published"
   | "review-published"
   | "plan-response-accepted"
+  | "plan-revision-published"
+  | "plan-verification-accepted"
   | "implementation-pinned"
   | "amendment-response-accepted"
   | "comparison-published"
@@ -28,6 +30,8 @@ export type WorkflowStepId =
   | "R2.plan"
   | "R3.review"
   | "R3.plan-ballot"
+  | "R3.plan-revise"
+  | "R3.plan-verify"
   | "R4.implement"
   | "R4.amend-ballot"
   | "R5.compare"
@@ -61,11 +65,19 @@ export const BRANCH_PREPARED_NOTE =
   "switch to it, or clear skip-worktree to make a checkout work. If the clone " +
   "looks wrong, report that instead of repairing it by hand.";
 
+/** Also binds plan reviews and judgments, which do not carry the full build note. */
+export const PRESERVATION_NOTE =
+  "Preserve existing working mechanisms (concurrency models, worker/queue topologies, lock hierarchies, " +
+  "scheduling order, and public lifecycles) unless an explicit requirement or a concrete baseline failure proves " +
+  "the existing mechanism cannot work; do not replace working architecture to defend against speculative edge cases " +
+  "not required by the issue.";
+
 export const BUILD_DISCIPLINE_NOTE =
   "\n\nKeep the work within the issue and make the smallest change that fully solves it. " +
   "Inspect and reuse existing functions, types, helpers, tests, and fixtures before creating new ones. " +
   "Justify every new file, abstraction, and dependency; avoid unrelated cleanup and speculative flexibility. " +
-  "Add the fewest focused tests needed, prefer extending an existing test file, and still run every required check.";
+  "Add the fewest focused tests needed, prefer extending an existing test file, and still run every required check. " +
+  PRESERVATION_NOTE;
 
 export type StepDefinition = {
   id: WorkflowStepId;
@@ -126,7 +138,31 @@ export const STEP_DEFINITIONS: Readonly<Record<WorkflowStepId, StepDefinition>> 
     participants: "all",
     submissionMode: "response",
     requiredPath: (issue, agent) => `.plans/issue-${issue}/ballot-${agent}.json`,
-    task: "Submit a plan ballot judgment as a private response with your choice and rationale. Do not commit or push."
+    task: "Submit a plan ballot judgment as a private response with your choice, rationale, and any concrete changes the " +
+      `selected plan must make before implementation. Do not commit or push.\n\n${PRESERVATION_NOTE}`
+  },
+  "R3.plan-revise": {
+    id: "R3.plan-revise",
+    gateId: "gate-3-selection",
+    evidenceId: "plan-revision-published",
+    participants: "reviser",
+    submissionMode: "git",
+    requiredPath: (issue) => `.plans/issue-${issue}/plan.md`,
+    task: "Your plan was selected. Revise it in place to resolve every required change in the bound ballots and every " +
+      "finding in the bound reviews that applies to it, then publish the revised plan. Implementers will receive only " +
+      `this revised plan, so the design, file lists, and tests must state each accepted change.${BUILD_DISCIPLINE_NOTE}`
+  },
+  "R3.plan-verify": {
+    id: "R3.plan-verify",
+    gateId: "gate-3-selection",
+    evidenceId: "plan-verification-accepted",
+    participants: "all",
+    submissionMode: "response",
+    requiredPath: (issue, agent, round) => `.plans/issue-${issue}/verify-ballot-${agent}-round-${round ?? 1}.json`,
+    task: "Judge whether the bound revised plan is ready to implement. Check each required change in the bound ballots and " +
+      "each finding in the bound reviews that applies to this plan: the plan must either incorporate it or reject it with " +
+      "a sound, specific reason. Choose revise if any was dropped, only claimed, or wrongly rejected, and list what must " +
+      `change. Submit only a private response; do not commit or push.\n\n${PRESERVATION_NOTE}`
   },
   "R4.implement": {
     id: "R4.implement",
@@ -162,7 +198,8 @@ export const STEP_DEFINITIONS: Readonly<Record<WorkflowStepId, StepDefinition>> 
     participants: "all",
     submissionMode: "response",
     requiredPath: (issue, agent) => `.code-reviews/issue-${issue}/ballot-${agent}.json`,
-    task: "Submit a comparison ballot judgment as a private response with your choice and rationale. Do not commit or push."
+    task: "Submit a comparison ballot judgment as a private response with your choice, rationale, and any concrete changes " +
+      "the selected implementation must make. Do not commit or push."
   },
   "R6.revise": {
     id: "R6.revise",
@@ -172,7 +209,8 @@ export const STEP_DEFINITIONS: Readonly<Record<WorkflowStepId, StepDefinition>> 
     submissionMode: "git",
     requiredPath: (issue, agent, round) =>
       `.signals/issue-${issue}/revision-ready-${agent}-round-${round ?? 1}.json`,
-    task: `Prepare the requested revision and publish a signal pinning the revised product commit.${BUILD_DISCIPLINE_NOTE}`
+    task: "Prepare the requested revision, address each requiredChanges entry in the bound ballots, and publish a signal " +
+      `pinning the revised product commit.${BUILD_DISCIPLINE_NOTE}`
   },
   "R6.ballot": {
     id: "R6.ballot",
@@ -182,7 +220,8 @@ export const STEP_DEFINITIONS: Readonly<Record<WorkflowStepId, StepDefinition>> 
     submissionMode: "response",
     requiredPath: (issue, agent, round) =>
       `.code-reviews/issue-${issue}/consensus-ballot-${agent}-round-${round ?? 1}.json`,
-    task: "Submit a consensus ballot judgment as a private response with your disposition and rationale. Do not commit or push."
+    task: "Submit a consensus ballot judgment as a private response with your disposition, rationale, and any concrete " +
+      "changes still required. Do not commit or push."
   },
   "R6.follow-up": {
     id: "R6.follow-up",
@@ -209,19 +248,25 @@ export const describeWorkflowStep = (stepId: WorkflowStepId | null, round: numbe
   return round === null ? stepId : `${stepId} (round ${round})`;
 };
 
-/** Amendment sequence numbers never consume product revision rounds. */
-export const roundForStep = (stepId: WorkflowStepId, round: number | null): number | null =>
-  stepId.startsWith("R6.") || stepId === "R4.amend-ballot" ? (round ?? 1) : null;
+/** Steps that repeat in numbered rounds of a revision loop. Accepts journal text as well as step ids. */
+export const isRevisionLoopStep = (stepId: string): boolean =>
+  stepId.startsWith("R6.") || stepId === "R3.plan-revise" || stepId === "R3.plan-verify";
 
-export type BallotStepId = "R3.plan-ballot" | "R5.compare-ballot" | "R6.ballot" | "R4.amend-ballot";
+/** Amendment sequence numbers never consume revision rounds. */
+export const roundForStep = (stepId: WorkflowStepId, round: number | null): number | null =>
+  isRevisionLoopStep(stepId) || stepId === "R4.amend-ballot" ? (round ?? 1) : null;
+
+export type BallotStepId = "R3.plan-ballot" | "R3.plan-verify" | "R5.compare-ballot" | "R6.ballot" | "R4.amend-ballot";
 export const isBallotStep = (stepId: WorkflowStepId): stepId is BallotStepId =>
-  ["R3.plan-ballot", "R5.compare-ballot", "R6.ballot", "R4.amend-ballot"].includes(stepId);
+  ["R3.plan-ballot", "R3.plan-verify", "R5.compare-ballot", "R6.ballot", "R4.amend-ballot"].includes(stepId);
 
 const consensusSteps: readonly WorkflowStepId[] = [
   "R1.join",
   "R2.plan",
   "R3.review",
   "R3.plan-ballot",
+  "R3.plan-revise",
+  "R3.plan-verify",
   "R4.implement",
   "R5.compare",
   "R5.compare-ballot",
@@ -236,6 +281,8 @@ const reviewedSteps: readonly WorkflowStepId[] = [
   "R2.plan",
   "R3.review",
   "R3.plan-ballot",
+  "R3.plan-revise",
+  "R3.plan-verify",
   "R4.implement",
   "R7.finalize"
 ];
@@ -365,6 +412,8 @@ export type InternalOrder = {
   materialized?: MaterializedInputs;
   activeRoster: readonly string[];
   eligibleChoices: readonly string[];
+  /** Ids of the ballot changes a revised plan must account for, in the form the agent must quote. */
+  requiredChangeIds?: readonly string[];
   /** Optional: orders built before coordinator verification render as local mode. */
   verificationMode?: "local" | "coordinator";
   candidateResults?: readonly CandidateResults[];
@@ -402,6 +451,7 @@ export type EvidenceObservation = {
   /** Present when the observation came from a private ballot response. */
   responseSha256?: string;
   rationale?: string;
+  requiredChanges?: readonly string[];
   amendmentRequest?: PlanAmendmentRequest;
   followUpRequest?: FollowUpIssueArtifact;
   followUp?: FollowUpEvidence;
@@ -431,6 +481,7 @@ export type MachineDecision =
       choice?: string;
       disposition?: "approve" | "revise" | "escalate";
       rationale: string;
+      requiredChanges?: readonly string[];
     }
   | { type: "publish-ballot-batch"; stepId: WorkflowStepId; round: number | null }
   | { type: "reissue-action"; agent: string; outstanding: readonly string[] }
@@ -444,7 +495,7 @@ export type MachineDecision =
   | {
       type: "owner-action-required";
       reason: string;
-      kind: "ballot-escalation" | "revision-limit";
+      kind: "ballot-escalation" | "revision-limit" | "plan-ballot-escalation" | "plan-revision-limit";
       round: number;
       allowedAnswers: readonly ("retry" | "revise" | "abandon")[];
     };

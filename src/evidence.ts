@@ -56,6 +56,8 @@ const markdownSection = (raw: string, alternatives: readonly string[]): boolean 
 
 const REUSE_SECTION_HEADINGS = ["Reuse and Scope", "Reuse", "Scope and Reuse"] as const;
 
+const DISPOSITION_SECTION_HEADINGS = ["Review Dispositions"] as const;
+
 const checkPlan = (raw: string): string[] => {
   // Legacy "Exact File Map" (and aliases) still satisfy both of the split list headings.
   const fileListAliases = [
@@ -121,19 +123,32 @@ export const expandFileMapBraces = (candidate: string): string[] => {
 };
 
 /**
- * Remove named Markdown sections while retaining every other line. A section
- * ends at the next sibling-or-parent ATX heading. A depth-1 section also ends
- * at the next heading because accepted plan sections may use depth 2 beneath it.
+ * Split named Markdown section bodies from every other line. A section ends at
+ * the next sibling-or-parent ATX heading. A depth-1 section also ends at the
+ * next heading because accepted plan sections may use depth 2 beneath it.
+ * Heading-like lines inside a fenced block are content, not structure.
  */
-const stripSections = (raw: string, headings: readonly string[]): string => {
+const splitSections = (raw: string, headings: readonly string[]): { kept: string; removed: string } => {
   const targets = new Set(headings.map((heading) => heading.toLowerCase()));
   const kept: string[] = [];
+  const removed: string[] = [];
   let skippedDepth: number | null = null;
+  let fence: string | null = null;
   for (const line of raw.split("\n")) {
-    const matched = /^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/.exec(line);
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const run = marker?.[1] ?? "";
+    const fenced = fence !== null;
+    if (fence === null) {
+      // A backtick fence cannot have a backtick in its info string; that is inline code.
+      if (run !== "" && !(run.startsWith("`") && marker![2]!.includes("`"))) fence = run;
+    } else if (run.startsWith(fence) && marker![2]!.trim() === "") fence = null;
+    const matched = fenced ? null : /^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/.exec(line);
     const depth = matched?.[1]?.length;
     if (skippedDepth !== null) {
-      if (depth === undefined || (skippedDepth > 1 && depth > skippedDepth)) continue;
+      if (depth === undefined || (skippedDepth > 1 && depth > skippedDepth)) {
+        removed.push(line);
+        continue;
+      }
       skippedDepth = null;
     }
     const title = matched?.[2]?.trim().toLowerCase();
@@ -143,12 +158,26 @@ const stripSections = (raw: string, headings: readonly string[]): string => {
     }
     kept.push(line);
   }
-  return kept.join("\n");
+  return { kept: kept.join("\n"), removed: removed.join("\n") };
+};
+
+/** Proves every bound item is accounted for; whether the answer is sound is for the verifying agents. */
+const dispositionErrors = (raw: string, order: InternalOrder): string[] => {
+  const body = splitSections(raw, DISPOSITION_SECTION_HEADINGS).removed;
+  if (body.trim() === "") return ["plan is missing a non-empty Review Dispositions section"];
+  return [
+    ...order.inputs
+      .filter((input) => input.kind === "review" && !body.includes(input.commitSha))
+      .map((input) => `Review Dispositions does not cite the review from ${input.agent} at ${input.commitSha}`),
+    ...(order.requiredChangeIds ?? [])
+      .filter((id) => !body.includes(id))
+      .map((id) => `Review Dispositions does not account for ${id}`)
+  ];
 };
 
 export const extractApprovedPaths = (raw: string): string[] => {
   const paths = new Set<string>();
-  for (const match of stripSections(raw, REUSE_SECTION_HEADINGS).matchAll(/`([^`\n]+)`/g)) {
+  for (const match of splitSections(raw, [...REUSE_SECTION_HEADINGS, ...DISPOSITION_SECTION_HEADINGS]).kept.matchAll(/`([^`\n]+)`/g)) {
     const candidate = match[1];
     if (candidate === undefined) continue;
     for (const expanded of expandFileMapBraces(candidate)) {
@@ -308,8 +337,17 @@ export const evaluateEvidence = async (
     }
   }
 
-  if (order.evidenceId === "plan-published") {
+  if (order.evidenceId === "plan-published" || order.evidenceId === "plan-revision-published") {
     const errors = checkPlan(blob);
+    if (order.evidenceId === "plan-revision-published") {
+      errors.push(...dispositionErrors(blob, order));
+      const prior = order.inputs.find((input) => input.kind === "selected-plan");
+      if (prior === undefined) errors.push("the selected plan is no longer bound; use the current action");
+      else if (prior.commitSha === submissionSha || !(await mirror.isAncestor(prior.commitSha, submissionSha))) {
+        errors.push(`the revised plan must be a new commit that descends from the bound plan ${prior.commitSha}`);
+      }
+      assertAuthority();
+    }
     const approvedPaths = extractApprovedPaths(blob);
     if (approvedPaths.length === 0) errors.push("plan file map does not name any repository paths in backticks");
     return errors.length === 0

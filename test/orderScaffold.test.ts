@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { artifactScaffoldValue, renderArtifactScaffold } from "../src/orderScaffold.js";
 import { computeInputSetHash } from "../src/evidence.js";
 import { followUpIssueArtifactSchema, planAmendmentRequestSchema } from "../src/protocol.js";
-import { BUILD_DISCIPLINE_NOTE, STEP_DEFINITIONS } from "../src/steps.js";
+import { BUILD_DISCIPLINE_NOTE, PRESERVATION_NOTE, STEP_DEFINITIONS } from "../src/steps.js";
 import { computeImplementationSelectionDerived, deriveBoundInputs } from "../src/runLoop.js";
 import { cursorsStateSchema, initialCursors, RUNTIME_FORMAT_VERSION, startStateSchema } from "../src/state.js";
 
@@ -216,7 +216,8 @@ describe("orderScaffold", () => {
     expect(plan).toEqual({
       actionId: "b2337d85-6617-4e9f-8ace-901453764aa4",
       choice: "<eligible-agent-id>",
-      rationale: "<one sentence>"
+      rationale: "<one sentence>",
+      requiredChanges: []
     });
     expect(plan).not.toHaveProperty("artifact");
     expect(plan).not.toHaveProperty("protocolVersion");
@@ -237,7 +238,8 @@ describe("orderScaffold", () => {
     expect(consensus).toEqual({
       actionId: "b2337d85-6617-4e9f-8ace-901453764aa4",
       disposition: "approve",
-      rationale: "<one sentence>"
+      rationale: "<one sentence>",
+      requiredChanges: []
     });
   });
 
@@ -246,7 +248,29 @@ describe("orderScaffold", () => {
       Object.values(STEP_DEFINITIONS)
         .filter((definition) => definition.task.includes(BUILD_DISCIPLINE_NOTE))
         .map((definition) => definition.id)
-    ).toEqual(["R2.plan", "R4.implement", "R6.revise"]);
+    ).toEqual(["R2.plan", "R3.plan-revise", "R4.implement", "R6.revise"]);
+  });
+
+  it("states the preservation rule wherever plans and code are written or judged", () => {
+    const base = { issue: 1, issueSessionId: "s", agent: "codex", baselineSha: "a".repeat(40), automationDigest: "b".repeat(64),
+      inputs: [], eligibleChoices: [], round: null, approvedPaths: [] };
+    for (const stepId of ["R2.plan", "R3.review", "R3.plan-ballot", "R3.plan-revise", "R3.plan-verify", "R4.implement",
+      "R5.compare", "R6.revise"] as const) {
+      expect(STEP_DEFINITIONS[stepId].task + renderArtifactScaffold({ ...base, stepId }), stepId).toContain(PRESERVATION_NOTE);
+    }
+  });
+
+  it("asks a revised plan to account for each listed change and explains requiredChanges on ballots", () => {
+    const base = { issue: 1, issueSessionId: "s", agent: "codex", baselineSha: "a".repeat(40), automationDigest: "b".repeat(64),
+      inputs: [], eligibleChoices: [], round: 1, approvedPaths: [] };
+    const revise = renderArtifactScaffold({ ...base, stepId: "R3.plan-revise", requiredChangeIds: ["[ballot:claude#1]", "[verification-1:codex#2]"] });
+    for (const text of ["## Exact File List to be changed or deleted", "## Conclusion", "## Review Dispositions", "incorporated",
+      "rejected/deferred", "  - [ballot:claude#1]\n", "  - [verification-1:codex#2]\n"]) expect(revise).toContain(text);
+    expect(renderArtifactScaffold({ ...base, stepId: "R2.plan" })).not.toContain("Review Dispositions");
+    for (const stepId of ["R3.plan-ballot", "R3.plan-verify", "R5.compare-ballot", "R6.ballot"] as const) {
+      expect(renderArtifactScaffold({ ...base, stepId }), stepId).toContain("List each concrete change you require");
+    }
+    expect(renderArtifactScaffold({ ...base, stepId: "R4.amend-ballot" })).not.toContain("requiredChanges");
   });
 });
 

@@ -665,6 +665,44 @@ previous round's published consensus ballot batch.
 When drops leave one active agent, future unresolved work degrades to the solo
 sequence. Completed historical gates and immutable product pins are retained.
 
+## Revising the selected plan
+
+In `reviewed` and `consensus` runs the selected plan is revised and approved
+before implementation. Solo runs have no plan ballots and skip this.
+
+1. `R3.plan-revise` orders only the selected plan's author. It binds the selected
+   plan, every published plan ballot, and every accepted review. The author
+   updates `.plans/issue-<n>/plan.md` and adds a `## Review Dispositions` section.
+2. The coordinator refuses the revision if that section omits a bound review's
+   commit SHA or a required-change id such as `[ballot:codex#1]`, or if the commit
+   does not descend from the bound plan. It checks that each item is accounted
+   for, not that the answer is right.
+3. `R3.plan-verify` asks every active agent to judge the answers. The private
+   responses are published together as one `plan-verify-ballot-batch`.
+4. Any `revise` starts the next round, which also binds the ballots of all earlier
+   rounds. Unanimous `approve` starts implementation.
+
+Ballots carry their conditions in `requiredChanges`, a list of strings that is
+kept in `cursors.json` and in the published ballots. It must be empty on
+`approve`, and must name a change when a revised plan gets `revise`. Amendment
+ballots do not have the field.
+
+The loop uses the same three-round limit as product revisions but never
+concludes by itself. An `escalate` vote asks the owner a
+`plan-ballot-escalation` question; a `revise` in round three asks a
+`plan-revision-limit` question. `retry` repeats the vote on the same revision,
+`revise` (below the limit) orders another one, and `abandon` ends the issue. Queue
+guidance before `retry` to tell the voters what you decided.
+
+Implementation, amendments, and product revisions take their plan SHA,
+`approvedPaths`, and `scopeHash` from the approved revision, never from the
+original plan or a rejected draft. Paths quoted only in Review Dispositions grant
+nothing. Dropping an agent while several remain reopens plan selection and
+discards the drafts and their votes. If only the author remains, a revision that
+was already unanimously approved and published stays in force; an unapproved
+draft is ignored and the original plan is used. Issues that were already past
+plan selection when the coordinator was upgraded keep their original plan.
+
 ## Additive file-map amendments
 
 Implementation and revision actions include an alternative

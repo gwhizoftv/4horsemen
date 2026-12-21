@@ -11,6 +11,8 @@ import {
   type BallotBatch
 } from "../src/state.js";
 
+import { stepsForProfile } from "../src/steps.js";
+
 const now = "2026-08-11T12:00:00.000Z";
 const roster = ["claude", "codex", "cursor", "antigravity"];
 
@@ -369,6 +371,52 @@ describe("pure workflow machine", () => {
     expect(decide({ start: reviewed, cursors })).toEqual([
       { type: "prepare-action", agent: "cursor", stepId: "R4.implement", round: null }
     ]);
+  });
+
+  it.each(["consensus", "reviewed"] as const)("loops the selected plan through revision and verification under %s", (profile) => {
+    const context = startStateSchema.parse({ ...start, profile });
+    const planSelection = {
+      kind: "plan-selection", algorithm: "plurality-active-roster-v1", inputSetHash: "d".repeat(64), activeRoster: roster,
+      inputs: [{ kind: "plan", agent: "cursor", submissionSha: "e".repeat(40), path: ".plans/issue-1/plan.md" }],
+      decisionId: `plan-selection:${"d".repeat(64)}`, supersedes: null, decidedAt: now, selectedAgents: ["cursor"]
+    };
+    const at = (stepId: "R3.plan-ballot" | "R3.plan-revise" | "R3.plan-verify", round: number | null, patch: object = {}) => {
+      const base = initialCursors(context, now);
+      return decide({ start: context, cursors: cursorsStateSchema.parse({ ...base,
+        issueCursor: { stepId, gateId: "gate-3-selection", round }, derived: { ...base.derived, planSelection }, ...patch }) });
+    };
+    const batch = (round: number, status: BallotBatch["status"] = "published") =>
+      ({ ...publishedBallotBatchFixture({ kind: "plan-verify-ballot-batch", activeRoster: roster, round }), status });
+    const voted = (round: number, votes: Record<string, "revise" | "escalate">, ballotBatches: BallotBatch[] = [batch(round)]) =>
+      at("R3.plan-verify", round, { ballotBatches, acceptedResponses: roster.map((agent) =>
+        acceptedResponseFixture({ stepId: "R3.plan-verify", agent, round, disposition: votes[agent] ?? "approve" })) });
+
+    // A selection persisted just before a crash still enters the loop.
+    expect(at("R3.plan-ballot", null, {
+      acceptedResponses: roster.map((agent) => acceptedResponseFixture({ stepId: "R3.plan-ballot", agent, choice: "cursor" })),
+      ballotBatches: [publishedBallotBatchFixture({ kind: "plan-ballot-batch", activeRoster: roster })]
+    })).toEqual([{ type: "advance-step", from: "R3.plan-ballot", to: "R3.plan-revise", round: 1 }]);
+    expect(at("R3.plan-revise", 2)).toEqual([{ type: "prepare-action", agent: "cursor", stepId: "R3.plan-revise", round: 2 }]);
+    expect(at("R3.plan-revise", 2, { accepted: [accepted("R3.plan-revise", "cursor", 2)] }))
+      .toEqual([{ type: "advance-step", from: "R3.plan-revise", to: "R3.plan-verify", round: 2 }]);
+    expect(at("R3.plan-verify", 1)).toEqual(roster.map((agent) =>
+      ({ type: "prepare-action", agent, stepId: "R3.plan-verify", round: 1 })));
+
+    // Another round's pending batch must not block publication of this one.
+    expect(voted(2, {}, [batch(1, "pending")])).toEqual([{ type: "publish-ballot-batch", stepId: "R3.plan-verify", round: 2 }]);
+    expect(voted(2, {}, [batch(2, "pending")])).toEqual([{ type: "wait", reason: "ballot evidence publication pending" }]);
+    expect(voted(1, { codex: "revise" })).toEqual([{ type: "advance-step", from: "R3.plan-verify", to: "R3.plan-revise", round: 2 }]);
+    expect(voted(3, {})).toEqual([{ type: "advance-step", from: "R3.plan-verify", to: "R4.implement", round: null }]);
+    expect(voted(2, { codex: "escalate", claude: "revise" })).toMatchObject([{ type: "owner-action-required",
+      kind: "plan-ballot-escalation", round: 2, allowedAnswers: ["retry", "revise", "abandon"] }]);
+    expect(voted(3, { codex: "revise" })).toMatchObject([{ type: "owner-action-required",
+      kind: "plan-revision-limit", round: 3, allowedAnswers: ["retry", "abandon"] }]);
+
+    // A missing selection fails closed; a sole survivor leaves the loop.
+    expect(at("R3.plan-verify", 1, { derived: initialCursors(context, now).derived })).toMatchObject([{ type: "wait" }]);
+    expect(at("R3.plan-verify", 2, { activeRoster: ["cursor"] }))
+      .toEqual([{ type: "advance-step", from: "R3.plan-verify", to: "R4.implement", round: null }]);
+    expect(stepsForProfile("solo").filter((step) => step.startsWith("R3."))).toEqual([]);
   });
 
   it("advances revise dispositions through round three and types escalations", () => {

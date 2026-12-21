@@ -12,6 +12,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { dirname } from "node:path";
+import type { z } from "zod";
 import { sha256 } from "./hash.js";
 import { assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
 import {
@@ -19,14 +20,28 @@ import {
   amendmentBallotResponseSchema,
   consensusBallotResponseSchema,
   planComparisonBallotResponseSchema,
+  planVerifyBallotResponseSchema,
   type ConsensusBallotResponse,
   type PlanComparisonBallotResponse
 } from "./protocol.js";
 import { isBallotStep, type WorkflowStepId } from "./steps.js";
 
-export const RESPONSE_MAX_BYTES = 8192;
+/**
+ * Bounds the read, not the vocabulary: a full requiredChanges list must fit even
+ * when every character is a six-byte JSON escape, so a valid ballot is never
+ * refused only for its size.
+ */
+export const RESPONSE_MAX_BYTES = 131_072;
 
-export type BallotResponseValue = PlanComparisonBallotResponse | ConsensusBallotResponse;
+/** Amendment ballots carry no requiredChanges, so the field stays optional across the union. */
+export type BallotResponseValue =
+  | PlanComparisonBallotResponse
+  | (Omit<ConsensusBallotResponse, "requiredChanges"> & { requiredChanges?: string[] });
+
+/** What an agent may write: `requiredChanges` is optional on every ballot. */
+export type BallotResponseInput =
+  | z.input<typeof planComparisonBallotResponseSchema>
+  | z.input<typeof consensusBallotResponseSchema>;
 
 export type ResponseReadResult =
   | { status: "missing" }
@@ -75,7 +90,8 @@ export const parseBallotResponse = (
   }
   const schema =
     stepId === "R4.amend-ballot" ? amendmentBallotResponseSchema :
-      stepId === "R6.ballot" ? consensusBallotResponseSchema : planComparisonBallotResponseSchema;
+      stepId === "R3.plan-verify" ? planVerifyBallotResponseSchema :
+        stepId === "R6.ballot" ? consensusBallotResponseSchema : planComparisonBallotResponseSchema;
   const parsed = schema.safeParse(value);
   if (!parsed.success) {
     return { ok: false, outstanding: [parsed.error.issues.map((issue) => issue.message).join("; ")] };
@@ -84,11 +100,8 @@ export const parseBallotResponse = (
   if (parsed.data.actionId !== expectedActionId) {
     outstanding.push(`response actionId must be ${expectedActionId}`);
   }
-  if (stepId !== "R6.ballot" && stepId !== "R4.amend-ballot") {
-    const choice = (parsed.data as PlanComparisonBallotResponse).choice;
-    if (!eligibleChoices.includes(choice)) {
-      outstanding.push(`choice ${choice} is not eligible`);
-    }
+  if ("choice" in parsed.data && !eligibleChoices.includes(parsed.data.choice)) {
+    outstanding.push(`choice ${parsed.data.choice} is not eligible`);
   }
   if (outstanding.length > 0) return { ok: false, outstanding };
   return { ok: true, value: parsed.data };
@@ -131,7 +144,7 @@ export const clearAgentResponse = (path: string): void => {
   if (existsSync(path)) unlinkSync(path);
 };
 
-export const writeAgentResponse = (path: string, root: string, value: BallotResponseValue): void => {
+export const writeAgentResponse = (path: string, root: string, value: BallotResponseInput): void => {
   assertNoSymlink(root, dirname(path));
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = containedPath(dirname(path), `.${randomUUID()}.tmp`);

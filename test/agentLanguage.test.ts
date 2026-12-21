@@ -70,6 +70,13 @@ const fixture = () => {
   return paths;
 };
 
+const ballotActionId = "10000000-0000-4000-8000-000000000001";
+const planBallots = [
+  { stepId: "R3.plan-ballot", kind: "plan-ballot-batch", round: null, path: (agent: string) => `.plans/issue-1/ballot-${agent}.json` },
+  { stepId: "R3.plan-verify", kind: "plan-verify-ballot-batch", round: 1,
+    path: (agent: string) => `.plans/issue-1/verify-ballot-${agent}-round-1.json` }
+] as const;
+
 /** Accepted submissions for every step that later steps bind as inputs. */
 const seedAcceptedSubmissions = (paths: ReturnType<typeof fixture>) => {
   const now = "2026-08-21T00:00:00.000Z";
@@ -117,6 +124,15 @@ const seedAcceptedSubmissions = (paths: ReturnType<typeof fixture>) => {
       submissionSha: "6".repeat(40),
       choice: "codex",
       path: `.code-reviews/issue-1/ballot-${agent}.json`,
+      acceptedAt: now
+    })),
+    ...[1, 2].map((round) => ({
+      stepId: "R3.plan-revise" as const,
+      agent: "claude",
+      round,
+      submissionSha: "a".repeat(40),
+      path: ".plans/issue-1/plan.md",
+      approvedPaths: ["src/steps.ts"],
       acceptedAt: now
     })),
     {
@@ -185,13 +201,26 @@ const seedAcceptedSubmissions = (paths: ReturnType<typeof fixture>) => {
         consensus: null
       },
       accepted,
+      // Bind real plan and round-1 verification ballots so both plan-revision actions render every input kind.
+      acceptedResponses: planBallots.flatMap(({ stepId, round, path }) => current.activeRoster.map((agent) => ({
+        stepId, agent, round, actionId: ballotActionId, responseSha256: "c".repeat(64), rationale: "Needed.",
+        ...(stepId === "R3.plan-ballot" ? { choice: "claude" } : { disposition: "revise" }),
+        requiredChanges: ["Add the missing test."], path: path(agent), acceptedAt: now
+      }))),
+      ballotBatches: planBallots.map(({ kind, round, path }, index) => ({
+        batchId: `20000000-0000-4000-8000-00000000000${index}`, kind, round, inputSetHash: "d".repeat(64),
+        activeRoster: current.activeRoster,
+        responses: current.activeRoster.map((agent) => ({ agent, actionId: ballotActionId, responseSha256: "c".repeat(64) })),
+        paths: current.activeRoster.map(path), branch: "issue-1/coordinator-evidence", parentSha: "e".repeat(40),
+        commitSha: "f".repeat(40), status: "published", attempts: 1, error: null, supersedes: null, createdAt: now, updatedAt: now
+      })),
       updatedAt: now
     })
   );
 };
 
 const everyStep = Object.keys(STEP_DEFINITIONS) as WorkflowStepId[];
-const roundOf = (stepId: WorkflowStepId): number | null => (stepId === "R6.follow-up" ? 3 : stepId.startsWith("R6.") ? 1 : null);
+const roundOf = (stepId: WorkflowStepId): number | null => (stepId === "R6.follow-up" ? 3 : stepId.startsWith("R3.plan-") && stepId !== "R3.plan-ballot" ? 2 : stepId.startsWith("R6.") ? 1 : null);
 
 const sampleChangeScope = [
   { agent: "claude", commitSha: "1".repeat(40), paths: ["src/steps.ts"], truncated: false }
@@ -254,6 +283,10 @@ describe("agent-facing language", () => {
     expect(rendered.get("R3.plan-ballot")).not.toContain('"artifact": "plan-ballot"');
     expect(rendered.get("R3.plan-ballot")).toContain("1".repeat(40));
     expect(rendered.get("R3.plan-ballot")).toContain("submissionMode: response");
+    expect(rendered.get("R3.plan-revise")).toContain("[verification-1:codex#1]");
+    for (const stepId of ["R3.plan-revise", "R3.plan-verify"] as const) {
+      for (const kind of ["plan-ballot", "review", "plan-verify-ballot"]) expect(rendered.get(stepId), stepId).toContain(`- ${kind} from codex`);
+    }
     for (const [stepId, body] of rendered) {
       expect(findAgentLanguageViolations(body), stepId).toEqual([]);
     }
@@ -327,14 +360,14 @@ describe("agent-facing language", () => {
   });
 
   it("covers every workflow step and every evidence id", () => {
-    expect(everyStep).toHaveLength(12);
+    expect(everyStep).toHaveLength(14);
     const subjects = new Set<string>();
     for (const stepId of everyStep) {
       const subject = agentFacingSubject(STEP_DEFINITIONS[stepId].evidenceId);
       expect(subject, stepId).toBeTruthy();
       subjects.add(subject);
     }
-    expect(subjects.size).toBe(12);
+    expect(subjects.size).toBe(14);
     for (const subject of agentFacingSubjects()) {
       expect(findAgentLanguageViolations(subject), subject).toEqual([]);
     }

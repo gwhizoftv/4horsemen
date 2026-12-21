@@ -1949,22 +1949,24 @@ describe("CLI", () => {
             selectedAgents: ["codex"]
           }
         },
-        accepted: current.activeRoster.map((agent, index) => ({
+        accepted: [...current.activeRoster.map((agent, index) => ({
           stepId: "R2.plan" as const,
           agent,
           round: null,
           submissionSha: String(index + 1).repeat(40),
           path: `.plans/issue-1/plan-${agent}.md`,
           acceptedAt: now
-        })),
-        acceptedResponses: current.activeRoster.map((agent) =>
+        })), { stepId: "R3.plan-revise" as const, agent: "codex", round: 1, submissionSha: "8".repeat(40),
+          path: ".plans/issue-1/plan-codex.md", acceptedAt: now }],
+        acceptedResponses: current.activeRoster.flatMap((agent) => [
           acceptedResponseFixture({
             stepId: "R3.plan-ballot",
             agent,
             choice: agent === "claude" ? "claude" : "codex",
             acceptedAt: now
-          })
-        ),
+          }),
+          acceptedResponseFixture({ stepId: "R3.plan-verify", agent, round: 1, disposition: "approve", acceptedAt: now })
+        ]),
         ballotBatches: [priorBatch],
         evidence: { branch: "issue-1/coordinator-evidence", tip: "9".repeat(40) },
         updatedAt: now
@@ -2001,6 +2003,9 @@ describe("CLI", () => {
     expect(after.activeRoster).toEqual(["codex", "claude"]);
     expect(after.issueCursor.stepId).toBe("R3.plan-ballot");
     expect(after.derived.planSelection).toBeNull();
+    // A new selection starts from original plans; the old roster's drafts and votes are gone.
+    expect(after.accepted.map((entry) => entry.stepId)).not.toContain("R3.plan-revise");
+    expect(after.acceptedResponses.map((entry) => entry.stepId)).not.toContain("R3.plan-verify");
     if (amendment) {
       expect(after.pendingAmendment).toBeNull();
       expect(after.amendments?.at(-1)?.outcome).toBe("cancelled");

@@ -178,7 +178,7 @@ describe("four-agent coordinator canary", () => {
 
       const respond = (
         agent: string,
-        body: { choice: string; rationale: string } | { disposition: "approve" | "revise" | "escalate"; rationale: string }
+        body: ({ choice: string } | { disposition: "approve" | "revise" | "escalate" }) & { rationale: string; requiredChanges?: string[] }
       ): void => {
         const order = currentOrder(agent);
         expect(order.submissionMode).toBe("response");
@@ -268,12 +268,60 @@ Implement the selected product files.
       for (const agent of activeAfterDrop) {
         respond(agent, {
           choice: "codex",
-          rationale: "The plans are mechanically complete."
+          rationale: "The plans are mechanically complete.",
+          ...(agent === "claude" ? { requiredChanges: ["Map the regression file."] } : {})
         });
       }
       await loop.runTick();
 
+      // The selected plan cannot be implemented until every active agent accepts its revision.
+      expectStep("R3.plan-revise");
+      expect(readCursorsState(paths).agents.claude?.actionId).toBeNull();
+      const originalPlanSha = currentOrder("codex").inputs.find((input) => input.kind === "selected-plan")!.commitSha;
+      const submitPlan = (extraPath: string): string => {
+        const order = currentOrder("codex");
+        const answered = [...order.inputs.filter((input) => input.kind === "review").map((input) => input.commitSha), ...order.requiredChangeIds!];
+        return submit("codex", plan.replace("- `src/revision.txt`\n", `- \`src/revision.txt\`\n${extraPath}`) +
+          `\n## Review Dispositions\n${answered.map((id) => `- ${id}: incorporated in the file map, not in \`src/rejected.txt\`.`).join("\n")}\n`);
+      };
+      const rejectedPlanSha = submitPlan("");
+      await loop.runTick();
+      expectStep("R3.plan-verify");
+      for (const agent of activeAfterDrop) {
+        expect(currentOrder(agent).inputs.find((input) => input.kind === "plan-revision")?.commitSha).toBe(rejectedPlanSha);
+        respond(agent, agent === "claude"
+          ? { disposition: "revise", rationale: "The change was claimed but not made.", requiredChanges: ["Actually list src/regression.txt."] }
+          : { disposition: "approve", rationale: "Ready." });
+      }
+      await loop.runTick();
+      loop = new CoordinatorRunLoop(paths, dependencies); // the loop resumes from durable state
+      await loop.runTick();
+      expect(readCursorsState(paths).issueCursor).toMatchObject({ stepId: "R3.plan-revise", round: 2 });
+      expect(currentOrder("codex").requiredChangeIds).toEqual(["[ballot:claude#1]", "[verification-1:claude#1]"]);
+      const planAction = readFileSync(agentRuntimePaths(paths, "codex").action, "utf8");
+      const planPacket = JSON.parse(readFileSync(JSON.parse(planAction.match(/^Manifest: (".*")$/m)![1]) as string, "utf8")) as {
+        entries: { kind: string; agent: string; localPath: string }[]; omitted: string[] };
+      expect(planPacket.omitted).toEqual([]);
+      for (const [kind, change] of [["plan-ballot", "Map the regression file."], ["plan-verify-ballot", "Actually list src/regression.txt."]]) {
+        const entry = planPacket.entries.find((candidate) => candidate.kind === kind && candidate.agent === "claude")!;
+        expect(JSON.parse(readFileSync(entry.localPath, "utf8"))).toMatchObject({ requiredChanges: [change] });
+      }
+      expect(readCursorsState(paths).acceptedResponses.find((response) =>
+        response.stepId === "R3.plan-ballot" && response.agent === "claude")?.requiredChanges).toEqual(["Map the regression file."]);
+      const approvedPlanSha = submitPlan("- `src/regression.txt`\n");
+      await loop.runTick();
+      expectStep("R3.plan-verify");
+      for (const agent of activeAfterDrop) respond(agent, { disposition: "approve", rationale: "Ready." });
+      await loop.runTick();
+
       expectStep("R4.implement");
+      expect(new Set([originalPlanSha, rejectedPlanSha, approvedPlanSha]).size).toBe(3);
+      for (const agent of activeAfterDrop) {
+        const order = currentOrder(agent);
+        expect(order.inputs.map((input) => input.commitSha)).toEqual([approvedPlanSha]);
+        expect(order.approvedPaths).toContain("src/regression.txt");
+        expect(order.approvedPaths).not.toContain("src/rejected.txt");
+      }
       expect(currentOrder("codex").task).toContain("smallest change that fully solves it");
       {
         const afterBallot = readCursorsState(paths);

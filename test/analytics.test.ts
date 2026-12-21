@@ -356,6 +356,17 @@ describe("analytics aggregation", () => {
     expect(report.waits).toEqual([{ agent: "codex", count: 2, medianMs: 10_000, maxMs: 10_000 }]);
   });
 
+  it("retains rounds on repeated plan revision phases", () => {
+    const steps = [["R1.join", null], ["R3.plan-revise", 1], ["R3.plan-verify", 1], ["R3.plan-revise", 2], ["R3.plan-verify", 2], ["R4.implement", null]] as const;
+    const journal = steps.map(([to, round], index) => journalEventSchema.parse({
+      formatVersion: 4, sequence: index, at: `2026-08-21T00:00:0${index}.000Z`,
+      ...(index === 0 ? { type: "started", details: {} }
+        : { type: "gate-advanced", details: { from: steps[index - 1]![0], to, round } })
+    }));
+    const report = buildAnalytics({ start, journal, now: "2026-08-21T00:00:09.000Z" });
+    expect(report.phases.map((phase) => [phase.name, phase.round])).toEqual(steps.map((step) => [...step]));
+  });
+
   it("retains entry rounds on repeated R6 phases and labels usage rows", () => {
     const actionId = "55555555-5555-4555-8555-555555555555";
     const raw = [

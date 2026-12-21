@@ -1,5 +1,6 @@
 import { computeInputSetHash, revisionProductInputs } from "./evidence.js";
-import type { BoundInput, WorkflowStepId } from "./steps.js";
+import { RATIONALE_MAX_NON_WHITESPACE_UTF16, REQUIRED_CHANGES_MAX_ENTRIES } from "./protocol.js";
+import { PRESERVATION_NOTE, isBallotStep, type BoundInput, type WorkflowStepId } from "./steps.js";
 
 export type ArtifactScaffoldContext = {
   stepId: WorkflowStepId;
@@ -16,6 +17,7 @@ export type ArtifactScaffoldContext = {
   scopeHash?: string;
   followUp?: { repository: string; parentUrl: string; key: string };
   revisionLimit?: boolean;
+  requiredChangeIds?: readonly string[];
 };
 
 const PLACEHOLDER_SHA = "<40-lowercase-hex-commit-sha>";
@@ -46,10 +48,12 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
         automationDigest: ctx.automationDigest
       };
     case "R3.plan-ballot":
+    case "R5.compare-ballot":
       return {
         actionId: ctx.actionId ?? "<action-uuid>",
         choice: "<eligible-agent-id>",
-        rationale: "<one sentence>"
+        rationale: "<one sentence>",
+        requiredChanges: []
       };
     case "R4.implement":
       return {
@@ -58,12 +62,6 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
         implementationCommitSha: PLACEHOLDER_SHA,
         ...(ctx.scopeHash === undefined ? {} : { scopeHash: ctx.scopeHash }),
         approvedPaths: ctx.approvedPaths.length > 0 ? [...ctx.approvedPaths] : ["<path-from-selected-plan>"]
-      };
-    case "R5.compare-ballot":
-      return {
-        actionId: ctx.actionId ?? "<action-uuid>",
-        choice: "<eligible-agent-id>",
-        rationale: "<one sentence>"
       };
     case "R6.revise":
       return {
@@ -75,11 +73,18 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
         basedOn: revisionProductInputs(ctx.inputs).map((input) => input.commitSha)
       };
     case "R4.amend-ballot":
-    case "R6.ballot":
       return {
         actionId: ctx.actionId ?? "<action-uuid>",
         disposition: "approve",
         rationale: "<one sentence>"
+      };
+    case "R3.plan-verify":
+    case "R6.ballot":
+      return {
+        actionId: ctx.actionId ?? "<action-uuid>",
+        disposition: "approve",
+        rationale: "<one sentence>",
+        requiredChanges: []
       };
     case "R6.follow-up":
       return {
@@ -103,9 +108,32 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
   }
 };
 
+const dispositionScaffold = (ids: readonly string[]): string =>
+  "\n## Review Dispositions\n" +
+  "Account for every bound review and every required change. Mark each entry either " +
+  "`incorporated` (name the section of this plan that now states it) or " +
+  "`rejected/deferred` (give the concrete reason, and a test or boundary where one applies). " +
+  "A change that conflicts with another, or that targets a different plan, may be rejected with that reason.\n" +
+  "- Cite each bound review by its full commit SHA, and answer each of its findings about this plan.\n" +
+  (ids.length === 0
+    ? "- The bound ballots list no required changes.\n"
+    : "- Quote each of these ids exactly. The number is the entry's position in that agent's requiredChanges list; " +
+      `a "verification-N" id refers to that agent's ballot on revised plan N:\n${ids.map((id) => `  - ${id}`).join("\n")}\n`) +
+  "Paths cited only in this section do not expand what the implementation may change; list every intended path in a file-list section above.\n";
+
+const requiredChangesNote = (stepId: WorkflowStepId): string => {
+  if (!isBallotStep(stepId) || stepId === "R4.amend-ballot") return "";
+  return "\n\nList each concrete change you require as its own string in requiredChanges, and leave it as [] when there are none. " +
+    `Use at most ${REQUIRED_CHANGES_MAX_ENTRIES} entries of at most ${RATIONALE_MAX_NON_WHITESPACE_UTF16} non-whitespace characters each. ` +
+    (stepId === "R3.plan-verify" ? "It must be empty on approve and must name at least one change on revise."
+      : stepId === "R6.ballot" ? "It must be empty on approve; on revise, name each change there."
+        : "Do not leave a condition of your vote only in the rationale.");
+};
+
 const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
   switch (ctx.stepId) {
     case "R2.plan":
+    case "R3.plan-revise":
       return (
         "\n\nRequired markdown headings for this action (also in AGENTS.md; the list here is authoritative " +
         "for this action and may change). Each heading needs a non-empty body " +
@@ -127,7 +155,8 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
         "(or Alternatives)\n\n" +
         "## Risks and Mitigations\n" +
         "(or Risks)\n\n" +
-        "## Conclusion\n"
+        "## Conclusion\n" +
+        (ctx.stepId === "R3.plan-revise" ? dispositionScaffold(ctx.requiredChangeIds ?? []) : "")
       );
     case "R3.review":
       return (
@@ -140,7 +169,8 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
         "Plan-review findings must state, in order: the plan claim or section; the rule that must hold; " +
         "a concrete failure if the plan is followed as written; then optionally the smallest correction. " +
         "The rule and the failure are the deliverable. Also evaluate whether the plan stays within the issue, " +
-        "reuses existing code and test support, justifies every new file, and proposes only focused tests.\n"
+        "reuses existing code and test support, justifies every new file, and proposes only focused tests.\n\n" +
+        `${PRESERVATION_NOTE}\n`
       );
     case "R5.compare":
       return (
@@ -154,7 +184,8 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
         "the rule that must hold; a concrete failure that follows from breaking it; then optionally " +
         "the smallest illustrative test — or a fix sketch if a test cannot express it. Prefer a test over a fix. " +
         "Also compare whether each implementation stays within the issue, reuses existing code and tests, " +
-        "avoids unnecessary files or refactors, and adds only focused coverage.\n"
+        "avoids unnecessary files or refactors, and adds only focused coverage.\n\n" +
+        `${PRESERVATION_NOTE}\n`
       );
     default:
       return "";
@@ -167,10 +198,8 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
   const value = artifactScaffoldValue(ctx);
   if (value === null) return "";
   const json = JSON.stringify(value, null, 2);
-  const isResponse =
-    ctx.stepId === "R3.plan-ballot" || ctx.stepId === "R5.compare-ballot" || ctx.stepId === "R6.ballot" || ctx.stepId === "R4.amend-ballot";
-  const preamble = isResponse
-    ? `\n\nWrite this JSON to the response path (replace any \`<...>\` placeholders):\n\n`
+  const preamble = isBallotStep(ctx.stepId)
+    ? `${requiredChangesNote(ctx.stepId)}\n\nWrite this JSON to the response path (replace any \`<...>\` placeholders):\n\n`
     : `\n\nWrite this JSON to the required path (replace any \`<...>\` placeholders; keep bound citations and digests exact):\n\n`;
   const request = ctx.scopeHash !== undefined && (ctx.stepId === "R4.implement" || ctx.stepId === "R6.revise")
     ? "\n\nIf the selected plan overlooked a necessary file, do not claim readiness or change the approved map yourself. " +

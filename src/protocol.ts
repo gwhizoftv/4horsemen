@@ -88,6 +88,27 @@ const rationaleSchema = z
     `rationale non-whitespace content must be at most ${RATIONALE_MAX_NON_WHITESPACE_UTF16} UTF-16 code units`
   );
 
+export const REQUIRED_CHANGES_MAX_ENTRIES = 16;
+
+/** Concrete changes a voter requires. Defaulted so ballots written before the field existed still parse. */
+const requiredChangesSchema = z
+  .array(
+    z.string().refine((value) => {
+      const length = rationaleNonWhitespaceUtf16Length(value);
+      return length > 0 && length <= RATIONALE_MAX_NON_WHITESPACE_UTF16;
+    }, `each requiredChanges entry must have 1 to ${RATIONALE_MAX_NON_WHITESPACE_UTF16} non-whitespace UTF-16 code units`)
+  )
+  .max(REQUIRED_CHANGES_MAX_ENTRIES, `requiredChanges must have at most ${REQUIRED_CHANGES_MAX_ENTRIES} entries`)
+  .default([]);
+
+type DispositionBallot = { disposition: "approve" | "revise" | "escalate"; requiredChanges: readonly string[] };
+const approvesWithoutChanges = (ballot: DispositionBallot): boolean =>
+  ballot.disposition !== "approve" || ballot.requiredChanges.length === 0;
+const APPROVE_WITHOUT_CHANGES = "requiredChanges must be empty when disposition is approve";
+const revisesWithChanges = (ballot: DispositionBallot): boolean =>
+  ballot.disposition !== "revise" || ballot.requiredChanges.length > 0;
+const REVISE_WITH_CHANGES = "requiredChanges must name at least one change when disposition is revise";
+
 const commonArtifactFields = {
   protocolVersion: z.literal(1),
   issue: issueSchema,
@@ -120,7 +141,8 @@ export const planComparisonBallotResponseSchema = z
   .object({
     actionId: actionIdSchema,
     choice: agentIdSchema,
-    rationale: rationaleSchema
+    rationale: rationaleSchema,
+    requiredChanges: requiredChangesSchema
   })
   .strict();
 
@@ -129,9 +151,17 @@ export const consensusBallotResponseSchema = z
   .object({
     actionId: actionIdSchema,
     disposition: z.enum(["approve", "revise", "escalate"]),
-    rationale: rationaleSchema
+    rationale: rationaleSchema,
+    requiredChanges: requiredChangesSchema
   })
-  .strict();
+  .strict()
+  .refine(approvesWithoutChanges, APPROVE_WITHOUT_CHANGES);
+
+/**
+ * Private agent response for revised-plan ballots. Only this ballot insists on
+ * entries for `revise`: product consensus ballots predate the field.
+ */
+export const planVerifyBallotResponseSchema = consensusBallotResponseSchema.refine(revisesWithChanges, REVISE_WITH_CHANGES);
 
 /** One plain path segment: letters, digits, and the punctuation Git trees commonly use. */
 export const BASE_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.@+-]+$/;
@@ -212,7 +242,8 @@ export const planBallotArtifactSchema = z
     artifact: z.literal("plan-ballot"),
     plans: z.array(artifactCitationSchema).min(1),
     reviews: z.array(artifactCitationSchema),
-    choice: agentIdSchema
+    choice: agentIdSchema,
+    requiredChanges: requiredChangesSchema
   })
   .strict();
 
@@ -234,7 +265,8 @@ export const comparisonBallotArtifactSchema = z
     ...commonPublishedBallotFields,
     artifact: z.literal("comparison-ballot"),
     implementations: z.array(artifactCitationSchema).min(1),
-    choice: agentIdSchema
+    choice: agentIdSchema,
+    requiredChanges: requiredChangesSchema
   })
   .strict();
 
@@ -258,9 +290,25 @@ export const consensusBallotArtifactSchema = z
     artifact: z.literal("consensus-ballot"),
     round: z.number().int().min(1),
     revisionCommitSha: gitShaSchema,
-    disposition: z.enum(["approve", "revise", "escalate"])
+    disposition: z.enum(["approve", "revise", "escalate"]),
+    requiredChanges: requiredChangesSchema
   })
-  .strict();
+  .strict()
+  .refine(approvesWithoutChanges, APPROVE_WITHOUT_CHANGES);
+
+/** Coordinator-published canonical ballot on one revised plan (protocol version 2). */
+export const planVerifyBallotArtifactSchema = z
+  .object({
+    ...commonPublishedBallotFields,
+    artifact: z.literal("plan-verify-ballot"),
+    round: z.number().int().min(1),
+    revisedPlan: artifactCitationSchema,
+    disposition: z.enum(["approve", "revise", "escalate"]),
+    requiredChanges: requiredChangesSchema
+  })
+  .strict()
+  .refine(approvesWithoutChanges, APPROVE_WITHOUT_CHANGES)
+  .refine(revisesWithChanges, REVISE_WITH_CHANGES);
 
 /** Agent-published proof of filing after the final ballot batch is public. */
 export const followUpIssueArtifactSchema = z.object({
@@ -302,6 +350,7 @@ export const finalizationArtifactSchema = z
 export const publishedArtifactSchema = z.discriminatedUnion("artifact", [
   participationReadyArtifactSchema,
   planBallotArtifactSchema,
+  planVerifyBallotArtifactSchema,
   implementationReadyArtifactSchema,
   comparisonBallotArtifactSchema,
   revisionReadyArtifactSchema,
@@ -316,6 +365,7 @@ export type ParticipationReadyArtifact = z.infer<typeof participationReadyArtifa
 export type PlanComparisonBallotResponse = z.infer<typeof planComparisonBallotResponseSchema>;
 export type ConsensusBallotResponse = z.infer<typeof consensusBallotResponseSchema>;
 export type PlanBallotArtifact = z.infer<typeof planBallotArtifactSchema>;
+export type PlanVerifyBallotArtifact = z.infer<typeof planVerifyBallotArtifactSchema>;
 export type ImplementationReadyArtifact = z.infer<typeof implementationReadyArtifactSchema>;
 export type ComparisonBallotArtifact = z.infer<typeof comparisonBallotArtifactSchema>;
 export type RevisionReadyArtifact = z.infer<typeof revisionReadyArtifactSchema>;

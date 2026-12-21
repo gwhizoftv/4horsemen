@@ -113,6 +113,16 @@ fixtures the implementation will reuse, and justify every new file. A path
 cited only in that section does not expand what the implementation may change;
 also list every path intended for change in a file-list section.
 
+A **revised plan** replaces the selected author's plan at the same path. Besides
+the plan headings above it must include a non-empty `## Review Dispositions`
+section. That section cites every bound review by commit SHA, quotes every
+required-change id listed in the action, and marks each entry `incorporated`
+(naming where the plan now states it) or `rejected/deferred` (with a concrete
+reason, and a test or boundary where one applies). Implementers receive only the
+revised plan, so state each accepted change in its design, file lists, and tests.
+A path cited only in Review Dispositions does not expand what the implementation
+may change.
+
 A **plan review** (`.plans/issue-<n>/review.md`) must include:
 
 ```markdown
@@ -159,6 +169,13 @@ or
 No subtitle on that same line (e.g. `# Comparison — issue 12` fails). Cite every
 bound implementation pin SHA from the current `action.md`.
 
+A **plan, revised-plan, comparison, or consensus ballot** lists each concrete
+change it requires as its own string in `requiredChanges`, or `[]` when there are
+none. An `approve` must leave it empty, and a `revise` on a revised plan must name
+at least one change. Do not leave a condition only in `rationale`. When judging a
+revised plan, check every bound required change and review finding; choose
+`revise` if one was dropped, only claimed, or rejected without a sound reason.
+
 ## Implementation discipline
 
 Keep the work within the issue and make the smallest change that fully solves
@@ -167,6 +184,12 @@ before creating new ones. Justify every new file, abstraction, and dependency;
 avoid unrelated cleanup and speculative flexibility. Add the fewest focused
 tests needed, prefer extending an existing test file, and still run every
 required check.
+
+Preserve existing working mechanisms (concurrency models, worker/queue
+topologies, lock hierarchies, scheduling order, and public lifecycles) unless an
+explicit requirement or a concrete baseline failure proves the existing
+mechanism cannot work; do not replace working architecture to defend against
+speculative edge cases not required by the issue.
 
 ## Necessary files missing from the approved plan
 

@@ -653,6 +653,45 @@ Implement it.
     expect(result.outstanding).toContain("product pin must differ from the coordination signal commit");
   });
 
+  describe("revised plans", () => {
+    const heading = ["Reuse and Scope", "Tests", "Alternatives Rejected", "Risks and Mitigations", "Conclusion"];
+    const plan = (dispositions: string) => `# Plan\n\n## Exact File Map\n- \`src/product.ts\`\n\n` +
+      heading.map((name) => `## ${name}\nBody.\n`).join("\n") + `\n${dispositions}`;
+    const action = order({ stepId: "R3.plan-revise", evidenceId: "plan-revision-published", round: 1,
+      requiredChangeIds: ["[ballot:claude#1]", "[ballot:claude#10]"],
+      inputs: [
+        { kind: "selected-plan", agent: "codex", commitSha: sha("1"), path: ".plans/issue-1/plan.md" },
+        { kind: "review", agent: "claude", commitSha: sha("2"), path: ".plans/issue-1/review.md" }
+      ] });
+    const complete = `## Review Dispositions\n- ${sha("2")}: incorporated in Tests.\n` +
+      "- [ballot:claude#1] rejected/deferred: do not touch `src/scheduler.ts`.\n" +
+      "```markdown\n## Prior claim\nedit `src/queue.ts`\n```\n- [ballot:claude#10] incorporated in Tests.\n";
+
+    it("accepts full accounting without approving paths quoted in it", async () => {
+      expect(await evaluateEvidence(action, sha("c"), mirror(plan(complete)))).toMatchObject({
+        status: "satisfied", approvedPaths: ["src/product.ts"] });
+    });
+
+    it.each([
+      ["a missing section", "", "missing a non-empty Review Dispositions"],
+      ["an empty section", "## Review Dispositions\n\n", "missing a non-empty Review Dispositions"],
+      ["an uncited review", complete.replace(sha("2"), "a review"), `does not cite the review from claude at ${sha("2")}`],
+      ["an id satisfied only by a longer one", complete.replace("[ballot:claude#1]", "It is"), "does not account for [ballot:claude#1]"]
+    ])("rejects %s", async (_label, dispositions, message) => {
+      const result = await evaluateEvidence(action, sha("c"), mirror(plan(dispositions)));
+      expect(result.status).toBe("rejected");
+      expect(result.outstanding.join("\n")).toContain(message);
+    });
+
+    it("rejects the bound plan itself and a draft that does not descend from it", async () => {
+      const stale = mirror(plan(complete), { isAncestor: async (base) => base !== sha("1") });
+      for (const [submission, source] of [[sha("1"), mirror(plan(complete))], [sha("c"), stale]] as const) {
+        const result = await evaluateEvidence(action, submission, source);
+        expect(result.outstanding).toEqual([expect.stringContaining("must be a new commit that descends from the bound plan")]);
+      }
+    });
+  });
+
   it.each([
     ["R1.join", "join-published"],
     ["R2.plan", "plan-published"],
