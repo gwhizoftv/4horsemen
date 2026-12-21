@@ -29,6 +29,25 @@ const digest = "a".repeat(64);
 const sha = (ch: string): string => ch.repeat(40);
 
 describe("ballotPublication", () => {
+  it.each(["plan-ballot-batch", "comparison-ballot-batch", "consensus-ballot-batch", "plan-verify-ballot-batch"] as const)(
+    "publishes structured requirements on %s", (kind) => {
+      const requiredChanges = ["Keep the existing scheduler."];
+      const inputKind = kind === "plan-ballot-batch" ? "plan" : kind === "comparison-ballot-batch" ? "implementation" :
+        kind === "consensus-ballot-batch" ? "revision" : "plan-revision";
+      const pin = { agent: "codex", path: ".plans/issue-1/plan.md", commitSha: sha("b") };
+      const batch = prepareBallotBatch({ kind, issue: 1, issueSessionId: "issue-1", activeRoster: ["codex"],
+        round: inputKind.endsWith("revision") ? 2 : null, boundInputs: [{ kind: inputKind, ...pin }],
+        responses: [{ agent: "codex", actionId, responseSha256: digest, rationale: "Preserve order.", requiredChanges,
+          ...(inputKind.endsWith("revision") ? { disposition: "revise" as const } : { choice: "codex" }) }] });
+      const artifact = JSON.parse(batch.files[0]!.content);
+      expect(artifact.requiredChanges).toEqual(requiredChanges);
+      if (kind === "plan-verify-ballot-batch") {
+        expect(artifact).toMatchObject({ revisedPlan: pin, round: 2, artifact: "plan-verify-ballot" });
+        expect(batch.paths).toEqual([".plans/issue-1/verify-ballot-codex-round-2.json"]);
+        expect(batch.message).toContain("round 2");
+      }
+    });
+
   it("publishes proposal-specific amendment citations and distinguishes a second proposal", () => {
     const input = { kind: "amendment-ballot-batch" as const, issue: 1, issueSessionId: "issue-1",
       round: 1, activeRoster: ["codex"], boundInputs: [

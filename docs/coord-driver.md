@@ -649,6 +649,30 @@ COORD_AGENT=codex coord next --issue 42 --coord-runtime /path/to/runtime
 - `consensus`: every active agent joins, plans, reviews, implements, compares,
   and ballots; one reviser prepares up to three rounds.
 
+In reviewed and consensus runs, the selected author revises the plan before
+implementation, even when ballots request no changes. The author and all
+verifiers receive the active reviews, published plan ballots, and previous
+verification ballots as bound files. The author starts from the selected plan
+or its preceding revision and accounts for each review and change ID in
+`## Review Dispositions`. Verifiers check the updated plan, including the
+file map and tests, against that feedback. Solo runs skip this loop.
+
+Plan, comparison, verification and consensus ballots carry `requiredChanges`
+(up to 16 nonblank strings, each at most 1,000 non-whitespace UTF-16 units).
+The private response is limited to 65,536 bytes. Approvals require an empty
+list. A plan verification vote of `revise` requires at least one change.
+Published verification ballots live at
+`.plans/issue-N/verify-ballot-AGENT-round-R.json` on the evidence branch.
+
+Only unanimous published approval opens implementation. A revision request
+returns to the author. Escalation or a revision request in round three stops
+for the owner, who can retry verification, request another revision while
+rounds remain, or abandon. A roster change that reopens selection discards
+drafts and votes. A lone remaining author keeps an already approved plan.
+Implementation binds the approved revision, and its map governs amendments
+and product revisions. Solo and older runs already past selection without a
+revision use their original plan.
+
 Plan and implementation choices are tallied from the exact accepted active
 ballot set after the coordinator publishes that gate's evidence batch. Agents
 submit private responses; the coordinator archives them, builds one

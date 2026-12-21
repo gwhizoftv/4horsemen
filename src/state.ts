@@ -16,6 +16,7 @@ import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
 import {
   actionIdSchema,
+  requiredChangesSchema,
   checkCommandSchema,
   checkProposalSchema,
   artifactCitationSchema,
@@ -60,6 +61,8 @@ const stepIdSchema = z.enum([
   "R2.plan",
   "R3.review",
   "R3.plan-ballot",
+  "R3.plan-revise",
+  "R3.plan-verify",
   "R4.implement",
   "R4.amend-ballot",
   "R5.compare",
@@ -83,6 +86,8 @@ const evidenceIdSchema = z.enum([
   "plan-published",
   "review-published",
   "plan-response-accepted",
+  "plan-revision-published",
+  "plan-verification-accepted",
   "implementation-pinned",
   "amendment-response-accepted",
   "comparison-published",
@@ -92,7 +97,7 @@ const evidenceIdSchema = z.enum([
   "follow-up-published",
   "finalization-verified"
 ]);
-const ballotStepIdSchema = z.enum(["R3.plan-ballot", "R5.compare-ballot", "R6.ballot", "R4.amend-ballot"]);
+const ballotStepIdSchema = z.enum(["R3.plan-ballot", "R3.plan-verify", "R5.compare-ballot", "R6.ballot", "R4.amend-ballot"]);
 const timestampSchema = z.string().datetime({ offset: true });
 
 export { checkCommandSchema, checkCacheSchema } from "./protocol.js";
@@ -693,6 +698,7 @@ export const acceptedSubmissionSchema = z
 export const acceptedResponseSchema = z
   .object({
     stepId: ballotStepIdSchema,
+    requiredChanges: requiredChangesSchema.optional(),
     agent: agentIdSchema,
     actionId: actionIdSchema,
     round: z.number().int().min(1).nullable(),
@@ -708,7 +714,7 @@ export const acceptedResponseSchema = z
 export const ballotBatchSchema = z
   .object({
     batchId: z.string().uuid(),
-    kind: z.enum(["plan-ballot-batch", "comparison-ballot-batch", "consensus-ballot-batch", "amendment-ballot-batch"]),
+    kind: z.enum(["plan-ballot-batch", "plan-verify-ballot-batch", "comparison-ballot-batch", "consensus-ballot-batch", "amendment-ballot-batch"]),
     round: z.number().int().min(1).nullable(),
     inputSetHash: digestSchema,
     activeRoster: z.array(agentIdSchema),

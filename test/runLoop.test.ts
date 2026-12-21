@@ -1845,9 +1845,81 @@ describe("effectful run loop", () => {
     appendJournal(paths, { type: "decision-derived", details: derivedDecisionJournalDetails(record!) }, now);
 
     const after = await new CoordinatorRunLoop(paths, { tmux: null, now: () => now }).runTick();
-    expect(after.issueCursor.stepId).toBe("R4.implement");
+    expect(after.issueCursor).toMatchObject({ stepId: "R3.plan-revise", round: 1 });
     expect(after.derived.planSelection?.decidedAt).toBe(now);
     expect(readJournal(paths).filter((event) => event.type === "decision-derived")).toHaveLength(1);
+  });
+
+  it.each(["rejected", "published", "advanced"])("binds only a published approved revision after dropping to its author (%s)", async (stage) => {
+    const approved = stage !== "rejected";
+    const { paths } = fixture();
+    const start = readStartState(paths);
+    const current = readCursorsState(paths);
+    const { activeRoster, updatedAt: now } = current;
+    const plan = { agent: "codex", path: ".plans/issue-1/plan.md", acceptedAt: now };
+    const original = { ...plan, stepId: "R2.plan" as const, round: null, submissionSha: "1".repeat(40), approvedPaths: ["old.ts"] };
+    const draft = { ...plan, stepId: "R3.plan-revise" as const, round: 1, submissionSha: "2".repeat(40), approvedPaths: ["draft.ts"] };
+    const final = { ...draft, round: 2, submissionSha: "3".repeat(40), approvedPaths: ["new.ts"] };
+    const state = cursorsStateSchema.parse({
+      ...current,
+      issueCursor: stage === "advanced" ? { stepId: "R4.implement", gateId: "gate-4-implementations", round: null }
+        : { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 2 },
+      accepted: [original, { ...original, agent: "claude" }, draft, final],
+      acceptedResponses: activeRoster.flatMap((agent) => [
+        acceptedResponseFixture({ stepId: "R3.plan-ballot", agent, choice: "codex" }),
+        acceptedResponseFixture({ stepId: "R3.plan-verify", agent, round: 1, disposition: "revise" }),
+        acceptedResponseFixture({ stepId: "R3.plan-verify", agent, round: 2,
+          disposition: approved || agent === "codex" ? "approve" : "revise" })
+      ]),
+      ballotBatches: [publishedBallotBatchFixture({ kind: "plan-ballot-batch", activeRoster }),
+        ...[1, 2].map((round) => publishedBallotBatchFixture({ kind: "plan-verify-ballot-batch", activeRoster, round }))]
+    });
+    state.derived.planSelection = computePlanSelectionDerived(state, now);
+    expect(state.derived.planSelection?.selectedAgents).toEqual(["codex"]);
+    writeCursorsState(paths, state);
+    const bound = (step: "R4.implement" | "R6.revise") =>
+      buildOrder(paths, start, state, "codex", step, step === "R6.revise" ? 1 : null, actionIdFor("codex"));
+    if (approved) {
+      expect(bound("R4.implement").approvedPaths).toEqual(["new.ts"]);
+      expect(bound("R6.revise").scopeHash).toBe(bound("R4.implement").scopeHash);
+      const legacy = { ...state, accepted: [original] };
+      const prior = buildOrder(paths, start, legacy, "codex", "R4.implement", null, actionIdFor("codex"));
+      expect(prior.scopeHash).not.toBe(bound("R4.implement").scopeHash);
+      expect(prior.inputs[0]?.commitSha).toBe(original.submissionSha);
+      for (const step of ["R4.implement", "R6.revise"] as const) {
+        expect(await resolveApprovedPaths({ readBlob: async (sha) => {
+          expect(sha).toBe(final.submissionSha);
+          return "`new.ts`";
+        } }, state, step)).toEqual(["new.ts"]);
+      }
+      expect(deriveBoundInputs(start, { ...state, ballotBatches: [] }, "R4.implement", null)).toEqual([]);
+    } else {
+      expect(bound("R4.implement").inputs).toEqual([]);
+    }
+    const dropped = dropOwnerAgent(paths, "claude");
+    expect(dropped.issueCursor.stepId).toBe("R4.implement");
+    expect(deriveBoundInputs(start, dropped, "R4.implement", null)).toEqual([{
+      kind: "selected-plan", agent: "codex", path: plan.path, commitSha: approved ? final.submissionSha : original.submissionSha
+    }]);
+  });
+
+  it.each(["retry", "revise"] as const)("routes owner %s back into plan verification", (answer) => {
+    const { paths } = fixture();
+    const round = answer === "retry" ? 3 : 2;
+    const questionId = actionIdFor("codex");
+    mutateCursorsState(paths, (current) => ({ ...current,
+      issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round },
+      acceptedResponses: [1, round].map((r) => acceptedResponseFixture({
+        stepId: "R3.plan-verify", round: r, agent: "codex", disposition: "escalate"
+      })),
+      ownerQuestion: { id: questionId, kind: "ballot-escalation", round,
+        allowedAnswers: round === 3 ? ["retry", "abandon"] : ["retry", "revise", "abandon"], createdAt: current.updatedAt }
+    }));
+    applyOwnerAnswer(paths, questionId, answer);
+    const after = readCursorsState(paths);
+    expect(after.issueCursor).toEqual({ gateId: "gate-3-selection", round: 3,
+      stepId: answer === "retry" ? "R3.plan-verify" : "R3.plan-revise" });
+    expect(after.acceptedResponses.map((vote) => vote.round)).toEqual(answer === "retry" ? [1] : [1, 2]);
   });
 
   it("re-extracts brace-expanded plan paths when binding implement actions", async () => {
@@ -3067,6 +3139,7 @@ describe("effectful run loop", () => {
     const order = buildOrder(paths, start, seeded, "claude", "R6.ballot", 1, actionId);
     writeAction(paths.coordRoot, agentRuntimePaths(paths, "claude").action, order);
     const response: ConsensusBallotResponse = {
+      requiredChanges: [],
       actionId,
       disposition: "approve",
       rationale: "The revision is ready."

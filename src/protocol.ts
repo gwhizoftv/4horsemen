@@ -88,6 +88,21 @@ const rationaleSchema = z
     `rationale non-whitespace content must be at most ${RATIONALE_MAX_NON_WHITESPACE_UTF16} UTF-16 code units`
   );
 
+export const requiredChangesSchema = z.array(z.string().trim().pipe(rationaleSchema)).max(16);
+
+const dispositionFields = {
+  disposition: z.enum(["approve", "revise", "escalate"]),
+  requiredChanges: requiredChangesSchema.default([])
+};
+
+type Disposition = { disposition: string; requiredChanges: string[] };
+const validApproval = (vote: Disposition): boolean =>
+  vote.disposition !== "approve" || vote.requiredChanges.length === 0;
+const validPlanRevision = (vote: Disposition): boolean =>
+  vote.disposition !== "revise" || vote.requiredChanges.length > 0;
+const approvalError = "An approval must have no required changes.";
+const revisionError = "A plan revision request must specify required changes.";
+
 const commonArtifactFields = {
   protocolVersion: z.literal(1),
   issue: issueSchema,
@@ -120,6 +135,7 @@ export const planComparisonBallotResponseSchema = z
   .object({
     actionId: actionIdSchema,
     choice: agentIdSchema,
+    requiredChanges: requiredChangesSchema.default([]),
     rationale: rationaleSchema
   })
   .strict();
@@ -128,10 +144,13 @@ export const planComparisonBallotResponseSchema = z
 export const consensusBallotResponseSchema = z
   .object({
     actionId: actionIdSchema,
-    disposition: z.enum(["approve", "revise", "escalate"]),
+    ...dispositionFields,
     rationale: rationaleSchema
   })
-  .strict();
+  .strict()
+  .refine(validApproval, approvalError);
+
+export const planVerifyBallotResponseSchema = consensusBallotResponseSchema.refine(validPlanRevision, revisionError);
 
 /** One plain path segment: letters, digits, and the punctuation Git trees commonly use. */
 export const BASE_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.@+-]+$/;
@@ -210,6 +229,7 @@ export const planBallotArtifactSchema = z
   .object({
     ...commonPublishedBallotFields,
     artifact: z.literal("plan-ballot"),
+    requiredChanges: requiredChangesSchema.default([]),
     plans: z.array(artifactCitationSchema).min(1),
     reviews: z.array(artifactCitationSchema),
     choice: agentIdSchema
@@ -233,6 +253,7 @@ export const comparisonBallotArtifactSchema = z
   .object({
     ...commonPublishedBallotFields,
     artifact: z.literal("comparison-ballot"),
+    requiredChanges: requiredChangesSchema.default([]),
     implementations: z.array(artifactCitationSchema).min(1),
     choice: agentIdSchema
   })
@@ -258,9 +279,20 @@ export const consensusBallotArtifactSchema = z
     artifact: z.literal("consensus-ballot"),
     round: z.number().int().min(1),
     revisionCommitSha: gitShaSchema,
-    disposition: z.enum(["approve", "revise", "escalate"])
+    ...dispositionFields
   })
-  .strict();
+  .strict()
+  .refine(validApproval, approvalError);
+
+export const planVerifyBallotArtifactSchema = z.object({
+  ...commonPublishedBallotFields,
+  artifact: z.literal("plan-verify-ballot"),
+  round: z.number().int().positive(),
+  revisedPlan: artifactCitationSchema,
+  ...dispositionFields
+}).strict().refine(validApproval, approvalError).refine(validPlanRevision, revisionError);
+
+export type PlanVerifyBallotArtifact = z.infer<typeof planVerifyBallotArtifactSchema>;
 
 /** Agent-published proof of filing after the final ballot batch is public. */
 export const followUpIssueArtifactSchema = z.object({
@@ -302,6 +334,7 @@ export const finalizationArtifactSchema = z
 export const publishedArtifactSchema = z.discriminatedUnion("artifact", [
   participationReadyArtifactSchema,
   planBallotArtifactSchema,
+  planVerifyBallotArtifactSchema,
   implementationReadyArtifactSchema,
   comparisonBallotArtifactSchema,
   revisionReadyArtifactSchema,

@@ -27,7 +27,8 @@ The artwork is an overview; the default **consensus** profile works as follows:
 1. **Start with an issue.** `coord N` snapshots the issue's title and body from
    the product's GitHub origin and launches the configured agents.
 2. **Plan independently.** Each agent proposes a plan, reviews its peers'
-   plans, and votes on the design to implement.
+   plans, and votes on the design to implement. The winning author revises the
+   plan against the feedback until every active agent approves it or the owner must intervene.
 3. **Implement and compare.** Every active agent implements the selected plan
    in its own clone. Peers review the implementations and ballot on a choice.
 4. **Revise toward agreement.** One selected reviser addresses the feedback;

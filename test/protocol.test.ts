@@ -9,6 +9,7 @@ import {
   parseJsonWithSchema,
   planBallotArtifactSchema,
   planComparisonBallotResponseSchema,
+  planVerifyBallotResponseSchema,
   publishedArtifactSchema,
   revisionReadyArtifactSchema
 } from "../src/protocol.js";
@@ -144,6 +145,21 @@ describe("published protocol schemas", () => {
     ).toBe(true);
   });
 
+  it("bounds each change and requires actionable plan objections without breaking older ballots", () => {
+    const vote = { actionId, rationale: "Fix scope.", disposition: "revise" };
+    const plan = { actionId, choice: "codex", rationale: vote.rationale };
+    expect(consensusBallotResponseSchema.parse(vote).requiredChanges).toEqual([]);
+    expect(planVerifyBallotResponseSchema.safeParse(vote).success).toBe(false);
+    expect(planComparisonBallotResponseSchema.parse({ ...plan, requiredChanges: ["  fix  "] }).requiredChanges).toEqual(["fix"]);
+    for (const requiredChanges of [[" "], ["x".repeat(1001)], Array(17).fill("fix")]) {
+      expect(planComparisonBallotResponseSchema.safeParse({ ...plan, requiredChanges }).success).toBe(false);
+    }
+    for (const schema of [consensusBallotResponseSchema, planVerifyBallotResponseSchema]) {
+      expect(schema.safeParse({ ...vote, requiredChanges: ["fix"] }).success).toBe(true);
+      expect(schema.safeParse({ ...vote, disposition: "approve", requiredChanges: ["fix"] }).success).toBe(false);
+    }
+  });
+
   it("requires protocol v2 provenance on published ballot artifacts", () => {
     const plan = {
       protocolVersion: 2 as const,
@@ -159,7 +175,7 @@ describe("published protocol schemas", () => {
       reviews: [],
       choice: "claude"
     };
-    expect(planBallotArtifactSchema.parse(plan)).toEqual(plan);
+    expect(planBallotArtifactSchema.parse(plan)).toEqual({ ...plan, requiredChanges: [] });
     expect(planBallotArtifactSchema.safeParse({ ...plan, protocolVersion: 1 }).success).toBe(false);
     expect(
       comparisonBallotArtifactSchema.safeParse({

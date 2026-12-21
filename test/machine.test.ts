@@ -164,6 +164,58 @@ const implementationDerived = {
 };
 
 describe("pure workflow machine", () => {
+  it.each(["reviewed", "consensus"] as const)("requires a published unanimous plan verification under %s", (profile) => {
+    const initial = initialCursors({ ...start, profile }, now);
+    const cursors = cursorsStateSchema.parse({
+      ...initial,
+      issueCursor: { stepId: "R3.plan-ballot", round: null, gateId: "gate-3-selection" },
+      derived: { ...initial.derived, planSelection: {
+        kind: "plan-selection", algorithm: "plurality-active-roster-v1", inputSetHash: responseDigest("plan"),
+        decisionId: `plan-selection:${responseDigest("plan")}`, activeRoster: roster, selectedAgents: ["codex"],
+        inputs: [{ kind: "plan", agent: "codex", submissionSha: gitSha("plan"), path: ".plans/issue-1/plan.md" }],
+        decidedAt: now, supersedes: null
+      } },
+      accepted: [accepted("R2.plan", "codex")],
+      acceptedResponses: roster.map((agent) => acceptedResponseFixture({ stepId: "R3.plan-ballot", agent, choice: "codex" })),
+      ballotBatches: [publishedBallotBatchFixture({ kind: "plan-ballot-batch", activeRoster: roster })]
+    });
+    const run = () => decide({ start: { ...start, profile }, cursors });
+    expect(run()).toMatchObject([{ type: "advance-step", to: "R3.plan-revise", round: 1 }]);
+    cursors.issueCursor = { stepId: "R3.plan-revise", round: 1, gateId: "gate-3-selection" };
+    expect(run()).toEqual([{ type: "prepare-action", stepId: "R3.plan-revise", agent: "codex", round: 1 }]);
+    cursors.accepted.push(accepted("R3.plan-revise", "codex", 1));
+    expect(run()).toMatchObject([{ type: "advance-step", to: "R3.plan-verify", round: 1 }]);
+    cursors.issueCursor.stepId = "R3.plan-verify";
+    expect(run().map((decision) => decision.type === "prepare-action" && decision.agent)).toEqual(roster);
+    const verify = (round: number) => publishedBallotBatchFixture({ kind: "plan-verify-ballot-batch", activeRoster: roster, round });
+    const votes = roster.map((agent) => acceptedResponseFixture({ stepId: "R3.plan-verify", agent, round: 1, disposition: "approve" }));
+    cursors.acceptedResponses.push(...votes);
+    cursors.ballotBatches.push({ ...verify(2), status: "pending" });
+    expect(run()).toEqual([{ type: "publish-ballot-batch", stepId: "R3.plan-verify", round: 1 }]);
+    cursors.ballotBatches.push(verify(1));
+    expect(run()).toMatchObject([{ type: "advance-step", to: "R4.implement", round: null }]);
+    votes[0]!.disposition = "revise";
+    expect(run()).toMatchObject([{ type: "advance-step", to: "R3.plan-revise", round: 2 }]);
+    votes[1]!.disposition = "escalate";
+    expect(run()).toMatchObject([{ type: "owner-action-required", kind: "ballot-escalation",
+      allowedAnswers: ["retry", "revise", "abandon"] }]);
+    cursors.issueCursor.round = 3;
+    cursors.accepted.push(accepted("R3.plan-revise", "codex", 2), accepted("R3.plan-revise", "codex", 3));
+    expect(run()).toMatchObject([{ type: "wait" }]);
+    cursors.acceptedResponses.push(...votes.map((vote) => ({ ...vote, round: 2, disposition: "revise" as const })));
+    cursors.ballotBatches.push(verify(2));
+    cursors.acceptedResponses.push(...votes.map((vote) => ({ ...vote, round: 3, disposition: "revise" as const })));
+    cursors.ballotBatches.push(verify(3));
+    expect(run()).toMatchObject([{ type: "owner-action-required", kind: "revision-limit", allowedAnswers: ["retry", "abandon"] }]);
+  });
+
+  it("skips plan voting and verification for a solo planner", () => {
+    const cursors = initialCursors(start, now);
+    cursors.activeRoster = ["codex"];
+    cursors.issueCursor = { stepId: "R2.plan", round: null, gateId: "gate-2-plans" };
+    cursors.accepted = [accepted("R2.plan", "codex")];
+    expect(decide({ start, cursors })).toMatchObject([{ type: "advance-step", to: "R4.implement", round: null }]);
+  });
   it.each(["consensus", "reviewed", "solo"] as const)("requires explicit amendment unanimity under %s", (profile) => {
     const activeRoster = profile === "solo" ? ["codex"] : roster;
     const pending = {

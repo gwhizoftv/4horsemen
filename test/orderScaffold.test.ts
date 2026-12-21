@@ -216,6 +216,7 @@ describe("orderScaffold", () => {
     expect(plan).toEqual({
       actionId: "b2337d85-6617-4e9f-8ace-901453764aa4",
       choice: "<eligible-agent-id>",
+      requiredChanges: [],
       rationale: "<one sentence>"
     });
     expect(plan).not.toHaveProperty("artifact");
@@ -237,8 +238,24 @@ describe("orderScaffold", () => {
     expect(consensus).toEqual({
       actionId: "b2337d85-6617-4e9f-8ace-901453764aa4",
       disposition: "approve",
+      requiredChanges: [],
       rationale: "<one sentence>"
     });
+  });
+
+  it("lists the exact change IDs on both plan orders and specifies verification rules", () => {
+    const base = { issue: 1, issueSessionId: "s", agent: "claude", baselineSha: "a".repeat(40),
+      automationDigest: "b".repeat(64), inputs: [], eligibleChoices: [], round: 2, approvedPaths: [],
+      requiredChangeIds: ["[ballot:codex#1]", "[verification-1:claude#2]"] };
+    const revise = renderArtifactScaffold({ ...base, stepId: "R3.plan-revise" });
+    const verify = renderArtifactScaffold({ ...base, stepId: "R3.plan-verify" });
+    for (const id of base.requiredChangeIds) {
+      expect(revise).toContain(id);
+      expect(verify).toContain(id);
+    }
+    expect(revise).toContain("## Review Dispositions");
+    expect(verify).toContain('"requiredChanges": []');
+    expect(verify).toContain("at least one change");
   });
 
   it("limits build discipline to planning, implementation, and revision tasks", () => {
@@ -246,7 +263,7 @@ describe("orderScaffold", () => {
       Object.values(STEP_DEFINITIONS)
         .filter((definition) => definition.task.includes(BUILD_DISCIPLINE_NOTE))
         .map((definition) => definition.id)
-    ).toEqual(["R2.plan", "R4.implement", "R6.revise"]);
+    ).toEqual(["R2.plan", "R3.plan-revise", "R4.implement", "R6.revise"]);
   });
 });
 

@@ -356,6 +356,18 @@ describe("analytics aggregation", () => {
     expect(report.waits).toEqual([{ agent: "codex", count: 2, medianMs: 10_000, maxMs: 10_000 }]);
   });
 
+  it("keeps both plan rounds, including the ongoing verification", () => {
+    const steps = ["R1.join", "R3.plan-revise", "R3.plan-verify", "R3.plan-revise", "R3.plan-verify"];
+    const journal = steps.slice(1).map((to, sequence) => journalEventSchema.parse({
+      formatVersion: 4, type: "gate-advanced", sequence: sequence + 1, at: `2026-08-21T00:00:0${sequence + 1}.000Z`,
+      details: { from: steps[sequence], to, round: sequence < 2 ? 1 : 2 }
+    }));
+    journal.unshift(journalEventSchema.parse({ formatVersion: 4, type: "started", sequence: 0,
+      at: "2026-08-21T00:00:00.000Z", details: { issue: start.issue } }));
+    const report = buildAnalytics({ start, journal, activeRoster: ["claude"], now: "2026-08-21T00:00:05.000Z" });
+    expect(report.phases.map((phase) => phase.round)).toEqual([null, 1, 1, 2, 2]);
+  });
+
   it("retains entry rounds on repeated R6 phases and labels usage rows", () => {
     const actionId = "55555555-5555-4555-8555-555555555555";
     const raw = [

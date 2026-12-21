@@ -113,6 +113,19 @@ fixtures the implementation will reuse, and justify every new file. A path
 cited only in that section does not expand what the implementation may change;
 also list every path intended for change in a file-list section.
 
+For plan, comparison and revision ballots, put each concrete requirement in
+`requiredChanges` (up to 16 nonblank strings). Use an empty list for approval.
+A request to revise a plan requires at least one change. Amendment ballots
+keep their own response format.
+
+When revising a plan, retain all the plan headings and add
+`## Review Dispositions`. Cite each bound review commit and each supplied
+change ID. For each relevant objection and required change, identify where
+you incorporated it or explain the specific reason for rejection or deferral
+and document the test or boundary where applicable. Paths mentioned only in
+that section confer no permission to edit them. Verify the resulting design,
+tests and file map against every item before approving.
+
 A **plan review** (`.plans/issue-<n>/review.md`) must include:
 
 ```markdown
@@ -160,6 +173,8 @@ No subtitle on that same line (e.g. `# Comparison — issue 12` fails). Cite eve
 bound implementation pin SHA from the current `action.md`.
 
 ## Implementation discipline
+
+Preserve existing working mechanisms (concurrency models, worker/queue topologies, lock hierarchies, scheduling order, and public lifecycles) unless an explicit requirement or a concrete baseline failure proves the existing mechanism cannot work; do not replace working architecture to defend against speculative edge cases not required by the issue.
 
 Keep the work within the issue and make the smallest change that fully solves
 it. Inspect and reuse existing functions, types, helpers, tests, and fixtures

@@ -27,7 +27,7 @@ import {
   readStartState,
   writeCursorsState
 } from "../src/state.js";
-import { STEP_DEFINITIONS, type WorkflowStepId } from "../src/steps.js";
+import { PRESERVATION_NOTE, roundForStep, STEP_DEFINITIONS, type WorkflowStepId } from "../src/steps.js";
 import { renderNudgeText } from "../src/tmux.js";
 
 const repoRoot = new URL("..", import.meta.url).pathname;
@@ -191,7 +191,7 @@ const seedAcceptedSubmissions = (paths: ReturnType<typeof fixture>) => {
 };
 
 const everyStep = Object.keys(STEP_DEFINITIONS) as WorkflowStepId[];
-const roundOf = (stepId: WorkflowStepId): number | null => (stepId === "R6.follow-up" ? 3 : stepId.startsWith("R6.") ? 1 : null);
+const roundOf = (stepId: WorkflowStepId): number | null => (stepId === "R6.follow-up" ? 3 : roundForStep(stepId, 1));
 
 const sampleChangeScope = [
   { agent: "claude", commitSha: "1".repeat(40), paths: ["src/steps.ts"], truncated: false }
@@ -233,6 +233,14 @@ const walkFiles = (directory: string): string[] => {
 };
 
 describe("agent-facing language", () => {
+  it("protects working architecture in design, review and build instructions", () => {
+    const rendered = renderEveryStep(fixture());
+    for (const step of ["R2.plan", "R3.review", "R3.plan-ballot", "R3.plan-revise", "R4.implement", "R5.compare", "R6.revise"] as const) {
+      expect(rendered.get(step), step).toContain(PRESERVATION_NOTE);
+    }
+    expect(renderAgentsProtocolBlock(repoRoot)).toContain(PRESERVATION_NOTE);
+  });
+
   it("keeps internal vocabulary out of every generated action type", () => {
     const paths = fixture();
     for (const [stepId, body] of renderEveryStep(paths)) {
@@ -327,14 +335,14 @@ describe("agent-facing language", () => {
   });
 
   it("covers every workflow step and every evidence id", () => {
-    expect(everyStep).toHaveLength(12);
+    expect(everyStep).toHaveLength(14);
     const subjects = new Set<string>();
     for (const stepId of everyStep) {
       const subject = agentFacingSubject(STEP_DEFINITIONS[stepId].evidenceId);
       expect(subject, stepId).toBeTruthy();
       subjects.add(subject);
     }
-    expect(subjects.size).toBe(12);
+    expect(subjects.size).toBe(14);
     for (const subject of agentFacingSubjects()) {
       expect(findAgentLanguageViolations(subject), subject).toEqual([]);
     }

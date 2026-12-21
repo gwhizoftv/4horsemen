@@ -268,7 +268,7 @@ const derivePhases = (start: AnalyticsStart, journal: readonly JournalEvent[], n
     phases.push({
       index: phases.length,
       name,
-      round: name.startsWith("R6.") ? activeRound : null,
+      round: activeRound,
       startedAt: phaseStart,
       endedAt: gate.at,
       durationMs: valid ? endMs - startMs : null,
@@ -277,7 +277,8 @@ const derivePhases = (start: AnalyticsStart, journal: readonly JournalEvent[], n
     });
     phaseStart = gate.at;
     activeName = string(details?.to);
-    activeRound = activeName?.startsWith("R6.") === true ? integer(details?.round) : null;
+    activeRound = activeName?.startsWith("R6.") === true || activeName === "R3.plan-revise" || activeName === "R3.plan-verify"
+      ? integer(details?.round) : null;
   }
   if (activeName !== null) {
     const startMs = milliseconds(phaseStart);
@@ -286,7 +287,7 @@ const derivePhases = (start: AnalyticsStart, journal: readonly JournalEvent[], n
     phases.push({
       index: phases.length,
       name: activeName,
-      round: activeName.startsWith("R6.") ? activeRound : null,
+      round: activeRound,
       startedAt: phaseStart,
       endedAt: now,
       durationMs: valid ? endMs - startMs : null,
