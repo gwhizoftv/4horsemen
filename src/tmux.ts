@@ -587,15 +587,18 @@ const windowScrollOptions = (target: string, agentId: string): string[][] => [
     ? [["set-option", "-w", "-q", "-t", target, "pane-scrollbars", "on"]] : [])
 ];
 
-// A pending control selection can be finished with send-keys -t even after
-// switching away. The bare copy command sees only the session environment,
-// so block pending selections in unmarked panes while allowing scrollback.
+// send-keys -t can copy a whole line from inactive control history without
+// first selecting it. While that history is open, a window switch alone
+// cannot grant access. Require a selection in the active agent pane.
 const sessionClipboardSyncOptions = (session: string, primary = session): string[][] => {
   const target = `=${session}:`;
   const agent = `#{==:#{${COORD_COPY_WINDOW_OPTION}},1}`;
-  const selection = "#{?#{||:#{selection_active},#{selection_present}},1,}";
-  const pending = `#{W:#{?${agent},,#{P:${selection}}}}`;
-  const condition = `#{&&:#{&&:#{window_active},${agent}},#{==:${pending},}}`;
+  const selection = "#{||:#{selection_active},#{selection_present}}";
+  const unmarked = (test: string) => `#{W:#{?${agent},,#{P:#{?${test},1,}}}}`;
+  const pending = unmarked(selection);
+  const history = unmarked("#{==:#{pane_mode},copy-mode}");
+  const eligible = `#{||:${selection},#{==:${history},}}`;
+  const condition = `#{&&:#{window_active},${agent},#{==:${pending},},${eligible}}`;
   const allow = `set-environment -t =${session} ${COORD_COPY_TO_CLIPBOARD_ENV} 1`;
   const revoke = (id: string) => `set-environment -r -t ${id} ${COORD_COPY_TO_CLIPBOARD_ENV}`;
   const deny = revoke(`=${session}`);
@@ -605,16 +608,15 @@ const sessionClipboardSyncOptions = (session: string, primary = session): string
   // server-assigned session IDs, without passing names or text to a shell.
   const group = "@coord-copy-group";
   const revokeGroup = `#{S:#{?#{==:#{${group}},${primary}},${revoke("#{session_id}")} ; ,}}`;
-  // A selection can begin in an already scrolled pane without entering
-  // copy mode again. Recheck after send-keys before the next queued copy.
-  const revokePending = `if-shell -F "${pending}" 'run-shell -C "${revokeGroup}"'`;
+  const revokeAll = `'run-shell -C "${revokeGroup}"'`;
   // A fixed slot makes repair idempotent without replacing the owner's hook array.
   return [
     ["set-option", "-t", target, group, primary],
     ...["session-window-changed", "after-select-window"].map((hook) =>
       ["set-hook", "-t", target, `${hook}[275]`, sync]),
-    ["set-hook", "-t", target, "after-copy-mode[275]", `${revokePending} { ${sync} }`],
-    ["set-hook", "-t", target, "after-send-keys[275]", revokePending],
+    ["set-hook", "-t", target, "after-copy-mode[275]", `if-shell -F "${agent}" { ${sync} } ${revokeAll}`],
+    // In scrollback a selection can start and finish without re-entering copy mode.
+    ["set-hook", "-t", target, "after-send-keys[275]", `if-shell -F "${pending}" ${revokeAll} { ${sync} }`],
     ["if-shell", "-F", "-t", target, condition, allow, deny]
   ];
 };

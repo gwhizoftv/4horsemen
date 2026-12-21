@@ -1908,11 +1908,12 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       await expectDrag(muse, "muse-drag-selection");
       expect(await display(muse, "#{mouse} #{history_limit}")).toBe("1 50000");
       expect(await originalKeys()).toBe(initialKeys);
-
-      // An agent can copy while another client reads control history.
-      await run(runner, "copy-mode", "-u", "-t", "coord-9:control");
-      expect(await display("coord-9:control", "#{selection_present} #{scroll_position}")).toMatch(/^0 [1-9]/);
-      await expectDrag(muse, "muse-drag-selection");
+      // An ordinary whole-line copy from the agent needs no prior selection.
+      await run(runner, "copy-mode", "-t", muse, ";", "send-keys", "-t", muse, "-X", "top-line",
+        ";", "send-keys", "-t", muse, "-X", "copy-pipe-line-and-cancel");
+      await expect.poll(() => readFileSync(clipFile, "utf8")).toBe("AA muse-drag-selection ZZ");
+      expect((await run(runner, "show-environment", "-t", "coord-9-gemini", "COORD_COPY_TO_CLIPBOARD")).trim())
+        .toBe("COORD_COPY_TO_CLIPBOARD=1");
 
       // Wait for each delayed copy job, even when it should only drain stdin.
       const installedCopy = (await run(runner, "show-options", "-sv", "copy-command")).trim();
@@ -1926,9 +1927,28 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
         expect(readFileSync(clipFile, "utf8")).toBe("sentinel-untouched");
         expect(await run(runner, "show-buffer")).toBe(expected);
       };
-      // Start a selection within that scrollback and finish through an authorized link.
+      // A whole-line command needs no prior selection. Switching back to Muse
+      // must not authorize a copy from the now inactive control history.
+      const control = `${muse}:control`;
+      await run(runner, "select-window", "-t", control, ";", "copy-mode", "-u", "-t", control,
+        ";", "send-keys", "-t", control, "-X", "history-top");
+      await run(runner, "select-window", "-t", `${muse}:muse`);
+      expect(await display(control, "#{window_active} #{selection_present}")).toBe("0 0");
+      await assertNoClipboardWrite("whole-line", "filler-0", () =>
+        run(runner, "send-keys", "-t", control, "-X", "copy-pipe-line-and-cancel"));
+
+      // A fresh agent drag still works while another client reads control
+      // history, and its grant must end before a targeted copy from history.
+      await run(runner, "set-option", "-s", "copy-command", installedCopy);
+      await run(runner, "copy-mode", "-u", "-t", "coord-9:control");
+      expect(await display("coord-9:control", "#{selection_present} #{scroll_position}")).toMatch(/^0 [1-9]/);
       expect((await run(runner, "show-environment", "-t", "coord-9-gemini", "COORD_COPY_TO_CLIPBOARD")).trim())
-        .toBe("COORD_COPY_TO_CLIPBOARD=1");
+        .toBe("-COORD_COPY_TO_CLIPBOARD");
+      await expectDrag(muse, "muse-drag-selection");
+      await run(runner, "send-keys", "-t", "coord-9:control", "-X", "history-top");
+      await assertNoClipboardWrite("after-drag", "filler-0", () =>
+        run(runner, "send-keys", "-t", control, "-X", "copy-pipe-end-of-line"));
+      // Start a selection within that scrollback and finish through another link.
       await assertNoClipboardWrite("shared", "filler-0", () => run(runner,
         ...markLine("coord-9:control", "history-top"), ";", ...release("coord-9-gemini:control")));
       await run(runner, "respawn-pane", "-k", "-t", "coord-9:control", "printf 'control-window-text\\n'; exec sleep 60");
