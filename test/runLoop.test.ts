@@ -51,6 +51,7 @@ import { parseClaudeRateLimits, parseCodexRateLimits } from "../src/resourceEvid
 import { resourceBindingPaths } from "../src/paths.js";
 import type { RunLoopDependencies } from "../src/runLoop.js";
 import { writeAgentResponse } from "../src/ballotResponse.js";
+import { canonicalBallotPath } from "../src/ballotPublication.js";
 import { applyOwnerAnswer, setOwnerPause, dropOwnerAgent, queueOwnerGuidance } from "../src/ownerControls.js";
 import type { ConsensusBallotResponse } from "../src/protocol.js";
 import type { AcceptedResponse, BallotBatch } from "../src/state.js";
@@ -174,13 +175,7 @@ const publishedBallotBatchFixture = (input: {
       actionId: actionIdFor(agent),
       responseSha256: responseDigestFixture(agent)
     })),
-    paths: input.activeRoster.map((agent) =>
-      input.kind === "plan-ballot-batch"
-        ? `.plans/issue-1/ballot-${agent}.json`
-        : input.kind === "comparison-ballot-batch"
-          ? `.code-reviews/issue-1/ballot-${agent}.json`
-          : `.code-reviews/issue-1/consensus-ballot-${agent}-round-${round ?? 1}.json`
-    ),
+    paths: input.activeRoster.map((agent) => canonicalBallotPath(input.kind, 1, agent, round)),
     branch: "issue-1/coordinator-evidence",
     parentSha: input.parentSha ?? gitShaFixture("a"),
     commitSha: input.commitSha ?? gitShaFixture("b"),
@@ -1862,8 +1857,7 @@ describe("effectful run loop", () => {
     const final = { ...draft, round: 2, submissionSha: "3".repeat(40), approvedPaths: ["new.ts"] };
     const state = cursorsStateSchema.parse({
       ...current,
-      issueCursor: stage === "advanced" ? { stepId: "R4.implement", gateId: "gate-4-implementations", round: null }
-        : { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 2 },
+      issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 2 },
       accepted: [original, { ...original, agent: "claude" }, draft, final],
       acceptedResponses: activeRoster.flatMap((agent) => [
         acceptedResponseFixture({ stepId: "R3.plan-ballot", agent, choice: "codex" }),
@@ -1896,6 +1890,27 @@ describe("effectful run loop", () => {
     } else {
       expect(bound("R4.implement").inputs).toEqual([]);
     }
+    if (stage === "advanced") {
+      // Replay before the cursor write, then approve the same plan in a fresh batch.
+      const loop = new CoordinatorRunLoop(paths, { tmux: null, log: () => undefined });
+      const batch = state.ballotBatches.find((item) => item.round === 2)!;
+      for (const pin of ["4", "5"]) {
+        batch.commitSha = pin.repeat(40);
+        batch.batchId = randomUUID();
+        for (const entry of batch.responses) {
+          entry.actionId = randomUUID();
+          const vote = state.acceptedResponses.find((item) => item.round === 2 && item.agent === entry.agent)!;
+          vote.actionId = entry.actionId;
+        }
+        for (let attempt = 0; attempt < 2; attempt++) {
+          writeCursorsState(paths, state);
+          await loop["applyDecisions"](start, state, decide({ start, cursors: state }));
+        }
+      }
+      const approvals = readJournal(paths).filter((event) => event.type === "gate-advanced" &&
+        event.details.approvedPlanSha === final.submissionSha);
+      expect(approvals).toHaveLength(2);
+    }
     const dropped = dropOwnerAgent(paths, "claude");
     expect(dropped.issueCursor.stepId).toBe("R4.implement");
     expect(deriveBoundInputs(start, dropped, "R4.implement", null)).toEqual([{
@@ -1912,7 +1927,7 @@ describe("effectful run loop", () => {
       acceptedResponses: [1, round].map((r) => acceptedResponseFixture({
         stepId: "R3.plan-verify", round: r, agent: "codex", disposition: "escalate"
       })),
-      ownerQuestion: { id: questionId, kind: "ballot-escalation", round,
+      ownerQuestion: { id: questionId, kind: "plan-ballot-escalation", round,
         allowedAnswers: round === 3 ? ["retry", "abandon"] : ["retry", "revise", "abandon"], createdAt: current.updatedAt }
     }));
     applyOwnerAnswer(paths, questionId, answer);

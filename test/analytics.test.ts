@@ -366,6 +366,20 @@ describe("analytics aggregation", () => {
       at: "2026-08-21T00:00:00.000Z", details: { issue: start.issue } }));
     const report = buildAnalytics({ start, journal, activeRoster: ["claude"], now: "2026-08-21T00:00:05.000Z" });
     expect(report.phases.map((phase) => phase.round)).toEqual([null, 1, 1, 2, 2]);
+
+    journal.push(journalEventSchema.parse({ formatVersion: 4, sequence: 5, at: "2026-08-21T00:00:05.000Z",
+      type: "agent-dropped", details: {
+        phaseFrom: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 2 },
+        phaseTo: { stepId: "R3.plan-ballot", gateId: "gate-3-selection", round: null }
+      } }));
+    const interrupted = buildAnalytics({ start, journal, now: "2026-08-21T00:00:05.500Z" });
+    expect(interrupted.phases.at(-2)).toMatchObject({ name: "R3.plan-verify", round: 2 });
+    expect(interrupted.phases.at(-1)).toMatchObject({ name: "R3.plan-ballot", round: null });
+    journal.push(journalEventSchema.parse({ formatVersion: 4, sequence: 6, at: "2026-08-21T00:00:06.000Z",
+      type: "gate-advanced", details: { from: "R3.plan-ballot", to: "R3.plan-revise", round: 1 } }));
+    const reset = buildAnalytics({ start, journal, now: "2026-08-21T00:00:07.000Z" });
+    expect(reset.phases.at(-2)).toMatchObject({ name: "R3.plan-ballot", round: null });
+    expect(reset.phases.at(-1)).toMatchObject({ name: "R3.plan-revise", round: 1 });
   });
 
   it("retains entry rounds on repeated R6 phases and labels usage rows", () => {

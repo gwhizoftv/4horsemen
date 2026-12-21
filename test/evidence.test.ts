@@ -263,6 +263,11 @@ Implement it.
     }
     expect((await evaluateEvidence(action, sha("b"), mirror(valid))).status).toBe("rejected");
     expect((await evaluateEvidence(action, sha("c"), mirror(valid, { isAncestor: async () => false }))).status).toBe("rejected");
+    let paused = false;
+    const interrupted = mirror(valid, { isAncestor: async () => { paused = true; return true; } });
+    await expect(evaluateEvidence(action, sha("c"), interrupted, () => {
+      if (paused) throw new Error("paused during ancestry check");
+    })).rejects.toThrow("paused during ancestry check");
   });
 
   it("accepts the split changed/created file-list headings", async () => {

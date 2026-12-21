@@ -197,7 +197,7 @@ describe("pure workflow machine", () => {
     votes[0]!.disposition = "revise";
     expect(run()).toMatchObject([{ type: "advance-step", to: "R3.plan-revise", round: 2 }]);
     votes[1]!.disposition = "escalate";
-    expect(run()).toMatchObject([{ type: "owner-action-required", kind: "ballot-escalation",
+    expect(run()).toMatchObject([{ type: "owner-action-required", kind: "plan-ballot-escalation",
       allowedAnswers: ["retry", "revise", "abandon"] }]);
     cursors.issueCursor.round = 3;
     cursors.accepted.push(accepted("R3.plan-revise", "codex", 2), accepted("R3.plan-revise", "codex", 3));
@@ -206,7 +206,7 @@ describe("pure workflow machine", () => {
     cursors.ballotBatches.push(verify(2));
     cursors.acceptedResponses.push(...votes.map((vote) => ({ ...vote, round: 3, disposition: "revise" as const })));
     cursors.ballotBatches.push(verify(3));
-    expect(run()).toMatchObject([{ type: "owner-action-required", kind: "revision-limit", allowedAnswers: ["retry", "abandon"] }]);
+    expect(run()).toMatchObject([{ type: "owner-action-required", kind: "plan-revision-limit", allowedAnswers: ["retry", "abandon"] }]);
   });
 
   it("skips plan voting and verification for a solo planner", () => {

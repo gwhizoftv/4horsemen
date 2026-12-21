@@ -1,3 +1,4 @@
+import { RESPONSE_MAX_BYTES } from "./ballotResponse.js";
 import { computeInputSetHash, revisionProductInputs } from "./evidence.js";
 import { isBallotStep, PRESERVATION_NOTE, type BoundInput, type WorkflowStepId } from "./steps.js";
 
@@ -132,10 +133,8 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
           "\n## Review Dispositions\nPublish a new commit descending from the bound plan. Cite each full review commit SHA here, " +
           "even for a review with no relevant findings. Account for every finding about this plan and each required change. " +
           "Mark each incorporated (where) or rejected/deferred (why, with a test or boundary where applicable). " +
-          "Include every change ID below verbatim. Number entries from 1 in each ballot. " +
-          "Paths cited only in this section do not authorize edits.\n" + (ctx.requiredChangeIds ?? []).join(" ") : "") +
-        "\n\nPreserve existing working mechanisms. Name the concurrency, scheduling and lifecycle guarantees the plan keeps. " +
-        "Justify any replacement with an explicit requirement or concrete baseline failure.\n"
+          "Paths cited only in this section do not authorize edits." +
+          (ctx.requiredChangeIds?.length ? "\nInclude each change ID verbatim.\n" + ctx.requiredChangeIds.join(" ") : "") : "")
       );
     case "R3.review":
       return (
@@ -178,12 +177,12 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
   const isResponse = isBallotStep(ctx.stepId);
   const changes = isResponse && ctx.stepId !== "R4.amend-ballot"
     ? "\n\nList concrete requiredChanges separately, up to 16 nonblank strings of at most 1,000 non-whitespace UTF-16 units each. " +
-      "Use [] when none are needed. Keep the entire response within 65,536 bytes." +
+      `Use [] when none are needed. Keep the entire response within ${RESPONSE_MAX_BYTES.toLocaleString("en-US")} bytes.` +
       (ctx.stepId === "R3.plan-verify" || ctx.stepId === "R6.ballot"
         ? " Choose approve, revise or escalate. Approval requires []. On revise, list the outstanding changes." : "") +
       (ctx.stepId === "R3.plan-verify"
-        ? " A revision request requires at least one change. Check each of these IDs against the bound ballots.\n" +
-          (ctx.requiredChangeIds ?? []).join(" ") : "")
+        ? " A revision request requires at least one change." +
+          (ctx.requiredChangeIds?.length ? " Check each of these IDs against the bound ballots.\n" + ctx.requiredChangeIds.join(" ") : "") : "")
     : "";
   const preamble = isResponse
     ? `\n\nWrite this JSON to the response path (replace any \`<...>\` placeholders):\n\n`

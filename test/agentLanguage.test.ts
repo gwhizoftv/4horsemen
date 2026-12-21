@@ -237,6 +237,7 @@ describe("agent-facing language", () => {
     const rendered = renderEveryStep(fixture());
     for (const step of ["R2.plan", "R3.review", "R3.plan-ballot", "R3.plan-revise", "R4.implement", "R5.compare", "R6.revise"] as const) {
       expect(rendered.get(step), step).toContain(PRESERVATION_NOTE);
+      expect(rendered.get(step)?.match(/Preserve existing working mechanisms/g), step).toHaveLength(1);
     }
     expect(renderAgentsProtocolBlock(repoRoot)).toContain(PRESERVATION_NOTE);
   });

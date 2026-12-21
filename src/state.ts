@@ -867,7 +867,7 @@ export const cursorsStateSchema = z
     ownerQuestion: z
       .object({
         id: z.string().uuid(),
-        kind: z.enum(["ballot-escalation", "revision-limit"]),
+        kind: z.enum(["ballot-escalation", "revision-limit", "plan-ballot-escalation", "plan-revision-limit"]),
         round: z.number().int().min(1),
         allowedAnswers: z.array(z.enum(["retry", "revise", "abandon"])).min(1),
         createdAt: timestampSchema
@@ -1005,6 +1005,14 @@ type AmendmentStateKeys = "amendmentSequence" | "pendingAmendment" | "amendments
 export type CursorsState = Omit<z.infer<typeof cursorsStateSchema>, AmendmentStateKeys> &
   Partial<Pick<z.infer<typeof cursorsStateSchema>, AmendmentStateKeys>>;
 export type JournalEvent = z.infer<typeof journalEventSchema>;
+
+/** Owner operations can change phase without a gate-advanced event. */
+export const ownerPhaseTransition = (event: JournalEvent) => {
+  if (event.type !== "owner-answer" && event.type !== "agent-dropped" && event.type !== "amendment-decided") return null;
+  const from = cursorsStateSchema.shape.issueCursor.safeParse(event.details.phaseFrom);
+  const to = cursorsStateSchema.shape.issueCursor.safeParse(event.details.phaseTo);
+  return from.success && to.success ? { from: from.data, to: to.data } : null;
+};
 
 export const enqueueOwnerGuidance = (
   cursors: CursorsState, entry: z.infer<typeof guidanceEntrySchema>

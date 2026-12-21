@@ -77,6 +77,7 @@ import {
   suspendOwnerGuidance,
   cursorsStateSchema,
   emptyResourceObservation,
+  ownerPhaseTransition,
   readConfig,
   readCursorsState,
   readJournal,
@@ -1816,11 +1817,7 @@ export class CoordinatorRunLoop {
     // Use durable boundaries, so restarting the runner does not restart a phase's clock.
     // Amendment ballots interrupt implementation/revision and have their own boundaries.
     const boundaries = readJournal(this.paths).flatMap((event) => {
-      const ownerEvent = event.type === "owner-answer" || event.type === "agent-dropped" ||
-        event.type === "amendment-decided";
-      const from = ownerEvent ? cursorsStateSchema.shape.issueCursor.safeParse(event.details.phaseFrom) : null;
-      const to = ownerEvent ? cursorsStateSchema.shape.issueCursor.safeParse(event.details.phaseTo) : null;
-      const transition = from?.success && to?.success ? { from: from.data, to: to.data } : null;
+      const transition = ownerPhaseTransition(event);
       return event.type === "started" || event.type === "gate-advanced" ||
         event.type === "amendment-requested" || event.type === "amendment-decided" || transition !== null
         ? [{ ...event, transition }] : [];
@@ -2890,15 +2887,18 @@ export class CoordinatorRunLoop {
         ? cursors.issueCursor
         : { stepId: decision.to, gateId: STEP_DEFINITIONS[decision.to].gateId, round: decision.round };
     return this.mutate(cursors, (current) => {
-      const approved = decision.from === "R3.plan-verify" && decision.to === "R4.implement"
-        ? approvedPlanSubmissions(current)[0] : undefined;
+      // A new roster can approve the same plan commit. Only a replay of
+      // the same published verification batch is the same transition.
+      const approval = decision.from === "R3.plan-verify" && decision.to === "R4.implement"
+        ? publishedBallotBatch(current, "R3.plan-verify", current.issueCursor.round) : null;
+      const approved = approval === null ? undefined : approvedPlanSubmissions(current)[0];
       appendJournal(
         this.paths,
         { type: "gate-advanced", details: {
           from: decision.from, to: decision.to, round: decision.round,
-          ...(approved === undefined ? {} : {
+          ...(approved === undefined || approval === null ? {} : {
             approvedPlanSha: approved.submissionSha, approvedPlanRound: approved.round,
-            eventId: `plan-approved:${approved.submissionSha}`
+            eventId: `plan-approved:${approval.commitSha}`
           })
         } },
         this.now()

@@ -256,6 +256,7 @@ describe("orderScaffold", () => {
     expect(revise).toContain("## Review Dispositions");
     expect(verify).toContain('"requiredChanges": []');
     expect(verify).toContain("at least one change");
+    expect(verify).toContain("131,072 bytes");
   });
 
   it("limits build discipline to planning, implementation, and revision tasks", () => {

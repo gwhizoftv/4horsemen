@@ -45,11 +45,15 @@ describe("ballotResponse", () => {
     const paths = fixture();
     const path = agentResponsePath(paths, "codex", actionId);
     const vote = { actionId, disposition: "revise" as const, rationale: "Missing coverage." };
-    writeAgentResponse(path, paths.issueRoot, { ...vote, requiredChanges: Array(16).fill("表".repeat(1000)) });
-    const result = readAgentResponse(path, paths.issueRoot);
-    expect(result.status).toBe("read");
-    if (result.status === "read") {
-      expect(parseBallotResponse(result.bytes.toString(), "R3.plan-verify", actionId, []).ok).toBe(true);
+    const full = { ...vote, rationale: "表".repeat(1000), requiredChanges: Array(16).fill("表".repeat(1000)) };
+    writeAgentResponse(path, paths.issueRoot, full);
+    for (const escaped of [false, true]) {
+      if (escaped) writeFileSync(path, JSON.stringify(full).replaceAll("表", "\\u8868"));
+      const result = readAgentResponse(path, paths.issueRoot);
+      expect(result.status).toBe("read");
+      if (result.status === "read") {
+        expect(parseBallotResponse(result.bytes.toString(), "R3.plan-verify", actionId, []).ok).toBe(true);
+      }
     }
     expect(parseBallotResponse(JSON.stringify(vote), "R3.plan-verify", actionId, []).ok).toBe(false);
   });

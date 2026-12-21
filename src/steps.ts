@@ -477,7 +477,7 @@ export type MachineDecision =
   | {
       type: "owner-action-required";
       reason: string;
-      kind: "ballot-escalation" | "revision-limit";
+      kind: "ballot-escalation" | "revision-limit" | "plan-ballot-escalation" | "plan-revision-limit";
       round: number;
       allowedAnswers: readonly ("retry" | "revise" | "abandon")[];
     };

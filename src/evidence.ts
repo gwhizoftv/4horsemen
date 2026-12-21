@@ -338,6 +338,7 @@ export const evaluateEvidence = async (
       if (!prior || prior.commitSha === submissionSha || !(await mirror.isAncestor(prior.commitSha, submissionSha))) {
         errors.push("revised plan must be a new commit descending from the selected plan");
       }
+      assertAuthority();
       const body = sections.removed[0]?.trim();
       if (!body || sections.removed.length !== 1) {
         errors.push("revised plan requires exactly one non-empty Review Dispositions section");

@@ -24,7 +24,9 @@ import {
 } from "./protocol.js";
 import { isBallotStep, type WorkflowStepId } from "./steps.js";
 
-export const RESPONSE_MAX_BYTES = 65536;
+// Allow six-byte JSON escapes for 16 changes plus a rationale (17,000
+// non-whitespace UTF-16 units), while still bounding the entire file.
+export const RESPONSE_MAX_BYTES = 131_072;
 
 type BallotResponseSchema = typeof planComparisonBallotResponseSchema | typeof consensusBallotResponseSchema |
   typeof planVerifyBallotResponseSchema | typeof amendmentBallotResponseSchema;

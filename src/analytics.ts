@@ -1,4 +1,4 @@
-import type { JournalEvent, StartState } from "./state.js";
+import { ownerPhaseTransition, type JournalEvent, type StartState } from "./state.js";
 import { readCursorHookUsage } from "./cursorHookUsage.js";
 import { verificationMeasurementSchema } from "./verificationLog.js";
 import {
@@ -253,13 +253,16 @@ const phaseIndexAt = (phases: readonly PhaseAnalytics[], at: string): number | n
 
 const derivePhases = (start: AnalyticsStart, journal: readonly JournalEvent[], now: string): PhaseAnalytics[] => {
   const started = journal.find((event) => event.type === "started")?.at ?? start.createdAt;
-  const gates = journal.filter((event) => event.type === "gate-advanced");
   const phases: PhaseAnalytics[] = [];
   let phaseStart = started;
   let activeName: string | null = "R1.join";
   let activeRound: number | null = null;
-  for (const gate of gates) {
-    const details = object(gate.details);
+  for (const gate of journal) {
+    const transition = ownerPhaseTransition(gate);
+    if (gate.type !== "gate-advanced" && transition === null) continue;
+    const details = transition === null ? object(gate.details) : {
+      from: transition.from.stepId, to: transition.to.stepId, round: transition.to.round
+    };
     const name = string(details?.from);
     if (name === null) continue;
     const startMs = milliseconds(phaseStart);
@@ -268,7 +271,8 @@ const derivePhases = (start: AnalyticsStart, journal: readonly JournalEvent[], n
     phases.push({
       index: phases.length,
       name,
-      round: activeRound,
+      // Older journals can omit the transition that reopened selection.
+      round: name === activeName ? activeRound : null,
       startedAt: phaseStart,
       endedAt: gate.at,
       durationMs: valid ? endMs - startMs : null,

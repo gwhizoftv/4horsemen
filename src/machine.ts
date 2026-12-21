@@ -315,7 +315,7 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
         return [{
           type: "owner-action-required",
           reason: escalate ? "plan verification requested owner guidance" : "plan revision limit reached",
-          kind: escalate ? "ballot-escalation" : "revision-limit",
+          kind: escalate ? "plan-ballot-escalation" : "plan-revision-limit",
           round: currentRound,
           allowedAnswers: atLimit ? ["retry", "abandon"] : ["retry", "revise", "abandon"]
         }];
