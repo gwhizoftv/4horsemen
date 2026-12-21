@@ -1,0 +1,14 @@
+{
+  "actionId": "2e0537ca-05da-40d5-92a6-8db0103db0e0",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "d9da1e8c6b1f7848e3cfca26a81fc70b18ddbe20a9f2220b101a1a9fee78a6b4",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "protocolVersion": 2,
+  "rationale": "The Antigravity wheel fix passes, but src/tmux.ts:596–611 must also protect whole-line copies without a prior selection because entering control history through Muse, switching back to Muse and running `send-keys -t coord-9-muse:control -X copy-pipe-line-and-cancel` wrote `line-0` from control to my isolated clipboard sink.",
+  "responseSha256": "e269fb9a7426edb07fa4e13cf948e3b21739131975241d645feb4b9ca62c0369",
+  "revisionCommitSha": "070377efb8e178bb5fc002c5a714d6b891b23b42",
+  "round": 2
+}

@@ -1,0 +1,14 @@
+{
+  "actionId": "c47530dd-1b54-43c2-b00b-9656c724a882",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "d9da1e8c6b1f7848e3cfca26a81fc70b18ddbe20a9f2220b101a1a9fee78a6b4",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "protocolVersion": 2,
+  "rationale": "Codex's round-2 revision at 070377efb8e178bb5fc002c5a714d6b891b23b42 follows the owner guidance to keep Antigravity scrolling without a regression: only the Antigravity linked session switches to a private coord-wheel-<hash> copy of the owner's root table whose wheel pair sends Up/Down to alternate-screen panes that do not track the mouse, while root, prefix, copy-mode and copy-mode-vi stay byte-identical, other sessions keep the root table, owner root bindings (F2) still work, an owner-customized wheel binding falls back to root, and mouse-tracking apps still receive raw wheel events, all asserted in its isolated test; the remaining caveat is that the copied table only picks up root bindings the owner adds later at the next ensureSession repair.",
+  "responseSha256": "e76cb14ac92ece2e2b4537b6e0d81ac341c68941db37a1be6d56c4f7a03c368b",
+  "revisionCommitSha": "070377efb8e178bb5fc002c5a714d6b891b23b42",
+  "round": 2
+}

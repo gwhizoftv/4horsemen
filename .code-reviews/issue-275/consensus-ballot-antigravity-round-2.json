@@ -1,0 +1,14 @@
+{
+  "actionId": "23efb241-dd3b-403d-957c-bf74c8858444",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "d9da1e8c6b1f7848e3cfca26a81fc70b18ddbe20a9f2220b101a1a9fee78a6b4",
+  "issue": 275,
+  "issueSessionId": "issue-275:1eef4bad397d853a25f0f286b095a81e1a13b78f",
+  "protocolVersion": 2,
+  "rationale": "Codex round-2 revision 070377ef stays within the three approved files, restores Antigravity alternate-screen wheel scrolling via a content-hashed per-client key table without mutating root/prefix/copy-mode tables or dropping owner shortcuts/custom wheel bindings, narrows control revocation to active/present unmarked selections so reading control history does not block agent copies, and passes all seven real-PTY drag, wheel, scrollback, mouse-tracking, and control-isolation checks including under EDITOR=vim.",
+  "responseSha256": "aab523c45c91315d20c6abced420fc126f731e778d79ef09a0c05f3c9ece0cb3",
+  "revisionCommitSha": "070377efb8e178bb5fc002c5a714d6b891b23b42",
+  "round": 2
+}
