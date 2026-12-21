@@ -1,0 +1,56 @@
+{
+  "actionId": "c6472313-ccd5-4c04-9c4f-e48ad90d39fe",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "25c310364bf8639c2d26d2fffe9cf9183ff485eac7c4ff792714d3daa7e630ee",
+  "issue": 287,
+  "issueSessionId": "issue-287:7e622197891eb9320ec6002415a535526b000658",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "32f48804eb337f71c09f55e6b3a63cca91bc4fa6",
+      "path": ".plans/issue-287/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7b6c939449da53ae6b09ac9a8b1f3edb04fde354",
+      "path": ".plans/issue-287/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "194ffa14ffe64dc8914c5cc4deff73c802c12199",
+      "path": ".plans/issue-287/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "0c24592464b69a5f87c308cd9b2840936d3b3631",
+      "path": ".plans/issue-287/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "I choose my own plan because its file map is complete and clean, it always runs the revision loop, checks that every ballot change and review is accounted for, binds feedback from all earlier rounds, and keeps disposition paths out of scope, but peers found a real defect that implementation must fix within the mapped files: when a drop leaves only the plan's author, use a revision only if it was unanimously approved with its ballots published before the drop, preserve that approval, and otherwise discard the draft and use the original plan; implementation should also require each revision to descend from the plan it revises, ignore headings inside fenced examples when excluding dispositions, distinguish plan questions from code questions for the owner, and leave README.md unchanged.",
+  "responseSha256": "8921450d9d9244de27d6f7a6c5aedb55698955dd71a6b3fbc15d81da7b128b8a",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d06544d90b6988f9447a253b4d3c84cef0ad7f83",
+      "path": ".plans/issue-287/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "4d40ee9832c8d0274ec7a761954fdf2cbba16f3d",
+      "path": ".plans/issue-287/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "b34a82a99c9b08b0ea5db4514242748d8c97a60f",
+      "path": ".plans/issue-287/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "ff80c3e46a892dffb20cc7bdfb13dd345e41245c",
+      "path": ".plans/issue-287/review.md"
+    }
+  ]
+}
