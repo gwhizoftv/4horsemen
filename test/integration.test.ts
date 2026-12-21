@@ -370,7 +370,7 @@ Implement the selected product files.
         )!;
         expect(JSON.parse((await mirror.readBlob(planBatch.commitSha, ".plans/issue-1/ballot-claude.json"))!)).toMatchObject({
           artifact: "plan-ballot",
-          requiredChanges: ["Add src/plan-revised.txt to file map"]
+          requiredChanges: ["Add src/plan-revised.txt to the file map"]
         });
         expect(
           JSON.parse((await mirror.readBlob(verify1Batch.commitSha, ".plans/issue-1/verify-ballot-claude-round-1.json"))!)
