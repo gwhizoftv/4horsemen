@@ -135,9 +135,14 @@ const stripSections = (raw: string, headings: readonly string[]): { kept: string
   let fence: string | undefined;
   for (const line of raw.split(/\r?\n/)) {
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence !== undefined || marker !== null) {
-      if (fence === undefined) fence = marker?.[1];
-      else if (marker?.[1]?.startsWith(fence) && !marker[2]?.trim()) fence = undefined;
+    const run = marker?.[1];
+    const info = marker?.[2] ?? "";
+    // A backtick fence cannot have backticks in its info string. Treating
+    // an inline span as a fence would hide the next section heading.
+    const opensFence = run !== undefined && !(run.startsWith("`") && info.includes("`"));
+    if (fence !== undefined || opensFence) {
+      if (fence === undefined) fence = run;
+      else if (run?.startsWith(fence) && info.trim() === "") fence = undefined;
       // Preserve ordinary file-map examples, but quoted headings and IDs
       // inside a disposition must neither end the section nor count as evidence.
       if (skippedDepth === null) kept.push(line);

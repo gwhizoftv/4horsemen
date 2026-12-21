@@ -250,6 +250,13 @@ Implement it.
     expect(await evaluateEvidence(action, sha("c"), mirror(valid))).toMatchObject({
       status: "satisfied", approvedPaths: ["src/product.ts"]
     });
+    for (const example of ["show inline syntax", "```show `inline` syntax```"]) {
+      const withReuse = plan.replace("## Reuse\nOriginal.", heading + body +
+        "## Design\n" + example + "\n## Reuse and Scope\nReuse `src/reuse-only.ts`.");
+      expect(await evaluateEvidence(action, sha("c"), mirror(withReuse))).toMatchObject({
+        status: "satisfied", approvedPaths: ["src/product.ts"]
+      });
+    }
     for (const invalid of [plan, plan + heading, valid.replace(sha("d"), ""), valid.replace("#1]", "#10]"),
       valid.replace("[verification-1:codex#2]", ""), plan + "```md" + heading + body + "```"]) {
       expect((await evaluateEvidence(action, sha("c"), mirror(invalid))).status).toBe("rejected");
