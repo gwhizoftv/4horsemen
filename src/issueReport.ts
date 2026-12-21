@@ -32,7 +32,8 @@ export const finalRetryMessage = (start: StartState, retry: NonNullable<CursorsS
 
 const stageNames: Record<WorkflowStepId, string> = {
   "R1.join": "checking agent readiness", "R2.plan": "writing plans", "R3.review": "reviewing plans",
-  "R3.plan-ballot": "choosing a plan", "R4.implement": "implementing", "R4.amend-ballot": "reviewing scope changes",
+  "R3.plan-ballot": "choosing a plan", "R3.plan-revise": "revising the selected plan",
+  "R3.plan-verify": "verifying the revised plan", "R4.implement": "implementing", "R4.amend-ballot": "reviewing scope changes",
   "R5.compare": "reviewing implementations", "R5.compare-ballot": "choosing an implementation",
   "R6.revise": "revising", "R6.ballot": "reviewing the revision", "R6.follow-up": "filing follow-up issues", "R7.finalize": "finalizing"
 };

@@ -170,8 +170,8 @@ const rederiveAfterDrop = (
   if (priorPlan !== null) {
     if (next.activeRoster.length === 1) {
       if (priorPlan.selectedAgents[0] !== next.activeRoster[0]) {
-        next = resetTo(next, "R4.implement", null, (step) =>
-          ["R4.implement", "R5.compare", "R5.compare-ballot", "R6.revise", "R6.ballot", "R6.follow-up", "R7.finalize"].includes(step)
+        next = resetTo(next, "R3.plan-revise", 1, (step) =>
+          ["R3.plan-revise", "R3.plan-verify", "R4.implement", "R5.compare", "R5.compare-ballot", "R6.revise", "R6.ballot", "R6.follow-up", "R7.finalize"].includes(step)
         );
         reset = true;
       }
@@ -179,7 +179,7 @@ const rederiveAfterDrop = (
       const plan = computePlanSelectionDerived(next, now, priorPlan.decisionId);
       if (plan === null) {
         next = resetTo(next, "R3.plan-ballot", null, (step) =>
-          ["R4.implement", "R5.compare", "R5.compare-ballot", "R6.revise", "R6.ballot", "R6.follow-up", "R7.finalize"].includes(step)
+          ["R3.plan-revise", "R3.plan-verify", "R4.implement", "R5.compare", "R5.compare-ballot", "R6.revise", "R6.ballot", "R6.follow-up", "R7.finalize"].includes(step)
         );
         reset = true;
       } else {
@@ -189,8 +189,8 @@ const rederiveAfterDrop = (
           updatedAt: now
         });
         if (plan.selectedAgents[0] !== priorPlan.selectedAgents[0]) {
-          next = resetTo(next, "R4.implement", null, (step) =>
-            ["R4.implement", "R5.compare", "R5.compare-ballot", "R6.revise", "R6.ballot", "R6.follow-up", "R7.finalize"].includes(step)
+          next = resetTo(next, "R3.plan-revise", 1, (step) =>
+            ["R3.plan-revise", "R3.plan-verify", "R4.implement", "R5.compare", "R5.compare-ballot", "R6.revise", "R6.ballot", "R6.follow-up", "R7.finalize"].includes(step)
           );
           reset = true;
         }
@@ -291,7 +291,11 @@ export const applyOwnerAnswer = (
         const question = current.ownerQuestion;
         if (current.holds.length > 0 && answer !== "abandon") throw new Error("Release active holds explicitly before advancing an owner question.");
         if (question === null || question.id !== questionId) throw new Error(`Owner question ${questionId} is stale or unknown.`);
-        if (answer === "retry" && question.round === readStartState(paths).maxRevisionRounds) {
+        // The plan loop never auto-concludes: only a code-consensus question is
+        // bound by the round-3 retry ban. A plan-verification question is routed
+        // by the cursor step that asked it.
+        const inPlanLoop = current.issueCursor.stepId === "R3.plan-verify";
+        if (answer === "retry" && question.round === readStartState(paths).maxRevisionRounds && !inPlanLoop) {
           throw new Error("The third revision concludes automatically after its final evidence is complete; retry cannot discard its ballots.");
         }
         if (!question.allowedAnswers.includes(answer)) {
@@ -310,12 +314,16 @@ export const applyOwnerAnswer = (
         if (answer === "retry" || answer === "revise") {
           const targetRound = answer === "revise" ? question.round + 1 : question.round;
           if (targetRound > readStartState(paths).maxRevisionRounds) throw new Error("Owner answer cannot enter revision round 4.");
-          const stepId = answer === "revise" ? "R6.revise" : "R6.ballot";
+          const stepId: WorkflowStepId = answer === "revise"
+            ? (inPlanLoop ? "R3.plan-revise" : "R6.revise")
+            : (inPlanLoop ? "R3.plan-verify" : "R6.ballot");
+          const gateId = inPlanLoop ? "gate-3-selection" : "gate-6-consensus";
+          const ballotStep: WorkflowStepId = inPlanLoop ? "R3.plan-verify" : "R6.ballot";
           next = cursorsStateSchema.parse({
             ...next,
-            issueCursor: { stepId, gateId: "gate-6-consensus", round: targetRound },
+            issueCursor: { stepId, gateId, round: targetRound },
             accepted:
-              answer === "retry"
+              answer === "retry" && !inPlanLoop
                 ? next.accepted.filter(
                     (submission) => !(submission.stepId === "R6.ballot" && submission.round === question.round)
                   )
@@ -323,7 +331,7 @@ export const applyOwnerAnswer = (
             acceptedResponses:
               answer === "retry"
                 ? next.acceptedResponses.filter(
-                    (response) => !(response.stepId === "R6.ballot" && response.round === question.round)
+                    (response) => !(response.stepId === ballotStep && response.round === question.round)
                   )
                 : next.acceptedResponses,
             // Retain published batch history; invalidate only unpublished stale batches.

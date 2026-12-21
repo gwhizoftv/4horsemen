@@ -178,7 +178,9 @@ describe("four-agent coordinator canary", () => {
 
       const respond = (
         agent: string,
-        body: { choice: string; rationale: string } | { disposition: "approve" | "revise" | "escalate"; rationale: string }
+        body:
+          | { choice: string; rationale: string; requiredChanges?: string[] }
+          | { disposition: "approve" | "revise" | "escalate"; rationale: string; requiredChanges?: string[] }
       ): void => {
         const order = currentOrder(agent);
         expect(order.submissionMode).toBe("response");
@@ -266,14 +268,98 @@ Implement the selected product files.
 
       expectStep("R3.plan-ballot");
       for (const agent of activeAfterDrop) {
-        respond(agent, {
-          choice: "codex",
-          rationale: "The plans are mechanically complete."
-        });
+        respond(agent, agent === "cursor"
+          ? { choice: "codex", rationale: "The plans are mechanically complete.", requiredChanges: ["Add a shared helper."] }
+          : { choice: "codex", rationale: "The plans are mechanically complete." });
       }
       await loop.runTick();
 
-      expectStep("R4.implement");
+      expectStep("R3.plan-revise");
+      const reviseDispositions = (order: InternalOrder): string => {
+        const reviews = order.inputs.filter((input) => input.kind === "review").map((input) => input.commitSha);
+        const ids = [...(order.requiredChangeIds ?? [])];
+        return ["## Review Dispositions", ...ids.map((id) => `- ${id} incorporated in the file map and tests below.`),
+          ...reviews.map((sha) => `- Review ${sha} incorporated where applicable; rejected parts note a concrete reason with a boundary test.`)].join("\n");
+      };
+      const fileMap = ["src/product-claude.txt", "src/product-codex.txt", "src/product-cursor.txt",
+        "src/product-antigravity.txt", "src/revision.txt", "src/shared.txt"];
+      const revisedPlan = (dispositions: string): string => `# Revised Implementation Plan
+
+## Exact File Map
+${fileMap.map((path) => `- \`${path}\``).join("\n")}
+
+## Reuse and Scope
+Reuse the existing product-file submission helpers; no new modules or fixtures are required.
+
+## Tests
+Run the integration canary.
+
+## Alternatives Rejected
+Do not trust moving branch tips.
+
+## Risks and Mitigations
+Bind every input commit.
+
+## Conclusion
+Implement the selected product files.
+
+${dispositions}
+`;
+      {
+        const reviseOrder = currentOrder("codex");
+        expect(reviseOrder.inputs.map(({ kind }) => kind)).toContain("plan-ballot");
+        expect(reviseOrder.inputs.map(({ kind }) => kind)).toContain("review");
+        expect(reviseOrder.requiredChangeIds).toContain("[ballot:cursor#1]");
+        submit("codex", revisedPlan(reviseDispositions(reviseOrder)));
+      }
+      await loop.runTick();
+
+      expectStep("R3.plan-verify");
+      for (const agent of activeAfterDrop) {
+        respond(agent, agent === "claude"
+          ? { disposition: "revise", rationale: "The new file needs coverage.", requiredChanges: ["Cover the new file."] }
+          : { disposition: "approve", rationale: "The revision is complete." });
+      }
+      await loop.runTick();
+
+      expectStep("R3.plan-revise");
+      loop = new CoordinatorRunLoop(paths, dependencies); // restart mid-loop
+      {
+        const reviseOrder = currentOrder("codex");
+        expect(reviseOrder.round).toBe(2);
+        expect(reviseOrder.requiredChangeIds).toContain("[ballot:cursor#1]");
+        expect(reviseOrder.requiredChangeIds).toContain("[verification-1:claude#1]");
+        const round2 = submit("codex", revisedPlan(reviseDispositions(reviseOrder)));
+        await loop.runTick();
+
+        expectStep("R3.plan-verify");
+        for (const agent of activeAfterDrop) {
+          respond(agent, { disposition: "approve", rationale: "The second revision is complete." });
+        }
+        await loop.runTick();
+
+        expectStep("R4.implement");
+        for (const agent of activeAfterDrop) {
+          const implementOrder = currentOrder(agent);
+          expect(implementOrder.inputs).toContainEqual({ kind: "selected-plan", agent: "codex",
+            commitSha: round2, path: ".plans/issue-1/plan.md" });
+          expect(implementOrder.approvedPaths).toContain("src/shared.txt");
+        }
+        const stored = readCursorsState(paths);
+        expect(stored.acceptedResponses.find(
+          (response) => response.stepId === "R3.plan-ballot" && response.agent === "cursor"
+        )?.requiredChanges).toEqual(["Add a shared helper."]);
+        const verifyBatch = stored.ballotBatches.find(
+          (batch) => batch.kind === "plan-verify-ballot-batch" && batch.round === 1 && batch.status === "published"
+        );
+        expect(verifyBatch).toBeDefined();
+        const verifyBlob = await mirror.readBlob(verifyBatch!.commitSha,
+          ".plans/issue-1/verify-ballot-claude-round-1.json");
+        expect(verifyBlob).not.toBeNull();
+        expect(JSON.parse(verifyBlob!)).toMatchObject({
+          artifact: "plan-verify-ballot", disposition: "revise", requiredChanges: ["Cover the new file."]
+        });
+      }
       expect(currentOrder("codex").task).toContain("smallest change that fully solves it");
       {
         const afterBallot = readCursorsState(paths);

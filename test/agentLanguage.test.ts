@@ -101,6 +101,15 @@ const seedAcceptedSubmissions = (paths: ReturnType<typeof fixture>) => {
       path: `.plans/issue-1/ballot-${agent}.json`,
       acceptedAt: now
     })),
+    {
+      stepId: "R3.plan-revise" as const,
+      agent: "claude",
+      round: 1,
+      submissionSha: "a".repeat(40),
+      path: ".plans/issue-1/plan.md",
+      approvedPaths: ["src/steps.ts"],
+      acceptedAt: now
+    },
     ...current.activeRoster.map((agent) => ({
       stepId: "R4.implement" as const,
       agent,
@@ -138,10 +147,43 @@ const seedAcceptedSubmissions = (paths: ReturnType<typeof fixture>) => {
       acceptedAt: now
     }))
   ];
+  const ballotActionId = (agent: string): string =>
+    agent === "claude" ? "30000000-0000-4000-8000-000000000001" : "30000000-0000-4000-8000-000000000002";
+  const ballotResponses = current.activeRoster.map((agent) => ({
+    stepId: "R3.plan-ballot" as const,
+    agent,
+    actionId: ballotActionId(agent),
+    round: null as number | null,
+    responseSha256: "b".repeat(64),
+    choice: "claude" as const,
+    rationale: "Prefer this plan.",
+    requiredChanges: ["Name the new files."],
+    path: `.plans/issue-1/ballot-${agent}.json`,
+    acceptedAt: now
+  }));
   writeCursorsState(
     paths,
     cursorsStateSchema.parse({
       ...current,
+      acceptedResponses: ballotResponses,
+      ballotBatches: [{
+        batchId: "20000000-0000-4000-8000-000000000001",
+        kind: "plan-ballot-batch" as const,
+        round: null,
+        inputSetHash: "e".repeat(64),
+        activeRoster: current.activeRoster,
+        responses: ballotResponses.map(({ agent, actionId, responseSha256 }) => ({ agent, actionId, responseSha256 })),
+        paths: current.activeRoster.map((agent) => `.plans/issue-1/ballot-${agent}.json`),
+        branch: "issue-1/coordinator-evidence",
+        parentSha: "a".repeat(40),
+        commitSha: "e".repeat(40),
+        status: "published" as const,
+        attempts: 1,
+        error: null,
+        supersedes: null,
+        createdAt: now,
+        updatedAt: now
+      }],
       derived: {
         planSelection: {
           kind: "plan-selection",
@@ -191,7 +233,8 @@ const seedAcceptedSubmissions = (paths: ReturnType<typeof fixture>) => {
 };
 
 const everyStep = Object.keys(STEP_DEFINITIONS) as WorkflowStepId[];
-const roundOf = (stepId: WorkflowStepId): number | null => (stepId === "R6.follow-up" ? 3 : stepId.startsWith("R6.") ? 1 : null);
+const roundOf = (stepId: WorkflowStepId): number | null =>
+  stepId === "R6.follow-up" ? 3 : stepId.startsWith("R6.") || stepId === "R3.plan-revise" || stepId === "R3.plan-verify" ? 1 : null;
 
 const sampleChangeScope = [
   { agent: "claude", commitSha: "1".repeat(40), paths: ["src/steps.ts"], truncated: false }
@@ -327,16 +370,30 @@ describe("agent-facing language", () => {
   });
 
   it("covers every workflow step and every evidence id", () => {
-    expect(everyStep).toHaveLength(12);
+    expect(everyStep).toHaveLength(14);
     const subjects = new Set<string>();
     for (const stepId of everyStep) {
       const subject = agentFacingSubject(STEP_DEFINITIONS[stepId].evidenceId);
       expect(subject, stepId).toBeTruthy();
       subjects.add(subject);
     }
-    expect(subjects.size).toBe(12);
+    expect(subjects.size).toBe(14);
     for (const subject of agentFacingSubjects()) {
       expect(findAgentLanguageViolations(subject), subject).toEqual([]);
+    }
+  });
+
+  it("renders plan-revise and plan-verify with bound inputs and required ids", () => {
+    const paths = fixture();
+    seedAcceptedSubmissions(paths);
+    const rendered = renderEveryStep(paths);
+    expect(rendered.get("R3.plan-revise")).toContain("2".repeat(40));
+    expect(rendered.get("R3.plan-revise")).toContain("[ballot:claude#1]");
+    expect(rendered.get("R3.plan-revise")).toContain("Review Dispositions");
+    expect(rendered.get("R3.plan-verify")).toContain("disposition");
+    expect(rendered.get("R3.plan-verify")).toContain("requiredChanges");
+    for (const [stepId, body] of rendered) {
+      expect(findAgentLanguageViolations(body), stepId).toEqual([]);
     }
   });
 

@@ -266,6 +266,110 @@ Implement it.
     });
   });
 
+  it("validates a revised plan with review dispositions and required ids", async () => {
+    const revised = `# Plan
+\n## Exact File Map
+- \`src/product.ts\`
+- \`test/product.test.ts\`
+\n## Reuse and Scope
+Reuse the existing product helper.
+\n## Tests
+Run tests.
+\n## Alternatives Rejected
+None.
+\n## Risks and Mitigations
+Keep pins immutable.
+\n## Conclusion
+Implement it.
+\n## Review Dispositions
+- [ballot:codex#1] incorporated in the file map and tests above.
+- Review ${"2".repeat(40)}: rejected touching \`src/rejected.ts\`; the existing queue already serializes writes (see Tests).
+`;
+    const reviseOrder = order({
+      stepId: "R3.plan-revise",
+      evidenceId: "plan-revision-published",
+      inputs: [
+        { kind: "selected-plan", agent: "claude", commitSha: sha("1"), path: ".plans/issue-1/plan.md" },
+        { kind: "review", agent: "codex", commitSha: "2".repeat(40), path: ".plans/issue-1/review.md" }
+      ],
+      requiredChangeIds: ["[ballot:codex#1]"]
+    });
+    const result = await evaluateEvidence(reviseOrder, sha("c"), mirror(revised));
+    expect(result).toMatchObject({
+      status: "satisfied",
+      approvedPaths: ["src/product.ts", "test/product.test.ts"]
+    });
+  });
+
+  it("rejects a revised plan with missing or empty dispositions", async () => {
+    const headings = `## Exact File List to be changed or deleted
+- \`src/product.ts\`
+\n## Exact file list to be created
+None.
+\n## Reuse and Scope
+Reuse.
+\n## Tests
+Run tests.
+\n## Alternatives Rejected
+None.
+\n## Risks and Mitigations
+Keep pins immutable.
+\n## Conclusion
+Implement it.
+`;
+    const reviseOrder = order({
+      stepId: "R3.plan-revise",
+      evidenceId: "plan-revision-published",
+      inputs: [{ kind: "selected-plan", agent: "claude", commitSha: sha("1"), path: ".plans/issue-1/plan.md" }],
+      requiredChangeIds: ["[ballot:codex#1]"]
+    });
+    const missing = await evaluateEvidence(reviseOrder, sha("c"), mirror(`# Plan\n\n${headings}`));
+    expect(missing).toMatchObject({ status: "rejected" });
+    expect(missing.outstanding.join(" ")).toContain("Review Dispositions");
+    const empty = await evaluateEvidence(reviseOrder, sha("c"), mirror(`# Plan\n\n${headings}\n## Review Dispositions\n`));
+    expect(empty).toMatchObject({ status: "rejected" });
+    const skipped = await evaluateEvidence(
+      reviseOrder, sha("c"), mirror(`# Plan\n\n${headings}\n## Review Dispositions\nAll feedback addressed.\n`));
+    expect(skipped).toMatchObject({ status: "rejected" });
+    expect(skipped.outstanding.join(" ")).toContain("[ballot:codex#1]");
+  });
+
+  it("rejects a revised plan that reuses the bound plan SHA or omits review coverage", async () => {
+    const body = (dispositions: string): string => `# Plan
+\n## Exact File Map
+- \`src/product.ts\`
+\n## Reuse and Scope
+Reuse.
+\n## Tests
+Run tests.
+\n## Alternatives Rejected
+None.
+\n## Risks and Mitigations
+Keep pins immutable.
+\n## Conclusion
+Implement it.
+\n## Review Dispositions
+${dispositions}
+`;
+    const reviseOrder = order({
+      stepId: "R3.plan-revise",
+      evidenceId: "plan-revision-published",
+      inputs: [
+        { kind: "selected-plan", agent: "claude", commitSha: sha("1"), path: ".plans/issue-1/plan.md" },
+        { kind: "review", agent: "codex", commitSha: "2".repeat(40), path: ".plans/issue-1/review.md" }
+      ],
+      requiredChangeIds: ["[ballot:codex#1]"]
+    });
+    const stale = await evaluateEvidence(
+      reviseOrder, sha("1"), mirror(body(`- [ballot:codex#1] incorporated.\n- Review ${"2".repeat(40)} accounted.\n`)));
+    expect(stale).toMatchObject({ status: "rejected" });
+    expect(stale.outstanding.join(" ")).toContain("new commit");
+    const noReview = await evaluateEvidence(
+      reviseOrder, sha("c"), mirror(body("- [ballot:codex#1] incorporated.\n")));
+    expect(noReview).toMatchObject({ status: "rejected" });
+    expect(noReview.outstanding.join(" ")).toContain("2".repeat(40));
+  });
+
   it("rejects a plan that omits the reuse and scope section", async () => {
     const plan = `# Plan
 

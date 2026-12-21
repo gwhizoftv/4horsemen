@@ -141,6 +141,44 @@ const consensusBatch = (round: number) =>
     createdAt: now
   });
 
+const planSelectionDerived = {
+  kind: "plan-selection" as const,
+  algorithm: "plurality-active-roster-v1" as const,
+  inputSetHash: "d".repeat(64),
+  activeRoster: roster,
+  inputs: [
+    {
+      kind: "plan" as const,
+      agent: "claude",
+      submissionSha: "e".repeat(40),
+      path: ".plans/issue-1/plan.md"
+    }
+  ],
+  decisionId: `plan-selection:${"d".repeat(64)}`,
+  supersedes: null,
+  decidedAt: now,
+  selectedAgents: ["claude"]
+};
+
+const verifyResponses = (round: number, reviseAgent: string | null, escalateAgent: string | null = null) =>
+  roster.map((agent) =>
+    acceptedResponseFixture({
+      stepId: "R3.plan-verify",
+      agent,
+      round,
+      acceptedAt: now,
+      disposition: agent === escalateAgent ? "escalate" : agent === reviseAgent ? "revise" : "approve"
+    })
+  );
+
+const verifyBatch = (round: number) =>
+  publishedBallotBatchFixture({
+    kind: "plan-verify-ballot-batch",
+    activeRoster: roster,
+    round,
+    createdAt: now
+  });
+
 const implementationDerived = {
   kind: "implementation-selection" as const,
   algorithm: "plurality-active-roster-v1" as const,
@@ -368,6 +406,120 @@ describe("pure workflow machine", () => {
     });
     expect(decide({ start: reviewed, cursors })).toEqual([
       { type: "prepare-action", agent: "cursor", stepId: "R4.implement", round: null }
+    ]);
+  });
+
+  it.each(["consensus", "reviewed"] as const)("routes plan selection through revision and verification under %s", (profile) => {
+    const context = profile === "reviewed" ? startStateSchema.parse({ ...start, profile }) : start;
+    const base = initialCursors(context, now);
+    const balloted = cursorsStateSchema.parse({
+      ...base,
+      issueCursor: { stepId: "R3.plan-ballot", gateId: "gate-3-selection", round: null },
+      acceptedResponses: roster.map((agent) =>
+        acceptedResponseFixture({ stepId: "R3.plan-ballot", agent, choice: "claude" })
+      ),
+      ballotBatches: [publishedBallotBatchFixture({ kind: "plan-ballot-batch", activeRoster: roster })]
+    });
+    expect(decide({ start: context, cursors: balloted })).toEqual([{ type: "derive-plan-selection" }]);
+    const revising = cursorsStateSchema.parse({
+      ...base,
+      issueCursor: { stepId: "R3.plan-revise", gateId: "gate-3-selection", round: 1 },
+      derived: { ...base.derived, planSelection: planSelectionDerived }
+    });
+    expect(decide({ start: context, cursors: revising })).toEqual([
+      { type: "prepare-action", agent: "claude", stepId: "R3.plan-revise", round: 1 }
+    ]);
+    const revised = cursorsStateSchema.parse({
+      ...revising,
+      accepted: [{
+        stepId: "R3.plan-revise", agent: "claude", round: 1, submissionSha: "f".repeat(40),
+        path: ".plans/issue-1/plan.md", acceptedAt: now
+      }]
+    });
+    expect(decide({ start: context, cursors: revised })).toEqual([
+      { type: "advance-step", from: "R3.plan-revise", to: "R3.plan-verify", round: 1 }
+    ]);
+    const verified = cursorsStateSchema.parse({
+      ...revised,
+      issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 1 },
+      acceptedResponses: verifyResponses(1, null),
+      ballotBatches: [verifyBatch(1)]
+    });
+    expect(decide({ start: context, cursors: verified })).toEqual([
+      { type: "advance-step", from: "R3.plan-verify", to: "R4.implement", round: null }
+    ]);
+    const revise = cursorsStateSchema.parse({ ...verified, acceptedResponses: verifyResponses(1, "codex") });
+    expect(decide({ start: context, cursors: revise })).toEqual([
+      { type: "advance-step", from: "R3.plan-verify", to: "R3.plan-revise", round: 2 }
+    ]);
+  });
+
+  it("escalates plan verification deadlocks to the owner", () => {
+    const base = initialCursors(start, now);
+    const escalated = cursorsStateSchema.parse({
+      ...base,
+      issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 1 },
+      derived: { ...base.derived, planSelection: planSelectionDerived },
+      acceptedResponses: verifyResponses(1, null, "codex"),
+      ballotBatches: [verifyBatch(1)]
+    });
+    expect(decide({ start, cursors: escalated })).toEqual([
+      {
+        type: "owner-action-required",
+        reason: "plan verification ballot round 1 requested escalation",
+        kind: "ballot-escalation",
+        round: 1,
+        allowedAnswers: ["retry", "revise", "abandon"]
+      }
+    ]);
+    const exhausted = cursorsStateSchema.parse({
+      ...escalated,
+      issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 3 },
+      acceptedResponses: verifyResponses(3, "codex"),
+      ballotBatches: [verifyBatch(3)]
+    });
+    expect(decide({ start, cursors: exhausted })).toEqual([
+      {
+        type: "owner-action-required",
+        reason: "plan verification ballot reached the revision limit at round 3",
+        kind: "revision-limit",
+        round: 3,
+        allowedAnswers: ["retry", "abandon"]
+      }
+    ]);
+  });
+
+  it("ignores a pending verification batch from another round once the current round is published", () => {
+    const base = initialCursors(start, now);
+    const cursors = cursorsStateSchema.parse({
+      ...base,
+      issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 2 },
+      derived: { ...base.derived, planSelection: planSelectionDerived },
+      acceptedResponses: verifyResponses(2, null),
+      ballotBatches: [
+        { ...verifyBatch(1), batchId: "30000000-0000-4000-8000-000000000001", status: "pending" as const },
+        verifyBatch(2)
+      ]
+    });
+    expect(decide({ start, cursors })).toEqual([
+      { type: "advance-step", from: "R3.plan-verify", to: "R4.implement", round: null }
+    ]);
+  });
+
+  it("never enters the plan loop in solo", () => {
+    const solo = startStateSchema.parse({ ...start, profile: "solo", originalRoster: ["codex"] });
+    const base = initialCursors(solo, now);
+    const cursors = cursorsStateSchema.parse({
+      ...base,
+      activeRoster: ["codex"],
+      issueCursor: { stepId: "R2.plan", gateId: "gate-2-plans", round: null },
+      accepted: [{
+        stepId: "R2.plan", agent: "codex", round: null, submissionSha: "e".repeat(40),
+        path: ".plans/issue-1/plan.md", acceptedAt: now
+      }]
+    });
+    expect(decide({ start: solo, cursors })).toEqual([
+      { type: "advance-step", from: "R2.plan", to: "R4.implement", round: null }
     ]);
   });
 

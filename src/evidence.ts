@@ -56,6 +56,8 @@ const markdownSection = (raw: string, alternatives: readonly string[]): boolean 
 
 const REUSE_SECTION_HEADINGS = ["Reuse and Scope", "Reuse", "Scope and Reuse"] as const;
 
+export const REVIEW_DISPOSITIONS_HEADINGS = ["Review Dispositions", "Review Disposition"] as const;
+
 const checkPlan = (raw: string): string[] => {
   // Legacy "Exact File Map" (and aliases) still satisfy both of the split list headings.
   const fileListAliases = [
@@ -75,6 +77,37 @@ const checkPlan = (raw: string): string[] => {
     .filter((headings) => !markdownSection(raw, headings))
     .map((headings) => `plan is missing a non-empty ${headings[0]} section`);
 };
+
+/**
+ * True when a named section exists and holds at least one non-empty content
+ * line. The section ends at the next sibling-or-parent ATX heading (any
+ * heading at all for a depth-1 section, mirroring stripSections).
+ */
+const hasNonEmptyMarkdownSection = (raw: string, alternatives: readonly string[]): boolean => {
+  const targets = new Set(alternatives.map((heading) => heading.toLowerCase()));
+  let depth: number | null = null;
+  for (const line of raw.split("\n")) {
+    const matched = /^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/.exec(line);
+    if (depth === null) {
+      const title = matched?.[2]?.trim().toLowerCase();
+      if (matched?.[1] !== undefined && title !== undefined && targets.has(title)) {
+        depth = matched[1].length;
+      }
+      continue;
+    }
+    const nextDepth = matched?.[1]?.length;
+    if (nextDepth !== undefined && (depth === 1 || nextDepth <= depth)) return false;
+    if (matched === null && line.trim() !== "") return true;
+  }
+  return false;
+};
+
+export const checkPlanRevision = (raw: string): string[] => [
+  ...checkPlan(raw),
+  ...(!hasNonEmptyMarkdownSection(raw, REVIEW_DISPOSITIONS_HEADINGS)
+    ? ["revised plan is missing a non-empty Review Dispositions section"]
+    : [])
+];
 
 /**
  * True when a backticked plan token is a repository-relative file-map path.
@@ -148,7 +181,8 @@ const stripSections = (raw: string, headings: readonly string[]): string => {
 
 export const extractApprovedPaths = (raw: string): string[] => {
   const paths = new Set<string>();
-  for (const match of stripSections(raw, REUSE_SECTION_HEADINGS).matchAll(/`([^`\n]+)`/g)) {
+  const stripped = stripSections(raw, [...REUSE_SECTION_HEADINGS, ...REVIEW_DISPOSITIONS_HEADINGS]);
+  for (const match of stripped.matchAll(/`([^`\n]+)`/g)) {
     const candidate = match[1];
     if (candidate === undefined) continue;
     for (const expanded of expandFileMapBraces(candidate)) {
@@ -312,6 +346,24 @@ export const evaluateEvidence = async (
     const errors = checkPlan(blob);
     const approvedPaths = extractApprovedPaths(blob);
     if (approvedPaths.length === 0) errors.push("plan file map does not name any repository paths in backticks");
+    return errors.length === 0
+      ? { ...satisfied(order, submissionSha), approvedPaths }
+      : rejected(order, submissionSha, errors);
+  }
+  if (order.evidenceId === "plan-revision-published") {
+    const errors = checkPlanRevision(blob);
+    const selectedPlan = order.inputs.find((input) => input.kind === "selected-plan");
+    if (selectedPlan !== undefined && submissionSha === selectedPlan.commitSha) {
+      errors.push("revised plan must be a new commit, not the bound selected-plan commit");
+    }
+    const approvedPaths = extractApprovedPaths(blob);
+    if (approvedPaths.length === 0) errors.push("plan file map does not name any repository paths in backticks");
+    for (const id of order.requiredChangeIds ?? []) {
+      if (!blob.includes(id)) errors.push(`revised plan does not account for required change ${id}`);
+    }
+    for (const input of order.inputs.filter((entry) => entry.kind === "review")) {
+      if (!blob.includes(input.commitSha)) errors.push(`revised plan does not cite bound review commit ${input.commitSha}`);
+    }
     return errors.length === 0
       ? { ...satisfied(order, submissionSha), approvedPaths }
       : rejected(order, submissionSha, errors);

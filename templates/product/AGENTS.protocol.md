@@ -113,6 +113,20 @@ fixtures the implementation will reuse, and justify every new file. A path
 cited only in that section does not expand what the implementation may change;
 also list every path intended for change in a file-list section.
 
+A **plan revision** updates the same `.plans/issue-<n>/plan.md`: keep every
+heading above and add a `## Review Dispositions` section that accounts for
+every required change stipulated in the bound plan ballots and every objection
+in the bound plan reviews — each entry either incorporated (pointing to where
+the plan changed) or rejected/deferred (with a concrete reason and, where
+applicable, a test or boundary). Paths quoted only while explaining a
+disposition do not expand the approved file map.
+
+Ballot responses carry a `requiredChanges` list alongside the choice or
+disposition and the rationale: list every concrete condition of acceptance
+there (at most 16 non-blank entries; use `[]` when none). A verification
+approval requires an empty list; a verification revise requires at least one
+entry.
+
 A **plan review** (`.plans/issue-<n>/review.md`) must include:
 
 ```markdown
@@ -166,7 +180,11 @@ it. Inspect and reuse existing functions, types, helpers, tests, and fixtures
 before creating new ones. Justify every new file, abstraction, and dependency;
 avoid unrelated cleanup and speculative flexibility. Add the fewest focused
 tests needed, prefer extending an existing test file, and still run every
-required check.
+required check. Preserve existing working mechanisms (concurrency models,
+worker/queue topologies, lock hierarchies, scheduling order, and public
+lifecycles) unless an explicit requirement or a concrete baseline failure
+proves the existing mechanism cannot work; do not replace working architecture
+to defend against speculative edge cases not required by the issue.
 
 ## Necessary files missing from the approved plan
 

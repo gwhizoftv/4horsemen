@@ -1,5 +1,5 @@
 import { computeInputSetHash, revisionProductInputs } from "./evidence.js";
-import type { BoundInput, WorkflowStepId } from "./steps.js";
+import { PRESERVATION_NOTE, type BoundInput, type WorkflowStepId } from "./steps.js";
 
 export type ArtifactScaffoldContext = {
   stepId: WorkflowStepId;
@@ -16,6 +16,7 @@ export type ArtifactScaffoldContext = {
   scopeHash?: string;
   followUp?: { repository: string; parentUrl: string; key: string };
   revisionLimit?: boolean;
+  requiredChangeIds?: readonly string[];
 };
 
 const PLACEHOLDER_SHA = "<40-lowercase-hex-commit-sha>";
@@ -49,7 +50,8 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
       return {
         actionId: ctx.actionId ?? "<action-uuid>",
         choice: "<eligible-agent-id>",
-        rationale: "<one sentence>"
+        rationale: "<one sentence>",
+        requiredChanges: []
       };
     case "R4.implement":
       return {
@@ -63,7 +65,8 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
       return {
         actionId: ctx.actionId ?? "<action-uuid>",
         choice: "<eligible-agent-id>",
-        rationale: "<one sentence>"
+        rationale: "<one sentence>",
+        requiredChanges: []
       };
     case "R6.revise":
       return {
@@ -75,11 +78,18 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
         basedOn: revisionProductInputs(ctx.inputs).map((input) => input.commitSha)
       };
     case "R4.amend-ballot":
-    case "R6.ballot":
       return {
         actionId: ctx.actionId ?? "<action-uuid>",
         disposition: "approve",
         rationale: "<one sentence>"
+      };
+    case "R3.plan-verify":
+    case "R6.ballot":
+      return {
+        actionId: ctx.actionId ?? "<action-uuid>",
+        disposition: "approve",
+        rationale: "<one sentence>",
+        requiredChanges: []
       };
     case "R6.follow-up":
       return {
@@ -103,6 +113,26 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
   }
 };
 
+const planHeadingScaffold =
+  "## Exact File List to be changed or deleted\n" +
+  "(or Exact File Map / File Map / File Creation Order / Proposed Architecture)\n\n" +
+  "## Exact file list to be created\n" +
+  "(or Exact File Map / File Map / File Creation Order / Proposed Architecture)\n\n" +
+  "## Reuse and Scope\n" +
+  "(or Reuse / Scope and Reuse)\n" +
+  "Name the existing functions, types, helpers, tests, and fixtures the implementation will reuse, " +
+  "and justify every new file. Paths cited only here do not expand what the implementation may change; " +
+  "also list every path intended for change in a file-list section above.\n\n" +
+  "## Tests\n" +
+  "(or Test / Validation)\n" +
+  "Propose the fewest focused tests that fail before the change and pass after it, and name the existing " +
+  "test file each new case will join whenever one exists.\n\n" +
+  "## Alternatives Rejected\n" +
+  "(or Alternatives)\n\n" +
+  "## Risks and Mitigations\n" +
+  "(or Risks)\n\n" +
+  "## Conclusion\n";
+
 const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
   switch (ctx.stepId) {
     case "R2.plan":
@@ -110,24 +140,25 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
         "\n\nRequired markdown headings for this action (also in AGENTS.md; the list here is authoritative " +
         "for this action and may change). Each heading needs a non-empty body " +
         "(accepted aliases in parentheses):\n\n" +
-        "## Exact File List to be changed or deleted\n" +
-        "(or Exact File Map / File Map / File Creation Order / Proposed Architecture)\n\n" +
-        "## Exact file list to be created\n" +
-        "(or Exact File Map / File Map / File Creation Order / Proposed Architecture)\n\n" +
-        "## Reuse and Scope\n" +
-        "(or Reuse / Scope and Reuse)\n" +
-        "Name the existing functions, types, helpers, tests, and fixtures the implementation will reuse, " +
-        "and justify every new file. Paths cited only here do not expand what the implementation may change; " +
-        "also list every path intended for change in a file-list section above.\n\n" +
-        "## Tests\n" +
-        "(or Test / Validation)\n" +
-        "Propose the fewest focused tests that fail before the change and pass after it, and name the existing " +
-        "test file each new case will join whenever one exists.\n\n" +
-        "## Alternatives Rejected\n" +
-        "(or Alternatives)\n\n" +
-        "## Risks and Mitigations\n" +
-        "(or Risks)\n\n" +
-        "## Conclusion\n"
+        planHeadingScaffold +
+        "\n" + PRESERVATION_NOTE + "\n"
+      );
+    case "R3.plan-revise":
+      return (
+        "\n\nRequired markdown headings for this action (also in AGENTS.md; the list here is authoritative " +
+        "for this action and may change). Each heading needs a non-empty body " +
+        "(accepted aliases in parentheses):\n\n" +
+        planHeadingScaffold +
+        "\n## Review Dispositions\n" +
+        "(or Review Disposition)\n" +
+        "Account for every stipulated required change and every bound review objection: " +
+        (ctx.requiredChangeIds !== undefined && ctx.requiredChangeIds.length > 0
+          ? `required ids: ${ctx.requiredChangeIds.join(", ")}. `
+          : "") +
+        "each entry is either incorporated (pointing to where the plan was updated) or " +
+        "rejected/deferred (why, and the test or boundary documenting the chosen behavior). " +
+        "Paths cited only in Review Dispositions or Reuse and Scope do not expand the approved file map.\n" +
+        "\n" + PRESERVATION_NOTE + "\n"
       );
     case "R3.review":
       return (
@@ -140,7 +171,8 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
         "Plan-review findings must state, in order: the plan claim or section; the rule that must hold; " +
         "a concrete failure if the plan is followed as written; then optionally the smallest correction. " +
         "The rule and the failure are the deliverable. Also evaluate whether the plan stays within the issue, " +
-        "reuses existing code and test support, justifies every new file, and proposes only focused tests.\n"
+        "reuses existing code and test support, justifies every new file, and proposes only focused tests.\n" +
+        "\n" + PRESERVATION_NOTE + "\n"
       );
     case "R5.compare":
       return (
@@ -154,7 +186,8 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
         "the rule that must hold; a concrete failure that follows from breaking it; then optionally " +
         "the smallest illustrative test — or a fix sketch if a test cannot express it. Prefer a test over a fix. " +
         "Also compare whether each implementation stays within the issue, reuses existing code and tests, " +
-        "avoids unnecessary files or refactors, and adds only focused coverage.\n"
+        "avoids unnecessary files or refactors, and adds only focused coverage.\n" +
+        "\n" + PRESERVATION_NOTE + "\n"
       );
     default:
       return "";
@@ -168,7 +201,17 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
   if (value === null) return "";
   const json = JSON.stringify(value, null, 2);
   const isResponse =
-    ctx.stepId === "R3.plan-ballot" || ctx.stepId === "R5.compare-ballot" || ctx.stepId === "R6.ballot" || ctx.stepId === "R4.amend-ballot";
+    ctx.stepId === "R3.plan-ballot" || ctx.stepId === "R5.compare-ballot" || ctx.stepId === "R6.ballot" ||
+    ctx.stepId === "R4.amend-ballot" || ctx.stepId === "R3.plan-verify";
+  const ballotGuidance =
+    ctx.stepId === "R3.plan-ballot" || ctx.stepId === "R5.compare-ballot"
+      ? "\n\nList every concrete condition of acceptance in requiredChanges (at most 16 non-blank entries; use [] when none), separately from the rationale.\n"
+      : ctx.stepId === "R3.plan-verify"
+        ? "\n\nrequiredChanges must be [] on approve and non-empty (at most 16 non-blank entries) on revise; " +
+          "verify that every stipulated required change landed and every review objection is accounted for.\n"
+        : ctx.stepId === "R6.ballot"
+          ? "\n\nrequiredChanges must be [] on approve (use [] when none).\n"
+          : "";
   const preamble = isResponse
     ? `\n\nWrite this JSON to the response path (replace any \`<...>\` placeholders):\n\n`
     : `\n\nWrite this JSON to the required path (replace any \`<...>\` placeholders; keep bound citations and digests exact):\n\n`;
@@ -200,5 +243,5 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
     ? '\n\nWhen adding a new build/test entry point, optionally add "checkProposal" to this signal: { "implementationCommitSha": "<the product pin in this signal>", "commands": [{ "name": "<new check name>", "argv": ["<executable>", "<argument>"] }], "entryPointPaths": ["<tracked script or metadata path>"], "description": "<what these ordered commands check>" }. Use commands only to add requirements; do not remove or replace required checks. Existing commands automatically pick up new test cases. Review the bound proposal signals along with their code. Pending proposals carry through revisions when omitted; an explicit proposal for the same entry-point paths corrects that pending proposal before adoption. Coordination runs accepted additions before publication and saves them for eligible future issues; agents must not edit runtime settings.\n'
     : '';
   const reviewChecks = ctx.inputs.some((input) => input.kind === "check-proposal") ? "\n\nReview each bound check-proposal signal with its product code. The normal review decision authorizes these additional commands for final verification and eligible future issues.\n" : "";
-  return reviewChecks + checks + filing + conclusion + preamble + "```json\n" + `${json}\n` + "```" + request;
+  return reviewChecks + checks + filing + conclusion + preamble + ballotGuidance + "```json\n" + `${json}\n` + "```" + request;
 };

@@ -93,7 +93,9 @@ const publishedBallotBatchFixture = (input: {
         ? `.plans/issue-1/ballot-${agent}.json`
         : input.kind === "comparison-ballot-batch"
           ? `.code-reviews/issue-1/ballot-${agent}.json`
-          : `.code-reviews/issue-1/consensus-ballot-${agent}-round-${round ?? 1}.json`
+          : input.kind === "plan-verify-ballot-batch"
+            ? `.plans/issue-1/verify-ballot-${agent}-round-${round ?? 1}.json`
+            : `.code-reviews/issue-1/consensus-ballot-${agent}-round-${round ?? 1}.json`
     ),
     branch: "issue-1/coordinator-evidence",
     parentSha: gitSha("a"),
@@ -1949,7 +1951,7 @@ describe("CLI", () => {
             selectedAgents: ["codex"]
           }
         },
-        accepted: current.activeRoster.map((agent, index) => ({
+        accepted: [...current.activeRoster.map((agent, index) => ({
           stepId: "R2.plan" as const,
           agent,
           round: null,
@@ -1957,7 +1959,15 @@ describe("CLI", () => {
           path: `.plans/issue-1/plan-${agent}.md`,
           acceptedAt: now
         })),
-        acceptedResponses: current.activeRoster.map((agent) =>
+        {
+          stepId: "R3.plan-revise" as const,
+          agent: "codex",
+          round: 1,
+          submissionSha: "8".repeat(40),
+          path: ".plans/issue-1/plan.md",
+          acceptedAt: now
+        }],
+        acceptedResponses: [...current.activeRoster.map((agent) =>
           acceptedResponseFixture({
             stepId: "R3.plan-ballot",
             agent,
@@ -1965,7 +1975,22 @@ describe("CLI", () => {
             acceptedAt: now
           })
         ),
-        ballotBatches: [priorBatch],
+        ...["codex", "claude"].map((agent) =>
+          acceptedResponseFixture({
+            stepId: "R3.plan-verify",
+            agent,
+            round: 1,
+            disposition: "approve",
+            acceptedAt: now
+          })
+        )],
+        ballotBatches: [priorBatch, publishedBallotBatchFixture({
+          kind: "plan-verify-ballot-batch",
+          activeRoster: current.activeRoster,
+          round: 1,
+          createdAt: now,
+          commitSha: "7".repeat(40)
+        })],
         evidence: { branch: "issue-1/coordinator-evidence", tip: "9".repeat(40) },
         updatedAt: now
       })
@@ -2001,6 +2026,8 @@ describe("CLI", () => {
     expect(after.activeRoster).toEqual(["codex", "claude"]);
     expect(after.issueCursor.stepId).toBe("R3.plan-ballot");
     expect(after.derived.planSelection).toBeNull();
+    expect(after.accepted.some((submission) => submission.stepId === "R3.plan-revise")).toBe(false);
+    expect(after.acceptedResponses.some((response) => response.stepId === "R3.plan-verify")).toBe(false);
     if (amendment) {
       expect(after.pendingAmendment).toBeNull();
       expect(after.amendments?.at(-1)?.outcome).toBe("cancelled");

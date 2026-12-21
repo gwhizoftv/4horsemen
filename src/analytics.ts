@@ -251,6 +251,10 @@ const phaseIndexAt = (phases: readonly PhaseAnalytics[], at: string): number | n
   return null;
 };
 
+/** Steps whose phases keep their round numbers in reports. */
+const keepsRoundNumber = (name: string): boolean =>
+  name.startsWith("R6.") || name === "R3.plan-revise" || name === "R3.plan-verify";
+
 const derivePhases = (start: AnalyticsStart, journal: readonly JournalEvent[], now: string): PhaseAnalytics[] => {
   const started = journal.find((event) => event.type === "started")?.at ?? start.createdAt;
   const gates = journal.filter((event) => event.type === "gate-advanced");
@@ -268,7 +272,7 @@ const derivePhases = (start: AnalyticsStart, journal: readonly JournalEvent[], n
     phases.push({
       index: phases.length,
       name,
-      round: name.startsWith("R6.") ? activeRound : null,
+      round: keepsRoundNumber(name) ? activeRound : null,
       startedAt: phaseStart,
       endedAt: gate.at,
       durationMs: valid ? endMs - startMs : null,
@@ -277,7 +281,7 @@ const derivePhases = (start: AnalyticsStart, journal: readonly JournalEvent[], n
     });
     phaseStart = gate.at;
     activeName = string(details?.to);
-    activeRound = activeName?.startsWith("R6.") === true ? integer(details?.round) : null;
+    activeRound = activeName !== null && keepsRoundNumber(activeName) ? integer(details?.round) : null;
   }
   if (activeName !== null) {
     const startMs = milliseconds(phaseStart);
@@ -286,7 +290,7 @@ const derivePhases = (start: AnalyticsStart, journal: readonly JournalEvent[], n
     phases.push({
       index: phases.length,
       name: activeName,
-      round: activeName.startsWith("R6.") ? activeRound : null,
+      round: keepsRoundNumber(activeName) ? activeRound : null,
       startedAt: phaseStart,
       endedAt: now,
       durationMs: valid ? endMs - startMs : null,

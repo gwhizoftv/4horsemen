@@ -216,7 +216,8 @@ describe("orderScaffold", () => {
     expect(plan).toEqual({
       actionId: "b2337d85-6617-4e9f-8ace-901453764aa4",
       choice: "<eligible-agent-id>",
-      rationale: "<one sentence>"
+      rationale: "<one sentence>",
+      requiredChanges: []
     });
     expect(plan).not.toHaveProperty("artifact");
     expect(plan).not.toHaveProperty("protocolVersion");
@@ -237,8 +238,76 @@ describe("orderScaffold", () => {
     expect(consensus).toEqual({
       actionId: "b2337d85-6617-4e9f-8ace-901453764aa4",
       disposition: "approve",
+      rationale: "<one sentence>",
+      requiredChanges: []
+    });
+
+    const verify = artifactScaffoldValue({
+      stepId: "R3.plan-verify",
+      issue: 1,
+      issueSessionId: "s",
+      agent: "claude",
+      baselineSha: "a".repeat(40),
+      automationDigest: "b".repeat(64),
+      inputs: [],
+      eligibleChoices: [],
+      round: 1,
+      approvedPaths: [],
+      actionId: "b2337d85-6617-4e9f-8ace-901453764aa4"
+    });
+    expect(verify).toEqual({
+      actionId: "b2337d85-6617-4e9f-8ace-901453764aa4",
+      disposition: "approve",
+      rationale: "<one sentence>",
+      requiredChanges: []
+    });
+
+    const amendment = artifactScaffoldValue({
+      stepId: "R4.amend-ballot",
+      issue: 1,
+      issueSessionId: "s",
+      agent: "claude",
+      baselineSha: "a".repeat(40),
+      automationDigest: "b".repeat(64),
+      inputs: [],
+      eligibleChoices: [],
+      round: 1,
+      approvedPaths: [],
+      actionId: "b2337d85-6617-4e9f-8ace-901453764aa4"
+    });
+    expect(amendment).toEqual({
+      actionId: "b2337d85-6617-4e9f-8ace-901453764aa4",
+      disposition: "approve",
       rationale: "<one sentence>"
     });
+    expect(amendment).not.toHaveProperty("requiredChanges");
+  });
+
+  it("renders the plan-revise scaffold with review dispositions and required ids", () => {
+    const ctx = {
+      stepId: "R3.plan-revise" as const,
+      issue: 1,
+      issueSessionId: "s",
+      agent: "claude",
+      baselineSha: "a".repeat(40),
+      automationDigest: "b".repeat(64),
+      inputs: [],
+      eligibleChoices: [],
+      round: 1,
+      approvedPaths: [],
+      requiredChangeIds: ["[ballot:codex#1]", "[verification-1:claude#2]"]
+    };
+    const rendered = renderArtifactScaffold(ctx);
+    for (const heading of ["Exact File List to be changed or deleted", "Exact file list to be created",
+      "Reuse and Scope", "Tests", "Alternatives Rejected", "Risks and Mitigations", "Conclusion",
+      "Review Dispositions"]) {
+      expect(rendered).toContain(heading);
+    }
+    expect(rendered).toContain("[ballot:codex#1]");
+    expect(rendered).toContain("[verification-1:claude#2]");
+    expect(rendered).toContain("rejected/deferred");
+    expect(rendered).toContain("do not expand the approved file map");
+    expect(rendered).not.toContain("```json");
   });
 
   it("limits build discipline to planning, implementation, and revision tasks", () => {
@@ -246,7 +315,17 @@ describe("orderScaffold", () => {
       Object.values(STEP_DEFINITIONS)
         .filter((definition) => definition.task.includes(BUILD_DISCIPLINE_NOTE))
         .map((definition) => definition.id)
-    ).toEqual(["R2.plan", "R4.implement", "R6.revise"]);
+    ).toEqual(["R2.plan", "R3.plan-revise", "R4.implement", "R6.revise"]);
+    expect(BUILD_DISCIPLINE_NOTE).toContain("Preserve existing working mechanisms");
+    expect(STEP_DEFINITIONS["R3.plan-ballot"].task).toContain("Preserve existing working mechanisms");
+    expect(STEP_DEFINITIONS["R6.revise"].task).toContain("requiredChanges");
+    for (const stepId of ["R2.plan", "R3.review", "R3.plan-revise", "R5.compare"] as const) {
+      expect(renderArtifactScaffold({
+        stepId, issue: 1, issueSessionId: "s", agent: "claude",
+        baselineSha: "a".repeat(40), automationDigest: "b".repeat(64),
+        inputs: [], eligibleChoices: [], round: null, approvedPaths: []
+      })).toContain("Preserve existing working mechanisms");
+    }
   });
 });
 

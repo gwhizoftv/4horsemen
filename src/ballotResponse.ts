@@ -19,14 +19,29 @@ import {
   amendmentBallotResponseSchema,
   consensusBallotResponseSchema,
   planComparisonBallotResponseSchema,
+  planVerifyBallotResponseSchema,
+  type AmendmentBallotResponse,
+  type AmendmentBallotResponseInput,
   type ConsensusBallotResponse,
-  type PlanComparisonBallotResponse
+  type ConsensusBallotResponseInput,
+  type PlanComparisonBallotResponse,
+  type PlanComparisonBallotResponseInput,
+  type PlanVerifyBallotResponse,
+  type PlanVerifyBallotResponseInput
 } from "./protocol.js";
 import { isBallotStep, type WorkflowStepId } from "./steps.js";
 
-export const RESPONSE_MAX_BYTES = 8192;
+export const RESPONSE_MAX_BYTES = 65536;
 
-export type BallotResponseValue = PlanComparisonBallotResponse | ConsensusBallotResponse;
+export type BallotResponseValue = PlanComparisonBallotResponse | ConsensusBallotResponse | PlanVerifyBallotResponse;
+
+export type BallotResponseInput =
+  | PlanComparisonBallotResponseInput
+  | ConsensusBallotResponseInput
+  | PlanVerifyBallotResponseInput
+  | AmendmentBallotResponseInput;
+
+export type BallotResponseAmendmentValue = AmendmentBallotResponse;
 
 export type ResponseReadResult =
   | { status: "missing" }
@@ -75,7 +90,8 @@ export const parseBallotResponse = (
   }
   const schema =
     stepId === "R4.amend-ballot" ? amendmentBallotResponseSchema :
-      stepId === "R6.ballot" ? consensusBallotResponseSchema : planComparisonBallotResponseSchema;
+      stepId === "R6.ballot" ? consensusBallotResponseSchema :
+        stepId === "R3.plan-verify" ? planVerifyBallotResponseSchema : planComparisonBallotResponseSchema;
   const parsed = schema.safeParse(value);
   if (!parsed.success) {
     return { ok: false, outstanding: [parsed.error.issues.map((issue) => issue.message).join("; ")] };
@@ -84,14 +100,14 @@ export const parseBallotResponse = (
   if (parsed.data.actionId !== expectedActionId) {
     outstanding.push(`response actionId must be ${expectedActionId}`);
   }
-  if (stepId !== "R6.ballot" && stepId !== "R4.amend-ballot") {
+  if (stepId === "R3.plan-ballot" || stepId === "R5.compare-ballot") {
     const choice = (parsed.data as PlanComparisonBallotResponse).choice;
     if (!eligibleChoices.includes(choice)) {
       outstanding.push(`choice ${choice} is not eligible`);
     }
   }
   if (outstanding.length > 0) return { ok: false, outstanding };
-  return { ok: true, value: parsed.data };
+  return { ok: true, value: parsed.data as BallotResponseValue };
 };
 
 export const responseDigest = (bytes: Buffer | string): string => sha256(bytes);
@@ -131,7 +147,7 @@ export const clearAgentResponse = (path: string): void => {
   if (existsSync(path)) unlinkSync(path);
 };
 
-export const writeAgentResponse = (path: string, root: string, value: BallotResponseValue): void => {
+export const writeAgentResponse = (path: string, root: string, value: BallotResponseInput): void => {
   assertNoSymlink(root, dirname(path));
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = containedPath(dirname(path), `.${randomUUID()}.tmp`);

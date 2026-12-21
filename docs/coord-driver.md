@@ -665,6 +665,29 @@ previous round's published consensus ballot batch.
 When drops leave one active agent, future unresolved work degrades to the solo
 sequence. Completed historical gates and immutable product pins are retained.
 
+### Plan revision and verification
+
+In `reviewed` and `consensus` profiles (`solo` is unchanged), plan selection is
+followed by a bounded revise-and-verify loop before implementation. The winning
+plan author revises the selected plan, binding the selected plan, every
+published plan ballot (with `requiredChanges` and rationale), every accepted
+plan review, and — from round 2 — earlier published verification ballots. The
+revised plan keeps every plan heading and adds a `## Review Dispositions`
+section accounting for every stipulated change and every review objection
+against the selected plan (incorporated with a pointer, or rejected/deferred
+with a reason); paths quoted only there do not expand the approved map.
+
+Every active agent then casts a private plan-verification ballot (`approve` /
+`revise` / `escalate`, with `requiredChanges` empty on `approve` and non-empty
+on `revise`). The loop reuses the revision-round limit: `revise` opens the next
+revision round, `escalate` or round exhaustion asks the owner (`retry`, `revise`,
+`abandon`), and only unanimous approval advances to implementation.
+Implementation, revision scope, and amendments all bind the approved revised
+plan — never the raw selected plan — and extract the file map and scope hash
+from that approved commit. Restart and replay restore the loop from durable
+cursor state; a drop that reopens plan selection or changes the winner clears
+plan revisions and verification responses and restarts revision at round 1.
+
 ## Additive file-map amendments
 
 Implementation and revision actions include an alternative

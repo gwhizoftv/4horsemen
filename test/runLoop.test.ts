@@ -41,7 +41,8 @@ import {
   readStartState,
   setPaused,
   releaseHold,
-  writeCursorsState
+  writeCursorsState,
+  type AcceptedSubmission
 } from "../src/state.js";
 import { TmuxController } from "../src/tmux.js";
 import { renderIssueReport } from "../src/issueReport.js";
@@ -52,7 +53,7 @@ import { resourceBindingPaths } from "../src/paths.js";
 import type { RunLoopDependencies } from "../src/runLoop.js";
 import { writeAgentResponse } from "../src/ballotResponse.js";
 import { applyOwnerAnswer, setOwnerPause, dropOwnerAgent, queueOwnerGuidance } from "../src/ownerControls.js";
-import type { ConsensusBallotResponse } from "../src/protocol.js";
+import type { ConsensusBallotResponseInput } from "../src/protocol.js";
 import type { AcceptedResponse, BallotBatch } from "../src/state.js";
 import { decide } from "../src/machine.js";
 import { followUpKey } from "../src/githubIssue.js";
@@ -134,6 +135,7 @@ const acceptedResponseFixture = (input: {
   actionId?: string;
   responseSha256?: string;
   rationale?: string;
+  requiredChanges?: readonly string[];
   path?: string;
 }): AcceptedResponse => {
   const actionId = input.actionId ?? actionIdFor(input.agent);
@@ -147,7 +149,8 @@ const acceptedResponseFixture = (input: {
     path: input.path ?? `/runtime/accepted-responses/${input.agent}/${actionId}.json`,
     acceptedAt: input.acceptedAt ?? "2026-08-11T12:00:00.000Z",
     ...(input.choice === undefined ? {} : { choice: input.choice }),
-    ...(input.disposition === undefined ? {} : { disposition: input.disposition })
+    ...(input.disposition === undefined ? {} : { disposition: input.disposition }),
+    ...(input.requiredChanges === undefined ? {} : { requiredChanges: [...input.requiredChanges] })
   };
 };
 const publishedBallotBatchFixture = (input: {
@@ -179,7 +182,9 @@ const publishedBallotBatchFixture = (input: {
         ? `.plans/issue-1/ballot-${agent}.json`
         : input.kind === "comparison-ballot-batch"
           ? `.code-reviews/issue-1/ballot-${agent}.json`
-          : `.code-reviews/issue-1/consensus-ballot-${agent}-round-${round ?? 1}.json`
+          : input.kind === "plan-verify-ballot-batch"
+            ? `.plans/issue-1/verify-ballot-${agent}-round-${round ?? 1}.json`
+            : `.code-reviews/issue-1/consensus-ballot-${agent}-round-${round ?? 1}.json`
     ),
     branch: "issue-1/coordinator-evidence",
     parentSha: input.parentSha ?? gitShaFixture("a"),
@@ -1845,9 +1850,130 @@ describe("effectful run loop", () => {
     appendJournal(paths, { type: "decision-derived", details: derivedDecisionJournalDetails(record!) }, now);
 
     const after = await new CoordinatorRunLoop(paths, { tmux: null, now: () => now }).runTick();
-    expect(after.issueCursor.stepId).toBe("R4.implement");
+    expect(after.issueCursor.stepId).toBe("R3.plan-revise");
+    expect(after.issueCursor.round).toBe(1);
     expect(after.derived.planSelection?.decidedAt).toBe(now);
     expect(readJournal(paths).filter((event) => event.type === "decision-derived")).toHaveLength(1);
+  });
+
+  describe("plan revise and verify loop", () => {
+    const planSha = "1".repeat(40);
+    const reviewSha = "2".repeat(40);
+    const revisionSha = "3".repeat(40);
+    const batchSha = "b".repeat(40);
+    const seedPlanLoop = (rounds: { revision: string; verdict: "approve" | "revise"; changes: readonly string[] }[]) => {
+      const { paths } = fixture();
+      const now = "2026-08-11T12:00:00.000Z";
+      const start = readStartState(paths);
+      const ballotResponses = ["claude", "codex"].map((agent) =>
+        acceptedResponseFixture({ stepId: "R3.plan-ballot", agent, choice: "claude",
+          rationale: "Prefer this plan.", requiredChanges: ["Name the new files."], acceptedAt: now }));
+      const accepted: AcceptedSubmission[] = [
+        ...["claude", "codex"].map((agent) => ({
+          stepId: "R2.plan" as const, agent, round: null, submissionSha: planSha,
+          path: ".plans/issue-1/plan.md", approvedPaths: ["src/old.ts"], acceptedAt: now
+        })),
+        ...["claude", "codex"].map((agent) => ({
+          stepId: "R3.review" as const, agent, round: null, submissionSha: reviewSha,
+          path: ".plans/issue-1/review.md", acceptedAt: now
+        }))
+      ];
+      const acceptedResponses = [...ballotResponses];
+      const batches = [publishedBallotBatchFixture({ kind: "plan-ballot-batch", activeRoster: ["claude", "codex"],
+        commitSha: batchSha, createdAt: now, batchId: "20000000-0000-4000-8000-000000000001" })];
+      rounds.forEach(({ revision, verdict, changes }, index) => {
+        const round = index + 1;
+        accepted.push({ stepId: "R3.plan-revise", agent: "claude", round, submissionSha: revision,
+          path: ".plans/issue-1/plan.md", approvedPaths: ["src/new.ts"], acceptedAt: now });
+        for (const agent of ["claude", "codex"]) {
+          acceptedResponses.push(acceptedResponseFixture({ stepId: "R3.plan-verify", agent, round,
+            disposition: verdict, rationale: verdict === "approve" ? "Landed." : "Still missing a file.",
+            ...(verdict === "approve" ? {} : { requiredChanges: [...changes] }), acceptedAt: now }));
+        }
+        batches.push(publishedBallotBatchFixture({ kind: "plan-verify-ballot-batch", activeRoster: ["claude", "codex"],
+          round, commitSha: `e${round}`.repeat(20).slice(0, 40), createdAt: now,
+          batchId: `20000000-0000-4000-8000-00000000000${round + 1}` }));
+      });
+      const base = readCursorsState(paths);
+      const seeded = cursorsStateSchema.parse({ ...base,
+        derived: { ...base.derived, planSelection: {
+          kind: "plan-selection", algorithm: "plurality-active-roster-v1", inputSetHash: "d".repeat(64),
+          activeRoster: ["claude", "codex"],
+          inputs: [{ kind: "plan", agent: "claude", submissionSha: planSha, path: ".plans/issue-1/plan.md" }],
+          decisionId: `plan-selection:${"d".repeat(64)}`, supersedes: null, decidedAt: now, selectedAgents: ["claude"]
+        } },
+        accepted, acceptedResponses, ballotBatches: batches });
+      writeCursorsState(paths, seeded);
+      return { paths, start, now };
+    };
+
+    it("binds the selected plan, reviews, and ballots for revise and verify in rounds 1 and 2", () => {
+      const { paths, start } = seedPlanLoop([]);
+      const revise = deriveBoundInputs(start, readCursorsState(paths), "R3.plan-revise", 1);
+      expect(revise).toContainEqual({ kind: "selected-plan", agent: "claude", commitSha: planSha, path: ".plans/issue-1/plan.md" });
+      expect(revise).toContainEqual({ kind: "plan-ballot", agent: "claude", commitSha: batchSha, path: ".plans/issue-1/ballot-claude.json" });
+      expect(revise).toContainEqual({ kind: "review", agent: "codex", commitSha: reviewSha, path: ".plans/issue-1/review.md" });
+      expect(revise.some((input) => input.kind === "plan-verify-ballot")).toBe(false);
+      const first = seedPlanLoop([{ revision: revisionSha, verdict: "revise", changes: ["Add the missing file."] }]);
+      const verify = deriveBoundInputs(first.start, readCursorsState(first.paths), "R3.plan-verify", 1);
+      expect(verify).toContainEqual({ kind: "plan-revision", agent: "claude", commitSha: revisionSha, path: ".plans/issue-1/plan.md" });
+      const second = first;
+      const cursors2 = readCursorsState(second.paths);
+      const revise2 = deriveBoundInputs(second.start, cursors2, "R3.plan-revise", 2);
+      expect(revise2).toContainEqual({ kind: "selected-plan", agent: "claude", commitSha: revisionSha, path: ".plans/issue-1/plan.md" });
+      expect(revise2.some((input) => input.kind === "plan-verify-ballot")).toBe(true);
+    });
+
+    it("binds implementation scope from the approved revision, never a rejected draft or the raw plan", async () => {
+      const { paths, start } = seedPlanLoop([
+        { revision: revisionSha, verdict: "revise", changes: ["Add the missing file."] },
+        { revision: "4".repeat(40), verdict: "approve", changes: [] }
+      ]);
+      const cursors = readCursorsState(paths);
+      const order = buildOrder(paths, start, cursors, "claude", "R4.implement", null, "b2337d85-6617-4e9f-8ace-901453764aa4");
+      expect(order.inputs).toContainEqual({ kind: "selected-plan", agent: "claude",
+        commitSha: "4".repeat(40), path: ".plans/issue-1/plan.md" });
+      expect(order.inputs.some((input) => input.commitSha === planSha || input.commitSha === revisionSha)).toBe(false);
+      expect(order.approvedPaths).toEqual(["src/new.ts"]);
+      const raw = seedPlanLoop([]);
+      const rawOrder = buildOrder(raw.paths, raw.start, readCursorsState(raw.paths), "claude", "R4.implement", null,
+        "b2337d85-6617-4e9f-8ace-901453764aa4");
+      expect(rawOrder.approvedPaths).toEqual(["src/old.ts"]);
+      expect(order.scopeHash).not.toBe(rawOrder.scopeHash);
+      const revised = await resolveApprovedPaths({ readBlob: async () => "## Exact File Map\n- `src/new.ts`\n" },
+        cursors, "R4.implement");
+      expect(revised).toEqual(["src/new.ts"]);
+      expect(buildOrder(paths, start, cursors, "codex", "R6.revise", 1,
+        "b2337d85-6617-4e9f-8ace-901453764aa4").approvedPaths).toEqual(["src/new.ts"]);
+    });
+
+    it("still binds the raw plan when no revision was approved", () => {
+      const { paths, start } = seedPlanLoop([]);
+      const order = buildOrder(paths, start, readCursorsState(paths), "claude", "R4.implement", null,
+        "b2337d85-6617-4e9f-8ace-901453764aa4");
+      expect(order.inputs).toContainEqual({ kind: "selected-plan", agent: "claude",
+        commitSha: planSha, path: ".plans/issue-1/plan.md" });
+      expect(order.approvedPaths).toEqual(["src/old.ts"]);
+    });
+
+    it("routes owner retry and revise answers back to the plan loop", () => {
+      const { paths } = seedPlanLoop([]);
+      const now = "2026-08-11T12:00:00.000Z";
+      const questionId = actionIdFor("claude");
+      mutateCursorsState(paths, (current) => ({ ...current,
+        issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 1 },
+        ownerQuestion: { id: questionId, kind: "ballot-escalation", round: 1,
+          allowedAnswers: ["retry", "revise", "abandon"], createdAt: now }
+      }));
+      expect(applyOwnerAnswer(paths, questionId, "retry", now).state.issueCursor).toEqual(
+        { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 1 });
+      mutateCursorsState(paths, (current) => ({ ...current,
+        ownerQuestion: { id: questionId, kind: "ballot-escalation", round: 1,
+          allowedAnswers: ["retry", "revise", "abandon"], createdAt: now }
+      }));
+      expect(applyOwnerAnswer(paths, questionId, "revise", now).state.issueCursor).toEqual(
+        { stepId: "R3.plan-revise", gateId: "gate-3-selection", round: 2 });
+    });
   });
 
   it("re-extracts brace-expanded plan paths when binding implement actions", async () => {
@@ -2342,9 +2468,10 @@ describe("effectful run loop", () => {
       { type: "advance-step", from: "R4.implement", to: "R5.compare", round: null }
     ]);
     const from = amendment ? "R4.amend-ballot (round 1)" : "R5.compare";
+    const revised = "R3.plan-revise (round 1)";
     expect(messages).toEqual([
-      `Issue 1: ${from} → R4.implement; ${from} took 90.000s; started at ${at(100)}`,
-      `Issue 1: R4.implement → R5.compare; R4.implement took 30.000s; started at ${at(130)}`
+      `Issue 1: ${from} → ${revised}; ${from} took 90.000s; started at ${at(100)}`,
+      `Issue 1: ${revised} → R5.compare; ${revised} took 30.000s; started at ${at(130)}`
     ]);
   });
 
@@ -3066,7 +3193,7 @@ describe("effectful run loop", () => {
     writeCursorsState(paths, seeded);
     const order = buildOrder(paths, start, seeded, "claude", "R6.ballot", 1, actionId);
     writeAction(paths.coordRoot, agentRuntimePaths(paths, "claude").action, order);
-    const response: ConsensusBallotResponse = {
+    const response: ConsensusBallotResponseInput = {
       actionId,
       disposition: "approve",
       rationale: "The revision is ready."
