@@ -1,50 +1,44 @@
 ## Comparison
 
-I recommend Codex as the revision base. Fix its Markdown scope bug before approval. Antigravity is the next strongest candidate. Both kept the submitted evidence available when I interrupted acceptance. Only Codex also retained the approved file map on both sides of the transition to implementation.
+I recommend **Codex** as the revision base. It kept the approved file map on both sides of the transition to implementation and preserved the pending submission when I interrupted acceptance. Before approval, correct its journal and analytics behavior when a roster change reopens selection.
 
 ### Codex
 
-`d46b71dd83edab108818ca57c865b900a57f00dd`
+`bb13d8120dad5699628d4b5313ac2f0615042502`
 
-- `src/evidence.ts:137–144` (**High**). An inline code span must not open a fenced block and mask a later section boundary. I put a line consisting of three backticks, the text “show `inline` syntax” and three closing backticks in a Design section between Review Dispositions and Reuse and Scope. The revision passed, but the extractor granted `src/reuse-only.ts`, which appeared only in Reuse and Scope. Without that line, it correctly granted only `src/main.ts`. Cover both cases in the existing evidence test. Apply the backtick info-string check used in Claude’s `src/evidence.ts:142–144` or Antigravity’s `src/evidence.ts:150–157`, preserving tilde fences and matching closers.
+- `src/runLoop.ts:2893–2903`, `src/state.ts:1368–1375` (medium). Each distinct published approval must record its own transition, while replaying the same approval must be idempotent. The event key contains only the plan SHA. I advanced a three-agent fixture, dropped one voter, and supplied a new two-agent batch approving the same eligible revision. Both advances reached implementation, but the journal contained only one transition. Assert two events for distinct batches and one for a replay of either batch.
+- `src/analytics.ts:256–281` (medium). A non-round step must have a null round even after a reset. I entered verification round 1, inserted an agent drop back to plan selection, then advanced from `R3.plan-ballot`. The report labeled that ballot round 1. Both peers returned null. Add that interrupted sequence to the phase test.
+- `src/ballotResponse.ts:27,54–56` (low, interoperability). A full ballot should survive common JSON encodings. Sixteen changes of 1,000 em dashes apiece passed the schema. With Unicode escapes the compact verification response took 96,161 bytes and the reader returned `oversized`. The 65,536-byte bound follows the selected plan. Both peers accommodate this case with 131,072 bytes. Test both encodings and retain an explicit upper bound.
 
-The existing durable cleanup queue now covers accepted submissions and responses (`src/runLoop.ts:2352,2610,3391,3450`). This touches all actions, but reuses the existing recovery path and avoids another persistence mechanism. The approval SHA and round are journaled at advancement. Scope is derived from retained submissions and published votes. The drop test at `test/runLoop.test.ts:1853` covers rejected, published and advanced states. The integration test also checks the amendment citation and later product revision scope.
-
-### Antigravity
-
-`1280afebdec4fbe4fc97957faeec28feee992f5b`
-
-- `src/ownerControls.ts:187–200`, `src/runLoop.ts:3315–3376` (**High**). Once an exact unanimous batch is published, dropping the last peer must preserve that verified revision for its author. Between publication and saving the separate approval decision, the missing approval field causes the drop handler to delete the verified draft and votes. The surviving author received the original plan and lost the newly approved path. The same drop after advancement kept the correct revision. Test both timings with identical published votes.
-- `src/runLoop.ts:2401–2405,2660–2665,3611–3622` (**Medium**). Cleanup must be recoverable after saving acceptance. A crash after cursor replacement but before clearing the revision SHA leaves the old marker in the shared mailbox. On restart the new verification order can consume that SHA as an invalid response and issue a spurious correction. Test a restart with the old SHA still present before delivering the new ballot.
-
-The explicit approval decision ties the SHA, round and evidence commit together and makes inspection straightforward. It adds a second persisted decision and a recovery boundary. The integration test restarts with a partial vote and checks both added and excluded paths. The Markdown parser handles inline spans and CRLF correctly.
+Codex derives approval from the matching published votes and reuses the durable cleanup queue for both submission modes. This change affects every accepted action, so recovery coverage for both Git and response mode matters. Its existing canary checks amendment inputs and later revision scope. The new inline-code regression passed, and the revision validator excluded citations appearing only in a fenced example.
 
 ### Claude
 
-`7b256b108be1b18b1977f6d78ce7482df69aad9c`
+`a3122b21dd136de34712ecde4599e3c35a8fd241`
 
-- `src/runLoop.ts:2315–2316,2599–2601`, `src/state.ts:1466–1471` (**High**). Acceptance must be durable before removing the agent’s evidence. Interrupting the mutation before cursor replacement left the old action outstanding with no action file or completion marker. The verification response file was gone too. The archive alone does not trigger normal pickup.
-- `src/state.ts:1614–1615`, `src/runLoop.ts:392–410` (**High**). Published approvals must survive a drop to the winning author. Dropping the peer while the cursor still names verification deletes the peer’s response. The historical batch then fails the approval lookup and scope reverts to the original plan. The same drop after advancement works.
-- `src/evidence.ts:137–145` (**Medium**). Line endings must not change the meaning of a valid plan. Replacing LF with CRLF in the passing fixture made the disposition heading disappear and blocked submission.
+- `src/runLoop.ts:2314–2316,2598–2601`, `src/state.ts:1466–1471` (high). Acceptance must be durable before the agent's evidence is removed. I stopped each acceptance callback just before cursor replacement. The saved cursor still awaited that action, but the action and completion files were gone. Verification also lost its live response. Restart at that point and require pickup without resubmission.
+- `src/ownerControls.ts:175–180,258–268`, `src/runLoop.ts:3581` (medium). Dropping to the selected author must retire outstanding verification work before solo implementation. With an unprocessed response marker, dropping the peer removed the action but left its marker and the verification cursor. The next Git order can receive the abandoned response marker and trigger a correction. Check the mailbox before issuing the solo order.
+- `src/evidence.ts:137–145,341–343` (medium). A valid section must survive CRLF line endings, and a quoted heading must not satisfy a missing plan section. Changing only line endings made a valid revision fail for missing Review Dispositions. Separately, deleting Tests and quoting its heading only inside a fenced disposition made an incomplete plan pass. Test both against the same valid revision.
 
-Claude keeps the approval lookup compact, handles matching fences, and exercises both prior feedback and owner answers in existing tests. Its restart coverage misses the interval between consuming evidence and persisting acceptance.
+Claude now retains published votes across the drop to one author. Its shared round predicate and separate plan question names are clear. The focused drop cases and canary cover published votes and materialized feedback. The planned README workflow update is absent.
 
-### Muse
+### Antigravity
 
-`4d468e38a281c920fc8b1421d5a3f4b4f20578ad`
+`991f9e942a299f380239c852e9b9e0b5ec9cf6b6`
 
-- `src/runLoop.ts:338,738–763` (**High**). The approval lookup must respect the roster that voted when the approved author becomes the sole survivor. Even after implementation had started, the two-person batch no longer matched the one-person roster. The lookup silently switched from the verified revision to the original plan, changing scope and invalidating amendments bound to the revision.
-- `src/evidence.ts:355–358` (**High**). A revision must descend from the bound plan. The validator accepted a different reachable commit even when the mirror reported no such ancestry.
-- `src/evidence.ts:361–366` (**High**). Citations must be in Review Dispositions. The validator accepted every ID and SHA outside the section with only “Nothing needed” inside.
-- `src/evidence.ts:166–185` (**High**). Fenced examples must stay outside the approved map. A quoted file-map heading inside a fenced example in Review Dispositions granted the rejected path `src/no.ts`.
-- `src/runLoop.ts:2340–2341,2625–2627`, `src/state.ts:1465–1470` (**High**). Persist acceptance before clearing the mailbox. The same interruption as Claude’s removed the files while leaving the vote or revision unaccepted.
+- `src/ownerControls.ts:183–203`, `src/runLoop.ts:3333–3376` (high). Once unanimous votes are published, a drop to the winning author must retain that approved revision. Dropping the peer before the separate approval write bound `old.ts` from the original plan. Dropping after advancement bound `new.ts` from the approved revision. Assert identical selected SHA, paths and scope hash for both timings.
+- `src/runLoop.ts:2402–2404,2661–2664,3614` (medium). Cleanup after saving acceptance must survive a restart. A stop after saving the revision but before deleting its completion SHA leaves no pending cleanup record. On restart the verification order can read that SHA as a ballot marker and demand a correction. Test a restart with the accepted SHA still in the mailbox. This post-write case follows from code inspection.
 
-Muse reuses the publication machinery and tests a second revision after restart. The separate body check and whole-document citation search duplicate parsing while missing the required section boundary.
+Antigravity reuses publication and the existing canary, including readback of published changes. The extra approval decision, persisted fields and transition duplicate information available in the vote batch. The drop finding shows the cost of keeping those records synchronized.
+
+### Shared validation gap
+
+- Claude `src/evidence.ts:147–174` and Antigravity `src/evidence.ts:142–147,197–215` (low). A quoted example alone should not count as an answer to a review. Both accepted a disposition section containing only a fenced Markdown example with the review SHA and change ID. Move those citations from a real disposition into a fenced example and require rejection.
 
 ### Scope and verification
 
-All four extend the existing profiles, ballots, evidence publication and tests within the approved product paths. None adds dependencies or product files. All include preservation guidance and exercise rejection followed by approval in the existing canary. Claude and Antigravity omit the selected plan’s README update. The owner handles the tracked AGENTS.md separately.
+All three stayed within the approved product map, extended existing tests, added no product files or dependencies, and updated the protocol template and driver documentation. All exercise rejection, restart and second-round approval. The tracked agent instructions remain owner-managed.
 
-I matched the four Git tree IDs to successful recorded `check:fast` runs and checked the recorded `test:e2e` successes on the corresponding push ranges. Codex’s earlier failed hook run was followed by a pass on the same tree. These are hook observations. No coordinator final result was supplied.
+I matched all three tree IDs to successful recorded `check:fast` hooks and each accepted signal's push range to a passing `test:e2e` hook. Antigravity's earlier failed push check was on a different submission. These are advisory hook observations. No coordinator final result was supplied.
 
-I ran focused probes against the bound sources using a stub evidence mirror and temporary two-agent runtimes. I varied Markdown and ancestry, dropped the peer before and after advancement, and interrupted each acceptance callback just before the cursor write. All four kept a rejected draft out of implementation when only its author remained. The Antigravity post-write interruption finding follows from code inspection.
+I ran focused investigations against the bound sources using temporary runtimes, synthetic journal events and an in-memory evidence mirror. All three excluded the reuse-only path after inline code and discarded rejected drafts on a drop to one author.
