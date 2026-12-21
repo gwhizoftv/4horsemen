@@ -1,5 +1,10 @@
 ## Findings
 
+Plans reviewed (bound pins): muse `0c24592464b69a5f87c308cd9b2840936d3b3631`,
+claude `7b6c939449da53ae6b09ac9a8b1f3edb04fde354`, codex
+`194ffa14ffe64dc8914c5cc4deff73c802c12199`, antigravity
+`32f48804eb337f71c09f55e6b3a63cca91bc4fa6`.
+
 Scope note: all four plans stay within the issue, reuse existing modules and
 fixtures, create no new files, and extend existing test files only. Per owner
 guidance, the tracked `AGENTS.md` item is handled separately by the owner, so
