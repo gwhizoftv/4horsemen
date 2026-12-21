@@ -5,7 +5,7 @@
   "agent": "claude",
   "inputSetHash": "e5d70fe02459d999ad4c0b3a525302ba3b40c037297d914e95daeb3b80df9f21",
   "artifact": "implementation-ready",
-  "implementationCommitSha": "7b256b108be1b18b1977f6d78ce7482df69aad9c",
+  "implementationCommitSha": "a3122b21dd136de34712ecde4599e3c35a8fd241",
   "scopeHash": "7139134451179e41478a6fc3a720845bdd92ce06ed1aafb7bc5595e95a92755c",
   "approvedPaths": [
     "README.md",
