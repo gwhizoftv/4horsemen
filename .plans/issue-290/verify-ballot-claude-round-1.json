@@ -1,0 +1,19 @@
+{
+  "actionId": "2b0724d5-a952-4c4c-87a6-e31cc4526c32",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "98eddb7c674f280a1a0c005962b947de09a826107b69f55ac24778b67c898c97",
+  "issue": 290,
+  "issueSessionId": "issue-290:046dca46963e7366b66bbdbf212332eca878c8ac",
+  "protocolVersion": 2,
+  "rationale": "The revised design, four-file map and tests incorporate all 16 required changes and the review findings on the selected plan, and isolated tmux 3.7b checks confirmed its group matching, ID capture after partial creation, guarded cleanup by ID and post-attach link lifetime.",
+  "requiredChanges": [],
+  "responseSha256": "0f6521bc39ee87cd5ca5bfab8a5cfc9ee52b00653b920403d15dfbfec23b2470",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "3292b71bfa19c363849d367c7e897d10ca131945",
+    "path": ".plans/issue-290/plan.md"
+  },
+  "round": 1
+}

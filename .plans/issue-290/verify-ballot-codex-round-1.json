@@ -1,0 +1,19 @@
+{
+  "actionId": "6f9080d8-7f23-4f04-baad-93f00d41396a",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "98eddb7c674f280a1a0c005962b947de09a826107b69f55ac24778b67c898c97",
+  "issue": 290,
+  "issueSessionId": "issue-290:046dca46963e7366b66bbdbf212332eca878c8ac",
+  "protocolVersion": 2,
+  "rationale": "The four-file revision addresses all 16 changes and the findings from all three reviews by preserving verified live clients independently of titles, checking new tab identity and initial selection, bounding inspections, guarding cleanup and host UI access, and specifying slow-shell tests for both issue and manual sessions plus a live macOS check.",
+  "requiredChanges": [],
+  "responseSha256": "9bb75c639b0c5a4b2beaa41965f2550ec66984ee4bb27465a7003620efda83ca",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "3292b71bfa19c363849d367c7e897d10ca131945",
+    "path": ".plans/issue-290/plan.md"
+  },
+  "round": 1
+}

@@ -1,0 +1,19 @@
+{
+  "actionId": "2f0f01ce-298f-4588-aa3c-d86ebe26db75",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "98eddb7c674f280a1a0c005962b947de09a826107b69f55ac24778b67c898c97",
+  "issue": 290,
+  "issueSessionId": "issue-290:046dca46963e7366b66bbdbf212332eca878c8ac",
+  "protocolVersion": 2,
+  "rationale": "Codex's revised plan cleanly incorporates all 16 ballot changes and every peer review finding within the minimal four-file map, covering client-backed resume preservation, primary/group verification, bounded probes with session-ID cleanup, Vitest UI guards, and slow-shell PTY plus manual real-tmux regression tests.",
+  "requiredChanges": [],
+  "responseSha256": "f24132f119da1d8c65ae337d9e103d20dea50fcfdf4016920940e949ed55fd90",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "3292b71bfa19c363849d367c7e897d10ca131945",
+    "path": ".plans/issue-290/plan.md"
+  },
+  "round": 1
+}
