@@ -1,0 +1,19 @@
+{
+  "actionId": "2078d3bf-2e96-44ed-99b6-65b0c1fbad3a",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "61262d6c8c6b989ce19d24f569b17fef4b0463520435f7c68969bcdd4ed75850",
+  "issue": 286,
+  "issueSessionId": "issue-286:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "The round-2 plan revision incorporates all 24 plan-ballot changes, all 5 round-1 verification changes, and Claude's non-blocking line-citation and HEAD-match notes while keeping issue 286 strictly scoped to docs/issue-286-agent-files-plan.md.",
+  "requiredChanges": [],
+  "responseSha256": "5d103d23c0fd600cb9ffd60f286d7610af6f1191701caa63fe661e59b01f3a97",
+  "revisedPlan": {
+    "agent": "antigravity",
+    "commitSha": "86f24820c27c26ab05cf50aaf0b1cbd4ce36a1cc",
+    "path": ".plans/issue-286/plan.md"
+  },
+  "round": 2
+}

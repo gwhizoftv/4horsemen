@@ -1,0 +1,21 @@
+{
+  "actionId": "2b30b65f-5cfd-4b8a-9905-e57a95a06382",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "61262d6c8c6b989ce19d24f569b17fef4b0463520435f7c68969bcdd4ed75850",
+  "issue": 286,
+  "issueSessionId": "issue-286:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "All 24 ballot changes and Codex's five verification changes are now addressed, but the newly added ownership-record rule has no path for existing clones, so an upgrade would stop refreshing launchers and Claude telemetry that coord maintains correctly today.",
+  "requiredChanges": [
+    "[verification-1:codex#2] [ballot:claude#7] Define first-upgrade ownership for generated files in existing clones. Part B.1 requires a marker plus a digest in .git/coord-owned.json before replacing or deleting a launcher or status-line sidecar, but no pre-286 clone has that record and start-<agent>.sh carries no marker. Part C.4 migrates only AGENTS.md, CLAUDE.md and hook JSON. As written, reinstall skips every existing launcher and tee: old flags and CLI paths stay, the new manual-mode message in scripts/lib/launcher.sh never arrives, and uninstall leaves the launcher visible as untracked. Add a one-time adoption rule for untracked, non-aliased, non-symlink paths with no record: replace the launcher as today, keep and report a private backup if its bytes differ, then record it; adopt the sidecars when the manifest is valid and the wrapper has coord's marker; accept the existing Git shim marker as proof. Enforce digests only once a record exists. Test upgrade, second install and uninstall from a clone without a record."
+  ],
+  "responseSha256": "5b2339bb640d3c4a7b65ee510a7ceddd4b7c411411855a54fc4dd9fa413cdf1c",
+  "revisedPlan": {
+    "agent": "antigravity",
+    "commitSha": "86f24820c27c26ab05cf50aaf0b1cbd4ce36a1cc",
+    "path": ".plans/issue-286/plan.md"
+  },
+  "round": 2
+}
