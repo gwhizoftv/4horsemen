@@ -1,0 +1,15 @@
+{
+  "actionId": "6300542c-97df-45d1-a5a4-7ec491d40d27",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "67430c65490a20835857d19d17402d34ba40c219f4543caebdc0e193900e6581",
+  "issue": 290,
+  "issueSessionId": "issue-290:046dca46963e7366b66bbdbf212332eca878c8ac",
+  "protocolVersion": 2,
+  "rationale": "a3c828fc makes all three round-1 changes: cleanup and selection now check the session ID, scroll options use the exact session target, and a real-tmux test with a live sibling view fails on the previous source and passes here, with the commit hook's check:fast and the push hook's e2e passing; I am its author, and the real Terminal.app check on macOS is still outstanding before release.",
+  "requiredChanges": [],
+  "responseSha256": "052a1b32f0357593243df3323ec6a8b6599e6bf4959cd242e6c1445efc057635",
+  "revisionCommitSha": "a3c828fcf42eb9cdf7be9b4c5b2c309aa369b9c8",
+  "round": 2
+}

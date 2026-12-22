@@ -1,0 +1,15 @@
+{
+  "actionId": "02ef52b6-d4fd-45c9-a49f-ada408922d6d",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "67430c65490a20835857d19d17402d34ba40c219f4543caebdc0e193900e6581",
+  "issue": 290,
+  "issueSessionId": "issue-290:046dca46963e7366b66bbdbf212332eca878c8ac",
+  "protocolVersion": 2,
+  "rationale": "The revision checks the exact session ID and attachment count before selection and cleanup, and its real tmux regression covers a disappearing link and a same-name replacement while an unrelated client stays open.",
+  "requiredChanges": [],
+  "responseSha256": "e9093ef40e196286a7ca1ffbf60bb3113db901eb87b1efaa03b34103df29cf49",
+  "revisionCommitSha": "a3c828fcf42eb9cdf7be9b4c5b2c309aa369b9c8",
+  "round": 2
+}
