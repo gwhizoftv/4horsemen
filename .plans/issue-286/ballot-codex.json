@@ -1,0 +1,54 @@
+{
+  "actionId": "19fef7e7-845e-427d-9f54-26f6891df581",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "ea944e8fe378f7266e626fb59dcf8a766880a14937e67a9bdee271d2c1b277b5",
+  "issue": 286,
+  "issueSessionId": "issue-286:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "69c30927e718a72b9c665bcbad9711fd317d602f",
+      "path": ".plans/issue-286/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d1e63c5714ebe63e6f0522e59a1883be6e5d8a2c",
+      "path": ".plans/issue-286/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cadc10f82228035e75cee37e2dfb4cbd3cbaaaf2",
+      "path": ".plans/issue-286/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Codex plan keeps this issue to one design document and puts shared instructions inside the existing action digest while protecting tracked bytes without hidden hook overlays or a machine-wide dispatcher.",
+  "requiredChanges": [
+    "Preserve the working merge and cleanup of provably managed handlers in untracked shared JSON after unrelated owner edits. Test updating an old CLI path and removing only coord entries while retaining an added owner handler, Claude editor preferences and the prior status line. Limit whole-file proof to exclusive outputs and deletion, and leave tracked, ambiguous or unsafe targets untouched.",
+    "Define a repeatable in-place upgrade for established legacy installs before sync, checkout or exclude removal. Require matching HEAD and index, exact known overlay bytes and mode, case-aware path and symlink checks before lifting a managed bit. Handle a proven unchanged untracked Claude shim without leaving a dirty clone. Preserve staged, hidden, committed and ambiguous copies with an actionable recovery path. Test a second migration and refusals.",
+    "For collisions with tracked hook files, document an owner choice between a verified isolated vendor integration where available and reduced operation with explicit costs, pull instructions and recovery. Keep normal clone-local hooks elsewhere. Specify fallback for each vendor if isolation or merge behavior is unverified, including Claude tee precedence, and test delivery across two actions without native events.",
+    "Include src/shellGuard.ts and its existing tests in the proposed follow-up map. Bind probes only to active coord policy, never a foreign settings file. Specify how missing integration or session identity leaves coverage visibly unverified at startup, doctor and probe time without inventing evidence or blocking action completion.",
+    "Add src/tmux.ts and test/tmux.test.ts to the proposed follow-up map. Cover protected Claude settings with no editorMode and no screen indicator. Respect explicit modes, prevent a literal Vim prelude in a plain composer and explain safe pull delivery when mode is unknown.",
+    "Scope coordinator ignore rules so unrelated new product files remain stageable while generated settings, tool caches and scratch paths stay excluded, including legacy setup. Test a visible sibling and ignored local artifacts together. Preserve owner rules."
+  ],
+  "responseSha256": "85990200e715e9fb034a81d1e8e1ddb4f1aa8b0d693481ea2669671f16360eca",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "913ee009af5655a76f4a408d990cf6a0e80da920",
+      "path": ".plans/issue-286/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f6c3f2567b51a7e0ba535410517b1cbf3263ddb6",
+      "path": ".plans/issue-286/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2036ca4eb98c1861bedf68a3f6985a7919c6840b",
+      "path": ".plans/issue-286/review.md"
+    }
+  ]
+}

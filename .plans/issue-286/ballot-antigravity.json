@@ -1,0 +1,55 @@
+{
+  "actionId": "779e061a-c4bf-4f75-8915-016ba293e02d",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "antigravity",
+  "inputSetHash": "ea944e8fe378f7266e626fb59dcf8a766880a14937e67a9bdee271d2c1b277b5",
+  "issue": 286,
+  "issueSessionId": "issue-286:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "69c30927e718a72b9c665bcbad9711fd317d602f",
+      "path": ".plans/issue-286/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d1e63c5714ebe63e6f0522e59a1883be6e5d8a2c",
+      "path": ".plans/issue-286/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cadc10f82228035e75cee37e2dfb4cbd3cbaaaf2",
+      "path": ".plans/issue-286/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Antigravity's plan avoids spreading skip-worktree onto tracked hook files and avoids Codex's untracked-digest breakage while covering shell-guard, Claude telemetry, and case-insensitive migration; tightening it with the peer findings preserves working untracked hooks and adds deterministic per-vendor fallbacks.",
+  "requiredChanges": [
+    "Preserve existing clone-local marker-merge hook installation whenever a hook file is untracked, scoping out-of-worktree hook delivery (Claude --settings and optional clone-scoped global dispatchers) strictly to tracked or case-aliased hook files (Claude A1).",
+    "Define a concrete per-vendor fallback contract (including Cursor, Claude, Codex, and Antigravity) if out-of-worktree hook merging fails live verification or is declined, explicitly specifying skip-with-warning behavior and src/shellGuard.ts containmentPolicy/recordContainmentProbe plus src/tmux.ts readClaudeEditorMode/resolveNudgeKeys handling (Claude A2, Antigravity #1).",
+    "Require any global hook dispatcher to verify unambiguous canonical agreement with the stdin payload's cwd/workspacePaths before dispatching (never letting an inherited COORD_CLONE env override payload workspace identity), with a test confirming conflicting env and payload produce no callback or injection (Codex #6).",
+    "Drop only root instruction excludes (/AGENTS.md, CLAUDE.md) from DEFAULT_CLONE_IGNORES while keeping targeted excludes for coordinator-generated files and vendor scratch tmp/ paths so caches like .codex/tmp/ stay ignored without hiding newly authored sibling config files (Claude A3, Codex #5).",
+    "Make action-delivered instructions (action.md plus protocol file and explicit owner first-message manual guidance) the mandatory Phase 1 delivery mechanism, treating per-vendor SessionStart and CLI-flag session injection as an optional follow-up (Claude A4).",
+    "Specify ownership and cleanup protection for generated .coord/ files: exclusive creation, conflict detection when a branch tracks .coord/ or an owner file exists, and uninstall cleanup before removing .coord/ from .git/info/exclude (Codex #7).",
+    "Remove the inaccurate uppercase .MD claim against proposeProjectPolicy (src/setupWorkspace.ts:169 already rejects .MD via !path.endsWith('.md')), test case-alias preservation at actual write/migration/uninstall boundaries with separate fixtures for case-insensitive volumes, and explicitly list src/gitExec.ts, src/paths.ts, test/action.test.ts, and test/orderScaffold.test.ts in the proposed follow-up file list (Codex #8, Antigravity #2)."
+  ],
+  "responseSha256": "9aa8ed311ebacc928a323f2531a1f2847cf6c9be88ff9d9fe864432441da5e5e",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "913ee009af5655a76f4a408d990cf6a0e80da920",
+      "path": ".plans/issue-286/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f6c3f2567b51a7e0ba535410517b1cbf3263ddb6",
+      "path": ".plans/issue-286/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2036ca4eb98c1861bedf68a3f6985a7919c6840b",
+      "path": ".plans/issue-286/review.md"
+    }
+  ]
+}

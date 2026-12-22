@@ -1,0 +1,59 @@
+{
+  "actionId": "608e8e0c-1411-441b-ae8b-5d248373dd0c",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "ea944e8fe378f7266e626fb59dcf8a766880a14937e67a9bdee271d2c1b277b5",
+  "issue": 286,
+  "issueSessionId": "issue-286:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "69c30927e718a72b9c665bcbad9711fd317d602f",
+      "path": ".plans/issue-286/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d1e63c5714ebe63e6f0522e59a1883be6e5d8a2c",
+      "path": ".plans/issue-286/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cadc10f82228035e75cee37e2dfb4cbd3cbaaaf2",
+      "path": ".plans/issue-286/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Claude plan has the smallest instruction-delivery change, keeps working untracked hooks and migrates clones in place, but its tracked-hook overlay is unsafe as peers showed and must be replaced by leaving tracked files untouched with a visible reduced mode, which needs less new machinery than Codex's receipts or Antigravity's global dispatchers.",
+  "requiredChanges": [
+    "Replace the Part 2 skip-worktree overlay. Coord must never write, reformat, hide or clean up a hook or settings file the product tracks; it leaves the bytes and index entry alone, skips that integration and reports it. Reasons: the overlay can discard staged or formatting-only edits, blocks agents from committing the file, and refuses a clean clone whose file is {\"hooks\":{}}. Remove the lift/restore design, its tests and its file-list entries.",
+    "Keep today's marker-based merge and removal for untracked clone-local hook files, so owner and vendor additions to the same file never stop coord from updating or removing its own handlers. Do not add digest receipts or move working hooks to user-global files.",
+    "Specify the reduced mode for a tracked hook file: which shell guard, session, turn-end and telemetry signals are lost, and what remains (Git hooks, PATH shim, terminal delivery, pull with coord next). Install, doctor and startup must warn clearly, distinct from drift. Present this as the default, with its costs, for the owner to decide.",
+    "Cover dependent behaviour in reduced mode: containmentPolicy must not treat a foreign hook file as coord policy, the containment probe must report unverified coverage instead of failing without a session id, and Claude prompt delivery must not type a literal 'a' when no managed editorMode exists. Add src/shellGuard.ts, src/tmux.ts, test/shellGuard.test.ts and test/tmux.test.ts to the proposed list.",
+    "Describe Claude's --settings file outside the tracked path as an optional later way to regain hooks for tracked files, gated on a live check of hook merging, status-line precedence and editorMode. List user-global hooks for other vendors only as an unverified option with its cross-workspace risks, not as the recommendation.",
+    "Make tracked-path checks case-insensitive over NUL-delimited index and HEAD names, covering AGENTS.MD, CLAUDE.MD and GEMINI.MD, at every write, migration and removal. A tracked CLAUDE.MD overwritten by the old shim must be restored from HEAD, not deleted as untracked. Do not change proposeProjectPolicy: it already rejects names ending in .MD.",
+    "Migrate existing clones in place only when safe: the index entry matches HEAD and the AGENTS.md working bytes equal HEAD plus coord's block. Otherwise change nothing, name the file and stop before a conflicting checkout. Delete the old Claude shim only if untracked under the case-insensitive check and byte-identical. Also define safe cleanup of coord handlers already merged into tracked hook files, refusing if any other difference exists.",
+    "Fix the --write-product path instead of leaving it as is: uninstall must delete a product AGENTS.md only if it is untracked and unchanged from the generated text. Preserve edited, committed or ambiguous files and report them. Add a test for an owner who edits and commits the starter.",
+    "Specify manual-mode instructions, because the launcher banner may never reach the model. Show the owner a short first-message example with the actual agent branch pattern and commit prefix, and a no-coordinator-evidence reminder. Do not start a turn automatically.",
+    "Keep the ignore rules for vendor directories, because agent tools create caches and scratch files there, and drop only the root instruction-file rules. Document that a new product file in those directories must be added explicitly with git add -f.",
+    "Update the proposed tests to match: tracked hook files stay byte- and index-identical through install, reinstall, branch switch and uninstall, including staged, formatting-only and {\"hooks\":{}} cases; case-variant names use separate fixtures; protocol.md is covered by test/agentLanguage.test.ts and changed CLI text by test/cli.test.ts."
+  ],
+  "responseSha256": "a4b36b8a9968a51bc44a9bf4ac4551c66bcc912457466f1c4c3564792148dc00",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "913ee009af5655a76f4a408d990cf6a0e80da920",
+      "path": ".plans/issue-286/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f6c3f2567b51a7e0ba535410517b1cbf3263ddb6",
+      "path": ".plans/issue-286/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2036ca4eb98c1861bedf68a3f6985a7919c6840b",
+      "path": ".plans/issue-286/review.md"
+    }
+  ]
+}
