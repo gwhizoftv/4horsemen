@@ -1,0 +1,16 @@
+{
+  "protocolVersion": 1,
+  "issue": 290,
+  "issueSessionId": "issue-290:046dca46963e7366b66bbdbf212332eca878c8ac",
+  "agent": "codex",
+  "artifact": "implementation-ready",
+  "inputSetHash": "27300748750d3a8c5e5193f1fed86b801b577c522fee4f600271ff7792e7d298",
+  "implementationCommitSha": "904f2278d12a83d650ba5a5655a98716da45523d",
+  "scopeHash": "06fd00ede08b1905bce4ccd5bd740d04feca4d00992fd075f39df1c8a1ce518a",
+  "approvedPaths": [
+    "src/runLoop.ts",
+    "src/tmux.ts",
+    "test/runLoop.test.ts",
+    "test/tmux.test.ts"
+  ]
+}
