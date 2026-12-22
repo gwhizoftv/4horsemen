@@ -1,0 +1,35 @@
+{
+  "actionId": "661a16f2-7aca-47e2-9d44-544faa21fc9e",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "ac2192bccf5e9b6aef54a9618cd33321ccd53468",
+      "path": ".signals/issue-290/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f57c157725ab3ef5be7c24de0c97888f7aba5825",
+      "path": ".signals/issue-290/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "904f2278d12a83d650ba5a5655a98716da45523d",
+      "path": ".signals/issue-290/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "5b04f3a03887035f9c43129a9bdee86beed0836006944d50652a920ab38b5381",
+  "issue": 290,
+  "issueSessionId": "issue-290:046dca46963e7366b66bbdbf212332eca878c8ac",
+  "protocolVersion": 2,
+  "rationale": "Codex (904f2278d12a83d650ba5a5655a98716da45523d) is the tightest, cleanest revision base with exact tmux targets throughout, a shell-guarded manual fallback verified against real tmux, deterministic gate-file PTY synchronization, and stalled verification-poll coverage, requiring only four localized fixes inside openOwnerAgentClients.",
+  "requiredChanges": [
+    "In src/tmux.ts:1229-1231, guard the finally cleanup by session_id (e.g. #{==:#{session_id},${id}}) before checking #{session_attached}: on real tmux 3.7b a missing or replaced $id evaluates #{==:#{session_attached},0} as false, runs the else branch, exits 0, and prints 'attached', causing retry.delete(agent) to drop the failed agent's manual fallback command. Ensure missing/replaced IDs exit cleanly with empty output (preserving retry) while genuinely attached matching IDs suppress retry, and add a real-tmux test for missing/replaced session ID cleanup.",
+    "In src/tmux.ts:1192-1223, wrap the per-attempt await this.ownerClients(remaining) call in try/catch so transient list-clients failures are recorded and retried until the shared 5-second deadline expires instead of aborting the entire verification loop on the first error, and add a unit test where list-clients fails transiently before returning the attached client.",
+    "In src/tmux.ts:1170-1174, 1205-1208, and 1229-1231, enable destroy-unattached on for any newly created link that ends up attached via an occupancy race, a wrong initial window, or a late attachment right before cleanup so closing that Terminal tab removes the link instead of leaving an orphaned detached link alive; add tests verifying destroy-unattached on is set in those paths.",
+    "In src/tmux.ts:1157-1182, combine the reused-link session_attached == 0 guard and select-window into one server-side tmux command (such as if-shell -F) so a client attaching between ownerSessions() and select-window cannot have its window changed, bound new-session and configureSessionOptions with ownerQuery/timeout so a stalled tmux server during preparation cannot hang indefinitely, and add a test covering concurrent attachment on a reused link."
+  ],
+  "responseSha256": "897f1431ad64e75c2c7a3d422d98a711e746066fdc6eb74958c93e442b664bff"
+}

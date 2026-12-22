@@ -1,0 +1,36 @@
+{
+  "actionId": "e6101a16-f31b-4a7d-989a-1da810670a4f",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "ac2192bccf5e9b6aef54a9618cd33321ccd53468",
+      "path": ".signals/issue-290/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f57c157725ab3ef5be7c24de0c97888f7aba5825",
+      "path": ".signals/issue-290/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "904f2278d12a83d650ba5a5655a98716da45523d",
+      "path": ".signals/issue-290/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "5b04f3a03887035f9c43129a9bdee86beed0836006944d50652a920ab38b5381",
+  "issue": 290,
+  "issueSessionId": "issue-290:046dca46963e7366b66bbdbf212332eca878c8ac",
+  "protocolVersion": 2,
+  "rationale": "In identical real-tmux probes the claude pin was the only one that opened views without a UTF-8 locale, and it also survived a transient client-listing failure, offered no commands for healthy views when inspection failed, and restored the normal lifetime of a late-attached link; its remaining gaps are small, whereas codex additionally starts a second set of agents when only the primary session is lost (I authored the claude pin, so please weigh the probe evidence).",
+  "requiredChanges": [
+    "src/tmux.ts openOwnerAgentClients/removeUnusedLinks: when cleanup finds that a link it created now has a client, offer no fallback command for that agent. Today, if the opener throws after its tab attached, the returned command would add a second client to a working view and reselect its window. Have the tmux-side cleanup command report that it kept the link, and add a late-attach case to the existing failure table expecting commands: [].",
+    "src/runLoop.ts restoreTerminals: do not print 'Attach manually:' when a failed result carries no commands. Extend the existing run-loop message test with a failed client listing. src/cli.ts has the same wording but is outside the approved file map, so leave it for an amendment or follow-up.",
+    "src/tmux.ts prepareView: bound the list-windows, new-session, select and configuration commands with the existing runBounded helper, so a stalled tmux command becomes a named per-agent failure instead of blocking startup or resume. Add one case with a never-settling new-session.",
+    "src/tmux.ts agentClientManualCommand: make the printed command refuse to run when the primary is absent, the link is not in the primary's group, or the link already has a client, because it may be pasted long after it was printed. Run the printed command in a real shell in the existing real-tmux test, for an absent link and for an already attached link.",
+    "test/tmux.test.ts: run a real-tmux ensureSession and open without a UTF-8 locale (LC_ALL=C) and expect both views to open, so the colon-separated listing format cannot regress to tab separators."
+  ],
+  "responseSha256": "63fbc65487bbe05658d5fda252d7b5d33aa673b54deaf7c6611edb5345ba294c"
+}
