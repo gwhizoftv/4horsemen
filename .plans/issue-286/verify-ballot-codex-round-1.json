@@ -1,0 +1,25 @@
+{
+  "actionId": "52c23c58-01d0-4cf3-9b67-5a5c53bdcba0",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "c9a9734d8fd3533cbc66c20affcaede72ae0eb377d62a8eee81ccf430611df33",
+  "issue": 286,
+  "issueSessionId": "issue-286:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "The revision addresses the main delivery design and document scope, but its ownership and migration rules still leave concrete overwrite and deletion paths, the dirty-file test has contradictory expectations, and pull alone cannot release a delivery hold.",
+  "requiredChanges": [
+    "[ballot:claude#11] Split the test at line 104 into clean and pre-dirtied cases. Staged or formatting-only changes cannot stay intact and also give clean porcelain status. Compare the dirty fixture against its initial status, index, modes and bytes, including refusal before a conflicting checkout (src/prepareAgentBranch.ts). For a clean switch between differing commits, compare with the destination tree.",
+    "[ballot:codex#1] [ballot:claude#6] Make ownership checks explicit for the Claude wrapper and manifest even when settings.local.json is untracked. src/claudeStatusLine.ts:217–220,240–241 can overwrite, chmod or delete .claude/coord-statusline.sh or .json independently. Require per-path checks, proof before replacement/removal and a collision test with untracked settings and a tracked or edited sidecar. Apply the same rule to start-<agent>.sh, currently rewritten by writeAgentLauncher and deleted by uninstall. For shared JSON, an empty result after stripping markers alone does not prove the original file belonged to coord. Preserve ambiguous owner containers.",
+    "[ballot:antigravity#6] [Codex review finding 7] Part C.2 lists only the shim and optional settings. Include the existing .coord/containment-observation.json writer in src/shellGuard.ts:338 and .coord/verification ingestion in src/verificationLog.ts, which unlinks even invalid UUID-named files. An owner file added after install can be overwritten or deleted and a genuine probe remains after ingestion. Specify checks at use and cleanup before dropping the exclude, update the follow-up file map as needed and test owner collisions plus uninstall after a real probe. Check incoming paths before fast-forward as well as checkout, since post-merge is too late to protect ignored files.",
+    "[ballot:claude#7] [ballot:codex#2] Define how the new installer recognizes the old protocol after the template changes, and how it proves tracked JSON is the exact old render before restoring HEAD. Parsing and filtering handlers can erase a formatting-only edit or an edited managed command. Require the known legacy render, matching index and mode, and refusal on ambiguous copies. Test a genuine legacy merged hook file, a formatting-only edit to that file, and a second migration. Also guard the separate wroteProductIgnore cleanup at src/install.ts:809–811 so a committed product protocol block cannot be stripped on uninstall.",
+    "[ballot:claude#3] [ballot:codex#3] Complete Part B.2 with the lost turn-end signals (e.g. Stop, Claude StopFailure) and recovery for an existing delivery-uncertain hold without prompt callbacks. coord next only reads the assignment. Explain how the owner inspects the agent and uses coord status and the scoped coord resume --issue N --hold HOLD_ID command when needed, separately from normal pull delivery."
+  ],
+  "responseSha256": "f126a7fda84eb02a85a1dcb8b1c5f810478f5632bb9e40a1663c1ffcc9ac0b14",
+  "revisedPlan": {
+    "agent": "antigravity",
+    "commitSha": "c462e69c0b2f788ceca7eb7ec902a1fc039adaab",
+    "path": ".plans/issue-286/plan.md"
+  },
+  "round": 1
+}

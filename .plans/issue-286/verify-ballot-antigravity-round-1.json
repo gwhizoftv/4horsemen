@@ -1,0 +1,19 @@
+{
+  "actionId": "876cbfee-fb68-4e26-b7a2-98f0cf0d6ad1",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "c9a9734d8fd3533cbc66c20affcaede72ae0eb377d62a8eee81ccf430611df33",
+  "issue": 286,
+  "issueSessionId": "issue-286:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "The revised plan keeps issue 286 strictly scoped to docs/issue-286-agent-files-plan.md and incorporates every review finding and all 24 required changes across instruction delivery, untracked marker-merge preservation, tracked-file Reduced Mode with shellGuard/tmux handling, case-insensitive in-place migration, scoped excludes, and verified optional Phase 2 alternatives.",
+  "requiredChanges": [],
+  "responseSha256": "8f6a514061eaa139819886983ba3add3694158a35cf4c6ddbdc5f54bdbf7e27f",
+  "revisedPlan": {
+    "agent": "antigravity",
+    "commitSha": "c462e69c0b2f788ceca7eb7ec902a1fc039adaab",
+    "path": ".plans/issue-286/plan.md"
+  },
+  "round": 1
+}

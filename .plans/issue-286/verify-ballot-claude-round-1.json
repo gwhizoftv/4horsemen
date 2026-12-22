@@ -1,0 +1,19 @@
+{
+  "actionId": "63d1f457-677f-4209-91e1-0e486bf96d6e",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "c9a9734d8fd3533cbc66c20affcaede72ae0eb377d62a8eee81ccf430611df33",
+  "issue": 286,
+  "issueSessionId": "issue-286:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "The revised design, file map, tests and dispositions address all 24 ballot changes and every review finding on the selected plan, including a sound reconciliation of the two ignore-rule requests; as non-blocking notes for the document, its citation audit should correct slightly off line ranges in src/agentHookSync.ts and src/claudeStatusLine.ts, and it should say that a clone whose AGENTS.md index and working bytes already equal HEAD, even with a committed protocol block, only needs its hidden bit cleared.",
+  "requiredChanges": [],
+  "responseSha256": "be7464d4f26924b9fe20c8dd7d126788c7ee6545c6aba8763834e2d424088b37",
+  "revisedPlan": {
+    "agent": "antigravity",
+    "commitSha": "c462e69c0b2f788ceca7eb7ec902a1fc039adaab",
+    "path": ".plans/issue-286/plan.md"
+  },
+  "round": 1
+}
