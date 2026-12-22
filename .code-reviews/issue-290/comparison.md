@@ -143,7 +143,7 @@ failure.
 - **codex** is the smallest and has the best fallback: it checks the primary,
   the group and occupancy before attaching, and a real test runs it.
 - **antigravity** is the largest. It repeats cleanup and error formatting at
-  eight call sites, exports `timeoutMs` and `pollMs` options that no production
+  nine call sites, exports `timeoutMs` and `pollMs` options that no production
   caller needs, and copies an in-memory tmux fake into several run-loop tests.
 - **claude** sits between them. Its fake-server test helper is larger than
   codex's row helper.
@@ -153,7 +153,7 @@ failure.
 - The probe file on each pin, one pin at a time. An earlier parallel run hit
   "Device not configured" when creating terminals; I discarded it.
 - `test/tmux.test.ts` on scratch copies of the codex and antigravity pins:
-  PEER_RESULTS
+  150 of 150 and 148 of 148 passed.
 - I did not run the peers' run-loop, lint, typecheck or end-to-end checks, and
   the action supplied no recorded results for any pin.
 
