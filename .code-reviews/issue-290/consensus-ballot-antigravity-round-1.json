@@ -1,0 +1,19 @@
+{
+  "actionId": "de412909-77d3-488d-afc5-73c14ae9db5b",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "a7fb5db4da0755a7a495a74f112fa1a43b9502a18b798f090087c3f6469a2e30",
+  "issue": 290,
+  "issueSessionId": "issue-290:046dca46963e7366b66bbdbf212332eca878c8ac",
+  "protocolVersion": 2,
+  "rationale": "Claude's round-1 revision (c5547122c71621ab12255b79106fe7a35bfe429c) resolves nearly all comparison findings cleanly, but real tmux 3.7b testing still reproduces three concrete bugs: removeUnusedLinks fails on a vanished/replaced ID whenever a sibling client is attached, prepareView misclassifies a vanished reused link as attached, and sessionScrollOptions still permits prefix-matching.",
+  "requiredChanges": [
+    "In src/tmux.ts:1249-1261 (removeUnusedLinks), check #{==:#{session_id},${id}} in the outer if-shell -F condition before checking #{session_attached}: on real tmux 3.7b, when $id has vanished or been replaced while any sibling client is attached on the server (including after a wrong-window tab closes), if-shell -F -t $id '#{session_attached}' falls back to the attached sibling session, evaluates truthy, and executes set-option -t $id destroy-unattached on, exiting 1 with 'no such session: $id' and polluting result.error or a rethrown StateConflictError. Guard outer with #{==:#{session_id},${id}} (and #{&&:#{==:#{session_id},${id}},#{session_attached}} when !view.created) and extend the real-tmux replacement-cleanup test to run with an attached sibling client present.",
+    "In src/tmux.ts:1170-1182 (prepareView), guard the occupancy/select command and validate the display-message output against view.id: on real tmux 3.7b, when view.id vanishes between listSessions and if-shell/display-message, display-message -p -t $id '#{session_attached}:#{window_name}' exits 0 with ':\\n', so attached is '' (!== '0') and a vanished reused link is falsely marked view.state = 'attached' (returning already-open without opening a tab). Guard if-shell with #{&&:#{==:#{session_id},${view.id}},#{==:#{session_attached},0}} targeting ${view.id}:=${safeName(agentId)}, print #{session_id}:#{session_attached}:#{window_name}, require reportedId === view.id && /^\\d+$/.test(attached) (throwing otherwise), and add a test for a vanished reused link.",
+    "In src/tmux.ts:570-573 (sessionScrollOptions), use the exact session target `=${session}:` instead of bare `session` (matching sessionClipboardSyncOptions): on real tmux 3.7b, `set-option -t coord-7 mouse on` prefix-matches and mutates `coord-70` when `coord-7` is absent, whereas `=coord-7:` fails closed; update the corresponding unit-test assertions."
+  ],
+  "responseSha256": "78a8614504f4c28414d9ca52765bd90a1c7c0206efbef55912738a0209f03630",
+  "revisionCommitSha": "c5547122c71621ab12255b79106fe7a35bfe429c",
+  "round": 1
+}

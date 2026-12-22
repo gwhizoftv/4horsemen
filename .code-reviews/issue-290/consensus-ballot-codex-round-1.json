@@ -1,0 +1,15 @@
+{
+  "actionId": "336d1ff2-f2a1-437d-be12-0c8949bec04f",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a7fb5db4da0755a7a495a74f112fa1a43b9502a18b798f090087c3f6469a2e30",
+  "issue": 290,
+  "issueSessionId": "issue-290:046dca46963e7366b66bbdbf212332eca878c8ac",
+  "protocolVersion": 2,
+  "rationale": "The revision uses exact primary targets, guards pasted commands against occupied or unrelated sessions, validates client IDs during recovery, and covers these fixes alongside delayed shell attachment and preservation of live agent panes.",
+  "requiredChanges": [],
+  "responseSha256": "0fbb95d0c548ffb6add06e3113e6cd9a3e43a4af5f0c88c6b66be164737471d4",
+  "revisionCommitSha": "c5547122c71621ab12255b79106fe7a35bfe429c",
+  "round": 1
+}
