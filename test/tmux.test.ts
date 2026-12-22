@@ -2,13 +2,15 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   agentClientAttachCommand,
+  agentClientManualAttachCommand,
   defaultClipboardCommand,
   harnessLooksReady,
   harnessPromptReadiness,
   nudgePreludeKeys,
+  openDarwinTerminalWindows,
   paneActivityDigest,
   paneHasBusyIndicator,
   pendingPromptInComposer,
@@ -25,9 +27,132 @@ import {
   scopedCopyCommand,
   TmuxController,
   vimInsertPrelude,
+  type OwnerTerminalLaunch,
   type TmuxResult,
   type TmuxRunner
 } from "../src/tmux.js";
+
+const extractDoScript = (script: string): string => {
+  const match = script.match(/set newTab to do script "((?:[^"\\]|\\.)*)"/);
+  expect(match?.[1]).toBeDefined();
+  return match![1]!.replace(/\\(["\\])/g, "$1");
+};
+
+type FakeSession = { id: string; group: string; attached: number; destroyUnattached?: string; selectedWindow?: string };
+type FakeClient = { tty: string; sessionName: string; sessionId: string; sessionGroup: string; windowName: string };
+
+const createFakeTmuxServer = (primaryName: string, windowNames: readonly string[]) => {
+  const calls: string[][] = [];
+  const sessions = new Map<string, FakeSession>([[primaryName, { id: "$0", group: "", attached: 0 }]]);
+  const windows = new Set<string>(["control", ...windowNames]);
+  const clients: FakeClient[] = [];
+  let nextId = 1;
+  const hooks: {
+    listClients?: (attempt: number, signal?: AbortSignal) => Promise<TmuxResult> | TmuxResult | null;
+    listSessions?: () => TmuxResult | null;
+    onNewSession?: (name: string, id: string, args: readonly string[]) => TmuxResult | null;
+    onConfigure?: (args: readonly string[]) => TmuxResult | null;
+    onEnableDestroy?: (sessionId: string) => TmuxResult | null;
+    onCleanup?: (sessionId: string) => TmuxResult | null;
+  } = {};
+  let listClientCalls = 0;
+
+  const formatSessions = () =>
+    [...sessions.entries()].map(([name, info]) => `${info.id}\t${name}\t${info.group}\t${info.attached}`).join("\n");
+  const formatClients = () =>
+    clients.map((c) => `${c.tty}\t${c.sessionName}\t${c.sessionId}\t${c.sessionGroup}\t${c.windowName}`).join("\n");
+
+  const attachClient = (tty: string, sessionName: string, windowName?: string, overrides: Partial<FakeClient> = {}) => {
+    const info = sessions.get(sessionName);
+    if (info !== undefined) info.attached += 1;
+    clients.push({
+      tty,
+      sessionName,
+      sessionId: overrides.sessionId ?? info?.id ?? "$99",
+      sessionGroup: overrides.sessionGroup ?? info?.group ?? "",
+      windowName: overrides.windowName ?? windowName ?? info?.selectedWindow ?? "control"
+    });
+  };
+
+  const runner: TmuxRunner = async (args, _input, signal) => {
+    calls.push([...args]);
+    if (args[0] === "has-session") {
+      const target = (args[2] ?? "").replace(/^=/, "");
+      return sessions.has(target) ? ok() : { exitCode: 1, stdout: "", stderr: `can't find session: ${target}` };
+    }
+    if (args[0] === "list-windows") {
+      return ok(`${[...windows].join("\n")}\n`);
+    }
+    if (args[0] === "list-sessions") {
+      const custom = hooks.listSessions?.();
+      if (custom !== null && custom !== undefined) return custom;
+      const out = formatSessions();
+      return ok(out === "" ? "" : `${out}\n`);
+    }
+    if (args[0] === "list-clients") {
+      listClientCalls += 1;
+      const custom = await hooks.listClients?.(listClientCalls, signal);
+      if (custom !== null && custom !== undefined) return custom;
+      const out = formatClients();
+      return ok(out === "" ? "" : `${out}\n`);
+    }
+    if (args[0] === "new-session") {
+      const name = args[args.indexOf("-s") + 1]!;
+      const tIndex = args.indexOf("-t");
+      const id = `$${nextId++}`;
+      const primaryTarget = tIndex >= 0 ? args[tIndex + 1]!.replace(/^=/, "") : "";
+      const primary = primaryTarget === "" ? undefined : sessions.get(primaryTarget);
+      let group = "";
+      if (primary !== undefined) {
+        group = primary.group || primaryTarget;
+        primary.group = group;
+      }
+      sessions.set(name, {
+        id,
+        group,
+        attached: 0,
+        destroyUnattached: args.includes("destroy-unattached") ? args[args.indexOf("destroy-unattached") + 1] : undefined
+      });
+      const custom = hooks.onNewSession?.(name, id, args);
+      if (custom !== null && custom !== undefined) return custom;
+      return ok(`${id}\n`);
+    }
+    if (args[0] === "set-option" && args[1] === "-t" && args[3] === "destroy-unattached") {
+      const targetId = args[2]!;
+      const custom = hooks.onEnableDestroy?.(targetId);
+      if (custom !== null && custom !== undefined) return custom;
+      for (const info of sessions.values()) {
+        if (info.id === targetId) info.destroyUnattached = args[4];
+      }
+      return ok();
+    }
+    if (args[0] === "if-shell" && args.at(-1)?.startsWith("kill-session -t ")) {
+      const targetId = args[3]!;
+      const custom = hooks.onCleanup?.(targetId);
+      if (custom !== null && custom !== undefined) return custom;
+      for (const [name, info] of sessions.entries()) {
+        if (info.id === targetId && info.attached === 0) sessions.delete(name);
+      }
+      return ok();
+    }
+    if (args[0] === "select-window") {
+      const custom = hooks.onConfigure?.(args);
+      if (custom !== null && custom !== undefined) return custom;
+      const target = args[2] ?? "";
+      const match = target.match(/^=([^:]+):=(.+)$/);
+      if (match) {
+        const [, sessName, winName] = match;
+        if (!windows.has(winName!)) return { exitCode: 1, stdout: "", stderr: `can't find window: ${winName}` };
+        const info = sessions.get(sessName!);
+        if (info) info.selectedWindow = winName;
+      }
+      return ok();
+    }
+    return ok();
+  };
+
+  return { calls, sessions, windows, clients, hooks, attachClient, runner };
+};
 
 const ok = (stdout = ""): TmuxResult => ({ exitCode: 0, stdout, stderr: "" });
 const commandsIn = (args: readonly string[]): string[][] => {
@@ -71,7 +196,7 @@ it("reports issue environment wiring without claiming child-process trust", asyn
   expect(await tmux.issueEnvironmentDiagnostic(161)).toContain("binding is missing or differs");
   expect(calls.every((args) => args[0] === "show-environment")).toBe(true);
 });
-it("reports per-agent tmux placement and missing Terminal windows read-only", async () => {
+it("reports per-agent tmux placement and client attachment read-only", async () => {
   const calls: string[][] = [];
   const panes: Record<string, string> = {
     "coord-7:claude.0": "0\t/clones/claude\n",
@@ -79,14 +204,31 @@ it("reports per-agent tmux placement and missing Terminal windows read-only", as
     "coord-7:cursor.0": "0\t/elsewhere\n",
     "coord-7:antigravity.0": "0\t\n"
   };
+  let clientsOutput: TmuxResult = ok(
+    "/dev/ttys001\tcoord-7-claude\t$1\tcoord-7\tcontrol\n" +
+    "/dev/ttys004\tcoord-7-antigravity\t$4\tcoord-7\tantigravity\n"
+  );
   const runner: TmuxRunner = async (args) => {
     calls.push([...args]);
+    if (args[0] === "list-sessions") {
+      return ok(
+        "$0\tcoord-7\tcoord-7\t0\n" +
+        "$1\tcoord-7-claude\tcoord-7\t1\n" +
+        "$4\tcoord-7-antigravity\tcoord-7\t1\n"
+      );
+    }
+    if (args[0] === "list-clients") return clientsOutput;
     const output = panes[args[3] ?? ""];
     return output === undefined ? { exitCode: 1, stdout: "", stderr: "can't find pane" } : ok(output);
   };
   const agents = ["claude", "codex", "cursor", "antigravity", "gemini"].map((id) =>
     ({ id, root: `/clones/${id}`, launcher: `start-${id}.sh`, delivery: "both" as const }));
-  const tmux = new TmuxController(runner, null, null, null, noopSleep, "grp", (titles) => titles.filter((title) => !title.includes("codex")));
+  // claude's tab was renamed (missing from titles) yet has a live client on control;
+  // cursor has a matching title with no attached client; codex has neither title nor client.
+  const tmux = new TmuxController(
+    runner, null, null, null, noopSleep, "grp",
+    (titles) => titles.filter((title) => title.includes("cursor") || title.includes("antigravity"))
+  );
   const lines = await tmux.agentPlacementDiagnostics(7, agents);
   expect(lines).toContain("[OK] claude: running in coord-7:claude.0.");
   const exited = lines.find((line) => line.startsWith("[WARN] codex: the pane"));
@@ -95,8 +237,18 @@ it("reports per-agent tmux placement and missing Terminal windows read-only", as
   expect(lines.find((line) => line.startsWith("[WARN] cursor"))).toContain("started in /elsewhere, not its clone /clones/cursor");
   expect(lines).toContain("[OK] antigravity: running in coord-7:antigravity.0 (start directory unknown).");
   expect(lines.find((line) => line.startsWith("[WARN] gemini"))).toContain("no window in tmux session coord-7");
+  // Healthy clients get no Terminal warning, even when renamed and switched to control.
+  expect(lines.some((line) => line.startsWith("[WARN] claude:"))).toBe(false);
+  expect(lines.some((line) => line.startsWith("[WARN] antigravity:"))).toBe(false);
+  // Titled tab without a tmux client is distinguished from a missing tab.
+  expect(lines.find((line) => line.startsWith("[WARN] cursor: Terminal window titled"))).toContain("has no attached tmux client");
   expect(lines.find((line) => line.startsWith("[WARN] codex: no Terminal window"))).toContain("coord attach 7");
-  expect(calls.every((args) => args[0] === "display-message")).toBe(true);
+  expect(calls.every((args) => ["display-message", "list-sessions", "list-clients"].includes(args[0]!))).toBe(true);
+
+  // Manual sessions recommend `coord manual`, and client inspection errors report unknown state.
+  clientsOutput = { exitCode: 1, stdout: "", stderr: "server unavailable" };
+  const manualLines = await tmux.agentPlacementDiagnostics("manual", [agents[0]!]);
+  expect(manualLines.some((line) => line.includes("could not inspect tmux client attachment") && line.includes("coord manual"))).toBe(true);
 });
 
 const roots: string[] = [];
@@ -422,113 +574,512 @@ describe("tmux boundary", () => {
     expect(resolveNudgeKeys(agent, "❯").prelude).toEqual(["a"]);
   });
 
-  it("builds one attach command per agent window with terminal profiles", () => {
-    const controller = new TmuxController(async () => ok(), null, async () => undefined);
+  it("builds short attach-only commands for Terminal and full fallbacks for manual use", () => {
+    const controller = new TmuxController(async () => ok(), null, async () => "/dev/ttys001");
     expect(controller.agentAttachLaunches(7, [
       { id: "claude", root: "/c", launcher: "start-claude.sh", delivery: "both", terminalProfile: "Pro" },
       { id: "codex", root: "/x", launcher: "start-codex.sh", delivery: "both", terminalProfile: "Grass" }
     ])).toEqual([
       {
         agentId: "claude",
-        command: agentClientAttachCommand("coord-7", "claude"),
+        command: "tmux attach-session -t '=coord-7-claude'",
         terminalProfile: "Pro",
         windowTitle: "coord-7/claude"
       },
       {
         agentId: "codex",
-        command: agentClientAttachCommand("coord-7", "codex"),
+        command: "tmux attach-session -t '=coord-7-codex'",
         terminalProfile: "Grass",
         windowTitle: "coord-7/codex"
       }
     ]);
     for (const id of clipboardAgents) {
       const client = `coord-7-${id}`;
-      const command = agentClientAttachCommand("coord-7", id);
-      expect(command).toContain(`tmux new-session -A -s ${client} -t coord-7 ';' select-window -t ${id} ';' set-option destroy-unattached on`);
-      expect(command).toContain(`set-option -t ${client} history-limit 50000 ';' set-option -t ${client} mouse on`);
-      expect(command).toContain(`set-option -w -t ${client}:${id} @coord-copy-to-clipboard 1`);
-      expect(command.includes("pane-scrollbars on")).toBe(id === "claude" || id === "cursor");
-      expect(command.includes("@coord-wheel-table")).toBe(id === "antigravity");
+      const attach = agentClientAttachCommand("coord-7", id);
+      expect(attach).toBe(`tmux attach-session -t '=${client}'`);
+      expect(attach).not.toMatch(/set-hook|if-shell|destroy-unattached|@coord-|;/);
+
+      const fallback = agentClientManualAttachCommand("coord-7", id);
+      expect(fallback).toContain(`tmux new-session -A -s '${client}' -t '=coord-7' ';' select-window -t '=${client}:=${id}' ';' set-option -t '=${client}:' destroy-unattached on`);
+      expect(fallback).toContain(`'set-option' '-t' '=${client}:' 'history-limit' '50000' ';' 'set-option' '-t' '=${client}:' 'mouse' 'on'`);
+      expect(fallback).toContain(`'set-option' '-w' '-t' '=${client}:=${id}' '@coord-copy-to-clipboard' '1'`);
+      expect(fallback.includes("pane-scrollbars")).toBe(id === "claude" || id === "cursor");
+      expect(fallback.includes("@coord-wheel-table")).toBe(id === "antigravity");
       for (const hook of ["session-window-changed", "after-select-window", "after-copy-mode", "after-send-keys"]) {
-        expect(command).toContain(`'set-hook' '-t' '=${client}:' '${hook}[`);
+        expect(fallback).toContain(`'set-hook' '-t' '=${client}:' '${hook}[`);
       }
-      expect(command).toContain(`'if-shell' '-F' '-t' '=${client}:'`);
-      expect(command).not.toMatch(/bind-key| -g |';' set-environment/);
+      expect(fallback).toContain(`'if-shell' '-F' '-t' '=${client}:'`);
+      expect(fallback).not.toMatch(/bind-key| -g |';' set-environment/);
     }
   });
 
-  it("opens owner terminals through the injected opener", async () => {
-    const launched: string[] = [];
-    const controller = new TmuxController(async () => ok(), null, async (launches) => {
-      for (const launch of launches) launched.push(launch.agentId);
-    });
-    await expect(
-      controller.openOwnerAgentClients(1, [
-        { id: "claude", root: "/c", launcher: "start-claude.sh", delivery: "both" },
-        { id: "cursor", root: "/u", launcher: "start-cursor.sh", delivery: "both" }
-      ])
-    ).resolves.toEqual({ status: "opened", count: 2 });
-    expect(launched).toEqual(["claude", "cursor"]);
+  it("keeps do script input byte-identical when real clipboard hook bytes grow and captures osascript TTY", async () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-osascript-stub-"));
+    roots.push(root);
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const scriptLog = join(root, "captured-script.txt");
+    writeFileSync(
+      join(bin, "osascript"),
+      `#!/bin/sh\nprintf '%s' "$2" > "${scriptLog}"\nprintf '/dev/ttys042\\n'\n`,
+      { mode: 0o700 }
+    );
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}${previousPath === undefined ? "" : `:${previousPath}`}`;
+    try {
+      // Flat issue 7 + agent "workspace1-codex" and namespaced "workspace1" issue 7 + agent "codex"
+      // share the exact same linked session name ("coord-7-workspace1-codex"), while the longer
+      // primary ("coord-7-workspace1") increases the real group-revocation set-hook byte length.
+      const runWithPrimary = async (namespace: string | null, agentId: string) => {
+        const primary = namespace === null ? "coord-7" : `coord-7-${namespace}`;
+        const server = createFakeTmuxServer(primary, [agentId]);
+        let capturedScript = "";
+        const controller = new TmuxController(
+          server.runner,
+          namespace,
+          async (launch) => {
+            const tty = await openDarwinTerminalWindows(launch);
+            capturedScript = readFileSync(scriptLog, "utf8");
+            server.attachClient(tty, `${primary}-${agentId}`, agentId);
+            return tty;
+          },
+          null,
+          noopSleep,
+          "grp"
+        );
+        const result = await controller.openOwnerAgentClients(7, [
+          { id: agentId, root: "/c", launcher: "start.sh", delivery: "both", terminalProfile: "Grass" }
+        ]);
+        expect(result).toEqual({ status: "opened", count: 1 });
+        const hookBytes = server.calls
+          .flatMap(commandsIn)
+          .filter((cmd) => cmd[0] === "set-hook")
+          .reduce((total, cmd) => total + Buffer.byteLength(cmd.join(" "), "utf8"), 0);
+        return { capturedScript, doScript: extractDoScript(capturedScript), hookBytes, calls: server.calls };
+      };
+
+      const shorter = await runWithPrimary(null, "workspace1-codex");
+      const longer = await runWithPrimary("workspace1", "codex");
+      expect(longer.hookBytes).toBeGreaterThan(shorter.hookBytes);
+      expect(longer.doScript).toBe(shorter.doScript);
+      expect(shorter.doScript).toBe("tmux attach-session -t '=coord-7-workspace1-codex'");
+      expect(shorter.capturedScript).toContain('set custom title of newTab to "coord-7-grp/workspace1-codex"');
+      expect(shorter.capturedScript).toContain('set current settings of newTab to settings set "Grass"');
+      expect(shorter.capturedScript).toContain("return tty of newTab as text");
+
+      // Also verify grouped manual sessions pass the short attach command and configure via runner.
+      const manualServer = createFakeTmuxServer("coord-manual-abc12def00", ["claude"]);
+      const manualScripts: string[] = [];
+      const manualController = new TmuxController(
+        manualServer.runner,
+        null,
+        async (launch) => {
+          const tty = await openDarwinTerminalWindows(launch);
+          manualScripts.push(readFileSync(scriptLog, "utf8"));
+          manualServer.attachClient(tty, "coord-manual-abc12def00-claude", "claude");
+          return tty;
+        },
+        null,
+        noopSleep,
+        "abc12def00"
+      );
+      expect(
+        await manualController.openOwnerAgentClients(
+          "manual",
+          [{ id: "claude", root: "/c", launcher: "start-claude.sh", delivery: "both" }],
+          { onlyMissing: true }
+        )
+      ).toEqual({ status: "opened", count: 1 });
+      expect(extractDoScript(manualScripts[0]!)).toBe("tmux attach-session -t '=coord-manual-abc12def00-claude'");
+      expect(manualServer.calls.flatMap(commandsIn)).toContainEqual([
+        "select-window", "-t", "=coord-manual-abc12def00-claude:=claude"
+      ]);
+      expect(manualServer.calls.flatMap(commandsIn).some((cmd) => cmd[0] === "set-hook" && cmd[2] === "=coord-manual-abc12def00-claude:")).toBe(true);
+
+      // Empty TTY or nonzero exit from osascript rejects with the agent name.
+      writeFileSync(join(bin, "osascript"), "#!/bin/sh\nprintf '   \\n'\n", { mode: 0o700 });
+      await expect(openDarwinTerminalWindows({
+        agentId: "claude", command: "tmux attach-session -t '=coord-7-claude'", terminalProfile: "Pro", windowTitle: "coord-7-grp/claude"
+      })).rejects.toThrow("did not return a Terminal TTY for claude");
+      writeFileSync(join(bin, "osascript"), "#!/bin/sh\necho 'not authorized' >&2\nexit 1\n", { mode: 0o700 });
+      await expect(openDarwinTerminalWindows({
+        agentId: "claude", command: "tmux attach-session -t '=coord-7-claude'", terminalProfile: "Pro", windowTitle: "coord-7-grp/claude"
+      })).rejects.toThrow("osascript failed for claude: not authorized");
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+    }
   });
 
-  it("opens only missing owner terminals on resume", async () => {
-    const launched: string[] = [];
+  it("configures linked sessions via runner across all clipboardAgents and sets destroy-unattached only after attach", async () => {
+    const server = createFakeTmuxServer("coord-7", clipboardAgents);
+    const orderedEvents: string[] = [];
     const controller = new TmuxController(
-      async () => ok(),
+      async (args, input, signal) => {
+        if (args[0] === "new-session") orderedEvents.push(`create:${args[args.indexOf("-s") + 1]}`);
+        if (args[0] === "select-window") orderedEvents.push(`configure:${args[2]}`);
+        if (args[0] === "set-option" && args[3] === "destroy-unattached") {
+          orderedEvents.push(`finalize:${args[2]}=${args[4]}`);
+        }
+        return server.runner(args, input, signal);
+      },
       null,
-      async (launches) => {
-        for (const launch of launches) launched.push(launch.agentId);
+      async (launch) => {
+        orderedEvents.push(`open:${launch.agentId}`);
+        const link = `coord-7-${launch.agentId}`;
+        expect(server.sessions.get(link)?.destroyUnattached).toBe("off");
+        const tty = `/dev/ttys10${clipboardAgents.indexOf(launch.agentId as (typeof clipboardAgents)[number])}`;
+        server.attachClient(tty, link, launch.agentId);
+        return tty;
+      },
+      null,
+      noopSleep
+    );
+    const agents = clipboardAgents.map((id) => ({ id, root: `/${id}`, launcher: `start-${id}.sh`, delivery: "both" as const }));
+    await expect(controller.openOwnerAgentClients(7, agents)).resolves.toEqual({ status: "opened", count: clipboardAgents.length });
+    const flattened = server.calls.flatMap(commandsIn);
+    for (const id of clipboardAgents) {
+      const link = `coord-7-${id}`;
+      const info = server.sessions.get(link)!;
+      expect(info.destroyUnattached).toBe("on");
+      expect(flattened).toContainEqual(["select-window", "-t", `=${link}:=${id}`]);
+      expect(flattened).toContainEqual(["set-option", "-t", `=${link}:`, "history-limit", "50000"]);
+      expect(flattened).toContainEqual(["set-option", "-t", `=${link}:`, "mouse", "on"]);
+      expect(flattened.some((cmd) => cmd[0] === "if-shell" && cmd[2] === "-t" && cmd[3] === `=${link}:=antigravity`))
+        .toBe(id === "antigravity");
+      const hooks = flattened.filter((cmd) => cmd[0] === "set-hook" && cmd[2] === `=${link}:`);
+      expect(hooks.map((cmd) => cmd[3]!.split("[")[0]))
+        .toEqual(["session-window-changed", "after-select-window", "after-copy-mode", "after-send-keys"]);
+      expect(orderedEvents.indexOf(`create:${link}`)).toBeLessThan(orderedEvents.indexOf(`configure:=${link}:=${id}`));
+      expect(orderedEvents.indexOf(`configure:=${link}:=${id}`)).toBeLessThan(orderedEvents.indexOf(`open:${id}`));
+      expect(orderedEvents.indexOf(`open:${id}`)).toBeLessThan(orderedEvents.indexOf(`finalize:${info.id}=on`));
+    }
+  });
+
+  it("opens only missing views on resume, preserving renamed clients on control and recovering titled unattached tabs", async () => {
+    const server = createFakeTmuxServer("coord-1", ["claude", "cursor"]);
+    server.sessions.get("coord-1")!.group = "coord-1";
+    server.sessions.set("coord-1-claude", { id: "$1", group: "coord-1", attached: 0, selectedWindow: "control" });
+    server.attachClient("/dev/ttys010", "coord-1-claude", "control");
+    const launched: string[] = [];
+    // Title probe claims cursor is open (broken titled tab) and omits claude (renamed/manual tab).
+    const controller = new TmuxController(
+      server.runner,
+      null,
+      async (launch) => {
+        launched.push(launch.agentId);
+        const tty = `/dev/ttys02${launched.length}`;
+        server.attachClient(tty, `coord-1-${launch.agentId}`, launch.agentId);
+        return tty;
       },
       null,
       noopSleep,
-      null,
-      (titles) => titles.filter((title) => title.endsWith("/claude"))
+      "grp",
+      (titles) => titles.filter((title) => title.endsWith("/cursor"))
     );
-    await expect(
-      controller.openOwnerAgentClients(
-        1,
-        [
-          { id: "claude", root: "/c", launcher: "start-claude.sh", delivery: "both" },
-          { id: "cursor", root: "/u", launcher: "start-cursor.sh", delivery: "both" }
-        ],
-        { onlyMissing: true }
-      )
-    ).resolves.toEqual({ status: "opened", count: 1 });
+    const agents = [
+      { id: "claude", root: "/c", launcher: "start-claude.sh", delivery: "both" as const },
+      { id: "cursor", root: "/u", launcher: "start-cursor.sh", delivery: "both" as const }
+    ];
+    await expect(controller.openOwnerAgentClients(1, agents, { onlyMissing: true })).resolves.toEqual({ status: "opened", count: 1 });
     expect(launched).toEqual(["cursor"]);
-  });
-
-  it("skips Terminal open when every resume title is already present", async () => {
-    const launched: string[] = [];
-    const controller = new TmuxController(
-      async () => ok(),
-      null,
-      async (launches) => {
-        for (const launch of launches) launched.push(launch.agentId);
-      },
-      null,
-      noopSleep,
-      null,
-      (titles) => [...titles]
-    );
-    await expect(
-      controller.openOwnerAgentClients(
-        1,
-        [{ id: "claude", root: "/c", launcher: "start-claude.sh", delivery: "both" }],
-        { onlyMissing: true }
-      )
-    ).resolves.toEqual({ status: "already-open", count: 1 });
+    // Claude's selected window ("control") was never touched and no duplicate tab opened.
+    expect(server.calls.flatMap(commandsIn).some((cmd) => cmd[0] === "select-window" && cmd[2]?.includes("coord-1-claude"))).toBe(false);
+    expect(server.clients.filter((c) => c.sessionName === "coord-1-claude")).toHaveLength(1);
+    expect(server.clients.find((c) => c.sessionName === "coord-1-claude")?.windowName).toBe("control");
+    // Repeat resume is idempotent even when title probe still reports only cursor.
+    launched.length = 0;
+    await expect(controller.openOwnerAgentClients(1, agents, { onlyMissing: true })).resolves.toEqual({ status: "already-open", count: 2 });
     expect(launched).toEqual([]);
   });
 
-  it("returns unsupported when no opener is configured", async () => {
-    const controller = new TmuxController(async () => ok(), null, null);
-    const result = await controller.openOwnerAgentClients(1, [
+  it("stops recovery on failed or stalled client listing and disables host UI defaults under Vitest", async () => {
+    // Under Vitest, omitted opener/closer/titleProbe default to null (never calling host osascript).
+    const defaultController = new TmuxController(async () => ok());
+    const unsupported = await defaultController.openOwnerAgentClients(1, [
       { id: "claude", root: "/c", launcher: "start-claude.sh", delivery: "both" }
     ]);
-    expect(result.status).toBe("unsupported");
-    if (result.status === "unsupported") {
-      expect(result.commands[0]).toContain("select-window -t claude");
-      expect(result.commands[0]).toContain("coord-1-claude");
+    expect(unsupported.status).toBe("unsupported");
+    if (unsupported.status === "unsupported") {
+      expect(unsupported.commands[0]).toBe(agentClientManualAttachCommand("coord-1", "claude"));
+      expect(unsupported.commands[0]).toContain("select-window -t '=coord-1-claude:=claude'");
+      expect(unsupported.commands[0]).toContain("set-hook");
+    }
+
+    // Nonzero initial list-clients while a client is attached must fail closed without touching links.
+    const server = createFakeTmuxServer("coord-1", ["claude"]);
+    server.sessions.get("coord-1")!.group = "coord-1";
+    server.sessions.set("coord-1-claude", { id: "$1", group: "coord-1", attached: 0, selectedWindow: "control" });
+    server.attachClient("/dev/ttys010", "coord-1-claude", "control");
+    server.hooks.listClients = () => ({ exitCode: 1, stdout: "", stderr: "tmux busy" });
+    const opened: string[] = [];
+    const controller = new TmuxController(
+      server.runner,
+      null,
+      async (launch) => {
+        opened.push(launch.agentId);
+        return "/dev/ttys099";
+      },
+      null,
+      noopSleep
+    );
+    const failed = await controller.openOwnerAgentClients(
+      1,
+      [{ id: "claude", root: "/c", launcher: "start-claude.sh", delivery: "both" }],
+      { onlyMissing: true }
+    );
+    expect(failed.status).toBe("failed");
+    if (failed.status === "failed") {
+      expect(failed.error).toContain("claude");
+      expect(failed.error).toContain("tmux busy");
+    }
+    expect(opened).toEqual([]);
+    expect(server.calls.some((args) => args[0] === "select-window" || args[0] === "new-session")).toBe(false);
+
+    // Stalled list-clients probe is bounded by timer and aborts its AbortSignal.
+    vi.useFakeTimers();
+    try {
+      let aborted = false;
+      const stalledServer = createFakeTmuxServer("coord-1", ["claude"]);
+      stalledServer.hooks.listClients = (_attempt, signal) => new Promise(() => {
+        signal?.addEventListener("abort", () => { aborted = true; }, { once: true });
+      });
+      const stalledController = new TmuxController(
+        stalledServer.runner,
+        null,
+        async () => {
+          opened.push("unexpected");
+          return "/dev/ttys099";
+        }
+      );
+      const pending = stalledController.openOwnerAgentClients(
+        1,
+        [{ id: "claude", root: "/c", launcher: "start-claude.sh", delivery: "both" }],
+        { onlyMissing: true, timeoutMs: 500, pollMs: 100 }
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      const timedOut = await pending;
+      expect(timedOut.status).toBe("failed");
+      if (timedOut.status === "failed") {
+        expect(timedOut.error).toContain("claude");
+        expect(timedOut.error).toContain("timed out");
+      }
+      expect(aborted).toBe(true);
+      expect(opened).toEqual([]);
+
+      // Stalled verification poll after opening a tab also terminates on deadline and runs guarded cleanup.
+      let pollAborted = false;
+      const stalledVerify = createFakeTmuxServer("coord-1", ["claude"]);
+      stalledVerify.hooks.listClients = (_attempt, signal) => new Promise(() => {
+        signal?.addEventListener("abort", () => { pollAborted = true; }, { once: true });
+      });
+      const verifyController = new TmuxController(
+        stalledVerify.runner,
+        null,
+        async () => "/dev/ttys088"
+      );
+      const pendingVerify = verifyController.openOwnerAgentClients(
+        1,
+        [{ id: "claude", root: "/c", launcher: "start-claude.sh", delivery: "both" }],
+        { timeoutMs: 400, pollMs: 100 }
+      );
+      await vi.advanceTimersByTimeAsync(400);
+      const verifyResult = await pendingVerify;
+      expect(verifyResult.status).toBe("failed");
+      if (verifyResult.status === "failed") {
+        expect(verifyResult.error).toContain("claude:");
+        expect(verifyResult.error).toContain("timed out");
+      }
+      expect(pollAborted).toBe(true);
+      expect(stalledVerify.sessions.has("coord-1-claude")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("protects unrelated same-name sessions during repair and opening", async () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-collision-"));
+    roots.push(root);
+    writeFileSync(join(root, "start-claude.sh"), "#!/bin/sh\n", { mode: 0o700 });
+    writeFileSync(join(root, "start-codex.sh"), "#!/bin/sh\n", { mode: 0o700 });
+    const server = createFakeTmuxServer("coord-3", ["claude", "codex"]);
+    server.sessions.get("coord-3")!.group = "coord-3";
+    server.sessions.set("coord-3-claude", { id: "$1", group: "coord-3", attached: 0 });
+    // Unrelated ungrouped session with exact same name as codex's link.
+    server.sessions.set("coord-3-codex", { id: "$2", group: "", attached: 0 });
+    const runner: TmuxRunner = async (args, input, signal) => {
+      if (args[0] === "display-message") return ok("0\tagent\t0\t0\n");
+      return server.runner(args, input, signal);
+    };
+    const opened: string[] = [];
+    const controller = new TmuxController(
+      runner,
+      null,
+      async (launch) => {
+        opened.push(launch.agentId);
+        const tty = `/dev/ttys03${opened.length}`;
+        server.attachClient(tty, `coord-3-${launch.agentId}`, launch.agentId);
+        return tty;
+      },
+      null,
+      noopSleep
+    );
+    const agents = [
+      { id: "claude", root, launcher: "start-claude.sh", delivery: "both" as const },
+      { id: "codex", root, launcher: "start-codex.sh", delivery: "both" as const }
+    ];
+    await controller.ensureSession(3, agents);
+    const repairCommands = server.calls.flatMap(commandsIn);
+    expect(repairCommands.some((cmd) => cmd.some((arg) => arg.includes("coord-3-claude")))).toBe(true);
+    expect(repairCommands.some((cmd) => cmd.some((arg) => arg.includes("coord-3-codex")))).toBe(false);
+
+    server.calls.length = 0;
+    const result = await controller.openOwnerAgentClients(3, agents, { onlyMissing: true });
+    expect(result.status).toBe("failed");
+    if (result.status === "failed") {
+      expect(result.error).toContain("codex");
+      expect(result.error).toContain("unrelated");
+      // Must never offer a takeover fallback command for an unrelated session.
+      expect(result.commands).toEqual([]);
+    }
+    expect(opened).toEqual(["claude"]);
+    // Unrelated session stays untouched and alive; reused claude link got destroy-unattached on.
+    expect(server.sessions.get("coord-3-codex")).toEqual({ id: "$2", group: "", attached: 0 });
+    expect(server.sessions.get("coord-3-claude")?.destroyUnattached).toBe("on");
+    expect(server.calls.flatMap(commandsIn).some((cmd) =>
+      ["select-window", "set-option", "set-hook", "kill-session"].includes(cmd[0]!) && cmd.some((arg) => arg.includes("coord-3-codex"))
+    )).toBe(false);
+  });
+
+  it.each([
+    { name: "delayed success on poll 2", variant: "delayed" as const, expectedStatus: "opened" as const },
+    { name: "opener rejection isolates sibling", variant: "opener-error" as const, expectedStatus: "failed" as const },
+    { name: "empty TTY fails and cleans up", variant: "empty-tty" as const, expectedStatus: "failed" as const },
+    { name: "wrong TTY times out and cleans up", variant: "wrong-tty" as const, expectedStatus: "failed" as const },
+    { name: "wrong session fails", variant: "wrong-session" as const, expectedStatus: "failed" as const },
+    { name: "wrong session ID fails without killing replacement", variant: "wrong-id" as const, expectedStatus: "failed" as const },
+    { name: "wrong group fails", variant: "wrong-group" as const, expectedStatus: "failed" as const },
+    { name: "wrong initial window fails without reselecting or killing", variant: "wrong-window" as const, expectedStatus: "failed" as const },
+    { name: "failed selection after creation cleans up created ID", variant: "failed-select" as const, expectedStatus: "failed" as const },
+    { name: "prefix-only window match is rejected", variant: "prefix-window" as const, expectedStatus: "failed" as const },
+    { name: "late client survives guarded cleanup", variant: "late-client" as const, expectedStatus: "failed" as const },
+    { name: "reused idle link is preserved on failure", variant: "reused-fail" as const, expectedStatus: "failed" as const },
+    { name: "concurrently occupied reused link skips reselection and opening", variant: "reused-occupied" as const, expectedStatus: "opened" as const }
+  ])("handles attachment verification variant: $name", async ({ variant, expectedStatus }) => {
+    const initialWindows = variant === "prefix-window" ? ["claude", "codex-plus"] : ["claude", "codex"];
+    const server = createFakeTmuxServer("coord-5", initialWindows);
+    if (variant === "reused-fail" || variant === "reused-occupied") {
+      server.sessions.get("coord-5")!.group = "coord-5";
+      server.sessions.set("coord-5-codex", { id: "$7", group: "coord-5", attached: 0, selectedWindow: "control" });
+    }
+    if (variant === "reused-occupied") {
+      let sessionListCalls = 0;
+      server.hooks.listSessions = () => {
+        sessionListCalls += 1;
+        // On the occupancy recheck right before configuring codex, simulate a client attaching.
+        if (sessionListCalls >= 3) server.sessions.get("coord-5-codex")!.attached = 1;
+        return null;
+      };
+    }
+    if (variant === "failed-select") {
+      server.hooks.onConfigure = (args) =>
+        args[2]?.includes("coord-5-codex") ? { exitCode: 1, stdout: "", stderr: "window disappeared" } : null;
+    }
+    let polls = 0;
+    server.hooks.listClients = () => {
+      polls += 1;
+      if (variant === "delayed" && polls === 2) {
+        server.attachClient("/dev/ttys502", "coord-5-codex", "codex");
+      }
+      if (variant === "late-client" && polls >= 3) {
+        const info = server.sessions.get("coord-5-codex");
+        if (info && info.attached === 0) info.attached = 1; // Attached just before cleanup!
+      }
+      return null;
+    };
+    const controller = new TmuxController(
+      server.runner,
+      null,
+      async (launch) => {
+        if (launch.agentId === "claude") {
+          server.attachClient("/dev/ttys501", "coord-5-claude", "claude");
+          return "/dev/ttys501";
+        }
+        if (variant === "opener-error") throw new Error("osascript denied");
+        if (variant === "empty-tty") return "   ";
+        if (variant === "delayed" || variant === "late-client" || variant === "reused-fail") return "/dev/ttys502";
+        if (variant === "wrong-tty") {
+          server.attachClient("/dev/ttys999", "coord-5-codex", "codex");
+          return "/dev/ttys502";
+        }
+        if (variant === "wrong-session") {
+          server.attachClient("/dev/ttys502", "coord-5", "codex");
+          return "/dev/ttys502";
+        }
+        if (variant === "wrong-id") {
+          // Simulate replacement session with a different ID taking the name.
+          const oldId = server.sessions.get("coord-5-codex")!.id;
+          server.sessions.set("coord-5-codex", { id: "$88", group: "coord-5", attached: 0 });
+          server.attachClient("/dev/ttys502", "coord-5-codex", "codex", { sessionId: "$88" });
+          expect(oldId).not.toBe("$88");
+          return "/dev/ttys502";
+        }
+        if (variant === "wrong-group") {
+          server.attachClient("/dev/ttys502", "coord-5-codex", "codex", { sessionGroup: "other-group" });
+          return "/dev/ttys502";
+        }
+        if (variant === "wrong-window") {
+          server.attachClient("/dev/ttys502", "coord-5-codex", "control");
+          return "/dev/ttys502";
+        }
+        return "/dev/ttys502";
+      },
+      null,
+      noopSleep
+    );
+    const agents = [
+      { id: "claude", root: "/c", launcher: "start-claude.sh", delivery: "both" as const },
+      { id: "codex", root: "/x", launcher: "start-codex.sh", delivery: "both" as const }
+    ];
+    const result = await controller.openOwnerAgentClients(5, agents, { timeoutMs: 250, pollMs: 100 });
+    expect(result.status).toBe(expectedStatus);
+    // Healthy sibling claude always succeeds and keeps its verified link with destroy-unattached on.
+    expect(server.sessions.get("coord-5-claude")?.destroyUnattached).toBe("on");
+    if (expectedStatus === "opened") {
+      if (variant === "reused-occupied") {
+        expect(result).toEqual({ status: "opened", count: 1 });
+        expect(server.calls.some((args) => args[0] === "select-window" && args[2]?.includes("coord-5-codex"))).toBe(false);
+        expect(server.sessions.get("coord-5-codex")?.selectedWindow).toBe("control");
+      } else {
+        expect(result).toEqual({ status: "opened", count: 2 });
+        expect(server.sessions.get("coord-5-codex")?.destroyUnattached).toBe("on");
+      }
+      return;
+    }
+    if (result.status === "failed") {
+      expect(result.error).toContain("codex:");
+      expect(result.error).not.toContain("claude:");
+      if (variant === "wrong-window") {
+        expect(result.error).toContain("window control instead of codex");
+        expect(server.sessions.has("coord-5-codex")).toBe(true);
+        expect(server.calls.filter((args) => args[0] === "select-window" && args[2]?.includes("coord-5-codex"))).toHaveLength(1);
+      } else {
+        expect(result.commands).toEqual([agentClientManualAttachCommand("coord-5", "codex")]);
+      }
+      if (["opener-error", "empty-tty", "failed-select"].includes(variant)) {
+        expect(server.sessions.has("coord-5-codex")).toBe(false);
+      }
+      if (variant === "wrong-id") {
+        // Replacement session $88 must survive guarded cleanup targeting the earlier created ID.
+        expect(server.sessions.get("coord-5-codex")?.id).toBe("$88");
+      }
+      if (variant === "late-client") {
+        expect(server.sessions.has("coord-5-codex")).toBe(true);
+      }
+      if (variant === "reused-fail") {
+        expect(server.sessions.get("coord-5-codex")?.id).toBe("$7");
+        expect(server.calls.some((args) => args[0] === "if-shell" && args.at(-1) === "kill-session -t $7")).toBe(false);
+      }
     }
   });
 
@@ -545,6 +1096,7 @@ describe("tmux boundary", () => {
       calls.push([...args]);
       if (args[0] === "has-session") return { exitCode: 0, stdout: "", stderr: "" };
       if (args[0] === "list-windows") return ok(windows);
+      if (args[0] === "list-sessions") return ok("$0\tcoord-3\tcoord-3\t0\n$1\tcoord-3-claude\tcoord-3\t0\n");
       if (args[0] === "display-message") return ok(`${paneDead}\tclaude\t0\n`);
       if (args[0] === "new-window") {
         windows = "claude";
@@ -564,8 +1116,8 @@ describe("tmux boundary", () => {
     expect(calls.find((args) => args[0] === "new-window")!.at(-1)).toBe("sleep 60");
     const launch = commandsIn(calls.find((args) => args.includes("respawn-pane"))!);
     expect(launch[0]).toEqual(["set-option", "-w", "-t", "coord-3:claude", "remain-on-exit", "on"]);
-    expect(launch).toContainEqual(["set-option", "-w", "-t", "coord-3:claude", "@coord-copy-to-clipboard", "1"]);
-    expect(launch).toContainEqual(["set-option", "-w", "-q", "-t", "coord-3:claude", "pane-scrollbars", "on"]);
+    expect(launch).toContainEqual(["set-option", "-w", "-t", "=coord-3:=claude", "@coord-copy-to-clipboard", "1"]);
+    expect(launch).toContainEqual(["set-option", "-w", "-q", "-t", "=coord-3:=claude", "pane-scrollbars", "on"]);
     expect(launch.at(-1)).toEqual(["respawn-pane", "-k", "-t", "coord-3:claude", "-c", clone, join(clone, "start-claude.sh")]);
     expect(calls).toContainEqual(["set-environment", "-t", "coord-3", "COORD_ISSUE", "3"]);
     // A COORD_MANUAL=1 leaked from the tmux server would disarm the git shim.
@@ -577,7 +1129,7 @@ describe("tmux boundary", () => {
     }, null, null, null).startSession(4, [agent]);
     expect(fresh).toContainEqual(["set-environment", "-r", "-t", "coord-4", "COORD_MANUAL"]);
     expect(fresh.findIndex((args) => args.includes("history-limit"))).toBeLessThan(fresh.findIndex((args) => args[0] === "new-window"));
-    expect(fresh.flatMap(commandsIn)).toContainEqual(["set-option", "-t", "coord-4", "history-limit", "50000"]);
+    expect(fresh.flatMap(commandsIn)).toContainEqual(["set-option", "-t", "=coord-4:", "history-limit", "50000"]);
     calls.length = 0;
     await controller.ensureSession(3, [agent]);
     // Exit details are read before the dead pane is held on the placeholder, then relaunched.
@@ -588,12 +1140,12 @@ describe("tmux boundary", () => {
     await controller.ensureSession(3, [agent]);
     expect(calls.some((args) => args[0] === "new-window" || args[0] === "respawn-pane")).toBe(false);
     expect(calls.flatMap(commandsIn)).toEqual(expect.arrayContaining([
-      ["set-option", "-t", "coord-3", "history-limit", "50000"],
-      ["set-option", "-t", "coord-3", "mouse", "on"],
-      ["set-option", "-t", "coord-3-claude", "history-limit", "50000"],
-      ["set-option", "-t", "coord-3-claude", "mouse", "on"],
-      ["set-option", "-w", "-t", "coord-3:claude", "@coord-copy-to-clipboard", "1"],
-      ["set-option", "-w", "-q", "-t", "coord-3:claude", "pane-scrollbars", "on"]
+      ["set-option", "-t", "=coord-3:", "history-limit", "50000"],
+      ["set-option", "-t", "=coord-3:", "mouse", "on"],
+      ["set-option", "-t", "=coord-3-claude:", "history-limit", "50000"],
+      ["set-option", "-t", "=coord-3-claude:", "mouse", "on"],
+      ["set-option", "-w", "-t", "=coord-3:=claude", "@coord-copy-to-clipboard", "1"],
+      ["set-option", "-w", "-q", "-t", "=coord-3:=claude", "pane-scrollbars", "on"]
     ]));
     expect(calls.flatMap(commandsIn)).not.toContainEqual(["set-environment", "-t", "coord-3", "COORD_COPY_TO_CLIPBOARD", "1"]);
     expect(calls.some((args) => args.includes("-g") || args[0] === "bind-key")).toBe(false);
@@ -622,6 +1174,12 @@ describe("tmux boundary", () => {
         if (args[0] === "has-session") return mode === "start" ? { exitCode: 1, stdout: "", stderr: "missing" } : ok();
         if (args[0] === "show-options" && args.includes("copy-command")) return copyCommandResult;
         if (args[0] === "list-windows") return ok(allAgents.map((agent) => agent.id).join("\n"));
+        if (args[0] === "list-sessions") {
+          return ok([
+            "$0\tcoord-3\tcoord-3\t0",
+            ...allAgents.map((agent, index) => `$${index + 1}\tcoord-3-${agent.id}\tcoord-3\t0`)
+          ].join("\n") + "\n");
+        }
         if (args[0] === "display-message") return ok("0\tagent\t0\t0\n");
         return ok();
       }, null, null, null, noopSleep, null, null, clipboardCommand);
@@ -636,11 +1194,11 @@ describe("tmux boundary", () => {
     expect(flattened).toContainEqual(["set-option", "-s", "-q", "copy-command", expectedCopyCommand]);
     const markers = flattened.filter((cmd) => cmd.includes("@coord-copy-to-clipboard"));
     expect(markers).toEqual(clipboardAgents.map((id) =>
-      ["set-option", "-w", "-t", `coord-3:${id}`, "@coord-copy-to-clipboard", "1"]));
+      ["set-option", "-w", "-t", `=coord-3:=${id}`, "@coord-copy-to-clipboard", "1"]));
     expect(flattened.indexOf(markers.at(-1)!)).toBeLessThan(flattened.findIndex(([cmd]) => cmd === "set-hook"));
     for (const session of ["coord-3", ...clipboardAgents.map((id) => `coord-3-${id}`)]) {
-      expect(flattened).toContainEqual(["set-option", "-t", session, "history-limit", "50000"]);
-      expect(flattened).toContainEqual(["set-option", "-t", session, "mouse", "on"]);
+      expect(flattened).toContainEqual(["set-option", "-t", `=${session}:`, "history-limit", "50000"]);
+      expect(flattened).toContainEqual(["set-option", "-t", `=${session}:`, "mouse", "on"]);
       const hooks = flattened.filter((cmd) => cmd[0] === "set-hook" && cmd[2] === `=${session}:`);
       expect(hooks.map((cmd) => cmd[3].split("[")[0]))
         .toEqual(["session-window-changed", "after-select-window", "after-copy-mode", "after-send-keys"]);
@@ -734,7 +1292,7 @@ describe("tmux boundary", () => {
     const controller = new TmuxController(runner, null, null, null, noopSleep, "abc12def00");
     const agent = { id: "claude", root: clone, launcher: "start-claude.sh", delivery: "both" as const };
     await controller.ensureSession("manual", [agent]);
-    expect(calls.flatMap(commandsIn)).toContainEqual(["set-option", "-t", "coord-manual-abc12def00", "history-limit", "50000"]);
+    expect(calls.flatMap(commandsIn)).toContainEqual(["set-option", "-t", "=coord-manual-abc12def00:", "history-limit", "50000"]);
     expect(calls).toContainEqual([
       "set-environment",
       "-r",
@@ -839,14 +1397,14 @@ describe("tmux boundary", () => {
     // Ungrouped / bare names must never be in the close list when a group is set.
     expect(ownerTerminalTitlesToClose(1, ["claude"], "abc12def00")).not.toContain("coord-1/claude");
     expect(ownerTerminalTitlesToClose(1, ["claude"], "abc12def00")).not.toContain("claude");
-    const nested = new TmuxController(async () => ok(), "abc12def00", async () => undefined);
+    const nested = new TmuxController(async () => ok(), "abc12def00", async () => "/dev/ttys001");
     expect(nested.agentAttachLaunches(7, [
       { id: "claude", root: "/c", launcher: "start-claude.sh", delivery: "both", terminalProfile: "Pro" }
     ])[0]?.windowTitle).toBe("coord-7-abc12def00/claude");
     const flatGrouped = new TmuxController(
       async () => ok(),
       null,
-      async () => undefined,
+      async () => "/dev/ttys001",
       null,
       async () => undefined,
       "flatgroup01"
@@ -861,15 +1419,16 @@ describe("tmux boundary", () => {
     ]);
   });
 
-  it("builds Terminal open AppleScript that titles the new tab with the unique id", () => {
+  it("builds Terminal open AppleScript that titles the new tab with the unique id and returns its TTY", () => {
     const script = ownerTerminalOpenAppleScript({
       agentId: "claude",
-      command: "tmux new-session -A -s coord-1-claude -t coord-1",
+      command: "tmux attach-session -t '=coord-1-claude'",
       terminalProfile: "Pro",
       windowTitle: "coord-1-abc12def00/claude"
     });
-    expect(script).toContain('set newTab to do script "tmux new-session -A -s coord-1-claude -t coord-1"');
+    expect(script).toContain("set newTab to do script \"tmux attach-session -t '=coord-1-claude'\"");
     expect(script).toContain('set custom title of newTab to "coord-1-abc12def00/claude"');
+    expect(script).toContain("return tty of newTab as text");
     expect(script).not.toContain("make new window");
     expect(script).not.toContain("front window");
     expect(script).not.toContain("window of newTab");
@@ -1827,10 +2386,19 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     delete cleanEnv.TMUX;
     delete cleanEnv.TMUX_PANE;
     delete cleanEnv.COORD_COPY_TO_CLIPBOARD;
-    const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input, cleanEnv);
+    const runner: TmuxRunner = (args, input, signal) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input, cleanEnv, signal);
     // A second isolated tmux server supplies the PTY and renders the real
     // client's screen. Keep raw mouse bytes out of the inner command channel.
     const terminal: TmuxRunner = (args) => runTmux(["-L", `${socket}-pty`, "-f", "/dev/null", ...args], undefined, cleanEnv);
+    const realTmux = spawnSync("/bin/sh", ["-c", "command -v tmux"], { encoding: "utf8" }).stdout.trim() || "tmux";
+    const binDir = join(root, "bin");
+    mkdirSync(binDir);
+    writeFileSync(
+      join(binDir, "tmux"),
+      `#!/bin/sh\nexec "${realTmux}" -L "${socket}" -f /dev/null "$@"\n`,
+      { mode: 0o700 }
+    );
+    const ptyPath = `${binDir}${cleanEnv.PATH === undefined ? "" : `:${cleanEnv.PATH}`}`;
     const agents = clipboardAgents.map((id) => {
       const prefix = id === "codex"
         ? "printf 'codex-scrollback-history\\n'; i=0; while [ $i -lt 40 ]; do echo filler-$i; i=$((i+1)); done\n"
@@ -1841,20 +2409,31 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       return { id, root: clone, launcher: `start-${id}.sh`, delivery: "both" as const };
     });
     const sink = `cat > '${clipFile.replaceAll("'", "'\\''")}'`;
-    const controller = new TmuxController(runner, null, null, null, noopSleep, "grp", null, sink);
     const run = async (tmux: TmuxRunner, ...args: string[]): Promise<string> => {
       const result = await tmux(args);
       expect(result.exitCode, `${args[0]}: ${result.stderr}`).toBe(0);
       return result.stdout;
     };
+    const musePtyTarget = "terminal";
+    const museOpener = async (launch: OwnerTerminalLaunch): Promise<string> => {
+      const command = extractDoScript(ownerTerminalOpenAppleScript(launch));
+      await run(terminal, "new-session", "-d", "-x", "80", "-y", "24", "-s", musePtyTarget,
+        "env", "-u", "TMUX", "-u", "TMUX_PANE", `PATH=${ptyPath}`, "TERM=xterm-256color",
+        "/bin/sh", "-c", "sleep 0.25; exec /bin/sh -i");
+      const outerTty = (await run(terminal, "display-message", "-p", "-t", musePtyTarget, "#{pane_tty}")).trim();
+      await run(terminal, "send-keys", "-t", musePtyTarget, "-l", "--", command);
+      await run(terminal, "send-keys", "-t", musePtyTarget, "Enter");
+      return outerTty;
+    };
+    const controller = new TmuxController(runner, null, museOpener, null, undefined, "grp", null, sink);
     const display = async (target: string, format: string) =>
       (await run(runner, "display-message", "-p", "-t", target, format)).trim();
-    const input = (bytes: string) => run(terminal, "send-keys", "-l", "--", bytes);
+    const input = (bytes: string) => run(terminal, "send-keys", "-t", musePtyTarget, "-l", "--", bytes);
     const drag = async (text: string, suffix = "") => {
       let x = 0;
       let y = 0;
       await expect.poll(async () => {
-        const lines = (await run(terminal, "capture-pane", "-p")).split("\n");
+        const lines = (await run(terminal, "capture-pane", "-t", musePtyTarget, "-p")).split("\n");
         y = lines.findIndex((line) => line.includes(text)) + 1;
         x = y ? lines[y - 1].indexOf(text) + 1 : 0;
         return y;
@@ -1900,11 +2479,11 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       expect(await run(runner, "show-hooks", "-t", "coord-9-gemini:")).toContain("after-copy-mode[42]");
       await run(runner, "select-window", "-t", "coord-9-gemini:gemini");
 
-      // Run the actual fresh attach through the shell, including the quoted hook bodies.
+      // Open Muse through the production preparation, slow-starting PTY do script, and verification path.
       const muse = "coord-9-muse";
-      const attach = agentClientAttachCommand("coord-9", "muse").replace(/^tmux /, `tmux -L ${socket} -f /dev/null `);
-      await run(terminal, "new-session", "-d", "-x", "80", "-y", "24", "-s", "terminal",
-        "env", "-u", "TMUX", "-u", "TMUX_PANE", "TERM=xterm-256color", "/bin/sh", "-c", attach);
+      const museAgent = agents.find((agent) => agent.id === "muse")!;
+      expect(await controller.openOwnerAgentClients(9, [museAgent], { timeoutMs: 4_000, pollMs: 50 }))
+        .toEqual({ status: "opened", count: 1 });
       await expectDrag(muse, "muse-drag-selection");
       expect(await display(muse, "#{mouse} #{history_limit}")).toBe("1 50000");
       expect(await originalKeys()).toBe(initialKeys);
@@ -2031,6 +2610,156 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       expect(await display("coord-9-antigravity", "#{key-table}")).toBe("root");
       expect(await originalKeys()).toBe(ownerKeys);
       expect((await run(runner, "show-options", "-sv", "copy-command")).trim()).toBe("owner-custom-copy");
+    } finally {
+      await terminal(["kill-server"]);
+      await runner(["kill-server"]);
+    }
+  });
+
+  it("attaches real clients through slow-starting PTY shells and recovers titled unattached tabs for issue and manual sessions", async () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-tmux-launch-"));
+    roots.push(root);
+    const clone = join(root, "clone");
+    const binDir = join(root, "bin");
+    mkdirSync(clone);
+    mkdirSync(binDir);
+    const socket = `coord-launch-test-${process.pid}-${Date.now()}`;
+    const cleanEnv: NodeJS.ProcessEnv = { ...process.env, VISUAL: "emacs", EDITOR: "emacs" };
+    delete cleanEnv.TMUX;
+    delete cleanEnv.TMUX_PANE;
+    delete cleanEnv.COORD_COPY_TO_CLIPBOARD;
+    const realTmux = spawnSync("/bin/sh", ["-c", "command -v tmux"], { encoding: "utf8" }).stdout.trim() || "tmux";
+    writeFileSync(
+      join(binDir, "tmux"),
+      `#!/bin/sh\nexec "${realTmux}" -L "${socket}" -f /dev/null "$@"\n`,
+      { mode: 0o700 }
+    );
+    const ptyPath = `${binDir}${cleanEnv.PATH === undefined ? "" : `:${cleanEnv.PATH}`}`;
+    const runner: TmuxRunner = (args, input, signal) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input, cleanEnv, signal);
+    const terminal: TmuxRunner = (args) => runTmux(["-L", `${socket}-pty`, "-f", "/dev/null", ...args], undefined, cleanEnv);
+    const run = async (tmux: TmuxRunner, ...args: string[]): Promise<string> => {
+      const result = await tmux(args);
+      expect(result.exitCode, `${args[0]}: ${result.stderr}`).toBe(0);
+      return result.stdout;
+    };
+    const agents = ["claude", "antigravity", "codex"].map((id) => {
+      writeFileSync(join(clone, `start-${id}.sh`), `#!/bin/sh\nprintf '${id}-live\\n'\nexec sleep 60\n`, { mode: 0o700 });
+      return { id, root: clone, launcher: `start-${id}.sh`, delivery: "both" as const };
+    });
+
+    let ptyCount = 0;
+    const openedPtys = new Map<string, { session: string; tty: string }>();
+    const openTitles = new Set<string>();
+    const brokenAgents = new Set<string>(["codex"]);
+    const openerCalls: string[] = [];
+
+    const slowPtyOpener = async (launch: OwnerTerminalLaunch): Promise<string> => {
+      openerCalls.push(launch.agentId);
+      openTitles.add(launch.windowTitle);
+      const command = extractDoScript(ownerTerminalOpenAppleScript(launch));
+      const ptySession = `pty-${++ptyCount}-${launch.agentId}`;
+      const shellCommand = brokenAgents.has(launch.agentId)
+        ? "exec sleep 60"
+        : "sleep 0.25; exec /bin/sh -i";
+      await run(
+        terminal, "new-session", "-d", "-x", "80", "-y", "24", "-s", ptySession,
+        "env", "-u", "TMUX", "-u", "TMUX_PANE", `PATH=${ptyPath}`, "TERM=xterm-256color",
+        "/bin/sh", "-c", shellCommand
+      );
+      const outerTty = (await run(terminal, "display-message", "-p", "-t", ptySession, "#{pane_tty}")).trim();
+      // Type the unmodified do script input before the delayed shell starts reading.
+      if (!brokenAgents.has(launch.agentId)) {
+        await run(terminal, "send-keys", "-t", ptySession, "-l", "--", command);
+        await run(terminal, "send-keys", "-t", ptySession, "Enter");
+      }
+      openedPtys.set(`${launch.windowTitle}#${ptyCount}`, { session: ptySession, tty: outerTty });
+      return outerTty;
+    };
+
+    const controller = new TmuxController(
+      runner, null, slowPtyOpener, null, undefined, "grp11",
+      (titles) => titles.filter((title) => openTitles.has(title))
+    );
+    const paneIdentities = async (session: string) =>
+      (await run(runner, "list-panes", "-s", "-t", `=${session}`, "-F", "#{window_name}\t#{pane_id}\t#{pane_pid}")).trim();
+
+    try {
+      // 1. Issue launch with two working slow-starting PTYs and one titled unattached PTY.
+      await controller.startSession(11, agents);
+      const initialPanes = await paneIdentities("coord-11");
+      const firstOpen = await controller.openOwnerAgentClients(11, agents, { timeoutMs: 1_500, pollMs: 50 });
+      expect(firstOpen.status).toBe("failed");
+      if (firstOpen.status === "failed") {
+        expect(firstOpen.error).toContain("codex:");
+        expect(firstOpen.error).not.toContain("claude:");
+        expect(firstOpen.error).not.toContain("antigravity:");
+        expect(firstOpen.commands).toEqual([agentClientManualAttachCommand("coord-11", "codex")]);
+      }
+      // Unused codex link was cleaned up; working siblings attached on their outer PTYs with destroy-unattached on.
+      expect((await runner(["has-session", "-t", "=coord-11-codex"])).exitCode).not.toBe(0);
+      const liveRows = (await run(runner, "list-clients", "-F", "#{client_tty}\t#{session_name}\t#{window_name}")).trim().split("\n");
+      const claudePty = [...openedPtys.entries()].find(([key]) => key.includes("/claude#"))![1]!;
+      const agyPty = [...openedPtys.entries()].find(([key]) => key.includes("/antigravity#"))![1]!;
+      expect(liveRows).toContain(`${claudePty.tty}\tcoord-11-claude\tclaude`);
+      expect(liveRows).toContain(`${agyPty.tty}\tcoord-11-antigravity\tantigravity`);
+      expect((await run(runner, "show-options", "-v", "-t", "=coord-11-claude:", "destroy-unattached")).trim()).toBe("on");
+      expect((await run(runner, "show-options", "-v", "-t", "=coord-11-antigravity:", "key-table")).trim()).toMatch(/^coord-wheel-/);
+      expect(await paneIdentities("coord-11")).toBe(initialPanes);
+
+      // Diagnostics report codex's titled tab without a client, not healthy siblings.
+      const diagBefore = await controller.agentPlacementDiagnostics(11, agents);
+      expect(diagBefore.some((line) => line.startsWith("[WARN] codex: Terminal window titled") && line.includes("has no attached tmux client"))).toBe(true);
+      expect(diagBefore.some((line) => line.startsWith("[WARN] claude:"))).toBe(false);
+      expect(diagBefore.some((line) => line.startsWith("[WARN] antigravity:"))).toBe(false);
+
+      // Switch claude independently to control; antigravity stays on its own window.
+      await run(runner, "select-window", "-t", "=coord-11-claude:=control");
+      expect((await run(runner, "display-message", "-p", "-t", "=coord-11-antigravity:", "#{window_name}")).trim()).toBe("antigravity");
+
+      // Recover only codex while codex's broken title is still present in titleProbe.
+      brokenAgents.clear();
+      openerCalls.length = 0;
+      await controller.ensureSession(11, agents);
+      expect(await controller.openOwnerAgentClients(11, agents, { onlyMissing: true, timeoutMs: 3_000, pollMs: 50 }))
+        .toEqual({ status: "opened", count: 1 });
+      expect(openerCalls).toEqual(["codex"]);
+      // Healthy siblings kept their selections and no primary pane restarted.
+      expect((await run(runner, "display-message", "-p", "-t", "=coord-11-claude:", "#{window_name}")).trim()).toBe("control");
+      expect((await run(runner, "display-message", "-p", "-t", "=coord-11-codex:", "#{window_name}")).trim()).toBe("codex");
+      expect(await paneIdentities("coord-11")).toBe(initialPanes);
+      expect((await controller.agentPlacementDiagnostics(11, agents)).some((line) => line.startsWith("[WARN]"))).toBe(false);
+
+      // Idempotent resume and link cleanup on detach.
+      openerCalls.length = 0;
+      expect(await controller.openOwnerAgentClients(11, agents, { onlyMissing: true })).toEqual({ status: "already-open", count: 3 });
+      expect(openerCalls).toEqual([]);
+      const codexRecoveredPty = [...openedPtys.entries()].filter(([key]) => key.includes("/codex#")).at(-1)![1]!;
+      await run(terminal, "kill-session", "-t", codexRecoveredPty.session);
+      await expect.poll(async () => (await runner(["has-session", "-t", "=coord-11-codex"])).exitCode, { timeout: 3_000 }).not.toBe(0);
+      expect(await paneIdentities("coord-11")).toBe(initialPanes);
+
+      // 2. Real grouped manual session launch and reattachment on the same slow-PTY boundary.
+      const manualAgents = agents.slice(0, 2);
+      await controller.ensureSession("manual", manualAgents);
+      const manualInitialPanes = await paneIdentities("coord-manual-grp11");
+      openerCalls.length = 0;
+      expect(await controller.openOwnerAgentClients("manual", manualAgents, { onlyMissing: true, timeoutMs: 3_000, pollMs: 50 }))
+        .toEqual({ status: "opened", count: 2 });
+      expect(openerCalls).toEqual(["claude", "antigravity"]);
+      const manualClients = (await run(runner, "list-clients", "-F", "#{client_tty}\t#{session_name}\t#{window_name}")).trim().split("\n");
+      const manualClaudePty = [...openedPtys.entries()].find(([key]) => key.startsWith("coord-manual-grp11/claude#"))![1]!;
+      expect(manualClients).toContain(`${manualClaudePty.tty}\tcoord-manual-grp11-claude\tclaude`);
+      await run(runner, "select-window", "-t", "=coord-manual-grp11-claude:=control");
+      openerCalls.length = 0;
+      expect(await controller.openOwnerAgentClients("manual", manualAgents, { onlyMissing: true })).toEqual({ status: "already-open", count: 2 });
+      expect(openerCalls).toEqual([]);
+      // Kill manual claude PTY and verify reattachment recovers only claude without restarting panes.
+      await run(terminal, "kill-session", "-t", manualClaudePty.session);
+      await expect.poll(async () => (await runner(["has-session", "-t", "=coord-manual-grp11-claude"])).exitCode, { timeout: 3_000 }).not.toBe(0);
+      expect(await controller.openOwnerAgentClients("manual", manualAgents, { onlyMissing: true, timeoutMs: 3_000, pollMs: 50 }))
+        .toEqual({ status: "opened", count: 1 });
+      expect(openerCalls).toEqual(["claude"]);
+      expect(await paneIdentities("coord-manual-grp11")).toBe(manualInitialPanes);
     } finally {
       await terminal(["kill-server"]);
       await runner(["kill-server"]);

@@ -43,7 +43,7 @@ import {
   releaseHold,
   writeCursorsState
 } from "../src/state.js";
-import { TmuxController } from "../src/tmux.js";
+import { agentClientManualAttachCommand, TmuxController } from "../src/tmux.js";
 import { renderIssueReport } from "../src/issueReport.js";
 import type { CodexQuotaReader, CodexQuotaResult } from "../src/codexQuota.js";
 import { readBindingRecord } from "../src/codexQuota.js";
@@ -540,13 +540,58 @@ describe("runner waiting and initialization", () => {
     const actions = agents.map((agent) => readFileSync(agentRuntimePaths(paths, agent.id).action, "utf8"));
     const calls: string[][] = [];
     const opened: string[] = [];
+    const sessions = new Map<string, { id: string; group: string; attached: number }>();
+    const windows = new Set<string>(pane === "missing" ? [] : ["claude", "codex"]);
+    if (pane !== "missing") sessions.set("coord-1", { id: "$0", group: "", attached: 0 });
+    const clients = new Map<string, { sessionName: string; sessionId: string; sessionGroup: string; windowName: string }>();
+    let nextId = 1;
     const tmux = new TmuxController(async (args) => {
       calls.push([...args]);
-      if (args[0] === "has-session") return { exitCode: pane === "missing" ? 1 : 0, stdout: "", stderr: "" };
-      if (args[0] === "list-windows") return { exitCode: 0, stdout: pane === "missing" ? "" : "claude\ncodex\n", stderr: "" };
+      if (args[0] === "has-session") {
+        const name = (args[2] ?? "").replace(/^=/, "");
+        return sessions.has(name) ? { exitCode: 0, stdout: "", stderr: "" } : { exitCode: 1, stdout: "", stderr: "missing" };
+      }
+      if (args[0] === "new-session") {
+        const sIndex = args.indexOf("-s");
+        const tIndex = args.indexOf("-t");
+        const name = args[sIndex + 1]!;
+        if (tIndex >= 0) {
+          const primaryName = args[tIndex + 1]!.replace(/^=/, "");
+          const primary = sessions.get(primaryName)!;
+          const group = primary.group || primaryName;
+          primary.group = group;
+          const id = `$${nextId++}`;
+          sessions.set(name, { id, group, attached: 0 });
+          return { exitCode: 0, stdout: `${id}\n`, stderr: "" };
+        }
+        sessions.set(name, { id: "$0", group: "", attached: 0 });
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      if (args[0] === "new-window") {
+        const nIndex = args.indexOf("-n");
+        if (nIndex >= 0) windows.add(args[nIndex + 1]!);
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      if (args[0] === "list-windows") return { exitCode: 0, stdout: `${[...windows].join("\n")}\n`, stderr: "" };
+      if (args[0] === "list-sessions") {
+        const out = [...sessions.entries()].map(([name, info]) => `${info.id}\t${name}\t${info.group}\t${info.attached}`).join("\n");
+        return { exitCode: 0, stdout: out === "" ? "" : `${out}\n`, stderr: "" };
+      }
+      if (args[0] === "list-clients") {
+        const out = [...clients.entries()].map(([tty, c]) => `${tty}\t${c.sessionName}\t${c.sessionId}\t${c.sessionGroup}\t${c.windowName}`).join("\n");
+        return { exitCode: 0, stdout: out === "" ? "" : `${out}\n`, stderr: "" };
+      }
       if (args[0] === "display-message") return { exitCode: 0, stdout: `${pane === "dead" ? 1 : 0}\tclaude\t0\t0\n`, stderr: "" };
       return { exitCode: 0, stdout: "", stderr: "" };
-    }, null, async (launches) => { opened.push(...launches.map((launch) => launch.agentId)); }, null, async () => undefined, null, () => []);
+    }, null, async (launch) => {
+      opened.push(launch.agentId);
+      const link = `coord-1-${launch.agentId}`;
+      const info = sessions.get(link)!;
+      info.attached = 1;
+      const tty = `/dev/ttys10${opened.length}`;
+      clients.set(tty, { sessionName: link, sessionId: info.id, sessionGroup: info.group, windowName: launch.agentId });
+      return tty;
+    }, null, async () => undefined, null, () => []);
     const controller = new AbortController();
     const loop = new CoordinatorRunLoop(paths, { tmux, log: () => undefined, sleep: async () => { controller.abort(); } });
     const initialize = vi.spyOn(loop, "initializeEffects");
@@ -579,16 +624,97 @@ describe("runner waiting and initialization", () => {
     }
   });
 
+  it("stops terminal recovery and cleans up unused links when authority is lost during link preparation", async () => {
+    const { paths } = fixture();
+    const calls: string[][] = [];
+    const opened: string[] = [];
+    const sessions = new Map<string, { id: string; group: string; attached: number }>([
+      ["coord-1", { id: "$0", group: "", attached: 0 }]
+    ]);
+    let nextId = 1;
+    const tmux = new TmuxController(async (args) => {
+      calls.push([...args]);
+      if (args[0] === "has-session") {
+        const name = (args[2] ?? "").replace(/^=/, "");
+        return sessions.has(name) ? { exitCode: 0, stdout: "", stderr: "" } : { exitCode: 1, stdout: "", stderr: "missing" };
+      }
+      if (args[0] === "list-windows") return { exitCode: 0, stdout: "claude\ncodex\n", stderr: "" };
+      if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tclaude\t0\t0\n", stderr: "" };
+      if (args[0] === "list-clients") return { exitCode: 0, stdout: "", stderr: "" };
+      if (args[0] === "list-sessions") {
+        const out = [...sessions.entries()].map(([name, info]) => `${info.id}\t${name}\t${info.group}\t${info.attached}`).join("\n");
+        return { exitCode: 0, stdout: `${out}\n`, stderr: "" };
+      }
+      if (args[0] === "new-session") {
+        const name = args[args.indexOf("-s") + 1]!;
+        const primary = sessions.get("coord-1")!;
+        primary.group = "coord-1";
+        const id = `$${nextId++}`;
+        sessions.set(name, { id, group: "coord-1", attached: 0 });
+        // Lose authority right after creating the first linked session.
+        mutateCursorsState(paths, (state) => ({ ...state, activeRoster: state.activeRoster.filter((agent) => agent !== "codex") }));
+        return { exitCode: 0, stdout: `${id}\n`, stderr: "" };
+      }
+      if (args[0] === "if-shell" && args.at(-1)?.startsWith("kill-session -t ")) {
+        const killId = args.at(-1)!.replace("kill-session -t ", "");
+        for (const [name, info] of sessions.entries()) {
+          if (info.id === killId && info.attached === 0) sessions.delete(name);
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }, null, async (launch) => {
+      opened.push(launch.agentId);
+      return "/dev/ttys999";
+    }, null, async () => undefined, null, () => []);
+    const loop = new CoordinatorRunLoop(paths, { tmux, log: () => undefined });
+    await expect(loop.restoreTerminals()).rejects.toThrow("Issue finished or its roster changed");
+    expect(opened).toEqual([]);
+    expect(sessions.has("coord-1-claude")).toBe(false);
+    expect(calls.some((args) => args[0] === "if-shell" && args.at(-1) === "kill-session -t $1")).toBe(true);
+  });
+
   it.each(["unsupported", "failed", "already-open"])("keeps restoring during routine state changes and reports %s owner terminals", async (status) => {
     const { paths } = fixture();
     const before = readCursorsState(paths).stateRevision;
+    const sessions = new Map<string, { id: string; group: string; attached: number }>([
+      ["coord-1", { id: "$0", group: status === "already-open" ? "coord-1" : "", attached: 0 }]
+    ]);
+    if (status === "already-open") {
+      sessions.set("coord-1-claude", { id: "$1", group: "coord-1", attached: 1 });
+      sessions.set("coord-1-codex", { id: "$2", group: "coord-1", attached: 1 });
+    }
+    let nextId = 3;
     const tmux = new TmuxController(async (args) => {
       mutateCursorsState(paths, (state) => state);
+      if (args[0] === "has-session") {
+        const name = (args[2] ?? "").replace(/^=/, "");
+        return sessions.has(name) ? { exitCode: 0, stdout: "", stderr: "" } : { exitCode: 1, stdout: "", stderr: "missing" };
+      }
       if (args[0] === "list-windows") return { exitCode: 0, stdout: "claude\ncodex\n", stderr: "" };
       if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tclaude\t0\t0\n", stderr: "" };
+      if (args[0] === "list-sessions") {
+        const out = [...sessions.entries()].map(([name, info]) => `${info.id}\t${name}\t${info.group}\t${info.attached}`).join("\n");
+        return { exitCode: 0, stdout: `${out}\n`, stderr: "" };
+      }
+      if (args[0] === "list-clients") {
+        if (status !== "already-open") return { exitCode: 0, stdout: "", stderr: "" };
+        return {
+          exitCode: 0,
+          stdout: "/dev/ttys001\tcoord-1-claude\t$1\tcoord-1\tcontrol\n/dev/ttys002\tcoord-1-codex\t$2\tcoord-1\tcodex\n",
+          stderr: ""
+        };
+      }
+      if (args[0] === "new-session") {
+        const name = args[args.indexOf("-s") + 1]!;
+        sessions.get("coord-1")!.group = "coord-1";
+        const id = `$${nextId++}`;
+        sessions.set(name, { id, group: "coord-1", attached: 0 });
+        return { exitCode: 0, stdout: `${id}\n`, stderr: "" };
+      }
       return { exitCode: 0, stdout: "", stderr: "" };
     }, null, status === "unsupported" ? null : async () => { throw new Error("Terminal refused"); },
-    null, undefined, null, (titles) => status === "already-open" ? [...titles] : []);
+    null, async () => undefined, null, (titles) => status === "already-open" ? [] : [...titles]);
     const messages: string[] = [];
     const loop = new CoordinatorRunLoop(paths, { tmux, log: (message) => messages.push(message) });
     await expect(loop.restoreTerminals()).resolves.toBeUndefined();
@@ -596,8 +722,12 @@ describe("runner waiting and initialization", () => {
     if (status === "already-open") expect(messages.join("\n")).toContain("already open");
     else {
       expect(messages.join("\n")).toContain(status === "failed" ? "Terminal refused" : "unavailable on this platform");
-      for (const launch of tmux.agentAttachLaunches(1, readStartState(paths).agents)) {
-        expect(messages.join("\n")).toContain(launch.command);
+      if (status === "failed") {
+        expect(messages.join("\n")).toContain("claude:");
+        expect(messages.join("\n")).toContain("codex:");
+      }
+      for (const agent of readStartState(paths).agents) {
+        expect(messages.join("\n")).toContain(agentClientManualAttachCommand("coord-1", agent.id));
       }
     }
   });
@@ -2491,16 +2621,45 @@ describe("effectful run loop", () => {
       agents: start.agents.map((agent) => agent.id === "claude" ? { ...agent, root: clone } : agent) }));
     const launched: string[] = [];
     const messages: string[] = [];
+    const sessions = new Map<string, { id: string; group: string; attached: number }>([
+      ["coord-1", { id: "$0", group: "", attached: 0 }]
+    ]);
+    const clients = new Map<string, { sessionName: string; sessionId: string; sessionGroup: string; windowName: string }>();
+    let nextId = 1;
     const tmux = new TmuxController(
       async (args) => {
-        if (args[0] === "has-session") return { exitCode: 0, stdout: "", stderr: "" };
+        if (args[0] === "has-session") {
+          const name = (args[2] ?? "").replace(/^=/, "");
+          return sessions.has(name) ? { exitCode: 0, stdout: "", stderr: "" } : { exitCode: 1, stdout: "", stderr: "missing" };
+        }
         if (args[0] === "list-windows") return { exitCode: 0, stdout: "claude\ncodex\n", stderr: "" };
+        if (args[0] === "list-sessions") {
+          const out = [...sessions.entries()].map(([name, info]) => `${info.id}\t${name}\t${info.group}\t${info.attached}`).join("\n");
+          return { exitCode: 0, stdout: `${out}\n`, stderr: "" };
+        }
+        if (args[0] === "list-clients") {
+          const out = [...clients.entries()].map(([tty, c]) => `${tty}\t${c.sessionName}\t${c.sessionId}\t${c.sessionGroup}\t${c.windowName}`).join("\n");
+          return { exitCode: 0, stdout: out === "" ? "" : `${out}\n`, stderr: "" };
+        }
+        if (args[0] === "new-session") {
+          const name = args[args.indexOf("-s") + 1]!;
+          sessions.get("coord-1")!.group = "coord-1";
+          const id = `$${nextId++}`;
+          sessions.set(name, { id, group: "coord-1", attached: 0 });
+          return { exitCode: 0, stdout: `${id}\n`, stderr: "" };
+        }
         if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tclaude\t0\n", stderr: "" };
         return { exitCode: 0, stdout: "", stderr: "" };
       },
       null,
-      async (launches) => {
-        launched.push(...launches.map((launch) => launch.agentId));
+      async (launch) => {
+        launched.push(launch.agentId);
+        const link = `coord-1-${launch.agentId}`;
+        const info = sessions.get(link)!;
+        info.attached = 1;
+        const tty = `/dev/ttys20${launched.length}`;
+        clients.set(tty, { sessionName: link, sessionId: info.id, sessionGroup: info.group, windowName: launch.agentId });
+        return tty;
       },
       null,
       async () => undefined,

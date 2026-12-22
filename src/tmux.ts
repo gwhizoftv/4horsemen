@@ -9,18 +9,46 @@ import { shellQuote } from "./agentHookSync.js";
 import { sha256 } from "./hash.js";
 
 export type TmuxResult = { exitCode: number; stdout: string; stderr: string };
-export type TmuxRunner = (args: readonly string[], input?: string) => Promise<TmuxResult>;
+export type TmuxRunner = (args: readonly string[], input?: string, signal?: AbortSignal) => Promise<TmuxResult>;
 export type SessionKey = number | "manual";
 
-export const runTmux = (args: readonly string[], input?: string, env?: NodeJS.ProcessEnv): Promise<TmuxResult> =>
+export const runTmux = (
+  args: readonly string[],
+  input?: string,
+  env?: NodeJS.ProcessEnv,
+  signal?: AbortSignal
+): Promise<TmuxResult> =>
   new Promise((resolvePromise, reject) => {
+    if (signal?.aborted) {
+      resolvePromise({ exitCode: 1, stdout: "", stderr: "tmux command aborted" });
+      return;
+    }
     const child = spawn("tmux", [...args], { stdio: ["pipe", "pipe", "pipe"], ...(env === undefined ? {} : { env }) });
     let stdout = "";
     let stderr = "";
+    let settled = false;
+    const onAbort = () => {
+      stderr += `${stderr === "" ? "" : "\n"}tmux command aborted`;
+      child.kill();
+    };
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
-    child.once("error", reject);
-    child.once("close", (code) => resolvePromise({ exitCode: code ?? 1, stdout, stderr: stderr.trim() }));
+    child.once("error", (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    });
+    child.once("close", (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolvePromise({ exitCode: code ?? 1, stdout, stderr: stderr.trim() });
+    });
     child.stdin.once("error", (error: NodeJS.ErrnoException) => {
       stderr += `${stderr === "" ? "" : "\n"}${error.code ?? error.message}`;
     });
@@ -562,8 +590,8 @@ export const scopedCopyCommand = (clipboardCommand: string): string =>
   `if [ "\${${COORD_COPY_TO_CLIPBOARD_ENV}:-}" = 1 ]; then ${clipboardCommand}; else cat >/dev/null; fi`;
 
 const sessionScrollOptions = (session: string): string[][] => [
-  ["set-option", "-t", session, "history-limit", "50000"],
-  ["set-option", "-t", session, "mouse", "on"]
+  ["set-option", "-t", `=${session}:`, "history-limit", "50000"],
+  ["set-option", "-t", `=${session}:`, "mouse", "on"]
 ];
 
 // Terminal.app normally sends arrows to Antigravity's alternate screen.
@@ -572,7 +600,7 @@ const sessionScrollOptions = (session: string): string[][] => [
 const COORD_WHEEL_TABLE = "@coord-wheel-table";
 const clientWheelOptions = (client: string, agentId: string): string[][] => {
   if (agentId !== "antigravity") return [];
-  const target = `=${client}:antigravity`;
+  const target = `=${client}:=antigravity`;
   return [[
     "if-shell", "-F", "-t", target,
     `#{&&:#{${COORD_WHEEL_TABLE}},#{||:#{==:#{key-table},root},#{m/r:^coord-wheel-[0-9a-f]+$,#{key-table}}}}`,
@@ -621,26 +649,40 @@ const sessionClipboardSyncOptions = (session: string, primary = session): string
   ];
 };
 
+const linkedClientOptions = (client: string, primary: string, agentId: string): string[][] => [
+  ...sessionScrollOptions(client),
+  ...clientWheelOptions(client, agentId),
+  ...sessionClipboardSyncOptions(client, primary)
+];
+
+/** Exact linked tmux session name dedicated to one agent's owner view. */
+export const agentClientSessionName = (session: string, agentId: string): string =>
+  `${session}-${safeName(agentId)}`;
+
 /**
- * Shell command that attaches a dedicated tmux client focused on one agent window.
- *
- * Uses a linked session name per agent so each Terminal keeps its own current
- * window. Semicolons are single-quoted (`';`) so macOS Terminal/do-script
- * cannot turn them into shell command separators (which would skip select-window
- * and leave every client on the last window, usually antigravity).
+ * Short startup command typed into macOS Terminal.app via `do script` after
+ * the coordinator has prepared and configured the linked tmux session.
+ * Its length depends only on the session and agent names, never hook bodies.
  */
-export const agentClientAttachCommand = (session: string, agentId: string): string => {
+export const agentClientAttachCommand = (session: string, agentId: string): string =>
+  `tmux attach-session -t ${shellQuote(`=${agentClientSessionName(session, agentId)}`)}`;
+
+/**
+ * Self-contained fallback command for an already-initialized shell when
+ * Terminal auto-open is unavailable or automatic launch failed after cleanup.
+ * Never passed to Terminal.app `do script`.
+ */
+export const agentClientManualAttachCommand = (session: string, agentId: string): string => {
   const window = safeName(agentId);
-  const client = `${session}-${window}`;
+  const client = agentClientSessionName(session, agentId);
   return [
-    `tmux new-session -A -s ${client} -t ${session}`,
-    `select-window -t ${window}`,
-    "set-option destroy-unattached on",
-    ...sessionScrollOptions(client).map((args) => args.join(" ")),
-    ...windowScrollOptions(`${client}:${window}`, agentId).map((args) => args.join(" ")),
-    // Quote exact targets (= is special to zsh), hook indices, formats and command strings.
-    ...[...clientWheelOptions(client, agentId), ...sessionClipboardSyncOptions(client, session)]
-      .map((args) => args.map(shellQuote).join(" "))
+    `tmux new-session -A -s ${shellQuote(client)} -t ${shellQuote(`=${session}`)}`,
+    `select-window -t ${shellQuote(`=${client}:=${window}`)}`,
+    `set-option -t ${shellQuote(`=${client}:`)} destroy-unattached on`,
+    ...[
+      ...windowScrollOptions(`=${client}:=${window}`, agentId),
+      ...linkedClientOptions(client, session, agentId)
+    ].map((args) => args.map(shellQuote).join(" "))
   ].join(" ';' ");
 };
 
@@ -654,7 +696,8 @@ export type OwnerTerminalLaunch = {
    */
   windowTitle: string;
 };
-export type OwnerTerminalOpener = (launches: readonly OwnerTerminalLaunch[]) => Promise<void>;
+/** Open one owner Terminal tab and return its TTY device path (e.g. `/dev/ttys012`). */
+export type OwnerTerminalOpener = (launch: OwnerTerminalLaunch) => Promise<string>;
 /** Close tabs whose custom title is in this exact list (unique group ids). */
 export type OwnerTerminalCloser = (titles: readonly string[]) => void;
 
@@ -719,26 +762,30 @@ export const ownerTerminalOpenAppleScript = (launch: OwnerTerminalLaunch): strin
     "  try",
     `    set current settings of newTab to settings set "${profile}"`,
     "  end try",
+    "  return tty of newTab as text",
     "end tell"
   ].join("\n");
 };
 
-export const openDarwinTerminalWindows: OwnerTerminalOpener = async (launches) => {
-  for (const launch of launches) {
-    const script = ownerTerminalOpenAppleScript(launch);
-    const result = await new Promise<TmuxResult>((resolvePromise, reject) => {
-      const child = spawn("osascript", ["-e", script], { stdio: ["ignore", "pipe", "pipe"] });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
-      child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
-      child.once("error", reject);
-      child.once("close", (code) => resolvePromise({ exitCode: code ?? 1, stdout, stderr: stderr.trim() }));
-    });
-    if (result.exitCode !== 0) {
-      throw new Error(`osascript failed for ${launch.agentId}: ${result.stderr || `exit ${result.exitCode}`}`);
-    }
+export const openDarwinTerminalWindows: OwnerTerminalOpener = async (launch) => {
+  const script = ownerTerminalOpenAppleScript(launch);
+  const result = await new Promise<TmuxResult>((resolvePromise, reject) => {
+    const child = spawn("osascript", ["-e", script], { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+    child.once("error", reject);
+    child.once("close", (code) => resolvePromise({ exitCode: code ?? 1, stdout, stderr: stderr.trim() }));
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(`osascript failed for ${launch.agentId}: ${result.stderr || `exit ${result.exitCode}`}`);
   }
+  const tty = result.stdout.trim();
+  if (tty === "") {
+    throw new Error(`osascript did not return a Terminal TTY for ${launch.agentId}`);
+  }
+  return tty;
 };
 
 /**
@@ -829,10 +876,56 @@ export const listOpenDarwinTerminalTitles: OwnerTerminalTitleProbe = (titles) =>
     .filter((title) => title !== "" && titles.includes(title));
 };
 
-const defaultOwnerTerminalTitleProbe = (): OwnerTerminalTitleProbe | null => {
-  if (process.env.VITEST !== undefined) return (titles) => [...titles];
-  return platform() === "darwin" ? listOpenDarwinTerminalTitles : null;
+const defaultOwnerTerminalOpener = (): OwnerTerminalOpener | null =>
+  process.env.VITEST !== undefined ? null : platform() === "darwin" ? openDarwinTerminalWindows : null;
+
+const defaultOwnerTerminalCloser = (): OwnerTerminalCloser | null =>
+  process.env.VITEST !== undefined ? null : platform() === "darwin" ? closeDarwinTerminalWindows : null;
+
+const defaultOwnerTerminalTitleProbe = (): OwnerTerminalTitleProbe | null =>
+  process.env.VITEST !== undefined ? null : platform() === "darwin" ? listOpenDarwinTerminalTitles : null;
+
+export const OWNER_ATTACH_TIMEOUT_MS = 5_000;
+export const OWNER_ATTACH_POLL_MS = 100;
+const OWNER_ATTACH_MAX_ATTEMPTS = 50;
+
+export type OpenOwnerAgentClientsOptions = {
+  onlyMissing?: boolean;
+  assertAuthority?: () => void;
+  timeoutMs?: number;
+  pollMs?: number;
 };
+
+type TmuxSessionInfo = {
+  id: string;
+  name: string;
+  group: string;
+  attached: number;
+};
+
+type TmuxClientRow = {
+  tty: string;
+  sessionName: string;
+  sessionId: string;
+  sessionGroup: string;
+  windowName: string;
+};
+
+const SESSION_ID_PATTERN = /^\$\d+$/;
+
+const isLinkedToPrimary = (candidate: TmuxSessionInfo, primary: TmuxSessionInfo): boolean =>
+  primary.group !== "" && candidate.group === primary.group && candidate.id !== primary.id;
+
+const clientOnVerifiedLink = (
+  row: TmuxClientRow,
+  linkName: string,
+  primaryGroup: string,
+  expectedSessionId?: string
+): boolean =>
+  primaryGroup !== "" &&
+  row.sessionName === linkName &&
+  row.sessionGroup === primaryGroup &&
+  (expectedSessionId === undefined || row.sessionId === expectedSessionId);
 
 export type OpenOwnerAgentClientsResult =
   | { status: "opened"; count: number }
@@ -899,12 +992,10 @@ const describeExit = (status: string, signal: string): string =>
 
 export class TmuxController {
   constructor(
-    private readonly runner: TmuxRunner = runTmux,
+    private readonly runner: TmuxRunner = (args, input, signal) => runTmux(args, input, undefined, signal),
     private readonly namespace: string | null = null,
-    private readonly ownerTerminalOpener: OwnerTerminalOpener | null =
-      platform() === "darwin" ? openDarwinTerminalWindows : null,
-    private readonly ownerTerminalCloser: OwnerTerminalCloser | null =
-      platform() === "darwin" ? closeDarwinTerminalWindows : null,
+    private readonly ownerTerminalOpener: OwnerTerminalOpener | null = defaultOwnerTerminalOpener(),
+    private readonly ownerTerminalCloser: OwnerTerminalCloser | null = defaultOwnerTerminalCloser(),
     private readonly sleep: (ms: number) => Promise<void> = (ms) =>
       new Promise((resolvePromise) => setTimeout(resolvePromise, ms)),
     /** Workspace fingerprint for Terminal titles; defaults to tmux namespace. */
@@ -992,34 +1083,481 @@ export class TmuxController {
     }
   }
 
+  private async runWithTimeout(args: readonly string[], timeoutMs: number): Promise<TmuxResult> {
+    const budget = Math.max(0, timeoutMs);
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<TmuxResult>((resolvePromise) => {
+      timer = setTimeout(() => {
+        abort.abort();
+        resolvePromise({ exitCode: 1, stdout: "", stderr: "tmux query timed out" });
+      }, budget);
+    });
+    const query = Promise.resolve()
+      .then(() => this.runner(args, undefined, abort.signal))
+      .catch((error): TmuxResult => ({
+        exitCode: 1,
+        stdout: "",
+        stderr: error instanceof Error ? error.message : String(error)
+      }));
+    try {
+      return await Promise.race([query, timedOut]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  private async listSessions(
+    timeoutMs?: number
+  ): Promise<{ ok: true; sessions: TmuxSessionInfo[] } | { ok: false; error: string }> {
+    const args = ["list-sessions", "-F", "#{session_id}\t#{session_name}\t#{session_group}\t#{session_attached}"];
+    const listed = timeoutMs === undefined ? await this.runner(args) : await this.runWithTimeout(args, timeoutMs);
+    if (listed.exitCode !== 0) {
+      return { ok: false, error: listed.stderr || `exit ${listed.exitCode}` };
+    }
+    const sessions: TmuxSessionInfo[] = [];
+    for (const line of listed.stdout.split("\n")) {
+      if (line.trim() === "") continue;
+      const parts = line.split("\t");
+      const [id = "", name = "", group = "", attachedText = ""] = parts;
+      if (parts.length !== 4 || !SESSION_ID_PATTERN.test(id) || name === "" || !/^\d+$/.test(attachedText)) {
+        return { ok: false, error: "unusable tmux session listing" };
+      }
+      sessions.push({ id, name, group, attached: Number(attachedText) });
+    }
+    return { ok: true, sessions };
+  }
+
+  private async listClients(
+    timeoutMs: number
+  ): Promise<{ ok: true; clients: TmuxClientRow[] } | { ok: false; error: string }> {
+    const listed = await this.runWithTimeout(
+      ["list-clients", "-F", "#{client_tty}\t#{session_name}\t#{session_id}\t#{session_group}\t#{window_name}"],
+      timeoutMs
+    );
+    if (listed.exitCode !== 0) {
+      return { ok: false, error: listed.stderr || `exit ${listed.exitCode}` };
+    }
+    const clients: TmuxClientRow[] = [];
+    for (const line of listed.stdout.split("\n")) {
+      if (line.trim() === "") continue;
+      const parts = line.split("\t");
+      const [tty = "", sessionName = "", sessionId = "", sessionGroup = "", windowName = ""] = parts;
+      if (parts.length !== 5 || tty === "" || sessionName === "" || !SESSION_ID_PATTERN.test(sessionId) || windowName === "") {
+        return { ok: false, error: "unusable tmux client listing" };
+      }
+      clients.push({ tty, sessionName, sessionId, sessionGroup, windowName });
+    }
+    return { ok: true, clients };
+  }
+
+  private async cleanupUnusedLinkById(sessionId: string, timeoutMs: number): Promise<string | null> {
+    if (!SESSION_ID_PATTERN.test(sessionId)) return null;
+    const result = await this.runWithTimeout([
+      "if-shell", "-F", "-t", sessionId,
+      `#{&&:#{==:#{session_id},${sessionId}},#{==:#{session_attached},0}}`,
+      `kill-session -t ${sessionId}`
+    ], timeoutMs);
+    return result.exitCode === 0 ? null : `cleanup failed for ${sessionId}: ${result.stderr || `exit ${result.exitCode}`}`;
+  }
+
   /**
    * Open one owner OS terminal per agent, each attached to that agent's window.
    * Failures are returned (not thrown) so issue startup can continue detached.
-   * `onlyMissing` skips titles already open so resume does not duplicate windows.
+   * `onlyMissing` skips agents that already have a live tmux client attached to
+   * their verified linked session, never relying on Terminal titles alone.
    */
   async openOwnerAgentClients(
     key: SessionKey,
     agents: readonly AgentConfig[],
-    options: { onlyMissing?: boolean } = {}
+    options: OpenOwnerAgentClientsOptions = {}
   ): Promise<OpenOwnerAgentClientsResult> {
+    const session = this.sessionName(key);
     const launches = this.agentAttachLaunches(key, agents);
-    const commands = launches.map((launch) => launch.command);
-    if (this.ownerTerminalOpener === null) return { status: "unsupported", commands };
-    const toOpen = (() => {
-      if (options.onlyMissing !== true) return launches;
-      const present = this.titleProbe?.(launches.map((item) => item.windowTitle)) ?? [];
-      return launches.filter((launch) => !present.includes(launch.windowTitle));
-    })();
-    if (toOpen.length === 0) return { status: "already-open", count: launches.length };
+    const fallbackFor = (agentId: string): string => agentClientManualAttachCommand(session, agentId);
+    if (this.ownerTerminalOpener === null) {
+      return { status: "unsupported", commands: launches.map((launch) => fallbackFor(launch.agentId)) };
+    }
+    if (launches.length === 0) {
+      return options.onlyMissing === true ? { status: "already-open", count: 0 } : { status: "opened", count: 0 };
+    }
+    const assertAuthority = options.assertAuthority ?? (() => undefined);
+    const timeoutMs = options.timeoutMs ?? OWNER_ATTACH_TIMEOUT_MS;
+    const pollMs = options.pollMs ?? OWNER_ATTACH_POLL_MS;
+    const maxAttempts = Math.max(1, Math.min(OWNER_ATTACH_MAX_ATTEMPTS, Math.ceil(timeoutMs / Math.max(1, pollMs))));
+    const cleanupBudgetMs = Math.min(timeoutMs, 2_000);
+
+    type PreparedLaunch = {
+      launch: OwnerTerminalLaunch;
+      clientSession: string;
+      expectedWindow: string;
+      sessionId: string;
+      primaryGroup: string;
+      createdNewLink: boolean;
+    };
+    type PendingVerification = PreparedLaunch & {
+      tty: string;
+      lastSeen?: TmuxClientRow;
+    };
+    type AgentFailure = {
+      agentId: string;
+      reason: string;
+      safeFallback: boolean;
+    };
+
+    const createdIds = new Set<string>();
+    const failures: AgentFailure[] = [];
+    const recordFailure = (agentId: string, reason: string, safeFallback = true): void => {
+      failures.push({ agentId, reason, safeFallback });
+    };
+
     try {
-      await this.ownerTerminalOpener(toOpen);
-      return { status: "opened", count: toOpen.length };
+      assertAuthority();
+      let sessionsSnapshot: { ok: true; sessions: TmuxSessionInfo[] } | null = null;
+      let toOpen = launches;
+
+      if (options.onlyMissing === true) {
+        const listedClients = await this.listClients(timeoutMs);
+        assertAuthority();
+        if (!listedClients.ok) {
+          return {
+            status: "failed",
+            error: `cannot inspect tmux clients for ${launches.map((launch) => launch.agentId).join(", ")}: ${listedClients.error}`,
+            commands: launches.map((launch) => fallbackFor(launch.agentId))
+          };
+        }
+        const listedSessions = await this.listSessions(timeoutMs);
+        assertAuthority();
+        if (!listedSessions.ok) {
+          return {
+            status: "failed",
+            error: `cannot inspect tmux sessions for ${launches.map((launch) => launch.agentId).join(", ")}: ${listedSessions.error}`,
+            commands: launches.map((launch) => fallbackFor(launch.agentId))
+          };
+        }
+        sessionsSnapshot = listedSessions;
+        const primaryInfo = listedSessions.sessions.find((entry) => entry.name === session);
+        toOpen = launches.filter((launch) => {
+          if (primaryInfo === undefined || primaryInfo.group === "") return true;
+          const client = agentClientSessionName(session, launch.agentId);
+          const linkInfo = listedSessions.sessions.find((entry) => entry.name === client);
+          if (linkInfo === undefined || !isLinkedToPrimary(linkInfo, primaryInfo)) return true;
+          return !listedClients.clients.some((row) =>
+            clientOnVerifiedLink(row, client, primaryInfo.group, linkInfo.id)
+          );
+        });
+        if (toOpen.length === 0) return { status: "already-open", count: launches.length };
+      }
+
+      const primaryCheck = await this.runWithTimeout(["has-session", "-t", `=${session}`], timeoutMs);
+      assertAuthority();
+      if (primaryCheck.exitCode !== 0) {
+        const reason = `primary tmux session ${session} is unavailable: ${primaryCheck.stderr || `exit ${primaryCheck.exitCode}`}`;
+        return {
+          status: "failed",
+          error: toOpen.map((launch) => `${launch.agentId}: ${reason}`).join("; "),
+          commands: toOpen.map((launch) => fallbackFor(launch.agentId))
+        };
+      }
+
+      const windowsResult = await this.runWithTimeout(
+        ["list-windows", "-t", `=${session}`, "-F", "#{window_name}"],
+        timeoutMs
+      );
+      assertAuthority();
+      if (windowsResult.exitCode !== 0) {
+        const reason = `cannot inspect windows in ${session}: ${windowsResult.stderr || `exit ${windowsResult.exitCode}`}`;
+        return {
+          status: "failed",
+          error: toOpen.map((launch) => `${launch.agentId}: ${reason}`).join("; "),
+          commands: toOpen.map((launch) => fallbackFor(launch.agentId))
+        };
+      }
+      const primaryWindows = new Set(
+        windowsResult.stdout
+          .split("\n")
+          .map((name) => name.trim())
+          .filter((name) => name !== "")
+      );
+
+      if (sessionsSnapshot === null) {
+        const listedSessions = await this.listSessions(timeoutMs);
+        assertAuthority();
+        if (!listedSessions.ok) {
+          return {
+            status: "failed",
+            error: `cannot inspect tmux sessions for ${toOpen.map((launch) => launch.agentId).join(", ")}: ${listedSessions.error}`,
+            commands: toOpen.map((launch) => fallbackFor(launch.agentId))
+          };
+        }
+        sessionsSnapshot = listedSessions;
+      }
+
+      let primaryInfo = sessionsSnapshot.sessions.find((entry) => entry.name === session);
+      if (primaryInfo === undefined) {
+        const reason = `primary tmux session ${session} was not found in session listing`;
+        return {
+          status: "failed",
+          error: toOpen.map((launch) => `${launch.agentId}: ${reason}`).join("; "),
+          commands: toOpen.map((launch) => fallbackFor(launch.agentId))
+        };
+      }
+
+      const prepared: PreparedLaunch[] = [];
+      for (const launch of toOpen) {
+        assertAuthority();
+        const windowName = safeName(launch.agentId);
+        const clientSession = agentClientSessionName(session, launch.agentId);
+        if (!primaryWindows.has(windowName)) {
+          recordFailure(launch.agentId, `window ${windowName} does not exist in ${session}`);
+          continue;
+        }
+        const existing = sessionsSnapshot.sessions.find((entry) => entry.name === clientSession);
+        if (existing !== undefined) {
+          if (!isLinkedToPrimary(existing, primaryInfo)) {
+            recordFailure(
+              launch.agentId,
+              `unrelated tmux session ${clientSession} (${existing.id}) collides with agent link`,
+              false
+            );
+            continue;
+          }
+          // Recheck live occupancy immediately before selecting a window on a reused link.
+          const rechecked = await this.listSessions(timeoutMs);
+          assertAuthority();
+          if (!rechecked.ok) {
+            recordFailure(launch.agentId, `cannot verify occupancy of ${clientSession}: ${rechecked.error}`);
+            continue;
+          }
+          sessionsSnapshot = rechecked;
+          const refreshedPrimary = rechecked.sessions.find((entry) => entry.name === session);
+          const refreshedLink = rechecked.sessions.find((entry) => entry.id === existing.id && entry.name === clientSession);
+          if (refreshedPrimary === undefined || refreshedLink === undefined || !isLinkedToPrimary(refreshedLink, refreshedPrimary)) {
+            recordFailure(launch.agentId, `linked session ${clientSession} changed before preparation`);
+            continue;
+          }
+          primaryInfo = refreshedPrimary;
+          if (refreshedLink.attached > 0) {
+            // A client attached concurrently; preserve it without reselecting or duplicating.
+            continue;
+          }
+          const configured = await this.configureSessionCommands(
+            clientSession,
+            [
+              ["select-window", "-t", `=${clientSession}:=${windowName}`],
+              ...linkedClientOptions(clientSession, session, launch.agentId)
+            ],
+            timeoutMs
+          );
+          assertAuthority();
+          if (!configured.ok) {
+            recordFailure(launch.agentId, `cannot configure reused link ${clientSession}: ${configured.error}`);
+            continue;
+          }
+          prepared.push({
+            launch,
+            clientSession,
+            expectedWindow: windowName,
+            sessionId: refreshedLink.id,
+            primaryGroup: primaryInfo.group,
+            createdNewLink: false
+          });
+          continue;
+        }
+
+        const created = await this.runWithTimeout([
+          "new-session", "-d", "-P", "-F", "#{session_id}", "-s", clientSession, "-t", `=${session}`,
+          ";", "set-option", "-t", `=${clientSession}:`, "destroy-unattached", "off"
+        ], timeoutMs);
+        const returnedId = created.stdout
+          .split("\n")
+          .map((line) => line.trim())
+          .find((line) => SESSION_ID_PATTERN.test(line)) ?? "";
+        if (returnedId !== "") createdIds.add(returnedId);
+        assertAuthority();
+        if (created.exitCode !== 0 || returnedId === "") {
+          const cleanupErr = returnedId === "" ? null : await this.cleanupUnusedLinkById(returnedId, cleanupBudgetMs);
+          if (returnedId !== "") createdIds.delete(returnedId);
+          const base = `cannot create linked session ${clientSession}: ${created.stderr || `exit ${created.exitCode}`}`;
+          recordFailure(launch.agentId, cleanupErr === null ? base : `${base} (${cleanupErr})`);
+          continue;
+        }
+
+        const refreshed = await this.listSessions(timeoutMs);
+        assertAuthority();
+        if (!refreshed.ok) {
+          const cleanupErr = await this.cleanupUnusedLinkById(returnedId, cleanupBudgetMs);
+          createdIds.delete(returnedId);
+          const base = `cannot verify linked session ${clientSession}: ${refreshed.error}`;
+          recordFailure(launch.agentId, cleanupErr === null ? base : `${base} (${cleanupErr})`);
+          continue;
+        }
+        sessionsSnapshot = refreshed;
+        const refreshedPrimary = refreshed.sessions.find((entry) => entry.name === session);
+        const createdInfo = refreshed.sessions.find((entry) => entry.id === returnedId && entry.name === clientSession);
+        if (refreshedPrimary === undefined || createdInfo === undefined || !isLinkedToPrimary(createdInfo, refreshedPrimary)) {
+          const cleanupErr = await this.cleanupUnusedLinkById(returnedId, cleanupBudgetMs);
+          createdIds.delete(returnedId);
+          const base = `created session ${clientSession} (${returnedId}) is not linked to ${session}`;
+          recordFailure(launch.agentId, cleanupErr === null ? base : `${base} (${cleanupErr})`);
+          continue;
+        }
+        primaryInfo = refreshedPrimary;
+
+        const configured = await this.configureSessionCommands(
+          clientSession,
+          [
+            ["select-window", "-t", `=${clientSession}:=${windowName}`],
+            ...linkedClientOptions(clientSession, session, launch.agentId)
+          ],
+          timeoutMs
+        );
+        assertAuthority();
+        if (!configured.ok) {
+          const cleanupErr = await this.cleanupUnusedLinkById(returnedId, cleanupBudgetMs);
+          createdIds.delete(returnedId);
+          const base = `cannot configure linked session ${clientSession}: ${configured.error}`;
+          recordFailure(launch.agentId, cleanupErr === null ? base : `${base} (${cleanupErr})`);
+          continue;
+        }
+        prepared.push({
+          launch,
+          clientSession,
+          expectedWindow: windowName,
+          sessionId: returnedId,
+          primaryGroup: primaryInfo.group,
+          createdNewLink: true
+        });
+      }
+
+      if (prepared.length === 0 && failures.length === 0) {
+        return { status: "already-open", count: launches.length };
+      }
+
+      const pending = new Map<string, PendingVerification>();
+      for (const item of prepared) {
+        assertAuthority();
+        let rawTty: string;
+        try {
+          rawTty = await this.ownerTerminalOpener(item.launch);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          const cleanupErr = item.createdNewLink ? await this.cleanupUnusedLinkById(item.sessionId, cleanupBudgetMs) : null;
+          if (item.createdNewLink) createdIds.delete(item.sessionId);
+          recordFailure(item.launch.agentId, cleanupErr === null ? reason : `${reason} (${cleanupErr})`);
+          continue;
+        }
+        assertAuthority();
+        const tty = typeof rawTty === "string" ? rawTty.trim() : "";
+        if (tty === "") {
+          const reason = `Terminal opener did not return a TTY for ${item.launch.agentId}`;
+          const cleanupErr = item.createdNewLink ? await this.cleanupUnusedLinkById(item.sessionId, cleanupBudgetMs) : null;
+          if (item.createdNewLink) createdIds.delete(item.sessionId);
+          recordFailure(item.launch.agentId, cleanupErr === null ? reason : `${reason} (${cleanupErr})`);
+          continue;
+        }
+        pending.set(item.launch.agentId, { ...item, tty });
+      }
+
+      let verifiedCount = 0;
+      if (pending.size > 0) {
+        const startedAt = Date.now();
+        const deadline = startedAt + timeoutMs;
+        let lastPollError: string | null = null;
+        for (let attempt = 0; attempt < maxAttempts && pending.size > 0; attempt += 1) {
+          if (attempt > 0) {
+            const beforeSleep = deadline - Date.now();
+            if (beforeSleep <= 0) break;
+            await this.sleep(Math.min(pollMs, beforeSleep));
+            assertAuthority();
+          }
+          const remainingMs = deadline - Date.now();
+          if (attempt > 0 && remainingMs <= 0) break;
+          const listed = await this.listClients(Math.max(0, remainingMs));
+          assertAuthority();
+          if (!listed.ok) {
+            lastPollError = listed.error;
+            if (Date.now() >= deadline) break;
+            continue;
+          }
+          lastPollError = null;
+          for (const [agentId, item] of [...pending.entries()]) {
+            const matched = listed.clients.find((row) => row.tty === item.tty);
+            if (matched === undefined) continue;
+            item.lastSeen = matched;
+            const onExpectedLink =
+              matched.sessionName === item.clientSession &&
+              matched.sessionId === item.sessionId &&
+              matched.sessionGroup === item.primaryGroup;
+            if (!onExpectedLink) continue;
+            if (matched.windowName !== item.expectedWindow) {
+              pending.delete(agentId);
+              if (item.createdNewLink) createdIds.delete(item.sessionId);
+              recordFailure(
+                agentId,
+                `Terminal tab ${item.tty} attached to ${item.clientSession} on window ${matched.windowName} instead of ${item.expectedWindow}`,
+                false
+              );
+              continue;
+            }
+            pending.delete(agentId);
+            const finalizeBudget = Math.min(timeoutMs, Math.max(250, deadline - Date.now()));
+            const enabled = await this.runWithTimeout(
+              ["set-option", "-t", item.sessionId, "destroy-unattached", "on"],
+              finalizeBudget
+            );
+            assertAuthority();
+            if (enabled.exitCode !== 0) {
+              const cleanupErr = item.createdNewLink ? await this.cleanupUnusedLinkById(item.sessionId, cleanupBudgetMs) : null;
+              if (item.createdNewLink) createdIds.delete(item.sessionId);
+              const base = `attached ${item.clientSession} (${item.tty}) but failed to enable destroy-unattached: ${enabled.stderr || `exit ${enabled.exitCode}`}`;
+              recordFailure(agentId, cleanupErr === null ? base : `${base} (${cleanupErr})`, false);
+            } else {
+              if (item.createdNewLink) createdIds.delete(item.sessionId);
+              verifiedCount += 1;
+            }
+          }
+        }
+
+        for (const [agentId, item] of pending.entries()) {
+          let reason: string;
+          if (item.lastSeen !== undefined) {
+            if (item.lastSeen.sessionName !== item.clientSession) {
+              reason = `Terminal tab ${item.tty} attached to ${item.lastSeen.sessionName} instead of ${item.clientSession}`;
+            } else if (item.lastSeen.sessionId !== item.sessionId) {
+              reason = `Terminal tab ${item.tty} attached to ${item.clientSession} (${item.lastSeen.sessionId}) instead of prepared link ${item.sessionId}`;
+            } else if (item.lastSeen.sessionGroup !== item.primaryGroup) {
+              reason = `Terminal tab ${item.tty} attached to unlinked session ${item.clientSession}`;
+            } else {
+              reason = `Terminal tab ${item.tty} attached to ${item.clientSession} on window ${item.lastSeen.windowName} instead of ${item.expectedWindow}`;
+            }
+          } else if (lastPollError !== null) {
+            reason = `could not verify Terminal tab ${item.tty} for ${item.clientSession}: ${lastPollError}`;
+          } else {
+            reason = `Terminal tab ${item.tty} did not attach to ${item.clientSession} within ${timeoutMs}ms`;
+          }
+          const cleanupErr = item.createdNewLink
+            ? await this.cleanupUnusedLinkById(item.sessionId, cleanupBudgetMs)
+            : null;
+          if (item.createdNewLink) createdIds.delete(item.sessionId);
+          recordFailure(agentId, cleanupErr === null ? reason : `${reason} (${cleanupErr})`);
+        }
+      }
+
+      if (failures.length > 0) {
+        return {
+          status: "failed",
+          error: failures.map((failure) => `${failure.agentId}: ${failure.reason}`).join("; "),
+          commands: failures.filter((failure) => failure.safeFallback).map((failure) => fallbackFor(failure.agentId))
+        };
+      }
+      return { status: "opened", count: verifiedCount };
     } catch (error) {
-      return {
-        status: "failed",
-        error: error instanceof Error ? error.message : String(error),
-        commands
-      };
+      for (const sessionId of [...createdIds]) {
+        await this.cleanupUnusedLinkById(sessionId, cleanupBudgetMs);
+        createdIds.delete(sessionId);
+      }
+      throw error;
     }
   }
 
@@ -1066,7 +1604,7 @@ export class TmuxController {
           resolve(agent.root),
           LAUNCH_PLACEHOLDER
         ]);
-        const launched = window.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id)) : window;
+        const launched = window.exitCode === 0 ? await this.launchAgent(session, target, agent, launcher, terminalLogDir?.(agent.id)) : window;
         if (launched.exitCode !== 0) throw new Error(`cannot launch ${agent.id} in ${target}: ${launched.stderr}`);
       }
       await this.configureAntigravityWheel(session, agents);
@@ -1077,9 +1615,19 @@ export class TmuxController {
     }
   }
 
+  private async configureSessionCommands(
+    session: string,
+    commands: string[][],
+    timeoutMs?: number
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    const argv = commands.flatMap((args, index) => index === 0 ? args : [";", ...args]);
+    const result = timeoutMs === undefined ? await this.runner(argv) : await this.runWithTimeout(argv, timeoutMs);
+    return result.exitCode === 0 ? { ok: true } : { ok: false, error: result.stderr || `exit ${result.exitCode} configuring ${session}` };
+  }
+
   private async configureSessionOptions(session: string, commands: string[][]): Promise<void> {
-    const result = await this.runner(commands.flatMap((args, index) => index === 0 ? args : [";", ...args]));
-    if (result.exitCode !== 0) throw new Error(`cannot configure tmux session ${session}: ${result.stderr}`);
+    const result = await this.configureSessionCommands(session, commands);
+    if (!result.ok) throw new Error(`cannot configure tmux session ${session}: ${result.error}`);
   }
 
   private async configureAntigravityWheel(
@@ -1094,7 +1642,7 @@ export class TmuxController {
     const lines = keys.stdout.trimEnd().split("\n");
     const binding = /^(bind-key\s+(?:-r\s+)?-T )root /;
     const stockUp = 'if-shell -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }';
-    const target = `=${session}:antigravity`;
+    const target = `=${session}:=antigravity`;
     const selectTable = (table: string) => this.configureSessionOptions(session, [
       ["set-option", "-w", "-t", target, COORD_WHEEL_TABLE, table]
     ]);
@@ -1176,11 +1724,38 @@ export class TmuxController {
       }
     }
     if (this.titleProbe !== null) {
-      const launches = this.agentAttachLaunches(key, agents);
-      const present = this.titleProbe(launches.map((launch) => launch.windowTitle));
-      for (const launch of launches) {
-        if (!present.includes(launch.windowTitle)) {
-          lines.push(`[WARN] ${launch.agentId}: no Terminal window titled ${launch.windowTitle}; run coord attach${key === "manual" ? "" : ` ${key}`} to reopen it.`);
+      const attachHint = key === "manual" ? "coord manual" : `coord attach ${key}`;
+      const listedSessions = await this.listSessions(OWNER_ATTACH_TIMEOUT_MS);
+      const listedClients = await this.listClients(OWNER_ATTACH_TIMEOUT_MS);
+      if (!listedSessions.ok || !listedClients.ok) {
+        const inspectError = !listedSessions.ok ? listedSessions.error : !listedClients.ok ? listedClients.error : "";
+        lines.push(
+          `[WARN] owner clients: could not inspect tmux client attachment (${inspectError}); run ${attachHint} if any Terminal window is not attached.`
+        );
+      } else {
+        const primaryInfo = listedSessions.sessions.find((entry) => entry.name === session);
+        const launches = this.agentAttachLaunches(key, agents);
+        const present = this.titleProbe(launches.map((launch) => launch.windowTitle));
+        for (const launch of launches) {
+          const clientSession = agentClientSessionName(session, launch.agentId);
+          const linkInfo = listedSessions.sessions.find((entry) => entry.name === clientSession);
+          const healthyClient =
+            primaryInfo !== undefined &&
+            linkInfo !== undefined &&
+            isLinkedToPrimary(linkInfo, primaryInfo) &&
+            listedClients.clients.some((row) =>
+              clientOnVerifiedLink(row, clientSession, primaryInfo.group, linkInfo.id)
+            );
+          if (healthyClient) continue;
+          if (present.includes(launch.windowTitle)) {
+            lines.push(
+              `[WARN] ${launch.agentId}: Terminal window titled ${launch.windowTitle} has no attached tmux client (${clientSession}); run ${attachHint} to reopen it.`
+            );
+          } else {
+            lines.push(
+              `[WARN] ${launch.agentId}: no Terminal window titled ${launch.windowTitle} and no attached tmux client (${clientSession}); run ${attachHint} to reopen it.`
+            );
+          }
         }
       }
     }
@@ -1279,7 +1854,8 @@ export class TmuxController {
         const pane = await this.inspectPane(target);
         assertAuthority();
         if (pane.alive) {
-          for (const command of windowScrollOptions(target, agent.id)) {
+          const exactWindowTarget = `=${session}:=${safeName(agent.id)}`;
+          for (const command of windowScrollOptions(exactWindowTarget, agent.id)) {
             const configured = await this.runner(command);
             assertAuthority();
             if (configured.exitCode !== 0) throw new Error(`cannot configure scrolling in ${target}: ${configured.stderr}`);
@@ -1291,7 +1867,7 @@ export class TmuxController {
         assertAuthority();
         // tmux refuses to pipe a dead pane, so hold it on the placeholder first.
         const held = await this.runner(["respawn-pane", "-k", "-t", target, "-c", resolve(agent.root), LAUNCH_PLACEHOLDER]);
-        const respawned = held.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id)) : held;
+        const respawned = held.exitCode === 0 ? await this.launchAgent(session, target, agent, launcher, terminalLogDir?.(agent.id)) : held;
         assertAuthority();
         if (respawned.exitCode !== 0) throw new Error(`cannot relaunch ${agent.id} in ${target}: ${respawned.stderr}`);
         continue;
@@ -1308,7 +1884,7 @@ export class TmuxController {
         resolve(agent.root),
         LAUNCH_PLACEHOLDER
       ]);
-      const created = window.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id)) : window;
+      const created = window.exitCode === 0 ? await this.launchAgent(session, target, agent, launcher, terminalLogDir?.(agent.id)) : window;
       assertAuthority();
       if (created.exitCode !== 0) throw new Error(`cannot launch ${agent.id} in ${target}: ${created.stderr}`);
     }
@@ -1318,15 +1894,20 @@ export class TmuxController {
     assertAuthority();
     await this.configureSessionOptions(session, sessionClipboardSyncOptions(session));
     assertAuthority();
-    for (const agent of agents) {
-      const client = `${session}-${safeName(agent.id)}`;
-      const attached = await this.runner(["has-session", "-t", `=${client}`]);
-      assertAuthority();
-      if (attached.exitCode === 0) {
-        await this.configureSessionOptions(client, [
-          ...sessionScrollOptions(client), ...clientWheelOptions(client, agent.id), ...sessionClipboardSyncOptions(client, session)
-        ]);
-        assertAuthority();
+    const listedSessions = await this.listSessions();
+    assertAuthority();
+    if (!listedSessions.ok) {
+      throw new Error(`cannot inspect tmux sessions for ${session}: ${listedSessions.error}`);
+    }
+    const primaryInfo = listedSessions.sessions.find((entry) => entry.name === session);
+    if (primaryInfo !== undefined && primaryInfo.group !== "") {
+      for (const agent of agents) {
+        const client = agentClientSessionName(session, agent.id);
+        const linkInfo = listedSessions.sessions.find((entry) => entry.name === client);
+        if (linkInfo !== undefined && isLinkedToPrimary(linkInfo, primaryInfo)) {
+          await this.configureSessionOptions(client, linkedClientOptions(client, session, agent.id));
+          assertAuthority();
+        }
       }
     }
   }
@@ -1337,14 +1918,21 @@ export class TmuxController {
    * pipe, so nothing the tmux configuration runs (a hook may block the command
    * queue) can let the agent print or exit before both are in place.
    */
-  private async launchAgent(target: string, agent: AgentConfig, launcher: string, logDir: string | undefined): Promise<TmuxResult> {
+  private async launchAgent(
+    session: string,
+    target: string,
+    agent: AgentConfig,
+    launcher: string,
+    logDir: string | undefined
+  ): Promise<TmuxResult> {
     const log = logDir === undefined ? null : newTerminalLog(logDir);
     const command = agent.id === "opencode"
       ? [launcher, ...(agent.model === undefined ? [] : ["--model", agent.model])].map(shellQuote).join(" ")
       : launcher;
+    const exactWindowTarget = `=${session}:=${safeName(agent.id)}`;
     return this.runner([
       "set-option", "-w", "-t", target, "remain-on-exit", "on",
-      ...windowScrollOptions(target, agent.id).flatMap((args) => [";", ...args]),
+      ...windowScrollOptions(exactWindowTarget, agent.id).flatMap((args) => [";", ...args]),
       ...(log === null ? [] : [
         ";", "set-option", "-w", "-t", target, "@coord-log", log,
         ";", "pipe-pane", "-t", target, pipeToLog(log)
