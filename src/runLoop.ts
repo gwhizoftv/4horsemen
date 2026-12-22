@@ -1275,7 +1275,7 @@ export class CoordinatorRunLoop {
         this.log(`All ${opened.count} agent Terminal window(s) are already open.`);
       } else if (opened.status !== "opened") {
         this.log(opened.status === "failed"
-          ? `Could not open Terminal windows (${opened.error}). Attach manually:`
+          ? `Could not open Terminal windows (${opened.error}).${opened.commands.length > 0 ? " Attach manually:" : ""}`
           : "Owner Terminal auto-open is unavailable on this platform. Attach manually:");
         for (const command of opened.commands) this.log(`  ${command}`);
       }

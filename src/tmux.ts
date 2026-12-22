@@ -578,7 +578,7 @@ const sessionScrollOptions = (session: string): string[][] => [
 const COORD_WHEEL_TABLE = "@coord-wheel-table";
 const clientWheelOptions = (client: string, agentId: string): string[][] => {
   if (agentId !== "antigravity") return [];
-  const target = `=${client}:antigravity`;
+  const target = `=${client}:=antigravity`;
   return [[
     "if-shell", "-F", "-t", target,
     `#{&&:#{${COORD_WHEEL_TABLE}},#{||:#{==:#{key-table},root},#{m/r:^coord-wheel-[0-9a-f]+$,#{key-table}}}}`,
@@ -652,18 +652,25 @@ export const agentClientAttachCommand = (session: string, agentId: string): stri
 /**
  * Printed for the owner to paste into a running shell; never typed by coord.
  * Self-contained, because the linked session may not exist. Semicolons are
- * quoted so the shell passes them to tmux instead of splitting the command.
+ * quoted so the shell passes them to tmux instead of splitting the command. It
+ * may be pasted much later, so it first checks that the primary still exists and
+ * that the link is absent, or idle and in the primary's group.
  */
 export const agentClientManualCommand = (session: string, agentId: string): string => {
   const link = agentLinkName(session, agentId);
   // Quote exact targets (= is special to zsh), hook indices, formats and command strings.
-  return "tmux " + [
+  const attach = "tmux " + [
     ["new-session", "-A", "-s", link, "-t", `=${session}`],
     ["select-window", "-t", agentWindowTarget(link, agentId)],
     ["set-option", "destroy-unattached", "on"],
     ...windowScrollOptions(link, agentId),
     ...linkedSessionOptions(link, session, agentId)
   ].map((args) => args.map(shellQuote).join(" ")).join(" ';' ");
+  // A name cannot contain `:`, so an ungrouped link can never equal the primary's group.
+  const usable = `[ "$(tmux display-message -p -t '=${link}:' '#{session_attached}:#{?session_group,#{session_group},:}')" = ` +
+    `"0:$(tmux display-message -p -t '=${session}:' '#{session_group}')" ]`;
+  return `if tmux has-session -t '=${session}' && { ! tmux has-session -t '=${link}' 2>/dev/null || ${usable}; }; ` +
+    `then ${attach}; else echo 'coord: ${link} is already open, or is not part of a running ${session}; nothing was changed.' >&2; fi`;
 };
 
 export type OwnerTerminalLaunch = {
@@ -923,7 +930,7 @@ const OWNER_ATTACH_POLL_MS = 100;
 
 const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
-type TmuxSession = { name: string; id: string; group: string; attached: boolean };
+type TmuxSession = { name: string; id: string; group: string };
 type TmuxClient = { tty: string; session: string; id: string; group: string; window: string };
 
 /**
@@ -933,18 +940,22 @@ type TmuxClient = { tty: string; session: string; id: string; group: string; win
 const SESSION_FORMAT = "#{session_name}:#{session_id}:#{session_group}:#{session_attached}";
 const CLIENT_FORMAT = "#{client_tty}:#{session_name}:#{session_id}:#{session_group}:#{window_name}";
 
-const outputRows = (stdout: string, fields: number): string[][] =>
+/** Every row must have this shape: a listing that cannot be trusted proves nothing about any view. */
+const outputRows = (stdout: string, shape: RegExp): string[][] =>
   stdout.split("\n").filter((line) => line !== "").map((line) => {
-    const parts = line.split(":");
-    if (parts.length < fields) throw new Error("tmux returned an unreadable listing");
-    return [...parts.slice(0, fields - 1), parts.slice(fields - 1).join(":")];
+    const row = shape.exec(line);
+    if (row === null) throw new Error("tmux returned an unreadable listing");
+    return row.slice(1);
   });
 
-const parseSessions = (stdout: string): TmuxSession[] => outputRows(stdout, 4)
-  .map(([name = "", id = "", group = "", attached = ""]) => ({ name, id, group, attached: attached !== "0" }));
+const parseSessions = (stdout: string): TmuxSession[] => outputRows(stdout, /^([^:]+):(\$\d+):([^:]*):\d+$/)
+  .map(([name = "", id = "", group = ""]) => ({ name, id, group }));
 
-const parseClients = (stdout: string): TmuxClient[] => outputRows(stdout, 5)
+const parseClients = (stdout: string): TmuxClient[] => outputRows(stdout, /^([^:]*):([^:]+):(\$\d+):([^:]*):(.*)$/)
   .map(([tty = "", session = "", id = "", group = "", window = ""]) => ({ tty, session, id, group, window }));
+
+const joinCommands = (commands: readonly string[][]): string[] =>
+  commands.flatMap((args, index) => index === 0 ? args : [";", ...args]);
 
 /** Two ungrouped sessions share an empty group name but no windows. */
 const sameGroup = (primary: TmuxSession | undefined, other: { group: string }): boolean =>
@@ -1062,7 +1073,7 @@ export class TmuxController {
   }
 
   /** Run a tmux command that cannot outlast `deadline`, even if tmux never answers. */
-  private async runBounded(args: readonly string[], deadline: number): Promise<string> {
+  private async boundedResult(args: readonly string[], deadline: number): Promise<TmuxResult> {
     const abort = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     const expired = new Promise<never>((_resolve, reject) => {
@@ -1072,12 +1083,16 @@ export class TmuxController {
       }, Math.max(0, deadline - Date.now()));
     });
     try {
-      const result = await Promise.race([this.runner(args, undefined, undefined, abort.signal), expired]);
-      if (result.exitCode !== 0) throw new Error(`tmux ${args[0]} failed: ${result.stderr || `exit ${result.exitCode}`}`);
-      return result.stdout;
+      return await Promise.race([this.runner(args, undefined, undefined, abort.signal), expired]);
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  private async runBounded(args: readonly string[], deadline: number): Promise<string> {
+    const result = await this.boundedResult(args, deadline);
+    if (result.exitCode !== 0) throw new Error(`tmux ${args[0]} failed: ${result.stderr || `exit ${result.exitCode}`}`);
+    return result.stdout;
   }
 
   private async listSessions(deadline = Date.now() + OWNER_ATTACH_TIMEOUT_MS): Promise<TmuxSession[]> {
@@ -1091,35 +1106,59 @@ export class TmuxController {
   /** Links in this primary's group with a live client, whatever its terminal, title or current window. */
   private async attachedLinks(session: string): Promise<Set<string>> {
     const deadline = Date.now() + OWNER_ATTACH_TIMEOUT_MS;
-    const primary = (await this.listSessions(deadline)).find((item) => item.name === session);
-    return new Set((await this.listClients(deadline)).filter((client) => sameGroup(primary, client)).map((client) => client.session));
+    const sessions = await this.listSessions(deadline);
+    const primary = sessions.find((item) => item.name === session);
+    const live = new Set<string>();
+    for (const client of await this.listClients(deadline)) {
+      const listed = sessions.find((item) => item.name === client.session);
+      if (!sameGroup(primary, listed ?? client)) continue;
+      // A name alone may belong to a session that replaced the listed one.
+      if (listed?.id !== client.id || listed.group !== client.group) {
+        throw new Error(`tmux session ${client.session} changed while it was being inspected`);
+      }
+      live.add(client.session);
+    }
+    return live;
+  }
+
+  /**
+   * A link that outlived its primary. It still holds every agent window, so a
+   * primary created from scratch would start a second set of agents.
+   */
+  private async survivingLink(session: string, agents: readonly AgentConfig[]): Promise<string | null> {
+    const listed = await this.boundedResult(["list-sessions", "-F", SESSION_FORMAT], Date.now() + OWNER_ATTACH_TIMEOUT_MS);
+    if (listed.exitCode !== 0) return null; // No server is running yet.
+    const links = agents.map((agent) => agentLinkName(session, agent.id));
+    // tmux names a group after the primary it was first linked to.
+    return parseSessions(listed.stdout).find((item) => links.includes(item.name) && item.group === session)?.name ?? null;
   }
 
   /** Create or reuse the view's link, show its agent window and configure it, without a shell. */
   private async prepareView(session: string, view: OwnerView, assertAuthority: () => void): Promise<void> {
     const { link, window } = view;
     const agentId = view.launch.agentId;
-    let sessions = await this.listSessions();
+    const deadline = Date.now() + OWNER_ATTACH_TIMEOUT_MS;
+    let sessions = await this.listSessions(deadline);
     assertAuthority();
     if (!sessions.some((item) => item.name === session)) throw new Error(`tmux session ${session} does not exist`);
-    const windows = await this.runner(["list-windows", "-t", `=${session}:`, "-F", "#{window_name}"]);
+    const windows = await this.runBounded(["list-windows", "-t", `=${session}:`, "-F", "#{window_name}"], deadline);
     assertAuthority();
-    if (windows.exitCode !== 0 || !windows.stdout.split("\n").includes(window)) {
+    if (!windows.split("\n").includes(window)) {
       throw new Error(`tmux session ${session} has no ${window} window`);
     }
     let existing = sessions.find((item) => item.name === link);
     if (existing === undefined) {
       // Without this, an owner's global destroy-unattached could remove the link before Terminal attaches.
-      const created = await this.runner([
+      const created = await this.boundedResult([
         "new-session", "-d", "-P", "-F", "#{session_id}", "-s", link, "-t", `=${session}`,
         ";", "set-option", "-t", `=${link}:`, "destroy-unattached", "off"
-      ]);
+      ], deadline);
       // tmux can create the session and still fail; keep its ID so cleanup finds it.
       const id = created.stdout.trim();
       if (/^\$\d+$/.test(id)) Object.assign(view, { id, created: true });
       assertAuthority();
       if (created.exitCode !== 0 || !view.created) throw new Error(`cannot create tmux session ${link}: ${created.stderr}`);
-      sessions = await this.listSessions();
+      sessions = await this.listSessions(deadline);
       assertAuthority();
       existing = sessions.find((item) => item.id === id);
     }
@@ -1129,20 +1168,26 @@ export class TmuxController {
     }
     Object.assign(view, { id: existing.id, group: existing.group });
     // Check occupancy and select in one step, so an owner who just attached keeps their window.
-    const selected = await this.runner([
+    const selected = await this.boundedResult([
       "if-shell", "-F", "-t", view.id, "#{==:#{session_attached},0}", `select-window -t ${agentWindowTarget(link, agentId)}`,
       ";", "display-message", "-p", "-t", view.id, "#{session_attached}:#{window_name}"
-    ]);
+    ], deadline);
     assertAuthority();
     if (selected.exitCode !== 0) throw new Error(`cannot select ${window} in ${link}: ${selected.stderr}`);
     const [attached, ...current] = selected.stdout.trim().split(":");
     if (attached !== "0") {
+      if (view.created) await this.expireWithClient(view.id, deadline);
       view.state = "attached";
       return;
     }
     if (current.join(":") !== window) throw new Error(`cannot select ${window} in ${link}`);
-    await this.configureSessionOptions(link, linkedSessionOptions(link, session, agentId));
+    await this.runBounded(joinCommands(linkedSessionOptions(link, session, agentId)), deadline);
     assertAuthority();
+  }
+
+  /** Let closing the tab remove its link. tmux removes an unattached session at once, so only call this when attached. */
+  private async expireWithClient(id: string, deadline: number): Promise<void> {
+    await this.runBounded(["set-option", "-t", id, "destroy-unattached", "on"], deadline);
   }
 
   /** Wait for each opened tab's own client. A tab title or a clean osascript exit proves neither. */
@@ -1152,7 +1197,7 @@ export class TmuxController {
     let inspection = "";
     const pending = () => views.filter((view) => view.state === "pending");
     for (let attempt = 0; attempt < OWNER_ATTACH_TIMEOUT_MS / OWNER_ATTACH_POLL_MS && pending().length > 0; attempt += 1) {
-      if (attempt > 0) await this.sleep(OWNER_ATTACH_POLL_MS);
+      if (attempt > 0 && Date.now() < deadline) await this.sleep(Math.min(OWNER_ATTACH_POLL_MS, deadline - Date.now()));
       assertAuthority();
       if (Date.now() >= deadline) break;
       let clients: TmuxClient[] = [];
@@ -1171,15 +1216,14 @@ export class TmuxController {
           continue;
         }
         view.offerCommand = false;
-        if (client.window !== view.window) {
-          Object.assign(view, { state: "failed", reason: `its Terminal tab opened on window ${client.window}` });
-          continue;
-        }
-        // Only now: tmux removes an unattached session as soon as this is on.
         try {
-          await this.runBounded(["set-option", "-t", view.id, "destroy-unattached", "on"], Date.now() + OWNER_ATTACH_TIMEOUT_MS);
-          view.state = "attached";
-          attached += 1;
+          await this.expireWithClient(view.id, Date.now() + OWNER_ATTACH_TIMEOUT_MS);
+          if (client.window === view.window) {
+            view.state = "attached";
+            attached += 1;
+          } else {
+            Object.assign(view, { state: "failed", reason: `its Terminal tab opened on window ${client.window}` });
+          }
         } catch (error) {
           Object.assign(view, { state: "failed", reason: `cannot set the lifetime of ${view.link}: ${errorMessage(error)}` });
         }
@@ -1194,19 +1238,23 @@ export class TmuxController {
   }
 
   /**
-   * Remove links this call created and nobody uses, and return any problems. The
-   * check and the kill are one tmux command, so a tab that attaches late keeps
-   * its link and gets the normal lifetime instead.
+   * Remove links this call created and nobody uses, and return any problems. One
+   * tmux command checks and acts, so a tab that attaches late keeps its link and
+   * gets the normal lifetime; its working view must not be offered a command. A
+   * link that is already gone needs nothing, even if its name was used again.
    */
   private async removeUnusedLinks(views: readonly OwnerView[]): Promise<string[]> {
     const deadline = Date.now() + OWNER_ATTACH_TIMEOUT_MS;
     const problems: string[] = [];
-    for (const view of views.filter((item) => item.created && item.state !== "attached")) {
+    for (const view of views.filter((item) => item.id !== "" && item.state !== "attached")) {
+      const { id } = view;
       try {
-        await this.runBounded([
-          "if-shell", "-F", "-t", view.id, "#{==:#{session_attached},0}",
-          `kill-session -t ${view.id}`, `set-option -t ${view.id} destroy-unattached on`
+        const kept = await this.runBounded([
+          "if-shell", "-F", "-t", id, "#{session_attached}",
+          `set-option -t ${id} destroy-unattached on ; display-message -p attached`,
+          ...(view.created ? [`if-shell -F -t ${id} '#{==:#{session_id},${id}}' 'kill-session -t ${id}'`] : [])
         ], deadline);
+        if (kept.trim() !== "") view.offerCommand = false;
       } catch (error) {
         problems.push(`cannot clean up ${view.link}: ${errorMessage(error)}`);
       }
@@ -1276,7 +1324,7 @@ export class TmuxController {
       }
       opened = await this.verifyViews(session, views, assertAuthority);
     } catch (error) {
-      const problems = await this.removeUnusedLinks(views);
+      const problems = await this.removeUnusedLinks(views.filter((view) => view.created));
       if (error instanceof Error && problems.length > 0) error.message += ` (${problems.join("; ")})`;
       throw error;
     }
@@ -1309,8 +1357,8 @@ export class TmuxController {
   async startSession(issue: number, agents: readonly AgentConfig[], terminalLogDir?: TerminalLogDir): Promise<void> {
     await this.preflight(agents);
     const session = this.sessionName(issue);
-    const exists = await this.runner(["has-session", "-t", session]);
-    if (exists.exitCode === 0) throw new Error(`tmux session ${session} already exists; resume or remove it explicitly.`);
+    const exists = await this.runner(["has-session", "-t", `=${session}`]);
+    if (exists.exitCode === 0 || await this.survivingLink(session, agents) !== null) throw new Error(`tmux session ${session} already exists; resume or remove it explicitly.`);
     const created = await this.runner(["new-session", "-d", "-s", session, "-n", "control"]);
     if (created.exitCode !== 0) throw new Error(`tmux session creation failed: ${created.stderr}`);
     try {
@@ -1347,7 +1395,7 @@ export class TmuxController {
   }
 
   private async configureSessionOptions(session: string, commands: string[][]): Promise<void> {
-    const result = await this.runner(commands.flatMap((args, index) => index === 0 ? args : [";", ...args]));
+    const result = await this.runner(joinCommands(commands));
     if (result.exitCode !== 0) throw new Error(`cannot configure tmux session ${session}: ${result.stderr}`);
   }
 
@@ -1363,7 +1411,7 @@ export class TmuxController {
     const lines = keys.stdout.trimEnd().split("\n");
     const binding = /^(bind-key\s+(?:-r\s+)?-T )root /;
     const stockUp = 'if-shell -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }';
-    const target = `=${session}:antigravity`;
+    const target = `=${session}:=antigravity`;
     const selectTable = (table: string) => this.configureSessionOptions(session, [
       ["set-option", "-w", "-t", target, COORD_WHEEL_TABLE, table]
     ]);
@@ -1507,10 +1555,12 @@ export class TmuxController {
     terminalLogDir?: TerminalLogDir
   ): Promise<void> {
     const session = this.sessionName(key);
-    const exists = await this.runner(["has-session", "-t", session]);
+    const exists = await this.runner(["has-session", "-t", `=${session}`]);
     assertAuthority();
     if (exists.exitCode !== 0) {
-      const created = await this.runner(["new-session", "-d", "-s", session, "-n", "control"]);
+      const survivor = await this.survivingLink(session, agents);
+      assertAuthority();
+      const created = await this.runner(["new-session", "-d", "-s", session, ...(survivor === null ? ["-n", "control"] : ["-t", `=${survivor}`])]);
       assertAuthority();
       if (created.exitCode !== 0) throw new Error(`tmux session creation failed: ${created.stderr}`);
     }

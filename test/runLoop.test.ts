@@ -608,13 +608,14 @@ describe("runner waiting and initialization", () => {
     }
   });
 
-  it.each(["unsupported", "failed", "already-open"])("keeps restoring during routine state changes and reports %s owner terminals", async (status) => {
+  it.each(["unsupported", "failed", "unlisted", "already-open"])("keeps restoring during routine state changes and reports %s owner terminals", async (status) => {
     const { paths } = fixture();
     const before = readCursorsState(paths).stateRevision;
     const views = ownerViews(status === "already-open" ? ["claude", "codex"] : []);
     const tmux = new TmuxController(async (args) => {
       mutateCursorsState(paths, (state) => state);
       if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tclaude\t0\t0\n", stderr: "" };
+      if (args[0] === "list-clients" && status === "unlisted") return { exitCode: 1, stdout: "", stderr: "busy" };
       return { exitCode: 0, stdout: views.reply(args), stderr: "" };
     }, null, status === "unsupported" ? null : async () => { throw new Error("Terminal refused"); }, null, async () => undefined);
     const messages: string[] = [];
@@ -622,7 +623,10 @@ describe("runner waiting and initialization", () => {
     await expect(loop.restoreTerminals()).resolves.toBeUndefined();
     expect(readCursorsState(paths).stateRevision).toBeGreaterThan(before);
     if (status === "already-open") expect(messages.join("\n")).toContain("already open");
-    else {
+    else if (status === "unlisted") {
+      expect(messages.join("\n")).toContain("cannot tell which views are open");
+      expect(messages.join("\n")).not.toContain("Attach manually");
+    } else {
       expect(messages.join("\n")).toContain(status === "failed" ? "Terminal refused" : "unavailable on this platform");
       for (const agent of ["claude", "codex"]) {
         if (status === "failed") expect(messages.join("\n")).toContain(`${agent}: Terminal refused`);
@@ -646,7 +650,8 @@ describe("runner waiting and initialization", () => {
     await expect(new CoordinatorRunLoop(paths, { tmux, log: () => undefined }).restoreTerminals()).rejects.toThrow("Issue finished");
     expect(opened).toEqual([]);
     // Only the link this attempt created is removed, and only while unused.
-    expect(calls.at(-1)).toEqual(["if-shell", "-F", "-t", "$1", "#{==:#{session_attached},0}", "kill-session -t $1", "set-option -t $1 destroy-unattached on"]);
+    expect(calls.at(-1)).toEqual(["if-shell", "-F", "-t", "$1", "#{session_attached}",
+      "set-option -t $1 destroy-unattached on ; display-message -p attached", "if-shell -F -t $1 '#{==:#{session_id},$1}' 'kill-session -t $1'"]);
   });
 
   it("freezes advice before the first recipient and keeps it across partial preparation, restart and reissue", async () => {
