@@ -1267,7 +1267,7 @@ export class CoordinatorRunLoop {
     if (this.tmux !== null) {
       await this.tmux.ensureSession(start.issue, agents, assertCurrent, (agentId) => agentRuntimePaths(this.paths, agentId).terminalLogs);
       assertCurrent();
-      const opened = await this.tmux.openOwnerAgentClients(start.issue, agents, { onlyMissing: true });
+      const opened = await this.tmux.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
       assertCurrent();
       if (opened.status === "opened" && opened.count > 0) {
         this.log(`Opened ${opened.count} Terminal window(s), one per agent tmux client.`);
@@ -1275,7 +1275,7 @@ export class CoordinatorRunLoop {
         this.log(`All ${opened.count} agent Terminal window(s) are already open.`);
       } else if (opened.status !== "opened") {
         this.log(opened.status === "failed"
-          ? `Could not open Terminal windows (${opened.error}). Attach manually:`
+          ? `Could not open Terminal windows (${opened.error}).${opened.commands.length > 0 ? " Attach manually:" : ""}`
           : "Owner Terminal auto-open is unavailable on this platform. Attach manually:");
         for (const command of opened.commands) this.log(`  ${command}`);
       }
