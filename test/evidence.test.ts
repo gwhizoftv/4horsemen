@@ -235,6 +235,41 @@ Implement it.
     });
   });
 
+  it("checks plan ancestry and exact disposition citations without granting rejected scope", async () => {
+    const action = order({ stepId: "R3.plan-revise", evidenceId: "plan-revision-published", round: 2,
+      inputs: [{ kind: "selected-plan", agent: "codex", commitSha: sha("b"), path: order().requiredPath },
+        { kind: "review", agent: "claude", commitSha: sha("d"), path: ".plans/issue-1/review.md" }],
+      requiredChangeIds: ["[ballot:claude#1]", "[verification-1:codex#2]"] });
+    const plan = "## File Map\n`src/product.ts`\n## Reuse\nOriginal.\n## Tests\nTest.\n" +
+      "## Alternatives\nNone.\n## Risks\nLow.\n## Conclusion\nProceed.\n";
+    const heading = "\n## Review Dispositions\n";
+    const body = `${sha("d")} [ballot:claude#1] Incorporated in Tests.\n` +
+      "[verification-1:codex#2] Rejected because `src/extra.ts` is outside scope.\n" +
+      "~~~md\n## File Map\n`src/quoted.ts`\n~~~\n";
+    const valid = plan + heading + body;
+    expect(await evaluateEvidence(action, sha("c"), mirror(valid))).toMatchObject({
+      status: "satisfied", approvedPaths: ["src/product.ts"]
+    });
+    for (const example of ["show inline syntax", "```show `inline` syntax```"]) {
+      const withReuse = plan.replace("## Reuse\nOriginal.", heading + body +
+        "## Design\n" + example + "\n## Reuse and Scope\nReuse `src/reuse-only.ts`.");
+      expect(await evaluateEvidence(action, sha("c"), mirror(withReuse))).toMatchObject({
+        status: "satisfied", approvedPaths: ["src/product.ts"]
+      });
+    }
+    for (const invalid of [plan, plan + heading, valid.replace(sha("d"), ""), valid.replace("#1]", "#10]"),
+      valid.replace("[verification-1:codex#2]", ""), plan + "```md" + heading + body + "```"]) {
+      expect((await evaluateEvidence(action, sha("c"), mirror(invalid))).status).toBe("rejected");
+    }
+    expect((await evaluateEvidence(action, sha("b"), mirror(valid))).status).toBe("rejected");
+    expect((await evaluateEvidence(action, sha("c"), mirror(valid, { isAncestor: async () => false }))).status).toBe("rejected");
+    let paused = false;
+    const interrupted = mirror(valid, { isAncestor: async () => { paused = true; return true; } });
+    await expect(evaluateEvidence(action, sha("c"), interrupted, () => {
+      if (paused) throw new Error("paused during ancestry check");
+    })).rejects.toThrow("paused during ancestry check");
+  });
+
   it("accepts the split changed/created file-list headings", async () => {
     const plan = `# Plan
 

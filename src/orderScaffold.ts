@@ -1,5 +1,6 @@
+import { RESPONSE_MAX_BYTES } from "./ballotResponse.js";
 import { computeInputSetHash, revisionProductInputs } from "./evidence.js";
-import type { BoundInput, WorkflowStepId } from "./steps.js";
+import { isBallotStep, PRESERVATION_NOTE, type BoundInput, type WorkflowStepId } from "./steps.js";
 
 export type ArtifactScaffoldContext = {
   stepId: WorkflowStepId;
@@ -10,6 +11,7 @@ export type ArtifactScaffoldContext = {
   automationDigest: string;
   inputs: readonly BoundInput[];
   eligibleChoices: readonly string[];
+  requiredChangeIds?: readonly string[];
   round: number | null;
   approvedPaths: readonly string[];
   actionId?: string;
@@ -46,9 +48,11 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
         automationDigest: ctx.automationDigest
       };
     case "R3.plan-ballot":
+    case "R5.compare-ballot":
       return {
         actionId: ctx.actionId ?? "<action-uuid>",
         choice: "<eligible-agent-id>",
+        requiredChanges: [],
         rationale: "<one sentence>"
       };
     case "R4.implement":
@@ -59,12 +63,6 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
         ...(ctx.scopeHash === undefined ? {} : { scopeHash: ctx.scopeHash }),
         approvedPaths: ctx.approvedPaths.length > 0 ? [...ctx.approvedPaths] : ["<path-from-selected-plan>"]
       };
-    case "R5.compare-ballot":
-      return {
-        actionId: ctx.actionId ?? "<action-uuid>",
-        choice: "<eligible-agent-id>",
-        rationale: "<one sentence>"
-      };
     case "R6.revise":
       return {
         ...withHash(ctx),
@@ -74,11 +72,13 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
         ...(ctx.scopeHash === undefined ? {} : { scopeHash: ctx.scopeHash }),
         basedOn: revisionProductInputs(ctx.inputs).map((input) => input.commitSha)
       };
+    case "R3.plan-verify":
     case "R4.amend-ballot":
     case "R6.ballot":
       return {
         actionId: ctx.actionId ?? "<action-uuid>",
         disposition: "approve",
+        ...(ctx.stepId === "R4.amend-ballot" ? {} : { requiredChanges: [] }),
         rationale: "<one sentence>"
       };
     case "R6.follow-up":
@@ -106,6 +106,7 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
 const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
   switch (ctx.stepId) {
     case "R2.plan":
+    case "R3.plan-revise":
       return (
         "\n\nRequired markdown headings for this action (also in AGENTS.md; the list here is authoritative " +
         "for this action and may change). Each heading needs a non-empty body " +
@@ -127,7 +128,13 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
         "(or Alternatives)\n\n" +
         "## Risks and Mitigations\n" +
         "(or Risks)\n\n" +
-        "## Conclusion\n"
+        "## Conclusion\n" +
+        (ctx.stepId === "R3.plan-revise" ?
+          "\n## Review Dispositions\nPublish a new commit descending from the bound plan. Cite each full review commit SHA here, " +
+          "even for a review with no relevant findings. Account for every finding about this plan and each required change. " +
+          "Mark each incorporated (where) or rejected/deferred (why, with a test or boundary where applicable). " +
+          "Paths cited only in this section do not authorize edits." +
+          (ctx.requiredChangeIds?.length ? "\nInclude each change ID verbatim.\n" + ctx.requiredChangeIds.join(" ") : "") : "")
       );
     case "R3.review":
       return (
@@ -140,7 +147,7 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
         "Plan-review findings must state, in order: the plan claim or section; the rule that must hold; " +
         "a concrete failure if the plan is followed as written; then optionally the smallest correction. " +
         "The rule and the failure are the deliverable. Also evaluate whether the plan stays within the issue, " +
-        "reuses existing code and test support, justifies every new file, and proposes only focused tests.\n"
+        "reuses existing code and test support, justifies every new file, and proposes only focused tests.\n\n" + PRESERVATION_NOTE
       );
     case "R5.compare":
       return (
@@ -154,7 +161,7 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
         "the rule that must hold; a concrete failure that follows from breaking it; then optionally " +
         "the smallest illustrative test — or a fix sketch if a test cannot express it. Prefer a test over a fix. " +
         "Also compare whether each implementation stays within the issue, reuses existing code and tests, " +
-        "avoids unnecessary files or refactors, and adds only focused coverage.\n"
+        "avoids unnecessary files or refactors, and adds only focused coverage.\n\n" + PRESERVATION_NOTE
       );
     default:
       return "";
@@ -167,8 +174,16 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
   const value = artifactScaffoldValue(ctx);
   if (value === null) return "";
   const json = JSON.stringify(value, null, 2);
-  const isResponse =
-    ctx.stepId === "R3.plan-ballot" || ctx.stepId === "R5.compare-ballot" || ctx.stepId === "R6.ballot" || ctx.stepId === "R4.amend-ballot";
+  const isResponse = isBallotStep(ctx.stepId);
+  const changes = isResponse && ctx.stepId !== "R4.amend-ballot"
+    ? "\n\nList concrete requiredChanges separately, up to 16 nonblank strings of at most 1,000 non-whitespace UTF-16 units each. " +
+      `Use [] when none are needed. Keep the entire response within ${RESPONSE_MAX_BYTES.toLocaleString("en-US")} bytes.` +
+      (ctx.stepId === "R3.plan-verify" || ctx.stepId === "R6.ballot"
+        ? " Choose approve, revise or escalate. Approval requires []. On revise, list the outstanding changes." : "") +
+      (ctx.stepId === "R3.plan-verify"
+        ? " A revision request requires at least one change." +
+          (ctx.requiredChangeIds?.length ? " Check each of these IDs against the bound ballots.\n" + ctx.requiredChangeIds.join(" ") : "") : "")
+    : "";
   const preamble = isResponse
     ? `\n\nWrite this JSON to the response path (replace any \`<...>\` placeholders):\n\n`
     : `\n\nWrite this JSON to the required path (replace any \`<...>\` placeholders; keep bound citations and digests exact):\n\n`;
@@ -200,5 +215,5 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
     ? '\n\nWhen adding a new build/test entry point, optionally add "checkProposal" to this signal: { "implementationCommitSha": "<the product pin in this signal>", "commands": [{ "name": "<new check name>", "argv": ["<executable>", "<argument>"] }], "entryPointPaths": ["<tracked script or metadata path>"], "description": "<what these ordered commands check>" }. Use commands only to add requirements; do not remove or replace required checks. Existing commands automatically pick up new test cases. Review the bound proposal signals along with their code. Pending proposals carry through revisions when omitted; an explicit proposal for the same entry-point paths corrects that pending proposal before adoption. Coordination runs accepted additions before publication and saves them for eligible future issues; agents must not edit runtime settings.\n'
     : '';
   const reviewChecks = ctx.inputs.some((input) => input.kind === "check-proposal") ? "\n\nReview each bound check-proposal signal with its product code. The normal review decision authorizes these additional commands for final verification and eligible future issues.\n" : "";
-  return reviewChecks + checks + filing + conclusion + preamble + "```json\n" + `${json}\n` + "```" + request;
+  return reviewChecks + checks + filing + conclusion + changes + preamble + "```json\n" + `${json}\n` + "```" + request;
 };

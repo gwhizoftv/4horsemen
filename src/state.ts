@@ -16,6 +16,7 @@ import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
 import {
   actionIdSchema,
+  requiredChangesSchema,
   checkCommandSchema,
   checkProposalSchema,
   artifactCitationSchema,
@@ -60,6 +61,8 @@ const stepIdSchema = z.enum([
   "R2.plan",
   "R3.review",
   "R3.plan-ballot",
+  "R3.plan-revise",
+  "R3.plan-verify",
   "R4.implement",
   "R4.amend-ballot",
   "R5.compare",
@@ -83,6 +86,8 @@ const evidenceIdSchema = z.enum([
   "plan-published",
   "review-published",
   "plan-response-accepted",
+  "plan-revision-published",
+  "plan-verification-accepted",
   "implementation-pinned",
   "amendment-response-accepted",
   "comparison-published",
@@ -92,7 +97,7 @@ const evidenceIdSchema = z.enum([
   "follow-up-published",
   "finalization-verified"
 ]);
-const ballotStepIdSchema = z.enum(["R3.plan-ballot", "R5.compare-ballot", "R6.ballot", "R4.amend-ballot"]);
+const ballotStepIdSchema = z.enum(["R3.plan-ballot", "R3.plan-verify", "R5.compare-ballot", "R6.ballot", "R4.amend-ballot"]);
 const timestampSchema = z.string().datetime({ offset: true });
 
 export { checkCommandSchema, checkCacheSchema } from "./protocol.js";
@@ -693,6 +698,7 @@ export const acceptedSubmissionSchema = z
 export const acceptedResponseSchema = z
   .object({
     stepId: ballotStepIdSchema,
+    requiredChanges: requiredChangesSchema.optional(),
     agent: agentIdSchema,
     actionId: actionIdSchema,
     round: z.number().int().min(1).nullable(),
@@ -708,7 +714,7 @@ export const acceptedResponseSchema = z
 export const ballotBatchSchema = z
   .object({
     batchId: z.string().uuid(),
-    kind: z.enum(["plan-ballot-batch", "comparison-ballot-batch", "consensus-ballot-batch", "amendment-ballot-batch"]),
+    kind: z.enum(["plan-ballot-batch", "plan-verify-ballot-batch", "comparison-ballot-batch", "consensus-ballot-batch", "amendment-ballot-batch"]),
     round: z.number().int().min(1).nullable(),
     inputSetHash: digestSchema,
     activeRoster: z.array(agentIdSchema),
@@ -861,7 +867,7 @@ export const cursorsStateSchema = z
     ownerQuestion: z
       .object({
         id: z.string().uuid(),
-        kind: z.enum(["ballot-escalation", "revision-limit"]),
+        kind: z.enum(["ballot-escalation", "revision-limit", "plan-ballot-escalation", "plan-revision-limit"]),
         round: z.number().int().min(1),
         allowedAnswers: z.array(z.enum(["retry", "revise", "abandon"])).min(1),
         createdAt: timestampSchema
@@ -999,6 +1005,14 @@ type AmendmentStateKeys = "amendmentSequence" | "pendingAmendment" | "amendments
 export type CursorsState = Omit<z.infer<typeof cursorsStateSchema>, AmendmentStateKeys> &
   Partial<Pick<z.infer<typeof cursorsStateSchema>, AmendmentStateKeys>>;
 export type JournalEvent = z.infer<typeof journalEventSchema>;
+
+/** Owner operations can change phase without a gate-advanced event. */
+export const ownerPhaseTransition = (event: JournalEvent) => {
+  if (event.type !== "owner-answer" && event.type !== "agent-dropped" && event.type !== "amendment-decided") return null;
+  const from = cursorsStateSchema.shape.issueCursor.safeParse(event.details.phaseFrom);
+  const to = cursorsStateSchema.shape.issueCursor.safeParse(event.details.phaseTo);
+  return from.success && to.success ? { from: from.data, to: to.data } : null;
+};
 
 export const enqueueOwnerGuidance = (
   cursors: CursorsState, entry: z.infer<typeof guidanceEntrySchema>

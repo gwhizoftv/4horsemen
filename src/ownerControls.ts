@@ -4,7 +4,7 @@ import { clearCompletion } from "./action.js";
 import { clearAgentResponse } from "./ballotResponse.js";
 import { agentResponsePath, agentRuntimePaths, type IssueRuntimePaths } from "./paths.js";
 import { computeConsensusDerived, computeImplementationSelectionDerived, computePlanSelectionDerived,
-  derivedDecisionJournalDetails } from "./runLoop.js";
+  derivedDecisionJournalDetails, selectedPlanInputs } from "./runLoop.js";
 import { appendJournal, cursorsStateSchema, dropAgent, enqueueOwnerGuidance, mutateCursorsState,
   readStartState, replaceCursor, resetOwnerGuidance, setPaused, releaseHold,
   type BallotBatch, type CursorsState } from "./state.js";
@@ -166,21 +166,28 @@ const rederiveAfterDrop = (
     }));
   };
 
+  const afterSelection = (step: WorkflowStepId): boolean =>
+    ["R3.plan-revise", "R3.plan-verify", "R4.implement", "R5.compare", "R5.compare-ballot",
+      "R6.revise", "R6.ballot", "R6.follow-up", "R7.finalize"].includes(step);
   let reset = false;
   if (priorPlan !== null) {
     if (next.activeRoster.length === 1) {
-      if (priorPlan.selectedAgents[0] !== next.activeRoster[0]) {
-        next = resetTo(next, "R4.implement", null, (step) =>
-          ["R4.implement", "R5.compare", "R5.compare-ballot", "R6.revise", "R6.ballot", "R6.follow-up", "R7.finalize"].includes(step)
-        );
+      // Publication may be durable before the transition to implementation.
+      // Retain the full voting record only if the survivor's plan already won approval.
+      const verifying = cursors.issueCursor.stepId === "R3.plan-verify";
+      const survivor = priorPlan.selectedAgents[0] === next.activeRoster[0];
+      if (verifying && survivor && selectedPlanInputs(cursors).length > 0) {
+        const formerVotes = cursors.acceptedResponses.filter((vote) => vote.agent === dropped && vote.stepId === "R3.plan-verify");
+        next = resetTo({ ...next, acceptedResponses: [...next.acceptedResponses, ...formerVotes] }, "R4.implement", null, () => false);
+        reset = true;
+      } else if (!survivor || verifying || cursors.issueCursor.stepId === "R3.plan-revise") {
+        next = resetTo(next, "R4.implement", null, afterSelection);
         reset = true;
       }
     } else {
       const plan = computePlanSelectionDerived(next, now, priorPlan.decisionId);
       if (plan === null) {
-        next = resetTo(next, "R3.plan-ballot", null, (step) =>
-          ["R4.implement", "R5.compare", "R5.compare-ballot", "R6.revise", "R6.ballot", "R6.follow-up", "R7.finalize"].includes(step)
-        );
+        next = resetTo(next, "R3.plan-ballot", null, afterSelection);
         reset = true;
       } else {
         next = cursorsStateSchema.parse({
@@ -189,9 +196,7 @@ const rederiveAfterDrop = (
           updatedAt: now
         });
         if (plan.selectedAgents[0] !== priorPlan.selectedAgents[0]) {
-          next = resetTo(next, "R4.implement", null, (step) =>
-            ["R4.implement", "R5.compare", "R5.compare-ballot", "R6.revise", "R6.ballot", "R6.follow-up", "R7.finalize"].includes(step)
-          );
+          next = resetTo(next, "R3.plan-revise", 1, afterSelection);
           reset = true;
         }
       }
@@ -291,7 +296,8 @@ export const applyOwnerAnswer = (
         const question = current.ownerQuestion;
         if (current.holds.length > 0 && answer !== "abandon") throw new Error("Release active holds explicitly before advancing an owner question.");
         if (question === null || question.id !== questionId) throw new Error(`Owner question ${questionId} is stale or unknown.`);
-        if (answer === "retry" && question.round === readStartState(paths).maxRevisionRounds) {
+        const plan = current.issueCursor.stepId === "R3.plan-verify";
+        if (!plan && answer === "retry" && question.round === readStartState(paths).maxRevisionRounds) {
           throw new Error("The third revision concludes automatically after its final evidence is complete; retry cannot discard its ballots.");
         }
         if (!question.allowedAnswers.includes(answer)) {
@@ -310,20 +316,21 @@ export const applyOwnerAnswer = (
         if (answer === "retry" || answer === "revise") {
           const targetRound = answer === "revise" ? question.round + 1 : question.round;
           if (targetRound > readStartState(paths).maxRevisionRounds) throw new Error("Owner answer cannot enter revision round 4.");
-          const stepId = answer === "revise" ? "R6.revise" : "R6.ballot";
+          const ballot = plan ? "R3.plan-verify" : "R6.ballot";
+          const stepId = answer === "revise" ? (plan ? "R3.plan-revise" : "R6.revise") : ballot;
           next = cursorsStateSchema.parse({
             ...next,
-            issueCursor: { stepId, gateId: "gate-6-consensus", round: targetRound },
+            issueCursor: { stepId, gateId: STEP_DEFINITIONS[stepId].gateId, round: targetRound },
             accepted:
               answer === "retry"
                 ? next.accepted.filter(
-                    (submission) => !(submission.stepId === "R6.ballot" && submission.round === question.round)
+                    (submission) => !(submission.stepId === ballot && submission.round === question.round)
                   )
                 : next.accepted,
             acceptedResponses:
               answer === "retry"
                 ? next.acceptedResponses.filter(
-                    (response) => !(response.stepId === "R6.ballot" && response.round === question.round)
+                    (response) => !(response.stepId === ballot && response.round === question.round)
                   )
                 : next.acceptedResponses,
             // Retain published batch history; invalidate only unpublished stale batches.
@@ -340,7 +347,7 @@ export const applyOwnerAnswer = (
             next = replaceCursor(
               next,
               agent,
-              { stepId, actionId: null, status: "idle", submissionSha: null, outstanding: [] },
+              { stepId, evidenceId: STEP_DEFINITIONS[stepId].evidenceId, actionId: null, status: "idle", submissionSha: null, outstanding: [] },
               now
             );
           }

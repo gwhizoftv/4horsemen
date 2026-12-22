@@ -12,6 +12,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { dirname } from "node:path";
+import type { z } from "zod";
 import { sha256 } from "./hash.js";
 import { assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
 import {
@@ -19,14 +20,17 @@ import {
   amendmentBallotResponseSchema,
   consensusBallotResponseSchema,
   planComparisonBallotResponseSchema,
-  type ConsensusBallotResponse,
-  type PlanComparisonBallotResponse
+  planVerifyBallotResponseSchema
 } from "./protocol.js";
 import { isBallotStep, type WorkflowStepId } from "./steps.js";
 
-export const RESPONSE_MAX_BYTES = 8192;
+// Allow six-byte JSON escapes for 16 changes plus a rationale (17,000
+// non-whitespace UTF-16 units), while still bounding the entire file.
+export const RESPONSE_MAX_BYTES = 131_072;
 
-export type BallotResponseValue = PlanComparisonBallotResponse | ConsensusBallotResponse;
+type BallotResponseSchema = typeof planComparisonBallotResponseSchema | typeof consensusBallotResponseSchema |
+  typeof planVerifyBallotResponseSchema | typeof amendmentBallotResponseSchema;
+export type BallotResponseValue = z.output<BallotResponseSchema>;
 
 export type ResponseReadResult =
   | { status: "missing" }
@@ -74,8 +78,9 @@ export const parseBallotResponse = (
     };
   }
   const schema =
+    stepId === "R3.plan-verify" ? planVerifyBallotResponseSchema :
     stepId === "R4.amend-ballot" ? amendmentBallotResponseSchema :
-      stepId === "R6.ballot" ? consensusBallotResponseSchema : planComparisonBallotResponseSchema;
+    stepId === "R6.ballot" ? consensusBallotResponseSchema : planComparisonBallotResponseSchema;
   const parsed = schema.safeParse(value);
   if (!parsed.success) {
     return { ok: false, outstanding: [parsed.error.issues.map((issue) => issue.message).join("; ")] };
@@ -84,8 +89,8 @@ export const parseBallotResponse = (
   if (parsed.data.actionId !== expectedActionId) {
     outstanding.push(`response actionId must be ${expectedActionId}`);
   }
-  if (stepId !== "R6.ballot" && stepId !== "R4.amend-ballot") {
-    const choice = (parsed.data as PlanComparisonBallotResponse).choice;
+  if ("choice" in parsed.data) {
+    const choice = parsed.data.choice;
     if (!eligibleChoices.includes(choice)) {
       outstanding.push(`choice ${choice} is not eligible`);
     }
@@ -131,7 +136,7 @@ export const clearAgentResponse = (path: string): void => {
   if (existsSync(path)) unlinkSync(path);
 };
 
-export const writeAgentResponse = (path: string, root: string, value: BallotResponseValue): void => {
+export const writeAgentResponse = (path: string, root: string, value: z.input<BallotResponseSchema>): void => {
   assertNoSymlink(root, dirname(path));
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = containedPath(dirname(path), `.${randomUUID()}.tmp`);

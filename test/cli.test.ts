@@ -17,6 +17,7 @@ import {
   cursorsStateSchema,
   readConfig,
   readCursorsState,
+  mutateCursorsState,
   readJournal,
   readStartState,
   writeCursorsState
@@ -1971,6 +1972,13 @@ describe("CLI", () => {
       })
     );
 
+    mutateCursorsState(paths, (state) => ({
+      ...state,
+      accepted: [...state.accepted, { stepId: "R3.plan-revise", agent: "codex", round: 1,
+        submissionSha: "d".repeat(40), path: ".plans/issue-1/plan.md", acceptedAt: now }],
+      acceptedResponses: [...state.acceptedResponses, ...state.activeRoster.map((agent) =>
+        acceptedResponseFixture({ stepId: "R3.plan-verify", agent, disposition: "approve", round: 1, acceptedAt: now }))]
+    }));
     if (amendment) {
       const prior = readCursorsState(paths);
       const actionId = "10000000-0000-4000-8000-000000000001";
@@ -2001,6 +2009,8 @@ describe("CLI", () => {
     expect(after.activeRoster).toEqual(["codex", "claude"]);
     expect(after.issueCursor.stepId).toBe("R3.plan-ballot");
     expect(after.derived.planSelection).toBeNull();
+    expect(after.accepted.some((submission) => submission.stepId === "R3.plan-revise")).toBe(false);
+    expect(after.acceptedResponses.some((vote) => vote.stepId === "R3.plan-verify")).toBe(false);
     if (amendment) {
       expect(after.pendingAmendment).toBeNull();
       expect(after.amendments?.at(-1)?.outcome).toBe("cancelled");

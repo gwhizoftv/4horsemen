@@ -178,7 +178,8 @@ describe("four-agent coordinator canary", () => {
 
       const respond = (
         agent: string,
-        body: { choice: string; rationale: string } | { disposition: "approve" | "revise" | "escalate"; rationale: string }
+        body: ({ choice: string } | { disposition: "approve" | "revise" | "escalate" }) &
+          { rationale: string; requiredChanges?: string[] }
       ): void => {
         const order = currentOrder(agent);
         expect(order.submissionMode).toBe("response");
@@ -219,7 +220,6 @@ describe("four-agent coordinator canary", () => {
 - \`src/product-codex.txt\`
 - \`src/product-cursor.txt\`
 - \`src/product-antigravity.txt\`
-- \`src/revision.txt\`
 
 ## Reuse and Scope
 Reuse the existing product-file submission helpers; no new modules or fixtures are required.
@@ -268,12 +268,68 @@ Implement the selected product files.
       for (const agent of activeAfterDrop) {
         respond(agent, {
           choice: "codex",
-          rationale: "The plans are mechanically complete."
+          rationale: "The plans are mechanically complete.",
+          requiredChanges: agent === "claude" ? ["Document the revision test."] : []
         });
       }
       await loop.runTick();
 
+      expectStep("R3.plan-revise");
+      const first = currentOrder("codex");
+      expect(first.requiredChangeIds).toEqual(["[ballot:claude#1]"]);
+      expect(first.inputs.map((input) => input.kind)).toEqual([
+        "selected-plan", ...activeAfterDrop.map(() => "plan-ballot"), ...activeAfterDrop.map(() => "review")
+      ]);
+      const dispositions = "\n## Review Dispositions\n" +
+        first.inputs.filter((input) => input.kind === "review").map((review) =>
+          `- ${review.commitSha} No objections.\n`).join("") +
+        "- [ballot:claude#1] Incorporated in Tests.\n";
+      const draft = plan.replace("Run the integration canary.", "Test the revision through the integration canary.");
+      const rejectedPin = submit("codex", draft + dispositions);
+      await loop.runTick();
+      expectStep("R3.plan-verify");
+      const verify = currentOrder("claude");
+      expect(verify.inputs[0]).toMatchObject({ kind: "plan-revision", commitSha: rejectedPin });
+      expect(verify.inputs.slice(1)).toEqual(first.inputs.slice(1));
+      respond("cursor", { disposition: "revise", rationale: "Scope is incomplete.",
+        requiredChanges: ["Include the revision output file."] });
+      await loop.runTick();
+      loop = new CoordinatorRunLoop(paths, dependencies);
+      for (const agent of ["claude", "codex"]) respond(agent, { disposition: "approve", rationale: "Looks good." });
+      await loop.runTick();
+
+      expectStep("R3.plan-revise");
+      const second = currentOrder("codex");
+      expect(second.inputs[0]).toMatchObject({ kind: "selected-plan", commitSha: rejectedPin });
+      expect(second.inputs.slice(1, first.inputs.length)).toEqual(first.inputs.slice(1));
+      expect(second.requiredChangeIds).toEqual(["[ballot:claude#1]", "[verification-1:cursor#1]"]);
+      const revisionActionText = readFileSync(agentRuntimePaths(paths, "codex").action, "utf8");
+      const file = JSON.parse(revisionActionText.match(/^Manifest: (".*")$/m)![1]) as string;
+      const files = JSON.parse(readFileSync(file, "utf8")).entries as (InternalOrder["inputs"][number] & { localPath: string })[];
+      expect(files.map(({ kind, agent, commitSha, path }) => ({ kind, agent, commitSha, path }))).toEqual(second.inputs);
+      for (const entry of files.filter((item) => item.kind.endsWith("ballot"))) {
+        const ballot = JSON.parse(readFileSync(entry.localPath, "utf8"));
+        const stored = readCursorsState(paths).acceptedResponses.find((vote) => vote.actionId === ballot.actionId);
+        expect(ballot.requiredChanges).toEqual(stored?.requiredChanges);
+        if (entry.kind === "plan-verify-ballot") expect(ballot.revisedPlan.commitSha).toBe(rejectedPin);
+      }
+      const approvedPin = submit("codex", draft.replace("## Exact File Map", "## Exact File Map\n- `src/revision.txt`") +
+        dispositions + "- [verification-1:cursor#1] Incorporated in the file map.\n");
+      await loop.runTick();
+      expectStep("R3.plan-verify");
+      for (const agent of activeAfterDrop) {
+        expect(currentOrder(agent).inputs[0]?.commitSha).toBe(approvedPin);
+        respond(agent, { disposition: "approve", rationale: "All requests are addressed." });
+      }
+      await loop.runTick();
       expectStep("R4.implement");
+      for (const agent of activeAfterDrop) {
+        const order = currentOrder(agent);
+        expect(order.inputs).toEqual([{ kind: "selected-plan", agent: "codex", commitSha: approvedPin, path: first.requiredPath }]);
+        expect(order.approvedPaths).toContain("src/revision.txt");
+      }
+      expect(readJournal(paths).some((event) => event.details.approvedPlanSha === approvedPin &&
+        event.details.approvedPlanRound === 2)).toBe(true);
       expect(currentOrder("codex").task).toContain("smallest change that fully solves it");
       {
         const afterBallot = readCursorsState(paths);
@@ -309,6 +365,7 @@ Implement the selected product files.
       await loop.runTick();
       expectStep("R4.amend-ballot");
       expect(currentOrder("claude").inputs.some((input) => input.commitSha === proposalSha)).toBe(true);
+      expect(currentOrder("cursor").inputs).toContainEqual(expect.objectContaining({ kind: "selected-plan", commitSha: approvedPin }));
       expect(readCursorsState(paths).accepted.find((entry) => entry.agent === "claude" && entry.stepId === "R4.implement")?.productPin).toBe(claudePin);
       expect(readFileSync(wip, "utf8")).toBe("unfinished product\n");
       respond("claude", { disposition: "approve", rationale: "Necessary test." });
@@ -393,6 +450,7 @@ Implement the selected product files.
       expect(existsSync(agentRuntimePaths(paths, "claude").action)).toBe(false);
       expect(existsSync(agentRuntimePaths(paths, "codex").action)).toBe(false);
       const revisionBefore = currentOrder("cursor");
+      expect(revisionBefore.approvedPaths).toContain("src/revision.txt");
       expect(revisionBefore.inputs.map(({ kind, agent }) => ({ kind, agent }))).toEqual([
         { kind: "implementation", agent: "cursor" },
         ...activeAfterDrop.map((agent) => ({ kind: "consensus-ballot", agent })),

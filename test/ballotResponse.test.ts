@@ -41,6 +41,23 @@ describe("ballotResponse", () => {
       expect(parseBallotResponse(JSON.stringify({ ...body, ...patch }), "R4.amend-ballot", actionId, []).ok).toBe(false);
     }
   });
+  it("reads a full set of changes and validates a plan verification request", () => {
+    const paths = fixture();
+    const path = agentResponsePath(paths, "codex", actionId);
+    const vote = { actionId, disposition: "revise" as const, rationale: "Missing coverage." };
+    const full = { ...vote, rationale: "表".repeat(1000), requiredChanges: Array(16).fill("表".repeat(1000)) };
+    writeAgentResponse(path, paths.issueRoot, full);
+    for (const escaped of [false, true]) {
+      if (escaped) writeFileSync(path, JSON.stringify(full).replaceAll("表", "\\u8868"));
+      const result = readAgentResponse(path, paths.issueRoot);
+      expect(result.status).toBe("read");
+      if (result.status === "read") {
+        expect(parseBallotResponse(result.bytes.toString(), "R3.plan-verify", actionId, []).ok).toBe(true);
+      }
+    }
+    expect(parseBallotResponse(JSON.stringify(vote), "R3.plan-verify", actionId, []).ok).toBe(false);
+  });
+
   it("parses strict plan and comparison responses", () => {
     const ok = parseBallotResponse(
       JSON.stringify({ actionId, choice: "claude", rationale: "Prefer the complete plan." }),
@@ -50,7 +67,7 @@ describe("ballotResponse", () => {
     );
     expect(ok).toEqual({
       ok: true,
-      value: { actionId, choice: "claude", rationale: "Prefer the complete plan." }
+      value: { actionId, choice: "claude", requiredChanges: [], rationale: "Prefer the complete plan." }
     });
     const ineligible = parseBallotResponse(
       JSON.stringify({ actionId, choice: "cursor", rationale: "nope" }),

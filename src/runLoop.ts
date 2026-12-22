@@ -77,6 +77,7 @@ import {
   suspendOwnerGuidance,
   cursorsStateSchema,
   emptyResourceObservation,
+  ownerPhaseTransition,
   readConfig,
   readCursorsState,
   readJournal,
@@ -324,24 +325,26 @@ const acceptedResponsesAt = (
 const publishedBallotBatch = (
   cursors: CursorsState,
   stepId: BallotStepId,
-  round: number | null
+  round: number | null,
+  includeFormerVoters = false
 ): BallotBatch | null => {
   const kind = ballotBatchKindForStep(stepId);
-  const closed = acceptedResponsesAt(cursors, stepId, true, round);
-  if (!hasCompleteActiveDenominator(cursors, closed)) return null;
+  const closed = acceptedResponsesAt(cursors, stepId, !includeFormerVoters, round);
+  if (!includeFormerVoters && !hasCompleteActiveDenominator(cursors, closed)) return null;
   return (
     cursors.ballotBatches.find((batch) => {
       if (
         batch.kind !== kind ||
         batch.round !== round ||
         batch.status !== "published" ||
-        batch.activeRoster.length !== cursors.activeRoster.length ||
-        !batch.activeRoster.every((agent, index) => agent === cursors.activeRoster[index])
+        batch.activeRoster.length !== closed.length ||
+        !cursors.activeRoster.every((agent, index) => includeFormerVoters
+          ? batch.activeRoster.includes(agent) : agent === batch.activeRoster[index])
       ) {
         return false;
       }
       if (batch.responses.length !== closed.length) return false;
-      return cursors.activeRoster.every((agent, index) => {
+      return batch.activeRoster.every((agent, index) => {
         const response = closed.find((candidate) => candidate.agent === agent);
         const entry = batch.responses[index];
         return (
@@ -356,10 +359,10 @@ const publishedBallotBatch = (
   );
 };
 
-const consensusBallotInputs = (batch: BallotBatch | null): BoundInput[] =>
+const ballotInputs = (batch: BallotBatch | null, kind = "consensus-ballot"): BoundInput[] =>
   batch === null ? [] : batch.responses.flatMap((response, index) => {
     const path = batch.paths[index];
-    return path === undefined ? [] : [{ agent: response.agent, commitSha: batch.commitSha, path, kind: "consensus-ballot" }];
+    return path === undefined ? [] : [{ agent: response.agent, commitSha: batch.commitSha, path, kind }];
   });
 
 const pendingOrFailedBallotBatch = (
@@ -609,6 +612,35 @@ export const derivedDecisionJournalDetails = (record: DerivedDecisionRecord): Re
       : { round: record.round, consensusPin: record.consensusPin, ...(record.objectors === undefined ? {} : { objectors: record.objectors }) })
 });
 
+// Only use the published batch matching the current responses. A retry may
+// have superseded an earlier publication for the same round.
+const planFeedbackInputs = (cursors: CursorsState, round: number): BoundInput[] => {
+  const inputs = [
+    ...ballotInputs(publishedBallotBatch(cursors, "R3.plan-ballot", null), "plan-ballot"),
+    ...acceptedAt(cursors, "R3.review").map((review) => inputFromSubmission(review, "review"))
+  ];
+  for (let prior = 1; prior < round; prior++) {
+    inputs.push(...ballotInputs(publishedBallotBatch(cursors, "R3.plan-verify", prior), "plan-verify-ballot"));
+  }
+  return inputs;
+};
+
+const planChangeIds = (cursors: CursorsState, round: number): string[] => {
+  const ids: string[] = [];
+  for (let prior = 0; prior < round; prior++) {
+    const step = prior === 0 ? "R3.plan-ballot" : "R3.plan-verify";
+    const batch = publishedBallotBatch(cursors, step, prior || null);
+    if (batch === null) continue;
+    const responses = acceptedResponsesAt(cursors, step, true, batch.round);
+    const source = prior === 0 ? "ballot" : `verification-${prior}`;
+    for (const { agent } of batch.responses) {
+      const response = responses.find((vote) => vote.agent === agent);
+      response?.requiredChanges?.forEach((_, index) => ids.push(`[${source}:${agent}#${index + 1}]`));
+    }
+  }
+  return ids;
+};
+
 const deriveBoundInputsBase = (
   start: StartState,
   cursors: CursorsState,
@@ -630,19 +662,17 @@ const deriveBoundInputsBase = (
       ...acceptedAt(cursors, "R3.review").map((value) => inputFromSubmission(value, "review"))
     ];
   }
-  if (stepId === "R4.implement") {
-    const selectedAgents =
-      cursors.derived.planSelection?.selectedAgents.filter((agent) => cursors.activeRoster.includes(agent)) ?? [];
-    const planAgents =
-      selectedAgents.length > 0
-        ? selectedAgents
-        : cursors.activeRoster.length === 1
-          ? [...cursors.activeRoster]
-          : [];
-    return acceptedAt(cursors, "R2.plan")
-      .filter((submission) => planAgents.includes(submission.agent))
-      .map((value) => inputFromSubmission(value, "selected-plan"));
+  if (stepId === "R3.plan-revise" || stepId === "R3.plan-verify") {
+    const current = round ?? 1;
+    const verify = stepId === "R3.plan-verify";
+    const sourceRound = verify ? current : current - 1;
+    const plans = sourceRound === 0 ? acceptedAt(cursors, "R2.plan") :
+      acceptedAt(cursors, "R3.plan-revise", true, sourceRound);
+    const plan = plans.find((item) => item.agent === cursors.derived.planSelection?.selectedAgents[0]);
+    if (plan === undefined) return [];
+    return [inputFromSubmission(plan, verify ? "plan-revision" : "selected-plan"), ...planFeedbackInputs(cursors, current)];
   }
+  if (stepId === "R4.implement") return selectedPlanInputs(cursors);
   if (stepId === "R5.compare" || stepId === "R5.compare-ballot") {
     return acceptedAt(cursors, "R4.implement").map((value) => inputFromSubmission(value, "implementation", true));
   }
@@ -652,7 +682,7 @@ const deriveBoundInputsBase = (
       return [
         ...acceptedAt(cursors, "R6.revise", true, previousRound).map((value) =>
           inputFromSubmission(value, "prior-revision", true)),
-        ...consensusBallotInputs(publishedBallotBatch(cursors, "R6.ballot", previousRound))
+        ...ballotInputs(publishedBallotBatch(cursors, "R6.ballot", previousRound))
       ];
     }
     const derived = cursors.derived.implementationSelection;
@@ -661,7 +691,7 @@ const deriveBoundInputsBase = (
     );
     return selected === undefined ? [] : [
       inputFromSubmission(selected, "implementation", true),
-      ...consensusBallotInputs(publishedBallotBatch(cursors, "R5.compare-ballot", null)),
+      ...ballotInputs(publishedBallotBatch(cursors, "R5.compare-ballot", null)),
       ...acceptedAt(cursors, "R5.compare").map((value) => inputFromSubmission(value, "review"))
     ];
   }
@@ -675,7 +705,7 @@ const deriveBoundInputsBase = (
     const revision = acceptedAt(cursors, "R6.revise", false, round).find((submission) =>
       submission.productPin === conclusion.consensusPin && submission.agent === cursors.derived.implementationSelection?.reviser);
     if (revision === undefined) return [];
-    return [inputFromSubmission(revision, "revision", true), ...consensusBallotInputs(batch)];
+    return [inputFromSubmission(revision, "revision", true), ...ballotInputs(batch)];
   }
   if (stepId === "R7.finalize") {
     const consensus = cursors.derived.consensus;
@@ -725,8 +755,22 @@ const selectedPlanAgents = (cursors: CursorsState): string[] => {
   return selected.length > 0 ? selected : cursors.activeRoster.length === 1 ? [...cursors.activeRoster] : [];
 };
 
+// Existing solo and pre-upgrade issues may never have entered verification.
+// A retained revision, however, needs the exact published approvals, including
+// those of former voters if the approved author later became the only agent.
+const approvedPlanSubmissions = (cursors: CursorsState): AcceptedSubmission[] =>
+  selectedPlanAgents(cursors).flatMap((agent) => {
+    const revision = acceptedAt(cursors, "R3.plan-revise").filter((item) => item.agent === agent)
+      .sort((left, right) => (right.round ?? 0) - (left.round ?? 0))[0];
+    if (revision === undefined) return acceptedAt(cursors, "R2.plan").filter((plan) => plan.agent === agent);
+    const includeFormerVoters = cursors.activeRoster.length === 1;
+    const votes = acceptedResponsesAt(cursors, "R3.plan-verify", !includeFormerVoters, revision.round);
+    const batch = publishedBallotBatch(cursors, "R3.plan-verify", revision.round, includeFormerVoters);
+    return batch !== null && votes.every((vote) => vote.disposition === "approve") ? [revision] : [];
+  });
+
 export const selectedPlanInputs = (cursors: CursorsState): BoundInput[] =>
-  acceptedAt(cursors, "R2.plan").filter((plan) => selectedPlanAgents(cursors).includes(plan.agent))
+  approvedPlanSubmissions(cursors)
     .map((plan) => inputFromSubmission(plan, "selected-plan"));
 
 const approvedAmendments = (cursors: CursorsState): NonNullable<CursorsState["amendments"]> => {
@@ -753,11 +797,9 @@ const scopeInputsFor = (cursors: CursorsState, stepId: WorkflowStepId): BoundInp
 
 const approvedPathsForOrder = (cursors: CursorsState, stepId: WorkflowStepId): string[] => {
   if (stepId !== "R4.implement" && stepId !== "R6.revise") return [];
-  const selectedAgents = selectedPlanAgents(cursors);
   return [
     ...new Set(
-      acceptedAt(cursors, "R2.plan")
-        .filter((submission) => selectedAgents.includes(submission.agent))
+      approvedPlanSubmissions(cursors)
         .flatMap((submission) => submission.approvedPaths ?? []).concat(amendmentPaths(cursors))
     )
   ].sort();
@@ -774,8 +816,7 @@ export const resolveApprovedPaths = async (
 ): Promise<string[]> => {
   const frozen = approvedPathsForOrder(cursors, stepId);
   if (stepId !== "R4.implement" && stepId !== "R6.revise") return frozen;
-  const selectedAgents = selectedPlanAgents(cursors);
-  const plans = acceptedAt(cursors, "R2.plan").filter((submission) => selectedAgents.includes(submission.agent));
+  const plans = approvedPlanSubmissions(cursors);
   if (plans.length === 0) return frozen;
   const paths = new Set<string>();
   for (const plan of plans) {
@@ -877,7 +918,10 @@ export const buildOrder = (
       : stepId === "R5.compare-ballot"
         ? implementationChoices
         : [];
+  const requiredChangeIds = stepId === "R3.plan-revise" || stepId === "R3.plan-verify"
+    ? planChangeIds(cursors, round ?? 1) : undefined;
   const scaffold = renderArtifactScaffold({
+    requiredChangeIds,
     stepId,
     issue: start.issue,
     issueSessionId: start.issueSessionId,
@@ -924,6 +968,7 @@ export const buildOrder = (
     task: `${definition.task}${BRANCH_PREPARED_NOTE}${binding}${scaffold}${correction}${amendmentNotice}`,
     inputs,
     approvedPaths,
+    requiredChangeIds,
     requiredChecks: start.checks,
     scopeHash,
     scopeRequired: isWork && approvedAmendments(cursors).length > 0,
@@ -1772,11 +1817,7 @@ export class CoordinatorRunLoop {
     // Use durable boundaries, so restarting the runner does not restart a phase's clock.
     // Amendment ballots interrupt implementation/revision and have their own boundaries.
     const boundaries = readJournal(this.paths).flatMap((event) => {
-      const ownerEvent = event.type === "owner-answer" || event.type === "agent-dropped" ||
-        event.type === "amendment-decided";
-      const from = ownerEvent ? cursorsStateSchema.shape.issueCursor.safeParse(event.details.phaseFrom) : null;
-      const to = ownerEvent ? cursorsStateSchema.shape.issueCursor.safeParse(event.details.phaseTo) : null;
-      const transition = from?.success && to?.success ? { from: from.data, to: to.data } : null;
+      const transition = ownerPhaseTransition(event);
       return event.type === "started" || event.type === "gate-advanced" ||
         event.type === "amendment-requested" || event.type === "amendment-decided" || transition !== null
         ? [{ ...event, transition }] : [];
@@ -2258,13 +2299,10 @@ export class CoordinatorRunLoop {
           agent: decision.agent,
           actionId: cursor.actionId as string,
           submissionSha: decision.submissionSha,
-          details: { ok: true }
+          details: { ok: true, ...(accepted.stepId === "R3.plan-revise" ? { eventId: cursor.actionId } : {}) }
         },
         this.now()
       );
-      const runtime = agentRuntimePaths(this.paths, decision.agent);
-      clearCompletion(runtime.complete);
-      if (existsSync(runtime.action)) unlinkSync(runtime.action);
       const publication =
         accepted.stepId === "R7.finalize" && accepted.productPin !== undefined
           ? {
@@ -2308,6 +2346,7 @@ export class CoordinatorRunLoop {
           }
         },
         accepted: [...withoutPrior, accepted],
+        amendmentRetirements: [...(current.amendmentRetirements ?? []), { agent: decision.agent, actionId: cursor.actionId }],
         updatedAt: this.now()
       });
     });
@@ -2352,7 +2391,9 @@ export class CoordinatorRunLoop {
       issueCursor: { stepId: to, gateId: STEP_DEFINITIONS[to].gateId, round }, updatedAt: this.now() });
   }
 
-  private retireAmendmentActions(cursors: CursorsState): CursorsState {
+  // Reuse the durable amendment cleanup queue for accepted orders too. A
+  // restart must see either the submitted files or the persisted acceptance.
+  private retireActions(cursors: CursorsState): CursorsState {
     if ((cursors.amendmentRetirements ?? []).length === 0) return cursors;
     return this.mutate(cursors, (current) => {
       for (const retired of current.amendmentRetirements ?? []) {
@@ -2392,7 +2433,7 @@ export class CoordinatorRunLoop {
         } },
         pendingAmendment: { ...pending, requestedAt: event.at }, amendmentSequence: pending.sequence }), "R4.amend-ballot", pending.sequence);
     });
-    return this.retireAmendmentActions(next);
+    return this.retireActions(next);
   }
 
   private resolveAmendment(cursors: CursorsState, approved: boolean): CursorsState {
@@ -2415,7 +2456,7 @@ export class CoordinatorRunLoop {
       return this.amendmentTransition(cursorsStateSchema.parse({ ...current,
         pendingAmendment: null, amendments: [...(current.amendments ?? []), { ...record, decidedAt: event.at }] }), pending.resume.stepId, pending.resume.round);
     });
-    return this.retireAmendmentActions(next);
+    return this.retireActions(next);
   }
 
   private async reissue(
@@ -2512,8 +2553,7 @@ export class CoordinatorRunLoop {
         `Cannot accept response for ${decision.agent}: digest ${digest} does not match decision ${decision.responseSha256}.`
       );
     }
-    const archivePath = archiveAcceptedResponse(this.paths, decision.agent, cursor.actionId, read.bytes);
-    void archivePath;
+    archiveAcceptedResponse(this.paths, decision.agent, cursor.actionId, read.bytes);
     const accepted: AcceptedResponse = {
       stepId: cursor.stepId,
       agent: decision.agent,
@@ -2521,6 +2561,7 @@ export class CoordinatorRunLoop {
       round,
       responseSha256: decision.responseSha256,
       rationale: decision.rationale,
+      ...(decision.requiredChanges === undefined ? {} : { requiredChanges: [...decision.requiredChanges] }),
       path: canonicalPath,
       acceptedAt: this.now(),
       ...(decision.choice === undefined ? {} : { choice: decision.choice }),
@@ -2538,6 +2579,7 @@ export class CoordinatorRunLoop {
           actionId: cursor.actionId as string,
           details: {
             responseSha256: decision.responseSha256,
+            ...(accepted.stepId === "R3.plan-verify" ? { eventId: cursor.actionId } : {}),
             path: canonicalPath,
             ...(decision.choice === undefined ? {} : { choice: decision.choice }),
             ...(decision.disposition === undefined ? {} : { disposition: decision.disposition })
@@ -2545,10 +2587,6 @@ export class CoordinatorRunLoop {
         },
         this.now()
       );
-      const runtime = agentRuntimePaths(this.paths, decision.agent);
-      clearAgentResponse(responsePath);
-      clearCompletion(runtime.complete);
-      if (existsSync(runtime.action)) unlinkSync(runtime.action);
       return cursorsStateSchema.parse({
         ...current,
         agents: {
@@ -2566,6 +2604,7 @@ export class CoordinatorRunLoop {
           }
         },
         acceptedResponses: [...withoutPrior, accepted],
+        amendmentRetirements: [...(current.amendmentRetirements ?? []), { agent: decision.agent, actionId: cursor.actionId }],
         updatedAt: this.now()
       });
     });
@@ -2595,12 +2634,7 @@ export class CoordinatorRunLoop {
     cursors: CursorsState,
     decision: Extract<MachineDecision, { type: "publish-ballot-batch" }>
   ): Promise<CursorsState> {
-    if (
-      decision.stepId !== "R3.plan-ballot" &&
-      decision.stepId !== "R5.compare-ballot" &&
-      decision.stepId !== "R6.ballot" &&
-      decision.stepId !== "R4.amend-ballot"
-    ) {
+    if (!isBallotStep(decision.stepId)) {
       return cursors;
     }
     const kind = ballotBatchKindForStep(decision.stepId);
@@ -2624,6 +2658,7 @@ export class CoordinatorRunLoop {
         actionId: response.actionId,
         responseSha256: response.responseSha256,
         rationale: response.rationale,
+        requiredChanges: response.requiredChanges,
         ...(response.choice === undefined ? {} : { choice: response.choice }),
         ...(response.disposition === undefined ? {} : { disposition: response.disposition })
       }));
@@ -2852,9 +2887,20 @@ export class CoordinatorRunLoop {
         ? cursors.issueCursor
         : { stepId: decision.to, gateId: STEP_DEFINITIONS[decision.to].gateId, round: decision.round };
     return this.mutate(cursors, (current) => {
+      // A new roster can approve the same plan commit. Only a replay of
+      // the same published verification batch is the same transition.
+      const approval = decision.from === "R3.plan-verify" && decision.to === "R4.implement"
+        ? publishedBallotBatch(current, "R3.plan-verify", current.issueCursor.round) : null;
+      const approved = approval === null ? undefined : approvedPlanSubmissions(current)[0];
       appendJournal(
         this.paths,
-        { type: "gate-advanced", details: { from: decision.from, to: decision.to, round: decision.round } },
+        { type: "gate-advanced", details: {
+          from: decision.from, to: decision.to, round: decision.round,
+          ...(approved === undefined || approval === null ? {} : {
+            approvedPlanSha: approved.submissionSha, approvedPlanRound: approved.round,
+            eventId: `plan-approved:${approval.commitSha}`
+          })
+        } },
         this.now()
       );
       return cursorsStateSchema.parse({
@@ -3215,10 +3261,10 @@ export class CoordinatorRunLoop {
       "plan-selection",
       (current, now, supersedes) => computePlanSelectionDerived(current, now, supersedes),
       {
-      type: "advance-step",
-      from: "R3.plan-ballot",
-      to: "R4.implement",
-      round: null
+        type: "advance-step",
+        from: "R3.plan-ballot",
+        to: "R3.plan-revise",
+        round: 1
       }
     );
   }
@@ -3342,7 +3388,7 @@ export class CoordinatorRunLoop {
         this.logPhase(start, next, previous);
       }
     }
-    return next;
+    return this.retireActions(next);
   }
 
   private async waitForPoll(milliseconds: number, signal?: AbortSignal): Promise<void> {
@@ -3401,7 +3447,7 @@ export class CoordinatorRunLoop {
       // A pause can be released after run() skips initialization but before
       // this read. Keep that poll effect-free until initialization succeeds.
       if (options.observeOnly === true) return cursors;
-      cursors = this.retireAmendmentActions(cursors);
+      cursors = this.retireActions(cursors);
       const observations: EvidenceObservation[] = [];
 
       for (const dropped of cursors.droppedAgents) clearCompletion(agentRuntimePaths(this.paths, dropped).complete);
@@ -3525,6 +3571,7 @@ export class CoordinatorRunLoop {
           outstanding: [],
           responseSha256: digest,
           rationale: value.rationale,
+          ...("requiredChanges" in value ? { requiredChanges: value.requiredChanges } : {}),
           ...("choice" in value ? { choice: value.choice } : {}),
           ...("disposition" in value ? { disposition: value.disposition } : {})
         });
