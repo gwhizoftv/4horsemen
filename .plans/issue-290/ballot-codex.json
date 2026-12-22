@@ -1,0 +1,53 @@
+{
+  "actionId": "ed15fcbf-923c-40f1-bc18-e5c528243752",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "4c05e7f5e14bc6eae195eb2f6d7cb7f383076743d1860d86299a14527b4a586c",
+  "issue": 290,
+  "issueSessionId": "issue-290:046dca46963e7366b66bbdbf212332eca878c8ac",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c8048bb454e33304272551760023ce6ee66dc865",
+      "path": ".plans/issue-290/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7362c1ed4bff5a1686a835c53585a6d12f85681b",
+      "path": ".plans/issue-290/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6732f0db55d72bde36c3c47a3e15801e1a13a7f2",
+      "path": ".plans/issue-290/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The four-file Codex plan combines guarded cleanup by session ID, checks for lost recovery authority, a fully configured manual fallback and a direct test of unchanged Terminal input while reusing the existing controller and tmux fixtures.",
+  "requiredChanges": [
+    "In steps 2–3, treat any live client on the verified agent link as healthy on resume, regardless of title, terminal application, TTY or selected window. Use titles only to explain missing clients in diagnostics. Keep the returned TTY and initial-window requirements for new launches. Test that a renamed or manually attached client on control gets no warning, fallback or duplicate while a titled tab without a client is recovered.",
+    "Verify the exact primary before creating a link with -t =PRIMARY. Check the actual session group and exact link identity before counting, configuring or reusing a session, including in ensureSession. Include session_group in client inspection or correlate by verified session ID. Test that an unrelated same-name session stays untouched.",
+    "Make the response to a failed or timed-out initial client listing explicit. Report the inspection failure without selecting windows or opening tabs. Exercise a failed listing and a stalled probe to verify the wait is bounded and working clients remain undisturbed.",
+    "Explicitly disable the default Darwin Terminal opener under Vitest and keep the default title probe off the host UI. Allow explicitly injected test doubles so existing paused run-loop tests cannot accidentally open real tabs when title filtering is removed.",
+    "In the isolated tmux fixture, type the extracted do script input and Enter into a PTY before its delayed shell starts reading. Use the outer pane TTY to verify the inner client. Exercise real initial launch and reattachment for both issue and grouped manual sessions, reusing the fixture and retaining the byte-identical hook-growth assertion."
+  ],
+  "responseSha256": "44cdcf33f21b144e4eadc060163b31b56c0aa681752cd6932b1dd52b720214fb",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a3bc534f4d598fe7dc24118a52e9070f11a2834a",
+      "path": ".plans/issue-290/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "fdd5c6fdebb3626f07bbd1c1830cbda4b592e96c",
+      "path": ".plans/issue-290/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "5ca5a39a54f84ea86fecbfb0dda01cf2a504f3ea",
+      "path": ".plans/issue-290/review.md"
+    }
+  ]
+}

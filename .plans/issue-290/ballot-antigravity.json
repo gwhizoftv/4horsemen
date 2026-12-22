@@ -1,0 +1,51 @@
+{
+  "actionId": "acccc9c9-85c2-4787-b126-565ce90fc659",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "4c05e7f5e14bc6eae195eb2f6d7cb7f383076743d1860d86299a14527b4a586c",
+  "issue": 290,
+  "issueSessionId": "issue-290:046dca46963e7366b66bbdbf212332eca878c8ac",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c8048bb454e33304272551760023ce6ee66dc865",
+      "path": ".plans/issue-290/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7362c1ed4bff5a1686a835c53585a6d12f85681b",
+      "path": ".plans/issue-290/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6732f0db55d72bde36c3c47a3e15801e1a13a7f2",
+      "path": ".plans/issue-290/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's four-file plan has the strongest production mechanics—including session-ID-guarded atomic cleanup, exact `=LINK:=AGENT` targeting, bounded client probes, `assertCurrent` fencing, fully configured manual fallbacks, and a switch-free hook-growth test—and needs only client-backed resume preservation, explicit Vitest opener guarding, and slow-shell PTY plus manual real-tmux test coverage.",
+  "requiredChanges": [
+    "Determine surviving healthy clients on resume (`onlyMissing`) from `tmux list-clients` on the exact linked session name and verified primary `#{session_group}` (include `#{session_group}` in `list-clients -F`) without requiring an exact Terminal.app `custom title` + TTY join, so healthy clients opened via the manual fallback, another terminal app, or a tab whose title changed are preserved instead of reported as conflicts; reserve strict returned-TTY and initial-window verification for newly opened tabs, and keep Terminal tab/title probing for `agentPlacementDiagnostics` only (suppressing per-agent warnings once that agent has a healthy live client, even if an old broken titled tab remains).",
+    "Use exact primary targeting (`-t =PRIMARY`) in `new-session -d -P -F '#{session_id}'` after verifying exact primary existence with `has-session -t =PRIMARY`, and explicitly default `ownerTerminalOpener`, `ownerTerminalCloser`, and `titleProbe` to `null` when `process.env.VITEST !== undefined` so tests omitting an opener (such as `safetyFixture` in `test/runLoop.test.ts`) cannot invoke live `osascript` on macOS.",
+    "In the isolated real-tmux suite in `test/tmux.test.ts`, reproduce the fresh-shell PTY truncation boundary by starting outer PTYs with a delayed-startup shell (e.g. `sleep ...; exec /bin/sh`), typing the extracted `do script` command via `send-keys -l` + `Enter` before shell startup completes, and include a real-tmux manual-session (`manual`) launch and reattachment verification alongside the issue-session suite."
+  ],
+  "responseSha256": "d33479d8e6b71c6d84dcf12500b31cddbb0f98fa2e10bae0c88c1a7b695f6b34",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a3bc534f4d598fe7dc24118a52e9070f11a2834a",
+      "path": ".plans/issue-290/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "fdd5c6fdebb3626f07bbd1c1830cbda4b592e96c",
+      "path": ".plans/issue-290/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "5ca5a39a54f84ea86fecbfb0dda01cf2a504f3ea",
+      "path": ".plans/issue-290/review.md"
+    }
+  ]
+}
