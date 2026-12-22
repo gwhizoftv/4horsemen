@@ -518,6 +518,18 @@ const quotaFixture = (results: CodexQuotaResult[], during?: () => void, validate
   return { ...f, reads };
 };
 
+// The two existing links are idle until the fixture's opener supplies a TTY.
+const ownerListing = (command: string, attached: string[]) => {
+  if (command === "list-sessions") {
+    const links = ["claude", "codex"].map((id, i) => `coord-1-${id}\t$${i + 1}\tcoord-1\t${Number(attached.includes(id))}`);
+    return { exitCode: 0, stdout: ["coord-1\t$0\tcoord-1\t0", ...links].join("\n"), stderr: "" };
+  }
+  if (command === "list-clients") {
+    const rows = attached.map((id) => `coord-1-${id}\t$${id === "claude" ? 1 : 2}\tcoord-1\t/dev/${id}\t${id}`);
+    return { exitCode: 0, stdout: rows.join("\n"), stderr: "" };
+  }
+};
+
 describe("runner waiting and initialization", () => {
   it.each(["missing", "dead", "live"])("restores %s terminals during a hold without resuming workflow", async (pane) => {
     const { paths } = fixture();
@@ -542,11 +554,13 @@ describe("runner waiting and initialization", () => {
     const opened: string[] = [];
     const tmux = new TmuxController(async (args) => {
       calls.push([...args]);
-      if (args[0] === "has-session") return { exitCode: pane === "missing" ? 1 : 0, stdout: "", stderr: "" };
-      if (args[0] === "list-windows") return { exitCode: 0, stdout: pane === "missing" ? "" : "claude\ncodex\n", stderr: "" };
+      const listing = ownerListing(args[0], opened);
+      if (listing) return listing;
+      if (args[0] === "has-session") return { exitCode: pane === "missing" && calls.length === 1 ? 1 : 0, stdout: "", stderr: "" };
+      if (args[0] === "list-windows") return { exitCode: 0, stdout: pane === "missing" && calls.filter(([cmd]) => cmd === "new-window").length < 2 ? "" : "claude\ncodex\n", stderr: "" };
       if (args[0] === "display-message") return { exitCode: 0, stdout: `${pane === "dead" ? 1 : 0}\tclaude\t0\t0\n`, stderr: "" };
       return { exitCode: 0, stdout: "", stderr: "" };
-    }, null, async (launches) => { opened.push(...launches.map((launch) => launch.agentId)); }, null, async () => undefined, null, () => []);
+    }, null, async ({ agentId }) => { opened.push(agentId); return `/dev/${agentId}`; }, null, async () => undefined, null, () => []);
     const controller = new AbortController();
     const loop = new CoordinatorRunLoop(paths, { tmux, log: () => undefined, sleep: async () => { controller.abort(); } });
     const initialize = vi.spyOn(loop, "initializeEffects");
@@ -579,11 +593,35 @@ describe("runner waiting and initialization", () => {
     }
   });
 
+  it("stops before opening a tab and cleans up the new link if authority changes during creation", async () => {
+    const { paths } = fixture();
+    const calls: string[][] = [];
+    const open = vi.fn(async () => "/dev/tty");
+    const tmux = new TmuxController(async (args) => {
+      calls.push([...args]);
+      let stdout = "";
+      if (args[0] === "list-windows") stdout = "claude\ncodex\n";
+      if (args[0] === "display-message") stdout = "0\tclaude\t0\t0\n";
+      if (args[0] === "list-sessions") stdout = "coord-1\t$0\t\t0\n";
+      if (args[0] === "new-session") {
+        stdout = "$7\n";
+        mutateCursorsState(paths, (state) => ({ ...state, abandoned: true }));
+      }
+      return { exitCode: 0, stdout, stderr: "" };
+    }, null, open);
+    await expect(new CoordinatorRunLoop(paths, { tmux }).restoreTerminals()).rejects.toThrow("Issue finished");
+    expect(open).not.toHaveBeenCalled();
+    expect(calls.filter(([cmd]) => cmd === "new-session")).toHaveLength(1);
+    expect(calls.at(-1)).toEqual(expect.arrayContaining(["if-shell", "$7:", "#{==:#{session_attached},0}", "kill-session -t '$7'"]));
+  });
+
   it.each(["unsupported", "failed", "already-open"])("keeps restoring during routine state changes and reports %s owner terminals", async (status) => {
     const { paths } = fixture();
     const before = readCursorsState(paths).stateRevision;
     const tmux = new TmuxController(async (args) => {
       mutateCursorsState(paths, (state) => state);
+      const listing = ownerListing(args[0], status === "already-open" ? ["claude", "codex"] : []);
+      if (listing) return listing;
       if (args[0] === "list-windows") return { exitCode: 0, stdout: "claude\ncodex\n", stderr: "" };
       if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tclaude\t0\t0\n", stderr: "" };
       return { exitCode: 0, stdout: "", stderr: "" };
@@ -595,9 +633,9 @@ describe("runner waiting and initialization", () => {
     expect(readCursorsState(paths).stateRevision).toBeGreaterThan(before);
     if (status === "already-open") expect(messages.join("\n")).toContain("already open");
     else {
-      expect(messages.join("\n")).toContain(status === "failed" ? "Terminal refused" : "unavailable on this platform");
+      expect(messages.join("\n")).toContain(status === "failed" ? "claude: Terminal refused" : "unavailable on this platform");
       for (const launch of tmux.agentAttachLaunches(1, readStartState(paths).agents)) {
-        expect(messages.join("\n")).toContain(launch.command);
+        expect(messages.join("\n")).toContain(`tmux new-session -A -s coord-1-${launch.agentId}`);
       }
     }
   });
@@ -2493,14 +2531,17 @@ describe("effectful run loop", () => {
     const messages: string[] = [];
     const tmux = new TmuxController(
       async (args) => {
+        const listing = ownerListing(args[0], launched);
+        if (listing) return listing;
         if (args[0] === "has-session") return { exitCode: 0, stdout: "", stderr: "" };
         if (args[0] === "list-windows") return { exitCode: 0, stdout: "claude\ncodex\n", stderr: "" };
         if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tclaude\t0\n", stderr: "" };
         return { exitCode: 0, stdout: "", stderr: "" };
       },
       null,
-      async (launches) => {
-        launched.push(...launches.map((launch) => launch.agentId));
+      async ({ agentId }) => {
+        launched.push(agentId);
+        return `/dev/${agentId}`;
       },
       null,
       async () => undefined,
