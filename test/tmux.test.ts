@@ -71,10 +71,10 @@ const fakeOwnerServer = (primary: string, windows: readonly string[]) => {
       }).join("");
       case "list-windows": return windows.join("\n");
       case "new-session": return `${link(command[command.indexOf("-s") + 1]!).id}\n`;
-      case "display-message": return target === undefined ? "" : `${attached(target)}:${target.window}\n`;
+      case "display-message": return target === undefined ? "" : `${target.id}:${attached(target)}:${target.window}\n`;
       case "if-shell":
         if (target === undefined) return "";
-        if (attached(target) > 0) return command[4] === "#{session_attached}" ? "attached\n" : "";
+        if (attached(target) > 0) return command[5]!.startsWith("set-option") ? "attached\n" : "";
         if (command[5]!.startsWith("select-window")) target.window = command[5]!.split(":=")[1]!;
         if (command[6]?.includes("kill-session")) sessions.splice(sessions.indexOf(target), 1);
         return "";
@@ -509,7 +509,7 @@ describe("tmux boundary", () => {
       const client = `coord-7-${id}`;
       const command = agentClientManualCommand("coord-7", id);
       expect(command).toContain(`tmux 'new-session' '-A' '-s' '${client}' '-t' '=coord-7' ';' 'select-window' '-t' '=${client}:=${id}' ';' 'set-option' 'destroy-unattached' 'on'`);
-      expect(command).toContain(`'set-option' '-t' '${client}' 'history-limit' '50000' ';' 'set-option' '-t' '${client}' 'mouse' 'on'`);
+      expect(command).toContain(`'set-option' '-t' '=${client}:' 'history-limit' '50000' ';' 'set-option' '-t' '=${client}:' 'mouse' 'on'`);
       expect(command).toContain(`'set-option' '-w' '-t' '=${client}:=${id}' '@coord-copy-to-clipboard' '1'`);
       expect(command.includes("'pane-scrollbars' 'on'")).toBe(id === "claude" || id === "cursor");
       expect(command.includes("@coord-wheel-table")).toBe(id === "antigravity");
@@ -531,7 +531,7 @@ describe("tmux boundary", () => {
       expect(launch.command).toBe(`tmux attach-session -t '=${link}'`);
       const flat = server.calls.flatMap(commandsIn);
       expect(flat).toContainEqual(["set-option", "-t", `=${link}:`, "destroy-unattached", "off"]);
-      expect(flat).toContainEqual(["set-option", "-t", link, "mouse", "on"]);
+      expect(flat).toContainEqual(["set-option", "-t", `=${link}:`, "mouse", "on"]);
       expect(flat.filter((cmd) => cmd[0] === "set-hook" && cmd[2] === `=${link}:`)).toHaveLength(4);
       expect(flat.some((cmd) => cmd[3] === `=${link}:=antigravity`)).toBe(launch.agentId === "antigravity");
       expect(flat).not.toContainEqual(["set-option", "-t", server.find(link)!.id, "destroy-unattached", "on"]);
@@ -659,7 +659,7 @@ describe("tmux boundary", () => {
       server.state.intercept = (args) => args[0] === "set-option" && args[2] === server.find(link)?.id ? Promise.reject(new Error("connection lost")) : undefined;
     }, keeps: true, offers: false }],
     ["selection fails after creation", "cannot select claude", { arrange: (server) => {
-      server.state.intercept = (args) => args[5]?.startsWith("select-window -t =coord-1-claude:") ? { exitCode: 1, stdout: "", stderr: "gone" } : undefined;
+      server.state.intercept = (args) => args[5]?.startsWith("select-window -t $1:=claude") ? { exitCode: 1, stdout: "", stderr: "gone" } : undefined;
     } }],
     ["creation fails after returning an ID", "cannot create", { arrange: (server) => {
       server.state.intercept = (args) => args[0] === "new-session" && args.includes(link)
@@ -799,7 +799,7 @@ describe("tmux boundary", () => {
     }, null, null, null).startSession(4, [agent]);
     expect(fresh).toContainEqual(["set-environment", "-r", "-t", "coord-4", "COORD_MANUAL"]);
     expect(fresh.findIndex((args) => args.includes("history-limit"))).toBeLessThan(fresh.findIndex((args) => args[0] === "new-window"));
-    expect(fresh.flatMap(commandsIn)).toContainEqual(["set-option", "-t", "coord-4", "history-limit", "50000"]);
+    expect(fresh.flatMap(commandsIn)).toContainEqual(["set-option", "-t", "=coord-4:", "history-limit", "50000"]);
     calls.length = 0;
     await controller.ensureSession(3, [agent]);
     // Exit details are read before the dead pane is held on the placeholder, then relaunched.
@@ -812,10 +812,10 @@ describe("tmux boundary", () => {
     expect(calls.some((args) => args[0] === "new-window" || args[0] === "respawn-pane")).toBe(false);
     expect(calls.flat().some((arg) => arg.includes("coord-3-codex"))).toBe(false);
     expect(calls.flatMap(commandsIn)).toEqual(expect.arrayContaining([
-      ["set-option", "-t", "coord-3", "history-limit", "50000"],
-      ["set-option", "-t", "coord-3", "mouse", "on"],
-      ["set-option", "-t", "coord-3-claude", "history-limit", "50000"],
-      ["set-option", "-t", "coord-3-claude", "mouse", "on"],
+      ["set-option", "-t", "=coord-3:", "history-limit", "50000"],
+      ["set-option", "-t", "=coord-3:", "mouse", "on"],
+      ["set-option", "-t", "=coord-3-claude:", "history-limit", "50000"],
+      ["set-option", "-t", "=coord-3-claude:", "mouse", "on"],
       ["set-option", "-w", "-t", "=coord-3:=claude", "@coord-copy-to-clipboard", "1"],
       ["set-option", "-w", "-q", "-t", "=coord-3:=claude", "pane-scrollbars", "on"]
     ]));
@@ -866,8 +866,8 @@ describe("tmux boundary", () => {
       ["set-option", "-w", "-t", `=coord-3:=${id}`, "@coord-copy-to-clipboard", "1"]));
     expect(flattened.indexOf(markers.at(-1)!)).toBeLessThan(flattened.findIndex(([cmd]) => cmd === "set-hook"));
     for (const session of ["coord-3", ...clipboardAgents.map((id) => `coord-3-${id}`)]) {
-      expect(flattened).toContainEqual(["set-option", "-t", session, "history-limit", "50000"]);
-      expect(flattened).toContainEqual(["set-option", "-t", session, "mouse", "on"]);
+      expect(flattened).toContainEqual(["set-option", "-t", `=${session}:`, "history-limit", "50000"]);
+      expect(flattened).toContainEqual(["set-option", "-t", `=${session}:`, "mouse", "on"]);
       const hooks = flattened.filter((cmd) => cmd[0] === "set-hook" && cmd[2] === `=${session}:`);
       expect(hooks.map((cmd) => cmd[3].split("[")[0]))
         .toEqual(["session-window-changed", "after-select-window", "after-copy-mode", "after-send-keys"]);
@@ -961,7 +961,7 @@ describe("tmux boundary", () => {
     const controller = new TmuxController(runner, null, null, null, noopSleep, "abc12def00");
     const agent = { id: "claude", root: clone, launcher: "start-claude.sh", delivery: "both" as const };
     await controller.ensureSession("manual", [agent]);
-    expect(calls.flatMap(commandsIn)).toContainEqual(["set-option", "-t", "coord-manual-abc12def00", "history-limit", "50000"]);
+    expect(calls.flatMap(commandsIn)).toContainEqual(["set-option", "-t", "=coord-manual-abc12def00:", "history-limit", "50000"]);
     expect(calls).toContainEqual([
       "set-environment",
       "-r",
@@ -2128,11 +2128,28 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       await terminal(["kill-session", "-t", `=${tab}`]);
       await expect.poll(() => lines("list-sessions", "-F", "#{session_name}")).toEqual(["coord-9"]);
 
+      // For a missing ID tmux falls back to another session, so keep an unrelated live view open.
+      const sibling = await tabs.paste("tmux new-session -s sibling -n shell");
+      await expect.poll(async () => (await clients()).join()).toContain(" sibling shell");
+      const refused = { status: "failed", commands: [command] };
       // Cleanup acts on the link it created, not on the replacement.
-      expect(await controller.openOwnerAgentClients(9, agents.slice(0, 1)))
-        .toEqual({ status: "failed", error: "claude: Terminal refused", commands: [command] });
-      expect(await lines("list-sessions", "-F", "#{session_name}")).toEqual(["coord-9", link]);
-      // That replacement is idle and in the group, so it can be reused.
+      expect(await controller.openOwnerAgentClients(9, agents.slice(0, 1))).toEqual({ ...refused, error: "claude: Terminal refused" });
+      expect(await lines("list-sessions", "-F", "#{session_name}")).toEqual(["coord-9", link, "sibling"]);
+      // That replacement is idle. If it goes away before selection, it was not attached.
+      const opener = vi.fn(async () => "/dev/ttys1");
+      const vanishing = new TmuxController(async (args, ...rest) => {
+        if (args[5]?.startsWith("select-window")) await runner(["kill-session", "-t", `=${link}`]);
+        return runner(args, ...rest);
+      }, null, opener, null, pause);
+      expect(await vanishing.openOwnerAgentClients(9, agents.slice(0, 1)))
+        .toEqual({ ...refused, error: `claude: tmux session ${link} disappeared while it was being prepared` });
+      expect(opener).not.toHaveBeenCalled();
+      expect(await lines("show-options", "-t", "=sibling:")).toEqual([""]);
+      await terminal(["kill-session", "-t", `=${sibling}`]);
+      await runner(["kill-session", "-t", "=sibling"]);
+
+      // An idle link in the group can be reused.
+      await runner(["new-session", "-d", "-s", link, "-t", "=coord-9"]);
       await terminal(["kill-session", "-t", `=${await attaches()}`]);
       await expect.poll(() => lines("list-sessions", "-F", "#{session_name}")).toEqual(["coord-9"]);
 

@@ -568,8 +568,8 @@ export const scopedCopyCommand = (clipboardCommand: string): string =>
   `if [ "\${${COORD_COPY_TO_CLIPBOARD_ENV}:-}" = 1 ]; then ${clipboardCommand}; else cat >/dev/null; fi`;
 
 const sessionScrollOptions = (session: string): string[][] => [
-  ["set-option", "-t", session, "history-limit", "50000"],
-  ["set-option", "-t", session, "mouse", "on"]
+  ["set-option", "-t", `=${session}:`, "history-limit", "50000"],
+  ["set-option", "-t", `=${session}:`, "mouse", "on"]
 ];
 
 // Terminal.app normally sends arrows to Antigravity's alternate screen.
@@ -954,6 +954,13 @@ const parseSessions = (stdout: string): TmuxSession[] => outputRows(stdout, /^([
 const parseClients = (stdout: string): TmuxClient[] => outputRows(stdout, /^([^:]*):([^:]+):(\$\d+):([^:]*):(.*)$/)
   .map(([tty = "", session = "", id = "", group = "", window = ""]) => ({ tty, session, id, group, window }));
 
+/**
+ * True only for this exact session. For an ID that is gone, tmux evaluates the
+ * format against some other session, such as one with a client attached.
+ */
+const sessionIs = (id: string, attached: boolean): string =>
+  `#{&&:#{==:#{session_id},${id}},#{${attached ? "!=" : "=="}:#{session_attached},0}}`;
+
 const joinCommands = (commands: readonly string[][]): string[] =>
   commands.flatMap((args, index) => index === 0 ? args : [";", ...args]);
 
@@ -1169,12 +1176,13 @@ export class TmuxController {
     Object.assign(view, { id: existing.id, group: existing.group });
     // Check occupancy and select in one step, so an owner who just attached keeps their window.
     const selected = await this.boundedResult([
-      "if-shell", "-F", "-t", view.id, "#{==:#{session_attached},0}", `select-window -t ${agentWindowTarget(link, agentId)}`,
-      ";", "display-message", "-p", "-t", view.id, "#{session_attached}:#{window_name}"
+      "if-shell", "-F", "-t", view.id, sessionIs(view.id, false), `select-window -t ${view.id}:=${window}`,
+      ";", "display-message", "-p", "-t", view.id, "#{session_id}:#{session_attached}:#{window_name}"
     ], deadline);
     assertAuthority();
     if (selected.exitCode !== 0) throw new Error(`cannot select ${window} in ${link}: ${selected.stderr}`);
-    const [attached, ...current] = selected.stdout.trim().split(":");
+    const [shown, attached, ...current] = selected.stdout.trim().split(":");
+    if (shown !== view.id) throw new Error(`tmux session ${link} disappeared while it was being prepared`);
     if (attached !== "0") {
       if (view.created) await this.expireWithClient(view.id, deadline);
       view.state = "attached";
@@ -1250,9 +1258,9 @@ export class TmuxController {
       const { id } = view;
       try {
         const kept = await this.runBounded([
-          "if-shell", "-F", "-t", id, "#{session_attached}",
+          "if-shell", "-F", "-t", id, sessionIs(id, true),
           `set-option -t ${id} destroy-unattached on ; display-message -p attached`,
-          ...(view.created ? [`if-shell -F -t ${id} '#{==:#{session_id},${id}}' 'kill-session -t ${id}'`] : [])
+          ...(view.created ? [`if-shell -F -t ${id} '${sessionIs(id, false)}' 'kill-session -t ${id}'`] : [])
         ], deadline);
         if (kept.trim() !== "") view.offerCommand = false;
       } catch (error) {

@@ -535,7 +535,7 @@ const ownerViews = (live: readonly string[] = []) => {
         return `$${ids.indexOf(id) + 1}\n`;
       }
       if (args[0] === "list-windows") return "claude\ncodex\n";
-      if (args[0] === "if-shell" && args[5]?.startsWith("select-window")) return `0:${id}\n`;
+      if (args[0] === "if-shell" && args[5]?.startsWith("select-window")) return `${args[3]}:0:${args[5].split(":=")[1]}\n`;
       if (args[0] === "list-sessions") {
         return ["coord-1:$0:coord-1:0", ...[...links].map(([name, tty]) => `${row(name)}:${tty === "" ? 0 : 1}`)].join("\n");
       }
@@ -650,8 +650,8 @@ describe("runner waiting and initialization", () => {
     await expect(new CoordinatorRunLoop(paths, { tmux, log: () => undefined }).restoreTerminals()).rejects.toThrow("Issue finished");
     expect(opened).toEqual([]);
     // Only the link this attempt created is removed, and only while unused.
-    expect(calls.at(-1)).toEqual(["if-shell", "-F", "-t", "$1", "#{session_attached}",
-      "set-option -t $1 destroy-unattached on ; display-message -p attached", "if-shell -F -t $1 '#{==:#{session_id},$1}' 'kill-session -t $1'"]);
+    expect(calls.at(-1)).toEqual(["if-shell", "-F", "-t", "$1", "#{&&:#{==:#{session_id},$1},#{!=:#{session_attached},0}}",
+      "set-option -t $1 destroy-unattached on ; display-message -p attached", "if-shell -F -t $1 '#{&&:#{==:#{session_id},$1},#{==:#{session_attached},0}}' 'kill-session -t $1'"]);
   });
 
   it("freezes advice before the first recipient and keeps it across partial preparation, restart and reissue", async () => {
