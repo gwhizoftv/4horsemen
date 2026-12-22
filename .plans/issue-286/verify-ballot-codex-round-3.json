@@ -1,0 +1,19 @@
+{
+  "actionId": "d7e03b96-68bd-4ad8-a0f1-25c43838becd",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "b4a225a943ae83857b2914e75f2c12956d11f533c7f0ec62ff551af46e6a4e8a",
+  "issue": 286,
+  "issueSessionId": "issue-286:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "The plan keeps the issue scoped to one design document, addresses all review findings and 30 change requests, and now specifies how existing clones back up changed launchers, adopt verified sidecars and shims, enforce ownership on later writes, and test upgrade, repeat installation and uninstall.",
+  "requiredChanges": [],
+  "responseSha256": "13eef133b8ccea03dba168b6ffa5eed02c0145d5bb011af09262ce507d4f248a",
+  "revisedPlan": {
+    "agent": "antigravity",
+    "commitSha": "4344c2a22d1e977922bcdc115febcd976d1d32bc",
+    "path": ".plans/issue-286/plan.md"
+  },
+  "round": 3
+}

@@ -1,0 +1,19 @@
+{
+  "actionId": "9f4f4924-a3f5-408b-87a9-bb862a048f53",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "b4a225a943ae83857b2914e75f2c12956d11f533c7f0ec62ff551af46e6a4e8a",
+  "issue": 286,
+  "issueSessionId": "issue-286:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "The round-3 plan revision incorporates [verification-2:claude#1] with a clean first-upgrade ownership adoption rule and private backup for pre-286 clones, fixes Codex's line-citation notes, preserves all prior 29 dispositions, and keeps issue 286 strictly scoped to docs/issue-286-agent-files-plan.md.",
+  "requiredChanges": [],
+  "responseSha256": "e9afeea9743c1049188d14298746e83aaf04e34a7072a86941ce69cab885f42c",
+  "revisedPlan": {
+    "agent": "antigravity",
+    "commitSha": "4344c2a22d1e977922bcdc115febcd976d1d32bc",
+    "path": ".plans/issue-286/plan.md"
+  },
+  "round": 3
+}
