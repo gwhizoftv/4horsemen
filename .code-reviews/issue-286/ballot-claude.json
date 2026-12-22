@@ -1,0 +1,35 @@
+{
+  "actionId": "4d1e8707-be08-4137-be30-c2a097a24ba4",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "77c2bc8c22e2d90e61679d08c48419b3d3b1e109",
+      "path": ".signals/issue-286/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8880f12e48791fe33b922d4eda1a5ebed021170d",
+      "path": ".signals/issue-286/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "8398510147bec7df22d85820f251c951990d272d",
+      "path": ".signals/issue-286/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "a3c09c83007b7b25d816ff30e28b5258810bb02f12b09bce93e7d55b70ca036b",
+  "issue": 286,
+  "issueSessionId": "issue-286:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "All three documents share one design and stay in scope, but only codex handles an AGENTS.md without a final newline, limits first-upgrade adoption to proven old installs, updates ownership records after coord's own refreshes, and keeps foreign files from blocking verification records; its remaining gaps are small wording and coverage fixes.",
+  "requiredChanges": [
+    "In section C (lines 85-86) replace the literal issue number in `coord next --issue 286`, `coord status --issue 286` and `coord resume --issue 286 --hold HOLD_ID` with `<n>`. These are general recovery steps, and an owner copying them for another issue would look at the wrong one. Do the same for the sample reduced-mode warning at line 74, or say that coord fills in the current issue number.",
+    "State that this repository's own tracked AGENTS.md still contains the skip-worktree protocol text, and that the owner should trim it separately after the upgrade, from a checkout without the hidden bit. Otherwise agents here would keep loading rules that no longer apply.",
+    "Make the document easier for the owner to use: add a short list near the top of the decisions needed before coding (accept reduced mode as the default for tracked hook files; which older protocol versions migration must recognize; whether the optional Claude isolation is wanted), and split the longest paragraphs in sections B to D into short lists. Do not change the design or drop any requirement, exception or test.",
+    "In section 7, make the check that every configured agent CLI can read action.md and protocol.md under its existing permissions an explicit live check before Phase 1 ships, since the protocol will no longer load automatically."
+  ],
+  "responseSha256": "a7541338cd1ec1bf9f3e1dd3dc372758bfe09054c1069a6a1d025239eed11dec"
+}

@@ -1,0 +1,30 @@
+{
+  "actionId": "1ff18cfc-ca8d-42d5-b886-b66457a5d91c",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "77c2bc8c22e2d90e61679d08c48419b3d3b1e109",
+      "path": ".signals/issue-286/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8880f12e48791fe33b922d4eda1a5ebed021170d",
+      "path": ".signals/issue-286/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "8398510147bec7df22d85820f251c951990d272d",
+      "path": ".signals/issue-286/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "a3c09c83007b7b25d816ff30e28b5258810bb02f12b09bce93e7d55b70ca036b",
+  "issue": 286,
+  "issueSessionId": "issue-286:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "The Codex design most clearly protects staged edits and owner-created JSON containers, distinguishes first-time adoption from lost ownership records, and requires bounded verification processing that still reaches valid records.",
+  "requiredChanges": [],
+  "responseSha256": "dc3a954984ecd917dd766adb171d996744bf5af361cf1003ddfab34b6aee3d96"
+}
