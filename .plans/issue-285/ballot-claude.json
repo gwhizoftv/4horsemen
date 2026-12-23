@@ -1,0 +1,46 @@
+{
+  "actionId": "32b4135b-5686-4a29-bc1e-3e83d9ea48b8",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "f733bf42d1c9dba8a01a3dc0cfbd29d9ee9beee9e2fc7e486aef4b2139f27a6b",
+  "issue": 285,
+  "issueSessionId": "issue-285:0acaf4a073a8eafe11841aa82aded0486a7f522b",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "8657d3418c05452ebf27a3d7dac0cadcf209f5d4",
+      "path": ".plans/issue-285/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c6c977c518e72ecc5d9f8b498bfc71db90761179",
+      "path": ".plans/issue-285/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Claude plan is the smaller complete fix: it uses Homebrew only and offers Node whenever no compatible version is found, whereas the Codex plan makes no offer when an older Node is on PATH and adds an apt/sudo route that cannot supply Node or pnpm; the review findings against the Claude plan are all fixable with the listed changes.",
+  "requiredChanges": [
+    "After an approved brew install, recheck every requested command, including tmux and gh, on PATH; stop with an error naming any that are still missing. Test with a fake brew that exits 0 but leaves tmux absent.",
+    "When tmux or gh is still missing at the end, replace the final 'ready; next run: coord onboard' line with the outstanding tools and their install command. Assert this in the no-consent test.",
+    "Offer required tools (git, pnpm) and optional-to-build tools (tmux, gh) in separate prompts, so declining tmux/gh cannot block installing pnpm.",
+    "Check for Bash with the required tools. If it is missing, stop with manual recovery instructions on hosts where Homebrew is unavailable.",
+    "Remove COORD_BOOTSTRAP_TTY from the shipped script and fix the terminal path to /dev/tty. In tests, run a copy of the script with that literal replaced, and assert that the replacement happened. Keep all tests isolated from a developer's real terminal.",
+    "Each installation must have its own answer to its own displayed command. Cover accepting the first offer and declining a later one.",
+    "Treat a missing or non-executable scripts/lib/node-runtime.sh as a checkout error, without offering Node. Offer Node only when the selector ran and found no compatible runtime, including when an older Node is on PATH, and never when COORD_NODE is set.",
+    "Limit the extracted file map to exactly scripts/bootstrap.sh, test/bootstrap.test.ts, README.md and docs/setup-workspace.md: move the dependency audit and all other reference-only paths under Reuse and Scope or remove their backticks, then verify the result of extractApprovedPaths."
+  ],
+  "responseSha256": "a6d87134c9a4530e8be84af95fc4e4d2ad62965d5378f73bb7f6d4deca757002",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "4c1f75d1a86447bc4e7b7f12ee71f01dfa4a8fb2",
+      "path": ".plans/issue-285/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1d04d2e8a9a3cad2ff918eea67c574c898a83805",
+      "path": ".plans/issue-285/review.md"
+    }
+  ]
+}

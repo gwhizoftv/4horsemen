@@ -1,0 +1,41 @@
+{
+  "actionId": "a1b15f79-65e1-42dc-93b5-00ff437a137a",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "f733bf42d1c9dba8a01a3dc0cfbd29d9ee9beee9e2fc7e486aef4b2139f27a6b",
+  "issue": 285,
+  "issueSessionId": "issue-285:0acaf4a073a8eafe11841aa82aded0486a7f522b",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "8657d3418c05452ebf27a3d7dac0cadcf209f5d4",
+      "path": ".plans/issue-285/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c6c977c518e72ecc5d9f8b498bfc71db90761179",
+      "path": ".plans/issue-285/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Codex plan already separates build and runtime consent, verifies requested executables, reports incomplete setup and confines edits to four files, while the proposed revisions simplify installation and cover older product runtimes.",
+  "requiredChanges": [
+    "Offer Homebrew Node when automatic discovery finds no compatible runtime, including with Node 24 on PATH. Explain the potential effect on the existing Node installation before asking, preserve explicit COORD_NODE and selector execution errors, and re-resolve after consent. Cover the old PATH Node case.",
+    "Limit automatic installation to an existing Homebrew. Remove the partial apt-get and sudo path, its documentation and test. On other hosts name missing dependencies and manual recovery, preserving the separate build and runtime outcomes.",
+    "Keep the isolated terminal substitution in the fixture and assert that it took effect. Use focused consent, refusal or no-terminal, and failed post-install verification cases, including acceptance of build tools followed by refusal of runtime tools."
+  ],
+  "responseSha256": "f066a81c6455b68e6eebb528c80c14062c2b6b9c7fdb2b8b2b3920ba73532e5d",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "4c1f75d1a86447bc4e7b7f12ee71f01dfa4a8fb2",
+      "path": ".plans/issue-285/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1d04d2e8a9a3cad2ff918eea67c574c898a83805",
+      "path": ".plans/issue-285/review.md"
+    }
+  ]
+}
