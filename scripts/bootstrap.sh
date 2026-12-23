@@ -46,6 +46,10 @@ Defaults:
 Public install: curl -fsSL <public-raw-bootstrap-url> | sh
 Inspect-first alternative: clone with Git, then pass --source <local-path>.
 For private forks, authenticate Git before cloning; bootstrap itself needs no gh.
+Bootstrap offers to install missing Git, Bash and pnpm 12, then gh and tmux,
+then Node >=26 if needed after checkout. Each brew install needs a yes from
+the terminal. Without Homebrew or a terminal, install missing tools manually.
+You can skip gh and tmux and still build coord.
 Dependencies still require registry access unless already cached locally.
 EOF
       exit 0
@@ -54,9 +58,59 @@ EOF
   esac
 done
 
-command -v git >/dev/null 2>&1 || die "Git is required; install git and rerun this command"
-if ! command -v pnpm >/dev/null 2>&1; then
-  die "Node 26 and pnpm 12 are required; install them, then rerun this command"
+missing_tools() {
+  missing=
+  for tool do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      missing="${missing:+$missing }$tool"
+    fi
+  done
+  printf '%s' "$missing"
+}
+
+# A skipped offer returns 1. A failed installation always stops bootstrap.
+offer_install() {
+  purpose=$1
+  shift
+  printf 'coord bootstrap: missing %s (%s)\n' "$*" "$purpose" >&2
+  if ! command -v brew >/dev/null 2>&1; then
+    printf 'Homebrew unavailable. Install %s with your package manager and rerun bootstrap.\n' "$*" >&2
+    return 1
+  fi
+  if [ "$1" = node ]; then
+    printf '%s\n' "Homebrew may upgrade or link Node and change which Node your product uses." >&2
+  fi
+
+  # Under curl | sh, stdin still contains the rest of this script.
+  printf 'Run "brew install %s" now? [y/N] ' "$*" >&2
+  answer=
+  if ! IFS= read -r answer 2>/dev/null </dev/tty; then
+    printf '\nNo terminal answer. ' >&2
+    answer=
+  fi
+  case "$answer" in
+    [yY]|[yY][eE][sS]) ;;
+    *)
+      printf 'Skipped. Run "brew install %s" manually and rerun bootstrap.\n' "$*" >&2
+      return 1
+      ;;
+  esac
+
+  brew install "$@" </dev/tty || die "brew install $* failed. Resolve the error and rerun bootstrap."
+  hash -r
+  unresolved=$(missing_tools "$@")
+  [ -z "$unresolved" ] || die "still missing $unresolved after installation. Check Homebrew links and PATH, then rerun bootstrap."
+}
+
+# Split only the fixed command names returned by missing_tools.
+required=$(missing_tools git bash pnpm)
+if [ -n "$required" ]; then
+  offer_install "building and running coord requires Git, Bash and pnpm 12" $required || exit 1
+fi
+runtime=$(missing_tools gh tmux)
+if [ -n "$runtime" ]; then
+  offer_install "gh for GitHub operations, tmux for agent sessions" $runtime ||
+    printf '%s\n' "coord bootstrap: continuing with the driver build." >&2
 fi
 
 case "$root" in
@@ -95,10 +149,40 @@ if [ "$created" = true ]; then
 EOF
 fi
 
+selector=$root/scripts/lib/node-runtime.sh
+[ -f "$selector" ] && [ -x "$selector" ] || die "checkout is missing an executable $selector"
+coord_node_bin=$(
+  # Send the path straight to the outer capture on fd 3. Only stderr goes
+  # into the diagnostic, even if the selector succeeds with a warning.
+  exec 3>&1
+  status=0
+  diagnostic=$("$selector" --resolve 2>&1 >&3) || status=$?
+  [ -z "$diagnostic" ] || printf '%s\n' "$diagnostic" >&2
+  [ "$status" -ne 0 ] || exit 0
+
+  # Only automatic discovery exhausting both PATH and nvm warrants an offer.
+  [ "${COORD_NODE+x}" != x ] && [ "$status" -eq 1 ] || exit "$status"
+  case "$diagnostic" in
+    (*"no compatible installed Node found."*) ;;
+    (*) exit "$status" ;;
+  esac
+  offer_install "coord requires Node >= 26" node >&2 || exit 1
+  "$selector" --resolve
+)
+
 printf '%s\n' "coord bootstrap: installing dependencies in $root"
-coord_node_bin=$("$root/scripts/lib/node-runtime.sh" --resolve)
-(cd "$root" && PATH="$(dirname "$coord_node_bin"):$PATH" pnpm install --frozen-lockfile)
-(cd "$root" && PATH="$(dirname "$coord_node_bin"):$PATH" pnpm build)
+(
+  cd "$root"
+  export PATH="$(dirname "$coord_node_bin"):$PATH"
+  # A pnpm shim may read stdin. Keep the terminal for interactive builds,
+  # but never let it consume the remaining script under curl | sh.
+  if [ ! -t 0 ]; then exec </dev/null; fi
+  pnpm_version=$(pnpm --version </dev/null) || die "cannot run pnpm. Check for a broken shim and install pnpm 12."
+  printf '%s\n' "$pnpm_version" | grep -Eq '^12\.[0-9]+\.[0-9]+$' ||
+    die "pnpm 12 is required (found $pnpm_version). Install pnpm 12 and rerun bootstrap."
+  pnpm install --frozen-lockfile
+  pnpm build
+)
 [ -f "$root/dist/main.js" ] || die "build completed without dist/main.js; inspect the pnpm output above"
 
 if [ "$install_path" = true ]; then
@@ -121,4 +205,9 @@ if [ "$install_path" = true ]; then
   printf '%s\n' "coord bootstrap: installed $launcher"
 fi
 
-printf '%s\n' "coord bootstrap: ready; next run: coord onboard /path/to/product"
+runtime=$(missing_tools gh tmux)
+if [ -n "$runtime" ]; then
+  printf 'coord bootstrap: built coord. Still missing %s (gh for GitHub operations, tmux for agent sessions). Install with your package manager or Homebrew: brew install %s\n' "$runtime" "$runtime" >&2
+else
+  printf '%s\n' "coord bootstrap: ready; next run: coord onboard /path/to/product"
+fi

@@ -67,13 +67,14 @@ security sandbox. Peer agreement and passing checks still need your judgment.
 
 ## Requirements
 
-- **Node 26, pnpm 12, and Git** to install and run the driver.
+- **Git, Bash, Node 26 or newer, and pnpm 12** to install and run the driver.
 - **GitHub CLI (`gh`)**, authenticated for your product's issue and PR operations.
-- **tmux** and the coding-agent harnesses you select, installed and authenticated.
+- **tmux** for agent sessions.
+- **Your chosen coding-agent harnesses**, installed and authenticated.
 - **Your product's tools**, such as Go, Cargo, pytest, or the Flutter SDK, with its dependencies prepared.
 
-The driver uses Node/pnpm regardless of your product's language. Public
-bootstrap needs no GitHub CLI authentication; product operations do.
+The driver uses Node and pnpm regardless of your product's language. Public
+bootstrap works without GitHub authentication.
 See the [toolchain upgrade guide](docs/setup-workspace.md#toolchain-versions-and-upgrades)
 for the selected patch versions, installation steps, and deferred major updates.
 
@@ -88,8 +89,14 @@ you have work to delegate. Your product must have a GitHub `origin` remote.
 curl -fsSL https://raw.githubusercontent.com/gwhizoftv/4horsemen/main/scripts/bootstrap.sh | sh
 ```
 
-This installs under `~/.local/share/coordination` and links `~/.local/bin/coord`;
-add `~/.local/bin` to your PATH if prompted. To inspect the script first or
+If Homebrew is on PATH, bootstrap offers to install missing tools. It asks
+separately for Git, Bash and pnpm as a group, for `gh` and tmux, and for Node
+if needed. Review each command and type `y` to run it. Without Homebrew or a
+terminal, install missing tools manually. You can build without `gh` and tmux
+and add them before onboarding. Install your agent and product tools yourself.
+
+Bootstrap installs under `~/.local/share/coordination` and links `~/.local/bin/coord`.
+Add `~/.local/bin` to your PATH if prompted. To inspect the script first or
 install from a private fork, see [bootstrap options](docs/setup-workspace.md#bootstrap-once).
 
 ### 2. Onboard your repository

@@ -6,8 +6,10 @@ import {
   mkdirSync,
   readlinkSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,6 +28,8 @@ type BootstrapFixture = {
   origin: string;
   home: string;
   fakeBin: string;
+  script: string;
+  brewLog: string;
   pnpmLog: string;
   env: NodeJS.ProcessEnv;
 };
@@ -41,6 +45,17 @@ const fixture = (): BootstrapFixture => {
   mkdirSync(source);
   mkdirSync(home);
   mkdirSync(fakeBin);
+  mkdirSync(join(home, "bin"));
+  // No run, even a negative case, may read the developer's terminal or use host brew.
+  const script = join(root, "bootstrap.sh");
+  const original = readFileSync(join(repoRoot, "scripts/bootstrap.sh"), "utf8");
+  const isolated = original.replaceAll("/dev/tty", '"$HOME/terminal"');
+  expect(isolated).not.toBe(original);
+  expect(isolated).not.toContain("/dev/tty");
+  writeFileSync(script, isolated);
+  for (const name of ["git", "dirname", "readlink", "grep"]) symlinkSync(`/usr/bin/${name}`, join(fakeBin, name));
+  for (const name of ["sh", "bash", "cat", "ln", "mkdir"]) symlinkSync(`/bin/${name}`, join(fakeBin, name));
+  for (const name of ["tmux", "gh"]) writeFileSync(join(fakeBin, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   execFileSync("git", ["init", "-q", "--bare", origin]);
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: source });
   git(source, "config", "user.name", "Bootstrap fixture");
@@ -62,6 +77,9 @@ const fixture = (): BootstrapFixture => {
   writeFileSync(
     join(fakeBin, "pnpm"),
     "#!/bin/sh\n" +
+      "cat >/dev/null\n" +
+      'if [ -n "${EXPECT_NODE:-}" ]; then [ "$(node --version)" = "$EXPECT_NODE" ] || exit 42; fi\n' +
+      'if [ "${1:-}" = --version ]; then echo "${BOOTSTRAP_PNPM_VERSION:-12.15.0}"; exit 0; fi\n' +
       "printf '%s\\n' \"$*\" >>\"$BOOTSTRAP_PNPM_LOG\"\n" +
       "if [ \"${1:-}\" = build ]; then mkdir -p dist; printf 'built\\n' >dist/main.js; fi\n"
   );
@@ -72,42 +90,144 @@ const fixture = (): BootstrapFixture => {
     origin,
     home,
     fakeBin,
+    script,
+    brewLog: join(home, "brew.log"),
     pnpmLog,
     env: {
-      ...process.env,
       HOME: home,
-      COORD_NODE: undefined,
       NVM_DIR: join(home, ".nvm"),
-      PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+      PATH: `${fakeBin}:${join(home, "bin")}`,
       BOOTSTRAP_PNPM_LOG: pnpmLog
     }
   };
 };
 
 const bootstrap = (input: BootstrapFixture, args: readonly string[], env: NodeJS.ProcessEnv = input.env) =>
-  spawnSync("/bin/sh", [join(repoRoot, "scripts", "bootstrap.sh"), ...args], {
+  spawnSync("/bin/sh", [input.script, ...args], {
     encoding: "utf8",
+    timeout: 10_000,
+    input: "yes\n",
     env
   });
 
+const fakeBrew = (input: BootstrapFixture, effect: string, answer = "yes") => {
+  writeFileSync(join(input.home, "terminal"), answer + "\n");
+  writeFileSync(join(input.fakeBin, "brew"), `#!/bin/sh
+set -eu
+echo "$*" >>"$HOME/brew.log"
+cat >/dev/null
+${effect}
+`, { mode: 0o755 });
+};
+
 describe("coord bootstrap", () => {
-  it("selects its own Node for installation and build and rejects an unsupported override before pnpm", () => {
+  it("builds from a pipe when pnpm is accepted but the separate gh and tmux offer is declined", () => {
     const input = fixture();
-    writeFileSync(join(input.fakeBin, "node"), "#!/bin/sh\necho v16.18.0\n");
+    renameSync(join(input.fakeBin, "pnpm"), join(input.home, "pnpm"));
+    for (const name of ["gh", "tmux"]) unlinkSync(join(input.fakeBin, name));
+    fakeBrew(input, 'ln -s "$HOME/pnpm" "$HOME/bin/pnpm"\necho n >"$HOME/terminal"', "YeS");
+    const root = join(input.root, "install");
+    const result = spawnSync("/bin/sh", ["-s", "--", "--root", root, "--source", input.origin], {
+      input: readFileSync(input.script), encoding: "utf8", env: input.env, timeout: 10_000
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toMatch(/Run "brew install pnpm"[\s\S]*Run "brew install gh tmux"/);
+    expect(readFileSync(input.brewLog, "utf8")).toBe("install pnpm\n");
+    expect(existsSync(join(root, "dist/main.js"))).toBe(true);
+    expect(readlinkSync(join(input.home, ".local/bin/coord"))).toBe(join(root, "coord"));
+    expect(result.stdout + result.stderr).not.toContain("ready; next run");
+    expect(result.stderr.trim().split("\n").at(-1)).toMatch(/missing gh tmux.*brew install gh tmux/);
+  });
+
+  it.each(["declined", "no terminal", "no brew"])("stops before cloning without a required tool (%s)", (reason) => {
+    const input = fixture();
+    const tool = reason === "no brew" ? "bash" : "pnpm";
+    unlinkSync(join(input.fakeBin, tool));
+    if (reason !== "no brew") fakeBrew(input, "exit 42", "n");
+    if (reason === "no terminal") unlinkSync(join(input.home, "terminal"));
+    const root = join(input.root, "install");
+    const result = bootstrap(input, ["--root", root, "--source", input.origin]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`missing ${tool}`);
+    expect(result.stderr).toContain("rerun bootstrap");
+    expect(existsSync(input.brewLog)).toBe(false);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it.each([0, 2])("stops if tmux remains missing after an approved install (brew exit %i)", (code) => {
+    const input = fixture();
+    unlinkSync(join(input.fakeBin, "tmux"));
+    fakeBrew(input, `exit ${code}`);
+    const root = join(input.root, "install");
+    const result = bootstrap(input, ["--root", root, "--source", input.origin]);
+    expect(result.status).toBe(1);
+    expect(readFileSync(input.brewLog, "utf8")).toBe("install tmux\n");
+    expect(result.stderr).toContain(code === 0 ? "still missing tmux" : "brew install tmux failed");
+    expect(existsSync(root)).toBe(false);
+    expect(result.stdout).not.toContain("ready; next run");
+  });
+
+  it("offers Node for an old PATH runtime and resolves the new Node even later on PATH", () => {
+    const input = fixture();
+    writeFileSync(join(input.fakeBin, "node"), "#!/bin/sh\necho v24.0.0\n");
+    writeFileSync(join(input.home, "node"), "#!/bin/sh\necho v26.1.0\n", { mode: 0o755 });
+    fakeBrew(input, 'ln -s "$HOME/node" "$HOME/bin/node"', "y");
+    const result = bootstrap(input, ["--source", input.origin], { ...input.env, EXPECT_NODE: "v26.1.0" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toMatch(/upgrade or link Node[\s\S]*Run "brew install node"/);
+    expect(readFileSync(input.brewLog, "utf8")).toBe("install node\n");
+    expect(readFileSync(input.pnpmLog, "utf8")).toContain("build");
+  });
+
+  it.each(["missing", "not executable"])("reports a checkout error without offering Node if the selector is %s", (state) => {
+    const input = fixture();
+    const selector = "scripts/lib/node-runtime.sh";
+    if (state === "missing") git(input.source, "rm", "-q", selector);
+    else git(input.source, "update-index", "--chmod=-x", selector);
+    git(input.source, "commit", "-qm", "break selector");
+    git(input.source, "push", "-q", "origin", "main");
+    fakeBrew(input, "exit 42");
+    const result = bootstrap(input, ["--source", input.origin]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/checkout.*node-runtime\.sh/);
+    expect(existsSync(input.brewLog)).toBe(false);
+  });
+
+  it("stops before frozen install for the wrong effective pnpm major", () => {
+    const input = fixture();
+    const result = bootstrap(input, ["--source", input.origin], { ...input.env, BOOTSTRAP_PNPM_VERSION: "11.0.0" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("pnpm 12 is required");
+    expect(existsSync(input.pnpmLog)).toBe(false);
+  });
+
+  it("keeps selector diagnostics out of the Node path for overrides and nvm discovery", () => {
+    const input = fixture();
+    const selector = join(input.source, "scripts/lib/node-runtime.sh");
+    writeFileSync(selector, readFileSync(selector, "utf8").replace("#!/bin/sh", "#!/bin/sh\necho 'selector warning' >&2"));
+    git(input.source, "commit", "-qam", "emit selector diagnostic");
+    git(input.source, "push", "-q", "origin", "main");
+    writeFileSync(join(input.fakeBin, "node"), "#!/bin/sh\necho v24.0.0\n");
     const node = join(input.home, ".nvm/versions/node/v26.10.0/bin/node");
     mkdirSync(join(node, ".."), { recursive: true });
     writeFileSync(node, "#!/bin/sh\necho v26.10.0\n", { mode: 0o755 });
-    const pnpm = join(input.fakeBin, "pnpm");
-    writeFileSync(pnpm, readFileSync(pnpm, "utf8").replace("printf '%s\\n'", "[ \"$(node --version)\" = v26.10.0 ] || exit 42\nprintf '%s\\n'"));
+    fakeBrew(input, "exit 42");
+    input.env.EXPECT_NODE = "v26.10.0";
     const installRoot = join(input.root, "runtime-install");
-    const result = bootstrap(input, ["--root", installRoot, "--source", input.origin, "--no-path"], { ...input.env, COORD_NODE: node });
+    const args = ["--root", installRoot, "--source", input.origin, "--no-path"];
+    // The first run can find this Node only through the explicit override.
+    const result = bootstrap(input, args, { ...input.env, COORD_NODE: node, NVM_DIR: join(input.home, "absent") });
     expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("selector warning");
     expect(readFileSync(input.pnpmLog, "utf8").trim().split("\n")).toEqual(["install --frozen-lockfile", "build"]);
+    const discovered = bootstrap(input, args);
+    expect(discovered.status, discovered.stderr).toBe(0);
     const before = readFileSync(input.pnpmLog, "utf8");
-    const rejected = bootstrap(input, ["--root", installRoot, "--source", input.origin, "--no-path"], { ...input.env, COORD_NODE: join(input.fakeBin, "node") });
+    const rejected = bootstrap(input, args, { ...input.env, COORD_NODE: join(input.fakeBin, "node") });
     expect(rejected.status).toBe(1);
     expect(rejected.stderr).toContain("Node >= 26");
     expect(readFileSync(input.pnpmLog, "utf8")).toBe(before);
+    expect(existsSync(input.brewLog)).toBe(false);
   });
 
   it("honors --root over the environment, builds, owns its clone, and manages the PATH link", () => {
@@ -130,8 +250,11 @@ describe("coord bootstrap", () => {
     );
     expect(readlinkSync(join(input.home, ".local", "bin", "coord"))).toBe(join(installRoot, "coord"));
 
+    fakeBrew(input, "exit 42");
     const rerun = bootstrap(input, ["--root", installRoot, "--source", input.origin]);
     expect(rerun.status, rerun.stderr).toBe(0);
+    expect(rerun.stderr).not.toContain("brew install");
+    expect(existsSync(input.brewLog)).toBe(false);
     expect(git(installRoot, "status", "--porcelain")).toBe("");
   });
 
@@ -161,7 +284,7 @@ describe("coord bootstrap", () => {
     expect(readFileSync(join(installRoot, "dirty.txt"), "utf8")).toBe("keep me\n");
   });
 
-  it("does not claim a pre-existing checkout and refuses foreign launchers and missing tools", () => {
+  it("does not claim a pre-existing checkout and refuses foreign launchers", () => {
     const input = fixture();
     const developerRoot = join(input.root, "developer-install");
     execFileSync("git", ["clone", "-q", "--branch", "main", input.origin, developerRoot]);
@@ -175,12 +298,5 @@ describe("coord bootstrap", () => {
     expect(foreign.status).not.toBe(0);
     expect(foreign.stderr).toContain("already exists and is not the managed link");
     expect(readlinkSync(launcher)).toBe("/foreign/coord");
-
-    const missing = bootstrap(input, ["--root", join(input.root, "missing-tools"), "--source", input.origin], {
-      ...input.env,
-      PATH: "/usr/bin:/bin"
-    });
-    expect(missing.status).not.toBe(0);
-    expect(missing.stderr).toContain("Node 26 and pnpm 12 are required");
   });
 });

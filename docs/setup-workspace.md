@@ -44,20 +44,51 @@ them alone. "No hooks for humans" means none *from coordination*.
 
 ## Bootstrap once
 
-With Node 26, pnpm 12 and Git installed, bootstrap from the public URL without
-GitHub CLI authentication to Four Horsemen:
+Run the public installer from a shell with curl. You can do this before
+signing in to GitHub.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gwhizoftv/4horsemen/main/scripts/bootstrap.sh | sh
 ```
 
-Or clone and inspect the script before executing it:
+If you already have Git, you can inspect the script first.
 
 ```sh
 git clone https://github.com/gwhizoftv/4horsemen.git 4horsemen-src
 # Review 4horsemen-src/scripts/bootstrap.sh first.
 sh 4horsemen-src/scripts/bootstrap.sh --source "$PWD/4horsemen-src"
 ```
+
+### Installing missing tools
+
+Bootstrap checks the same six tools for every product language. If Homebrew
+is on PATH, it shows the exact command for each group with missing tools.
+Each command requires a separate `y` or `yes` at the terminal. Press Enter to
+skip. Prompts and Homebrew read from `/dev/tty`, leaving the piped script intact.
+
+| When | Tools | If you skip the offer |
+| --- | --- | --- |
+| Before cloning or updating | Git, Bash and pnpm 12 | Install missing tools manually and rerun bootstrap. |
+| Separate prompt before checkout | GitHub CLI (`gh`) and tmux | The build can finish. The final message lists what you still need for GitHub operations and agent sessions. |
+| After checkout, if automatic discovery finds no compatible Node | Node 26 or newer | Install Node separately and rerun. Bootstrap can reuse the clean checkout. |
+
+With no Homebrew or no controlling terminal, bootstrap skips package installation
+and gives manual instructions. Use your system package manager to install the
+missing tools. If an approved command fails or a requested executable is still
+missing, bootstrap stops. Check the Homebrew output, links and PATH before
+rerunning. A broken pnpm shim or an effective version outside major 12 also
+stops the build. See [toolchain versions and upgrades](#toolchain-versions-and-upgrades).
+
+**An older Node on PATH can still trigger an offer.** Homebrew may upgrade or
+link Node and change which version your product uses. To keep that version,
+decline and install a separate Node 26 or newer, then set `COORD_NODE` as
+described below. An explicit override or a missing or broken Node selector
+prevents a Node offer. After installing Node, bootstrap runs discovery again.
+
+Bootstrap leaves GitHub sign-in, agent installation and authentication, and
+product-specific tools and dependencies to you.
+
+### Checkout and runtime selection
 
 The POSIX shell bootstrap clones or updates a complete install at
 `${COORD_INSTALL_ROOT:-$HOME/.local/share/coordination}` (override with
