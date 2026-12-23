@@ -1,0 +1,19 @@
+{
+  "actionId": "80c456be-aa83-4e20-b4e1-47fdf3a8cad4",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "83b60d9c8c7424bfec79bc7d1f1f426f8337ba6f782a2ea50d4c49db70348c1c",
+  "issue": 295,
+  "issueSessionId": "issue-295:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "The revised plan incorporates all 24 required changes and review findings across design, tests, and dispositions, and extractApprovedPaths matches its exact 41-file list with no omissions or import cycles.",
+  "requiredChanges": [],
+  "responseSha256": "e4bd687b924462b567229deb228c255f3b7b0355c9e88ad84915992ea2e079c5",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "7959ed46028947edfa24bcc99deb709c48561ebe",
+    "path": ".plans/issue-295/plan.md"
+  },
+  "round": 1
+}

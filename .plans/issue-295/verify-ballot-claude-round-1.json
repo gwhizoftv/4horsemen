@@ -1,0 +1,19 @@
+{
+  "actionId": "c173a243-97e5-4e66-a864-7ba513f0f7fb",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "83b60d9c8c7424bfec79bc7d1f1f426f8337ba6f782a2ea50d4c49db70348c1c",
+  "issue": 295,
+  "issueSessionId": "issue-295:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "The revision resolves all 24 required changes and the review findings in its design, tests and exact 41-file map, and its one partial rejection is sound because buildOrder always supplies the prefix and a second capitalization fallback could mislabel agents such as OpenCode.",
+  "requiredChanges": [],
+  "responseSha256": "ab89ee19cb571be31027d4e93393bbe0bccb568c290f285ef343be6417317a24",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "7959ed46028947edfa24bcc99deb709c48561ebe",
+    "path": ".plans/issue-295/plan.md"
+  },
+  "round": 1
+}

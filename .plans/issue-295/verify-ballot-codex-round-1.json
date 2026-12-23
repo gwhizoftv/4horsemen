@@ -1,0 +1,19 @@
+{
+  "actionId": "eb146bae-1cb5-4875-94bc-61995d2db58f",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "83b60d9c8c7424bfec79bc7d1f1f426f8337ba6f782a2ea50d4c49db70348c1c",
+  "issue": 295,
+  "issueSessionId": "issue-295:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "The 41-file scope and focused tests address all 24 requests and the review findings, and requiring the prefix from buildOrder preserves exact agent labels without a second fallback or an import cycle.",
+  "requiredChanges": [],
+  "responseSha256": "5ea2bfc5fd73a526e98d1a2e2680a80bda2a1d7bf537d13c9af8fe0502804f2b",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "7959ed46028947edfa24bcc99deb709c48561ebe",
+    "path": ".plans/issue-295/plan.md"
+  },
+  "round": 1
+}
