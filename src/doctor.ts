@@ -230,7 +230,7 @@ const checkClone = (input: {
     );
   }
 
-  let skipTee = false;
+  let tee: ReturnType<typeof inspectClaudeStatusLine> | undefined;
   if (stamp !== undefined) {
     const drift = inspectCloneHooks({
       clone,
@@ -315,14 +315,22 @@ const checkClone = (input: {
     if (!isExecutable(shim)) findings.push(finding("gitShim", shim,
       "Coordinator Git shim is missing or not executable; the native guard also needs it for policy checks.",
       "Re-run coord install. Runtime coverage must be measured in the actual agent tool; see coord status."));
-    const lifecycle = inspectAgentLifecycleHooks({
-      clone,
-      agent: input.agent.id,
-      cliEntry: stamp.cliEntry
-    });
+    let lifecycle: ReturnType<typeof inspectAgentLifecycleHooks>;
+    try {
+      lifecycle = inspectAgentLifecycleHooks({ clone, agent: input.agent.id, cliEntry: stamp.cliEntry });
+      if (input.agent.id === "claude" && lifecycle.kind !== "tracked") {
+        tee = inspectClaudeStatusLine({
+          clone, home: input.home, cliEntry: stamp.cliEntry, launcher: join(clone, input.agent.launcher)
+        });
+      }
+    } catch (error) {
+      findings.push(finding("cloneMissing", clone,
+        `Cannot inspect tracked files for '${input.agent.id}': ${error instanceof Error ? error.message : String(error)}`,
+        "Repair the clone's Git metadata and rerun coord doctor."));
+      return findings;
+    }
     if (lifecycle.kind === "tracked") {
       input.warnings.push(trackedHookWarning(input.agent.id, lifecycle.path));
-      skipTee = true;
     } else if (
       lifecycle.kind === "unsupported" &&
       (input.agent.delivery === "nudge" || input.agent.delivery === "both") &&
@@ -358,10 +366,7 @@ const checkClone = (input: {
   }
 
   // Resource telemetry is read-only here: no probe, no mutation, no owner command or account id printed.
-  if (input.agent.id === "claude" && stamp !== undefined && !skipTee) {
-    const tee = inspectClaudeStatusLine({
-      clone, home: input.home, cliEntry: stamp.cliEntry, launcher: join(clone, input.agent.launcher)
-    });
+  if (tee) {
     if (tee.kind === "tracked") {
       input.warnings.push(trackedHookWarning(input.agent.id, tee.path, true));
     } else if (tee.kind === "missing") {

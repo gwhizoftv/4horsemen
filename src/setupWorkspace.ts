@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { proposeToolchainPolicy } from "./projectChecks.js";
@@ -614,20 +614,28 @@ export const writeGitWrapper = (input: {
   });
 };
 
-export const removeGitWrapper = (clone: string, options: EffectOptions): void => {
+/** Return the path if we found a shim we cannot safely remove. */
+export const removeGitWrapper = (clone: string, options: EffectOptions): string | null => {
   const path = join(clone, GIT_WRAPPER_RELATIVE_PATH);
   try {
-    if (!lstatSync(path, { throwIfNoEntry: false })?.isFile() ||
-        realpathSync(path) !== join(realpathSync(clone), GIT_WRAPPER_RELATIVE_PATH) ||
-        trackedPath(clone, path)) return;
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return null;
+    if (!stat.isFile() || realpathSync(path) !== join(realpathSync(clone), GIT_WRAPPER_RELATIVE_PATH) ||
+        trackedPath(clone, path)) return path;
     const existing = readFileSync(path);
     if (!existing.includes(GIT_WRAPPER_MARKER) ||
-        !existing.equals(Buffer.from(renderGitWrapper(dirname(dirname(coordCliEntry())), clone)))) return;
+        !existing.equals(Buffer.from(renderGitWrapper(dirname(dirname(coordCliEntry())), clone)))) return path;
   } catch {
-    options.log(`Could not verify the Git shim at ${path}. Leaving it in place.\n`);
-    return;
+    return path;
   }
-  act(options, `remove git shim ${path}`, () => unlinkSync(path));
+  act(options, `remove git shim ${path}`, () => {
+    unlinkSync(path);
+    // Only empty directories can be pruned. Other .coord state belongs to its owner.
+    for (const dir of [dirname(path), dirname(dirname(path))]) {
+      try { rmdirSync(dir); } catch { break; }
+    }
+  });
+  return null;
 };
 
 export const writeCloneExclude = (clone: string, options: EffectOptions): void => {

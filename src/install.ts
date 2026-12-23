@@ -5,7 +5,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { syncAgentTrust } from "./agentTrust.js";
 import { ownsProductInstructions, writeProductAgentsProtocol } from "./agentsProtocol.js";
-import { git, localConfigGet } from "./gitExec.js";
+import { git, localConfigGet, trackedPath } from "./gitExec.js";
 import {
   canonicalSourceDigest,
   installSourceCommit,
@@ -725,12 +725,20 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     }
   }
 
+  // Verify every retained clone before unwiring any. Whole-clone deletion
+  // uses the existing dirty-work preflight and needs no per-file cleanup.
+  if (!options.deleteClones) {
+    for (const { clone } of clonePaths) if (existsSync(clone)) trackedPath(clone);
+  }
   if (!options.wipeRuntime && config.github?.profile) configureExistingMirrorAuthor(workspace, undefined, effects);
   for (const { agent, clone } of clonePaths) {
     if (!existsSync(clone)) continue;
-    removeAgentLifecycleHooks({ clone, agent: agent.id, options: effects });
-    if (agent.id === "claude" && removeClaudeStatusLine({ clone, options: effects }).kept) {
-      kept.push(`${clone}: the Claude status line was changed after installation and was left in place`);
+    if (!options.deleteClones) {
+      const hooks = removeAgentLifecycleHooks({ clone, agent: agent.id, options: effects });
+      const tee = agent.id === "claude" && !hooks.tracked ? removeClaudeStatusLine({ clone, options: effects }) : null;
+      const tracked = hooks.tracked ?? tee?.tracked;
+      if (tracked) kept.push(`${clone}: Git tracks ${tracked}, so it was left in place`);
+      else if (tee?.kept) kept.push(`${clone}: the Claude status line was changed after installation and was left in place`);
     }
     const removal = removeCloneHooks(clone, { dryRun: options.dryRun });
     if (removal.removed.length > 0) {
@@ -749,7 +757,10 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     clearCloneIdentity(clone, effects);
     clearCloneGitHubCredential(clone, effects);
     clearCloneExclude(clone, effects);
-    removeGitWrapper(clone, effects);
+    if (!options.deleteClones) {
+      const shim = removeGitWrapper(clone, effects);
+      if (shim) kept.push(`${shim} is tracked, edited or unverifiable and was left in place`);
+    }
     const launcher = join(clone, agent.launcher);
     if (existsSync(launcher)) {
       effects.changes.push(`remove ${launcher}`);
@@ -780,11 +791,15 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     effects.log(`${options.dryRun ? "would clear" : "cleared"} owner workspace locator in ${stamp.productRoot}\n`);
   }
 
-  if (stamp && ownsProductInstructions(config)) {
+  if (stamp?.wroteAgentsMd || stamp?.wroteProductIgnore) {
     const path = join(stamp.productRoot, "AGENTS.md");
-    effects.changes.push(`remove ${path}`);
-    if (!options.dryRun) rmSync(path);
-    effects.log(`${options.dryRun ? "would remove" : "removed"} ${path}\n`);
+    if (ownsProductInstructions(config)) {
+      effects.changes.push(`remove ${path}`);
+      if (!options.dryRun) rmSync(path);
+      effects.log(`${options.dryRun ? "would remove" : "removed"} ${path}\n`);
+    } else if (existsSync(path)) {
+      kept.push(`${path} is tracked, edited or not owned by coordination and was left in place`);
+    }
   }
 
   if (options.deleteClones) {

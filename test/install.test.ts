@@ -406,17 +406,20 @@ describe("coord install — two-mode footprint", () => {
     prepareAgentIssueBranches({ agents: agents.map((id, i) => ({ id, root: clones[i]! })), issue: 295,
       branchTemplate: "issue-{issue}/{agent}", baselineSha, baseBranch: "main" });
     unchanged();
-    uninstallOnce(f);
+    const { kept } = uninstallOnce(f);
+    for (const path of names.slice(4)) expect(kept.join("\n")).toContain(`Git tracks ${path}`);
     unchanged();
   }, 30_000);
 
-  it("preserves an edited Git shim when removing a clone installation", () => {
+  it.each(["edited", "tracked"])("preserves and reports a %s Git shim", state => {
     const f = product();
-    const path = join(installOnce(f).clones[0]!, ".coord/bin/git");
-    const edited = readFileSync(path, "utf8") + "# owner edits\n";
-    writeFileSync(path, edited);
-    uninstallOnce(f);
-    expect(readFileSync(path, "utf8")).toBe(edited);
+    const clone = installOnce(f).clones[0]!;
+    const path = join(clone, ".coord/bin/git");
+    if (state === "edited") writeFileSync(path, "# owner edits\n", { flag: "a" });
+    else git(clone, "add", "-f", "--", ".coord/bin/git");
+    const before = readFileSync(path);
+    expect(uninstallOnce(f).kept.join("\n")).toContain(path);
+    expect(readFileSync(path)).toEqual(before);
   });
 
   it("seeds new agent clones from origin, not diverged local product main", () => {
@@ -674,9 +677,12 @@ describe("coord install — opt-in product changes", () => {
     if (state === "edited") writeFileSync(path, "owner");
     if (state === "tracked") git(f.productRoot, "add", "AGENTS.md");
     const bytes = readFileSync(path);
-    uninstallOnce(f);
+    const { kept } = uninstallOnce(f);
     if (state === "unchanged") expect(existsSync(path)).toBe(false);
-    else expect(readFileSync(path)).toEqual(bytes);
+    else {
+      expect(readFileSync(path)).toEqual(bytes);
+      expect(kept.join("\n")).toContain(path);
+    }
   });
 });
 
@@ -755,6 +761,19 @@ describe("install deletion guard", () => {
 });
 
 describe("coord uninstall", () => {
+  it("checks all retained indexes before unwiring and allows whole-clone deletion after an index failure", () => {
+    const fixture = product();
+    const { clones } = installOnce(fixture, { agents: ["codex", "claude"] });
+    const hooks = join(clones[0]!, ".codex/hooks.json");
+    const before = readFileSync(hooks);
+    writeFileSync(join(clones[1]!, ".git/index"), "broken");
+    expect(() => uninstallOnce(fixture)).toThrow(/tracked paths/);
+    expect(readFileSync(hooks)).toEqual(before);
+    expect(existsSync(join(clones[0]!, ".git/hooks/pre-commit"))).toBe(true);
+    uninstallOnce(fixture, { deleteClones: true });
+    for (const clone of clones) expect(existsSync(clone)).toBe(false);
+  });
+
   it("clears the wiring and the workspace entry, and keeps the clone", () => {
     const fixture = product();
     const result = installOnce(fixture);
@@ -763,6 +782,7 @@ describe("coord uninstall", () => {
     uninstallOnce(fixture);
 
     expect(existsSync(clone)).toBe(true);
+    expect(existsSync(join(clone, ".coord"))).toBe(false);
     expect(existsSync(join(clone, ".git", "hooks", "pre-commit"))).toBe(false);
     expect(existsSync(join(clone, ".git", "hooks", "coord-hooks.json"))).toBe(false);
     expect(existsSync(join(clone, "start-claude.sh"))).toBe(false);
@@ -782,7 +802,11 @@ describe("coord uninstall", () => {
     expect(settings.statusLine?.command).toBe(join(clone, ".claude", "coord-statusline.sh"));
     expect(readFileSync(join(clone, ".claude", "coord-statusline.sh"), "utf8")).toContain("'echo owner'");
     expect(git(clone, "status", "--porcelain")).toBe("");
+    const other = join(clone, ".coord", "owner");
+    writeFileSync(other, "preserve");
     uninstallOnce(fixture, { home });
+    expect(readFileSync(other, "utf8")).toBe("preserve");
+    expect(existsSync(join(clone, ".coord/bin"))).toBe(false);
     expect(existsSync(join(clone, ".claude", "coord-statusline.sh"))).toBe(false);
     expect(existsSync(local) && "statusLine" in (JSON.parse(readFileSync(local, "utf8")) as object)).toBe(false);
   });

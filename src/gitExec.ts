@@ -111,6 +111,7 @@ export const trackedPath = (repo: string, ...paths: string[]): string | null => 
     if (listing.exitCode !== 0 || (listing.stdout !== "" && !listing.stdout.endsWith("\0"))) {
       throw new Error(`Cannot read tracked paths in ${repo}: ${listing.stderr.trim() || "incomplete Git output"}`);
     }
+    if (targets.length === 0) return undefined; // Uninstall preflight only needs to verify both listings.
     return listing.stdout.split("\0").find(name => {
       const folded = name.toLowerCase();
       return targets.some(target => folded === target || folded.startsWith(target + "/"));

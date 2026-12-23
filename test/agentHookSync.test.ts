@@ -1,4 +1,4 @@
-import { symlinkSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { symlinkSync, utimesSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -13,7 +13,7 @@ import {
   syncAntigravityStatusLine
 } from "../src/agentHookSync.js";
 import { effectOptions } from "../src/setupWorkspace.js";
-import { git } from "./support/workspaceFixture.js";
+import { ensureBuilt, git } from "./support/workspaceFixture.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync } from "node:fs";
 import {
@@ -326,6 +326,8 @@ describe("Claude status-line tee", () => {
     const base = fixture();
     const home = join(base.root, "home");
     mkdirSync(join(home, ".claude"), { recursive: true });
+    // Use the real installed inventory helper beside the stand-in CLI.
+    symlinkSync(join(dirname(ensureBuilt()), "gitExec.js"), join(dirname(base.cliEntry), "gitExec.js"));
     // Stand-in coord CLI: records the telemetry copy it receives.
     const received = join(base.root, "received.json");
     mkdirSync(dirname(base.cliEntry), { recursive: true });
@@ -349,23 +351,47 @@ describe("Claude status-line tee", () => {
     return { ...base, home, received, owner, context, run, settled };
   };
 
-  it("leaves a tee and its tracked lock contents alone while lifecycle hooks still work", () => {
+  it.each(["owner.txt", "pid", "payload"])("protects tracked %s during stale lock recovery", name => {
     const f = teeFixture();
     const paths = claudeStatusLinePaths(f.clone);
-    const options = effectOptions(() => undefined, false);
-    const input = { ...f.context, options };
+    const input = { ...f.context, options: effectOptions(() => undefined, false) };
     git(f.clone, "init", "-q");
+    writeFileSync(join(f.home, ".claude/settings.json"), JSON.stringify({ statusLine: { command: "echo shown" } }));
     expect(syncClaudeStatusLine(input).changed).toBe(true);
     mkdirSync(paths.lock);
-    const child = join(paths.lock, "owner.txt");
+    const child = join(paths.lock, name);
     writeFileSync(child, "owned");
     git(f.clone, "add", "-f", "--", child);
-    expect(inspectClaudeStatusLine(input)).toMatchObject({ kind: "tracked", path: ".claude/coord-statusline.lock/owner.txt" });
-    expect(syncClaudeStatusLine({ ...input, cliEntry: "updated" }).changed).toBe(false);
+    const index = git(f.clone, "ls-files", "-sv");
+    expect(inspectClaudeStatusLine(input)).toMatchObject({ kind: "tracked", path: `.claude/coord-statusline.lock/${name}` });
+    expect(syncClaudeStatusLine({ ...input, cliEntry: "updated" }).disabled).toContain("telemetry is skipped");
     expect(removeClaudeStatusLine(input).changed).toBe(false);
+    const stale = new Date(Date.now() - 300_000);
+    utimesSync(paths.lock, stale, stale);
+    expect(f.run("{}")).toMatchObject({ status: 0, stdout: "shown\n", stderr: "" });
+    expect(git(f.clone, "ls-files", "-sv")).toBe(index);
     expect(readFileSync(child, "utf8")).toBe("owned");
     expect(existsSync(paths.wrapper)).toBe(true);
     expect(syncAgentLifecycleHooks({ ...input, agent: "claude" }).changed).toBe(true);
+  });
+
+  it("recovers an abandoned untracked lock and distinguishes tracked settings from inventory failures", () => {
+    const f = teeFixture();
+    const paths = claudeStatusLinePaths(f.clone);
+    const input = { ...f.context, options: effectOptions(() => undefined, false) };
+    git(f.clone, "init", "-q");
+    syncClaudeStatusLine(input);
+    mkdirSync(paths.lock);
+    writeFileSync(join(paths.lock, "pid"), "99999999");
+    writeFileSync(join(paths.lock, "payload"), "stale");
+    const stale = new Date(Date.now() - 300_000);
+    utimesSync(paths.lock, stale, stale);
+    expect(f.run("{}").status).toBe(0);
+    expect(existsSync(paths.lock)).toBe(false);
+    git(f.clone, "add", "-f", "--", paths.local);
+    expect(syncClaudeStatusLine(input).disabled).toContain("Native hooks and signals are skipped");
+    writeFileSync(join(f.clone, ".git/index"), "broken");
+    expect(() => inspectClaudeStatusLine(input)).toThrow(/tracked paths/);
   });
 
   it("runs the owner's effective command on the original bytes and restores the clone layer exactly", async () => {

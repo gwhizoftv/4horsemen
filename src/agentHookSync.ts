@@ -249,7 +249,7 @@ export const syncAgentLifecycleHooks = (input: {
   return { supported: true, path, changed: true };
 };
 
-export type AgentHookRemovalOutcome = { path: string | null; changed: boolean; kept: boolean };
+export type AgentHookRemovalOutcome = { path: string | null; changed: boolean; kept: boolean; tracked?: string };
 
 export const removeAgentLifecycleHooks = (input: {
   clone: string;
@@ -258,9 +258,10 @@ export const removeAgentLifecycleHooks = (input: {
 }): AgentHookRemovalOutcome => {
   const vendor = vendorForAgent(input.agent);
   const path = agentLifecycleHookPath(input.clone, input.agent);
-  if (vendor === null || path === null || trackedPath(input.clone, path) || !existsSync(path)) {
-    return { path, changed: false, kept: false };
-  }
+  if (vendor === null || path === null) return { path, changed: false, kept: false };
+  const tracked = trackedPath(input.clone, path);
+  if (tracked) return { path, changed: false, kept: true, tracked };
+  if (!existsSync(path)) return { path, changed: false, kept: false };
   const existing = readDocument(path);
   let next: JsonObject = { ...existing };
   let found = false;

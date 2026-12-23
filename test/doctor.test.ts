@@ -1,5 +1,5 @@
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DOCTOR_CODES, doctor, inspectStartupAgent, renderDoctorReport } from "../src/doctor.js";
 import { initializeOperationalState, readConfig, writeCursorsState, type StartState } from "../src/state.js";
@@ -308,6 +308,16 @@ describe("coord doctor — broken clones and configs", () => {
   // Branch preparation clears the bit to move HEAD and re-sets it afterwards. A
   // clone found with it clear means that restore did not finish, and the only
   // other symptom is a confusing "uncommitted changes" refusal on the next start.
+  it("reports a clone with an unreadable index and continues checking the other agents", () => {
+    const { fixture, clone, configPath } = installed(undefined, "plain", ["claude", "codex"]);
+    const other = readConfig(configPath).agents[1]!;
+    writeFileSync(join(clone, ".git/index"), "broken");
+    rmSync(resolve(dirname(configPath), other.root, other.launcher));
+    const result = report(fixture);
+    expect(result.findings).toContainEqual(expect.objectContaining({ class: "cloneMissing", subject: clone }));
+    expect(result.findings.some(item => item.class === "launcher")).toBe(true);
+  });
+
   it.each(["settings.local.json", "coord-statusline.sh"])("warns for tracked Claude %s without masking drift", (name) => {
     const { fixture, clone, configPath } = installed();
     const agent = { ...readConfig(configPath).agents[0]!, root: clone };

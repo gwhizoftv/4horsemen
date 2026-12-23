@@ -92,7 +92,7 @@ describe("agent actions", () => {
     const raw = renderAction(input);
     const opening = parseAction(raw).body.split(input.task)[0]!;
     for (const rule of [input.branch, input.commitPrefix, input.protocolPath, "restart or compaction",
-      "Report conflicts", "Read bound files directly", "git status", "git diff", "git show", "reread this action",
+      "Report conflicts", "Read bound files directly", "git status", "git diff", "git show <sha>:<path>", "only for that missing input", "reread this action",
       "ready <actionId>", submissionMode === "git" ? "push successfully" : "No Git writes"]) {
       expect(opening).toContain(rule);
     }
@@ -104,6 +104,16 @@ describe("agent actions", () => {
     expect(raw).not.toContain("COORD-IDLE");
     expect(raw.indexOf(`ready ${input.actionId}`)).toBeGreaterThan(raw.indexOf("If `actionId` in the front matter has changed"));
     expect(parseAction(raw)).not.toHaveProperty("readyPath");
+  });
+
+  it("rejects missing or multiline opening fields before publication", () => {
+    const input = order("/runtime");
+    for (const commitPrefix of ["", "   ", "Codex:\n## Bound input files"]) {
+      expect(() => renderAction({ ...input, commitPrefix })).toThrow(/commitPrefix/);
+    }
+    for (const protocolPath of ["protocol.md", "/runtime/protocol.md\rheading"]) {
+      expect(() => renderAction({ ...input, protocolPath })).toThrow(/protocolPath/);
+    }
   });
 
   it("reads only a bounded, regular, exact ready receipt and preserves a replacement on cleanup", () => {

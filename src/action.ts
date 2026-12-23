@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { renderAgentsProtocolBlock } from "./agentsProtocol.js";
 import { coordCliEntry } from "./githubAuth.js";
-import { dirname, relative } from "node:path";
+import { dirname, isAbsolute, relative } from "node:path";
 import { assertNoSymlink, containedPath, readyReceiptPath } from "./paths.js";
 import { actionIdSchema, gitShaSchema, repositoryPathSchema } from "./protocol.js";
 import type { ChangeScopeEntry, InternalOrder, MaterializedInputs } from "./steps.js";
@@ -202,6 +202,7 @@ Your commit prefix is \`${order.commitPrefix}\`. Respect installed hooks. Report
 Read this action and its protocol at ${encodePath(order.protocolPath)} now and reread both after restart or compaction.
 Read bound files directly. Pins are authoritative. Do not run \`git status\` or \`git diff\` in this clone
 except for the prescribed containment probe. Never use pinned \`git show\` for exported files.
+If an input could not be exported, use \`git show <sha>:<path>\` only for that missing input.
 
 ${completion}
 After writing \`complete\`, reread this action. Execute a replacement immediately. Write \`ready <actionId>\`
@@ -295,6 +296,10 @@ ${readyInstructions(order)}
 export const renderAction = (order: InternalOrder): string => {
   if (!actionIdPattern.test(order.actionId)) throw new Error("actionId must be an opaque UUID.");
   if (!agentPattern.test(order.agent)) throw new Error(`Invalid action agent ${order.agent}.`);
+  validatePublicField("commitPrefix", order.commitPrefix);
+  validatePublicField("protocolPath", order.protocolPath);
+  if (!order.commitPrefix.trim()) throw new Error("commitPrefix must not be empty.");
+  if (!isAbsolute(order.protocolPath)) throw new Error("protocolPath must be absolute.");
   if (order.submissionMode === "response") return renderResponseAction(order);
   return renderGitAction(order);
 };
