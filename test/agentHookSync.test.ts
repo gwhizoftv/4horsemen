@@ -375,6 +375,31 @@ describe("Claude status-line tee", () => {
     expect(syncAgentLifecycleHooks({ ...input, agent: "claude" }).changed).toBe(true);
   });
 
+  it("does not recreate a lock payload staged for deletion or send telemetry", () => {
+    const f = teeFixture();
+    const { lock } = claudeStatusLinePaths(f.clone);
+    const input = { ...f.context, options: effectOptions(() => undefined, false) };
+    git(f.clone, "init", "-q");
+    writeFileSync(join(f.home, ".claude/settings.json"), JSON.stringify({ statusLine: { command: f.owner } }));
+    expect(syncClaudeStatusLine(input).changed).toBe(true);
+    const child = join(lock, "payload");
+    mkdirSync(lock);
+    writeFileSync(child, "owner data");
+    git(f.clone, "add", "-f", "--", child);
+    git(f.clone, "commit", "-qm", "track lock payload");
+    git(f.clone, "rm", "-q", "--", child);
+    const index = git(f.clone, "ls-files", "-sv");
+    expect(existsSync(lock)).toBe(false);
+    expect(syncClaudeStatusLine(input).disabled).toContain("telemetry is skipped");
+
+    expect(f.run("first\nsecond\n")).toMatchObject({
+      status: 7, stdout: "owner:first|second\n", stderr: "owner-stderr\n"
+    });
+    expect(existsSync(lock)).toBe(false);
+    expect(existsSync(f.received)).toBe(false);
+    expect(git(f.clone, "ls-files", "-sv")).toBe(index);
+  });
+
   it("recovers an abandoned untracked lock and distinguishes tracked settings from inventory failures", () => {
     const f = teeFixture();
     const paths = claudeStatusLinePaths(f.clone);
@@ -392,6 +417,9 @@ describe("Claude status-line tee", () => {
     expect(syncClaudeStatusLine(input).disabled).toContain("Native hooks and signals are skipped");
     writeFileSync(join(f.clone, ".git/index"), "broken");
     expect(() => inspectClaudeStatusLine(input)).toThrow(/tracked paths/);
+    expect(f.run("{}")).toMatchObject({ status: 0, stdout: "", stderr: "" });
+    expect(existsSync(paths.lock)).toBe(false);
+    expect(existsSync(f.received)).toBe(false);
   });
 
   it("runs the owner's effective command on the original bytes and restores the clone layer exactly", async () => {
