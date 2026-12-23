@@ -1,0 +1,15 @@
+{
+  "actionId": "65551607-5077-46a3-96f8-dfb0e14c30e0",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a2a4b173459dd09dd669e96a52ce73b369f6ce39d7c20ee34b1f12812efce8e8",
+  "issue": 295,
+  "issueSessionId": "issue-295:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "Revision ed92353d90cd81ce008ca78262b1a98018495f2d fixes the doctor crash, half-finished uninstall and unreported kept files I found in Codex's first pin, adds tests for each, and stops the installed Claude status-line wrapper from deleting tracked lock contents, which I confirmed with the same failure probes, a real installed wrapper and the focused tests.",
+  "requiredChanges": [],
+  "responseSha256": "339e228a8a7f89668c6bb8d6f44c633debf9c840cd3bae0eeb51f43687e5371d",
+  "revisionCommitSha": "ed92353d90cd81ce008ca78262b1a98018495f2d",
+  "round": 1
+}

@@ -1,0 +1,15 @@
+{
+  "actionId": "3c79f1d6-2dde-4b4d-b527-754d473e3bb0",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a2a4b173459dd09dd669e96a52ce73b369f6ce39d7c20ee34b1f12812efce8e8",
+  "issue": 295,
+  "issueSessionId": "issue-295:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "Codex's round-1 revision ed92353d90cd81ce008ca78262b1a98018495f2d stays within the 41 approved paths and cleanly resolves every required change: opening-instruction fallback and field validation in src/action.ts, fail-closed tracked-inventory inspection and settings-vs-sidecar distinction plus tracked-safe lock release in src/claudeStatusLine.ts, and empty .coord pruning plus tracked/kept uninstall reporting in src/setupWorkspace.ts and src/install.ts.",
+  "requiredChanges": [],
+  "responseSha256": "1f7635a79932374355ddbb26ad313568a2e92c57be6a9e4fb11acd680f4ed836",
+  "revisionCommitSha": "ed92353d90cd81ce008ca78262b1a98018495f2d",
+  "round": 1
+}

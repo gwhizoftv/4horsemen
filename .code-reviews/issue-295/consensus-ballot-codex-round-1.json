@@ -1,0 +1,18 @@
+{
+  "actionId": "ec274a95-e34c-4cae-9d4c-9eabe402fa8f",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "a2a4b173459dd09dd669e96a52ce73b369f6ce39d7c20ee34b1f12812efce8e8",
+  "issue": 295,
+  "issueSessionId": "issue-295:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "Revision ed92353d90cd81ce008ca78262b1a98018495f2d protects existing tracked lock files during cleanup, but I reproduced the installed wrapper recreating a staged deletion with session data before it checks tracking.",
+  "requiredChanges": [
+    "src/claudeStatusLine.ts:158-164. The installed wrapper must leave lock paths tracked in the index or HEAD untouched even when the directory is absent. With a staged deletion of a committed .claude/coord-statusline.lock/payload, refresh reports a tracked collision, yet the next invocation recreates the file with session data and release then leaves it there. Check tracking before creating the lock or writing pid or payload, skip telemetry if tracked or unverifiable, retain the release check and preserve the owner command and single receiver.",
+    "test/agentHookSync.test.ts:354-376. Cover an absent lock as well as a stale directory. Install the tee, commit a lock payload, stage its deletion so only HEAD contains it, confirm refresh skips it and invoke the installed wrapper. Require the lock to stay absent, the index to remain unchanged, no telemetry to be sent and the downstream command to retain its input, output and exit status."
+  ],
+  "responseSha256": "a0e9adab654d334acbf43e907bbb33acb4662914109f463fcd79f7a33ea4626d",
+  "revisionCommitSha": "ed92353d90cd81ce008ca78262b1a98018495f2d",
+  "round": 1
+}
