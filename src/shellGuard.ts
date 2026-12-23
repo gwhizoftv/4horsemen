@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { object, stringField, type LifecycleVendor } from "./agentEvent.js";
-import { agentLifecycleHookPath } from "./agentHookSync.js";
+import { AGENT_LIFECYCLE_HOOK_MARKER, agentLifecycleHookPath, isObject, trackedLifecycleHook } from "./agentHookSync.js";
 import { containmentCoverage, containmentSchema, readAgentLifecycle, recordContainmentEvidence } from "./agentLifecycle.js";
 import { localConfigGet } from "./gitExec.js";
 import { sha256 } from "./hash.js";
@@ -18,12 +18,25 @@ const GUARD_REVISION = "shell-guard-v2";
 // The tool sandbox can write its clone, not the owner's lifecycle/journal.
 // This bounded, advisory mailbox uses the already-ignored managed directory.
 const probeMailbox = (clone: string) => join(clone, ".coord", "containment-observation.json");
+/** Whether any `command` in a vendor's hook JSON is coord's marked shell guard. */
+const hasManagedGuard = (value: unknown): boolean => {
+  if (Array.isArray(value)) return value.some(hasManagedGuard);
+  if (!isObject(value)) return false;
+  if (typeof value.command === "string" && value.command.includes(AGENT_LIFECYCLE_HOOK_MARKER) &&
+    value.command.includes(" git-guard --vendor ")) return true;
+  return Object.values(value).some(hasManagedGuard);
+};
+
+/** Null unless coord's own untracked hook file carries the guard; a tracked or
+ * foreign file proves nothing, even one holding a copied marker. */
 export const containmentPolicy = (clone: string, vendor: string): { policyRevision: string; binding: string } | null => {
   try {
     const shim = readFileSync(join(clone, GIT_WRAPPER_RELATIVE_PATH));
     const path = agentLifecycleHookPath(clone, vendor);
-    if (!path) return null;
-    return { policyRevision: sha256(shim).slice(0, 12), binding: sha256(`${GUARD_REVISION}\n${sha256(shim)}\n${readFileSync(path, "utf8")}`) };
+    if (!path || trackedLifecycleHook(clone, vendor) !== null) return null;
+    const hooks = readFileSync(path, "utf8");
+    if (!hasManagedGuard(JSON.parse(hooks))) return null;
+    return { policyRevision: sha256(shim).slice(0, 12), binding: sha256(`${GUARD_REVISION}\n${sha256(shim)}\n${hooks}`) };
   } catch { return null; }
 };
 
@@ -322,13 +335,19 @@ export const recordContainmentProbe = (input: {
   toolResult: "hook-denied" | "shim-refused" | "executed" | "unknown"; vendorVersion: string;
 }) => {
   const { paths, agent } = runtimeFor(input.clone, input.env, input.issue);
-  const entry = readAgentLifecycle(paths).agents[agent];
+  // Reading an absent lifecycle file would create one.
+  const entry = existsSync(paths.agentLifecycle) ? readAgentLifecycle(paths).agents[agent] : undefined;
   const policy = containmentPolicy(input.clone, agent);
-  if (!entry?.sessionId || !policy) throw new Error("session or installed policy unknown; containment remains unverified");
   const issueEnv = input.env.COORD_ISSUE === String(readStartState(paths).issue);
   const resolvesShim = issueEnv && input.env.COORD_GIT_DELEGATE !== "1" && resolve(input.clone, input.resolvedGit) === join(resolve(input.clone), GIT_WRAPPER_RELATIVE_PATH);
   const shim = !resolvesShim || input.toolResult === "executed" ? "bypassed"
     : input.toolResult === "shim-refused" ? "active" : "unverified";
+  // Without a session and policy to bind it to, there is nothing to record. The
+  // shim result stands on its own, so still report it.
+  if (!entry?.sessionId || !policy) {
+    return { hook: "unverified" as const, shim, pending: false,
+      reason: policy ? "no session identity has been observed for this agent" : "no coord-managed native hooks are installed for this agent" };
+  }
   const at = new Date().toISOString();
   const probe = { ...policy, sessionId: entry.sessionId, vendorVersion: input.vendorVersion,
     resolvedGit: input.resolvedGit, issueEnv, shim, toolResult: input.toolResult, at } as const;

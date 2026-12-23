@@ -20,6 +20,8 @@ const order = (overrides: Partial<InternalOrder> = {}): InternalOrder => ({
   requiredPath: ".plans/issue-1/plan.md",
   responsePath: null,
   completePath: "/runtime/issue-1/agents/codex/complete",
+  protocolPath: "/runtime/issue-1/agents/codex/protocol.md",
+  commitPrefix: "Codex: ",
   branch: "issue-1/codex",
   round: null,
   issueSessionId: `issue-1:${sha("a")}`,

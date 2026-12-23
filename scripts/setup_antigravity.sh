@@ -6,14 +6,12 @@
 # Antigravity specifics (agy replaced Gemini CLI in June 2026):
 #   - Binary is `agy`, installed to ~/.local/bin/agy by Google's installer:
 #       curl -fsSL https://antigravity.google/cli/install.sh | bash
-#   - Reads the repo-root AGENTS.md natively (also legacy GEMINI.md).
+#   - Reads the repo-root AGENTS.md natively.
 #   - Workspace config lives in .agents/ (skills, mcp_config.json, rules).
 #   - User settings live under ~/.gemini/antigravity-cli/.
 #   - Auth is OAuth on first interactive run (no API key needed for personal use).
-#   - IDENTITY: agy has no confirmed global-instructions file (unlike Codex's
-#     ~/.codex/AGENTS.md), so identity goes in a git-excluded clone-local
-#     AGENT_IDENTITY.md, referenced from the shared AGENTS.md (see note below),
-#     with a GEMINI.md copy as a fallback some agy versions auto-load.
+#   - Identity comes from each coordinator action, or from the first message
+#     `coord manual` prints; this script writes no instruction file.
 #   - Enforcement: git hooks are the hard layer (no PreToolUse equivalent);
 #     tune agy's own permission rules in-session with /permissions.
 set -euo pipefail
@@ -23,7 +21,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # ----------------------------------------------------- vendor parameters ---
 AGENT_NAME="antigravity"
 AGENT_LABEL="Antigravity"
-AGENT_IGNORES=(".agents/" "GEMINI.md" "AGENT_IDENTITY.md" ".antigravityignore")
+AGENT_IGNORES=(".agents/" ".antigravityignore")
 
 # shellcheck source=setup_common.sh
 source "$SCRIPT_DIR/setup_common.sh"
@@ -42,42 +40,11 @@ common_configure_trust
 # ==================== Antigravity-specific setup below ======================
 
 if $DRY_RUN; then
-  echo "DRY-RUN: would write AGENT_IDENTITY.md + GEMINI.md identity files,"
-  echo "         .agents/ workspace dir, and PATH fix in start-antigravity.sh."
+  echo "DRY-RUN: would create the .agents/ workspace dir and update user settings."
   exit 0
 fi
 
-# --- Identity: clone-local, git-excluded. Written twice on purpose:
-#     AGENT_IDENTITY.md — the canonical file, referenced from shared AGENTS.md.
-#     GEMINI.md         — some agy builds auto-load it alongside AGENTS.md;
-#                         harmless if this build ignores it.
-IDENTITY_CONTENT="# Agent identity — DO NOT act as any other agent
-
-- You are the **Antigravity** agent for the ${PROJECT_NAME} project, running
-  in Google's agy CLI. Follow the repo-root AGENTS.md workflow exactly.
-- Working clone: $CLONE_DIR
-- Your branches: \`issue-<n>/antigravity\` (scratch: \`antigravity/<name>\`)
-- Commit message prefix: \`Antigravity: \`
-- Start your first response in a session with \"Antigravity agent here\" so the
-  human knows which terminal they are in.
-- Session start: \`git checkout $SHARED_BRANCH && git pull $REMOTE_NAME $SHARED_BRANCH\`,
-  then determine whether the coordinator supplied an automated issue action or
-  the owner supplied a manual chat task. Automated work uses the prepared issue
-  branch and action; manual work uses \`antigravity/<name>\`, follows owner chat,
-  and does not fabricate coordinator evidence.
-- If a git hook blocks an action, the hook is correct — fix the underlying
-  state; NEVER use --no-verify, --force, or alter hooks/config to get around it.
-- Temp/scratch files go in .agents/tmp/ (excluded from git), never in the repo tree.
-
-## Terminal & Automation Rules
-- **No Shell Chaining or Subshells:** When running terminal commands, never chain commands with \`&&\`, \`||\`, or pipes (\`|\`), and never use dynamic subshells like \`\$(pwd)\`. Run commands sequentially in separate tool calls and resolve absolute paths manually to ensure they cleanly match the pre-approved settings whitelist.
-- **Use Native File Tools:** Never use bash commands like \`touch\`, \`cat\`, or \`echo\` to create, read, or modify files. Always use your native \`write_to_file\`, \`replace_file_content\`, and \`read_file\` tools, which are already fully whitelisted for the workspace.
-- **Proactively Request Permissions:** If you must run a script or command prefix (e.g., \`scripts/\` or \`pnpm --dir automation\`) that is likely to be called repeatedly and may not be pre-approved, use the \`ask_permission\` tool once at the start of the phase so the owner can approve the prefix upfront, preventing repeated workflow interruptions."
-
-printf '%s\n' "$IDENTITY_CONTENT" > "$CLONE_DIR/AGENT_IDENTITY.md"
-printf '%s\n' "$IDENTITY_CONTENT" > "$CLONE_DIR/GEMINI.md"
 mkdir -p "$CLONE_DIR/.agents/tmp"
-echo "Wrote identity: AGENT_IDENTITY.md + GEMINI.md (both git-excluded)."
 
 # --- Set up user settings.json under ~/.gemini/antigravity-cli/
 SETTINGS_DIR="$HOME/.gemini/antigravity-cli"
@@ -204,18 +171,6 @@ EOF
 #     in scripts/lib/launcher.sh, so that githooks/post-merge produces the same
 #     launcher this setup does. No post-hoc patch of the generated file remains.
 
-# --- Shared AGENTS.md should point every agent at its identity file. Add the
-#     line for the human to review/commit if it isn't there yet.
-if ! grep -q "AGENT_IDENTITY.md" "$MASTER_ROOT/AGENTS.md" 2>/dev/null; then
-  echo ""
-  echo "ACTION NEEDED: add this line near the top of AGENTS.md in the master"
-  echo "repo, then commit and push it (it helps agy load its identity):"
-  echo ""
-  echo "  If a file named AGENT_IDENTITY.md exists in the repo root, read it"
-  echo "  first — it declares which agent you are."
-  echo ""
-fi
-
 # --- Sanity note if agy isn't installed yet.
 if ! command -v agy >/dev/null 2>&1 && [[ ! -x "$HOME/.local/bin/agy" ]]; then
   echo "NOTE: 'agy' not found. Install Antigravity CLI:"
@@ -227,7 +182,6 @@ echo ""
 echo "=== Antigravity agent ready =========================================="
 echo "Clone   : $CLONE_DIR"
 echo "Launch  : $CLONE_DIR/start-antigravity.sh   (or use start_isolated_antigravity_agents.sh)"
-echo "Identity: AGENT_IDENTITY.md + GEMINI.md in clone + repo AGENTS.md (native)"
 echo "First run: agy walks you through theme + Google OAuth. Then check"
 echo "           /permissions (keep request-review) and ask it to confirm its"
 echo "           identity and workflow before assigning a real issue."

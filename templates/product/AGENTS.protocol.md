@@ -1,7 +1,7 @@
 ## Plans and reviews
 
-This file is the automated-action protocol. Follow it only when the coordinator
-has published an `action.md`. In owner-driven manual mode, the owner's chat
+This file is the automated-action protocol. The coordinator publishes it beside
+each `action.md`. Follow it only when the coordinator has published one. In owner-driven manual mode, the owner's chat
 message is the task authority; work belongs on the agent's own
 `<agent>/<name>` scratch branch unless the owner explicitly supplies an issue
 branch, and agents must not fabricate `.plans/`, `.signals/`, `.code-reviews/`,
@@ -12,9 +12,8 @@ The required response format for the current action also appears in that action'
 listed there. The coordinator accepts only the published artifact. If this file
 and `action.md` disagree on format, `action.md` wins.
 
-Coordination checks this clone out on `issue-<n>/<agent>` and re-sets the
-`skip-worktree` bit on `AGENTS.md` before your CLI starts. The branch already
-exists and is already current: do not create it, do not switch to it, and do not
+Coordination checks this clone out on `issue-<n>/<agent>` before your CLI
+starts. The branch already exists and is already current: do not create it, do not switch to it, and do not
 check out or pull the shared branch first. Every automated action names the
 branch you are already on.
 
@@ -65,10 +64,9 @@ action text requires a pushed commit SHA). Response-mode ballot actions must not
 commit or push: write only the private response JSON and the completion marker
 `response <actionId>`, then stop Git work for that action.
 
-Do not clear `skip-worktree` on `AGENTS.md`, strip this protocol block, or
-replace the file to “fix” git status. Coordination sets that bit so the
-clone-local protocol section stays hidden. If `AGENTS.md` looks wrong, escalate;
-do not change index flags.
+Instruction files in this clone belong to the product; coordination does not
+write them. If one conflicts with this protocol or the action, report the
+conflict before acting on it. Do not change index flags.
 
 After you write `complete`, do not stop. Before waiting for more input, re-read
 your `action.md`. If `actionId` in the front matter has changed, execute the new

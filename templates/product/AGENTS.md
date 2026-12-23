@@ -22,9 +22,6 @@ git obligations. This file describes the rules that apply to **agent clones**
 - Commit messages start with your agent label, e.g. `Claude: fix login redirect`.
 - No `--no-verify`, no force-push, no editing `core.hooksPath` to get around a
   hook. If a hook blocks you, fix the state it names.
-- Do not clear `skip-worktree` on `AGENTS.md` or strip its protocol block to
-  “fix” git status; coordination sets that bit on purpose. Escalate if the
-  file looks wrong.
 
 ## Verification
 
@@ -39,8 +36,9 @@ Toolchain: `{{TOOLCHAIN}}`.
 
 ## Transient evidence
 
-When the coordinator publishes an automated `action.md`, Git-mode actions use
-the prepared `issue-<n>/<agent>` branch and publish artifacts under
+When the coordinator publishes an automated `action.md`, the `protocol.md`
+beside it carries the workflow rules; this file does not repeat them. Git-mode
+actions use the prepared `issue-<n>/<agent>` branch and publish artifacts under
 `.plans/issue-<n>/`, `.signals/issue-<n>/`, and `.code-reviews/issue-<n>/`.
 Response-mode ballot actions write only a private response file plus a
 completion marker (`response <actionId>`); they do not commit or push. The

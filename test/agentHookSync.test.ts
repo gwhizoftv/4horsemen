@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,8 +12,10 @@ import {
   syncAgentLifecycleHooks,
   syncAntigravityStatusLine
 } from "../src/agentHookSync.js";
+import { trackedPaths } from "../src/gitExec.js";
 import { effectOptions } from "../src/setupWorkspace.js";
-import { spawnSync } from "node:child_process";
+import { git } from "./support/workspaceFixture.js";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync } from "node:fs";
 import {
   claudeStatusLinePaths,
@@ -39,6 +41,82 @@ const fixture = () => {
 };
 
 const json = (path: string): Record<string, unknown> => JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+
+const initRepository = (path: string): void => {
+  git(path, "init", "-q", "--initial-branch=main");
+  git(path, "config", "user.name", "Fixture");
+  git(path, "config", "user.email", "fixture@example.com");
+};
+
+describe("tracked hook files", () => {
+  const hook = ".codex/hooks.json";
+  const track = (clone: string, path: string, text: string): void => {
+    mkdirSync(dirname(join(clone, path)), { recursive: true });
+    writeFileSync(join(clone, path), text);
+    git(clone, "add", "-f", "--", path);
+  };
+
+  it("reads only the clone's own repository, through any path to it, and fails on a broken one", () => {
+    const { root, clone } = fixture();
+    initRepository(root);
+    track(root, `clone/${hook}`, "{}");
+    expect(trackedPaths(clone, [hook])).toEqual([]);
+    expect(trackedPaths(root, [`clone/${hook}`])).toEqual([`clone/${hook}`]);
+    symlinkSync(root, join(root, "alias"));
+    expect(trackedPaths(join(root, "alias"), [`clone/${hook}`])).toEqual([`clone/${hook}`]);
+
+    writeFileSync(join(clone, ".git"), "gitdir: /nowhere\n");
+    const { cliEntry } = fixture();
+    writeFileSync(join(clone, hook), "owner bytes");
+    expect(() => syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry, options: effectOptions(() => undefined, false) })).toThrow();
+    expect(readFileSync(join(clone, hook), "utf8")).toBe("owner bytes");
+  });
+
+  it("counts index-only additions before the first commit, staged removals, and nothing after a broken HEAD", () => {
+    const { clone } = fixture();
+    initRepository(clone);
+    expect(trackedPaths(clone, [hook])).toEqual([]);
+    track(clone, hook, "{}");
+    expect(trackedPaths(clone, [hook])).toEqual([hook]);
+    git(clone, "commit", "-qm", "hooks");
+    git(clone, "rm", "-q", "--cached", "--", hook);
+    expect(trackedPaths(clone, [hook])).toEqual([hook]);
+    git(clone, "commit", "-qm", "untrack hooks");
+    expect(trackedPaths(clone, [hook])).toEqual([]);
+    writeFileSync(join(clone, ".git/refs/heads/main"), `${"d".repeat(40)}\n`);
+    expect(() => trackedPaths(clone, [hook])).toThrow("Cannot list HEAD");
+    writeFileSync(join(clone, ".git/refs/heads/main"), "corrupt\n");
+    expect(() => trackedPaths(clone, [hook])).toThrow();
+  });
+
+  it("finds a case alias past the first MiB of both the index and HEAD", () => {
+    const { clone } = fixture();
+    initRepository(clone);
+    writeFileSync(join(clone, "blob"), "x");
+    const blob = git(clone, "hash-object", "-w", "blob");
+    // Leading "!" sorts the filler ahead of the hook file.
+    const filler = Array.from({ length: 6000 }, (_, index) => `100644 ${blob}\t!${"f".repeat(190)}${index}`);
+    execFileSync("git", ["update-index", "--index-info"], { cwd: clone, input: `${filler.join("\n")}\n100644 ${blob}\t.codex/HOOKS.json\n` });
+    expect(trackedPaths(clone, [hook])).toEqual([".codex/HOOKS.json"]);
+    git(clone, "commit", "-qm", "large tree");
+    git(clone, "update-index", "--force-remove", ".codex/HOOKS.json");
+    expect(trackedPaths(clone, [hook])).toEqual([".codex/HOOKS.json"]);
+  });
+
+  it("stops managing a file tracked after installation, even one that is now invalid JSON", () => {
+    const { clone, cliEntry } = fixture();
+    initRepository(clone);
+    const messages: string[] = [];
+    const options = effectOptions((message) => messages.push(message), false);
+    expect(syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry, options })).toMatchObject({ changed: true, tracked: null });
+    track(clone, hook, "coord-managed-agent-lifecycle-v1 but not JSON");
+    expect(syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry, options })).toMatchObject({ changed: false, tracked: hook });
+    expect(messages.join("")).toContain(`[WARN] codex: ${hook} is tracked`);
+    expect(inspectAgentLifecycleHooks({ clone, agent: "codex", cliEntry })).toEqual({ kind: "tracked", path: hook });
+    expect(removeAgentLifecycleHooks({ clone, agent: "codex", options })).toMatchObject({ changed: false, kept: true, tracked: hook });
+    expect(readFileSync(join(clone, hook), "utf8")).toBe("coord-managed-agent-lifecycle-v1 but not JSON");
+  });
+});
 
 describe("agent lifecycle hook synchronization", () => {
   it("reports explicitly disabled guard definitions without reenabling owner settings", () => {
@@ -330,9 +408,29 @@ describe("Claude status-line tee", () => {
     // The owner's effective command moved: report drift, never keep running the old one silently.
     writeFileSync(join(f.home, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: "echo new" } }));
     expect(inspectClaudeStatusLine(f.context).kind).toBe("modified");
-    expect(removeClaudeStatusLine({ clone: f.clone, options: effectOptions(() => undefined, false) })).toEqual({ changed: true, kept: false });
+    expect(removeClaudeStatusLine({ clone: f.clone, options: effectOptions(() => undefined, false) })).toEqual({ changed: true, kept: false, tracked: null });
     expect(json(local)).toEqual({ hooks: { Stop: [] } });
     expect(existsSync(claudeStatusLinePaths(f.clone).wrapper)).toBe(false);
+  });
+
+  it("leaves the whole tee alone when a file under its lock is tracked, while lifecycle hooks still install", () => {
+    const f = teeFixture();
+    initRepository(f.clone);
+    const messages: string[] = [];
+    const options = effectOptions((message) => messages.push(message), false);
+    const child = ".claude/coord-statusline.lock/owner.txt";
+    expect(syncClaudeStatusLine({ ...f.context, options }).changed).toBe(true);
+    mkdirSync(dirname(join(f.clone, child)));
+    writeFileSync(join(f.clone, child), "owner\n");
+    git(f.clone, "add", "-f", "--", child);
+    const before = readFileSync(claudeStatusLinePaths(f.clone).local, "utf8");
+    expect(syncClaudeStatusLine({ ...f.context, cliEntry: join(f.root, "coord/dist/other.js"), options })).toMatchObject({ changed: false });
+    expect(messages.join("")).toContain(`${child} is tracked`);
+    expect(inspectClaudeStatusLine(f.context)).toEqual({ kind: "tracked", path: child, sidecarOnly: true });
+    expect(removeClaudeStatusLine({ clone: f.clone, options })).toEqual({ changed: false, kept: true, tracked: child });
+    expect(readFileSync(join(f.clone, child), "utf8")).toBe("owner\n");
+    expect(readFileSync(claudeStatusLinePaths(f.clone).local, "utf8")).toBe(before);
+    expect(syncAgentLifecycleHooks({ clone: f.clone, agent: "claude", cliEntry: f.cliEntry, options })).toMatchObject({ changed: true, tracked: null });
   });
 
   it("kills and reaps a receiver that never finishes, one at a time, without touching owner output", async () => {
@@ -383,7 +481,7 @@ describe("Claude status-line tee", () => {
     const local = claudeStatusLinePaths(f.clone).local;
     writeFileSync(local, JSON.stringify({ statusLine: { type: "command", command: "mine" } }));
     expect(syncClaudeStatusLine({ ...f.context, options: effectOptions(() => undefined, false) }).disabled).toMatch(/owner replaced/);
-    expect(removeClaudeStatusLine({ clone: f.clone, options: effectOptions(() => undefined, false) })).toEqual({ changed: false, kept: true });
+    expect(removeClaudeStatusLine({ clone: f.clone, options: effectOptions(() => undefined, false) })).toEqual({ changed: false, kept: true, tracked: null });
     expect(json(local).statusLine).toEqual({ type: "command", command: "mine" });
   });
 });

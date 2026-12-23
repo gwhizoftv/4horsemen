@@ -154,7 +154,8 @@ describe("orderScaffold", () => {
     expect(rendered).toContain("## Alternatives Rejected");
     expect(rendered).toContain("## Risks and Mitigations");
     expect(rendered).toContain("## Conclusion");
-    expect(rendered).toContain("AGENTS.md");
+    expect(rendered).toContain("(also in protocol.md;");
+    expect(rendered).not.toContain("AGENTS.md");
     expect(rendered).toContain("Paths cited only here do not expand");
     expect(rendered).toContain("fewest focused tests");
   });

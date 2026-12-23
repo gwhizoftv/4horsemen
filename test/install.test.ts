@@ -1,12 +1,14 @@
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { findAgentLanguageViolations } from "../src/agentLanguage.js";
+import { renderAgentsProtocolBlock } from "../src/agentsProtocol.js";
 import { syncAgentTrust } from "../src/agentTrust.js";
 import { assertInstallDeletionAllowed, install, uninstall } from "../src/install.js";
 import { readConfig } from "../src/state.js";
+import { prepareAgentIssueBranches } from "../src/prepareAgentBranch.js";
 import { cloneGitHubWiringProblem } from "../src/setupWorkspace.js";
 import { nestedConfigPath } from "../src/workspace.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
@@ -303,19 +305,20 @@ describe("coord install — two-mode footprint", () => {
     });
   });
 
-  it("keeps every vendor identity source manual-aware", () => {
-    const branches: Record<string, string> = {
-      claude: "claude/<name>",
-      codex: "codex/<name>",
-      cursor: "cursor/<name>",
-      antigravity: "antigravity/<name>"
-    };
-    for (const [agent, branch] of Object.entries(branches)) {
-      const source = readFileSync(join(repoRoot, `scripts/setup_${agent}.sh`), "utf8");
+  it("keeps the remaining vendor identity sources manual-aware and retires the generated instruction files", () => {
+    const script = (agent: string) => readFileSync(join(repoRoot, `scripts/setup_${agent}.sh`), "utf8");
+    for (const agent of ["codex", "cursor"]) {
+      const source = script(agent);
       expect(source).toContain("manual chat task");
-      expect(source).toContain(branch);
+      expect(source).toContain(`${agent}/<name>`);
       expect(source).toContain("fabricate coordinator evidence");
       expect(source).toContain("NEVER use --no-verify");
+      expect(source).toContain("read the supplied action.md and the protocol.md beside it");
+      expect(source).not.toContain("git checkout $SHARED_BRANCH");
+      expect(source).not.toContain("AGENTS.md workflow exactly");
+    }
+    for (const agent of ["claude", "antigravity"]) {
+      expect(script(agent)).not.toMatch(/(?<!\.)\bCLAUDE\.md|GEMINI\.md|AGENT_IDENTITY/);
     }
   });
 
@@ -364,7 +367,13 @@ describe("coord install — two-mode footprint", () => {
     expect(git(clone, "config", "--local", "--get", "coord.workspaceConfig")).toBe(result.configPath);
     expect(readConfig(result.configPath).prPolicy).toBe("coord-open-unmerged");
     expect(readFileSync(join(clone, ".git", "info", "exclude"), "utf8")).toContain("/start-*.sh");
-    const agentsMd = readFileSync(join(clone, "AGENTS.md"), "utf8");
+    for (const name of ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "AGENT_IDENTITY.md"]) {
+      expect(existsSync(join(clone, name)), name).toBe(false);
+    }
+  });
+
+  it("ships the workflow contract as the protocol published beside each action", () => {
+    const agentsMd = renderAgentsProtocolBlock(repoRoot);
     expect(agentsMd).toContain("## Exact File List to be changed or deleted");
     expect(agentsMd).toContain("## Exact file list to be created");
     expect(agentsMd).toContain("## Reuse and Scope");
@@ -375,12 +384,10 @@ describe("coord install — two-mode footprint", () => {
     expect(agentsMd).toContain("action.md");
     expect(agentsMd).toContain("If `actionId` in the front matter has changed");
     expect(findAgentLanguageViolations(agentsMd)).toEqual([]);
-    expect(agentsMd).toContain("skip-worktree");
+    expect(agentsMd).not.toContain("skip-worktree");
     expect(agentsMd).toContain("owner-driven manual mode");
     expect(agentsMd).toContain("<agent>/<name>");
     expect(agentsMd).toContain("must not fabricate");
-    expect(existsSync(join(clone, "CLAUDE.md"))).toBe(true);
-    expect(readFileSync(join(clone, "CLAUDE.md"), "utf8")).toContain("@AGENTS.md");
   });
 
   it("seeds new agent clones from origin, not diverged local product main", () => {
@@ -607,15 +614,103 @@ describe("coord install — opt-in product changes", () => {
     expect(git(fixture.productRoot, "status", "--porcelain")).not.toBe("");
   });
 
-  it("preserves human AGENTS.md text and appends the protocol block with --write-product", () => {
+  it.each([
+    ["owner text holding old delimiters", "AGENTS.md", false],
+    ["an untracked case alias", "Agents.MD", false],
+    ["a tracked but missing file", "AGENTS.md", true]
+  ] as const)("leaves %s alone with --write-product", (_name, name, missing) => {
     const fixture = product();
-    writeFileSync(join(fixture.productRoot, "AGENTS.md"), "# ours\n");
+    const path = join(fixture.productRoot, name);
+    const text = "# ours\n<!-- coordination protocol — coord install -->\nkept\n<!-- /coordination protocol -->\n";
+    writeFileSync(path, text);
+    if (missing) {
+      git(fixture.productRoot, "add", name);
+      git(fixture.productRoot, "commit", "-qm", "owner instructions");
+      rmSync(path);
+    }
+    const result = installOnce(fixture, { writeProduct: true });
+    expect(readConfig(result.configPath).coordination?.wroteAgentsMd).toBe(false);
+    uninstallOnce(fixture);
+    expect(readdirSync(fixture.productRoot).filter((entry) => entry.toLowerCase() === "agents.md")).toEqual(missing ? [] : [name]);
+    if (!missing) expect(readFileSync(path, "utf8")).toBe(text);
+  });
+
+  it.each(["none", "edited", "tracked"] as const)("owns a generated AGENTS.md across reinstalls only while it is unchanged (change: %s)", (change) => {
+    const fixture = product();
+    const path = join(fixture.productRoot, "AGENTS.md");
+    const result = installOnce(fixture, { writeProduct: true });
+    const config = readFileSync(result.configPath, "utf8");
+    expect(readFileSync(path, "utf8")).not.toMatch(/\{\{|coordination protocol —/);
     installOnce(fixture, { writeProduct: true });
-    const agents = readFileSync(join(fixture.productRoot, "AGENTS.md"), "utf8");
-    expect(agents.startsWith("# ours\n")).toBe(true);
-    expect(agents).toContain("coordination protocol");
-    expect(agents).toContain("## Exact File List to be changed or deleted");
-    expect(agents).toContain("action.md");
+    expect(readFileSync(result.configPath, "utf8")).toBe(config);
+    if (change === "edited") appendFileSync(path, "owner note\n");
+    if (change === "tracked") git(fixture.productRoot, "add", "AGENTS.md");
+    const { kept } = uninstallOnce(fixture);
+    expect(existsSync(path), change).toBe(change !== "none");
+    expect(kept.some((message) => message.includes("AGENTS.md")), change).toBe(change !== "none");
+  });
+});
+
+describe("coord install — files the product tracks", () => {
+  const vendors = ["claude", "codex", "cursor", "antigravity"];
+  /** Everything Git can see about a clone: bytes, spelling, blobs, modes and index flags. */
+  const inventory = (clone: string) => ({
+    status: git(clone, "status", "--porcelain"),
+    index: git(clone, "ls-files", "-s", "-v"),
+    head: git(clone, "ls-tree", "-r", "HEAD"),
+    spelling: git(clone, "ls-files", "-z").split("\0").filter(Boolean).map((path) =>
+      [path, readdirSync(dirname(join(clone, path))).includes(path.split("/").at(-1)!), readFileSync(join(clone, path), "utf8")])
+  });
+
+  it.each([
+    ["canonical", ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "AGENT_IDENTITY.md"],
+      [".claude/settings.local.json", ".codex/hooks.json", ".cursor/hooks.json", ".agents/hooks.json"]],
+    ["mixed-case", ["AGENTS.MD", "CLAUDE.MD", "GEMINI.MD", "AGENT_IDENTITY.MD"],
+      [".claude/Settings.Local.json", ".codex/HOOKS.json", ".cursor/Hooks.json", ".agents/hooks.JSON"]]
+  ])("leaves %s instruction and hook files untouched from install to uninstall", (_layout, instructions, hooks) => {
+    const fixture = product("plain");
+    for (const path of [...instructions, ...hooks]) {
+      mkdirSync(dirname(join(fixture.productRoot, path)), { recursive: true });
+      // Invalid JSON with coord's marker: neither may tempt coord to parse or adopt it.
+      writeFileSync(join(fixture.productRoot, path), `owner ${path} coord-managed-agent-lifecycle-v1\n`);
+    }
+    git(fixture.productRoot, "add", "-f", ".");
+    git(fixture.productRoot, "commit", "-qm", "owner files");
+    git(fixture.productRoot, "push", "-q", "origin", "main");
+    const pristine = join(fixture.workspaceRoot, "pristine");
+    git(fixture.workspaceRoot, "clone", "-q", fixture.originPath, pristine);
+    const baseline = inventory(pristine);
+    expect(baseline.status).toBe("");
+
+    const output: string[] = [];
+    const run = () => installOnce(fixture, { agents: vendors, log: (message) => output.push(message) });
+    const { clones } = run();
+    const check = (stage: string) => { for (const clone of clones) expect(inventory(clone), `${stage} ${clone}`).toEqual(baseline); };
+    check("install");
+    for (const path of hooks) expect(output.join("")).toContain(`${path} is tracked`);
+    run();
+    check("reinstall");
+    prepareAgentIssueBranches({
+      agents: clones.map((root, index) => ({ id: vendors[index]!, root })), issue: 9, branchTemplate: "issue-{issue}/{agent}",
+      baselineSha: git(pristine, "rev-parse", "HEAD"), baseBranch: "main"
+    });
+    check("prepare");
+    const { kept } = uninstallOnce(fixture);
+    check("uninstall");
+    for (const path of hooks) expect(kept.join("\n")).toContain(`${path} is tracked by the repository`);
+    expect(kept.join("\n")).not.toContain("changed after installation");
+  }, 60_000);
+
+  it("leaves a clone clean on uninstall, but keeps an edited Git shim", () => {
+    const fixture = product("plain");
+    const { clones } = installOnce(fixture, { agents: ["claude", "codex"] });
+    const [clean, edited] = clones as [string, string];
+    appendFileSync(join(edited, ".coord/bin/git"), "# owner edit\n");
+    const { kept } = uninstallOnce(fixture);
+    expect(git(clean, "status", "--porcelain")).toBe("");
+    expect(existsSync(join(clean, ".coord/bin/git"))).toBe(false);
+    expect(readFileSync(join(edited, ".coord/bin/git"), "utf8")).toContain("# owner edit");
+    expect(kept).toEqual([expect.stringContaining(".coord/bin/git")]);
   });
 });
 

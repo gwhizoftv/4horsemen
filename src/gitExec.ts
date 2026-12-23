@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, realpathSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { hermeticGitEnv } from "./mirror.js";
 
 export type GitResult = { exitCode: number; stdout: string; stderr: string };
@@ -30,11 +31,15 @@ const workingDirectoryProblem = (cwd: string): string | null => {
  * explicit paths the installer was given, which is how containment checks come
  * to pass while the wrong repository gets wired.
  */
-export const git = (cwd: string, ...args: readonly string[]): GitResult => {
+export const git = (cwd: string, ...args: readonly string[]): GitResult => runGit(cwd, args);
+
+const runGit = (cwd: string, args: readonly string[], maxBuffer?: number): GitResult => {
   const context = `Cannot run git ${args.join(" ")} in ${cwd}`;
   const problem = workingDirectoryProblem(cwd);
   if (problem !== null) throw new Error(`${context}: ${problem}`);
-  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: hermeticGitEnv() });
+  const result = spawnSync("git", args, {
+    cwd, encoding: "utf8", env: hermeticGitEnv(), ...(maxBuffer === undefined ? {} : { maxBuffer })
+  });
   if (result.error !== undefined) {
     // Best-effort recheck: cwd may have disappeared after preflight. Never retry
     // in another directory. Keep OS detail secondary to the path/PATH diagnosis.
@@ -93,3 +98,52 @@ export const gitDir = (clone: string): string => gitOrThrow(clone, "rev-parse", 
 
 export const hasUncommittedChanges = (clone: string): boolean =>
   git(clone, "status", "--porcelain").stdout.trim() !== "";
+
+/** Full path listings of a large product exceed Node's 1 MiB default. */
+const INVENTORY_MAX_BYTES = 64 * 1024 * 1024;
+
+const inventory = (repo: string, args: readonly string[]): GitResult & { paths: string[] } => {
+  const result = runGit(repo, args, INVENTORY_MAX_BYTES);
+  if (result.exitCode === 0 && result.stdout !== "" && !result.stdout.endsWith("\0")) {
+    throw new Error(`git ${args.join(" ")} returned an incomplete listing in ${repo}.`);
+  }
+  return { ...result, paths: result.stdout.split("\0").slice(0, -1) };
+};
+
+/** `for-each-ref` stays silent for a missing ref but warns about a broken one. */
+const isUnborn = (repo: string): boolean => {
+  const branch = git(repo, "symbolic-ref", "--quiet", "HEAD");
+  if (branch.exitCode !== 0) return false;
+  const ref = git(repo, "for-each-ref", "--format=%(refname)", branch.stdout.trim());
+  return ref.exitCode === 0 && ref.stdout.trim() === "" && ref.stderr.trim() === "";
+};
+
+/**
+ * Tracked paths, in their tracked spelling, that equal or sit beneath any of
+ * `targets` (repository-relative). Both the index and HEAD count, and case is
+ * folded everywhere: on macOS an alias names the same file. A directory that is
+ * not itself a repository root tracks nothing; its parent is never consulted.
+ * Any unreadable inventory throws, so a failure cannot pass for "untracked".
+ */
+export const trackedPaths = (repo: string, targets: readonly string[]): string[] => {
+  try {
+    lstatSync(join(repo, ".git"));
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    throw error;
+  }
+  const root = worktreeRoot(repo);
+  if (root === null || realpathSync(root) !== realpathSync(repo)) {
+    throw new Error(`Cannot read tracked files in ${repo}: its .git entry does not resolve to this worktree.`);
+  }
+  const index = inventory(repo, ["ls-files", "-z"]);
+  if (index.exitCode !== 0) throw new Error(`Cannot list the Git index in ${repo}: ${index.stderr.trim()}`);
+  const head = inventory(repo, ["ls-tree", "-r", "-z", "--name-only", "HEAD"]);
+  if (head.exitCode !== 0 && !isUnborn(repo)) throw new Error(`Cannot list HEAD in ${repo}: ${head.stderr.trim()}`);
+  const wanted = targets.map((target) => target.toLowerCase());
+  return [...new Set([...index.paths, ...(head.exitCode === 0 ? head.paths : [])])].filter((path) => {
+    const folded = path.toLowerCase();
+    return wanted.some((target) => folded === target || folded.startsWith(`${target}/`));
+  });
+};

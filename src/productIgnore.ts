@@ -36,8 +36,6 @@ export const DEFAULT_CLONE_IGNORES: readonly string[] = [
   "/start-*.sh",
   "tags",
   "directory_tree.md",
-  "/AGENTS.md",
-  "CLAUDE.md",
   ".claude/",
   ".codex/",
   ".cursor/",

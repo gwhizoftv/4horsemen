@@ -599,6 +599,20 @@ describe("coord onboard", () => {
     }
   });
 
+  it("succeeds with a warning when the product tracks a vendor hook file in another case", () => {
+    const fixture = product("myserver", {
+      "package.json": `${JSON.stringify({ name: "fixture", scripts: { "check:fast": "true", check: "true" } })}\n`,
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      ".codex/Hooks.JSON": "{ \"owner\": true }\n"
+    });
+    const output: string[] = [];
+    const result = onboard({ home: null, installRoot: repoRoot, productRoot: fixture.productRoot, agents: ["codex"],
+      profile: "solo", log: (message) => output.push(message) });
+    expect(result.doctor).toMatchObject({ exitCode: 0, findings: [] });
+    expect(result.doctor.warnings).toEqual([expect.stringContaining("codex: .codex/Hooks.JSON is tracked")]);
+    expect(output.join("")).toContain("[WARN] codex: .codex/Hooks.JSON is tracked");
+  });
+
   it("keeps a valid locator when a later re-onboard doctor check fails", () => {
     const fixture = product();
     const first = onboard({

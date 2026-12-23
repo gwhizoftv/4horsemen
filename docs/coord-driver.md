@@ -10,8 +10,7 @@ and merges it. Legacy `owner-only` is the same as `coord-open-unmerged`.
 
 The coordinator never authors, stages, stashes, or pushes agent work. It may
 mutate configured agent clones only for lifecycle readiness: issue/base branch
-checkout, discard-only reset/clean, and the managed `AGENTS.md` protocol
-overlay/skip-worktree bit. Agents publish work to their own
+checkout and discard-only reset/clean. Agents publish work to their own
 `issue-<n>/<agent>` origin branches; the coordinator fetches those branches
 into an owner-side bare mirror and evaluates blobs at the exact submission SHA.
 
@@ -33,6 +32,7 @@ within derived runtime paths are rejected.
     accepted-responses/  coordinator-owned archive of accepted ballot bytes
     agents/<agent>/
       action.md      restricted public order
+      protocol.md    workflow rules, published before each action.md
       render.log     optional human log
       responses/     agent-writable private ballot JSON (one file per actionId)
 
@@ -431,8 +431,7 @@ dirty clone is eligible for `git reset --hard HEAD` plus `git clean -fd` only
 when `HEAD` is exactly that agent's configured `issue-N/<agent>` branch for the
 completed issue; dirt on any other branch is left unchanged and logged with a
 manual-stash/forced-wipe remediation. Eligible and already-clean clones fetch
-origin, check out the configured base at `origin/<base>`, and restore the
-managed protocol overlay and skip-worktree bit. If origin is temporarily
+origin and check out the configured base at `origin/<base>`. If origin is temporarily
 unavailable, cleanup uses and identifies the existing local base instead. When
 a fresh fetch shows that local base contains commits absent from origin, cleanup
 resets the clone's local base to `origin/<base>` (agent clones must not keep
@@ -461,19 +460,15 @@ clone (arbitrary owner branches are not treated as coordinator-owned). Removes
 **not** close the GitHub issue or uninstall the product. Without `--force`,
 leftover dirt is discarded only when every dirty clone is on its exact branch
 for the issue being wiped; ambiguous dirt refuses before any clone is changed.
-`--force` remains the explicit override for other clone dirt. Clone-local
-skip-worktree on `AGENTS.md` is lifted around reset/clean/base checkout and the
-protocol overlay plus bit are restored afterward.
+`--force` remains the explicit override for other clone dirt.
 
 On `coord N` start (and resume), clones already on their exact `issue-N/<agent>`
 branch keep local commits, staged/unstaged edits and untracked work. No checkout,
-stash, reset or clean runs in that path; a healthy protocol overlay is left
-alone, and a missing overlay/bit is repaired without discarding human text.
+stash, reset or clean runs in that path.
 For clones that need a branch switch, coordination first refuses dirty work in
-the entire batch before modifying any clone, then lifts the skip-worktree bit,
-checks out the issue baseline (or existing issue branch without resetting it),
-and restores the protocol overlay. Agents do not switch branches under
-skip-worktree `AGENTS.md`. Completion/wipe cleanup policies are unchanged.
+the entire batch before modifying any clone, then checks
+out the issue baseline (or existing issue branch without resetting it).
+Completion/wipe cleanup policies are unchanged.
 
 Nudge delivery uses literal `send-keys -l` (not paste-buffer — some TUIs such
 as Antigravity ignore paste). Every onboarded agent defaults to `delivery: both`.
@@ -565,8 +560,8 @@ analytics, CLI output, and this document. They are the operator's and the
 owner's view of the workflow, and nothing here needs sanitizing.
 
 Three surfaces do reach an agent and must stay free of that vocabulary: the
-rendered `action.md` body, the typed injection text, and the protocol overlay
-installed into a clone. `src/agentLanguage.ts` holds the single banned-term list
+rendered `action.md` body, the typed injection text, and the `protocol.md`
+published beside it. `src/agentLanguage.ts` holds the single banned-term list
 plus `agentFacingSubject`, which names the artifact behind an evidence id so a
 pin-lineage rejection can be reported without the id itself — those diagnostics
 are re-rendered to the agent under `Correct these outstanding items:`.

@@ -724,6 +724,12 @@ describe("CLI version", () => {
     fixtureGit(clone, "config", "coord.workspaceConfig", configPath);
     const options = effectOptions(() => undefined, false);
     writeGitWrapper({ installRoot: repoRoot, clone, options });
+    // Skipped native hooks are a reported state, not a failed command.
+    const skipped: string[] = [];
+    expect(await runCli(["containment-probe", "--resolved-git", join(clone, ".coord/bin/git"), "--tool-result", "shim-refused",
+      "--vendor-version", "test-version", "--issue", "1"], { io: { cwd: clone, stdout: (text) => skipped.push(text),
+      env: { ...process.env, COORD_ISSUE: "1", COORD_GIT_DELEGATE: "" } } })).toBe(0);
+    expect(JSON.parse(skipped.join(""))).toMatchObject({ hook: "unverified", shim: "active", pending: false });
     syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry: join(repoRoot, "dist/main.js"), options });
     const paths = issueRuntimePaths(f.runtime, 1);
     observeAgentLifecycle(paths, "codex", { kind: "session-start", eventName: "SessionStart", sessionId: "tool-session" });
@@ -922,6 +928,10 @@ describe("CLI manual mode", () => {
       }
     ]);
     expect(output.join("")).toContain("Manual mode ready in coord-manual-");
+    for (const [id, label] of [["codex", "Codex"], ["claude", "Claude"], ["cursor", "Cursor"]]) {
+      expect(output.join("")).toContain(`You are ${label}. Use ${id}/<name> for my chat task unless I give you an issue branch. ` +
+        `Prefix commits with '${label}: '. Follow hooks and create no coordinator evidence.`);
+    }
     expect(existsSync(fixture.runtime)).toBe(false);
   });
 
@@ -1758,7 +1768,7 @@ describe("CLI", () => {
     expect(refusedOutput.join("")).toContain("refused 1");
     expect(refusedErrors.join("")).toContain("refused codex");
     expect(refusedErrors.join("")).toContain("coord reset-clones 1");
-    expect(refusedErrors.join("")).toContain("Do not run git checkout main by hand");
+    expect(refusedErrors.join("")).toContain("Resolve the reasons above");
     expect(readFileSync(join(clone, "owner.txt"), "utf8")).toBe("keep\n");
     const journal = readFileSync(paths.journal, "utf8");
     expect(journal).toContain("clone-readiness-refused");

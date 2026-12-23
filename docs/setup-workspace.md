@@ -451,8 +451,8 @@ Session-only approvals may need renewing after a restart. See the upstream
 [permissions reference](https://opencode.ai/docs/permissions/). Leave provider
 keys and permission policy out of the coordinator's model entry.
 
-The existing AGENTS.md overlay supplies coordination instructions; do not run
-OpenCode's /init over it. Git-mode completion still requires a pushed commit and
+Each action and the `protocol.md` beside it supply coordination instructions; do
+not run OpenCode's /init in the clone. Git-mode completion still requires a pushed commit and
 complete/ready receipts, and ballots still use their private response files.
 OpenCode has no coordinator lifecycle hooks, transcript/usage reader, or quota
 recovery. The PATH Git shim is installed, but its resolution and actual refusal
@@ -525,6 +525,19 @@ coord install \
 Not written by default: the product's `githooks/`, `.gitignore`, `package.json`,
 `AGENTS.md`, or `scripts/setup_*`.
 
+Agent clones get no `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `AGENT_IDENTITY.md`
+from coordination, and it never edits a product's own copy or its index flags.
+Each action is published with a `protocol.md` beside it. For owner-driven work,
+`coord manual` prints a first message to paste into each agent.
+
+**Upgrading from a version that managed `AGENTS.md` in clones is a breaking
+change.** Nothing is migrated automatically. Commit or copy out any work, then
+either delete the agent clones and re-run `coord onboard`, or repair each clone
+by hand: compare its `AGENTS.md` with the committed one and save edits you want,
+run `git update-index --no-skip-worktree AGENTS.md`, restore the committed file,
+and delete the generated `CLAUDE.md`, `GEMINI.md` and `AGENT_IDENTITY.md` if the
+product does not track them.
+
 A second `coord install` with the same arguments makes no changes. `--dry-run`
 prints what a run would do and touches nothing — including inside the clones.
 
@@ -594,7 +607,8 @@ launchers, and the clone's coordination git config, restores any hook that was
 displaced at install time, and deletes the workspace **config file**. It removes
 the managed `.gitignore` block and the generated `AGENTS.md` from the product
 **only if the install recorded writing them**, and it never touches unrelated
-ignore lines or a human-authored `AGENTS.md`. A hook file edited after
+ignore lines or a human-authored, edited or tracked `AGENTS.md`. It removes the
+clone's `.coord/bin/git` shim while that is unchanged. A hook file edited after
 installation is left in place and reported rather than deleted.
 
 The same conservative rule applies to CLI lifecycle hooks. Uninstall removes
@@ -731,6 +745,15 @@ Invalid JSON and a third-party Antigravity hook already using coordination's
 reserved name are refused. Reinstall repairs only marked entries; uninstall
 removes only those entries. These clone-local directories are already excluded
 from agent Git status and are never copied into a fresh human clone.
+
+If the product tracks one of these files, in the index or at `HEAD` and in any
+letter case, coordination leaves it alone: install warns and adds no native hooks
+or lifecycle signals for that agent, `coord doctor` and issue startup repeat the
+warning without failing, and uninstall does not touch it. Git hooks, `action.md`
+and `coord next` still work, but native containment stays unverified. The same
+applies to a tracked `.claude/coord-statusline.*` file, which turns off only
+Claude's quota telemetry. To get native hooks, stop tracking the file and re-run
+`coord install`.
 
 The commands pipe vendor JSON to the internal, fail-open `coord agent-event`
 bridge. The callback validates the clone's `consensus.agentId` and
@@ -1145,8 +1168,7 @@ not authority over a run, and folding them in would make correcting a stale
 context note invalidate every artifact already published for the issue. The owner does **not** write a plan
 before start. After launch, each agent creates `.plans/issue-<n>/plan.md` on its
 own issue branch as R2 evidence. Coordination checks that clone out on
-`issue-N/<agent>` at the issue baseline before JOIN (lifting skip-worktree on
-`AGENTS.md` so the protocol overlay does not block the switch).
+`issue-N/<agent>` at the issue baseline before JOIN.
 
 ## Doctor
 

@@ -1,8 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { guardShellRequest, shellGuardResponse, staticGitCalls } from "../src/shellGuard.js";
+import { agentLifecycleHookPath, renderShellGuardHookCommand, syncAgentLifecycleHooks } from "../src/agentHookSync.js";
+import { observeAgentLifecycle } from "../src/agentLifecycle.js";
+import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
+import { containmentPolicy, guardShellRequest, recordContainmentProbe, shellGuardResponse, staticGitCalls } from "../src/shellGuard.js";
+import { initializeOperationalState } from "../src/state.js";
 import { effectOptions, writeGitWrapper } from "../src/setupWorkspace.js";
 import { git, makeProduct, repoRoot, type ProductFixture } from "./support/workspaceFixture.js";
 
@@ -147,5 +151,62 @@ describe("native shell guard shared policy", () => {
     const f = fixture();
     expect(readFileSync(join(f.productRoot, ".coord/bin/git"), "utf8")).toContain("COORD_GIT_POLICY_CHECK");
     expect(staticGitCalls("cd /missing/coord-test; git status", f.productRoot, {})).toEqual([]);
+  });
+});
+
+describe("containment without coord-managed native hooks", () => {
+  const cliEntry = join(repoRoot, "dist/main.js");
+  const options = effectOptions(() => undefined, false);
+
+  it("binds only an untracked hook file that carries the managed guard", () => {
+    const clone = fixture().productRoot;
+    const path = agentLifecycleHookPath(clone, "codex")!;
+    expect(containmentPolicy(clone, "codex")).toBeNull();
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ command: "owner-guard" }] }] } }));
+    expect(containmentPolicy(clone, "codex")).toBeNull();
+    syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry, options });
+    expect(containmentPolicy(clone, "codex")?.binding).toMatch(/^[0-9a-f]{64}$/);
+    expect(readFileSync(path, "utf8")).toContain(JSON.stringify(renderShellGuardHookCommand(cliEntry, clone, "codex")));
+    git(clone, "add", "-f", "--", ".codex/hooks.json");
+    expect(containmentPolicy(clone, "codex")).toBeNull();
+  });
+
+  it("reports the shim's own result, and records nothing, without a policy or a session", () => {
+    const f = fixture(), clone = f.productRoot;
+    mkdirSync(f.coordRoot, { recursive: true });
+    const configPath = join(f.coordRoot, "config.json");
+    const paths = issueRuntimePaths(f.coordRoot, 42);
+    const agent = { id: "codex", root: clone, launcher: "start-codex.sh", delivery: "pull" as const };
+    writeFileSync(configPath, JSON.stringify({ project: "app", origin: "origin.git", agents: [agent],
+      branch: "issue-{issue}/{agent}", profile: "solo", checks: [{ name: "check", argv: ["true"] }] }));
+    git(clone, "config", "consensus.agentId", "codex");
+    git(clone, "config", "coord.workspaceConfig", configPath);
+    createIssueRuntime(paths, ["codex"]);
+    initializeOperationalState(paths, {
+      issue: 42, issueSessionId: `issue-42:${"a".repeat(40)}`, baselineSha: "a".repeat(40), profile: "solo",
+      originalRoster: ["codex"], branchTemplate: "issue-{issue}/{agent}", baseBranch: "main", maxRevisionRounds: 3,
+      prPolicy: "owner-only", automationDigest: "b".repeat(64), automationDigestScheme: "sha256-length-prefixed-v1",
+      automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }], trustedSourceCommit: "c".repeat(40),
+      origin: "origin.git", coordRoot: f.coordRoot, configPath, agents: [agent], checks: [], pollIntervalMs: 100
+    }, "2026-01-01T00:00:00.000Z");
+    rmSync(paths.agentLifecycle, { force: true });
+    const shim = join(clone, ".coord/bin/git");
+    const probe = (toolResult: "shim-refused" | "executed" | "unknown", resolvedGit = shim) => recordContainmentProbe({
+      clone, env: { COORD_ISSUE: "42" }, resolvedGit, toolResult, vendorVersion: "test" });
+    const check = (reason: string) => {
+      expect(probe("shim-refused")).toEqual({ hook: "unverified", shim: "active", pending: false, reason: expect.stringContaining(reason) });
+      expect(probe("executed").shim).toBe("bypassed");
+      expect(probe("unknown").shim).toBe("unverified");
+      expect(probe("shim-refused", "/usr/bin/git").shim).toBe("bypassed");
+      expect(existsSync(join(clone, ".coord/containment-observation.json"))).toBe(false);
+    };
+    check("no coord-managed native hooks");
+    syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry, options });
+    check("no session identity");
+    expect(existsSync(paths.agentLifecycle)).toBe(false);
+    git(clone, "add", "-f", "--", ".codex/hooks.json");
+    observeAgentLifecycle(paths, "codex", { kind: "session-start", eventName: "SessionStart", sessionId: "s" });
+    check("no coord-managed native hooks");
   });
 });

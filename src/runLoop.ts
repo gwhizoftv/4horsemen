@@ -100,7 +100,6 @@ import {
   type StartState
 } from "./state.js";
 import {
-  BRANCH_PREPARED_NOTE,
   DEFAULT_MAX_REVISION_ROUNDS,
   STEP_DEFINITIONS,
   isBallotStep,
@@ -122,6 +121,7 @@ import { finalRetryMessage, currentScrollbackWait, holdRecoveryCommand, holdDesc
 import { inspectStartupAgent } from "./doctor.js";
 import { assessFollowUpIssue, followUpKey, formatFinalizationPullRequest, githubRepositoryFromOrigin, readGitHubIssueSnapshot } from "./githubIssue.js";
 import { prepareAgentIssueBranches } from "./prepareAgentBranch.js";
+import { agentLabel } from "./setupWorkspace.js";
 import { coordCliEntry, withGitHubAccount, type GitHubProfile } from "./githubAuth.js";
 import { harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, TmuxController, type OwnerReminderOutcome } from "./tmux.js";
 import { sha256, sha256OfFile } from "./hash.js";
@@ -960,12 +960,14 @@ export const buildOrder = (
       ? { publishPath: definition.requiredPath(start.issue, agent, round) }
       : {}),
     completePath: runtime.complete,
+    protocolPath: runtime.protocol,
+    commitPrefix: `${agentLabel(agent)}: `,
     branch,
     round,
     issueSessionId: start.issueSessionId,
     baselineSha: start.baselineSha,
     automationDigest: start.automationDigest,
-    task: `${definition.task}${BRANCH_PREPARED_NOTE}${binding}${scaffold}${correction}${amendmentNotice}`,
+    task: `${definition.task}${binding}${scaffold}${correction}${amendmentNotice}`,
     inputs,
     approvedPaths,
     requiredChangeIds,
@@ -1206,29 +1208,17 @@ export class CoordinatorRunLoop {
     const start = readStartState(this.paths);
     const authority = readCursorsState(this.paths);
     this.authority(authority);
-    // Resume used to swallow a config read failure to null, and null used to
-    // mean "skip the overlay restore entirely". The restore no longer depends on
-    // resolving a root — it falls back to the overlay already in the clone — so
-    // the remaining job here is to report the failure instead of hiding it.
-    //
-    // Deliberately not defaulting to this checkout the way `coord start` does:
-    // synthesising a root makes the restore render a protocol overlay into
-    // clones that were never installed against it, adding an untracked
-    // AGENTS.md that an agent's `git add -A` then sweeps into its commit.
-    let installRoot: string | null = null;
     let githubProfile: GitHubProfile | undefined | null;
     if (existsSync(start.configPath)) {
       try {
         const config = readConfig(start.configPath);
-        installRoot = config.coordination?.installRoot ?? null;
         if (config.github?.account.toLowerCase() === start.githubAccount?.toLowerCase()) {
           githubProfile = config.github ? start.githubProfile ?? config.github.profile : null;
         }
       } catch (error) {
         this.log(
-          `could not read ${start.configPath} for the install root ` +
-            `(${error instanceof Error ? error.message : String(error)}); ` +
-            "restoring the AGENTS.md overlay from each clone's own copy"
+          `could not read ${start.configPath} for the GitHub profile ` +
+            `(${error instanceof Error ? error.message : String(error)})`
         );
       }
     }
@@ -1238,7 +1228,6 @@ export class CoordinatorRunLoop {
       branchTemplate: start.branchTemplate,
       baselineSha: start.baselineSha,
       baseBranch: start.baseBranch,
-      installRoot,
       log: (message) => this.log(message.trimEnd())
     });
     this.authority(authority);

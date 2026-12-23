@@ -27,7 +27,7 @@ import {
   type GitHubAccess,
   type GitHubProfile
 } from "./githubAuth.js";
-import { cloneGitHubWiringProblem, postCompleteCwd, postCompleteProductRoot } from "./setupWorkspace.js";
+import { agentLabel, cloneGitHubWiringProblem, postCompleteCwd, postCompleteProductRoot } from "./setupWorkspace.js";
 import { sha256 } from "./hash.js";
 import { assertRequiredArtifact, renderHookScope, resolveHookBinding, resolveWorkspaceConfig, runVerifyPhase, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { inspectOutgoingChanges, inspectStagedChanges } from "./changeClassification.js";
@@ -383,8 +383,8 @@ deletes origin issue-N agent/*-final branches plus leftover tracking refs (keepi
 repository-local issue branches that have owner commits or uncommitted work, and
 keeping \`issue-N/coordinator-evidence\` unless \`--delete-evidence\`), removes the
 issue runtime and completion mailbox, tears down UI, and leaves the GitHub issue
-open. \`coord reset-clones N\` only makes agent clones base-ready (lift overlay,
-checkout origin/base, restore overlay) without deleting \`coord-runtime/issue-N\`.
+open. \`coord reset-clones N\` only makes agent clones base-ready (checkout
+origin/base) without deleting \`coord-runtime/issue-N\`.
 The analytics command can report completed runtime format 2 and 3 state read-only;
 all control-plane uses of those formats must be wiped and restarted (format 4).
 
@@ -535,13 +535,12 @@ const resolveIssueAgents = (resolution: StartResolution, list: string | undefine
   return { agents, roster };
 };
 
-/** What closing manual mode needs: every configured clone, the base, and the protocol template root. */
-type ManualCleanup = { agents: readonly { id: string; root: string }[]; baseBranch: string; installRoot: string | null };
+/** What closing manual mode needs: every configured clone, and the base. */
+type ManualCleanup = { agents: readonly { id: string; root: string }[]; baseBranch: string };
 
 const manualCleanup = (config: CoordinatorConfig, configPath: string): ManualCleanup => ({
   agents: config.agents.map((agent) => ({ id: agent.id, root: resolve(dirname(configPath), agent.root) })),
-  baseBranch: config.baseBranch,
-  installRoot: config.coordination?.installRoot ?? null
+  baseBranch: config.baseBranch
 });
 
 const defaultConfirm = async (question: string): Promise<boolean> => {
@@ -818,23 +817,11 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo): Promis
     terminalGroup: paths.terminalGroup,
     log: io.stdout
   });
-  let installRoot: string | null = null;
-  if (existsSync(start.configPath)) {
-    try {
-      installRoot = readConfig(start.configPath).coordination?.installRoot ?? null;
-    } catch (error) {
-      io.stdout(
-        `Could not read ${start.configPath} for clone readiness ` +
-          `(${error instanceof Error ? error.message : String(error)}); using each clone's captured protocol.\n`
-      );
-    }
-  }
   const readiness = makeAgentClonesBaseReady({
     agents: start.agents,
     issue: start.issue,
     branchTemplate: start.branchTemplate,
     baseBranch: start.baseBranch,
-    installRoot,
     log: io.stdout
   });
   // A later checkout can fail after reset/clean succeeded. Count the completed
@@ -864,8 +851,7 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo): Promis
   }
   io.stderr(
     `Clone readiness refused for ${refused.length} clone(s). ` +
-      `Do not run git checkout ${start.baseBranch} by hand — the AGENTS.md protocol overlay ` +
-      `(skip-worktree) blocks it. Run: coord reset-clones ${start.issue} --config ${shellQuote(start.configPath)} ` +
+      `Resolve the reasons above, then run: coord reset-clones ${start.issue} --config ${shellQuote(start.configPath)} ` +
       `--coord-runtime ${shellQuote(start.coordRoot)}.\n`
   );
   appendJournal(
@@ -1267,7 +1253,6 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       branchTemplate: config.branch,
       baselineSha: parsedBaseline.data,
       baseBranch: config.baseBranch,
-      installRoot: config.coordination?.installRoot ?? coordinatorSourceRoot,
       log: io.stdout
     });
 
@@ -1415,7 +1400,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const opened = await manualUi({ ...identity, agents, log: io.stdout });
       reportOwnerAgentClients(opened, io.stdout);
       io.stdout(
-        `Manual mode ready in ${sessionName("manual", identity)} with ${agents.length} configured agent window(s).\n`
+        `Manual mode ready in ${sessionName("manual", identity)} with ${agents.length} configured agent window(s).\n` +
+          "Paste the matching first message into each agent; without a coordinator action it has no other instructions:\n" +
+          agents.map(({ id }) => `  You are ${agentLabel(id)}. Use ${id}/<name> for my chat task unless I give you an issue branch. ` +
+            `Prefix commits with '${agentLabel(id)}: '. Follow hooks and create no coordinator evidence.\n`).join("")
       );
       return 0;
     }
@@ -1813,7 +1801,6 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         issue,
         branchTemplate: resolution.config.branch,
         baseBranch: resolution.config.baseBranch,
-        installRoot: resolution.config.coordination?.installRoot ?? null,
         discardPolicy: force ? "force-wipe" : "finished-issue-only",
         dryRun,
         log: io.stdout
@@ -1836,8 +1823,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       }
       io.stderr(
         `Clone readiness refused for ${refused.length} clone(s). ` +
-          `Do not run git checkout ${resolution.config.baseBranch} by hand — the AGENTS.md protocol ` +
-          `overlay (skip-worktree) blocks it. Re-run with --force to discard unrelated dirt, ` +
+          "Re-run with --force to discard unrelated dirt, " +
           "or commit/stash that work first.\n"
       );
       const runtime = existingIssueRuntime(resolution, issue);

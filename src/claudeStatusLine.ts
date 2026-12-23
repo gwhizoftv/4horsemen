@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import {
   AGENT_LIFECYCLE_HOOK_MARKER,
   isObject,
@@ -7,6 +7,7 @@ import {
   shellQuote,
   type JsonObject
 } from "./agentHookSync.js";
+import { trackedPaths } from "./gitExec.js";
 import { atomicWriteJson } from "./state.js";
 import { coordNodeCommand } from "./githubAuth.js";
 import type { EffectOptions } from "./setupWorkspace.js";
@@ -42,6 +43,24 @@ export const claudeStatusLinePaths = (clone: string) => {
     lock: join(root, "coord-statusline.lock")
   };
 };
+
+/**
+ * The first tracked path the tee would write or delete. Local settings come
+ * first: that collision also stops the lifecycle hooks, which report it. The
+ * lock is removed recursively, so anything tracked beneath it counts too.
+ */
+const trackedTee = (clone: string): { path: string; sidecarOnly: boolean } | null => {
+  const paths = claudeStatusLinePaths(clone);
+  const local = relative(resolve(clone), paths.local);
+  const found = trackedPaths(clone, [local, ...[paths.wrapper, paths.manifest, paths.lock].map((path) => relative(resolve(clone), path))]);
+  const settings = found.find((path) => path.toLowerCase() === local);
+  const path = settings ?? found[0];
+  return path === undefined ? null : { path, sidecarOnly: settings === undefined };
+};
+
+export const trackedTeeWarning = (clone: string, path: string): string =>
+  `claude: ${path} is tracked in ${clone}, so coord did not install or change the Claude status-line tee; quota telemetry is off. ` +
+  "Lifecycle hooks are unaffected.";
 
 type Manifest = {
   version: 1;
@@ -168,6 +187,7 @@ export const renderClaudeStatusLineWrapper = (cliEntry: string, clone: string, d
 
 export type ClaudeStatusLineInspection =
   | { kind: "missing" | "current"; path: string }
+  | { kind: "tracked"; path: string; sidecarOnly: boolean }
   | { kind: "modified" | "disabled"; path: string; reason: string };
 
 type Plan =
@@ -204,6 +224,11 @@ export const syncClaudeStatusLine = (
   input: ClaudeStatusLineContext & { cliEntry: string; options: EffectOptions }
 ): { changed: boolean; disabled: string | null } => {
   const paths = claudeStatusLinePaths(input.clone);
+  const tracked = trackedTee(input.clone);
+  if (tracked !== null) {
+    if (tracked.sidecarOnly) input.options.log(`[WARN] ${trackedTeeWarning(input.clone, tracked.path)}\n`);
+    return { changed: false, disabled: `${tracked.path} is tracked` };
+  }
   const planned = plan(input);
   if (planned.kind === "current") return { changed: false, disabled: null };
   if (planned.kind === "disabled") {
@@ -223,12 +248,14 @@ export const syncClaudeStatusLine = (
 };
 
 /** Restore the clone-local prior value only while the tee is still ours. */
-export const removeClaudeStatusLine = (input: { clone: string; options: EffectOptions }): { changed: boolean; kept: boolean } => {
+export const removeClaudeStatusLine = (input: { clone: string; options: EffectOptions }): { changed: boolean; kept: boolean; tracked: string | null } => {
   const paths = claudeStatusLinePaths(input.clone);
+  const tracked = trackedTee(input.clone)?.path ?? null;
+  if (tracked !== null) return { changed: false, kept: true, tracked };
   const manifest = readManifest(paths.manifest);
-  if (manifest === null) return { changed: false, kept: existsSync(paths.manifest) };
+  if (manifest === null) return { changed: false, kept: existsSync(paths.manifest), tracked: null };
   const settings = existsSync(paths.local) ? readDocument(paths.local) : {};
-  if (commandOf(settings.statusLine) !== paths.wrapper) return { changed: false, kept: true };
+  if (commandOf(settings.statusLine) !== paths.wrapper) return { changed: false, kept: true, tracked: null };
   const planned: JsonObject = { ...settings };
   if (manifest.hadStatusLine) planned.statusLine = manifest.previousStatusLine;
   else delete planned.statusLine;
@@ -241,12 +268,14 @@ export const removeClaudeStatusLine = (input: { clone: string; options: EffectOp
     rmSync(paths.manifest, { force: true });
     rmSync(paths.lock, { recursive: true, force: true });
   }
-  return { changed: true, kept: false };
+  return { changed: true, kept: false, tracked: null };
 };
 
 /** Read-only: never probes, mutates, or prints the owner's command. */
 export const inspectClaudeStatusLine = (input: ClaudeStatusLineContext & { cliEntry: string }): ClaudeStatusLineInspection => {
   const paths = claudeStatusLinePaths(input.clone);
+  const tracked = trackedTee(input.clone);
+  if (tracked !== null) return { kind: "tracked", ...tracked };
   let planned: Plan;
   try {
     planned = plan(input);

@@ -4,15 +4,8 @@ import { existsSync, readFileSync, readdirSync, realpathSync, rmSync } from "nod
 import { delimiter, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { syncAgentTrust } from "./agentTrust.js";
-import {
-  clearAgentsProtocolFile,
-  clearClaudeAgentsShim,
-  liftCloneAgentsProtocol,
-  writeClaudeAgentsShim,
-  writeCloneAgentsProtocol,
-  writeProductAgentsProtocol
-} from "./agentsProtocol.js";
-import { git, localConfigGet } from "./gitExec.js";
+import { productAgentsEntry, productAgentsUnchanged, removeProductAgents, writeProductAgents } from "./agentsProtocol.js";
+import { git, localConfigGet, trackedPaths } from "./gitExec.js";
 import {
   canonicalSourceDigest,
   installSourceCommit,
@@ -44,8 +37,10 @@ import {
   configureGitAuthor,
   effectOptions,
   ensureAgentClone,
+  GIT_WRAPPER_RELATIVE_PATH,
   productName,
   proposeProjectPolicy,
+  removeGitWrapper,
   writeAgentLauncher,
   writeGitWrapper,
   writeCloneExclude,
@@ -438,7 +433,12 @@ export const install = (options: InstallOptions): InstallResult => {
   // Every declaration, schema, and launcher failure is knowable now. Building
   // this after the clone loop meant an undeclarable product left a fully wired
   // agent clone behind and no workspace config to uninstall it with.
-  const agentsMdPath = join(productRoot, "AGENTS.md");
+  const productAgents = { productRoot, installRoot, project, baseBranch,
+    // As buildWorkspaceConfig resolves it, so uninstall renders the same text from the saved config.
+    toolchain: declared.toolchain ?? previous?.toolchain ?? proposal.toolchain };
+  // A reinstall finds its own file on disk; only the earlier stamp makes it ours.
+  const ownsAgentsMd = previous?.coordination?.wroteAgentsMd === true &&
+    resolve(previous.coordination.productRoot) === productRoot && productAgentsUnchanged(productAgents);
   const stamp: InstallStamp = {
     installRoot,
     cliEntry,
@@ -455,7 +455,7 @@ export const install = (options: InstallOptions): InstallResult => {
     // bootstrap created this checkout and may authorize later deletion.
     ownsInstallRoot: bootstrapOwned,
     wroteProductIgnore: options.writeProduct,
-    wroteAgentsMd: options.writeProduct && !existsSync(agentsMdPath),
+    wroteAgentsMd: ownsAgentsMd || (options.writeProduct && productAgentsEntry(productRoot) === null),
     completesRoot
   };
   // Invalid saved policies fail before replacement; reinstall preserves owner settings.
@@ -519,8 +519,6 @@ export const install = (options: InstallOptions): InstallResult => {
     });
     writeGitWrapper({ installRoot, clone, options: effects });
     writeCloneExclude(clone, effects);
-    writeCloneAgentsProtocol({ clone, installRoot, options: effects });
-    writeClaudeAgentsShim(clone, agent, effects);
     configureCloneIdentity(
       clone,
       {
@@ -598,15 +596,7 @@ export const install = (options: InstallOptions): InstallResult => {
       effects.changes.push(`update ${ignorePath}`);
       effects.log(`${options.dryRun ? "would update" : "updated"} ${ignorePath}\n`);
     }
-    writeProductAgentsProtocol({
-      productRoot,
-      installRoot,
-      project,
-      baseBranch,
-      toolchain: declared?.toolchain ?? proposal.toolchain,
-      createdFile: stamp.wroteAgentsMd,
-      options: effects
-    });
+    writeProductAgents({ ...productAgents, options: effects });
     if (options.vendor) {
       const written = vendorIntoProductTree({ productRoot, installRoot, dryRun: options.dryRun });
       if (written.length > 0) {
@@ -740,12 +730,24 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     }
   }
 
+  // Hook files are removed only after their tracking is known. A clone about to be
+  // deleted needs no unwiring, so an unreadable one can still be deleted.
+  if (!options.deleteClones) {
+    for (const { clone } of clonePaths) if (existsSync(clone)) trackedPaths(clone, []);
+  }
+
   if (!options.wipeRuntime && config.github?.profile) configureExistingMirrorAuthor(workspace, undefined, effects);
   for (const { agent, clone } of clonePaths) {
     if (!existsSync(clone)) continue;
-    removeAgentLifecycleHooks({ clone, agent: agent.id, options: effects });
-    if (agent.id === "claude" && removeClaudeStatusLine({ clone, options: effects }).kept) {
-      kept.push(`${clone}: the Claude status line was changed after installation and was left in place`);
+    if (!options.deleteClones) {
+      const lifecycle = removeAgentLifecycleHooks({ clone, agent: agent.id, options: effects });
+      const tee = agent.id === "claude" ? removeClaudeStatusLine({ clone, options: effects }) : null;
+      const tracked = lifecycle.tracked ?? tee?.tracked ?? null;
+      if (tracked !== null) {
+        kept.push(`${clone}: ${tracked} is tracked by the repository and was left untouched`);
+      } else if (tee?.kept === true) {
+        kept.push(`${clone}: the Claude status line was changed after installation and was left in place`);
+      }
     }
     const removal = removeCloneHooks(clone, { dryRun: options.dryRun });
     if (removal.removed.length > 0) {
@@ -764,8 +766,9 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     clearCloneIdentity(clone, effects);
     clearCloneGitHubCredential(clone, effects);
     clearCloneExclude(clone, effects);
-    liftCloneAgentsProtocol(clone, effects);
-    clearClaudeAgentsShim(clone, agent.id, effects);
+    if (!options.deleteClones && !removeGitWrapper(clone, effects)) {
+      kept.push(`${join(clone, GIT_WRAPPER_RELATIVE_PATH)} does not match the shim coordination writes and was left in place`);
+    }
     const launcher = join(clone, agent.launcher);
     if (existsSync(launcher)) {
       effects.changes.push(`remove ${launcher}`);
@@ -798,23 +801,11 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
 
   // Only the AGENTS.md this install created, and only while it is still the
   // template we wrote; a human's file, or one they have since edited, stays.
-  // Protocol appended into a pre-existing human AGENTS.md is removed.
-  if (stamp?.wroteAgentsMd === true) {
-    const agentsMd = join(stamp.productRoot, "AGENTS.md");
-    if (existsSync(agentsMd)) {
-      effects.changes.push(`remove ${agentsMd}`);
-      if (!options.dryRun) rmSync(agentsMd);
-      effects.log(`${options.dryRun ? "would remove" : "removed"} ${agentsMd}\n`);
-    }
-  } else if (stamp?.wroteProductIgnore === true) {
-    const agentsMd = join(stamp.productRoot, "AGENTS.md");
-    const outcome = clearAgentsProtocolFile(agentsMd, { dryRun: options.dryRun });
-    if (outcome.changed) {
-      effects.changes.push(`remove AGENTS.md protocol from ${agentsMd}`);
-      effects.log(
-        `${options.dryRun ? "would remove" : "removed"} AGENTS.md protocol from ${agentsMd}\n`
-      );
-    }
+  if (stamp?.wroteAgentsMd === true && existsSync(stamp.productRoot) && !removeProductAgents({
+    productRoot: stamp.productRoot, installRoot: stamp.installRoot, project: config.project,
+    baseBranch: config.baseBranch, toolchain: config.toolchain, options: effects
+  })) {
+    kept.push(`${join(stamp.productRoot, "AGENTS.md")} is tracked or no longer matches what coordination wrote and was left in place`);
   }
 
   if (options.deleteClones) {

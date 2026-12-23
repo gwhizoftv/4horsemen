@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
-import { dirname, relative } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
+import { renderAgentsProtocolBlock } from "./agentsProtocol.js";
+import { coordCliEntry } from "./githubAuth.js";
 import { assertNoSymlink, containedPath, readyReceiptPath } from "./paths.js";
 import { actionIdSchema, gitShaSchema, repositoryPathSchema } from "./protocol.js";
 import type { ChangeScopeEntry, InternalOrder, MaterializedInputs } from "./steps.js";
@@ -191,6 +193,28 @@ Do not write ready while executing a replacement action or if the re-read
 failed for a reason other than a missing file.
 `;
 
+/**
+ * The rules an agent needs on every action, said in the action itself: one that
+ * restarts or compacts may have nothing else in context. The shim greps actions
+ * for the bound-files heading and INCOMPLETE_MATERIALIZATION_NOTE at the start
+ * of a line, so neither may begin a line here.
+ */
+const openingRules = (order: InternalOrder): string => {
+  validatePublicField("protocolPath", order.protocolPath);
+  validatePublicField("commitPrefix", order.commitPrefix);
+  const submission = order.submissionMode === "response"
+    ? "This is a response action: write only the private JSON response and the completion marker `response <actionId>`. Do not commit or push."
+    : `This is a Git action: commit the artifact with a subject starting \`${order.commitPrefix}\`, push it successfully, then write the full commit SHA as the completion marker.`;
+  return `You are the \`${order.agent}\` agent. Read this file and the protocol at
+\`${order.protocolPath}\` now, and read both again after any restart or context compaction.
+
+- Branch: coordination has already checked this clone out on \`${order.branch}\`. Do not create that branch, switch away from it, or pull. Start every commit subject with \`${order.commitPrefix}\`.
+- ${submission}
+- Read bound files directly from the paths listed in this action; the cited pins remain authoritative. Do not run \`git status\` or \`git diff\` in this clone, or a pinned \`git show\` for an exported file. The only exceptions are a containment check this action or the protocol requests, and a pinned read of an input this action says was not exported.
+- Respect the Git hooks. If other instructions conflict with this action or the protocol, or the clone looks wrong, report it before acting instead of repairing it by hand.
+- After writing \`complete\`, re-read this file. Execute a replacement action immediately. Write the \`ready\` file only when this action is unchanged or was removed on acceptance.`;
+};
+
 const renderGitAction = (order: InternalOrder): string => {
   if (order.requiredPath === "") throw new Error("Git action requires requiredPath.");
   repositoryPathSchema.parse(order.requiredPath);
@@ -201,6 +225,8 @@ agent: ${order.agent}
 submissionMode: git
 requiredPath: ${order.requiredPath}
 ---
+
+${openingRules(order)}
 
 ${order.task}
 
@@ -242,6 +268,8 @@ agent: ${order.agent}
 submissionMode: response
 responsePath: ${order.responsePath}
 ---
+
+${openingRules(order)}
 
 ${order.task}
 
@@ -399,18 +427,41 @@ export const clearReady = (path: string, mailboxRoot: string, observed: ReadyRec
   try { unlinkSync(path); } catch { /* Send accounting, not deletion, prevents duplicates. */ }
 };
 
+const writeAtomicText = (path: string, text: string): void => {
+  const temporary = containedPath(dirname(path), `.${randomUUID()}.tmp`);
+  try {
+    const handle = openSync(temporary, "wx", 0o600);
+    try {
+      writeFileSync(handle, text, "utf8");
+      fsyncSync(handle);
+    } finally {
+      closeSync(handle);
+    }
+    renameSync(temporary, path);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+};
+
+/**
+ * Publish the protocol, then the action that names it. Every publication goes
+ * through here, so an action can never appear without its protocol. The text
+ * comes from the running coordinator's own checkout, whatever the agent clone or
+ * recorded install holds.
+ */
 export const writeAction = (coordRoot: string, path: string, order: InternalOrder): void => {
   const safe = containedPath(coordRoot, relative(coordRoot, path));
-  assertNoSymlink(coordRoot, dirname(safe));
-  const temporary = containedPath(dirname(safe), `.${randomUUID()}.tmp`);
-  const handle = openSync(temporary, "wx", 0o600);
-  try {
-    writeFileSync(handle, renderAction(order), "utf8");
-    fsyncSync(handle);
-  } finally {
-    closeSync(handle);
+  const protocol = containedPath(dirname(safe), "protocol.md");
+  if (resolve(order.protocolPath) !== protocol) {
+    throw new Error(`Action protocol path ${order.protocolPath} is not beside ${safe}.`);
   }
-  renameSync(temporary, safe);
+  assertNoSymlink(coordRoot, dirname(safe));
+  assertNoSymlink(coordRoot, protocol);
+  const action = renderAction(order);
+  const protocolText = renderAgentsProtocolBlock(resolve(dirname(coordCliEntry()), ".."));
+  writeAtomicText(protocol, protocolText);
+  writeAtomicText(safe, action);
 };
 
 export const readAction = (path: string): PublicAction => parseAction(readFileSync(path, "utf8"));

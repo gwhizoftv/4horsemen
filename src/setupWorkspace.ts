@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { proposeToolchainPolicy } from "./projectChecks.js";
@@ -10,15 +10,16 @@ import {
   localConfigGet,
   localConfigSet,
   localConfigUnset,
+  trackedPaths,
   worktreeRoot
 } from "./gitExec.js";
-import { liftCloneAgentsProtocol } from "./agentsProtocol.js";
 import {
   GITHUB_ACCOUNT_KEY,
   GITHUB_CREDENTIAL_HELPER_KEY,
   GITHUB_CREDENTIAL_HELPER_MARKER,
   AUTHOR_KEYS,
   AUTHOR_RECEIPT_KEY,
+  coordCliEntry,
   gitAuthorEdits,
   type GitHubProfile,
   gitCredentialArgs,
@@ -422,7 +423,6 @@ const syncAgentClone = (input: {
   baseBranch: string;
   options: EffectOptions;
 }): boolean => {
-  liftCloneAgentsProtocol(input.clone, input.options);
   if (hasUncommittedChanges(input.clone)) {
     input.options.log(`clone ${input.clone} has uncommitted work; not syncing\n`);
     return false;
@@ -546,30 +546,12 @@ export const resolveRealGit = (): string => {
   return resolved;
 };
 
-/**
- * Write `.coord/bin/git` through the same shell library that renders the
- * launcher, for the same reason: `githooks/post-merge` regenerates it too, and
- * two copies of one template drifted within a day the last time this project
- * kept two.
- *
- * Unlike the launcher, this file is replaced whenever it differs from the
- * canonical render. The launcher carries per-clone customisation an owner may
- * have made; the shim is coordinator-owned policy, and a clone that kept an
- * older copy would keep enforcing withdrawn rules after an upgrade. Only a file
- * carrying the managed marker is replaced — foreign bytes are reported, never
- * silently overwritten.
- */
-export const writeGitWrapper = (input: {
-  installRoot: string;
-  clone: string;
-  options: EffectOptions;
-}): void => {
-  const library = join(input.installRoot, "scripts", "lib", "launcher.sh");
+const renderGitWrapper = (installRoot: string, clone: string): string => {
+  const library = join(installRoot, "scripts", "lib", "launcher.sh");
   if (!existsSync(library)) {
     throw new Error(`Launcher template ${library} is missing from the coordination install.`);
   }
-  const target = join(input.clone, GIT_WRAPPER_RELATIVE_PATH);
-  const cloneRoot = realpathSync(input.clone);
+  const cloneRoot = realpathSync(clone);
   const realGit = resolveRealGit();
 
   // Staged outside the worktree, as the launcher is: rendering inside it makes
@@ -588,6 +570,29 @@ export const writeGitWrapper = (input: {
   }
   const rendered = readFileSync(staging, "utf8");
   rmSync(stagingDir, { recursive: true, force: true });
+  return rendered;
+};
+
+/**
+ * Write `.coord/bin/git` through the same shell library that renders the
+ * launcher, for the same reason: `githooks/post-merge` regenerates it too, and
+ * two copies of one template drifted within a day the last time this project
+ * kept two.
+ *
+ * Unlike the launcher, this file is replaced whenever it differs from the
+ * canonical render. The launcher carries per-clone customisation an owner may
+ * have made; the shim is coordinator-owned policy, and a clone that kept an
+ * older copy would keep enforcing withdrawn rules after an upgrade. Only a file
+ * carrying the managed marker is replaced — foreign bytes are reported, never
+ * silently overwritten.
+ */
+export const writeGitWrapper = (input: {
+  installRoot: string;
+  clone: string;
+  options: EffectOptions;
+}): void => {
+  const target = join(input.clone, GIT_WRAPPER_RELATIVE_PATH);
+  const rendered = renderGitWrapper(input.installRoot, input.clone);
 
   if (existsSync(target)) {
     const existing = readFileSync(target, "utf8");
@@ -607,6 +612,25 @@ export const writeGitWrapper = (input: {
     writeFileSync(target, rendered, "utf8");
     chmodSync(target, 0o755);
   });
+};
+
+/**
+ * Remove the shim on uninstall, once the managed exclude no longer hides it.
+ * Only an untracked regular file matching this coordinator's own render goes;
+ * returns false when anything else was found and kept.
+ */
+export const removeGitWrapper = (clone: string, options: EffectOptions): boolean => {
+  const target = join(clone, GIT_WRAPPER_RELATIVE_PATH);
+  if (lstatSync(target, { throwIfNoEntry: false }) === undefined) return true;
+  try {
+    const existing = lstatSync(target).isFile() ? readFileSync(target, "utf8") : "";
+    if (!existing.includes(GIT_WRAPPER_MARKER) || trackedPaths(clone, [GIT_WRAPPER_RELATIVE_PATH]).length > 0 ||
+      existing !== renderGitWrapper(resolve(dirname(coordCliEntry()), ".."), clone)) return false;
+  } catch {
+    return false;
+  }
+  act(options, `remove git shim ${target}`, () => rmSync(target));
+  return true;
 };
 
 export const writeCloneExclude = (clone: string, options: EffectOptions): void => {

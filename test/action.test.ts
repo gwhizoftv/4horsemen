@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -20,6 +20,8 @@ const order = (root: string): InternalOrder => ({
   requiredPath: ".plans/issue-1/review.md",
   responsePath: null,
   completePath: join(root, "completes", "issue-1", "codex", "complete"),
+  protocolPath: join(root, "agents", "codex", "protocol.md"),
+  commitPrefix: "Codex: ",
   branch: "issue-1/codex",
   round: null,
   issueSessionId: `issue-1:${"1".repeat(40)}`,
@@ -181,6 +183,45 @@ describe("agent actions", () => {
     writeAction(root, path, order(root));
     expect(readAction(path).agent).toBe("codex");
     expect(readFileSync(path, "utf8")).toContain(join(root, "completes", "issue-1", "codex", "complete"));
+
+    const protocol = join(root, "agents/codex/protocol.md");
+    const shipped = readFileSync(join(import.meta.dirname, "../templates/product/AGENTS.protocol.md"), "utf8");
+    expect(readFileSync(protocol, "utf8")).toBe(shipped);
+    // Replaced by rename, never rewritten in place under a reader.
+    writeFileSync(protocol, "older protocol\n");
+    linkSync(protocol, join(root, "held.md"));
+    writeAction(root, path, order(root));
+    expect(readFileSync(protocol, "utf8")).toBe(shipped);
+    expect(readFileSync(join(root, "held.md"), "utf8")).toBe("older protocol\n");
+  });
+
+  it("exposes no new action when its protocol cannot be published", () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-action-"));
+    roots.push(root);
+    const dir = join(root, "agents/codex");
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, "action.md");
+    writeFileSync(path, "previous action\n");
+    mkdirSync(join(dir, "protocol.md"));
+    expect(() => writeAction(root, path, order(root))).toThrow();
+    expect(readFileSync(path, "utf8")).toBe("previous action\n");
+    expect(readdirSync(dir).sort()).toEqual(["action.md", "protocol.md"]);
+    expect(() => writeAction(root, path, { ...order(root), protocolPath: join(root, "elsewhere.md") })).toThrow("not beside");
+  });
+
+  it.each(["git", "response"] as const)("states the rules an agent needs before the task in a %s action", (submissionMode) => {
+    const raw = renderAction({ ...order("/runtime"), submissionMode, inputs: [],
+      ...(submissionMode === "response" ? { stepId: "R3.plan-ballot" as const, requiredPath: "", responsePath: "/runtime/r.json", eligibleChoices: ["claude"] } : {}) });
+    const opening = raw.slice(raw.lastIndexOf("---\n\n", raw.indexOf("Review the bound plan.")), raw.indexOf("Review the bound plan."));
+    for (const rule of ["`codex` agent", "/runtime/agents/codex/protocol.md", "restart or context compaction", "`issue-1/codex`",
+      "`Codex: `", "Do not create that branch", "or pull", "cited pins remain authoritative", "`git status`", "`git diff`", "`git show`",
+      "containment check", "Respect the Git hooks", "report it before acting", "re-read this file", "Write the `ready` file only when"]) {
+      expect(opening).toContain(rule);
+    }
+    expect(opening).toContain(submissionMode === "git" ? "push it successfully" : "Do not commit or push");
+    // The Git shim greps for these at the start of a line; only a real export may emit them.
+    expect(raw).not.toMatch(/^## Bound input files/m);
+    expect(raw).not.toMatch(/^Not every bound input could be exported/m);
   });
 
   it("names the mailbox receipt in the body and keeps front matter to three fields", () => {
