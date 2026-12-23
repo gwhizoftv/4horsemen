@@ -1,6 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join, resolve } from "node:path";
 import {
   AGENT_LIFECYCLE_HOOK_MARKER,
   trackedHookWarning,
@@ -133,10 +132,6 @@ export const renderClaudeStatusLineWrapper = (cliEntry: string, clone: string, d
   const paths = claudeStatusLinePaths(clone);
   const receiver = `${coordNodeCommand(cliEntry)} ${shellQuote(resolve(cliEntry))} agent-event --vendor claude --clone ${shellQuote(resolve(clone))} --event status-line`;
   const run = downstream === null ? ":" : `/bin/sh -c ${shellQuote(downstream)}`;
-  // A staged deletion can leave a tracked lock absent from disk. Check before
-  // creating it and at release, since tracking can change while the receiver runs.
-  const gitExec = pathToFileURL(join(dirname(cliEntry), "gitExec.js")).href;
-  const check = `import { trackedPath } from ${JSON.stringify(gitExec)}; if (trackedPath(process.argv[1], process.argv[2])) process.exitCode = 1;`;
   return [
     "#!/bin/sh",
     `# ${AGENT_LIFECYCLE_HOOK_MARKER}`,
@@ -145,12 +140,8 @@ export const renderClaudeStatusLineWrapper = (cliEntry: string, clone: string, d
     "# receiver at a time, never waited on. With no owner command it prints nothing.",
     "set -u",
     `lock=${shellQuote(paths.lock)}`,
-    "lock_untracked() {",
-    '  [ ! -L "$lock" ] || return 1',
-    `  ${coordNodeCommand(cliEntry)} --input-type=module -e ${shellQuote(check)} ${shellQuote(resolve(clone))} "$lock" >/dev/null 2>&1`,
-    "}",
     "release_lock() {",
-    "  lock_untracked || return",
+    '  [ ! -L "$lock" ] || return',
     '  [ "$(cat "$lock/pid" 2>/dev/null)" = "$1" ] || return',
     '  rm -f "$lock/pid" "$lock/payload" && rmdir "$lock"',
     "}",
@@ -158,30 +149,30 @@ export const renderClaudeStatusLineWrapper = (cliEntry: string, clone: string, d
     downstream === null ? "  cat >/dev/null; exit 0" : `  exec ${run}`,
     "fi",
     "cat >\"$tmp\"",
-    // Open the owner's input first so the background job can unlink its copy
-    // without racing the owner or making it wait for the Git inventory.
-    'exec 3<"$tmp"',
-    "(",
-    '  if [ ! -e "$lock" ] && lock_untracked && mkdir "$lock"; then',
-    `    head -c ${CLAUDE_STATUSLINE_TELEMETRY_BYTES} "$tmp" >"$lock/payload"`,
-    '    rm -f "$tmp"',
-    // The receiver lives at most the bound and is reaped before releasing the lock.
+    "if mkdir \"$lock\" 2>/dev/null; then",
+    `  head -c ${CLAUDE_STATUSLINE_TELEMETRY_BYTES} "$tmp" >"$lock/payload" 2>/dev/null`,
+    // The receiver lives at most the bound, is always reaped, and only its own
+    // subshell releases the exclusion it holds.
+    "  (",
     `    ${receiver} <"$lock/payload" & rpid=$!`,
     "    echo \"$rpid\" >\"$lock/pid\"",
     `    ( sleep ${CLAUDE_STATUSLINE_RECEIVER_SECONDS}; kill -9 "$rpid" ) & wpid=$!`,
     "    wait \"$rpid\"",
     "    kill \"$wpid\" 2>/dev/null",
     '    release_lock "$rpid"',
-    "  else",
+    "  ) </dev/null >/dev/null 2>&1 &",
     // An abandoned exclusion is reused only once its recorded receiver is provably gone.
-    '    if [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then',
-    '      stale_pid=$(cat "$lock/pid" 2>/dev/null)',
-    '      kill -0 "$stale_pid" 2>/dev/null || release_lock "$stale_pid"',
-    "    fi",
-    '    rm -f "$tmp"',
-    "  fi",
-    ") 3<&- </dev/null >/dev/null 2>&1 &",
-    `${run} <&3 3<&-`,
+    'elif [ ! -L "$lock" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then',
+    '  stale_pid=$(cat "$lock/pid" 2>/dev/null)',
+    '  case "$stale_pid" in',
+    '    ""|*[!0-9]*) ;;',
+    '    *) kill -0 "$stale_pid" 2>/dev/null || release_lock "$stale_pid" 2>/dev/null ;;',
+    "  esac",
+    "fi",
+    `${run} <"$tmp"`,
+    "status=$?",
+    "rm -f \"$tmp\"",
+    "exit $status",
     ""
   ].join("\n");
 };
