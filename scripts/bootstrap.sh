@@ -77,6 +77,9 @@ offer_install() {
     printf 'Homebrew unavailable. Install %s with your package manager and rerun bootstrap.\n' "$*" >&2
     return 1
   fi
+  if [ "$1" = node ]; then
+    printf '%s\n' "Homebrew may upgrade or link Node and change which Node your product uses." >&2
+  fi
 
   # Under curl | sh, stdin still contains the rest of this script.
   printf 'Run "brew install %s" now? [y/N] ' "$*" >&2
@@ -148,24 +151,32 @@ fi
 
 selector=$root/scripts/lib/node-runtime.sh
 [ -f "$selector" ] && [ -x "$selector" ] || die "checkout is missing an executable $selector"
-coord_node_bin=$("$selector" --resolve 2>&1) || {
-  status=$?
-  printf '%s\n' "$coord_node_bin" >&2
+coord_node_bin=$(
+  # Send the path straight to the outer capture on fd 3. Only stderr goes
+  # into the diagnostic, even if the selector succeeds with a warning.
+  exec 3>&1
+  status=0
+  diagnostic=$("$selector" --resolve 2>&1 >&3) || status=$?
+  [ -z "$diagnostic" ] || printf '%s\n' "$diagnostic" >&2
+  [ "$status" -ne 0 ] || exit 0
+
   # Only automatic discovery exhausting both PATH and nvm warrants an offer.
   [ "${COORD_NODE+x}" != x ] && [ "$status" -eq 1 ] || exit "$status"
-  case "$coord_node_bin" in
-    *"no compatible installed Node found."*) ;;
-    *) exit "$status" ;;
+  case "$diagnostic" in
+    (*"no compatible installed Node found."*) ;;
+    (*) exit "$status" ;;
   esac
-  printf '%s\n' "Homebrew may upgrade or link Node and change which Node your product uses." >&2
-  offer_install "coord requires Node >= 26" node || exit 1
-  coord_node_bin=$("$selector" --resolve)
-}
+  offer_install "coord requires Node >= 26" node >&2 || exit 1
+  "$selector" --resolve
+)
 
 printf '%s\n' "coord bootstrap: installing dependencies in $root"
 (
   cd "$root"
   export PATH="$(dirname "$coord_node_bin"):$PATH"
+  # A pnpm shim may read stdin. Keep the terminal for interactive builds,
+  # but never let it consume the remaining script under curl | sh.
+  if [ ! -t 0 ]; then exec </dev/null; fi
   pnpm_version=$(pnpm --version </dev/null) || die "cannot run pnpm. Check for a broken shim and install pnpm 12."
   printf '%s\n' "$pnpm_version" | grep -Eq '^12\.[0-9]+\.[0-9]+$' ||
     die "pnpm 12 is required (found $pnpm_version). Install pnpm 12 and rerun bootstrap."

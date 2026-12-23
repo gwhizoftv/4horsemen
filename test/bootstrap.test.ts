@@ -77,8 +77,9 @@ const fixture = (): BootstrapFixture => {
   writeFileSync(
     join(fakeBin, "pnpm"),
     "#!/bin/sh\n" +
-      'if [ "${1:-}" = --version ]; then echo "${BOOTSTRAP_PNPM_VERSION:-12.15.0}"; exit 0; fi\n' +
+      "cat >/dev/null\n" +
       'if [ -n "${EXPECT_NODE:-}" ]; then [ "$(node --version)" = "$EXPECT_NODE" ] || exit 42; fi\n' +
+      'if [ "${1:-}" = --version ]; then echo "${BOOTSTRAP_PNPM_VERSION:-12.15.0}"; exit 0; fi\n' +
       "printf '%s\\n' \"$*\" >>\"$BOOTSTRAP_PNPM_LOG\"\n" +
       "if [ \"${1:-}\" = build ]; then mkdir -p dist; printf 'built\\n' >dist/main.js; fi\n"
   );
@@ -133,6 +134,7 @@ describe("coord bootstrap", () => {
     expect(result.stderr).toMatch(/Run "brew install pnpm"[\s\S]*Run "brew install gh tmux"/);
     expect(readFileSync(input.brewLog, "utf8")).toBe("install pnpm\n");
     expect(existsSync(join(root, "dist/main.js"))).toBe(true);
+    expect(readlinkSync(join(input.home, ".local/bin/coord"))).toBe(join(root, "coord"));
     expect(result.stdout + result.stderr).not.toContain("ready; next run");
     expect(result.stderr.trim().split("\n").at(-1)).toMatch(/missing gh tmux.*brew install gh tmux/);
   });
@@ -177,10 +179,12 @@ describe("coord bootstrap", () => {
     expect(readFileSync(input.pnpmLog, "utf8")).toContain("build");
   });
 
-  it("reports a checkout error without offering Node if the selector is missing", () => {
+  it.each(["missing", "not executable"])("reports a checkout error without offering Node if the selector is %s", (state) => {
     const input = fixture();
-    git(input.source, "rm", "-q", "scripts/lib/node-runtime.sh");
-    git(input.source, "commit", "-qm", "omit selector");
+    const selector = "scripts/lib/node-runtime.sh";
+    if (state === "missing") git(input.source, "rm", "-q", selector);
+    else git(input.source, "update-index", "--chmod=-x", selector);
+    git(input.source, "commit", "-qm", "break selector");
     git(input.source, "push", "-q", "origin", "main");
     fakeBrew(input, "exit 42");
     const result = bootstrap(input, ["--source", input.origin]);
@@ -197,22 +201,29 @@ describe("coord bootstrap", () => {
     expect(existsSync(input.pnpmLog)).toBe(false);
   });
 
-  it("selects its own Node for installation and build and rejects an unsupported override before pnpm", () => {
+  it("keeps selector diagnostics out of the Node path for overrides and nvm discovery", () => {
     const input = fixture();
-    writeFileSync(join(input.fakeBin, "node"), "#!/bin/sh\necho v16.18.0\n");
+    const selector = join(input.source, "scripts/lib/node-runtime.sh");
+    writeFileSync(selector, readFileSync(selector, "utf8").replace("#!/bin/sh", "#!/bin/sh\necho 'selector warning' >&2"));
+    git(input.source, "commit", "-qam", "emit selector diagnostic");
+    git(input.source, "push", "-q", "origin", "main");
+    writeFileSync(join(input.fakeBin, "node"), "#!/bin/sh\necho v24.0.0\n");
     const node = join(input.home, ".nvm/versions/node/v26.10.0/bin/node");
     mkdirSync(join(node, ".."), { recursive: true });
     writeFileSync(node, "#!/bin/sh\necho v26.10.0\n", { mode: 0o755 });
     fakeBrew(input, "exit 42");
     input.env.EXPECT_NODE = "v26.10.0";
     const installRoot = join(input.root, "runtime-install");
-    const result = bootstrap(input, ["--root", installRoot, "--source", input.origin, "--no-path"], { ...input.env, COORD_NODE: node });
+    const args = ["--root", installRoot, "--source", input.origin, "--no-path"];
+    // The first run can find this Node only through the explicit override.
+    const result = bootstrap(input, args, { ...input.env, COORD_NODE: node, NVM_DIR: join(input.home, "absent") });
     expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("selector warning");
     expect(readFileSync(input.pnpmLog, "utf8").trim().split("\n")).toEqual(["install --frozen-lockfile", "build"]);
-    const discovered = bootstrap(input, ["--root", installRoot, "--source", input.origin, "--no-path"]);
+    const discovered = bootstrap(input, args);
     expect(discovered.status, discovered.stderr).toBe(0);
     const before = readFileSync(input.pnpmLog, "utf8");
-    const rejected = bootstrap(input, ["--root", installRoot, "--source", input.origin, "--no-path"], { ...input.env, COORD_NODE: join(input.fakeBin, "node") });
+    const rejected = bootstrap(input, args, { ...input.env, COORD_NODE: join(input.fakeBin, "node") });
     expect(rejected.status).toBe(1);
     expect(rejected.stderr).toContain("Node >= 26");
     expect(readFileSync(input.pnpmLog, "utf8")).toBe(before);
