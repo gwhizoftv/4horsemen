@@ -1,0 +1,56 @@
+{
+  "actionId": "be8ac455-d869-4c61-9d30-cf21ec0237ab",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "bbaaca9fb83b34802b2ed6ec203f79f7307a75ac5efb10885b711e0586f9f51e",
+  "issue": 295,
+  "issueSessionId": "issue-295:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6ae8d094043e163111d3ffab2897b9c367f47374",
+      "path": ".plans/issue-295/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a3b16b999ca49012d7125e67db721d2176770d11",
+      "path": ".plans/issue-295/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c29532973ffd21aea91de43a17ee3d798b058db7",
+      "path": ".plans/issue-295/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Codex plan requires protocol publication, protects tracked hooks and lock contents, and handles clean uninstall with a precisely scoped file list.",
+  "requiredChanges": [
+    "Allow both NUL-delimited Git inventories to exceed 1 MiB using a larger bounded buffer in src/gitExec.ts. Reject failed or incomplete reads, use only the index for a confirmed unborn HEAD, and cover a tracked case alias beyond 1 MiB in test/agentHookSync.test.ts.",
+    "Confirm that Git inventories refer to the intended worktree root, including realpath aliases, so a nested directory never inherits a parent repository's inventory as its own. Distinguish genuinely non-repository fixtures from unexpected Git failures in a clone and fail closed on the latter.",
+    "Compute the exact agentLabel-based commit prefix in buildOrder and pass it as a required InternalOrder field to both renderers. Update the action and evidence fixtures and check a nontrivial label. This avoids the action to setupWorkspace to hookPolicy to action import cycle.",
+    "Keep intentional tracked skips in a separate DoctorReport warnings list and render them at doctor and startup even when findings is empty. Preserve the existing error-only findings and exit code contract, and test a warning alone and alongside genuine drift.",
+    "With missing policy or session, return an unverified native hook result and pending false while preserving the existing independent shim calculation from the issue environment, resolved Git path and tool result. Test refusal and bypass with no new observation, without changing ingestion.",
+    "Add scripts/setup_codex.sh and scripts/setup_cursor.sh to the exact file list for the generated identity wording. Direct automated sessions to the supplied action and companion protocol on the prepared branch, removing the unconditional checkout and pull and the assumption that the root instructions contain the workflow. Keep manual guidance and verify the extracted file set matches the revised list.",
+    "Split the four-vendor identity loop in test/install.test.ts. Check the remaining Codex and Cursor sources for manual guidance and safe automated startup, verify that Claude and Antigravity no longer write or exclude retired instructions, and check each manual branch and prefix through the CLI.",
+    "Limit scripts/setup_claude.sh to retiring the instruction writer, ignore entry and obsolete guidance. Drop the separate shell inventory implementation for the legacy settings and guard pair outside the four lifecycle JSON targets and Claude status-line sidecars."
+  ],
+  "responseSha256": "439cc3a28a17de771d03405991758039c84bc76d73f2a448ab25b178690e681d",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b950aa1d43258f76e85f4582e83aa15edc2a49e0",
+      "path": ".plans/issue-295/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a9564f319dde47e7d15472c664cb753e477e1a25",
+      "path": ".plans/issue-295/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1990d714b601ee0015665278be507f7282056b03",
+      "path": ".plans/issue-295/review.md"
+    }
+  ]
+}

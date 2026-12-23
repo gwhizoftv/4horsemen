@@ -1,0 +1,55 @@
+{
+  "actionId": "644320ba-2ea7-4d59-a1d1-a6a086a94977",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "bbaaca9fb83b34802b2ed6ec203f79f7307a75ac5efb10885b711e0586f9f51e",
+  "issue": 295,
+  "issueSessionId": "issue-295:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6ae8d094043e163111d3ffab2897b9c367f47374",
+      "path": ".plans/issue-295/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a3b16b999ca49012d7125e67db721d2176770d11",
+      "path": ".plans/issue-295/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c29532973ffd21aea91de43a17ee3d798b058db7",
+      "path": ".plans/issue-295/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan has an exact extracted file map and catches both .coord/bin/git uninstall cleanup and tracked .claude/coord-statusline.lock descendants, needing only the large-repo maxBuffer and non-Git guard, separate DoctorReport.warnings, acyclic commitPrefix, computed fallback shim reporting, dedicated paths/shellGuard tests, and minor script/test scope fixes.",
+  "requiredChanges": [
+    "In src/gitExec.ts, raise spawnSync maxBuffer (e.g. 64 MiB) for full git ls-files -z and git ls-tree -r -z --name-only HEAD inventory calls so large repositories (>1 MiB path lists) do not throw ENOBUFS, add a >1 MiB inventory test in test/agentHookSync.test.ts, and treat non-Git directories as untracked (verifying worktreeRoot(repo) matches realpathSync(repo)) while failing closed on unexpected Git errors inside a valid worktree root.",
+    "In src/doctor.ts, store intentional tracked-hook and tracked-sidecar skip warnings in a separate DoctorReport.warnings array instead of DoctorReport.findings so clean or warn-only runs keep findings empty and exitCode 0; render warnings in renderDoctorReport even when findings is empty and forward them from inspectStartupAgent.",
+    "Pass commitPrefix on InternalOrder from buildOrder in src/runLoop.ts (using agentLabel) with a capitalized fallback in src/action.ts rather than importing agentLabel from src/setupWorkspace.ts inside src/action.ts, avoiding the action.ts -> setupWorkspace.ts -> hookPolicy.ts -> action.ts import cycle.",
+    "In src/shellGuard.ts recordContainmentProbe, compute issueEnv, resolvesShim, and shim before the missing-policy or missing-session early return so fallback .coord/bin/git shim status (active, bypassed, or unverified) is accurately reported alongside hook: 'unverified' when native hooks are skipped.",
+    "Add test/paths.test.ts and test/shellGuard.test.ts to the Exact File List and place the focused unit tests for agentRuntimePaths().protocol, containmentPolicy (foreign unmarked and tracked marked files), and recordContainmentProbe there.",
+    "Update the vendor-identity loop in test/install.test.ts (lines 306-320) to keep Codex and Cursor checks while asserting setup_claude.sh and setup_antigravity.sh no longer write CLAUDE.md, GEMINI.md, or AGENT_IDENTITY.md, and update test/tmux.test.ts line 2519 alongside lines 391, 477, and 486 for plain unmanaged Claude composers.",
+    "Drop the out-of-scope bash tracking check for .claude/settings.json and .claude/hooks/git-guard.sh in scripts/setup_claude.sh, and add scripts/setup_codex.sh and scripts/setup_cursor.sh to the Exact File List to update their stale repo-root AGENTS.md workflow pointer to action.md and protocol.md."
+  ],
+  "responseSha256": "8c4477eb86266fc30cc209ba3daca5a3c482e21abb3b0a1d6ef41c2a506135d7",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b950aa1d43258f76e85f4582e83aa15edc2a49e0",
+      "path": ".plans/issue-295/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a9564f319dde47e7d15472c664cb753e477e1a25",
+      "path": ".plans/issue-295/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1990d714b601ee0015665278be507f7282056b03",
+      "path": ".plans/issue-295/review.md"
+    }
+  ]
+}

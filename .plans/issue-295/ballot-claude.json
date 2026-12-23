@@ -1,0 +1,57 @@
+{
+  "actionId": "8eb1aaa4-0e1d-432f-b911-8cb49f25d337",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "bbaaca9fb83b34802b2ed6ec203f79f7307a75ac5efb10885b711e0586f9f51e",
+  "issue": 295,
+  "issueSessionId": "issue-295:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6ae8d094043e163111d3ffab2897b9c367f47374",
+      "path": ".plans/issue-295/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a3b16b999ca49012d7125e67db721d2176770d11",
+      "path": ".plans/issue-295/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c29532973ffd21aea91de43a17ee3d798b058db7",
+      "path": ".plans/issue-295/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex has the exact file map and already covers shim cleanup on uninstall, tracked hooks that carry the marker, tracked status-line lock contents, retained product-file ownership and mandatory protocol publication, so it needs only small, well-defined corrections.",
+  "requiredChanges": [
+    "Raise the output limit used for the full `git ls-files -z` and `git ls-tree -r -z --name-only HEAD` inventories in `src/gitExec.ts` (for example to 64 MiB). The current runner uses Node's 1 MiB default and fails with ENOBUFS, which would block install, doctor and uninstall on large products. Reject failed or partial reads, and add a test that finds a tracked match in a listing over 1 MiB.",
+    "Define the tracked check's boundaries: return untracked for a directory that is not itself a Git worktree root, without consulting an enclosing repository; use the index alone only for a confirmed unborn HEAD; throw on every other Git failure.",
+    "Compute the commit prefix with `agentLabel` in `buildOrder` in `src/runLoop.ts` and pass it on `InternalOrder`. Do not import `src/setupWorkspace.ts` from `src/action.ts`, because that creates the cycle action -> setupWorkspace -> hookPolicy -> action.",
+    "Remove the added tracked check for `.claude/settings.json` and `.claude/hooks/git-guard.sh` from `scripts/setup_claude.sh`. It is outside the issue and duplicates the shared TypeScript check in untested shell code. Limit that script to retiring `CLAUDE.md`, its ignore entry and its stale messages.",
+    "Update the vendor identity loop in `test/install.test.ts` that still requires manual-mode text in the Claude and Antigravity setup scripts. Keep those assertions for Codex and Cursor, assert that the retired files are no longer written or ignored, and check per-agent manual guidance through the CLI.",
+    "Keep intentional tracked-file skips in a separate `warnings` array on `DoctorReport`, not in `findings`. Print them in `renderDoctorReport`, include them in `inspectStartupAgent`, and derive the exit code from `findings` only, so empty `findings` still means a healthy install.",
+    "When the session or managed policy is missing, have `recordContainmentProbe` still compute the shim result from the issue environment, resolved Git path and tool result. Return hook `unverified` with that shim value, a reason and `pending: false`, without writing an observation. Test shim-refused and executed results.",
+    "Add `scripts/setup_codex.sh` and `scripts/setup_cursor.sh` to the file list, only to replace the generated sentence telling agents to follow the repo-root AGENTS.md workflow exactly. That file no longer carries the protocol, so automated work must be pointed at action.md and protocol.md.",
+    "Add `test/paths.test.ts` and `test/shellGuard.test.ts` to the file list. Cover the protocol runtime path in the first, and null binding for foreign and tracked marked hook files plus a valid untracked managed binding in the second."
+  ],
+  "responseSha256": "3bcd0e01bd36c4e0b9d9f9d5e9cca85e2e525518342804b0e7751d695788ba88",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b950aa1d43258f76e85f4582e83aa15edc2a49e0",
+      "path": ".plans/issue-295/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a9564f319dde47e7d15472c664cb753e477e1a25",
+      "path": ".plans/issue-295/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1990d714b601ee0015665278be507f7282056b03",
+      "path": ".plans/issue-295/review.md"
+    }
+  ]
+}
