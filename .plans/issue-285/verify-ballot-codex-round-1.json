@@ -1,0 +1,19 @@
+{
+  "actionId": "1616d261-ec4b-4f96-8962-9d133ad69546",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "d8c0dce37b3a60e39e13874444687940a75d20f19713977ec9d11203cb5f75cc",
+  "issue": 285,
+  "issueSessionId": "issue-285:0acaf4a073a8eafe11841aa82aded0486a7f522b",
+  "protocolVersion": 2,
+  "rationale": "The revised plan addresses all eleven requirements and both reviews with independent terminal consent, verified Homebrew installs, guarded Node recovery, accurate readiness reporting and isolated tests, and the extracted scope contains exactly the four intended files.",
+  "requiredChanges": [],
+  "responseSha256": "a1e8c8f360605212b9a76c772ea55ab64466ee89ea638aad97351e5c6d6bd8c6",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "8344c231f89f9c1f000f91c481b8822e4b8d2505",
+    "path": ".plans/issue-285/plan.md"
+  },
+  "round": 1
+}
