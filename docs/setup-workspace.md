@@ -44,8 +44,8 @@ them alone. "No hooks for humans" means none *from coordination*.
 
 ## Bootstrap once
 
-With Node 26, pnpm 12 and Git installed, bootstrap from the public URL without
-GitHub CLI authentication to Four Horsemen:
+Bootstrap from the public URL; no GitHub CLI authentication to Four Horsemen is
+needed. It offers to install [missing tools](#missing-tools):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gwhizoftv/4horsemen/main/scripts/bootstrap.sh | sh
@@ -67,6 +67,37 @@ the managed `$HOME/.local/bin/coord` symlink unless `--no-path` is set.
 `main` checkout; it refuses dirty, diverged, non-worktree, or foreign launcher
 paths without resetting or deleting anything.
 
+### Missing tools
+
+Coord needs these six tools whatever your product's language. Bootstrap offers
+the missing ones in up to three separate prompts:
+
+| Prompt | Tools | If you skip it |
+| --- | --- | --- |
+| Build tools | Git, Bash, pnpm 12 | Stops before cloning or updating |
+| Runtime tools | `gh`, tmux | Builds coord, then lists what is still missing instead of reporting ready |
+| Node | Node >=26 | Stops after the checkout; a rerun resumes from it |
+
+Each prompt shows the exact `brew install` command and defaults to no. The answer
+is read from the terminal, so it also works with `curl ... | sh`. Without a
+terminal nothing is installed. Bootstrap uses only a Homebrew that is already on
+PATH; it never installs Homebrew, uses sudo or edits shell profiles. On other
+hosts, install the listed tools with your package manager and rerun.
+
+After an approved installation, bootstrap stops if Homebrew fails or a requested
+command is still not on PATH. Check PATH and `brew link`, then rerun. It also stops
+if the pnpm it finds is not version 12; see the
+[upgrade steps](#upgrade-an-existing-macos-installation) for replacing an old shim.
+
+Node is offered only when no compatible one is found, even if an older Node is on
+PATH. Installing it may upgrade or link Homebrew's Node and change which Node your
+products use. To avoid that, decline, install Node >=26 separately and set
+`COORD_NODE`. Node is never offered while `COORD_NODE` is set.
+
+Bootstrap does not sign in to GitHub or install agent CLIs or product tools.
+
+### Checkout ownership and Node selection
+
 Only a checkout created by bootstrap receives ownership metadata under its
 `.git/` directory. Building a developer checkout never makes uninstall the
 owner of that checkout.
@@ -77,7 +108,7 @@ installation under `${NVM_DIR:-$HOME/.nvm}/versions/node`. `COORD_NODE` must be 
 absolute path to an executable named `node`; an invalid override fails rather
 than falling back, including an explicitly empty `COORD_NODE=`. Use `unset
 COORD_NODE` to restore automatic discovery. For example, `COORD_NODE=/path/to/node26/bin/node coord onboard
-/path/to/app` lets the product keep an older development Node. Selection does
+/path/to/app` lets the product keep an older development Node. Selection itself does
 not download Node, source nvm, or change your version-manager defaults.
 
 The driver and its installed Git/harness callbacks use that compatible runtime,

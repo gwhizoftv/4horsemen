@@ -13,6 +13,53 @@ die() {
   exit 1
 }
 
+say() {
+  printf '%s\n' "coord bootstrap: $*" >&2
+}
+
+# Set $missing to the named commands that are not on PATH.
+find_missing() {
+  missing=
+  for tool in "$@"; do
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing${missing:+ }$tool"
+  done
+}
+
+# offer_install <purpose> <tool>...: ask, install with Homebrew, then verify.
+# Each tool's command and Homebrew formula share a name. Returns 1 if skipped.
+# Under `curl | sh` stdin is this script, so both the answer and Homebrew's
+# input come from the terminal.
+offer_install() {
+  purpose=$1
+  shift
+  say "missing: $* ($purpose)"
+  if ! command -v brew >/dev/null 2>&1; then
+    say "Homebrew was not found. Install these with your package manager (coord needs Node >= 26 and pnpm 12), then rerun this command: $*"
+    return 1
+  fi
+  if [ "$*" = node ]; then
+    say "warning: this may upgrade or link Homebrew's Node and change which Node your products use. To avoid that, decline, install Node >= 26 separately and set COORD_NODE to its bin/node."
+  fi
+  printf '%s' "coord bootstrap: run 'brew install $*' now? [y/N] " >&2
+  answer=
+  if ! { IFS= read -r answer </dev/tty; } 2>/dev/null; then
+    answer=
+    printf '\n' >&2
+  fi
+  case "$answer" in
+    [Yy]|[Yy][Ee][Ss]) ;;
+    *)
+      say "skipped; to install manually, run: brew install $*"
+      return 1
+      ;;
+  esac
+  brew install "$@" </dev/tty || die "Homebrew could not install: $*; resolve the error above, then rerun this command"
+  hash -r
+  find_missing "$@"
+  [ -z "$missing" ] ||
+    die "still not on PATH after installation: $missing; check PATH and 'brew link', then rerun this command"
+}
+
 default_root=${COORD_INSTALL_ROOT:-"$HOME/.local/share/coordination"}
 root=$default_root
 source_repo=${COORD_SOURCE:-https://github.com/gwhizoftv/4horsemen.git}
@@ -47,6 +94,10 @@ Public install: curl -fsSL <public-raw-bootstrap-url> | sh
 Inspect-first alternative: clone with Git, then pass --source <local-path>.
 For private forks, authenticate Git before cloning; bootstrap itself needs no gh.
 Dependencies still require registry access unless already cached locally.
+
+Missing git, bash, pnpm, gh, tmux or Node >= 26 are offered through an existing
+Homebrew. Each install command is shown first and runs only if you answer yes
+at the terminal; otherwise you get manual instructions.
 EOF
       exit 0
       ;;
@@ -54,9 +105,14 @@ EOF
   esac
 done
 
-command -v git >/dev/null 2>&1 || die "Git is required; install git and rerun this command"
-if ! command -v pnpm >/dev/null 2>&1; then
-  die "Node 26 and pnpm 12 are required; install them, then rerun this command"
+# $missing holds fixed command names, so splitting it into arguments is intended.
+find_missing git bash pnpm
+if [ -n "$missing" ] && ! offer_install "needed to install and run coord" $missing; then
+  die "cannot continue without: $missing. Git, Bash, Node 26 and pnpm 12 are required; install them, then rerun this command"
+fi
+find_missing gh tmux
+if [ -n "$missing" ]; then
+  offer_install "needed to run issues, not to build coord" $missing || :
 fi
 
 case "$root" in
@@ -96,7 +152,30 @@ EOF
 fi
 
 printf '%s\n' "coord bootstrap: installing dependencies in $root"
-coord_node_bin=$("$root/scripts/lib/node-runtime.sh" --resolve)
+node_selector=$root/scripts/lib/node-runtime.sh
+[ -f "$node_selector" ] && [ -x "$node_selector" ] ||
+  die "checkout is incomplete: $node_selector is missing or not executable"
+if ! coord_node_bin=$("$node_selector" --resolve 2>/dev/null); then
+  selector_status=0
+  selector_error=$("$node_selector" --resolve 2>&1) || selector_status=$?
+  printf '%s\n' "$selector_error" >&2
+  # Offer Node only when discovery itself came up empty. An explicit COORD_NODE
+  # is authoritative, and any other failure is not fixed by installing Node.
+  [ "${COORD_NODE+x}" != x ] && [ "$selector_status" -eq 1 ] || exit 1
+  case "$selector_error" in
+    *"no compatible installed Node found."*) ;;
+    *) exit 1 ;;
+  esac
+  offer_install "coord needs Node >= 26" node ||
+    die "Node >= 26 is required; install it, then rerun this command to resume from $root"
+  coord_node_bin=$("$node_selector" --resolve)
+fi
+pnpm_version=$(cd "$root" && PATH="$(dirname "$coord_node_bin"):$PATH" pnpm --version) ||
+  die "pnpm --version failed; repair or replace the pnpm at $(command -v pnpm), then rerun this command"
+case "$pnpm_version" in
+  12.*) ;;
+  *) die "pnpm 12 is required, but $(command -v pnpm) reports $pnpm_version; install pnpm 12, then rerun this command" ;;
+esac
 (cd "$root" && PATH="$(dirname "$coord_node_bin"):$PATH" pnpm install --frozen-lockfile)
 (cd "$root" && PATH="$(dirname "$coord_node_bin"):$PATH" pnpm build)
 [ -f "$root/dist/main.js" ] || die "build completed without dist/main.js; inspect the pnpm output above"
@@ -121,4 +200,14 @@ if [ "$install_path" = true ]; then
   printf '%s\n' "coord bootstrap: installed $launcher"
 fi
 
-printf '%s\n' "coord bootstrap: ready; next run: coord onboard /path/to/product"
+find_missing gh tmux
+if [ -z "$missing" ]; then
+  printf '%s\n' "coord bootstrap: ready; next run: coord onboard /path/to/product"
+else
+  if command -v brew >/dev/null 2>&1; then
+    remedy="with Homebrew, run: brew install $missing"
+  else
+    remedy="install with your package manager: $missing"
+  fi
+  printf '%s\n' "coord bootstrap: built, but coord cannot run issues yet (gh: GitHub issues and pull requests; tmux: agent sessions); missing: $missing; $remedy"
+fi

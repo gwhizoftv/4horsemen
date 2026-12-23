@@ -67,10 +67,14 @@ security sandbox. Peer agreement and passing checks still need your judgment.
 
 ## Requirements
 
-- **Node 26, pnpm 12, and Git** to install and run the driver.
+- **Node 26, pnpm 12, Git, and Bash** to install and run the driver.
 - **GitHub CLI (`gh`)**, authenticated for your product's issue and PR operations.
 - **tmux** and the coding-agent harnesses you select, installed and authenticated.
 - **Your product's tools**, such as Go, Cargo, pytest, or the Flutter SDK, with its dependencies prepared.
+
+Bootstrap offers to install missing Git, Bash, pnpm, Node, `gh`, and tmux if you
+already have [Homebrew](https://brew.sh). You supply the harnesses, your product's
+tools, and all sign-ins.
 
 The driver uses Node/pnpm regardless of your product's language. Public
 bootstrap needs no GitHub CLI authentication; product operations do.
@@ -87,6 +91,9 @@ you have work to delegate. Your product must have a GitHub `origin` remote.
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gwhizoftv/4horsemen/main/scripts/bootstrap.sh | sh
 ```
+
+If tools are missing, it shows each `brew install` command and runs it only after
+you answer yes. Without Homebrew or a terminal, it lists what to install yourself.
 
 This installs under `~/.local/share/coordination` and links `~/.local/bin/coord`;
 add `~/.local/bin` to your PATH if prompted. To inspect the script first or
