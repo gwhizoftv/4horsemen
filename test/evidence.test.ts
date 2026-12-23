@@ -19,6 +19,8 @@ const order = (overrides: Partial<InternalOrder> = {}): InternalOrder => ({
   submissionMode: "git" as const,
   requiredPath: ".plans/issue-1/plan.md",
   responsePath: null,
+  protocolPath: "/runtime/issue-1/agents/codex/protocol.md",
+  commitPrefix: "Codex: ",
   completePath: "/runtime/issue-1/agents/codex/complete",
   branch: "issue-1/codex",
   round: null,

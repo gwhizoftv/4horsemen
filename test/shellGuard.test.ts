@@ -1,8 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { guardShellRequest, shellGuardResponse, staticGitCalls } from "../src/shellGuard.js";
+import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
+import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
+import { initializeOperationalState } from "../src/state.js";
+import { containmentPolicy, recordContainmentProbe, guardShellRequest, shellGuardResponse, staticGitCalls } from "../src/shellGuard.js";
 import { effectOptions, writeGitWrapper } from "../src/setupWorkspace.js";
 import { git, makeProduct, repoRoot, type ProductFixture } from "./support/workspaceFixture.js";
 
@@ -20,6 +23,49 @@ const payload = (vendor: typeof vendors[number], command: string | string[], cwd
       : { tool_input: { command }, cwd, session_id: "session" };
 
 describe("native shell guard shared policy", () => {
+  it("binds only untracked managed shell guards", () => {
+    const { productRoot: clone } = fixture();
+    const path = join(clone, ".codex/hooks.json");
+    mkdirSync(dirname(path));
+    writeFileSync(path, '{"hooks":{},"note":"owner"}');
+    expect(containmentPolicy(clone, "codex")).toBeNull();
+    syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry: join(repoRoot, "dist/main.js"),
+      options: effectOptions(() => undefined, false) });
+    expect(containmentPolicy(clone, "codex")?.binding).toMatch(/^[a-f0-9]{64}$/);
+    git(clone, "add", "-f", ".codex/hooks.json");
+    expect(containmentPolicy(clone, "codex")).toBeNull();
+  });
+
+  it("reports the observed shim without creating lifecycle state or an unbound probe", () => {
+    const { productRoot: clone, coordRoot, workspaceRoot, originPath: origin } = fixture();
+    const configPath = join(coordRoot, "config.json");
+    const agents = [{ id: "codex", root: clone, launcher: "start-codex.sh", delivery: "pull" as const }];
+    const branch = "issue-{issue}/{agent}";
+    const shared = { agents, origin, profile: "solo" as const, baseBranch: "main", maxRevisionRounds: 3 as const,
+      prPolicy: "owner-only" as const, checks: [{ name: "check", argv: ["true"] }], pollIntervalMs: 100 };
+    writeFileSync(configPath, JSON.stringify({ ...shared, branch, project: "fixture", digestPaths: [] }));
+    git(clone, "config", "consensus.agentId", "codex");
+    git(clone, "config", "coord.workspaceConfig", configPath);
+    const paths = issueRuntimePaths(coordRoot, 1, join(workspaceRoot, "completes"));
+    createIssueRuntime(paths, ["codex"]);
+    initializeOperationalState(paths, {
+      ...shared, configPath, coordRoot, branchTemplate: branch, issue: 1, originalRoster: ["codex"],
+      issueSessionId: `issue-1:${"a".repeat(40)}`, baselineSha: "a".repeat(40), trustedSourceCommit: "a".repeat(40),
+      automationDigest: "b".repeat(64), automationDigestScheme: "sha256-length-prefixed-v1",
+      automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }]
+    });
+    const probe = (toolResult: "shim-refused" | "executed" | "unknown") => recordContainmentProbe({
+      clone, env: { COORD_ISSUE: "1" }, resolvedGit: join(clone, ".coord/bin/git"), vendorVersion: "test", toolResult
+    });
+    expect(probe("shim-refused")).toMatchObject({ hook: "unverified", shim: "active", pending: false, reason: /policy/ });
+    expect(probe("executed")).toMatchObject({ hook: "unverified", shim: "bypassed", pending: false });
+    syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry: join(repoRoot, "dist/main.js"),
+      options: effectOptions(() => undefined, false) });
+    expect(probe("unknown")).toMatchObject({ hook: "unverified", shim: "unverified", pending: false, reason: /session/ });
+    expect(existsSync(paths.agentLifecycle)).toBe(false);
+    expect(existsSync(join(clone, ".coord/containment-observation.json"))).toBe(false);
+  });
+
   it.each(vendors)("classifies literal commands through the real shim for %s", (vendor) => {
     const f = fixture(), clone = f.productRoot, other = f.workspaceRoot;
     const env = { ...process.env, COORD_ISSUE: "42", COORD_GIT_DELEGATE: "1" };

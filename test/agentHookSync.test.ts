@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { symlinkSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -13,7 +13,8 @@ import {
   syncAntigravityStatusLine
 } from "../src/agentHookSync.js";
 import { effectOptions } from "../src/setupWorkspace.js";
-import { spawnSync } from "node:child_process";
+import { git } from "./support/workspaceFixture.js";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync } from "node:fs";
 import {
   claudeStatusLinePaths,
@@ -41,6 +42,47 @@ const fixture = () => {
 const json = (path: string): Record<string, unknown> => JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
 
 describe("agent lifecycle hook synchronization", () => {
+  it("finds a case alias past 1 MiB in both the unborn index and a staged deletion", () => {
+    const { clone, root, cliEntry } = fixture();
+    git(clone, "init", "-q");
+    const blob = git(clone, "hash-object", "-w", join(root, "coord/scripts/lib/node-runtime.sh"));
+    const alias = ".CODEX/Hooks.JSON";
+    const earlier = Array.from({ length: 5400 }, (_, i) => `!${i}-${"a".repeat(200)}`);
+    expect(earlier.join("\0").length).toBeGreaterThan(1024 * 1024);
+    execFileSync("git", ["update-index", "-z", "--index-info"], { cwd: clone,
+      input: [...earlier, alias].map(path => `100644 ${blob}\t${path}\0`).join("") });
+    const linked = join(root, "linked");
+    symlinkSync(clone, linked);
+    const input = { agent: "codex", clone: linked, cliEntry, options: effectOptions(() => undefined, false) };
+    expect(inspectAgentLifecycleHooks(input)).toEqual({ kind: "tracked", path: alias });
+    expect(syncAgentLifecycleHooks(input).changed).toBe(false);
+    git(clone, "commit", "-qm", "large tree");
+    git(clone, "update-index", "--force-remove", alias);
+    expect(inspectAgentLifecycleHooks(input)).toEqual({ kind: "tracked", path: alias });
+    expect(syncAgentLifecycleHooks(input).changed).toBe(false);
+    expect(existsSync(join(clone, ".codex/hooks.json"))).toBe(false);
+    const nested = join(clone, "nested");
+    mkdirSync(nested);
+    expect(inspectAgentLifecycleHooks({ ...input, clone: nested }).kind).toBe("missing");
+  });
+
+  it("preserves newly tracked hooks and refuses an unreadable index", () => {
+    const { clone, cliEntry } = fixture();
+    git(clone, "init", "-q");
+    const input = { agent: "cursor", clone, cliEntry, options: effectOptions(() => undefined, false) };
+    const path = syncAgentLifecycleHooks(input).path!;
+    git(clone, "add", "-f", "--", path);
+    const before = readFileSync(path);
+    expect(removeAgentLifecycleHooks(input).changed).toBe(false);
+    expect(readFileSync(path)).toEqual(before);
+    writeFileSync(path, "not JSON");
+    expect(syncAgentLifecycleHooks(input).changed).toBe(false);
+    writeFileSync(join(clone, ".git/index"), "broken");
+    expect(() => syncAgentLifecycleHooks(input)).toThrow(/tracked paths/);
+    expect(readFileSync(path, "utf8")).toBe("not JSON");
+  });
+
+
   it("reports explicitly disabled guard definitions without reenabling owner settings", () => {
     const { clone, cliEntry } = fixture();
     const options = effectOptions(() => undefined, false);
@@ -70,9 +112,10 @@ describe("agent lifecycle hook synchronization", () => {
       group.hooks!.push({ type: "command", command: "owner" });
     }
     writeFileSync(path, JSON.stringify(document));
-    syncAgentLifecycleHooks({ clone, agent, cliEntry, options });
+    const refreshed = join(dirname(cliEntry), "new.js");
+    expect(syncAgentLifecycleHooks({ clone, agent, cliEntry: refreshed, options }).changed).toBe(true);
     expect(readFileSync(path, "utf8")).toContain('"owner"');
-    expect(syncAgentLifecycleHooks({ clone, agent, cliEntry, options }).changed).toBe(false);
+    expect(syncAgentLifecycleHooks({ clone, agent, cliEntry: refreshed, options }).changed).toBe(false);
     removeAgentLifecycleHooks({ clone, agent, options });
     expect(readFileSync(path, "utf8")).toContain('"owner"');
     expect(readFileSync(path, "utf8")).not.toContain(AGENT_LIFECYCLE_HOOK_MARKER);
@@ -305,6 +348,25 @@ describe("Claude status-line tee", () => {
     };
     return { ...base, home, received, owner, context, run, settled };
   };
+
+  it("leaves a tee and its tracked lock contents alone while lifecycle hooks still work", () => {
+    const f = teeFixture();
+    const paths = claudeStatusLinePaths(f.clone);
+    const options = effectOptions(() => undefined, false);
+    const input = { ...f.context, options };
+    git(f.clone, "init", "-q");
+    expect(syncClaudeStatusLine(input).changed).toBe(true);
+    mkdirSync(paths.lock);
+    const child = join(paths.lock, "owner.txt");
+    writeFileSync(child, "owned");
+    git(f.clone, "add", "-f", "--", child);
+    expect(inspectClaudeStatusLine(input)).toMatchObject({ kind: "tracked", path: ".claude/coord-statusline.lock/owner.txt" });
+    expect(syncClaudeStatusLine({ ...input, cliEntry: "updated" }).changed).toBe(false);
+    expect(removeClaudeStatusLine(input).changed).toBe(false);
+    expect(readFileSync(child, "utf8")).toBe("owned");
+    expect(existsSync(paths.wrapper)).toBe(true);
+    expect(syncAgentLifecycleHooks({ ...input, agent: "claude" }).changed).toBe(true);
+  });
 
   it("runs the owner's effective command on the original bytes and restores the clone layer exactly", async () => {
     const f = teeFixture();

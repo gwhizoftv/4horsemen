@@ -1,7 +1,6 @@
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { writeCloneAgentsProtocol } from "../src/agentsProtocol.js";
 import { DOCTOR_CODES, doctor, inspectStartupAgent, renderDoctorReport } from "../src/doctor.js";
 import { initializeOperationalState, readConfig, writeCursorsState, type StartState } from "../src/state.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
@@ -309,36 +308,25 @@ describe("coord doctor — broken clones and configs", () => {
   // Branch preparation clears the bit to move HEAD and re-sets it afterwards. A
   // clone found with it clear means that restore did not finish, and the only
   // other symptom is a confusing "uncommitted changes" refusal on the next start.
-  it("reports an AGENTS.md that lost its skip-worktree bit", () => {
-    const { fixture, clone } = installed();
-    // This workspace installed without --write-product, so the overlay sits in
-    // an untracked AGENTS.md and the bit does not apply. Stage it to get the
-    // tracked shape a --write-product workspace has.
-    git(clone, "add", "-f", "--", "AGENTS.md");
-    git(clone, "update-index", "--skip-worktree", "--", "AGENTS.md");
-    expect(report(fixture).findings.map((item) => item.class)).not.toContain("agentsProtocol");
-
-    git(clone, "update-index", "--no-skip-worktree", "--", "AGENTS.md");
-    const findings = report(fixture).findings;
-    expect(findings.map((item) => item.code)).toContain(DOCTOR_CODES.agentsProtocol);
-    expect(findings.find((item) => item.class === "agentsProtocol")?.message).toContain("skip-worktree");
-  });
-
-  it("tells the owner to run coord reset-clones when overlay sits on an issue branch", () => {
-    const { fixture, clone } = installed();
-    git(clone, "checkout", "-qb", "issue-9/claude");
-    git(clone, "add", "-f", "--", "AGENTS.md");
-    git(clone, "commit", "-qm", "Claude: track agents");
-    writeCloneAgentsProtocol({
-      clone,
-      installRoot: repoRoot,
-      options: { dryRun: false, log: () => undefined, changes: [] }
-    });
-    const findings = report(fixture).findings;
-    const protocol = findings.find((item) => item.class === "agentsProtocol");
-    expect(protocol?.message).toContain("issue-9/claude");
-    expect(protocol?.remediation).toContain("coord reset-clones 9");
-    expect(protocol?.remediation).toContain("Do not run git checkout main");
+  it.each(["settings.local.json", "coord-statusline.sh"])("warns for tracked Claude %s without masking drift", (name) => {
+    const { fixture, clone, configPath } = installed();
+    const agent = { ...readConfig(configPath).agents[0]!, root: clone };
+    const start = { configPath, issue: 295, branchTemplate: "issue-{issue}/{agent}" } as StartState;
+    git(clone, "checkout", "-b", "issue-295/claude");
+    const file = `.claude/${name}`;
+    git(clone, "add", "-f", file);
+    const result = report(fixture);
+    expect(result.findings).toEqual([]);
+    expect(result.exitCode).toBe(0);
+    expect(result.warnings).toHaveLength(1);
+    const warning = result.warnings[0]!;
+    expect(warning).toContain(file);
+    expect(warning).toContain(name === "settings.local.json" ? "Native hooks" : "status-line telemetry");
+    expect(renderDoctorReport(result)).toContain(warning);
+    expect(inspectStartupAgent(start, agent)).toContain(warning);
+    git(clone, "config", "consensus.agentId", "codex");
+    expect(report(fixture)).toMatchObject({ exitCode: DOCTOR_CODES.identity, warnings: [warning],
+      findings: expect.arrayContaining([expect.objectContaining({ class: "identity" })]) });
   });
 
   it("reports a clone redirected at a different install root", () => {

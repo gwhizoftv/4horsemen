@@ -8,11 +8,10 @@ finalization the driver opens a pull request. Default `prPolicy` is
 `coord-open-unmerged` (draft PR; owner merges). `coord-merged` opens a ready PR
 and merges it. Legacy `owner-only` is the same as `coord-open-unmerged`.
 
-The coordinator never authors, stages, stashes, or pushes agent work. It may
-mutate configured agent clones only for lifecycle readiness: issue/base branch
-checkout, discard-only reset/clean, and the managed `AGENTS.md` protocol
-overlay/skip-worktree bit. Agents publish work to their own
-`issue-<n>/<agent>` origin branches; the coordinator fetches those branches
+Agents author and publish work on their own `issue-<n>/<agent>` origin branches.
+The coordinator prepares branches and applies the cleanup policy below. It
+publishes `protocol.md` before `action.md` in the agent's runtime directory
+and leaves repository instructions alone. It fetches those branches
 into an owner-side bare mirror and evaluates blobs at the exact submission SHA.
 
 ## Runtime topology
@@ -32,6 +31,7 @@ within derived runtime paths are rejected.
     journal.jsonl    append-only owner/effect audit
     accepted-responses/  coordinator-owned archive of accepted ballot bytes
     agents/<agent>/
+      protocol.md    shared agent instructions
       action.md      restricted public order
       render.log     optional human log
       responses/     agent-writable private ballot JSON (one file per actionId)
@@ -39,10 +39,11 @@ within derived runtime paths are rejected.
 <parent-of-coord-runtime>/completes/<coord-runtime-name>[/<project>]/
   issue-<n>/<agent>/
     complete         exact pushed SHA or `response <actionId>` marker
+    ready            `ready <actionId>` after rereading the action
 ```
 
-Agents write at most two runtime paths: the completion marker in the mailbox,
-and (for ballot actions) a private response under `agents/<agent>/responses/`.
+Agents write `complete` and `ready` in the mailbox and, for ballot actions,
+a private response under `agents/<agent>/responses/`.
 Neither grant reaches `cursors.json`, `journal.jsonl`, peers, or the
 accepted-response archive. Codex ran `--sandbox danger-full-access` purely
 because `complete` used to sit under the runtime directory; it now runs
@@ -431,8 +432,7 @@ dirty clone is eligible for `git reset --hard HEAD` plus `git clean -fd` only
 when `HEAD` is exactly that agent's configured `issue-N/<agent>` branch for the
 completed issue; dirt on any other branch is left unchanged and logged with a
 manual-stash/forced-wipe remediation. Eligible and already-clean clones fetch
-origin, check out the configured base at `origin/<base>`, and restore the
-managed protocol overlay and skip-worktree bit. If origin is temporarily
+origin and check out the configured base at `origin/<base>`. If origin is temporarily
 unavailable, cleanup uses and identifies the existing local base instead. When
 a fresh fetch shows that local base contains commits absent from origin, cleanup
 resets the clone's local base to `origin/<base>` (agent clones must not keep
@@ -461,19 +461,13 @@ clone (arbitrary owner branches are not treated as coordinator-owned). Removes
 **not** close the GitHub issue or uninstall the product. Without `--force`,
 leftover dirt is discarded only when every dirty clone is on its exact branch
 for the issue being wiped; ambiguous dirt refuses before any clone is changed.
-`--force` remains the explicit override for other clone dirt. Clone-local
-skip-worktree on `AGENTS.md` is lifted around reset/clean/base checkout and the
-protocol overlay plus bit are restored afterward.
+`--force` remains the explicit override for other clone dirt.
 
-On `coord N` start (and resume), clones already on their exact `issue-N/<agent>`
-branch keep local commits, staged/unstaged edits and untracked work. No checkout,
-stash, reset or clean runs in that path; a healthy protocol overlay is left
-alone, and a missing overlay/bit is repaired without discarding human text.
-For clones that need a branch switch, coordination first refuses dirty work in
-the entire batch before modifying any clone, then lifts the skip-worktree bit,
-checks out the issue baseline (or existing issue branch without resetting it),
-and restores the protocol overlay. Agents do not switch branches under
-skip-worktree `AGENTS.md`. Completion/wipe cleanup policies are unchanged.
+On `coord N` start and resume, clones already on their exact `issue-N/<agent>`
+branch keep local commits, staged and unstaged edits and untracked work.
+Before switching branches, coordination checks the whole batch. Dirty work in
+a clone that needs to switch blocks the batch. Git checks out the existing
+issue branch or creates it at the baseline. Agents stay on the prepared branch.
 
 Nudge delivery uses literal `send-keys -l` (not paste-buffer — some TUIs such
 as Antigravity ignore paste). Every onboarded agent defaults to `delivery: both`.
@@ -565,8 +559,8 @@ analytics, CLI output, and this document. They are the operator's and the
 owner's view of the workflow, and nothing here needs sanitizing.
 
 Three surfaces do reach an agent and must stay free of that vocabulary: the
-rendered `action.md` body, the typed injection text, and the protocol overlay
-installed into a clone. `src/agentLanguage.ts` holds the single banned-term list
+rendered `action.md` body, the typed injection text, and the sibling
+`protocol.md`. `src/agentLanguage.ts` holds the single banned-term list
 plus `agentFacingSubject`, which names the artifact behind an evidence id so a
 pin-lineage rejection can be reported without the id itself — those diagnostics
 are re-rendered to the agent under `Correct these outstanding items:`.

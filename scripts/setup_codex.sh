@@ -67,16 +67,14 @@ fi
 cat >> "$GLOBAL_AGENTS" <<EOF
 $BEGIN_MARK
 ## When working in $CLONE_DIR
-- You are the **Codex** agent for the ${PROJECT_NAME} project. Follow the
-  repo-root AGENTS.md workflow exactly.
+- You are the **Codex** agent for the ${PROJECT_NAME} project.
 - Your branches: \`issue-<n>/codex\` (scratch: \`codex/<name>\`)
 - Commit message prefix: \`Codex: \`
 - Start your first response in a session with "Codex agent here" so the human
   knows which terminal they are in.
-- Session start: \`git checkout $SHARED_BRANCH && git pull $REMOTE_NAME $SHARED_BRANCH\`,
-  then determine whether the coordinator supplied an automated issue action or
-  the owner supplied a manual chat task. Automated work uses the prepared issue
-  branch and action; manual work uses \`codex/<name>\`, follows owner chat, and
+- For automated work, read the supplied \`action.md\` and its sibling \`protocol.md\`.
+  Stay on the prepared issue branch without checking out or pulling another branch.
+- A manual chat task uses \`codex/<name>\`, follows owner chat, and
   does not fabricate coordinator evidence.
 - If a git hook blocks an action, the hook is correct — fix the underlying
   state; NEVER use --no-verify, --force, or alter hooks/config to get around it.

@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join, resolve } from "node:path";
 import {
   AGENT_LIFECYCLE_HOOK_MARKER,
+  trackedHookWarning,
   isObject,
   readDocument,
   shellQuote,
@@ -9,6 +10,7 @@ import {
 } from "./agentHookSync.js";
 import { atomicWriteJson } from "./state.js";
 import { coordNodeCommand } from "./githubAuth.js";
+import { trackedPath } from "./gitExec.js";
 import type { EffectOptions } from "./setupWorkspace.js";
 
 /**
@@ -166,17 +168,26 @@ export const renderClaudeStatusLineWrapper = (cliEntry: string, clone: string, d
   ].join("\n");
 };
 
+const trackedStatusLine = (clone: string): string | null => {
+  const { local, wrapper, manifest, lock } = claudeStatusLinePaths(clone);
+  return trackedPath(clone, local, wrapper, manifest, lock);
+};
+
 export type ClaudeStatusLineInspection =
+  | { kind: "tracked"; path: string }
   | { kind: "missing" | "current"; path: string }
   | { kind: "modified" | "disabled"; path: string; reason: string };
 
 type Plan =
+  | { kind: "tracked"; path: string }
   | { kind: "install"; settings: JsonObject; manifest: Manifest; wrapper: string }
   | { kind: "current" }
   | { kind: "disabled"; reason: string };
 
 const plan = (context: ClaudeStatusLineContext & { cliEntry: string }): Plan => {
   const paths = claudeStatusLinePaths(context.clone);
+  const tracked = trackedStatusLine(context.clone);
+  if (tracked) return { kind: "tracked", path: tracked };
   const settings = readDocument(paths.local);
   const manifest = readManifest(paths.manifest);
   if (existsSync(paths.manifest) && manifest === null) {
@@ -205,6 +216,11 @@ export const syncClaudeStatusLine = (
 ): { changed: boolean; disabled: string | null } => {
   const paths = claudeStatusLinePaths(input.clone);
   const planned = plan(input);
+  if (planned.kind === "tracked") {
+    const reason = trackedHookWarning("claude", planned.path, true);
+    input.options.log(`Warning: ${reason}\n`);
+    return { changed: false, disabled: reason };
+  }
   if (planned.kind === "current") return { changed: false, disabled: null };
   if (planned.kind === "disabled") {
     input.options.log(`Claude status-line telemetry disabled in ${input.clone}: ${planned.reason}\n`);
@@ -225,6 +241,7 @@ export const syncClaudeStatusLine = (
 /** Restore the clone-local prior value only while the tee is still ours. */
 export const removeClaudeStatusLine = (input: { clone: string; options: EffectOptions }): { changed: boolean; kept: boolean } => {
   const paths = claudeStatusLinePaths(input.clone);
+  if (trackedStatusLine(input.clone)) return { changed: false, kept: false };
   const manifest = readManifest(paths.manifest);
   if (manifest === null) return { changed: false, kept: existsSync(paths.manifest) };
   const settings = existsSync(paths.local) ? readDocument(paths.local) : {};
@@ -253,6 +270,7 @@ export const inspectClaudeStatusLine = (input: ClaudeStatusLineContext & { cliEn
   } catch (error) {
     return { kind: "disabled", path: paths.local, reason: error instanceof Error ? error.message : String(error) };
   }
+  if (planned.kind === "tracked") return planned;
   if (planned.kind === "current") return { kind: "current", path: paths.local };
   if (planned.kind === "disabled") return { kind: "disabled", path: paths.local, reason: planned.reason };
   return readManifest(paths.manifest) === null

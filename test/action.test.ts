@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { clearReady, parseAction, parseCompletion, parseReady, readAction, readReady, renderAction, writeAction } from "../src/action.js";
+import { findAgentLanguageViolations } from "../src/agentLanguage.js";
 import type { InternalOrder } from "../src/steps.js";
 
 const roots: string[] = [];
@@ -19,6 +20,8 @@ const order = (root: string): InternalOrder => ({
   submissionMode: "git",
   requiredPath: ".plans/issue-1/review.md",
   responsePath: null,
+  protocolPath: join(root, "agents/codex/protocol.md"),
+  commitPrefix: "Codex: ",
   completePath: join(root, "completes", "issue-1", "codex", "complete"),
   branch: "issue-1/codex",
   round: null,
@@ -87,6 +90,14 @@ describe("agent actions", () => {
   it.each(["git", "response"] as const)("renders the ready handshake for %s, including acceptance removing the action", (submissionMode) => {
     const input = { ...order("/runtime"), submissionMode, responsePath: "/runtime/response.json" };
     const raw = renderAction(input);
+    const opening = parseAction(raw).body.split(input.task)[0]!;
+    for (const rule of [input.branch, input.commitPrefix, input.protocolPath, "restart or compaction",
+      "Report conflicts", "Read bound files directly", "git status", "git diff", "git show", "reread this action",
+      "ready <actionId>", submissionMode === "git" ? "push successfully" : "No Git writes"]) {
+      expect(opening).toContain(rule);
+    }
+    expect(opening).not.toContain("## Bound input files");
+    expect(opening).not.toContain("Not every bound input could be exported");
     expect(raw).toContain(`/runtime/completes/issue-1/codex/ready`);
     expect(raw).toContain(`ready ${input.actionId}`);
     expect(raw).toContain("or is missing because");
@@ -179,7 +190,30 @@ describe("agent actions", () => {
     mkdirSync(join(root, "agents/codex"), { recursive: true });
     const path = join(root, "agents/codex/action.md");
     writeAction(root, path, order(root));
+    const { protocolPath } = order(root);
+    const protocol = readFileSync(protocolPath, "utf8");
+    expect(protocol).toBe(readFileSync("templates/product/AGENTS.protocol.md", "utf8"));
+    expect(findAgentLanguageViolations(protocol)).toEqual([]);
+    for (const heading of ["Exact File List to be changed or deleted", "Exact file list to be created",
+      "Reuse and Scope", "Implementation discipline"]) expect(protocol).toContain(`## ${heading}`);
+    for (const contract of ["A **plan review**", "A **code review**", "A **comparison**"]) {
+      expect(protocol).toContain(contract);
+      expect(protocol.indexOf(contract)).toBeLessThan(protocol.indexOf("## Implementation discipline"));
+    }
+    expect(protocol).toContain("must not fabricate");
+    expect(protocol).not.toContain("skip-worktree");
     expect(readAction(path).agent).toBe("codex");
+    const prior = join(root, "prior");
+    writeFileSync(protocolPath, "old");
+    linkSync(protocolPath, prior);
+    writeAction(root, path, order(root));
+    expect(readFileSync(prior, "utf8")).toBe("old");
+    expect(readFileSync(protocolPath, "utf8")).toBe(protocol);
+    const original = readFileSync(path, "utf8");
+    rmSync(protocolPath);
+    mkdirSync(protocolPath);
+    expect(() => writeAction(root, path, { ...order(root), task: "New task" })).toThrow();
+    expect(readFileSync(path, "utf8")).toBe(original);
     expect(readFileSync(path, "utf8")).toContain(join(root, "completes", "issue-1", "codex", "complete"));
   });
 

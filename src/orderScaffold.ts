@@ -108,7 +108,7 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
     case "R2.plan":
     case "R3.plan-revise":
       return (
-        "\n\nRequired markdown headings for this action (also in AGENTS.md; the list here is authoritative " +
+        "\n\nRequired markdown headings for this action (also in protocol.md; the list here is authoritative " +
         "for this action and may change). Each heading needs a non-empty body " +
         "(accepted aliases in parentheses):\n\n" +
         "## Exact File List to be changed or deleted\n" +
@@ -138,7 +138,7 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
       );
     case "R3.review":
       return (
-        "\n\nRequired markdown headings for this action (also in AGENTS.md; the list here is authoritative " +
+        "\n\nRequired markdown headings for this action (also in protocol.md; the list here is authoritative " +
         "for this action and may change). Each heading needs a non-empty body:\n\n" +
         "## Findings\n" +
         "(or Review Findings)\n\n" +
@@ -151,7 +151,7 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
       );
     case "R5.compare":
       return (
-        "\n\nRequired markdown headings for this action (also in AGENTS.md; the list here is authoritative " +
+        "\n\nRequired markdown headings for this action (also in protocol.md; the list here is authoritative " +
         "for this action and may change). Use a heading line that is exactly the section name " +
         "(no em dash or subtitle on the same line). Each heading needs a non-empty body:\n\n" +
         "## Comparison\n" +

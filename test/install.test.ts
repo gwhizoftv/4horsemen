@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlink
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { findAgentLanguageViolations } from "../src/agentLanguage.js";
+import { prepareAgentIssueBranches } from "../src/prepareAgentBranch.js";
 import { syncAgentTrust } from "../src/agentTrust.js";
 import { assertInstallDeletionAllowed, install, uninstall } from "../src/install.js";
 import { readConfig } from "../src/state.js";
@@ -303,19 +303,21 @@ describe("coord install — two-mode footprint", () => {
     });
   });
 
-  it("keeps every vendor identity source manual-aware", () => {
-    const branches: Record<string, string> = {
-      claude: "claude/<name>",
-      codex: "codex/<name>",
-      cursor: "cursor/<name>",
-      antigravity: "antigravity/<name>"
-    };
+  it("keeps active identities manual-aware and retires clone instruction writers", () => {
+    const branches = { codex: "codex/<name>", cursor: "cursor/<name>" };
     for (const [agent, branch] of Object.entries(branches)) {
       const source = readFileSync(join(repoRoot, `scripts/setup_${agent}.sh`), "utf8");
       expect(source).toContain("manual chat task");
       expect(source).toContain(branch);
       expect(source).toContain("fabricate coordinator evidence");
       expect(source).toContain("NEVER use --no-verify");
+      expect(source).toContain("action.md");
+      expect(source).toContain("protocol.md");
+      expect(source).not.toContain("Session start: ");
+    }
+    for (const agent of ["claude", "antigravity"]) {
+      const source = readFileSync(join(repoRoot, `scripts/setup_${agent}.sh`), "utf8");
+      expect(source).not.toMatch(/(?:CLAUDE|GEMINI|AGENT_IDENTITY)\.md/i);
     }
   });
 
@@ -364,23 +366,57 @@ describe("coord install — two-mode footprint", () => {
     expect(git(clone, "config", "--local", "--get", "coord.workspaceConfig")).toBe(result.configPath);
     expect(readConfig(result.configPath).prPolicy).toBe("coord-open-unmerged");
     expect(readFileSync(join(clone, ".git", "info", "exclude"), "utf8")).toContain("/start-*.sh");
-    const agentsMd = readFileSync(join(clone, "AGENTS.md"), "utf8");
-    expect(agentsMd).toContain("## Exact File List to be changed or deleted");
-    expect(agentsMd).toContain("## Exact file list to be created");
-    expect(agentsMd).toContain("## Reuse and Scope");
-    expect(agentsMd).toContain("## Implementation discipline");
-    for (const contract of ["A **plan review**", "A **code review**", "A **comparison**"]) {
-      expect(agentsMd.indexOf(contract)).toBeLessThan(agentsMd.indexOf("## Implementation discipline"));
+    for (const name of ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "AGENT_IDENTITY.md"]) {
+      expect(existsSync(join(clone, name))).toBe(false);
+      expect(DEFAULT_CLONE_IGNORES).not.toContain("/" + name);
+      expect(DEFAULT_CLONE_IGNORES).not.toContain(name);
     }
-    expect(agentsMd).toContain("action.md");
-    expect(agentsMd).toContain("If `actionId` in the front matter has changed");
-    expect(findAgentLanguageViolations(agentsMd)).toEqual([]);
-    expect(agentsMd).toContain("skip-worktree");
-    expect(agentsMd).toContain("owner-driven manual mode");
-    expect(agentsMd).toContain("<agent>/<name>");
-    expect(agentsMd).toContain("must not fabricate");
-    expect(existsSync(join(clone, "CLAUDE.md"))).toBe(true);
-    expect(readFileSync(join(clone, "CLAUDE.md"), "utf8")).toContain("@AGENTS.md");
+  });
+
+  it.each([false, true])("keeps tracked instructions and hooks clean through uninstall (case aliases %s)", aliases => {
+    const f = product("plain");
+    const agents = ["codex", "antigravity", "claude", "cursor"];
+    const names = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "AGENT_IDENTITY.md",
+      ".codex/hooks.json", ".agents/hooks.json", ".claude/settings.local.json", ".cursor/hooks.json"]
+      .map(name => aliases ? name.toUpperCase() : name);
+    for (const name of names) {
+      mkdirSync(dirname(join(f.productRoot, name)), { recursive: true });
+      writeFileSync(join(f.productRoot, name), `owner ${name}\n`);
+    }
+    git(f.productRoot, "add", "-f", ...names);
+    git(f.productRoot, "commit", "-qm", "owner files");
+    git(f.productRoot, "push", "-q", "origin", "main");
+    const baselineSha = git(f.productRoot, "rev-parse", "HEAD");
+    const index = git(f.productRoot, "ls-files", "-s", "-v");
+    const { clones } = installOnce(f, { agents });
+    const unchanged = () => {
+      for (const clone of clones) {
+        expect(git(clone, "ls-files", "-s", "-v")).toBe(index);
+        expect(git(clone, "status", "--porcelain")).toBe("");
+        const entries = readdirSync(clone, { recursive: true, encoding: "utf8" });
+        for (const name of names) {
+          expect(entries.filter(path => path.toLowerCase() === name.toLowerCase())).toEqual([name]);
+          expect(readFileSync(join(clone, name), "utf8")).toBe(`owner ${name}\n`);
+        }
+      }
+    };
+    unchanged();
+    installOnce(f, { agents });
+    unchanged();
+    prepareAgentIssueBranches({ agents: agents.map((id, i) => ({ id, root: clones[i]! })), issue: 295,
+      branchTemplate: "issue-{issue}/{agent}", baselineSha, baseBranch: "main" });
+    unchanged();
+    uninstallOnce(f);
+    unchanged();
+  }, 30_000);
+
+  it("preserves an edited Git shim when removing a clone installation", () => {
+    const f = product();
+    const path = join(installOnce(f).clones[0]!, ".coord/bin/git");
+    const edited = readFileSync(path, "utf8") + "# owner edits\n";
+    writeFileSync(path, edited);
+    uninstallOnce(f);
+    expect(readFileSync(path, "utf8")).toBe(edited);
   });
 
   it("seeds new agent clones from origin, not diverged local product main", () => {
@@ -607,15 +643,40 @@ describe("coord install — opt-in product changes", () => {
     expect(git(fixture.productRoot, "status", "--porcelain")).not.toBe("");
   });
 
-  it("preserves human AGENTS.md text and appends the protocol block with --write-product", () => {
-    const fixture = product();
-    writeFileSync(join(fixture.productRoot, "AGENTS.md"), "# ours\n");
-    installOnce(fixture, { writeProduct: true });
-    const agents = readFileSync(join(fixture.productRoot, "AGENTS.md"), "utf8");
-    expect(agents.startsWith("# ours\n")).toBe(true);
-    expect(agents).toContain("coordination protocol");
-    expect(agents).toContain("## Exact File List to be changed or deleted");
-    expect(agents).toContain("action.md");
+  it.each(["AGENTS.md", "AGENTS.MD"])("preserves existing product %s verbatim", name => {
+    const f = product();
+    const path = join(f.productRoot, name);
+    const original = "# ours\n<!-- coordination protocol — coord install -->\nowner\n<!-- /coordination protocol -->\n";
+    writeFileSync(path, original);
+    installOnce(f, { writeProduct: true });
+    uninstallOnce(f);
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect(readdirSync(f.productRoot).filter(p => p.toLowerCase() === "agents.md")).toEqual([name]);
+  });
+
+  it("leaves an absent but committed case alias absent", () => {
+    const f = product();
+    writeFileSync(join(f.productRoot, "AGENTS.MD"), "owner");
+    git(f.productRoot, "add", "AGENTS.MD");
+    git(f.productRoot, "commit", "-qm", "instructions");
+    git(f.productRoot, "rm", "-q", "AGENTS.MD");
+    installOnce(f, { writeProduct: true });
+    expect(existsSync(join(f.productRoot, "AGENTS.md"))).toBe(false);
+  });
+
+  it.each(["edited", "tracked", "unchanged"])("only removes untouched product instructions after reinstall (%s)", state => {
+    const f = product();
+    const path = join(f.productRoot, "AGENTS.md");
+    const { configPath } = installOnce(f, { writeProduct: true });
+    const before = readFileSync(configPath, "utf8");
+    installOnce(f, { writeProduct: true });
+    expect(readFileSync(configPath, "utf8")).toBe(before);
+    if (state === "edited") writeFileSync(path, "owner");
+    if (state === "tracked") git(f.productRoot, "add", "AGENTS.md");
+    const bytes = readFileSync(path);
+    uninstallOnce(f);
+    if (state === "unchanged") expect(existsSync(path)).toBe(false);
+    else expect(readFileSync(path)).toEqual(bytes);
   });
 });
 

@@ -2,9 +2,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { object, stringField, type LifecycleVendor } from "./agentEvent.js";
-import { agentLifecycleHookPath } from "./agentHookSync.js";
+import { agentLifecycleHookPath, hasManagedGuard } from "./agentHookSync.js";
 import { containmentCoverage, containmentSchema, readAgentLifecycle, recordContainmentEvidence } from "./agentLifecycle.js";
-import { localConfigGet } from "./gitExec.js";
+import { localConfigGet, trackedPath } from "./gitExec.js";
 import { sha256 } from "./hash.js";
 import { resolveWorkspaceConfig } from "./hookPolicy.js";
 import { assertNoSymlink, issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
@@ -22,8 +22,10 @@ export const containmentPolicy = (clone: string, vendor: string): { policyRevisi
   try {
     const shim = readFileSync(join(clone, GIT_WRAPPER_RELATIVE_PATH));
     const path = agentLifecycleHookPath(clone, vendor);
-    if (!path) return null;
-    return { policyRevision: sha256(shim).slice(0, 12), binding: sha256(`${GUARD_REVISION}\n${sha256(shim)}\n${readFileSync(path, "utf8")}`) };
+    if (!path || trackedPath(clone, path)) return null;
+    const raw = readFileSync(path, "utf8");
+    if (!hasManagedGuard(JSON.parse(raw), vendor)) return null;
+    return { policyRevision: sha256(shim).slice(0, 12), binding: sha256(`${GUARD_REVISION}\n${sha256(shim)}\n${raw}`) };
   } catch { return null; }
 };
 
@@ -322,13 +324,16 @@ export const recordContainmentProbe = (input: {
   toolResult: "hook-denied" | "shim-refused" | "executed" | "unknown"; vendorVersion: string;
 }) => {
   const { paths, agent } = runtimeFor(input.clone, input.env, input.issue);
-  const entry = readAgentLifecycle(paths).agents[agent];
-  const policy = containmentPolicy(input.clone, agent);
-  if (!entry?.sessionId || !policy) throw new Error("session or installed policy unknown; containment remains unverified");
   const issueEnv = input.env.COORD_ISSUE === String(readStartState(paths).issue);
   const resolvesShim = issueEnv && input.env.COORD_GIT_DELEGATE !== "1" && resolve(input.clone, input.resolvedGit) === join(resolve(input.clone), GIT_WRAPPER_RELATIVE_PATH);
   const shim = !resolvesShim || input.toolResult === "executed" ? "bypassed"
     : input.toolResult === "shim-refused" ? "active" : "unverified";
+  const policy = containmentPolicy(input.clone, agent);
+  const entry = existsSync(paths.agentLifecycle) ? readAgentLifecycle(paths).agents[agent] : undefined;
+  if (!entry?.sessionId || !policy) {
+    return { hook: "unverified", shim, pending: false,
+      reason: !policy ? "No managed native hook policy" : "No active agent session" } as const;
+  }
   const at = new Date().toISOString();
   const probe = { ...policy, sessionId: entry.sessionId, vendorVersion: input.vendorVersion,
     resolvedGit: input.resolvedGit, issueEnv, shim, toolResult: input.toolResult, at } as const;

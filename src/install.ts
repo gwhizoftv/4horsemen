@@ -4,14 +4,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, rmSync } from "nod
 import { delimiter, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { syncAgentTrust } from "./agentTrust.js";
-import {
-  clearAgentsProtocolFile,
-  clearClaudeAgentsShim,
-  liftCloneAgentsProtocol,
-  writeClaudeAgentsShim,
-  writeCloneAgentsProtocol,
-  writeProductAgentsProtocol
-} from "./agentsProtocol.js";
+import { ownsProductInstructions, writeProductAgentsProtocol } from "./agentsProtocol.js";
 import { git, localConfigGet } from "./gitExec.js";
 import {
   canonicalSourceDigest,
@@ -39,6 +32,7 @@ import {
   clearCloneExclude,
   clearCloneGitHubCredential,
   clearCloneIdentity,
+  removeGitWrapper,
   cloneIsDirty,
   configureCloneIdentity,
   configureGitAuthor,
@@ -438,7 +432,6 @@ export const install = (options: InstallOptions): InstallResult => {
   // Every declaration, schema, and launcher failure is knowable now. Building
   // this after the clone loop meant an undeclarable product left a fully wired
   // agent clone behind and no workspace config to uninstall it with.
-  const agentsMdPath = join(productRoot, "AGENTS.md");
   const stamp: InstallStamp = {
     installRoot,
     cliEntry,
@@ -455,7 +448,7 @@ export const install = (options: InstallOptions): InstallResult => {
     // bootstrap created this checkout and may authorize later deletion.
     ownsInstallRoot: bootstrapOwned,
     wroteProductIgnore: options.writeProduct,
-    wroteAgentsMd: options.writeProduct && !existsSync(agentsMdPath),
+    wroteAgentsMd: false,
     completesRoot
   };
   // Invalid saved policies fail before replacement; reinstall preserves owner settings.
@@ -475,14 +468,7 @@ export const install = (options: InstallOptions): InstallResult => {
       githubAccount,
       githubProfile
     },
-    // A re-install must not look like a change just because time passed — but
-    // only the timestamp may be carried over. Comparing three fields let a run
-    // that newly wrote the product's ignore block keep `wroteProductIgnore:
-    // false`, after which uninstall disowned and orphaned that block.
-    previous?.coordination !== undefined &&
-    JSON.stringify({ ...previous.coordination, installedAt: "" }) === JSON.stringify({ ...stamp, installedAt: "" })
-      ? previous.coordination
-      : stamp
+    stamp
   );
 
   if (options.replaceCheckSettings) {
@@ -519,8 +505,6 @@ export const install = (options: InstallOptions): InstallResult => {
     });
     writeGitWrapper({ installRoot, clone, options: effects });
     writeCloneExclude(clone, effects);
-    writeCloneAgentsProtocol({ clone, installRoot, options: effects });
-    writeClaudeAgentsShim(clone, agent, effects);
     configureCloneIdentity(
       clone,
       {
@@ -537,12 +521,12 @@ export const install = (options: InstallOptions): InstallResult => {
       },
       effects
     );
-    syncAgentLifecycleHooks({ clone, agent, cliEntry, options: effects });
+    const lifecycle = syncAgentLifecycleHooks({ clone, agent, cliEntry, options: effects });
     syncAgentTrust({
       agent, productRoot, clone, additionalRoots: [coordRoot, completesRoot],
       home: options.home, options: effects
     });
-    if (agent === "claude") {
+    if (agent === "claude" && !lifecycle.tracked) {
       const launcher = config.agents.find((candidate) => candidate.id === agent)?.launcher;
       syncClaudeStatusLine({
         clone, cliEntry, options: effects,
@@ -598,15 +582,7 @@ export const install = (options: InstallOptions): InstallResult => {
       effects.changes.push(`update ${ignorePath}`);
       effects.log(`${options.dryRun ? "would update" : "updated"} ${ignorePath}\n`);
     }
-    writeProductAgentsProtocol({
-      productRoot,
-      installRoot,
-      project,
-      baseBranch,
-      toolchain: declared?.toolchain ?? proposal.toolchain,
-      createdFile: stamp.wroteAgentsMd,
-      options: effects
-    });
+    stamp.wroteAgentsMd = writeProductAgentsProtocol(productRoot, installRoot, config, effects);
     if (options.vendor) {
       const written = vendorIntoProductTree({ productRoot, installRoot, dryRun: options.dryRun });
       if (written.length > 0) {
@@ -617,6 +593,15 @@ export const install = (options: InstallOptions): InstallResult => {
   }
 
   // ---- step 6: emit the workspace config under coord-runtime ------------------
+  if (!stamp.wroteAgentsMd && previous?.coordination?.productRoot === productRoot &&
+      previous.project === config.project && previous.baseBranch === config.baseBranch &&
+      previous.toolchain === config.toolchain && previous.coordination.installRoot === installRoot) {
+    stamp.wroteAgentsMd = ownsProductInstructions(previous);
+  }
+  // Retain the original timestamp only when the whole installation is unchanged.
+  config.coordination = previous?.coordination !== undefined &&
+    JSON.stringify({ ...previous.coordination, installedAt: "" }) === JSON.stringify({ ...stamp, installedAt: "" })
+      ? previous.coordination : stamp;
   writeWorkspaceConfig(workspace, config, effects, { previous, replaceAdopted: options.replaceCheckSettings });
 
   // ---- step 7: next steps, never run for the operator ----------------------
@@ -764,8 +749,7 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     clearCloneIdentity(clone, effects);
     clearCloneGitHubCredential(clone, effects);
     clearCloneExclude(clone, effects);
-    liftCloneAgentsProtocol(clone, effects);
-    clearClaudeAgentsShim(clone, agent.id, effects);
+    removeGitWrapper(clone, effects);
     const launcher = join(clone, agent.launcher);
     if (existsSync(launcher)) {
       effects.changes.push(`remove ${launcher}`);
@@ -796,25 +780,11 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     effects.log(`${options.dryRun ? "would clear" : "cleared"} owner workspace locator in ${stamp.productRoot}\n`);
   }
 
-  // Only the AGENTS.md this install created, and only while it is still the
-  // template we wrote; a human's file, or one they have since edited, stays.
-  // Protocol appended into a pre-existing human AGENTS.md is removed.
-  if (stamp?.wroteAgentsMd === true) {
-    const agentsMd = join(stamp.productRoot, "AGENTS.md");
-    if (existsSync(agentsMd)) {
-      effects.changes.push(`remove ${agentsMd}`);
-      if (!options.dryRun) rmSync(agentsMd);
-      effects.log(`${options.dryRun ? "would remove" : "removed"} ${agentsMd}\n`);
-    }
-  } else if (stamp?.wroteProductIgnore === true) {
-    const agentsMd = join(stamp.productRoot, "AGENTS.md");
-    const outcome = clearAgentsProtocolFile(agentsMd, { dryRun: options.dryRun });
-    if (outcome.changed) {
-      effects.changes.push(`remove AGENTS.md protocol from ${agentsMd}`);
-      effects.log(
-        `${options.dryRun ? "would remove" : "removed"} AGENTS.md protocol from ${agentsMd}\n`
-      );
-    }
+  if (stamp && ownsProductInstructions(config)) {
+    const path = join(stamp.productRoot, "AGENTS.md");
+    effects.changes.push(`remove ${path}`);
+    if (!options.dryRun) rmSync(path);
+    effects.log(`${options.dryRun ? "would remove" : "removed"} ${path}\n`);
   }
 
   if (options.deleteClones) {

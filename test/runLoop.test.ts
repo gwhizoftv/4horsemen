@@ -3,9 +3,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readAction, writeAction } from "../src/action.js";
+import { readAction, renderAction, writeAction } from "../src/action.js";
 import { computeInputSetHash } from "../src/evidence.js";
-import { writeCloneAgentsProtocol } from "../src/agentsProtocol.js";
 import { git, repoRoot } from "./support/workspaceFixture.js";
 import { initialAgentLifecycle, markActionInjected, observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
 import { BareMirror } from "../src/mirror.js";
@@ -2536,7 +2535,7 @@ describe("effectful run loop", () => {
     git(clone, "add", "AGENTS.md");
     git(clone, "commit", "-qm", "initial");
     const tip = git(clone, "rev-parse", "HEAD");
-    writeCloneAgentsProtocol({ clone, installRoot: repoRoot, options: { dryRun: false, log: () => undefined, changes: [] } });
+    writeFileSync(join(clone, "AGENTS.md"), "# local work\n");
     writeFileSync(join(clone, "plan.md"), "unfinished plan\n");
     const start = readStartState(paths);
     writeFileSync(paths.start, JSON.stringify({ ...start,
@@ -2564,7 +2563,8 @@ describe("effectful run loop", () => {
     expect(messages.join("\n")).toContain("Opened 2 Terminal window(s)");
     expect(readFileSync(join(clone, "plan.md"), "utf8")).toBe("unfinished plan\n");
     expect(git(clone, "rev-parse", "HEAD")).toBe(tip);
-    expect(git(clone, "ls-files", "-v", "--", "AGENTS.md")).toMatch(/^S /);
+    expect(git(clone, "ls-files", "-v", "--", "AGENTS.md")).toMatch(/^H /);
+    expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# local work\n");
   });
 
   it("clears malformed completion and reissues the same action with a concrete correction", async () => {
@@ -2600,8 +2600,10 @@ describe("effectful run loop", () => {
     const runtime = agentRuntimePaths(paths, "codex");
     const actionId = readCursorsState(paths).agents.codex?.actionId;
     nowMs += 60_000;
+    rmSync(runtime.protocol);
     writeFileSync(runtime.complete, "not-a-sha\n");
     await loop.runTick();
+    expect(readFileSync(runtime.protocol, "utf8")).toContain("coord containment-probe");
     expect(readCursorsState(paths).agents.codex).toMatchObject({ actionId, status: "ordered", attempt: 2 });
     expect(readAction(runtime.action).body).toContain("complete must contain a 40-character lowercase Git SHA");
     expect(messages).toContain("[WAIT] codex: submission needs correction; preparing its correction instructions (no owner action needed).");
@@ -4687,11 +4689,13 @@ describe("coordinator-resolved change scope", () => {
     const cursors = readCursorsState(paths);
     for (const stepId of ["R1.join", "R2.plan", "R4.implement", "R7.finalize"] as const) {
       const order = buildOrder(paths, start, cursors, "claude", stepId, null);
-      expect(order.task, stepId).toContain("already checked this clone out");
-      expect(order.task, stepId).toContain("Do not create that branch");
-      // Said once, not twice, on the step that used to carry it inline.
-      expect(order.task.split("already checked this clone out").length - 1, stepId).toBe(1);
+      const raw = renderAction(order);
+      expect(raw.split("Stay on the prepared branch").length - 1, stepId).toBe(1);
+      expect(raw).toContain(order.branch);
       expect(order.task.includes("Containment check"), stepId).toBe(stepId === "R1.join");
+    }
+    for (const [id, prefix] of [["opencode", "OpenCode: "], ["custom", "Custom: "]] as const) {
+      expect(buildOrder(paths, start, cursors, id, "R2.plan", null).commitPrefix).toBe(prefix);
     }
     // A restarted agent still has complete probe instructions in the protocol,
     // without making action content depend on asynchronous lifecycle evidence.

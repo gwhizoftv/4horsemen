@@ -58,11 +58,9 @@ globs:
 - Commit message prefix: \`Cursor: \`
 - Start your first response in a session with "Cursor agent here" so the human
   knows which terminal they are in.
-- Follow the repo-root AGENTS.md workflow exactly.
-- Session start: \`git checkout $SHARED_BRANCH && git pull $REMOTE_NAME $SHARED_BRANCH\`,
-  then determine whether the coordinator supplied an automated issue action or
-  the owner supplied a manual chat task. Automated work uses the prepared issue
-  branch and action; manual work uses \`cursor/<name>\`, follows owner chat, and
+- For automated work, read the supplied \`action.md\` and its sibling \`protocol.md\`.
+  Stay on the prepared issue branch without checking out or pulling another branch.
+- A manual chat task uses \`cursor/<name>\`, follows owner chat, and
   does not fabricate coordinator evidence.
 - If a git hook blocks an action, the hook is correct — fix the underlying
   state; NEVER use --no-verify, --force, or alter hooks/config to get around it.

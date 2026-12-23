@@ -732,6 +732,13 @@ describe("CLI version", () => {
     const io = { cwd: clone, env, stdout: (text: string) => output.push(text), stdin: () => JSON.stringify({
       tool_input: { command: "git status --porcelain" }, cwd: clone, session_id: "tool-session"
     }) };
+    fixtureGit(clone, "add", "-f", ".codex/hooks.json");
+    expect(await runCli(["containment-probe", "--resolved-git", "/usr/bin/git", "--tool-result", "executed",
+      "--vendor-version", "test-version", "--issue", "1"], { io })).toBe(0);
+    expect(JSON.parse(output.join(""))).toMatchObject({ hook: "unverified", shim: "bypassed", pending: false });
+    expect(existsSync(join(clone, ".coord/containment-observation.json"))).toBe(false);
+    output.length = 0;
+    fixtureGit(clone, "rm", "--cached", ".codex/hooks.json");
     expect(await runCli(["git-guard", "--vendor", "codex", "--clone", clone], { io })).toBe(0);
     expect(output.join("")).toContain('"deny"');
     expect(readAgentLifecycle(paths).agents.codex?.containment?.probe).toBeNull();
@@ -922,6 +929,10 @@ describe("CLI manual mode", () => {
       }
     ]);
     expect(output.join("")).toContain("Manual mode ready in coord-manual-");
+    for (const label of ["Codex", "Claude", "Cursor"]) {
+      expect(output.join("")).toContain(`You are ${label}. Use ${label.toLowerCase()}/<name>`);
+      expect(output.join("")).toContain(`Prefix commits with "${label}: "`);
+    }
     expect(existsSync(fixture.runtime)).toBe(false);
   });
 
@@ -1758,7 +1769,7 @@ describe("CLI", () => {
     expect(refusedOutput.join("")).toContain("refused 1");
     expect(refusedErrors.join("")).toContain("refused codex");
     expect(refusedErrors.join("")).toContain("coord reset-clones 1");
-    expect(refusedErrors.join("")).toContain("Do not run git checkout main by hand");
+    expect(refusedErrors.join("")).not.toContain("skip-worktree");
     expect(readFileSync(join(clone, "owner.txt"), "utf8")).toBe("keep\n");
     const journal = readFileSync(paths.journal, "utf8");
     expect(journal).toContain("clone-readiness-refused");

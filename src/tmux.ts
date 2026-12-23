@@ -377,15 +377,13 @@ export const harnessPromptReadiness = (
  * Vim-mode TUIs swallow the first nudge character in NORMAL. Enter insert with
  * `a` when INSERT is not visible. Codex keeps its configured `i` prelude.
  * Antigravity, Muse and OpenCode use no vim prelude. Cursor uses `a` only when `editor.vimMode` is on
- * (see `readCursorVimMode`). Claude often omits a mode indicator — still send
- * `a` unless INSERT is shown. resolveNudgeKeys skips this fallback when the
- * installed Claude settings explicitly disable vim.
+ * (see `readCursorVimMode`). Claude needs an explicit Vim setting or a visible mode.
  */
 export const vimInsertPrelude = (paneText: string, agentId: string): readonly string[] => {
   if (agentId === "antigravity" || agentId === "codex" || agentId === "muse" || agentId === "opencode") return [];
   const plain = stripAnsi(paneText);
   if (/--\s*INSERT\s*--/i.test(plain) || /Vim:\s*Insert/i.test(plain)) return [];
-  if (/--\s*VISUAL(?:\s+LINE)?\s*--/i.test(plain)) return ["Escape", "a"];
+  if (/--\s*VISUAL(?:\s+LINE)?\s*--/i.test(plain) || (agentId === "claude" && /Vim:\s*Visual\b/i.test(plain))) return ["Escape", "a"];
   return ["a"];
 };
 
@@ -427,6 +425,13 @@ export const readCursorVimMode = (agentRoot: string): boolean => {
   return vimMode;
 };
 
+const claudeNudgePrelude = (root: string, paneText: string): readonly string[] => {
+  const mode = readClaudeEditorMode(root);
+  if (mode === "normal") return [];
+  const visible = /--\s*(?:NORMAL|INSERT|VISUAL(?:\s+LINE)?)\s*--|Vim:\s*(?:Normal|Insert|Visual)\b/i.test(stripAnsi(paneText));
+  return mode === "vim" || visible ? vimInsertPrelude(paneText, "claude") : [];
+};
+
 const cursorNudgePrelude = (agent: AgentConfig, paneText: string): readonly string[] => {
   const configured = agent.nudgePrelude;
   if (configured !== undefined && configured.length > 0) return configured;
@@ -461,7 +466,7 @@ export const resolveNudgeKeys = (
   const defaults = agentOwnerUiDefaults(agent.id);
   const configuredPrelude = agent.nudgePrelude ?? defaults.nudgePrelude;
   const prelude = configuredPrelude.length > 0 ? configuredPrelude
-    : agent.id === "claude" && readClaudeEditorMode(agent.root) === "normal" ? []
+    : agent.id === "claude" ? claudeNudgePrelude(agent.root, paneText)
       : vimInsertPrelude(paneText, agent.id);
   let rawSubmit = agent.nudgeSubmit ?? defaults.nudgeSubmit;
   if (agent.id === "codex") {
