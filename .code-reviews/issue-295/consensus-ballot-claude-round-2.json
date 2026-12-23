@@ -1,0 +1,18 @@
+{
+  "actionId": "65b39912-aa5b-4401-a19b-b2c65e726240",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "672678abb797a1d4b9c985cdf60bc520d183c9b390666ca0711d7857ec631c80",
+  "issue": 295,
+  "issueSessionId": "issue-295:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "Revision bd3ec0ca6bf7f7d97252568c227428013357944c correctly stops the wrapper from recreating a tracked lock staged for deletion, but it does so by delaying every normal Claude status-line refresh five- to ninefold, which breaks an existing guarantee and is avoidable with a small change I tested.",
+  "requiredChanges": [
+    "src/claudeStatusLine.ts:161: the owner's status-line command must not wait for coord, as the wrapper's own 'never waited on' comment promises. lock_untracked now starts Node and lists the index and HEAD before the owner command on every normal refresh. Measured median: 33 ms at baseline and round 1, 174 ms in round 2 with 100 tracked files, 290 ms with 200,000. Keep the check before mkdir, but run the whole lock branch (check, mkdir, receiver, stale recovery) in the background. For example, open the temp file on fd 3, let the background subshell own its removal, and run the owner command from fd 3. This tested at 13 ms for both sizes with the new protection intact.",
+    "test/agentHookSync.test.ts: with the check in the background, make the abandoned-lock recovery test poll for the lock's removal instead of asserting it immediately, and make the staged-deletion and unreadable-index tests wait for the background work to finish before asserting that no lock or telemetry appeared. Add a case proving the owner command's output returns without waiting for the tracked-file check, for example with a stand-in gitExec.js that blocks until released."
+  ],
+  "responseSha256": "280276fe617fe51e783ac3ce47d6bbe8888e19c65fd1b5e718089255785c2a97",
+  "revisionCommitSha": "bd3ec0ca6bf7f7d97252568c227428013357944c",
+  "round": 2
+}
