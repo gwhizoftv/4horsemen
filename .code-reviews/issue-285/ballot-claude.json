@@ -1,0 +1,28 @@
+{
+  "actionId": "a32180ef-9257-4c3a-b859-efac6899c472",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "dfbb1e6f7f0df17cd8f43c732691a0bc8ef59d07",
+      "path": ".signals/issue-285/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "3375d8a5d5eab8512ec4bece2dad16a0b8a8dc69",
+      "path": ".signals/issue-285/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "5a4382e21192f018d82ddaec062fba69e3d681d71259e43ab055c6f0d3f0824a",
+  "issue": 285,
+  "issueSessionId": "issue-285:0acaf4a073a8eafe11841aa82aded0486a7f522b",
+  "protocolVersion": 2,
+  "rationale": "The implementations are close and each has one reproduced defect with a small fix, but Codex's merging of selector stderr into the Node path has a more realistic trigger and built with Node 24 while reporting ready, whereas Claude's stdin defect needs a pnpm that reads input during --version, and Claude also tests both the missing and non-executable selector.",
+  "requiredChanges": [
+    "scripts/bootstrap.sh:173: redirect stdin of the new `pnpm --version` probe from /dev/null, so a pnpm wrapper that reads stdin cannot consume the rest of the script under `curl | sh` and make bootstrap exit 0 with nothing built. In the piped consent test, have the fake pnpm drain stdin for --version and assert that dist/main.js exists.",
+    "test/bootstrap.test.ts:129: restore the successful run with an explicit valid COORD_NODE and keep nvm discovery as an additional run, so both paths are covered alongside the rejected override."
+  ],
+  "responseSha256": "ef51591a08caee9e59a5987892764e09613c3018094c668dd5f9bff6433ea3f0"
+}

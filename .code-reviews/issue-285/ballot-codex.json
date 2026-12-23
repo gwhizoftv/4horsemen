@@ -1,0 +1,28 @@
+{
+  "actionId": "00e3a71d-94c4-4eea-ab49-7ad4073dc6bb",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "dfbb1e6f7f0df17cd8f43c732691a0bc8ef59d07",
+      "path": ".signals/issue-285/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "3375d8a5d5eab8512ec4bece2dad16a0b8a8dc69",
+      "path": ".signals/issue-285/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "5a4382e21192f018d82ddaec062fba69e3d681d71259e43ab055c6f0d3f0824a",
+  "issue": 285,
+  "issueSessionId": "issue-285:0acaf4a073a8eafe11841aa82aded0486a7f522b",
+  "protocolVersion": 2,
+  "rationale": "The Codex pin protects the pnpm version probe, handles spaces in test terminal paths and retains valid override coverage, with two reproducible issues remaining in piped builds and Node diagnostic handling.",
+  "requiredChanges": [
+    "Protect the piped bootstrap script from pnpm reading its remaining input during the version check, frozen install and build, preserving direct terminal use. Extend the piped fixture so pnpm drains stdin and assert that the build, managed link and final outstanding-tools message still occur.",
+    "On successful Node selection use only the selector's stdout as the executable path. Keep stderr diagnostics out of PATH while preserving explicit override errors and offering Node only for genuine automatic discovery failure. Test a successful selector that also writes to stderr with an older Node first on PATH and confirm the probe, install and build see the selected Node."
+  ],
+  "responseSha256": "3dbf916dce1f98082bbafd04334041d395748d3cd6f42da4be99bbab5f49a836"
+}
