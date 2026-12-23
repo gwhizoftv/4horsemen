@@ -1,0 +1,15 @@
+{
+  "actionId": "0dc366cc-78b3-4014-b252-56451e88cbaa",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "22f78664eba2ae7dc7891d054771d39c42404ada1489b0279f21f022fef1710a",
+  "issue": 295,
+  "issueSessionId": "issue-295:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "Revision dfdc825b8c71cc1a42a63008d5cfff3262e105b5 makes both changes I required: the tracked-lock check now runs in the background, cutting the measured status-line delay from 174-285 ms to 13 ms, and the tests wait for cleanup and prove the owner command does not wait, while tracked lock files still survived in a real installed wrapper.",
+  "requiredChanges": [],
+  "responseSha256": "7ac9770bbff7df825ae76224651160ea45c44451b0c39797eac4119929703739",
+  "revisionCommitSha": "dfdc825b8c71cc1a42a63008d5cfff3262e105b5",
+  "round": 3
+}
