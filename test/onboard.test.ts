@@ -36,7 +36,7 @@ const product = (name = "myserver", files: Record<string, string> = {
     mkdirSync(dirname(join(fixture.productRoot, path)), { recursive: true });
     writeFileSync(join(fixture.productRoot, path), contents);
   }
-  git(fixture.productRoot, "add", ...Object.keys(files));
+  git(fixture.productRoot, "add", "-f", "--", ...Object.keys(files));
   git(fixture.productRoot, "commit", "-qm", "add checks");
   git(fixture.productRoot, "push", "-q", "origin", "main");
   git(fixture.productRoot, "remote", "set-url", "origin", `https://github.com/acme/${name}.git`);
@@ -73,6 +73,22 @@ const runner = async (argv: readonly string[]) => {
 };
 
 describe("coord onboard", () => {
+  it("reports the actual tracked alias at install and doctor while both commands succeed", async () => {
+    const alias = ".Claude/Settings.Local.JSON";
+    const f = product("myserver", { [alias]: "owner content\n" });
+    const output: string[] = [];
+    const options = { home: null, processRunner: runner, io: { stdout: (s: string) => output.push(s) } };
+    const runtime = ["--coord-runtime", f.coordRoot];
+    const declare = writeDeclaration(f.workspaceRoot, { checks: [], verify: { precommit: [], prepush: [] } });
+    expect(await runCli(["onboard", f.productRoot, "--agents", "claude", "--profile", "solo",
+      "--base-branch", "main", "--declare", declare, ...runtime], options)).toBe(0);
+    expect(output.join("")).toContain(`Warning: claude: Git tracks ${alias}`);
+    output.length = 0;
+    expect(await runCli(["doctor", "--product", f.productRoot, ...runtime], options)).toBe(0);
+    expect(output.join("")).toContain(alias);
+    expect(output.join("")).toContain("Git hooks, action.md and coord next remain active");
+  });
+
   it("authors agent commits as the verified GitHub user and repairs the saved selection", async () => {
     const fixture = product();
     const profile = { login: "gwhizofss", id: 155764113 };

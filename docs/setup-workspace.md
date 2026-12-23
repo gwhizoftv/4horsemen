@@ -1,5 +1,25 @@
 # Installing Four Horsemen onto a product's local repository
 
+## Breaking change for existing workspaces
+
+Save local work, re-clone the agent repositories and rerun `coord onboard`.
+There is no in-place migration. If retaining a clone, inspect owner changes
+first, manually clear old `skip-worktree` flags on instruction files and
+remove only the old coordinator shims or protocol blocks.
+
+Each automated action now has a sibling `protocol.md` under
+`coord-runtime/issue-<n>/agents/<agent>/`. Both files must be readable by
+the CLI. In manual mode, copy the agent's first message from `coord manual`.
+Coordination leaves clone instruction files alone. With `--write-product`
+it creates product `AGENTS.md` only if absent from disk, the index and HEAD,
+including case variants. Uninstall preserves edited or tracked copies.
+
+If Git tracks a vendor hook file or a case variant, install, doctor and
+startup warn and skip native hooks and signals for that agent. Git hooks,
+`action.md` and `coord next` stay active. A tracked Claude status-line
+sidecar alone disables only telemetry. Untracked hook JSONs keep their
+existing owner entries.
+
 ## The rule everything else follows
 
 > Four Horsemen constrains **agents and the owner control plane**. It does not
@@ -451,8 +471,7 @@ Session-only approvals may need renewing after a restart. See the upstream
 [permissions reference](https://opencode.ai/docs/permissions/). Leave provider
 keys and permission policy out of the coordinator's model entry.
 
-The existing AGENTS.md overlay supplies coordination instructions; do not run
-OpenCode's /init over it. Git-mode completion still requires a pushed commit and
+Read the runtime action and protocol in OpenCode. Git-mode completion still requires a pushed commit and
 complete/ready receipts, and ballots still use their private response files.
 OpenCode has no coordinator lifecycle hooks, transcript/usage reader, or quota
 recovery. The PATH Git shim is installed, but its resolution and actual refusal
@@ -1145,8 +1164,7 @@ not authority over a run, and folding them in would make correcting a stale
 context note invalidate every artifact already published for the issue. The owner does **not** write a plan
 before start. After launch, each agent creates `.plans/issue-<n>/plan.md` on its
 own issue branch as R2 evidence. Coordination checks that clone out on
-`issue-N/<agent>` at the issue baseline before JOIN (lifting skip-worktree on
-`AGENTS.md` so the protocol overlay does not block the switch).
+`issue-N/<agent>` at the issue baseline before JOIN.
 
 ## Doctor
 

@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import { accessSync, constants, lstatSync, realpathSync, statSync } from "node:fs";
 import { hermeticGitEnv } from "./mirror.js";
 
 export type GitResult = { exitCode: number; stdout: string; stderr: string };
@@ -34,7 +35,10 @@ export const git = (cwd: string, ...args: readonly string[]): GitResult => {
   const context = `Cannot run git ${args.join(" ")} in ${cwd}`;
   const problem = workingDirectoryProblem(cwd);
   if (problem !== null) throw new Error(`${context}: ${problem}`);
-  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: hermeticGitEnv() });
+  const inventory = (args[0] === "ls-files" || args[0] === "ls-tree") && args.includes("-z");
+  const result = spawnSync("git", args, {
+    cwd, encoding: "utf8", env: hermeticGitEnv(), ...(inventory ? { maxBuffer: 64 * 1024 * 1024 } : {})
+  });
   if (result.error !== undefined) {
     // Best-effort recheck: cwd may have disappeared after preflight. Never retry
     // in another directory. Keep OS detail secondary to the path/PATH diagnosis.
@@ -93,3 +97,36 @@ export const gitDir = (clone: string): string => gitOrThrow(clone, "rev-parse", 
 
 export const hasUncommittedChanges = (clone: string): boolean =>
   git(clone, "status", "--porcelain").stdout.trim() !== "";
+
+/** Return the spelling Git knows, even on a case-sensitive machine. Include
+ * descendants because a managed status-line lock can be a whole directory. */
+export const trackedPath = (repo: string, ...paths: string[]): string | null => {
+  // No discovery in an enclosing repository. Linked worktrees have a gitfile.
+  if (!lstatSync(join(repo, ".git"), { throwIfNoEntry: false })) return null;
+  const root = worktreeRoot(repo);
+  if (!root) throw new Error(`Cannot determine Git worktree root in ${repo}`);
+  if (realpathSync(root) !== realpathSync(repo)) return null;
+  const targets = paths.map(path => relative(repo, path).toLowerCase());
+  const match = (listing: GitResult): string | undefined => {
+    if (listing.exitCode !== 0 || (listing.stdout !== "" && !listing.stdout.endsWith("\0"))) {
+      throw new Error(`Cannot read tracked paths in ${repo}: ${listing.stderr.trim() || "incomplete Git output"}`);
+    }
+    if (targets.length === 0) return undefined; // Uninstall preflight only needs to verify both listings.
+    return listing.stdout.split("\0").find(name => {
+      const folded = name.toLowerCase();
+      return targets.some(target => folded === target || folded.startsWith(target + "/"));
+    });
+  };
+  const index = match(git(repo, "ls-files", "-z"));
+  const tree = git(repo, "ls-tree", "-r", "-z", "--name-only", "HEAD");
+  if (tree.exitCode !== 0) {
+    // Only an unborn branch can safely omit the committed inventory.
+    const head = git(repo, "symbolic-ref", "-q", "HEAD");
+    if (head.exitCode === 0 && head.stdout.startsWith("refs/heads/")) {
+      const ref = git(repo, "show-ref", "--verify", "--quiet", head.stdout.trim());
+      if (ref.exitCode === 1 && !ref.stderr) return index ?? null;
+    }
+  }
+  const committed = match(tree);
+  return index ?? committed ?? null;
+};

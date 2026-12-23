@@ -9,7 +9,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # ----------------------------------------------------- vendor parameters ---
 AGENT_NAME="claude"
 AGENT_LABEL="Claude"
-AGENT_IGNORES=(".claude/" "CLAUDE.md" "CLAUDE.local.md")
+AGENT_IGNORES=(".claude/" "CLAUDE.local.md")
 
 # shellcheck source=setup_common.sh
 source "$SCRIPT_DIR/setup_common.sh"
@@ -28,39 +28,11 @@ common_configure_trust
 # ======================= Claude-specific setup below =======================
 
 if $DRY_RUN; then
-  echo "DRY-RUN: would write CLAUDE.md shim, .claude/settings.json, PreToolUse guard, MCP servers."
+  echo "DRY-RUN: would write .claude/settings.json, PreToolUse guard, MCP servers."
   exit 0
 fi
 
-# --- CLAUDE.md: thin shim. The real workflow lives in the committed AGENTS.md
-#     (Claude Code doesn't read AGENTS.md natively yet, so we @import it).
-cat > "$CLONE_DIR/CLAUDE.md" <<EOF
-# Claude agent — ${PROJECT_NAME}
-
-@AGENTS.md
-
-## Your identity (do not deviate)
-- You are the **Claude** agent. Working clone: $CLONE_DIR
-- Your branches: \`issue-<n>/claude\` (scratch: \`claude/<name>\`)
-- Commit message prefix: \`Claude: \`
-- Start your first response in a session with "Claude agent here" so the human
-  knows which terminal they are in.
-
-## Session start checklist
-1. \`git checkout $SHARED_BRANCH && git pull $REMOTE_NAME $SHARED_BRANCH\`
-2. Determine whether the coordinator supplied an automated issue action or the
-   owner supplied a manual chat task.
-3. For automated work, use the prepared \`issue-<n>/claude\` branch and action.
-   For manual work, create/use \`claude/<name>\`, follow the owner's chat task,
-   and do not fabricate coordinator evidence.
-
-## Local conveniences
-- Temp/scratch files go in .claude/tmp/ (gitignored), never in the repo tree.
-- If a git hook blocks an action, the hook is correct — fix the underlying
-  state; NEVER use --no-verify or alter hooks/config to get around it.
-EOF
 mkdir -p "$CLONE_DIR/.claude/tmp" "$CLONE_DIR/.claude/hooks"
-echo "Wrote CLAUDE.md shim (imports AGENTS.md)."
 
 # --- PreToolUse guard: hard enforcement inside Claude Code itself, so even a
 #     confused model can't bypass the git hooks. Exit code 2 blocks the tool
@@ -156,5 +128,4 @@ echo ""
 echo "=== Claude agent ready ==============================================="
 echo "Clone   : $CLONE_DIR"
 echo "Launch  : $CLONE_DIR/start-claude.sh   (or use start_isolated_claude_agents.sh)"
-echo "Reminder: push AGENTS.md from the master repo if this script just created it."
 echo "======================================================================"

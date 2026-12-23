@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { proposeToolchainPolicy } from "./projectChecks.js";
@@ -10,10 +10,11 @@ import {
   localConfigGet,
   localConfigSet,
   localConfigUnset,
+  trackedPath,
   worktreeRoot
 } from "./gitExec.js";
-import { liftCloneAgentsProtocol } from "./agentsProtocol.js";
 import {
+  coordCliEntry,
   GITHUB_ACCOUNT_KEY,
   GITHUB_CREDENTIAL_HELPER_KEY,
   GITHUB_CREDENTIAL_HELPER_MARKER,
@@ -422,7 +423,6 @@ const syncAgentClone = (input: {
   baseBranch: string;
   options: EffectOptions;
 }): boolean => {
-  liftCloneAgentsProtocol(input.clone, input.options);
   if (hasUncommittedChanges(input.clone)) {
     input.options.log(`clone ${input.clone} has uncommitted work; not syncing\n`);
     return false;
@@ -546,6 +546,34 @@ export const resolveRealGit = (): string => {
   return resolved;
 };
 
+const renderGitWrapper = (installRoot: string, clone: string): string => {
+  const library = join(installRoot, "scripts", "lib", "launcher.sh");
+  if (!existsSync(library)) {
+    throw new Error(`Launcher template ${library} is missing from the coordination install.`);
+  }
+  const cloneRoot = realpathSync(clone);
+  const realGit = resolveRealGit();
+
+  // Staged outside the worktree, as the launcher is: rendering inside it makes
+  // `--dry-run` write a file, and a crash between render and compare leaves a
+  // dotfile behind.
+  const stagingDir = mkdtempSync(join(tmpdir(), "coord-gitwrapper-"));
+  const staging = join(stagingDir, "git");
+  try {
+    const render = spawnSync(
+      "bash",
+      ["-c", '. "$1"; write_git_wrapper "$2" "$3" "$4"', "_", library, staging, realGit, cloneRoot],
+      { encoding: "utf8" }
+    );
+    if ((render.status ?? 1) !== 0) {
+      throw new Error(`Cannot render the git shim from ${library}. ${render.stderr ?? ""}`.trim());
+    }
+    return readFileSync(staging, "utf8");
+  } finally {
+    rmSync(stagingDir, { recursive: true, force: true });
+  }
+};
+
 /**
  * Write `.coord/bin/git` through the same shell library that renders the
  * launcher, for the same reason: `githooks/post-merge` regenerates it too, and
@@ -564,31 +592,8 @@ export const writeGitWrapper = (input: {
   clone: string;
   options: EffectOptions;
 }): void => {
-  const library = join(input.installRoot, "scripts", "lib", "launcher.sh");
-  if (!existsSync(library)) {
-    throw new Error(`Launcher template ${library} is missing from the coordination install.`);
-  }
   const target = join(input.clone, GIT_WRAPPER_RELATIVE_PATH);
-  const cloneRoot = realpathSync(input.clone);
-  const realGit = resolveRealGit();
-
-  // Staged outside the worktree, as the launcher is: rendering inside it makes
-  // `--dry-run` write a file, and a crash between render and compare leaves a
-  // dotfile behind.
-  const stagingDir = mkdtempSync(join(tmpdir(), "coord-gitwrapper-"));
-  const staging = join(stagingDir, "git");
-  const render = spawnSync(
-    "bash",
-    ["-c", '. "$1"; write_git_wrapper "$2" "$3" "$4"', "_", library, staging, realGit, cloneRoot],
-    { encoding: "utf8" }
-  );
-  if ((render.status ?? 1) !== 0) {
-    rmSync(stagingDir, { recursive: true, force: true });
-    throw new Error(`Cannot render the git shim from ${library}. ${render.stderr ?? ""}`.trim());
-  }
-  const rendered = readFileSync(staging, "utf8");
-  rmSync(stagingDir, { recursive: true, force: true });
-
+  const rendered = renderGitWrapper(input.installRoot, input.clone);
   if (existsSync(target)) {
     const existing = readFileSync(target, "utf8");
     if (existing === rendered) {
@@ -607,6 +612,30 @@ export const writeGitWrapper = (input: {
     writeFileSync(target, rendered, "utf8");
     chmodSync(target, 0o755);
   });
+};
+
+/** Return the path if we found a shim we cannot safely remove. */
+export const removeGitWrapper = (clone: string, options: EffectOptions): string | null => {
+  const path = join(clone, GIT_WRAPPER_RELATIVE_PATH);
+  try {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return null;
+    if (!stat.isFile() || realpathSync(path) !== join(realpathSync(clone), GIT_WRAPPER_RELATIVE_PATH) ||
+        trackedPath(clone, path)) return path;
+    const existing = readFileSync(path);
+    if (!existing.includes(GIT_WRAPPER_MARKER) ||
+        !existing.equals(Buffer.from(renderGitWrapper(dirname(dirname(coordCliEntry())), clone)))) return path;
+  } catch {
+    return path;
+  }
+  act(options, `remove git shim ${path}`, () => {
+    unlinkSync(path);
+    // Only empty directories can be pruned. Other .coord state belongs to its owner.
+    for (const dir of [dirname(path), dirname(dirname(path))]) {
+      try { rmdirSync(dir); } catch { break; }
+    }
+  });
+  return null;
 };
 
 export const writeCloneExclude = (clone: string, options: EffectOptions): void => {

@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join, resolve } from "node:path";
 import {
   AGENT_LIFECYCLE_HOOK_MARKER,
+  trackedHookWarning,
   isObject,
   readDocument,
   shellQuote,
@@ -9,6 +10,7 @@ import {
 } from "./agentHookSync.js";
 import { atomicWriteJson } from "./state.js";
 import { coordNodeCommand } from "./githubAuth.js";
+import { trackedPath } from "./gitExec.js";
 import type { EffectOptions } from "./setupWorkspace.js";
 
 /**
@@ -138,6 +140,11 @@ export const renderClaudeStatusLineWrapper = (cliEntry: string, clone: string, d
     "# receiver at a time, never waited on. With no owner command it prints nothing.",
     "set -u",
     `lock=${shellQuote(paths.lock)}`,
+    "release_lock() {",
+    '  [ ! -L "$lock" ] || return',
+    '  [ "$(cat "$lock/pid" 2>/dev/null)" = "$1" ] || return',
+    '  rm -f "$lock/pid" "$lock/payload" && rmdir "$lock"',
+    "}",
     "if ! tmp=$(mktemp \"${TMPDIR:-/tmp}/coord-claude-statusline.XXXXXX\" 2>/dev/null); then",
     downstream === null ? "  cat >/dev/null; exit 0" : `  exec ${run}`,
     "fi",
@@ -152,11 +159,15 @@ export const renderClaudeStatusLineWrapper = (cliEntry: string, clone: string, d
     `    ( sleep ${CLAUDE_STATUSLINE_RECEIVER_SECONDS}; kill -9 "$rpid" ) & wpid=$!`,
     "    wait \"$rpid\"",
     "    kill \"$wpid\" 2>/dev/null",
-    "    [ \"$(cat \"$lock/pid\" 2>/dev/null)\" = \"$rpid\" ] && rm -rf \"$lock\"",
+    '    release_lock "$rpid"',
     "  ) </dev/null >/dev/null 2>&1 &",
     // An abandoned exclusion is reused only once its recorded receiver is provably gone.
-    "elif [ -n \"$(find \"$lock\" -maxdepth 0 -mmin +1 2>/dev/null)\" ] && ! kill -0 \"$(cat \"$lock/pid\" 2>/dev/null)\" 2>/dev/null; then",
-    "  rm -rf \"$lock\"",
+    'elif [ ! -L "$lock" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then',
+    '  stale_pid=$(cat "$lock/pid" 2>/dev/null)',
+    '  case "$stale_pid" in',
+    '    ""|*[!0-9]*) ;;',
+    '    *) kill -0 "$stale_pid" 2>/dev/null || release_lock "$stale_pid" 2>/dev/null ;;',
+    "  esac",
     "fi",
     `${run} <"$tmp"`,
     "status=$?",
@@ -166,7 +177,13 @@ export const renderClaudeStatusLineWrapper = (cliEntry: string, clone: string, d
   ].join("\n");
 };
 
+const trackedStatusLine = (clone: string): string | null => {
+  const { local, wrapper, manifest, lock } = claudeStatusLinePaths(clone);
+  return trackedPath(clone, local, wrapper, manifest, lock);
+};
+
 export type ClaudeStatusLineInspection =
+  | { kind: "tracked"; path: string }
   | { kind: "missing" | "current"; path: string }
   | { kind: "modified" | "disabled"; path: string; reason: string };
 
@@ -204,6 +221,13 @@ export const syncClaudeStatusLine = (
   input: ClaudeStatusLineContext & { cliEntry: string; options: EffectOptions }
 ): { changed: boolean; disabled: string | null } => {
   const paths = claudeStatusLinePaths(input.clone);
+  const tracked = trackedStatusLine(input.clone);
+  if (tracked) {
+    const settings = trackedPath(input.clone, paths.local);
+    const reason = trackedHookWarning("claude", settings ?? tracked, settings === null);
+    input.options.log(`Warning: ${reason}\n`);
+    return { changed: false, disabled: reason };
+  }
   const planned = plan(input);
   if (planned.kind === "current") return { changed: false, disabled: null };
   if (planned.kind === "disabled") {
@@ -223,8 +247,12 @@ export const syncClaudeStatusLine = (
 };
 
 /** Restore the clone-local prior value only while the tee is still ours. */
-export const removeClaudeStatusLine = (input: { clone: string; options: EffectOptions }): { changed: boolean; kept: boolean } => {
+export const removeClaudeStatusLine = (input: {
+  clone: string; options: EffectOptions
+}): { changed: boolean; kept: boolean; tracked?: string } => {
   const paths = claudeStatusLinePaths(input.clone);
+  const tracked = trackedStatusLine(input.clone);
+  if (tracked) return { changed: false, kept: true, tracked };
   const manifest = readManifest(paths.manifest);
   if (manifest === null) return { changed: false, kept: existsSync(paths.manifest) };
   const settings = existsSync(paths.local) ? readDocument(paths.local) : {};
@@ -247,6 +275,8 @@ export const removeClaudeStatusLine = (input: { clone: string; options: EffectOp
 /** Read-only: never probes, mutates, or prints the owner's command. */
 export const inspectClaudeStatusLine = (input: ClaudeStatusLineContext & { cliEntry: string }): ClaudeStatusLineInspection => {
   const paths = claudeStatusLinePaths(input.clone);
+  const tracked = trackedStatusLine(input.clone);
+  if (tracked) return { kind: "tracked", path: tracked };
   let planned: Plan;
   try {
     planned = plan(input);

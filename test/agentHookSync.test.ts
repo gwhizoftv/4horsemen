@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { symlinkSync, utimesSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -13,7 +13,8 @@ import {
   syncAntigravityStatusLine
 } from "../src/agentHookSync.js";
 import { effectOptions } from "../src/setupWorkspace.js";
-import { spawnSync } from "node:child_process";
+import { git } from "./support/workspaceFixture.js";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync } from "node:fs";
 import {
   claudeStatusLinePaths,
@@ -41,6 +42,47 @@ const fixture = () => {
 const json = (path: string): Record<string, unknown> => JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
 
 describe("agent lifecycle hook synchronization", () => {
+  it("finds a case alias past 1 MiB in both the unborn index and a staged deletion", () => {
+    const { clone, root, cliEntry } = fixture();
+    git(clone, "init", "-q");
+    const blob = git(clone, "hash-object", "-w", join(root, "coord/scripts/lib/node-runtime.sh"));
+    const alias = ".CODEX/Hooks.JSON";
+    const earlier = Array.from({ length: 5400 }, (_, i) => `!${i}-${"a".repeat(200)}`);
+    expect(earlier.join("\0").length).toBeGreaterThan(1024 * 1024);
+    execFileSync("git", ["update-index", "-z", "--index-info"], { cwd: clone,
+      input: [...earlier, alias].map(path => `100644 ${blob}\t${path}\0`).join("") });
+    const linked = join(root, "linked");
+    symlinkSync(clone, linked);
+    const input = { agent: "codex", clone: linked, cliEntry, options: effectOptions(() => undefined, false) };
+    expect(inspectAgentLifecycleHooks(input)).toEqual({ kind: "tracked", path: alias });
+    expect(syncAgentLifecycleHooks(input).changed).toBe(false);
+    git(clone, "commit", "-qm", "large tree");
+    git(clone, "update-index", "--force-remove", alias);
+    expect(inspectAgentLifecycleHooks(input)).toEqual({ kind: "tracked", path: alias });
+    expect(syncAgentLifecycleHooks(input).changed).toBe(false);
+    expect(existsSync(join(clone, ".codex/hooks.json"))).toBe(false);
+    const nested = join(clone, "nested");
+    mkdirSync(nested);
+    expect(inspectAgentLifecycleHooks({ ...input, clone: nested }).kind).toBe("missing");
+  });
+
+  it("preserves newly tracked hooks and refuses an unreadable index", () => {
+    const { clone, cliEntry } = fixture();
+    git(clone, "init", "-q");
+    const input = { agent: "cursor", clone, cliEntry, options: effectOptions(() => undefined, false) };
+    const path = syncAgentLifecycleHooks(input).path!;
+    git(clone, "add", "-f", "--", path);
+    const before = readFileSync(path);
+    expect(removeAgentLifecycleHooks(input).changed).toBe(false);
+    expect(readFileSync(path)).toEqual(before);
+    writeFileSync(path, "not JSON");
+    expect(syncAgentLifecycleHooks(input).changed).toBe(false);
+    writeFileSync(join(clone, ".git/index"), "broken");
+    expect(() => syncAgentLifecycleHooks(input)).toThrow(/tracked paths/);
+    expect(readFileSync(path, "utf8")).toBe("not JSON");
+  });
+
+
   it("reports explicitly disabled guard definitions without reenabling owner settings", () => {
     const { clone, cliEntry } = fixture();
     const options = effectOptions(() => undefined, false);
@@ -70,9 +112,10 @@ describe("agent lifecycle hook synchronization", () => {
       group.hooks!.push({ type: "command", command: "owner" });
     }
     writeFileSync(path, JSON.stringify(document));
-    syncAgentLifecycleHooks({ clone, agent, cliEntry, options });
+    const refreshed = join(dirname(cliEntry), "new.js");
+    expect(syncAgentLifecycleHooks({ clone, agent, cliEntry: refreshed, options }).changed).toBe(true);
     expect(readFileSync(path, "utf8")).toContain('"owner"');
-    expect(syncAgentLifecycleHooks({ clone, agent, cliEntry, options }).changed).toBe(false);
+    expect(syncAgentLifecycleHooks({ clone, agent, cliEntry: refreshed, options }).changed).toBe(false);
     removeAgentLifecycleHooks({ clone, agent, options });
     expect(readFileSync(path, "utf8")).toContain('"owner"');
     expect(readFileSync(path, "utf8")).not.toContain(AGENT_LIFECYCLE_HOOK_MARKER);
@@ -296,18 +339,59 @@ describe("Claude status-line tee", () => {
     chmodSync(owner, 0o700);
     const context = { clone: base.clone, home, cliEntry: base.cliEntry, managedSettings: [] as string[] };
     const run = (input: string) => spawnSync(claudeStatusLinePaths(base.clone).wrapper, { input, encoding: "utf8",
-      env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: process.execPath } });
-    // The receiver runs in the background; let it release its exclusion before the tree is removed.
+      env: { ...process.env, TMPDIR: base.root, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: process.execPath } });
     const settled = async (): Promise<void> => {
-      for (let attempt = 0; attempt < 200 && existsSync(claudeStatusLinePaths(base.clone).lock); attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
+      await expect.poll(() => existsSync(claudeStatusLinePaths(base.clone).lock), { timeout: 5000 }).toBe(false);
     };
     return { ...base, home, received, owner, context, run, settled };
   };
 
-  it("runs the owner's effective command on the original bytes and restores the clone layer exactly", async () => {
+  it.each(["owner.txt", "pid", "payload"])("skips tracked %s and leaves a stale lock without a valid PID alone", name => {
     const f = teeFixture();
+    const paths = claudeStatusLinePaths(f.clone);
+    const input = { ...f.context, options: effectOptions(() => undefined, false) };
+    git(f.clone, "init", "-q");
+    writeFileSync(join(f.home, ".claude/settings.json"), JSON.stringify({ statusLine: { command: "echo shown" } }));
+    expect(syncClaudeStatusLine(input).changed).toBe(true);
+    mkdirSync(paths.lock);
+    const child = join(paths.lock, name);
+    writeFileSync(child, "owned");
+    git(f.clone, "add", "-f", "--", child);
+    const index = git(f.clone, "ls-files", "-sv");
+    expect(inspectClaudeStatusLine(input)).toMatchObject({ kind: "tracked", path: `.claude/coord-statusline.lock/${name}` });
+    expect(syncClaudeStatusLine({ ...input, cliEntry: "updated" }).disabled).toContain("telemetry is skipped");
+    expect(removeClaudeStatusLine(input).changed).toBe(false);
+    const stale = new Date(Date.now() - 300_000);
+    utimesSync(paths.lock, stale, stale);
+    expect(f.run("{}")).toMatchObject({ status: 0, stdout: "shown\n", stderr: "" });
+    expect(git(f.clone, "ls-files", "-sv")).toBe(index);
+    expect(readFileSync(child, "utf8")).toBe("owned");
+    expect(existsSync(paths.wrapper)).toBe(true);
+    expect(syncAgentLifecycleHooks({ ...input, agent: "claude" }).changed).toBe(true);
+  });
+
+  it("recovers an abandoned untracked lock and distinguishes tracked settings from inventory failures", async () => {
+    const f = teeFixture();
+    const paths = claudeStatusLinePaths(f.clone);
+    const input = { ...f.context, options: effectOptions(() => undefined, false) };
+    git(f.clone, "init", "-q");
+    syncClaudeStatusLine(input);
+    mkdirSync(paths.lock);
+    writeFileSync(join(paths.lock, "pid"), "99999999");
+    writeFileSync(join(paths.lock, "payload"), "stale");
+    const stale = new Date(Date.now() - 300_000);
+    utimesSync(paths.lock, stale, stale);
+    expect(f.run("{}").status).toBe(0);
+    await f.settled();
+    git(f.clone, "add", "-f", "--", paths.local);
+    expect(syncClaudeStatusLine(input).disabled).toContain("Native hooks and signals are skipped");
+    writeFileSync(join(f.clone, ".git/index"), "broken");
+    expect(() => inspectClaudeStatusLine(input)).toThrow(/tracked paths/);
+  });
+
+  it("preserves owner input, output and settings without invoking Git on each refresh", async () => {
+    const f = teeFixture();
+    git(f.clone, "init", "-q");
     writeFileSync(join(f.home, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: f.owner, padding: 2 } }));
     const local = claudeStatusLinePaths(f.clone).local;
     mkdirSync(dirname(local), { recursive: true });
@@ -315,14 +399,16 @@ describe("Claude status-line tee", () => {
     const options = effectOptions(() => undefined, false);
     expect(syncClaudeStatusLine({ ...f.context, options })).toEqual({ changed: true, disabled: null });
     expect(json(local).statusLine).toEqual({ type: "command", command: claudeStatusLinePaths(f.clone).wrapper, padding: 2 });
+    const gitCalled = join(f.root, "git-called");
+    writeFileSync(join(f.root, "bin/git"), `#!/bin/sh\ntouch "${gitCalled}"\nexit 1\n`, { mode: 0o700 });
     const payload = `{"session_id":"s1","rate_limits":{}}\nsecond line\n`;
     const result = f.run(payload);
     expect(result.stdout).toBe(`owner:{"session_id":"s1","rate_limits":{}}|second line\n`);
     expect(result.stderr).toContain("owner-stderr");
     expect(result.status).toBe(7);
-    for (let attempt = 0; attempt < 100 && !existsSync(f.received); attempt++) await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(readFileSync(f.received, "utf8")).toBe(payload);
     await f.settled();
+    expect(readFileSync(f.received, "utf8")).toBe(payload);
+    expect(existsSync(gitCalled)).toBe(false);
     const repeat = effectOptions(() => undefined, false);
     syncClaudeStatusLine({ ...f.context, options: repeat });
     expect(repeat.changes).toEqual([]);

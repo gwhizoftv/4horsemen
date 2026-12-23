@@ -24,7 +24,7 @@ Nothing in this repository writes issue state into the working tree.
 | Protocol and evidence | `src/protocol.ts`, `src/evidence.ts`, `src/pinValidation.ts`, `src/ballotResponse.ts`, `src/ballotPublication.ts` | Artifact schemas, private ballot responses, evidence-branch batch publication, pin validation |
 | State machine and run loop | `src/machine.ts`, `src/steps.ts`, `src/state.ts`, `src/runLoop.ts` | Step definitions, gate transitions, persisted start/cursor/journal state, the tick |
 | Action rendering | `src/action.ts`, `src/orderScaffold.ts` | `action.md` front matter and body, per-step JSON and heading scaffolds |
-| Workspace and install | `src/setupWorkspace.ts`, `src/install.ts`, `src/hookSync.ts`, `src/agentHookSync.ts`, `src/agentsProtocol.ts`, `src/productIgnore.ts` | Config generation, clone setup, git hooks, vendor lifecycle hooks, the AGENTS.md overlay |
+| Workspace and install | `src/setupWorkspace.ts`, `src/install.ts`, `src/hookSync.ts`, `src/agentHookSync.ts`, `src/agentsProtocol.ts`, `src/productIgnore.ts` | Config generation, clone setup, git hooks, vendor lifecycle hooks, runtime protocol and opt-in product guidance |
 | Harness surface | `src/tmux.ts`, `src/agentEvent.ts`, `src/agentLifecycle.ts` | Launching and nudging agent CLIs, readiness detection, lifecycle events (precedence rules: `docs/readiness-policy.md`) |
 | Git access | `src/mirror.ts`, `src/gitExec.ts`, `src/prepareAgentBranch.ts`, `src/materializedInputs.ts` | The bare mirror, blob and diff reads, issue-branch preparation, exporting bound artifacts as files and worktrees so agents do not re-fetch them |
 | Analytics | `src/analytics.ts`, `src/transcriptRead.ts` | Phase timing, agent wait, token and tool attribution with honest coverage |
@@ -44,9 +44,9 @@ it, which is why neither has its own copy.
   materialization roots `inputs/` and `worktrees/`). Those roots are created
   empty at issue start because the launcher resolves grants once, when the
   harness process starts.
-- **`AGENTS.md` is skip-worktree in every agent clone.** It carries a managed
-  protocol overlay. Editing it from a clone stages nothing, and clearing the bit
-  is forbidden. See `src/agentsProtocol.ts`.
+- **Agent instructions belong to the repository.** Coordination publishes
+  `protocol.md` beside each `action.md` under the issue runtime. See
+  `src/action.ts` and `src/agentsProtocol.ts`.
 - **The launcher is generated per clone and never tracked.** A tracked copy
   guarantees a dirty worktree. `.coord/bin/git` is generated the same way from
   the same template, but it is *replaced* whenever it differs from the current

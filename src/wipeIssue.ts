@@ -261,7 +261,6 @@ export const wipeIssue = async (options: WipeIssueOptions): Promise<WipeIssueRes
       issue: options.issue,
       branchTemplate: options.config.branch,
       baseBranch: base,
-      installRoot: options.config.coordination?.installRoot ?? null,
       discardPolicy: force ? "force-wipe" : "finished-issue-only",
       batchPolicy: force ? "continue" : "refuse-all",
       dryRun,

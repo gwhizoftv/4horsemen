@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { trackedPath } from "./gitExec.js";
 import { atomicWriteJson } from "./state.js";
 import { coordNodeCommand } from "./githubAuth.js";
 import type { EffectOptions } from "./setupWorkspace.js";
@@ -19,7 +20,6 @@ export const agentLifecycleHookPath = (clone: string, agent: string): string | n
     case "codex":
       return join(clone, ".codex", "hooks.json");
     case "claude":
-      // Local settings are explicitly non-shareable and do not dirty a product.
       return join(clone, ".claude", "settings.local.json");
     case "cursor":
       return join(clone, ".cursor", "hooks.json");
@@ -53,6 +53,21 @@ export const renderShellGuardHookCommand = (cliEntry: string, clone: string, ven
 };
 export const isObject = (value: unknown): value is JsonObject =>
   value !== null && typeof value === "object" && !Array.isArray(value);
+
+export const hasManagedGuard = (document: unknown, agent: string): boolean => {
+  if (!isObject(document)) return false;
+  const hooks = agent === "antigravity" ? document[ANTIGRAVITY_HOOK_NAME] : document.hooks;
+  if (!isObject(hooks)) return false;
+  const entries = agent === "cursor" ? hooks.beforeShellExecution : hooks.PreToolUse;
+  if (!Array.isArray(entries)) return false;
+  const managed = (handler: unknown): boolean => {
+    const command = commandOf(handler);
+    return !!command && command.startsWith(`COORD_AGENT_LIFECYCLE_HOOK=${AGENT_LIFECYCLE_HOOK_MARKER} `) &&
+      command.includes(` git-guard --vendor ${agent} `);
+  };
+  return entries.some(entry => agent === "cursor" ? managed(entry) :
+    isObject(entry) && Array.isArray(entry.hooks) && entry.hooks.some(managed));
+};
 
 export const readDocument = (path: string): JsonObject => {
   if (!existsSync(path)) return {};
@@ -197,7 +212,12 @@ const plannedDocument = (input: {
   return document;
 };
 
+export const trackedHookWarning = (agent: string, path: string, telemetryOnly = false): string =>
+  `${agent}: Git tracks ${path}. ${telemetryOnly ? "Claude status-line telemetry is skipped" : "Native hooks and signals are skipped"}. ` +
+  "Git hooks, action.md and coord next remain active.";
+
 export type AgentHookSyncOutcome = {
+  tracked?: string;
   supported: boolean;
   path: string | null;
   changed: boolean;
@@ -212,6 +232,11 @@ export const syncAgentLifecycleHooks = (input: {
   const vendor = vendorForAgent(input.agent);
   const path = agentLifecycleHookPath(input.clone, input.agent);
   if (vendor === null || path === null) return { supported: false, path: null, changed: false };
+  const tracked = trackedPath(input.clone, path);
+  if (tracked) {
+    input.options.log(`Warning: ${trackedHookWarning(vendor, tracked)}\n`);
+    return { supported: true, path, changed: false, tracked };
+  }
   const existing = readDocument(path);
   const planned = plannedDocument({ path, clone: input.clone, cliEntry: input.cliEntry, vendor, existing });
   if (JSON.stringify(existing) === JSON.stringify(planned)) return { supported: true, path, changed: false };
@@ -224,7 +249,7 @@ export const syncAgentLifecycleHooks = (input: {
   return { supported: true, path, changed: true };
 };
 
-export type AgentHookRemovalOutcome = { path: string | null; changed: boolean; kept: boolean };
+export type AgentHookRemovalOutcome = { path: string | null; changed: boolean; kept: boolean; tracked?: string };
 
 export const removeAgentLifecycleHooks = (input: {
   clone: string;
@@ -233,7 +258,10 @@ export const removeAgentLifecycleHooks = (input: {
 }): AgentHookRemovalOutcome => {
   const vendor = vendorForAgent(input.agent);
   const path = agentLifecycleHookPath(input.clone, input.agent);
-  if (vendor === null || path === null || !existsSync(path)) return { path, changed: false, kept: false };
+  if (vendor === null || path === null) return { path, changed: false, kept: false };
+  const tracked = trackedPath(input.clone, path);
+  if (tracked) return { path, changed: false, kept: true, tracked };
+  if (!existsSync(path)) return { path, changed: false, kept: false };
   const existing = readDocument(path);
   let next: JsonObject = { ...existing };
   let found = false;
@@ -289,7 +317,7 @@ export const removeAgentLifecycleHooks = (input: {
   return { path, changed: true, kept: false };
 };
 
-export type AgentHookInspection = { kind: "unsupported" | "missing" | "current" | "modified"; path: string | null };
+export type AgentHookInspection = { kind: "tracked"; path: string } | { kind: "unsupported" | "missing" | "current" | "modified"; path: string | null };
 
 export const inspectAgentLifecycleHooks = (input: {
   clone: string;
@@ -299,6 +327,8 @@ export const inspectAgentLifecycleHooks = (input: {
   const vendor = vendorForAgent(input.agent);
   const path = agentLifecycleHookPath(input.clone, input.agent);
   if (vendor === null || path === null) return { kind: "unsupported", path: null };
+  const tracked = trackedPath(input.clone, path);
+  if (tracked) return { kind: "tracked", path: tracked };
   if (!existsSync(path)) return { kind: "missing", path };
   let existing: JsonObject;
   try {

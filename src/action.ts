@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
-import { dirname, relative } from "node:path";
+import { renderAgentsProtocolBlock } from "./agentsProtocol.js";
+import { coordCliEntry } from "./githubAuth.js";
+import { dirname, isAbsolute, relative } from "node:path";
 import { assertNoSymlink, containedPath, readyReceiptPath } from "./paths.js";
 import { actionIdSchema, gitShaSchema, repositoryPathSchema } from "./protocol.js";
 import type { ChangeScopeEntry, InternalOrder, MaterializedInputs } from "./steps.js";
@@ -191,6 +193,22 @@ Do not write ready while executing a replacement action or if the re-read
 failed for a reason other than a missing file.
 `;
 
+const openingInstructions = (order: InternalOrder): string => {
+  const completion = order.submissionMode === "git"
+    ? "Git mode. Commit and push successfully before writing the full commit SHA to `complete`."
+    : "Response mode. Write only the private JSON and markers. No Git writes. Put `response <actionId>` in `complete`.";
+  return `You are ${order.agent}. Stay on the prepared branch \`${order.branch}\`. Do not create, switch or pull branches.
+Your commit prefix is \`${order.commitPrefix}\`. Respect installed hooks. Report conflicts or checkout problems before proceeding.
+Read this action and its protocol at ${encodePath(order.protocolPath)} now and reread both after restart or compaction.
+Read bound files directly. Pins are authoritative. Do not run \`git status\` or \`git diff\` in this clone
+except for the prescribed containment probe. Never use pinned \`git show\` for exported files.
+If an input could not be exported, use \`git show <sha>:<path>\` only for that missing input.
+
+${completion}
+After writing \`complete\`, reread this action. Execute a replacement immediately. Write \`ready <actionId>\`
+only if the action is unchanged or removed on acceptance. Follow the exact paths and markers below.`;
+};
+
 const renderGitAction = (order: InternalOrder): string => {
   if (order.requiredPath === "") throw new Error("Git action requires requiredPath.");
   repositoryPathSchema.parse(order.requiredPath);
@@ -201,6 +219,8 @@ agent: ${order.agent}
 submissionMode: git
 requiredPath: ${order.requiredPath}
 ---
+
+${openingInstructions(order)}
 
 ${order.task}
 
@@ -243,6 +263,8 @@ submissionMode: response
 responsePath: ${order.responsePath}
 ---
 
+${openingInstructions(order)}
+
 ${order.task}
 
 Write the complete JSON response to:
@@ -274,6 +296,10 @@ ${readyInstructions(order)}
 export const renderAction = (order: InternalOrder): string => {
   if (!actionIdPattern.test(order.actionId)) throw new Error("actionId must be an opaque UUID.");
   if (!agentPattern.test(order.agent)) throw new Error(`Invalid action agent ${order.agent}.`);
+  validatePublicField("commitPrefix", order.commitPrefix);
+  validatePublicField("protocolPath", order.protocolPath);
+  if (!order.commitPrefix.trim()) throw new Error("commitPrefix must not be empty.");
+  if (!isAbsolute(order.protocolPath)) throw new Error("protocolPath must be absolute.");
   if (order.submissionMode === "response") return renderResponseAction(order);
   return renderGitAction(order);
 };
@@ -399,18 +425,32 @@ export const clearReady = (path: string, mailboxRoot: string, observed: ReadyRec
   try { unlinkSync(path); } catch { /* Send accounting, not deletion, prevents duplicates. */ }
 };
 
-export const writeAction = (coordRoot: string, path: string, order: InternalOrder): void => {
-  const safe = containedPath(coordRoot, relative(coordRoot, path));
-  assertNoSymlink(coordRoot, dirname(safe));
-  const temporary = containedPath(dirname(safe), `.${randomUUID()}.tmp`);
+const publishText = (path: string, text: string): void => {
+  const temporary = containedPath(dirname(path), `.${randomUUID()}.tmp`);
   const handle = openSync(temporary, "wx", 0o600);
   try {
-    writeFileSync(handle, renderAction(order), "utf8");
-    fsyncSync(handle);
-  } finally {
-    closeSync(handle);
+    try {
+      writeFileSync(handle, text, "utf8");
+      fsyncSync(handle);
+    } finally {
+      closeSync(handle);
+    }
+    renameSync(temporary, path);
+  } catch (error) {
+    try { unlinkSync(temporary); } catch { /* Preserve the publication error. */ }
+    throw error;
   }
-  renameSync(temporary, safe);
+};
+
+export const writeAction = (coordRoot: string, path: string, order: InternalOrder): void => {
+  const safe = containedPath(coordRoot, relative(coordRoot, path));
+  const protocol = containedPath(dirname(safe), "protocol.md");
+  if (protocol !== order.protocolPath || safe === protocol) throw new Error("Expected protocol.md beside action.md.");
+  assertNoSymlink(coordRoot, safe);
+  assertNoSymlink(coordRoot, protocol);
+  const action = renderAction(order);
+  publishText(protocol, renderAgentsProtocolBlock(dirname(dirname(coordCliEntry()))));
+  publishText(safe, action);
 };
 
 export const readAction = (path: string): PublicAction => parseAction(readFileSync(path, "utf8"));
