@@ -158,27 +158,30 @@ export const renderClaudeStatusLineWrapper = (cliEntry: string, clone: string, d
     downstream === null ? "  cat >/dev/null; exit 0" : `  exec ${run}`,
     "fi",
     "cat >\"$tmp\"",
-    'if [ ! -e "$lock" ] && lock_untracked && mkdir "$lock" 2>/dev/null; then',
-    `  head -c ${CLAUDE_STATUSLINE_TELEMETRY_BYTES} "$tmp" >"$lock/payload" 2>/dev/null`,
-    // The receiver lives at most the bound, is always reaped, and only its own
-    // subshell releases the exclusion it holds.
-    "  (",
+    // Open the owner's input first so the background job can unlink its copy
+    // without racing the owner or making it wait for the Git inventory.
+    'exec 3<"$tmp"',
+    "(",
+    '  if [ ! -e "$lock" ] && lock_untracked && mkdir "$lock"; then',
+    `    head -c ${CLAUDE_STATUSLINE_TELEMETRY_BYTES} "$tmp" >"$lock/payload"`,
+    '    rm -f "$tmp"',
+    // The receiver lives at most the bound and is reaped before releasing the lock.
     `    ${receiver} <"$lock/payload" & rpid=$!`,
     "    echo \"$rpid\" >\"$lock/pid\"",
     `    ( sleep ${CLAUDE_STATUSLINE_RECEIVER_SECONDS}; kill -9 "$rpid" ) & wpid=$!`,
     "    wait \"$rpid\"",
     "    kill \"$wpid\" 2>/dev/null",
     '    release_lock "$rpid"',
-    "  ) </dev/null >/dev/null 2>&1 &",
+    "  else",
     // An abandoned exclusion is reused only once its recorded receiver is provably gone.
-    'elif [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then',
-    '  stale_pid=$(cat "$lock/pid" 2>/dev/null)',
-    '  kill -0 "$stale_pid" 2>/dev/null || release_lock "$stale_pid" >/dev/null 2>&1',
-    "fi",
-    `${run} <"$tmp"`,
-    "status=$?",
-    "rm -f \"$tmp\"",
-    "exit $status",
+    '    if [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then',
+    '      stale_pid=$(cat "$lock/pid" 2>/dev/null)',
+    '      kill -0 "$stale_pid" 2>/dev/null || release_lock "$stale_pid"',
+    "    fi",
+    '    rm -f "$tmp"',
+    "  fi",
+    ") 3<&- </dev/null >/dev/null 2>&1 &",
+    `${run} <&3 3<&-`,
     ""
   ].join("\n");
 };

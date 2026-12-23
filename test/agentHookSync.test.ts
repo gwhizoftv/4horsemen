@@ -1,4 +1,4 @@
-import { symlinkSync, utimesSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { symlinkSync, utimesSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -341,17 +341,47 @@ describe("Claude status-line tee", () => {
     chmodSync(owner, 0o700);
     const context = { clone: base.clone, home, cliEntry: base.cliEntry, managedSettings: [] as string[] };
     const run = (input: string) => spawnSync(claudeStatusLinePaths(base.clone).wrapper, { input, encoding: "utf8",
-      env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: process.execPath } });
-    // The receiver runs in the background; let it release its exclusion before the tree is removed.
-    const settled = async (): Promise<void> => {
-      for (let attempt = 0; attempt < 200 && existsSync(claudeStatusLinePaths(base.clone).lock); attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
+      env: { ...process.env, TMPDIR: base.root, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: process.execPath } });
+    // Cleanup follows the lock decision, even when no receiver starts and no lock appears.
+    const waitForCleanup = async (): Promise<void> => {
+      await expect.poll(() => readdirSync(base.root).filter(name => name.startsWith("coord-claude-statusline.")),
+        { timeout: 5000 }).toEqual([]);
     };
-    return { ...base, home, received, owner, context, run, settled };
+    const settled = async (): Promise<void> => {
+      await waitForCleanup();
+      await expect.poll(() => existsSync(claudeStatusLinePaths(base.clone).lock), { timeout: 5000 }).toBe(false);
+    };
+    return { ...base, home, received, owner, context, run, waitForCleanup, settled };
   };
 
-  it.each(["owner.txt", "pid", "payload"])("protects tracked %s during stale lock recovery", name => {
+  it("returns owner output without waiting for the Git inventory", async () => {
+    const f = teeFixture();
+    git(f.clone, "init", "-q");
+    writeFileSync(join(f.home, ".claude/settings.json"), JSON.stringify({ statusLine: { command: f.owner } }));
+    syncClaudeStatusLine({ ...f.context, options: effectOptions(() => undefined, false) });
+    // Block Git until the wrapper has returned. Bound the wait so a synchronous regression fails cleanly.
+    writeFileSync(join(f.root, "bin/git"), `#!/bin/sh
+echo checking >state
+i=0
+while [ ! -e release ] && [ "$i" -lt 100 ]; do sleep 0.025; i=$((i+1)); done
+echo finished >state
+exit 1
+`, { mode: 0o700 });
+    const state = join(f.clone, "state");
+    try {
+      expect(f.run("first\nsecond\n")).toMatchObject({
+        status: 7, stdout: "owner:first|second\n", stderr: "owner-stderr\n"
+      });
+      await expect.poll(() => readFileSync(state, "utf8").trim(), { timeout: 5000 }).toBe("checking");
+    } finally {
+      writeFileSync(join(f.clone, "release"), "");
+      await f.waitForCleanup();
+    }
+    expect(readFileSync(state, "utf8").trim()).toBe("finished");
+    expect(existsSync(f.received)).toBe(false);
+  });
+
+  it.each(["owner.txt", "pid", "payload"])("protects tracked %s during stale lock recovery", async name => {
     const f = teeFixture();
     const paths = claudeStatusLinePaths(f.clone);
     const input = { ...f.context, options: effectOptions(() => undefined, false) };
@@ -369,13 +399,14 @@ describe("Claude status-line tee", () => {
     const stale = new Date(Date.now() - 300_000);
     utimesSync(paths.lock, stale, stale);
     expect(f.run("{}")).toMatchObject({ status: 0, stdout: "shown\n", stderr: "" });
+    await f.waitForCleanup();
     expect(git(f.clone, "ls-files", "-sv")).toBe(index);
     expect(readFileSync(child, "utf8")).toBe("owned");
     expect(existsSync(paths.wrapper)).toBe(true);
     expect(syncAgentLifecycleHooks({ ...input, agent: "claude" }).changed).toBe(true);
   });
 
-  it("does not recreate a lock payload staged for deletion or send telemetry", () => {
+  it("does not recreate a lock payload staged for deletion or send telemetry", async () => {
     const f = teeFixture();
     const { lock } = claudeStatusLinePaths(f.clone);
     const input = { ...f.context, options: effectOptions(() => undefined, false) };
@@ -395,12 +426,13 @@ describe("Claude status-line tee", () => {
     expect(f.run("first\nsecond\n")).toMatchObject({
       status: 7, stdout: "owner:first|second\n", stderr: "owner-stderr\n"
     });
+    await f.waitForCleanup();
     expect(existsSync(lock)).toBe(false);
     expect(existsSync(f.received)).toBe(false);
     expect(git(f.clone, "ls-files", "-sv")).toBe(index);
   });
 
-  it("recovers an abandoned untracked lock and distinguishes tracked settings from inventory failures", () => {
+  it("recovers an abandoned untracked lock and distinguishes tracked settings from inventory failures", async () => {
     const f = teeFixture();
     const paths = claudeStatusLinePaths(f.clone);
     const input = { ...f.context, options: effectOptions(() => undefined, false) };
@@ -412,12 +444,13 @@ describe("Claude status-line tee", () => {
     const stale = new Date(Date.now() - 300_000);
     utimesSync(paths.lock, stale, stale);
     expect(f.run("{}").status).toBe(0);
-    expect(existsSync(paths.lock)).toBe(false);
+    await f.settled();
     git(f.clone, "add", "-f", "--", paths.local);
     expect(syncClaudeStatusLine(input).disabled).toContain("Native hooks and signals are skipped");
     writeFileSync(join(f.clone, ".git/index"), "broken");
     expect(() => inspectClaudeStatusLine(input)).toThrow(/tracked paths/);
     expect(f.run("{}")).toMatchObject({ status: 0, stdout: "", stderr: "" });
+    await f.waitForCleanup();
     expect(existsSync(paths.lock)).toBe(false);
     expect(existsSync(f.received)).toBe(false);
   });
@@ -465,6 +498,7 @@ describe("Claude status-line tee", () => {
     expect(f.run("{}\n")).toMatchObject({ stdout: "shown\n", status: 0 });
     await wait(() => existsSync(pids), 3_000);
     expect(f.run("{}\n")).toMatchObject({ stdout: "shown\n", status: 0 }); // no second receiver while one holds the lock
+    await f.waitForCleanup();
     const pid = Number(readFileSync(pids, "utf8").trim());
     expect(readFileSync(pids, "utf8").trim().split("\n")).toHaveLength(1);
     await wait(() => !alive(pid) && !existsSync(lock), 8_000);
