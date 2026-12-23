@@ -320,6 +320,7 @@ export const issueRuntimePaths = (
 export type AgentRuntimePaths = {
   root: string;
   action: string;
+  protocol: string;
   complete: string;
   ready: string;
   renderLog: string;
@@ -351,6 +352,7 @@ export const agentRuntimePaths = (paths: IssueRuntimePaths, agent: string): Agen
   return {
     root,
     action: containedPath(root, "action.md"),
+    protocol: containedPath(root, "protocol.md"),
     // The receipt leaves the runtime directory; the order and the log do not.
     complete: containedPath(completeDir, "complete"),
     ready: readyReceiptPath(containedPath(completeDir, "complete")),

@@ -451,8 +451,8 @@ Session-only approvals may need renewing after a restart. See the upstream
 [permissions reference](https://opencode.ai/docs/permissions/). Leave provider
 keys and permission policy out of the coordinator's model entry.
 
-The existing AGENTS.md overlay supplies coordination instructions; do not run
-OpenCode's /init over it. Git-mode completion still requires a pushed commit and
+The runtime `action.md` and adjacent `protocol.md` supply automated coordination
+instructions; do not run OpenCode's `/init` to add clone instruction overlays. Git-mode completion still requires a pushed commit and
 complete/ready receipts, and ballots still use their private response files.
 OpenCode has no coordinator lifecycle hooks, transcript/usage reader, or quota
 recovery. The PATH Git shim is installed, but its resolution and actual refusal
@@ -576,7 +576,9 @@ coord detach N --product /path/to/app
 
 For owner-driven work with no GitHub issue or coordinator artifacts, run
 `coord manual` from the onboarded product (or pass `--product`). It creates or
-repairs the workspace-scoped `coord-manual-<group>` agent UI and returns; repeat
+repairs the workspace-scoped `coord-manual-<group>` agent UI, prints a short
+copyable first-message guidance snippet for each agent (showing its
+`<agent>/<name>` branch pattern and commit prefix), and returns; repeat
 launches reuse healthy panes and open only missing Terminal clients. Agents
 follow owner chat on `<agent>/<name>` scratch branches, with all installed git
 safety and verification rules still active. Automated and manual sessions may
@@ -589,20 +591,42 @@ coord detach manual --product /path/to/app
 Re-open Terminal views afterward with `coord N` (recreates tmux/agents and
 missing windows) or `coord attach N` while the coordinator is already running.
 
-By default uninstall clears the agent-clone hook wiring, the managed exclude block, the
+By default uninstall clears the agent-clone hook wiring, the managed exclude block,
+an unchanged coordinator-generated `.coord/bin/git` shim, the
 launchers, and the clone's coordination git config, restores any hook that was
 displaced at install time, and deletes the workspace **config file**. It removes
 the managed `.gitignore` block and the generated `AGENTS.md` from the product
-**only if the install recorded writing them**, and it never touches unrelated
-ignore lines or a human-authored `AGENTS.md`. A hook file edited after
+**only if the install recorded writing them** (and, for `AGENTS.md`, only while
+it remains untracked and unedited), and it never touches unrelated
+ignore lines or a human-authored or tracked `AGENTS.md`. A hook file or shim edited after
 installation is left in place and reported rather than deleted.
 
-The same conservative rule applies to CLI lifecycle hooks. Uninstall removes
-only entries carrying coordination's lifecycle marker. Other Codex, Claude,
-Cursor, and Antigravity hooks remain in their original arrays/objects. If the
-owner replaces the managed Antigravity status-line command after installation,
-uninstall leaves that new command and its recovery metadata in place rather
-than guessing what to restore.
+The same conservative rule applies to CLI lifecycle hooks and Claude status-line
+sidecars. When a vendor hook file (`.codex/hooks.json`, `.agents/hooks.json`,
+`.claude/settings.local.json`, `.cursor/hooks.json`, or a case alias) is
+git-tracked in the index or `HEAD`, `coord install`, `coord doctor`, `coord
+onboard`, and `coord uninstall` leave it completely untouched and emit a
+non-fatal warning noting that native hooks/signals are skipped for that agent
+while Git hooks, `action.md`, and `coord next` remain active. For untracked hook
+files, uninstall removes only entries carrying coordination's lifecycle marker,
+preserving other owner hooks. If the owner replaces the managed Antigravity
+status-line command after installation, uninstall leaves that new command and
+its recovery metadata in place rather than guessing what to restore.
+
+### Breaking change for pre-existing workspaces (no in-place clone migration)
+
+Coordination no longer writes, overlays, hides with `skip-worktree`, or deletes
+clone instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`,
+`AGENT_IDENTITY.md`, or case variants). Instead, automated instructions are
+published atomically to `protocol.md` right beside `action.md` under the issue
+runtime, with essential per-action rules inline at the top of `action.md`.
+
+There is intentionally no automatic in-place migration of legacy clones. When
+upgrading an existing workspace, save or push any local work, then either
+re-clone and re-run `coord onboard`, or manually clear `skip-worktree` on
+tracked `AGENTS.md` (`git update-index --no-skip-worktree -- AGENTS.md && git
+checkout HEAD -- AGENTS.md`) and remove old untracked `AGENTS.md`, `CLAUDE.md`,
+`GEMINI.md`, and `AGENT_IDENTITY.md` shims in existing agent clones.
 
 ### The completion mailbox
 
@@ -1145,8 +1169,9 @@ not authority over a run, and folding them in would make correcting a stale
 context note invalidate every artifact already published for the issue. The owner does **not** write a plan
 before start. After launch, each agent creates `.plans/issue-<n>/plan.md` on its
 own issue branch as R2 evidence. Coordination checks that clone out on
-`issue-N/<agent>` at the issue baseline before JOIN (lifting skip-worktree on
-`AGENTS.md` so the protocol overlay does not block the switch).
+`issue-N/<agent>` at the issue baseline before JOIN without modifying or hiding
+repository instruction files, and publishes `protocol.md` beside `action.md` in
+the issue runtime.
 
 ## Doctor
 

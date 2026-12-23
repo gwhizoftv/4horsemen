@@ -1,9 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { guardShellRequest, shellGuardResponse, staticGitCalls } from "../src/shellGuard.js";
+import { agentLifecycleHookPath, syncAgentLifecycleHooks } from "../src/agentHookSync.js";
+import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
+import { containmentPolicy, guardShellRequest, recordContainmentProbe, shellGuardResponse, staticGitCalls } from "../src/shellGuard.js";
 import { effectOptions, writeGitWrapper } from "../src/setupWorkspace.js";
+import { initializeOperationalState } from "../src/state.js";
 import { git, makeProduct, repoRoot, type ProductFixture } from "./support/workspaceFixture.js";
 
 const fixtures: ProductFixture[] = [];
@@ -147,5 +150,92 @@ describe("native shell guard shared policy", () => {
     const f = fixture();
     expect(readFileSync(join(f.productRoot, ".coord/bin/git"), "utf8")).toContain("COORD_GIT_POLICY_CHECK");
     expect(staticGitCalls("cd /missing/coord-test; git status", f.productRoot, {})).toEqual([]);
+  });
+
+  it("binds only untracked managed guard files and reports unverified probes cleanly when hooks or sessions are absent", () => {
+    const f = fixture();
+    const clone = f.productRoot;
+    const hookPath = agentLifecycleHookPath(clone, "codex")!;
+    const options = effectOptions(() => undefined, false);
+    const cliEntry = join(repoRoot, "dist/main.js");
+
+    // Absent or foreign unmarked hook file must not bind.
+    expect(containmentPolicy(clone, "codex")).toBeNull();
+    mkdirSync(dirname(hookPath), { recursive: true });
+    writeFileSync(hookPath, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "echo foreign" }] }] } }));
+    expect(containmentPolicy(clone, "codex")).toBeNull();
+
+    // Untracked coord-managed hook file binds cleanly.
+    syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry, options });
+    const managed = containmentPolicy(clone, "codex");
+    expect(managed).not.toBeNull();
+
+    // Even when a tracked file contains coord's marker, containmentPolicy refuses to bind it.
+    git(clone, "add", "-f", ".codex/hooks.json");
+    git(clone, "commit", "-qm", "track codex hooks");
+    expect(containmentPolicy(clone, "codex")).toBeNull();
+
+    // Set up a minimal issue runtime without agent-lifecycle.json to exercise skipped-hook probes.
+    const configPath = join(f.coordRoot, "config.json");
+    mkdirSync(f.coordRoot, { recursive: true });
+    writeFileSync(
+      configPath,
+      `${JSON.stringify({
+        project: "myserver",
+        origin: "https://github.com/example/myserver.git",
+        agents: [{ id: "codex", root: clone, launcher: "start-codex.sh", delivery: "both" }],
+        branch: "issue-{issue}/{agent}",
+        checks: []
+      })}\n`
+    );
+    git(clone, "config", "consensus.agentId", "codex");
+    git(clone, "config", "coord.workspaceConfig", configPath);
+    const paths = issueRuntimePaths(f.coordRoot, 42);
+    createIssueRuntime(paths, ["codex"]);
+    initializeOperationalState(paths, {
+      issue: 42,
+      issueSessionId: `issue-42:${"a".repeat(40)}`,
+      baselineSha: "a".repeat(40),
+      profile: "solo",
+      originalRoster: ["codex"],
+      branchTemplate: "issue-{issue}/{agent}",
+      baseBranch: "main",
+      maxRevisionRounds: 3,
+      prPolicy: "coord-open-unmerged",
+      automationDigest: "b".repeat(64),
+      automationDigestScheme: "sha256-length-prefixed-v1",
+      automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }],
+      trustedSourceCommit: "c".repeat(40),
+      origin: "https://github.com/example/myserver.git",
+      coordRoot: f.coordRoot,
+      configPath,
+      agents: [{ id: "codex", root: clone, launcher: "start-codex.sh", delivery: "both" }],
+      checks: [],
+      pollIntervalMs: 100
+    });
+
+    const shim = join(clone, ".coord/bin/git");
+    const env = { ...process.env, COORD_ISSUE: "42", COORD_GIT_DELEGATE: "" };
+    const mailbox = join(clone, ".coord/containment-observation.json");
+
+    // Missing policy (tracked hook skipped) + missing lifecycle file -> unverified hook, accurate shim status, no writes.
+    expect(recordContainmentProbe({ clone, env, issue: 42, resolvedGit: shim, toolResult: "shim-refused", vendorVersion: "1.0.0" }))
+      .toMatchObject({ hook: "unverified", shim: "active", pending: false, policyRevision: null, binding: null, sessionId: null });
+    expect(recordContainmentProbe({ clone, env, issue: 42, resolvedGit: shim, toolResult: "executed", vendorVersion: "1.0.0" }))
+      .toMatchObject({ hook: "unverified", shim: "bypassed", pending: false });
+    expect(recordContainmentProbe({ clone, env, issue: 42, resolvedGit: shim, toolResult: "unknown", vendorVersion: "1.0.0" }))
+      .toMatchObject({ hook: "unverified", shim: "unverified", pending: false });
+    expect(existsSync(paths.agentLifecycle)).toBe(false);
+    expect(existsSync(mailbox)).toBe(false);
+
+    // Untracked valid policy present, but still no session ID -> still unverified without throwing or writing.
+    git(clone, "rm", "--cached", ".codex/hooks.json");
+    git(clone, "commit", "-qm", "untrack codex hooks");
+    expect(containmentPolicy(clone, "codex")).not.toBeNull();
+    const noSession = recordContainmentProbe({ clone, env, issue: 42, resolvedGit: shim, toolResult: "shim-refused", vendorVersion: "1.0.0" });
+    expect(noSession).toMatchObject({ hook: "unverified", shim: "active", pending: false, sessionId: null });
+    expect(noSession.reason).toContain("session");
+    expect(existsSync(paths.agentLifecycle)).toBe(false);
+    expect(existsSync(mailbox)).toBe(false);
   });
 });

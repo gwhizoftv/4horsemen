@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,6 +12,7 @@ import {
   syncAgentLifecycleHooks,
   syncAntigravityStatusLine
 } from "../src/agentHookSync.js";
+import { findTrackedPath } from "../src/gitExec.js";
 import { effectOptions } from "../src/setupWorkspace.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync } from "node:fs";
@@ -21,6 +22,7 @@ import {
   removeClaudeStatusLine,
   syncClaudeStatusLine
 } from "../src/claudeStatusLine.js";
+import { git } from "./support/workspaceFixture.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -385,5 +387,134 @@ describe("Claude status-line tee", () => {
     expect(syncClaudeStatusLine({ ...f.context, options: effectOptions(() => undefined, false) }).disabled).toMatch(/owner replaced/);
     expect(removeClaudeStatusLine({ clone: f.clone, options: effectOptions(() => undefined, false) })).toEqual({ changed: false, kept: true });
     expect(json(local).statusLine).toEqual({ type: "command", command: "mine" });
+  });
+
+  it("skips Claude status-line sync and removal when a lock descendant is git-tracked while keeping lifecycle hooks working", () => {
+    const f = teeFixture();
+    git(f.clone, "init", "-q", "--initial-branch=main");
+    git(f.clone, "config", "user.name", "Fixture");
+    git(f.clone, "config", "user.email", "fixture@example.com");
+    const child = join(f.clone, ".claude", "coord-statusline.lock", "owner.txt");
+    mkdirSync(dirname(child), { recursive: true });
+    writeFileSync(child, "keep owner lock child\n");
+    git(f.clone, "add", "-f", ".claude/coord-statusline.lock/owner.txt");
+    git(f.clone, "commit", "-qm", "track lock child");
+
+    const logs: string[] = [];
+    const options = effectOptions((line) => logs.push(line), false);
+    expect(syncAgentLifecycleHooks({ clone: f.clone, agent: "claude", cliEntry: f.cliEntry, options }).changed).toBe(true);
+    expect(syncClaudeStatusLine({ ...f.context, options })).toMatchObject({
+      changed: false,
+      disabled: null,
+      skippedTracked: { trackedPath: ".claude/coord-statusline.lock/owner.txt", scope: "sidecar" }
+    });
+    expect(logs.join("")).toContain(".claude/coord-statusline.lock/owner.txt");
+    expect(inspectClaudeStatusLine(f.context)).toMatchObject({
+      kind: "tracked",
+      trackedPath: ".claude/coord-statusline.lock/owner.txt",
+      scope: "sidecar"
+    });
+    expect(existsSync(claudeStatusLinePaths(f.clone).wrapper)).toBe(false);
+
+    expect(removeClaudeStatusLine({ clone: f.clone, options: effectOptions(() => undefined, false) })).toMatchObject({
+      changed: false,
+      kept: false,
+      skippedTracked: { trackedPath: ".claude/coord-statusline.lock/owner.txt", scope: "sidecar" }
+    });
+    expect(readFileSync(child, "utf8")).toBe("keep owner lock child\n");
+    expect(git(f.clone, "status", "--porcelain")).toBe("");
+  });
+});
+
+describe("git-tracked hook file preservation", () => {
+  const initGit = (dir: string) => {
+    git(dir, "init", "-q", "--initial-branch=main");
+    git(dir, "config", "user.name", "Fixture");
+    git(dir, "config", "user.email", "fixture@example.com");
+  };
+
+  it.each([
+    ["codex", ".codex/HOOKS.JSON"],
+    ["claude", ".claude/SETTINGS.LOCAL.JSON"],
+    ["cursor", ".cursor/HOOKS.JSON"],
+    ["antigravity", ".agents/HOOKS.JSON"]
+  ] as const)("skips and preserves tracked %s (%s) across unborn index, HEAD-only removal, invalid JSON, and post-install tracking", (agent, trackedAlias) => {
+    const { clone, cliEntry } = fixture();
+    initGit(clone);
+
+    // Unborn branch: staged index-only invalid JSON must be skipped untouched.
+    const aliasPath = join(clone, trackedAlias);
+    mkdirSync(dirname(aliasPath), { recursive: true });
+    writeFileSync(aliasPath, "{ not valid json\n");
+    git(clone, "add", "-f", trackedAlias);
+    const logs: string[] = [];
+    const syncEffects = effectOptions((line) => logs.push(line), false);
+    expect(syncAgentLifecycleHooks({ clone, agent, cliEntry, options: syncEffects })).toMatchObject({
+      supported: true,
+      changed: false,
+      skippedTracked: trackedAlias
+    });
+    expect(syncEffects.changes).toEqual([]);
+    expect(logs.join("")).toContain(trackedAlias);
+    expect(inspectAgentLifecycleHooks({ clone, agent, cliEntry })).toMatchObject({ kind: "tracked", trackedPath: trackedAlias });
+    expect(readFileSync(aliasPath, "utf8")).toBe("{ not valid json\n");
+
+    // Commit then stage deletion (HEAD-only tracked): still skipped untouched.
+    git(clone, "commit", "-qm", "track hook alias");
+    git(clone, "rm", "--cached", "-q", trackedAlias);
+    expect(inspectAgentLifecycleHooks({ clone, agent, cliEntry })).toMatchObject({ kind: "tracked", trackedPath: trackedAlias });
+    expect(removeAgentLifecycleHooks({ clone, agent, options: effectOptions(() => undefined, false) })).toMatchObject({
+      changed: false,
+      kept: false,
+      skippedTracked: trackedAlias
+    });
+    expect(readFileSync(aliasPath, "utf8")).toBe("{ not valid json\n");
+  });
+
+  it("handles realpath aliases, nested non-roots, failed inventories, and tracked paths past 1 MiB in index and HEAD", () => {
+    const { root, clone, cliEntry } = fixture();
+    initGit(clone);
+    const aliasLink = join(root, "clone-symlink");
+    symlinkSync(clone, aliasLink);
+
+    // Nested non-root directory must not inherit parent repository's tracked files.
+    const nested = join(clone, "sub");
+    mkdirSync(nested);
+    const codexFile = join(clone, ".codex", "hooks.json");
+    mkdirSync(dirname(codexFile), { recursive: true });
+    writeFileSync(codexFile, '{"owner":true}\n');
+    git(clone, "add", "-f", ".codex/hooks.json");
+    git(clone, "commit", "-qm", "track codex");
+    expect(findTrackedPath(nested, ".codex/hooks.json")).toBeNull();
+    expect(findTrackedPath(aliasLink, ".codex/hooks.json")).toBe(".codex/hooks.json");
+
+    // Broken local .git entry fails closed without mutating owner bytes.
+    const broken = join(root, "broken");
+    mkdirSync(join(broken, ".codex"), { recursive: true });
+    writeFileSync(join(broken, ".git"), "gitdir: /nonexistent/coord-missing-gitdir\n");
+    writeFileSync(join(broken, ".codex", "hooks.json"), '{"keep":true}\n');
+    expect(() => syncAgentLifecycleHooks({ clone: broken, agent: "codex", cliEntry, options: effectOptions(() => undefined, false) }))
+      .toThrow(/Cannot resolve Git worktree root/);
+    expect(readFileSync(join(broken, ".codex", "hooks.json"), "utf8")).toBe('{"keep":true}\n');
+
+    // Inventory > 1 MiB: bulk-load entries sorting before a mixed-case hook path, testing index and HEAD.
+    const large = join(root, "large");
+    mkdirSync(large);
+    initGit(large);
+    const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: large, input: "x\n", encoding: "utf8" }).stdout.trim();
+    const lines: string[] = [];
+    // '.' (0x2e) sorts before 'a', so put padding under '!' (0x21) to sort strictly before '.codex/...'.
+    for (let i = 0; i < 12_000; i += 1) {
+      lines.push(`100644 ${blob}\t!pad-${String(i).padStart(5, "0")}/${"p".repeat(80)}.txt`);
+    }
+    lines.push(`100644 ${blob}\t.codex/HOOKS.JSON`);
+    const feed = spawnSync("git", ["update-index", "--index-info"], { cwd: large, input: `${lines.join("\n")}\n`, encoding: "utf8" });
+    expect(feed.status).toBe(0);
+    expect(findTrackedPath(large, ".codex/hooks.json")).toBe(".codex/HOOKS.JSON");
+
+    // Commit tree then remove only the hook from the index to test HEAD-only inventory past 1 MiB.
+    git(large, "commit", "-qm", "large tree");
+    git(large, "rm", "--cached", "-q", ".codex/HOOKS.JSON");
+    expect(findTrackedPath(large, ".codex/hooks.json")).toBe(".codex/HOOKS.JSON");
   });
 });

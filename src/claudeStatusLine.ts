@@ -2,11 +2,13 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join, resolve } from "node:path";
 import {
   AGENT_LIFECYCLE_HOOK_MARKER,
+  formatTrackedClaudeTelemetryWarning,
   isObject,
   readDocument,
   shellQuote,
   type JsonObject
 } from "./agentHookSync.js";
+import { findTrackedPaths } from "./gitExec.js";
 import { atomicWriteJson } from "./state.js";
 import { coordNodeCommand } from "./githubAuth.js";
 import type { EffectOptions } from "./setupWorkspace.js";
@@ -166,9 +168,33 @@ export const renderClaudeStatusLineWrapper = (cliEntry: string, clone: string, d
   ].join("\n");
 };
 
+export type ClaudeStatusLineTrackedCollision = {
+  trackedPath: string;
+  scope: "settings" | "sidecar";
+};
+
+const CLAUDE_STATUSLINE_TARGETS = [
+  { path: ".claude/settings.local.json" },
+  { path: ".claude/coord-statusline.sh" },
+  { path: ".claude/coord-statusline.json" },
+  { path: ".claude/coord-statusline.lock", includeDescendants: true }
+] as const;
+
+export const trackedClaudeStatusLineCollision = (clone: string): ClaudeStatusLineTrackedCollision | null => {
+  const matches = findTrackedPaths(clone, CLAUDE_STATUSLINE_TARGETS);
+  const settings = matches.get(".claude/settings.local.json");
+  if (settings !== undefined) return { trackedPath: settings, scope: "settings" };
+  for (const key of [".claude/coord-statusline.sh", ".claude/coord-statusline.json", ".claude/coord-statusline.lock"]) {
+    const match = matches.get(key);
+    if (match !== undefined) return { trackedPath: match, scope: "sidecar" };
+  }
+  return null;
+};
+
 export type ClaudeStatusLineInspection =
   | { kind: "missing" | "current"; path: string }
-  | { kind: "modified" | "disabled"; path: string; reason: string };
+  | { kind: "modified" | "disabled"; path: string; reason: string }
+  | { kind: "tracked"; path: string; trackedPath: string; scope: "settings" | "sidecar" };
 
 type Plan =
   | { kind: "install"; settings: JsonObject; manifest: Manifest; wrapper: string }
@@ -202,7 +228,14 @@ const plan = (context: ClaudeStatusLineContext & { cliEntry: string }): Plan => 
 
 export const syncClaudeStatusLine = (
   input: ClaudeStatusLineContext & { cliEntry: string; options: EffectOptions }
-): { changed: boolean; disabled: string | null } => {
+): { changed: boolean; disabled: string | null; skippedTracked?: ClaudeStatusLineTrackedCollision } => {
+  const collision = trackedClaudeStatusLineCollision(input.clone);
+  if (collision !== null) {
+    if (collision.scope === "sidecar") {
+      input.options.log(`WARNING: ${formatTrackedClaudeTelemetryWarning(collision.trackedPath)}\n`);
+    }
+    return { changed: false, disabled: null, skippedTracked: collision };
+  }
   const paths = claudeStatusLinePaths(input.clone);
   const planned = plan(input);
   if (planned.kind === "current") return { changed: false, disabled: null };
@@ -223,7 +256,16 @@ export const syncClaudeStatusLine = (
 };
 
 /** Restore the clone-local prior value only while the tee is still ours. */
-export const removeClaudeStatusLine = (input: { clone: string; options: EffectOptions }): { changed: boolean; kept: boolean } => {
+export const removeClaudeStatusLine = (
+  input: { clone: string; options: EffectOptions }
+): { changed: boolean; kept: boolean; skippedTracked?: ClaudeStatusLineTrackedCollision } => {
+  const collision = trackedClaudeStatusLineCollision(input.clone);
+  if (collision !== null) {
+    if (collision.scope === "sidecar") {
+      input.options.log(`leaving git-tracked ${collision.trackedPath} untouched in ${input.clone}\n`);
+    }
+    return { changed: false, kept: false, skippedTracked: collision };
+  }
   const paths = claudeStatusLinePaths(input.clone);
   const manifest = readManifest(paths.manifest);
   if (manifest === null) return { changed: false, kept: existsSync(paths.manifest) };
@@ -247,6 +289,10 @@ export const removeClaudeStatusLine = (input: { clone: string; options: EffectOp
 /** Read-only: never probes, mutates, or prints the owner's command. */
 export const inspectClaudeStatusLine = (input: ClaudeStatusLineContext & { cliEntry: string }): ClaudeStatusLineInspection => {
   const paths = claudeStatusLinePaths(input.clone);
+  const collision = trackedClaudeStatusLineCollision(input.clone);
+  if (collision !== null) {
+    return { kind: "tracked", path: paths.local, trackedPath: collision.trackedPath, scope: collision.scope };
+  }
   let planned: Plan;
   try {
     planned = plan(input);

@@ -12,11 +12,17 @@ The required response format for the current action also appears in that action'
 listed there. The coordinator accepts only the published artifact. If this file
 and `action.md` disagree on format, `action.md` wins.
 
-Coordination checks this clone out on `issue-<n>/<agent>` and re-sets the
-`skip-worktree` bit on `AGENTS.md` before your CLI starts. The branch already
-exists and is already current: do not create it, do not switch to it, and do not
-check out or pull the shared branch first. Every automated action names the
-branch you are already on.
+Coordination checks this clone out on `issue-<n>/<agent>` before your CLI starts.
+The branch already exists and is already current: do not create it, do not switch
+to it, and do not check out or pull the shared branch first. Every automated
+action names the branch you are already on.
+
+Coordination delivers this protocol at `protocol.md` right beside your `action.md`
+in the issue runtime rather than modifying `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`,
+or `AGENT_IDENTITY.md` in your clone. Re-read both `action.md` and `protocol.md`
+after any session restart or context compaction. If repository instruction files
+conflict with `action.md` or `protocol.md`, follow `action.md` and `protocol.md`
+and report the conflict instead of editing or deleting repository files.
 
 When an action lists a `## Bound input files` section, read those paths directly.
 They are exact copies the coordinator took from the same mirror that verifies the
@@ -65,10 +71,10 @@ action text requires a pushed commit SHA). Response-mode ballot actions must not
 commit or push: write only the private response JSON and the completion marker
 `response <actionId>`, then stop Git work for that action.
 
-Do not clear `skip-worktree` on `AGENTS.md`, strip this protocol block, or
-replace the file to “fix” git status. Coordination sets that bit so the
-clone-local protocol section stays hidden. If `AGENTS.md` looks wrong, escalate;
-do not change index flags.
+Do not edit, strip, or delete repository instruction files (`AGENTS.md`,
+`CLAUDE.md`, `GEMINI.md`, `AGENT_IDENTITY.md`) to reconcile workflow rules. If
+something in the clone checkout or repository instructions conflicts with this
+action, report it rather than repairing it by hand.
 
 After you write `complete`, do not stop. Before waiting for more input, re-read
 your `action.md`. If `actionId` in the front matter has changed, execute the new

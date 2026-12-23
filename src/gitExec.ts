@@ -1,8 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, realpathSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { hermeticGitEnv } from "./mirror.js";
 
 export type GitResult = { exitCode: number; stdout: string; stderr: string };
+
+const INVENTORY_MAX_BUFFER = 64 * 1024 * 1024;
 
 /** Follow directory symlinks; do not confuse a bad cwd with a missing Git binary. */
 const workingDirectoryProblem = (cwd: string): string | null => {
@@ -19,22 +22,16 @@ const workingDirectoryProblem = (cwd: string): string | null => {
   }
 };
 
-/**
- * Synchronous git for the installer. `coord install` is an operator-driven,
- * one-shot command with a strictly ordered set of effects; the run loop's async
- * runner exists to interleave agents, which is not what this needs.
- *
- * The environment is scrubbed exactly as the mirror and run loop scrub theirs.
- * An inherited `GIT_DIR`, `GIT_WORK_TREE`, or `GIT_CONFIG_*` would redirect
- * worktree detection, remote discovery, and local-config writes away from the
- * explicit paths the installer was given, which is how containment checks come
- * to pass while the wrong repository gets wired.
- */
-export const git = (cwd: string, ...args: readonly string[]): GitResult => {
+const runGit = (cwd: string, maxBuffer: number | undefined, args: readonly string[]): GitResult => {
   const context = `Cannot run git ${args.join(" ")} in ${cwd}`;
   const problem = workingDirectoryProblem(cwd);
   if (problem !== null) throw new Error(`${context}: ${problem}`);
-  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: hermeticGitEnv() });
+  const result = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: hermeticGitEnv(),
+    ...(maxBuffer === undefined ? {} : { maxBuffer })
+  });
   if (result.error !== undefined) {
     // Best-effort recheck: cwd may have disappeared after preflight. Never retry
     // in another directory. Keep OS detail secondary to the path/PATH diagnosis.
@@ -48,6 +45,19 @@ export const git = (cwd: string, ...args: readonly string[]): GitResult => {
     stderr: result.stderr ?? ""
   };
 };
+
+/**
+ * Synchronous git for the installer. `coord install` is an operator-driven,
+ * one-shot command with a strictly ordered set of effects; the run loop's async
+ * runner exists to interleave agents, which is not what this needs.
+ *
+ * The environment is scrubbed exactly as the mirror and run loop scrub theirs.
+ * An inherited `GIT_DIR`, `GIT_WORK_TREE`, or `GIT_CONFIG_*` would redirect
+ * worktree detection, remote discovery, and local-config writes away from the
+ * explicit paths the installer was given, which is how containment checks come
+ * to pass while the wrong repository gets wired.
+ */
+export const git = (cwd: string, ...args: readonly string[]): GitResult => runGit(cwd, undefined, args);
 
 export const gitOrThrow = (cwd: string, ...args: readonly string[]): string => {
   const result = git(cwd, ...args);
@@ -93,3 +103,98 @@ export const gitDir = (clone: string): string => gitOrThrow(clone, "rev-parse", 
 
 export const hasUncommittedChanges = (clone: string): boolean =>
   git(clone, "status", "--porcelain").stdout.trim() !== "";
+
+export type TrackedPathTarget = { path: string; includeDescendants?: boolean };
+
+const splitNulInventory = (raw: string, context: string): string[] => {
+  if (raw === "") return [];
+  if (!raw.endsWith("\0")) throw new Error(`Incomplete NUL-delimited Git listing (${context}).`);
+  return raw.slice(0, -1).split("\0");
+};
+
+const isUnbornHead = (repo: string): boolean => {
+  const symbolic = git(repo, "symbolic-ref", "--quiet", "HEAD");
+  const ref = symbolic.stdout.trim();
+  if (symbolic.exitCode !== 0 || !ref.startsWith("refs/heads/")) return false;
+  return git(repo, "show-ref", "--verify", "--quiet", ref).exitCode === 1;
+};
+
+/**
+ * Case-insensitively match repository-relative targets against both the Git
+ * index (`git ls-files -z`) and `HEAD` (`git ls-tree -r -z --name-only HEAD`).
+ *
+ * Plain directories without a local `.git` entry and directories that resolve
+ * to a parent worktree return an empty map without reading any enclosing
+ * repository. Unexpected access or Git inventory errors throw so callers never
+ * treat an unreadable inventory as untracked.
+ */
+export const findTrackedPaths = (
+  repo: string,
+  targets: readonly TrackedPathTarget[]
+): Map<string, string> => {
+  const matches = new Map<string, string>();
+  if (targets.length === 0) return matches;
+
+  try {
+    lstatSync(join(repo, ".git"));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return matches;
+    throw new Error(
+      `Cannot inspect ${join(repo, ".git")}: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+
+  const toplevel = git(repo, "rev-parse", "--show-toplevel");
+  if (toplevel.exitCode !== 0 || toplevel.stdout.trim() === "") {
+    throw new Error(
+      `Cannot resolve Git worktree root for ${repo}: ${toplevel.stderr.trim() || toplevel.stdout.trim() || `exit ${toplevel.exitCode}`}`
+    );
+  }
+  if (realpathSync(toplevel.stdout.trim()) !== realpathSync(repo)) return matches;
+
+  const index = runGit(repo, INVENTORY_MAX_BUFFER, ["ls-files", "-z"]);
+  if (index.exitCode !== 0) {
+    throw new Error(
+      `Cannot read Git index inventory in ${repo}: ${index.stderr.trim() || index.stdout.trim() || `exit ${index.exitCode}`}`
+    );
+  }
+  const indexPaths = splitNulInventory(index.stdout, `git ls-files -z in ${repo}`);
+
+  const tree = runGit(repo, INVENTORY_MAX_BUFFER, ["ls-tree", "-r", "-z", "--name-only", "HEAD"]);
+  let headPaths: string[] = [];
+  if (tree.exitCode === 0) {
+    headPaths = splitNulInventory(tree.stdout, `git ls-tree HEAD in ${repo}`);
+  } else if (!isUnbornHead(repo)) {
+    throw new Error(
+      `Cannot read Git HEAD inventory in ${repo}: ${tree.stderr.trim() || tree.stdout.trim() || `exit ${tree.exitCode}`}`
+    );
+  }
+
+  const normalized = targets.map((target) => ({
+    key: target.path,
+    lower: target.path.replace(/^\/+/, "").toLowerCase(),
+    includeDescendants: target.includeDescendants === true
+  }));
+
+  for (const entries of [indexPaths, headPaths]) {
+    for (const entry of entries) {
+      const lower = entry.toLowerCase();
+      for (const target of normalized) {
+        if (matches.has(target.key)) continue;
+        if (lower === target.lower || (target.includeDescendants && lower.startsWith(`${target.lower}/`))) {
+          matches.set(target.key, entry);
+        }
+      }
+      if (matches.size === normalized.length) return matches;
+    }
+  }
+  return matches;
+};
+
+export const findTrackedPath = (
+  repo: string,
+  relativePath: string,
+  includeDescendants = false
+): string | null =>
+  findTrackedPaths(repo, [{ path: relativePath, includeDescendants }]).get(relativePath) ?? null;

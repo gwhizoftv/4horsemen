@@ -724,14 +724,21 @@ describe("CLI version", () => {
     fixtureGit(clone, "config", "coord.workspaceConfig", configPath);
     const options = effectOptions(() => undefined, false);
     writeGitWrapper({ installRoot: repoRoot, clone, options });
-    syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry: join(repoRoot, "dist/main.js"), options });
-    const paths = issueRuntimePaths(f.runtime, 1);
-    observeAgentLifecycle(paths, "codex", { kind: "session-start", eventName: "SessionStart", sessionId: "tool-session" });
     const env = { ...process.env, COORD_ISSUE: "1", COORD_GIT_DELEGATE: "" };
     const output: string[] = [];
     const io = { cwd: clone, env, stdout: (text: string) => output.push(text), stdin: () => JSON.stringify({
       tool_input: { command: "git status --porcelain" }, cwd: clone, session_id: "tool-session"
     }) };
+    // Skipped/absent native hooks: containment-probe still exits 0 and reports unverified hook + shim status.
+    expect(await runCli(["containment-probe", "--resolved-git", join(clone, ".coord/bin/git"), "--tool-result", "shim-refused",
+      "--vendor-version", "test-version", "--issue", "1"], { io })).toBe(0);
+    expect(JSON.parse(output.join(""))).toMatchObject({ hook: "unverified", shim: "active", pending: false });
+    expect(existsSync(join(clone, ".coord/containment-observation.json"))).toBe(false);
+    output.length = 0;
+
+    syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry: join(repoRoot, "dist/main.js"), options });
+    const paths = issueRuntimePaths(f.runtime, 1);
+    observeAgentLifecycle(paths, "codex", { kind: "session-start", eventName: "SessionStart", sessionId: "tool-session" });
     expect(await runCli(["git-guard", "--vendor", "codex", "--clone", clone], { io })).toBe(0);
     expect(output.join("")).toContain('"deny"');
     expect(readAgentLifecycle(paths).agents.codex?.containment?.probe).toBeNull();
@@ -922,6 +929,11 @@ describe("CLI manual mode", () => {
       }
     ]);
     expect(output.join("")).toContain("Manual mode ready in coord-manual-");
+    expect(output.join("")).toContain("Copyable first-message guidance");
+    for (const [id, label] of [["codex", "Codex"], ["claude", "Claude"], ["cursor", "Cursor"]] as const) {
+      expect(output.join("")).toContain(`${id}/<name>`);
+      expect(output.join("")).toContain(`"${label}: "`);
+    }
     expect(existsSync(fixture.runtime)).toBe(false);
   });
 
@@ -1758,7 +1770,7 @@ describe("CLI", () => {
     expect(refusedOutput.join("")).toContain("refused 1");
     expect(refusedErrors.join("")).toContain("refused codex");
     expect(refusedErrors.join("")).toContain("coord reset-clones 1");
-    expect(refusedErrors.join("")).toContain("Do not run git checkout main by hand");
+    expect(refusedErrors.join("")).toContain("Commit/stash unrelated work");
     expect(readFileSync(join(clone, "owner.txt"), "utf8")).toBe("keep\n");
     const journal = readFileSync(paths.journal, "utf8");
     expect(journal).toContain("clone-readiness-refused");

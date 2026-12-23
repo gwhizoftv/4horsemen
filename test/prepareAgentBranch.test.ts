@@ -2,14 +2,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { liftCloneAgentsProtocol, writeCloneAgentsProtocol } from "../src/agentsProtocol.js";
 import {
   AgentCloneReadinessRefusal,
   makeAgentClonesBaseReady,
   makeManualClonesBaseReady,
   prepareAgentIssueBranches
 } from "../src/prepareAgentBranch.js";
-import { git, repoRoot, tryGit } from "./support/workspaceFixture.js";
+import { git, tryGit } from "./support/workspaceFixture.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -43,19 +42,19 @@ const seedClone = (): { clone: string; baseline: string; earlier: string } => {
   git(clone, "config", "user.email", "fixture@example.com");
   git(clone, "checkout", "-q", "--detach", earlier);
   git(clone, "checkout", "-q", "-B", "main", earlier);
-  writeCloneAgentsProtocol({
-    clone,
-    installRoot: repoRoot,
-    options: { dryRun: false, log: () => undefined, changes: [] }
-  });
   return { clone, baseline, earlier };
 };
 
 describe("prepareAgentIssueBranches", () => {
   it("rejoins its exact issue branch without touching local commits, index, worktree or untracked work", () => {
     const { clone, baseline } = seedClone();
-    const input = { agents: [{ id: "claude", root: clone }], issue: 9,
-      branchTemplate: "issue-{issue}/{agent}", baselineSha: baseline, baseBranch: "main", installRoot: repoRoot };
+    const input = {
+      agents: [{ id: "claude", root: clone }],
+      issue: 9,
+      branchTemplate: "issue-{issue}/{agent}",
+      baselineSha: baseline,
+      baseBranch: "main"
+    };
     prepareAgentIssueBranches(input);
     writeFileSync(join(clone, "work.txt"), "local commit\n");
     git(clone, "add", "work.txt");
@@ -76,18 +75,24 @@ describe("prepareAgentIssueBranches", () => {
     expect(readFileSync(join(clone, "work.txt"), "utf8")).toBe("unstaged work\n");
     expect(readFileSync(plan, "utf8")).toBe("unfinished plan\n");
     expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe(agents);
-    expect(skipWorktree(clone)).toBe(true);
+    expect(skipWorktree(clone)).toBe(false);
   });
 
   it("refuses a mixed batch before touching eligible same-branch WIP or another clone", () => {
     const ready = seedClone();
     const other = seedClone();
-    const input = { agents: [{ id: "claude", root: ready.clone }], issue: 9,
-      branchTemplate: "issue-{issue}/{agent}", baselineSha: ready.baseline, baseBranch: "main", installRoot: repoRoot };
+    const input = {
+      agents: [{ id: "claude", root: ready.clone }],
+      issue: 9,
+      branchTemplate: "issue-{issue}/{agent}",
+      baselineSha: ready.baseline,
+      baseBranch: "main"
+    };
     prepareAgentIssueBranches(input);
     for (const clone of [ready.clone, other.clone]) writeFileSync(join(clone, "dirty.txt"), "keep\n");
     const before = [ready.clone, other.clone].map((clone) => ({
-      head: git(clone, "rev-parse", "HEAD"), agents: readFileSync(join(clone, "AGENTS.md"), "utf8")
+      head: git(clone, "rev-parse", "HEAD"),
+      agents: readFileSync(join(clone, "AGENTS.md"), "utf8")
     }));
     expect(() => prepareAgentIssueBranches({ ...input, agents: [...input.agents, { id: "codex", root: other.clone }] }))
       .toThrow(`uncommitted changes in ${other.clone}`);
@@ -95,95 +100,12 @@ describe("prepareAgentIssueBranches", () => {
       expect(git(clone, "rev-parse", "HEAD")).toBe(before[index]!.head);
       expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe(before[index]!.agents);
       expect(readFileSync(join(clone, "dirty.txt"), "utf8")).toBe("keep\n");
-      expect(skipWorktree(clone)).toBe(true);
+      expect(skipWorktree(clone)).toBe(false);
     });
   });
 
-  it("checks out issue-N/agent at the baseline around skip-worktree AGENTS.md and restores the overlay", () => {
+  it("checks out issue-N/agent at the baseline without modifying or hiding tracked AGENTS.md", () => {
     const { clone, baseline } = seedClone();
-    expect(skipWorktree(clone)).toBe(true);
-    expect(tryGit(clone, "checkout", "-q", "-B", "issue-9/claude", baseline).exitCode).not.toBe(0);
-
-    const outcome = prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: baseline,
-      baseBranch: "main",
-      installRoot: repoRoot
-    });
-
-    expect(outcome).toEqual([
-      { agent: "claude", clone, branch: "issue-9/claude", action: "created", protocol: "overlay", hadOverlay: true }
-    ]);
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("issue-9/claude");
-    expect(git(clone, "rev-parse", "HEAD")).toBe(baseline);
-    expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toContain("coordination protocol");
-    expect(skipWorktree(clone)).toBe(true);
-  });
-
-  it("does not reset an existing issue branch that already has commits", () => {
-    const { clone, baseline } = seedClone();
-    prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: baseline,
-      baseBranch: "main",
-      installRoot: repoRoot
-    });
-    writeFileSync(join(clone, "join.json"), "{}\n");
-    git(clone, "add", "join.json");
-    git(clone, "commit", "-qm", "Claude: join");
-    const kept = git(clone, "rev-parse", "HEAD");
-    liftCloneAgentsProtocol(clone, { dryRun: false, log: () => undefined, changes: [] });
-    git(clone, "checkout", "-q", "main");
-    writeCloneAgentsProtocol({
-      clone,
-      installRoot: repoRoot,
-      options: { dryRun: false, log: () => undefined, changes: [] }
-    });
-
-    const outcome = prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: baseline,
-      baseBranch: "main",
-      installRoot: repoRoot
-    });
-
-    expect(outcome[0]?.action).toBe("checked-out");
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("issue-9/claude");
-    expect(git(clone, "rev-parse", "HEAD")).toBe(kept);
-    expect(existsSync(join(clone, "join.json"))).toBe(true);
-  });
-
-  // A vendored clone records no `coord.installRoot` by design, so the template
-  // the overlay came from cannot be located during preparation. The lift still
-  // happens, and the bit still has to come back.
-  it("restores the overlay and the bit when no install root can be resolved", () => {
-    const { clone, baseline } = seedClone();
-    expect(tryGit(clone, "config", "--local", "--get", "coord.installRoot").exitCode).not.toBe(0);
-
-    const outcome = prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: baseline,
-      baseBranch: "main"
-    });
-
-    expect(outcome[0]?.action).toBe("created");
-    expect(outcome[0]?.protocol).toBe("overlay");
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("issue-9/claude");
-    expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toContain("coordination protocol");
-    expect(skipWorktree(clone)).toBe(true);
-  });
-
-  it("re-asserts the bit with no install root and no overlay to restore", () => {
-    const { clone, baseline } = seedClone();
-    liftCloneAgentsProtocol(clone, { dryRun: false, log: () => undefined, changes: [] });
     expect(skipWorktree(clone)).toBe(false);
 
     const outcome = prepareAgentIssueBranches({
@@ -194,113 +116,49 @@ describe("prepareAgentIssueBranches", () => {
       baseBranch: "main"
     });
 
-    expect(outcome[0]?.protocol).toBe("bit-only");
-    expect(skipWorktree(clone)).toBe(true);
-  });
-
-  it("re-sets the bit when the checkout fails", () => {
-    const { clone } = seedClone();
-    expect(() =>
-      prepareAgentIssueBranches({
-        agents: [{ id: "claude", root: clone }],
-        issue: 9,
-        branchTemplate: "issue-{issue}/{agent}",
-        baselineSha: "f".repeat(40),
-        baseBranch: "no-such-base",
-        installRoot: repoRoot
-      })
-    ).toThrow(/Cannot resolve issue baseline/);
-    // The lift ran before the failure; leaving the bit clear is what used to
-    // make the next run refuse forever.
-    expect(skipWorktree(clone)).toBe(true);
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
-  });
-
-  it("heals a clone whose only dirt is an overlay left without the bit", () => {
-    const { clone, baseline } = seedClone();
-    const withOverlay = readFileSync(join(clone, "AGENTS.md"), "utf8");
-    liftCloneAgentsProtocol(clone, { dryRun: false, log: () => undefined, changes: [] });
-    writeFileSync(join(clone, "AGENTS.md"), withOverlay);
-    expect(git(clone, "status", "--porcelain")).toContain("AGENTS.md");
-
-    const outcome = prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: baseline,
-      baseBranch: "main",
-      installRoot: repoRoot
-    });
-
-    expect(outcome[0]?.action).toBe("created");
+    expect(outcome).toEqual([
+      { agent: "claude", clone, branch: "issue-9/claude", action: "created" }
+    ]);
     expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("issue-9/claude");
-    expect(skipWorktree(clone)).toBe(true);
+    expect(git(clone, "rev-parse", "HEAD")).toBe(baseline);
+    expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# product v2\n");
+    expect(git(clone, "ls-files", "-v", "--", "AGENTS.md")).toMatch(/^H /);
+    expect(git(clone, "status", "--porcelain")).toBe("");
   });
 
-  it("still refuses when real work sits beside the lifted overlay", () => {
+  it("does not reset an existing issue branch that already has commits", () => {
     const { clone, baseline } = seedClone();
-    const withOverlay = readFileSync(join(clone, "AGENTS.md"), "utf8");
-    liftCloneAgentsProtocol(clone, { dryRun: false, log: () => undefined, changes: [] });
-    writeFileSync(join(clone, "AGENTS.md"), withOverlay);
-    writeFileSync(join(clone, "dirty.txt"), "nope\n");
-
-    expect(() =>
-      prepareAgentIssueBranches({
-        agents: [{ id: "claude", root: clone }],
-        issue: 9,
-        branchTemplate: "issue-{issue}/{agent}",
-        baselineSha: baseline,
-        baseBranch: "main",
-        installRoot: repoRoot
-      })
-    ).toThrow(/uncommitted changes/);
-  });
-
-  // An install root can resolve to a directory whose template tree has been
-  // moved or pruned. Restore runs in a `finally`, so a throw there would both
-  // mask the original failure and leave the bit clear.
-  it("recovers the overlay when the install root has no template tree", () => {
-    const { clone, baseline } = seedClone();
-    const emptyRoot = mkdtempSync(join(tmpdir(), "coord-no-template-"));
-    roots.push(emptyRoot);
+    prepareAgentIssueBranches({
+      agents: [{ id: "claude", root: clone }],
+      issue: 9,
+      branchTemplate: "issue-{issue}/{agent}",
+      baselineSha: baseline,
+      baseBranch: "main"
+    });
+    writeFileSync(join(clone, "join.json"), "{}\n");
+    git(clone, "add", "join.json");
+    git(clone, "commit", "-qm", "Claude: join");
+    const kept = git(clone, "rev-parse", "HEAD");
+    git(clone, "checkout", "-q", "main");
 
     const outcome = prepareAgentIssueBranches({
       agents: [{ id: "claude", root: clone }],
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
       baselineSha: baseline,
-      baseBranch: "main",
-      installRoot: emptyRoot
+      baseBranch: "main"
     });
 
-    expect(outcome[0]?.protocol).toBe("overlay");
+    expect(outcome[0]?.action).toBe("checked-out");
     expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("issue-9/claude");
-    expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toContain("coordination protocol");
-    expect(skipWorktree(clone)).toBe(true);
+    expect(git(clone, "rev-parse", "HEAD")).toBe(kept);
+    expect(existsSync(join(clone, "join.json"))).toBe(true);
+    expect(skipWorktree(clone)).toBe(false);
   });
 
-  it("reports the overlay in the readiness result so a caller can assert on it", () => {
+  it("refuses an owner edit to tracked AGENTS.md without overwriting it", () => {
     const { clone, baseline } = seedClone();
-    const outcome = prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: baseline,
-      baseBranch: "main",
-      installRoot: repoRoot
-    });
-    expect(outcome[0]?.hadOverlay).toBe(true);
-    expect(outcome[0]?.protocol).toBe("overlay");
-  });
-
-  // The overlay exemption compares bytes exactly. Comparing loosely (trimming
-  // whitespace, say) would let the lift's `git checkout HEAD -- AGENTS.md`
-  // silently destroy a human edit that lives outside the managed block.
-  it("still refuses a human edit outside the managed block", () => {
-    const { clone, baseline } = seedClone();
-    const withOverlay = readFileSync(join(clone, "AGENTS.md"), "utf8");
-    git(clone, "update-index", "--no-skip-worktree", "--", "AGENTS.md");
-    const humanEdit = `${withOverlay}   \n`;
+    const humanEdit = "# product v1\n# owner edit\n";
     writeFileSync(join(clone, "AGENTS.md"), humanEdit);
 
     expect(() =>
@@ -309,11 +167,11 @@ describe("prepareAgentIssueBranches", () => {
         issue: 9,
         branchTemplate: "issue-{issue}/{agent}",
         baselineSha: baseline,
-        baseBranch: "main",
-        installRoot: repoRoot
+        baseBranch: "main"
       })
     ).toThrow(/uncommitted changes/);
     expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe(humanEdit);
+    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
   });
 
   it.each(["main", "issue-10/claude", "detached"])("refuses a dirty clone on %s", (branch) => {
@@ -327,8 +185,7 @@ describe("prepareAgentIssueBranches", () => {
         issue: 9,
         branchTemplate: "issue-{issue}/{agent}",
         baselineSha: baseline,
-        baseBranch: "main",
-        installRoot: repoRoot
+        baseBranch: "main"
       })
     ).toThrow(/uncommitted changes/);
     expect(existsSync(join(clone, "dirty.txt"))).toBe(true);
@@ -338,8 +195,11 @@ describe("prepareAgentIssueBranches", () => {
 
 describe("start-time dirty refusal advice", () => {
   const prepare = (clone: string, baseline: string) => () => prepareAgentIssueBranches({
-    agents: [{ id: "claude", root: clone }], issue: 9, branchTemplate: "issue-{issue}/{agent}",
-    baselineSha: baseline, baseBranch: "main", installRoot: repoRoot
+    agents: [{ id: "claude", root: clone }],
+    issue: 9,
+    branchTemplate: "issue-{issue}/{agent}",
+    baselineSha: baseline,
+    baseBranch: "main"
   });
 
   it("names the paths and points untracked-only leftovers at reset-clones, tracked edits at commit/stash", () => {
@@ -348,8 +208,6 @@ describe("start-time dirty refusal advice", () => {
     writeFileSync(join(clone, "cache", "blob"), "x\n");
     expect(prepare(clone, baseline)).toThrow(`uncommitted changes in ${clone} (cache/)`);
     expect(prepare(clone, baseline)).toThrow(/untracked files only.*coord reset-clones 9 --force/);
-    git(clone, "update-index", "--no-skip-worktree", "--", "AGENTS.md");
-    git(clone, "checkout", "--", "AGENTS.md");
     writeFileSync(join(clone, "AGENTS.md"), "# owner edit\n");
     expect(prepare(clone, baseline)).toThrow(/Commit\/stash them, then retry/);
     expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# owner edit\n");
@@ -367,9 +225,9 @@ describe("makeManualClonesBaseReady", () => {
     return git(clone, "rev-parse", "HEAD");
   };
   const ready = (agents: { id: string; root: string }[], phase?: "dry-run" | "preflight") =>
-    makeManualClonesBaseReady({ agents, baseBranch: "main", installRoot: repoRoot, ...(phase ? { phase } : {}) });
+    makeManualClonesBaseReady({ agents, baseBranch: "main", ...(phase ? { phase } : {}) });
 
-  it("returns clean, published clones to base and keeps their branch refs and overlay", () => {
+  it("returns clean, published clones to base and keeps their branch refs without setting skip-worktree", () => {
     const a = seedClone(), b = seedClone();
     scratch(a.clone, "claude/merged");
     const pushed = scratch(b.clone, "codex/pushed", true);
@@ -384,8 +242,8 @@ describe("makeManualClonesBaseReady", () => {
     for (const { clone, baseline } of [a, b]) {
       expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
       expect(git(clone, "rev-parse", "HEAD")).toBe(baseline);
-      expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toContain("coordination protocol");
-      expect(skipWorktree(clone)).toBe(true);
+      expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# product v2\n");
+      expect(skipWorktree(clone)).toBe(false);
     }
     expect(git(b.clone, "rev-parse", "codex/pushed")).toBe(pushed);
     expect(ready(agents).map((result) => result.action)).toEqual(["already-base", "already-base"]);
@@ -417,16 +275,15 @@ describe("makeManualClonesBaseReady", () => {
     expect(git(ahead.clone, "rev-parse", "main")).toBe(aheadTip);
   });
 
-  it("refuses owner edits hidden in AGENTS.md by skip-worktree and keeps them", () => {
+  it("refuses uncommitted owner edits in AGENTS.md and keeps them", () => {
     const { clone } = seedClone();
     scratch(clone, "claude/notes");
     const path = join(clone, "AGENTS.md");
     writeFileSync(path, `${readFileSync(path, "utf8")}\nowner note\n`);
     const before = readFileSync(path, "utf8");
-    expect(git(clone, "status", "--porcelain")).toBe("");
     const [result] = ready([{ id: "claude", root: clone }]);
     expect(result?.action).toBe("refused");
-    expect(result?.reason).toContain("AGENTS.md has edits outside the coordination protocol");
+    expect(result?.reason).toContain("uncommitted changes (AGENTS.md)");
     expect(readFileSync(path, "utf8")).toBe(before);
     expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("claude/notes");
   });
@@ -477,8 +334,7 @@ describe("makeAgentClonesBaseReady", () => {
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
       baselineSha: baseline,
-      baseBranch: "main",
-      installRoot: repoRoot
+      baseBranch: "main"
     });
     writeFileSync(join(clone, "tracked.txt"), "published\n");
     git(clone, "add", "tracked.txt");
@@ -494,8 +350,7 @@ describe("makeAgentClonesBaseReady", () => {
       agents: [{ id: "claude", root: clone }],
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
-      baseBranch: "main",
-      installRoot: repoRoot
+      baseBranch: "main"
     });
 
     expect(outcome[0]?.action).toBe("checked-out");
@@ -509,8 +364,8 @@ describe("makeAgentClonesBaseReady", () => {
     expect(git(clone, "rev-parse", "issue-9/claude")).toBe(issueTip);
     expect(git(clone, "rev-list", "--count", "issue-9/claude")).toBe(issueCount);
     expect(git(clone, "show", "issue-9/claude:tracked.txt")).toBe("published");
-    expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toContain("coordination protocol");
-    expect(skipWorktree(clone)).toBe(true);
+    expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# product v2\n");
+    expect(skipWorktree(clone)).toBe(false);
   });
 
   it("checks out a clean issue clone without deleting its issue branch", () => {
@@ -520,8 +375,7 @@ describe("makeAgentClonesBaseReady", () => {
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
       baselineSha: baseline,
-      baseBranch: "main",
-      installRoot: repoRoot
+      baseBranch: "main"
     });
     const issueTip = git(clone, "rev-parse", "HEAD");
 
@@ -529,15 +383,14 @@ describe("makeAgentClonesBaseReady", () => {
       agents: [{ id: "claude", root: clone }],
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
-      baseBranch: "main",
-      installRoot: repoRoot
+      baseBranch: "main"
     });
 
     expect(outcome[0]?.action).toBe("checked-out");
     expect(outcome[0]?.discardedPaths).toEqual([]);
     expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
     expect(git(clone, "rev-parse", "issue-9/claude")).toBe(issueTip);
-    expect(skipWorktree(clone)).toBe(true);
+    expect(skipWorktree(clone)).toBe(false);
   });
 
   it("refreshes origin base before checking out a clean issue clone", () => {
@@ -547,8 +400,7 @@ describe("makeAgentClonesBaseReady", () => {
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
       baselineSha: baseline,
-      baseBranch: "main",
-      installRoot: repoRoot
+      baseBranch: "main"
     });
     const publisher = `${clone}-publisher`;
     mkdirSync(publisher);
@@ -565,8 +417,7 @@ describe("makeAgentClonesBaseReady", () => {
       agents: [{ id: "claude", root: clone }],
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
-      baseBranch: "main",
-      installRoot: repoRoot
+      baseBranch: "main"
     });
 
     expect(outcome[0]?.action).toBe("checked-out");
@@ -578,13 +429,7 @@ describe("makeAgentClonesBaseReady", () => {
 
   it("refuses dirty work on another issue branch without changing it", () => {
     const { clone, baseline } = seedClone();
-    liftCloneAgentsProtocol(clone, { dryRun: false, log: () => undefined, changes: [] });
     git(clone, "checkout", "-qb", "issue-8/claude", baseline);
-    writeCloneAgentsProtocol({
-      clone,
-      installRoot: repoRoot,
-      options: { dryRun: false, log: () => undefined, changes: [] }
-    });
     writeFileSync(join(clone, "dirty.txt"), "keep me\n");
     const before = git(clone, "status", "--porcelain");
 
@@ -592,8 +437,7 @@ describe("makeAgentClonesBaseReady", () => {
       agents: [{ id: "claude", root: clone }],
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
-      baseBranch: "main",
-      installRoot: repoRoot
+      baseBranch: "main"
     });
 
     expect(outcome[0]?.action).toBe("refused");
@@ -612,8 +456,7 @@ describe("makeAgentClonesBaseReady", () => {
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
       baselineSha: first.baseline,
-      baseBranch: "main",
-      installRoot: repoRoot
+      baseBranch: "main"
     });
     writeFileSync(join(first.clone, "eligible.txt"), "unfinished\n");
     writeFileSync(join(second.clone, "ambiguous.txt"), "keep\n");
@@ -627,7 +470,6 @@ describe("makeAgentClonesBaseReady", () => {
         issue: 9,
         branchTemplate: "issue-{issue}/{agent}",
         baseBranch: "main",
-        installRoot: repoRoot,
         batchPolicy: "refuse-all"
       })
     ).toThrow(AgentCloneReadinessRefusal);
@@ -639,13 +481,7 @@ describe("makeAgentClonesBaseReady", () => {
 
   it("resets local base to origin when it contains commits absent from origin", () => {
     const { clone, baseline } = seedClone();
-    liftCloneAgentsProtocol(clone, { dryRun: false, log: () => undefined, changes: [] });
     git(clone, "checkout", "-q", "-B", "main", baseline);
-    writeCloneAgentsProtocol({
-      clone,
-      installRoot: repoRoot,
-      options: { dryRun: false, log: () => undefined, changes: [] }
-    });
     writeFileSync(join(clone, "owner.txt"), "local base commit\n");
     git(clone, "add", "owner.txt");
     git(clone, "commit", "-qm", "owner local base work");
@@ -655,8 +491,7 @@ describe("makeAgentClonesBaseReady", () => {
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
       baselineSha: baseline,
-      baseBranch: "main",
-      installRoot: repoRoot
+      baseBranch: "main"
     });
     writeFileSync(join(clone, "unfinished.txt"), "discard after base is reset\n");
     const logs: string[] = [];
@@ -666,7 +501,6 @@ describe("makeAgentClonesBaseReady", () => {
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
       baseBranch: "main",
-      installRoot: repoRoot,
       log: (message) => logs.push(message)
     });
 
@@ -680,7 +514,7 @@ describe("makeAgentClonesBaseReady", () => {
     expect(existsSync(join(clone, "unfinished.txt"))).toBe(false);
     expect(existsSync(join(clone, "owner.txt"))).toBe(false);
     expect(logs.join("")).toContain("resetting diverged local main");
-    expect(skipWorktree(clone)).toBe(true);
+    expect(skipWorktree(clone)).toBe(false);
   });
 
   it("resets every wipe clone's diverged local base before discard", () => {
@@ -691,18 +525,11 @@ describe("makeAgentClonesBaseReady", () => {
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
       baselineSha: first.baseline,
-      baseBranch: "main",
-      installRoot: repoRoot
+      baseBranch: "main"
     });
     writeFileSync(join(first.clone, "eligible.txt"), "discard after base reset\n");
 
-    liftCloneAgentsProtocol(second.clone, { dryRun: false, log: () => undefined, changes: [] });
     git(second.clone, "checkout", "-q", "-B", "main", second.baseline);
-    writeCloneAgentsProtocol({
-      clone: second.clone,
-      installRoot: repoRoot,
-      options: { dryRun: false, log: () => undefined, changes: [] }
-    });
     writeFileSync(join(second.clone, "owner.txt"), "local base commit\n");
     git(second.clone, "add", "owner.txt");
     git(second.clone, "commit", "-qm", "owner local base work");
@@ -712,8 +539,7 @@ describe("makeAgentClonesBaseReady", () => {
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
       baselineSha: second.baseline,
-      baseBranch: "main",
-      installRoot: repoRoot
+      baseBranch: "main"
     });
 
     const outcome = makeAgentClonesBaseReady({
@@ -724,7 +550,6 @@ describe("makeAgentClonesBaseReady", () => {
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
       baseBranch: "main",
-      installRoot: repoRoot,
       batchPolicy: "refuse-all"
     });
 
@@ -749,8 +574,7 @@ describe("makeAgentClonesBaseReady", () => {
       ],
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
-      baseBranch: "main",
-      installRoot: repoRoot
+      baseBranch: "main"
     });
 
     expect(outcome.map(({ action }) => action)).toEqual(["skipped-missing", "skipped-missing"]);
@@ -763,8 +587,7 @@ describe("makeAgentClonesBaseReady", () => {
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
       baselineSha: baseline,
-      baseBranch: "main",
-      installRoot: repoRoot
+      baseBranch: "main"
     });
     writeFileSync(
       join(clone, ".git", "hooks", "post-checkout"),
@@ -779,7 +602,6 @@ describe("makeAgentClonesBaseReady", () => {
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
       baseBranch: "main",
-      installRoot: repoRoot,
       log: (message) => logs.push(message)
     });
 
@@ -789,7 +611,7 @@ describe("makeAgentClonesBaseReady", () => {
     expect(existsSync(join(clone, "unfinished.txt"))).toBe(false);
     expect(logs.join("")).toContain("discarded 1 path(s)");
     expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
-    expect(skipWorktree(clone)).toBe(true);
+    expect(skipWorktree(clone)).toBe(false);
   });
 
   it("uses and reports the local base when origin is unavailable", () => {
@@ -799,8 +621,7 @@ describe("makeAgentClonesBaseReady", () => {
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
       baselineSha: baseline,
-      baseBranch: "main",
-      installRoot: repoRoot
+      baseBranch: "main"
     });
     git(clone, "remote", "remove", "origin");
     writeFileSync(join(clone, "unfinished.txt"), "discard offline\n");
@@ -811,7 +632,6 @@ describe("makeAgentClonesBaseReady", () => {
       issue: 9,
       branchTemplate: "issue-{issue}/{agent}",
       baseBranch: "main",
-      installRoot: repoRoot,
       log: (message) => logs.push(message)
     });
 
@@ -822,6 +642,6 @@ describe("makeAgentClonesBaseReady", () => {
     expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
     expect(git(clone, "status", "--porcelain")).toBe("");
     expect(logs.join("")).toContain("using fallback main");
-    expect(skipWorktree(clone)).toBe(true);
+    expect(skipWorktree(clone)).toBe(false);
   });
 });

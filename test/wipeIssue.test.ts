@@ -400,8 +400,8 @@ describe("wipeIssue", () => {
     expect(git(product, "rev-parse", "--abbrev-ref", "HEAD")).toBe("issue-4/claude");
   });
 
-  it("lifts skip-worktree AGENTS.md so wipe can check the clone out on main", async () => {
-    const workspace = mkdtempSync(join(tmpdir(), "coord-wipe-skip-"));
+  it("returns an issue clone to main while leaving tracked AGENTS.md byte- and index-identical without skip-worktree", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "coord-wipe-agents-"));
     roots.push(workspace);
     const origin = join(workspace, "origin.git");
     const product = join(workspace, "app");
@@ -422,8 +422,6 @@ describe("wipeIssue", () => {
     initClone(claude, origin);
     git(claude, "checkout", "-qb", "issue-3/claude");
     git(claude, "push", "-q", "-u", "origin", "issue-3/claude");
-    writeFileSync(join(claude, "AGENTS.md"), "# protocol overlay\n");
-    git(claude, "update-index", "--skip-worktree", "--", "AGENTS.md");
 
     const configPath = join(coordRoot, "config.json");
     const config = coordinatorConfigSchema.parse({
@@ -453,6 +451,9 @@ describe("wipeIssue", () => {
     });
 
     expect(git(claude, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+    expect(readFileSync(join(claude, "AGENTS.md"), "utf8")).toBe("# product\n");
+    expect(git(claude, "ls-files", "-v", "--", "AGENTS.md")).toMatch(/^H /);
+    expect(git(claude, "status", "--porcelain")).toBe("");
     expect(tryGit(claude, "show-ref", "--verify", "--quiet", "refs/heads/issue-3/claude").exitCode).not.toBe(0);
     expect(tryGit(claude, "show-ref", "--verify", "--quiet", "refs/remotes/origin/issue-3/claude").exitCode).not.toBe(
       0

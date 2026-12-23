@@ -5,11 +5,8 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { syncAgentTrust } from "./agentTrust.js";
 import {
-  clearAgentsProtocolFile,
-  clearClaudeAgentsShim,
-  liftCloneAgentsProtocol,
-  writeClaudeAgentsShim,
-  writeCloneAgentsProtocol,
+  computeWroteProductAgentsMd,
+  removeProductAgentsFile,
   writeProductAgentsProtocol
 } from "./agentsProtocol.js";
 import { git, localConfigGet } from "./gitExec.js";
@@ -46,6 +43,7 @@ import {
   ensureAgentClone,
   productName,
   proposeProjectPolicy,
+  removeGitWrapper,
   writeAgentLauncher,
   writeGitWrapper,
   writeCloneExclude,
@@ -61,7 +59,7 @@ import {
   type WorkspaceDeclaration
 } from "./state.js";
 import { agentIdSchema } from "./protocol.js";
-import { AUTHOR_RECEIPT_KEY, githubLoginSchema, requireHttpsGitHubOrigin, resolveInstallProfile, type GitHubProfile } from "./githubAuth.js";
+import { AUTHOR_RECEIPT_KEY, coordCliEntry, githubLoginSchema, requireHttpsGitHubOrigin, resolveInstallProfile, type GitHubProfile } from "./githubAuth.js";
 import {
   clearOwnerWorkspace,
   flatConfigPath,
@@ -438,7 +436,17 @@ export const install = (options: InstallOptions): InstallResult => {
   // Every declaration, schema, and launcher failure is knowable now. Building
   // this after the clone loop meant an undeclarable product left a fully wired
   // agent clone behind and no workspace config to uninstall it with.
-  const agentsMdPath = join(productRoot, "AGENTS.md");
+  const effectiveToolchain = declared?.toolchain ?? previous?.toolchain ?? proposal.toolchain;
+  const wroteAgentsMd = computeWroteProductAgentsMd({
+    writeProduct: options.writeProduct,
+    productRoot,
+    installRoot,
+    project,
+    baseBranch,
+    toolchain: effectiveToolchain,
+    previousProductRoot: previous?.coordination?.productRoot,
+    previousWroteAgentsMd: previous?.coordination?.wroteAgentsMd
+  });
   const stamp: InstallStamp = {
     installRoot,
     cliEntry,
@@ -455,7 +463,7 @@ export const install = (options: InstallOptions): InstallResult => {
     // bootstrap created this checkout and may authorize later deletion.
     ownsInstallRoot: bootstrapOwned,
     wroteProductIgnore: options.writeProduct,
-    wroteAgentsMd: options.writeProduct && !existsSync(agentsMdPath),
+    wroteAgentsMd,
     completesRoot
   };
   // Invalid saved policies fail before replacement; reinstall preserves owner settings.
@@ -519,8 +527,6 @@ export const install = (options: InstallOptions): InstallResult => {
     });
     writeGitWrapper({ installRoot, clone, options: effects });
     writeCloneExclude(clone, effects);
-    writeCloneAgentsProtocol({ clone, installRoot, options: effects });
-    writeClaudeAgentsShim(clone, agent, effects);
     configureCloneIdentity(
       clone,
       {
@@ -603,7 +609,7 @@ export const install = (options: InstallOptions): InstallResult => {
       installRoot,
       project,
       baseBranch,
-      toolchain: declared?.toolchain ?? proposal.toolchain,
+      toolchain: config.toolchain,
       createdFile: stamp.wroteAgentsMd,
       options: effects
     });
@@ -740,6 +746,7 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     }
   }
 
+  const runningInstallRoot = resolve(dirname(coordCliEntry()), "..");
   if (!options.wipeRuntime && config.github?.profile) configureExistingMirrorAuthor(workspace, undefined, effects);
   for (const { agent, clone } of clonePaths) {
     if (!existsSync(clone)) continue;
@@ -764,8 +771,10 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     clearCloneIdentity(clone, effects);
     clearCloneGitHubCredential(clone, effects);
     clearCloneExclude(clone, effects);
-    liftCloneAgentsProtocol(clone, effects);
-    clearClaudeAgentsShim(clone, agent.id, effects);
+    const wrapperRemoval = removeGitWrapper({ installRoot: runningInstallRoot, clone, options: effects });
+    if (wrapperRemoval.kept) {
+      kept.push(`${clone}: ${wrapperRemoval.reason ?? ".coord/bin/git was left in place"}`);
+    }
     const launcher = join(clone, agent.launcher);
     if (existsSync(launcher)) {
       effects.changes.push(`remove ${launcher}`);
@@ -796,24 +805,19 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     effects.log(`${options.dryRun ? "would clear" : "cleared"} owner workspace locator in ${stamp.productRoot}\n`);
   }
 
-  // Only the AGENTS.md this install created, and only while it is still the
-  // template we wrote; a human's file, or one they have since edited, stays.
-  // Protocol appended into a pre-existing human AGENTS.md is removed.
+  // Only the AGENTS.md this install created, and only while it is still untracked
+  // and byte-identical to the rendered template; tracked or edited files stay.
   if (stamp?.wroteAgentsMd === true) {
-    const agentsMd = join(stamp.productRoot, "AGENTS.md");
-    if (existsSync(agentsMd)) {
-      effects.changes.push(`remove ${agentsMd}`);
-      if (!options.dryRun) rmSync(agentsMd);
-      effects.log(`${options.dryRun ? "would remove" : "removed"} ${agentsMd}\n`);
-    }
-  } else if (stamp?.wroteProductIgnore === true) {
-    const agentsMd = join(stamp.productRoot, "AGENTS.md");
-    const outcome = clearAgentsProtocolFile(agentsMd, { dryRun: options.dryRun });
-    if (outcome.changed) {
-      effects.changes.push(`remove AGENTS.md protocol from ${agentsMd}`);
-      effects.log(
-        `${options.dryRun ? "would remove" : "removed"} AGENTS.md protocol from ${agentsMd}\n`
-      );
+    const removed = removeProductAgentsFile({
+      productRoot: stamp.productRoot,
+      installRoot: stamp.installRoot,
+      project: config.project,
+      baseBranch: config.baseBranch,
+      toolchain: config.toolchain,
+      options: effects
+    });
+    if (removed.kept) {
+      kept.push(`${stamp.productRoot}: ${removed.reason ?? "AGENTS.md was left in place"}`);
     }
   }
 

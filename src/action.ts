@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { dirname, relative } from "node:path";
+import { renderAgentsProtocolBlock } from "./agentsProtocol.js";
 import { assertNoSymlink, containedPath, readyReceiptPath } from "./paths.js";
 import { actionIdSchema, gitShaSchema, repositoryPathSchema } from "./protocol.js";
 import type { ChangeScopeEntry, InternalOrder, MaterializedInputs } from "./steps.js";
@@ -191,6 +192,25 @@ Do not write ready while executing a replacement action or if the re-read
 failed for a reason other than a missing file.
 `;
 
+const essentialRulesSection = (order: InternalOrder): string => {
+  validatePublicField("protocolPath", order.protocolPath);
+  validatePublicField("commitPrefix", order.commitPrefix);
+  if (!order.protocolPath.startsWith("/")) throw new Error("protocolPath must be an absolute path.");
+  if (order.commitPrefix.trim() === "") throw new Error("commitPrefix must not be empty.");
+  const modeRule =
+    order.submissionMode === "response"
+      ? `Submission mode: \`response\` — write JSON only to \`${order.responsePath}\`, then write \`response ${order.actionId}\` to \`${order.completePath}\`; do not \`git add\`, \`git commit\`, or \`git push\`.`
+      : `Submission mode: \`git\` — commit \`${order.requiredPath}\` using commit prefix \`${order.commitPrefix}\`, push to \`${order.branch}\`, and wait for \`git push\` to succeed before writing the 40-character lowercase commit SHA to \`${order.completePath}\`.`;
+  return [
+    `Agent: \`${order.agent}\` | Prepared branch: \`${order.branch}\` | Commit prefix: \`${order.commitPrefix}\``,
+    `Full protocol: \`${order.protocolPath}\` — read both this \`action.md\` and \`protocol.md\` now, and re-read both after any session restart or context compaction.`,
+    `Prepared checkout: coordination has already checked this clone out on \`${order.branch}\`. Do not create that branch, switch branches, or pull the shared branch; respect installed Git hooks, and report checkout problems or conflicting instructions (for example in repository \`AGENTS.md\`, \`CLAUDE.md\`, or \`GEMINI.md\`) before acting instead of editing or deleting repository instruction files.`,
+    modeRule,
+    `Bound inputs and checkout reads: read exported peer files directly from the absolute paths listed under the bound-files section below (cited commit pins remain authoritative). Do not run \`git status\`, \`git diff\`, or pinned \`git show <sha>:<path>\` for exported files in this clone; keep the missing-export fallback and the requested containment check.`,
+    `Handshake: after writing \`complete\`, re-read this \`action.md\`. If \`actionId\` changed, execute the replacement immediately; write the \`ready <actionId>\` line shown below to \`${readyReceiptPath(order.completePath)}\` only when this file still names the completed action or was removed after acceptance (never on other read errors).`
+  ].join("\n\n");
+};
+
 const renderGitAction = (order: InternalOrder): string => {
   if (order.requiredPath === "") throw new Error("Git action requires requiredPath.");
   repositoryPathSchema.parse(order.requiredPath);
@@ -201,6 +221,8 @@ agent: ${order.agent}
 submissionMode: git
 requiredPath: ${order.requiredPath}
 ---
+
+${essentialRulesSection(order)}
 
 ${order.task}
 
@@ -242,6 +264,8 @@ agent: ${order.agent}
 submissionMode: response
 responsePath: ${order.responsePath}
 ---
+
+${essentialRulesSection(order)}
 
 ${order.task}
 
@@ -399,18 +423,54 @@ export const clearReady = (path: string, mailboxRoot: string, observed: ReadyRec
   try { unlinkSync(path); } catch { /* Send accounting, not deletion, prevents duplicates. */ }
 };
 
-export const writeAction = (coordRoot: string, path: string, order: InternalOrder): void => {
-  const safe = containedPath(coordRoot, relative(coordRoot, path));
+const writeAtomicText = (coordRoot: string, safe: string, content: string): void => {
   assertNoSymlink(coordRoot, dirname(safe));
+  assertNoSymlink(coordRoot, safe);
   const temporary = containedPath(dirname(safe), `.${randomUUID()}.tmp`);
-  const handle = openSync(temporary, "wx", 0o600);
+  let handle: number | undefined;
   try {
-    writeFileSync(handle, renderAction(order), "utf8");
+    handle = openSync(temporary, "wx", 0o600);
+    writeFileSync(handle, content, "utf8");
     fsyncSync(handle);
-  } finally {
     closeSync(handle);
+    handle = undefined;
+    renameSync(temporary, safe);
+  } catch (error) {
+    if (handle !== undefined) {
+      try {
+        closeSync(handle);
+      } catch {
+        // Ignore close failure while propagating the original write error.
+      }
+    }
+    if (existsSync(temporary)) {
+      try {
+        unlinkSync(temporary);
+      } catch {
+        // Ignore temp cleanup failure while propagating the original write error.
+      }
+    }
+    throw error;
   }
-  renameSync(temporary, safe);
+};
+
+export const writeAction = (coordRoot: string, path: string, order: InternalOrder): void => {
+  const safeAction = containedPath(coordRoot, relative(coordRoot, path));
+  if (!order.protocolPath.startsWith("/")) {
+    throw new Error(`protocolPath must be an absolute path; got ${order.protocolPath}.`);
+  }
+  const expectedProtocol = containedPath(dirname(safeAction), "protocol.md");
+  const safeProtocol = containedPath(coordRoot, relative(coordRoot, order.protocolPath));
+  if (safeProtocol !== expectedProtocol) {
+    throw new Error(`protocolPath must be the sibling protocol.md beside ${safeAction}; got ${order.protocolPath}.`);
+  }
+  assertNoSymlink(coordRoot, dirname(safeAction));
+  assertNoSymlink(coordRoot, safeProtocol);
+  assertNoSymlink(coordRoot, safeAction);
+  const protocolText = renderAgentsProtocolBlock();
+  const actionText = renderAction(order);
+  writeAtomicText(coordRoot, safeProtocol, protocolText);
+  writeAtomicText(coordRoot, safeAction, actionText);
 };
 
 export const readAction = (path: string): PublicAction => parseAction(readFileSync(path, "utf8"));

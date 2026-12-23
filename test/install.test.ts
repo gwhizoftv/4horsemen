@@ -3,12 +3,12 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlink
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { findAgentLanguageViolations } from "../src/agentLanguage.js";
 import { syncAgentTrust } from "../src/agentTrust.js";
 import { assertInstallDeletionAllowed, install, uninstall } from "../src/install.js";
 import { readConfig } from "../src/state.js";
 import { cloneGitHubWiringProblem } from "../src/setupWorkspace.js";
 import { nestedConfigPath } from "../src/workspace.js";
+import { prepareAgentIssueBranches } from "../src/prepareAgentBranch.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
 import {
   declaredChecks,
@@ -303,20 +303,30 @@ describe("coord install — two-mode footprint", () => {
     });
   });
 
-  it("keeps every vendor identity source manual-aware", () => {
-    const branches: Record<string, string> = {
-      claude: "claude/<name>",
+  it("keeps remaining vendor identity sources manual-aware and retires clone instruction writers", () => {
+    const kept: Record<string, string> = {
       codex: "codex/<name>",
-      cursor: "cursor/<name>",
-      antigravity: "antigravity/<name>"
+      cursor: "cursor/<name>"
     };
-    for (const [agent, branch] of Object.entries(branches)) {
+    for (const [agent, branch] of Object.entries(kept)) {
       const source = readFileSync(join(repoRoot, `scripts/setup_${agent}.sh`), "utf8");
       expect(source).toContain("manual chat task");
       expect(source).toContain(branch);
       expect(source).toContain("fabricate coordinator evidence");
       expect(source).toContain("NEVER use --no-verify");
+      expect(source).toContain("action.md");
+      expect(source).toContain("protocol.md");
+      expect(source).not.toContain("Follow the repo-root AGENTS.md workflow exactly");
+      expect(source).not.toContain("Session start: `git checkout $SHARED_BRANCH && git pull");
     }
+    const claudeScript = readFileSync(join(repoRoot, "scripts/setup_claude.sh"), "utf8");
+    expect(claudeScript).not.toContain('$CLONE_DIR/CLAUDE.md');
+    expect(claudeScript).not.toContain('"CLAUDE.md"');
+    const agyScript = readFileSync(join(repoRoot, "scripts/setup_antigravity.sh"), "utf8");
+    expect(agyScript).not.toContain('$CLONE_DIR/GEMINI.md');
+    expect(agyScript).not.toContain('$CLONE_DIR/AGENT_IDENTITY.md');
+    expect(agyScript).not.toContain('"GEMINI.md"');
+    expect(agyScript).not.toContain('"AGENT_IDENTITY.md"');
   });
 
   it("leaves the product master with an empty git status", () => {
@@ -364,23 +374,102 @@ describe("coord install — two-mode footprint", () => {
     expect(git(clone, "config", "--local", "--get", "coord.workspaceConfig")).toBe(result.configPath);
     expect(readConfig(result.configPath).prPolicy).toBe("coord-open-unmerged");
     expect(readFileSync(join(clone, ".git", "info", "exclude"), "utf8")).toContain("/start-*.sh");
-    const agentsMd = readFileSync(join(clone, "AGENTS.md"), "utf8");
-    expect(agentsMd).toContain("## Exact File List to be changed or deleted");
-    expect(agentsMd).toContain("## Exact file list to be created");
-    expect(agentsMd).toContain("## Reuse and Scope");
-    expect(agentsMd).toContain("## Implementation discipline");
-    for (const contract of ["A **plan review**", "A **code review**", "A **comparison**"]) {
-      expect(agentsMd.indexOf(contract)).toBeLessThan(agentsMd.indexOf("## Implementation discipline"));
+    expect(DEFAULT_CLONE_IGNORES).not.toContain("/AGENTS.md");
+    expect(DEFAULT_CLONE_IGNORES).not.toContain("CLAUDE.md");
+    expect(existsSync(join(clone, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(clone, "CLAUDE.md"))).toBe(false);
+    expect(existsSync(join(clone, "GEMINI.md"))).toBe(false);
+    expect(existsSync(join(clone, "AGENT_IDENTITY.md"))).toBe(false);
+  });
+
+  it.each([
+    [
+      "canonical",
+      {
+        "AGENTS.md": "# owner agents\n",
+        "CLAUDE.md": "# owner claude\n",
+        "GEMINI.md": "# owner gemini\n",
+        "AGENT_IDENTITY.md": "# owner identity\n",
+        ".codex/hooks.json": '{"owner":"codex"}\n',
+        ".agents/hooks.json": '{"owner":"antigravity"}\n',
+        ".claude/settings.local.json": '{"owner":"claude"}\n',
+        ".cursor/hooks.json": '{"owner":"cursor"}\n'
+      }
+    ],
+    [
+      "uppercase-aliases",
+      {
+        "AGENTS.MD": "# OWNER AGENTS\n",
+        "CLAUDE.MD": "# OWNER CLAUDE\n",
+        "GEMINI.MD": "# OWNER GEMINI\n",
+        "AGENT_IDENTITY.MD": "# OWNER IDENTITY\n",
+        ".codex/HOOKS.JSON": '{"owner":"CODEX"}\n',
+        ".agents/HOOKS.JSON": '{"owner":"ANTIGRAVITY"}\n',
+        ".claude/SETTINGS.LOCAL.JSON": '{"owner":"CLAUDE"}\n',
+        ".cursor/HOOKS.JSON": '{"owner":"CURSOR"}\n'
+      }
+    ]
+  ])("preserves tracked instruction and hook files (%s) byte- and index-identically through install, refresh, branch prep, and uninstall", (_label, trackedFiles) => {
+    const fixture = product();
+    for (const [relativePath, content] of Object.entries(trackedFiles)) {
+      mkdirSync(dirname(join(fixture.productRoot, relativePath)), { recursive: true });
+      writeFileSync(join(fixture.productRoot, relativePath), content);
     }
-    expect(agentsMd).toContain("action.md");
-    expect(agentsMd).toContain("If `actionId` in the front matter has changed");
-    expect(findAgentLanguageViolations(agentsMd)).toEqual([]);
-    expect(agentsMd).toContain("skip-worktree");
-    expect(agentsMd).toContain("owner-driven manual mode");
-    expect(agentsMd).toContain("<agent>/<name>");
-    expect(agentsMd).toContain("must not fabricate");
-    expect(existsSync(join(clone, "CLAUDE.md"))).toBe(true);
-    expect(readFileSync(join(clone, "CLAUDE.md"), "utf8")).toContain("@AGENTS.md");
+    git(fixture.productRoot, "add", "-f", ...Object.keys(trackedFiles));
+    git(fixture.productRoot, "commit", "-qm", "add owner instruction and hook files");
+    git(fixture.productRoot, "push", "-q", "origin", "main");
+    const baselineTip = git(fixture.productRoot, "rev-parse", "HEAD");
+    const expectedIndex = git(fixture.productRoot, "ls-files", "-s", "-v");
+
+    const agents = ["codex", "claude", "cursor", "antigravity"] as const;
+    const assertPreserved = (clones: readonly string[]) => {
+      for (const clone of clones) {
+        expect(git(clone, "status", "--porcelain")).toBe("");
+        expect(git(clone, "ls-files", "-s", "-v")).toBe(expectedIndex);
+        for (const [relativePath, content] of Object.entries(trackedFiles)) {
+          expect(readFileSync(join(clone, relativePath), "utf8")).toBe(content);
+          const dir = dirname(join(clone, relativePath));
+          const base = relativePath.split("/").at(-1)!;
+          expect(readdirSync(dir)).toContain(base);
+        }
+      }
+    };
+
+    const first = installOnce(fixture, { agents });
+    assertPreserved(first.clones);
+    // Repeat install (refresh) stays clean and preserves all tracked files.
+    installOnce(fixture, { agents });
+    assertPreserved(first.clones);
+    // Issue branch preparation at baseline leaves every tracked file untouched with clean status.
+    prepareAgentIssueBranches({
+      agents: agents.map((id, i) => ({ id, root: first.clones[i]! })),
+      issue: 295,
+      branchTemplate: "issue-{issue}/{agent}",
+      baselineSha: baselineTip,
+      baseBranch: "main"
+    });
+    assertPreserved(first.clones);
+    // Uninstall keeps clones clean (removing unchanged .coord/bin/git) and preserves all tracked files.
+    uninstallOnce(fixture);
+    assertPreserved(first.clones);
+    for (const clone of first.clones) {
+      expect(existsSync(join(clone, ".coord", "bin", "git"))).toBe(false);
+    }
+  });
+
+  it("preserves an edited .coord/bin/git shim on uninstall while removing an unchanged generated shim", () => {
+    const fixture = product();
+    const result = installOnce(fixture, { agents: ["claude", "codex"] });
+    const [claude, codex] = result.clones as [string, string];
+    const editedShim = join(codex, ".coord", "bin", "git");
+    const editedContent = `${readFileSync(editedShim, "utf8")}\n# owner customization\n`;
+    writeFileSync(editedShim, editedContent);
+
+    const removed = uninstallOnce(fixture);
+    expect(existsSync(join(claude, ".coord", "bin", "git"))).toBe(false);
+    expect(git(claude, "status", "--porcelain")).toBe("");
+    expect(readFileSync(editedShim, "utf8")).toBe(editedContent);
+    expect(removed.kept.join("\n")).toContain(".coord/bin/git");
   });
 
   it("seeds new agent clones from origin, not diverged local product main", () => {
@@ -607,15 +696,60 @@ describe("coord install — opt-in product changes", () => {
     expect(git(fixture.productRoot, "status", "--porcelain")).not.toBe("");
   });
 
-  it("preserves human AGENTS.md text and appends the protocol block with --write-product", () => {
-    const fixture = product();
-    writeFileSync(join(fixture.productRoot, "AGENTS.md"), "# ours\n");
-    installOnce(fixture, { writeProduct: true });
-    const agents = readFileSync(join(fixture.productRoot, "AGENTS.md"), "utf8");
-    expect(agents.startsWith("# ours\n")).toBe(true);
-    expect(agents).toContain("coordination protocol");
-    expect(agents).toContain("## Exact File List to be changed or deleted");
-    expect(agents).toContain("action.md");
+  it("never overwrites or strips an existing, tracked-but-missing, or case-alias product AGENTS.md", () => {
+    // Existing untracked owner AGENTS.md (even with legacy delimiters) stays byte-identical through install & uninstall.
+    const existing = product();
+    const ownerText = "# ours\n<!-- coordination protocol — coord install -->\nowner text\n<!-- /coordination protocol -->\n";
+    writeFileSync(join(existing.productRoot, "AGENTS.md"), ownerText);
+    const existingInstall = installOnce(existing, { writeProduct: true });
+    expect(readConfig(existingInstall.configPath).coordination?.wroteAgentsMd).toBe(false);
+    expect(readFileSync(join(existing.productRoot, "AGENTS.md"), "utf8")).toBe(ownerText);
+    uninstallOnce(existing);
+    expect(readFileSync(join(existing.productRoot, "AGENTS.md"), "utf8")).toBe(ownerText);
+
+    // Tracked-but-deleted case alias in HEAD still prevents --write-product from creating AGENTS.md.
+    const trackedMissing = product();
+    writeFileSync(join(trackedMissing.productRoot, "AGENTS.MD"), "# tracked alias\n");
+    git(trackedMissing.productRoot, "add", "-f", "AGENTS.MD");
+    git(trackedMissing.productRoot, "commit", "-qm", "track AGENTS.MD");
+    git(trackedMissing.productRoot, "rm", "-q", "AGENTS.MD");
+    const trackedInstall = installOnce(trackedMissing, { writeProduct: true });
+    expect(readConfig(trackedInstall.configPath).coordination?.wroteAgentsMd).toBe(false);
+    expect(existsSync(join(trackedMissing.productRoot, "AGENTS.md"))).toBe(false);
+
+    // Untracked case alias on disk stays untouched.
+    const alias = product();
+    writeFileSync(join(alias.productRoot, "AGENTS.MD"), "# untracked alias\n");
+    installOnce(alias, { writeProduct: true });
+    expect(readFileSync(join(alias.productRoot, "AGENTS.MD"), "utf8")).toBe("# untracked alias\n");
+  });
+
+  it("removes generated product AGENTS.md after an idempotent reinstall, but preserves edited or tracked copies", () => {
+    // Generated file survives idempotent reinstall and is removed on uninstall only while untracked & unedited.
+    const generated = product();
+    installOnce(generated, { writeProduct: true });
+    const repeat = installOnce(generated, { writeProduct: true });
+    expect(repeat.changes).toEqual([]);
+    expect(readConfig(repeat.configPath).coordination?.wroteAgentsMd).toBe(true);
+    uninstallOnce(generated);
+    expect(existsSync(join(generated.productRoot, "AGENTS.md"))).toBe(false);
+
+    // Generated file that is later edited or tracked is kept on uninstall.
+    const edited = product();
+    installOnce(edited, { writeProduct: true });
+    const editedText = `${readFileSync(join(edited.productRoot, "AGENTS.md"), "utf8")}\n# owner edit\n`;
+    writeFileSync(join(edited.productRoot, "AGENTS.md"), editedText);
+    const editedUninstall = uninstallOnce(edited);
+    expect(readFileSync(join(edited.productRoot, "AGENTS.md"), "utf8")).toBe(editedText);
+    expect(editedUninstall.kept.join("\n")).toContain("AGENTS.md");
+
+    const laterTracked = product();
+    installOnce(laterTracked, { writeProduct: true });
+    git(laterTracked.productRoot, "add", "-f", "AGENTS.md");
+    git(laterTracked.productRoot, "commit", "-qm", "commit generated AGENTS.md");
+    const trackedUninstall = uninstallOnce(laterTracked);
+    expect(existsSync(join(laterTracked.productRoot, "AGENTS.md"))).toBe(true);
+    expect(trackedUninstall.kept.join("\n")).toContain("git-tracked");
   });
 });
 

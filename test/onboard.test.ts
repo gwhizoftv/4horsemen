@@ -36,7 +36,7 @@ const product = (name = "myserver", files: Record<string, string> = {
     mkdirSync(dirname(join(fixture.productRoot, path)), { recursive: true });
     writeFileSync(join(fixture.productRoot, path), contents);
   }
-  git(fixture.productRoot, "add", ...Object.keys(files));
+  git(fixture.productRoot, "add", "-f", ...Object.keys(files));
   git(fixture.productRoot, "commit", "-qm", "add checks");
   git(fixture.productRoot, "push", "-q", "origin", "main");
   git(fixture.productRoot, "remote", "set-url", "origin", `https://github.com/acme/${name}.git`);
@@ -629,5 +629,31 @@ describe("coord onboard", () => {
     } finally {
       process.env.PATH = originalPath;
     }
+  });
+
+  it("exits 0 with warnings and preserves tracked hook and instruction files during onboard", async () => {
+    const fixture = product("tracked-hooks", {
+      "package.json": `${JSON.stringify({ name: "fixture", scripts: { "check:fast": "true", check: "true" } }, null, 2)}\n`,
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "AGENTS.MD": "# repo agents\n",
+      ".claude/SETTINGS.LOCAL.JSON": '{"owner":true}\n'
+    });
+    const output: string[] = [];
+    expect(
+      await runCli(["onboard", fixture.productRoot, "--agents", "claude", "--profile", "solo"], {
+        home: null,
+        processRunner: runner,
+        io: { stdout: (line) => output.push(line), stderr: (line) => output.push(line) }
+      })
+    ).toBe(0);
+    const text = output.join("");
+    expect(text).toContain(".claude/SETTINGS.LOCAL.JSON");
+    expect(text).toContain("Git hooks, action.md, and coord next remain active");
+    expect(text).toContain("[WARN]");
+    expect(localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).not.toBeNull();
+    const clone = agentCloneDirectory(fixture.workspaceRoot, "tracked-hooks", "claude");
+    expect(readFileSync(join(clone, "AGENTS.MD"), "utf8")).toBe("# repo agents\n");
+    expect(readFileSync(join(clone, ".claude", "SETTINGS.LOCAL.JSON"), "utf8")).toBe('{"owner":true}\n');
+    expect(git(clone, "status", "--porcelain")).toBe("");
   });
 });

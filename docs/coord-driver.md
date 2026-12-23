@@ -10,8 +10,7 @@ and merges it. Legacy `owner-only` is the same as `coord-open-unmerged`.
 
 The coordinator never authors, stages, stashes, or pushes agent work. It may
 mutate configured agent clones only for lifecycle readiness: issue/base branch
-checkout, discard-only reset/clean, and the managed `AGENTS.md` protocol
-overlay/skip-worktree bit. Agents publish work to their own
+checkout and discard-only reset/clean. Agents publish work to their own
 `issue-<n>/<agent>` origin branches; the coordinator fetches those branches
 into an owner-side bare mirror and evaluates blobs at the exact submission SHA.
 
@@ -32,7 +31,8 @@ within derived runtime paths are rejected.
     journal.jsonl    append-only owner/effect audit
     accepted-responses/  coordinator-owned archive of accepted ballot bytes
     agents/<agent>/
-      action.md      restricted public order
+      action.md      restricted public order (with inline critical rules + protocol.md path)
+      protocol.md    coordinator protocol published atomically beside action.md
       render.log     optional human log
       responses/     agent-writable private ballot JSON (one file per actionId)
 
@@ -431,15 +431,14 @@ dirty clone is eligible for `git reset --hard HEAD` plus `git clean -fd` only
 when `HEAD` is exactly that agent's configured `issue-N/<agent>` branch for the
 completed issue; dirt on any other branch is left unchanged and logged with a
 manual-stash/forced-wipe remediation. Eligible and already-clean clones fetch
-origin, check out the configured base at `origin/<base>`, and restore the
-managed protocol overlay and skip-worktree bit. If origin is temporarily
+origin and check out the configured base at `origin/<base>`. If origin is temporarily
 unavailable, cleanup uses and identifies the existing local base instead. When
 a fresh fetch shows that local base contains commits absent from origin, cleanup
 resets the clone's local base to `origin/<base>` (agent clones must not keep
 unpushed owner-only history). If any clone cannot be made base-ready, `coord N`
 / `coord run` exit non-zero, print per-clone reasons, append a
 `clone-readiness-refused` journal event, and tell the owner to run
-`coord reset-clones N` — not raw `git checkout`. The summary distinguishes
+`coord reset-clones N`. The summary distinguishes
 discarded, checked-out, refused, and skipped clones, and the coordinator never
 creates a cleanup commit or pushes from this path.
 `coord reset-clones N` exposes the same base-ready cleanup without deleting
@@ -461,19 +460,15 @@ clone (arbitrary owner branches are not treated as coordinator-owned). Removes
 **not** close the GitHub issue or uninstall the product. Without `--force`,
 leftover dirt is discarded only when every dirty clone is on its exact branch
 for the issue being wiped; ambiguous dirt refuses before any clone is changed.
-`--force` remains the explicit override for other clone dirt. Clone-local
-skip-worktree on `AGENTS.md` is lifted around reset/clean/base checkout and the
-protocol overlay plus bit are restored afterward.
+`--force` remains the explicit override for other clone dirt.
 
 On `coord N` start (and resume), clones already on their exact `issue-N/<agent>`
 branch keep local commits, staged/unstaged edits and untracked work. No checkout,
-stash, reset or clean runs in that path; a healthy protocol overlay is left
-alone, and a missing overlay/bit is repaired without discarding human text.
-For clones that need a branch switch, coordination first refuses dirty work in
-the entire batch before modifying any clone, then lifts the skip-worktree bit,
-checks out the issue baseline (or existing issue branch without resetting it),
-and restores the protocol overlay. Agents do not switch branches under
-skip-worktree `AGENTS.md`. Completion/wipe cleanup policies are unchanged.
+stash, reset or clean runs in that path. For clones that need a branch switch,
+coordination first refuses dirty work in the entire batch before modifying any
+clone, then checks out the issue baseline (or existing issue branch without
+resetting it). Repository instruction files are left untouched. Completion/wipe
+cleanup policies are unchanged.
 
 Nudge delivery uses literal `send-keys -l` (not paste-buffer — some TUIs such
 as Antigravity ignore paste). Every onboarded agent defaults to `delivery: both`.
@@ -483,8 +478,9 @@ Per-agent config controls owner UI:
   vim insert, sent only when its footer shows `Vim: Normal`). Generated Codex
   launchers disable vim per process; Claude's installed clone-local
   `editorMode: "normal"` also suppresses its default `a`. An explicit Claude
-  prelude still overrides that default. Without that local setting Claude keeps
-  its legacy vim handling, since vim NORMAL may have no visible indicator. Each
+  prelude still overrides that default. When `.claude/settings.local.json` is
+  skipped or unmanaged with no explicit `editorMode` key and no visible Vim mode
+  indicator in the pane, Claude receives no blind `a` prelude. Each
   entry is one key followed by the prelude gap, so a trailing space such as
   `"a "` adds no delay. When any prelude key is sent, the typed text starts with
   a space, so a key that lands in the composer reads `i Read and execute …`

@@ -1,31 +1,11 @@
 import { existsSync } from "node:fs";
-import {
-  agentsMdDiffersOnlyByProtocol,
-  captureCloneAgentsProtocol,
-  cloneAgentsProtocolState,
-  ensureAgentsMdSkipWorktree,
-  liftCloneAgentsProtocol,
-  restoreCapturedAgentsProtocol,
-  writeCloneAgentsProtocol
-} from "./agentsProtocol.js";
-import { git, gitOrThrow, isGitWorktree, localConfigGet } from "./gitExec.js";
-import { INSTALL_ROOT_KEY } from "./hookPolicy.js";
-
-/**
- * `overlay` — the protocol block is back in AGENTS.md and the bit is set.
- * `bit-only` — no overlay was there to restore and no template could be
- * located, so only the index bit was re-asserted.
- */
-export type ProtocolRestoreOutcome = "overlay" | "bit-only";
+import { git, gitOrThrow, isGitWorktree } from "./gitExec.js";
 
 export type PrepareAgentIssueBranchResult = {
   agent: string;
   clone: string;
   branch: string;
   action: "created" | "checked-out" | "already-on-branch" | "skipped-missing";
-  protocol: ProtocolRestoreOutcome | "skipped";
-  /** An overlay was in the clone before preparation touched it. */
-  hadOverlay: boolean;
 };
 
 export type CloneBaseReadyResult = {
@@ -34,7 +14,6 @@ export type CloneBaseReadyResult = {
   branch: string;
   action: "checked-out" | "already-base" | "refused" | "skipped-missing";
   discardedPaths: string[];
-  protocol: ProtocolRestoreOutcome | "skipped";
   /** The verified base commit on success, or null for a skip/refusal. */
   baseTip: string | null;
   /** True only when baseTip was resolved by this pass's successful origin fetch. */
@@ -74,95 +53,26 @@ const startPoint = (clone: string, baselineSha: string, baseBranch: string): str
   );
 };
 
-/**
- * Put the overlay and the skip-worktree bit back. Never a no-op.
- *
- * Resolving an install root is the preferred path because the template is
- * authoritative, but it is not always possible: a vendored clone records no
- * `coord.installRoot` by design. The earlier behaviour returned quietly when
- * nothing resolved, so on every vendored workspace the lift cleared the bit and
- * nothing ever set it again. Falling back to the overlay captured before the
- * lift keeps those clones correct, and the bit is re-asserted even when there is
- * nothing left to re-render.
- */
-const restoreProtocol = (
-  clone: string,
-  installRoot: string | null,
-  captured: string | null,
-  log: (message: string) => void
-): ProtocolRestoreOutcome => {
-  const root = installRoot ?? localConfigGet(clone, INSTALL_ROOT_KEY);
-  if (root !== null && existsSync(root)) {
-    try {
-      writeCloneAgentsProtocol({
-        clone,
-        installRoot: root,
-        options: { dryRun: false, log, changes: [] }
-      });
-      return "overlay";
-    } catch (error) {
-      // An install root that resolves but whose template tree has been moved or
-      // pruned must not take the restore down with it. This runs in a `finally`,
-      // so throwing here would both replace the original failure and leave the
-      // bit clear -- the exact state the restore exists to prevent.
-      log(
-        `could not render the AGENTS.md protocol from ${root} ` +
-          `(${error instanceof Error ? error.message : String(error)})\n`
-      );
-    }
-  }
-  if (captured !== null) {
-    restoreCapturedAgentsProtocol(clone, captured);
-    log(`restored the AGENTS.md protocol in ${clone} from the clone's own copy\n`);
-    return "overlay";
-  }
-  ensureAgentsMdSkipWorktree(clone);
-  return "bit-only";
-};
-
 /** Porcelain status lines are `XY <path>`; the path starts at column 3. */
 const statusPath = (line: string): string => line.slice(3);
 
-/**
- * Dirty paths that must block a checkout.
- *
- * An AGENTS.md that differs from HEAD only by the managed overlay is not the
- * agent's work: it is what a run leaves behind when it clears the bit and then
- * fails to restore it. Refusing on it made that wreck permanent, because the
- * protocol forbids the agent from clearing the flag or reverting the file by
- * hand, so neither `coord start` nor a resume could get past it.
- */
-export const blockingDirtyPaths = (clone: string): readonly string[] => {
-  const lines = git(clone, "status", "--porcelain")
+/** Dirty paths that must block a checkout. */
+export const blockingDirtyPaths = (clone: string): readonly string[] =>
+  git(clone, "status", "--porcelain")
     .stdout.split("\n")
     .filter((line) => line.trim() !== "");
-  return lines.filter(
-    (line) => !(statusPath(line) === "AGENTS.md" && agentsMdDiffersOnlyByProtocol(clone))
-  );
-};
 
 /**
  * Refuse to hand a clone to an agent unless it is actually ready.
  *
  * Both callers start agent CLIs only after `prepareAgentIssueBranches` returns,
- * so throwing here is what keeps "checked out and the bit re-set before the
- * agent is started" true rather than merely intended.
+ * so throwing here keeps "checked out before the agent is started" true rather
+ * than merely intended.
  */
 const readinessProblems = (result: PrepareAgentIssueBranchResult): readonly string[] => {
   const head = git(result.clone, "rev-parse", "--abbrev-ref", "HEAD").stdout.trim();
-  const state = cloneAgentsProtocolState(result.clone);
   const problems: string[] = [];
   if (head !== result.branch) problems.push(`HEAD is ${head || "detached"}, not ${result.branch}`);
-  if (state.tracked && !state.skipWorktree) problems.push("AGENTS.md is tracked but skip-worktree is not set");
-  // The bit only hides the overlay; it is not a substitute for it. An overlay
-  // that was in the clone before preparation must still be there afterwards,
-  // and a restore that claims to have written one must have written it.
-  if (result.hadOverlay && result.protocol !== "overlay") {
-    problems.push("the AGENTS.md protocol was present before preparation and was not restored");
-  }
-  if (result.protocol === "overlay" && !state.overlayPresent) {
-    problems.push("the AGENTS.md protocol was reported restored but is missing");
-  }
   return problems;
 };
 
@@ -180,17 +90,10 @@ const assertClonesReady = (results: readonly PrepareAgentIssueBranchResult[]): v
 };
 
 /**
- * Put each agent clone on `issue-N/<agent>` before any harness starts. Lifts
- * skip-worktree AGENTS.md, checks out the issue branch at the baseline (or an
- * existing issue branch without resetting it), then restores the protocol
- * overlay and the index bit.
- *
- * The restore runs in a `finally` and is never conditional: a clone whose bit
- * stays clear shows AGENTS.md as an uncommitted change, which the agent is
- * forbidden to clean up and which used to dead-end every later run on the dirty
- * check above. The readiness of every clone is asserted before returning,
- * because both callers launch agent CLIs only after this function returns
- * (`coord start` through `startEffects`, resume through `tmux.ensureSession`).
+ * Put each agent clone on `issue-N/<agent>` before any harness starts: checks
+ * out the issue branch at the baseline (or an existing issue branch without
+ * resetting it), preserving same-branch WIP and leaving repository instruction
+ * files untouched.
  */
 export const prepareAgentIssueBranches = (input: {
   agents: readonly { id: string; root: string }[];
@@ -198,11 +101,9 @@ export const prepareAgentIssueBranches = (input: {
   branchTemplate: string;
   baselineSha: string;
   baseBranch: string;
-  installRoot?: string | null;
   log?: (message: string) => void;
 }): PrepareAgentIssueBranchResult[] => {
   const log = input.log ?? (() => undefined);
-  const installRoot = input.installRoot ?? null;
   // Same-branch WIP needs no checkout. Share the read-only snapshot with base
   // readiness, but not its discard policy: preparation never discards work.
   const snapshots = snapshotCloneReadiness(input);
@@ -234,55 +135,38 @@ export const prepareAgentIssueBranches = (input: {
         agent: agent.id,
         clone: agent.root,
         branch,
-        action: "skipped-missing",
-        protocol: "skipped",
-        hadOverlay: false
+        action: "skipped-missing"
       });
       continue;
     }
 
-    const captured = captureCloneAgentsProtocol(agent.root);
     const onBranch = git(agent.root, "rev-parse", "--abbrev-ref", "HEAD").stdout.trim();
     if (onBranch !== snapshot.head) {
       throw new Error(`Agent clone ${agent.root} changed branches during preparation. Retry without switching agent branches.`);
     }
     if (onBranch === branch) {
-      const state = cloneAgentsProtocolState(agent.root);
-      const protocol = state.overlayPresent && (!state.tracked || state.skipWorktree)
-        ? "overlay"
-        : restoreProtocol(agent.root, installRoot, captured, log);
       log(`${agent.id} already on ${branch}\n`);
       results.push({
         agent: agent.id,
         clone: agent.root,
         branch,
-        action: "already-on-branch",
-        protocol,
-        hadOverlay: captured !== null
+        action: "already-on-branch"
       });
       continue;
     }
 
     let action: "created" | "checked-out" = "checked-out";
-    let protocol: ProtocolRestoreOutcome = "bit-only";
-    try {
-      liftCloneAgentsProtocol(agent.root, { dryRun: false, log, changes: [] });
-      const hasLocal = git(agent.root, "show-ref", "--verify", "--quiet", `refs/heads/${branch}`).exitCode === 0;
-      if (hasLocal) {
-        gitOrThrow(agent.root, "checkout", "--quiet", branch);
-        log(`checked out existing ${branch} in ${agent.root}\n`);
-      } else {
-        const tip = startPoint(agent.root, input.baselineSha, input.baseBranch);
-        gitOrThrow(agent.root, "checkout", "--quiet", "-B", branch, tip);
-        action = "created";
-        log(`created ${branch} at ${tip.slice(0, 12)} in ${agent.root}\n`);
-      }
-    } finally {
-      // A failed checkout must not leave the bit clear behind it; that state is
-      // what the dirty check above used to refuse forever.
-      protocol = restoreProtocol(agent.root, installRoot, captured, log);
+    const hasLocal = git(agent.root, "show-ref", "--verify", "--quiet", `refs/heads/${branch}`).exitCode === 0;
+    if (hasLocal) {
+      gitOrThrow(agent.root, "checkout", "--quiet", branch);
+      log(`checked out existing ${branch} in ${agent.root}\n`);
+    } else {
+      const tip = startPoint(agent.root, input.baselineSha, input.baseBranch);
+      gitOrThrow(agent.root, "checkout", "--quiet", "-B", branch, tip);
+      action = "created";
+      log(`created ${branch} at ${tip.slice(0, 12)} in ${agent.root}\n`);
     }
-    results.push({ agent: agent.id, clone: agent.root, branch, action, protocol, hadOverlay: captured !== null });
+    results.push({ agent: agent.id, clone: agent.root, branch, action });
   }
 
   assertClonesReady(results);
@@ -323,15 +207,13 @@ const errorMessage = (error: unknown): string => (error instanceof Error ? error
 const refusedResult = (
   snapshot: CloneReadinessSnapshot,
   reason: string,
-  discardedPaths: string[] = [],
-  protocol: ProtocolRestoreOutcome | "skipped" = "skipped"
+  discardedPaths: string[] = []
 ): CloneBaseReadyResult => ({
   agent: snapshot.agent,
   clone: snapshot.clone,
   branch: snapshot.branch,
   action: "refused",
   discardedPaths,
-  protocol,
   baseTip: null,
   baseSynced: false,
   reason
@@ -405,9 +287,9 @@ const resolveCloneBaseTarget = (
 };
 
 /**
- * Check out base around the AGENTS.md overlay, discarding only the paths the
- * caller already decided to discard, then verify the clone landed where it
- * should. Shared by issue completion and manual-mode cleanup.
+ * Check out base, discarding only the paths the caller already decided to
+ * discard, then verify the clone landed where it should. Shared by issue
+ * completion and manual-mode cleanup.
  */
 const checkOutCloneBase = (input: {
   snapshot: CloneReadinessSnapshot;
@@ -415,16 +297,12 @@ const checkOutCloneBase = (input: {
   baseBranch: string;
   baseTarget: Extract<CloneBaseTarget, { kind: "target" }>;
   discardedPaths: readonly string[];
-  installRoot: string | null;
   log: (message: string) => void;
 }): CloneBaseReadyResult => {
-  const { snapshot, action, baseBranch, baseTarget, discardedPaths, installRoot, log } = input;
-  const captured = captureCloneAgentsProtocol(snapshot.clone);
-  let protocol: ProtocolRestoreOutcome = "bit-only";
+  const { snapshot, action, baseBranch, baseTarget, discardedPaths, log } = input;
   let failure: string | null = null;
   let discarded: string[] = [];
   try {
-    liftCloneAgentsProtocol(snapshot.clone, { dryRun: false, log, changes: [] });
     if (discardedPaths.length > 0) {
       log(
         `${snapshot.agent} discarding ${discardedPaths.length} path(s) in ${snapshot.clone}: ` +
@@ -442,30 +320,24 @@ const checkOutCloneBase = (input: {
     }
   } catch (error) {
     failure = errorMessage(error);
-  } finally {
-    protocol = restoreProtocol(snapshot.clone, installRoot, captured, log);
   }
 
   if (failure !== null) {
     log(`refused clone readiness for ${snapshot.agent}: ${failure}\n`);
-    return refusedResult(snapshot, failure, discarded, protocol);
+    return refusedResult(snapshot, failure, discarded);
   }
 
   const head = git(snapshot.clone, "rev-parse", "--abbrev-ref", "HEAD").stdout.trim();
   const headSha = git(snapshot.clone, "rev-parse", "HEAD").stdout.trim();
-  const state = cloneAgentsProtocolState(snapshot.clone);
   const problems: string[] = [];
   if (head !== baseBranch) problems.push(`HEAD is ${head || "detached"}, not ${baseBranch}`);
   if (headSha !== baseTarget.sha) {
     problems.push(`HEAD ${headSha || "is missing"} is not expected base ${baseTarget.sha}`);
   }
-  if (state.tracked && !state.skipWorktree) problems.push("AGENTS.md is tracked but skip-worktree is not set");
-  if (captured !== null && protocol !== "overlay") problems.push("the captured AGENTS.md protocol was not restored");
-  if (protocol === "overlay" && !state.overlayPresent) problems.push("the restored AGENTS.md protocol is missing");
   if (problems.length > 0) {
     const reason = problems.join("; ");
     log(`refused clone readiness for ${snapshot.agent}: ${reason}\n`);
-    return refusedResult(snapshot, reason, discarded, protocol);
+    return refusedResult(snapshot, reason, discarded);
   }
 
   log(
@@ -478,7 +350,6 @@ const checkOutCloneBase = (input: {
     branch: snapshot.branch,
     action,
     discardedPaths: discarded,
-    protocol,
     baseTip: baseTarget.sha,
     baseSynced: baseTarget.synced
   };
@@ -497,14 +368,12 @@ export const makeAgentClonesBaseReady = (input: {
   issue: number;
   branchTemplate: string;
   baseBranch: string;
-  installRoot?: string | null;
   discardPolicy?: CloneReadinessDiscardPolicy;
   batchPolicy?: "continue" | "refuse-all";
   dryRun?: boolean;
   log?: (message: string) => void;
 }): CloneBaseReadyResult[] => {
   const log = input.log ?? (() => undefined);
-  const installRoot = input.installRoot ?? null;
   const discardPolicy = input.discardPolicy ?? "finished-issue-only";
   const dryRun = input.dryRun === true;
   const snapshots = snapshotCloneReadiness(input);
@@ -540,7 +409,6 @@ export const makeAgentClonesBaseReady = (input: {
               branch: snapshot.branch,
               action: "skipped-missing",
               discardedPaths: [],
-              protocol: "skipped",
               baseTip: null,
               baseSynced: false
             };
@@ -567,7 +435,6 @@ export const makeAgentClonesBaseReady = (input: {
         branch: snapshot.branch,
         action: "skipped-missing",
         discardedPaths: [],
-        protocol: "skipped",
         baseTip: null,
         baseSynced: false
       });
@@ -583,8 +450,7 @@ export const makeAgentClonesBaseReady = (input: {
       const reason =
         `HEAD is ${snapshot.head || "detached"}, not ${snapshot.branch}; ` +
         "commit/stash the unrelated work, or run coord reset-clones --force " +
-        `(or wipe-issue --force). Do not run git checkout ${input.baseBranch} by hand — ` +
-        "AGENTS.md skip-worktree blocks it. Nothing has been changed.";
+        "(or wipe-issue --force). Nothing has been changed.";
       log(`refused clone readiness for ${snapshot.agent}: ${reason}\n`);
       results.push(refusedResult(snapshot, reason));
       continue;
@@ -602,7 +468,6 @@ export const makeAgentClonesBaseReady = (input: {
         branch: snapshot.branch,
         action,
         discardedPaths,
-        protocol: "skipped",
         baseTip: null,
         baseSynced: false
       });
@@ -635,7 +500,7 @@ export const makeAgentClonesBaseReady = (input: {
         );
       }
     }
-    results.push(checkOutCloneBase({ snapshot, action, baseBranch: input.baseBranch, baseTarget, discardedPaths, installRoot, log }));
+    results.push(checkOutCloneBase({ snapshot, action, baseBranch: input.baseBranch, baseTarget, discardedPaths, log }));
   }
   return results;
 };
@@ -666,20 +531,24 @@ type ManualPlan = {
 
 const planManualClone = (agent: { id: string; root: string }, baseBranch: string, fetch: boolean): ManualPlan => {
   if (!existsSync(agent.root) || !isGitWorktree(agent.root)) {
-    return { snapshot: { agent: agent.id, clone: agent.root, branch: "", available: false, head: "", dirtyLines: [] },
-      target: null, reason: null };
+    return {
+      snapshot: { agent: agent.id, clone: agent.root, branch: "", available: false, head: "", dirtyLines: [] },
+      target: null,
+      reason: null
+    };
   }
   const head = git(agent.root, "rev-parse", "--abbrev-ref", "HEAD").stdout.trim();
   const snapshot: CloneReadinessSnapshot = {
-    agent: agent.id, clone: agent.root, branch: head, available: true, head, dirtyLines: blockingDirtyPaths(agent.root)
+    agent: agent.id,
+    clone: agent.root,
+    branch: head,
+    available: true,
+    head,
+    dirtyLines: blockingDirtyPaths(agent.root)
   };
   const refuse = (reason: string): ManualPlan => ({ snapshot, target: null, reason });
   if (snapshot.dirtyLines.length > 0) {
     return refuse(`uncommitted changes (${snapshot.dirtyLines.map(statusPath).join(", ")}); commit and push, or stash them, first`);
-  }
-  // skip-worktree hides AGENTS.md from status, and the checkout below rewrites it.
-  if (cloneAgentsProtocolState(agent.root).tracked && !agentsMdDiffersOnlyByProtocol(agent.root)) {
-    return refuse("AGENTS.md has edits outside the coordination protocol (hidden by skip-worktree); commit or move them first");
   }
 
   // Publication is judged against origin as it is now, never a local base or
@@ -726,16 +595,14 @@ const planManualClone = (agent: { id: string; root: string }, baseBranch: string
  *
  * Unlike issue completion this never discards anything: manual work has no
  * issue branch that coordination already published. The whole batch is
- * checked first against origin, and a single clone with uncommitted work
- * (including AGENTS.md edits the skip-worktree bit hides), a HEAD that origin
- * does not hold in its upstream or the base, or a local base ahead of origin
- * refuses every clone. Branch refs are never moved or deleted, except the
- * local base fast-forwarding to origin's.
+ * checked first against origin, and a single clone with uncommitted work,
+ * a HEAD that origin does not hold in its upstream or the base, or a local
+ * base ahead of origin refuses every clone. Branch refs are never moved or
+ * deleted, except the local base fast-forwarding to origin's.
  */
 export const makeManualClonesBaseReady = (input: {
   agents: readonly { id: string; root: string }[];
   baseBranch: string;
-  installRoot?: string | null;
   phase?: ManualReadinessPhase;
   log?: (message: string) => void;
 }): CloneBaseReadyResult[] => {
@@ -748,8 +615,15 @@ export const makeManualClonesBaseReady = (input: {
   return plans.map(({ snapshot, target, reason }): CloneBaseReadyResult => {
     if (!snapshot.available) {
       log(`skip missing clone for ${snapshot.agent}: ${snapshot.clone}\n`);
-      return { agent: snapshot.agent, clone: snapshot.clone, branch: "", action: "skipped-missing",
-        discardedPaths: [], protocol: "skipped", baseTip: null, baseSynced: false };
+      return {
+        agent: snapshot.agent,
+        clone: snapshot.clone,
+        branch: "",
+        action: "skipped-missing",
+        discardedPaths: [],
+        baseTip: null,
+        baseSynced: false
+      };
     }
     if (reason !== null || target === null || refused.length > 0) {
       const why = reason ?? `another clone is not ready (${refused.map(({ snapshot: other }) => other.agent).join(", ")}); no clone was changed`;
@@ -759,10 +633,16 @@ export const makeManualClonesBaseReady = (input: {
     const action = snapshot.head === baseBranch ? "already-base" : "checked-out";
     if (phase !== "apply") {
       log(`would check out ${baseBranch} at ${target.ref} (${target.sha.slice(0, 12)}) in ${snapshot.clone}\n`);
-      return { agent: snapshot.agent, clone: snapshot.clone, branch: snapshot.branch, action,
-        discardedPaths: [], protocol: "skipped", baseTip: null, baseSynced: false };
+      return {
+        agent: snapshot.agent,
+        clone: snapshot.clone,
+        branch: snapshot.branch,
+        action,
+        discardedPaths: [],
+        baseTip: null,
+        baseSynced: false
+      };
     }
-    return checkOutCloneBase({ snapshot, action, baseBranch, baseTarget: target, discardedPaths: [],
-      installRoot: input.installRoot ?? null, log });
+    return checkOutCloneBase({ snapshot, action, baseBranch, baseTarget: target, discardedPaths: [], log });
   });
 };

@@ -4,7 +4,8 @@
 #   ./scripts/setup_cursor.sh [-n|--dry-run] [--force] [shared_branch] [remote_name]
 #
 # Cursor specifics vs the other setup scripts:
-#   - Cursor reads the repo-root AGENTS.md natively: no shim file is needed.
+#   - Automated issue instructions come from action.md and adjacent protocol.md
+#     in the coordinator runtime; product AGENTS.md (if any) belongs to the repo.
 #   - Repository-specific guidance is supplied through Cursor rule files in
 #     <clone>/.cursor/rules/*.mdc, which are discovered automatically.
 #   - Persistent parent-folder trust is shared with coord install/onboard.
@@ -58,12 +59,14 @@ globs:
 - Commit message prefix: \`Cursor: \`
 - Start your first response in a session with "Cursor agent here" so the human
   knows which terminal they are in.
-- Follow the repo-root AGENTS.md workflow exactly.
-- Session start: \`git checkout $SHARED_BRANCH && git pull $REMOTE_NAME $SHARED_BRANCH\`,
-  then determine whether the coordinator supplied an automated issue action or
-  the owner supplied a manual chat task. Automated work uses the prepared issue
-  branch and action; manual work uses \`cursor/<name>\`, follows owner chat, and
-  does not fabricate coordinator evidence.
+- Session start: determine first whether the coordinator supplied an automated
+  issue action or the owner supplied a manual chat task.
+  - Automated work: stay on the prepared \`issue-<n>/cursor\` branch (do not
+    switch branches or pull \`$SHARED_BRANCH\`), and read and follow the
+    supplied \`action.md\` and its adjacent \`protocol.md\` in the coordinator
+    runtime.
+  - Manual work: use \`cursor/<name>\` (syncing \`$SHARED_BRANCH\` first if
+    appropriate), follow owner chat, and do not fabricate coordinator evidence.
 - If a git hook blocks an action, the hook is correct — fix the underlying
   state; NEVER use --no-verify, --force, or alter hooks/config to get around it.
 - Put temporary files in .cursor/tmp/ (excluded from git), never in the repo tree.

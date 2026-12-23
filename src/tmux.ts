@@ -413,6 +413,18 @@ const readClaudeEditorMode = (agentRoot: string): unknown => {
   }
 };
 
+const hasVisibleVimMode = (paneText: string): boolean => {
+  const plain = stripAnsi(paneText);
+  return /--\s*(?:NORMAL|VISUAL(?:\s+LINE)?|INSERT)\s*--/i.test(plain) || /Vim:\s*(?:Normal|Insert)/i.test(plain);
+};
+
+const claudeNudgePrelude = (agentRoot: string, paneText: string): readonly string[] => {
+  const editorMode = readClaudeEditorMode(agentRoot);
+  if (editorMode === "normal") return [];
+  if (editorMode === "vim") return vimInsertPrelude(paneText, "claude");
+  return hasVisibleVimMode(paneText) ? vimInsertPrelude(paneText, "claude") : [];
+};
+
 /**
  * Cursor CLI `editor.vimMode` from the home config, then clone overlays.
  * Tests (`VITEST`) skip the home file so the suite does not depend on the host.
@@ -461,7 +473,7 @@ export const resolveNudgeKeys = (
   const defaults = agentOwnerUiDefaults(agent.id);
   const configuredPrelude = agent.nudgePrelude ?? defaults.nudgePrelude;
   const prelude = configuredPrelude.length > 0 ? configuredPrelude
-    : agent.id === "claude" && readClaudeEditorMode(agent.root) === "normal" ? []
+    : agent.id === "claude" ? claudeNudgePrelude(agent.root, paneText)
       : vimInsertPrelude(paneText, agent.id);
   let rawSubmit = agent.nudgeSubmit ?? defaults.nudgeSubmit;
   if (agent.id === "codex") {

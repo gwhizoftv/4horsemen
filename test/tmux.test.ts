@@ -388,9 +388,10 @@ describe("tmux boundary", () => {
     expect(vimInsertPrelude("-- INSERT --", "cursor")).toEqual([]);
     expect(vimInsertPrelude(">", "antigravity")).toEqual([]);
     expect(vimInsertPrelude("Vim: Normal", "codex")).toEqual([]);
-    expect(resolveNudgeKeys({ id: "claude", root: "/c", launcher: "x", delivery: "both" }, "❯").prelude).toEqual([
-      "a"
-    ]);
+    expect(resolveNudgeKeys({ id: "claude", root: "/c", launcher: "x", delivery: "both" }, "❯").prelude).toEqual([]);
+    expect(
+      resolveNudgeKeys({ id: "claude", root: "/c", launcher: "x", delivery: "both" }, "❯\n-- NORMAL --").prelude
+    ).toEqual(["a"]);
     expect(
       resolveNudgeKeys({ id: "claude", root: "/c", launcher: "x", delivery: "both" }, "❯\n-- INSERT --").prelude
     ).toEqual([]);
@@ -469,13 +470,21 @@ describe("tmux boundary", () => {
     ]);
   });
 
-  it("uses Claude's installed editor mode without typing a literal prelude in normal mode", () => {
+  it("uses Claude's installed editor mode without typing a literal prelude in normal or unmanaged plain mode", () => {
     const root = mkdtempSync(join(tmpdir(), "coord-claude-editor-"));
     roots.push(root);
     const agent = { id: "claude", root, launcher: "start-claude.sh", delivery: "both" as const };
     const path = join(root, ".claude/settings.local.json");
-    expect(resolveNudgeKeys(agent, "❯").prelude).toEqual(["a"]);
+    // Missing settings: no blind `a` on a plain composer, but visible Vim mode still works.
+    expect(resolveNudgeKeys(agent, "❯")).toEqual({ prelude: [], submit: ["Escape", "Enter"] });
+    expect(resolveNudgeKeys(agent, "❯\n-- NORMAL --").prelude).toEqual(["a"]);
+    expect(resolveNudgeKeys(agent, "❯\n-- VISUAL --").prelude).toEqual(["Escape", "a"]);
+    expect(resolveNudgeKeys(agent, "❯\n-- INSERT --").prelude).toEqual([]);
     mkdirSync(join(root, ".claude"));
+    // Mode-free settings (even if carrying a hook marker): still no blind `a` on plain composer.
+    writeFileSync(path, JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: "coord-managed-agent-lifecycle-v1" }] }] } }));
+    expect(resolveNudgeKeys(agent, "❯").prelude).toEqual([]);
+    expect(resolveNudgeKeys(agent, "❯\n-- NORMAL --").prelude).toEqual(["a"]);
     writeFileSync(path, JSON.stringify({ editorMode: "normal" }));
     expect(resolveNudgeKeys(agent, "❯")).toEqual({ prelude: [], submit: ["Escape", "Enter"] });
     expect(resolveNudgeKeys({ ...agent, nudgePrelude: ["Escape"] }, "❯").prelude).toEqual(["Escape"]);
@@ -483,7 +492,8 @@ describe("tmux boundary", () => {
     expect(resolveNudgeKeys(agent, "❯").prelude).toEqual(["a"]);
     expect(resolveNudgeKeys(agent, "❯\n-- INSERT --").prelude).toEqual([]);
     writeFileSync(path, "invalid json");
-    expect(resolveNudgeKeys(agent, "❯").prelude).toEqual(["a"]);
+    expect(resolveNudgeKeys(agent, "❯").prelude).toEqual([]);
+    expect(resolveNudgeKeys(agent, "❯\n-- NORMAL --").prelude).toEqual(["a"]);
   });
 
   it("builds one attach command per agent window with terminal profiles", () => {
@@ -2515,8 +2525,8 @@ describe("explicit owner reminder transport", () => {
     const keys = calls.filter((args) => args[0] === "send-keys").flatMap(commandsIn);
     expect(keys[0]?.slice(-2)).toEqual(["-X", "cancel"]);
     expect(keys.filter((args) => args.includes("-l"))).toHaveLength(1);
-    // Only Claude gets a vim prelude here (`a`), so only its text is space-separated.
-    expect(keys.find((args) => args.includes("-l"))?.at(-1)).toBe(id === "claude" ? ` ${text}` : text);
+    // Unmanaged plain Claude composer without a visible Vim mode gets no blind prelude or leading space.
+    expect(keys.find((args) => args.includes("-l"))?.at(-1)).toBe(text);
     expect(keys.at(-1)?.at(-1)).toBe("Enter");
     if (id === "opencode") {
       expect(keys.filter((args) => args[0] === "send-keys" && !args.includes("-l") && !args.includes("-X")))

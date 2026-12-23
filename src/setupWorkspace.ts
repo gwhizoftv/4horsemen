@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { proposeToolchainPolicy } from "./projectChecks.js";
 import {
+  findTrackedPath,
   git,
   gitOrThrow,
   hasUncommittedChanges,
@@ -12,7 +13,6 @@ import {
   localConfigUnset,
   worktreeRoot
 } from "./gitExec.js";
-import { liftCloneAgentsProtocol } from "./agentsProtocol.js";
 import {
   GITHUB_ACCOUNT_KEY,
   GITHUB_CREDENTIAL_HELPER_KEY,
@@ -422,7 +422,6 @@ const syncAgentClone = (input: {
   baseBranch: string;
   options: EffectOptions;
 }): boolean => {
-  liftCloneAgentsProtocol(input.clone, input.options);
   if (hasUncommittedChanges(input.clone)) {
     input.options.log(`clone ${input.clone} has uncommitted work; not syncing\n`);
     return false;
@@ -559,17 +558,12 @@ export const resolveRealGit = (): string => {
  * carrying the managed marker is replaced — foreign bytes are reported, never
  * silently overwritten.
  */
-export const writeGitWrapper = (input: {
-  installRoot: string;
-  clone: string;
-  options: EffectOptions;
-}): void => {
-  const library = join(input.installRoot, "scripts", "lib", "launcher.sh");
+export const renderGitWrapper = (installRoot: string, clone: string): string => {
+  const library = join(installRoot, "scripts", "lib", "launcher.sh");
   if (!existsSync(library)) {
     throw new Error(`Launcher template ${library} is missing from the coordination install.`);
   }
-  const target = join(input.clone, GIT_WRAPPER_RELATIVE_PATH);
-  const cloneRoot = realpathSync(input.clone);
+  const cloneRoot = realpathSync(clone);
   const realGit = resolveRealGit();
 
   // Staged outside the worktree, as the launcher is: rendering inside it makes
@@ -588,6 +582,16 @@ export const writeGitWrapper = (input: {
   }
   const rendered = readFileSync(staging, "utf8");
   rmSync(stagingDir, { recursive: true, force: true });
+  return rendered;
+};
+
+export const writeGitWrapper = (input: {
+  installRoot: string;
+  clone: string;
+  options: EffectOptions;
+}): void => {
+  const target = join(input.clone, GIT_WRAPPER_RELATIVE_PATH);
+  const rendered = renderGitWrapper(input.installRoot, input.clone);
 
   if (existsSync(target)) {
     const existing = readFileSync(target, "utf8");
@@ -607,6 +611,59 @@ export const writeGitWrapper = (input: {
     writeFileSync(target, rendered, "utf8");
     chmodSync(target, 0o755);
   });
+};
+
+const pruneEmptyDirectory = (dir: string): void => {
+  if (!existsSync(dir)) return;
+  try {
+    if (readdirSync(dir).length === 0) rmdirSync(dir);
+  } catch {
+    // Keep non-empty or concurrently modified directories untouched.
+  }
+};
+
+/**
+ * Remove `.coord/bin/git` on uninstall only when it is an untracked regular
+ * file carrying `GIT_WRAPPER_MARKER` and matching the running coordinator's
+ * canonical render for this clone. Foreign, tracked, edited, symlinked, or
+ * unverifiable copies stay in place; `.coord/` is never recursively removed.
+ */
+export const removeGitWrapper = (input: {
+  installRoot: string;
+  clone: string;
+  options: EffectOptions;
+}): { removed: boolean; kept: boolean; reason?: string } => {
+  const target = join(input.clone, GIT_WRAPPER_RELATIVE_PATH);
+  if (!existsSync(target)) return { removed: false, kept: false };
+  if (findTrackedPath(input.clone, GIT_WRAPPER_RELATIVE_PATH) !== null) {
+    return { removed: false, kept: true, reason: `${GIT_WRAPPER_RELATIVE_PATH} is git-tracked` };
+  }
+  let stats;
+  try {
+    stats = lstatSync(target);
+  } catch {
+    return { removed: false, kept: true, reason: `${GIT_WRAPPER_RELATIVE_PATH} could not be inspected` };
+  }
+  if (!stats.isFile()) {
+    return { removed: false, kept: true, reason: `${GIT_WRAPPER_RELATIVE_PATH} is not a regular file` };
+  }
+  let existing: string;
+  let rendered: string;
+  try {
+    existing = readFileSync(target, "utf8");
+    rendered = renderGitWrapper(input.installRoot, input.clone);
+  } catch {
+    return { removed: false, kept: true, reason: `${GIT_WRAPPER_RELATIVE_PATH} could not be verified` };
+  }
+  if (!existing.includes(GIT_WRAPPER_MARKER) || existing !== rendered) {
+    return { removed: false, kept: true, reason: `${GIT_WRAPPER_RELATIVE_PATH} was edited or is not coordinator-generated` };
+  }
+  act(input.options, `remove git shim ${target}`, () => {
+    rmSync(target);
+    pruneEmptyDirectory(dirname(target));
+    pruneEmptyDirectory(dirname(dirname(target)));
+  });
+  return { removed: true, kept: false };
 };
 
 export const writeCloneExclude = (clone: string, options: EffectOptions): void => {

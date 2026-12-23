@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { clearReady, parseAction, parseCompletion, parseReady, readAction, readReady, renderAction, writeAction } from "../src/action.js";
+import { renderAgentsProtocolBlock } from "../src/agentsProtocol.js";
 import type { InternalOrder } from "../src/steps.js";
 
 const roots: string[] = [];
@@ -20,6 +21,8 @@ const order = (root: string): InternalOrder => ({
   requiredPath: ".plans/issue-1/review.md",
   responsePath: null,
   completePath: join(root, "completes", "issue-1", "codex", "complete"),
+  protocolPath: join(root, "agents", "codex", "protocol.md"),
+  commitPrefix: "Codex: ",
   branch: "issue-1/codex",
   round: null,
   issueSessionId: `issue-1:${"1".repeat(40)}`,
@@ -84,7 +87,7 @@ describe("verification instructions", () => {
 });
 
 describe("agent actions", () => {
-  it.each(["git", "response"] as const)("renders the ready handshake for %s, including acceptance removing the action", (submissionMode) => {
+  it.each(["git", "response"] as const)("renders the ready handshake and inline rules for %s, including acceptance removing the action", (submissionMode) => {
     const input = { ...order("/runtime"), submissionMode, responsePath: "/runtime/response.json" };
     const raw = renderAction(input);
     expect(raw).toContain(`/runtime/completes/issue-1/codex/ready`);
@@ -93,6 +96,21 @@ describe("agent actions", () => {
     expect(raw).not.toContain("COORD-IDLE");
     expect(raw.indexOf(`ready ${input.actionId}`)).toBeGreaterThan(raw.indexOf("If `actionId` in the front matter has changed"));
     expect(parseAction(raw)).not.toHaveProperty("readyPath");
+    // Essential inline rules and protocol path sit before the task.
+    const taskIndex = raw.indexOf(input.task);
+    const preamble = raw.slice(0, taskIndex);
+    expect(preamble).toContain("Agent: `codex`");
+    expect(preamble).toContain("Prepared branch: `issue-1/codex`");
+    expect(preamble).toContain("Commit prefix: `Codex: `");
+    expect(preamble).toContain(`Full protocol: \`${input.protocolPath}\``);
+    expect(preamble).toContain("restart or context compaction");
+    expect(preamble).toContain(`Submission mode: \`${submissionMode}\``);
+    expect(preamble).toContain("`git status`");
+    expect(preamble).toContain("conflicting instructions");
+    expect(preamble).toContain("Handshake:");
+    // Keep shim-matched lines exclusive to the real materialized export section.
+    expect(raw.split("\n")).not.toContain("## Bound input files");
+    expect(raw.split("\n").some((line) => line.startsWith("Not every bound input could be exported"))).toBe(false);
   });
 
   it("reads only a bounded, regular, exact ready receipt and preserves a replacement on cleanup", () => {
@@ -173,14 +191,34 @@ describe("agent actions", () => {
     expect(raw).not.toContain("gate-");
   });
 
-  it("round trips an atomically written action", () => {
+  it("round trips an atomically written action and publishes protocol.md beside it first", () => {
     const root = mkdtempSync(join(tmpdir(), "coord-action-"));
     roots.push(root);
-    mkdirSync(join(root, "agents/codex"), { recursive: true });
-    const path = join(root, "agents/codex/action.md");
-    writeAction(root, path, order(root));
+    const agentDir = join(root, "agents/codex");
+    mkdirSync(agentDir, { recursive: true });
+    const path = join(agentDir, "action.md");
+    const protocolPath = join(agentDir, "protocol.md");
+    writeFileSync(protocolPath, "stale protocol\n");
+    const hardLink = join(root, "old-protocol-link");
+    linkSync(protocolPath, hardLink);
+
+    const firstOrder = order(root);
+    writeAction(root, path, firstOrder);
     expect(readAction(path).agent).toBe("codex");
     expect(readFileSync(path, "utf8")).toContain(join(root, "completes", "issue-1", "codex", "complete"));
+    expect(readFileSync(protocolPath, "utf8")).toBe(renderAgentsProtocolBlock());
+    // Atomic rename replaced the inode rather than mutating the old file in place.
+    expect(readFileSync(hardLink, "utf8")).toBe("stale protocol\n");
+    expect(readFileSync(protocolPath, "utf8")).not.toContain("skip-worktree");
+    expect(readFileSync(protocolPath, "utf8")).toContain("## Exact File List to be changed or deleted");
+    expect(readFileSync(protocolPath, "utf8")).toContain("## Implementation discipline");
+
+    // Blocking protocol.md with a directory fails before overwriting the previous action.md.
+    const previousAction = readFileSync(path, "utf8");
+    rmSync(protocolPath);
+    mkdirSync(protocolPath);
+    expect(() => writeAction(root, path, { ...firstOrder, task: "Never exposed." })).toThrow();
+    expect(readFileSync(path, "utf8")).toBe(previousAction);
   });
 
   it("names the mailbox receipt in the body and keeps front matter to three fields", () => {

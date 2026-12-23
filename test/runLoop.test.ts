@@ -3,9 +3,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readAction, writeAction } from "../src/action.js";
+import { readAction, renderAction, writeAction } from "../src/action.js";
 import { computeInputSetHash } from "../src/evidence.js";
-import { writeCloneAgentsProtocol } from "../src/agentsProtocol.js";
+import { renderAgentsProtocolBlock } from "../src/agentsProtocol.js";
 import { git, repoRoot } from "./support/workspaceFixture.js";
 import { initialAgentLifecycle, markActionInjected, observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
 import { BareMirror } from "../src/mirror.js";
@@ -2536,7 +2536,6 @@ describe("effectful run loop", () => {
     git(clone, "add", "AGENTS.md");
     git(clone, "commit", "-qm", "initial");
     const tip = git(clone, "rev-parse", "HEAD");
-    writeCloneAgentsProtocol({ clone, installRoot: repoRoot, options: { dryRun: false, log: () => undefined, changes: [] } });
     writeFileSync(join(clone, "plan.md"), "unfinished plan\n");
     const start = readStartState(paths);
     writeFileSync(paths.start, JSON.stringify({ ...start,
@@ -2564,7 +2563,8 @@ describe("effectful run loop", () => {
     expect(messages.join("\n")).toContain("Opened 2 Terminal window(s)");
     expect(readFileSync(join(clone, "plan.md"), "utf8")).toBe("unfinished plan\n");
     expect(git(clone, "rev-parse", "HEAD")).toBe(tip);
-    expect(git(clone, "ls-files", "-v", "--", "AGENTS.md")).toMatch(/^S /);
+    expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# product\n");
+    expect(git(clone, "ls-files", "-v", "--", "AGENTS.md")).toMatch(/^H /);
   });
 
   it("clears malformed completion and reissues the same action with a concrete correction", async () => {
@@ -4687,10 +4687,12 @@ describe("coordinator-resolved change scope", () => {
     const cursors = readCursorsState(paths);
     for (const stepId of ["R1.join", "R2.plan", "R4.implement", "R7.finalize"] as const) {
       const order = buildOrder(paths, start, cursors, "claude", stepId, null);
-      expect(order.task, stepId).toContain("already checked this clone out");
-      expect(order.task, stepId).toContain("Do not create that branch");
-      // Said once, not twice, on the step that used to carry it inline.
-      expect(order.task.split("already checked this clone out").length - 1, stepId).toBe(1);
+      const rendered = renderAction(order);
+      expect(rendered, stepId).toContain("already checked this clone out");
+      expect(rendered, stepId).toContain("Do not create that branch");
+      // Said once, not twice, on every rendered action.
+      expect(rendered.split("already checked this clone out").length - 1, stepId).toBe(1);
+      expect(order.task, stepId).not.toContain("already checked this clone out");
       expect(order.task.includes("Containment check"), stepId).toBe(stepId === "R1.join");
     }
     // A restarted agent still has complete probe instructions in the protocol,
@@ -4699,6 +4701,33 @@ describe("coordinator-resolved change scope", () => {
     expect(protocol).toContain("after a restart/configuration change");
     expect(protocol).toContain("coord containment-probe --issue");
     expect(protocol).toContain("Do not repeat for every action");
+  });
+
+  it("sets agent-labeled commit prefixes, publishes protocol.md beside action.md, and restores it on reissue", async () => {
+    const { paths } = fixture();
+    const start = readStartState(paths);
+    const cursors = readCursorsState(paths);
+    const openCodeOrder = buildOrder(paths, start, cursors, "opencode", "R2.plan", null);
+    expect(openCodeOrder.commitPrefix).toBe("OpenCode: ");
+    expect(openCodeOrder.protocolPath).toBe(agentRuntimePaths(paths, "opencode").protocol);
+
+    const customOrder = buildOrder(paths, start, cursors, "custom", "R2.plan", null);
+    expect(customOrder.commitPrefix).toBe("Custom: ");
+    expect(customOrder.protocolPath).toBe(agentRuntimePaths(paths, "custom").protocol);
+
+    const loop = new CoordinatorRunLoop(paths, { tmux: null, log: () => undefined });
+    await loop.runTick();
+    const codexRuntime = agentRuntimePaths(paths, "codex");
+    expect(existsSync(codexRuntime.action)).toBe(true);
+    expect(readFileSync(codexRuntime.protocol, "utf8")).toBe(renderAgentsProtocolBlock(repoRoot));
+
+    // Delete protocol.md and trigger a correction reissue via a malformed completion marker.
+    rmSync(codexRuntime.protocol);
+    expect(existsSync(codexRuntime.protocol)).toBe(false);
+    writeFileSync(codexRuntime.complete, "not-a-sha\n");
+    await loop.runTick();
+    expect(existsSync(codexRuntime.protocol)).toBe(true);
+    expect(readFileSync(codexRuntime.protocol, "utf8")).toBe(renderAgentsProtocolBlock(repoRoot));
   });
 
   it("carries configured context paths from start state into every order", () => {

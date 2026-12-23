@@ -50,21 +50,6 @@ export type GateId =
   | "gate-6-consensus"
   | "gate-7-finalized";
 
-/**
- * Appended to every action, not only the first one.
- *
- * Coordination checks the clone out and re-sets the skip-worktree bit before
- * any agent starts, but an agent that compacts, restarts, or reads only the
- * action in front of it has no memory of that. It used to be told once, on the
- * first action of the run, which is exactly the wrong place for a fact it needs
- * on every step.
- */
-export const BRANCH_PREPARED_NOTE =
-  "\n\nCoordination has already checked this clone out on the branch named below " +
-  "and re-set the skip-worktree bit on AGENTS.md. Do not create that branch, " +
-  "switch to it, or clear skip-worktree to make a checkout work. If the clone " +
-  "looks wrong, report that instead of repairing it by hand.";
-
 export const PRESERVATION_NOTE =
   "Preserve existing working mechanisms (concurrency models, worker/queue topologies, lock hierarchies, scheduling order, and public lifecycles) unless an explicit requirement or a concrete baseline failure proves the existing mechanism cannot work; do not replace working architecture to defend against speculative edge cases not required by the issue.";
 
@@ -370,6 +355,10 @@ export type InternalOrder = {
   /** Canonical repository path for later coordinator publication (response ballots). */
   publishPath?: string;
   completePath: string;
+  /** Absolute runtime protocol path published beside `action.md`. */
+  protocolPath: string;
+  /** Agent commit-message prefix (e.g. `Codex: `), computed via `agentLabel`. */
+  commitPrefix: string;
   branch: string;
   round: number | null;
   issueSessionId: string;

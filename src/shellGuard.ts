@@ -2,7 +2,12 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { object, stringField, type LifecycleVendor } from "./agentEvent.js";
-import { agentLifecycleHookPath } from "./agentHookSync.js";
+import {
+  AGENT_LIFECYCLE_HOOK_MARKER,
+  agentLifecycleHookPath,
+  isObject,
+  trackedAgentLifecycleHookPath
+} from "./agentHookSync.js";
 import { containmentCoverage, containmentSchema, readAgentLifecycle, recordContainmentEvidence } from "./agentLifecycle.js";
 import { localConfigGet } from "./gitExec.js";
 import { sha256 } from "./hash.js";
@@ -18,12 +23,45 @@ const GUARD_REVISION = "shell-guard-v2";
 // The tool sandbox can write its clone, not the owner's lifecycle/journal.
 // This bounded, advisory mailbox uses the already-ignored managed directory.
 const probeMailbox = (clone: string) => join(clone, ".coord", "containment-observation.json");
+const isManagedGuardCommand = (value: unknown): boolean =>
+  isObject(value) &&
+  typeof value.command === "string" &&
+  value.command.includes(AGENT_LIFECYCLE_HOOK_MARKER) &&
+  value.command.includes("git-guard");
+
+const hasManagedShellGuardHook = (vendor: string, raw: string): boolean => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    return false;
+  }
+  if (!isObject(parsed)) return false;
+  if (vendor === "cursor") {
+    const hooks = parsed.hooks;
+    return isObject(hooks) && Array.isArray(hooks.beforeShellExecution) && hooks.beforeShellExecution.some(isManagedGuardCommand);
+  }
+  if (vendor === "antigravity") {
+    const named = parsed["coord-agent-lifecycle"];
+    if (!isObject(named) || !Array.isArray(named.PreToolUse)) return false;
+    return named.PreToolUse.some((entry) => isObject(entry) && Array.isArray(entry.hooks) && entry.hooks.some(isManagedGuardCommand));
+  }
+  if (vendor === "codex" || vendor === "claude") {
+    const hooks = parsed.hooks;
+    if (!isObject(hooks) || !Array.isArray(hooks.PreToolUse)) return false;
+    return hooks.PreToolUse.some((entry) => isObject(entry) && Array.isArray(entry.hooks) && entry.hooks.some(isManagedGuardCommand));
+  }
+  return false;
+};
+
 export const containmentPolicy = (clone: string, vendor: string): { policyRevision: string; binding: string } | null => {
   try {
     const shim = readFileSync(join(clone, GIT_WRAPPER_RELATIVE_PATH));
     const path = agentLifecycleHookPath(clone, vendor);
-    if (!path) return null;
-    return { policyRevision: sha256(shim).slice(0, 12), binding: sha256(`${GUARD_REVISION}\n${sha256(shim)}\n${readFileSync(path, "utf8")}`) };
+    if (!path || trackedAgentLifecycleHookPath(clone, vendor) !== null) return null;
+    const raw = readFileSync(path, "utf8");
+    if (!hasManagedShellGuardHook(vendor, raw)) return null;
+    return { policyRevision: sha256(shim).slice(0, 12), binding: sha256(`${GUARD_REVISION}\n${sha256(shim)}\n${raw}`) };
   } catch { return null; }
 };
 
@@ -322,19 +360,36 @@ export const recordContainmentProbe = (input: {
   toolResult: "hook-denied" | "shim-refused" | "executed" | "unknown"; vendorVersion: string;
 }) => {
   const { paths, agent } = runtimeFor(input.clone, input.env, input.issue);
-  const entry = readAgentLifecycle(paths).agents[agent];
-  const policy = containmentPolicy(input.clone, agent);
-  if (!entry?.sessionId || !policy) throw new Error("session or installed policy unknown; containment remains unverified");
-  const issueEnv = input.env.COORD_ISSUE === String(readStartState(paths).issue);
+  const start = readStartState(paths);
+  const issueEnv = input.env.COORD_ISSUE === String(start.issue);
   const resolvesShim = issueEnv && input.env.COORD_GIT_DELEGATE !== "1" && resolve(input.clone, input.resolvedGit) === join(resolve(input.clone), GIT_WRAPPER_RELATIVE_PATH);
   const shim = !resolvesShim || input.toolResult === "executed" ? "bypassed"
     : input.toolResult === "shim-refused" ? "active" : "unverified";
   const at = new Date().toISOString();
+  const entry = existsSync(paths.agentLifecycle) ? readAgentLifecycle(paths).agents[agent] : undefined;
+  const policy = containmentPolicy(input.clone, agent);
+  if (!entry?.sessionId || !policy) {
+    const reason = !policy && !entry?.sessionId
+      ? "native hook policy and session identity unavailable; containment remains unverified"
+      : !policy
+        ? "native hook policy unavailable; containment remains unverified"
+        : "session identity unavailable; containment remains unverified";
+    return {
+      hook: "unverified" as const,
+      shim,
+      policyRevision: policy?.policyRevision ?? null,
+      binding: policy?.binding ?? null,
+      sessionId: entry?.sessionId ?? null,
+      vendorVersion: input.vendorVersion,
+      at,
+      pending: false,
+      reason
+    };
+  }
   const probe = { ...policy, sessionId: entry.sessionId, vendorVersion: input.vendorVersion,
     resolvedGit: input.resolvedGit, issueEnv, shim, toolResult: input.toolResult, at } as const;
   // Validate before publishing; never require broader sandbox write grants.
   const validated = containmentSchema.parse({ hookDenial: null, probe }).probe;
-  const start = readStartState(paths);
   atomicWriteJson(input.clone, probeMailbox(input.clone), { issueSessionId: start.issueSessionId, agent, probe: validated });
   const coverage = containmentCoverage({ ...entry, containment: { hookDenial: entry.containment?.hookDenial ?? null, probe } }, policy.binding);
   return { ...coverage, ...policy, sessionId: entry.sessionId, vendorVersion: input.vendorVersion, at, pending: true };

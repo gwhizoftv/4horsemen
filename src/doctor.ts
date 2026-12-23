@@ -8,8 +8,11 @@ import { githubRepositoryFromOrigin } from "./githubIssue.js";
 import { GIT_WRAPPER_RELATIVE_PATH, hasTerminalDeliveryAdapter, postCompleteCwd, postCompleteProductRoot, productName } from "./setupWorkspace.js";
 import { readConfig, type CoordinatorConfig, type StartState } from "./state.js";
 import { resolveWorkspaceLocation } from "./workspace.js";
-import { inspectAgentLifecycleHooks } from "./agentHookSync.js";
-import { cloneAgentsProtocolState } from "./agentsProtocol.js";
+import {
+  formatTrackedClaudeTelemetryWarning,
+  formatTrackedHookSkipWarning,
+  inspectAgentLifecycleHooks
+} from "./agentHookSync.js";
 import { inspectClaudeStatusLine } from "./claudeStatusLine.js";
 
 /**
@@ -34,7 +37,6 @@ export const DOCTOR_CODES = {
   verifyUndeclared: 18,
   cloneMissing: 19,
   lifecycleHooks: 20,
-  agentsProtocol: 21,
   resourceTelemetry: 22,
   gitShim: 23
 } as const;
@@ -52,6 +54,7 @@ export type DoctorFinding = {
 export type DoctorReport = {
   configPath: string;
   findings: DoctorFinding[];
+  warnings: string[];
   exitCode: number;
 };
 
@@ -136,8 +139,9 @@ const checkClone = (input: {
   agent: CoordinatorConfig["agents"][number];
   installDigest: string | null;
   home: string | null;
-}): DoctorFinding[] => {
+}): { findings: DoctorFinding[]; warnings: string[] } => {
   const findings: DoctorFinding[] = [];
+  const warnings: string[] = [];
   const clone = cloneOf(input.configPath, input.agent.root);
   const stamp = input.config.coordination;
 
@@ -145,7 +149,7 @@ const checkClone = (input: {
     findings.push(
       finding("cloneMissing", clone, `Agent clone for '${input.agent.id}' is missing.`, "Re-run coord install to recreate it.")
     );
-    return findings;
+    return { findings, warnings };
   }
 
   // Everything below runs git against the clone. A directory that lost its
@@ -160,7 +164,7 @@ const checkClone = (input: {
         "Restore or remove the directory, then re-run coord install."
       )
     );
-    return findings;
+    return { findings, warnings };
   }
 
   const identity = localConfigGet(clone, "consensus.agentId");
@@ -192,41 +196,6 @@ const checkClone = (input: {
   // copies, and a set key would give post-merge two candidate templates.
   const manifest = readHookManifest(clone);
   const vendored = manifest.kind === "ok" && manifest.manifest.mode === "vendor";
-  // Branch preparation clears skip-worktree to move HEAD and re-sets it after.
-  // A clone found with the bit clear means that restore did not finish, and the
-  // only symptom otherwise is a confusing "uncommitted changes" refusal on the
-  // next start, on a file the agent is forbidden to touch.
-  const protocolState = cloneAgentsProtocolState(clone);
-  if (protocolState.tracked && !protocolState.skipWorktree) {
-    findings.push(
-      finding(
-        "agentsProtocol",
-        clone,
-        "AGENTS.md is tracked but skip-worktree is not set, so the coordination overlay shows as an uncommitted change.",
-        "Re-run coord install, or start/resume the issue so branch preparation re-sets it."
-      )
-    );
-  }
-  const headBranch = git(clone, "rev-parse", "--abbrev-ref", "HEAD").stdout.trim();
-  if (
-    /^issue-\d+\//.test(headBranch) &&
-    protocolState.tracked &&
-    protocolState.overlayPresent &&
-    protocolState.skipWorktree
-  ) {
-    const issueMatch = /^issue-(\d+)\//.exec(headBranch);
-    const issueHint = issueMatch?.[1] ?? "<issue>";
-    findings.push(
-      finding(
-        "agentsProtocol",
-        clone,
-        `Agent clone is on ${headBranch} with a managed AGENTS.md protocol overlay (skip-worktree). ` +
-          `Raw git checkout ${input.config.baseBranch} will fail because Git treats the overlay as local changes.`,
-        `Do not run git checkout ${input.config.baseBranch}. Run: coord reset-clones ${issueHint} --product <path> ` +
-          "(or --config <path> --coord-runtime <path>)."
-      )
-    );
-  }
   const requiredKeys = vendored ? [CLI_ENTRY_KEY, WORKSPACE_CONFIG_KEY] : [INSTALL_ROOT_KEY, CLI_ENTRY_KEY, WORKSPACE_CONFIG_KEY];
   for (const key of requiredKeys) {
     if (localConfigGet(clone, key) === null) {
@@ -354,7 +323,9 @@ const checkClone = (input: {
       agent: input.agent.id,
       cliEntry: stamp.cliEntry
     });
-    if (
+    if (lifecycle.kind === "tracked") {
+      warnings.push(formatTrackedHookSkipWarning(input.agent.id, lifecycle.trackedPath));
+    } else if (
       lifecycle.kind === "unsupported" &&
       (input.agent.delivery === "nudge" || input.agent.delivery === "both") &&
       !hasTerminalDeliveryAdapter(input.agent.id)
@@ -393,7 +364,11 @@ const checkClone = (input: {
     const tee = inspectClaudeStatusLine({
       clone, home: input.home, cliEntry: stamp.cliEntry, launcher: join(clone, input.agent.launcher)
     });
-    if (tee.kind === "missing") {
+    if (tee.kind === "tracked") {
+      if (tee.scope === "sidecar") {
+        warnings.push(formatTrackedClaudeTelemetryWarning(tee.trackedPath));
+      }
+    } else if (tee.kind === "missing") {
       findings.push(finding("resourceTelemetry", tee.path, "The Claude status-line tee is not installed, so quota windows are never observed.", "Re-run coord install."));
     } else if (tee.kind === "modified" || tee.kind === "disabled") {
       findings.push(finding("resourceTelemetry", tee.path, `Claude quota telemetry is ${tee.kind}: ${tee.reason}.`,
@@ -413,7 +388,7 @@ const checkClone = (input: {
     findings.push(finding("launcher", launcher, "The agent launcher is not executable.", `chmod +x ${launcher}`));
   }
 
-  return findings;
+  return { findings, warnings };
 };
 
 const checkStartCompatibility = (config: CoordinatorConfig, configPath: string): DoctorFinding[] => {
@@ -431,17 +406,20 @@ const checkStartCompatibility = (config: CoordinatorConfig, configPath: string):
   return findings;
 };
 
-/** Reuse installation checks without treating an active issue's protocol overlay as a defect. */
+/** Reuse installation checks and tracked-hook skip warnings at issue startup. */
 export const inspectStartupAgent = (start: StartState, agent: StartState["agents"][number]): string[] => {
   try {
     const saved = readConfig(start.configPath);
     const config = { ...saved, checks: start.checks ?? saved.checks,
       verify: start.verification?.mode === "coordinator" ? start.verification.coordinated : start.verify ?? saved.verify,
       verification: start.verification, documentation: start.documentation };
-    const findings = [...checkClone({ config, configPath: start.configPath, agent, installDigest: null, home: null }),
-      ...checkDeclarations(config, start.configPath, cloneOf(start.configPath, agent.root))]
-      .filter((entry) => entry.class !== "agentsProtocol" && entry.class !== "resourceTelemetry")
-      .map((entry) => `${entry.message} ${entry.remediation}`);
+    const cloneResult = checkClone({ config, configPath: start.configPath, agent, installDigest: null, home: null });
+    const findings = [
+      ...cloneResult.warnings,
+      ...[...cloneResult.findings, ...checkDeclarations(config, start.configPath, cloneOf(start.configPath, agent.root))]
+        .filter((entry) => entry.class !== "resourceTelemetry")
+        .map((entry) => `${entry.message} ${entry.remediation}`)
+    ];
     if (config.coordination === undefined) findings.push("Installation stamp unavailable; installed hook definitions cannot be verified. Repair the workspace installation.");
     const branch = git(agent.root, "symbolic-ref", "--quiet", "--short", "HEAD");
     const expected = start.branchTemplate.replaceAll("{issue}", String(start.issue)).replaceAll("{agent}", agent.id);
@@ -510,6 +488,7 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
           "Repair the file, or re-run coord install to regenerate it."
         )
       ],
+      warnings: [],
       exitCode: DOCTOR_CODES.startCompatibility
     };
     return report;
@@ -554,28 +533,38 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
     });
   });
 
+  const cloneChecks = config.agents.map((agent) => checkClone({
+    config, configPath, agent, installDigest, home: options.home === undefined ? homedir() : options.home
+  }));
   const findings = [
     ...checkInstallRoot(config),
-    ...config.agents.flatMap((agent) => checkClone({
-      config, configPath, agent, installDigest, home: options.home === undefined ? homedir() : options.home
-    })),
+    ...cloneChecks.flatMap((item) => item.findings),
     ...checkStartCompatibility(config, configPath),
     ...declarations,
     ...postCompleteFindings
   ];
+  const warnings = cloneChecks.flatMap((item) => item.warnings);
 
   const exitCode = findings.length === 0 ? 0 : Math.min(...findings.map((item) => item.code));
-  return { configPath, findings, exitCode };
+  return { configPath, findings, warnings, exitCode };
 };
 
 export const renderDoctorReport = (report: DoctorReport): string => {
-  if (report.findings.length === 0) return `coord doctor: ${report.configPath} — no findings.\n`;
-  const lines = [`coord doctor: ${report.findings.length} finding(s) for ${report.configPath}`];
+  if (report.findings.length === 0 && report.warnings.length === 0) {
+    return `coord doctor: ${report.configPath} — no findings.\n`;
+  }
+  const lines =
+    report.findings.length === 0
+      ? [`coord doctor: ${report.configPath} — no findings (${report.warnings.length} warning(s)).`]
+      : [`coord doctor: ${report.findings.length} finding(s) for ${report.configPath}`];
   for (const item of report.findings) {
     lines.push(`  [${item.code}] ${item.class}: ${item.subject}`);
     lines.push(`        ${item.message}`);
     lines.push(`        fix: ${item.remediation}`);
   }
-  lines.push(`exit ${report.exitCode}`);
+  for (const warning of report.warnings) {
+    lines.push(`  [WARN] ${warning}`);
+  }
+  if (report.findings.length > 0) lines.push(`exit ${report.exitCode}`);
   return `${lines.join("\n")}\n`;
 };
