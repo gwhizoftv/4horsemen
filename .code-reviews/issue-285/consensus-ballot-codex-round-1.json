@@ -1,0 +1,15 @@
+{
+  "actionId": "9de9be13-98d0-4218-807a-af21522f3eae",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "515995de9ca658ae3f210dbc8632a408a6c7bec874676db8f13452f9696071e7",
+  "issue": 285,
+  "issueSessionId": "issue-285:0acaf4a073a8eafe11841aa82aded0486a7f522b",
+  "protocolVersion": 2,
+  "rationale": "The pinned revision matches the tested files, preserves interactive builds while protecting piped input, separates selector diagnostics from the Node path and covers explicit overrides, nvm discovery and the reported regressions.",
+  "requiredChanges": [],
+  "responseSha256": "4b0de9815f9e508c1b938c8c14e9eb4e0f3c48584d13ba37d358f27e86ad7d7d",
+  "revisionCommitSha": "073f8432e051fd9ddb231a1ccf2b10ff10274878",
+  "round": 1
+}
