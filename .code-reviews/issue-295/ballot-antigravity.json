@@ -1,0 +1,34 @@
+{
+  "actionId": "2ae5999a-9aa9-4c1f-b662-8958f02325d3",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "18b716ed2c65e3d0ef35d5fef8df10f28f9ea810",
+      "path": ".signals/issue-295/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "159d724e2999e2585bfd4bb78da828b4a0e4c3e0",
+      "path": ".signals/issue-295/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "652003cf0fd3d43c6823d456f6097c29dc3a8223",
+      "path": ".signals/issue-295/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "2d6538b925c18f7491c3d50606cf64157751c0931d9d0d4447c4ae9e6d63ed9d",
+  "issue": 295,
+  "issueSessionId": "issue-295:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "Codex provides the smallest, cleanest implementation with the strictest vendor-scoped shell-guard matching, symlink-ancestor shim verification, reinstall AGENTS.md ownership preservation, and Vim Visual handling, needing only three targeted fixes in action rendering, Claude status-line error handling, and uninstall cleanup/reporting.",
+  "requiredChanges": [
+    "In src/action.ts openingInstructions, explicitly preserve the missing-export fallback (git show <sha>:<path> remains available when not every bound input could be exported) and validate commitPrefix (non-empty, single-line) and protocolPath (absolute, single-line) in renderAction.",
+    "In src/claudeStatusLine.ts inspectClaudeStatusLine, run trackedStatusLine before plan()'s try/catch so broken Git inventories throw instead of downgrading to disabled, and distinguish tracked .claude/settings.local.json collisions from sidecar-only collisions in syncClaudeStatusLine.",
+    "In src/setupWorkspace.ts removeGitWrapper and src/install.ts uninstall, prune now-empty .coord/bin and .coord directories (without recursive removal) after unlinking the shim, and report kept/edited/tracked .coord/bin/git and opt-in AGENTS.md files in UninstallResult.kept."
+  ],
+  "responseSha256": "24711639fad6b02a79025b8f3f82c0dbdb87ee07186f2300cb312770d5d37971"
+}

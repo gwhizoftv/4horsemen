@@ -1,0 +1,33 @@
+{
+  "actionId": "b375c9e2-cdbb-46ec-add3-61288dcba37a",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "18b716ed2c65e3d0ef35d5fef8df10f28f9ea810",
+      "path": ".signals/issue-295/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "159d724e2999e2585bfd4bb78da828b4a0e4c3e0",
+      "path": ".signals/issue-295/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "652003cf0fd3d43c6823d456f6097c29dc3a8223",
+      "path": ".signals/issue-295/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "2d6538b925c18f7491c3d50606cf64157751c0931d9d0d4447c4ae9e6d63ed9d",
+  "issue": 295,
+  "issueSessionId": "issue-295:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "In identical probes of all three pins, only claude 159d724e2999e2585bfd4bb78da828b4a0e4c3e0 kept coord doctor reporting and uninstall from stopping half done on a corrupt clone index, while codex 652003cf0fd3d43c6823d456f6097c29dc3a8223 is smaller but fails both and omits kept files from its uninstall report, and antigravity 18b716ed2c65e3d0ef35d5fef8df10f28f9ea810 fails both and orphans its generated AGENTS.md after a plain reinstall.",
+  "requiredChanges": [
+    "In test/doctor.test.ts, add a case that corrupts one agent clone's .git/index and expects doctor to return a report with a cloneMissing finding naming that clone, rather than throwing. The behavior exists in src/doctor.ts but is untested.",
+    "In test/install.test.ts, add a case with two agent clones where the second clone's .git/index is corrupt: uninstall without deleteClones must throw while the first clone's hook file is still present, and uninstall with deleteClones true must then succeed. The behavior exists in src/install.ts but is untested."
+  ],
+  "responseSha256": "e8f46b1f45003a8f49508717f7a1ee3f86405a4a82bd52c54eac8ef76ab56910"
+}

@@ -1,0 +1,33 @@
+{
+  "actionId": "05c17936-6e03-4883-8322-763306107355",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "18b716ed2c65e3d0ef35d5fef8df10f28f9ea810",
+      "path": ".signals/issue-295/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "159d724e2999e2585bfd4bb78da828b4a0e4c3e0",
+      "path": ".signals/issue-295/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "652003cf0fd3d43c6823d456f6097c29dc3a8223",
+      "path": ".signals/issue-295/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "2d6538b925c18f7491c3d50606cf64157751c0931d9d0d4447c4ae9e6d63ed9d",
+  "issue": 295,
+  "issueSessionId": "issue-295:2007c574a66db7ca519fc129fb57d1278e6ba120",
+  "protocolVersion": 2,
+  "rationale": "Codex preserved the tracked shim backup and the edited product instructions in focused checks and rejected foreign guard commands, leaving the shared Claude lock cleanup failure as the one blocking defect I reproduced on that pin.",
+  "requiredChanges": [
+    "src/claudeStatusLine.ts:157-161. Protect the lock and tracked descendants during cleanup by the installed Claude status-line wrapper, including stale-lock recovery. After a tracked child appears, refresh and uninstall leave the existing wrapper callable, and it currently deletes the tracked file recursively. Preserve owner data even when a tracked child is named pid or payload, while retaining the single-receiver behavior and downstream command.",
+    "test/agentHookSync.test.ts:352. Extend the tracked lock-child test to age the lock with no live receiver and run the actual installed wrapper after a skipped refresh. Verify that the tracked working file and index entry survive, including a reserved lock filename, and that ordinary untracked lock recovery still works."
+  ],
+  "responseSha256": "329af501d842068bd8ec137c25da90a411b07abf263986ff11c8bd9ee5d6cd78"
+}
