@@ -1,0 +1,75 @@
+{
+  "actionId": "df783cef-29b3-4d48-870b-5bf4cd2c2b50",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "87fc4637d242dea531ecec8e35c0f75dd12d718948e9db2156b2934c64981d02",
+  "issue": 299,
+  "issueSessionId": "issue-299:27f2a49243a6b146f15e443aeaf4048fa3579790",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "fa02f717f58fb073e115b0532f20c0dc76e38d43",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "b3e580cdc62c6ccf7e2ea211be73fad08b1c31bd",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "42f77f7ac2deb418a6c0697cab9969b2776ce3c7",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "b13c1421429c7fde60da50836e48d393779f283d",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "47805aabaebf7fbf63fe74762b5dd5ba94567051",
+      "path": ".plans/issue-299/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude’s plan uses native profile imports and the shared installer, gives each agent a distinct default and keeps profile failures from blocking onboarding while limiting the work to provisioning and diagnostics.",
+  "requiredChanges": [
+    "Derive every bundled appearance from the sanitized Codex 1 settings with SFMono-Regular at 18 pt, 80 columns and 70 rows, a visibly distinct background per agent and readable text. Extend the template test to verify the actual font, dimensions and distinct colors as well as exclusion of commands and machine-specific data.",
+    "Explicitly list `templates/terminal-profiles/` in the creation section and enumerate the seven space-containing filenames in plain text. Check extractApprovedPaths against the exact intended map and remove incidental approvals such as `templates/`, `scripts/bootstrap.sh`, runtime filenames and preference identifiers.",
+    "Preserve saved terminalProfile values for the resolved seat. Basic was never the generated default for Claude, Codex, Cursor or Antigravity. Limit any legacy Basic migration to Grok, Muse and OpenCode, explain how to retain an intentional Basic selection, and test both a deliberate override and a legacy upgrade.",
+    "Provision a valid missing custom name from the corresponding seat's sanitized template. Keep the name literal in profile data, independent of paths or executable script text. Deduplicate shared names, preserve existing customizations and test a reinstall with a missing custom name shared by two seats.",
+    "Replace the rule that closes every matching window. Close only a window positively identified as created by this import, leaving pre-existing, concurrent or ambiguous windows alone. Test two matching windows and check that no unrelated shell closes.",
+    "Before importing, account for live Terminal state when preferences can be stale. Distinguish unreadable state from absence, avoid duplicate imports, bound child commands and verification waits, and warn on uncertainty without blocking workspace registration. Verify a real import and repeat on an isolated Mac, including persistence, unchanged default and startup settings and the size and color of attached tmux windows. Report any live checks left unverified.",
+    "Exercise both install and onboard with an injected host in the existing paired CLI tests. Confirm default provisioning, no imports with --no-terminal-profiles or dry-run, and successful owner workspace registration with a warning when Terminal access is denied."
+  ],
+  "responseSha256": "0d685ecfcddaae66c7690933b5ddb88e7fd220e501c809b0a4d37f497e84762f",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "dfe8e6741a6a555bf9b4aa21afca0f0fa1df897c",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "fddcf790155e8de7fcbdc6e1fd9da1c5bd93de80",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "a75beeedd313ead9b7f6a69c69ada82035aa812e",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "b0e16a5772aca7571fa63579b03374bea4f15f33",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "c2728da793b91c4531bdfce1e591b69e37f799eb",
+      "path": ".plans/issue-299/review.md"
+    }
+  ]
+}

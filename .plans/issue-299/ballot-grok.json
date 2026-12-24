@@ -1,0 +1,73 @@
+{
+  "actionId": "250dc6d0-2eba-4adb-a756-7d22a21b755f",
+  "agent": "grok",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "87fc4637d242dea531ecec8e35c0f75dd12d718948e9db2156b2934c64981d02",
+  "issue": 299,
+  "issueSessionId": "issue-299:27f2a49243a6b146f15e443aeaf4048fa3579790",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "fa02f717f58fb073e115b0532f20c0dc76e38d43",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "b3e580cdc62c6ccf7e2ea211be73fad08b1c31bd",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "42f77f7ac2deb418a6c0697cab9969b2776ce3c7",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "b13c1421429c7fde60da50836e48d393779f283d",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "47805aabaebf7fbf63fe74762b5dd5ba94567051",
+      "path": ".plans/issue-299/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the smallest design that already imports .terminal files, warns instead of failing onboard, and gives each agent a distinct configured name, but it still needs Codex geometry, a clean file map, safer import cleanup, and narrower Basic migration.",
+  "requiredChanges": [
+    "Pin every bundled template to the existing Codex 1 appearance: SFMono-Regular 18 pt, 80 columns by 70 rows, and vary only color. Assert font, size, dimensions, and distinct backgrounds in the template test.",
+    "Add templates/terminal-profiles/ to Exact file list to be created, and remove backticks from incidental paths such as templates/ and scripts/bootstrap.sh outside Reuse and Scope so the extracted map stays limited to intended files.",
+    "Preserve an explicit saved Basic on seats whose generated default was never Basic. Migrate saved Basic only for grok, muse, and opencode, and keep every other saved terminalProfile unchanged.",
+    "Identify import windows with a before-and-after window-id snapshot and close only windows this install created. Leave any other window that happens to use the new profile open.",
+    "If Terminal is not running or the session has no GUI, warn and continue instead of launching a stray startup window. Keep missing-profile doctor results as warnings so onboard still records the workspace."
+  ],
+  "responseSha256": "90278ff192f5e21b35ca32d114c1692e2d78d26c16d14e4d6fdf332a316f34d2",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "dfe8e6741a6a555bf9b4aa21afca0f0fa1df897c",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "fddcf790155e8de7fcbdc6e1fd9da1c5bd93de80",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "a75beeedd313ead9b7f6a69c69ada82035aa812e",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "b0e16a5772aca7571fa63579b03374bea4f15f33",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "c2728da793b91c4531bdfce1e591b69e37f799eb",
+      "path": ".plans/issue-299/review.md"
+    }
+  ]
+}

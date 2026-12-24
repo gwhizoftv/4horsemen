@@ -1,0 +1,73 @@
+{
+  "actionId": "5a053061-dc62-4866-b945-4719d5000a70",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "87fc4637d242dea531ecec8e35c0f75dd12d718948e9db2156b2934c64981d02",
+  "issue": 299,
+  "issueSessionId": "issue-299:27f2a49243a6b146f15e443aeaf4048fa3579790",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "fa02f717f58fb073e115b0532f20c0dc76e38d43",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "b3e580cdc62c6ccf7e2ea211be73fad08b1c31bd",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "42f77f7ac2deb418a6c0697cab9969b2776ce3c7",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "b13c1421429c7fde60da50836e48d393779f283d",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "47805aabaebf7fbf63fe74762b5dd5ba94567051",
+      "path": ".plans/issue-299/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the smallest, safest foundation with non-blocking doctor warnings, verified plist-name reads, and focused scope once its file map, Codex 1 font/geometry templates, window-ID close guard, Basic-preservation rule, and onboard/CLI tests are tightened.",
+  "requiredChanges": [
+    "Add `templates/terminal-profiles/` explicitly to `Exact file list to be created` (since `isFileMapPath` drops space-containing filenames) and remove backticks from incidental paths outside `Reuse and Scope` (such as `templates/` and `scripts/bootstrap.sh`) so `extractApprovedPaths` approves only the intended files.",
+    "Derive all seven bundled `.terminal` templates from the sanitized `Codex 1` settings (`SFMono-Regular` 18pt, `columnCount` 80, `rowCount` 70, `useOptionAsMetaKey: true`, `shellExitAction: 1`, `warnOnShellCloseAction: 0`, stripped of `CommandString` and `RunCommandAsShell`) with seven clearly distinct background colors and high-contrast text, and assert font name, font size (18pt), rows (70), columns (80), and distinct backgrounds in the bundled-template test.",
+    "Snapshot pre-existing Terminal.app window IDs (and verify `Default Window Settings` / `Startup Window Settings` stay unchanged) before importing a `.terminal` file, and close only newly opened windows not in the pre-import ID list whose tabs match the imported profile name so unrelated or concurrently opened user windows are never closed.",
+    "Do not overwrite an explicit saved `terminalProfile: \"Basic\"` on seats where `Basic` was never the generated default (`claude`, `codex`, `cursor`, `antigravity`); restrict any automatic `Basic` migration strictly to `grok`, `muse`, and `opencode` (or preserve all saved values verbatim and document opting into the new defaults).",
+    "Extend `test/cli.test.ts` (and `test/onboard.test.ts`) to cover both `coord onboard` and `coord install` with and without `--no-terminal-profiles` against a fake host, verifying that a denied/failed Terminal import warns without preventing `onboard` from exiting 0 and recording the owner workspace locator, and require the owner-approved real-macOS verification check before accepting implementation."
+  ],
+  "responseSha256": "fee537122ab02cae88156381e586c51a2649206e06a1bb11edc75b9684ad3094",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "dfe8e6741a6a555bf9b4aa21afca0f0fa1df897c",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "fddcf790155e8de7fcbdc6e1fd9da1c5bd93de80",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "a75beeedd313ead9b7f6a69c69ada82035aa812e",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "b0e16a5772aca7571fa63579b03374bea4f15f33",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "c2728da793b91c4531bdfce1e591b69e37f799eb",
+      "path": ".plans/issue-299/review.md"
+    }
+  ]
+}

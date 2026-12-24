@@ -1,0 +1,77 @@
+{
+  "actionId": "45572239-97ef-46bf-98b8-d8301ca55af1",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "87fc4637d242dea531ecec8e35c0f75dd12d718948e9db2156b2934c64981d02",
+  "issue": 299,
+  "issueSessionId": "issue-299:27f2a49243a6b146f15e443aeaf4048fa3579790",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "fa02f717f58fb073e115b0532f20c0dc76e38d43",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "b3e580cdc62c6ccf7e2ea211be73fad08b1c31bd",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "42f77f7ac2deb418a6c0697cab9969b2776ce3c7",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "b13c1421429c7fde60da50836e48d393779f283d",
+      "path": ".plans/issue-299/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "47805aabaebf7fbf63fe74762b5dd5ba94567051",
+      "path": ".plans/issue-299/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The claude plan, which is my own, covers the configured agents with distinct profiles through one supported import path and keeps Terminal failures from blocking onboarding, and the reviews' valid objections can be fixed without changing its design or widening its scope.",
+  "requiredChanges": [
+    "Base every bundled profile on the existing Codex 1 appearance: SFMono-Regular 18pt, 80 columns by 70 rows, with identical font and size data in each file. Replace the Menlo wording. Only the name and colors may differ, and every profile needs a clearly different background with readable text.",
+    "Extend the bundled-template test to assert the shared font, point size, columns and rows, and that all backgrounds are distinct, in addition to the name and allowed-key checks.",
+    "List `templates/terminal-profiles/` in the creation section and name the individual files in plain text. Remove backticks from paths that are only discussed, including templates/ and scripts/bootstrap.sh, then check the result of extractApprovedPaths against the intended file map.",
+    "Limit the saved-Basic migration to agents whose generated default was Basic: grok, muse and opencode. Preserve every other saved terminalProfile, including an explicit Basic on claude, codex, cursor or antigravity, and test both cases.",
+    "Create a missing custom name from config.json instead of only warning: use the seat's bundled template with only the profile name changed, written safely to a temporary file and imported the same way. Treat the name as data. Keep stock Terminal profiles as already available.",
+    "Record existing Terminal window ids before each import. Close a window only if it is new, uses the imported profile in all tabs, and is the only such candidate. If there is any doubt, leave windows open and warn. Test that a second matching window survives.",
+    "Specify a bounded wait between verification polls that does not busy-spin, and handle Terminal not running before the import, including its own startup window. Without a desktop session, warn once with the manual step and let the install succeed.",
+    "Test that both coord install and coord onboard provision by default through a fake host and skip it with --no-terminal-profiles. Test that a failed import during onboarding still exits 0, shows the doctor warning and records the owner workspace.",
+    "Before the implementation is accepted, require an owner-approved check on a real Mac: import, persistence after relaunch, window cleanup, unchanged default and startup profiles, and matching size in two attached tmux windows. If it was not run, the evidence must say so."
+  ],
+  "responseSha256": "26a89d9801430c1a4d1bbca95be15f114070432c85eb46d156799dbd3b45244e",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "dfe8e6741a6a555bf9b4aa21afca0f0fa1df897c",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "fddcf790155e8de7fcbdc6e1fd9da1c5bd93de80",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "a75beeedd313ead9b7f6a69c69ada82035aa812e",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "b0e16a5772aca7571fa63579b03374bea4f15f33",
+      "path": ".plans/issue-299/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "c2728da793b91c4531bdfce1e591b69e37f799eb",
+      "path": ".plans/issue-299/review.md"
+    }
+  ]
+}
