@@ -50,6 +50,7 @@ const fakeLoop = (paths: ReturnType<typeof issueRuntimePaths>): CliRunLoop => ({
 });
 
 const runner = async (argv: readonly string[]) => {
+  if (argv[3] === "coord-cursor-check") return { exitCode: 0, stdout: "2026.12.10-fixture\n0\n/fixture/agent", stderr: "" };
   if (argv[0] === "gh" && argv[1] === "api") {
     return { exitCode: 0, stdout: JSON.stringify({ default_branch: "main" }), stderr: "" };
   }

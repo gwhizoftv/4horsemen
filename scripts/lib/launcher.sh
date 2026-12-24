@@ -18,8 +18,19 @@
 # Bind the vendor before product nvm setup, but keep the product PATH for the
 # harness's children. Maintenance alone prepends coord_agent_node afterward.
 launcher_environment() {
-  local owner_path="$PATH" entry selector="${3:-}" search bin first_line
+  local owner_path="$PATH" entry selector="${3:-}" search bin first_line selected
   coord_agent_node=""
+  coord_agent_selected=""
+  # The owner may pin Cursor's executable per clone: `agent` and `cursor-agent`
+  # can both be links to another vendor's host. A set key never falls back.
+  if [[ "$1" == cursor ]] && selected="$(git config --local --get coord.cursorExecutable 2>/dev/null)"; then
+    if [[ "$selected" != /* || ! -f "$selected" || ! -x "$selected" ]]; then
+      echo "ERROR: coord.cursorExecutable must be an absolute path to an executable file: '$selected'" >&2
+      launcher_cursor_remedy
+      return 1
+    fi
+    coord_agent_selected=1
+  fi
   entry="$(git config --local --get coord.cliEntry 2>/dev/null || true)"
   if [[ -n "$entry" ]]; then
     selector="$(dirname "$entry")/../scripts/lib/node-runtime.sh"
@@ -43,7 +54,11 @@ launcher_environment() {
     search="$search:$HOME/.opencode/bin"
     export OPENCODE_DISABLE_AUTOUPDATE=1
   fi
-  bin="$(PATH="$search" type -P "$2" || true)"
+  if [[ -n "$coord_agent_selected" ]]; then
+    bin="$selected"
+  else
+    bin="$(PATH="$search" type -P "$2" || true)"
+  fi
 
   if [[ -f .nvmrc ]]; then
     export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
@@ -69,9 +84,11 @@ launcher_environment() {
   fi
   if [[ -z "$bin" ]]; then
     echo "ERROR: $2 was not found beside coordination's Node or on PATH (including the product pin)." >&2
+    if [[ "$1" == cursor ]]; then launcher_cursor_remedy; fi
     return 1
   fi
   case "$bin" in /*) ;; *) bin="$PWD/$bin" ;; esac
+  coord_agent_bin="$bin"
   coord_agent_cmd=("$bin")
   if [[ -n "$coord_agent_node" && -r "$bin" ]]; then
     # Bound reads of native binaries, but do not truncate interpreter arguments.
@@ -105,6 +122,60 @@ launcher_environment() {
       coord_agent_cmd=(/usr/bin/env -S "\"$quoted_node\"$node_options" "$bin")
     fi
   fi
+}
+
+# launcher_cursor_remedy
+# How the owner selects a Cursor CLI for the current clone, then retries.
+launcher_cursor_remedy() {
+  {
+    echo "Select a compatible Cursor CLI for this clone (global links stay unchanged):"
+    printf '  git -C %q config --local coord.cursorExecutable "/absolute/path/to/cursor-agent"\n' "$PWD"
+    echo "Installed builds are usually ~/.local/share/cursor-agent/versions/<version>/cursor-agent."
+    echo "Check that its --version prints a Cursor build such as 2026.12.10-bbb5732, then retry."
+    printf 'To return to PATH discovery: git -C %q config --local --unset coord.cursorExecutable\n' "$PWD"
+  } >&2
+}
+
+# launcher_verify_cursor
+# Confirm that the command launcher_environment resolved is a Cursor CLI that
+# offers the options the launcher passes. The version identifies the vendor:
+# Grok's unified host also advertises --add-dir. Details go to stderr as they
+# are learned, so they survive a caller's timeout. Sets coord_agent_version.
+launcher_verify_cursor() {
+  local output line="" option pattern target=""
+  local build='^[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[^[:space:]]+$'
+  coord_agent_version=""
+  if [[ -L "$coord_agent_bin" ]]; then target=" -> $(readlink "$coord_agent_bin")"; fi
+  echo "Cursor executable: $coord_agent_bin$target" >&2
+  if ! output="$("${coord_agent_cmd[@]}" --version </dev/null)"; then
+    echo "ERROR: Cursor's --version failed, so its version is unknown." >&2
+    launcher_cursor_remedy
+    return 1
+  fi
+  while read -r line; do
+    if [[ -n "$line" ]]; then break; fi
+  done <<< "$output"
+  echo "Cursor version: ${line:-unknown (empty output)}" >&2
+  if [[ ! "$line" =~ $build ]]; then
+    echo "ERROR: this executable is not a Cursor CLI (expected a date and build version)." >&2
+    launcher_cursor_remedy
+    return 1
+  fi
+  if ! output="$("${coord_agent_cmd[@]}" --help </dev/null)"; then
+    echo "ERROR: Cursor's --help failed, so its options cannot be checked." >&2
+    launcher_cursor_remedy
+    return 1
+  fi
+  for option in --sandbox --add-dir; do
+    # Only a line that declares the option counts, not a mention in prose.
+    pattern=$'(^|\n)[[:space:]]*(-[[:alnum:]],[[:space:]]*)?'"$option"'([[:space:]=,<[]|$)'
+    if [[ ! "$output" =~ $pattern ]]; then
+      echo "ERROR: this Cursor CLI does not offer $option, which coordination needs." >&2
+      launcher_cursor_remedy
+      return 1
+    fi
+  done
+  coord_agent_version="$line"
 }
 
 launcher_executable() {
@@ -187,6 +258,12 @@ launcher_command() {
       # unsandboxed agent can already write anywhere, so the narrow grant would
       # be decoration. `agent --sandbox` documents the exact choices
       # enabled|disabled, so state it rather than relying on the vendor default.
+      #
+      # With an active host switch (~/.cursor/grok-switch.json) and a terminal,
+      # even a verified Cursor binary re-launches itself as Grok. This variable
+      # is Cursor's own already-handed-off guard; --version probes never show
+      # the switch because they have no terminal. Verified on 2026.12.10.
+      printf 'export CURSOR_AGENT_HOST_HANDOFF=1\n'
       printf 'if (( ${#coord_grant[@]} > 0 )); then\n  exec "${coord_agent_cmd[@]}" --sandbox enabled "${coord_grant[@]}"\nelse\n  exec "${coord_agent_cmd[@]}"\nfi\n'
       ;;
     *)
@@ -430,10 +507,22 @@ COORD_GIT_WRAPPER
 # COORD_ISSUE, which coordination exports on the tmux session before the harness
 # starts.
 write_launcher() {
-  local path="$1" agent="$2" label="$3" shared="$4" command executable
+  local path="$1" agent="$2" label="$3" shared="$4" command executable setup
 
   command="$(launcher_command "$agent")" || return 1
   executable="$(launcher_executable "$agent")" || return 1
+  setup="$(declare -f launcher_environment)"
+  if [[ "$agent" == cursor ]]; then
+    # `coord start` looks for this marker to refuse older generated launchers.
+    setup="# coord-cursor-launcher: verified
+$setup
+$(declare -f launcher_cursor_remedy launcher_verify_cursor)
+launcher_environment \"$agent\" \"$executable\"
+launcher_verify_cursor"
+  else
+    setup="$setup
+launcher_environment \"$agent\" \"$executable\""
+  fi
 
   # cd by script location, not by a baked-in absolute path: a clone that moves
   # keeps working, and the file stays free of machine-specific state.
@@ -449,8 +538,7 @@ write_launcher() {
 set -euo pipefail
 cd "\$(dirname "\${BASH_SOURCE[0]}")"
 
-$(declare -f launcher_environment)
-launcher_environment "$agent" "$executable"
+$setup
 
 # Use the selected pnpm directly; enabling Corepack can replace native pnpm
 # with an incompatible shim. Starting an agent must not change the toolchain.

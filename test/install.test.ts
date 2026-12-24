@@ -1,5 +1,5 @@
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1114,7 +1114,10 @@ describe("completion mailbox wiring", () => {
     // Keep runtime selection beside the fake vendors, never the host installs.
     symlinkSync(process.execPath, join(bin, "node"));
     for (const command of ["claude", "codex", "agent", "agy"]) {
-      writeFileSync(join(bin, command), '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$CAPTURE"\n', { mode: 0o755 });
+      // The Cursor launcher verifies its CLI before the interactive launch.
+      const probes = command === "agent" ? 'case "$1" in --version) echo 2026.12.10-fixture; exit ;; ' +
+        '--help) printf "  --sandbox <mode>\\n  --add-dir <path>\\n"; exit ;; esac\n' : "";
+      writeFileSync(join(bin, command), `#!/bin/sh\n${probes}printf '%s\\n' "$@" > "$CAPTURE"\n`, { mode: 0o755 });
     }
 
     const expected = {
@@ -1176,6 +1179,64 @@ describe("completion mailbox wiring", () => {
       });
       expect(readFileSync(manual, "utf8").trimEnd().split("\n")).toEqual(expected[agent as "claude" | "codex"]);
     }
+  });
+
+  it("launches only a verified Cursor when both of its command names run Grok", () => {
+    const fixture = product("plain");
+    const completesRoot = join(fixture.workspaceRoot, "completion mailbox");
+    const home = join(fixture.workspaceRoot, "home");
+    const clone = installOnce(fixture, { agents: ["cursor"], completesRoot, home }).clones[0] as string;
+    const grants = [
+      join(completesRoot, "issue-17", "cursor"),
+      join(fixture.coordRoot, "issue-17", "agents", "cursor", "responses"),
+      join(fixture.coordRoot, "issue-17", "inputs"),
+      join(fixture.coordRoot, "issue-17", "worktrees")
+    ];
+    for (const directory of grants) mkdirSync(directory, { recursive: true });
+    const bin = join(fixture.workspaceRoot, "stub-bin"), builds = join(fixture.workspaceRoot, "cursor builds");
+    for (const directory of [bin, builds]) mkdirSync(directory);
+    symlinkSync(process.execPath, join(bin, "node"));
+    const grok = join(fixture.workspaceRoot, "agent-host"), cursor = join(builds, "cursor-agent");
+    const probes = (version: string) => `#!/bin/sh\ncase "$1" in --version) echo "${version}"; exit ;; ` +
+      '--help) printf "  --sandbox <mode>\\n  --add-dir <path>\\n"; exit ;; esac\n';
+    writeFileSync(grok, `${probes("grok 2.0.25 (fixture) [unified]")}echo "$@" > "$CAPTURE.grok"\n`, { mode: 0o755 });
+    // Like the real build under an active host switch: only the guard keeps it
+    // from handing an interactive launch to whatever `cursor-agent` links to.
+    writeFileSync(cursor, `${probes("2026.12.10-bbb5732")}[ "$CURSOR_AGENT_HOST_HANDOFF" = 1 ] || exec cursor-agent "$@"\n` +
+      ': > "$CAPTURE"\nfor arg in "$@"; do printf \'%s\\n\' "$arg" >> "$CAPTURE"; done\n', { mode: 0o755 });
+    for (const name of ["agent", "cursor-agent"]) symlinkSync(grok, join(bin, name));
+
+    const capture = join(fixture.workspaceRoot, "cursor.args");
+    const launch = (issue = "17") => {
+      rmSync(capture, { force: true });
+      return spawnSync("/bin/bash", [join(clone, "start-cursor.sh")], { cwd: clone, encoding: "utf8",
+        env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: join(bin, "node"), COORD_ISSUE: issue,
+          CAPTURE: capture, CURSOR_AGENT_HOST_HANDOFF: undefined } });
+    };
+    const refused = launch();
+    expect(refused.status).not.toBe(0);
+    for (const text of [`${join(bin, "agent")} -> ${grok}`, "grok 2.0.25", "config --local coord.cursorExecutable"]) {
+      expect(refused.stderr).toContain(text);
+    }
+
+    git(clone, "config", "--local", "coord.cursorExecutable", cursor);
+    const launched = launch();
+    expect(launched.status, launched.stderr).toBe(0);
+    expect(readFileSync(capture, "utf8").trimEnd().split("\n"))
+      .toEqual(["--sandbox", "enabled", ...grants.flatMap((grant) => ["--add-dir", grant])]);
+    // Manual mode: no grants, and still Cursor rather than a handoff.
+    expect(launch("").status).toBe(0);
+    expect(readFileSync(capture, "utf8")).toBe("");
+
+    for (const invalid of ["", "cursor-agent", builds, join(builds, "missing")]) {
+      git(clone, "config", "--local", "coord.cursorExecutable", invalid);
+      const result = launch();
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(`coord.cursorExecutable must be an absolute path to an executable file: '${invalid}'`);
+      expect(existsSync(capture)).toBe(false);
+    }
+    expect(existsSync(`${capture}.grok`)).toBe(false);
+    for (const name of ["agent", "cursor-agent"]) expect(readlinkSync(join(bin, name))).toBe(grok);
   });
 
   /**

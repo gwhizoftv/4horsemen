@@ -347,7 +347,8 @@ COORD_ISSUE=42 coord run --coord-runtime /absolute/owner/runtime
 `start` derives the repository from `config.origin`, runs an argv-safe `gh issue
 view N --repo owner/repo`, validates the response, and canonicalizes the title
 and body. Missing or unreadable issues fail before runtime, mirror, or tmux
-effects with create/auth remediation. It then preflights the exact origin
+effects with create/auth remediation. When the roster includes Cursor, its
+executable is verified before any of this (see below). Start then preflights the exact origin
 baseline, the running coordinator checkout's real `HEAD` as its trusted source
 commit, digest inputs, and confined non-symlink executable launchers. After
 preparing the selected roster's issue branches, a fresh start (including the
@@ -355,6 +356,7 @@ first `coord N`) updates each known agent in roster order: `codex update`,
 `claude update`, `agent update` for Cursor, and `agy update` for Antigravity.
 Each attempt has a three-minute timeout, with up to one second for process-group
 termination; failures warn and continue with the available installation.
+Cursor's executable must also pass the verification below.
 Maintenance and generated launchers resolve the vendor executable before applying
 the clone's Node pin. They use the Node >=26 selector beside the clone's recorded
 `coord.cliEntry` (including `COORD_NODE`), preferring that Node's bin directory
@@ -375,6 +377,37 @@ with a null version; a generated launcher reports the error and exits. Without
 launchers warn and fall back to PATH discovery.
 Custom agent IDs without a known updater warn and skip it.
 
+**Cursor's executable.** `agent` and `cursor-agent` can both be links to another
+vendor's CLI, such as Grok's unified host. A fresh start therefore verifies the
+command Cursor's clone resolves: `--version` must print a Cursor build
+(`2026.12.10-bbb5732`) and `--help` must list `--sandbox` and `--add-dir`. It
+checks before GitHub lookup, branch preparation or any update, again right before
+Cursor's own update, and once more after all updates. Any failure, including a
+missing command or a timeout, stops the start and prints the path, link target,
+version when known and corrective steps. The generated launcher repeats the check
+on every launch, including manual mode and pane repair.
+
+To select a build for one clone without changing global links, then return to
+discovery:
+
+```sh
+git -C "/path/to/app-cursor" config --local coord.cursorExecutable "/absolute/path/to/cursor-agent"
+git -C "/path/to/app-cursor" config --local --unset coord.cursorExecutable
+```
+
+Cursor's installer keeps builds under
+`~/.local/share/cursor-agent/versions/<version>/cursor-agent`. An invalid
+selection is refused, never replaced by discovery. The owner maintains a selected
+build, so start does not update it. Fresh start also refuses a `start-cursor.sh`
+generated before this check existed; run `coord install` to refresh it.
+
+The launcher sets `CURSOR_AGENT_HOST_HANDOFF=1`. Without it, a Cursor build with
+an active host switch re-launches itself as Grok when it has a terminal, although
+its version check passes. The variable is internal to Cursor and was checked on
+2026.12.10 only, up to the login screen. After selecting or upgrading a build,
+run a disposable consensus issue and confirm that Cursor stays in its pane, joins,
+writes its completion marker and submits a ballot with sandboxing enabled.
+
 Existing generated launchers must be refreshed with `coord install` (or
 onboarding) after upgrading coordination. A pull alone does not refresh an
 existing launcher: the post-merge hook regenerates only missing launchers.
@@ -382,7 +415,7 @@ existing launcher: the post-merge hook regenerates only missing launchers.
 After all updates finish, start probes `--version` (five-second timeout plus the
 same cleanup allowance), prints a line per agent, and freezes the results in
 the `agentVersions` map in runtime `start.json`; failed or empty version probes
-warn and record null, displayed as `unknown`. Older runs may omit the map.
+warn and record null, displayed as `unknown` (for Cursor they stop the start). Older runs may omit the map.
 Attach, resume, numeric continuation, pane recovery, and manual mode do not
 update or replace this snapshot. It records the observed versions; it does not
 prevent an owner or an independent vendor updater from changing installations.
