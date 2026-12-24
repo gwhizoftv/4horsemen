@@ -1,0 +1,24 @@
+{
+  "protocolVersion": 1,
+  "issue": 299,
+  "issueSessionId": "issue-299:27f2a49243a6b146f15e443aeaf4048fa3579790",
+  "agent": "grok",
+  "inputSetHash": "5236987bc403d2e7ee3ab51a63806b90bf9f0d62bddcd8085fef6caab8c1a3ce",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "44bf69a55b85d182faf400420c135bce5e7e0923",
+  "scopeHash": "35d48272157442e401d1ac4ea3511e45e18212f799efa8ff608d6c9cf2ae1f6f",
+  "approvedPaths": [
+    "docs/coord-driver.md",
+    "docs/repo-map.md",
+    "docs/setup-workspace.md",
+    "src/cli.ts",
+    "src/doctor.ts",
+    "src/install.ts",
+    "src/setupWorkspace.ts",
+    "src/terminalProfiles.ts",
+    "templates/terminal-profiles/",
+    "test/cli.test.ts",
+    "test/doctor.test.ts",
+    "test/install.test.ts"
+  ]
+}
