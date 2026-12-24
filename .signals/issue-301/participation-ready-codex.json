@@ -1,0 +1,9 @@
+{
+  "protocolVersion": 1,
+  "issue": 301,
+  "issueSessionId": "issue-301:d71c0242cfe26a100e2e26ac2044b162730f0caa",
+  "agent": "codex",
+  "artifact": "participation-ready",
+  "baselineSha": "d71c0242cfe26a100e2e26ac2044b162730f0caa",
+  "automationDigest": "eafef8218b07a769c3b519e474ca2f8473403f3f3f23366602311172c1703946"
+}
