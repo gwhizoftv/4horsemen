@@ -1,0 +1,44 @@
+{
+  "actionId": "dfd647a2-e23e-4f3b-9000-51662bfc42d9",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "2929498d3538a8fcefb9bc65e09c9c86dbfe86706fc721792947929d7be00ade",
+  "issue": 301,
+  "issueSessionId": "issue-301:d71c0242cfe26a100e2e26ac2044b162730f0caa",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "eb2fbc6c79e598576ddb0265f38e760c266d1881",
+      "path": ".plans/issue-301/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2e3ba6fd53da7c88091f72c28c70858970eb5ac9",
+      "path": ".plans/issue-301/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Codex plan already protects frozen workspace identity, exact mailbox paths, terminal input and once-only recovery, and Claude’s measured guard, trust and credential findings give concrete corrections for its launch gaps.",
+  "requiredChanges": [
+    "Use Claude’s measured Grok 2.0.25 results M1–M4 as the initial sandbox evidence so a missing signed-in account does not block offline implementation. Specify the tested project profile extending workspace, only the two exact own directories in read_write and no --add-dir. Keep the signed-in consensus test separate and open until the actual push, ballot, own receipts, peer denial, ready and recovery are demonstrated. Record the precise blocker if still signed out.",
+    "Keep one generated launcher and one source of truth for the grants. Retain Codex’s resolved frozen issue paths and safe preflight but have the launcher create or validate the managed profile at exec, avoiding a second coordinator writer and required digest handoff. Resolve a direct automated relaunch from saved state when unambiguous and reject ambiguous bindings. Test nested same-numbered issues, a moved completion root, each protected tree in writable temp space, and an owner-edited profile. Never reconstruct authority from current clone settings alone.",
+    "Specify how a new clone obtains owner-authorized trust before the sandbox starts. M5 found that saving trust inside the sandbox fails and --trust is absent from help. Support automatic onboarding under permitted policy, never auto-answer prompts or override stricter owner sandbox or permission settings, and give a prelaunch remedy on conflict. Test a clean clone and a stricter existing configuration.",
+    "Install the measured Grok Bash PreToolUse guard for both IDs. Add src/agentHookSync.ts, src/shellGuard.ts, test/agentHookSync.test.ts and test/shellGuard.test.ts to the file map and use the existing command renderer, normalization and denial logic. Preserve owner hooks, clean up only managed legacy entries and test M7 denial despite M8 recording failure. Keep the shim and Git hooks but remove the requirement that the shim itself must refuse when Grok resolves system Git as in M9. Report guard, shim and unavailable lifecycle coverage separately.",
+    "Add src/githubAuth.ts and test/githubAuth.test.ts to the map and provide a Grok-specific selected-account HTTPS credential path when gh storage is inaccessible in the sandbox (M6). Verify that the exact fallback token authenticates as the selected account before returning it. An environment account label alone is insufficient. Fail closed on mismatch or unverifiable identity without exposing secrets. Stub successful fallback, a changed token with a matching label, verification failure and unaffected ordinary helpers.",
+    "Ground both dispatch aliases in M10–M13, including the truncated agent-host foreground on a saved Cursor issue, wrapped box, [stop] row, and modal screens. Preserve styling long enough to distinguish suggested replies from owner drafts. Verify typing over a real suggestion before accepting it as empty and defer on ambiguous screens. Add fixtures for suggestions and similar drafts alongside the planned split-send and reminder checks."
+  ],
+  "responseSha256": "b20c53f5bdc96dbfaea130b2c7d65f536412707cb2d916ac7e38e66c992ce3b0",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "4570cc0bab162cee2b420dbcd41f91dbd52a2f19",
+      "path": ".plans/issue-301/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "0bbdbd593ae4c20ba8d6775238319f6798ab2733",
+      "path": ".plans/issue-301/review.md"
+    }
+  ]
+}

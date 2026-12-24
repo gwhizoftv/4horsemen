@@ -1,0 +1,46 @@
+{
+  "actionId": "073d7f9b-277e-4422-8be7-2491e1c16911",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "2929498d3538a8fcefb9bc65e09c9c86dbfe86706fc721792947929d7be00ade",
+  "issue": 301,
+  "issueSessionId": "issue-301:d71c0242cfe26a100e2e26ac2044b162730f0caa",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "eb2fbc6c79e598576ddb0265f38e760c266d1881",
+      "path": ".plans/issue-301/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2e3ba6fd53da7c88091f72c28c70858970eb5ac9",
+      "path": ".plans/issue-301/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Codex plan already covers saved issue paths, implicit-write rejection, split submission, reminder safety and watchdog resends, which my plan misses, while its own gaps in the native guard, push credentials and trust have narrow fixes measured on the real CLI.",
+  "requiredChanges": [
+    "Native guard: install only the PreToolUse shell guard for both IDs in the clone's Grok project hooks (matcher Bash, tool_input.command, Claude-shaped denial). Measured on Grok 2.0.25: the shell resolved /usr/bin/git ahead of the shim, and this hook denied git status. Reuse the existing guard renderer, remove only coordination's old Cursor entries, keep owner entries, and add src/agentHookSync.ts, src/shellGuard.ts, test/agentHookSync.test.ts and test/shellGuard.test.ts to the file list. Do not install lifecycle hooks: hooks run inside the sandbox and cannot write the owner runtime. Do not block launch solely because the shim fails to resolve; report it as unverified.",
+    "Sandboxed push: add src/githubAuth.ts and test/githubAuth.test.ts. gh auth token fails inside Grok's sandbox because the Keychain is unavailable, so the credential helper would answer quit=1. For Grok only, let the helper fall back to the launcher's GH_TOKEN when that exact token has been verified as the selected login. Refuse a mismatched or unverifiable token. Test storage failure with a verified token, a wrong login under a matching label, and failed verification. Leave other agents unchanged.",
+    "First-run trust: define how trust is granted before the sandbox applies. Measured: answering the trust dialog under the sandbox makes Grok quit, because its trust file is read-only. Launching with --trust saves trust first. State that the owner authorizes this by onboarding Grok, limit it to the clone, document that it enables the clone's project hooks and MCP servers, and stop with remediation if trust cannot be established. --trust is absent from help output, so do not probe for it there.",
+    "Permission mode: name the launch behavior for unattended work. Never pass always-approve or bypassPermissions. Keep a stricter owner or managed choice and report that it may prevent automatic participation. If a permission screen appears, type nothing and report the wait. Leave acceptance open if the signed-in run cannot complete Git work in the chosen mode.",
+    "Terminal fixtures: include the measured 2.0.25 states. The foreground name is a truncated agent-host-2.0. The idle composer is a bordered box that wraps long prompts. A running turn shows a [stop] row while the composer stays visible. Permission, trust and sign-in screens replace the composer. After a turn, a suggested reply can appear in the composer in italic RGB 88,88,88; treat that as empty, or every later action would be deferred as an owner draft.",
+    "Sandbox profile: record the measured results in the plan. --sandbox enabled with --add-dir exits at startup, and adding a read-only input directory with --add-dir also exits under a custom profile. A project profile extending workspace with only the own drop and responses allowed own writes and denied the peer drop, runtime root and inputs. Keep the signed-in run as the acceptance evidence, since these results used a stub model.",
+    "Simplify the profile handoff: keep the coordinator-supplied frozen issue paths, but drop the content digest passed to the launcher and the second byte comparison unless a concrete failure needs them. Grok already refuses to start on an undefined profile. Keep the symlink, tracked-file, collision and implicit-write checks. State what an owner sees when running the generated launcher directly with COORD_ISSUE set, including the command to use instead.",
+    "File scope: keep incidental paths such as generated Grok settings, hook files and runtime files out of inline code outside Reuse and Scope, because the approved-path extractor would treat them as permitted edits. Confirm that the extracted set equals the intended file list after adding the new files."
+  ],
+  "responseSha256": "31955ac9f1c647ac85f35d29b063fd43f022238714b7e14a0e0048e7bdd685a3",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "4570cc0bab162cee2b420dbcd41f91dbd52a2f19",
+      "path": ".plans/issue-301/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "0bbdbd593ae4c20ba8d6775238319f6798ab2733",
+      "path": ".plans/issue-301/review.md"
+    }
+  ]
+}
