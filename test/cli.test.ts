@@ -25,6 +25,7 @@ import {
 import { sha256 } from "../src/hash.js";
 import { TmuxController } from "../src/tmux.js";
 import { DOCTOR_CODES } from "../src/doctor.js";
+import { OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
 import { assertGrokLaunchReady, checkGrokHost } from "../src/grokSandbox.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
 import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
@@ -2524,6 +2525,50 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     "--declare",
     declarePath
   ];
+
+  it.each(["onboard", "install"])("%s provisions Terminal profiles unless opted out or dry-running", async (command) => {
+    const { product, declarePath } = installedWorkspace();
+    const args = command === "install" ? installArgs(product, declarePath) : [
+      "onboard", product.productRoot, "--coord-runtime", product.coordRoot,
+      "--agents", "claude", "--profile", "solo", "--declare", declarePath
+    ];
+    const messages: string[] = [];
+    const terminalProfileHost = {
+      installed: vi.fn(() => new Set<string>()),
+      importProfile: vi.fn(() => ({ status: "installed" as const }))
+    };
+    const run = (...extra: string[]) => runCli([...args, ...extra], {
+      home: null, processRunner: defaultBranchRunner, terminalProfileHost,
+      io: { stdout: (message) => messages.push(message) }
+    });
+    expect(await run("--no-terminal-profiles")).toBe(0);
+    expect(terminalProfileHost.installed).not.toHaveBeenCalled();
+    if (command === "install") {
+      expect(await run("--dry-run")).toBe(0);
+      expect(messages.join("")).toContain('Would install "Claude 1"');
+    }
+    expect(terminalProfileHost.importProfile).not.toHaveBeenCalled();
+    expect(await run()).toBe(0);
+    expect(terminalProfileHost.importProfile).toHaveBeenCalledExactlyOnceWith("Claude 1", expect.any(String));
+  });
+
+  it.each(["onboard", "install"])("%s succeeds when Terminal denies access", async (command) => {
+    const { product, declarePath } = installedWorkspace();
+    const args = command === "install" ? installArgs(product, declarePath) : [
+      "onboard", product.productRoot, "--coord-runtime", product.coordRoot,
+      "--agents", "claude", "--profile", "solo", "--declare", declarePath
+    ];
+    const messages: string[] = [];
+    expect(await runCli(args, {
+      home: null, processRunner: defaultBranchRunner, io: { stdout: (text) => messages.push(text) },
+      terminalProfileHost: { installed: () => new Set(), importProfile: () => ({ status: "skipped", reason: "Automation denied" }) }
+    })).toBe(0);
+    expect(messages.join("")).toMatch(/Warning: .*Automation denied/);
+    if (command === "onboard") {
+      expect(fixtureGit(product.productRoot, "config", "--local", "--get", OWNER_WORKSPACE_CONFIG_KEY))
+        .toBe(join(product.coordRoot, "config.json"));
+    }
+  });
 
   it.each(["onboard", "install"])("%s honors an explicit branch without discovery", async (command) => {
     const { product, declarePath } = installedWorkspace();

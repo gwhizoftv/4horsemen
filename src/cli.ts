@@ -36,6 +36,7 @@ import { assertRequiredArtifact, renderHookScope, resolveHookBinding, resolveWor
 import { inspectOutgoingChanges, inspectStagedChanges } from "./changeClassification.js";
 import { hookVerificationRecorder } from "./verificationLog.js";
 import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, readPreviousConfig, readDeclaration, uninstall } from "./install.js";
+import type { TerminalProfileHost } from "./terminalProfiles.js";
 import { BareMirror } from "./mirror.js";
 import { localConfigGet, worktreeRoot } from "./gitExec.js";
 import { makeAgentClonesBaseReady, makeManualClonesBaseReady, prepareAgentIssueBranches, type CloneBaseReadyResult } from "./prepareAgentBranch.js";
@@ -117,6 +118,7 @@ export type CliRunLoop = {
 
 export type CliDependencies = {
   io?: Partial<CliIo>;
+  terminalProfileHost?: TerminalProfileHost | null;
   terminal?: { input: TerminalInput; output: TerminalOutput };
   processRunner?: ProcessRunner;
   /** Test/embedding override for user-global vendor settings. */
@@ -275,7 +277,8 @@ const parseArgs = (args: readonly string[], booleans: readonly string[] = []): P
  */
 const booleanFlags: Record<string, readonly string[]> = {
   resume: ["reset-nudge-budget", "run"],
-  install: ["write-product", "vendor", "bootstrap-coordination", "dry-run"],
+  install: ["write-product", "vendor", "bootstrap-coordination", "dry-run", "no-terminal-profiles"],
+  onboard: ["no-terminal-profiles"],
   uninstall: ["delete-clones", "wipe-runtime", "delete-coordination", "force", "dry-run"],
   "wipe-issue": ["force", "dry-run", "delete-evidence"],
   "reset-clones": ["force", "dry-run"],
@@ -331,12 +334,12 @@ const help = `Four Horsemen (coord) — owner-side workflow driver
 Usage:
   coord --version | -V | version
   coord onboard <repository> [--coord-runtime <path>] [--completes-root <path>] [--agents <a,b,c>] [--profile <p>] [--declare <file>]
-                [--github-account <login>] [--base-branch <branch>]
+                [--github-account <login>] [--base-branch <branch>] [--no-terminal-profiles]
   coord <issue> [--product <path>] [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose]
   coord manual [--product <path> | --config <path> --coord-runtime <path>]
   coord install --product <path> --coord-runtime <external-path> --agents <a,b,c> [--profile <p>]
                 [--completes-root <path>] [--clone-root <dir>] [--declare <file>] [--github-account <login>] [--base-branch <branch>]
-                [--write-product] [--vendor] [--bootstrap-coordination] [--dry-run]
+                [--write-product] [--vendor] [--bootstrap-coordination] [--dry-run] [--no-terminal-profiles]
   coord uninstall --coord-runtime <path> --product <path> [--delete-clones] [--force]
                   [--wipe-runtime] [--delete-coordination] [--dry-run]
   coord doctor [--coord-runtime <path>] [--product <path>]
@@ -369,6 +372,9 @@ Called by the agent-clone hooks, not by operators:
 
 Happy path: bootstrap once, onboard a repository once, create GitHub issue N, then run
 \`coord N\` from that onboarded repository. Agents author plans on issue-N/<agent>.
+
+On macOS, onboard and install add missing agent profiles to a running Terminal.
+Use --no-terminal-profiles to skip Terminal access during setup.
 
 From an agent clone, \`coord next --issue N\` resolves the runtime via
 coord.workspaceConfig and the caller via consensus.agentId (or --agent / COORD_AGENT).
@@ -1544,7 +1550,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
 
     if (command === "onboard") {
-      allowedFlags(parsed, ["coord-runtime", "completes-root", "clone-root", "agents", "profile", "declare", "github-account", "base-branch"]);
+      allowedFlags(parsed, ["coord-runtime", "completes-root", "clone-root", "agents", "profile", "declare", "github-account", "base-branch",
+        ...(booleanFlags.onboard ?? [])]);
       if (parsed.positionals.length !== 1) throw new Error("onboard requires exactly one repository path.");
       const agents = (parsed.flags.get("agents") ?? DEFAULT_AGENTS.join(","))
         .split(",")
@@ -1569,6 +1576,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         choose, ask: dependencies.ask ?? defaultAsk, print: io.stdout
       } : undefined);
       const result = onboard({
+        terminalProfiles: !flagIsSet(parsed, "no-terminal-profiles"),
+        terminalProfileHost: dependencies.terminalProfileHost,
         githubProfile,
         checkSettings: selection,
         replaceCheckSettings: selection.changed,
@@ -1629,6 +1638,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         installProduct, parsed.flags.get("origin"), effectiveAccount, parsed.flags.get("base-branch")
       );
       install({
+        terminalProfiles: !flagIsSet(parsed, "no-terminal-profiles"),
+        terminalProfileHost: dependencies.terminalProfileHost,
         installRoot: coordinatorSourceRoot,
         productRoot: installProduct,
         githubProfile,
@@ -1679,6 +1690,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         : parsed.flags.has("product") ? resolveWorkspaceFromProduct(resolve(io.cwd, requireFlag(parsed, "product")))
           : resolveWorkspaceFromWorktree(io.cwd);
       const report = doctor({
+        terminalProfileHost: dependencies.terminalProfileHost,
         coordRoot: located?.coordRoot ?? resolve(io.cwd, requireFlag(parsed, "coord-runtime")),
         ...(parsed.flags.has("product") ? { productRoot: resolve(io.cwd, requireFlag(parsed, "product")) } : {}),
         ...(parsed.flags.has("project") ? { project: requireFlag(parsed, "project") }

@@ -10,6 +10,7 @@ import { isGrokSeat, readConfig, type CoordinatorConfig, type StartState } from 
 import { resolveWorkspaceLocation } from "./workspace.js";
 import { inspectAgentLifecycleHooks, trackedHookWarning } from "./agentHookSync.js";
 import { inspectClaudeStatusLine } from "./claudeStatusLine.js";
+import { defaultTerminalProfileHost, missingTerminalProfiles, type TerminalProfileHost } from "./terminalProfiles.js";
 
 /**
  * `coord doctor` — say exactly which part of an install is wrong.
@@ -465,6 +466,7 @@ const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: s
 
 export type DoctorOptions = {
   coordRoot: string;
+  terminalProfileHost?: TerminalProfileHost | null;
   /** Owner home for Claude's user settings layer; tests pass their own. */
   home?: string | null;
   productRoot?: string;
@@ -542,6 +544,12 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
   });
 
   const warnings: string[] = [];
+  const { terminalProfileHost: host = defaultTerminalProfileHost() } = options;
+  const missing = host && missingTerminalProfiles(host, config);
+  if (missing?.length) {
+    warnings.push(`Missing Terminal profiles: ${missing.map((name) => JSON.stringify(name)).join(", ")}. ` +
+      "Open Terminal and rerun coord onboard or coord install. Recently imported profiles may take a moment to appear.");
+  }
   const findings = [
     ...checkInstallRoot(config),
     ...config.agents.flatMap((agent) => checkClone({
