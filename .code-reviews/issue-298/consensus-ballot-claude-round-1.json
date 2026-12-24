@@ -1,0 +1,15 @@
+{
+  "actionId": "2dae7749-334f-4f64-ba84-f74477e9afff",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "e1c00ff4575a83290234f82406f2247259c34c856d42699c27ddf9ad2f42aee9",
+  "issue": 298,
+  "issueSessionId": "issue-298:e0aa0988f34fb8f2273cefa594027a30f93d968a",
+  "protocolVersion": 2,
+  "rationale": "Launcher probes against the revision show every gap from my comparison is closed, all three installed Cursor builds pass the check, and a failed Node pin still stops the launch; signed-in sandbox writes remain unverified and are documented as such.",
+  "requiredChanges": [],
+  "responseSha256": "799c9726cda1a49c3ee853607cc309a90132edd686f6e981b829713a319db9ec",
+  "revisionCommitSha": "00c9ee4ab9ab45dcfd0e849517a7ef97e5055582",
+  "round": 1
+}

@@ -1,0 +1,15 @@
+{
+  "actionId": "72733156-ea67-4ae4-93bd-a82e19f97b25",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "e1c00ff4575a83290234f82406f2247259c34c856d42699c27ddf9ad2f42aee9",
+  "issue": 298,
+  "issueSessionId": "issue-298:e0aa0988f34fb8f2273cefa594027a30f93d968a",
+  "protocolVersion": 2,
+  "rationale": "The revision rejects prose-only flag mentions before startup, accepts inline and multiline declarations, reports selection and version failures, and preserves the verified update order and four scoped grants across the 374 passing focused tests.",
+  "requiredChanges": [],
+  "responseSha256": "82d9f479ed0fd7e2c86b4043be4ab9b76daaa8e9a247885efc84bae3d9e51e51",
+  "revisionCommitSha": "00c9ee4ab9ab45dcfd0e849517a7ef97e5055582",
+  "round": 1
+}
