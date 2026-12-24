@@ -132,6 +132,16 @@ describe("coord doctor", () => {
     expect(renderDoctorReport(result)).toContain("no findings");
   });
 
+  it("warns about missing Terminal profiles without failing", () => {
+    const { fixture } = installed();
+    const inspect = (names: Set<string> | null) => doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home: null,
+      terminalProfileHost: { installed: () => names, importProfile: () => { throw new Error("doctor must not import"); } } });
+    const missing = inspect(new Set(["Basic"]));
+    expect(missing).toMatchObject({ exitCode: 0, findings: [], warnings: [expect.stringContaining('"Claude 1"')] });
+    expect(renderDoctorReport(missing)).toContain("Terminal profiles not found");
+    for (const names of [new Set(["Claude 1"]), null]) expect(inspect(names).warnings).toEqual([]);
+  });
+
   it("reports an outdated Grok launcher and a tracked Git guard with their remedies", () => {
     const { fixture, clone } = installed(undefined, "go", ["grok"]);
     expect(report(fixture).findings).toEqual([]);

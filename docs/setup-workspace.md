@@ -462,7 +462,7 @@ reported by `opencode models openrouter`:
   "model": "openrouter/provider/model:free",
   "nudgePrelude": [],
   "nudgeSubmit": ["Enter"],
-  "terminalProfile": "Basic"
+  "terminalProfile": "OpenCode 1"
 }
 ```
 
@@ -583,6 +583,30 @@ Overrides kept on the simple command are `--coord-runtime`, `--clone-root`,
 `--agents`, and `--profile`. Use advanced install for policy declarations,
 vendoring, tracked product changes, origin/base overrides, or dry runs.
 
+### Terminal profiles
+
+On macOS, `coord onboard` and `coord install` read each agent's `terminalProfile` from
+the workspace config and add the Terminal profiles that are missing. The bundled
+profiles share one font, font size and window size (SF Mono 18pt, 80x70), and each has
+its own background color. Pass `--no-terminal-profiles` to skip this step.
+
+- Terminal must be open. If it is closed, or macOS denies coord permission to control
+  it, installation still succeeds and prints a warning. Open Terminal, allow access
+  under System Settings > Privacy & Security > Automation if needed, and run the
+  command again.
+- Terminal opens a window for each import, and coord closes it again. If coord cannot
+  tell which window that was, it leaves every window open.
+- Existing profiles are never changed, and neither are the default and startup
+  profiles. To get a bundled profile back, delete yours in Terminal and reinstall.
+- To use another profile, set the agent's `terminalProfile` in the workspace config.
+  Reinstalling keeps the name. If no profile has that name, coord creates one that
+  looks like the agent's bundled profile.
+- `Basic` was the generated value for Grok, Muse and OpenCode, so reinstalling moves
+  those three from `Basic` to their own profiles. To keep that look, duplicate Basic in
+  Terminal under another name and configure that name.
+- `coord doctor` warns about missing profiles without changing its exit code.
+  `coord uninstall` leaves profiles in place because other workspaces may use them.
+
 ## Advanced install
 
 ```bash
@@ -596,6 +620,7 @@ coord install \
   # --bootstrap-coordination   # pnpm install + pnpm build in the coordination install first
   # --clone-root <dir>         # default: the product's parent directory
   # --declare <file.json>      # declare verify / checks / critical paths explicitly
+  # --no-terminal-profiles     # macOS: do not add missing Terminal profiles
   # --dry-run
 ```
 
@@ -607,7 +632,7 @@ coord install \
 | 3 | Write `start-<agent>.sh`; add the managed block to each clone's `.git/info/exclude` |
 | 4 | Record `consensus.*`, `coord.installRoot`, `coord.cliEntry`, `coord.workspaceConfig` in each clone |
 | 5 | Install fail-closed shims into each agent clone's `.git/hooks/` |
-| 6 | Emit the selected flat or nested workspace config under `--coord-runtime` |
+| 6 | Emit the selected flat or nested workspace config under `--coord-runtime`; on macOS, add missing [Terminal profiles](#terminal-profiles) |
 | 7 | Print explicit `coord doctor` / `coord manual` / `coord start` / `coord run` next steps — nothing is auto-started |
 
 Not written by default: the product's `githooks/`, `.gitignore`, `package.json`,

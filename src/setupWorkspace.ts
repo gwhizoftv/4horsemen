@@ -84,12 +84,24 @@ export const agentOwnerUiDefaults = (
     case "antigravity":
       return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Gemini 1" };
     case "grok":
+      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Grok 1" };
     case "muse":
+      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Muse 1" };
     case "opencode":
-      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Basic" };
+      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "OpenCode 1" };
     default:
       return { nudgePrelude: [], nudgeSubmit: ["Escape", "Enter"], terminalProfile: "Basic" };
   }
+};
+
+/**
+ * The Terminal profile name an owner already configured. `Basic` was the
+ * generated value for these three agents, so there it means "no choice made".
+ */
+const savedTerminalProfile = (agent: string, saved: CoordinatorConfig | null | undefined): { terminalProfile?: string } => {
+  const terminalProfile = saved?.agents.find((candidate) => candidate.id === agent)?.terminalProfile;
+  if (terminalProfile === undefined || (terminalProfile === "Basic" && ["grok", "muse", "opencode"].includes(agent))) return {};
+  return { terminalProfile };
 };
 
 /** @deprecated Prefer agentOwnerUiDefaults. */
@@ -232,7 +244,8 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
         : (isGrokSeat(agent) && input.saved?.agents.find((saved) => saved.id === agent)?.delivery) || "both",
       harnessProcess: agentHarnessProcess(agent),
       ...(agent === "opencode" || isGrokSeat(agent) ? { model: input.saved?.agents.find((saved) => saved.id === agent)?.model } : {}),
-      ...agentOwnerUiDefaults(agent)
+      ...agentOwnerUiDefaults(agent),
+      ...savedTerminalProfile(agent, input.saved)
     })),
     branch: declared.branch ?? "issue-{issue}/{agent}",
     baseBranch: input.baseBranch,

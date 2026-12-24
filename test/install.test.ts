@@ -10,6 +10,8 @@ import { readConfig } from "../src/state.js";
 import { cloneGitHubWiringProblem } from "../src/setupWorkspace.js";
 import { nestedConfigPath } from "../src/workspace.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
+import { agentOwnerUiDefaults } from "../src/setupWorkspace.js";
+import { darwinTerminalProfileHost, IMPORT_WINDOW_HANDLER, type TerminalProfileHost } from "../src/terminalProfiles.js";
 import {
   declaredChecks,
   ensureBuilt,
@@ -58,6 +60,154 @@ const installOnce = (
     ...overrides
   });
 };
+
+/** An in-memory Terminal that records what each import would have received. */
+const fakeTerminal = (...names: string[]) => {
+  const installed = new Set(names);
+  const imports: { name: string; contents: string }[] = [];
+  const host: TerminalProfileHost = {
+    installed: () => installed,
+    importProfile: (name, file) => {
+      imports.push({ name, contents: readFileSync(file, "utf8") });
+      installed.add(name);
+      return { status: "installed" };
+    }
+  };
+  return { host, imports };
+};
+const profileDirectory = join(repoRoot, "templates/terminal-profiles");
+const profileFile = (name: string): string => readFileSync(join(profileDirectory, `${name}.terminal`), "utf8");
+
+describe("macOS Terminal profiles", () => {
+  it("imports only missing profiles and never fails the install", () => {
+    const fixture = product();
+    const agents = ["claude", "codex", "muse"];
+    const { host, imports } = fakeTerminal("Claude 1");
+    const output: string[] = [];
+    const log = (message: string) => output.push(message);
+
+    const preview = installOnce(fixture, { agents, terminalProfileHost: host, dryRun: true, log });
+    expect(preview.changes).toContain("install Terminal profile Codex 1");
+    installOnce(fixture, { agents, terminalProfileHost: host, terminalProfiles: false });
+    expect(imports).toEqual([]);
+
+    const denied: string[] = [];
+    const stopped = installOnce(fixture, { agents, log, terminalProfileHost: {
+      installed: () => new Set(["Claude 1"]),
+      importProfile: (name) => { denied.push(name); return { status: "skipped", reason: "not allowed" }; }
+    } });
+    expect(denied).toEqual(["Codex 1"]);
+    expect(stopped.changes).toEqual([]);
+    expect(output.join("")).toContain("not installed (not allowed)");
+    installOnce(fixture, { agents, log, terminalProfileHost: { installed: () => null, importProfile: () => { throw new Error("must not import"); } } });
+    expect(output.join("")).toContain("could not be read");
+
+    const installed = installOnce(fixture, { agents, terminalProfileHost: host });
+    expect(imports).toEqual(["Codex 1", "Muse 1"].map((name) => ({ name, contents: profileFile(name) })));
+    expect(installed.changes).toEqual(["install Terminal profile Codex 1", "install Terminal profile Muse 1"]);
+    expect(installOnce(fixture, { agents, terminalProfileHost: host }).changes).toEqual([]);
+    expect(imports).toHaveLength(2);
+  });
+
+  it("keeps configured names on reinstall and creates a missing custom one", () => {
+    const fixture = product();
+    const agents = ["claude", "codex", "antigravity", "muse"];
+    const { configPath } = installOnce(fixture, { agents });
+    const custom = 'Night/Shift "A" & <B>';
+    const config = readConfig(configPath);
+    const choices: Record<string, string> = { claude: "Basic", codex: custom, antigravity: custom, muse: "Basic" };
+    for (const agent of config.agents) agent.terminalProfile = choices[agent.id];
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+
+    const { host, imports } = fakeTerminal("Basic", "Muse 1");
+    installOnce(fixture, { agents, terminalProfileHost: host });
+    expect(readConfig(configPath).agents.map((agent) => agent.terminalProfile)).toEqual(["Basic", custom, custom, "Muse 1"]);
+    expect(imports).toEqual([{
+      name: custom,
+      contents: profileFile("Codex 1").replace("<string>Codex 1<", '<string>Night/Shift "A" &amp; &lt;B&gt;<')
+    }]);
+  });
+
+  it("bundles one profile per default name with the Codex size and a distinct color", () => {
+    const names = ["antigravity", "claude", "codex", "cursor", "grok", "muse", "opencode"]
+      .map((agent) => agentOwnerUiDefaults(agent).terminalProfile);
+    expect(readdirSync(profileDirectory).sort()).toEqual(names.map((name) => `${name}.terminal`).sort());
+    const data = (source: string, key: string): string => {
+      const value = new RegExp(`<key>${key}</key>\\s*<data>([^<]*)</data>`).exec(source)?.[1];
+      return Buffer.from(value ?? "", "base64").toString("utf8");
+    };
+    const rgb = (source: string, key: string): number[] => data(data(source, key), "NSComponents").split(" ").slice(0, 3).map(Number);
+    const luminance = (color: number[]): number => color
+      .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4))
+      .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index]!, 0);
+    const backgrounds: number[][] = [];
+    for (const name of names) {
+      const source = profileFile(name);
+      expect([...source.matchAll(/<key>([^<]*)<\/key>/g)].map((match) => match[1])).toEqual([
+        "BackgroundColor", "Font", "ProfileCurrentVersion", "ShowRepresentedURLPathInTitle", "ShowTerminalInDockIcon",
+        "TextBoldColor", "TextColor", "columnCount", "deleteSendsBackspace", "name", "rowCount", "shellExitAction", "type",
+        "useOptionAsMetaKey", "warnOnShellCloseAction"
+      ]);
+      expect(source).toContain(`<key>name</key>\n\t<string>${name}</string>`);
+      expect(source).toMatch(/<key>columnCount<\/key>\s*<integer>80</);
+      expect(source).toMatch(/<key>rowCount<\/key>\s*<integer>70</);
+      expect(data(source, "Font")).toContain("<string>SFMono-Regular</string>");
+      expect(data(source, "Font")).toMatch(/<key>NSSize<\/key>\s*<real>18</);
+      const background = rgb(source, "BackgroundColor");
+      for (const key of ["TextColor", "TextBoldColor"]) {
+        expect((luminance(rgb(source, key)) + 0.05) / (luminance(background) + 0.05), name).toBeGreaterThanOrEqual(3);
+      }
+      for (const other of backgrounds) expect(Math.hypot(...background.map((value, index) => value - other[index]!)), name).toBeGreaterThan(0.2);
+      backgrounds.push(background);
+    }
+  });
+
+  it("reads profiles without Terminal and passes the name and file as arguments", () => {
+    const root = product("plain").workspaceRoot;
+    const bin = join(root, "terminal-bin");
+    const calls = join(root, "calls");
+    const script = join(root, "script");
+    mkdirSync(bin);
+    const fake = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
+    const { installed, importProfile } = darwinTerminalProfileHost;
+    vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH ?? ""}`);
+
+    fake("defaults", "echo saved");
+    fake("plutil", "cat >/dev/null; printf 'Muse 1\\nNight Shift\\n'");
+    expect(installed()?.has("Night Shift")).toBe(true);
+    fake("plutil", "cat >/dev/null; echo 'No value at that key path or invalid key path: Window Settings'; exit 1");
+    expect(installed()).not.toBeNull();
+    expect(installed()?.has("Muse 1")).toBe(false);
+    fake("plutil", "cat >/dev/null; echo 'Property List error'; exit 1");
+    expect(installed()).toBeNull();
+    fake("defaults", "exit 1");
+    expect(installed()).toBeNull();
+
+    fake("osascript", `cat >'${script}'; printf '%s\\n' "$@" >'${calls}'; echo installed`);
+    fake("pgrep", "exit 1");
+    expect(importProfile("Night Shift", "/x/profile.terminal")).toMatchObject({ status: "skipped", reason: "Terminal is not running" });
+    expect(existsSync(calls)).toBe(false);
+    fake("pgrep", "echo 1");
+    expect(importProfile("Night Shift", "/x/profile.terminal")).toEqual({ status: "installed" });
+    expect(readFileSync(calls, "utf8")).toBe("-\nNight Shift\n/x/profile.terminal\n");
+    expect(readFileSync(script, "utf8")).not.toContain("Night Shift");
+    fake("osascript", "cat >/dev/null; echo surprise");
+    expect(importProfile("Night Shift", "/x/profile.terminal").status).toBe("skipped");
+    fake("osascript", "cat >/dev/null; echo 'Not authorized (-1743)' >&2; exit 1");
+    expect(importProfile("Night Shift", "/x/profile.terminal")).toEqual({ status: "skipped", reason: "Not authorized (-1743)" });
+  });
+
+  it.skipIf(process.platform !== "darwin")("closes a window only when it is certainly the imported one", () => {
+    // Runs the shipped handler on plain data; it never addresses Terminal.
+    const choose = (windows: string): string => execFileSync("osascript", ["-"], {
+      encoding: "utf8", input: `${IMPORT_WINDOW_HANDLER}\nreturn importWindow({${windows}}, {1, 2}, "Muse 1")`
+    }).trim();
+    expect(choose('{1, 1, "Muse 1"}, {3, 1, "Basic"}, {4, 1, "Muse 1"}')).toBe("4");
+    for (const uncertain of ['{3, 1, "Muse 1"}, {4, 1, "Muse 1"}', '{2, 1, "Muse 1"}', '{3, 2, "Muse 1"}', '{3, 1, "muse 1"}']) {
+      expect(choose(uncertain)).toBe("missing value");
+    }
+  });
+});
 
 describe("coord install — two-mode footprint", () => {
   it("uses the selected pnpm in setup helpers without enabling Corepack, and keeps dry-run inert", () => {
@@ -285,7 +435,7 @@ describe("coord install — two-mode footprint", () => {
     expect(profiles).toEqual({
       claude: "Claude 1",
       codex: "Codex 1",
-      grok: "Basic",
+      grok: "Grok 1",
       antigravity: "Gemini 1"
     });
   });
@@ -1549,7 +1699,7 @@ describe("generated agent launchers", () => {
     const clone = result.clones[0] as string;
     const config = readConfig(result.configPath);
     expect(config.agents).toEqual([expect.objectContaining({
-      id: "opencode", delivery: "pull", harnessProcess: "opencode", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Basic"
+      id: "opencode", delivery: "pull", harnessProcess: "opencode", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "OpenCode 1"
     })]);
     const model = "openrouter/vendor/model:free";
     config.agents[0]!.model = model;
@@ -1679,7 +1829,7 @@ describe("generated agent launchers", () => {
       expect(readFileSync(`${capture}.env`, "utf8")).toBe(`1\n${clone}/.coord/bin/git\n${issue}\n`);
     }
     expect(readConfig(result.configPath).agents).toMatchObject([{
-      id: "muse", delivery: "both", harnessProcess: "muse", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Basic"
+      id: "muse", delivery: "both", harnessProcess: "muse", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Muse 1"
     }]);
     expect(DEFAULT_CLONE_IGNORES).toContain(".muse/");
     for (const path of [".gitignore", "templates/product/gitignore.coordination.block"]) {

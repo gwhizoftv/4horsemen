@@ -23,6 +23,7 @@ import {
   writeCursorsState
 } from "../src/state.js";
 import { sha256 } from "../src/hash.js";
+import { OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
 import { TmuxController } from "../src/tmux.js";
 import { DOCTOR_CODES } from "../src/doctor.js";
 import { assertGrokLaunchReady, checkGrokHost } from "../src/grokSandbox.js";
@@ -2536,6 +2537,35 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     })).toBe(0);
     expect(readConfig(join(product.coordRoot, "config.json")).baseBranch).toBe("main");
     expect(fixtureGit(join(product.workspaceRoot, "myserver-claude"), "config", "consensus.sharedBranch")).toBe("main");
+  });
+
+  it.each(["onboard", "install"])("%s adds missing Terminal profiles unless told not to, and survives a refusal", async (command) => {
+    const { product, declarePath } = installedWorkspace();
+    const argv = [...(command === "install" ? installArgs(product, declarePath) : [
+      "onboard", product.productRoot, "--coord-runtime", product.coordRoot,
+      "--agents", "claude", "--profile", "solo", "--declare", declarePath
+    ]), "--base-branch", "main"];
+    const imports: string[] = [];
+    const run = async (...flags: string[]): Promise<string> => {
+      const output: string[] = [];
+      const print = (text: string) => output.push(text);
+      expect(await runCli([...argv, ...flags], { home: null, io: { stdout: print, stderr: print }, terminalProfileHost: {
+        installed: () => new Set(["Basic"]),
+        importProfile: (name) => { imports.push(name); return { status: "skipped", reason: "access denied" }; }
+      } })).toBe(0);
+      return output.join("");
+    };
+    if (command === "install") await run("--dry-run");
+    await run("--no-terminal-profiles");
+    expect(imports).toEqual([]);
+    const refused = await run();
+    expect(imports).toEqual(["Claude 1"]);
+    expect(refused).toContain("not installed (access denied)");
+    if (command === "onboard") {
+      expect(refused).toContain("Terminal profiles not found");
+      expect(realpathSync(fixtureGit(product.productRoot, "config", OWNER_WORKSPACE_CONFIG_KEY)))
+        .toBe(realpathSync(join(product.coordRoot, "config.json")));
+    }
   });
 
   it.each(["onboard", "install"])("%s leaves setup untouched after a failed lookup", async (command) => {

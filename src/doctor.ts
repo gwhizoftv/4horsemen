@@ -10,6 +10,7 @@ import { isGrokSeat, readConfig, type CoordinatorConfig, type StartState } from 
 import { resolveWorkspaceLocation } from "./workspace.js";
 import { inspectAgentLifecycleHooks, trackedHookWarning } from "./agentHookSync.js";
 import { inspectClaudeStatusLine } from "./claudeStatusLine.js";
+import { defaultTerminalProfileHost, missingTerminalProfiles, type TerminalProfileHost } from "./terminalProfiles.js";
 
 /**
  * `coord doctor` — say exactly which part of an install is wrong.
@@ -469,6 +470,8 @@ export type DoctorOptions = {
   home?: string | null;
   productRoot?: string;
   project?: string;
+  /** Test/embedding override for macOS Terminal; null skips it. */
+  terminalProfileHost?: TerminalProfileHost | null;
 };
 
 export const doctor = (options: DoctorOptions): DoctorReport => {
@@ -551,6 +554,15 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
     ...declarations,
     ...postCompleteFindings
   ];
+
+  // A missing look is cosmetic: a finding would stop onboarding from recording the workspace.
+  const terminalHost = options.terminalProfileHost === undefined ? defaultTerminalProfileHost() : options.terminalProfileHost;
+  const missingProfiles = terminalHost === null ? null : missingTerminalProfiles(terminalHost, config);
+  if (missingProfiles?.length) {
+    warnings.push(`Terminal profiles not found: ${missingProfiles.map((name) => JSON.stringify(name)).join(", ")}. ` +
+      "Agent windows use Terminal's default look until they exist. Open Terminal and re-run coord install or coord onboard. " +
+      "Terminal can take a moment to save a profile that was just installed.");
+  }
 
   const exitCode = findings.length === 0 ? 0 : Math.min(...findings.map((item) => item.code));
   return { configPath, findings, warnings, exitCode };
