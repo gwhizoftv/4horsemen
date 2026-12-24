@@ -1,0 +1,19 @@
+{
+  "actionId": "d51e02d8-325e-4a41-b06f-34397a102b6c",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "28c345512e04b5b8c791b7e5a1caa169a8952ad76c199d4ededef2cf24b6fca9",
+  "issue": 301,
+  "issueSessionId": "issue-301:d71c0242cfe26a100e2e26ac2044b162730f0caa",
+  "protocolVersion": 2,
+  "rationale": "All 14 required changes and the review findings on the selected plan are resolved in its design, file map and tests, the extracted scope matches the 38 listed paths, and the signed-in run correctly stays an open acceptance item.",
+  "requiredChanges": [],
+  "responseSha256": "6da2ab8387706de4618e21f3c871a824e74ba1f1de021b1e0456710847448fa8",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "bfda5b8a557834d4a045dca9c677c859ce05570b",
+    "path": ".plans/issue-301/plan.md"
+  },
+  "round": 1
+}

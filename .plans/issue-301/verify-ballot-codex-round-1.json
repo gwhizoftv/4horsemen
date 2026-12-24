@@ -1,0 +1,19 @@
+{
+  "actionId": "7259866e-af12-4e4b-956b-97c4b90e3fa5",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "28c345512e04b5b8c791b7e5a1caa169a8952ad76c199d4ededef2cf24b6fca9",
+  "issue": 301,
+  "issueSessionId": "issue-301:d71c0242cfe26a100e2e26ac2044b162730f0caa",
+  "protocolVersion": 2,
+  "rationale": "The revised design, exact 38-file scope and focused tests address all 14 ballot changes and both reviews, including the native guard, account verification, frozen sandbox grants, trust and safe delivery, while reserving live acceptance for a signed-in run.",
+  "requiredChanges": [],
+  "responseSha256": "77c4918473624b8e457aec924886a5557936c71962605045689dd5adb38275ef",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "bfda5b8a557834d4a045dca9c677c859ce05570b",
+    "path": ".plans/issue-301/plan.md"
+  },
+  "round": 1
+}
