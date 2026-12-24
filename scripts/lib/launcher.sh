@@ -152,8 +152,14 @@ launcher_check_cursor() {
     echo "ERROR: Cursor --help failed." >&2
     return 1
   fi
+  # Follow only the option list at the start of a line. A description such
+  # as "Use with --add-dir" does not declare that option. Allow aliases and
+  # multiple declarations on one line, including --sandbox[=<mode>].
+  local start=$'(^|\n)[[:blank:]]*([Oo]ptions:?[[:blank:]]+)?'
+  local value='(<[^>]+>|\[[^]]+\]|[A-Z][A-Z0-9_-]*)'
+  local option="(--[[:alnum:]-]+|-[[:alnum:]])(([[:blank:]]+|=)?$value)?"
   for flag in --sandbox --add-dir; do
-    token="(^|[[:space:],])$flag([[:space:],=]|$)"
+    token="$start($option[[:blank:],]+)*$flag([[:space:],=<[]|$)"
     if [[ ! "$output" =~ $token ]]; then
       echo "ERROR: Cursor --help is missing the required $flag option." >&2
       return 1
@@ -487,17 +493,20 @@ COORD_GIT_WRAPPER
 # COORD_ISSUE, which coordination exports on the tmux session before the harness
 # starts.
 write_launcher() {
-  local path="$1" agent="$2" label="$3" shared="$4" command executable cursor_check=""
+  local path="$1" agent="$2" label="$3" shared="$4" command executable setup
 
   command="$(launcher_command "$agent")" || return 1
   executable="$(launcher_executable "$agent")" || return 1
+  setup="launcher_environment \"$agent\" \"$executable\""
   if [[ "$agent" == cursor ]]; then
-    cursor_check="# coord-cursor-verified-v1
+    # Cover early resolution failures too. Keep errexit active inside setup
+    # and remove the diagnostic before handing control to the harness.
+    setup="# coord-cursor-verified-v1
 $(declare -f launcher_check_cursor)
-launcher_check_cursor || {
-  echo 'Select Cursor in this clone with git config --local coord.cursorExecutable /absolute/path/to/cursor-agent and retry.' >&2
-  exit 1
-}"
+trap 'echo \"Select Cursor in this clone with git config --local coord.cursorExecutable /absolute/path/to/cursor-agent and retry.\" >&2' EXIT
+$setup
+launcher_check_cursor
+trap - EXIT"
   fi
 
   # cd by script location, not by a baked-in absolute path: a clone that moves
@@ -515,8 +524,7 @@ set -euo pipefail
 cd "\$(dirname "\${BASH_SOURCE[0]}")"
 
 $(declare -f launcher_environment)
-launcher_environment "$agent" "$executable"
-$cursor_check
+$setup
 
 # Use the selected pnpm directly; enabling Corepack can replace native pnpm
 # with an incompatible shim. Starting an agent must not change the toolchain.

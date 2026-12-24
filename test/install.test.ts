@@ -1125,7 +1125,6 @@ case "$1" in
   *) echo "$*" >> "$GROK_LOG" ;;
 esac
 `, { mode: 0o755 });
-    for (const name of ["agent", "cursor-agent"]) symlinkSync(host, join(bin, name));
     writeFileSync(selected, `#!/bin/sh
 case "$1" in
   --version) echo 2026.12.10-bbb5732 ;;
@@ -1161,6 +1160,11 @@ esac
         COORD_ISSUE: "17", CAPTURE: capture, GROK_LOG: grokLog, CURSOR_AGENT_HOST_HANDOFF: undefined };
       if (agent === "cursor") {
         const launch = () => spawnSync("/bin/bash", [launcher], { cwd: clone, env, encoding: "utf8" });
+        const missing = launch();
+        expect(missing.status).toBe(1);
+        expect(missing.stderr).toContain("agent was not found");
+        expect(missing.stderr).toContain("config --local coord.cursorExecutable");
+        for (const name of ["agent", "cursor-agent"]) symlinkSync(host, join(bin, name));
         const collision = launch();
         expect(collision.status).toBe(1);
         expect(collision.stderr).toContain(join(bin, "agent"));
@@ -1171,6 +1175,7 @@ esac
         const invalid = launch();
         expect(invalid.status).toBe(1);
         expect(invalid.stderr).toContain(selected + "-missing");
+        expect(invalid.stderr).toContain("config --local coord.cursorExecutable");
         git(clone, "config", "--local", "coord.cursorExecutable", selected);
       }
       // /bin/bash, not `bash`: macOS ships 3.2, where expanding an empty array

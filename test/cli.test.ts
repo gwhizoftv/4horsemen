@@ -325,7 +325,7 @@ describe("issue agent selection", () => {
 });
 
 describe("fresh-start agent maintenance", () => {
-  it.each(["collision", "missing flag", "failed version", "timeout", "empty selection", "stale launcher",
+  it.each(["collision", "missing flag", "prose only", "failed version", "timeout", "empty selection", "stale launcher",
     "changed before update", "changed by update", "offline", "selected"])("checks Cursor on fresh start (%s)", async (scenario) => {
     const f = setup(), paths = issueRuntimePaths(f.runtime, 1);
     const clone = join(f.root, "clone-cursor"), bin = join(f.root, "vendor bin");
@@ -342,10 +342,13 @@ case "$1" in
   *) echo grok >> "$UPDATES" ;;
 esac
 `, { mode: 0o700 });
+    const help = scenario === "prose only" ? "--sandbox <mode>  This build does not support --add-dir anymore."
+      : scenario === "missing flag" ? "--sandbox=MODE --add-directory PATH"
+      : "Options: --sandbox=MODE --add-dir PATH";
     writeFileSync(cursor, `#!/bin/sh
 case "$1" in
-  --version) printf '\\n  ${cursorVersion} \\nextra line\\n'; if [ "$SCENARIO" = 'failed version' ]; then exit 3; fi ;;
-  --help) echo 'New wording --sandbox=MODE ${scenario === "missing flag" ? "--add-directory" : "--add-dir PATH"}' ;;
+  --version) printf '\\n  ${cursorVersion} \\r\\nextra line\\n'; if [ "$SCENARIO" = 'failed version' ]; then exit 3; fi ;;
+  --help) echo '${help}' ;;
   update)
     echo cursor >> "$UPDATES"
     if [ "$SCENARIO" = offline ]; then echo offline >&2; exit 1; fi
@@ -406,9 +409,9 @@ esac
     expect(error).toContain("config --local coord.cursorExecutable");
     if (scenario === "timeout") expect(error).toContain("Timed out");
     else if (scenario === "empty selection") expect(error).toContain("absolute path");
-    else if (scenario === "missing flag" || scenario === "failed version") {
+    else if (scenario === "missing flag" || scenario === "prose only" || scenario === "failed version") {
       expect(error).toContain(cursorVersion);
-      expect(error).toContain(scenario === "missing flag" ? "--add-dir option" : "--version exited with status 3");
+      expect(error).toContain(scenario === "failed version" ? "--version exited with status 3" : "--add-dir option");
     } else {
       expect(error).toContain(agent);
       expect(error).toContain(grok);
@@ -599,7 +602,7 @@ esac
       writeFileSync(join(dir!, executable), (nodeScript ? "#!/usr/bin/env node\n" : "#!/bin/sh\n") +
         `printf '%s|%s|%s|%s|%s\\n' '${candidate}' "$*" "$(node --version)" "\${VENDOR_INTERPRETER:-native}" "\${MUSE_NO_AUTO_UPDATE:-}" >> "$VENDOR_LOG"\n` +
         (id === "cursor"
-          ? `case "$1" in --version) echo ${cursorVersion} ;; --help) echo 'Options --sandbox MODE and --add-dir DIR' ;; esac\n`
+          ? `case "$1" in --version) echo ${cursorVersion} ;; --help) printf '  --sandbox[=<mode>]  Choose a mode\\n  --add-dir<path>  Extra root\\n' ;; esac\n`
           : 'case "$1" in update|--version) [ "$(node --version)" = v26.1.0 ] || exit 42 ;; esac\n' +
             `if [ "$1" = --version ]; then printf '%s\\n' '${candidate}-version'; fi\n`), {
         mode: id === "claude" && candidate === "home" && nativeClaude === "not-executable" ? 0o600 : 0o700
