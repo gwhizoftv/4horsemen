@@ -32,6 +32,7 @@ import {
   atomicWriteJson,
   acquireExclusiveLock,
   readConfig,
+  agentSeat,
   coordinatorConfigSchema,
   isGrokSeat,
   type CheckCommand,
@@ -84,9 +85,11 @@ export const agentOwnerUiDefaults = (
     case "antigravity":
       return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Gemini 1" };
     case "grok":
+      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Grok 1" };
     case "muse":
+      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Muse 1" };
     case "opencode":
-      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Basic" };
+      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "OpenCode 1" };
     default:
       return { nudgePrelude: [], nudgeSubmit: ["Escape", "Enter"], terminalProfile: "Basic" };
   }
@@ -211,6 +214,26 @@ export type WorkspaceConfigInput = {
  * schema, the same parser, so an installed workspace cannot be one the driver
  * refuses.
  */
+/**
+ * Terminal profile names survive reinstall: an owner's explicit choice is
+ * kept verbatim. Only the old generated `Basic` on grok/muse/opencode seats
+ * migrates to the new distinct default, because `Basic` was never a choice
+ * there — it was the previous default.
+ */
+const BASIC_MIGRATING_SEATS: ReadonlySet<string> = new Set(["grok", "muse", "opencode"]);
+
+const resolveSavedTerminalProfile = (
+  agent: string,
+  saved: CoordinatorConfig["agents"][number] | undefined
+): string => {
+  const defaults = agentOwnerUiDefaults(agent);
+  if (saved?.terminalProfile === undefined) return defaults.terminalProfile;
+  if (saved.terminalProfile === "Basic" && BASIC_MIGRATING_SEATS.has(agentSeat(agent))) {
+    return defaults.terminalProfile;
+  }
+  return saved.terminalProfile;
+};
+
 export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: CoordinatorConfig["coordination"]): CoordinatorConfig => {
   const declared = { ...input.saved, ...input.declared };
   const checks = declared.checks ?? input.proposal.checks ?? [];
@@ -221,19 +244,25 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
   return coordinatorConfigSchema.parse({
     project: input.project,
     origin: input.origin,
-    agents: input.agents.map((agent) => ({
-      id: agent,
-      // Config-relative, so a workspace directory can be moved with its clones.
-      root: relativeFrom(input.workspaceDir, input.seats?.find((seat) => seat.id === agent)?.clone ??
-        agentCloneDirectory(input.cloneRoot, input.project, agent)),
-      launcher: input.seats?.find((seat) => seat.id === agent)?.launcher ?? `start-${agent}.sh`,
-      // Agents also receive a short action path through the driver.
-      delivery: agent === "opencode" ? "pull"
-        : (isGrokSeat(agent) && input.saved?.agents.find((saved) => saved.id === agent)?.delivery) || "both",
-      harnessProcess: agentHarnessProcess(agent),
-      ...(agent === "opencode" || isGrokSeat(agent) ? { model: input.saved?.agents.find((saved) => saved.id === agent)?.model } : {}),
-      ...agentOwnerUiDefaults(agent)
-    })),
+    agents: input.agents.map((agent) => {
+      const savedAgent = input.saved?.agents.find(
+        (saved) => saved.id === agent || (isGrokSeat(agent) && isGrokSeat(saved.id))
+      );
+      return {
+        id: agent,
+        // Config-relative, so a workspace directory can be moved with its clones.
+        root: relativeFrom(input.workspaceDir, input.seats?.find((seat) => seat.id === agent)?.clone ??
+          agentCloneDirectory(input.cloneRoot, input.project, agent)),
+        launcher: input.seats?.find((seat) => seat.id === agent)?.launcher ?? `start-${agent}.sh`,
+        // Agents also receive a short action path through the driver.
+        delivery: agent === "opencode" ? "pull"
+          : (isGrokSeat(agent) && input.saved?.agents.find((saved) => saved.id === agent)?.delivery) || "both",
+        harnessProcess: agentHarnessProcess(agent),
+        ...(agent === "opencode" || isGrokSeat(agent) ? { model: input.saved?.agents.find((saved) => saved.id === agent)?.model } : {}),
+        ...agentOwnerUiDefaults(agent),
+        terminalProfile: resolveSavedTerminalProfile(agent, savedAgent)
+      };
+    }),
     branch: declared.branch ?? "issue-{issue}/{agent}",
     baseBranch: input.baseBranch,
     profile: input.profile,

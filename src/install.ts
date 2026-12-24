@@ -75,6 +75,11 @@ import {
   type WorkspaceLocation
 } from "./workspace.js";
 import { doctor, type DoctorReport } from "./doctor.js";
+import {
+  defaultTerminalProfileHost,
+  syncTerminalProfiles,
+  type TerminalProfileHost
+} from "./terminalProfiles.js";
 import { detachAllOwnerUiSync } from "./detachIssue.js";
 import {
   removeAgentLifecycleHooks,
@@ -128,6 +133,13 @@ export type InstallOptions = {
    */
   githubAccount?: string;
   githubProfile?: GitHubProfile;
+  /**
+   * Create missing macOS Terminal profiles named in the workspace config.
+   * Defaults to true; false skips all Terminal access.
+   */
+  terminalProfiles?: boolean;
+  /** Test/embedding override for Terminal profile provisioning; null skips it. */
+  terminalProfileHost?: TerminalProfileHost | null;
 };
 
 export type InstallResult = {
@@ -665,6 +677,17 @@ export const install = (options: InstallOptions): InstallResult => {
       ? previous.coordination : stamp;
   writeWorkspaceConfig(workspace, config, effects, { previous, replaceAdopted: options.replaceCheckSettings });
 
+  // ---- step 6b: provision macOS Terminal profiles named in the config ----
+  // Cosmetic only: a failure warns and never rolls back clone or config wiring.
+  if (options.terminalProfiles !== false) {
+    syncTerminalProfiles({
+      host: options.terminalProfileHost === undefined ? defaultTerminalProfileHost() : options.terminalProfileHost,
+      config,
+      installRoot,
+      options: effects
+    });
+  }
+
   // ---- step 7: next steps, never run for the operator ----------------------
   options.log(
     [
@@ -974,6 +997,13 @@ export type OnboardOptions = {
   githubAccount?: string;
   githubProfile?: GitHubProfile;
   baseBranch?: string;
+  /**
+   * Create missing macOS Terminal profiles named in the workspace config.
+   * Defaults to true; false skips all Terminal access.
+   */
+  terminalProfiles?: boolean;
+  /** Test/embedding override for Terminal profile provisioning; null skips it. */
+  terminalProfileHost?: TerminalProfileHost | null;
 };
 
 export type OnboardResult = { install: InstallResult; doctor: DoctorReport };
@@ -1031,9 +1061,16 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     log: options.log,
     ...(options.home === undefined ? {} : { home: options.home }),
     githubProfile: options.githubProfile,
-    ...(options.githubAccount === undefined ? {} : { githubAccount: options.githubAccount })
+    ...(options.githubAccount === undefined ? {} : { githubAccount: options.githubAccount }),
+    ...(options.terminalProfiles === undefined ? {} : { terminalProfiles: options.terminalProfiles }),
+    ...(options.terminalProfileHost === undefined ? {} : { terminalProfileHost: options.terminalProfileHost })
   });
-  const report = doctor({ coordRoot, productRoot, ...(options.home === undefined ? {} : { home: options.home }) });
+  const report = doctor({
+    coordRoot,
+    productRoot,
+    ...(options.home === undefined ? {} : { home: options.home }),
+    ...(options.terminalProfileHost === undefined ? {} : { terminalProfileHost: options.terminalProfileHost })
+  });
   if (report.exitCode === 0) {
     recordOwnerWorkspace(productRoot, installed.configPath);
     options.log(

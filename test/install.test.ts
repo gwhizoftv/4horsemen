@@ -6,6 +6,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { prepareAgentIssueBranches } from "../src/prepareAgentBranch.js";
 import { syncAgentTrust } from "../src/agentTrust.js";
 import { assertInstallDeletionAllowed, install, uninstall } from "../src/install.js";
+import {
+  chooseImportWindowCall,
+  chooseImportWindowHandlerSource,
+  pathTerminalProfileHost,
+  type TerminalProfileHost
+} from "../src/terminalProfiles.js";
 import { readConfig } from "../src/state.js";
 import { cloneGitHubWiringProblem } from "../src/setupWorkspace.js";
 import { nestedConfigPath } from "../src/workspace.js";
@@ -285,7 +291,7 @@ describe("coord install — two-mode footprint", () => {
     expect(profiles).toEqual({
       claude: "Claude 1",
       codex: "Codex 1",
-      grok: "Basic",
+      grok: "Grok 1",
       antigravity: "Gemini 1"
     });
   });
@@ -1549,7 +1555,7 @@ describe("generated agent launchers", () => {
     const clone = result.clones[0] as string;
     const config = readConfig(result.configPath);
     expect(config.agents).toEqual([expect.objectContaining({
-      id: "opencode", delivery: "pull", harnessProcess: "opencode", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Basic"
+      id: "opencode", delivery: "pull", harnessProcess: "opencode", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "OpenCode 1"
     })]);
     const model = "openrouter/vendor/model:free";
     config.agents[0]!.model = model;
@@ -1679,7 +1685,7 @@ describe("generated agent launchers", () => {
       expect(readFileSync(`${capture}.env`, "utf8")).toBe(`1\n${clone}/.coord/bin/git\n${issue}\n`);
     }
     expect(readConfig(result.configPath).agents).toMatchObject([{
-      id: "muse", delivery: "both", harnessProcess: "muse", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Basic"
+      id: "muse", delivery: "both", harnessProcess: "muse", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Muse 1"
     }]);
     expect(DEFAULT_CLONE_IGNORES).toContain(".muse/");
     for (const path of [".gitignore", "templates/product/gitignore.coordination.block"]) {
@@ -1723,4 +1729,339 @@ it("preserves chosen timing on reinstall and refuses malformed saved settings", 
   expect(readConfig(first.configPath).checks).toEqual(settings.checks);
   writeFileSync(first.configPath, "{");
   expect(() => installOnce(fixture, { declarePath: undefined })).toThrow();
+});
+
+describe("coord install — macOS Terminal profiles", () => {
+  type ImportCall = { name: string; file: string };
+
+  const fakeHost = (installed: Iterable<string>, calls: ImportCall[]): TerminalProfileHost => ({
+    installed: () => new Set(installed),
+    importProfile: (name: string, file: string) => {
+      calls.push({ name, file });
+      return { status: "installed" };
+    }
+  });
+
+  it("imports only missing profiles, then repeats with no profile changes", () => {
+    const fixture = product();
+    const calls: ImportCall[] = [];
+    const present = new Set(["Claude 1"]);
+    const host: TerminalProfileHost = {
+      installed: () => new Set(present),
+      importProfile: (name: string, file: string) => {
+        calls.push({ name, file });
+        present.add(name);
+        return { status: "installed" };
+      }
+    };
+    const io = silence();
+    const first = installOnce(fixture, {
+      agents: ["claude", "codex", "muse"],
+      terminalProfileHost: host,
+      log: io.log
+    });
+    expect(calls.map((call) => call.name)).toEqual(["Codex 1", "Muse 1"]);
+    expect(first.changes).toContain("installed Terminal profile Codex 1");
+    expect(first.changes).toContain("installed Terminal profile Muse 1");
+    expect(io.lines.join("")).toContain("Configuring macOS Terminal profiles");
+    calls.length = 0;
+    const repeat = installOnce(fixture, {
+      agents: ["claude", "codex", "muse"],
+      terminalProfileHost: host,
+      log: silence().log
+    });
+    expect(calls).toEqual([]);
+    expect(repeat.changes.filter((change) => change.includes("Terminal profile"))).toEqual([]);
+  });
+
+  it("warns and succeeds when the profile list is unreadable", () => {
+    const fixture = product();
+    const calls: ImportCall[] = [];
+    const io = silence();
+    const result = installOnce(fixture, {
+      agents: ["claude", "codex"],
+      terminalProfileHost: {
+        installed: () => null,
+        importProfile: (name: string, file: string) => {
+          calls.push({ name, file });
+          return { status: "installed" };
+        }
+      },
+      log: io.log
+    });
+    expect(calls).toEqual([]);
+    expect(io.lines.join("")).toContain("could not read Terminal profiles");
+    expect(result.clones).toHaveLength(2);
+  });
+
+  it("stops remaining imports after a skip and reports dry-run plans without importing", () => {
+    const fixture = product();
+    const calls: ImportCall[] = [];
+    const io = silence();
+    installOnce(fixture, {
+      agents: ["claude", "codex", "muse"],
+      terminalProfileHost: {
+        installed: () => new Set(["Claude 1"]),
+        importProfile: (name: string, file: string) => {
+          calls.push({ name, file });
+          return { status: "skipped", reason: "denied" };
+        }
+      },
+      log: io.log
+    });
+    expect(calls.map((call) => call.name)).toEqual(["Codex 1"]);
+    expect(io.lines.join("")).toContain("denied");
+    const dryCalls: ImportCall[] = [];
+    const dry = installOnce(fixture, {
+      agents: ["claude", "codex"],
+      terminalProfileHost: fakeHost([], dryCalls),
+      dryRun: true,
+      log: silence().log
+    });
+    expect(dryCalls).toEqual([]);
+    expect(dry.changes).toContain("would install Terminal profile Claude 1");
+    expect(dry.changes).toContain("would install Terminal profile Codex 1");
+  });
+
+  it("keeps saved profile names and provisions a shared custom name once", () => {
+    const fixture = product();
+    const calls: ImportCall[] = [];
+    const first = installOnce(fixture, {
+      agents: ["claude", "muse"],
+      terminalProfileHost: fakeHost(["Claude 1", "Muse 1"], calls)
+    });
+    const config = JSON.parse(readFileSync(first.configPath, "utf8")) as {
+      agents: Array<{ id: string; terminalProfile?: string }>;
+    };
+    for (const agent of config.agents) {
+      agent.terminalProfile = agent.id === "claude" ? "Basic" : "Muse 1";
+    }
+    writeFileSync(first.configPath, `${JSON.stringify(config, null, 2)}\n`);
+    installOnce(fixture, { agents: ["claude", "muse"], terminalProfileHost: fakeHost([], []) });
+    const kept = (JSON.parse(readFileSync(first.configPath, "utf8")) as typeof config).agents;
+    expect(kept.find((agent) => agent.id === "claude")?.terminalProfile).toBe("Basic");
+    expect(kept.find((agent) => agent.id === "muse")?.terminalProfile).toBe("Muse 1");
+
+    const custom = `My "A&B/C`;
+    const customized = JSON.parse(readFileSync(first.configPath, "utf8")) as typeof config;
+    for (const agent of customized.agents) agent.terminalProfile = custom;
+    writeFileSync(first.configPath, `${JSON.stringify(customized, null, 2)}\n`);
+    const customCalls: Array<{ name: string; content: string }> = [];
+    installOnce(fixture, {
+      agents: ["claude", "muse"],
+      terminalProfileHost: {
+        installed: () => new Set(["Claude 1"]),
+        importProfile: (name: string, file: string) => {
+          customCalls.push({ name, content: readFileSync(file, "utf8") });
+          return { status: "installed" };
+        }
+      }
+    });
+    expect(customCalls.map((call) => call.name)).toEqual([custom]);
+    const imported = customCalls[0]!.content;
+    const donor = readFileSync(join(repoRoot, "templates/terminal-profiles/Claude 1.terminal"), "utf8");
+    const storedName = (text: string): string => {
+      const at = text.indexOf("<key>name</key>");
+      const open = text.indexOf("<string>", at) + "<string>".length;
+      const close = text.indexOf("</string>", open);
+      return text.slice(open, close).replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+    };
+    const withoutName = (text: string): string => {
+      const at = text.indexOf("<key>name</key>");
+      const open = text.indexOf("<string>", at);
+      const close = text.indexOf("</string>", open) + "</string>".length;
+      return text.slice(0, open) + text.slice(close);
+    };
+    expect(storedName(imported)).toBe(custom);
+    expect(withoutName(imported)).toBe(withoutName(donor));
+    const names = (JSON.parse(readFileSync(first.configPath, "utf8")) as typeof config).agents;
+    expect(names.map((agent) => agent.terminalProfile)).toEqual([custom, custom]);
+  });
+
+  it("ships Codex-sized templates with distinct backgrounds and no startup data", () => {
+    const dir = join(repoRoot, "templates/terminal-profiles");
+    const expected = ["Claude 1", "Codex 1", "Cursor 1", "Gemini 1", "Grok 1", "Muse 1", "OpenCode 1"];
+    expect(readdirSync(dir).sort()).toEqual(expected.map((name) => `${name}.terminal`).sort());
+    const allowed = new Set([
+      "type", "ProfileCurrentVersion", "Font", "columnCount", "rowCount", "BackgroundColor",
+      "TextColor", "TextBoldColor", "useOptionAsMetaKey", "deleteSendsBackspace", "shellExitAction",
+      "warnOnShellCloseAction", "ShowRepresentedURLPathInTitle", "ShowTerminalInDockIcon", "name"
+    ]);
+    const disallowed = ["CommandString", "RunCommandAsShell", "WorkingDirectory", "InitialWorkingDirectory",
+      "BackgroundImageBookmark", "WindowTitle"];
+    const dataOf = (text: string, key: string): string => {
+      const at = text.indexOf(`<key>${key}</key>`);
+      expect(at).toBeGreaterThanOrEqual(0);
+      const open = text.indexOf("<data>", at) + "<data>".length;
+      const close = text.indexOf("</data>", open);
+      return Buffer.from(text.slice(open, close).replace(/\s+/g, ""), "base64").toString("utf8");
+    };
+    // NSKeyedArchiver values may be inline or UID references into $objects.
+    const archivedObjects = (xml: string): string[] => {
+      const arrayStart = xml.indexOf("<key>$objects</key>");
+      const contentStart = xml.indexOf("<array>", arrayStart) + "<array>".length;
+      const items: string[] = [];
+      let depth = 0;
+      let itemStart = -1;
+      const tag = /<(\/)?(array|dict|string)>/g;
+      tag.lastIndex = contentStart;
+      let match: RegExpExecArray | null;
+      while ((match = tag.exec(xml)) !== null) {
+        const [full, closing] = match;
+        if (closing === undefined) {
+          if (depth === 0) itemStart = match.index;
+          depth += 1;
+        } else {
+          depth -= 1;
+          if (depth === 0 && itemStart !== -1) {
+            items.push(xml.slice(itemStart, match.index + full.length));
+            itemStart = -1;
+          }
+          if (depth < 0) break;
+        }
+      }
+      return items;
+    };
+    const uidTarget = (objects: string[], dictXml: string, key: string): string => {
+      const ref = new RegExp(`<key>${key}<\\/key>\\s*<dict>\\s*<key>CF\\$UID<\\/key>\\s*<integer>(\\d+)<\\/integer>`);
+      const uid = Number(ref.exec(dictXml)?.[1]);
+      expect(Number.isInteger(uid)).toBe(true);
+      const target = objects[uid] ?? "";
+      const open = target.indexOf("<string>") + "<string>".length;
+      return target.slice(open, target.indexOf("</string>", open));
+    };
+    const inlineReal = (dictXml: string, key: string): number => {
+      const at = dictXml.indexOf(`<key>${key}</key>`);
+      expect(at).toBeGreaterThanOrEqual(0);
+      const open = dictXml.indexOf("<real>", at) + "<real>".length;
+      return Number(dictXml.slice(open, dictXml.indexOf("</real>", open)));
+    };
+    const innerText = (outer: string, key: string, inner: string): string => {
+      const xml = dataOf(outer, key);
+      const objects = archivedObjects(xml);
+      const dict = objects[1] ?? "";
+      if (inner === "NSName") return uidTarget(objects, dict, inner);
+      return String(inlineReal(dict, inner));
+    };
+    const integerOf = (outer: string, key: string): number => {
+      const at = outer.indexOf(`<key>${key}</key>`);
+      const open = outer.indexOf("<integer>", at) + "<integer>".length;
+      return Number(outer.slice(open, outer.indexOf("</integer>", open)));
+    };
+    const backgrounds: Array<{ name: string; rgb: [number, number, number] }> = [];
+    for (const name of expected) {
+      const text = readFileSync(join(dir, `${name}.terminal`), "utf8");
+      const topLevel = text.split("<data>")[0]!;
+      for (const key of [...topLevel.matchAll(/<key>([^<]+)<\/key>/g)].map((match) => match[1]!)) {
+        expect(allowed.has(key)).toBe(true);
+      }
+      for (const key of disallowed) expect(text.includes(`<key>${key}</key>`)).toBe(false);
+      const at = text.indexOf("<key>name</key>");
+      const open = text.indexOf("<string>", at) + "<string>".length;
+      expect(text.slice(open, text.indexOf("</string>", open))).toBe(name);
+      expect(innerText(text, "Font", "NSName")).toBe("SFMono-Regular");
+      expect(Number(innerText(text, "Font", "NSSize"))).toBe(18);
+      expect(integerOf(text, "columnCount")).toBe(80);
+      expect(integerOf(text, "rowCount")).toBe(70);
+      const rgb = ["NSRed", "NSGreen", "NSBlue"].map((component) => Number(innerText(text, "BackgroundColor", component))) as [number, number, number];
+      backgrounds.push({ name, rgb });
+      for (const component of ["NSRed", "NSGreen", "NSBlue"]) {
+        expect(Number(innerText(text, "TextColor", component))).toBe(1);
+      }
+    }
+    const linearize = (channel: number): number =>
+      channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    const luminance = ([r, g, b]: [number, number, number]): number =>
+      0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+    for (const { rgb } of backgrounds) {
+      expect(1.05 / (luminance(rgb) + 0.05)).toBeGreaterThanOrEqual(3);
+    }
+    for (let i = 0; i < backgrounds.length; i += 1) {
+      for (let j = i + 1; j < backgrounds.length; j += 1) {
+        const [a, b] = [backgrounds[i]!.rgb, backgrounds[j]!.rgb];
+        const distance = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        expect(distance, `${backgrounds[i]!.name} vs ${backgrounds[j]!.name}`).toBeGreaterThanOrEqual(0.2);
+      }
+    }
+  });
+
+  it("reads and imports through PATH-resolved utilities without touching real Terminal", () => {
+    const fixture = product("plain");
+    const bin = join(fixture.workspaceRoot, "fakebin");
+    mkdirSync(bin);
+    const node = process.execPath;
+    const exportFile = join(fixture.workspaceRoot, "terminal-export.plist");
+    writeFileSync(exportFile, `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Window Settings</key>
+  <dict>
+    <key>Claude 1</key><dict><key>type</key><string>Window Settings</string></dict>
+    <key>Codex 1</key><dict><key>type</key><string>Window Settings</string></dict>
+  </dict>
+</dict>
+</plist>
+`);
+    writeFileSync(join(bin, "defaults"), `#!/bin/sh\nif [ "$FAKE_DEFAULTS" = fail ]; then exit 1; fi\ncat "$FAKE_EXPORT"\n`, { mode: 0o700 });
+    // The doubled backslashes below emit a working regex into the fake script.
+    writeFileSync(join(bin, "plutil"), `#!${node}\n` + `const { readFileSync } = require("node:fs");
+const last = process.argv[process.argv.length - 1];
+if (process.env.FAKE_PLUTIL === "fail") process.exit(1);
+const text = last === "-" ? readFileSync(0, "utf8") : readFileSync(last, "utf8");
+const start = text.indexOf("Window Settings");
+for (const match of text.slice(start).matchAll(/<key>([^<]+)<\\/key>\\s*<dict>/g)) console.log(match[1]);
+`, { mode: 0o700 });
+    writeFileSync(join(bin, "pgrep"), '#!/bin/sh\n[ "$FAKE_PGREP" = running ]\n', { mode: 0o700 });
+    writeFileSync(join(bin, "osascript"), `#!/bin/sh\ni=1\nfor arg in "$@"; do printf '%s' "$arg" > "$FAKE_OSA_DIR/$i"; i=$((i + 1)); done\nprintf '%s' "$FAKE_OSA_REPLY"\n`, { mode: 0o700 });
+    const osaDir = join(fixture.workspaceRoot, "osa");
+    mkdirSync(osaDir);
+    vi.stubEnv("PATH", `${bin}${delimiter}${dirname(node)}${delimiter}${process.env.PATH ?? ""}`);
+    vi.stubEnv("FAKE_EXPORT", exportFile);
+    try {
+      const host = pathTerminalProfileHost();
+      expect([...host.installed() ?? []]).toEqual(["Claude 1", "Codex 1"]);
+      vi.stubEnv("FAKE_DEFAULTS", "fail");
+      expect(host.installed()).toBeNull();
+      vi.stubEnv("FAKE_DEFAULTS", "");
+      vi.stubEnv("FAKE_PLUTIL", "fail");
+      expect(host.installed()).toEqual(new Set());
+      vi.stubEnv("FAKE_PLUTIL", "");
+
+      vi.stubEnv("FAKE_PGREP", "stopped");
+      vi.stubEnv("FAKE_OSA_DIR", osaDir);
+      vi.stubEnv("FAKE_OSA_REPLY", "installed");
+      expect(host.importProfile("Codex 1", "/tmp/x.terminal").status).toBe("skipped");
+      expect(readdirSync(osaDir)).toEqual([]);
+
+      vi.stubEnv("FAKE_PGREP", "running");
+      expect(host.importProfile("Codex 1", "/tmp/x.terminal")).toEqual({ status: "installed" });
+      const args = readdirSync(osaDir).sort().map((entry) => readFileSync(join(osaDir, entry), "utf8"));
+      expect(args).toHaveLength(5);
+      expect(args[0]).toBe("-e");
+      expect(args[2]).toBe("--");
+      expect(args[3]).toBe("Codex 1");
+      expect(args[4]).toBe("/tmp/x.terminal");
+      expect(args[1]).not.toContain("Codex 1");
+
+      vi.stubEnv("FAKE_OSA_REPLY", "weird");
+      expect(host.importProfile("Codex 1", "/tmp/x.terminal").status).toBe("skipped");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  const macIt = process.platform === "darwin" ? it : it.skip;
+  macIt("closes only the single new window using the imported profile", () => {
+    const runChoice = (before: number[], candidates: Array<{ id: number; tabs: string[] }>, profile: string): string => {
+      const script = `${chooseImportWindowHandlerSource()}\nreturn ${chooseImportWindowCall(before, candidates, profile)}\n`;
+      const result = spawnSync("osascript", ["-e", script], { encoding: "utf8" });
+      expect(result.status).toBe(0);
+      return (result.stdout ?? "").trim();
+    };
+    expect(runChoice([100], [{ id: 101, tabs: ["Muse 1"] }], "Muse 1")).toBe("101");
+    expect(runChoice([100], [{ id: 101, tabs: ["Muse 1"] }, { id: 102, tabs: ["Muse 1"] }], "Muse 1")).toBe("-1");
+    expect(runChoice([100, 101], [{ id: 101, tabs: ["Muse 1"] }], "Muse 1")).toBe("-1");
+    expect(runChoice([100], [{ id: 101, tabs: ["Muse 1", "Basic"] }], "Muse 1")).toBe("-1");
+  });
 });

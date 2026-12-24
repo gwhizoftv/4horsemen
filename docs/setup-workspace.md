@@ -462,7 +462,7 @@ reported by `opencode models openrouter`:
   "model": "openrouter/provider/model:free",
   "nudgePrelude": [],
   "nudgeSubmit": ["Enter"],
-  "terminalProfile": "Basic"
+  "terminalProfile": "OpenCode 1"
 }
 ```
 
@@ -580,8 +580,9 @@ keys on that product. The locator is untracked and does not appear in a fresh
 human clone.
 
 Overrides kept on the simple command are `--coord-runtime`, `--clone-root`,
-`--agents`, and `--profile`. Use advanced install for policy declarations,
-vendoring, tracked product changes, origin/base overrides, or dry runs.
+`--agents`, `--profile`, and `--no-terminal-profiles`. Use advanced install
+for policy declarations, vendoring, tracked product changes, origin/base
+overrides, or dry runs.
 
 ## Advanced install
 
@@ -597,6 +598,7 @@ coord install \
   # --clone-root <dir>         # default: the product's parent directory
   # --declare <file.json>      # declare verify / checks / critical paths explicitly
   # --dry-run
+  # --no-terminal-profiles   # skip macOS Terminal profile setup
 ```
 
 | Step | Default action |
@@ -608,6 +610,7 @@ coord install \
 | 4 | Record `consensus.*`, `coord.installRoot`, `coord.cliEntry`, `coord.workspaceConfig` in each clone |
 | 5 | Install fail-closed shims into each agent clone's `.git/hooks/` |
 | 6 | Emit the selected flat or nested workspace config under `--coord-runtime` |
+| 6b | Import macOS Terminal profiles named in the config that are still missing (add-missing only; `--no-terminal-profiles` skips) |
 | 7 | Print explicit `coord doctor` / `coord manual` / `coord start` / `coord run` next steps — nothing is auto-started |
 
 Not written by default: the product's `githooks/`, `.gitignore`, `package.json`,
@@ -630,6 +633,19 @@ policy, hooks, and a launcher into an unrelated repository.
 reinstall does not leave an agent working from a stale baseline. A dirty or
 diverged clone is reported and left exactly as it is; coordination never rewrites
 a clone.
+
+**macOS Terminal profiles.** On macOS, install and onboard import the
+Terminal profiles named in the workspace config that are still missing, from
+the bundled `templates/terminal-profiles/` files (all share the Codex 1 font
+size and window size and differ only in color). Existing profiles are never
+modified, the default and startup profiles are never changed, and reinstalls
+add only what is still missing. Saved `terminalProfile` values survive
+reinstall; a saved `Basic` on grok, muse, or opencode migrates to the new
+distinct default, because `Basic` was the previous generated value there. A
+custom name with no bundled file is created from the seat's template.
+`--no-terminal-profiles` skips all Terminal access, and `coord doctor` warns
+about profiles that are still missing without failing. Terminal problems never
+fail an install or an onboard.
 
 ## Uninstall
 

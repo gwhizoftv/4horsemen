@@ -14,6 +14,7 @@ import { guardShellRequest, recordContainmentProbe, shellGuardResponse } from ".
 import { buildAnalytics, renderAnalytics } from "./analytics.js";
 import { initializeAgentLifecycle, readAgentLifecycle } from "./agentLifecycle.js";
 import { doctor, renderDoctorReport } from "./doctor.js";
+import type { TerminalProfileHost } from "./terminalProfiles.js";
 import { fetchGitHubDefaultBranch, fetchGitHubIssue, githubRepositoryFromOrigin, renderGitHubIssueSnapshot } from "./githubIssue.js";
 import {
   coordCliEntry,
@@ -121,6 +122,8 @@ export type CliDependencies = {
   processRunner?: ProcessRunner;
   /** Test/embedding override for user-global vendor settings. */
   home?: string | null;
+  /** Test/embedding override for macOS Terminal profile provisioning. */
+  terminalProfileHost?: TerminalProfileHost | null;
   /** Test override for the temporary directories Grok's sandbox leaves writable. */
   grokTempRoots?: readonly string[];
   makeRunLoop?: (paths: IssueRuntimePaths) => CliRunLoop;
@@ -275,7 +278,8 @@ const parseArgs = (args: readonly string[], booleans: readonly string[] = []): P
  */
 const booleanFlags: Record<string, readonly string[]> = {
   resume: ["reset-nudge-budget", "run"],
-  install: ["write-product", "vendor", "bootstrap-coordination", "dry-run"],
+  onboard: ["no-terminal-profiles"],
+  install: ["write-product", "vendor", "bootstrap-coordination", "dry-run", "no-terminal-profiles"],
   uninstall: ["delete-clones", "wipe-runtime", "delete-coordination", "force", "dry-run"],
   "wipe-issue": ["force", "dry-run", "delete-evidence"],
   "reset-clones": ["force", "dry-run"],
@@ -331,12 +335,12 @@ const help = `Four Horsemen (coord) — owner-side workflow driver
 Usage:
   coord --version | -V | version
   coord onboard <repository> [--coord-runtime <path>] [--completes-root <path>] [--agents <a,b,c>] [--profile <p>] [--declare <file>]
-                [--github-account <login>] [--base-branch <branch>]
+                [--github-account <login>] [--base-branch <branch>] [--no-terminal-profiles]
   coord <issue> [--product <path>] [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose]
   coord manual [--product <path> | --config <path> --coord-runtime <path>]
   coord install --product <path> --coord-runtime <external-path> --agents <a,b,c> [--profile <p>]
                 [--completes-root <path>] [--clone-root <dir>] [--declare <file>] [--github-account <login>] [--base-branch <branch>]
-                [--write-product] [--vendor] [--bootstrap-coordination] [--dry-run]
+                [--write-product] [--vendor] [--bootstrap-coordination] [--dry-run] [--no-terminal-profiles]
   coord uninstall --coord-runtime <path> --product <path> [--delete-clones] [--force]
                   [--wipe-runtime] [--delete-coordination] [--dry-run]
   coord doctor [--coord-runtime <path>] [--product <path>]
@@ -461,8 +465,8 @@ const commandDescriptions: Record<string, string> = {
   analytics: "Read recorded timing and usage without changing issue state. Example: coord analytics --issue 161.",
   next: "Read the current assignment for a registered agent without accepting it. Example: coord next --issue 161 --agent codex.",
   manual: "Open workspace agent terminals without issue automation. Example: coord manual --product /repository.",
-  onboard: "Install a coordination workspace for a repository. Example: coord onboard /repository.",
-  install: "Install or repair agent clones, hooks and workspace configuration. Preview changes with --dry-run; see required paths below.",
+  onboard: "Install a coordination workspace for a repository. Example: coord onboard /repository. Skips macOS Terminal profile setup with --no-terminal-profiles.",
+  install: "Install or repair agent clones, hooks and workspace configuration. Preview changes with --dry-run; skip macOS Terminal profile setup with --no-terminal-profiles; see required paths below.",
   uninstall: "Remove coordination installation; deletion options are destructive. Preview with --dry-run and explicit repository/runtime paths below.",
   doctor: "Inspect installation wiring read-only, not live harness trust. Example: coord doctor --coord-runtime /runtime --product /repository.",
   "wipe-issue": "Delete issue runtime and matching remote branches; inspect --dry-run first. Example: coord wipe-issue 161 --dry-run.",
@@ -1544,7 +1548,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
 
     if (command === "onboard") {
-      allowedFlags(parsed, ["coord-runtime", "completes-root", "clone-root", "agents", "profile", "declare", "github-account", "base-branch"]);
+      allowedFlags(parsed, ["coord-runtime", "completes-root", "clone-root", "agents", "profile", "declare", "github-account", "base-branch", ...(booleanFlags.onboard ?? [])]);
       if (parsed.positionals.length !== 1) throw new Error("onboard requires exactly one repository path.");
       const agents = (parsed.flags.get("agents") ?? DEFAULT_AGENTS.join(","))
         .split(",")
@@ -1585,6 +1589,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
           : {}),
         ...(parsed.flags.has("clone-root") ? { cloneRoot: resolve(io.cwd, requireFlag(parsed, "clone-root")) } : {}),
         ...(dependencies.home === undefined ? {} : { home: dependencies.home }),
+        ...(flagIsSet(parsed, "no-terminal-profiles") ? { terminalProfiles: false } : {}),
+        ...(dependencies.terminalProfileHost === undefined ? {} : { terminalProfileHost: dependencies.terminalProfileHost }),
         log: io.stdout
       });
       (result.doctor.exitCode === 0 ? io.stdout : io.stderr)(renderDoctorReport(result.doctor));
@@ -1648,6 +1654,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         bootstrap: flagIsSet(parsed, "bootstrap-coordination"),
         dryRun: flagIsSet(parsed, "dry-run"),
         ...(dependencies.home === undefined ? {} : { home: dependencies.home }),
+        ...(flagIsSet(parsed, "no-terminal-profiles") ? { terminalProfiles: false } : {}),
+        ...(dependencies.terminalProfileHost === undefined ? {} : { terminalProfileHost: dependencies.terminalProfileHost }),
         log: io.stdout
       });
       return 0;
@@ -1683,7 +1691,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         ...(parsed.flags.has("product") ? { productRoot: resolve(io.cwd, requireFlag(parsed, "product")) } : {}),
         ...(parsed.flags.has("project") ? { project: requireFlag(parsed, "project") }
           : located !== null && !parsed.flags.has("product") ? { project: readConfig(located.configPath).project } : {}),
-        ...(dependencies.home === undefined ? {} : { home: dependencies.home })
+        ...(dependencies.home === undefined ? {} : { home: dependencies.home }),
+        ...(dependencies.terminalProfileHost === undefined ? {} : { terminalProfileHost: dependencies.terminalProfileHost })
       });
       (report.exitCode === 0 ? io.stdout : io.stderr)(renderDoctorReport(report));
       return report.exitCode;

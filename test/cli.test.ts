@@ -2610,6 +2610,50 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     expect(existsSync(join(product.coordRoot, "workspaces"))).toBe(false);
   });
 
+  it.each(["onboard", "install"])("%s provisions Terminal profiles by default and skips with --no-terminal-profiles", async (command) => {
+    const { product, declarePath } = installedWorkspace();
+    const calls: string[] = [];
+    const host = {
+      installed: () => new Set<string>(),
+      importProfile: (name: string) => {
+        calls.push(name);
+        return { status: "installed" as const };
+      }
+    };
+    const argv = command === "install" ? installArgs(product, declarePath) : [
+      "onboard", product.productRoot, "--coord-runtime", product.coordRoot,
+      "--agents", "claude", "--profile", "solo", "--declare", declarePath
+    ];
+    const dependencies = { home: null, processRunner: defaultBranchRunner, terminalProfileHost: host, io: { stdout: () => undefined } };
+    expect(await runCli(argv, dependencies)).toBe(0);
+    expect(calls).toEqual(["Claude 1"]);
+    calls.length = 0;
+    expect(await runCli([...argv, "--no-terminal-profiles"], dependencies)).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
+  it.each(["onboard", "install"])("%s warns but still succeeds when a profile import is denied", async (command) => {
+    const { product, declarePath } = installedWorkspace();
+    const output: string[] = [];
+    const host = {
+      installed: () => new Set<string>(),
+      importProfile: () => ({ status: "skipped" as const, reason: "Automation denied" })
+    };
+    const argv = command === "install" ? installArgs(product, declarePath) : [
+      "onboard", product.productRoot, "--coord-runtime", product.coordRoot,
+      "--agents", "claude", "--profile", "solo", "--declare", declarePath
+    ];
+    const dependencies = { home: null, processRunner: defaultBranchRunner, terminalProfileHost: host,
+      io: { stdout: (text: string) => output.push(text) } };
+    expect(await runCli(argv, dependencies)).toBe(0);
+    expect(output.join("")).toContain("Automation denied");
+    expect(existsSync(join(product.coordRoot, "config.json"))).toBe(true);
+    if (command === "onboard") {
+      expect(fixtureGit(product.productRoot, "config", "coord.ownerWorkspaceConfig"))
+        .toBe(join(product.coordRoot, "config.json"));
+    }
+  });
+
   it("verifies a saved GitHub account before a repair install changes anything", async () => {
     const { product, declarePath } = installedWorkspace();
     const gh = (token: string | null): ProcessRunner => async (argv) => {
