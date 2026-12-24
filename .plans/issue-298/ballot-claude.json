@@ -1,0 +1,44 @@
+{
+  "actionId": "68fe834d-aab9-4586-8174-32c7b8d5b280",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "6734a7b50fa6742bdccc148c599776ba21e5d638c2ff27cfdc20b6e51fd7b9a0",
+  "issue": 298,
+  "issueSessionId": "issue-298:e0aa0988f34fb8f2273cefa594027a30f93d968a",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "da0a7ee156077a0a2e4f77fbf3a31f4ba5b82674",
+      "path": ".plans/issue-298/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "efedbd4e5fd62a6de672fc14309f5eb57ccc8a36",
+      "path": ".plans/issue-298/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan has the stronger fail-closed startup gate, post-update recheck, stale-launcher refusal, working test commands and exact file map, so it needs fewer corrections than my own plan once the essential interactive handoff guard is added.",
+  "requiredChanges": [
+    "Export CURSOR_AGENT_HOST_HANDOFF=1 for Cursor's interactive exec paths in launcher_command, with a comment explaining why. Without it, Cursor 2026.12.10 with an active host-switch record passes noninteractive probes and then launches Grok in a terminal. Record in Risks that the variable is internal to Cursor and was verified only on 2026.12.10.",
+    "In the dual-alias case in test/install.test.ts, assert that the selected Cursor stub receives CURSOR_AGENT_HOST_HANDOFF=1 with sandbox enabled and exactly the four existing grants, and that the Grok stub receives no interactive call.",
+    "In src/tmux.ts, make harnessLooksReady accept cursor-agent when the expected process is agent, and add one assertion beside the existing readiness assertions in test/tmux.test.ts. Otherwise a selected executable reported by that basename fails the foreground gate and receives no actions.",
+    "Remove the --coord-cursor-bin argument and the path plumbing through defaultStartEffects, startSession and launchAgent, along with its tests. On tmux 3.7b, new-window and respawn-pane both gave panes the launching client's PATH, not the older server's. Let the launcher resolve the same clone-local key or PATH and repeat the check.",
+    "Run the first Cursor check at the top of startIssue, beside the resolveAgentLauncher loop, so a known incompatibility is reported before branch preparation or any agent's updater. Keep the mandatory recheck after all updates and before createIssueRuntime.",
+    "Identify Cursor by its date-and-build version. Limit the help check to the --sandbox and --add-dir option tokens; do not require descriptive help prose, whose rewording would block every start."
+  ],
+  "responseSha256": "c5f24e34052b53fca935258f464cd5ff0950fc6606c659fbf2cd92af9f6b3e77",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "f72823e7a1ac1f3bdc4cbbfad0091fab7702dbf3",
+      "path": ".plans/issue-298/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1ce12c2924ec231dce76aa73d9c9bcc5ecfbcca6",
+      "path": ".plans/issue-298/review.md"
+    }
+  ]
+}

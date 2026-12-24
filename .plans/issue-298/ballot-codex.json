@@ -1,0 +1,44 @@
+{
+  "actionId": "493958f9-602c-4450-8d05-2fbed52417e3",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "6734a7b50fa6742bdccc148c599776ba21e5d638c2ff27cfdc20b6e51fd7b9a0",
+  "issue": 298,
+  "issueSessionId": "issue-298:e0aa0988f34fb8f2273cefa594027a30f93d968a",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "da0a7ee156077a0a2e4f77fbf3a31f4ba5b82674",
+      "path": ".plans/issue-298/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "efedbd4e5fd62a6de672fc14309f5eb57ccc8a36",
+      "path": ".plans/issue-298/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan addresses the reproduced interactive handoff to Grok, checks the selection before branch changes and preserves the existing tmux launch interface.",
+  "requiredChanges": [
+    "Make every unsuccessful Cursor compatibility check fatal before team startup, including missing CLI, invalid selection, selector failure, spawn error, timeout and unusable output. Include the path, version when available and corrective steps. Keep ordinary updater warnings if the installed CLI passes verification and preserve other vendors' maintenance behavior.",
+    "Keep the version check for host identity and verify the two actual --sandbox and --add-dir option tokens on the selected Cursor command without requiring descriptive help prose. Reject a date-stamped stub missing a required option before launch.",
+    "Apply the same compatibility check to the executable resolved for Cursor maintenance after branch preparation, before running its updater if resolution changed, and to the final Cursor version read after updates before runtime creation. Test a compatible updater that retargets agent to Grok and require no startup effects. Keep the shared resolver and interactive handoff guard without a new tmux argument, as both new-window and respawn-pane used the client PATH in an isolated tmux 3.7b check.",
+    "Reject an identifiable stale generated Cursor launcher lacking the new selection and handoff protection during fresh preflight, with coord install as the remedy. Test that an explicit compatible selection cannot let that old launcher start the team. Leave custom launcher arguments unchanged.",
+    "Include test/onboard.test.ts in the exact map and adapt its runner and the CLI fixtures to answer mandatory Cursor checks. Use pnpm test:system test/install.test.ts test/cli.test.ts test/onboard.test.ts and pnpm test:fast test/tmux.test.ts so Vitest collects every named suite.",
+    "Limit the extracted file map to the intended product, test and documentation files. Move incidental backticked build identifiers, coord.cursorExecutable, io.env and start-cursor.sh into Reuse and Scope or remove their backticks elsewhere, then verify extractApprovedPaths against the revised list."
+  ],
+  "responseSha256": "abf7054cf156542ca0230b0d275d9f3108afa8d648d47c453636ff6d1348d73e",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "f72823e7a1ac1f3bdc4cbbfad0091fab7702dbf3",
+      "path": ".plans/issue-298/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1ce12c2924ec231dce76aa73d9c9bcc5ecfbcca6",
+      "path": ".plans/issue-298/review.md"
+    }
+  ]
+}
