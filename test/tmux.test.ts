@@ -1137,6 +1137,7 @@ describe("tmux boundary", () => {
     expect(harnessLooksReady("node", "claude")).toBe(false);
     expect(harnessLooksReady("node", "agent")).toBe(true);
     expect(harnessLooksReady("agent", "agent")).toBe(true);
+    expect(harnessLooksReady("cursor-agent", "agent")).toBe(true);
     expect(harnessLooksReady("node", "agy")).toBe(true);
     expect(harnessLooksReady("antigravity", "agy")).toBe(true);
     expect(harnessLooksReady("agy", "agy")).toBe(true);

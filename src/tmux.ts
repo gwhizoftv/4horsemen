@@ -57,8 +57,8 @@ export const harnessLooksReady = (foreground: string, expected?: string): boolea
   if (foreground === expected) return true;
   // Claude Code sometimes reports its version string as the pane command.
   if (expected === "claude" && /^\d+(?:\.\d+)*$/.test(foreground)) return true;
-  // Cursor's `agent` CLI often appears as `node` in tmux.
-  if (expected === "agent" && foreground === "node") return true;
+  // Cursor can report the selected binary name or its Node interpreter.
+  if (expected === "agent" && (foreground === "cursor-agent" || foreground === "node")) return true;
   // Antigravity may show as agy, antigravity, or node (nvm / verify UI).
   if (expected === "agy" && (foreground === "agy" || foreground === "antigravity" || foreground === "node")) {
     return true;

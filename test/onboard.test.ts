@@ -50,6 +50,9 @@ const fakeLoop = (paths: ReturnType<typeof issueRuntimePaths>): CliRunLoop => ({
 });
 
 const runner = async (argv: readonly string[]) => {
+  if (argv[3] === "coord-agent-maintenance" && argv[5] === "cursor") {
+    return { exitCode: 0, stdout: argv.at(-1) === "update-path" ? "/bin/agent\n" : "2026.12.10-bbb5732\n", stderr: "" };
+  }
   if (argv[0] === "gh" && argv[1] === "api") {
     return { exitCode: 0, stdout: JSON.stringify({ default_branch: "main" }), stderr: "" };
   }

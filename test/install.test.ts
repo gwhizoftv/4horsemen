@@ -1113,9 +1113,27 @@ describe("completion mailbox wiring", () => {
     mkdirSync(bin);
     // Keep runtime selection beside the fake vendors, never the host installs.
     symlinkSync(process.execPath, join(bin, "node"));
-    for (const command of ["claude", "codex", "agent", "agy"]) {
+    for (const command of ["claude", "codex", "agy"]) {
       writeFileSync(join(bin, command), '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$CAPTURE"\n', { mode: 0o755 });
     }
+    const host = join(bin, "agent-host"), selected = join(bin, "original Cursor");
+    const grokLog = join(bin, "grok-launched");
+    writeFileSync(host, `#!/bin/sh
+case "$1" in
+  --version) echo 'grok 2.0.25 (public 1.0.116) [unified]' ;;
+  --help) echo '--sandbox --add-dir' ;;
+  *) echo "$*" >> "$GROK_LOG" ;;
+esac
+`, { mode: 0o755 });
+    writeFileSync(selected, `#!/bin/sh
+case "$1" in
+  --version) echo 2026.12.10-bbb5732 ;;
+  --help) echo '--sandbox <mode> --add-dir <path>' ;;
+  *)
+    [ "$CURSOR_AGENT_HOST_HANDOFF" = 1 ] || exec cursor-agent "$@"
+    printf '%s\\n' "$@" > "$CAPTURE" ;;
+esac
+`, { mode: 0o755 });
 
     const expected = {
       claude: ["--permission-mode", "auto"],
@@ -1137,15 +1155,38 @@ describe("completion mailbox wiring", () => {
       mkdirSync(inputs, { recursive: true });
       mkdirSync(worktrees, { recursive: true });
       const capture = join(fixture.workspaceRoot, `${agent}.args`);
+      const launcher = join(clone, `start-${agent}.sh`);
+      const env = { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: join(bin, "node"),
+        COORD_ISSUE: "17", CAPTURE: capture, GROK_LOG: grokLog, CURSOR_AGENT_HOST_HANDOFF: undefined };
+      if (agent === "cursor") {
+        const launch = () => spawnSync("/bin/bash", [launcher], { cwd: clone, env, encoding: "utf8" });
+        const missing = launch();
+        expect(missing.status).toBe(1);
+        expect(missing.stderr).toContain("agent was not found");
+        expect(missing.stderr).toContain("config --local coord.cursorExecutable");
+        for (const name of ["agent", "cursor-agent"]) symlinkSync(host, join(bin, name));
+        const collision = launch();
+        expect(collision.status).toBe(1);
+        expect(collision.stderr).toContain(join(bin, "agent"));
+        expect(collision.stderr).toContain(host);
+        expect(collision.stderr).toContain("grok 2.0.25");
+        expect(collision.stderr).toContain("config --local coord.cursorExecutable");
+        git(clone, "config", "--local", "coord.cursorExecutable", selected + "-missing");
+        const invalid = launch();
+        expect(invalid.status).toBe(1);
+        expect(invalid.stderr).toContain(selected + "-missing");
+        expect(invalid.stderr).toContain("config --local coord.cursorExecutable");
+        git(clone, "config", "--local", "coord.cursorExecutable", selected);
+      }
       // /bin/bash, not `bash`: macOS ships 3.2, where expanding an empty array
       // as "${a[@]}" under `set -u` aborts. A test that resolves a newer bash
       // from PATH cannot see that, and the launcher runs under whatever the
       // machine has.
-      execFileSync("/bin/bash", [join(clone, `start-${agent}.sh`)], {
-        cwd: clone,
-        env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH ?? ""}`, COORD_NODE: join(bin, "node"), COORD_ISSUE: "17", CAPTURE: capture },
-        stdio: "ignore"
-      });
+      execFileSync("/bin/bash", [launcher], { cwd: clone, env, stdio: "pipe" });
+      if (agent === "cursor") {
+        expect(existsSync(grokLog)).toBe(false);
+        for (const name of ["agent", "cursor-agent"]) expect(realpathSync(join(bin, name))).toBe(realpathSync(host));
+      }
       const argv = readFileSync(capture, "utf8").trimEnd().split("\n");
       expect(argv).toEqual([
         ...expected[agent],
@@ -1166,15 +1207,22 @@ describe("completion mailbox wiring", () => {
     }
 
     // Manual mode: no issue, so no grant — and the harness must still start.
-    for (const [index, agent] of ["claude", "codex"].entries()) {
+    for (const [index, agent] of ["claude", "codex", "cursor"].entries()) {
       const clone = result.clones[index] as string;
       const manual = join(fixture.workspaceRoot, `${agent}-manual.args`);
       execFileSync("/bin/bash", [join(clone, `start-${agent}.sh`)], {
         cwd: clone,
-        env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH ?? ""}`, COORD_NODE: join(bin, "node"), COORD_ISSUE: "", CAPTURE: manual },
+        env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: join(bin, "node"), COORD_ISSUE: "", CAPTURE: manual,
+          CURSOR_AGENT_HOST_HANDOFF: undefined, GROK_LOG: grokLog },
         stdio: "ignore"
       });
-      expect(readFileSync(manual, "utf8").trimEnd().split("\n")).toEqual(expected[agent as "claude" | "codex"]);
+      const args = readFileSync(manual, "utf8").trimEnd();
+      if (agent === "cursor") {
+        expect(args).toBe("");
+        expect(existsSync(grokLog)).toBe(false);
+      } else {
+        expect(args.split("\n")).toEqual(expected[agent as "claude" | "codex"]);
+      }
     }
   });
 

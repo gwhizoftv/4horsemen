@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAction } from "./action.js";
 import { handleAgentEvent, lifecycleVendorSchema } from "./agentEvent.js";
@@ -168,6 +168,36 @@ const agentExecutables = new Map([
 ]);
 const AGENT_UPDATE_TIMEOUT_MS = 180_000;
 const AGENT_VERSION_TIMEOUT_MS = 5_000;
+const launcherLibrary = resolve(coordinatorSourceRoot, "scripts/lib/launcher.sh");
+const maintenanceSetup = 'set -euo pipefail\n. "$1"\nlauncher_environment "$2" "$3" "$(dirname "$1")/node-runtime.sh" >/dev/null\n' +
+  'if [[ -n "$coord_agent_node" ]]; then export PATH="$(dirname "$coord_agent_node"):$PATH"; fi\n';
+
+/** Keep mandatory Cursor verification outside the best-effort updater's warning path. */
+const checkCursor = async (
+  root: string, step: "preflight" | "update-path" | "--version", runner: ProcessRunner, io: CliIo
+): Promise<string> => {
+  const command = maintenanceSetup + 'launcher_check_cursor\n' + (step === "update-path"
+    ? 'if (( coord_cursor_selected )); then echo selected; else printf "%s\\n" "$coord_cursor_bin"; fi'
+    : 'printf "%s\\n" "$coord_cursor_version"');
+  try {
+    const result = await runner([
+      "bash", "-c", command, "coord-agent-maintenance", launcherLibrary, "cursor", agentExecutables.get("cursor")!.executable, step
+    ], root, { timeoutMs: AGENT_VERSION_TIMEOUT_MS, env: io.env });
+    const value = result.stdout.replace(/\n$/, "");
+    if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `probe exited ${result.exitCode}`);
+    if (!value.trim() || /[\r\n]/.test(value) || (step === "update-path" && value !== "selected" && !isAbsolute(value))) {
+      throw new Error(`Invalid Cursor probe result. ${result.stderr.trim()}`);
+    }
+    return value;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Cursor compatibility check failed (${step}, command "agent").\n${detail}\n` +
+      (detail.includes("Cursor version:") ? "" : "Could not determine the Cursor version.\n") +
+      `Select a compatible Cursor CLI with git -C ${shellQuote(root)} config --local coord.cursorExecutable /absolute/path/to/cursor-agent and retry.`
+    );
+  }
+};
 
 /** Fresh-start only: share the launcher's Node/PATH setup, without starting a pane. */
 const updateAgentVersions = async (
@@ -178,14 +208,13 @@ const updateAgentVersions = async (
     const summary = detail.trim().split(/\r?\n/).find((line) => line.trim() !== "")?.slice(0, 500) ?? "unknown error";
     io.stderr(`WARNING: ${id} ${step}: ${summary}; continuing with the installed version.\n`);
   };
-  const run = async (agent: CoordinatorConfig["agents"][number], step: "update" | "--version") => {
-    const { executable } = agentExecutables.get(agent.id)!;
+  const run = async (
+    agent: CoordinatorConfig["agents"][number], step: "update" | "--version", executable = agentExecutables.get(agent.id)!.executable
+  ) => {
     try {
       const result = await runner([
-        "bash", "-c", 'set -euo pipefail\n. "$1"\nlauncher_environment "$2" "$3" "$(dirname "$1")/node-runtime.sh" >/dev/null\n' +
-          'if [[ -n "$coord_agent_node" ]]; then export PATH="$(dirname "$coord_agent_node"):$PATH"; fi\n' +
-          'shift 3\nexec "${coord_agent_cmd[@]}" "$@"',
-        "coord-agent-maintenance", resolve(coordinatorSourceRoot, "scripts/lib/launcher.sh"), agent.id, executable, step
+        "bash", "-c", maintenanceSetup + 'shift 3\nexec "${coord_agent_cmd[@]}" "$@"',
+        "coord-agent-maintenance", launcherLibrary, agent.id, executable, step
       ], agent.root, { timeoutMs: step === "update" ? AGENT_UPDATE_TIMEOUT_MS : AGENT_VERSION_TIMEOUT_MS, env: io.env });
       if (result.exitCode === 0) return result;
       warn(agent.id, step, result.stderr || result.stdout || `exit ${result.exitCode}`);
@@ -206,11 +235,19 @@ const updateAgentVersions = async (
       io.stdout(`${agent.id}: skipping automatic update; recording the installed version.\n`);
       continue;
     }
+    // Preparing the branch may have changed the product Node pin since preflight.
+    const executable = agent.id === "cursor" ? await checkCursor(agent.root, "update-path", runner, io) : maintenance.executable;
+    if (executable === "selected") {
+      io.stdout("cursor: skipping automatic update for the owner-selected coord.cursorExecutable.\n");
+      continue;
+    }
     io.stdout(`Updating ${agent.id} (timeout ${AGENT_UPDATE_TIMEOUT_MS / 1_000}s)...\n`);
-    await run(agent, "update");
+    await run(agent, "update", executable);
   }
   for (const agent of agents) {
-    if (agentExecutables.has(agent.id)) {
+    if (agent.id === "cursor") {
+      versions[agent.id] = await checkCursor(agent.root, "--version", runner, io);
+    } else if (agentExecutables.has(agent.id)) {
       const result = await run(agent, "--version");
       const version = result?.stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? null;
       if (result !== null && version === null) warn(agent.id, "--version", "empty version output");
@@ -1182,7 +1219,20 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
     if (roster.length === 0) throw new Error(`Profile ${profile} requires at least one configured agent.`);
     await assertNoManualSession(resolution.runtimeRoot, manualCleanup(config, configPath));
-    for (const agent of roster) resolveAgentLauncher(agent);
+    let cursor: { launcher: string; root: string } | undefined;
+    for (const agent of roster) {
+      const launcher = resolveAgentLauncher(agent);
+      if (agent.id === "cursor") cursor = { launcher, root: agent.root };
+    }
+    if (cursor) {
+      // Existing generated launchers survive upgrades. Leave custom scripts alone.
+      const script = readFileSync(cursor.launcher, "utf8");
+      if (!script.includes("# coord-cursor-verified-v1") && script.includes('launcher_environment "cursor" "agent"') &&
+          script.includes("coord_grant=()") && script.includes('exec "${coord_agent_cmd[@]}" --sandbox enabled "${coord_grant[@]}"')) {
+        throw new Error(`Outdated Cursor launcher ${cursor.launcher}. Run coord install or re-onboard this workspace before retrying.`);
+      }
+      await checkCursor(cursor.root, "preflight", runner, io);
+    }
     const postComplete = config.postComplete ?? [];
     const productRoot = postComplete.length ? postCompleteProductRoot(config, configPath, io.cwd) : undefined;
     for (const hook of postComplete) {
