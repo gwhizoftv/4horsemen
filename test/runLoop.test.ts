@@ -229,6 +229,9 @@ const IDLE_PANE = "❯ Antigravity Gemini >\n› \n? for shortcuts";
 /** Measured Muse Code 1.4.10 idle tail: voice-input rule, empty composer, rule and status footer. */
 const MUSE_IDLE_PANE = "── Voice input (alt(option)+v to start) ────\n❯\n────────────────\n  muse-wonder-1.0 · high · /clone · Launch overrides";
 
+/** Measured Grok 2.0.25 composer box and footer. */
+const grokBox = (draft: string) => `╭${"─".repeat(40)}╮\n│ ❯ ${draft} │\n╰${"─".repeat(20)} stub · always-approve ─╯\n\n  Shift+Tab:mode  │  Ctrl+x:shortcuts   [unified]`;
+
 const safetyFixture = (vendor = "codex", dependencies: RunLoopDependencies = {}) => {
   const { paths } = fixture();
   let nowMs = Date.parse("2026-09-22T12:00:00.000Z");
@@ -241,7 +244,9 @@ const safetyFixture = (vendor = "codex", dependencies: RunLoopDependencies = {})
   writeCursorsState(paths, cursorsStateSchema.parse({ ...current, activeRoster: [vendor], agents: { [vendor]: current.agents.codex } }));
   writeFileSync(paths.agentLifecycle, JSON.stringify(initialAgentLifecycle([vendor], now())));
   // `quiet: false` repaints a line above the composer on every capture, as a working harness does.
-  const ui = { foreground: "harness", busy: false, dead: false, text: vendor === "muse" ? MUSE_IDLE_PANE : IDLE_PANE, quiet: false, failSubmit: false,
+  const grok = vendor === "grok" || vendor === "cursor";
+  let draft = "";
+  const ui = { foreground: grok ? "agent-host-2.0." : "harness", busy: false, dead: false, text: vendor === "muse" ? MUSE_IDLE_PANE : IDLE_PANE, quiet: false, failSubmit: false,
     failInspect: false, failCapture: false, waitAtCapture: Infinity, sends: 0, inspections: 0, captures: 0,
     sentTexts: [] as string[],
     onCapture: undefined as (() => void) | undefined, onSend: undefined as (() => void) | undefined };
@@ -258,10 +263,11 @@ const safetyFixture = (vendor = "codex", dependencies: RunLoopDependencies = {})
       ui.onCapture?.();
       if (ui.failCapture) throw new Error("capture unavailable");
       return { exitCode: 0, stdout: ui.captures >= ui.waitAtCapture ? "Usage limit reset · continuing automatically\n❯"
-        : ui.quiet ? ui.text : `· ${ui.captures}\n${ui.text}`, stderr: "" };
+        : grok ? `${ui.text}\n${grokBox(draft)}` : ui.quiet ? ui.text : `· ${ui.captures}\n${ui.text}`, stderr: "" };
     }
-    if (args[0] === "send-keys" && args.includes("-l")) { ui.sends++; ui.sentTexts.push(args[args.indexOf("-l") + 3]!); ui.onSend?.(); }
+    if (args[0] === "send-keys" && args.includes("-l")) { ui.sends++; draft = args[args.indexOf("-l") + 3]!; ui.sentTexts.push(draft); ui.onSend?.(); }
     if (args[0] === "send-keys" && args.includes("Enter") && ui.sends > 0 && ui.failSubmit) throw new Error("connection lost");
+    if (args[0] === "send-keys" && args.includes("Enter")) draft = "";
     return { exitCode: 0, stdout: "", stderr: "" };
   }, undefined, undefined, undefined, async () => undefined);
   // Every tick uses a new coordinator: all protections must be durable.
@@ -280,14 +286,14 @@ const safetyFixture = (vendor = "codex", dependencies: RunLoopDependencies = {})
 
 describe("owner reminders and advisory diagnostics", () => {
   it("resolves a menu selection against the current action at dispatch", async () => {
-    const f = safetyFixture("cursor"), loop = f.makeLoop();
+    const f = safetyFixture("codex"), loop = f.makeLoop();
     await loop.runTick();
     const selected = loop.reminders()[0]!;
-    const path = agentRuntimePaths(f.paths, "cursor").action;
-    const previous = readCursorsState(f.paths).agents.cursor!.actionId!;
+    const path = agentRuntimePaths(f.paths, "codex").action;
+    const previous = readCursorsState(f.paths).agents.codex!.actionId!;
     const next = randomUUID();
     mutateCursorsState(f.paths, (state) => ({ ...state,
-      agents: { ...state.agents, cursor: { ...state.agents.cursor!, actionId: next } }
+      agents: { ...state.agents, codex: { ...state.agents.codex!, actionId: next } }
     }));
     writeFileSync(path, readFileSync(path, "utf8").replaceAll(previous, next));
     selected.request();
@@ -301,51 +307,51 @@ describe("owner reminders and advisory diagnostics", () => {
   it.each(["working", "queued", "background", "unknown", "session", "pause", "hold", "budget", "reserved",
     "foreground", "typing", "missing-capture", "new-hook", "observe-only"])(
     "sends an explicit owner reminder despite %s without spending automatic credit", async (scenario) => {
-      const f = safetyFixture("cursor"), loop = f.makeLoop();
+      const f = safetyFixture("codex"), loop = f.makeLoop();
       await loop.runTick(); f.advance(1); f.working();
       f.ui.text = "Working...\n> unfinished draft";
-      if (scenario === "queued" || scenario === "background" || scenario === "unknown") observeAgentLifecycle(f.paths, "cursor", {
+      if (scenario === "queued" || scenario === "background" || scenario === "unknown") observeAgentLifecycle(f.paths, "codex", {
         kind: "tool-start", eventName: "postToolUse", sessionId: "session"
       }, f.now());
-      if (scenario === "session") observeAgentLifecycle(f.paths, "cursor", { kind: "session-start", eventName: "SessionStart", sessionId: "new-session" }, f.now());
+      if (scenario === "session") observeAgentLifecycle(f.paths, "codex", { kind: "session-start", eventName: "SessionStart", sessionId: "new-session" }, f.now());
       if (scenario === "pause") mutateCursorsState(f.paths, (state) => setPaused(state, true, f.now()));
       if (scenario === "hold") {
         f.advance(1); f.stop();
         mutateCursorsState(f.paths, (state) => ({ ...state, paused: true, holds: [{
-          id: randomUUID(), agent: "cursor", actionId: state.agents.cursor!.actionId!, sessionId: "session", reason: "nudge-loop",
+          id: randomUUID(), agent: "codex", actionId: state.agents.codex!.actionId!, sessionId: "session", reason: "nudge-loop",
           evidenceId: "budget", observedAt: f.now(), confidence: "unknown", resetsAt: null, retryOwner: "owner", evidence: null
-        }], actionSafety: { ...state.actionSafety, cursor: { ...state.actionSafety.cursor!, sends: 4 } } }));
+        }], actionSafety: { ...state.actionSafety, codex: { ...state.actionSafety.codex!, sends: 4 } } }));
       }
       if (scenario === "budget" || scenario === "reserved") mutateCursorsState(f.paths, (state) => ({ ...state,
-        actionSafety: { ...state.actionSafety, cursor: { ...state.actionSafety.cursor!, sends: 4, reserved: scenario === "reserved" } }
+        actionSafety: { ...state.actionSafety, codex: { ...state.actionSafety.codex!, sends: 4, reserved: scenario === "reserved" } }
       }));
       if (scenario === "foreground") f.ui.foreground = "bash";
       if (scenario === "typing") f.ui.busy = true;
       if (scenario === "missing-capture") f.ui.failCapture = true;
       if (scenario === "new-hook") f.ui.onCapture = () => { f.working(); f.ui.onCapture = undefined; };
       const before = readCursorsState(f.paths);
-      const action = readFileSync(agentRuntimePaths(f.paths, "cursor").action, "utf8");
+      const action = readFileSync(agentRuntimePaths(f.paths, "codex").action, "utf8");
       loop.reminders()[0]!.request();
       const after = await loop.runTick({ observeOnly: scenario === "observe-only" });
       expect(f.ui.sends).toBe(2);
-      expect(after.actionSafety.cursor).toMatchObject({ sends: before.actionSafety.cursor!.sends,
-        lastSendAt: before.actionSafety.cursor!.lastSendAt, reserved: before.actionSafety.cursor!.reserved });
+      expect(after.actionSafety.codex).toMatchObject({ sends: before.actionSafety.codex!.sends,
+        lastSendAt: before.actionSafety.codex!.lastSendAt, reserved: before.actionSafety.codex!.reserved });
       expect(after.holds.map((hold) => hold.id)).toEqual(before.holds.map((hold) => hold.id));
       expect(after.manualPaused).toBe(before.manualPaused);
       expect(after.issueCursor).toEqual(before.issueCursor);
-      expect(readFileSync(agentRuntimePaths(f.paths, "cursor").action, "utf8")).toBe(action);
-      expect(readJournal(f.paths)).toContainEqual(expect.objectContaining({ type: "nudged", agent: "cursor",
+      expect(readFileSync(agentRuntimePaths(f.paths, "codex").action, "utf8")).toBe(action);
+      expect(readJournal(f.paths)).toContainEqual(expect.objectContaining({ type: "nudged", agent: "codex",
         details: expect.objectContaining({ owner: true, outcome: "sent", messageKind: "action" }) }));
     });
 
   it("attempts every deliberate selection without a cooldown or automatic duplicate", async () => {
-    const f = safetyFixture("cursor"), loop = f.makeLoop();
+    const f = safetyFixture("codex"), loop = f.makeLoop();
     await loop.runTick(); f.advance(1); f.working();
-    const before = readCursorsState(f.paths).actionSafety.cursor;
+    const before = readCursorsState(f.paths).actionSafety.codex;
     loop.reminders()[0]!.request(); loop.reminders()[0]!.request();
     await loop.runTick();
     expect(f.ui.sends).toBe(3);
-    expect(readCursorsState(f.paths).actionSafety.cursor).toEqual(before);
+    expect(readCursorsState(f.paths).actionSafety.codex).toEqual(before);
     const owner = readJournal(f.paths).filter((event) => event.details.owner === true);
     expect(owner).toHaveLength(2);
     expect(new Set(owner.map((event) => event.details.requestId)).size).toBe(2);
@@ -398,24 +404,24 @@ describe("owner reminders and advisory diagnostics", () => {
 
   it.each(["missing-action", "accepted", "pending-completion"])(
     "sends nothing to an agent with %s and preserves submitted evidence", async (scenario) => {
-      const f = safetyFixture("cursor"), loop = f.makeLoop();
+      const f = safetyFixture("codex"), loop = f.makeLoop();
       await loop.runTick(); f.advance(1); f.working();
-      const runtime = agentRuntimePaths(f.paths, "cursor");
+      const runtime = agentRuntimePaths(f.paths, "codex");
       if (scenario === "missing-action") rmSync(runtime.action);
       if (scenario === "pending-completion") writeFileSync(runtime.complete, "d".repeat(40));
       mutateCursorsState(f.paths, (state) => setPaused(scenario === "accepted" ?
-        { ...state, agents: { ...state.agents, cursor: { ...state.agents.cursor!, status: "waiting-peer" } } } : state, true, f.now()));
+        { ...state, agents: { ...state.agents, codex: { ...state.agents.codex!, status: "waiting-peer" } } } : state, true, f.now()));
       const before = readCursorsState(f.paths), lifecycle = readAgentLifecycle(f.paths);
       loop.reminders()[0]!.request(); await loop.runTick();
       expect(f.ui.sends).toBe(1);
-      expect(f.messages).toContain("[OK] cursor has no outstanding action; nothing sent.");
+      expect(f.messages).toContain("[OK] codex has no outstanding action; nothing sent.");
       expect(readCursorsState(f.paths).agents).toEqual(before.agents);
       expect(readAgentLifecycle(f.paths)).toEqual(lifecycle);
       if (scenario === "pending-completion") expect(readFileSync(runtime.complete, "utf8")).toBe("d".repeat(40));
     });
 
   it.each(["before", "between-keys", "after-submit"])("reports a task change during owner delivery: %s", async (stage) => {
-    const vendor = stage === "between-keys" ? "antigravity" : "cursor";
+    const vendor = stage === "between-keys" ? "antigravity" : "codex";
     const f = safetyFixture(vendor), loop = f.makeLoop();
     await loop.runTick(); f.advance(1); f.working();
     const before = readCursorsState(f.paths).actionSafety[vendor];
@@ -434,12 +440,12 @@ describe("owner reminders and advisory diagnostics", () => {
   });
 
   it.each(["completion", "finished"])("preserves owner transport success when %s arrives before tmux returns", async (change) => {
-    const f = safetyFixture("cursor"), loop = f.makeLoop();
+    const f = safetyFixture("codex"), loop = f.makeLoop();
     await loop.runTick(); f.advance(1); f.working();
     mutateCursorsState(f.paths, (state) => setPaused(state, true, f.now()));
     const before = readAgentLifecycle(f.paths);
     f.ui.onSend = () => {
-      if (change === "completion") writeFileSync(agentRuntimePaths(f.paths, "cursor").complete, "d".repeat(40));
+      if (change === "completion") writeFileSync(agentRuntimePaths(f.paths, "codex").complete, "d".repeat(40));
       else mutateCursorsState(f.paths, (state) => ({ ...state, abandoned: true }));
     };
     loop.reminders()[0]!.request(); await loop.runTick();
@@ -448,18 +454,18 @@ describe("owner reminders and advisory diagnostics", () => {
       expect.objectContaining({ type: "nudged", details: expect.objectContaining({ outcome: "sent" }) })
     ]);
     expect(readAgentLifecycle(f.paths)).toEqual(before);
-    expect(f.messages.join("\n")).toContain("[OK] Current action resent to cursor");
+    expect(f.messages.join("\n")).toContain("[OK] Current action resent to codex");
   });
 
   it("records each ambiguous owner attempt without charging or automatically replaying it", async () => {
-    const f = safetyFixture("cursor"), loop = f.makeLoop();
+    const f = safetyFixture("codex"), loop = f.makeLoop();
     await loop.runTick(); f.advance(1); f.working();
-    const before = readCursorsState(f.paths).actionSafety.cursor;
+    const before = readCursorsState(f.paths).actionSafety.codex;
     f.ui.failSubmit = true;
     loop.reminders()[0]!.request(); await loop.runTick();
     loop.reminders()[0]!.request(); await loop.runTick();
     expect(f.ui.sends).toBe(3);
-    expect(readCursorsState(f.paths).actionSafety.cursor).toEqual(before);
+    expect(readCursorsState(f.paths).actionSafety.codex).toEqual(before);
     expect(readCursorsState(f.paths).holds).toEqual([]);
     expect(readJournal(f.paths).filter((event) => event.details.owner === true)).toEqual([
       expect.objectContaining({ details: expect.objectContaining({ outcome: "uncertain", detail: "connection lost" }) }),
@@ -1296,7 +1302,7 @@ describe("durable delivery safety", () => {
     expect(readCursorsState(f.paths).actionSafety.codex?.sends).toBe(0);
   });
 
-  it.each(["codex", "claude", "cursor", "antigravity"])("bounds %s across restarts, fresh sessions and the diagnostic knob", async (vendor) => {
+  it.each(["codex", "claude", "antigravity"])("bounds %s across restarts, fresh sessions and the diagnostic knob", async (vendor) => {
     const f = safetyFixture(vendor);
     // A replacement session never received the prompt, so it may be sent again, within spacing and budget.
     const restart = (sessionId: string) => observeAgentLifecycle(f.paths, vendor,
@@ -1343,7 +1349,7 @@ describe("durable delivery safety", () => {
     expect(released.actionSafety[vendor]).toMatchObject({ sends: 1, reserved: false });
   });
 
-  it.each(["codex", "claude", "cursor"])("reconciles %s's delayed submit hook without pane confirmation or another send", async (vendor) => {
+  it.each(["codex", "claude"])("reconciles %s's delayed submit hook without pane confirmation or another send", async (vendor) => {
     const f = safetyFixture(vendor);
     f.ui.failSubmit = true;
     const held = await f.tick();
@@ -1489,7 +1495,7 @@ describe("durable delivery safety", () => {
     expect((await f.tick()).holds).toEqual(held.holds);
   });
 
-  it.each(["claude", "codex", "cursor", "antigravity"].flatMap((vendor) =>
+  it.each(["claude", "codex", "antigravity"].flatMap((vendor) =>
     [false, true].flatMap((working) => [false, true].map((changingOutput) => ({ vendor, working, changingOutput })))
   ))("waits for unreported $vendor work with accepted=$working and changing output=$changingOutput", async ({ vendor, working, changingOutput }) => {
     const f = safetyFixture(vendor);
@@ -5116,8 +5122,7 @@ describe("ready-driven delivery and stall watchdog", () => {
   };
 
   it.each([
-    { vendor: "codex", chrome: "• Working (3m 2s • esc to interrupt)\n› \n? for shortcuts" },
-    { vendor: "cursor", chrome: "⠋ Thinking…\n→ Plan, search, build anything\nAuto · 1%" }
+    { vendor: "codex", chrome: "• Working (3m 2s • esc to interrupt)\n› \n? for shortcuts" }
   ])("issue 415: sends each of six actions exactly once to a $vendor turn that never stops", async ({ vendor, chrome }) => {
     const f = safetyFixture(vendor);
     const loop = f.makeLoop();
@@ -5241,15 +5246,35 @@ describe("ready-driven delivery and stall watchdog", () => {
     expect(f.ui.sends).toBe(2);
   });
 
+  it.each(["grok", "cursor"])("sends each action to %s once and reports a silent one instead of resending", async (vendor) => {
+    const f = safetyFixture(vendor);
+    const loop = f.makeLoop();
+    await loop.runTick();
+    expect(f.ui.sends).toBe(1);
+    for (let minute = 0; minute < 10; minute++) { f.advance(60_000); await loop.runTick(); }
+    expect(f.ui.sends).toBe(1);
+    expect(readAgentLifecycle(f.paths).agents[vendor]!.action!.resentAt).toBeNull();
+    expect(f.messages.filter((message) => message.includes("[WAIT]") && message.includes("has been quiet"))).toHaveLength(1);
+    const { previous, next } = nextAction(f, vendor);
+    writeFileSync(agentRuntimePaths(f.paths, vendor).ready, `ready ${previous}\n`);
+    f.ui.text = "   ⠦ d… 2.8s      3.0s [↓][stop]"; // a running turn defers the next action
+    f.advance(60_000); await loop.runTick();
+    expect(f.ui.sends).toBe(1);
+    f.ui.text = "";
+    f.advance(60_000); await loop.runTick();
+    expect(f.ui.sends).toBe(2);
+    expect(f.ui.sentTexts.at(-1)).toContain(next);
+  });
+
   it("never treats a blank pane capture as quiet, so it cannot trigger a resend", async () => {
-    const f = safetyFixture("cursor");
+    const f = safetyFixture("claude");
     f.ui.quiet = true;
     const loop = f.makeLoop();
     await loop.runTick();
     f.ui.text = ""; // tmux capture-pane returns "" when it exits nonzero
     for (let minute = 0; minute < 5; minute++) { f.advance(60_000); await loop.runTick(); }
     expect(f.ui.sends).toBe(1);
-    expect(readAgentLifecycle(f.paths).agents.cursor!.action!.resentAt).toBeNull();
+    expect(readAgentLifecycle(f.paths).agents.claude!.action!.resentAt).toBeNull();
     expect(f.messages.join("\n")).not.toContain("[WAIT]");
   });
 

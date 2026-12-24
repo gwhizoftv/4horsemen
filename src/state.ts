@@ -206,6 +206,20 @@ export const installStampSchema = z
   })
   .strict();
 
+/**
+ * `cursor` is the retained identity of an upgraded Grok participant: branches,
+ * clones, journals and votes keep that spelling, but both name one seat. Use
+ * this only to compare selections, never to rewrite stored evidence.
+ */
+export const agentSeat = (id: string): string => (id === "cursor" ? "grok" : id);
+export const isGrokSeat = (id: string): boolean => agentSeat(id) === "grok";
+/** The saved spelling of a requested agent, or the request itself when nothing matches. */
+export const savedAgentId = (saved: readonly string[], requested: string): string =>
+  saved.find((id) => agentSeat(id) === agentSeat(requested)) ?? requested;
+const uniqueSeats = (ids: readonly string[]): boolean => new Set(ids.map(agentSeat)).size === ids.length;
+
+const PROVIDER_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[^\s/\p{Cc}]+)+$/u;
+
 export const agentConfigSchema = z
   .object({
     id: agentIdSchema,
@@ -213,9 +227,9 @@ export const agentConfigSchema = z
     launcher: z.string().min(1),
     delivery: deliverySchema.default("pull"),
     harnessProcess: z.string().min(1).optional(),
-    /** OpenCode provider/model id; nonempty model segments allow nested paths and : variants. */
-    model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[^\s/\p{Cc}]+)+$/u,
-      "model must be provider/model without empty segments, whitespace or control characters").optional(),
+    /** One literal `--model` value: any Grok CLI id, or OpenCode's provider/model (nested paths and : variants allowed). */
+    model: z.string().regex(/^[A-Za-z0-9][^\s\p{Cc}]*$/u,
+      "model must be one id without a leading option, whitespace or control characters").optional(),
     /** tmux send-keys before the nudge text (e.g. vim insert `i`). */
     nudgePrelude: z.array(z.string().min(1)).optional(),
     /** tmux send-keys after the nudge text (e.g. Enter or C-j). */
@@ -245,8 +259,12 @@ export const agentConfigSchema = z
   })
   .strict()
   .superRefine((agent, ctx) => {
-    if (agent.model !== undefined && agent.id !== "opencode") {
-      ctx.addIssue({ code: "custom", path: ["model"], message: "model is only supported on the opencode agent" });
+    if (agent.model !== undefined && agent.id !== "opencode" && !isGrokSeat(agent.id)) {
+      ctx.addIssue({ code: "custom", path: ["model"], message: "model is only supported on the opencode and grok agents" });
+    }
+    if (agent.model !== undefined && agent.id === "opencode" && !PROVIDER_MODEL.test(agent.model)) {
+      ctx.addIssue({ code: "custom", path: ["model"],
+        message: "model must be provider/model without empty segments, whitespace or control characters" });
     }
     if (agent.id === "opencode" && agent.delivery !== "pull") {
       ctx.addIssue({ code: "custom", path: ["delivery"],
@@ -352,8 +370,8 @@ export const coordinatorConfigSchema = z
         context.addIssue({ code: "custom", message: "codexQuota is only valid on the codex agent", path: ["agents", index, "codexQuota"] });
       }
     }
-    if (new Set(ids).size !== ids.length) {
-      context.addIssue({ code: "custom", message: "agent ids must be unique", path: ["agents"] });
+    if (!uniqueSeats(ids)) {
+      context.addIssue({ code: "custom", message: "agent ids must be unique (cursor and grok name one participant)", path: ["agents"] });
     }
     if (new Set(config.digestPaths).size !== config.digestPaths.length) {
       context.addIssue({ code: "custom", message: "digest paths must be unique", path: ["digestPaths"] });
@@ -517,7 +535,9 @@ export const startStateSchema = z
   })
   .strict()
   .refine(({ githubProfile, githubAccount }) => !githubProfile || githubProfile.login.toLowerCase() === githubAccount?.toLowerCase(),
-    "GitHub author profile must match the frozen account");
+    "GitHub author profile must match the frozen account")
+  .refine(({ agents, originalRoster }) => uniqueSeats(agents.map((agent) => agent.id)) && uniqueSeats(originalRoster),
+    "agent ids must be unique (cursor and grok name one participant)");
 
 export const startStateHeaderSchema = z.object({
   formatVersion: z.union([z.literal(2), z.literal(3), z.literal(RUNTIME_FORMAT_VERSION)]),

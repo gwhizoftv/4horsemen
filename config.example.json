@@ -23,9 +23,9 @@
       "terminalProfile": "Pro"
     },
     {
-      "id": "cursor",
-      "root": "../4horsemen-cursor",
-      "launcher": "start-cursor.sh",
+      "id": "grok",
+      "root": "../4horsemen-grok",
+      "launcher": "start-grok.sh",
       "delivery": "pull",
       "nudgePrelude": [],
       "nudgeSubmit": ["Enter"],

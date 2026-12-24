@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { object, stringField, type LifecycleVendor } from "./agentEvent.js";
+import { object, stringField, type GuardVendor } from "./agentEvent.js";
 import { agentLifecycleHookPath, hasManagedGuard } from "./agentHookSync.js";
 import { containmentCoverage, containmentSchema, readAgentLifecycle, recordContainmentEvidence } from "./agentLifecycle.js";
 import { localConfigGet, trackedPath } from "./gitExec.js";
@@ -29,7 +29,7 @@ export const containmentPolicy = (clone: string, vendor: string): { policyRevisi
   } catch { return null; }
 };
 
-export const shellGuardResponse = (vendor: LifecycleVendor, reason?: string): Record<string, unknown> => {
+export const shellGuardResponse = (vendor: GuardVendor, reason?: string): Record<string, unknown> => {
   if (vendor === "cursor") return reason === undefined ? { permission: "allow" }
     : { permission: "deny", user_message: reason, agent_message: reason };
   if (vendor === "antigravity") return reason === undefined ? { decision: "allow" } : { decision: "deny", reason };
@@ -38,7 +38,7 @@ export const shellGuardResponse = (vendor: LifecycleVendor, reason?: string): Re
   } };
 };
 
-export const normalizeShellRequest = (vendor: LifecycleVendor, value: unknown, clone: string) => {
+export const normalizeShellRequest = (vendor: GuardVendor, value: unknown, clone: string) => {
   const raw = object(value);
   if (!raw) return null;
   const tool = object(raw.tool_input) ?? {};
@@ -279,7 +279,7 @@ const runtimeFor = (clone: string, environment: NodeJS.ProcessEnv, explicitIssue
 };
 
 export const guardShellRequest = (input: {
-  vendor: LifecycleVendor; clone: string; raw: unknown; env: NodeJS.ProcessEnv; warn?: (message: string) => void;
+  vendor: GuardVendor; clone: string; raw: unknown; env: NodeJS.ProcessEnv; warn?: (message: string) => void;
 }): Record<string, unknown> => {
   const request = normalizeShellRequest(input.vendor, input.raw, input.clone);
   if (!request || !/^[1-9][0-9]*$/.test(input.env.COORD_ISSUE ?? "")) return shellGuardResponse(input.vendor);

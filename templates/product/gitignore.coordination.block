@@ -4,6 +4,7 @@ directory_tree.md
 .claude/
 .codex/
 .cursor/
+.grok/
 .antigravity/
 .gemini/
 .agents/

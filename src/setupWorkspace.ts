@@ -33,6 +33,7 @@ import {
   acquireExclusiveLock,
   readConfig,
   coordinatorConfigSchema,
+  isGrokSeat,
   type CheckCommand,
   type CoordinatorConfig,
   type WorkspaceDeclaration
@@ -44,7 +45,9 @@ import type { WorkspaceLocation } from "./workspace.js";
 export const agentHarnessProcess = (agent: string): string => {
   switch (agent) {
     case "cursor":
-      return "agent";
+    case "grok":
+      // The shared host; the pane reports its versioned name (see harnessLooksReady).
+      return "agent-host";
     case "antigravity":
       return "agy";
     default:
@@ -54,22 +57,19 @@ export const agentHarnessProcess = (agent: string): string => {
 
 /**
  * Agents whose terminal readiness, draft and key handling `src/tmux.ts`
- * implements, so automatic delivery is safe. Muse has this adapter without
- * any lifecycle-hook mapping; progress comes from its ready receipts.
+ * implements, so automatic delivery is safe. Muse and Grok have this adapter
+ * without lifecycle hooks; progress comes from their ready receipts.
  */
 export const hasTerminalDeliveryAdapter = (agent: string): boolean =>
-  ["claude", "codex", "cursor", "antigravity", "muse"].includes(agent);
+  ["claude", "codex", "antigravity", "muse"].includes(agent) || isGrokSeat(agent);
 
 /**
  * Default per-agent owner UI for nudges and macOS Terminal windows.
  *
  * Claude needs Escape then Enter after `send-keys -l` (autocomplete / multiline).
- * Cursor without vim, Antigravity and Muse submit on Enter; Escape dismisses that
- * Cursor composer and cancels Antigravity. Cursor with `editor.vimMode` uses
- * vim `a` (when not INSERT) and Escape then Enter so INSERT does not treat
- * Enter as a newline. Muse's Escape interrupts a turn, so it is never sent. Codex uses vim insert (`i`) and `Enter`.
- * Operators override via config.json (non-vim Cursor Escape+Enter is still
- * upgraded to Enter).
+ * Grok, Antigravity and Muse submit on Enter; Escape cancels Antigravity and
+ * interrupts Grok and Muse turns, so it is never sent. Codex uses vim insert (`i`) and `Enter`.
+ * Operators override via config.json, except that Grok always gets plain Enter.
  */
 export const agentOwnerUiDefaults = (
   agent: string
@@ -83,6 +83,7 @@ export const agentOwnerUiDefaults = (
       return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Cursor 1" };
     case "antigravity":
       return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Gemini 1" };
+    case "grok":
     case "muse":
     case "opencode":
       return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Basic" };
@@ -142,6 +143,9 @@ const KNOWN_AGENT_LABELS: Record<string, string> = {
 export const agentLabel = (agent: string): string =>
   KNOWN_AGENT_LABELS[agent] ?? `${agent.charAt(0).toUpperCase()}${agent.slice(1)}`;
 
+/** A resolved participant: Grok may keep an older id, clone and launcher name (see resolveAgentSeats). */
+export type AgentSeat = { id: string; clone: string; launcher: string };
+
 export const agentCloneDirectory = (cloneRoot: string, project: string, agent: string): string =>
   join(resolve(cloneRoot), `${project}-${agent}`);
 
@@ -185,6 +189,8 @@ export type WorkspaceConfigInput = {
   agents: readonly string[];
   profile: string;
   cloneRoot: string;
+  /** Where an upgraded participant already lives; others use the clone root. */
+  seats?: readonly AgentSeat[];
   workspaceDir: string;
   declared: WorkspaceDeclaration | null;
   saved?: CoordinatorConfig | null;
@@ -218,12 +224,14 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     agents: input.agents.map((agent) => ({
       id: agent,
       // Config-relative, so a workspace directory can be moved with its clones.
-      root: relativeFrom(input.workspaceDir, agentCloneDirectory(input.cloneRoot, input.project, agent)),
-      launcher: `start-${agent}.sh`,
+      root: relativeFrom(input.workspaceDir, input.seats?.find((seat) => seat.id === agent)?.clone ??
+        agentCloneDirectory(input.cloneRoot, input.project, agent)),
+      launcher: input.seats?.find((seat) => seat.id === agent)?.launcher ?? `start-${agent}.sh`,
       // Agents also receive a short action path through the driver.
-      delivery: agent === "opencode" ? "pull" : "both",
+      delivery: agent === "opencode" ? "pull"
+        : (isGrokSeat(agent) && input.saved?.agents.find((saved) => saved.id === agent)?.delivery) || "both",
       harnessProcess: agentHarnessProcess(agent),
-      ...(agent === "opencode" ? { model: input.saved?.agents.find((saved) => saved.id === agent)?.model } : {}),
+      ...(agent === "opencode" || isGrokSeat(agent) ? { model: input.saved?.agents.find((saved) => saved.id === agent)?.model } : {}),
       ...agentOwnerUiDefaults(agent)
     })),
     branch: declared.branch ?? "issue-{issue}/{agent}",
@@ -295,7 +303,7 @@ export type CloneOutcome = { clone: string; created: boolean; synced: boolean };
  * Normalise remote URLs enough to compare a local path against its clone's.
  * An https username is not part of the repository's identity.
  */
-const sameRemote = (left: string, right: string): boolean => {
+export const sameRemote = (left: string, right: string): boolean => {
   const strip = (value: string): string =>
     value.replace(/^https:\/\/[^/@:]+@/, "https://").replace(/\.git$/, "").replace(/\/+$/, "");
   return strip(left) === strip(right) || strip(resolve(left)) === strip(resolve(right));
@@ -470,6 +478,8 @@ export const writeAgentLauncher = (input: {
   installRoot: string;
   clone: string;
   agent: string;
+  /** Defaults to `start-<agent>.sh`. */
+  launcher?: string;
   label: string;
   baseBranch: string;
   options: EffectOptions;
@@ -478,7 +488,16 @@ export const writeAgentLauncher = (input: {
   if (!existsSync(library)) {
     throw new Error(`Launcher template ${library} is missing from the coordination install.`);
   }
-  const target = join(input.clone, `start-${input.agent}.sh`);
+  const target = join(input.clone, input.launcher ?? `start-${input.agent}.sh`);
+  if (isGrokSeat(input.agent) && lstatSync(target, { throwIfNoEntry: false })) {
+    const foreign = !lstatSync(target).isFile() ? "is not a regular file"
+      : trackedPath(input.clone, target) ? "is tracked by Git"
+        : grokLauncherKind(readFileSync(target, "utf8")) === "custom" ? "is not a coord-generated launcher" : null;
+    if (foreign !== null) {
+      input.options.log(`kept ${target}: it ${foreign}. Move it aside and re-run to use coord's Grok launcher.\n`);
+      return;
+    }
+  }
   // Render through the template first and compare, so re-running the installer
   // to repair something else is not reported as a launcher change.
   // Staged outside the worktree: rendering inside it made `--dry-run` write a
@@ -509,6 +528,32 @@ export const writeAgentLauncher = (input: {
     writeFileSync(target, rendered, "utf8");
     chmodSync(target, 0o755);
   });
+};
+
+/** What write_launcher stamps into the Grok launcher, under either agent id. */
+const GROK_LAUNCHER_MARKER = "# coord-grok-launcher-v1";
+
+/** `stale` launchers were generated by an earlier coord and would start the retired Cursor CLI. */
+export const grokLauncherKind = (script: string): "current" | "stale" | "custom" =>
+  script.includes(GROK_LAUNCHER_MARKER) ? "current"
+    : /launcher_environment "(?:cursor|grok)"|coord-cursor-verified-v1|agent \| branches issue-<n>\/(?:cursor|grok) or/.test(script) ? "stale" : "custom";
+
+/** Only coord's own launcher applies the sandbox, so Grok never starts through another. */
+export const assertGrokLauncher = (clone: string, launcher: string): void => {
+  const kind = grokLauncherKind(readFileSync(launcher, "utf8"));
+  if (kind === "stale") throw new Error(`Outdated Grok launcher ${launcher}. Run coord install or re-onboard this workspace before retrying.`);
+  if (kind === "custom" || trackedPath(clone, launcher)) {
+    throw new Error(`${launcher} is tracked by Git or was not generated by this coord, so its sandbox cannot be verified. ` +
+      "It was left unchanged. Move it aside, run coord install, then retry.");
+  }
+};
+
+export const runsGrokLauncher = (clone: string, config: CoordinatorConfig, agent: string): boolean => {
+  const launcher = config.agents.find((candidate) => candidate.id === agent)?.launcher;
+  if (launcher === undefined) return false;
+  try {
+    return grokLauncherKind(readFileSync(join(clone, launcher), "utf8")) === "current";
+  } catch { return false; }
 };
 
 /** Where the generated git shim lives inside a clone; untracked, coord-managed. */
@@ -596,7 +641,7 @@ export const writeGitWrapper = (input: {
   const rendered = renderGitWrapper(input.installRoot, input.clone);
   if (existsSync(target)) {
     const existing = readFileSync(target, "utf8");
-    if (existing === rendered) {
+    if (existing === rendered && (lstatSync(target).mode & 0o111) !== 0) {
       input.options.log(`git shim already current at ${target}\n`);
       return;
     }

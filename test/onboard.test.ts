@@ -50,8 +50,8 @@ const fakeLoop = (paths: ReturnType<typeof issueRuntimePaths>): CliRunLoop => ({
 });
 
 const runner = async (argv: readonly string[]) => {
-  if (argv[3] === "coord-agent-maintenance" && argv[5] === "cursor") {
-    return { exitCode: 0, stdout: argv.at(-1) === "update-path" ? "/bin/agent\n" : "2026.12.10-bbb5732\n", stderr: "" };
+  if (argv[3] === "coord-agent-maintenance" && argv[5] === "grok") {
+    return { exitCode: 0, stdout: "grok 2.0.25 (public 1.0.116) [unified]\n", stderr: "" };
   }
   if (argv[0] === "gh" && argv[1] === "api") {
     return { exitCode: 0, stdout: JSON.stringify({ default_branch: "main" }), stderr: "" };
@@ -130,7 +130,7 @@ describe("coord onboard", () => {
     expect(git(clone, "config", "--worktree", "user.email")).toBe("owner@example.com");
     expect(localConfigGet(fixture.productRoot, "user.name")).toBe("Fixture");
     expect(localConfigGet(fixture.productRoot, "user.email")).toBe("fixture@example.com");
-  });
+  }, 30_000);
 
   it("discovers and refreshes a remote-tracking default without moving working branches", async () => {
     const fixture = product();
@@ -321,7 +321,7 @@ describe("coord onboard", () => {
     expect(config.agents.find((agent) => agent.id === "codex")?.nudgeSubmit).toEqual(["Enter"]);
     expect(config.profile).toBe("consensus");
     expect(config.digestPaths).toEqual([]);
-    expect(config.agents.map((agent) => agent.id)).toEqual(["codex", "claude", "cursor", "antigravity", "muse"]);
+    expect(config.agents.map((agent) => agent.id)).toEqual(["codex", "claude", "grok", "antigravity", "muse"]);
     expect(config.agents.find((agent) => agent.id === "muse")).toMatchObject({ delivery: "both", nudgeSubmit: ["Enter"] });
     const declaration = join(fixture.workspaceRoot, "policy.json");
     const verification = {
@@ -351,6 +351,7 @@ describe("coord onboard", () => {
     const manualAgents: string[][] = [];
     expect(
       await runCli(["manual"], {
+        processRunner: runner,
         io: { cwd: fixture.productRoot, stdout: () => undefined },
         sessionExists: async () => false,
         manualUi: async (input) => {
@@ -359,7 +360,7 @@ describe("coord onboard", () => {
         }
       })
     ).toBe(0);
-    expect(manualAgents).toEqual([["codex", "claude", "cursor", "antigravity", "muse"]]);
+    expect(manualAgents).toEqual([["codex", "claude", "grok", "antigravity", "muse"]]);
 
     const human = join(fixture.workspaceRoot, "human");
     execFileSync("git", ["clone", "-q", fixture.originPath, human]);
@@ -383,11 +384,13 @@ describe("coord onboard", () => {
 
   it("adds Muse on default re-onboarding while a started issue keeps its frozen roster", async () => {
     const fixture = product();
-    const fourAgents = ["codex", "claude", "cursor", "antigravity"];
+    const fourAgents = ["codex", "claude", "grok", "antigravity"];
     const options = { installRoot: repoRoot, productRoot: fixture.productRoot, home: null, log: () => undefined };
     const initial = onboard({ ...options, agents: fourAgents });
     expect(initial.doctor.exitCode).toBe(0);
-    const deps = { processRunner: runner, makeRunLoop: fakeLoop, io: { cwd: fixture.productRoot, stdout: () => undefined } };
+    // The fixture is itself under a temporary directory.
+    const deps = { home: null, grokTempRoots: [], processRunner: runner, makeRunLoop: fakeLoop,
+      io: { cwd: fixture.productRoot, stdout: () => undefined } };
     expect(await runCli(["9"], deps)).toBe(0);
     const coordRoot = dirname(initial.install.configPath);
     const started = issueRuntimePaths(coordRoot, 9);

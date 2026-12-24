@@ -11,11 +11,16 @@ import { localConfigGet } from "./gitExec.js";
 import { parseClaudeRateLimits } from "./resourceEvidence.js";
 import { resolveWorkspaceConfig } from "./hookPolicy.js";
 import { agentRuntimePaths, issueRuntimePaths } from "./paths.js";
-import { appendJournal, readCursorsState, readStartState } from "./state.js";
+import { runsGrokLauncher } from "./setupWorkspace.js";
+import { appendJournal, isGrokSeat, readCursorsState, readStartState } from "./state.js";
 import { listIssueNumbersInWorkspace, workspaceLocationFromConfig } from "./workspace.js";
 
 export const lifecycleVendorSchema = z.enum(["codex", "claude", "cursor", "antigravity"]);
 export type LifecycleVendor = z.infer<typeof lifecycleVendorSchema>;
+
+/** Grok runs coord's shell guard but reports no lifecycle events. */
+export const guardVendorSchema = z.enum([...lifecycleVendorSchema.options, "grok"]);
+export type GuardVendor = z.infer<typeof guardVendorSchema>;
 
 const uuid = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}";
 const actionPromptPattern = new RegExp(
@@ -279,6 +284,11 @@ export const handleAgentEvent = (input: HandleAgentEventInput): HandleAgentEvent
   const agent = input.agent ?? configuredAgent;
   if (agent === null || agent === undefined || (configuredAgent !== null && agent !== configuredAgent)) {
     throw new Error("Lifecycle hook agent identity does not match the configured clone.");
+  }
+  // The upgraded launcher runs Grok. A callback from an old Cursor process, or
+  // from hooks Grok loads for compatibility, describes no turn of this session.
+  if (input.vendor === "cursor" && isGrokSeat(agent) && runsGrokLauncher(clone, resolved.config, agent)) {
+    return { observed: false, issue: null, agent, state: null };
   }
   const workspace = workspaceLocationFromConfig(resolved.configPath);
   const envIssue = input.environmentIssue === undefined ? NaN : Number(input.environmentIssue);

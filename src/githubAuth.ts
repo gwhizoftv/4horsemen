@@ -246,6 +246,19 @@ export const verifyGitHubAccess = async (input: {
   return { account: input.account, login: profile.login, profile, repository };
 };
 
+/** Sanitized on every failure: gh's own output could describe the credential. */
+const verifiedGrokToken = async (account: string, token: string, runner: ProcessRunner, cwd: string): Promise<string> => {
+  try {
+    if (!/^[^\s\p{Cc}]+$/u.test(token)) throw new Error("unusable token");
+    authenticatedProfile(account, await runner(["gh", ...profileArgs, "--hostname", GITHUB_HOST], cwd,
+      { env: selectedGhEnv(token), timeoutMs: TOKEN_LOOKUP_TIMEOUT_MS }));
+    return token;
+  } catch {
+    throw new GitHubAuthError(`Grok's sandbox cannot read the saved GitHub login, and the session's credential could not be verified as ${account}.\n` +
+      "Run: coord auth login, then restart this agent with coord attach <issue>");
+  }
+};
+
 /**
  * Git credential-helper protocol for `coord auth git-credential`. Only `get`
  * answers; `store` and `erase` are ignored so a rejected token is never deleted
@@ -258,6 +271,12 @@ export const gitCredentialResponse = async (input: {
   account: string;
   runner: ProcessRunner;
   cwd: string;
+  /**
+   * The token a Grok launcher exported after checking this account. Grok's
+   * sandbox blocks the system credential store, so gh's lookup fails there.
+   * The label that routed it here proves nothing: this token itself is verified.
+   */
+  grokToken?: string;
 }): Promise<{ stdout: string; stderr: string }> => {
   if (input.operation !== "get") return { stdout: "", stderr: "" };
   const fields = new Map<string, string>();
@@ -267,7 +286,8 @@ export const gitCredentialResponse = async (input: {
   }
   if (fields.get("protocol") !== "https" || fields.get("host") !== GITHUB_HOST) return { stdout: "", stderr: "" };
   try {
-    const token = await resolveGitHubToken(input.account, input.runner, input.cwd);
+    const token = await resolveGitHubToken(input.account, input.runner, input.cwd)
+      .catch((error: unknown) => input.grokToken === undefined ? Promise.reject(error) : verifiedGrokToken(input.account, input.grokToken, input.runner, input.cwd));
     return { stdout: `username=${input.account}\npassword=${token}\n`, stderr: "" };
   } catch (error) {
     return { stdout: "quit=1\n", stderr: `${error instanceof Error ? error.message : String(error)}\n` };

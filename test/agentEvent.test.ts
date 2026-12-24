@@ -406,6 +406,19 @@ describe("vendor lifecycle event normalization", () => {
     expect(readAgentLifecycle(paths).agents.antigravity).toMatchObject({ sessionId: "agy-1", freshSession: true });
   });
 
+  it("ignores Cursor callbacks once the clone launches Grok", () => {
+    const { clone, paths } = runtimeFixture("cursor");
+    writeFileSync(join(clone, "start-cursor.sh"), "#!/bin/bash\n# coord-grok-launcher-v1\n");
+    const before = readAgentLifecycle(paths);
+    const entries = readJournal(paths).length;
+    for (const raw of [{ hook_event_name: "beforeSubmitPrompt", prompt }, { hook_event_name: "stop" }, { hook_event_name: "postToolUse", tool_name: "Read" }]) {
+      expect(handleAgentEvent({ vendor: "cursor", clone, environmentIssue: "86",
+        raw: { ...raw, conversation_id: "conversation-1", generation_id: "generation-1" } }).observed).toBe(false);
+    }
+    expect(readAgentLifecycle(paths)).toEqual(before);
+    expect(readJournal(paths)).toHaveLength(entries);
+  });
+
   it("journals Cursor tool usage and counts the tool only as watchdog activity", () => {
     const { clone, paths } = runtimeFixture("cursor");
     const result = handleAgentEvent({

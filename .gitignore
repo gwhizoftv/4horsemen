@@ -6,6 +6,7 @@ coverage/
 .claude/
 .codex/
 .cursor/
+.grok/
 .antigravity/
 .agents/
 .muse/

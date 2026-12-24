@@ -1,5 +1,5 @@
 import { NO_CHECKS } from "./projectChecks.js";
-import { currentFinalRetry, type BallotBatch, type CursorsState, type StartState } from "./state.js";
+import { currentFinalRetry, isGrokSeat, type BallotBatch, type CursorsState, type StartState } from "./state.js";
 import { coordMergesPullRequest, describeWorkflowStep, type WorkflowStepId } from "./steps.js";
 import { containmentCoverage } from "./agentLifecycle.js";
 import { containmentPolicy } from "./shellGuard.js";
@@ -268,6 +268,10 @@ export const renderIssueReport = (
         (probe ? ` (agent-observed ${probe.at}, session=${probe.sessionId}, vendor=${probe.vendorVersion}, policy=${probe.policyRevision})` : "")
       );
       if (entry.action?.workflowCompleteAt != null) lines.push(`  [OK] ${agent.id}: submission validated and accepted.`);
+      if (isGrokSeat(agent.id)) {
+        const guard = cursors.completed || containmentPolicy(agent.root, agent.id) !== null ? "" : "; its Git guard is missing or changed, so re-run coord install";
+        lines.push(`  [WARN] ${agent.id}: runs Grok Build, which reports no turn, token or usage signals; follow its terminal and ready receipts${guard}.`);
+      }
       if (coverage.hook !== "active") lines.push(`  [WARN] ${agent.id}: runtime hook trust/activity not yet verified; inspect the terminal's trust prompt and hook setup.`);
     }
   }
