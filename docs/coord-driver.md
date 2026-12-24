@@ -344,15 +344,20 @@ coord start 42 \
 COORD_ISSUE=42 coord run --coord-runtime /absolute/owner/runtime
 ```
 
+Fresh starts validate each selected launcher and check Cursor compatibility
+when Cursor is on the roster. These checks run before GitHub lookup, branch
+preparation, mailbox creation and agent updates.
+
 `start` derives the repository from `config.origin`, runs an argv-safe `gh issue
 view N --repo owner/repo`, validates the response, and canonicalizes the title
 and body. Missing or unreadable issues fail before runtime, mirror, or tmux
 effects with create/auth remediation. It then preflights the exact origin
 baseline, the running coordinator checkout's real `HEAD` as its trusted source
-commit, digest inputs, and confined non-symlink executable launchers. After
+commit and digest inputs. After
 preparing the selected roster's issue branches, a fresh start (including the
 first `coord N`) updates each known agent in roster order: `codex update`,
-`claude update`, `agent update` for Cursor, and `agy update` for Antigravity.
+`claude update`, `agent update` for auto-discovered Cursor, and `agy update`
+for Antigravity.
 Each attempt has a three-minute timeout, with up to one second for process-group
 termination; failures warn and continue with the available installation.
 Maintenance and generated launchers resolve the vendor executable before applying
@@ -369,8 +374,8 @@ its flags and `env`'s argument quoting and expansion. Maintenance also puts that
 Node first on its child PATH so updater subprocesses use it. Interactive agent
 children keep the product PATH and Node pin for development commands and checks.
 A configured selector failure stops that invocation rather than falling back to
-an incompatible Node. Maintenance catches that failure, warns, and continues
-with a null version; a generated launcher reports the error and exits. Without
+an incompatible Node. For vendors other than Cursor, maintenance warns and
+continues with a null version. A generated launcher reports the error and exits. Without
 `coord.cliEntry`, maintenance uses the selector beside the running coordinator;
 launchers warn and fall back to PATH discovery.
 Custom agent IDs without a known updater warn and skip it.
@@ -381,8 +386,9 @@ existing launcher: the post-merge hook regenerates only missing launchers.
 
 After all updates finish, start probes `--version` (five-second timeout plus the
 same cleanup allowance), prints a line per agent, and freezes the results in
-the `agentVersions` map in runtime `start.json`; failed or empty version probes
-warn and record null, displayed as `unknown`. Older runs may omit the map.
+the `agentVersions` map in runtime `start.json`. A failed or empty version probe
+stops startup for Cursor. For other agents it warns and records null, displayed
+as `unknown`. Older runs may omit the map.
 Attach, resume, numeric continuation, pane recovery, and manual mode do not
 update or replace this snapshot. It records the observed versions; it does not
 prevent an owner or an independent vendor updater from changing installations.
@@ -394,6 +400,50 @@ launch or later startup write is cleaned up, including the issue snapshot, and
 no apparently active issue runtime is left behind.
 Once state is committed, a failure in the initial tick is reported without
 deleting the resumable runtime or terminating the successfully launched panes.
+
+### Selecting and checking Cursor
+
+Both `agent` and `cursor-agent` can point to the unified Grok host. If startup
+reports Grok, check the executable path, symlink target and version in the
+error. Choose an installed Cursor build in the Cursor clone and retry the
+original start command. This leaves global symlinks alone.
+
+```bash
+git -C "/path/to/app-cursor" config --local coord.cursorExecutable "/absolute/path/to/cursor-agent"
+```
+
+Use an absolute path to an executable file. An empty or invalid setting stops
+startup. The owner maintains the selected build, so coordination skips its
+automatic update. To restore discovery of `agent` and automatic updates, run
+
+```bash
+git -C "/path/to/app-cursor" config --local --unset coord.cursorExecutable
+```
+
+Refresh older generated `start-cursor.sh` scripts with `coord install` or
+re-onboard the workspace before retrying. A fresh start rejects the previous
+generated template even with a valid selection.
+
+Each check requires a successful `--version` whose first nonblank line is a
+date and build such as `2026.12.10-bbb5732`, and successful `--help` output
+listing both `--sandbox` and `--add-dir`. Startup allows five seconds per
+check. It checks again on the prepared branch before updating the resolved
+executable, then resolves and verifies Cursor after all updates. An update
+failure only warns if the installed CLI still passes. The generated launcher
+repeats the check before interactive use, including manual launches and repairs.
+
+An active host switch can send an interactive terminal back to Grok. The
+launcher sets `CURSOR_AGENT_HOST_HANDOFF=1` for interactive Cursor only.
+This internal setting was verified on `2026.12.10-bbb5732` up to the login
+screen. Signed-in sandbox writes remain unverified. To check them, start a
+disposable consensus issue with an external completion mailbox and a signed-in
+Cursor. Confirm Cursor stays in its pane and joins, writes its completion
+marker and submits a private ballot. Check for `--sandbox enabled` and four
+separate `--add-dir` grants covering only Cursor's issue drop, its private
+responses, the issue inputs and the issue worktrees. Manual launches get no
+issue grants.
+
+### Terminal sessions and recovery
 
 The coordinator can itself run in a tmux control window so closing the owner
 terminal does not stop it. Flat workspaces retain the legacy name; nested
@@ -537,7 +587,7 @@ vendor-ready prompt that does not contain the exact action UUID. Only that
 positive proof returns the action to `ordered`; elapsed time or a missing
 `complete` file alone never authorizes a duplicate.
 
-Cursor panes that report as `node` are treated as ready when
+Cursor panes that report as `node` or `cursor-agent` are treated as ready when
 `harnessProcess` is `agent`. Cursor's composer placeholder text is not a
 stable idle hint. Cursor submit is Enter when vim is off (Escape dismisses
 that composer) and Escape then Enter when `editor.vimMode` is on or
