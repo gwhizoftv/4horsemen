@@ -138,6 +138,19 @@ for public bootstrap. Interactive operation also needs tmux, the configured
 harnesses and the product's own tools. Terminal.app windows are a macOS-only
 integration; on other platforms use tmux without those windows.
 
+On macOS, `coord onboard` and `coord install` also provision missing Terminal.app
+profiles matching each agent's `terminalProfile` in runtime `config.json` (pass
+`--no-terminal-profiles` to opt out). Existing customized profiles and Terminal's
+default and startup profiles are left unchanged, and `coord uninstall` leaves
+user-wide Terminal profiles in place. Custom saved `terminalProfile` names are
+preserved on reinstall and imported using that seat's bundled template if absent;
+saved `Basic` entries on `grok`, `muse`, and `opencode` migrate to `Grok 1`,
+`Muse 1`, and `OpenCode 1` (to keep the Basic look on one of those agents,
+duplicate `Basic` under another name in Terminal and set `terminalProfile` to
+that name). If Terminal.app is closed or Automation permission is denied,
+installation still succeeds with a warning and `coord doctor` reports the
+missing profiles as non-fatal warnings.
+
 ## Toolchain versions and upgrades
 
 The project pins pnpm **12.15.0** in `package.json` and Node **26.12.1** in
@@ -462,7 +475,7 @@ reported by `opencode models openrouter`:
   "model": "openrouter/provider/model:free",
   "nudgePrelude": [],
   "nudgeSubmit": ["Enter"],
-  "terminalProfile": "Basic"
+  "terminalProfile": "OpenCode 1"
 }
 ```
 

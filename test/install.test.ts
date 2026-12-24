@@ -7,7 +7,13 @@ import { prepareAgentIssueBranches } from "../src/prepareAgentBranch.js";
 import { syncAgentTrust } from "../src/agentTrust.js";
 import { assertInstallDeletionAllowed, install, uninstall } from "../src/install.js";
 import { readConfig } from "../src/state.js";
-import { cloneGitHubWiringProblem } from "../src/setupWorkspace.js";
+import { agentOwnerUiDefaults, cloneGitHubWiringProblem } from "../src/setupWorkspace.js";
+import {
+  CHOOSE_IMPORT_WINDOW_HANDLER,
+  createDarwinTerminalProfileHost,
+  defaultTerminalProfileHost,
+  type TerminalProfileHost
+} from "../src/terminalProfiles.js";
 import { nestedConfigPath } from "../src/workspace.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
 import {
@@ -285,7 +291,7 @@ describe("coord install — two-mode footprint", () => {
     expect(profiles).toEqual({
       claude: "Claude 1",
       codex: "Codex 1",
-      grok: "Basic",
+      grok: "Grok 1",
       antigravity: "Gemini 1"
     });
   });
@@ -1549,7 +1555,7 @@ describe("generated agent launchers", () => {
     const clone = result.clones[0] as string;
     const config = readConfig(result.configPath);
     expect(config.agents).toEqual([expect.objectContaining({
-      id: "opencode", delivery: "pull", harnessProcess: "opencode", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Basic"
+      id: "opencode", delivery: "pull", harnessProcess: "opencode", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "OpenCode 1"
     })]);
     const model = "openrouter/vendor/model:free";
     config.agents[0]!.model = model;
@@ -1679,7 +1685,7 @@ describe("generated agent launchers", () => {
       expect(readFileSync(`${capture}.env`, "utf8")).toBe(`1\n${clone}/.coord/bin/git\n${issue}\n`);
     }
     expect(readConfig(result.configPath).agents).toMatchObject([{
-      id: "muse", delivery: "both", harnessProcess: "muse", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Basic"
+      id: "muse", delivery: "both", harnessProcess: "muse", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Muse 1"
     }]);
     expect(DEFAULT_CLONE_IGNORES).toContain(".muse/");
     for (const path of [".gitignore", "templates/product/gitignore.coordination.block"]) {
@@ -1723,4 +1729,271 @@ it("preserves chosen timing on reinstall and refuses malformed saved settings", 
   expect(readConfig(first.configPath).checks).toEqual(settings.checks);
   writeFileSync(first.configPath, "{");
   expect(() => installOnce(fixture, { declarePath: undefined })).toThrow();
+});
+
+describe("macOS Terminal profile provisioning", () => {
+  it("imports only missing profiles, stays idempotent, respects dry-run and opt-out, and stops on skipped/unreadable", () => {
+    const fixture = product();
+    const present = new Set<string>(["Claude 1"]);
+    const imported: string[] = [];
+    const host: TerminalProfileHost = {
+      installed: () => new Set(present),
+      importProfile: (name) => {
+        imported.push(name);
+        present.add(name);
+        return { status: "installed" };
+      }
+    };
+    const agents = ["claude", "codex", "muse"];
+
+    // Dry run reports planned imports without invoking importProfile.
+    const dryLogs: string[] = [];
+    const dry = installOnce(fixture, { agents, dryRun: true, terminalProfileHost: host, log: (m) => dryLogs.push(m) });
+    expect(imported).toEqual([]);
+    expect(dry.changes.filter((c) => c.includes("Terminal profile"))).toEqual([
+      "import macOS Terminal profile Codex 1",
+      "import macOS Terminal profile Muse 1"
+    ]);
+    expect(dryLogs.join("")).toContain("Would install");
+
+    // Explicit opt-out skips all profile calls.
+    let installedCalls = 0;
+    const optedOutHost: TerminalProfileHost = {
+      installed: () => { installedCalls += 1; return new Set(); },
+      importProfile: () => { throw new Error("must not import when disabled"); }
+    };
+    installOnce(fixture, { agents, terminalProfiles: false, terminalProfileHost: optedOutHost });
+    expect(installedCalls).toBe(0);
+
+    // Real install imports only the missing profiles; repeat install is a no-op.
+    const firstLogs: string[] = [];
+    const first = installOnce(fixture, { agents, terminalProfileHost: host, log: (m) => firstLogs.push(m) });
+    expect(imported).toEqual(["Codex 1", "Muse 1"]);
+    expect(first.changes.filter((c) => c.includes("Terminal profile"))).toEqual([
+      "import macOS Terminal profile Codex 1",
+      "import macOS Terminal profile Muse 1"
+    ]);
+    expect(firstLogs.join("")).toContain("Claude 1 — Already installed");
+    expect(firstLogs.join("")).toContain("Codex 1 — Installed");
+    expect(firstLogs.join("")).toContain("Muse 1 — Installed");
+    expect(firstLogs.join("")).toContain("Terminal profiles ready.");
+
+    const second = installOnce(fixture, { agents, terminalProfileHost: host });
+    expect(second.changes).toEqual([]);
+    expect(imported).toEqual(["Codex 1", "Muse 1"]);
+
+    // Unreadable profile list warns, imports nothing, and succeeds.
+    const unreadableLogs: string[] = [];
+    const unreadableHost: TerminalProfileHost = {
+      installed: () => null,
+      importProfile: () => { throw new Error("must not import when unreadable"); }
+    };
+    expect(() => installOnce(fixture, { agents, terminalProfileHost: unreadableHost, log: (m) => unreadableLogs.push(m) })).not.toThrow();
+    expect(unreadableLogs.join("")).toContain("Warning: could not read macOS Terminal profiles");
+
+    // A skipped result stops remaining imports and leaves install succeeding with a warning.
+    const skippedAttempts: string[] = [];
+    const skippedLogs: string[] = [];
+    const skippedHost: TerminalProfileHost = {
+      installed: () => new Set(),
+      importProfile: (name) => {
+        skippedAttempts.push(name);
+        return { status: "skipped", reason: "Automation denied" };
+      }
+    };
+    installOnce(fixture, { agents, terminalProfileHost: skippedHost, log: (m) => skippedLogs.push(m) });
+    expect(skippedAttempts).toEqual(["Claude 1"]);
+    expect(skippedLogs.join("")).toContain("Automation denied");
+  }, 30_000);
+
+  it("keeps saved profile names, migrates legacy Basic only on grok/muse/opencode, and imports shared custom names once", () => {
+    const fixture = product();
+    const agents = ["claude", "codex", "muse", "grok"];
+    const first = installOnce(fixture, { agents, terminalProfiles: false });
+    const saved = readConfig(first.configPath);
+    const customName = 'Night "Shift" & Dev/Ops';
+    saved.agents.find((a) => a.id === "claude")!.terminalProfile = "Basic";
+    saved.agents.find((a) => a.id === "muse")!.terminalProfile = "Basic";
+    saved.agents.find((a) => a.id === "codex")!.terminalProfile = customName;
+    saved.agents.find((a) => a.id === "grok")!.terminalProfile = customName;
+    writeFileSync(first.configPath, `${JSON.stringify(saved, null, 2)}\n`);
+
+    const captured: Array<{ name: string; file: string; xml: string }> = [];
+    const host: TerminalProfileHost = {
+      installed: () => new Set(["Muse 1"]),
+      importProfile: (name, file) => {
+        captured.push({ name, file, xml: readFileSync(file, "utf8") });
+        return { status: "installed" };
+      }
+    };
+    const updated = installOnce(fixture, { agents, terminalProfileHost: host });
+    const reloaded = readConfig(updated.configPath);
+    expect(Object.fromEntries(reloaded.agents.map((a) => [a.id, a.terminalProfile]))).toEqual({
+      claude: "Basic",
+      codex: customName,
+      muse: "Muse 1",
+      grok: customName
+    });
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.name).toBe(customName);
+    // Temp file path never embeds the untrusted custom name, and is removed after import.
+    expect(captured[0]!.file).not.toContain("Night");
+    expect(existsSync(captured[0]!.file)).toBe(false);
+    const unescapeXml = (value: string) => value
+      .replaceAll("&apos;", "'").replaceAll("&quot;", '"').replaceAll("&gt;", ">").replaceAll("&lt;", "<").replaceAll("&amp;", "&");
+    const nameMatch = /<key>name<\/key>\s*<string>([^<]*)<\/string>/.exec(captured[0]!.xml);
+    expect(unescapeXml(nameMatch?.[1] ?? "")).toBe(customName);
+    const codexTemplate = readFileSync(join(repoRoot, "templates/terminal-profiles/Codex 1.terminal"), "utf8");
+    expect(captured[0]!.xml.replace(/<key>name<\/key>\s*<string>[^<]*<\/string>/, "<key>name</key><string>X</string>"))
+      .toBe(codexTemplate.replace(/<key>name<\/key>\s*<string>[^<]*<\/string>/, "<key>name</key><string>X</string>"));
+  }, 30_000);
+
+  it("bundles clean Codex-derived templates with shared SFMono 18pt 80x70 geometry and distinct accessible backgrounds", () => {
+    const dir = join(repoRoot, "templates/terminal-profiles");
+    const knownAgents = ["codex", "claude", "cursor", "grok", "antigravity", "muse", "opencode"];
+    const expectedNames = [...new Set(knownAgents.map((id) => agentOwnerUiDefaults(id).terminalProfile).filter((p) => p !== "Basic"))].sort();
+    const files = readdirSync(dir).sort();
+    expect(files).toEqual(expectedNames.map((name) => `${name}.terminal`));
+
+    const allowedKeys = new Set([
+      "BackgroundColor", "Font", "ProfileCurrentVersion", "ShowRepresentedURLPathInTitle",
+      "ShowTerminalInDockIcon", "TextBoldColor", "TextColor", "columnCount", "deleteSendsBackspace",
+      "name", "rowCount", "shellExitAction", "type", "useOptionAsMetaKey", "warnOnShellCloseAction"
+    ]);
+    const topKeys = (xml: string): string[] => {
+      const keys: string[] = [];
+      let depth = 0;
+      for (const token of xml.matchAll(/<(\/?dict|dict\/|key)>([^<]*)<\/key>|<(dict)\s*\/>|<(\/?dict)>/g)) {
+        if (token[3] === "dict") continue;
+        if (token[4] === "dict") depth += 1;
+        else if (token[4] === "/dict") depth -= 1;
+        else if (token[1] === "key" && depth === 1) keys.push(token[2]!);
+      }
+      return keys;
+    };
+    const decodeArchive = (xml: string, key: string): string => {
+      const m = new RegExp(`<key>${key}</key>\\s*<data>([\\s\\S]*?)</data>`).exec(xml);
+      expect(m, `missing ${key} data`).not.toBeNull();
+      return Buffer.from(m![1]!.replace(/\s+/g, ""), "base64").toString("utf8");
+    };
+    const decodeSRGB = (archiveXml: string): [number, number, number] => {
+      const m = /<key>NSComponents<\/key>\s*<data>([\s\S]*?)<\/data>/.exec(archiveXml);
+      expect(m, "missing NSComponents").not.toBeNull();
+      const parts = Buffer.from(m![1]!.replace(/\s+/g, ""), "base64").toString("utf8").trim().split(/\s+/).map(Number);
+      expect(parts.length).toBeGreaterThanOrEqual(3);
+      return [parts[0]!, parts[1]!, parts[2]!];
+    };
+    const luminance = ([r, g, b]: [number, number, number]): number => {
+      const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    };
+
+    const backgrounds: Array<{ name: string; rgb: [number, number, number] }> = [];
+    for (const name of expectedNames) {
+      const xml = readFileSync(join(dir, `${name}.terminal`), "utf8");
+      expect(xml).not.toMatch(/\/Users\/|\/Volumes\/|CommandString|RunCommandAsShell|WindowTitle|BackgroundImageBookmark/);
+      const keys = topKeys(xml);
+      expect(keys.length).toBe(allowedKeys.size);
+      for (const key of keys) expect(allowedKeys.has(key), `${name}: unexpected key ${key}`).toBe(true);
+      expect(xml).toContain(`<key>name</key>\n\t<string>${name}</string>`);
+      expect(xml).toContain("<key>type</key>\n\t<string>Window Settings</string>");
+      expect(xml).toContain("<key>columnCount</key>\n\t<integer>80</integer>");
+      expect(xml).toContain("<key>rowCount</key>\n\t<integer>70</integer>");
+
+      const fontXml = decodeArchive(xml, "Font");
+      expect(fontXml).toContain("<string>SFMono-Regular</string>");
+      expect(fontXml).toMatch(/<key>NSSize<\/key>\s*<real>18(?:\.0)?<\/real>/);
+
+      for (const textKey of ["TextColor", "TextBoldColor"] as const) {
+        expect(decodeSRGB(decodeArchive(xml, textKey))).toEqual([1, 1, 1]);
+      }
+      const bg = decodeSRGB(decodeArchive(xml, "BackgroundColor"));
+      const contrast = (1.0 + 0.05) / (luminance(bg) + 0.05);
+      expect(contrast, `${name} white-text contrast`).toBeGreaterThanOrEqual(3.0);
+      backgrounds.push({ name, rgb: bg });
+    }
+
+    for (let i = 0; i < backgrounds.length; i += 1) {
+      for (let j = i + 1; j < backgrounds.length; j += 1) {
+        const a = backgrounds[i]!, b = backgrounds[j]!;
+        const dist = Math.hypot(a.rgb[0] - b.rgb[0], a.rgb[1] - b.rgb[1], a.rgb[2] - b.rgb[2]);
+        expect(dist, `${a.name} vs ${b.name} RGB distance`).toBeGreaterThanOrEqual(0.2);
+      }
+    }
+  });
+
+  it("parses real host commands through PATH executables and guards against closed Terminal or unexpected replies", () => {
+    expect(defaultTerminalProfileHost({ VITEST: "1" }, "darwin")).toBeNull();
+    expect(defaultTerminalProfileHost({}, "linux")).toBeNull();
+
+    const fixture = product("plain");
+    const bin = join(fixture.workspaceRoot, "fake-bin");
+    const capture = join(fixture.workspaceRoot, "osascript.capture");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "defaults"), [
+      "#!/bin/sh",
+      'case "${FAKE_DEFAULTS_MODE:-ok}" in',
+      '  fail) echo "boom" >&2; exit 1 ;;',
+      '  empty) printf \'<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict/></plist>\\n\' ;;',
+      '  *) printf \'<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Window Settings</key><dict/></dict></plist>\\n\' ;;',
+      "esac"
+    ].join("\n"), { mode: 0o755 });
+    writeFileSync(join(bin, "plutil"), [
+      "#!/bin/sh",
+      "cat >/dev/null",
+      'if [ "${FAKE_DEFAULTS_MODE:-ok}" = "empty" ]; then',
+      '  echo "<stdin>: Could not extract value, error: No value at that key path: Window Settings" >&2',
+      "  exit 1",
+      "fi",
+      'printf "Claude 1\\nCodex 1\\nMy  Custom\\n"'
+    ].join("\n"), { mode: 0o755 });
+    writeFileSync(join(bin, "pgrep"), '#!/bin/sh\n[ "${FAKE_TERMINAL_RUNNING:-1}" = "1" ]\n', { mode: 0o755 });
+    writeFileSync(join(bin, "osascript"), [
+      "#!/bin/sh",
+      'script=$(cat)',
+      'printf "%s\\n---ARGS---\\n" "$script" >"$FAKE_CAPTURE"',
+      'for arg in "$@"; do printf "%s\\n" "$arg" >>"$FAKE_CAPTURE"; done',
+      'printf "%s\\n" "${FAKE_OSASCRIPT_REPLY:-installed}"'
+    ].join("\n"), { mode: 0o755 });
+
+    const baseEnv = { ...process.env, PATH: `${bin}:/usr/bin:/bin`, FAKE_CAPTURE: capture };
+
+    const okHost = createDarwinTerminalProfileHost({ env: baseEnv });
+    expect([...(okHost.installed() ?? [])]).toEqual(["Claude 1", "Codex 1", "My  Custom"]);
+
+    const failHost = createDarwinTerminalProfileHost({ env: { ...baseEnv, FAKE_DEFAULTS_MODE: "fail" } });
+    expect(failHost.installed()).toBeNull();
+
+    const emptyHost = createDarwinTerminalProfileHost({ env: { ...baseEnv, FAKE_DEFAULTS_MODE: "empty" } });
+    expect([...(emptyHost.installed() ?? [])]).toEqual([]);
+
+    const closedHost = createDarwinTerminalProfileHost({ env: { ...baseEnv, FAKE_TERMINAL_RUNNING: "0" } });
+    expect(closedHost.importProfile("Muse 1", "/fake/Muse 1.terminal")).toMatchObject({ status: "skipped" });
+    expect(existsSync(capture)).toBe(false);
+
+    const specialName = 'Custom "A" & B';
+    const specialFile = "/tmp/profile with spaces.terminal";
+    expect(okHost.importProfile(specialName, specialFile)).toEqual({ status: "installed" });
+    const [scriptBody, argsBody] = readFileSync(capture, "utf8").split("\n---ARGS---\n");
+    expect(scriptBody).not.toContain(specialName);
+    expect(scriptBody).not.toContain(specialFile);
+    expect(argsBody?.trimEnd().split("\n")).toEqual(["-", specialName, specialFile]);
+
+    const weirdHost = createDarwinTerminalProfileHost({ env: { ...baseEnv, FAKE_OSASCRIPT_REPLY: "bogus" } });
+    expect(weirdHost.importProfile("Muse 1", specialFile)).toMatchObject({ status: "skipped" });
+  });
+
+  it.runIf(process.platform === "darwin")("selects only a single new one-tab import window via AppleScript handler", () => {
+    const script = [
+      CHOOSE_IMPORT_WINDOW_HANDLER,
+      'set r1 to chooseImportWindow({10, 20}, {{winId:10, tabProfiles:{"Muse 1"}}, {winId:30, tabProfiles:{"Muse 1"}}}, "Muse 1")',
+      'set r2 to chooseImportWindow({10}, {{winId:20, tabProfiles:{"Muse 1"}}, {winId:30, tabProfiles:{"Muse 1"}}}, "Muse 1")',
+      'set r3 to chooseImportWindow({10}, {{winId:10, tabProfiles:{"Muse 1"}}}, "Muse 1")',
+      'set r4 to chooseImportWindow({10}, {{winId:20, tabProfiles:{"Muse 1", "Muse 1"}}}, "Muse 1")',
+      'return (r1 as text) & "|" & (r2 is missing value) & "|" & (r3 is missing value) & "|" & (r4 is missing value)'
+    ].join("\n");
+    const run = spawnSync("osascript", ["-"], { input: script, encoding: "utf8", timeout: 5_000 });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout.trim()).toBe("30|true|true|true");
+  });
 });

@@ -83,6 +83,7 @@ import {
   syncAntigravityStatusLine
 } from "./agentHookSync.js";
 import { removeClaudeStatusLine, syncClaudeStatusLine } from "./claudeStatusLine.js";
+import { defaultTerminalProfileHost, syncTerminalProfiles, type TerminalProfileHost } from "./terminalProfiles.js";
 
 /**
  * `coord install` / `coord uninstall`.
@@ -128,6 +129,10 @@ export type InstallOptions = {
    */
   githubAccount?: string;
   githubProfile?: GitHubProfile;
+  /** Provision missing macOS Terminal profiles configured in workspace config (default true). */
+  terminalProfiles?: boolean;
+  /** Test/embedding override for macOS Terminal profile inspection and import. */
+  terminalProfileHost?: TerminalProfileHost | null;
 };
 
 export type InstallResult = {
@@ -665,6 +670,15 @@ export const install = (options: InstallOptions): InstallResult => {
       ? previous.coordination : stamp;
   writeWorkspaceConfig(workspace, config, effects, { previous, replaceAdopted: options.replaceCheckSettings });
 
+  if (options.terminalProfiles !== false) {
+    const terminalHost = options.terminalProfileHost !== undefined
+      ? options.terminalProfileHost
+      : options.home === null
+        ? null
+        : defaultTerminalProfileHost();
+    syncTerminalProfiles({ host: terminalHost, config, installRoot, options: effects });
+  }
+
   // ---- step 7: next steps, never run for the operator ----------------------
   options.log(
     [
@@ -974,6 +988,8 @@ export type OnboardOptions = {
   githubAccount?: string;
   githubProfile?: GitHubProfile;
   baseBranch?: string;
+  terminalProfiles?: boolean;
+  terminalProfileHost?: TerminalProfileHost | null;
 };
 
 export type OnboardResult = { install: InstallResult; doctor: DoctorReport };
@@ -1031,9 +1047,16 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     log: options.log,
     ...(options.home === undefined ? {} : { home: options.home }),
     githubProfile: options.githubProfile,
-    ...(options.githubAccount === undefined ? {} : { githubAccount: options.githubAccount })
+    ...(options.githubAccount === undefined ? {} : { githubAccount: options.githubAccount }),
+    ...(options.terminalProfiles === undefined ? {} : { terminalProfiles: options.terminalProfiles }),
+    ...(options.terminalProfileHost === undefined ? {} : { terminalProfileHost: options.terminalProfileHost })
   });
-  const report = doctor({ coordRoot, productRoot, ...(options.home === undefined ? {} : { home: options.home }) });
+  const report = doctor({
+    coordRoot,
+    productRoot,
+    ...(options.home === undefined ? {} : { home: options.home }),
+    ...(options.terminalProfileHost === undefined ? {} : { terminalProfileHost: options.terminalProfileHost })
+  });
   if (report.exitCode === 0) {
     recordOwnerWorkspace(productRoot, installed.configPath);
     options.log(

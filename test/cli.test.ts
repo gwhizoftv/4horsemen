@@ -25,6 +25,9 @@ import {
 import { sha256 } from "../src/hash.js";
 import { TmuxController } from "../src/tmux.js";
 import { DOCTOR_CODES } from "../src/doctor.js";
+import type { TerminalProfileHost } from "../src/terminalProfiles.js";
+import { localConfigGet } from "../src/gitExec.js";
+import { OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
 import { assertGrokLaunchReady, checkGrokHost } from "../src/grokSandbox.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
 import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
@@ -2601,7 +2604,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
   it("accepts the boolean switches without swallowing the next option", async () => {
     const { product, declarePath } = installedWorkspace();
     const out: string[] = [];
-    const code = await runCli([...installArgs(product, declarePath), "--dry-run"], {
+    const code = await runCli([...installArgs(product, declarePath), "--dry-run", "--no-terminal-profiles"], {
       processRunner: defaultBranchRunner,
       io: { stdout: (message) => out.push(message) }
     });
@@ -2609,6 +2612,84 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     expect(out.join("")).toContain("would clone");
     expect(existsSync(join(product.coordRoot, "workspaces"))).toBe(false);
   });
+
+  it("provisions Terminal profiles by default on install and onboard, respects --no-terminal-profiles and dry-run, and never blocks onboarding on denied access", async () => {
+    const makeHost = (mode: "ok" | "denied") => {
+      const present = new Set<string>();
+      const imported: string[] = [];
+      const host: TerminalProfileHost = {
+        installed: () => new Set(present),
+        importProfile: (name) => {
+          imported.push(name);
+          if (mode === "denied") return { status: "skipped", reason: "Not authorized to send Apple events to Terminal (-1743)" };
+          present.add(name);
+          return { status: "installed" };
+        }
+      };
+      return { host, imported };
+    };
+
+    for (const command of ["install", "onboard"] as const) {
+      const { product, declarePath } = installedWorkspace();
+      const baseArgs = command === "install"
+        ? [...installArgs(product, declarePath), "--base-branch", "main"]
+        : ["onboard", product.productRoot, "--coord-runtime", product.coordRoot, "--agents", "claude", "--profile", "solo", "--declare", declarePath, "--base-branch", "main"];
+
+      // Opt-out skips imports on both commands.
+      const optedOut = makeHost("ok");
+      expect(await runCli([...baseArgs, "--no-terminal-profiles"], {
+        home: null,
+        processRunner: defaultBranchRunner,
+        terminalProfileHost: optedOut.host,
+        io: { stdout: () => undefined, stderr: () => undefined }
+      })).toBe(0);
+      expect(optedOut.imported).toEqual([]);
+
+      // install --dry-run never calls importProfile.
+      if (command === "install") {
+        const dry = makeHost("ok");
+        expect(await runCli([...baseArgs, "--dry-run"], {
+          home: null,
+          processRunner: defaultBranchRunner,
+          terminalProfileHost: dry.host,
+          io: { stdout: () => undefined, stderr: () => undefined }
+        })).toBe(0);
+        expect(dry.imported).toEqual([]);
+      }
+
+      // Default run imports missing configured profile.
+      const normal = makeHost("ok");
+      expect(await runCli(baseArgs, {
+        home: null,
+        processRunner: defaultBranchRunner,
+        terminalProfileHost: normal.host,
+        io: { stdout: () => undefined, stderr: () => undefined }
+      })).toBe(0);
+      expect(normal.imported).toEqual(["Claude 1"]);
+
+      // Denied Terminal access exits 0, logs warning, and onboard still records the owner workspace.
+      const fresh = installedWorkspace();
+      const freshArgs = command === "install"
+        ? [...installArgs(fresh.product, fresh.declarePath), "--base-branch", "main"]
+        : ["onboard", fresh.product.productRoot, "--coord-runtime", fresh.product.coordRoot, "--agents", "claude", "--profile", "solo", "--declare", fresh.declarePath, "--base-branch", "main"];
+      const denied = makeHost("denied");
+      const out: string[] = [];
+      expect(await runCli(freshArgs, {
+        home: null,
+        processRunner: defaultBranchRunner,
+        terminalProfileHost: denied.host,
+        io: { stdout: (m) => out.push(m), stderr: (m) => out.push(m) }
+      })).toBe(0);
+      expect(denied.imported).toEqual(["Claude 1"]);
+      expect(out.join("")).toContain("-1743");
+      if (command === "onboard") {
+        expect(out.join("")).toContain("Warning:");
+        expect(realpathSync(localConfigGet(fresh.product.productRoot, OWNER_WORKSPACE_CONFIG_KEY) ?? "")).toBe(
+          realpathSync(join(fresh.product.coordRoot, "config.json"))
+        );
+      }
+    }
+  }, 60_000);
 
   it("verifies a saved GitHub account before a repair install changes anything", async () => {
     const { product, declarePath } = installedWorkspace();

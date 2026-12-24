@@ -2,6 +2,7 @@ import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DOCTOR_CODES, doctor, inspectStartupAgent, renderDoctorReport } from "../src/doctor.js";
+import type { TerminalProfileHost } from "../src/terminalProfiles.js";
 import { initializeOperationalState, readConfig, writeCursorsState, type StartState } from "../src/state.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { install } from "../src/install.js";
@@ -369,5 +370,44 @@ describe("coord doctor — broken clones and configs", () => {
     manifest.files["../../../victim"] = "a".repeat(64);
     writeFileSync(manifestFile, JSON.stringify(manifest, null, 2));
     expect(report(fixture).findings.map((item) => item.code)).toContain(DOCTOR_CODES.hooks);
+  });
+
+  it("warns about missing macOS Terminal profiles without failing exit code, and stays silent when unreadable", () => {
+    const { fixture } = installed();
+    const makeHost = (names: ReadonlySet<string> | null): TerminalProfileHost => ({
+      installed: () => names,
+      importProfile: () => { throw new Error("doctor must never import profiles"); }
+    });
+
+    const missing = doctor({
+      coordRoot: fixture.coordRoot,
+      productRoot: fixture.productRoot,
+      home: null,
+      terminalProfileHost: makeHost(new Set(["Basic"]))
+    });
+    expect(missing.exitCode).toBe(0);
+    expect(missing.findings).toEqual([]);
+    expect(missing.warnings).toHaveLength(1);
+    expect(missing.warnings[0]).toContain("Claude 1");
+    expect(missing.warnings[0]).toContain("coord install");
+    expect(renderDoctorReport(missing)).toContain("Claude 1");
+
+    const present = doctor({
+      coordRoot: fixture.coordRoot,
+      productRoot: fixture.productRoot,
+      home: null,
+      terminalProfileHost: makeHost(new Set(["Claude 1"]))
+    });
+    expect(present.exitCode).toBe(0);
+    expect(present.warnings).toEqual([]);
+
+    const unreadable = doctor({
+      coordRoot: fixture.coordRoot,
+      productRoot: fixture.productRoot,
+      home: null,
+      terminalProfileHost: makeHost(null)
+    });
+    expect(unreadable.exitCode).toBe(0);
+    expect(unreadable.warnings).toEqual([]);
   });
 });

@@ -10,6 +10,12 @@ import { isGrokSeat, readConfig, type CoordinatorConfig, type StartState } from 
 import { resolveWorkspaceLocation } from "./workspace.js";
 import { inspectAgentLifecycleHooks, trackedHookWarning } from "./agentHookSync.js";
 import { inspectClaudeStatusLine } from "./claudeStatusLine.js";
+import {
+  defaultTerminalProfileHost,
+  formatMissingTerminalProfilesWarning,
+  missingTerminalProfiles,
+  type TerminalProfileHost
+} from "./terminalProfiles.js";
 
 /**
  * `coord doctor` — say exactly which part of an install is wrong.
@@ -469,6 +475,8 @@ export type DoctorOptions = {
   home?: string | null;
   productRoot?: string;
   project?: string;
+  /** Test/embedding override for macOS Terminal profile inspection. */
+  terminalProfileHost?: TerminalProfileHost | null;
 };
 
 export const doctor = (options: DoctorOptions): DoctorReport => {
@@ -551,6 +559,20 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
     ...declarations,
     ...postCompleteFindings
   ];
+
+  const terminalHost = options.terminalProfileHost !== undefined
+    ? options.terminalProfileHost
+    : options.home === null
+      ? null
+      : defaultTerminalProfileHost();
+  if (terminalHost !== null) {
+    const missingProfiles = missingTerminalProfiles(terminalHost, config);
+    if (missingProfiles !== null && missingProfiles.length > 0) {
+      warnings.push(
+        formatMissingTerminalProfilesWarning(missingProfiles, config, configPath, config.coordination?.installRoot)
+      );
+    }
+  }
 
   const exitCode = findings.length === 0 ? 0 : Math.min(...findings.map((item) => item.code));
   return { configPath, findings, warnings, exitCode };
