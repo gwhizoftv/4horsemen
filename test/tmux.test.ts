@@ -780,7 +780,7 @@ describe("tmux boundary", () => {
     const root = mkdtempSync(join(tmpdir(), "coord-copy-opt-"));
     roots.push(root);
     const allAgents = clipboardAgents.map((id) => {
-      writeFileSync(join(root, `start-${id}.sh`), "#!/bin/sh\n", { mode: 0o700 });
+      writeFileSync(join(root, `start-${id}.sh`), "#!/bin/sh\n# coord-grok-launcher-v1\n", { mode: 0o700 });
       return { id, root, launcher: `start-${id}.sh`, delivery: "both" as const };
     });
 
@@ -1436,6 +1436,23 @@ describe("tmux boundary", () => {
       const edited = (text: string) => text.replace("/a long volume/", "/along volume/");
       expect(await deliver({ draft: edited(remind), remind })).toMatchObject({ outcome: { status: "failed", reason: "grok-composer-not-ready" }, keys: [] });
       expect(await deliver({ draft: edited(message()) })).toMatchObject({ outcome: { status: "busy", reason: "grok-composer-not-ready" }, keys: [] });
+    });
+
+    it("treats a blank row as an edit, except Grok's cursor row after a completely full line", async () => {
+      const line = "\u001b[38;2;80;80;88m│\u001b[39m";
+      const screen = (rows: readonly string[]) => grokScreen(["ROWS"]).replace(/^.*ROWS.*$/m,
+        rows.map((row, index) => `  ${line} ${index === 0 ? "❯ " : "  "}${row.padEnd(91)}${line}`).join("\n"));
+      const wrapped = (text: string) => text.match(/.{1,90}/g)!;
+      const rows = wrapped(message()), blankInside = screen([...rows.slice(0, -1), "", rows.at(-1)!]);
+      const remind = "x".repeat(180);
+      for (const [shown, text] of [[blankInside, undefined], [screen([...rows, ""]), undefined],
+        [screen([...wrapped(remind.slice(0, 90)), "", remind.slice(90)]), remind]] as const) {
+        expect((await deliver({ screen: () => shown, ...(text === undefined ? {} : { remind: text }) })).keys).toEqual([]);
+      }
+      expect((await deliver({ screen: ({ typed }) => typed ? blankInside : undefined })).keys).toEqual([message()]);
+      // Measured on 2.0.25: 90 characters fill this box and the cursor moves to a new row.
+      expect(await deliver({ screen: () => screen(rows) })).toMatchObject({ keys: ["Enter"] });
+      expect(await deliver({ screen: () => screen([...wrapped(remind), ""]), remind })).toMatchObject({ outcome: { status: "sent" }, keys: ["Enter"] });
     });
 
     it("ignores an earlier mention of a trust prompt above an idle composer", async () => {
@@ -2326,7 +2343,7 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
         ? "printf 'codex-scrollback-history\\n'; i=0; while [ $i -lt 40 ]; do echo filler-$i; i=$((i+1)); done\n"
         : id === "antigravity" ? "stty raw -echo; printf '\\033[?1049h'\n" : "";
       const command = id === "antigravity" ? "cat > wheel-input" : "sleep 60";
-      const script = `#!/bin/sh\n${prefix}printf 'AA ${id}-drag-selection ZZ\\n'\nexec ${command}\n`;
+      const script = `#!/bin/sh\n# coord-grok-launcher-v1\n${prefix}printf 'AA ${id}-drag-selection ZZ\\n'\nexec ${command}\n`;
       writeFileSync(join(clone, `start-${id}.sh`), script, { mode: 0o700 });
       return { id, root: clone, launcher: `start-${id}.sh`, delivery: "both" as const };
     });

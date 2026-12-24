@@ -2,7 +2,7 @@ import { resolveHookBinding } from "../src/hookPolicy.js";
 import { activateCheckAdditions, recordCheckAddition, persistCheckAdditions } from "../src/checkAmendments.js";
 import { coordinatorConfigSchema } from "../src/state.js";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -23,8 +23,9 @@ import {
   writeCursorsState
 } from "../src/state.js";
 import { sha256 } from "../src/hash.js";
+import { TmuxController } from "../src/tmux.js";
 import { DOCTOR_CODES } from "../src/doctor.js";
-import { checkGrokHost } from "../src/grokSandbox.js";
+import { assertGrokLaunchReady, checkGrokHost } from "../src/grokSandbox.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
 import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
 import { effectOptions, writeAgentLauncher, writeGitWrapper } from "../src/setupWorkspace.js";
@@ -131,7 +132,7 @@ const installFormat4JournalFixture = (journalPath: string): void => {
 // Most cases here only need a roster, so `setup` gives its Grok seat a one-line
 // stub in a folder that is not a clone. Readiness is skipped for that exact stub
 // and stays real for every other launcher ("Grok launch preparation" below).
-const STUB_LAUNCHER = "#!/usr/bin/env bash\n";
+const STUB_LAUNCHER = "#!/usr/bin/env bash\n# coord-grok-launcher-v1\n";
 vi.mock("../src/grokSandbox.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/grokSandbox.js")>();
   return { ...actual, assertGrokLaunchReady: (input: Parameters<typeof actual.assertGrokLaunchReady>[0]) => {
@@ -2261,18 +2262,20 @@ describe("Grok launch preparation", () => {
     writeFileSync(join(clone, ".git/info/exclude"), ".coord/\n.grok/\nstart-cursor.sh\n");
     writeGitWrapper({ installRoot: repoRoot, clone, options });
     syncAgentLifecycleHooks({ clone, agent: "cursor", cliEntry: entry, options });
+    const startEffects = vi.fn(async () => ({ cleanup: async () => undefined }));
+    const manualUi = vi.fn(async () => { throw new Error("opened manual panes"); });
     const run = async (args: string[], env: NodeJS.ProcessEnv = {}, grokTempRoots: readonly string[] | undefined = []) => {
       const output: string[] = [], errors: string[] = [];
       const code = await runCli(args, { home, ...(grokTempRoots === undefined ? {} : { grokTempRoots }), makeRunLoop: fakeLoop,
         processRunner: async (argv) => argv.includes("ls-remote") ? { exitCode: 0, stdout: `${baseline}\trefs/heads/main\n`, stderr: "" } : successfulStartGit(argv),
-        startEffects: async () => ({ cleanup: async () => undefined }),
+        startEffects, manualUi,
         io: { env, stdout: (text) => output.push(text), stderr: (text) => errors.push(text) } });
       return { code, output: output.join(""), error: errors.join("") };
     };
     const start = () => run(["start", "1", "--config", configPath, "--coord-runtime", f.runtime]);
     const launch = (env: NodeJS.ProcessEnv = { COORD_ISSUE: "1" }, temporary?: readonly string[]) =>
       run(["grok-launch", "--clone", clone], env, temporary);
-    return { ...f, clone, home, configPath, paths: issueRuntimePaths(f.runtime, 1), profile: join(clone, ".grok/sandbox.toml"), run, start, launch };
+    return { ...f, clone, home, configPath, paths: issueRuntimePaths(f.runtime, 1), profile: join(clone, ".grok/sandbox.toml"), baseline, startEffects, manualUi, run, start, launch };
   };
 
   it("grants exactly this participant's completion drop and responses, and repeats without rewriting", async () => {
@@ -2338,6 +2341,55 @@ describe("Grok launch preparation", () => {
     // Replaced after the start: terminal repair and the launcher use the same check.
     writeFileSync(launcher, custom);
     expect(await f.launch()).toMatchObject(refusal);
+    expect(await f.run(["manual", "--config", f.configPath, "--coord-runtime", f.runtime])).toMatchObject(refusal);
+    expect(f.manualUi).not.toHaveBeenCalled();
+  });
+
+  it("checks the launcher again after the issue branch replaced it", async () => {
+    const f = await launchFixture(), launcher = join(f.clone, "start-cursor.sh"), generated = readFileSync(launcher, "utf8");
+    writeFileSync(launcher, "#!/bin/sh\nexec grok\n");
+    fixtureGit(f.clone, "add", "-f", "start-cursor.sh");
+    fixtureGit(f.clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "custom launcher");
+    fixtureGit(f.clone, "checkout", "-q", "-b", "main", f.baseline);
+    writeFileSync(launcher, generated, { mode: 0o755 });
+    expect(await f.start()).toMatchObject({ code: 2, error: expect.stringMatching(/start-cursor\.sh is tracked by Git.*coord install/) });
+    expect(fixtureGit(f.clone, "branch", "--show-current")).toBe("issue-1/cursor");
+    expect(f.startEffects).not.toHaveBeenCalled();
+    expect(existsSync(f.paths.issueRoot)).toBe(false);
+  });
+
+  it("refuses a guard that cannot run or a missing grant before any pane is repaired", async () => {
+    const f = await launchFixture(), shim = join(f.clone, ".coord/bin/git");
+    const refusal = expect.stringMatching(/Git guard cannot run .*not executable.*coord install/);
+    chmodSync(shim, 0o644);
+    expect(await f.start()).toMatchObject({ code: 2, error: refusal });
+    // The advice works: reinstalling restores the permission on an otherwise current shim.
+    const repairShim = () => writeGitWrapper({ installRoot: repoRoot, clone: f.clone, options: effectOptions(() => undefined, false) });
+    repairShim();
+    expect(await f.start()).toMatchObject({ code: 0 });
+
+    const agents = readStartState(f.paths).agents.filter(({ id }) => id !== "codex");
+    const repair = async () => {
+      const started: string[] = [];
+      const controller = new TmuxController(async (args) => {
+        if (args[0] === "list-windows") return { exitCode: 0, stdout: "claude\ncursor\n", stderr: "" };
+        if (args[0] === "display-message") return { exitCode: 0, stdout: "1\t\t0\t0", stderr: "" };
+        if (args.includes("respawn-pane")) started.push(args.join(" "));
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }, null, null, null, async () => undefined);
+      const error = await controller.ensureSession(1, agents, undefined, undefined, { paths: f.paths, prepare: async (agent) =>
+        assertGrokLaunchReady({ paths: f.paths, agent, host: { env: {}, home: f.home, tempRoots: [] } }) }).then(() => null, (reason: Error) => reason.message);
+      return { error, started };
+    };
+    chmodSync(shim, 0o644);
+    expect(await repair()).toEqual({ error: refusal, started: [] });
+    repairShim();
+    const responses = agentRuntimePaths(f.paths, "cursor").responsesDir;
+    rmSync(responses, { recursive: true });
+    expect(await repair()).toEqual({ error: expect.stringContaining("does not exist"), started: [] });
+    mkdirSync(responses);
+    expect((await repair()).started.length).toBeGreaterThan(0);
+    expect(existsSync(f.profile)).toBe(false); // still written only by the launcher
   });
 
   it("tries the product Node's grok when the owner's first one is incompatible", async () => {

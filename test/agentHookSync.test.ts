@@ -223,6 +223,25 @@ describe("agent lifecycle hook synchronization", () => {
     expect(inspectAgentLifecycleHooks({ clone, agent, cliEntry }).kind).toBe("current");
   });
 
+  it.each([".cursor", ".grok"])("never follows a linked %s folder out of the clone", (folder) => {
+    const { root, clone, cliEntry } = fixture();
+    const input = { clone, agent: "grok", cliEntry, options: effectOptions(() => undefined, false) };
+    const outside = join(root, "outside"), file = join(outside, folder === ".cursor" ? "hooks.json" : "hooks/coord.json");
+    const guard = syncAgentLifecycleHooks(input).path!;
+    mkdirSync(dirname(file), { recursive: true });
+    // Only managed handlers: following the link would delete the whole file.
+    writeFileSync(file, folder === ".grok" ? readFileSync(guard)
+      : JSON.stringify({ version: 1, hooks: { stop: [{ command: `node x ${AGENT_LIFECYCLE_HOOK_MARKER}` }] } }));
+    const before = readFileSync(file, "utf8");
+    rmSync(join(clone, folder), { recursive: true, force: true });
+    symlinkSync(outside, join(clone, folder));
+    expect(inspectAgentLifecycleHooks(input).kind).toBe(folder === ".grok" ? "modified" : "current");
+    expect(() => syncAgentLifecycleHooks(input)).toThrow(/symbolic link.*coord install/);
+    expect(removeAgentLifecycleHooks(input)).toMatchObject({ kept: true, redirected: join(clone, folder, folder === ".cursor" ? "hooks.json" : "hooks/coord.json") });
+    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(existsSync(guard)).toBe(folder === ".grok");
+  });
+
   it("reports dry-run work without creating vendor files", () => {
     const { clone, cliEntry } = fixture();
     const effects = effectOptions(() => undefined, true);

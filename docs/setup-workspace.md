@@ -524,8 +524,8 @@ coord onboard /path/to/app --agents codex,claude,grok
 `cursor` and `grok` name one participant. A workspace that already has a Cursor
 clone keeps that id, clone, branch names and commit prefix, so its history stays
 readable. Commands accept either name. Re-onboard to replace its launcher and
-hooks. Coord keeps a launcher that you wrote or that Git tracks, but an issue
-will not start Grok through it, because coord cannot verify its sandbox. Move it
+hooks. Coord keeps a launcher that you wrote or that Git tracks, but it
+will not start Grok through it, because it cannot verify the sandbox. Move it
 aside and run `coord install` to generate one. If both `<app>-cursor` and `<app>-grok` clones exist, move one aside first.
 
 To choose a model, set `"model"` on the agent in the workspace `config.json`. A

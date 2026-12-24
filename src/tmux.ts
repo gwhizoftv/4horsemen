@@ -4,7 +4,7 @@ import { platform } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isGrokSeat, type AgentConfig } from "./state.js";
 import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside, type IssueRuntimePaths } from "./paths.js";
-import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, grokLauncherKind, staleGrokLauncherMessage } from "./setupWorkspace.js";
+import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher } from "./setupWorkspace.js";
 import { shellQuote } from "./agentHookSync.js";
 import { sha256 } from "./hash.js";
 
@@ -300,7 +300,9 @@ const grokComposerEmpty = (paneText: string): boolean => {
 /**
  * The composer holds exactly one of these messages. Grok wraps between words
  * and inside paths, and a wrap may hide one space. Spaces elsewhere count, so
- * a draft naming a different path is never submitted.
+ * a draft naming a different path is never submitted. A blank row is an edit,
+ * except the one Grok 2.0.25 adds for its cursor when the text exactly fills
+ * the last line, which leaves one space before the border.
  */
 const grokComposerHolds = (paneText: string, messages: readonly string[]): boolean => {
   const rows = grokComposer(paneText)?.rows;
@@ -309,7 +311,8 @@ const grokComposerHolds = (paneText: string, messages: readonly string[]): boole
     let rest = message;
     for (const [index, row] of rows.entries()) {
       const text = row.plain.slice(4, -1).trimEnd();
-      if (index > 0 && /^\s/.test(rest) && (text === "" || !rest.startsWith(text))) rest = rest.slice(1);
+      if (text === "") return rest === "" && index === rows.length - 1 && /\S │$/.test(rows[index - 1]?.plain ?? "");
+      if (index > 0 && /^\s/.test(rest) && !rest.startsWith(text)) rest = rest.slice(1);
       if (!rest.startsWith(text)) return false;
       rest = rest.slice(text.length);
     }
@@ -900,7 +903,7 @@ export const resolveAgentLauncher = (agent: AgentConfig): string => {
   if (!isPathInside(realpathSync(root), realLauncher)) {
     throw new Error(`Launcher for ${agent.id} escapes agent root: ${launcher}`);
   }
-  if (isGrokSeat(agent.id) && grokLauncherKind(readFileSync(launcher, "utf8")) === "stale") throw new Error(staleGrokLauncherMessage(launcher));
+  if (isGrokSeat(agent.id)) assertGrokLauncher(root, launcher);
   return launcher;
 };
 

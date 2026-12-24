@@ -799,6 +799,7 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
       const tee = agent.id === "claude" && !hooks.tracked ? removeClaudeStatusLine({ clone, options: effects }) : null;
       const tracked = hooks.tracked ?? tee?.tracked;
       if (tracked) kept.push(`${clone}: Git tracks ${tracked}, so it was left in place`);
+      else if (hooks.redirected) kept.push(`${hooks.redirected} is reached through a symbolic link and was left in place`);
       else if (tee?.kept) kept.push(`${clone}: the Claude status line was changed after installation and was left in place`);
     }
     const removal = removeCloneHooks(clone, { dryRun: options.dryRun });

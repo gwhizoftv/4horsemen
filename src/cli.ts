@@ -1395,6 +1395,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         contextPaths: config.contextPaths
       });
       initializeAgentLifecycle(paths, roster.map((agent) => agent.id));
+      // The issue branch may carry other files, and the granted directories exist only now.
+      if (grok) assertGrokLaunchReady({ paths, agent: grok, host: grokHost });
       // Start the CLIs only after their owner runtime exists. SessionStart
       // hooks can then establish a durable handshake instead of racing start.
       effects = await startEffects({ paths, issue, origin: config.origin, githubAccount, githubProfile: access?.profile, agents: roster, log: io.stdout });

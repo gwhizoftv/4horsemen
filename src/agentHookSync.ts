@@ -211,6 +211,10 @@ export type AgentHookSyncOutcome = {
   changed: boolean;
 };
 
+const isRedirected = (clone: string, path: string): boolean => {
+  try { assertNoSymlink(clone, path); return false; } catch { return true; }
+};
+
 export const syncAgentLifecycleHooks = (input: {
   clone: string;
   agent: string;
@@ -221,9 +225,13 @@ export const syncAgentLifecycleHooks = (input: {
   const path = agentLifecycleHookPath(input.clone, input.agent);
   if (vendor === null || path === null) return { supported: false, path: null, changed: false };
   if (vendor === "grok") {
+    for (const file of [legacyCursorHookPath(input.clone), path]) {
+      if (isRedirected(input.clone, file)) {
+        throw new Error(`${file} is reached through a symbolic link, so coord will not change it. Replace the link with a real file or folder, then re-run coord install.`);
+      }
+    }
     // Grok also loads .cursor/hooks.json, so the old managed handlers would still run.
     removeHooksFrom(input.clone, legacyCursorHookPath(input.clone), "cursor", input.options);
-    assertNoSymlink(input.clone, path);
   }
   const tracked = trackedPath(input.clone, path);
   if (tracked) {
@@ -242,7 +250,7 @@ export const syncAgentLifecycleHooks = (input: {
   return { supported: true, path, changed: true };
 };
 
-export type AgentHookRemovalOutcome = { path: string | null; changed: boolean; kept: boolean; tracked?: string };
+export type AgentHookRemovalOutcome = { path: string | null; changed: boolean; kept: boolean; tracked?: string; redirected?: string };
 
 export const removeAgentLifecycleHooks = (input: {
   clone: string;
@@ -252,7 +260,15 @@ export const removeAgentLifecycleHooks = (input: {
   const vendor = vendorForAgent(input.agent);
   const path = agentLifecycleHookPath(input.clone, input.agent);
   if (vendor === null || path === null) return { path, changed: false, kept: false };
-  if (vendor === "grok") removeHooksFrom(input.clone, legacyCursorHookPath(input.clone), "cursor", input.options);
+  if (vendor === "grok") {
+    // Neither file is followed out of the clone; the caller reports what was kept.
+    const files = [[legacyCursorHookPath(input.clone), "cursor"], [path, "grok"]] as const;
+    const redirected = files.find(([file]) => isRedirected(input.clone, file))?.[0];
+    const outcomes = files.filter(([file]) => !isRedirected(input.clone, file))
+      .map(([file, owner]) => removeHooksFrom(input.clone, file, owner, input.options));
+    if (redirected) return { path, changed: outcomes.some((outcome) => outcome.changed), kept: true, redirected };
+    return outcomes[1]!;
+  }
   return removeHooksFrom(input.clone, path, vendor, input.options);
 };
 
@@ -327,6 +343,7 @@ export const inspectAgentLifecycleHooks = (input: {
   const vendor = vendorForAgent(input.agent);
   const path = agentLifecycleHookPath(input.clone, input.agent);
   if (vendor === null || path === null) return { kind: "unsupported", path: null };
+  if (vendor === "grok" && isRedirected(input.clone, path)) return { kind: "modified", path };
   const tracked = trackedPath(input.clone, path);
   if (tracked) return { kind: "tracked", path: tracked };
   if (!existsSync(path)) return { kind: "missing", path };
