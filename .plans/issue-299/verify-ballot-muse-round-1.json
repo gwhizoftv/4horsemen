@@ -1,0 +1,19 @@
+{
+  "actionId": "e58bd8a5-e5f4-4330-9bf0-c04f3746a5a2",
+  "agent": "muse",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f10e5c439b536692aa5e3953504fecfe98dfa7e8be5c67fbee8c46c378ad82ed",
+  "issue": 299,
+  "issueSessionId": "issue-299:27f2a49243a6b146f15e443aeaf4048fa3579790",
+  "protocolVersion": 2,
+  "rationale": "Claude's revision incorporates every ballot change and review finding: Codex-derived templates with tests, a correct directory-level file map, saved-name preservation with limited Basic migration, guarded import with window-ID close rules, warnings-only doctor, paired CLI coverage, and a required real-Mac check, with reasoned rejections only for the offline write path and duplicate onboard tests.",
+  "requiredChanges": [],
+  "responseSha256": "421a515fe67300c8ca598b6a6232fa3f4d4c243633d158ef17febd0a2e668f9c",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "d6278487efcfbf281ea6854a7d28509f6caeb84e",
+    "path": ".plans/issue-299/plan.md"
+  },
+  "round": 1
+}
