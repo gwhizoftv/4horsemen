@@ -1,0 +1,33 @@
+{
+  "actionId": "74d4585b-3bbf-4ffd-9c4a-80f0e10e7b79",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "3298eb7dbcd8cf2f25ac003a27187e598f4e0407",
+      "path": ".signals/issue-301/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "974c1bb2596d85d6a065714d7ef8a36372a8656e",
+      "path": ".signals/issue-301/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "7d4dd74cd8cb8e4d98f5df84ca38830572f2fd19dae6bffff8c9eef03de69419",
+  "issue": 301,
+  "issueSessionId": "issue-301:d71c0242cfe26a100e2e26ac2044b162730f0caa",
+  "protocolVersion": 2,
+  "rationale": "Codex provides the stronger revision base because it preserves pull delivery and significant path spaces, rejects unverified launchers, checks grants before pane creation and exercises denied writes.",
+  "requiredChanges": [
+    "src/grokSandbox.ts:39–54 and scripts/lib/launcher.sh:253 — Honor the registered clone’s explicit distrust before automatic --trust. Current checks miss a trusted = false entry in Grok’s trusted_folders.toml and proceed to request trust. Test both preflight and launcher execution, preserving the owner’s file and allowing unrelated entries.",
+    "src/grokSandbox.ts:39–54,104–111 — Require the project guard to be permitted as well as installed. A disabled-hooks entry for project/coord.json or allow_managed_hooks_only = true currently passes with an intact local hook. Stop before automatic launch, identify the conflicting source and test both restrictions without changing them.",
+    "src/install.ts:790–794 — On uninstall with retained clones, preserve and report custom or tracked Grok and Cursor launchers. An owner replacement is currently deleted. Test byte preservation for those files and removal of unmodified generated launchers.",
+    "src/tmux.ts:225–235 — Require a complete live Grok composer with its recognized footer before typing or submitting. A capture cut off immediately after the bottom border currently gets text and Enter. Test both IDs for no keys on initial truncation and no Enter if the footer disappears after typing, including reminders.",
+    "src/tmux.ts:378–390 — Distinguish an active trust prompt from scrollback for Grok and Cursor. An earlier sentence containing ‘trust this folder’ currently blocks a complete idle composer. Cover that transcript alongside actual trust, login, permission and busy screens that must receive no keys.",
+    "src/tmux.ts:1764–1768,1822–1824 — Recover an interrupted explicit reminder with Enter alone when the whole wrapped reminder matches on both captures. An identical pending reminder is currently rejected. Test that edits, including changed spaces in a path, and a screen change before Enter receive no keys.",
+    "scripts/lib/launcher.sh:67–71 — Verify distinct same-name candidates before and after product Node activation while preserving precedence for compatible owner binaries. An incompatible owner grok currently hides a working product grok. Test that case without aliases through the shared maintenance and launcher resolver."
+  ],
+  "responseSha256": "a610b5bc6fc1c3a33907cc693b44cb5dd9d6f8482ecb40fbac2f47fe1084785b"
+}

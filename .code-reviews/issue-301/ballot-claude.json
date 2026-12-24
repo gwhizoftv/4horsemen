@@ -1,0 +1,27 @@
+{
+  "actionId": "41c3a29f-bc9b-405a-9055-e617ea887bcc",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "3298eb7dbcd8cf2f25ac003a27187e598f4e0407",
+      "path": ".signals/issue-301/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "974c1bb2596d85d6a065714d7ef8a36372a8656e",
+      "path": ".signals/issue-301/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "7d4dd74cd8cb8e4d98f5df84ca38830572f2fd19dae6bffff8c9eef03de69419",
+  "issue": 301,
+  "issueSessionId": "issue-301:d71c0242cfe26a100e2e26ac2044b162730f0caa",
+  "protocolVersion": 2,
+  "rationale": "I choose claude 3298eb7dbcd8cf2f25ac003a27187e598f4e0407, my own implementation, because in identical policy checks codex 974c1bb2596d85d6a065714d7ef8a36372a8656e allowed a start when the owner had recorded the clone as untrusted, when only managed hooks were allowed and when coord's Git guard was disabled, and it finds policy conflicts only after switching agent branches, whereas claude refuses all three before those effects and needs one bounded fix for custom launchers; the signed-in consensus run remains open for both.",
+  "requiredChanges": [
+    "For automated issues, refuse a Grok launcher that is not a current coord-generated one. In 3298eb7d, src/grokSandbox.ts:140 returns early for a 'custom' launcher, skipping the policy, guard and layout checks, and src/tmux.ts:891 rejects only 'stale' ones, so an owner script that runs grok without a sandbox is started unverified. Name the file, leave it untouched, and refuse before branches, runtime state or panes change, and before a missing or dead pane is recreated. Add a test that replaces the launcher with an unmarked script and expects coord <issue> to refuse before effects."
+  ],
+  "responseSha256": "fdfbbc0c20878701c5988ed33955be33b37d446ac5c133fc99332c16033609e9"
+}
