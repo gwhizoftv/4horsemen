@@ -2,7 +2,7 @@ import { resolveHookBinding } from "../src/hookPolicy.js";
 import { activateCheckAdditions, recordCheckAddition, persistCheckAdditions } from "../src/checkAmendments.js";
 import { coordinatorConfigSchema } from "../src/state.js";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -185,7 +185,7 @@ it("attach repairs terminals for a paused issue without running or releasing it"
 
 const baselineSha = "a".repeat(40);
 const trustedSourceSha = "d".repeat(40);
-const cursorVersion = "2026.12.10-bbb5732";
+const grokVersion = "grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]";
 const issueSnapshot = (issue: number, body = `Body for issue ${issue}`) => ({
   repository: "example/fixture",
   number: issue,
@@ -195,9 +195,7 @@ const issueSnapshot = (issue: number, body = `Body for issue ${issue}`) => ({
 });
 const successfulStartGit = async (argv: readonly string[]) => {
   if (argv[3] === "coord-agent-maintenance") {
-    if (argv[5] === "cursor" && argv.at(-1) !== "update") {
-      return { exitCode: 0, stdout: argv.at(-1) === "update-path" ? "/bin/agent\n" : cursorVersion + "\n", stderr: "" };
-    }
+    if (argv[5] === "grok") return { exitCode: 0, stdout: `${grokVersion}\n`, stderr: "" };
     return { exitCode: 0, stdout: argv.at(-1) === "--version" ? `${argv.at(-2)} fixture-version\n` : "", stderr: "" };
   }
   if (argv[0] === "gh") {
@@ -229,6 +227,7 @@ const resolvableStartGit = async (argv: readonly string[], cwd: string) => {
 describe("issue agent selection", () => {
   it.each([
     { args: ["1", "--agents", "cursor, claude"], expected: ["cursor", "claude"] },
+    { args: ["1", "--agents", "grok,claude"], expected: ["cursor", "claude"] },
     { args: ["start", "1", "--profile", "solo", "--agents", "claude"], expected: ["claude"] }
   ])("launches and records only the requested agents for $args", async ({ args, expected }) => {
     const f = setup();
@@ -254,6 +253,7 @@ describe("issue agent selection", () => {
   it.each([
     { args: ["1", "--agents", "cursor,missing"], message: "'missing' is not configured" },
     { args: ["start", "1", "--agents", "claude, claude"], message: "'claude' more than once" },
+    { args: ["1", "--agents", "cursor,grok"], message: "'grok' more than once" },
     { args: ["1", "--agents", ""], message: "empty agent ID" },
     { args: ["start", "1", "--agents", "codex,,cursor"], message: "empty agent ID" },
     { args: ["1", "--profile", "solo", "--agents", "cursor,claude"], message: "solo profile requires one agent" }
@@ -300,7 +300,7 @@ describe("issue agent selection", () => {
     writeFileSync(f.configPath, JSON.stringify({ ...config, profile: "solo" }));
 
     const processRunner = vi.fn(successfulStartGit);
-    for (const selection of [[], ["--agents", "cursor,claude"]]) {
+    for (const selection of [[], ["--agents", "cursor,claude"], ["--agents", "grok,claude"]]) {
       const run = vi.fn(async () => undefined);
       expect(await runCli(["1", ...selection, ...workspace], {
         io, processRunner, makeRunLoop: (p) => ({ ...fakeLoop(p), run })
@@ -325,98 +325,65 @@ describe("issue agent selection", () => {
 });
 
 describe("fresh-start agent maintenance", () => {
-  it.each(["collision", "missing flag", "prose only", "failed version", "timeout", "empty selection", "stale launcher",
-    "changed before update", "changed by update", "offline", "selected"])("checks Cursor on fresh start (%s)", async (scenario) => {
+  it.each(["missing", "Cursor CLI", "Grok 1.x", "Grok 3.x", "not unified", "missing flag", "prose only", "failed version", "timeout",
+    "stale launcher", "found as agent", "current"])("checks the Grok host on fresh start (%s)", async (scenario) => {
     const f = setup(), paths = issueRuntimePaths(f.runtime, 1);
-    const clone = join(f.root, "clone-cursor"), bin = join(f.root, "vendor bin");
+    const clone = join(f.root, "clone-cursor"), bin = join(f.root, "vendor bin"), log = join(bin, "log");
     fixtureGit(clone, "init", "-q", "-b", "issue-1/cursor");
     fixtureGit(clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "--allow-empty", "-m", "base");
     mkdirSync(bin);
     symlinkSync(process.execPath, join(bin, "node"));
-    const agent = join(bin, "agent"), cursor = join(bin, "original Cursor"), grok = join(bin, "agent-host");
-    const updates = join(bin, "updates");
-    writeFileSync(grok, `#!/bin/sh
+    const version = { "Cursor CLI": "2026.12.10-bbb5732", "Grok 1.x": "grok 1.0.4 [unified]", "Grok 3.x": "grok 3.0.0 [unified]",
+      "not unified": "grok 2.0.25 (public 1.0.116)" }[scenario] ?? grokVersion;
+    const help = scenario === "missing flag" ? "Options: --sandbox <profile>"
+      : scenario === "prose only" ? "--model <id>  Not usable with --sandbox yet" : "Options: --sandbox <profile>\n  --model <id>";
+    if (scenario !== "missing") {
+      writeFileSync(join(bin, scenario === "found as agent" ? "agent" : "grok"), `#!/bin/sh
+echo "$1" >> '${log}'
 case "$1" in
-  --version) echo 'grok 2.0.25 [unified]' ;;
-  --help) echo '--sandbox --add-dir' ;;
-  *) echo grok >> "$UPDATES" ;;
+  --version) echo '${version}'; [ '${scenario}' != 'failed version' ] || exit 3 ;;
+  --help) printf '%s\\n' '${help}' ;;
 esac
 `, { mode: 0o700 });
-    const help = scenario === "prose only" ? "--sandbox <mode>  This build does not support --add-dir anymore."
-      : scenario === "missing flag" ? "--sandbox=MODE --add-directory PATH"
-      : "Options: --sandbox=MODE --add-dir PATH";
-    writeFileSync(cursor, `#!/bin/sh
-case "$1" in
-  --version) printf '\\n  ${cursorVersion} \\r\\nextra line\\n'; if [ "$SCENARIO" = 'failed version' ]; then exit 3; fi ;;
-  --help) echo '${help}' ;;
-  update)
-    echo cursor >> "$UPDATES"
-    if [ "$SCENARIO" = offline ]; then echo offline >&2; exit 1; fi
-    if [ "$SCENARIO" = 'changed by update' ]; then ln -sf "$GROK" "$0"; fi ;;
-esac
-`, { mode: 0o700 });
-    const selected = scenario === "selected" || scenario === "stale launcher";
-    symlinkSync(scenario === "collision" || selected ? grok : cursor, agent);
-    if (selected || scenario === "empty selection") fixtureGit(clone, "config", "--local", "coord.cursorExecutable", selected ? cursor : "");
-    if (scenario === "stale launcher") {
-      writeFileSync(join(clone, "start-cursor.sh"), '#!/bin/bash\nlauncher_environment "cursor" "agent"\ncoord_grant=()\n' +
-        'exec "${coord_agent_cmd[@]}" --sandbox enabled "${coord_grant[@]}"\n');
     }
-    const env = { ...process.env, HOME: f.root, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: join(bin, "node"),
-      UPDATES: updates, SCENARIO: scenario, GROK: grok };
-    const errors: string[] = [], output: string[] = [], calls: string[] = [];
+    if (scenario === "stale launcher") {
+      writeFileSync(join(clone, "start-cursor.sh"), '#!/bin/bash\nlauncher_environment "cursor" "agent"\n');
+    }
+    const env = { ...process.env, HOME: f.root, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: join(bin, "node") };
+    const errors: string[] = [], calls: string[] = [];
     const startEffects = vi.fn(async () => ({ cleanup: async () => undefined }));
-    const entry = scenario === "collision" || scenario === "selected" ? ["1"] : ["start", "1"];
-    const code = await runCli([...entry, "--config", f.configPath, "--coord-runtime", f.runtime], {
-      makeRunLoop: fakeLoop, startEffects, io: { env, stdout: (s) => output.push(s), stderr: (s) => errors.push(s) },
+    const code = await runCli(["start", "1", "--config", f.configPath, "--coord-runtime", f.runtime], {
+      home: null, makeRunLoop: fakeLoop, startEffects, io: { env, stdout: () => undefined, stderr: (text) => errors.push(text) },
       processRunner: async (argv, cwd, options) => {
-        if (argv[3] === "coord-agent-maintenance" && argv[5] === "cursor") {
-          if (scenario === "timeout") return { exitCode: 124, stdout: "", stderr: "Timed out after 5000 ms." };
-          return runArgv(argv, cwd, options);
+        if (argv[3] === "coord-agent-maintenance" && argv[5] === "grok") {
+          return scenario === "timeout" ? { exitCode: 124, stdout: "", stderr: "Timed out after 45000 ms." } : runArgv(argv, cwd, options);
         }
         calls.push(argv[0]!);
-        if (scenario === "changed before update" && argv[5] === "claude" && argv.at(-1) === "update") {
-          rmSync(agent);
-          symlinkSync(grok, agent);
-        }
         return successfulStartGit(argv);
       }
     });
     const error = errors.join("");
-    const updated = scenario === "changed by update" || scenario === "offline";
-    expect(existsSync(updates) ? readFileSync(updates, "utf8") : "").toBe(updated ? "cursor\n" : "");
-    if (scenario === "selected" || scenario === "offline") {
+    // The shared host is only ever probed: never updated, never started.
+    const probed = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+    expect(probed.filter((flag) => !["--version", "--help"].includes(flag))).toEqual([]);
+    if (scenario === "current" || scenario === "found as agent") {
       expect(code, error).toBe(0);
       expect(startEffects).toHaveBeenCalledOnce();
-      expect(readStartState(paths).agentVersions?.cursor).toBe(cursorVersion);
-      if (scenario === "selected") expect(output.join("")).toContain("skipping automatic update for the owner-selected");
-      else expect(error).toContain("WARNING: cursor update: offline");
+      expect(readStartState(paths).agentVersions?.cursor).toBe(version);
       return;
     }
     expect(code, error).toBe(2);
     expect(startEffects).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
     expect(existsSync(paths.issueRoot)).toBe(false);
-    expect(existsSync(paths.completesIssueRoot)).toBe(false);
-    if (!scenario.startsWith("changed")) {
-      expect(calls).toEqual([]);
-      expect(output.join("")).not.toContain("already on issue-1/cursor");
-    }
     if (scenario === "stale launcher") {
       expect(error).toContain(join(clone, "start-cursor.sh"));
       expect(error).toContain("coord install");
       return;
     }
-    expect(error).toContain("config --local coord.cursorExecutable");
-    if (scenario === "timeout") expect(error).toContain("Timed out");
-    else if (scenario === "empty selection") expect(error).toContain("absolute path");
-    else if (scenario === "missing flag" || scenario === "prose only" || scenario === "failed version") {
-      expect(error).toContain(cursorVersion);
-      expect(error).toContain(scenario === "failed version" ? "--version exited with status 3" : "--add-dir option");
-    } else {
-      expect(error).toContain(agent);
-      expect(error).toContain(grok);
-      expect(error).toContain("grok 2.0.25");
-    }
+    expect(error).toContain("Grok compatibility check failed");
+    expect(error).toContain({ missing: "none of grok, agent or cursor-agent was found", timeout: "Timed out", "missing flag": "required --model option",
+      "prose only": "required --sandbox option", "failed version": "--version failed" }[scenario] ?? "expected a unified Grok 2.x version");
   });
 
   it.each(["muse", "opencode"])("records %s's version without automatic updates (OpenCode compatibility)", async (id) => {
@@ -444,8 +411,8 @@ esac
       }
     })).toBe(0);
     expect(calls).toEqual([
-      "agent preflight", "codex update", "claude update", "agent update-path", "/bin/agent update",
-      "codex --version", "claude --version", "agent --version", `${id} --version`
+      "grok preflight", "codex update", "claude update",
+      "codex --version", "claude --version", "grok preflight", `${id} --version`
     ]);
     expect(output.join("")).toContain(`${id}: skipping automatic update; recording the installed version.`);
     expect(errors.join("")).not.toContain(`WARNING: ${id}`);
@@ -461,10 +428,10 @@ esac
     writeFileSync(f.configPath, JSON.stringify(config));
     const paths = issueRuntimePaths(f.runtime, 1);
     const profile = entry === "start" ? "consensus" : "solo";
-    const commands = profile === "solo" ? ["codex"] : ["codex", "claude", "agent", "agy"];
+    const commands = profile === "solo" ? ["codex"] : ["codex", "claude", "grok", "agy"];
     const ids = profile === "solo" ? ["codex"] : ["codex", "claude", "cursor", "antigravity"];
-    const versions = Object.fromEntries(ids.map((id, i) => [id, id === "cursor" ? cursorVersion : `${commands[i]} fixture-version`]));
-    const preflight = ids.includes("cursor") ? ["agent preflight"] : [];
+    const versions = Object.fromEntries(ids.map((id, i) => [id, id === "cursor" ? grokVersion : `${commands[i]} fixture-version`]));
+    const preflight = ids.includes("cursor") ? ["grok preflight"] : [];
     const calls: string[] = [], output: string[] = [];
     let release!: () => void, entered!: () => void, launched = false;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -473,8 +440,8 @@ esac
       if (argv[3] === "coord-agent-maintenance") {
         const step = argv.at(-1)!;
         calls.push(`${argv.at(-2)} ${step}`);
-        expect(cwd).toBe(join(f.root, `clone-${argv[5]}`));
-        expect(options?.timeoutMs).toBe(step === "update" ? 180_000 : 5_000);
+        expect(cwd).toBe(join(f.root, `clone-${argv[5] === "grok" ? "cursor" : argv[5]}`));
+        expect(options?.timeoutMs).toBe(step === "update" ? 180_000 : step === "preflight" ? 45_000 : 5_000);
         if (step === "update" && argv[5] === "codex") { entered(); await gate; }
       }
       return successfulStartGit(argv);
@@ -486,8 +453,8 @@ esac
         launched = true;
         expect(readStartState(paths).agentVersions).toEqual(versions);
         expect(calls).toEqual([...preflight,
-          ...commands.flatMap((c) => c === "agent" ? ["agent update-path", "/bin/agent update"] : [`${c} update`]),
-          ...commands.map((c) => `${c} --version`)]);
+          ...commands.filter((c) => c !== "grok").map((c) => `${c} update`),
+          ...commands.map((c) => c === "grok" ? "grok preflight" : `${c} --version`)]);
         for (const id of ids) expect(output.join("")).toContain(`Agent ${id} version: ${versions[id]}`);
         return { cleanup: async () => undefined };
       }
@@ -533,10 +500,10 @@ esac
       }
     })).toBe(0);
     expect(readStartState(issueRuntimePaths(f.runtime, 1)).agentVersions).toEqual({
-      codex: null, claude: "claude fixture-version", cursor: cursorVersion, gemini: null
+      codex: null, claude: "claude fixture-version", cursor: grokVersion, gemini: null
     });
-    expect(calls).toEqual(["agent preflight", "codex update", "claude update", "agent update-path", "/bin/agent update",
-      "codex --version", "claude --version", "agent --version"]);
+    expect(calls).toEqual(["grok preflight", "codex update", "claude update",
+      "codex --version", "claude --version", "grok preflight"]);
     expect(errors.join("")).toContain("WARNING: codex update:");
     expect(errors.join("")).toContain("WARNING: codex --version:");
     expect(errors.join("")).toContain("gemini update skipped");
@@ -572,7 +539,6 @@ esac
     { id: "claude", label: "home", nodeScript: false, pinned: true },
     { id: "claude", label: "coord", nodeScript: true, pinned: true, nativeClaude: "absent" },
     { id: "claude", label: "coord", nodeScript: true, pinned: true, nativeClaude: "not-executable" },
-    { id: "cursor", label: "coord", nodeScript: false, pinned: true },
     { id: "antigravity", label: "home", nodeScript: false, pinned: true },
     { id: "muse", label: "home", nodeScript: false, pinned: true },
     { id: "claude", label: "pinned", nodeScript: true, pinned: true },
@@ -586,7 +552,7 @@ esac
     const ownerBin = join(f.root, "owner bin"), pinnedBin = join(f.root, "pinned bin"), localBin = join(home, ".local/bin");
     const coordBin = join(f.root, "coord bin");
     for (const dir of [nvm, ownerBin, pinnedBin, localBin, coordBin]) mkdirSync(dir, { recursive: true });
-    const executable = id === "cursor" ? "agent" : id === "antigravity" ? "agy" : id;
+    const executable = id === "antigravity" ? "agy" : id;
     const log = join(f.root, "vendor.log");
     for (const [dir, candidate] of [[ownerBin, "owner"], [pinnedBin, "pinned"], [localBin, "home"], [coordBin, "coord"]]) {
       // The fallback case has an installation discoverable only after nvm use.
@@ -601,10 +567,8 @@ esac
       }
       writeFileSync(join(dir!, executable), (nodeScript ? "#!/usr/bin/env node\n" : "#!/bin/sh\n") +
         `printf '%s|%s|%s|%s|%s\\n' '${candidate}' "$*" "$(node --version)" "\${VENDOR_INTERPRETER:-native}" "\${MUSE_NO_AUTO_UPDATE:-}" >> "$VENDOR_LOG"\n` +
-        (id === "cursor"
-          ? `case "$1" in --version) echo ${cursorVersion} ;; --help) printf '  --sandbox[=<mode>]  Choose a mode\\n  --add-dir<path>  Extra root\\n' ;; esac\n`
-          : 'case "$1" in update|--version) [ "$(node --version)" = v26.1.0 ] || exit 42 ;; esac\n' +
-            `if [ "$1" = --version ]; then printf '%s\\n' '${candidate}-version'; fi\n`), {
+        'case "$1" in update|--version) [ "$(node --version)" = v26.1.0 ] || exit 42 ;; esac\n' +
+        `if [ "$1" = --version ]; then printf '%s\\n' '${candidate}-version'; fi\n`, {
         mode: id === "claude" && candidate === "home" && nativeClaude === "not-executable" ? 0o600 : 0o700
       });
     }
@@ -638,16 +602,12 @@ esac
     execFileSync("/bin/bash", [join(clone, `start-${id}.sh`)], { cwd: clone, env, stdio: "pipe" });
     const lines = readFileSync(log, "utf8").trim().split("\n");
     const runtime = `${nodeScript ? "coord" : "native"}|${id === "muse" ? "1" : ""}`;
-    const probes = ["--version", "--help"];
-    const steps = id === "cursor" ? [...probes, ...probes, "update", ...probes] : id === "muse" ? ["--version"] : ["update", "--version"];
-    expect(lines.slice(0, -1)).toEqual([
-      ...steps.map((step) => `${label}|${step}|v26.1.0|${runtime}`),
-      ...(id === "cursor" ? probes.map((step) => `${label}|${step}|v16.18.0|${runtime}`) : [])
-    ]);
+    const steps = id === "muse" ? ["--version"] : ["update", "--version"];
+    expect(lines.slice(0, -1)).toEqual(steps.map((step) => `${label}|${step}|v26.1.0|${runtime}`));
     expect(lines.at(-1)).toMatch(new RegExp(`^${label}\\|`));
     expect(lines.at(-1)).toContain(`|v16.18.0|${runtime}`);
     if (id === "codex") expect(lines.at(-1)).toContain("-c check_for_update_on_startup=false");
-    expect(readStartState(issueRuntimePaths(f.runtime, 1)).agentVersions).toEqual({ [id]: id === "cursor" ? cursorVersion : `${label}-version` });
+    expect(readStartState(issueRuntimePaths(f.runtime, 1)).agentVersions).toEqual({ [id]: `${label}-version` });
     expect(env).toEqual(before);
   });
 
@@ -802,7 +762,7 @@ describe("CLI version", () => {
     expect(input.listenerCount("data")).toBe(0);
   });
 
-  it.each(["codex", "claude", "cursor", "antigravity"])("git-guard %s returns its allow response on malformed or oversized input", async (vendor) => {
+  it.each(["codex", "claude", "cursor", "antigravity", "grok"])("git-guard %s returns its allow response on malformed or oversized input", async (vendor) => {
     for (const input of ["{broken", "x".repeat(1024 * 1024 + 1), '{"tool_input":{"command":"echo ok"},"command":"echo ok"}']) {
       const output: string[] = [], errors: string[] = [];
       expect(await runCli(["git-guard", "--vendor", vendor, "--clone", "/missing"], {
@@ -1011,7 +971,9 @@ describe("CLI manual mode", () => {
     const output: string[] = [];
     const code = await runCli(["manual", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
       io: { stdout: (message) => output.push(message) },
-      processRunner: async () => {
+      processRunner: async (argv) => {
+        // The shared Grok host is checked; nothing else runs.
+        if (argv[3] === "coord-agent-maintenance" && argv.at(-1) === "preflight") return successfulStartGit(argv);
         throw new Error("manual mode must not query GitHub or git");
       },
       sessionExists: async () => false,
@@ -1048,6 +1010,7 @@ describe("CLI manual mode", () => {
     let launches = 0;
     const output: string[] = [];
     const dependencies = {
+      processRunner: successfulStartGit,
       io: { stdout: (message: string) => output.push(message) },
       sessionExists: async () => false,
       manualUi: async () => {
@@ -1068,6 +1031,7 @@ describe("CLI manual mode", () => {
     const errors: string[] = [];
     let launched = false;
     const code = await runCli(["manual", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
+      processRunner: successfulStartGit,
       io: { stderr: (message) => errors.push(message) },
       sessionExists: async (name) => name === "coord-7",
       manualUi: async () => {
@@ -1097,6 +1061,7 @@ describe("CLI manual mode", () => {
     let launched = false;
     expect(
       await runCli(["manual", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
+        processRunner: successfulStartGit,
         io: { stdout: () => undefined },
         sessionExists: async (name) => name === "coord-7",
         manualUi: async () => {
@@ -2255,6 +2220,130 @@ describe("CLI", () => {
     ).toBe(2);
     expect(errors.join("")).toContain("not allowed");
     expect(readCursorsState(paths).issueCursor.round).toBe(3);
+  });
+});
+
+describe("Grok launch preparation", () => {
+  /** An upgraded Cursor participant with a generated launcher, its guard and a started issue. */
+  const launchFixture = async () => {
+    ensureBuilt();
+    const f = setup();
+    const clone = join(f.root, "clone-cursor"), home = join(f.root, "home"), entry = join(repoRoot, "dist/main.js");
+    // Runtime and its config beside each other, outside every clone, as installed.
+    mkdirSync(f.runtime);
+    mkdirSync(join(home, ".grok"), { recursive: true });
+    const configPath = join(f.runtime, "config.json");
+    const config = JSON.parse(readFileSync(f.configPath, "utf8")) as { agents: { root: string }[] };
+    for (const agent of config.agents) agent.root = join(f.root, agent.root);
+    writeFileSync(configPath, JSON.stringify(config));
+    fixtureGit(clone, "init", "-q", "-b", "issue-1/cursor");
+    fixtureGit(clone, "config", "consensus.agentId", "cursor");
+    fixtureGit(clone, "config", "coord.workspaceConfig", configPath);
+    fixtureGit(clone, "config", "coord.cliEntry", entry);
+    const options = effectOptions(() => undefined, false);
+    rmSync(join(clone, "start-cursor.sh"));
+    writeAgentLauncher({ installRoot: repoRoot, clone, agent: "cursor", label: "Cursor", baseBranch: "main", options });
+    fixtureGit(clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "--allow-empty", "-m", "base");
+    const baseline = fixtureGit(clone, "rev-parse", "HEAD");
+    writeFileSync(join(clone, ".git/info/exclude"), ".coord/\n.grok/\nstart-cursor.sh\n");
+    writeGitWrapper({ installRoot: repoRoot, clone, options });
+    syncAgentLifecycleHooks({ clone, agent: "cursor", cliEntry: entry, options });
+    const run = async (args: string[], env: NodeJS.ProcessEnv = {}, grokTempRoots: readonly string[] | undefined = []) => {
+      const output: string[] = [], errors: string[] = [];
+      const code = await runCli(args, { home, ...(grokTempRoots === undefined ? {} : { grokTempRoots }), makeRunLoop: fakeLoop,
+        processRunner: async (argv) => argv.includes("ls-remote") ? { exitCode: 0, stdout: `${baseline}\trefs/heads/main\n`, stderr: "" } : successfulStartGit(argv),
+        startEffects: async () => ({ cleanup: async () => undefined }),
+        io: { env, stdout: (text) => output.push(text), stderr: (text) => errors.push(text) } });
+      return { code, output: output.join(""), error: errors.join("") };
+    };
+    const start = () => run(["start", "1", "--config", configPath, "--coord-runtime", f.runtime]);
+    const launch = (env: NodeJS.ProcessEnv = { COORD_ISSUE: "1" }, temporary?: readonly string[]) =>
+      run(["grok-launch", "--clone", clone], env, temporary);
+    return { ...f, clone, home, configPath, paths: issueRuntimePaths(f.runtime, 1), profile: join(clone, ".grok/sandbox.toml"), run, start, launch };
+  };
+
+  it("grants exactly this participant's completion drop and responses, and repeats without rewriting", async () => {
+    const f = await launchFixture();
+    expect(await f.start()).toMatchObject({ code: 0 });
+    expect(existsSync(f.profile)).toBe(false); // startup only checks; the launcher writes
+    const first = await f.launch();
+    expect(first, first.error).toMatchObject({ code: 0 });
+    expect(first.output).toMatch(/^profile=coord-issue-1-cursor-[0-9a-f]{10}\n$/);
+    const own = agentRuntimePaths(f.paths, "cursor");
+    const text = readFileSync(f.profile, "utf8");
+    expect(text).toContain(`[profiles.${first.output.trim().slice("profile=".length)}]\nextends = "workspace"\n`);
+    expect(text.split("\n").filter((line) => line.startsWith("read_write"))).toEqual([
+      `read_write = [${JSON.stringify(realpathSync(own.completeDir))}, ${JSON.stringify(realpathSync(own.responsesDir))}]`]);
+    expect(statSync(f.profile).mode & 0o777).toBe(0o600);
+    const supplied = { COORD_ISSUE: "1", COORD_GROK_RUNTIME: f.paths.coordRoot, COORD_GROK_COMPLETE: own.completeDir, COORD_GROK_RESPONSES: own.responsesDir };
+    expect((await f.launch(supplied)).output).toBe(first.output);
+    expect(readFileSync(f.profile, "utf8")).toBe(text);
+    // Locations that are partial, or a peer's, never fall back to a broader grant.
+    expect(await f.launch({ COORD_ISSUE: "1", COORD_GROK_RUNTIME: f.paths.coordRoot })).toMatchObject({ code: 2, output: "" });
+    expect(await f.launch({ ...supplied, COORD_GROK_RESPONSES: agentRuntimePaths(f.paths, "claude").responsesDir })).toMatchObject({ code: 2, output: "" });
+    expect(await f.launch({})).toMatchObject({ code: 0, output: "manual\n" });
+    expect(await f.launch({ COORD_ISSUE: "2" })).toMatchObject({ code: 2, output: "" });
+    mutateCursorsState(f.paths, (state) => ({ ...state, abandoned: true }));
+    expect(await f.launch()).toMatchObject({ code: 2, output: "", error: expect.stringContaining("no longer active") });
+  });
+
+  it("refuses edited, tracked or redirected paths and a runtime the sandbox would leave writable", async () => {
+    const f = await launchFixture();
+    expect(await f.start()).toMatchObject({ code: 0 });
+    // The fixture itself is under a temporary directory, which Grok may always write.
+    expect(await f.launch({ COORD_ISSUE: "1" }, [tmpdir()])).toMatchObject({ code: 2, output: "", error: expect.stringContaining("overlaps") });
+    expect(await f.launch()).toMatchObject({ code: 0 });
+    const edited = readFileSync(f.profile, "utf8").replace('"workspace"', '"devbox"');
+    writeFileSync(f.profile, edited);
+    expect(await f.launch()).toMatchObject({ code: 2, output: "", error: expect.stringContaining("was edited") });
+    expect(readFileSync(f.profile, "utf8")).toBe(edited);
+    rmSync(f.profile);
+    symlinkSync(join(f.root, "elsewhere"), f.profile);
+    expect(await f.launch()).toMatchObject({ code: 2, output: "" });
+    rmSync(f.profile);
+    const responses = agentRuntimePaths(f.paths, "cursor").responsesDir;
+    rmSync(responses, { recursive: true });
+    symlinkSync(agentRuntimePaths(f.paths, "claude").responsesDir, responses);
+    expect(await f.launch()).toMatchObject({ code: 2, output: "" });
+    expect(existsSync(f.profile)).toBe(false);
+  });
+
+  it.each([
+    ["config.toml", '[sandbox]\nprofile = "strict"\n', "selects another sandbox profile"],
+    ["config.toml", 'sandbox = { profile = "off" }\n', "cannot interpret"],
+    ["config.toml", '["sandbox"]\nprofile = "read-only"\n', "cannot interpret"],
+    ["requirements.toml", '[sandbox]\nprofile = "workspace"\n', "pins the sandbox profile"],
+    ["requirements.toml", "allow_managed_hooks_only = true\n", "Git guard cannot run"],
+    ["disabled-hooks", "project/coord.json\n", "disables coord's Git guard"],
+    ["trusted_folders.toml", "CLONE", "is not trusted"]
+  ])("stops before launch effects when the owner's %s conflicts (%#)", async (name, contents, reason) => {
+    const f = await launchFixture();
+    const path = join(f.home, ".grok", name);
+    const text = contents === "CLONE" ? `[folders.${JSON.stringify(realpathSync(f.clone))}]\ntrusted = false\n` : contents;
+    writeFileSync(path, text);
+    const result = await f.start();
+    expect(result).toMatchObject({ code: 2, error: expect.stringContaining(reason) });
+    expect(result.error).toContain(path);
+    expect(existsSync(f.paths.issueRoot)).toBe(false);
+    expect(readFileSync(path, "utf8")).toBe(text);
+    // Compatible owner settings, and trust in this clone, do not block it.
+    rmSync(path);
+    writeFileSync(join(f.home, ".grok/config.toml"), '[models]\ndefault = "x"\n[sandbox]\nprofile = "workspace" # mine\n');
+    writeFileSync(join(f.home, ".grok/trusted_folders.toml"), `[folders.${JSON.stringify(realpathSync(f.clone))}]\ntrusted = true\n`);
+    expect(await f.start()).toMatchObject({ code: 0 });
+  });
+
+  it("requires the Git guard, and drops the participant by either name", async () => {
+    const f = await launchFixture();
+    const guard = join(f.clone, ".grok/hooks/coord.json");
+    const text = readFileSync(guard, "utf8");
+    rmSync(guard);
+    expect(await f.start()).toMatchObject({ code: 2, error: expect.stringContaining("Git guard is missing") });
+    writeFileSync(guard, text);
+    expect(await f.start()).toMatchObject({ code: 0 });
+    expect(await f.run(["drop", "grok", "--issue", "1", "--coord-runtime", f.runtime])).toMatchObject({ code: 0 });
+    expect(readCursorsState(f.paths).activeRoster).not.toContain("cursor");
+    expect(await f.launch()).toMatchObject({ code: 2, output: "", error: expect.stringContaining("no longer active") });
   });
 });
 

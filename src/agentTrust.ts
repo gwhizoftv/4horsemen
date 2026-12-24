@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { isObject, readDocument } from "./agentHookSync.js";
@@ -39,26 +39,28 @@ const trustCodexProject = (text: string, root: string): string => {
   return lines.join("\n");
 };
 
-/** Persistent setup trust; launchers keep their existing permission/sandbox flags. */
+/**
+ * Persistent setup trust; launchers keep their existing permission/sandbox flags.
+ * Grok is absent: its launcher passes `--trust` for the registered clone, so
+ * coord never writes Grok's own trust store.
+ */
 export const syncAgentTrust = (input: {
   agent: string;
   productRoot: string;
   clone: string;
-  /** Stable external roots whose future issue subdirectories Cursor will open. */
-  additionalRoots?: readonly string[];
   /** An explicit home isolates tests/embedders from the owner's environment. */
   home?: string | null;
   env?: NodeJS.ProcessEnv;
   options: EffectOptions;
 }): void => {
-  if (input.home === null || !["claude", "codex", "cursor", "antigravity"].includes(input.agent)) return;
+  if (input.home === null || !["claude", "codex", "antigravity"].includes(input.agent)) return;
   const home = resolve(input.home ?? homedir());
   const env = input.env ?? (input.home === undefined ? process.env : {});
   const canonical = (path: string) => existsSync(path) ? realpathSync(path) : resolve(path);
   const parent = dirname(canonical(input.productRoot));
   const clone = canonical(input.clone);
   // Keep setup trust within project folders. Broad parents would also trust
-  // unrelated repositories, and Cursor refuses to inherit trust from them.
+  // unrelated repositories.
   const inherits = (root: string) => root.split(sep).filter(Boolean).length >= 3 &&
     !isPathInside(root, home) && !isPathInside(root, canonical(home));
   const shared = inherits(parent) ? [parent] : [];
@@ -98,23 +100,6 @@ export const syncAgentTrust = (input: {
       writeJson(path, before, { ...before, projects });
       break;
     }
-    case "cursor": {
-      // tmux's cwd is physical, while --add-dir may retain a /var or symlink
-      // spelling. Both stable spellings must inherit trust for future issues.
-      const roots = [...new Set([...shared, clone, ...input.additionalRoots ?? []]
-        .flatMap((root) => [resolve(root), canonical(root)]))];
-      // Keep exact clone/root markers where Cursor refuses inherited trust.
-      for (const root of roots.filter((root) => !roots.some((other) => other !== root && inherits(other) && isPathInside(other, root)))) {
-        // Cursor 2026.10 uses DATA_DIR (not CONFIG_DIR) and this path encoding
-        // for the same persistent marker written by its workspace-trust dialog.
-        const key = root.replace(/[^a-zA-Z0-9]/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "");
-        const path = join(env.CURSOR_DATA_DIR || join(home, ".cursor"), "projects", key, ".workspace-trusted");
-        if (!existsSync(path)) change(path, () => atomicWriteJson(dirname(path), path, {
-          workspacePath: root, trustedAt: new Date().toISOString()
-        }));
-      }
-      break;
-    }
     case "antigravity": {
       const path = join(home, ".gemini", "antigravity-cli", "settings.json");
       const before = readDocument(path);
@@ -126,5 +111,91 @@ export const syncAgentTrust = (input: {
       writeJson(path, before, { ...before, trustedWorkspaces: [...new Set([...trusted, ...roots])] });
       break;
     }
+  }
+};
+
+/** Where Grok reads owner policy. Tests replace the home and temporary roots. */
+export type GrokHost = { home?: string | null; env: NodeJS.ProcessEnv; tempRoots?: readonly string[] };
+
+export const grokHome = (host: GrokHost): string | null => host.env.GROK_HOME ? resolve(host.env.GROK_HOME)
+  : host.home === null ? null : join(resolve(host.home ?? homedir()), ".grok");
+
+const COMPATIBLE_BASES = ["", "off", "workspace"];
+
+/**
+ * Refuse a launch the owner's or an administrator's policy would change.
+ *
+ * This recognizes ordinary TOML tables and fails closed on any other spelling
+ * of a relevant setting. It names the file to review, never its contents, and
+ * never edits it. Grok itself still enforces every setting.
+ */
+export const assertGrokPolicy = (input: { clone: string; profile: string; host: GrokHost }): void => {
+  const refuse = (source: string, reason: string): never => {
+    throw new Error(`Grok was not started for ${input.clone}: ${source} ${reason}. ` +
+      "Review that setting yourself, then run coord install and coord <issue>.");
+  };
+  if (!COMPATIBLE_BASES.includes(input.host.env.GROK_SANDBOX ?? "")) refuse("GROK_SANDBOX", "selects another sandbox profile");
+  const home = grokHome(input.host);
+  if (home !== null && lstatSync(home, { throwIfNoEntry: false })?.isSymbolicLink()) refuse(home, "is a symbolic link, which Grok's sandbox refuses");
+  const read = (path: string): string => {
+    try {
+      return existsSync(path) ? readFileSync(path, "utf8") : "";
+    } catch { return refuse(path, "cannot be read"); }
+  };
+  const layers = [["/etc/grok", "managed_config.toml"], ["/etc/grok", "requirements.toml"],
+    ...(home === null ? [] : ["managed_config.toml", "config.toml", "requirements.toml"].map((name) => [home, name]))] as [string, string][];
+  for (const [root, name] of layers) {
+    const path = join(root, name);
+    const text = read(path);
+    if (text.includes(input.profile)) refuse(path, "already defines coord's sandbox profile name");
+    const relevant = /sandbox|allow_managed_hooks_only|\\u/i;
+    if (!relevant.test(text)) continue;
+    // A multi-line string or an escaped key could disguise a table.
+    if (/"""|'''|\\u/i.test(text)) refuse(path, "uses syntax coord cannot check for sandbox settings");
+    let table = "";
+    for (const raw of text.split("\n")) {
+      const line = raw.trim();
+      if (line === "" || line.startsWith("#")) continue;
+      const header = /^\[+\s*([^\]]+?)\s*\]+/.exec(line);
+      if (header) {
+        table = header[1]!.replace(/\s*\.\s*/g, ".");
+        if (/^["']?sandbox/i.test(table) && table !== "sandbox" && !/^sandbox\.profiles\.[\w-]+$/.test(table)) {
+          refuse(path, "has a sandbox table coord cannot interpret");
+        }
+        continue;
+      }
+      const equals = line.indexOf("=");
+      const key = (equals < 0 ? line : line.slice(0, equals)).trim();
+      const value = equals < 0 ? "" : line.slice(equals + 1).trim();
+      if (/allow_managed_hooks_only/.test(line) && !/^allow_managed_hooks_only\s*=\s*false\b/.test(line)) {
+        refuse(path, "allows only managed hooks, so coord's Git guard cannot run");
+      }
+      if (table === "" && /^["']?sandbox/i.test(key)) refuse(path, "has a sandbox setting coord cannot interpret");
+      if (table !== "sandbox") continue;
+      if (/^["']/.test(key) || key.includes(".")) refuse(path, "has a sandbox setting coord cannot interpret");
+      if (key !== "profile") continue;
+      if (name === "requirements.toml") refuse(path, "pins the sandbox profile");
+      const selected = /^(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$/.exec(value);
+      if (!selected || !COMPATIBLE_BASES.includes(selected[1] ?? selected[2] ?? "")) refuse(path, "selects another sandbox profile");
+    }
+  }
+  if (home === null) return;
+  const profiles = join(home, "sandbox.toml");
+  if (read(profiles).includes(input.profile)) refuse(profiles, "already defines coord's sandbox profile name");
+  const disabled = join(home, "disabled-hooks");
+  if (/git-guard|\.grok\/hooks\/coord|project\/coord/.test(read(disabled))) refuse(disabled, "disables coord's Git guard");
+  // Only a recorded decision about this clone counts; coord asks Grok to trust nothing else.
+  const store = join(home, "trusted_folders.toml");
+  const lines = read(store).split("\n");
+  for (const clone of new Set([resolve(input.clone), existsSync(input.clone) ? realpathSync(input.clone) : resolve(input.clone)])) {
+    const names = [JSON.stringify(clone), `'${clone}'`];
+    const at = lines.findIndex((line) => names.some((quoted) => line.trim().startsWith(`[folders.${quoted}]`)));
+    if (at < 0) {
+      if (lines.some((line) => names.some((quoted) => line.includes(quoted)))) refuse(store, "records this clone in a form coord cannot interpret");
+      continue;
+    }
+    const end = lines.findIndex((line, index) => index > at && /^\s*\[/.test(line));
+    const entry = lines.slice(at + 1, end < 0 ? undefined : end);
+    if (!entry.some((line) => /^\s*trusted\s*=\s*true\s*(?:#.*)?$/.test(line))) refuse(store, "records that this clone is not trusted");
   }
 };

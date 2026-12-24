@@ -16,7 +16,7 @@ const fixture = () => {
   writeGitWrapper({ installRoot: repoRoot, clone: product.productRoot, options: effectOptions(() => undefined, false) });
   return product;
 };
-const vendors = ["claude", "codex", "cursor", "antigravity"] as const;
+const vendors = ["claude", "codex", "cursor", "antigravity", "grok"] as const;
 const payload = (vendor: typeof vendors[number], command: string | string[], cwd: string) =>
   vendor === "cursor" ? { command, cwd, conversation_id: "session", cursor_version: "test" }
     : vendor === "antigravity" ? { toolCall: { args: { CommandLine: command, Cwd: cwd } }, conversationId: "session" }

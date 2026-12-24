@@ -39,6 +39,7 @@ export const DEFAULT_CLONE_IGNORES: readonly string[] = [
   ".claude/",
   ".codex/",
   ".cursor/",
+  ".grok/",
   ".antigravity/",
   ".gemini/",
   ".agents/",

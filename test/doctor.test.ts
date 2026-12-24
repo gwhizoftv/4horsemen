@@ -132,6 +132,15 @@ describe("coord doctor", () => {
     expect(renderDoctorReport(result)).toContain("no findings");
   });
 
+  it("reports an outdated Grok launcher and a tracked Git guard with their remedies", () => {
+    const { fixture, clone } = installed(undefined, "go", ["grok"]);
+    expect(report(fixture).findings).toEqual([]);
+    writeFileSync(join(clone, "start-grok.sh"), '#!/bin/bash\nlauncher_environment "cursor" "agent"\n');
+    expect(report(fixture).findings).toEqual([expect.objectContaining({ class: "launcher", message: expect.stringContaining("retired Cursor CLI") })]);
+    git(clone, "add", "-f", ".grok/hooks/coord.json");
+    expect(report(fixture).findings).toContainEqual(expect.objectContaining({ class: "lifecycleHooks", message: expect.stringContaining("will not start Grok") }));
+  });
+
   it("reports a missing install root distinctly", () => {
     const { fixture, configPath } = installed();
     editConfig(configPath, (config) => {

@@ -146,4 +146,26 @@ process.stdout.write(JSON.stringify({args: process.argv.slice(2), input: fs.read
     expect(await answer("erase", "tok")).toEqual({ stdout: "", stderr: "" });
     expect(await answer("get", "tok", "protocol=https\nhost=example.com\n")).toEqual({ stdout: "", stderr: "" });
   });
+
+  it("lends a Grok session's own token to Git only after GitHub names the selected account", async () => {
+    const request = "protocol=https\nhost=github.com\n";
+    const answer = async (grokToken: string, login: string | null, stored: string | null = null) => {
+      const fake = fakeRunner({ token: stored, api: () => login === null ? { exitCode: 1, stdout: "", stderr: `HTTP 401 for ${grokToken}` }
+        : { exitCode: 0, stdout: JSON.stringify({ login, id: 7 }), stderr: "" } });
+      const result = await gitCredentialResponse({ operation: "get", request, account: "acct", cwd: "/work", runner: fake.runner, grokToken });
+      return { ...result, checks: fake.calls.filter((call) => call.argv[1] === "api") };
+    };
+    const verified = await answer("session-secret", "Acct");
+    expect(verified.stdout).toBe("username=acct\npassword=session-secret\n");
+    expect(verified.checks).toHaveLength(1);
+    expect(verified.checks[0]!.env?.GH_TOKEN).toBe("session-secret");
+    // The saved login stays the source whenever it can be read.
+    expect(await answer("session-secret", "acct", "stored")).toMatchObject({ stdout: "username=acct\npassword=stored\n", checks: [] });
+    for (const [token, login] of [["session-secret", "someone-else"], ["session-secret", null], ["", "acct"], ["two words", "acct"]] as const) {
+      const refused = await answer(token, login);
+      expect(refused.stdout).toBe("quit=1\n");
+      expect(refused.stderr).toContain("could not be verified as acct");
+      if (token !== "") expect(refused.stderr).not.toContain(token);
+    }
+  });
 });

@@ -97,7 +97,8 @@ import {
   type DerivedInputKind,
   type ImplementationSelectionDerived,
   type PlanSelectionDerived,
-  type StartState
+  type StartState,
+  isGrokSeat
 } from "./state.js";
 import {
   DEFAULT_MAX_REVISION_ROUNDS,
@@ -117,6 +118,7 @@ import {
   type WorkflowStepId
 } from "./steps.js";
 import { containmentPolicy, ingestContainmentProbe } from "./shellGuard.js";
+import { assertGrokLaunchReady, checkGrokHost } from "./grokSandbox.js";
 import { finalRetryMessage, currentScrollbackWait, holdRecoveryCommand, holdDescription, issueCommand, renderIssueReport, scrollbackWaitMessage } from "./issueReport.js";
 import { inspectStartupAgent } from "./doctor.js";
 import { assessFollowUpIssue, followUpKey, formatFinalizationPullRequest, githubRepositoryFromOrigin, readGitHubIssueSnapshot } from "./githubIssue.js";
@@ -1009,7 +1011,9 @@ const DEFERRAL_RATIONALE: Readonly<Record<string, string>> = {
   "trust-dialog": "the application is waiting for you to answer its folder-trust prompt; inspect its terminal",
   "claude-no-prompt": "no idle indication is visible in the pane",
   "claude-usage-wait": "Claude is waiting for a usage limit; coordinator input is blocked",
-  "cursor-turn-chrome": "the agent is still working; no intervention needed",
+  "grok-turn-chrome": "the agent is still working; no intervention needed",
+  "grok-no-prompt": "no idle Grok prompt box is visible; it may be waiting for you to sign in or answer a trust or permission prompt, so inspect its terminal",
+  "grok-composer-not-ready": "the Grok prompt box holds text that is not this action's message; clear or send it to resume delivery",
   "antigravity-turn-chrome": "the agent is still working; no intervention needed",
   "antigravity-verify-overlay": "the account-verify overlay is up and discards keystrokes",
   "antigravity-no-prompt": "no idle indication is visible in the pane",
@@ -1251,7 +1255,11 @@ export class CoordinatorRunLoop {
       }
     };
     if (this.tmux !== null) {
-      await this.tmux.ensureSession(start.issue, agents, assertCurrent, (agentId) => agentRuntimePaths(this.paths, agentId).terminalLogs);
+      await this.tmux.ensureSession(start.issue, agents, assertCurrent, (agentId) => agentRuntimePaths(this.paths, agentId).terminalLogs,
+        { paths: this.paths, prepare: async (agent) => {
+          assertGrokLaunchReady({ paths: this.paths, agent, host: { env: process.env } });
+          await checkGrokHost(agent.root, runArgv);
+        } });
       assertCurrent();
       const opened = await this.tmux.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
       assertCurrent();
@@ -2227,7 +2235,9 @@ export class CoordinatorRunLoop {
     if (busy && Date.parse(now) - Date.parse(quietSince) < 5 * OBSERVATION_INTERVAL_MS) return cursors;
     // Frozen busy chrome eventually reports WAIT without typing into an unsafe
     // running turn. Once idle, the ordinary single-resend path remains available.
-    if (action.resentAt === null && !busy) {
+    // Grok acknowledges nothing until its ready receipt, so silence cannot show
+    // whether it already has the action: report a wait and never send it twice.
+    if (action.resentAt === null && !busy && !isGrokSeat(agent)) {
       this.verbose(`${agent}: quiet for a minute while owing action ${actionId}; resending once`);
       return this.deliver(start, cursors, agent, actionId, action.actionDigest, "resend");
     }

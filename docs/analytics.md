@@ -139,11 +139,12 @@ cost comes from vendor-private stores:
 | --- | --- | --- |
 | claude | `~/.claude/projects/<slug>/<sessionId>.jsonl` | **Yes** — per assistant message: `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, plus `timestamp` |
 | codex | `~/.codex/sessions/YYYY/MM/DD/*.jsonl` | **Yes** — `event_msg` / `token_count` with `total_token_usage` and `last_token_usage` (cumulative + delta), `cached_input_tokens`, `reasoning_output_tokens`, `model_context_window` |
-| cursor | journaled `agent-usage` from managed `.cursor/hooks.json` (`postToolUse`, `afterAgentResponse`, optional token fields on `stop`) | **Yes when hooks supply counters** — normalized `{input, output, cacheRead, cacheWrite, reasoning}` fields round-trip from the journal and `conversation_id` / `generation_id` correlate to lifecycle turns; no `store.db` scrape |
+| cursor (runs from before Grok Build replaced the Cursor CLI) | journaled `agent-usage` from managed `.cursor/hooks.json` (`postToolUse`, `afterAgentResponse`, optional token fields on `stop`) | **Yes when hooks supply counters** — normalized `{input, output, cacheRead, cacheWrite, reasoning}` fields round-trip from the journal and `conversation_id` / `generation_id` correlate to lifecycle turns; no `store.db` scrape |
+| grok, or an upgraded `cursor` participant | — | **No** — Grok Build runs only coord's Git guard here; no lifecycle, token or usage hook is installed, so usage is `unavailable`, never zero |
 | antigravity | — | **No local store found** |
 
-Token analytics is currently possible for claude, codex, and cursor. Cursor
-tokens come only from supported hooks; a session whose hooks did not supply
+Token analytics is currently possible for claude and codex, and for older runs
+of the Cursor CLI. Cursor tokens come only from supported hooks; a session whose hooks did not supply
 counters is explicitly `unavailable`, never a synthetic zero.
 
 ### 1.5 `render.log` — declared but never written

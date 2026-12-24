@@ -20,6 +20,7 @@ import {
   readCursorsState,
   readJournal,
   readStartState,
+  savedAgentId,
   replaceCursor,
   setPaused,
   releaseHold,
@@ -96,8 +97,23 @@ describe("operational state", () => {
       expect(() => startStateSchema.parse({ ...legacy, agents: [{ ...agent, delivery }] })).toThrow(/requires pull delivery/);
     }
     expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, id: "claude", model: "provider/model" }] }))
-      .toThrow(/only supported on the opencode agent/);
+      .toThrow(/only supported on the opencode and grok agents/);
     expect(startStateSchema.parse(legacy)).toEqual(legacy);
+  });
+
+  it("keeps one Grok participant under its saved id, with an optional single-token model", () => {
+    const agent = { id: "cursor", root: "/clones/cursor", launcher: "start-cursor.sh", delivery: "both" };
+    const config = { project: "p", origin: "file:///origin.git", branch: "issue-{issue}/{agent}", checks: [], agents: [agent] };
+    for (const id of ["cursor", "grok"]) {
+      expect(coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, id, model: "grok-build" }] }).agents[0]).toMatchObject({ id, model: "grok-build" });
+      for (const model of ["", "--trust", "two words", "line\nbreak"]) {
+        expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, id, model }] })).toThrow(/model/);
+      }
+    }
+    expect(() => coordinatorConfigSchema.parse({ ...config, agents: [agent, { ...agent, id: "grok" }] })).toThrow(/one participant/);
+    expect(savedAgentId(["claude", "cursor"], "grok")).toBe("cursor");
+    expect(savedAgentId(["claude", "grok"], "cursor")).toBe("grok");
+    expect(savedAgentId(["claude"], "grok")).toBe("grok");
   });
 
   it("reads legacy action safety and preserves scrollback reminder timing across restart", () => {

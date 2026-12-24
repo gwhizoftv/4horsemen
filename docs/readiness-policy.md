@@ -88,17 +88,27 @@ transport failure after reservation keeps its durable charge and creates a
 `delivery-uncertain` hold. The 60/120/240-second repeat spacing and the
 four-send budget remain as a backstop.
 
-Codex, Claude and Cursor receive one tmux command batch: literal prompt text
+Codex and Claude receive one tmux command batch: literal prompt text
 followed by actual submit-key events, with blocking `run-shell` sleeps of 300 ms
 after the text and 150 ms between submit keys. AGY keeps its separate
 literal-text/Enter delivery and delays.
 
+Grok Build (agent id `grok`, or `cursor` in an upgraded workspace) is checked
+before each key. The pane must run a Grok 2.x host and show its closed composer
+box and footer with no running turn. Text is typed only into an empty composer,
+or one holding only Grok's own gray italic suggestion, which typing replaces.
+The screen is then read again, and Enter is pressed only if the composer holds
+exactly that message. If the same message was already waiting, only Enter is
+sent. Sign-in, trust and permission screens replace the composer, and Enter
+would answer them, so they block both keys. Owner reminders pass the same
+checks. A refusal after the text was typed becomes a `delivery-uncertain` hold.
+
 ## Acknowledgment is display-only
 
-`UserPromptSubmit` (Codex and Claude) or `beforeSubmitPrompt` (Cursor) matching
+`UserPromptSubmit` (Codex and Claude) matching
 the current action UUID and digest marks the action acknowledged for the status
 report, and resolves that attempt's `delivery-uncertain` hold. It never gates or
-triggers a send. There is no acknowledgment timer.
+triggers a send. There is no acknowledgment timer. Grok reports no such event.
 
 ## Stall watchdog
 
@@ -106,7 +116,7 @@ Once a minute, for each agent that owes work, the coordinator fingerprints:
 
 1. the Claude or Codex session transcript's modification time and size;
 2. the tool-hook sequence (`PreToolUse`/`PostToolUse` for Claude and Codex,
-   `postToolUse`/`postToolUseFailure` for Cursor, invocation hooks for AGY);
+   invocation hooks for AGY; none for Grok);
 3. a digest of the pane above its last composer line, so the owner's draft and
    the footer are ignored while spinners and timers count.
 
@@ -118,6 +128,9 @@ holds this action's unsent prompt, only the submit keys are sent. Still quiet
 after that, one `[WAIT]` line names the agent, the action and how long it has
 been quiet, and `nudge-deferred` is journaled with `code: "stalled"`. There is
 no further resend. Both outcomes are durable for that action and digest.
+
+Grok is the exception: with no acknowledgment, silence cannot show whether it
+already has the action, so the watchdog reports `[WAIT]` once and never resends.
 
 Resends (watchdog and owner) begin with `If you already wrote complete for this
 action, only write its ready file.`, so a resend that crosses a just-finished
@@ -152,7 +165,9 @@ Prompt readiness (`PromptBlockedReason`):
 | `trust-dialog` | the harness is on its trust-this-folder prompt |
 | `claude-no-prompt` | no idle prompt is visible |
 | `claude-usage-wait` | Claude is waiting for a usage limit |
-| `cursor-turn-chrome` | a turn is in flight |
+| `grok-turn-chrome` | a turn is in flight |
+| `grok-no-prompt` | Grok's composer is not visible; it may be waiting for sign-in, trust or a permission answer |
+| `grok-composer-not-ready` | the composer holds text that is not exactly this message |
 | `antigravity-turn-chrome` | a turn is in flight |
 | `antigravity-verify-overlay` | the account-verify overlay is up and discards keys |
 | `antigravity-no-prompt` | splash or no prompt yet |

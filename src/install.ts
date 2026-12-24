@@ -5,7 +5,9 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { syncAgentTrust } from "./agentTrust.js";
 import { ownsProductInstructions, writeProductAgentsProtocol } from "./agentsProtocol.js";
-import { git, localConfigGet, trackedPath } from "./gitExec.js";
+import { git, localConfigGet, trackedPath, worktreeRoot } from "./gitExec.js";
+import { removeGrokProfile } from "./grokSandbox.js";
+import { WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import {
   canonicalSourceDigest,
   installSourceCommit,
@@ -38,16 +40,21 @@ import {
   configureGitAuthor,
   effectOptions,
   ensureAgentClone,
+  grokLauncherKind,
+  sameRemote,
   productName,
   proposeProjectPolicy,
   writeAgentLauncher,
   writeGitWrapper,
   writeCloneExclude,
   writeWorkspaceConfig,
+  type AgentSeat,
   type EffectOptions,
   type Logger
 } from "./setupWorkspace.js";
 import {
+  agentSeat,
+  isGrokSeat,
   readConfig,
   workspaceDeclarationSchema,
   type CoordinatorConfig,
@@ -212,8 +219,10 @@ const validateAgentIds = (agents: readonly string[], installRoot: string): strin
         `'${agent}' is not a valid agent id. Agent ids are lowercase letters, digits, and hyphens, starting with a letter.`
       );
     }
-    if (seen.has(agent)) throw new Error(`--agents lists '${agent}' more than once.`);
-    seen.add(agent);
+    if (seen.has(agentSeat(agent))) {
+      throw new Error(`--agents lists '${agent}' more than once${isGrokSeat(agent) ? " (cursor and grok name one participant)" : ""}.`);
+    }
+    seen.add(agentSeat(agent));
   }
   const library = join(installRoot, "scripts", "lib", "launcher.sh");
   for (const agent of agents) {
@@ -228,6 +237,48 @@ const validateAgentIds = (agents: readonly string[], installRoot: string): strin
   }
   return [...agents];
 };
+
+/**
+ * Where each participant lives. An upgraded workspace keeps the id, clone and
+ * launcher its Cursor participant already has, because branches, votes and
+ * journals carry that spelling. Only new Grok participants are named `grok`.
+ */
+const resolveAgentSeats = (input: {
+  agents: readonly string[]; project: string; cloneRoot: string; origin: string;
+  previous: CoordinatorConfig | null; configPath: string; log: Logger;
+}): AgentSeat[] => input.agents.map((requested) => {
+  const fresh = (id: string): AgentSeat =>
+    ({ id, clone: agentCloneDirectory(input.cloneRoot, input.project, id), launcher: `start-${id}.sh` });
+  if (!isGrokSeat(requested)) return fresh(requested);
+  const saved = input.previous?.agents.find((agent) => isGrokSeat(agent.id));
+  let seat: AgentSeat;
+  if (saved) seat = { id: saved.id, clone: resolve(dirname(input.configPath), saved.root), launcher: saved.launcher };
+  else {
+    const isProductClone = ({ clone }: AgentSeat): boolean => {
+      if (!existsSync(clone) || worktreeRoot(clone) !== realpathSync(clone)) return false;
+      const remote = localConfigGet(clone, "remote.origin.url");
+      return remote !== null && sameRemote(remote, input.origin);
+    };
+    const legacy = fresh("cursor"), current = fresh("grok");
+    if (isProductClone(legacy) && isProductClone(current)) {
+      throw new Error(`Both ${legacy.clone} and ${current.clone} are clones of this product, but cursor and grok name one participant. ` +
+        "Move aside the clone you do not want coord to use, then retry.");
+    }
+    seat = isProductClone(legacy) ? legacy : current;
+  }
+  if (existsSync(seat.clone)) {
+    const identity = localConfigGet(seat.clone, "consensus.agentId");
+    if (identity !== null && identity !== seat.id) {
+      throw new Error(`${seat.clone} belongs to agent '${identity}', not '${seat.id}'. Move it aside or restore its identity, then retry.`);
+    }
+    const binding = localConfigGet(seat.clone, WORKSPACE_CONFIG_KEY);
+    if (binding !== null && existsSync(binding) && realpathSync(binding) !== (existsSync(input.configPath) ? realpathSync(input.configPath) : input.configPath)) {
+      throw new Error(`${seat.clone} is registered to another workspace (${binding}). Uninstall it there first, or choose another --clone-root.`);
+    }
+  }
+  if (seat.id !== requested) input.log(`Keeping agent id '${seat.id}' for ${seat.clone}; it runs Grok Build.\n`);
+  return seat;
+});
 
 export const readPreviousConfig = (configPath: string): CoordinatorConfig | null =>
   existsSync(configPath) ? readConfig(configPath) : null;
@@ -336,21 +387,33 @@ export const install = (options: InstallOptions): InstallResult => {
   // derives a path from them. Deferring to the config schema at step 6 meant a
   // traversal id had already produced a real clone outside the clone root, with
   // no workspace config left behind for uninstall to find it by.
-  const agents = validateAgentIds(options.agents, installRoot);
+  const requestedAgents = validateAgentIds(options.agents, installRoot);
 
   // ---- step 0: optional bootstrap of the coordination install itself -------
   if (options.bootstrap) bootstrapCoordination(installRoot, effects);
 
   // ---- step 1: preflight and containment ----------------------------------
   assertContainment({ productRoot, coordRoot: resolve(options.coordRoot), cloneRoot });
+  const origin = options.origin ?? localConfigGet(productRoot, "remote.origin.url");
+  if (origin === null || origin === "") {
+    throw new Error(
+      `The product ${productRoot} has no 'origin' remote. Agents publish evidence to a shared remote; add one or pass --origin.`
+    );
+  }
+  // A malformed flat config is not permission to create a replacement nested workspace.
+  readPreviousConfig(flatConfigPath(resolve(options.coordRoot)));
+  const workspace = selectWorkspaceLocation(resolve(options.coordRoot), project);
+  // A saved clone can live outside the default clone root, so containment
+  // must check the directories this install will actually wire.
+  const previous = readPreviousConfig(workspace.configPath);
+  const seats = resolveAgentSeats({ agents: requestedAgents, project, cloneRoot, origin, previous,
+    configPath: workspace.configPath, log: options.log });
+  const agents = seats.map((seat) => seat.id);
   const coordRoot = resolveSafeCoordRoot({
     coordRoot: resolve(options.coordRoot),
-    agentRoots: options.agents.map((agent) => agentCloneDirectory(cloneRoot, project, agent)),
+    agentRoots: seats.map((seat) => seat.clone),
     create: !options.dryRun
   });
-  // A malformed flat config is not permission to create a replacement nested workspace.
-  readPreviousConfig(flatConfigPath(coordRoot));
-  const workspace = selectWorkspaceLocation(coordRoot, project);
   // Resolved before any clone is wired: an unsafe mailbox must fail the install
   // rather than be discovered when the first agent cannot publish its SHA.
   const completesRoot = resolveSafeCompletesRoot({
@@ -361,7 +424,7 @@ export const install = (options: InstallOptions): InstallResult => {
       options.completesRoot ??
       defaultCompletesRoot(coordRoot, workspace.layout === "nested" ? project : undefined),
     coordRoot,
-    agentRoots: options.agents.map((agent) => agentCloneDirectory(cloneRoot, project, agent)),
+    agentRoots: seats.map((seat) => seat.clone),
     create: !options.dryRun
   });
   // Two flat runtimes under one parent derive the same mailbox; nothing in the
@@ -373,15 +436,8 @@ export const install = (options: InstallOptions): InstallResult => {
     write: !options.dryRun
   });
 
-  const origin = options.origin ?? localConfigGet(productRoot, "remote.origin.url");
-  if (origin === null || origin === "") {
-    throw new Error(
-      `The product ${productRoot} has no 'origin' remote. Agents publish evidence to a shared remote; add one or pass --origin.`
-    );
-  }
   // Before any clone is created or fetched: the clone must already authenticate
   // as the selected account, and an origin the helper cannot cover is refused.
-  const previous = readPreviousConfig(workspace.configPath);
   const githubAccount = options.githubAccount ?? previous?.github?.account ?? null;
   let githubProfile = options.githubProfile;
   if (githubAccount !== null) {
@@ -458,6 +514,7 @@ export const install = (options: InstallOptions): InstallResult => {
       origin,
       baseBranch,
       agents,
+      seats,
       profile: options.profile,
       cloneRoot,
       workspaceDir: workspace.workspaceRoot,
@@ -484,8 +541,7 @@ export const install = (options: InstallOptions): InstallResult => {
 
   // ---- steps 2-5: per-agent clone wiring ----------------------------------
   const clones: string[] = [];
-  for (const agent of agents) {
-    const clone = agentCloneDirectory(cloneRoot, project, agent);
+  for (const { id: agent, clone, launcher: launcherName } of seats) {
     clones.push(clone);
     ensureAgentClone({ productRoot, origin, clone, baseBranch, options: effects, githubAccount, cliEntry });
     if (!existsSync(clone)) {
@@ -499,10 +555,15 @@ export const install = (options: InstallOptions): InstallResult => {
       installRoot,
       clone,
       agent,
+      launcher: launcherName,
       label: agentLabel(agent),
       baseBranch,
       options: effects
     });
+    if (isGrokSeat(agent)) {
+      effects.log(`Selecting Grok trusts ${clone} when coord starts an issue there: Grok loads that clone's project hooks and MCP servers. ` +
+        "No other folder is trusted.\n");
+    }
     writeGitWrapper({ installRoot, clone, options: effects });
     writeCloneExclude(clone, effects);
     configureCloneIdentity(
@@ -523,7 +584,7 @@ export const install = (options: InstallOptions): InstallResult => {
     );
     const lifecycle = syncAgentLifecycleHooks({ clone, agent, cliEntry, options: effects });
     syncAgentTrust({
-      agent, productRoot, clone, additionalRoots: [coordRoot, completesRoot],
+      agent, productRoot, clone,
       home: options.home, options: effects
     });
     if (agent === "claude" && !lifecycle.tracked) {
@@ -758,11 +819,16 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     clearCloneGitHubCredential(clone, effects);
     clearCloneExclude(clone, effects);
     if (!options.deleteClones) {
+      const profile = isGrokSeat(agent.id) ? removeGrokProfile(clone, effects) : null;
+      if (profile) kept.push(`${profile} is tracked, edited or unverifiable and was left in place`);
       const shim = removeGitWrapper(clone, effects);
       if (shim) kept.push(`${shim} is tracked, edited or unverifiable and was left in place`);
     }
     const launcher = join(clone, agent.launcher);
-    if (existsSync(launcher)) {
+    if (isGrokSeat(agent.id) && existsSync(launcher) &&
+        (trackedPath(clone, launcher) || grokLauncherKind(readFileSync(launcher, "utf8")) === "custom")) {
+      kept.push(`${launcher} is tracked or not generated by coord and was left in place`);
+    } else if (existsSync(launcher)) {
       effects.changes.push(`remove ${launcher}`);
       if (!options.dryRun) rmSync(launcher);
       effects.log(`${options.dryRun ? "would remove" : "removed"} ${launcher}\n`);
@@ -888,7 +954,7 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
  * The roster `coord onboard` uses when no agents are named; an explicit list is exact.
  * The first entry is the agent `--profile solo` runs.
  */
-export const DEFAULT_AGENTS = ["codex", "claude", "cursor", "antigravity", "muse"] as const;
+export const DEFAULT_AGENTS = ["codex", "claude", "grok", "antigravity", "muse"] as const;
 
 export type OnboardOptions = {
   installRoot: string;

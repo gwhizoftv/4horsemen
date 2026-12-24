@@ -255,6 +255,14 @@ describe("issue report", () => {
     expect(text).toContain("containment hook=unverified");
   });
 
+  it("says that Grok reports no activity, separately from its missing Git guard", () => {
+    const active = complete();
+    active.completed = false;
+    const lifecycle = initialAgentLifecycle(["cursor"]);
+    expect(renderIssueReport(start("owner-only"), active, lifecycle)).toMatch(/\[WARN\] cursor: runs Grok Build, which reports no turn.*Git guard is missing/);
+    expect(renderIssueReport(start("owner-only"), complete(), lifecycle)).not.toContain("Git guard is missing");
+  });
+
   it("frames the whole report and quotes recovery paths without changing control vocabulary", () => {
     const cursors = complete();
     cursors.completed = false; cursors.paused = true; cursors.manualPaused = true;

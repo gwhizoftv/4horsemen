@@ -1,10 +1,10 @@
 import { constants, accessSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
-import { homedir, platform } from "node:os";
+import { platform } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import type { AgentConfig } from "./state.js";
-import { assertNoSymlink, containedPath, isPathInside } from "./paths.js";
-import { agentNudgeKeyDefaults, agentOwnerUiDefaults } from "./setupWorkspace.js";
+import { isGrokSeat, type AgentConfig } from "./state.js";
+import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside, type IssueRuntimePaths } from "./paths.js";
+import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, grokLauncherKind, staleGrokLauncherMessage } from "./setupWorkspace.js";
 import { shellQuote } from "./agentHookSync.js";
 import { sha256 } from "./hash.js";
 
@@ -54,11 +54,11 @@ export const stripAnsi = (text: string): string => {
 /** True when the pane looks ready for a short action paste. */
 export const harnessLooksReady = (foreground: string, expected?: string): boolean => {
   if (expected === undefined || expected === "") return true;
+  // Grok reports its versioned host, which tmux may truncate: `agent-host-2.0.`.
+  if (expected === "agent-host") return /^agent-host-2\.[\w.-]*$/.test(foreground);
   if (foreground === expected) return true;
   // Claude Code sometimes reports its version string as the pane command.
   if (expected === "claude" && /^\d+(?:\.\d+)*$/.test(foreground)) return true;
-  // Cursor can report the selected binary name or its Node interpreter.
-  if (expected === "agent" && (foreground === "cursor-agent" || foreground === "node")) return true;
   // Antigravity may show as agy, antigravity, or node (nvm / verify UI).
   if (expected === "agy" && (foreground === "agy" || foreground === "antigravity" || foreground === "node")) {
     return true;
@@ -73,7 +73,9 @@ export type PromptBlockedReason =
   | "trust-dialog"
   | "claude-no-prompt"
   | "claude-usage-wait"
-  | "cursor-turn-chrome"
+  | "grok-turn-chrome"
+  | "grok-no-prompt"
+  | "grok-composer-not-ready"
   | "antigravity-turn-chrome"
   | "antigravity-verify-overlay"
   | "antigravity-no-prompt"
@@ -124,19 +126,22 @@ const CODEX_RULE = /^[─━═┄┅┈┉]+$/;
 
 /**
  * Ignore each vendor's measured placeholder styling: Codex paints it dim
- * (SGR 2); Muse uses foreground RGB 103,108,116. Other text is an unsent
+ * (SGR 2); Muse uses foreground RGB 103,108,116; Grok paints its suggested
+ * reply italic in RGB 88,88,88, and typing replaces it. Other text is an unsent
  * draft, which a nudge must not append to and submit.
  */
-const composerLineEmpty = (rawLine: string, vendor: "codex" | "muse" = "codex"): boolean => {
+const composerLineEmpty = (rawLine: string, vendor: "codex" | "muse" | "grok" = "codex"): boolean => {
   const esc = String.fromCharCode(0x1b);
-  const marker = vendor === "muse" ? "❯" : "›";
+  const marker = vendor === "codex" ? "›" : "❯";
   let dim = false;
+  let italic = false;
   let foreground: string | null = null;
   let visible = "";
   for (const part of rawLine.slice(rawLine.indexOf(marker) + 1).split(new RegExp(`(${esc}\\[[0-9;]*m)`))) {
     const sgr = new RegExp(`^${esc}\\[([0-9;]*)m$`).exec(part);
     if (sgr === null) {
-      const placeholder = vendor === "codex" ? dim : foreground === "2;103;108;116";
+      const placeholder = vendor === "codex" ? dim : vendor === "muse" ? foreground === "2;103;108;116"
+        : italic && foreground === "2;88;88;88";
       if (!placeholder) visible += stripAnsi(part);
       continue;
     }
@@ -149,7 +154,9 @@ const composerLineEmpty = (rawLine: string, vendor: "codex" | "muse" = "codex"):
         if (code === "38") foreground = codes.slice(index + 1, index + operands + 1).join(";");
         index += operands;
       } else if (code === "2") dim = true;
-      else if (code === "0") { dim = false; foreground = null; }
+      else if (code === "3") italic = true;
+      else if (code === "23") italic = false;
+      else if (code === "0") { dim = false; italic = false; foreground = null; }
       else if (code === "22") dim = false;
       else if (code === "39" || /^(?:3[0-7]|9[0-7])$/.test(code ?? "")) foreground = null;
     }
@@ -263,6 +270,41 @@ const musePromptPending = (paneText: string, actionPath: string, actionId: strin
     renderNudgeText(actionPath, actionId, actionDigest, resend).replace(/\s+/g, "") === typed);
 };
 
+const GROK_FOOTER = /\[unified\]$|\bCtrl\+x:shortcuts\b/;
+
+/**
+ * Grok's live composer: a closed box whose first row starts with `❯`, followed
+ * by exactly its one-line footer. Sign-in, trust and permission screens replace
+ * the box, and Enter would answer them, so any other tail fails closed.
+ */
+const grokComposer = (paneText: string): { above: PaneLine[]; rows: PaneLine[] } | null => {
+  const lines = paneLines(paneText);
+  const start = lines.map((line) => /^│ ❯/.test(line.plain)).lastIndexOf(true);
+  if (start < 1 || !/^╭─.*╮$/.test(lines[start - 1]!.plain)) return null;
+  const end = lines.findIndex((line, index) => index > start && !/^│.*│$/.test(line.plain));
+  if (!/│$/.test(lines[start]!.plain) || end < 0 || !/^╰─.*╯$/.test(lines[end]!.plain)) return null;
+  return lines.length === end + 2 && GROK_FOOTER.test(lines[end + 1]!.plain)
+    ? { above: lines.slice(0, start - 1), rows: lines.slice(start, end) } : null;
+};
+
+/** The box stays visible during a turn; its status row above ends in `[stop]`. */
+const grokTurnChrome = (paneText: string): boolean =>
+  (grokComposer(paneText)?.above ?? paneLines(paneText)).slice(-8).some((line) => /\[stop\]$/.test(line.plain));
+
+/** Empty, or holding only the measured one-line suggestion. */
+const grokComposerEmpty = (paneText: string): boolean => {
+  const rows = grokComposer(paneText)?.rows;
+  return rows?.length === 1 && composerLineEmpty(rows[0]!.raw.slice(0, rows[0]!.raw.lastIndexOf("│")), "grok");
+};
+
+/** The composer holds exactly one of these messages, ignoring how it wrapped. */
+const grokComposerHolds = (paneText: string, messages: readonly string[]): boolean => {
+  const rows = grokComposer(paneText)?.rows;
+  if (rows === undefined || grokComposerEmpty(paneText)) return false;
+  const typed = rows.map((line) => line.plain.slice(1, -1)).join("").replace(/^\s*❯/, "").replace(/\s+/g, "");
+  return messages.some((message) => message.replace(/\s+/g, "") === typed);
+};
+
 /** Active unquoted terminal lines, not prose discussing a past limit. Fail closed. */
 const claudeUsageWait = (plain: string): boolean => {
   const tail = plain.split("\n").slice(-12).join("\n");
@@ -271,8 +313,8 @@ const claudeUsageWait = (plain: string): boolean => {
   return new RegExp(String.raw`^${prefix}(?:Usage limit (?:reached|reset)|(?:You've|You’ve|You have) hit your(?: .+)? limit|continuing (?:automatically|shortly)|Your usage limit has reset|Automatic continue (?:cancelled|canceled|stopped)|Wait here, then continue automatically)`, "im").test(tail);
 };
 
-/** A composer input line: `❯` (Claude), `›` (Codex), `>` (Antigravity), `→` (Cursor). */
-const COMPOSER_LINE = /^[❯›>→]/;
+/** A composer input line: `❯` (Claude, Muse), `›` (Codex), `>` (Antigravity), `│ ❯` (Grok's box). */
+const COMPOSER_LINE = /^(?:[❯›>]|│ ❯)/;
 
 /**
  * True when this action's prompt is still sitting unsent in the composer, so a
@@ -303,6 +345,7 @@ export const paneActivityDigest = (paneText: string): string => {
  * own authority. Ignore drafts, footers, and fenced/quoted discussion of chrome. */
 export const paneHasBusyIndicator = (paneText: string, agentId: string): boolean => {
   const lines = stripAnsi(paneText).split("\n");
+  if (isGrokSeat(agentId)) return grokTurnChrome(paneText);
   const composerAt = lines.map((line) => COMPOSER_LINE.test(line.trim())).lastIndexOf(true);
   let fenced = false;
   const live = (composerAt < 0 ? lines : lines.slice(0, composerAt)).filter((line) => {
@@ -312,7 +355,6 @@ export const paneHasBusyIndicator = (paneText: string, agentId: string): boolean
   switch (agentId) {
     case "codex": return codexTurnChrome(live);
     case "muse": return museTurnChrome(live);
-    case "cursor":
     case "antigravity": return inFlightStatusLine(live, "Generating|Running|Working|Thinking");
     default: return false;
   }
@@ -331,24 +373,22 @@ export const harnessPromptReadiness = (
 ): PromptReadiness => {
   const plain = stripAnsi(paneText);
   const ready = (): PromptReadiness => ({ ready: true, reason: "vendor-prompt" });
-  // Match Cursor's dialog lines (including its box and warning icon), not
+  // Grok needs positive evidence of its own composer, whatever the transcript says.
+  if (isGrokSeat(agentId) && grokComposer(paneText) !== null) {
+    return grokTurnChrome(paneText) ? { ready: false, reason: "grok-turn-chrome" } : ready();
+  }
+  // Match a dialog's own lines (including its box and warning icon), not
   // phrases quoted in prose above an idle prompt.
   if (/trust this folder/i.test(plain) ||
     /^[ \t]*(?:│[ \t]*)?(?:⚠\uFE0F?[ \t]*)?(?:workspace trust required|do you trust the contents of this directory\?|trust this workspace\??)[ \t]*│?[ \t]*$/im.test(plain)) {
     return { ready: false, reason: "trust-dialog" };
   }
+  if (isGrokSeat(agentId)) return { ready: false, reason: "grok-no-prompt" };
   switch (agentId) {
     case "claude":
       if (claudeUsageWait(plain)) return { ready: false, reason: "claude-usage-wait" };
       if (/❯|auto mode|-- INSERT --|-- NORMAL --|-- VISUAL/i.test(plain)) return ready();
       return { ready: false, reason: "claude-no-prompt" };
-    case "cursor":
-      // Composer placeholder copy changes; do not match it. Block only on
-      // in-flight turn chrome. Process readiness is `harnessLooksReady`.
-      if (/esc to cancel/i.test(plain) || inFlightStatusLine(plain, "Generating|Running|Working|Thinking")) {
-        return { ready: false, reason: "cursor-turn-chrome" };
-      }
-      return ready();
     case "antigravity":
       // Escape cancels an in-flight turn; do not nudge while working.
       if (/esc to cancel/i.test(plain) || inFlightStatusLine(plain, "Generating|Running|Working")) {
@@ -376,8 +416,7 @@ export const harnessPromptReadiness = (
 /**
  * Vim-mode TUIs swallow the first nudge character in NORMAL. Enter insert with
  * `a` when INSERT is not visible. Codex keeps its configured `i` prelude.
- * Antigravity, Muse and OpenCode use no vim prelude. Cursor uses `a` only when `editor.vimMode` is on
- * (see `readCursorVimMode`). Claude needs an explicit Vim setting or a visible mode.
+ * Antigravity, Muse and OpenCode use no vim prelude. Claude needs an explicit Vim setting or a visible mode.
  */
 export const vimInsertPrelude = (paneText: string, agentId: string): readonly string[] => {
   if (agentId === "antigravity" || agentId === "codex" || agentId === "muse" || agentId === "opencode") return [];
@@ -385,20 +424,6 @@ export const vimInsertPrelude = (paneText: string, agentId: string): readonly st
   if (/--\s*INSERT\s*--/i.test(plain) || /Vim:\s*Insert/i.test(plain)) return [];
   if (/--\s*VISUAL(?:\s+LINE)?\s*--/i.test(plain) || (agentId === "claude" && /Vim:\s*Visual\b/i.test(plain))) return ["Escape", "a"];
   return ["a"];
-};
-
-const readVimModeFlag = (path: string): boolean | undefined => {
-  if (!existsSync(path)) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-    const editor = (parsed as { editor?: unknown }).editor;
-    if (editor === null || typeof editor !== "object" || Array.isArray(editor)) return undefined;
-    const vimMode = (editor as { vimMode?: unknown }).vimMode;
-    return typeof vimMode === "boolean" ? vimMode : undefined;
-  } catch {
-    return undefined;
-  }
 };
 
 const readClaudeEditorMode = (agentRoot: string): unknown => {
@@ -411,37 +436,12 @@ const readClaudeEditorMode = (agentRoot: string): unknown => {
   }
 };
 
-/**
- * Cursor CLI `editor.vimMode` from the home config, then clone overlays.
- * Tests (`VITEST`) skip the home file so the suite does not depend on the host.
- */
-export const readCursorVimMode = (agentRoot: string): boolean => {
-  let vimMode = false;
-  if (process.env.VITEST === undefined) {
-    vimMode = readVimModeFlag(join(homedir(), ".cursor/cli-config.json")) ?? vimMode;
-  }
-  vimMode = readVimModeFlag(join(agentRoot, ".cursor/cli-config.json")) ?? vimMode;
-  vimMode = readVimModeFlag(join(agentRoot, ".cursor/cli.json")) ?? vimMode;
-  return vimMode;
-};
-
 const claudeNudgePrelude = (root: string, paneText: string): readonly string[] => {
   const mode = readClaudeEditorMode(root);
   if (mode === "normal") return [];
   const visible = /--\s*(?:NORMAL|INSERT|VISUAL(?:\s+LINE)?)\s*--|Vim:\s*(?:Normal|Insert|Visual)\b/i.test(stripAnsi(paneText));
   return mode === "vim" || visible ? vimInsertPrelude(paneText, "claude") : [];
 };
-
-const cursorNudgePrelude = (agent: AgentConfig, paneText: string): readonly string[] => {
-  const configured = agent.nudgePrelude;
-  if (configured !== undefined && configured.length > 0) return configured;
-  if (!readCursorVimMode(agent.root)) return [];
-  return vimInsertPrelude(paneText, "cursor");
-};
-
-/** Vim INSERT treats bare Enter as a newline; leave insert, then submit. */
-const cursorUsesVimKeys = (agent: AgentConfig): boolean =>
-  readCursorVimMode(agent.root) || (agent.nudgePrelude !== undefined && agent.nudgePrelude.length > 0);
 
 /** Resolve configured or default prelude/submit keys for an agent nudge. */
 export const resolveNudgeKeys = (
@@ -454,15 +454,8 @@ export const resolveNudgeKeys = (
     const defaults = agentOwnerUiDefaults(agent.id);
     return { prelude: agent.nudgePrelude ?? defaults.nudgePrelude, submit: agent.nudgeSubmit ?? defaults.nudgeSubmit };
   }
-  // Without vim, Escape dismisses Cursor's composer (issue 384). With vim,
-  // Enter is a newline in INSERT — Escape then Enter (issue 84). vim `a`
-  // comes from `editor.vimMode` / a non-empty `nudgePrelude`.
-  if (agent.id === "cursor") {
-    return {
-      prelude: cursorNudgePrelude(agent, paneText),
-      submit: cursorUsesVimKeys(agent) ? ["Escape", "Enter"] : ["Enter"]
-    };
-  }
+  // Saved Cursor vim keys must not reach Grok: Escape interrupts its turn.
+  if (isGrokSeat(agent.id)) return { prelude: [], submit: ["Enter"] };
   const defaults = agentOwnerUiDefaults(agent.id);
   const configuredPrelude = agent.nudgePrelude ?? defaults.nudgePrelude;
   const prelude = configuredPrelude.length > 0 ? configuredPrelude
@@ -599,7 +592,7 @@ const windowScrollOptions = (session: string, agentId: string): string[][] => {
   return [
     ["set-option", "-w", "-t", target, COORD_COPY_WINDOW_OPTION, "1"],
     // Older tmux lacks scrollbars; -q ignores only unknown/ambiguous options.
-    ...(["claude", "cursor"].includes(agentId)
+    ...(agentId === "claude" || isGrokSeat(agentId)
       ? [["set-option", "-w", "-q", "-t", target, "pane-scrollbars", "on"]] : [])
   ];
 };
@@ -895,11 +888,20 @@ export const resolveAgentLauncher = (agent: AgentConfig): string => {
   if (!isPathInside(realpathSync(root), realLauncher)) {
     throw new Error(`Launcher for ${agent.id} escapes agent root: ${launcher}`);
   }
+  if (isGrokSeat(agent.id) && grokLauncherKind(readFileSync(launcher, "utf8")) === "stale") throw new Error(staleGrokLauncherMessage(launcher));
   return launcher;
 };
 
 /** Directory that receives one agent's per-run terminal logs. */
 export type TerminalLogDir = (agentId: string) => string;
+
+/** What an issue's Grok pane needs beyond its launcher. Manual sessions have none. */
+export type GrokLaunch = {
+  /** The saved issue locations, which the launcher checks again before granting access. */
+  paths: IssueRuntimePaths;
+  /** Repeat the read-only checks before a missing or dead pane is started. */
+  prepare?: (agent: AgentConfig) => Promise<void>;
+};
 
 /** A fresh log path per run, so a relaunch can never overwrite earlier evidence. */
 const newTerminalLog = (dir: string): string => {
@@ -1367,7 +1369,7 @@ export class TmuxController {
       : `[WARN] Terminal session issue binding is missing or differs from ${issue}; inspect/restart the agent terminals through coord before retrying work.`;
   }
 
-  async startSession(issue: number, agents: readonly AgentConfig[], terminalLogDir?: TerminalLogDir): Promise<void> {
+  async startSession(issue: number, agents: readonly AgentConfig[], terminalLogDir?: TerminalLogDir, grok?: GrokLaunch): Promise<void> {
     await this.preflight(agents);
     const session = this.sessionName(issue);
     const exists = await this.runner(["has-session", "-t", `=${session}`]);
@@ -1396,7 +1398,7 @@ export class TmuxController {
           resolve(agent.root),
           LAUNCH_PLACEHOLDER
         ]);
-        const launched = window.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id)) : window;
+        const launched = window.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id), grok) : window;
         if (launched.exitCode !== 0) throw new Error(`cannot launch ${agent.id} in ${target}: ${launched.stderr}`);
       }
       await this.configureAntigravityWheel(session, agents);
@@ -1565,7 +1567,8 @@ export class TmuxController {
     key: SessionKey,
     agents: readonly AgentConfig[],
     assertAuthority: () => void = () => undefined,
-    terminalLogDir?: TerminalLogDir
+    terminalLogDir?: TerminalLogDir,
+    grok?: GrokLaunch
   ): Promise<void> {
     const session = this.sessionName(key);
     const exists = await this.runner(["has-session", "-t", `=${session}`]);
@@ -1627,16 +1630,18 @@ export class TmuxController {
           continue;
         }
         const launcher = resolveAgentLauncher(agent);
+        if (isGrokSeat(agent.id)) { await grok?.prepare?.(agent); assertAuthority(); }
         await this.recordPaneExits(["-t", target]);
         assertAuthority();
         // tmux refuses to pipe a dead pane, so hold it on the placeholder first.
         const held = await this.runner(["respawn-pane", "-k", "-t", target, "-c", resolve(agent.root), LAUNCH_PLACEHOLDER]);
-        const respawned = held.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id)) : held;
+        const respawned = held.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id), grok) : held;
         assertAuthority();
         if (respawned.exitCode !== 0) throw new Error(`cannot relaunch ${agent.id} in ${target}: ${respawned.stderr}`);
         continue;
       }
       const launcher = resolveAgentLauncher(agent);
+      if (isGrokSeat(agent.id)) { await grok?.prepare?.(agent); assertAuthority(); }
       const window = await this.runner([
         "new-window",
         "-d",
@@ -1648,7 +1653,7 @@ export class TmuxController {
         resolve(agent.root),
         LAUNCH_PLACEHOLDER
       ]);
-      const created = window.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id)) : window;
+      const created = window.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id), grok) : window;
       assertAuthority();
       if (created.exitCode !== 0) throw new Error(`cannot launch ${agent.id} in ${target}: ${created.stderr}`);
     }
@@ -1676,11 +1681,17 @@ export class TmuxController {
    * pipe, so nothing the tmux configuration runs (a hook may block the command
    * queue) can let the agent print or exit before both are in place.
    */
-  private async launchAgent(target: string, agent: AgentConfig, launcher: string, logDir: string | undefined): Promise<TmuxResult> {
+  private async launchAgent(
+    target: string, agent: AgentConfig, launcher: string, logDir: string | undefined, grok?: GrokLaunch
+  ): Promise<TmuxResult> {
     const log = logDir === undefined ? null : newTerminalLog(logDir);
     const session = target.slice(0, target.indexOf(":"));
-    const command = agent.id === "opencode"
-      ? [launcher, ...(agent.model === undefined ? [] : ["--model", agent.model])].map(shellQuote).join(" ")
+    // Only this pane receives the saved locations; the launcher unsets them again.
+    const runtime = grok && isGrokSeat(agent.id) ? agentRuntimePaths(grok.paths, agent.id) : null;
+    const context = runtime === null ? [] : ["env", `COORD_GROK_RUNTIME=${grok!.paths.coordRoot}`,
+      `COORD_GROK_COMPLETE=${runtime.completeDir}`, `COORD_GROK_RESPONSES=${runtime.responsesDir}`];
+    const command = agent.id === "opencode" || isGrokSeat(agent.id)
+      ? [...context, launcher, ...(agent.model === undefined ? [] : ["--model", agent.model])].map(shellQuote).join(" ")
       : launcher;
     return this.runner([
       "set-option", "-w", "-t", target, "remain-on-exit", "on",
@@ -1728,7 +1739,8 @@ export class TmuxController {
     if (!pane.alive) return { status: "gone", reason: "pane-dead" };
     if (pane.ownerTyping) return { status: "busy", reason: "owner-typing" };
     if (pane.inputOff) return { status: "busy", reason: "input-off" };
-    if (!harnessLooksReady(pane.foreground, agent.harnessProcess)) {
+    // An upgraded config can still name the old Cursor process.
+    if (!harnessLooksReady(pane.foreground, isGrokSeat(agent.id) ? agentHarnessProcess(agent.id) : agent.harnessProcess)) {
       return { status: "busy", reason: "foreground-mismatch", detail: pane.foreground };
     }
     return { status: "ok", reason: "ok" };
@@ -1740,7 +1752,55 @@ export class TmuxController {
     return captured.stdout;
   }
 
-  /** An explicit owner instruction uses the transport without automatic readiness policy. */
+  /**
+   * The gate, readiness and composer content before each Grok key. `expected`
+   * is null before typing, when the composer must be empty, and lists the
+   * messages Enter may submit afterwards. Painting can lag the text, so an
+   * unfinished composer is read again briefly; any other screen refuses at once.
+   */
+  private async grokRefusal(
+    target: string, agent: AgentConfig, expected: readonly string[] | null, stage: "prompt" | "mid-send", assertAuthority: () => void
+  ): Promise<NudgeOutcome | null> {
+    for (let attempt = 0; ; attempt += 1) {
+      const gate = await this.injectionGate(target, agent, assertAuthority);
+      if (gate.status !== "ok") return { status: gate.status, reason: gate.reason,
+        stage: stage === "prompt" ? "gate" : stage, ...(gate.detail === undefined ? {} : { detail: gate.detail }) };
+      const text = await this.capturePane(target);
+      assertAuthority();
+      if (stripAnsi(text).trim() === "") return { status: "busy", reason: "pane-capture-unavailable", stage };
+      const readiness = harnessPromptReadiness(text, agent.id);
+      if (!readiness.ready) return { status: "busy", reason: readiness.reason, stage };
+      if (expected === null ? grokComposerEmpty(text) : grokComposerHolds(text, expected)) return null;
+      if (stage === "prompt" || attempt === 5) return { status: "busy", reason: "grok-composer-not-ready", stage };
+      await this.sleep(NUDGE_AFTER_TEXT_MS);
+      assertAuthority();
+    }
+  }
+
+  /** One guarded Grok delivery: type into an empty composer, or submit the same message already there. */
+  private async deliverGrok(
+    target: string, agent: AgentConfig, message: string, accepts: readonly string[], assertAuthority: () => void, onBegin: () => void
+  ): Promise<NudgeOutcome> {
+    const submitOnly = grokComposerHolds(await this.capturePane(target), accepts);
+    assertAuthority();
+    let began = false;
+    const refused = await this.typeAndSubmit(target, agent, submitOnly ? null : message, [], ["Enter"], async (args) => {
+      const refusal = await this.grokRefusal(target, agent, submitOnly ? accepts : began ? [message] : null,
+        began ? "mid-send" : "prompt", assertAuthority);
+      if (refusal !== null) return refusal;
+      if (!began) { onBegin(); began = true; }
+      const result = await this.runner(args);
+      assertAuthority();
+      if (result.exitCode !== 0) throw new Error(`tmux send-keys failed: ${result.stderr}`);
+      return null;
+    }, assertAuthority);
+    return refused ?? { status: "sent", reason: "sent", stage: "complete", ...(submitOnly ? { detail: "pending-prompt-submitted" } : {}) };
+  }
+
+  /**
+   * An explicit owner instruction uses the transport without automatic readiness
+   * policy, except for Grok, where Enter can approve a permission prompt.
+   */
   async remind(
     issue: number, agent: AgentConfig, text: string,
     assertAuthority: () => void = () => undefined,
@@ -1750,6 +1810,12 @@ export class TmuxController {
     try {
       const target = this.target(issue, agent.id);
       assertAuthority();
+      if (isGrokSeat(agent.id)) {
+        const outcome = await this.deliverGrok(target, agent, text, [text], assertAuthority, () => { onBegin(); began = true; });
+        if (outcome.status === "sent") return { status: "sent", reason: "sent", stage: "complete" };
+        return { status: began ? "uncertain" : "failed", reason: outcome.reason, stage: began ? "mid-send" : "gate",
+          ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) };
+      }
       const pane = await this.inspectPane(target);
       assertAuthority();
       if (!pane.alive) return { status: "failed", reason: "pane-dead", stage: "gate" };
@@ -1798,16 +1864,21 @@ export class TmuxController {
     if (initial.status !== "ok") {
       return { status: initial.status, reason: initial.reason, stage: "gate", ...(initial.detail === undefined ? {} : { detail: initial.detail }) };
     }
+    if (isGrokSeat(agent.id)) {
+      const messages = [false, true].map((resend) => renderNudgeText(actionPath, actionId, actionDigest, resend));
+      return this.deliverGrok(target, agent, messages[options.resend === true ? 1 : 0]!, actionId === undefined ? [] : messages,
+        assertAuthority, reserveSend);
+    }
     const promptPending = (text: string): boolean => actionId !== undefined && (agent.id === "muse"
       ? musePromptPending(text, actionPath, actionId, actionDigest) : pendingPromptInComposer(text, agent.id, actionId));
-    // Keystroke safety only. Codex and Cursor queue a prompt typed mid-turn, so
-    // their turn chrome vetoes only keys that include Escape, which cancels a turn.
+    // Keystroke safety only. Codex queues a prompt typed mid-turn, so its
+    // turn chrome vetoes only keys that include Escape, which cancels a turn.
     // Muse is not among them: Enter steers its running turn.
     const readinessFor = (text: string): PromptReadiness => {
       if (stripAnsi(text).trim() === "") return { ready: false, reason: "pane-capture-unavailable" };
       const readiness = harnessPromptReadiness(text, agent.id);
       const { prelude, submit } = resolveNudgeKeys(agent, text);
-      return !readiness.ready && ["codex-turn-chrome", "cursor-turn-chrome"].includes(readiness.reason) &&
+      return !readiness.ready && readiness.reason === "codex-turn-chrome" &&
         ![...prelude, ...submit].includes("Escape") ? { ready: true, reason: "vendor-prompt" } : readiness;
     };
     const proofRefusal = (text: string, stage: "prompt" | "antigravity-recapture" | "mid-send"): NudgeOutcome | null => {
@@ -1877,8 +1948,9 @@ export class TmuxController {
     target: string, agent: AgentConfig, text: string | null, preludeKeys: readonly string[], submit: readonly string[],
     send: (args: readonly string[]) => Promise<NudgeOutcome | null>, assertAuthority: () => void
   ): Promise<NudgeOutcome | null> {
-    if (agent.id === "antigravity") {
+    if (agent.id === "antigravity" || isGrokSeat(agent.id)) {
       // Preserve AGY's working delivery, which has no prompt-submit callback.
+      // Grok is split too: its screen is checked again between text and Enter.
       for (const key of preludeKeys) {
         const refused = await send(["send-keys", "-t", target, key]);
         if (refused !== null) return refused;

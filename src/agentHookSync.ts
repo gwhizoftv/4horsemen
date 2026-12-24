@@ -1,10 +1,11 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { trackedPath } from "./gitExec.js";
-import { atomicWriteJson } from "./state.js";
+import { assertNoSymlink } from "./paths.js";
+import { atomicWriteJson, isGrokSeat } from "./state.js";
 import { coordNodeCommand } from "./githubAuth.js";
 import type { EffectOptions } from "./setupWorkspace.js";
-import type { LifecycleVendor } from "./agentEvent.js";
+import type { GuardVendor, LifecycleVendor } from "./agentEvent.js";
 
 export const AGENT_LIFECYCLE_HOOK_MARKER = "coord-managed-agent-lifecycle-v1";
 const ANTIGRAVITY_HOOK_NAME = "coord-agent-lifecycle";
@@ -12,8 +13,11 @@ const ANTIGRAVITY_HOOK_NAME = "coord-agent-lifecycle";
 // than an extra vendor settings key. Uninstall must preserve an owner's normal.
 const CLAUDE_EDITOR_MODE_MARKER = "COORD_CLAUDE_EDITOR_MODE=normal";
 
-const vendorForAgent = (agent: string): LifecycleVendor | null =>
-  agent === "codex" || agent === "claude" || agent === "cursor" || agent === "antigravity" ? agent : null;
+/** Either id of the Grok seat uses Grok's guard; `cursor` hooks are only ever removed. */
+const vendorForAgent = (agent: string): Exclude<GuardVendor, "cursor"> | null =>
+  agent === "codex" || agent === "claude" || agent === "antigravity" ? agent : isGrokSeat(agent) ? "grok" : null;
+
+const legacyCursorHookPath = (clone: string): string => join(clone, ".cursor", "hooks.json");
 
 export const agentLifecycleHookPath = (clone: string, agent: string): string | null => {
   switch (vendorForAgent(agent)) {
@@ -21,8 +25,8 @@ export const agentLifecycleHookPath = (clone: string, agent: string): string | n
       return join(clone, ".codex", "hooks.json");
     case "claude":
       return join(clone, ".claude", "settings.local.json");
-    case "cursor":
-      return join(clone, ".cursor", "hooks.json");
+    case "grok":
+      return join(clone, ".grok", "hooks", "coord.json");
     case "antigravity":
       return join(clone, ".agents", "hooks.json");
     default:
@@ -46,7 +50,7 @@ export type JsonObject = Record<string, unknown>;
 
 /** No Node startup for plainly unrelated shell requests. Escaped JSON goes to
  * the decoder too (e.g. g\\u0069t), never to the substring fast path. */
-export const renderShellGuardHookCommand = (cliEntry: string, clone: string, vendor: LifecycleVendor): string => {
+export const renderShellGuardHookCommand = (cliEntry: string, clone: string, vendor: GuardVendor): string => {
   const allow = vendor === "cursor" ? '{"permission":"allow"}' : vendor === "antigravity" ? '{"decision":"allow"}' : '';
   const script = `payload=$(cat); case "$payload" in *git*|*\\\\*|*\\'*) printf '%s' "$payload" | ${coordNodeCommand(cliEntry)} ${shellQuote(resolve(cliEntry))} git-guard --vendor ${vendor} --clone ${shellQuote(resolve(clone))} ;; *) ${allow ? `printf '%s\\n' ${shellQuote(allow)}` : ':'} ;; esac`;
   return `COORD_AGENT_LIFECYCLE_HOOK=${AGENT_LIFECYCLE_HOOK_MARKER} /bin/sh -c ${shellQuote(script)}`;
@@ -58,15 +62,15 @@ export const hasManagedGuard = (document: unknown, agent: string): boolean => {
   if (!isObject(document)) return false;
   const hooks = agent === "antigravity" ? document[ANTIGRAVITY_HOOK_NAME] : document.hooks;
   if (!isObject(hooks)) return false;
-  const entries = agent === "cursor" ? hooks.beforeShellExecution : hooks.PreToolUse;
+  const entries = hooks.PreToolUse;
+  const vendor = vendorForAgent(agent);
   if (!Array.isArray(entries)) return false;
   const managed = (handler: unknown): boolean => {
     const command = commandOf(handler);
     return !!command && command.startsWith(`COORD_AGENT_LIFECYCLE_HOOK=${AGENT_LIFECYCLE_HOOK_MARKER} `) &&
-      command.includes(` git-guard --vendor ${agent} `);
+      command.includes(` git-guard --vendor ${vendor} `);
   };
-  return entries.some(entry => agent === "cursor" ? managed(entry) :
-    isObject(entry) && Array.isArray(entry.hooks) && entry.hooks.some(managed));
+  return entries.some(entry => isObject(entry) && Array.isArray(entry.hooks) && entry.hooks.some(managed));
 };
 
 export const readDocument = (path: string): JsonObject => {
@@ -119,51 +123,51 @@ const eventArray = (hooks: JsonObject, event: string, path: string): unknown[] =
   return current;
 };
 
-const nestedEvents: Record<"codex" | "claude", readonly string[]> = {
+const nestedEvents: Record<"codex" | "claude" | "grok", readonly string[]> = {
+  // The guard only: Grok has no lifecycle, token or usage hooks here.
+  grok: ["PreToolUse"],
   codex: ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd", "PreToolUse", "PostToolUse"],
   claude: ["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "SessionEnd", "PreToolUse", "PostToolUse", "PostToolUseFailure"]
 };
 
-/** Lifecycle hooks: session identity, prompt acknowledgment and turn ends. */
-export const cursorLifecycleEvents = ["sessionStart", "beforeSubmitPrompt", "stop", "sessionEnd"] as const;
-/** Analytics hooks: tool counts and optional per-turn token fields on stdin; tool hooks are also stall-watchdog activity. */
-export const cursorUsageEvents = ["postToolUse", "postToolUseFailure", "afterAgentResponse"] as const;
-export const cursorManagedEvents = [...cursorLifecycleEvents, ...cursorUsageEvents, "beforeShellExecution"] as const;
-const cursorEvents = cursorManagedEvents;
+/** Every event an earlier coord installed for the Cursor CLI, kept for removal on upgrade. */
+export const cursorManagedEvents = ["sessionStart", "beforeSubmitPrompt", "stop", "sessionEnd",
+  "postToolUse", "postToolUseFailure", "afterAgentResponse", "beforeShellExecution"] as const;
 const antigravityEvents = ["PreInvocation", "PostInvocation", "Stop"] as const;
 
 const plannedDocument = (input: {
   path: string;
   clone: string;
   cliEntry: string;
-  vendor: LifecycleVendor;
+  vendor: Exclude<GuardVendor, "cursor">;
   existing: JsonObject;
 }): JsonObject => {
-  if (input.vendor === "codex" || input.vendor === "claude") {
+  if (input.vendor === "codex" || input.vendor === "claude" || input.vendor === "grok") {
+    const { vendor } = input;
     const managesEditorMode = input.vendor === "claude" &&
       (!Object.hasOwn(input.existing, "editorMode") || ownsClaudeEditorMode(input.existing, input.path));
     const hooks = { ...hooksObject(input.existing, input.path) };
-    for (const event of nestedEvents[input.vendor]) {
+    for (const event of nestedEvents[vendor]) {
       const existing = eventArray(hooks, event, input.path).flatMap((entry) => {
         const cleaned = withoutManagedNestedHandlers(entry);
         return cleaned.value === null ? [] : [cleaned.value];
       });
-      const lifecycle = {
+      const lifecycle = vendor === "grok" ? [] : [{
         hooks: [
           {
             type: "command",
-            command: `${managesEditorMode && event === "SessionStart" ? `${CLAUDE_EDITOR_MODE_MARKER} ` : ""}${renderAgentLifecycleHookCommand(input.cliEntry, input.clone, input.vendor, event)}`,
+            command: `${managesEditorMode && event === "SessionStart" ? `${CLAUDE_EDITOR_MODE_MARKER} ` : ""}${renderAgentLifecycleHookCommand(input.cliEntry, input.clone, vendor, event)}`,
             timeout: 5
           }
         ]
-      };
+      }];
       // PreToolUse carries the Bash shell guard and, for every tool, watchdog activity.
       hooks[event] = [
         ...existing,
         ...(event === "PreToolUse"
           ? [{ matcher: "Bash", hooks: [{ type: "command", command: renderShellGuardHookCommand(input.cliEntry, input.clone, input.vendor), timeout: 10 }] }]
           : []),
-        lifecycle
+        ...lifecycle
       ];
     }
     return {
@@ -171,22 +175,6 @@ const plannedDocument = (input: {
       hooks,
       ...(input.vendor === "claude" && !Object.hasOwn(input.existing, "editorMode") ? { editorMode: "normal" } : {})
     };
-  }
-
-  if (input.vendor === "cursor") {
-    const hooks = { ...hooksObject(input.existing, input.path) };
-    for (const event of cursorEvents) {
-      const existing = eventArray(hooks, event, input.path).filter(
-        (entry) => commandOf(entry)?.includes(AGENT_LIFECYCLE_HOOK_MARKER) !== true
-      );
-      hooks[event] = [
-        ...existing,
-        { command: event === "beforeShellExecution"
-          ? renderShellGuardHookCommand(input.cliEntry, input.clone, input.vendor)
-          : renderAgentLifecycleHookCommand(input.cliEntry, input.clone, input.vendor, event) }
-      ];
-    }
-    return { ...input.existing, version: input.existing.version ?? 1, hooks };
   }
 
   const prior = input.existing[ANTIGRAVITY_HOOK_NAME];
@@ -232,6 +220,11 @@ export const syncAgentLifecycleHooks = (input: {
   const vendor = vendorForAgent(input.agent);
   const path = agentLifecycleHookPath(input.clone, input.agent);
   if (vendor === null || path === null) return { supported: false, path: null, changed: false };
+  if (vendor === "grok") {
+    // Grok also loads .cursor/hooks.json, so the old managed handlers would still run.
+    removeHooksFrom(input.clone, legacyCursorHookPath(input.clone), "cursor", input.options);
+    assertNoSymlink(input.clone, path);
+  }
   const tracked = trackedPath(input.clone, path);
   if (tracked) {
     input.options.log(`Warning: ${trackedHookWarning(vendor, tracked)}\n`);
@@ -259,15 +252,22 @@ export const removeAgentLifecycleHooks = (input: {
   const vendor = vendorForAgent(input.agent);
   const path = agentLifecycleHookPath(input.clone, input.agent);
   if (vendor === null || path === null) return { path, changed: false, kept: false };
+  if (vendor === "grok") removeHooksFrom(input.clone, legacyCursorHookPath(input.clone), "cursor", input.options);
+  return removeHooksFrom(input.clone, path, vendor, input.options);
+};
+
+/** Remove only coord's marked handlers from one vendor file. */
+const removeHooksFrom = (clone: string, path: string, vendor: GuardVendor, options: EffectOptions): AgentHookRemovalOutcome => {
+  const input = { clone, options };
   const tracked = trackedPath(input.clone, path);
   if (tracked) return { path, changed: false, kept: true, tracked };
   if (!existsSync(path)) return { path, changed: false, kept: false };
   const existing = readDocument(path);
   let next: JsonObject = { ...existing };
   let found = false;
-  if (vendor === "codex" || vendor === "claude" || vendor === "cursor") {
+  if (vendor !== "antigravity") {
     const hooks = { ...hooksObject(existing, path) };
-    const events = vendor === "cursor" ? cursorEvents : nestedEvents[vendor];
+    const events = vendor === "cursor" ? cursorManagedEvents : nestedEvents[vendor];
     for (const event of events) {
       const values = eventArray(hooks, event, path);
       const kept = values.flatMap((entry) => {
