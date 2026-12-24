@@ -1,12 +1,14 @@
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { prepareAgentIssueBranches } from "../src/prepareAgentBranch.js";
 import { syncAgentTrust } from "../src/agentTrust.js";
 import { assertInstallDeletionAllowed, install, uninstall } from "../src/install.js";
-import { readConfig } from "../src/state.js";
+import { grokGrants, prepareGrok, removeGrokProfile } from "../src/grokSandbox.js";
+import { issueRuntimePaths, agentRuntimePaths, createIssueRuntime } from "../src/paths.js";
+import { initializeOperationalState, readConfig } from "../src/state.js";
 import { cloneGitHubWiringProblem } from "../src/setupWorkspace.js";
 import { nestedConfigPath } from "../src/workspace.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
@@ -144,15 +146,9 @@ describe("coord install — two-mode footprint", () => {
     expect(JSON.parse(readFileSync(agyConfig, "utf8"))).toMatchObject({
       model: "owner-model", allowNonWorkspaceAccess: false, trustedWorkspaces: ["/owner/notes", parent]
     });
-    const projects = join(home, ".cursor/projects");
-    const markers = readdirSync(projects).map((key) => join(projects, key, ".workspace-trusted"));
-    const roots = markers.map((path) => JSON.parse(readFileSync(path, "utf8")).workspacePath);
-    expect(roots).toContain(parent);
-    // This fixture's runtime is outside the product parent. Trust its stable
-    // root once, so future issue directories are covered too.
-    expect(roots).toContain(realpathSync(fixture.coordRoot));
-    expect(roots.some((root: string) => /issue-\d/.test(root))).toBe(false);
-    const paths = [codexConfig, claudeConfig, agyConfig, ...markers];
+    expect(existsSync(join(home, ".cursor/projects"))).toBe(false);
+    expect(existsSync(join(home, ".grok"))).toBe(false);
+    const paths = [codexConfig, claudeConfig, agyConfig];
     const bytes = paths.map((path) => readFileSync(path, "utf8"));
     const repeated = installOnce(fixture, { agents, home });
     expect(repeated.changes.filter((entry) => entry.includes("folder trust"))).toEqual([]);
@@ -164,20 +160,14 @@ describe("coord install — two-mode footprint", () => {
     const parent = realpathSync(fixture.workspaceRoot);
     const home = join(parent, "isolated-home");
     const options = { dryRun: true, log: () => undefined, changes: [] as string[] };
-    for (const agent of ["claude", "codex", "cursor", "antigravity"]) {
+    for (const agent of ["claude", "codex", "antigravity"]) {
       syncAgentTrust({ agent, productRoot: realpathSync(fixture.productRoot), clone: join(parent, `myserver-${agent}`), home, options });
       expect(readFileSync(join(repoRoot, `scripts/setup_${agent}.sh`), "utf8")).toContain("common_configure_trust\n");
     }
     // This artificial home is inside the parent, so trust only each clone.
-    expect(options.changes).toHaveLength(4);
+    expect(options.changes).toHaveLength(3);
     expect(existsSync(home)).toBe(false);
     options.dryRun = false;
-    syncAgentTrust({ agent: "cursor", productRoot: fixture.productRoot, clone: join(parent, "myserver-cursor"), home,
-      env: { CURSOR_DATA_DIR: join(parent, "cursor-data"), CURSOR_CONFIG_DIR: join(parent, "wrong-config") }, options });
-    const cursorProjects = join(parent, "cursor-data/projects");
-    expect(readdirSync(cursorProjects)).toEqual([join(parent, "myserver-cursor")]
-      .map((root) => root.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "")));
-    expect(existsSync(join(parent, "wrong-config"))).toBe(false);
     syncAgentTrust({ agent: "claude", productRoot: fixture.productRoot, clone: join(parent, "myserver-claude"), home,
       env: { CLAUDE_CONFIG_DIR: join(parent, "claude-config") }, options });
     expect(existsSync(join(parent, "claude-config/.claude.json"))).toBe(true);
@@ -206,7 +196,7 @@ describe("coord install — two-mode footprint", () => {
     const parent = layout === "home" ? home : layout === "ancestor" ? dirname(home) : layout === "filesystem root" ? "/" : "/repos";
     const productRoot = join(parent, "myserver");
     const options = { dryRun: false, log: () => undefined, changes: [] as string[] };
-    for (const agent of ["claude", "codex", "cursor", "antigravity"]) {
+    for (const agent of ["claude", "codex", "antigravity"]) {
       syncAgentTrust({ agent, productRoot, clone: join(parent, `myserver-${agent}`), home, options });
     }
     const claude = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8")) as { projects: Record<string, unknown> };
@@ -216,9 +206,6 @@ describe("coord install — two-mode footprint", () => {
     expect(codex).toContain(`[projects.${JSON.stringify(join(parent, "myserver-codex"))}]`);
     const agy = JSON.parse(readFileSync(join(home, ".gemini/antigravity-cli/settings.json"), "utf8")) as { trustedWorkspaces: string[] };
     expect(agy.trustedWorkspaces).toEqual([join(parent, "myserver-antigravity")]);
-    const cursorProjects = join(home, ".cursor/projects");
-    expect(readdirSync(cursorProjects).map((key) => JSON.parse(readFileSync(join(cursorProjects, key, ".workspace-trusted"), "utf8")).workspacePath))
-      .toEqual([join(parent, "myserver-cursor")]);
   });
 
   it.each(["missing install root", "missing trust module"])("explains setup trust failure for a %s", (scenario) => {
@@ -298,13 +285,14 @@ describe("coord install — two-mode footprint", () => {
     expect(profiles).toEqual({
       claude: "Claude 1",
       codex: "Codex 1",
-      cursor: "Cursor 1",
+      grok: "Basic",
       antigravity: "Gemini 1"
     });
   });
 
   it("keeps active identities manual-aware and retires clone instruction writers", () => {
-    const branches = { codex: "codex/<name>", cursor: "cursor/<name>" };
+    expect(readFileSync(join(repoRoot, "scripts/setup_cursor.sh"), "utf8")).toContain("coord onboard");
+    const branches = { codex: "codex/<name>" };
     for (const [agent, branch] of Object.entries(branches)) {
       const source = readFileSync(join(repoRoot, `scripts/setup_${agent}.sh`), "utf8");
       expect(source).toContain("manual chat task");
@@ -375,7 +363,7 @@ describe("coord install — two-mode footprint", () => {
 
   it.each([false, true])("keeps tracked instructions and hooks clean through uninstall (case aliases %s)", aliases => {
     const f = product("plain");
-    const agents = ["codex", "antigravity", "claude", "cursor"];
+    const agents = ["codex", "antigravity", "claude", "grok"];
     const names = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "AGENT_IDENTITY.md",
       ".codex/hooks.json", ".agents/hooks.json", ".claude/settings.local.json", ".cursor/hooks.json"]
       .map(name => aliases ? name.toUpperCase() : name);
@@ -407,7 +395,7 @@ describe("coord install — two-mode footprint", () => {
       branchTemplate: "issue-{issue}/{agent}", baselineSha, baseBranch: "main" });
     unchanged();
     const { kept } = uninstallOnce(f);
-    for (const path of names.slice(4)) expect(kept.join("\n")).toContain(`Git tracks ${path}`);
+    for (const path of names.slice(4, 7)) expect(kept.join("\n")).toContain(`Git tracks ${path}`);
     unchanged();
   }, 30_000);
 
@@ -1100,11 +1088,160 @@ describe("completion mailbox wiring", () => {
    * aborts, a flag that lands in the wrong order, or a path with a space that
    * splits into two arguments — all of which reach the vendor, not the file.
    */
+  it("launches unified Grok from a saved issue with only the two private writes", () => {
+    const f = product("plain");
+    const root = realpathSync(f.workspaceRoot);
+    const home = join(root, "isolated home"), bin = join(root, "vendor bin");
+    const mailbox = join(root, "completion mailbox");
+    expect(() => installOnce(f, { agents: ["cursor", "grok"] })).toThrow(/more than once/);
+    const { clones, configPath } = installOnce(f, { agents: ["cursor"], completesRoot: mailbox, home });
+    const clone = clones[0]!, config = readConfig(configPath);
+    const agent = { ...config.agents[0]!, root: clone, model: "team/grok:local'$(literal)" };
+    expect(agent.id).toBe("grok");
+    const start = (issue: number, location = configPath) => {
+      const paths = issueRuntimePaths(dirname(location), issue, mailbox);
+      createIssueRuntime(paths, ["grok", "peer"]);
+      initializeOperationalState(paths, {
+        issue, issueSessionId: `issue-${issue}:${"a".repeat(40)}`, baselineSha: "a".repeat(40),
+        profile: "solo", originalRoster: ["grok"], branchTemplate: config.branch, completesRoot: mailbox,
+        baseBranch: config.baseBranch, maxRevisionRounds: 3, prPolicy: "owner-only",
+        automationDigest: "b".repeat(64), automationDigestScheme: "sha256-length-prefixed-v1",
+        automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }], trustedSourceCommit: "c".repeat(40),
+        origin: config.origin, coordRoot: dirname(location), configPath: location, agents: [agent], productRoot: f.productRoot,
+        checks: declaredChecks, verify: passingVerify, pollIntervalMs: 100
+      });
+      return paths;
+    };
+    const paths = start(17), own = agentRuntimePaths(paths, "grok"), peer = agentRuntimePaths(paths, "peer");
+    mkdirSync(bin);
+    mkdirSync(join(home, ".grok"), { recursive: true });
+    const temp = join(home, "scratch");
+    mkdirSync(temp);
+    const capture = join(root, "argv");
+    const host = join(bin, "agent-host"), launcher = join(clone, "start-grok.sh");
+    writeFileSync(host, `#!/bin/sh
+case "$1" in
+  --version) echo 'grok 2.0.25 (public 1.0.116) [unified]' ;;
+  --help) printf '  --sandbox <profile>\\n  --model <ID>\\n' ;;
+  *) printf '%s\\n' "$0" "$@" >> "$CAPTURE"
+     if [ "$FAIL_TRUST" = yes ]; then exit 3; fi ;;
+esac
+`, { mode: 0o755 });
+    // Use the installed CLI and substitute only the simulated temp roots in this fixture.
+    const entry = join(bin, "launch.mjs");
+    writeFileSync(entry, `import { runCli } from ${JSON.stringify(join(repoRoot, "dist/cli.js"))};
+process.exitCode = await runCli(process.argv.slice(2), { grokTemporaryRoots: [process.env.TMPDIR] });
+`);
+    const node = join(bin, "node");
+    writeFileSync(node, `#!/bin/sh
+if [ "$2" = grok-launch ]; then shift; exec "${process.execPath}" "${entry}" "$@"; fi
+exec "${process.execPath}" "$@"
+`, { mode: 0o755 });
+    const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: node, CAPTURE: capture, TMPDIR: temp };
+    const launch = (issue: string, args: string[] = [], extra: NodeJS.ProcessEnv = {}) => {
+      writeFileSync(capture, "");
+      const result = spawnSync("/bin/bash", [launcher, ...args], { cwd: clone, encoding: "utf8",
+        env: { ...env, COORD_ISSUE: issue, ...extra } });
+      return { ...result, argv: readFileSync(capture, "utf8").trimEnd().split("\n") };
+    };
+    const policy = join(home, ".grok/config.toml");
+    const profile = join(clone, ".grok/sandbox.toml");
+    writeFileSync(policy, 'permission_mode = "ask"\n');
+    const prepare = () => prepareGrok(paths, agent, env, false, [temp]);
+    expect(prepare()).toBe("coord-issue-17-grok");
+    expect(existsSync(profile)).toBe(false);
+    for (const exposed of [paths.coordRoot, paths.completesRoot, peer.completeDir, peer.responsesDir]) {
+      expect(() => grokGrants(paths, agent.id, [exposed])).toThrow(/outside Grok/);
+    }
+    git(clone, "config", "coord.cursorExecutable", join(bin, "stale"));
+    git(clone, "config", "coord.completesRoot", join(root, "new mailbox"));
+    const grok = join(bin, "grok"), fallback = join(bin, "agent");
+    writeFileSync(fallback, "#!/bin/sh\necho 2026.12.10-bbb5732\n", { mode: 0o755 });
+    expect(launch("17").stderr).toContain("Grok Build 2.x");
+    rmSync(fallback);
+    symlinkSync(host, grok);
+    expect(launch("").argv).toEqual([grok]);
+    expect(launch("", ["--model", agent.model]).argv).toEqual([grok, "--model", agent.model]);
+    expect(existsSync(profile)).toBe(false);
+    for (const command of [fallback, join(bin, "cursor-agent")]) symlinkSync(host, command);
+    const expected = [grok, "--trust", "--sandbox", "coord-issue-17-grok", "--model", agent.model];
+    const run = launch("17", [], { COORD_GROK_RUNTIME: paths.coordRoot, COORD_GROK_DROP: own.completeDir,
+      COORD_GROK_RESPONSES: own.responsesDir });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.argv).toEqual(expected);
+    expect(launch("17", ["--model", agent.model]).argv).toEqual(expected);
+    expect(launch("17", ["--model", "changed"]).status).not.toBe(0);
+    expect(launch("17", [], { COORD_GROK_DROP: peer.completeDir }).status).not.toBe(0);
+    const refused = launch("17", [], { FAIL_TRUST: "yes" });
+    expect(refused.status).toBe(3);
+    expect(refused.argv).toEqual(expected);
+    rmSync(grok);
+    expect(launch("17").argv).toEqual([fallback, ...expected.slice(1)]);
+    expect(readFileSync(policy, "utf8")).toBe('permission_mode = "ask"\n');
+    const body = readFileSync(profile, "utf8");
+    expect(body).toContain('extends = "workspace"');
+    const grants = JSON.parse(body.split("read_write = ")[1]!) as string[];
+    expect(grants).toEqual([realpathSync(own.completeDir), realpathSync(own.responsesDir)]);
+    writeFileSync(peer.complete, "peer");
+    const write = (target: string, allowed = grants) => spawnSync(process.execPath, ["--permission",
+      ...allowed.map((path) => `--allow-fs-write=${path}`), "-e",
+      'require("node:fs").writeFileSync(process.argv[1],"marker")', join(realpathSync(dirname(target)), target.split("/").at(-1)!)],
+      { encoding: "utf8" });
+    expect(write(own.complete, grants.slice(1)).stderr).toContain("ERR_ACCESS_DENIED");
+    expect(existsSync(own.complete)).toBe(false);
+    for (const target of [own.complete, own.ready, join(own.responsesDir, "vote.json")]) expect(write(target).status).toBe(0);
+    for (const target of [peer.complete, join(peer.responsesDir, "vote.json")]) expect(write(target).stderr).toContain("ERR_ACCESS_DENIED");
+    expect(readFileSync(peer.complete, "utf8")).toBe("peer");
+    for (const contents of ['[sandbox]\nprofile = "read-only"', 'sandbox.profile = "off"', 'trust = false']) {
+      writeFileSync(policy, contents);
+      expect(() => prepare()).toThrow(/policy/);
+    }
+    writeFileSync(policy, "");
+    const collision = join(home, ".grok/sandbox.toml");
+    writeFileSync(collision, "[profiles.coord-issue-17-grok]\n");
+    expect(() => prepare()).toThrow(/policy/);
+    rmSync(collision);
+    const pin = join(home, ".grok/requirements.toml");
+    writeFileSync(pin, '[sandbox]\nprofile = "off"\n');
+    expect(() => prepare()).toThrow(/policy/);
+    rmSync(pin);
+    const nested = nestedConfigPath(dirname(configPath), config.project);
+    mkdirSync(dirname(nested), { recursive: true });
+    writeFileSync(nested, JSON.stringify({ ...config, agents: [{ ...agent, model: "changed" }] }));
+    const inner = start(17, nested);
+    git(clone, "config", "coord.workspaceConfig", nested);
+    expect(launch("17").argv).toEqual([fallback, ...expected.slice(1)]);
+    expect(readFileSync(profile, "utf8")).toContain(realpathSync(agentRuntimePaths(inner, "grok").responsesDir));
+    const flat = readFileSync(paths.start, "utf8");
+    writeFileSync(paths.start, JSON.stringify({ ...JSON.parse(flat), configPath: nested }));
+    expect(launch("17").stderr).toContain("both workspace-scoped and legacy");
+    writeFileSync(paths.start, flat);
+    git(clone, "config", "coord.workspaceConfig", configPath);
+    start(18);
+    expect(launch("18").status).toBe(0);
+    expect(readFileSync(profile, "utf8")).toContain("issue-18");
+    const options = { dryRun: false, log: () => undefined, changes: [] as string[] };
+    removeGrokProfile(clone, options);
+    removeGrokProfile(clone, options);
+    expect(options.changes).toEqual([`remove ${profile}`]);
+    writeFileSync(profile, body + "# owner edit\n");
+    removeGrokProfile(clone, options);
+    expect(readFileSync(profile, "utf8")).toBe(body + "# owner edit\n");
+    expect(() => prepare()).toThrow(/owner settings/);
+    rmSync(profile);
+    symlinkSync(policy, profile);
+    expect(() => prepare()).toThrow(/symlink/i);
+    rmSync(profile);
+    writeFileSync(profile, body);
+    git(clone, "add", "-f", "--", profile);
+    expect(() => prepare()).toThrow(/owner settings/);
+  }, 30_000);
+
   it("passes each harness exactly its own current drop, and nothing in manual mode", () => {
     const fixture = product("plain");
     // A space in the path: the grant has to survive as one argument.
     const completesRoot = join(fixture.workspaceRoot, "completion mailbox");
-    const agents = ["claude", "codex", "cursor", "antigravity"] as const;
+    const agents = ["claude", "codex", "antigravity"] as const;
     // The Antigravity launcher prepends $HOME/.local/bin, so HOME must point at
     // the fixture or the machine's real agy would shadow the stub.
     const home = join(fixture.workspaceRoot, "home");
@@ -1116,29 +1253,9 @@ describe("completion mailbox wiring", () => {
     for (const command of ["claude", "codex", "agy"]) {
       writeFileSync(join(bin, command), '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$CAPTURE"\n', { mode: 0o755 });
     }
-    const host = join(bin, "agent-host"), selected = join(bin, "original Cursor");
-    const grokLog = join(bin, "grok-launched");
-    writeFileSync(host, `#!/bin/sh
-case "$1" in
-  --version) echo 'grok 2.0.25 (public 1.0.116) [unified]' ;;
-  --help) echo '--sandbox --add-dir' ;;
-  *) echo "$*" >> "$GROK_LOG" ;;
-esac
-`, { mode: 0o755 });
-    writeFileSync(selected, `#!/bin/sh
-case "$1" in
-  --version) echo 2026.12.10-bbb5732 ;;
-  --help) echo '--sandbox <mode> --add-dir <path>' ;;
-  *)
-    [ "$CURSOR_AGENT_HOST_HANDOFF" = 1 ] || exec cursor-agent "$@"
-    printf '%s\\n' "$@" > "$CAPTURE" ;;
-esac
-`, { mode: 0o755 });
-
     const expected = {
       claude: ["--permission-mode", "auto"],
       codex: ["-c", "check_for_update_on_startup=false", "-c", "tui.vim_mode_default=false", "--approve-for-me", "--no-alt-screen", "--no-daemon"],
-      cursor: ["--sandbox", "enabled"],
       antigravity: ["--mode", "accept-edits", "--dangerously-skip-permissions"]
     } as const;
 
@@ -1157,36 +1274,12 @@ esac
       const capture = join(fixture.workspaceRoot, `${agent}.args`);
       const launcher = join(clone, `start-${agent}.sh`);
       const env = { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: join(bin, "node"),
-        COORD_ISSUE: "17", CAPTURE: capture, GROK_LOG: grokLog, CURSOR_AGENT_HOST_HANDOFF: undefined };
-      if (agent === "cursor") {
-        const launch = () => spawnSync("/bin/bash", [launcher], { cwd: clone, env, encoding: "utf8" });
-        const missing = launch();
-        expect(missing.status).toBe(1);
-        expect(missing.stderr).toContain("agent was not found");
-        expect(missing.stderr).toContain("config --local coord.cursorExecutable");
-        for (const name of ["agent", "cursor-agent"]) symlinkSync(host, join(bin, name));
-        const collision = launch();
-        expect(collision.status).toBe(1);
-        expect(collision.stderr).toContain(join(bin, "agent"));
-        expect(collision.stderr).toContain(host);
-        expect(collision.stderr).toContain("grok 2.0.25");
-        expect(collision.stderr).toContain("config --local coord.cursorExecutable");
-        git(clone, "config", "--local", "coord.cursorExecutable", selected + "-missing");
-        const invalid = launch();
-        expect(invalid.status).toBe(1);
-        expect(invalid.stderr).toContain(selected + "-missing");
-        expect(invalid.stderr).toContain("config --local coord.cursorExecutable");
-        git(clone, "config", "--local", "coord.cursorExecutable", selected);
-      }
+        COORD_ISSUE: "17", CAPTURE: capture };
       // /bin/bash, not `bash`: macOS ships 3.2, where expanding an empty array
       // as "${a[@]}" under `set -u` aborts. A test that resolves a newer bash
       // from PATH cannot see that, and the launcher runs under whatever the
       // machine has.
       execFileSync("/bin/bash", [launcher], { cwd: clone, env, stdio: "pipe" });
-      if (agent === "cursor") {
-        expect(existsSync(grokLog)).toBe(false);
-        for (const name of ["agent", "cursor-agent"]) expect(realpathSync(join(bin, name))).toBe(realpathSync(host));
-      }
       const argv = readFileSync(capture, "utf8").trimEnd().split("\n");
       expect(argv).toEqual([
         ...expected[agent],
@@ -1207,22 +1300,16 @@ esac
     }
 
     // Manual mode: no issue, so no grant — and the harness must still start.
-    for (const [index, agent] of ["claude", "codex", "cursor"].entries()) {
+    for (const [index, agent] of ["claude", "codex"].entries()) {
       const clone = result.clones[index] as string;
       const manual = join(fixture.workspaceRoot, `${agent}-manual.args`);
       execFileSync("/bin/bash", [join(clone, `start-${agent}.sh`)], {
         cwd: clone,
-        env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: join(bin, "node"), COORD_ISSUE: "", CAPTURE: manual,
-          CURSOR_AGENT_HOST_HANDOFF: undefined, GROK_LOG: grokLog },
+        env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: join(bin, "node"), COORD_ISSUE: "", CAPTURE: manual },
         stdio: "ignore"
       });
       const args = readFileSync(manual, "utf8").trimEnd();
-      if (agent === "cursor") {
-        expect(args).toBe("");
-        expect(existsSync(grokLog)).toBe(false);
-      } else {
-        expect(args.split("\n")).toEqual(expected[agent as "claude" | "codex"]);
-      }
+      expect(args.split("\n")).toEqual(expected[agent as "claude" | "codex"]);
     }
   });
 

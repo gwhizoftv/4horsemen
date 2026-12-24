@@ -344,8 +344,8 @@ coord start 42 \
 COORD_ISSUE=42 coord run --coord-runtime /absolute/owner/runtime
 ```
 
-Fresh starts validate each selected launcher and check Cursor compatibility
-when Cursor is on the roster. These checks run before GitHub lookup, branch
+Fresh starts validate each selected launcher and check unified Grok Build compatibility
+when Grok is on the roster. These checks run before GitHub lookup, branch
 preparation, mailbox creation and agent updates.
 
 `start` derives the repository from `config.origin`, runs an argv-safe `gh issue
@@ -356,7 +356,7 @@ baseline, the running coordinator checkout's real `HEAD` as its trusted source
 commit and digest inputs. After
 preparing the selected roster's issue branches, a fresh start (including the
 first `coord N`) updates each known agent in roster order: `codex update`,
-`claude update`, `agent update` for auto-discovered Cursor, and `agy update`
+`claude update` and `agy update`
 for Antigravity.
 Each attempt has a three-minute timeout, with up to one second for process-group
 termination; failures warn and continue with the available installation.
@@ -374,7 +374,7 @@ its flags and `env`'s argument quoting and expansion. Maintenance also puts that
 Node first on its child PATH so updater subprocesses use it. Interactive agent
 children keep the product PATH and Node pin for development commands and checks.
 A configured selector failure stops that invocation rather than falling back to
-an incompatible Node. For vendors other than Cursor, maintenance warns and
+an incompatible Node. For vendors other than Grok, maintenance warns and
 continues with a null version. A generated launcher reports the error and exits. Without
 `coord.cliEntry`, maintenance uses the selector beside the running coordinator;
 launchers warn and fall back to PATH discovery.
@@ -387,7 +387,7 @@ existing launcher: the post-merge hook regenerates only missing launchers.
 After all updates finish, start probes `--version` (five-second timeout plus the
 same cleanup allowance), prints a line per agent, and freezes the results in
 the `agentVersions` map in runtime `start.json`. A failed or empty version probe
-stops startup for Cursor. For other agents it warns and records null, displayed
+stops startup for Grok. For other agents it warns and records null, displayed
 as `unknown`. Older runs may omit the map.
 Attach, resume, numeric continuation, pane recovery, and manual mode do not
 update or replace this snapshot. It records the observed versions; it does not
@@ -401,47 +401,20 @@ no apparently active issue runtime is left behind.
 Once state is committed, a failure in the initial tick is reported without
 deleting the resumable runtime or terminating the successfully launched panes.
 
-### Selecting and checking Cursor
+### Selecting and checking Grok Build
 
-Both `agent` and `cursor-agent` can point to the unified Grok host. If startup
-reports Grok, check the executable path, symlink target and version in the
-error. Choose an installed Cursor build in the Cursor clone and retry the
-original start command. This leaves global symlinks alone.
+Install the unified Grok Build 2.x CLI and check `grok whoami`. The resolver
+tries `grok`, `agent` and `cursor-agent` in order. It requires a unified version
+and support for `--sandbox` and `--model`. The coordinator leaves updates to
+the owner. Fresh starts check before repository work and after maintenance.
+Manual launches and missing or dead pane repairs also check compatibility.
+Live panes remain in place. Runs that exclude Grok skip its probes.
 
-```bash
-git -C "/path/to/app-cursor" config --local coord.cursorExecutable "/absolute/path/to/cursor-agent"
-```
-
-Use an absolute path to an executable file. An empty or invalid setting stops
-startup. The owner maintains the selected build, so coordination skips its
-automatic update. To restore discovery of `agent` and automatic updates, run
-
-```bash
-git -C "/path/to/app-cursor" config --local --unset coord.cursorExecutable
-```
-
-Refresh older generated `start-cursor.sh` scripts with `coord install` or
-re-onboard the workspace before retrying. A fresh start rejects the previous
-generated template even with a valid selection.
-
-Each check requires a successful `--version` whose first nonblank line is a
-date and build such as `2026.12.10-bbb5732`, and successful `--help` output
-listing both `--sandbox` and `--add-dir`. Startup allows five seconds per
-check. It checks again on the prepared branch before updating the resolved
-executable, then resolves and verifies Cursor after all updates. An update
-failure only warns if the installed CLI still passes. The generated launcher
-repeats the check before interactive use, including manual launches and repairs.
-
-An active host switch can send an interactive terminal back to Grok. The
-launcher sets `CURSOR_AGENT_HOST_HANDOFF=1` for interactive Cursor only.
-This internal setting was verified on `2026.12.10-bbb5732` up to the login
-screen. Signed-in sandbox writes remain unverified. To check them, start a
-disposable consensus issue with an external completion mailbox and a signed-in
-Cursor. Confirm Cursor stays in its pane and joins, writes its completion
-marker and submits a private ballot. Check for `--sandbox enabled` and four
-separate `--add-dir` grants covering only Cursor's issue drop, its private
-responses, the issue inputs and the issue worktrees. Manual launches get no
-issue grants.
+For an existing Cursor clone run `coord install` or repeat onboarding. Either
+spelling selects the one saved identity. Branches, commit prefixes, launchers
+and issue records retain that ID. Old executable overrides are ignored.
+See [Grok Build](setup-workspace.md#grok-build) for the scope of project trust,
+the two writable directories and diagnostics for a direct relaunch.
 
 ### Terminal sessions and recovery
 
@@ -533,18 +506,12 @@ Per-agent config controls owner UI:
   `"a "` adds no delay. When any prelude key is sent, the typed text starts with
   a space, so a key that lands in the composer reads `i Read and execute …`
   rather than running into the prompt
-- `nudgeSubmit` — tmux keys after the text (Claude default: `Escape` then
-  `Enter` to leave vim INSERT and dismiss autocomplete; Cursor without vim,
-  Antigravity and Muse default:
-  `Enter` only — Escape dismisses a non-vim Cursor composer and cancels
-  Antigravity; Muse never receives Escape, even from configured keys, because
-  it interrupts a running Muse turn; Cursor with `editor.vimMode` uses `Escape` then `Enter` so
-  INSERT does not treat Enter as a newline; Codex default: `Enter`.
-  Old Codex `["C-j", "C-m"]` and `["C-m"]` settings resolve to Enter.
-  Stale single `Enter`/`C-m` on Claude, mistaken Escape+Enter on non-vim
-  Cursor/Antigravity, and stale `C-m` on Antigravity, are upgraded)
+- `nudgeSubmit` specifies the keys after the text. Claude defaults to Escape
+  then Enter. Codex, Grok, Antigravity and Muse use Enter. For Grok both
+  spellings ignore legacy vim settings. Antigravity and Muse also avoid
+  Escape because it can interrupt a turn.
 
-Codex, Claude, Cursor and Muse receive one tmux command batch containing literal
+Codex, Claude and Muse receive one tmux command batch containing literal
 text followed by real submit-key events. Blocking `run-shell 'sleep …'` commands
 inside the batch wait 150 ms after each prelude key, 300 ms after text and 150 ms
 between submit keys. The prelude gap lets the vim mode switch (`i`, `a`) land
@@ -563,7 +530,7 @@ It also passes `-c check_for_update_on_startup=false`, so Codex does not perform
 another update inside the pane after the coordinator's fresh-start update.
 Existing clones keep their old `start-codex.sh` until `coord install` rewrites it.
 - `terminalProfile` — macOS Terminal.app settings-set name so each agent window
-  can use a different look (defaults: Claude 1 / Codex 1 / Cursor 1 / Gemini 1)
+  can use a different look (defaults: Claude 1 / Codex 1 / Basic for Grok / Gemini 1)
 
 For automatic delivery, a current vendor Stop allows the next prompt even while background work remains;
 no idle text, Working indicator or empty-composer confirmation is required.
@@ -587,17 +554,14 @@ vendor-ready prompt that does not contain the exact action UUID. Only that
 positive proof returns the action to `ordered`; elapsed time or a missing
 `complete` file alone never authorizes a duplicate.
 
-Cursor panes that report as `node` or `cursor-agent` are treated as ready when
-`harnessProcess` is `agent`. Cursor's composer placeholder text is not a
-stable idle hint. Cursor submit is Enter when vim is off (Escape dismisses
-that composer) and Escape then Enter when `editor.vimMode` is on or
-`nudgePrelude` is a non-empty override. Prelude `a` is sent only in that
-vim case, and only if the pane is not already INSERT. Set the owner editor
-preference in global `~/.cursor/cli-config.json`; project `.cursor/cli.json`
-accepts permissions, not editor settings. Typed nudge text
-includes both the opaque `actionId` and the SHA-256 digest of the exact
-`action.md`. A delayed hook for an older rewrite therefore cannot accept the
-current action accidentally.
+Grok Build needs a visible boxed composer in the unified host, including
+tmux's truncated `agent-host-2.0.` process name. The coordinator checks the
+pane before typing and again before Enter. A draft, busy turn, login, trust
+or permission screen blocks delivery, including explicit owner reminders.
+It submits an exact pending action once, checking the ID, digest and path.
+Grok uses receipts for progress. A quiet pane alone cannot trigger another
+send. See [readiness policy](readiness-policy.md#keystroke-safety).
+
 Phase changes (R1.join → R2.plan, and later RN steps) always print.
 Use `coord N -v` for tick-level nudge and roster logs.
 
@@ -835,7 +799,7 @@ a repository or changing state. Reports use “repository” in prose; old flag 
 such as `--product` and `--write-product` remain compatible.
 
 ```bash
-coord drop cursor --product /path/to/app --issue 42
+coord drop grok --product /path/to/app --issue 42
 coord pause --product /path/to/app --issue 42
 coord resume --product /path/to/app --issue 42
 coord restart-action --agent codex --product /path/to/app --issue 42
@@ -920,8 +884,10 @@ awaiting validation gets a message to preserve the submitted files and wait; an
 agent without executable work gets a neutral availability reminder. No action or
 completion file is deleted, and no task is restarted.
 
-Owner delivery bypasses automatic readiness, spacing, send budgets, reservations,
-and manual pause/holds. It exits tmux copy mode before typing. Pane capture is
+Grok owner reminders require the same foreground, empty input and safety
+checks as automatic delivery. For the other agents, owner delivery bypasses
+automatic readiness, spacing, send budgets, reservations and manual pause or
+holds. It exits tmux copy mode before typing. Pane capture is
 only a best-effort hint for vim key selection; turn chrome, a composer draft,
 foreground mismatches and dialogs do not veto the owner's request. The existing
 vendor keys and short paste/submit timing remain in use. Each result names sent,
@@ -1112,7 +1078,7 @@ clock text such as "resets 3:45pm" is never parsed.
   be unchanged across the read. It removes only that resource hold. Without a
   validated version, quota reads only enrich the hold and you release it. A binding shared by two separately managed runtime directories
   cannot be serialized and is unsupported.
-- **Cursor** errors stay unknown and `aborted` is a cancellation. **Antigravity**
+- Historical **Cursor** errors stay unknown and `aborted` is a cancellation. **Antigravity**
   keeps the vendor-independent protections only.
 
 Manual pause, other holds, the nudge budget, roster, reviews and pins are never

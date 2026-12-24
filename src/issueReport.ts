@@ -1,5 +1,5 @@
 import { NO_CHECKS } from "./projectChecks.js";
-import { currentFinalRetry, type BallotBatch, type CursorsState, type StartState } from "./state.js";
+import { isGrok, currentFinalRetry, type BallotBatch, type CursorsState, type StartState } from "./state.js";
 import { coordMergesPullRequest, describeWorkflowStep, type WorkflowStepId } from "./steps.js";
 import { containmentCoverage } from "./agentLifecycle.js";
 import { containmentPolicy } from "./shellGuard.js";
@@ -251,11 +251,13 @@ export const renderIssueReport = (
     for (const agent of start.agents) {
       const entry = lifecycle.agents[agent.id];
       if (!cursors.activeRoster.includes(agent.id)) continue;
+      const grok = isGrok(agent.id) && !cursors.completed;
+      if (grok) lines.push(`Agent ${agent.id}: Grok Build uses receipts. Lifecycle and usage telemetry unavailable.`);
       if (entry === undefined) { lines.push(`[WARN] Agent ${agent.id}: no activity report yet; inspect the terminal and hook setup.`); continue; }
       const alert = entry.degradedCause === null ? "" : `, alert=${entry.degradedCause}`;
       // Completed runs are judged by their in-run corroboration, not the clone's later policy bytes.
-      const coverage = containmentCoverage(entry, cursors.completed ? undefined : containmentPolicy(agent.root, agent.id)?.binding ?? null);
-      const probe = entry.containment?.probe;
+      const coverage = grok ? { hook: "unverified", shim: "unverified" } : containmentCoverage(entry, cursors.completed ? undefined : containmentPolicy(agent.root, agent.id)?.binding ?? null);
+      const probe = grok ? null : entry.containment?.probe;
       const delivery = { ordered: "task file published; not yet sent", injected: "task message sent",
         accepted: "agent acknowledged the task" };
       const watchdog = entry.action?.waitReportedAt != null ? "; quiet, waiting on the owner"

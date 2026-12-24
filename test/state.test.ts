@@ -97,6 +97,22 @@ describe("operational state", () => {
     }
     expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, id: "claude", model: "provider/model" }] }))
       .toThrow(/only supported on the opencode agent/);
+    const both = ["grok", "cursor"].map((id) => ({ ...agent, id, launcher: `start-${id}.sh` }));
+    expect(() => coordinatorConfigSchema.parse({ ...config, agents: both })).toThrow(/Duplicate agent seat/);
+    expect(() => startStateSchema.parse({ ...legacy, agents: both })).toThrow(/Duplicate agent seat/);
+    for (const seat of both) {
+      for (const model of [undefined, "grok-build", "team/grok:local"]) {
+        const { agents } = coordinatorConfigSchema.parse({ ...config, agents: [{ ...seat, model }] });
+        const frozen = startStateSchema.parse({ ...legacy, agents, originalRoster: [seat.id] });
+        expect(readStartState(paths)).toEqual(legacy);
+        expect(frozen.agents[0]?.model).toBe(model);
+      }
+      for (const model of ["", "-x", "--trust", "two words", "id\n", "id\0"]) {
+        const agents = [{ ...seat, model }];
+        expect(() => coordinatorConfigSchema.parse({ ...config, agents })).toThrow(/Grok model/);
+        expect(() => startStateSchema.parse({ ...legacy, agents })).toThrow(/Grok model/);
+      }
+    }
     expect(startStateSchema.parse(legacy)).toEqual(legacy);
   });
 

@@ -26,9 +26,10 @@ import {
   gitCredentialHelperCommand
 } from "./githubAuth.js";
 import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
-import { isPathInside } from "./paths.js";
+import { assertNoSymlink, isPathInside } from "./paths.js";
 import { DEFAULT_CLONE_IGNORES, writeManagedIgnoreFile, clearManagedIgnoreFile } from "./productIgnore.js";
 import {
+  isGrok,
   atomicWriteJson,
   acquireExclusiveLock,
   readConfig,
@@ -43,8 +44,9 @@ import type { WorkspaceLocation } from "./workspace.js";
 /** Pane command names that `tmux display-message` reports for each harness. */
 export const agentHarnessProcess = (agent: string): string => {
   switch (agent) {
+    case "grok":
     case "cursor":
-      return "agent";
+      return "grok";
     case "antigravity":
       return "agy";
     default:
@@ -58,18 +60,13 @@ export const agentHarnessProcess = (agent: string): string => {
  * any lifecycle-hook mapping; progress comes from its ready receipts.
  */
 export const hasTerminalDeliveryAdapter = (agent: string): boolean =>
-  ["claude", "codex", "cursor", "antigravity", "muse"].includes(agent);
+  ["claude", "codex", "grok", "cursor", "antigravity", "muse"].includes(agent);
 
 /**
  * Default per-agent owner UI for nudges and macOS Terminal windows.
  *
  * Claude needs Escape then Enter after `send-keys -l` (autocomplete / multiline).
- * Cursor without vim, Antigravity and Muse submit on Enter; Escape dismisses that
- * Cursor composer and cancels Antigravity. Cursor with `editor.vimMode` uses
- * vim `a` (when not INSERT) and Escape then Enter so INSERT does not treat
- * Enter as a newline. Muse's Escape interrupts a turn, so it is never sent. Codex uses vim insert (`i`) and `Enter`.
- * Operators override via config.json (non-vim Cursor Escape+Enter is still
- * upgraded to Enter).
+ * Grok (including upgraded Cursor seats) submits with Enter. Never send Escape.
  */
 export const agentOwnerUiDefaults = (
   agent: string
@@ -79,6 +76,8 @@ export const agentOwnerUiDefaults = (
       return { nudgePrelude: ["i"], nudgeSubmit: ["Enter"], terminalProfile: "Codex 1" };
     case "claude":
       return { nudgePrelude: [], nudgeSubmit: ["Escape", "Enter"], terminalProfile: "Claude 1" };
+    case "grok":
+      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Basic" };
     case "cursor":
       return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Cursor 1" };
     case "antigravity":
@@ -186,6 +185,7 @@ export type WorkspaceConfigInput = {
   profile: string;
   cloneRoot: string;
   workspaceDir: string;
+  grokRoot?: string;
   declared: WorkspaceDeclaration | null;
   saved?: CoordinatorConfig | null;
   proposal: ProjectPolicyProposal;
@@ -212,18 +212,19 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
   const toolchain = declared.toolchain ?? input.proposal.toolchain;
   const documentation = declared.documentation ?? input.proposal.documentation;
 
+  const savedGrok = input.saved?.agents.find((a) => isGrok(a.id));
   return coordinatorConfigSchema.parse({
     project: input.project,
     origin: input.origin,
     agents: input.agents.map((agent) => ({
       id: agent,
       // Config-relative, so a workspace directory can be moved with its clones.
-      root: relativeFrom(input.workspaceDir, agentCloneDirectory(input.cloneRoot, input.project, agent)),
-      launcher: `start-${agent}.sh`,
+      root: relativeFrom(input.workspaceDir, isGrok(agent) && input.grokRoot ? input.grokRoot : agentCloneDirectory(input.cloneRoot, input.project, agent)),
+      launcher: (isGrok(agent) && savedGrok?.launcher) || `start-${agent}.sh`,
       // Agents also receive a short action path through the driver.
-      delivery: agent === "opencode" ? "pull" : "both",
+      delivery: agent === "opencode" ? "pull" : isGrok(agent) ? savedGrok?.delivery ?? "both" : "both",
       harnessProcess: agentHarnessProcess(agent),
-      ...(agent === "opencode" ? { model: input.saved?.agents.find((saved) => saved.id === agent)?.model } : {}),
+      ...(agent === "opencode" || isGrok(agent) ? { model: input.saved?.agents.find((saved) => saved.id === agent)?.model } : {}),
       ...agentOwnerUiDefaults(agent)
     })),
     branch: declared.branch ?? "issue-{issue}/{agent}",
@@ -460,6 +461,12 @@ const syncAgentClone = (input: {
   return true;
 };
 
+export const GROK_MARKER = "# coord-grok-verified-v1";
+export const generatedGrokLauncher = (script: string): boolean =>
+  script.includes(GROK_MARKER) || script.includes("# coord-cursor-verified-v1") ||
+  (script.includes('launcher_environment "cursor" "agent"') && script.includes("coord_grant=()") &&
+    script.includes('exec "${coord_agent_cmd[@]}" --sandbox enabled'));
+
 /**
  * Write `start-<agent>.sh` through the shell template in the coordination
  * install, which `githooks/post-merge` also sources. One template, two callers:
@@ -479,6 +486,13 @@ export const writeAgentLauncher = (input: {
     throw new Error(`Launcher template ${library} is missing from the coordination install.`);
   }
   const target = join(input.clone, `start-${input.agent}.sh`);
+  if (isGrok(input.agent)) {
+    assertNoSymlink(input.clone, target);
+    if (trackedPath(input.clone, target)) throw new Error(`Refusing to replace tracked launcher ${target}.`);
+    if (existsSync(target) && !generatedGrokLauncher(readFileSync(target, "utf8"))) {
+      throw new Error(`Custom launcher ${target}. Preserve it elsewhere before running coord install.`);
+    }
+  }
   // Render through the template first and compare, so re-running the installer
   // to repair something else is not reported as a launcher change.
   // Staged outside the worktree: rendering inside it made `--dry-run` write a

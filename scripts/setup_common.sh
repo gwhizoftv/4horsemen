@@ -12,8 +12,8 @@
 # AFTER `coord install` has wired the clone.
 #
 # DO NOT run this file directly. Source it from a vendor script that first sets:
-#   AGENT_NAME    - lowercase id used in paths/branches (claude | codex | antigravity | gemini | cursor)
-#   AGENT_LABEL   - display name / commit prefix        (Claude | Codex | Antigravity | Gemini | cursor)
+#   AGENT_NAME    - lowercase id used in paths/branches (claude | codex | antigravity | gemini | grok | cursor)
+#   AGENT_LABEL   - display name / commit prefix        (Claude | Codex | Antigravity | Gemini | Grok | Cursor)
 #   AGENT_IGNORES - array of extra .git/info/exclude lines for this vendor's clone
 #
 # The command start-<agent>.sh execs is NOT set here: it lives in
@@ -115,7 +115,7 @@ common_detect_repo() {
   PARENT_DIR="$(dirname "$MASTER_ROOT")"
 
   # Refuse to run from inside an agent clone — run from the master repo.
-  if [[ "$PROJECT_NAME" =~ -(claude|codex|antigravity|gemini|cursor)[0-9]*$ ]]; then
+  if [[ "$PROJECT_NAME" =~ -(claude|codex|antigravity|gemini|cursor|grok)[0-9]*$ ]]; then
     die "You appear to be inside an agent clone ('$PROJECT_NAME'). cd to the master repo and re-run."
   fi
 

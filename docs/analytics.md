@@ -139,12 +139,15 @@ cost comes from vendor-private stores:
 | --- | --- | --- |
 | claude | `~/.claude/projects/<slug>/<sessionId>.jsonl` | **Yes** — per assistant message: `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, plus `timestamp` |
 | codex | `~/.codex/sessions/YYYY/MM/DD/*.jsonl` | **Yes** — `event_msg` / `token_count` with `total_token_usage` and `last_token_usage` (cumulative + delta), `cached_input_tokens`, `reasoning_output_tokens`, `model_context_window` |
-| cursor | journaled `agent-usage` from managed `.cursor/hooks.json` (`postToolUse`, `afterAgentResponse`, optional token fields on `stop`) | **Yes when hooks supply counters** — normalized `{input, output, cacheRead, cacheWrite, reasoning}` fields round-trip from the journal and `conversation_id` / `generation_id` correlate to lifecycle turns; no `store.db` scrape |
+| grok or upgraded cursor | terminal and receipt state only | **Unavailable** |
+| historical cursor | journaled `agent-usage` from managed `.cursor/hooks.json` (`postToolUse`, `afterAgentResponse`, optional token fields on `stop`) | **Yes when hooks supply counters** — normalized `{input, output, cacheRead, cacheWrite, reasoning}` fields round-trip from the journal and `conversation_id` / `generation_id` correlate to lifecycle turns; no `store.db` scrape |
 | antigravity | — | **No local store found** |
 
-Token analytics is currently possible for claude, codex, and cursor. Cursor
-tokens come only from supported hooks; a session whose hooks did not supply
-counters is explicitly `unavailable`, never a synthetic zero.
+Claude and Codex supply token analytics. Historical Cursor counters remain
+readable when the original hooks supplied them. Upgraded seats use Grok Build
+even if their branch ID remains `cursor`. Grok has no lifecycle, token or
+usage integration. The Bash guard provides no usage evidence. Treat missing
+counters as `unavailable` and exclude them from totals.
 
 ### 1.5 `render.log` — declared but never written
 

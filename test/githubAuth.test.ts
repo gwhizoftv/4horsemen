@@ -137,6 +137,18 @@ process.stdout.write(JSON.stringify({args: process.argv.slice(2), input: fs.read
     const answer = (operation: string, token: string | null, body = request) =>
       gitCredentialResponse({ operation, request: body, account: "acct", cwd: "/work", runner: fakeRunner({ token }).runner });
 
+    process.env.GH_TOKEN = "ambient";
+    for (const login of ["acct", "different", null]) {
+      const grokToken = "fixture-fallback-token";
+      const { runner, calls } = fakeRunner({ token: null, api: () => ({
+        exitCode: login ? 0 : 1, stdout: JSON.stringify({ login, id: 1 }), stderr: grokToken
+      }) });
+      const result = await gitCredentialResponse({ operation: "get", request, account: "acct", cwd: "/work", runner, grokToken });
+      expect(result.stdout).toBe(login === "acct" ? `username=acct\npassword=${grokToken}\n` : "quit=1\n");
+      expect(calls.at(-1)?.env?.GH_TOKEN).toBe(grokToken);
+      expect(calls.flatMap(({ argv }) => argv)).not.toContain(grokToken);
+      expect(result.stderr).not.toContain(grokToken);
+    }
     expect(await answer("get", "tok")).toEqual({ stdout: "username=acct\npassword=tok\n", stderr: "" });
     expect(await answer("get", null)).toEqual({
       stdout: "quit=1\n",

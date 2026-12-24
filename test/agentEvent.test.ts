@@ -406,6 +406,15 @@ describe("vendor lifecycle event normalization", () => {
     expect(readAgentLifecycle(paths).agents.antigravity).toMatchObject({ sessionId: "agy-1", freshSession: true });
   });
 
+  it("ignores a stale Cursor callback after the launcher upgrade", () => {
+    const { clone, paths } = runtimeFixture("cursor");
+    const before = readAgentLifecycle(paths);
+    writeFileSync(join(clone, "start-cursor.sh"), "#!/bin/bash\n# coord-grok-verified-v1\n");
+    expect(handleAgentEvent({ clone, vendor: "cursor", environmentIssue: "86", explicitEvent: "stop",
+      raw: { conversation_id: "past", status: "error" } }).observed).toBe(false);
+    expect(readAgentLifecycle(paths)).toEqual(before);
+  });
+
   it("journals Cursor tool usage and counts the tool only as watchdog activity", () => {
     const { clone, paths } = runtimeFixture("cursor");
     const result = handleAgentEvent({

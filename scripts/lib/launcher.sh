@@ -43,24 +43,7 @@ launcher_environment() {
     search="$search:$HOME/.opencode/bin"
     export OPENCODE_DISABLE_AUTOUPDATE=1
   fi
-  # Cursor maintenance can also supply the absolute path it just verified.
-  if [[ "$1" == cursor && "$2" == agent ]]; then
-    coord_cursor_selected=0
-    if bin="$(git config --local --get coord.cursorExecutable)"; then
-      if [[ "$bin" != /* || ! -f "$bin" || ! -x "$bin" ]]; then
-        echo "ERROR: coord.cursorExecutable '$bin' must be an absolute path to an executable Cursor file." >&2
-        return 1
-      fi
-      coord_cursor_selected=1
-    elif [[ $? != 1 ]]; then
-      echo "ERROR: cannot read clone-local coord.cursorExecutable." >&2
-      return 1
-    fi
-  fi
-  if [[ -z "${bin:-}" ]]; then
-    bin="$(PATH="$search" type -P "$2" || true)"
-  fi
-
+  bin="$(PATH="$search" type -P "$2" || true)"
   if [[ -f .nvmrc ]]; then
     export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
     if [[ ! -s "$NVM_DIR/nvm.sh" ]]; then
@@ -78,6 +61,18 @@ launcher_environment() {
     export MUSE_NO_AUTO_UPDATE=1
   fi
 
+  if [[ "$1" == grok || "$1" == cursor ]]; then
+    local candidate
+    # Search before and after product nvm activation, verifying the command we will exec.
+    for candidate in grok agent cursor-agent; do
+      bin="$(PATH="$search" type -P "$candidate" || type -P "$candidate" || true)"
+      [[ -n "$bin" ]] || continue
+      launcher_bind "$bin" || continue
+      if coord_grok_version="$(launcher_check_grok)"; then return 0; fi
+    done
+    echo "Install or update Grok Build 2.x (unified). Checked grok, agent and cursor-agent on PATH." >&2
+    return 1
+  fi
   # Keep installations reachable only through the product pin as a final
   # fallback, without allowing that pin to shadow the preferred vendor.
   if [[ -z "$bin" ]]; then
@@ -87,8 +82,12 @@ launcher_environment() {
     echo "ERROR: $2 was not found beside coordination's Node or on PATH (including the product pin)." >&2
     return 1
   fi
+  launcher_bind "$bin"
+}
+
+launcher_bind() {
+  local bin="$1" first_line
   case "$bin" in /*) ;; *) bin="$PWD/$bin" ;; esac
-  if [[ "$1" == cursor ]]; then coord_cursor_bin="$bin"; fi
   coord_agent_cmd=("$bin")
   if [[ -n "$coord_agent_node" && -r "$bin" ]]; then
     # Bound reads of native binaries, but do not truncate interpreter arguments.
@@ -124,52 +123,39 @@ launcher_environment() {
   fi
 }
 
-# Both agent and cursor-agent may point at the unified Grok host. Check the
-# actual command array, keeping diagnostics available even if a probe hangs.
-launcher_check_cursor() {
-  local output line flag token version_status=0
-  local build='^[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[A-Za-z0-9][A-Za-z0-9._-]*$'
-  printf 'Cursor executable: %s' "$coord_cursor_bin" >&2
-  if [[ -L "$coord_cursor_bin" ]]; then
-    printf ' -> %s' "$(readlink "$coord_cursor_bin")" >&2
-  fi
-  printf '\n' >&2
-  output="$("${coord_agent_cmd[@]}" --version </dev/null)" || version_status=$?
-  coord_cursor_version=""
-  while IFS=$' \t\r' read -r line; do
-    if [[ -n "$line" ]]; then coord_cursor_version="$line"; break; fi
-  done <<< "$output"
-  echo "Cursor version: ${coord_cursor_version:-unavailable}" >&2
-  if (( version_status != 0 )); then
-    echo "ERROR: Cursor --version exited with status $version_status." >&2
-    return 1
-  fi
-  if [[ ! "$coord_cursor_version" =~ $build ]]; then
-    echo "ERROR: expected a Cursor date and build such as 2026.12.10-bbb5732." >&2
-    return 1
-  fi
-  if ! output="$("${coord_agent_cmd[@]}" --help </dev/null)"; then
-    echo "ERROR: Cursor --help failed." >&2
-    return 1
-  fi
-  # Follow only the option list at the start of a line. A description such
-  # as "Use with --add-dir" does not declare that option. Allow aliases and
-  # multiple declarations on one line, including --sandbox[=<mode>].
-  local start=$'(^|\n)[[:blank:]]*([Oo]ptions:?[[:blank:]]+)?'
-  local value='(<[^>]+>|\[[^]]+\]|[A-Z][A-Z0-9_-]*)'
-  local option="(--[[:alnum:]-]+|-[[:alnum:]])(([[:blank:]]+|=)?$value)?"
-  for flag in --sandbox --add-dir; do
-    token="$start($option[[:blank:],]+)*$flag([[:space:],=<[]|$)"
-    if [[ ! "$output" =~ $token ]]; then
-      echo "ERROR: Cursor --help is missing the required $flag option." >&2
-      return 1
-    fi
-  done
+# Bound probes even when an owner starts a launcher outside the coordinator.
+launcher_check_grok() {
+  "${coord_agent_node:-node}" -e '
+    const [bin,...args] = process.argv.slice(1);
+    const probe = flag => {
+      const p = require("node:child_process").spawnSync(bin,[...args,flag], {
+        timeout: 2000, killSignal: "SIGKILL", encoding: "utf8", stdio: ["ignore","pipe","pipe"]
+      });
+      if (p.status !== 0) {
+        console.error(bin, flag, "failed", p.error?.code || p.status);
+        process.exit(1);
+      }
+      return p.stdout.trim();
+    };
+    const version = probe("--version");
+    if (!/^grok 2\.\d+\.\d+\b[^\r\n]*\[unified\]$/i.test(version)) {
+      console.error(bin, "incompatible version:", version.slice(0,150));
+      process.exit(1);
+    }
+    const help = probe("--help");
+    for (const flag of ["--sandbox","--model"]) {
+      if (!new RegExp("^\\s*(?:-\\w,\\s*)?"+flag+"(?=[\\s=<\\[]|$)","m").test(help)) {
+        console.error(bin, version, "missing", flag);
+        process.exit(1);
+      }
+    }
+    console.log(version);
+  ' -- "${coord_agent_cmd[@]}"
 }
 
 launcher_executable() {
   case "$1" in
-    cursor) printf 'agent\n' ;;
+    grok|cursor) printf 'grok\n' ;;
     antigravity) printf 'agy\n' ;;
     claude|codex|gemini|muse|opencode) printf '%s\n' "$1" ;;
     *) return 1 ;;
@@ -181,7 +167,7 @@ launcher_executable() {
 # Emits the shell lines that launch one agent. This is the only place a vendor's
 # flags are recorded; setup scripts and the post-merge hook both read them here.
 #
-# Claude, Codex, Cursor and Antigravity accept --add-dir for extra roots;
+# Claude, Codex and Antigravity accept --add-dir for extra roots;
 # Muse, Gemini and OpenCode do not receive these flags. The coord_grant array is
 # computed by the generated launcher at exec time
 # (see write_launcher); it is empty when there is no current issue. The
@@ -242,15 +228,34 @@ launcher_command() {
       # still installed, but native hooks and live containment are unverified.
       printf 'exec "${coord_agent_cmd[@]}" --approval-mode never --disable-sandbox --trust-workspace\n'
       ;;
-    cursor)
-      # A TTY plus an active host switch can hand even a verified Cursor
-      # build back to Grok. Suppress that handoff for interactive exec only.
-      printf 'export CURSOR_AGENT_HOST_HANDOFF=1\n'
-      # --add-dir only means something if the harness is sandboxed: an
-      # unsandboxed agent can already write anywhere, so the narrow grant would
-      # be decoration. `agent --sandbox` documents the exact choices
-      # enabled|disabled, so state it rather than relying on the vendor default.
-      printf 'if (( ${#coord_grant[@]} > 0 )); then\n  exec "${coord_agent_cmd[@]}" --sandbox enabled "${coord_grant[@]}"\nelse\n  exec "${coord_agent_cmd[@]}"\nfi\n'
+    grok|cursor)
+      cat <<'GROK'
+grok_args=()
+if (( $# != 0 )); then
+  if [[ $# != 2 || "$1" != --model || "$2" == -* || -z "$2" || "$2" =~ [[:space:][:cntrl:]] ]]; then
+    echo "Expected only --model <Grok model ID>." >&2
+    exit 1
+  fi
+  grok_args=("$@")
+fi
+if [[ -n "${COORD_ISSUE:-}" ]]; then
+  entry="$(git config --local --get coord.cliEntry)" || { echo "Run coord install to register this clone." >&2; exit 1; }
+  prepared="$("$coord_agent_node" "$entry" grok-launch --issue "$COORD_ISSUE")" || exit 1
+  profile="${prepared%%$'\n'*}"
+  model=""
+  if [[ "$prepared" == *$'\n'* ]]; then model="${prepared#*$'\n'}"; fi
+  if [[ ! "$profile" =~ ^coord-issue-[0-9]+-(cursor|grok)$ || "$profile" != "coord-issue-$COORD_ISSUE-"* ||
+        "$model" == -* || "$model" =~ [[:space:][:cntrl:]] || ( $# != 0 && "${2:-}" != "$model" ) ]]; then
+    echo "Grok launch state changed. Resume with coord $COORD_ISSUE." >&2
+    exit 1
+  fi
+  echo "Grok project trust and sandbox: $PWD ($profile). If refused, review policies, update Grok, run coord install and resume with coord $COORD_ISSUE."
+  grok_args=(--trust --sandbox "$profile")
+  if [[ -n "$model" ]]; then grok_args+=(--model "$model"); fi
+fi
+unset COORD_GROK_RUNTIME COORD_GROK_DROP COORD_GROK_RESPONSES
+exec "${coord_agent_cmd[@]}" ${grok_args[@]+"${grok_args[@]}"}
+GROK
       ;;
     *)
       return 1
@@ -498,20 +503,13 @@ write_launcher() {
   command="$(launcher_command "$agent")" || return 1
   executable="$(launcher_executable "$agent")" || return 1
   setup="launcher_environment \"$agent\" \"$executable\""
-  if [[ "$agent" == cursor ]]; then
-    # Cover early resolution failures too. Keep errexit active inside setup
-    # and remove the diagnostic before handing control to the harness.
-    setup="# coord-cursor-verified-v1
-$(declare -f launcher_check_cursor)
-trap 'echo \"Select Cursor in this clone with git config --local coord.cursorExecutable /absolute/path/to/cursor-agent and retry.\" >&2' EXIT
+  if [[ "$agent" == grok || "$agent" == cursor ]]; then
+    setup="# coord-grok-verified-v1
+$(declare -f launcher_check_grok)
 $setup
-launcher_check_cursor
-trap - EXIT"
+if [[ \"\${1:-}\" == --coord-grok-probe ]]; then exit 0; fi"
   fi
 
-  # cd by script location, not by a baked-in absolute path: a clone that moves
-  # keeps working, and the file stays free of machine-specific state.
-  #
   # The toolchain setup below is conditional on what the clone actually
   # contains. Coordination onboards products in any language; a launcher that
   # demanded .nvmrc and pnpm would fail on a Rust or Go repo for reasons that
@@ -523,6 +521,7 @@ trap - EXIT"
 set -euo pipefail
 cd "\$(dirname "\${BASH_SOURCE[0]}")"
 
+$(declare -f launcher_bind)
 $(declare -f launcher_environment)
 $setup
 
@@ -537,6 +536,7 @@ fi
 # 2) this agent's ballot response directory under the issue runtime
 # Never grant the issue root, peer directories, or the accepted-response archive.
 coord_grant=()
+if [[ "$agent" != grok && "$agent" != cursor ]]; then
 coord_completes_root="\$(git config --local --get coord.completesRoot 2>/dev/null || true)"
 coord_workspace_config="\$(git config --local --get coord.workspaceConfig 2>/dev/null || true)"
 if [[ -n "\$coord_completes_root" && "\${COORD_ISSUE:-}" =~ ^[1-9][0-9]*\$ ]]; then
@@ -587,6 +587,8 @@ if [[ -n "\$coord_workspace_config" && -f "\$coord_workspace_config" && "\${COOR
   done
 fi
 
+fi
+unset COORD_GROK_ACCOUNT
 # The workspace's selected GitHub account (#227): gh in this harness uses its
 # token, read now from gh's credential storage by account name (never the
 # active account, never an inherited token). Nothing is written to this file;
@@ -612,12 +614,17 @@ if [[ -n "\$coord_github_account" ]]; then
       echo "Run: coord auth login" >&2
       exit 1
     fi
+    if [[ "$agent" == grok || "$agent" == cursor ]]; then export COORD_GROK_ACCOUNT="\$coord_github_account"; fi
   elif [[ "\$coord_github_login" =~ \$coord_github_expired ]]; then
     echo "GitHub authentication for \$coord_github_account has expired or been revoked." >&2
     echo "Run: coord auth login" >&2
     exit 1
   else
-    echo "WARNING: could not verify GitHub account \$coord_github_account (\$(printf '%s\\n' "\$coord_github_login" | head -n 1)); continuing with its saved credential." >&2
+    if [[ "$agent" == grok || "$agent" == cursor ]]; then
+      echo "WARNING: could not verify GitHub account \$coord_github_account. Git requires credential storage until a verified restart." >&2
+    else
+      echo "WARNING: could not verify GitHub account \$coord_github_account (\$(printf '%s\\n' "\$coord_github_login" | head -n 1)); continuing with its saved credential." >&2
+    fi
   fi
   echo "GitHub account: \$coord_github_account"
 fi

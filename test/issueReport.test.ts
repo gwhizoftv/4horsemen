@@ -8,6 +8,9 @@ const pin = "f".repeat(40);
 const impl = "e".repeat(40);
 
 it("reports unknown runtime containment rather than inferring it from installation", () => {
+  const active = renderIssueReport(start("owner-only"), { ...complete(), completed: false }, initialAgentLifecycle(["cursor"]));
+  expect(active).toContain("Grok Build uses receipts. Lifecycle and usage telemetry unavailable.");
+  expect(active).toContain("containment hook=unverified shim=unverified");
   expect(renderIssueReport(start("owner-only"), complete(), initialAgentLifecycle(["cursor"])))
     .toContain("containment hook=unverified shim=unverified (session identity unavailable)");
 });

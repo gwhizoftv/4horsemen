@@ -1,10 +1,12 @@
+import { z } from "zod";
 import { activateCheckAdditions, persistCheckAdditions } from "./checkAmendments.js";
 import { chooseProjectChecks, NO_CHECKS } from "./projectChecks.js";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
-import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { prepareGrok } from "./grokSandbox.js";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAction } from "./action.js";
 import { handleAgentEvent, lifecycleVendorSchema } from "./agentEvent.js";
@@ -61,6 +63,7 @@ import {
   initializeOperationalState,
   mutateCursorsState,
   readAnalyticsRuntime,
+  agentSeat, isGrok, resolveSeat,
   readConfig,
   readCursorsState,
   readStartState,
@@ -113,6 +116,8 @@ export type CliDependencies = {
   io?: Partial<CliIo>;
   terminal?: { input: TerminalInput; output: TerminalOutput };
   processRunner?: ProcessRunner;
+  /** Test fixtures use their own simulated temporary filesystem. */
+  grokTemporaryRoots?: readonly string[];
   /** Test/embedding override for user-global vendor settings. */
   home?: string | null;
   makeRunLoop?: (paths: IssueRuntimePaths) => CliRunLoop;
@@ -161,7 +166,8 @@ const coordinatorSourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "
 const agentExecutables = new Map([
   ["codex", { executable: "codex", update: true }],
   ["claude", { executable: "claude", update: true }],
-  ["cursor", { executable: "agent", update: true }],
+  ["cursor", { executable: "grok", update: false }],
+  ["grok", { executable: "grok", update: false }],
   ["antigravity", { executable: "agy", update: true }],
   ["muse", { executable: "muse", update: false }],
   ["opencode", { executable: "opencode", update: false }]
@@ -172,30 +178,22 @@ const launcherLibrary = resolve(coordinatorSourceRoot, "scripts/lib/launcher.sh"
 const maintenanceSetup = 'set -euo pipefail\n. "$1"\nlauncher_environment "$2" "$3" "$(dirname "$1")/node-runtime.sh" >/dev/null\n' +
   'if [[ -n "$coord_agent_node" ]]; then export PATH="$(dirname "$coord_agent_node"):$PATH"; fi\n';
 
-/** Keep mandatory Cursor verification outside the best-effort updater's warning path. */
-const checkCursor = async (
-  root: string, step: "preflight" | "update-path" | "--version", runner: ProcessRunner, io: CliIo
+const checkGrok = async (
+  agent: CoordinatorConfig["agents"][number], step: "preflight" | "--version", runner: ProcessRunner, io: CliIo
 ): Promise<string> => {
-  const command = maintenanceSetup + 'launcher_check_cursor\n' + (step === "update-path"
-    ? 'if (( coord_cursor_selected )); then echo selected; else printf "%s\\n" "$coord_cursor_bin"; fi'
-    : 'printf "%s\\n" "$coord_cursor_version"');
   try {
     const result = await runner([
-      "bash", "-c", command, "coord-agent-maintenance", launcherLibrary, "cursor", agentExecutables.get("cursor")!.executable, step
-    ], root, { timeoutMs: AGENT_VERSION_TIMEOUT_MS, env: io.env });
-    const value = result.stdout.replace(/\n$/, "");
-    if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `probe exited ${result.exitCode}`);
-    if (!value.trim() || /[\r\n]/.test(value) || (step === "update-path" && value !== "selected" && !isAbsolute(value))) {
-      throw new Error(`Invalid Cursor probe result. ${result.stderr.trim()}`);
+      "bash", "-c", maintenanceSetup + 'printf "%s\\n" "$coord_grok_version"', "coord-agent-maintenance",
+      launcherLibrary, agent.id, "grok", step
+    ], agent.root, { timeoutMs: AGENT_VERSION_TIMEOUT_MS, env: io.env });
+    const value = result.stdout.trim();
+    if (result.exitCode !== 0 || !/^grok 2\.\d+\.\d+\b[^\r\n]*\[unified\]$/i.test(value)) {
+      throw new Error(result.stderr.trim() || `Invalid unified Grok version: ${value || "unavailable"}`);
     }
     return value;
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `Cursor compatibility check failed (${step}, command "agent").\n${detail}\n` +
-      (detail.includes("Cursor version:") ? "" : "Could not determine the Cursor version.\n") +
-      `Select a compatible Cursor CLI with git -C ${shellQuote(root)} config --local coord.cursorExecutable /absolute/path/to/cursor-agent and retry.`
-    );
+    throw new Error(`Grok compatibility check failed (${step}): ${error instanceof Error ? error.message : error}\n` +
+      "Install or update the unified Grok Build 2.x CLI on PATH and run coord install.");
   }
 };
 
@@ -235,18 +233,12 @@ const updateAgentVersions = async (
       io.stdout(`${agent.id}: skipping automatic update; recording the installed version.\n`);
       continue;
     }
-    // Preparing the branch may have changed the product Node pin since preflight.
-    const executable = agent.id === "cursor" ? await checkCursor(agent.root, "update-path", runner, io) : maintenance.executable;
-    if (executable === "selected") {
-      io.stdout("cursor: skipping automatic update for the owner-selected coord.cursorExecutable.\n");
-      continue;
-    }
     io.stdout(`Updating ${agent.id} (timeout ${AGENT_UPDATE_TIMEOUT_MS / 1_000}s)...\n`);
-    await run(agent, "update", executable);
+    await run(agent, "update");
   }
   for (const agent of agents) {
-    if (agent.id === "cursor") {
-      versions[agent.id] = await checkCursor(agent.root, "--version", runner, io);
+    if (isGrok(agent.id)) {
+      versions[agent.id] = await checkGrok(agent, "--version", runner, io);
     } else if (agentExecutables.has(agent.id)) {
       const result = await run(agent, "--version");
       const version = result?.stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? null;
@@ -474,7 +466,7 @@ const commandDescriptions: Record<string, string> = {
   pause: "Pause coordinator work without stopping agent terminals or releasing holds. Example: coord pause --issue 161.",
   "restart-action": "Discard the selected pending action/response and issue a new assignment; use interactive n for a nondestructive reminder instead. Example: coord restart-action --issue 161 --agent codex.",
   answer: "Answer the exact pending owner question; only its permitted choices are accepted. Example: coord answer QUESTION retry --issue 161.",
-  drop: "Remove an active agent and rederive decisions; this can invalidate pending work. Example: coord drop cursor --issue 161.",
+  drop: "Remove an active agent and rederive decisions; this can invalidate pending work. Example: coord drop grok --issue 161.",
   abandon: "End an issue without accepting further work. Example: coord abandon --issue 161.",
   attach: "Reopen missing terminal windows for a running issue without starting a runner. Example: coord attach 161.",
   detach: "Close agent terminal/tmux sessions but retain issue runtime and branches; detach manual also returns clean, pushed clones to base. Example: coord detach 161 --dry-run.",
@@ -558,7 +550,7 @@ const resolveIssueAgents = (resolution: StartResolution, list: string | undefine
   if (list === undefined) return { agents, roster: resolution.profile === "solo" ? agents.slice(0, 1) : agents };
   const seen = new Set<string>();
   const roster = list.split(",").map((entry) => {
-    const id = entry.trim();
+    const id = resolveSeat(entry.trim(), agents.map((agent) => agent.id));
     if (!id) throw new Error("--agents contains an empty agent ID.");
     if (seen.has(id)) throw new Error(`--agents lists '${id}' more than once.`);
     const agent = agents.find((candidate) => candidate.id === id);
@@ -752,7 +744,7 @@ const nextContext = (
   if (parsed.flags.has("product") || parsed.flags.has("coord-runtime")) {
     const paths = existingContext(parsed, io);
     if (flagAgent === undefined) throw new Error("--agent or COORD_AGENT is required.");
-    return { paths, agent: flagAgent };
+    return { paths, agent: resolveSeat(flagAgent, readStartStateHeader(paths).originalRoster) };
   }
 
   const cloneRoot = worktreeRoot(io.cwd);
@@ -781,11 +773,11 @@ const nextContext = (
     throw new Error(`No runtime state exists for issue ${issue} under ${workspace.workspaceRoot}. Run coord ${issue}.`);
   }
   const configuredAgent = localConfigGet(cloneRoot, "consensus.agentId");
-  const agent = flagAgent ?? configuredAgent ?? undefined;
+  const agent = flagAgent === undefined ? configuredAgent ?? undefined : resolveSeat(flagAgent, readStartStateHeader(paths).originalRoster);
   if (agent === undefined) {
     throw new Error("--agent, COORD_AGENT, or consensus.agentId in this clone is required.");
   }
-  if (configuredAgent !== null && flagAgent !== undefined && configuredAgent !== flagAgent) {
+  if (configuredAgent !== null && flagAgent !== undefined && agent !== configuredAgent) {
     throw new Error(
       `Requested agent '${flagAgent}' does not match this clone's consensus.agentId '${configuredAgent}'.`
     );
@@ -820,7 +812,7 @@ const defaultStartEffects = async (input: {
     input.githubAccount === null ? null : { account: input.githubAccount, cliEntry: coordCliEntry() });
   await mirror.initialize(input.githubAccount === null ? null : input.githubProfile);
   const tmux = new TmuxController(undefined, input.paths.tmuxNamespace, undefined, undefined, undefined, input.paths.terminalGroup);
-  await tmux.startSession(input.issue, input.agents, (agentId) => agentRuntimePaths(input.paths, agentId).terminalLogs);
+  await tmux.startSession(input.issue, input.agents, (agentId) => agentRuntimePaths(input.paths, agentId).terminalLogs, input.paths);
   const opened = await tmux.openOwnerAgentClients(input.issue, input.agents);
   reportOwnerAgentClients(opened, input.log ?? ((message) => process.stdout.write(message)));
   return { cleanup: async () => tmux.stopSession(input.issue) };
@@ -1219,19 +1211,9 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
     if (roster.length === 0) throw new Error(`Profile ${profile} requires at least one configured agent.`);
     await assertNoManualSession(resolution.runtimeRoot, manualCleanup(config, configPath));
-    let cursor: { launcher: string; root: string } | undefined;
     for (const agent of roster) {
-      const launcher = resolveAgentLauncher(agent);
-      if (agent.id === "cursor") cursor = { launcher, root: agent.root };
-    }
-    if (cursor) {
-      // Existing generated launchers survive upgrades. Leave custom scripts alone.
-      const script = readFileSync(cursor.launcher, "utf8");
-      if (!script.includes("# coord-cursor-verified-v1") && script.includes('launcher_environment "cursor" "agent"') &&
-          script.includes("coord_grant=()") && script.includes('exec "${coord_agent_cmd[@]}" --sandbox enabled "${coord_grant[@]}"')) {
-        throw new Error(`Outdated Cursor launcher ${cursor.launcher}. Run coord install or re-onboard this workspace before retrying.`);
-      }
-      await checkCursor(cursor.root, "preflight", runner, io);
+      resolveAgentLauncher(agent);
+      if (isGrok(agent.id)) await checkGrok(agent, "preflight", runner, io);
     }
     const postComplete = config.postComplete ?? [];
     const productRoot = postComplete.length ? postCompleteProductRoot(config, configPath, io.cwd) : undefined;
@@ -1419,9 +1401,9 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const existing = existingIssueRuntime(resolution, issue);
       if (existing !== null) {
         if (agentList !== undefined) {
-          const selected = issueAgents.roster;
+          const selected = issueAgents.roster.map((agent) => agentSeat(agent.id));
           const saved = readStartState(existing).originalRoster;
-          if (selected.length !== saved.length || selected.some((agent, index) => agent.id !== saved[index])) {
+          if (selected.length !== saved.length || selected.some((seat, index) => seat !== agentSeat(saved[index]!))) {
             throw new Error(`Issue ${issue} started with agents ${saved.join(", ")}. Use coord ${issue} to resume with its saved roster.`);
           }
         }
@@ -1438,7 +1420,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const resolution = resolveStart(parsed, io);
       const agents = resolvedAgents(resolution);
       if (agents.length === 0) throw new Error("Manual mode requires at least one configured agent.");
-      for (const agent of agents) resolveAgentLauncher(agent);
+      for (const agent of agents) {
+        resolveAgentLauncher(agent);
+        if (isGrok(agent.id)) await checkGrok(agent, "preflight", runner, io);
+      }
       const workspaceRoot = resolveSafeCoordRoot({
         coordRoot: resolution.runtimeRoot,
         agentRoots: agents.map((agent) => agent.root),
@@ -1465,8 +1450,25 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         // Git's credential helper protocol; invoked by Git, never by owners.
         allowedFlags(parsed, ["account"]);
         const account = githubLoginSchema.parse(requireFlag(parsed, "account"));
+        // Only the registered Grok clone and its selected login may use the
+        // launcher credential when Keychain is unavailable inside the sandbox.
+        let grokToken: string | undefined;
+        if (io.env.COORD_GROK_ACCOUNT === account && parsed.positionals[1] === "get") {
+          const root = worktreeRoot(io.cwd);
+          const id = root && localConfigGet(root, "consensus.agentId");
+          const configPath = root && localConfigGet(root, WORKSPACE_CONFIG_KEY);
+          if (root && id && isGrok(id) && configPath && localConfigGet(root, "coord.githubAccount") === account) {
+            try {
+              const config = readConfig(configPath);
+              const registered = config.agents.find((agent) => agent.id === id);
+              if (registered && config.github?.account === account &&
+                  realpathSync(resolve(dirname(configPath), registered.root)) === realpathSync(root)) grokToken = io.env.GH_TOKEN;
+            } catch { /* Incomplete binding leaves only ordinary credential storage. */ }
+          }
+        }
         const response = await gitCredentialResponse({
-          operation: parsed.positionals[1] ?? "", request: io.stdin(), account, runner, cwd: io.cwd
+          operation: parsed.positionals[1] ?? "", request: io.stdin(), account, runner, cwd: io.cwd,
+          grokToken
         });
         io.stdout(response.stdout);
         io.stderr(response.stderr);
@@ -1505,6 +1507,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         .map((agent) => agent.trim())
         .filter((agent) => agent !== "");
       if (agents.length === 0) throw new Error("--agents requires at least one agent id.");
+      if (agents.filter(isGrok).length > 1) throw new Error("--agents lists the Grok seat more than once (cursor is an alias).");
       const profile = workflowProfile(parsed.flags.get("profile") ?? "consensus");
       const productRoot = resolve(io.cwd, parsed.positionals[0] as string);
       // Explicit, then saved (install carries it forward), then asked: verified before any effect.
@@ -1568,6 +1571,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         .map((agent) => agent.trim())
         .filter((agent) => agent !== "");
       if (agents.length === 0) throw new Error("--agents requires at least one agent id.");
+      if (agents.filter(isGrok).length > 1) throw new Error("--agents lists the Grok seat more than once (cursor is an alias).");
       const profile = parsed.flags.get("profile") ?? "consensus";
       if (!(profile === "solo" || profile === "reviewed" || profile === "consensus")) {
         throw new Error("--profile must be solo, reviewed, or consensus.");
@@ -1643,8 +1647,38 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       return report.exitCode;
     }
 
+    if (command === "grok-launch") {
+      allowedFlags(parsed, ["issue"]);
+      const issue = parseIssue(requireFlag(parsed, "issue"));
+      try {
+        const clone = worktreeRoot(io.cwd);
+        if (!clone || realpathSync(clone) !== realpathSync(io.cwd)) throw new Error("Run the registered launcher from its clone.");
+        const configPath = localConfigGet(clone, WORKSPACE_CONFIG_KEY);
+        const id = localConfigGet(clone, "consensus.agentId");
+        if (!configPath || !id || !isGrok(id)) throw new Error("No Grok clone binding. Run coord install.");
+        const workspace = workspaceLocationFromConfig(configPath);
+        const config = readConfig(configPath);
+        const { COORD_GROK_RUNTIME: runtime, COORD_GROK_DROP: drop, COORD_GROK_RESPONSES: responses } = io.env;
+        const paths = runtime ? withStoredMailbox(issueRuntimePaths(runtime, issue)) :
+          existingIssueRuntime({ workspace, config, configPath, runtimeRoot: workspace.workspaceRoot, profile: config.profile }, issue);
+        if (!paths) throw new Error("No matching issue.");
+        const own = agentRuntimePaths(paths, id);
+        if ((runtime !== undefined || drop !== undefined || responses !== undefined) &&
+            (runtime !== paths.coordRoot || drop !== own.completeDir || responses !== own.responsesDir)) {
+          throw new Error("Grok launch paths disagree with the saved issue.");
+        }
+        const saved = readStartState(paths).agents.find((a) => a.id === id);
+        if (!saved) throw new Error("Grok is not on this roster.");
+        const profile = prepareGrok(paths, { ...saved, root: clone }, io.env, true, dependencies.grokTemporaryRoots);
+        io.stdout(`${profile}\n${saved.model ?? ""}\n`);
+        return 0;
+      } catch (error) {
+        throw new Error(`${error instanceof Error ? error.message : error} Check the workspace and run coord ${issue} or coord attach ${issue} from the owner checkout.`);
+      }
+    }
+
     if (command === "git-guard") {
-      const vendor = lifecycleVendorSchema.safeParse(parsed.flags.get("vendor"));
+      const vendor = lifecycleVendorSchema.or(z.literal("grok")).safeParse(parsed.flags.get("vendor"));
       let response = shellGuardResponse(vendor.success ? vendor.data : "codex");
       try {
         allowedFlags(parsed, ["vendor", "clone"]);
@@ -1656,7 +1690,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       } catch (error) {
         io.stderr(`coord git-guard: ${error instanceof Error ? error.message : String(error)}\n`);
       }
-      // Claude/Codex no-objection is empty stdout; the other vendors require
+      // Grok/Claude/Codex no-objection is empty stdout; the other vendors require
       // an explicit allow object. Deny responses are JSON for every vendor.
       if (Object.keys(response).length > 0) io.stdout(`${JSON.stringify(response)}\n`);
       return 0;
@@ -1980,7 +2014,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       allowedFlags(parsed, ["issue", "coord-runtime", "product"]);
       if (parsed.positionals.length !== 1) throw new Error("drop requires exactly one agent id.");
       const paths = existingContext(parsed, io);
-      const agent = parsed.positionals[0] as string;
+      const agent = resolveSeat(parsed.positionals[0] as string, readStartStateHeader(paths).originalRoster);
       dropOwnerAgent(paths, agent);
       await makeRunLoop(paths).runTick();
       io.stdout(`Dropped ${agent}; remaining inputs have been rederived.\n`);
@@ -1993,7 +2027,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const paths = existingContext(parsed, io);
       const paused = command === "pause";
       const requestedHold = parsed.flags.has("hold") ? requireFlag(parsed, "hold") : null;
-      const requestedAgent = parsed.flags.has("agent") ? requireFlag(parsed, "agent") : null;
+      const requestedAgent = parsed.flags.has("agent") ? resolveSeat(requireFlag(parsed, "agent"), readStartStateHeader(paths).originalRoster) : null;
       if (requestedHold !== null && requestedAgent !== null) throw new Error("--agent and --hold are mutually exclusive.");
       const resetBudget = flagIsSet(parsed, "reset-nudge-budget");
       if (resetBudget && requestedHold === null && requestedAgent === null) {
@@ -2016,7 +2050,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       allowedFlags(parsed, ["issue", "coord-runtime", "product", "agent"]);
       if (parsed.positionals.length !== 0) throw new Error("restart-action takes no positional arguments.");
       const paths = existingContext(parsed, io);
-      const requestedAgent = parsed.flags.has("agent") ? requireFlag(parsed, "agent") : null;
+      const requestedAgent = parsed.flags.has("agent") ? resolveSeat(requireFlag(parsed, "agent"), readStartStateHeader(paths).originalRoster) : null;
       const now = new Date().toISOString();
       mutateCursorsState(paths, (current) => {
         if (current.holds.length > 0) throw new Error("Release active holds explicitly before restarting work.");

@@ -8,10 +8,10 @@
 
 Four Horsemen (`4horsemen`) run by using its `coord` command, short for coordinator.
 
-![Claude Code](https://img.shields.io/badge/agent-Claude_Code-d97757) ![Codex](https://img.shields.io/badge/agent-Codex-10a37f) ![Cursor](https://img.shields.io/badge/agent-Cursor-555555) ![Antigravity](https://img.shields.io/badge/agent-Antigravity-4285f4) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![Claude Code](https://img.shields.io/badge/agent-Claude_Code-d97757) ![Codex](https://img.shields.io/badge/agent-Codex-10a37f) ![Grok Build](https://img.shields.io/badge/agent-Grok_Build-555555) ![Antigravity](https://img.shields.io/badge/agent-Antigravity-4285f4) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 Instead of trusting a single model with a change, give a team of coding agents
-the same GitHub issue. Four Horsemen runs Claude Code, Codex, Cursor, Antigravity
+the same GitHub issue. Four Horsemen runs Claude Code, Codex, Grok Build, Antigravity
 and Meta's Muse Code in separate Git clones, coordinates their plans, plan reviews, competitive implementations and peer code reviews, and verifies
 the exact commits they submit before publishing a pull request. You choose the
 agents, the project's checks, and when to intervene.
@@ -105,7 +105,12 @@ install from a private fork, see [bootstrap options](docs/setup-workspace.md#boo
 coord onboard /path/to/app
 ```
 
-The default is all five agents (Codex, Claude, Cursor, Antigravity and Muse)
+Selecting Grok Build authorizes automated launches to trust the selected clone,
+including its project hooks and MCP servers. Review the repository first.
+See [Grok setup and upgrades](docs/setup-workspace.md#grok-build) for the
+unified CLI, sandbox paths, model selection and the `cursor` alias.
+
+The default is all five agents (Codex, Claude, Grok Build, Antigravity and Muse)
 and your own clone. The first listed agent is the one `--profile solo` runs.
 Onboarding creates the agent clones, proposes checks for the product, and runs
 `coord doctor`. Install all five harnesses, or name exactly the agents you have

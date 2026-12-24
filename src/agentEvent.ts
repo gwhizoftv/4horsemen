@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { GROK_MARKER } from "./setupWorkspace.js";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import {
@@ -279,6 +280,12 @@ export const handleAgentEvent = (input: HandleAgentEventInput): HandleAgentEvent
   const agent = input.agent ?? configuredAgent;
   if (agent === null || agent === undefined || (configuredAgent !== null && agent !== configuredAgent)) {
     throw new Error("Lifecycle hook agent identity does not match the configured clone.");
+  }
+  if (input.vendor === "cursor") {
+    const launcher = resolve(clone, "start-cursor.sh");
+    if (existsSync(launcher) && readFileSync(launcher, "utf8").includes(GROK_MARKER)) {
+      return { observed: false, issue: null, agent, state: null };
+    }
   }
   const workspace = workspaceLocationFromConfig(resolved.configPath);
   const envIssue = input.environmentIssue === undefined ? NaN : Number(input.environmentIssue);

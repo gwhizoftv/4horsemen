@@ -76,7 +76,7 @@ describe("agent lifecycle hook synchronization", () => {
     expect(removeAgentLifecycleHooks(input).changed).toBe(false);
     expect(readFileSync(path)).toEqual(before);
     writeFileSync(path, "not JSON");
-    expect(syncAgentLifecycleHooks(input).changed).toBe(false);
+    expect(() => syncAgentLifecycleHooks(input)).toThrow(/tracked Grok guard/);
     writeFileSync(join(clone, ".git/index"), "broken");
     expect(() => syncAgentLifecycleHooks(input)).toThrow(/tracked paths/);
     expect(readFileSync(path, "utf8")).toBe("not JSON");
@@ -95,22 +95,17 @@ describe("agent lifecycle hook synchronization", () => {
     syncAgentLifecycleHooks({ clone, agent: "antigravity", cliEntry, options });
     expect((json(path)["coord-agent-lifecycle"] as Record<string, unknown>).enabled).toBe(false);
   });
-  it.each(["codex", "claude", "cursor", "antigravity"] as const)("installs %s guard shape and preserves co-located owner handlers", (agent) => {
+  it.each(["codex", "claude", "cursor", "grok", "antigravity"] as const)("installs %s guard shape and preserves co-located owner handlers", (agent) => {
     const { clone, cliEntry } = fixture();
     const path = agentLifecycleHookPath(clone, agent)!;
     const options = effectOptions(() => undefined, false);
     syncAgentLifecycleHooks({ clone, agent, cliEntry, options });
     const document = json(path);
     const events = (agent === "antigravity" ? document["coord-agent-lifecycle"] : document.hooks) as Record<string, unknown[]>;
-    const event = agent === "cursor" ? "beforeShellExecution" : "PreToolUse";
-    const group = events[event]![0] as { matcher?: string; hooks?: unknown[]; command?: string };
-    if (agent === "cursor") {
-      expect(group.command).toContain("git-guard"); events[event]!.push({ command: "owner" });
-    } else {
-      expect(group.matcher).toBe(agent === "antigravity" ? "run_command" : "Bash");
-      expect(JSON.stringify(group.hooks)).toContain("git-guard");
-      group.hooks!.push({ type: "command", command: "owner" });
-    }
+    const group = events.PreToolUse![0] as { matcher?: string; hooks: unknown[] };
+    expect(group.matcher).toBe(agent === "antigravity" ? "run_command" : "Bash");
+    expect(JSON.stringify(group.hooks)).toContain("git-guard");
+    group.hooks.push({ type: "command", command: "owner" });
     writeFileSync(path, JSON.stringify(document));
     const refreshed = join(dirname(cliEntry), "new.js");
     expect(syncAgentLifecycleHooks({ clone, agent, cliEntry: refreshed, options }).changed).toBe(true);
@@ -141,7 +136,7 @@ describe("agent lifecycle hook synchronization", () => {
     expect(existsSync(path) ? readFileSync(path, "utf8") : "").not.toContain(AGENT_LIFECYCLE_HOOK_MARKER);
   });
 
-  it.each(["codex", "claude", "cursor", "antigravity"] as const)("prefilters %s without starting Node and decodes escaped JSON through Node", (vendor) => {
+  it.each(["codex", "claude", "cursor", "grok", "antigravity"] as const)("prefilters %s without starting Node and decodes escaped JSON through Node", (vendor) => {
     const { root, clone, cliEntry } = fixture();
     writeFileSync(cliEntry, 'process.stdout.write("decoded\\n")');
     const bin = join(root, "bin");
@@ -156,7 +151,7 @@ describe("agent lifecycle hook synchronization", () => {
     expect(run('{"command":"g\\u0069t status"}').stdout).toBe("decoded\n");
     expect(run(JSON.stringify({ command: "g'it' status" })).stdout).toBe("decoded\n");
   });
-  for (const agent of ["codex", "claude", "cursor", "antigravity"] as const) {
+  for (const agent of ["codex", "claude", "cursor", "grok", "antigravity"] as const) {
     it(`installs and removes only the managed ${agent} definitions`, () => {
       const { clone, cliEntry } = fixture();
       const path = agentLifecycleHookPath(clone, agent)!;
@@ -208,24 +203,22 @@ describe("agent lifecycle hook synchronization", () => {
     expect(json(path)).toEqual({ editorMode: "vim" });
   });
 
-  it("installs all managed Cursor lifecycle and analytics hooks", () => {
+  it.each(["cursor", "grok"])("installs only a Grok Bash guard for %s and respects disabled hooks", (agent) => {
     const { clone, cliEntry } = fixture();
-    const effects = effectOptions(() => undefined, false);
-    syncAgentLifecycleHooks({ clone, agent: "cursor", cliEntry, options: effects });
-    const document = json(agentLifecycleHookPath(clone, "cursor")!);
-    const hooks = document.hooks as Record<string, unknown[]>;
-    expect(Object.keys(hooks).sort()).toEqual(
-      [
-        "afterAgentResponse",
-        "beforeSubmitPrompt",
-        "beforeShellExecution",
-        "postToolUse",
-        "postToolUseFailure",
-        "sessionEnd",
-        "sessionStart",
-        "stop"
-      ].sort()
-    );
+    const input = { clone, agent, cliEntry, options: effectOptions(() => undefined, false) };
+    const old = join(clone, ".cursor/hooks.json");
+    mkdirSync(dirname(old));
+    writeFileSync(old, JSON.stringify({ hooks: { stop: [{ command: AGENT_LIFECYCLE_HOOK_MARKER }, { command: "owner" }] } }));
+    const path = syncAgentLifecycleHooks(input).path!;
+    expect(path).toBe(join(clone, ".grok/hooks/coord.json"));
+    expect(Object.keys(json(path).hooks as object)).toEqual(["PreToolUse"]);
+    expect(readFileSync(path, "utf8")).not.toContain("agent-event");
+    expect(readFileSync(old, "utf8")).toContain("owner");
+    expect(readFileSync(old, "utf8").includes(AGENT_LIFECYCLE_HOOK_MARKER)).toBe(agent !== "cursor");
+    const disabled = JSON.stringify({ ...json(path), enabled: false });
+    writeFileSync(path, disabled);
+    expect(() => syncAgentLifecycleHooks(input)).toThrow(/disabled/);
+    expect(readFileSync(path, "utf8")).toBe(disabled);
   });
 
   it("reports dry-run work without creating vendor files", () => {

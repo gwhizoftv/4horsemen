@@ -16,9 +16,10 @@ const fixture = () => {
   writeGitWrapper({ installRoot: repoRoot, clone: product.productRoot, options: effectOptions(() => undefined, false) });
   return product;
 };
-const vendors = ["claude", "codex", "cursor", "antigravity"] as const;
+const vendors = ["claude", "codex", "cursor", "grok", "antigravity"] as const;
 const payload = (vendor: typeof vendors[number], command: string | string[], cwd: string) =>
   vendor === "cursor" ? { command, cwd, conversation_id: "session", cursor_version: "test" }
+    : vendor === "grok" ? { tool_name: "run_terminal_command", hook_event_name: "PreToolUse", tool_input: { command }, cwd, session_id: "session" }
     : vendor === "antigravity" ? { toolCall: { args: { CommandLine: command, Cwd: cwd } }, conversationId: "session" }
       : { tool_input: { command }, cwd, session_id: "session" };
 
@@ -68,7 +69,7 @@ describe("native shell guard shared policy", () => {
 
   it.each(vendors)("classifies literal commands through the real shim for %s", (vendor) => {
     const f = fixture(), clone = f.productRoot, other = f.workspaceRoot;
-    const env = { ...process.env, COORD_ISSUE: "42", COORD_GIT_DELEGATE: "1" };
+    const env = { ...process.env, ...(vendor === "grok" ? { PATH: "/usr/bin:/bin" } : {}), COORD_ISSUE: "42", COORD_GIT_DELEGATE: "1" };
     const check = (command: string | string[], allow: boolean, environment = env) => {
       const result = guardShellRequest({ vendor, clone, raw: payload(vendor, command, clone), env: environment });
       if (allow) expect(result, JSON.stringify(command)).toEqual(shellGuardResponse(vendor));

@@ -50,8 +50,8 @@ const fakeLoop = (paths: ReturnType<typeof issueRuntimePaths>): CliRunLoop => ({
 });
 
 const runner = async (argv: readonly string[]) => {
-  if (argv[3] === "coord-agent-maintenance" && argv[5] === "cursor") {
-    return { exitCode: 0, stdout: argv.at(-1) === "update-path" ? "/bin/agent\n" : "2026.12.10-bbb5732\n", stderr: "" };
+  if (argv[3] === "coord-agent-maintenance" && (argv[5] === "cursor" || argv[5] === "grok")) {
+    return { exitCode: 0, stdout: "grok 2.0.25 [unified]\n", stderr: "" };
   }
   if (argv[0] === "gh" && argv[1] === "api") {
     return { exitCode: 0, stdout: JSON.stringify({ default_branch: "main" }), stderr: "" };
@@ -321,7 +321,7 @@ describe("coord onboard", () => {
     expect(config.agents.find((agent) => agent.id === "codex")?.nudgeSubmit).toEqual(["Enter"]);
     expect(config.profile).toBe("consensus");
     expect(config.digestPaths).toEqual([]);
-    expect(config.agents.map((agent) => agent.id)).toEqual(["codex", "claude", "cursor", "antigravity", "muse"]);
+    expect(config.agents.map((agent) => agent.id)).toEqual(["codex", "claude", "grok", "antigravity", "muse"]);
     expect(config.agents.find((agent) => agent.id === "muse")).toMatchObject({ delivery: "both", nudgeSubmit: ["Enter"] });
     const declaration = join(fixture.workspaceRoot, "policy.json");
     const verification = {
@@ -345,12 +345,13 @@ describe("coord onboard", () => {
       expect(localConfigGet(fixture.productRoot, key)).toBeNull();
     }
     expect(git(fixture.productRoot, "status", "--porcelain")).toBe("");
-    expect(output.join("")).toContain("no findings");
+    expect(output.join("")).toContain("0 finding(s)");
     expect(output.join("")).toContain("coord manual");
 
     const manualAgents: string[][] = [];
     expect(
       await runCli(["manual"], {
+        processRunner: runner,
         io: { cwd: fixture.productRoot, stdout: () => undefined },
         sessionExists: async () => false,
         manualUi: async (input) => {
@@ -359,7 +360,7 @@ describe("coord onboard", () => {
         }
       })
     ).toBe(0);
-    expect(manualAgents).toEqual([["codex", "claude", "cursor", "antigravity", "muse"]]);
+    expect(manualAgents).toEqual([["codex", "claude", "grok", "antigravity", "muse"]]);
 
     const human = join(fixture.workspaceRoot, "human");
     execFileSync("git", ["clone", "-q", fixture.originPath, human]);
@@ -385,7 +386,15 @@ describe("coord onboard", () => {
     const fixture = product();
     const fourAgents = ["codex", "claude", "cursor", "antigravity"];
     const options = { installRoot: repoRoot, productRoot: fixture.productRoot, home: null, log: () => undefined };
-    const initial = onboard({ ...options, agents: fourAgents });
+    const cloneRoot = join(realpathSync(fixture.workspaceRoot), "custom clones");
+    const cursor = agentCloneDirectory(cloneRoot, "myserver", "cursor");
+    mkdirSync(cloneRoot);
+    git(fixture.productRoot, "clone", "-q", fixture.productRoot, cursor);
+    git(cursor, "remote", "set-url", "origin", git(fixture.productRoot, "remote", "get-url", "origin"));
+    const initial = onboard({ ...options, agents: fourAgents, cloneRoot });
+    const config = readConfig(initial.install.configPath);
+    config.agents.find((agent) => agent.id === "cursor")!.model = "grok-build";
+    writeFileSync(initial.install.configPath, JSON.stringify(config));
     expect(initial.doctor.exitCode).toBe(0);
     const deps = { processRunner: runner, makeRunLoop: fakeLoop, io: { cwd: fixture.productRoot, stdout: () => undefined } };
     expect(await runCli(["9"], deps)).toBe(0);
@@ -393,7 +402,13 @@ describe("coord onboard", () => {
     const started = issueRuntimePaths(coordRoot, 9);
     const snapshot = readFileSync(started.start, "utf8");
 
+    writeFileSync(join(cursor, "start-cursor.sh"), "#!/bin/bash\n# coord-cursor-verified-v1\n");
     const updated = onboard(options);
+    expect(localConfigGet(cursor, "consensus.agentId")).toBe("cursor");
+    expect(readFileSync(join(cursor, "start-cursor.sh"), "utf8")).toContain("# coord-grok-verified-v1");
+    expect(readConfig(updated.install.configPath).agents.find((agent) => agent.id === "cursor"))
+      .toMatchObject({ model: "grok-build", launcher: "start-cursor.sh" });
+    expect(existsSync(join(fixture.workspaceRoot, "myserver-grok"))).toBe(false);
     expect(updated.doctor.exitCode).toBe(0);
     expect(readConfig(updated.install.configPath).agents.map((agent) => agent.id)).toEqual([...fourAgents, "muse"]);
     expect(existsSync(join(agentCloneDirectory(fixture.workspaceRoot, "myserver", "muse"), "start-muse.sh"))).toBe(true);

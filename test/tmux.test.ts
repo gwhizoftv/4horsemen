@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { issueRuntimePaths } from "../src/paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,7 +17,6 @@ import {
   ownerTerminalOpenAppleScript,
   ownerTerminalWindowTitle,
   ownerTerminalTitlesToClose,
-  readCursorVimMode,
   resolveAgentLauncher,
   NUDGE_BEFORE_ANTIGRAVITY_MS,
   openDarwinTerminalWindows,
@@ -41,7 +41,7 @@ const commandsIn = (args: readonly string[]): string[][] => {
   return commands;
 };
 const noopSleep = async (): Promise<void> => undefined;
-const clipboardAgents = ["codex", "cursor", "claude", "antigravity", "muse", "gemini", "opencode"] as const;
+const clipboardAgents = ["codex", "grok", "claude", "antigravity", "muse", "gemini", "opencode"] as const;
 const ownerAgents = (...ids: string[]) => ids.map((id) =>
   ({ id, root: `/${id}`, launcher: `start-${id}.sh`, delivery: "both" as const }));
 
@@ -104,7 +104,7 @@ const COORD_IDLE_SENTINEL = "COORD-IDLE: waiting for the next coordinator action
 
 it("recognizes watchdog busy chrome without treating drafts, prose, fences or waits as work", () => {
   expect(paneHasBusyIndicator("Thinking…\n> \nAntigravity", "antigravity")).toBe(true);
-  expect(paneHasBusyIndicator("⠋ Working for 12s\n→ ", "cursor")).toBe(true);
+  expect(paneHasBusyIndicator("Generating [stop]", "cursor")).toBe(true);
   expect(paneHasBusyIndicator("• Working (12s • esc to interrupt)\n› \n? for shortcuts", "codex")).toBe(true);
   expect(paneHasBusyIndicator(musePane("◈ Thinking (3s · esc to interrupt)\n"), "muse")).toBe(true);
   for (const prose of ["- Thinking…", "> Thinking...", "`Thinking…`", "```\nThinking…\n```", "Thinking about the task"]) {
@@ -168,12 +168,15 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+const grokBox = (message = "") =>
+  `  ╭─────────────────────────╮\n  │ ❯ ${message.replaceAll("\n", "  │\n  │   ")}   │\n  ╰── grok-build · auto-review ─╯\n\n  Grok 2.0.25 [unified]\n`;
+
 const promptFor = (agentId: string): string => {
   switch (agentId) {
     case "claude":
       return "❯ \nauto mode on\n";
     case "cursor":
-      return "Auto · 1%\nRun Everything\n";
+      return grokBox();
     case "antigravity":
       return "Antigravity CLI\n> \n? for shortcuts accept-edits · Gemini\n";
     case "codex":
@@ -265,37 +268,48 @@ describe("tmux boundary", () => {
     expect(() => ownerTerminalWindowTitle("manual", "claude")).toThrow("workspace group id");
   });
 
-  it("types the nudge with send-keys -l and Enter for Cursor", async () => {
-    const calls: Array<{ args: readonly string[] }> = [];
-    const slept: number[] = [];
-    const controller = new TmuxController(runnerWithPrompt(calls), null, null, null, async (ms) => {
-      slept.push(ms);
-    });
-    expect(
-      await controller.nudge(
-        1,
-        { id: "cursor", root: "/clone", launcher: "start-cursor.sh", delivery: "both", harnessProcess: "agent" },
-        "/runtime/action.md",
-        () => undefined,
-        "11111111-1111-4111-8111-111111111111",
-        "a".repeat(64)
-      )
-    ).toMatchObject({ status: "sent" });
-    expect(calls.map((call) => call.args[0])).toEqual(["display-message", "capture-pane", "display-message", "send-keys"]);
-    expect(calls[3]?.args).toEqual([
-      "send-keys", "-l", "-t", "coord-1:cursor.0",
-      `Read and execute coordinator action 11111111-1111-4111-8111-111111111111 digest ${"a".repeat(64)} at /runtime/action.md`,
-      ";", "run-shell", "sleep 0.3",
-      ";", "send-keys", "-t", "coord-1:cursor.0", "Enter"
-    ]);
-    expect(slept).toEqual([]);
+  it.each(["grok", "cursor"])("only submits a verified empty or exact %s composer", async (id) => {
+    const agent = { id, root: "/clone", launcher: `start-${id}.sh`, delivery: "both" as const, harnessProcess: "agent" };
+    const action = "11111111-1111-4111-8111-111111111111";
+    const path = "/test/with space/agents/grok/action.md";
+    const digest = "a".repeat(64);
+    const text = `Read and execute coordinator action ${action} digest ${digest} at ${path}`;
+    const wrapped = grokBox(text.replace("digest ", "digest\n").replace("space/", "space/\n"));
+    const suggestion = grokBox("\x1b[3m\x1b[38;2;88;88;88mTry this next step\x1b[0m");
+    const target = `coord-1:${id}.0`;
+    const enter = ["send-keys", "-t", target, "Enter"];
+    const type = ["send-keys", "-l", "-t", target, text];
+    const deliver = async (first: string, second = first, third = wrapped, remind = false) => {
+      const captures = [first, second, third];
+      const keys: string[][] = [];
+      const controller = new TmuxController(async (args) => {
+        if (args[0] === "display-message") return ok("0\tagent-host-2.0.\t0\t0\n");
+        if (args[0] === "capture-pane") return ok(captures.shift() ?? "");
+        if (args[0] === "send-keys") keys.push([...args]);
+        return ok();
+      }, null, null, null, noopSleep);
+      if (remind) await controller.remind(1, agent, "owner reminder");
+      else await controller.nudge(1, agent, path, () => undefined, action, digest);
+      return keys;
+    };
+    expect(await deliver(suggestion)).toEqual([type, enter]);
+    expect(await deliver(text + "\n" + grokBox())).toEqual([type, enter]);
+    expect(await deliver(wrapped)).toEqual([enter]);
+    expect(await deliver(grokBox(), grokBox(), grokBox("owner reminder"), true))
+      .toEqual([[...type.slice(0, -1), "owner reminder"], enter]);
+    for (const veto of ["", "Sign in to Grok", "Trust this workspace?", "Allow Bash?", grokBox() + "Allow once?",
+      "Working [stop]\n" + grokBox(), grokBox("Try this next step"), grokBox(`my draft ${action}`),
+      grokBox(text + "!"), grokBox(text.replace(digest, "b".repeat(64)))]) {
+      expect(await deliver(veto)).toEqual([]);
+      expect(await deliver(veto, veto, veto, true)).toEqual([]);
+      expect(await deliver(grokBox(), veto)).toEqual([]);
+      expect(await deliver(grokBox(), grokBox(), veto)).toEqual([type]);
+    }
   });
 
-  it.each(["claude", "cursor"])("submits %s vim INSERT with gaps after text and Escape in one batch", async (id) => {
+  it.each(["claude"])("submits %s vim INSERT with gaps after text and Escape in one batch", async (id) => {
     const root = mkdtempSync(join(tmpdir(), "coord-cursor-vim-nudge-"));
     roots.push(root);
-    mkdirSync(join(root, ".cursor"));
-    writeFileSync(join(root, ".cursor/cli.json"), `${JSON.stringify({ editor: { vimMode: true } })}\n`);
     const calls: Array<{ args: readonly string[] }> = [];
     const controller = new TmuxController(
       runnerWithPrompt(calls, "0\tagent\t0\t0\n", `${id === "claude" ? "❯" : "Auto ·"}\n-- INSERT --\n`),
@@ -324,47 +338,6 @@ describe("tmux boundary", () => {
     expect(sent.some((call) => call.args.includes("a"))).toBe(false);
   });
 
-  it("gives Cursor's vim a its own gap before the text when the pane is not INSERT", async () => {
-    const root = mkdtempSync(join(tmpdir(), "coord-cursor-vim-prelude-"));
-    roots.push(root);
-    mkdirSync(join(root, ".cursor"));
-    writeFileSync(join(root, ".cursor/cli.json"), `${JSON.stringify({ editor: { vimMode: true } })}\n`);
-    const calls: Array<{ args: readonly string[] }> = [];
-    const controller = new TmuxController(runnerWithPrompt(calls, "0\tagent\t0\t0\n", "Auto ·\n"), null, null, null, noopSleep);
-    expect(
-      await controller.nudge(1, { id: "cursor", root, launcher: "start-cursor.sh", delivery: "both", harnessProcess: "agent" }, "/runtime/action.md")
-    ).toMatchObject({ status: "sent" });
-    const sent = calls.filter((call) => call.args[0] === "send-keys");
-    expect(sent).toHaveLength(1);
-    expect(commandsIn(sent[0]!.args)).toEqual([
-      ["send-keys", "-t", "coord-1:cursor.0", "a"],
-      ["run-shell", "sleep 0.15"],
-      ["send-keys", "-l", "-t", "coord-1:cursor.0", " Read and execute your current coordinator action at /runtime/action.md"],
-      ["run-shell", "sleep 0.3"],
-      ["send-keys", "-t", "coord-1:cursor.0", "Escape"],
-      ["run-shell", "sleep 0.15"],
-      ["send-keys", "-t", "coord-1:cursor.0", "Enter"]
-    ]);
-  });
-
-  it("sends vim a for Cursor only when editor.vimMode is on and the pane is not INSERT", () => {
-    const root = mkdtempSync(join(tmpdir(), "coord-cursor-vim-"));
-    roots.push(root);
-    mkdirSync(join(root, ".cursor"));
-    const agent = { id: "cursor" as const, root, launcher: "start-cursor.sh", delivery: "both" as const };
-    expect(readCursorVimMode(root)).toBe(false);
-    expect(resolveNudgeKeys(agent, "Auto ·")).toEqual({ prelude: [], submit: ["Enter"] });
-    writeFileSync(join(root, ".cursor/cli.json"), `${JSON.stringify({ editor: { vimMode: true } })}\n`);
-    expect(readCursorVimMode(root)).toBe(true);
-    expect(resolveNudgeKeys(agent, "Auto ·")).toEqual({ prelude: ["a"], submit: ["Escape", "Enter"] });
-    expect(resolveNudgeKeys(agent, "-- INSERT --")).toEqual({ prelude: [], submit: ["Escape", "Enter"] });
-    writeFileSync(join(root, ".cursor/cli.json"), `${JSON.stringify({ editor: { vimMode: false } })}\n`);
-    expect(resolveNudgeKeys(agent, "Auto ·")).toEqual({ prelude: [], submit: ["Enter"] });
-    expect(
-      resolveNudgeKeys({ ...agent, nudgePrelude: ["a"] }, "Auto ·")
-    ).toEqual({ prelude: ["a"], submit: ["Escape", "Enter"] });
-  });
-
   it("keeps Muse nudges and owner reminders free of vim preludes and Escape", () => {
     const agent = { id: "muse", root: "/m", launcher: "start-muse.sh", delivery: "both" as const };
     expect(vimInsertPrelude("> ", "muse")).toEqual([]);
@@ -384,7 +357,7 @@ describe("tmux boundary", () => {
     expect(vimInsertPrelude("❯\n-- INSERT --", "claude")).toEqual([]);
     expect(vimInsertPrelude("❯\n-- VISUAL --", "claude")).toEqual(["Escape", "a"]);
     expect(vimInsertPrelude("❯ auto mode", "claude")).toEqual(["a"]);
-    expect(vimInsertPrelude("whatever the composer says", "cursor")).toEqual(["a"]);
+    expect(vimInsertPrelude("whatever the composer says", "cursor")).toEqual([]);
     expect(vimInsertPrelude("-- INSERT --", "cursor")).toEqual([]);
     expect(vimInsertPrelude(">", "antigravity")).toEqual([]);
     expect(vimInsertPrelude("Vim: Normal", "codex")).toEqual([]);
@@ -514,7 +487,7 @@ describe("tmux boundary", () => {
       expect(command).toContain(`tmux 'new-session' '-A' '-s' '${client}' '-t' '=coord-7' ';' 'select-window' '-t' '=${client}:=${id}' ';' 'set-option' 'destroy-unattached' 'on'`);
       expect(command).toContain(`'set-option' '-t' '=${client}:' 'history-limit' '50000' ';' 'set-option' '-t' '=${client}:' 'mouse' 'on'`);
       expect(command).toContain(`'set-option' '-w' '-t' '=${client}:=${id}' '@coord-copy-to-clipboard' '1'`);
-      expect(command.includes("'pane-scrollbars' 'on'")).toBe(id === "claude" || id === "cursor");
+      expect(command.includes("'pane-scrollbars' 'on'")).toBe(id === "claude" || id === "grok");
       expect(command.includes("@coord-wheel-table")).toBe(id === "antigravity");
       for (const hook of ["session-window-changed", "after-select-window", "after-copy-mode", "after-send-keys"]) {
         expect(command).toContain(`'set-hook' '-t' '=${client}:' '${hook}[`);
@@ -833,7 +806,7 @@ describe("tmux boundary", () => {
     const root = mkdtempSync(join(tmpdir(), "coord-copy-opt-"));
     roots.push(root);
     const allAgents = clipboardAgents.map((id) => {
-      writeFileSync(join(root, `start-${id}.sh`), "#!/bin/sh\n", { mode: 0o700 });
+      writeFileSync(join(root, `start-${id}.sh`), "#!/bin/sh\n# coord-grok-verified-v1\n", { mode: 0o700 });
       return { id, root, launcher: `start-${id}.sh`, delivery: "both" as const };
     });
 
@@ -1131,13 +1104,14 @@ describe("tmux boundary", () => {
     expect(called).toBe(false);
   });
 
-  it("accepts Claude version strings and Cursor/Antigravity node as ready harnesses", () => {
+  it("accepts Claude version strings and the Grok and Antigravity processes as ready harnesses", () => {
     expect(harnessLooksReady("2.1.228", "claude")).toBe(true);
     expect(harnessLooksReady("claude", "claude")).toBe(true);
     expect(harnessLooksReady("node", "claude")).toBe(false);
-    expect(harnessLooksReady("node", "agent")).toBe(true);
-    expect(harnessLooksReady("agent", "agent")).toBe(true);
-    expect(harnessLooksReady("cursor-agent", "agent")).toBe(true);
+    expect(harnessLooksReady("node", "grok")).toBe(false);
+    expect(harnessLooksReady("agent", "grok")).toBe(false);
+    expect(harnessLooksReady("agent-host-2.0.", "grok")).toBe(true);
+    expect(harnessLooksReady("grok", "grok")).toBe(true);
     expect(harnessLooksReady("node", "agy")).toBe(true);
     expect(harnessLooksReady("antigravity", "agy")).toBe(true);
     expect(harnessLooksReady("agy", "agy")).toBe(true);
@@ -1176,30 +1150,9 @@ describe("tmux boundary", () => {
   });
 
   it("does not read prose about in-flight chrome as in-flight chrome", () => {
-    // A1: the coordinator's own agents write these words while planning.
-    expect(harnessPromptReady("I am thinking about the alternatives and their stats\n> ", "cursor")).toBe(true);
-    expect(harnessPromptReady("status/thinking/stats\nAuto · 1%", "cursor")).toBe(true);
-    // Markdown quoting is prose, and an ellipsis alone does not make it chrome.
-    expect(harnessPromptReady("- `Thinking…` is the chrome we match\nAuto · 1%", "cursor")).toBe(true);
-    expect(harnessPromptReady("> Thinking... appears while a turn runs\nAuto · 1%", "cursor")).toBe(true);
-    expect(harnessPromptReady("* Working... is vendor chrome\nAuto · 1%", "cursor")).toBe(true);
-    expect(harnessPromptReady("plans mention `Running...` a lot\nAuto · 1%", "cursor")).toBe(true);
-    // A middle dot starts an ordinary markdown bullet, not a spinner frame.
-    expect(harnessPromptReady("· Thinking… in a bulleted note\nAuto · 1%", "cursor")).toBe(true);
-    expect(harnessPromptReady("• Working... in a bulleted note\nAuto · 1%", "cursor")).toBe(true);
-    // Real chrome still blocks, anchored or with the interrupt hint.
-    expect(harnessPromptReady("Thinking…\nesc to cancel", "cursor")).toBe(false);
-    expect(harnessPromptReady("Thinking...", "cursor")).toBe(false);
-    expect(harnessPromptReady("⠋ Generating...", "cursor")).toBe(false);
-    expect(harnessPromptReady("  Working... (12s)", "cursor")).toBe(false);
-    // Elapsed-timer forms are live chrome too: reading them as ready would type
-    // into a running turn, which costs more than deferring one tick.
-    expect(harnessPromptReady("Thinking for 12s", "cursor")).toBe(false);
-    expect(harnessPromptReady("⠹ Working for 3s · esc to interrupt", "cursor")).toBe(false);
-    expect(harnessPromptReady("Working (12s)", "cursor")).toBe(false);
+    expect(harnessPromptReady("Thinking about stats\n" + grokBox(), "cursor")).toBe(true);
+    expect(harnessPromptReady("Working [stop]\n" + grokBox(), "grok")).toBe(false);
     expect(harnessPromptReady("Generating (3s)", "antigravity")).toBe(false);
-    // ...but a sentence that merely opens with the word is still prose.
-    expect(harnessPromptReady("Thinking about the timer forms for this issue\n> ", "cursor")).toBe(true);
     // A finished Muse reply that mentions the interrupt hint is prose; only the live timer is chrome.
     expect(harnessPromptReady(musePane("◆ Completed the review; use esc to interrupt a running turn\n"), "muse")).toBe(true);
     expect(harnessPromptReady(musePane("◆ Muse paints `esc to interrupt` while a turn runs\n"), "muse")).toBe(true);
@@ -1222,9 +1175,9 @@ describe("tmux boundary", () => {
     // An idle agent that quoted the dialog in prose is not on the dialog.
     expect(harnessPromptReadiness("The tmux check now matches workspace trust required screens.\n" +
       `> \n${COORD_IDLE_SENTINEL}`, "cursor").reason).not.toBe("trust-dialog");
-    expect(harnessPromptReadiness("Auto · 1%\nThinking…", "cursor")).toEqual({
+    expect(harnessPromptReadiness("Working [stop]\n" + grokBox(), "cursor")).toEqual({
       ready: false,
-      reason: "cursor-turn-chrome"
+      reason: "grok-turn-chrome"
     });
     expect(
       harnessPromptReadiness(
@@ -1275,13 +1228,8 @@ describe("tmux boundary", () => {
     expect(pendingPromptInComposer(codexPane("• done", "owner draft"), "codex", action)).toBe(false);
     // An action mentioned only above the composer was already submitted.
     expect(pendingPromptInComposer(codexPane(`› ${prompt}\n• Working on it`, ""), "codex", action)).toBe(false);
-    // Cursor wraps the prompt across lines, splitting the UUID.
-    expect(pendingPromptInComposer(`Auto · 1%\n→ Read and execute coordinator action 11111111-2222-\n  3333-4444-555555555555 at /a\nRun Everything`,
-      "cursor", action)).toBe(true);
-    expect(pendingPromptInComposer(`${prompt}\n1\n2\n3\n4\n5\n6`, "cursor", action)).toBe(false);
     // An already-submitted prompt above an empty composer is history, not a pending prompt.
     expect(pendingPromptInComposer(`❯ ${prompt}\n⎿ API Error: overloaded\n❯ \n  ? for shortcuts`, "claude", action)).toBe(false);
-    expect(pendingPromptInComposer(`→ ${prompt}\nRequest failed\n→ Plan, search, build anything\nAuto · 1%`, "cursor", action)).toBe(false);
   });
 
   // Modelled on the live Codex capture in issue 181: dim placeholder composer, two footer lines.
@@ -1428,7 +1376,7 @@ describe("tmux boundary", () => {
     expect(sleeps).toEqual([]);
   });
 
-  it.each(["claude", "cursor"])("types a %s resend when its earlier prompt is only history above an empty composer", async (id) => {
+  it.each(["claude"])("types a %s resend when its earlier prompt is only history above an empty composer", async (id) => {
     const action = "11111111-2222-3333-4444-555555555555";
     const sent: string[] = [];
     const controller = new TmuxController(async (args) => {
@@ -1443,25 +1391,7 @@ describe("tmux boundary", () => {
     expect(sent[0]).toContain(`coordinator action ${action}`);
   });
 
-  it.each([
-    { id: "cursor", pane: "Thinking…\nAuto · 1%\nRun Everything", vim: false, sent: true },
-    { id: "cursor", pane: "Thinking…\nAuto · 1%\nRun Everything", vim: true, sent: false },
-    { id: "cursor", pane: "", vim: false, sent: false }
-  ])("sends to $id mid-turn only when no Escape is typed and the pane is readable (vim=$vim, pane=$pane)", async ({ id, pane, vim, sent }) => {
-    const calls: string[][] = [];
-    const controller = new TmuxController(async (args) => {
-      calls.push([...args]);
-      if (args[0] === "display-message") return ok(`0\t${id}\t0\t0`);
-      if (args[0] === "capture-pane") return pane === "" ? { exitCode: 1, stdout: "", stderr: "no pane" } : ok(pane);
-      return ok();
-    }, null, null, null, noopSleep);
-    const outcome = await controller.nudge(1, { id, root: "/clone", launcher: id, delivery: "both", ...(vim ? { nudgePrelude: ["a"] } : {}) }, "/a");
-    expect(outcome).toMatchObject(sent ? { status: "sent" }
-      : { status: "busy", reason: pane === "" ? "pane-capture-unavailable" : "cursor-turn-chrome" });
-    expect(calls.some((args) => args.includes("send-keys"))).toBe(sent);
-  });
-
-  it.each(["claude", "cursor"])("submits a %s prompt still sitting in the pane tail without typing it again", async (id) => {
+  it.each(["claude"])("submits a %s prompt still sitting in the pane tail without typing it again", async (id) => {
     const action = "11111111-2222-3333-4444-555555555555";
     const calls: string[][] = [];
     const controller = new TmuxController(async (args) => {
@@ -1647,7 +1577,7 @@ describe("tmux boundary", () => {
         nudgeSubmit: ["C-m"]
       }).submit
     ).toEqual(["Enter"]);
-    expect(harnessPromptReady("Auto · 1%\nRun Everything", "cursor")).toBe(true);
+    expect(harnessPromptReady(grokBox(), "cursor")).toBe(true);
     expect(harnessPromptReady("Generating...\nAuto · 1%\nRun Everything", "cursor")).toBe(false);
     expect(harnessPromptReady("esc to cancel", "cursor")).toBe(false);
     expect(
@@ -1799,7 +1729,7 @@ describe("tmux boundary", () => {
     expect(calls.map((call) => call.args[0])).toEqual(["display-message", "capture-pane"]);
   });
 
-  it("nudges Cursor when tmux reports the pane command as node", async () => {
+  it("holds a saved Cursor seat when tmux reports the pane command as node", async () => {
     const calls: Array<{ args: readonly string[] }> = [];
     const controller = new TmuxController(runnerWithPrompt(calls, "0\tnode\t0\n"), null, null, null, noopSleep);
     expect(
@@ -1808,7 +1738,7 @@ describe("tmux boundary", () => {
         { id: "cursor", root: "/clone", launcher: "start-cursor.sh", delivery: "both", harnessProcess: "agent" },
         "/runtime/action.md"
       )
-    ).toMatchObject({ status: "sent" });
+    ).toMatchObject({ status: "busy" });
   });
 
   it("does not insert while the owner is in pane mode or the harness is gone", async () => {
@@ -1852,8 +1782,8 @@ describe("tmux boundary", () => {
         if (args[0] === "display-message") {
           inspects += 1;
           // Copy-mode appears between initial readiness and the batch.
-          if (inspects >= 2) return ok("0\tagent\t1\t0\n");
-          return ok("0\tagent\t0\t0\n");
+          if (inspects >= 2) return ok("0\tagent-host-2.0.\t1\t0\n");
+          return ok("0\tagent-host-2.0.\t0\t0\n");
         }
         if (args[0] === "capture-pane") return ok(promptFor("cursor"));
         return ok();
@@ -1898,23 +1828,39 @@ describe("tmux boundary", () => {
 
 const tmuxInstalled = spawnSync("tmux", ["-V"]).status === 0;
 
-it.each(["start", "manual", "dead-pane"])("passes OpenCode model arguments literally on %s", async (mode) => {
+it("rejects a stale Grok launcher before repairing any team pane", async () => {
+  const root = mkdtempSync(join(tmpdir(), "coord-grok-repair-"));
+  roots.push(root);
+  writeFileSync(join(root, "start-cursor.sh"), "#!/bin/sh\n# coord-cursor-verified-v1\n", { mode: 0o700 });
+  const actions: string[] = [];
+  const controller = new TmuxController(async (args) => {
+    actions.push(args[0]!);
+    return args[0] === "display-message" ? ok("1\tbash\t0\t0") : ok();
+  }, null, null, null, noopSleep);
+  const agents = ["claude", "cursor"].map((id) => ({ id, root, launcher: `start-${id}.sh`, delivery: "both" as const }));
+  await expect(controller.ensureSession(5, agents, () => undefined, undefined, issueRuntimePaths(root, 5)))
+    .rejects.toThrow(/Grok launcher.*coord install/);
+  expect(actions).not.toContain("respawn-pane");
+  expect(actions).not.toContain("new-window");
+});
+
+it.each(["opencode", "grok", "cursor"].flatMap((id) => ["start", "manual", "dead-pane"].map((mode) => ({ id, mode }))))("passes $id model arguments literally on $mode", async ({ id, mode }) => {
   const root = mkdtempSync(join(tmpdir(), "coord-opencode's launch-"));
   roots.push(root);
   const capture = join(root, "args");
-  writeFileSync(join(root, "start-opencode.sh"), '#!/bin/sh\nfor arg do printf \'%s\\0\' "$arg"; done > "$CAPTURE"\n', { mode: 0o700 });
+  writeFileSync(join(root, `start-${id}.sh`), '#!/bin/sh\n# coord-grok-verified-v1\nfor arg do printf \'%s\\0\' "$arg"; done > "$CAPTURE"\n', { mode: 0o700 });
   for (const model of [undefined, "openrouter/vendor/model:free'$(touch${IFS}injected)\""]) {
     let command = "";
     const controller = new TmuxController(async (args) => {
       if (args[0] === "has-session") return { exitCode: 1, stdout: "", stderr: "" };
-      if (args[0] === "list-windows") return ok(mode === "dead-pane" ? "opencode\n" : "");
+      if (args[0] === "list-windows") return ok(mode === "dead-pane" ? `${id}\n` : "");
       if (args[0] === "display-message") return ok("1\topencode\t0\t0");
       for (const part of commandsIn(args)) {
         if (part[0] === "respawn-pane" && part.at(-1) !== "sleep 60") command = part.at(-1)!;
       }
       return ok();
     }, "opencode-test", null, null, noopSleep);
-    const agent = { id: "opencode", root, launcher: "start-opencode.sh", delivery: "pull" as const, model };
+    const agent = { id, root, launcher: `start-${id}.sh`, delivery: "pull" as const, model };
     if (mode === "start") await controller.startSession(3, [agent]);
     else await controller.ensureSession(mode === "manual" ? "manual" : 3, [agent]);
     expect(command).not.toBe("");
@@ -2274,7 +2220,7 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
         ? "printf 'codex-scrollback-history\\n'; i=0; while [ $i -lt 40 ]; do echo filler-$i; i=$((i+1)); done\n"
         : id === "antigravity" ? "stty raw -echo; printf '\\033[?1049h'\n" : "";
       const command = id === "antigravity" ? "cat > wheel-input" : "sleep 60";
-      const script = `#!/bin/sh\n${prefix}printf 'AA ${id}-drag-selection ZZ\\n'\nexec ${command}\n`;
+      const script = `#!/bin/sh\n# coord-grok-verified-v1\n${prefix}printf 'AA ${id}-drag-selection ZZ\\n'\nexec ${command}\n`;
       writeFileSync(join(clone, `start-${id}.sh`), script, { mode: 0o700 });
       return { id, root: clone, launcher: `start-${id}.sh`, delivery: "both" as const };
     });
@@ -2504,7 +2450,7 @@ describe("explicit owner reminder transport", () => {
     expect(keys.find((args) => args.includes("-l"))?.at(-1)).toBe(mode === "Normal" ? " owner reminder" : "owner reminder");
   });
 
-  it.each(["claude", "codex", "cursor", "antigravity", "opencode"])("sends to %s despite automatic configuration and pane vetoes (OpenCode compatibility)", async (id) => {
+  it.each(["claude", "codex", "antigravity", "opencode"])("sends to %s despite automatic configuration and pane vetoes (OpenCode compatibility)", async (id) => {
     const calls: string[][] = [];
     const controller = new TmuxController(async (args) => {
       calls.push([...args]);
@@ -2539,7 +2485,7 @@ describe("explicit owner reminder transport", () => {
       if (args[0] === "capture-pane") throw new Error("capture unavailable");
       return ok();
     }, undefined, undefined, undefined, noopSleep);
-    expect(await controller.remind(1, { id: "cursor", root: "/clone", launcher: "agent", delivery: "both", nudgePrelude: ["a"] }, "owner reminder"))
+    expect(await controller.remind(1, { id: "gemini", root: "/clone", launcher: "agent", delivery: "both", nudgePrelude: ["a"] }, "owner reminder"))
       .toMatchObject({ status: "sent" });
     const keys = calls.filter((args) => args[0] === "send-keys").flatMap(commandsIn);
     expect(keys[0]?.at(-1)).toBe("a");
@@ -2556,7 +2502,7 @@ describe("explicit owner reminder transport", () => {
       if (args[0] === "send-keys" && failure === "send-error") return { exitCode: 1, stdout: "", stderr: "target disappeared" };
       return ok();
     }, undefined, undefined, undefined, noopSleep);
-    const result = await controller.remind(1, { id: failure === "authority-change" ? "antigravity" : "cursor", root: "/clone", launcher: "agent", delivery: "both" }, "owner reminder",
+    const result = await controller.remind(1, { id: failure === "authority-change" ? "antigravity" : "claude", root: "/clone", launcher: "agent", delivery: "both" }, "owner reminder",
       () => { if (failure === "authority-change" && began) throw new Error("task changed"); }, () => { began = true; });
     expect(result.status).toBe(["send-error", "authority-change"].includes(failure) ? "uncertain" : "failed");
     expect(result.reason).toBe(failure === "dead" ? "pane-dead" : "delivery-error");

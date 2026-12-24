@@ -81,7 +81,7 @@ import {
   readConfig,
   readCursorsState,
   readJournal,
-  readStartState,
+  isGrok, readStartState,
   releaseResourceHold,
   replaceCursor,
   setPaused,
@@ -1009,7 +1009,9 @@ const DEFERRAL_RATIONALE: Readonly<Record<string, string>> = {
   "trust-dialog": "the application is waiting for you to answer its folder-trust prompt; inspect its terminal",
   "claude-no-prompt": "no idle indication is visible in the pane",
   "claude-usage-wait": "Claude is waiting for a usage limit; coordinator input is blocked",
-  "cursor-turn-chrome": "the agent is still working; no intervention needed",
+  "grok-no-prompt": "Grok is waiting or has no visible composer. Check sign-in, trust and tool permissions",
+  "grok-composer-not-ready": "Grok has a draft or an unconfirmed message. Inspect the pane",
+  "grok-turn-chrome": "the agent is still working; no intervention needed",
   "antigravity-turn-chrome": "the agent is still working; no intervention needed",
   "antigravity-verify-overlay": "the account-verify overlay is up and discards keystrokes",
   "antigravity-no-prompt": "no idle indication is visible in the pane",
@@ -1251,7 +1253,7 @@ export class CoordinatorRunLoop {
       }
     };
     if (this.tmux !== null) {
-      await this.tmux.ensureSession(start.issue, agents, assertCurrent, (agentId) => agentRuntimePaths(this.paths, agentId).terminalLogs);
+      await this.tmux.ensureSession(start.issue, agents, assertCurrent, (agentId) => agentRuntimePaths(this.paths, agentId).terminalLogs, this.paths);
       assertCurrent();
       const opened = await this.tmux.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
       assertCurrent();
@@ -2227,7 +2229,7 @@ export class CoordinatorRunLoop {
     if (busy && Date.parse(now) - Date.parse(quietSince) < 5 * OBSERVATION_INTERVAL_MS) return cursors;
     // Frozen busy chrome eventually reports WAIT without typing into an unsafe
     // running turn. Once idle, the ordinary single-resend path remains available.
-    if (action.resentAt === null && !busy) {
+    if (action.resentAt === null && !busy && !isGrok(agent)) {
       this.verbose(`${agent}: quiet for a minute while owing action ${actionId}; resending once`);
       return this.deliver(start, cursors, agent, actionId, action.actionDigest, "resend");
     }

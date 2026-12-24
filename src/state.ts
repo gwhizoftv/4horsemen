@@ -206,6 +206,13 @@ export const installStampSchema = z
   })
   .strict();
 
+/** Aliases share one seat. Keep the installed ID in branches, journals and ballots. */
+export const isGrok = (id: string): boolean => id === "grok" || id === "cursor";
+export const agentSeat = (id: string): string => isGrok(id) ? "grok" : id;
+export const resolveSeat = (id: string, ids: readonly string[]): string =>
+  ids.find((candidate) => agentSeat(candidate) === agentSeat(id)) ?? id;
+const uniqueSeats = (ids: string[]) => new Set(ids.map(agentSeat)).size === ids.length;
+
 export const agentConfigSchema = z
   .object({
     id: agentIdSchema,
@@ -213,9 +220,7 @@ export const agentConfigSchema = z
     launcher: z.string().min(1),
     delivery: deliverySchema.default("pull"),
     harnessProcess: z.string().min(1).optional(),
-    /** OpenCode provider/model id; nonempty model segments allow nested paths and : variants. */
-    model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[^\s/\p{Cc}]+)+$/u,
-      "model must be provider/model without empty segments, whitespace or control characters").optional(),
+    model: z.string().optional(),
     /** tmux send-keys before the nudge text (e.g. vim insert `i`). */
     nudgePrelude: z.array(z.string().min(1)).optional(),
     /** tmux send-keys after the nudge text (e.g. Enter or C-j). */
@@ -245,8 +250,14 @@ export const agentConfigSchema = z
   })
   .strict()
   .superRefine((agent, ctx) => {
-    if (agent.model !== undefined && agent.id !== "opencode") {
-      ctx.addIssue({ code: "custom", path: ["model"], message: "model is only supported on the opencode agent" });
+    if (agent.model !== undefined) {
+      const message = isGrok(agent.id)
+        ? (/^(?!-)[^\s\p{Cc}]+$/u.test(agent.model) ? null : "Grok model must be one non-option argument without whitespace or controls")
+        : agent.id === "opencode"
+          ? (/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[^\s/\p{Cc}]+)+$/u.test(agent.model)
+            ? null : "model must be provider/model without empty segments, whitespace or control characters")
+          : "model is only supported on the opencode agent or Grok";
+      if (message) ctx.addIssue({ code: "custom", path: ["model"], message });
     }
     if (agent.id === "opencode" && agent.delivery !== "pull") {
       ctx.addIssue({ code: "custom", path: ["delivery"],
@@ -295,7 +306,7 @@ export const coordinatorConfigSchema = z
   .object({
     project: z.string().min(1),
     origin: z.string().min(1),
-    agents: z.array(agentConfigSchema).min(1),
+    agents: z.array(agentConfigSchema).min(1).refine((agents) => uniqueSeats(agents.map((a) => a.id)), "Duplicate agent seat (grok and cursor are aliases)"),
     branch: z.string().refine((value) => value.includes("{issue}") && value.includes("{agent}")),
     baseBranch: z.string().min(1).default("main"),
     profile: workflowProfileSchema.default("consensus"),
@@ -451,7 +462,7 @@ export const startStateSchema = z
     issueSessionId: issueSessionIdSchema,
     baselineSha: gitShaSchema,
     profile: workflowProfileSchema,
-    originalRoster: z.array(agentIdSchema).min(1),
+    originalRoster: z.array(agentIdSchema).min(1).refine(uniqueSeats, "Duplicate agent seat"),
     branchTemplate: z.string().min(1),
     baseBranch: z.string().min(1),
     maxRevisionRounds: z.literal(DEFAULT_MAX_REVISION_ROUNDS),
@@ -488,7 +499,7 @@ export const startStateSchema = z
      */
     completesRoot: z.string().min(1).optional(),
     configPath: z.string().min(1),
-    agents: z.array(agentConfigSchema).min(1),
+    agents: z.array(agentConfigSchema).min(1).refine((agents) => uniqueSeats(agents.map((a) => a.id)), "Duplicate agent seat (grok and cursor are aliases)"),
     /** Observed after fresh-start updates, before launch; absent on older runs. */
     agentVersions: z.record(agentIdSchema, z.string().trim().min(1).nullable()).optional(),
     checks: z.array(checkCommandSchema),

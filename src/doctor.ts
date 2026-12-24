@@ -1,12 +1,12 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, statSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { git, localConfigGet, worktreeRoot } from "./gitExec.js";
 import { canonicalSourceDigest, inspectCloneHooks, readHookManifest } from "./hookSync.js";
 import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, resolveHookBinding, resolvesExecutable, unresolvableCommands, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
-import { GIT_WRAPPER_RELATIVE_PATH, hasTerminalDeliveryAdapter, postCompleteCwd, postCompleteProductRoot, productName } from "./setupWorkspace.js";
-import { readConfig, type CoordinatorConfig, type StartState } from "./state.js";
+import { GROK_MARKER, GIT_WRAPPER_RELATIVE_PATH, hasTerminalDeliveryAdapter, postCompleteCwd, postCompleteProductRoot, productName } from "./setupWorkspace.js";
+import { isGrok, readConfig, type CoordinatorConfig, type StartState } from "./state.js";
 import { resolveWorkspaceLocation } from "./workspace.js";
 import { inspectAgentLifecycleHooks, trackedHookWarning } from "./agentHookSync.js";
 import { inspectClaudeStatusLine } from "./claudeStatusLine.js";
@@ -329,6 +329,9 @@ const checkClone = (input: {
         "Repair the clone's Git metadata and rerun coord doctor."));
       return findings;
     }
+    if (isGrok(input.agent.id)) {
+      input.warnings.push(`${input.agent.id}: Grok Build shell guard ${lifecycle.kind === "current" ? "installed" : lifecycle.kind}. Runtime enforcement and PATH shim unverified. Lifecycle and usage telemetry unavailable.`);
+    }
     if (lifecycle.kind === "tracked") {
       input.warnings.push(trackedHookWarning(input.agent.id, lifecycle.path));
     } else if (
@@ -341,7 +344,7 @@ const checkClone = (input: {
           "lifecycleHooks",
           clone,
           `Agent '${input.agent.id}' has nudge delivery enabled but no supported lifecycle-hook vendor mapping or terminal delivery adapter.`,
-          "Use a supported agent id (claude, codex, cursor, antigravity, or muse), or set delivery to pull so automatic nudging is not promised."
+          "Use a supported agent id (claude, codex, grok (cursor alias), antigravity, or muse), or set delivery to pull so automatic nudging is not promised."
         )
       );
     } else if (lifecycle.kind === "missing") {
@@ -385,6 +388,8 @@ const checkClone = (input: {
   const launcher = join(clone, input.agent.launcher);
   if (!existsSync(launcher)) {
     findings.push(finding("launcher", launcher, "The agent launcher is missing.", "Re-run coord install."));
+  } else if (isGrok(input.agent.id) && !readFileSync(launcher, "utf8").includes(GROK_MARKER)) {
+    findings.push(finding("launcher", launcher, "Grok Build needs an upgraded launcher.", "Re-run coord install."));
   } else if (!isExecutable(launcher)) {
     findings.push(finding("launcher", launcher, "The agent launcher is not executable.", `chmod +x ${launcher}`));
   }

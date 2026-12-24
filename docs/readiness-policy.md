@@ -19,10 +19,11 @@ owner reminder on the next poll, even during a manual pause or hold. An agent
 that owes work (an ordered action whose `complete` is missing) is resent its
 current action with the resend prefix below. An agent that owes nothing is sent
 nothing; the run loop logs that and journals `nudge-deferred` with
-`code: "no-owed-action"`. Owner sends bypass automatic prompt, composer,
-foreground, spacing, budget and reservation gates. Copy mode is cancelled before
-typing; capture is optional and used only to choose vim keys. Configured
-pull-only delivery does not prevent an explicit owner send.
+`code: "no-owed-action"`. Owner sends bypass automatic spacing, budget and reservation
+gates. Grok requires its usual foreground and composer checks and stays in
+copy mode if the owner is scrolling. Other agents exit copy mode before
+typing and use capture only to choose vim keys. Configured pull-only delivery
+does not prevent an explicit owner send.
 
 Every selection has a unique request ID and a journal outcome: `nudged` for
 successful terminal injection and `nudge-deferred` for failures, uncertainty or
@@ -88,14 +89,23 @@ transport failure after reservation keeps its durable charge and creates a
 `delivery-uncertain` hold. The 60/120/240-second repeat spacing and the
 four-send budget remain as a backstop.
 
-Codex, Claude and Cursor receive one tmux command batch: literal prompt text
+Grok Build, including a saved `cursor` seat, needs the unified foreground
+process and a complete bordered `│ ❯` input box. A live `[stop]` row,
+a dialog or an unrecognized screen blocks both automatic and owner sends.
+An italic RGB 88,88,88 suggestion is replaceable. Ordinary text is a draft.
+The coordinator checks again just before typing and sends Enter separately
+only when the entire wrapped message matches. An exact pending action needs
+only Enter. If the box changes after typing, inspect the uncertain attempt
+before releasing its hold. No Escape or vim prelude is sent.
+
+Codex and Claude receive one tmux command batch containing literal prompt text
 followed by actual submit-key events, with blocking `run-shell` sleeps of 300 ms
 after the text and 150 ms between submit keys. AGY keeps its separate
 literal-text/Enter delivery and delays.
 
 ## Acknowledgment is display-only
 
-`UserPromptSubmit` (Codex and Claude) or `beforeSubmitPrompt` (Cursor) matching
+`UserPromptSubmit` (Codex and Claude) matching
 the current action UUID and digest marks the action acknowledged for the status
 report, and resolves that attempt's `delivery-uncertain` hold. It never gates or
 triggers a send. There is no acknowledgment timer.
@@ -106,9 +116,13 @@ Once a minute, for each agent that owes work, the coordinator fingerprints:
 
 1. the Claude or Codex session transcript's modification time and size;
 2. the tool-hook sequence (`PreToolUse`/`PostToolUse` for Claude and Codex,
-   `postToolUse`/`postToolUseFailure` for Cursor, invocation hooks for AGY);
+   invocation hooks for AGY),
 3. a digest of the pane above its last composer line, so the owner's draft and
    the footer are ignored while spinners and timers count.
+
+Grok has no lifecycle acknowledgment or tool counter. Its quiet check can
+report a wait, but never resends. Check its terminal and the receipt state.
+The following resend rule applies to the other automatic participants.
 
 The agent is quiet when the fingerprint is unchanged since the previous check
 and no tool call is open (a `PreToolUse` without its end). Hook or journal
@@ -152,7 +166,9 @@ Prompt readiness (`PromptBlockedReason`):
 | `trust-dialog` | the harness is on its trust-this-folder prompt |
 | `claude-no-prompt` | no idle prompt is visible |
 | `claude-usage-wait` | Claude is waiting for a usage limit |
-| `cursor-turn-chrome` | a turn is in flight |
+| `grok-turn-chrome` | the Grok turn is still running |
+| `grok-no-prompt` | check for sign-in, trust or permission prompts |
+| `grok-composer-not-ready` | a draft or unconfirmed message occupies the input |
 | `antigravity-turn-chrome` | a turn is in flight |
 | `antigravity-verify-overlay` | the account-verify overlay is up and discards keys |
 | `antigravity-no-prompt` | splash or no prompt yet |

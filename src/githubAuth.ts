@@ -255,6 +255,7 @@ export const verifyGitHubAccess = async (input: {
 export const gitCredentialResponse = async (input: {
   operation: string;
   request: string;
+  grokToken?: string | undefined;
   account: string;
   runner: ProcessRunner;
   cwd: string;
@@ -270,6 +271,19 @@ export const gitCredentialResponse = async (input: {
     const token = await resolveGitHubToken(input.account, input.runner, input.cwd);
     return { stdout: `username=${input.account}\npassword=${token}\n`, stderr: "" };
   } catch (error) {
+    // Grok's sandbox cannot read Keychain. Verify the exact token again at use.
+    const token = input.grokToken;
+    if (token && !/[\s\p{Cc}]/u.test(token)) {
+      try {
+        const result = await input.runner(["gh", ...profileArgs, "--hostname", GITHUB_HOST], input.cwd, {
+          env: selectedGhEnv(token), timeoutMs: TOKEN_LOOKUP_TIMEOUT_MS
+        });
+        authenticatedProfile(input.account, result);
+        return { stdout: `username=${input.account}\npassword=${token}\n`, stderr: "" };
+      } catch {
+        return { stdout: "quit=1\n", stderr: `${authUnavailableMessage(input.account)}\n` };
+      }
+    }
     return { stdout: "quit=1\n", stderr: `${error instanceof Error ? error.message : String(error)}\n` };
   }
 };

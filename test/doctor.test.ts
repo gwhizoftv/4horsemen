@@ -59,6 +59,15 @@ const editConfig = (configPath: string, mutate: (config: Record<string, unknown>
 };
 
 describe("coord doctor", () => {
+  it("distinguishes Grok guard installation from live coverage and flags stale launchers", () => {
+    const { fixture, clone } = installed(undefined, "plain", ["cursor"]);
+    const current = renderDoctorReport(report(fixture));
+    expect(current).toContain("Grok Build shell guard installed");
+    expect(current).toContain("Lifecycle and usage telemetry unavailable");
+    writeFileSync(join(clone, "start-grok.sh"), "#!/bin/bash\n# coord-cursor-verified-v1\n");
+    expect(renderDoctorReport(report(fixture))).toContain("Grok Build needs an upgraded launcher");
+  });
+
   it.each(["local", "coordinator"] as const)("inspects the active %s policy after saved settings change", (mode) => {
     const { fixture, clone, configPath } = installed();
     const config = readConfig(configPath);

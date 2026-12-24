@@ -44,21 +44,19 @@ export const syncAgentTrust = (input: {
   agent: string;
   productRoot: string;
   clone: string;
-  /** Stable external roots whose future issue subdirectories Cursor will open. */
-  additionalRoots?: readonly string[];
   /** An explicit home isolates tests/embedders from the owner's environment. */
   home?: string | null;
   env?: NodeJS.ProcessEnv;
   options: EffectOptions;
 }): void => {
-  if (input.home === null || !["claude", "codex", "cursor", "antigravity"].includes(input.agent)) return;
+  if (input.home === null || !["claude", "codex", "antigravity"].includes(input.agent)) return;
   const home = resolve(input.home ?? homedir());
   const env = input.env ?? (input.home === undefined ? process.env : {});
   const canonical = (path: string) => existsSync(path) ? realpathSync(path) : resolve(path);
   const parent = dirname(canonical(input.productRoot));
   const clone = canonical(input.clone);
   // Keep setup trust within project folders. Broad parents would also trust
-  // unrelated repositories, and Cursor refuses to inherit trust from them.
+  // unrelated repositories.
   const inherits = (root: string) => root.split(sep).filter(Boolean).length >= 3 &&
     !isPathInside(root, home) && !isPathInside(root, canonical(home));
   const shared = inherits(parent) ? [parent] : [];
@@ -96,23 +94,6 @@ export const syncAgentTrust = (input: {
         projects[root] = { ...entry as Record<string, unknown> | undefined, hasTrustDialogAccepted: true };
       }
       writeJson(path, before, { ...before, projects });
-      break;
-    }
-    case "cursor": {
-      // tmux's cwd is physical, while --add-dir may retain a /var or symlink
-      // spelling. Both stable spellings must inherit trust for future issues.
-      const roots = [...new Set([...shared, clone, ...input.additionalRoots ?? []]
-        .flatMap((root) => [resolve(root), canonical(root)]))];
-      // Keep exact clone/root markers where Cursor refuses inherited trust.
-      for (const root of roots.filter((root) => !roots.some((other) => other !== root && inherits(other) && isPathInside(other, root)))) {
-        // Cursor 2026.10 uses DATA_DIR (not CONFIG_DIR) and this path encoding
-        // for the same persistent marker written by its workspace-trust dialog.
-        const key = root.replace(/[^a-zA-Z0-9]/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "");
-        const path = join(env.CURSOR_DATA_DIR || join(home, ".cursor"), "projects", key, ".workspace-trusted");
-        if (!existsSync(path)) change(path, () => atomicWriteJson(dirname(path), path, {
-          workspacePath: root, trustedAt: new Date().toISOString()
-        }));
-      }
       break;
     }
     case "antigravity": {

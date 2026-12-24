@@ -23,10 +23,11 @@
       "terminalProfile": "Pro"
     },
     {
-      "id": "cursor",
-      "root": "../4horsemen-cursor",
-      "launcher": "start-cursor.sh",
-      "delivery": "pull",
+      "id": "grok",
+      "root": "../4horsemen-grok",
+      "launcher": "start-grok.sh",
+      "delivery": "both",
+      "harnessProcess": "grok",
       "nudgePrelude": [],
       "nudgeSubmit": ["Enter"],
       "terminalProfile": "Ocean"

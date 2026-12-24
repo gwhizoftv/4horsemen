@@ -287,7 +287,7 @@ The four agent clones also sit beside that checkout:
 /path/to/app/
 /path/to/app-claude/
 /path/to/app-codex/
-/path/to/app-cursor/
+/path/to/app-grok/
 /path/to/app-antigravity/
 /path/to/coord-runtime/config.json
 /path/to/completes/coord-runtime/
@@ -348,12 +348,10 @@ checks that each executable can be found there. The default timeout is ten
 minutes per hook. Keep private evaluators outside product and agent checkouts.
 See [post-completion hooks](coord-driver.md#post-completion-hooks) for runtime details.
 
-Install/onboard persist folder trust for each selected agent in its user
+Install and onboard persist folder trust for Codex, Claude and Antigravity in user
 configuration. They trust the product repository's parent when it has at least
 three path components and is neither home nor an ancestor of home. Otherwise,
-they trust their own clone. Cursor inherits trust for future issue subfolders;
-configured clone/runtime/mailbox roots outside that parent receive their own stable trust
-entries. Codex and Claude also receive explicit own-clone entries for their
+they trust their own clone. Codex and Claude also receive explicit own-clone entries for their
 repository-specific configuration. The standalone `setup_<agent>.sh` scripts
 reuse the same trust writer. Reinstall preserves unrelated settings and does not
 rewrite unchanged trust entries; `install --dry-run` makes no trust changes.
@@ -522,11 +520,7 @@ has that value; existing owner settings and later edits are preserved. Codex
 launchers pass `-c tui.vim_mode_default=false` for that process. Reinstall to
 refresh launchers and settings, then restart the agent panes to apply them.
 
-Cursor's editor mode remains an owner setting: set `editor.vimMode` to `false`
-in the global `~/.cursor/cli-config.json` (or the `cli-config.json` under your
-`CURSOR_CONFIG_DIR`). Do not put `editor` in project `.cursor/cli.json`; that
-file accepts permissions only. Coordination does not copy Cursor credentials or
-rewrite home editor settings. Antigravity has no vim mode.
+Grok Build ignores old Cursor vim keys. Antigravity has no vim mode.
 
 Login or account prompts can still require owner input. Use the agent terminal
 to answer them. If a terminal has exited or disappeared, `coord attach N`
@@ -551,7 +545,7 @@ vendoring, tracked product changes, origin/base overrides, or dry runs.
 coord install \
   --product /path/to/app \
   --coord-runtime /path/to/coord-runtime \
-  --agents codex,claude,cursor,antigravity,muse \
+  --agents codex,claude,grok,antigravity,muse \
   --profile consensus
   # --write-product            # opt-in tracked product changes (additive only)
   # --vendor                   # copy hook bodies into agent clones instead of exec'ing them
@@ -649,10 +643,104 @@ installation is left in place and reported rather than deleted.
 
 The same conservative rule applies to CLI lifecycle hooks. Uninstall removes
 only entries carrying coordination's lifecycle marker. Other Codex, Claude,
-Cursor, and Antigravity hooks remain in their original arrays/objects. If the
+Grok, legacy Cursor and Antigravity hooks remain in their original arrays/objects. If the
 owner replaces the managed Antigravity status-line command after installation,
 uninstall leaves that new command and its recovery metadata in place rather
 than guessing what to restore.
+
+### Grok Build
+
+Use [unified Grok Build 2.x](https://docs.grok.com/build/whats-new). Check
+`grok --version` and `grok whoami` on the Mac. Sign in through Grok before
+starting. Select only repositories whose project hooks and MCP servers you
+trust. Selecting Grok directly, by alias or through the default roster
+authorizes `--trust` on the registered clone for automated launches. Grok
+saves that trust before the sandbox starts. Manual launch leaves trust and
+permissions to the owner.
+
+```sh
+coord onboard /path/to/app --agents codex,claude,grok --profile consensus
+cd /path/to/app
+coord doctor --product /path/to/app
+coord manual --product /path/to/app
+coord detach manual
+coord 42
+```
+
+New installations use `app-grok`, `start-grok.sh`, `issue-42/grok` and
+the `Grok: ` commit prefix. Repeat onboarding or run `coord install` with
+your existing workspace options to upgrade. An existing Cursor seat keeps
+its clone location, `cursor` ID, `start-cursor.sh`, branch ownership,
+`Cursor: ` prefix and history. Either name selects it. Listing both is an
+error. The resolver prefers `grok` and verifies `agent` or `cursor-agent`
+as fallbacks. A dated CLI fails preflight. Old executable settings are
+ignored. You can omit Grok with an explicit roster.
+
+Set `"model": "grok-build"` in the agent entry of the workspace config to
+pass one literal `--model` argument. Use a single model ID without spaces,
+control characters or a leading dash. Omit the field for Grok's default.
+Reinstall preserves the choice. Each issue saves its own model, including
+omission, for restart and pane repair.
+
+#### Sandbox and recovery
+
+Keep both the runtime and completion tree outside all agent clones, Grok's
+home and temporary directories, including their real paths. The launcher
+checks the saved workspace, active seat, policy and guard before preparing
+an untracked `.grok/sandbox.toml` in the clone. Its named profile extends
+`workspace` and adds exactly two `read_write` locations, the participant's
+issue drop for `complete` and `ready` and its private `responses` directory.
+The action, protocol, inputs and worktrees need only reads. No `--add-dir`
+is passed. Peer paths and accepted evidence receive no write grants.
+
+Review [sandbox policy](https://docs.grok.com/build/features/sandbox) and
+[permissions](https://docs.grok.com/build/features/permissions) if launch
+stops. Owner settings, managed restrictions and Ask prompts stay in force.
+Resolve conflicts with existing project profiles or hooks manually. Install
+and uninstall preserve owner edits. After repairing a launcher or CLI, run
+`coord install` with your workspace options, then `coord 42` or `coord attach 42`
+from the owner checkout. A direct `COORD_ISSUE=42 ./start-grok.sh` requires
+an unambiguous active issue. Never launch a second pane for a live agent.
+
+The project Bash guard lives in `.grok/hooks/coord.json`. System Git may
+precede the shim. Doctor checks installation only. Measure the native refusal
+and PATH resolution separately. Lifecycle callbacks and token telemetry are
+unavailable. Inspect the terminal for login, trust or permission prompts.
+If Git cannot access the Keychain, use `coord auth login` and select the
+account with `--github-account <login>`. The credential helper rechecks the
+selected login before using a launcher token when storage is unavailable.
+
+#### macOS acceptance record
+
+On 2026-12-23, `grok --version` identified unified 2.0.25. In an isolated
+home with a loopback model stub, tmux reported `agent-host-2.0.`. The
+coordinator delivered a wrapped test action over a suggested reply. The
+received text contained the action and no suggestion prefix. In a second disposable repository outside
+the temporary roots, `grok --trust --sandbox coord-issue-17-grok --model grok-build`
+used a project profile with two writable directories. A test Bash
+`PreToolUse` hook read a bound fixture and wrote its own `complete`, `ready`
+and private response. Attempts to write a peer drop and the runtime root
+returned `Operation not permitted`. The peer marker was unchanged. The
+interactive shell request itself stopped for approval when the local stub
+could not complete Auto review. Headless `-p` reported that it could not
+ask for approval. No permission was granted. These observations cover
+the sandboxed hook and terminal only.
+
+**Signed-in acceptance is open.** `grok whoami` reported signed out on this
+Mac. No authenticated disposable consensus issue was run. With an authorized
+disposable GitHub repository and signed-in account, run the sequence above
+using its issue number. Record versions and redacted results for these steps.
+
+1. Verify automatic join, action, protocol and bound reads, native Git refusal,
+   shim resolution, a real commit and remote push with hooks enabled.
+2. Observe both receipt writes, next automatic delivery and an accepted
+   private ballot. Attempt a sandbox write to a disposable peer drop that
+   the owner can write. Verify denial and unchanged peer, sibling responses
+   and accepted evidence externally.
+3. Restart with `coord 42` and repair a dead pane with `coord attach 42`.
+   Check the frozen model, journal action IDs, receipts, accepted responses
+   and branch tips for duplicate submission. Record any permission stops.
+   Keep account data, tokens, raw transcripts and ballots private.
 
 ### The completion mailbox
 
@@ -688,13 +776,11 @@ each coordinator reads the other product's SHA as its own agent's intent. A
 claim whose workspace config no longer exists is stale and is taken over
 silently, so uninstalling a product releases its mailbox.
 
-Install records the resolved root in each clone as `coord.completesRoot`. The
-generated `start-<agent>.sh` combines it with `coord.workspaceConfig` and
-`COORD_ISSUE` at launch and passes up to two directories to the harness
-(`--add-dir`): the mailbox drop and the agent's response directory. Nothing
-issue-specific is written into the launcher, which is why `githooks/post-merge`
-can still regenerate it. A harness started outside an automated issue gets no
-grant and says so on stdout.
+Install records the resolved root in each clone as `coord.completesRoot`.
+Claude, Codex and Antigravity launchers use `--add-dir` for the drop, private
+responses and materialized inputs and worktrees. Grok uses the issue's saved
+paths and a project sandbox profile. No issue paths are baked into launcher
+scripts. Manual sessions receive no external grants.
 
 Five scoping rules matter:
 
@@ -772,7 +858,7 @@ local vendor configuration:
 ```text
 <codex-clone>/.codex/hooks.json
 <claude-clone>/.claude/settings.local.json
-<cursor-clone>/.cursor/hooks.json
+<grok-clone>/.grok/hooks/coord.json  (Bash guard only)
 <antigravity-clone>/.agents/hooks.json
 ```
 
