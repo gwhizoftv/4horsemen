@@ -1,0 +1,19 @@
+{
+  "actionId": "5ba0e641-acde-44bf-9fbd-21af5330d339",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "ad94e0ddd85730f07ec243a9bfb31cd568b6f4843c7c4516c068f2a3cf8abc82",
+  "issue": 298,
+  "issueSessionId": "issue-298:e0aa0988f34fb8f2273cefa594027a30f93d968a",
+  "protocolVersion": 2,
+  "rationale": "The revision incorporates all twelve ballot changes in its design and tests, justifies its one partial rejection (the tmux path handoff) with reproduced evidence, extracts to exactly the eight intended files, and records signed-in sandbox writes as unverified.",
+  "requiredChanges": [],
+  "responseSha256": "5b7690bea451b45b0088a1c436ec248a5c9ce918cdf57ec13bc67c3754a468f5",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "14fea71ad3eb051e5686b1d202d61b3323ef9589",
+    "path": ".plans/issue-298/plan.md"
+  },
+  "round": 1
+}
