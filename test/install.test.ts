@@ -8,6 +8,11 @@ import { syncAgentTrust } from "../src/agentTrust.js";
 import { assertInstallDeletionAllowed, install, uninstall } from "../src/install.js";
 import { readConfig } from "../src/state.js";
 import { cloneGitHubWiringProblem } from "../src/setupWorkspace.js";
+import {
+  createDarwinTerminalProfileHost,
+  terminalProfileWindowChoiceScript,
+  type TerminalProfileHost
+} from "../src/terminalProfiles.js";
 import { nestedConfigPath } from "../src/workspace.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
 import {
@@ -285,7 +290,7 @@ describe("coord install — two-mode footprint", () => {
     expect(profiles).toEqual({
       claude: "Claude 1",
       codex: "Codex 1",
-      grok: "Basic",
+      grok: "Grok 1",
       antigravity: "Gemini 1"
     });
   });
@@ -1549,7 +1554,7 @@ describe("generated agent launchers", () => {
     const clone = result.clones[0] as string;
     const config = readConfig(result.configPath);
     expect(config.agents).toEqual([expect.objectContaining({
-      id: "opencode", delivery: "pull", harnessProcess: "opencode", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Basic"
+      id: "opencode", delivery: "pull", harnessProcess: "opencode", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "OpenCode 1"
     })]);
     const model = "openrouter/vendor/model:free";
     config.agents[0]!.model = model;
@@ -1679,7 +1684,7 @@ describe("generated agent launchers", () => {
       expect(readFileSync(`${capture}.env`, "utf8")).toBe(`1\n${clone}/.coord/bin/git\n${issue}\n`);
     }
     expect(readConfig(result.configPath).agents).toMatchObject([{
-      id: "muse", delivery: "both", harnessProcess: "muse", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Basic"
+      id: "muse", delivery: "both", harnessProcess: "muse", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Muse 1"
     }]);
     expect(DEFAULT_CLONE_IGNORES).toContain(".muse/");
     for (const path of [".gitignore", "templates/product/gitignore.coordination.block"]) {
@@ -1724,3 +1729,220 @@ it("preserves chosen timing on reinstall and refuses malformed saved settings", 
   writeFileSync(first.configPath, "{");
   expect(() => installOnce(fixture, { declarePath: undefined })).toThrow();
 });
+
+const fakeProfileHost = (initial: readonly string[] = []): TerminalProfileHost & {
+  imported: string[];
+  files: string[];
+  readable: boolean;
+  skipReason: string | null;
+} => {
+  const names = new Set(initial);
+  return {
+    imported: [],
+    files: [],
+    readable: true,
+    skipReason: null,
+    installed() {
+      return this.readable ? names : null;
+    },
+    importProfile(name, file) {
+      this.imported.push(name);
+      this.files.push(readFileSync(file, "utf8"));
+      if (this.skipReason !== null) return { status: "skipped", reason: this.skipReason };
+      names.add(name);
+      return { status: "installed" };
+    }
+  };
+};
+
+const decodePlistData = (xml: string, key: string): string => {
+  const matched = new RegExp(`<key>${key}</key>\\s*<data>([\\s\\S]*?)</data>`).exec(xml);
+  if (matched?.[1] === undefined) throw new Error(`missing ${key}`);
+  return Buffer.from(matched[1].replace(/\s+/g, ""), "base64").toString("utf8");
+};
+
+const srgb = (archive: string): [number, number, number] => {
+  const matched = /<string>([0-9.]+) ([0-9.]+) ([0-9.]+) 1<\/string>/.exec(archive);
+  if (matched === null) throw new Error("missing RGB components");
+  return [Number(matched[1]), Number(matched[2]), Number(matched[3])];
+};
+
+const channel = (value: number): number =>
+  value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+
+const contrastWhite = (rgb: readonly [number, number, number]): number => {
+  const luminance = 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2]);
+  return 1.05 / (luminance + 0.05);
+};
+
+describe("coord install — Terminal profiles", () => {
+  it("imports only missing configured profiles and is a no-op on repeat", () => {
+    const fixture = product();
+    const host = fakeProfileHost(["Claude 1"]);
+    const first = installOnce(fixture, {
+      agents: ["claude", "codex", "muse"],
+      terminalProfileHost: host
+    });
+    expect(host.imported).toEqual(["Codex 1", "Muse 1"]);
+    expect(first.changes.some((change) => change.includes("Codex 1"))).toBe(true);
+    host.imported = [];
+    expect(installOnce(fixture, {
+      agents: ["claude", "codex", "muse"],
+      terminalProfileHost: host
+    }).changes.filter((change) => change.includes("Terminal profile"))).toEqual([]);
+    expect(host.imported).toEqual([]);
+
+    const unreadable = fakeProfileHost();
+    unreadable.readable = false;
+    const output: string[] = [];
+    expect(() => installOnce(product(), { terminalProfileHost: unreadable, log: (message) => output.push(message) })).not.toThrow();
+    expect(unreadable.imported).toEqual([]);
+    expect(output.join("")).toContain("could not read installed Terminal profiles");
+
+    const skipped = fakeProfileHost();
+    skipped.skipReason = "denied";
+    installOnce(product(), { agents: ["claude", "codex"], terminalProfileHost: skipped });
+    expect(skipped.imported).toEqual(["Claude 1"]);
+  });
+
+  it("keeps saved profile names and migrates only legacy Basic seats", () => {
+    const fixture = product();
+    const host = fakeProfileHost(["Claude 1", "Muse 1"]);
+    const first = installOnce(fixture, { agents: ["claude", "muse"], terminalProfileHost: host });
+    const config = readConfig(first.configPath);
+    config.agents.find((agent) => agent.id === "claude")!.terminalProfile = "Basic";
+    config.agents.find((agent) => agent.id === "muse")!.terminalProfile = "Basic";
+    writeFileSync(first.configPath, `${JSON.stringify(config, null, 2)}\n`);
+    host.imported = [];
+    installOnce(fixture, { agents: ["claude", "muse"], terminalProfileHost: host });
+    const rewritten = Object.fromEntries(readConfig(first.configPath).agents.map((agent) => [agent.id, agent.terminalProfile]));
+    expect(rewritten).toEqual({ claude: "Basic", muse: "Muse 1" });
+
+    const custom = 'Night "Shift" & /tmp';
+    const saved = readConfig(first.configPath);
+    saved.agents.find((agent) => agent.id === "claude")!.terminalProfile = custom;
+    saved.agents.find((agent) => agent.id === "muse")!.terminalProfile = custom;
+    writeFileSync(first.configPath, `${JSON.stringify(saved, null, 2)}\n`);
+    host.imported = [];
+    host.files = [];
+    installOnce(fixture, { agents: ["claude", "muse"], terminalProfileHost: host });
+    expect(host.imported).toEqual([custom]);
+    const imported = host.files[0]!;
+    expect(imported).toContain(`<string>Night &quot;Shift&quot; &amp; /tmp</string>`);
+    const bundled = readFileSync(join(repoRoot, "templates/terminal-profiles/Claude 1.terminal"), "utf8")
+      .replace(/<key>name<\/key>\s*<string>[^<]*<\/string>/, `<key>name</key>\n\t<string>Night &quot;Shift&quot; &amp; /tmp</string>`);
+    expect(imported).toBe(bundled);
+    expect(readConfig(first.configPath).agents.map((agent) => agent.terminalProfile)).toEqual([custom, custom]);
+  });
+
+  it("bundles Codex-sized templates with distinct readable colors", () => {
+    const directory = join(repoRoot, "templates/terminal-profiles");
+    const files = readdirSync(directory).sort();
+    expect(files).toEqual([
+      "Claude 1.terminal",
+      "Codex 1.terminal",
+      "Cursor 1.terminal",
+      "Gemini 1.terminal",
+      "Grok 1.terminal",
+      "Muse 1.terminal",
+      "OpenCode 1.terminal"
+    ]);
+    const allowed = new Set([
+      "BackgroundColor", "Font", "ProfileCurrentVersion", "ShowRepresentedURLPathInTitle",
+      "ShowTerminalInDockIcon", "TextBoldColor", "TextColor", "columnCount", "deleteSendsBackspace",
+      "name", "rowCount", "shellExitAction", "type", "useOptionAsMetaKey", "warnOnShellCloseAction"
+    ]);
+    const backgrounds: Array<[number, number, number]> = [];
+    for (const file of files) {
+      const xml = readFileSync(join(directory, file), "utf8");
+      const keys = [...xml.matchAll(/<key>([^<]+)<\/key>/g)].map((match) => match[1]!);
+      expect(keys.every((key) => allowed.has(key))).toBe(true);
+      expect(xml).toContain(`<string>${file.replace(/\.terminal$/, "")}</string>`);
+      expect(xml).toContain("<integer>80</integer>");
+      expect(xml).toContain("<integer>70</integer>");
+      const font = decodePlistData(xml, "Font");
+      expect(font).toContain("SFMono-Regular");
+      expect(font).toContain("<real>18</real>");
+      const background = srgb(decodePlistData(xml, "BackgroundColor"));
+      backgrounds.push(background);
+      expect(srgb(decodePlistData(xml, "TextColor"))).toEqual([1, 1, 1]);
+      expect(contrastWhite(background)).toBeGreaterThanOrEqual(3);
+      expect(xml).not.toContain("CommandString");
+      expect(xml).not.toContain("RunCommandAsShell");
+    }
+    for (let i = 0; i < backgrounds.length; i += 1) {
+      for (let j = i + 1; j < backgrounds.length; j += 1) {
+        const left = backgrounds[i]!;
+        const right = backgrounds[j]!;
+        const distance = Math.hypot(left[0] - right[0], left[1] - right[1], left[2] - right[2]);
+        expect(distance).toBeGreaterThanOrEqual(0.2);
+      }
+    }
+  });
+
+  it("reads host commands through fake Terminal tools", () => {
+    const fixture = product("plain");
+    const bin = join(fixture.workspaceRoot, "terminal-bin");
+    mkdirSync(bin);
+    const log = join(fixture.workspaceRoot, "osascript.log");
+    writeFileSync(join(bin, "defaults"), "#!/bin/sh\nif [ \"$DEFAULTS_FAIL\" = 1 ]; then exit 1; fi\nprintf 'plist'\n", { mode: 0o700 });
+    writeFileSync(join(bin, "plutil"), `#!/bin/sh
+if [ "$PLUTIL_MISSING" = 1 ]; then echo 'Could not extract value' >&2; exit 1; fi
+printf 'Claude 1\\nCodex 1\\n'
+`, { mode: 0o700 });
+    writeFileSync(join(bin, "pgrep"), "#!/bin/sh\nif [ \"$TERMINAL_RUNNING\" = 0 ]; then exit 1; fi\nexit 0\n", { mode: 0o700 });
+    writeFileSync(join(bin, "osascript"), `#!/bin/sh
+printf '%s\\n' "$@" >"${log}"
+printf '%s\\n' "\${OSASCRIPT_REPLY:-installed}"
+`, { mode: 0o700 });
+    const previousPath = process.env.PATH;
+    const previous = {
+      DEFAULTS_FAIL: process.env.DEFAULTS_FAIL,
+      PLUTIL_MISSING: process.env.PLUTIL_MISSING,
+      TERMINAL_RUNNING: process.env.TERMINAL_RUNNING,
+      OSASCRIPT_REPLY: process.env.OSASCRIPT_REPLY
+    };
+    process.env.PATH = `${bin}${delimiter}${previousPath ?? ""}`;
+    try {
+      const host = createDarwinTerminalProfileHost();
+      expect([...(host.installed() ?? [])]).toEqual(expect.arrayContaining(["Claude 1", "Codex 1"]));
+      process.env.DEFAULTS_FAIL = "1";
+      expect(host.installed()).toBeNull();
+      delete process.env.DEFAULTS_FAIL;
+      process.env.PLUTIL_MISSING = "1";
+      expect(host.installed()).toEqual(expect.any(Set));
+      delete process.env.PLUTIL_MISSING;
+      process.env.TERMINAL_RUNNING = "0";
+      expect(host.importProfile("Claude 1", "/tmp/Claude 1.terminal").status).toBe("skipped");
+      expect(existsSync(log)).toBe(false);
+      delete process.env.TERMINAL_RUNNING;
+      expect(host.importProfile("Claude 1", "/tmp/Claude 1.terminal")).toEqual({ status: "installed" });
+      expect(readFileSync(log, "utf8").trimEnd().split("\n").slice(-2)).toEqual(["Claude 1", "/tmp/Claude 1.terminal"]);
+      expect(readFileSync(log, "utf8")).not.toContain("Claude 1.terminal\n/tmp");
+      process.env.OSASCRIPT_REPLY = "mystery";
+      expect(host.importProfile("Claude 1", "/tmp/Claude 1.terminal").status).toBe("skipped");
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it("chooses only one new matching import window", () => {
+    if (process.platform !== "darwin") return;
+    const run = (before: string, windowList: string, profile: string): string =>
+      execFileSync("osascript", ["-e", `${terminalProfileWindowChoiceScript}
+set beforeIds to {${before}}
+set windowList to {${windowList}}
+return chooseImportWindow(beforeIds, windowList, "${profile}")
+`], { encoding: "utf8" }).trim();
+    expect(run("1", "{id:2, tabCount:1, profile:\"Claude 1\"}", "Claude 1")).toBe("2");
+    expect(run("1", "{id:2, tabCount:1, profile:\"Claude 1\"}, {id:3, tabCount:1, profile:\"Claude 1\"}", "Claude 1")).toBe("");
+    expect(run("2", "{id:2, tabCount:1, profile:\"Claude 1\"}", "Claude 1")).toBe("");
+    expect(run("1", "{id:2, tabCount:2, profile:\"Claude 1\"}", "Claude 1")).toBe("");
+  });
+});
+

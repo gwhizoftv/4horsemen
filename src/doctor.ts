@@ -7,6 +7,12 @@ import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, resolveHookBinding, resolvesExecutable
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
 import { GIT_WRAPPER_RELATIVE_PATH, grokLauncherKind, hasTerminalDeliveryAdapter, postCompleteCwd, postCompleteProductRoot, productName } from "./setupWorkspace.js";
 import { isGrokSeat, readConfig, type CoordinatorConfig, type StartState } from "./state.js";
+import {
+  defaultTerminalProfileHost,
+  missingTerminalProfiles,
+  terminalProfileDoctorWarning,
+  type TerminalProfileHost
+} from "./terminalProfiles.js";
 import { resolveWorkspaceLocation } from "./workspace.js";
 import { inspectAgentLifecycleHooks, trackedHookWarning } from "./agentHookSync.js";
 import { inspectClaudeStatusLine } from "./claudeStatusLine.js";
@@ -469,6 +475,7 @@ export type DoctorOptions = {
   home?: string | null;
   productRoot?: string;
   project?: string;
+  terminalProfileHost?: TerminalProfileHost | null;
 };
 
 export const doctor = (options: DoctorOptions): DoctorReport => {
@@ -542,6 +549,11 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
   });
 
   const warnings: string[] = [];
+  const profileHost = options.terminalProfileHost === undefined ? defaultTerminalProfileHost() : options.terminalProfileHost;
+  if (profileHost !== null) {
+    const missing = missingTerminalProfiles(profileHost, config);
+    if (missing !== null && missing.length > 0) warnings.push(terminalProfileDoctorWarning(missing));
+  }
   const findings = [
     ...checkInstallRoot(config),
     ...config.agents.flatMap((agent) => checkClone({

@@ -32,6 +32,9 @@ import { effectOptions, writeAgentLauncher, writeGitWrapper } from "../src/setup
 import { ingestContainmentProbe } from "../src/shellGuard.js";
 import { renderGitHubIssueSnapshot } from "../src/githubIssue.js";
 import { ensureBuilt, git as fixtureGit, makeProduct, repoRoot, writeDeclaration, type ProductFixture } from "./support/workspaceFixture.js";
+import { localConfigGet } from "../src/gitExec.js";
+import { OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
+import type { TerminalProfileHost } from "../src/terminalProfiles.js";
 import { createHash } from "node:crypto";
 import type { AcceptedResponse, BallotBatch } from "../src/state.js";
 
@@ -2920,3 +2923,82 @@ it("freezes local hooks for a running issue when saved settings change", async (
   expect(readStartState(issueRuntimePaths(f.runtime, 2)).postComplete).toEqual(config.postComplete);
   expect(readStartState(issueRuntimePaths(f.runtime, 1)).postComplete).toEqual(frozen.postComplete);
 });
+
+describe("CLI — Terminal profile provisioning", () => {
+  const host = (options: { skip?: boolean } = {}): TerminalProfileHost & { imported: string[] } => {
+    const names = new Set<string>();
+    return {
+      imported: [],
+      installed: () => names,
+      importProfile(name) {
+        this.imported.push(name);
+        if (options.skip) return { status: "skipped", reason: "macOS denied Terminal access. Grant Automation permission for coord, then re-run the command." };
+        names.add(name);
+        return { status: "installed" };
+      }
+    };
+  };
+
+  it.each(["onboard", "install"] as const)("%s provisions missing profiles and honors the opt-out", async (command) => {
+    const { product, declarePath } = (() => {
+      ensureBuilt();
+      const fixture = makeProduct();
+      productFixtures.push(fixture);
+      execFileSync("git", ["remote", "set-url", "origin", "https://github.com/example/myserver.git"], { cwd: fixture.productRoot });
+      const declarePath = writeDeclaration(fixture.workspaceRoot, {
+        checks: [{ name: "test", argv: ["true"] }],
+        verify: { precommit: [{ name: "ok", argv: ["true"] }], prepush: [] }
+      });
+      return { product: fixture, declarePath };
+    })();
+    const argv = command === "install"
+      ? ["install", "--product", product.productRoot, "--coord-runtime", product.coordRoot, "--agents", "claude", "--profile", "solo", "--declare", declarePath]
+      : ["onboard", product.productRoot, "--coord-runtime", product.coordRoot, "--agents", "claude", "--profile", "solo", "--declare", declarePath];
+    const quiet = {
+      home: null,
+      io: { stdout: () => undefined, stderr: () => undefined },
+      processRunner: async () => ({ exitCode: 0, stdout: JSON.stringify({ default_branch: "main" }), stderr: "" })
+    };
+
+    const enabled = host();
+    expect(await runCli(argv, { ...quiet, terminalProfileHost: enabled })).toBe(0);
+    expect(enabled.imported).toEqual(["Claude 1"]);
+
+    const skipped = host();
+    expect(await runCli([...argv, "--no-terminal-profiles"], { ...quiet, terminalProfileHost: skipped })).toBe(0);
+    expect(skipped.imported).toEqual([]);
+
+    if (command === "install") {
+      const dry = host();
+      expect(await runCli([...argv, "--dry-run"], { ...quiet, terminalProfileHost: dry })).toBe(0);
+      expect(dry.imported).toEqual([]);
+    }
+  });
+
+  it.each(["onboard", "install"] as const)("%s warns and still succeeds when Terminal access is denied", async (command) => {
+    ensureBuilt();
+    const product = makeProduct();
+    productFixtures.push(product);
+    execFileSync("git", ["remote", "set-url", "origin", "https://github.com/example/myserver.git"], { cwd: product.productRoot });
+    const declarePath = writeDeclaration(product.workspaceRoot, {
+      checks: [{ name: "test", argv: ["true"] }],
+      verify: { precommit: [{ name: "ok", argv: ["true"] }], prepush: [] }
+    });
+    const argv = command === "install"
+      ? ["install", "--product", product.productRoot, "--coord-runtime", product.coordRoot, "--agents", "claude", "--profile", "solo", "--declare", declarePath]
+      : ["onboard", product.productRoot, "--coord-runtime", product.coordRoot, "--agents", "claude", "--profile", "solo", "--declare", declarePath];
+    const output: string[] = [];
+    const denied = host({ skip: true });
+    expect(await runCli(argv, {
+      home: null,
+      terminalProfileHost: denied,
+      processRunner: async () => ({ exitCode: 0, stdout: JSON.stringify({ default_branch: "main" }), stderr: "" }),
+      io: { stdout: (text) => output.push(text), stderr: (text) => output.push(text) }
+    })).toBe(0);
+    expect(output.join("")).toContain("denied Terminal access");
+    if (command === "onboard") {
+      expect(localConfigGet(product.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).not.toBeNull();
+    }
+  });
+});
+

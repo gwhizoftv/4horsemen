@@ -84,9 +84,11 @@ export const agentOwnerUiDefaults = (
     case "antigravity":
       return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Gemini 1" };
     case "grok":
+      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Grok 1" };
     case "muse":
+      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Muse 1" };
     case "opencode":
-      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Basic" };
+      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "OpenCode 1" };
     default:
       return { nudgePrelude: [], nudgeSubmit: ["Escape", "Enter"], terminalProfile: "Basic" };
   }
@@ -221,7 +223,11 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
   return coordinatorConfigSchema.parse({
     project: input.project,
     origin: input.origin,
-    agents: input.agents.map((agent) => ({
+    agents: input.agents.map((agent) => {
+      const defaults = agentOwnerUiDefaults(agent);
+      const savedProfile = input.saved?.agents.find((saved) => saved.id === agent)?.terminalProfile;
+      const migrateLegacyBasic = savedProfile === "Basic" && (agent === "grok" || agent === "muse" || agent === "opencode");
+      return {
       id: agent,
       // Config-relative, so a workspace directory can be moved with its clones.
       root: relativeFrom(input.workspaceDir, input.seats?.find((seat) => seat.id === agent)?.clone ??
@@ -232,8 +238,11 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
         : (isGrokSeat(agent) && input.saved?.agents.find((saved) => saved.id === agent)?.delivery) || "both",
       harnessProcess: agentHarnessProcess(agent),
       ...(agent === "opencode" || isGrokSeat(agent) ? { model: input.saved?.agents.find((saved) => saved.id === agent)?.model } : {}),
-      ...agentOwnerUiDefaults(agent)
-    })),
+      nudgePrelude: defaults.nudgePrelude,
+      nudgeSubmit: defaults.nudgeSubmit,
+      terminalProfile: savedProfile !== undefined && !migrateLegacyBasic ? savedProfile : defaults.terminalProfile
+      };
+    }),
     branch: declared.branch ?? "issue-{issue}/{agent}",
     baseBranch: input.baseBranch,
     profile: input.profile,

@@ -138,6 +138,19 @@ for public bootstrap. Interactive operation also needs tmux, the configured
 harnesses and the product's own tools. Terminal.app windows are a macOS-only
 integration; on other platforms use tmux without those windows.
 
+On macOS, `coord install` and `coord onboard` import any Terminal profile named
+in the workspace config that is not already installed. The bundled profiles
+share the Codex 1 font (`SFMono-Regular` 18 pt) and 80×70 window, and differ
+only in color. Defaults are Claude 1, Codex 1, Gemini 1, Cursor 1, Grok 1,
+Muse 1 and OpenCode 1. A saved profile name is kept on reinstall, except that a
+legacy generated `Basic` on Grok, Muse or OpenCode moves to the new default.
+To keep the Basic look on one of those agents, duplicate Basic in Terminal
+under another name and set that name in the config. `--no-terminal-profiles`
+skips Terminal access during provisioning. If Terminal is closed, or macOS
+denies access, install still succeeds and prints a warning; `coord doctor`
+then reports the missing names as warnings. A custom name is created from the
+first agent that uses it. Existing profiles are never overwritten.
+
 ## Toolchain versions and upgrades
 
 The project pins pnpm **12.15.0** in `package.json` and Node **26.12.1** in
@@ -462,7 +475,7 @@ reported by `opencode models openrouter`:
   "model": "openrouter/provider/model:free",
   "nudgePrelude": [],
   "nudgeSubmit": ["Enter"],
-  "terminalProfile": "Basic"
+  "terminalProfile": "OpenCode 1"
 }
 ```
 
@@ -597,6 +610,7 @@ coord install \
   # --clone-root <dir>         # default: the product's parent directory
   # --declare <file.json>      # declare verify / checks / critical paths explicitly
   # --dry-run
+  # --no-terminal-profiles     # skip macOS Terminal profile import
 ```
 
 | Step | Default action |

@@ -562,7 +562,9 @@ It also passes `-c check_for_update_on_startup=false`, so Codex does not perform
 another update inside the pane after the coordinator's fresh-start update.
 Existing clones keep their old `start-codex.sh` until `coord install` rewrites it.
 - `terminalProfile` — macOS Terminal.app settings-set name so each agent window
-  can use a different look (defaults: Claude 1 / Codex 1 / Gemini 1; Basic for Grok)
+  can use a different look (defaults: Claude 1 / Codex 1 / Gemini 1 / Cursor 1 /
+  Grok 1 / Muse 1 / OpenCode 1). Install imports any of those profiles that are
+  missing, using the Codex 1 font and 80×70 size with a distinct color each.
 
 For automatic delivery, a current vendor Stop allows the next prompt even while background work remains;
 no idle text, Working indicator or empty-composer confirmation is required.

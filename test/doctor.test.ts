@@ -370,4 +370,31 @@ describe("coord doctor — broken clones and configs", () => {
     writeFileSync(manifestFile, JSON.stringify(manifest, null, 2));
     expect(report(fixture).findings.map((item) => item.code)).toContain(DOCTOR_CODES.hooks);
   });
+
+  it("warns about missing Terminal profiles without changing the exit code", () => {
+    const { fixture, configPath } = installed();
+    const missing = doctor({
+      coordRoot: fixture.coordRoot,
+      productRoot: fixture.productRoot,
+      home: null,
+      terminalProfileHost: {
+        installed: () => new Set(),
+        importProfile: () => ({ status: "exists" })
+      }
+    });
+    expect(missing.exitCode).toBe(0);
+    expect(missing.warnings.join("\n")).toContain("Missing Terminal profiles");
+    expect(missing.warnings.join("\n")).toContain(readConfig(configPath).agents[0]?.terminalProfile ?? "Claude 1");
+
+    const unreadable = doctor({
+      coordRoot: fixture.coordRoot,
+      productRoot: fixture.productRoot,
+      home: null,
+      terminalProfileHost: {
+        installed: () => null,
+        importProfile: () => ({ status: "exists" })
+      }
+    });
+    expect(unreadable.warnings.join("\n")).not.toContain("Missing Terminal profiles");
+  });
 });
