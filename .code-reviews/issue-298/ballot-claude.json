@@ -1,0 +1,29 @@
+{
+  "actionId": "81f92707-f3b0-4c9f-9e4f-bef9733cf77a",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "216e40fc5c9650af50a0418b1b386e54e018fa14",
+      "path": ".signals/issue-298/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cf466a18d578726b46884250514f923d87bb4d90",
+      "path": ".signals/issue-298/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "6b5fbf7212afc0a3ff9e402813e865c52325c93d8aced10524c7c1bc9ee652ab",
+  "issue": 298,
+  "issueSessionId": "issue-298:e0aa0988f34fb8f2273cefa594027a30f93d968a",
+  "protocolVersion": 2,
+  "rationale": "The two pins are nearly equivalent and mine leads only slightly, because every launcher refusal shows the corrective step the issue asks for and a prose-only option mention is refused, while its own gaps are small documentation, diagnostic and test corrections.",
+  "requiredChanges": [
+    "Correct docs/coord-driver.md where it contradicts the new behavior: limit the statement that maintenance catches a Node selector failure and continues with a null version to vendors other than Cursor; state that launcher validation and the Cursor check run before GitHub lookup; and add cursor-agent to the paragraph on panes that report as node.",
+    "In launcher_verify_cursor, report a version that was printed even when --version exits nonzero, and still refuse the launch. Trim a trailing carriage return from the version line before matching. Extend the existing refusal table in test/cli.test.ts with a stub that prints a build and exits nonzero, expecting that build in the diagnostic.",
+    "In the same-installation test in test/cli.test.ts, assert the order of Cursor's --version and --help probes relative to its update, as the codex pin does, instead of filtering those probes out of the log."
+  ],
+  "responseSha256": "41a48b8ee62e8d710cce4f0202d2951900dd933f08a52b8b80325f60646ef60f"
+}

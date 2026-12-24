@@ -1,0 +1,28 @@
+{
+  "actionId": "a41d3c42-80da-4b9d-8cc3-0322040aba98",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "216e40fc5c9650af50a0418b1b386e54e018fa14",
+      "path": ".signals/issue-298/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cf466a18d578726b46884250514f923d87bb4d90",
+      "path": ".signals/issue-298/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "6b5fbf7212afc0a3ff9e402813e865c52325c93d8aced10524c7c1bc9ee652ab",
+  "issue": 298,
+  "issueSessionId": "issue-298:e0aa0988f34fb8f2273cefa594027a30f93d968a",
+  "protocolVersion": 2,
+  "rationale": "Codex preserves the verified updater path and stops on configuration read errors, leaving a focused correction to how the shared check recognizes supported options.",
+  "requiredChanges": [
+    "In scripts/lib/launcher.sh, make launcher_check_cursor require actual option declarations for --sandbox and --add-dir. A dated CLI whose help says \"--sandbox <mode>  This build does not support --add-dir anymore.\" currently passes and can reject the grants after the team starts. Ignore descriptions and preserve valid declarations on one line or separate lines.",
+    "Extend test/cli.test.ts with a dated stub that mentions --add-dir only in the description of --sandbox. Require exit 2 before issue lookup, branch preparation or any updater, with no issue runtime, mailbox or start effects. Keep positive coverage for both options declared together and on separate lines."
+  ],
+  "responseSha256": "ba226e97135ff8ce536ebb6ceaf4e9d9d5dfcd7faa74672a6f917377e83766ad"
+}
