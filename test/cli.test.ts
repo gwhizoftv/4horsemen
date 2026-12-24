@@ -1,7 +1,7 @@
 import { resolveHookBinding } from "../src/hookPolicy.js";
 import { activateCheckAdditions, recordCheckAddition, persistCheckAdditions } from "../src/checkAmendments.js";
 import { coordinatorConfigSchema } from "../src/state.js";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
@@ -22,7 +22,9 @@ import {
   readStartState,
   writeCursorsState
 } from "../src/state.js";
+import { sha256 } from "../src/hash.js";
 import { DOCTOR_CODES } from "../src/doctor.js";
+import { checkGrokHost } from "../src/grokSandbox.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
 import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
 import { effectOptions, writeAgentLauncher, writeGitWrapper } from "../src/setupWorkspace.js";
@@ -126,13 +128,24 @@ const installFormat4JournalFixture = (journalPath: string): void => {
   );
 };
 
+// Most cases here only need a roster, so `setup` gives its Grok seat a one-line
+// stub in a folder that is not a clone. Readiness is skipped for that exact stub
+// and stays real for every other launcher ("Grok launch preparation" below).
+const STUB_LAUNCHER = "#!/usr/bin/env bash\n";
+vi.mock("../src/grokSandbox.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/grokSandbox.js")>();
+  return { ...actual, assertGrokLaunchReady: (input: Parameters<typeof actual.assertGrokLaunchReady>[0]) => {
+    if (readFileSync(join(input.agent.root, input.agent.launcher), "utf8") !== STUB_LAUNCHER) actual.assertGrokLaunchReady(input);
+  } };
+});
+
 const setup = () => {
   const root = mkdtempSync(join(tmpdir(), "coord-cli-"));
   roots.push(root);
   for (const agent of ["codex", "claude", "cursor"]) {
     const clone = join(root, `clone-${agent}`);
     mkdirSync(clone);
-    writeFileSync(join(clone, `start-${agent}.sh`), "#!/usr/bin/env bash\n", { mode: 0o700 });
+    writeFileSync(join(clone, `start-${agent}.sh`), STUB_LAUNCHER, { mode: 0o700 });
   }
   const configPath = join(root, "config.json");
   writeFileSync(
@@ -2278,6 +2291,27 @@ describe("Grok launch preparation", () => {
     const supplied = { COORD_ISSUE: "1", COORD_GROK_RUNTIME: f.paths.coordRoot, COORD_GROK_COMPLETE: own.completeDir, COORD_GROK_RESPONSES: own.responsesDir };
     expect((await f.launch(supplied)).output).toBe(first.output);
     expect(readFileSync(f.profile, "utf8")).toBe(text);
+    // A profile from another issue is replaced without touching a neighbouring file.
+    const older = text.slice(text.indexOf("\n") + 1).replace("coord-issue-1-", "coord-issue-9-"), neighbour = `${f.profile}.${process.pid}.tmp`;
+    writeFileSync(f.profile, `# coord-managed-grok-sandbox-v1 sha256=${sha256(older)}\n${older}`);
+    writeFileSync(neighbour, "mine");
+    expect(await f.launch()).toMatchObject({ code: 0 });
+    expect(readFileSync(f.profile, "utf8")).toBe(text);
+    expect(readFileSync(neighbour, "utf8")).toBe("mine");
+    // A real writer, confined to exactly the generated grants. Grok's own enforcement needs the live run.
+    const grants = JSON.parse(/^read_write = (.*)$/m.exec(text)![1]!) as string[];
+    const peer = join(realpathSync(agentRuntimePaths(f.paths, "claude").completeDir), "complete");
+    writeFileSync(peer, "peer receipt");
+    const write = (path: string, allowed: readonly string[]) => spawnSync(process.execPath, ["--permission", "--allow-fs-read=*",
+      ...allowed.map((path) => `--allow-fs-write=${path}`), "-e", 'require("node:fs").writeFileSync(process.argv[1], "x")', path], { encoding: "utf8" });
+    const receipt = join(grants[0]!, "complete");
+    expect(write(receipt, grants.slice(1)).stderr).toContain("ERR_ACCESS_DENIED");
+    expect(existsSync(receipt)).toBe(false);
+    for (const path of [receipt, join(grants[0]!, "ready"), join(grants[1]!, "ballot.json")]) expect(write(path, grants)).toMatchObject({ status: 0 });
+    for (const path of [peer, join(realpathSync(agentRuntimePaths(f.paths, "claude").responsesDir), "x"), join(realpathSync(f.paths.coordRoot), "x")]) {
+      expect(write(path, grants).stderr).toContain("ERR_ACCESS_DENIED");
+    }
+    expect(readFileSync(peer, "utf8")).toBe("peer receipt");
     // Locations that are partial, or a peer's, never fall back to a broader grant.
     expect(await f.launch({ COORD_ISSUE: "1", COORD_GROK_RUNTIME: f.paths.coordRoot })).toMatchObject({ code: 2, output: "" });
     expect(await f.launch({ ...supplied, COORD_GROK_RESPONSES: agentRuntimePaths(f.paths, "claude").responsesDir })).toMatchObject({ code: 2, output: "" });
@@ -2285,6 +2319,43 @@ describe("Grok launch preparation", () => {
     expect(await f.launch({ COORD_ISSUE: "2" })).toMatchObject({ code: 2, output: "" });
     mutateCursorsState(f.paths, (state) => ({ ...state, abandoned: true }));
     expect(await f.launch()).toMatchObject({ code: 2, output: "", error: expect.stringContaining("no longer active") });
+  });
+
+  it("never starts an issue through a launcher coord did not generate, and leaves it alone", async () => {
+    const f = await launchFixture(), launcher = join(f.clone, "start-cursor.sh"), generated = readFileSync(launcher, "utf8");
+    const refusal = { code: 2, error: expect.stringMatching(/start-cursor\.sh is tracked by Git or was not generated by this coord.*coord install/) };
+    const custom = "#!/bin/sh\nexec grok\n";
+    writeFileSync(launcher, custom);
+    expect(await f.start()).toMatchObject(refusal);
+    expect(readFileSync(launcher, "utf8")).toBe(custom);
+    writeFileSync(launcher, generated);
+    fixtureGit(f.clone, "add", "-f", "start-cursor.sh");
+    expect(await f.start()).toMatchObject(refusal);
+    expect(existsSync(f.paths.issueRoot)).toBe(false);
+    expect(fixtureGit(f.clone, "branch", "--show-current")).toBe("issue-1/cursor");
+    fixtureGit(f.clone, "rm", "-q", "--cached", "start-cursor.sh");
+    expect(await f.start()).toMatchObject({ code: 0 });
+    // Replaced after the start: terminal repair and the launcher use the same check.
+    writeFileSync(launcher, custom);
+    expect(await f.launch()).toMatchObject(refusal);
+  });
+
+  it("tries the product Node's grok when the owner's first one is incompatible", async () => {
+    const f = setup(), clone = join(f.root, "clone-cursor"), home = join(f.root, "home"), nvm = join(home, ".nvm");
+    const owner = join(f.root, "owner"), pinned = join(f.root, "pinned"), node = join(f.root, "node-bin");
+    for (const dir of [nvm, owner, pinned, node]) mkdirSync(dir, { recursive: true });
+    symlinkSync(process.execPath, join(node, "node"));
+    symlinkSync(process.execPath, join(pinned, "node"));
+    writeFileSync(join(nvm, "nvm.sh"), 'nvm() { export PATH="$PINNED_BIN:$PATH"; }\n');
+    writeFileSync(join(clone, ".nvmrc"), "26\n");
+    const install = (dir: string, version: string) => writeFileSync(join(dir, "grok"),
+      `#!/bin/sh\nif [ "$1" = --version ]; then echo '${version}'; else printf '  --sandbox <profile>\\n  --model <id>\\n'; fi\n`, { mode: 0o700 });
+    install(owner, "2026.12.10-bbb5732");
+    install(pinned, "grok 2.0.26 (x) [unified]");
+    const env = { ...process.env, HOME: home, NVM_DIR: nvm, PINNED_BIN: pinned, PATH: `${owner}:/usr/bin:/bin`, COORD_NODE: join(node, "node") };
+    expect(await checkGrokHost(clone, runArgv, env)).toBe("grok 2.0.26 (x) [unified]");
+    install(owner, "grok 2.0.25 (x) [unified]");
+    expect(await checkGrokHost(clone, runArgv, env)).toBe("grok 2.0.25 (x) [unified]");
   });
 
   it("refuses edited, tracked or redirected paths and a runtime the sandbox would leave writable", async () => {

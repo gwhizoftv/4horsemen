@@ -297,12 +297,24 @@ const grokComposerEmpty = (paneText: string): boolean => {
   return rows?.length === 1 && composerLineEmpty(rows[0]!.raw.slice(0, rows[0]!.raw.lastIndexOf("│")), "grok");
 };
 
-/** The composer holds exactly one of these messages, ignoring how it wrapped. */
+/**
+ * The composer holds exactly one of these messages. Grok wraps between words
+ * and inside paths, and a wrap may hide one space. Spaces elsewhere count, so
+ * a draft naming a different path is never submitted.
+ */
 const grokComposerHolds = (paneText: string, messages: readonly string[]): boolean => {
   const rows = grokComposer(paneText)?.rows;
   if (rows === undefined || grokComposerEmpty(paneText)) return false;
-  const typed = rows.map((line) => line.plain.slice(1, -1)).join("").replace(/^\s*❯/, "").replace(/\s+/g, "");
-  return messages.some((message) => message.replace(/\s+/g, "") === typed);
+  return messages.some((message) => {
+    let rest = message;
+    for (const [index, row] of rows.entries()) {
+      const text = row.plain.slice(4, -1).trimEnd();
+      if (index > 0 && /^\s/.test(rest) && (text === "" || !rest.startsWith(text))) rest = rest.slice(1);
+      if (!rest.startsWith(text)) return false;
+      rest = rest.slice(text.length);
+    }
+    return rest.trimEnd() === "";
+  });
 };
 
 /** Active unquoted terminal lines, not prose discussing a past limit. Fail closed. */
@@ -899,7 +911,7 @@ export type TerminalLogDir = (agentId: string) => string;
 export type GrokLaunch = {
   /** The saved issue locations, which the launcher checks again before granting access. */
   paths: IssueRuntimePaths;
-  /** Repeat the read-only checks before a missing or dead pane is started. */
+  /** Repeat the read-only checks before any pane is repaired, if Grok's own is missing or dead. */
   prepare?: (agent: AgentConfig) => Promise<void>;
 };
 
@@ -1609,6 +1621,14 @@ export class TmuxController {
         throw new Error(`cannot set manual environment in ${session}: ${manualEnvironment.stderr}`);
       }
     }
+    // A failed Grok check must not leave other agents restarted. A live pane needs none.
+    const grokAgent = grok?.prepare && agents.find((agent) => isGrokSeat(agent.id));
+    if (grokAgent && !(await this.inspectPane(`${session}:${safeName(grokAgent.id)}`)).alive) {
+      assertAuthority();
+      resolveAgentLauncher(grokAgent);
+      await grok.prepare!(grokAgent);
+    }
+    assertAuthority();
     for (const agent of agents) {
       const target = `${session}:${safeName(agent.id)}`;
       const present = await this.runner(["list-windows", "-t", session, "-F", "#{window_name}"]);
@@ -1630,7 +1650,6 @@ export class TmuxController {
           continue;
         }
         const launcher = resolveAgentLauncher(agent);
-        if (isGrokSeat(agent.id)) { await grok?.prepare?.(agent); assertAuthority(); }
         await this.recordPaneExits(["-t", target]);
         assertAuthority();
         // tmux refuses to pipe a dead pane, so hold it on the placeholder first.
@@ -1641,7 +1660,6 @@ export class TmuxController {
         continue;
       }
       const launcher = resolveAgentLauncher(agent);
-      if (isGrokSeat(agent.id)) { await grok?.prepare?.(agent); assertAuthority(); }
       const window = await this.runner([
         "new-window",
         "-d",

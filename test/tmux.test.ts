@@ -109,6 +109,8 @@ const grokScreen = (rows: readonly string[], above = "") => {
 };
 /** Grok wraps long input at spaces and inside paths. */
 const grokPane = (draft: string, above = "") => grokScreen(draft.match(/.{1,80}/g) ?? [""], above);
+/** The same screen captured before its footer was painted. */
+const clipped = (screen: string) => screen.slice(0, screen.lastIndexOf("╯") + 1);
 const GROK_SUGGESTION = "\u001b[3m\u001b[38;2;88;88;88mdone\u001b[0m";
 /** The idle line agents used to print; it is no longer evidence of anything. */
 const COORD_IDLE_SENTINEL = "COORD-IDLE: waiting for the next coordinator action file";
@@ -1428,7 +1430,21 @@ describe("tmux boundary", () => {
       }
     });
 
+    it("submits a waiting owner reminder with Enter alone, but only when every space matches", async () => {
+      const remind = `Continue with ${path} and then ${"check each file ".repeat(6)}please`;
+      expect(await deliver({ draft: remind, remind })).toMatchObject({ outcome: { status: "sent" }, keys: ["Enter"], reserved: 1 });
+      const edited = (text: string) => text.replace("/a long volume/", "/along volume/");
+      expect(await deliver({ draft: edited(remind), remind })).toMatchObject({ outcome: { status: "failed", reason: "grok-composer-not-ready" }, keys: [] });
+      expect(await deliver({ draft: edited(message()) })).toMatchObject({ outcome: { status: "busy", reason: "grok-composer-not-ready" }, keys: [] });
+    });
+
+    it("ignores an earlier mention of a trust prompt above an idle composer", async () => {
+      expect(await deliver({ screen: ({ typed }) => grokPane(typed ? message() : "", "Do you trust this folder? I trust this folder.\n") }))
+        .toMatchObject({ outcome: { status: "sent" }, keys: [message(), "Enter"] });
+    });
+
     it.each([
+      ["a box cut off before its footer", clipped(grokPane("")), "grok-no-prompt"],
       ["an owner draft", grokPane("owner draft"), "grok-composer-not-ready"],
       ["another action", grokPane(renderNudgeText(path, "99999999-2222-3333-4444-555555555555", digest)), "grok-composer-not-ready"],
       ["this action with owner text added", grokPane(`${message()} and more`), "grok-composer-not-ready"],
@@ -1444,7 +1460,7 @@ describe("tmux boundary", () => {
 
     it("withholds Enter when a prompt, a draft or a changed task appears after the text", async () => {
       const permission = "Run this command?\n❯ 1. Yes\n  2. No\n";
-      for (const [screen, reason] of [[permission, "grok-no-prompt"], [grokPane(`${message()}x`), "grok-composer-not-ready"]] as const) {
+      for (const [screen, reason] of [[permission, "grok-no-prompt"], [clipped(grokPane(message())), "grok-no-prompt"], [grokPane(`${message()}x`), "grok-composer-not-ready"]] as const) {
         expect(await deliver({ screen: ({ typed }) => typed ? screen : undefined }))
           .toMatchObject({ outcome: { status: "busy", reason, stage: "mid-send" }, keys: [message()], reserved: 1 });
       }
@@ -1883,6 +1899,31 @@ describe("tmux boundary", () => {
     expect(grok).toContain(`COORD_GROK_RUNTIME=${paths.coordRoot}`);
     expect(grok).toContain(`COORD_GROK_COMPLETE=${join(paths.completesIssueRoot, "cursor")}`);
     expect(grok).toMatch(/--model'? '?grok-build/);
+  });
+
+  it("checks a missing or dead Grok pane before restarting any other agent, and leaves a live one alone", async () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-grok-repair-"));
+    roots.push(root);
+    const paths = issueRuntimePaths(join(root, "runtime"), 1, join(root, "completes"));
+    const agents = ["claude", "grok"].map((id) => ({ id, root: join(root, id), launcher: `start-${id}.sh`, delivery: "both" as const }));
+    for (const agent of agents) { mkdirSync(agent.root); writeFileSync(join(agent.root, agent.launcher), "#!/bin/sh\n# coord-grok-launcher-v1\n", { mode: 0o700 }); }
+    const repair = async (grokPaneState: string) => {
+      const started: string[] = [];
+      const prepare = vi.fn(async () => { throw new Error("Grok host missing"); });
+      const controller = new TmuxController(async (args) => {
+        if (args[0] === "list-windows") return ok("claude\ngrok\n");
+        if (args[0] === "display-message") return ok(args.join(" ").includes(":grok") ? grokPaneState : "1\t\t0\t0");
+        started.push(...commandsIn(args).filter(([command]) => command === "respawn-pane" || command === "new-window").map((command) => command.join(" ")));
+        return ok();
+      }, null, null, null, noopSleep);
+      const error = await controller.ensureSession(1, agents, undefined, undefined, { paths, prepare }).then(() => null, (reason: Error) => reason.message);
+      return { error, started, prepared: prepare.mock.calls.length };
+    };
+    expect(await repair("1\t\t0\t0")).toEqual({ error: "Grok host missing", started: [], prepared: 1 });
+    const live = await repair("0\tagent-host-2.0.\t0\t0");
+    expect(live.prepared).toBe(0);
+    expect(live.started.some((command) => command.includes("start-claude.sh"))).toBe(true);
+    expect(live.started.some((command) => command.includes("start-grok.sh"))).toBe(false);
   });
 
   it("confines executable launchers to the real agent clone", () => {

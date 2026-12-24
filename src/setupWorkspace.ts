@@ -228,7 +228,8 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
         agentCloneDirectory(input.cloneRoot, input.project, agent)),
       launcher: input.seats?.find((seat) => seat.id === agent)?.launcher ?? `start-${agent}.sh`,
       // Agents also receive a short action path through the driver.
-      delivery: agent === "opencode" ? "pull" : "both",
+      delivery: agent === "opencode" ? "pull"
+        : (isGrokSeat(agent) && input.saved?.agents.find((saved) => saved.id === agent)?.delivery) || "both",
       harnessProcess: agentHarnessProcess(agent),
       ...(agent === "opencode" || isGrokSeat(agent) ? { model: input.saved?.agents.find((saved) => saved.id === agent)?.model } : {}),
       ...agentOwnerUiDefaults(agent)

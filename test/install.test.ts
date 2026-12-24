@@ -1222,14 +1222,38 @@ esac
     }
     expect(git(clone, "config", "--local", "consensus.agentId")).toBe("cursor");
     expect(() => installOnce(fixture, { agents: ["cursor", "grok"] })).toThrow(/name one participant/);
-    const custom = "#!/bin/sh\n# mine\n";
-    writeFileSync(join(clone, "start-cursor.sh"), custom);
+    const custom = "#!/bin/sh\n# mine\n", launcher = join(clone, "start-cursor.sh");
+    writeFileSync(launcher, custom);
+    const { configPath } = installOnce(fixture, { agents: ["claude", "grok"] });
+    expect(readFileSync(launcher, "utf8")).toBe(custom);
+    // An owner's delivery choice survives a reinstall too.
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as { agents: { delivery: string }[] };
+    config.agents[1]!.delivery = "pull";
+    writeFileSync(configPath, JSON.stringify(config));
     installOnce(fixture, { agents: ["claude", "grok"] });
-    expect(readFileSync(join(clone, "start-cursor.sh"), "utf8")).toBe(custom);
+    expect(readConfig(configPath).agents.map(({ delivery }) => delivery)).toEqual(["both", "pull"]);
 
     const both = product("plain");
     for (const id of ["cursor", "grok"]) git(both.workspaceRoot, "clone", "-q", both.originPath, join(both.workspaceRoot, `myserver-${id}`));
     expect(() => installOnce(both, { agents: ["grok"] })).toThrow(/are clones of this product/);
+  });
+
+  it("uninstalls only the Grok launcher coord generated", () => {
+    const fixture = product("plain");
+    const clone = installOnce(fixture, { agents: ["grok"] }).clones[0]!, launcher = join(clone, "start-grok.sh");
+    const generated = readFileSync(launcher, "utf8"), custom = "#!/bin/sh\n# mine\n";
+    const remove = (dryRun = false) => uninstall({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, deleteClones: false,
+      wipeRuntime: false, deleteCoordination: false, force: false, dryRun, log: () => undefined, home: null });
+    writeFileSync(launcher, custom);
+    expect(remove().kept.join()).toContain(launcher);
+    expect(readFileSync(launcher, "utf8")).toBe(custom);
+    writeFileSync(launcher, generated);
+    installOnce(fixture, { agents: ["grok"] });
+    git(clone, "add", "-f", "start-grok.sh");
+    expect(remove(true).kept.join()).toContain(launcher);
+    git(clone, "rm", "-q", "--cached", "start-grok.sh");
+    expect(remove().kept.join()).not.toContain(launcher);
+    expect(existsSync(launcher)).toBe(false);
   });
 
   /**
