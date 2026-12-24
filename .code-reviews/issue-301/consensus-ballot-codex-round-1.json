@@ -1,0 +1,21 @@
+{
+  "actionId": "f2734f14-e5ff-4dfb-9abf-64a3bb9eddc0",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "01e2ade50b06ff8e9b82a7f157e7a69c72290b1d328922f6c11ad41b1f8dd0f4",
+  "issue": 301,
+  "issueSessionId": "issue-301:d71c0242cfe26a100e2e26ac2044b162730f0caa",
+  "protocolVersion": 2,
+  "rationale": "The revision fixes the earlier delivery and upgrade cases, but it still permits launches without an effective guard or verified launcher and can submit an edited multiline draft.",
+  "requiredChanges": [
+    "src/grokSandbox.ts:150–154 and src/shellGuard.ts:21–28,292–297 — Require the Git policy executable to be available before automatic Grok launch. A readable .coord/bin/git with mode 0644 still hashes successfully, so readiness passes. The launcher skips its PATH prepend and the native guard cannot execute the policy, leaving recognized reads unblocked. Test loss of execute permission with otherwise current hooks on fresh start and repair. Refuse with a working remedy, while keeping system Git first on PATH alone a coverage warning.",
+    "src/agentHookSync.ts:223–226,255–265,314–315,324–342 — Refuse symlinked Grok and legacy Cursor hook paths before inspection or removal. An intact guard reached through a symlink currently passes launch checks. With .cursor pointing outside the clone, upgrade can remove an external hooks.json containing only the old managed handlers. Test a linked guard and a linked legacy directory and verify the outside bytes survive install and uninstall.",
+    "src/cli.ts:1306,1340–1347,1400 and src/tmux.ts:903,1400 — Validate the actual Grok launcher after issue branch preparation and before any team pane starts, and require the current generated launcher on manual startup. The initial automated check runs on the previous branch. If checkout replaces an ignored generated script with a tracked custom launcher, the later resolver accepts it because it rejects only stale scripts. The custom script skips sandbox preparation entirely. Exercise a branch containing an executable custom start-cursor.sh and a manual custom launcher, expecting no pane launch and a repair diagnostic.",
+    "src/grokSandbox.ts:59–69,102,155–156 and src/runLoop.ts:1258–1262 — Once runtime directories exist, validate both concrete grants read-only before launching or repairing team panes. Only profile generation checks them today. With a missing or redirected responses directory, repair restarts other agents before Grok fails inside its launcher. Extend the dead-pane test with a missing grant and require zero respawns, retaining the live-pane skip and the single profile writer.",
+    "src/tmux.ts:305–317 — Submit only an exact pending message. A blank continuation becomes an empty string that always matches rest.startsWith(text), so a draft with an extra blank row between agents/ and grok/action.md was submitted with Enter in my pane simulation. Reject ambiguous empty continuations in both nudges and reminders. Cover the initial draft and a changed capture before Enter alongside ordinary wrapped text."
+  ],
+  "responseSha256": "97cf0f2ec3b5b46e08491a887cd04c8c49454149b232b8f78425b66a2f15728e",
+  "revisionCommitSha": "899e3cbbdc023adda99d153472e29d86f617d87c",
+  "round": 1
+}
