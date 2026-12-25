@@ -396,37 +396,62 @@ const pendingOrFailedBallotBatch = (
   );
 };
 
+type SelectionStep = "R3.plan-ballot" | "R5.compare-ballot";
+type SelectionPolicy = NonNullable<CursorsState["selectionPolicy"]>;
+
+const lengthPrefixed = (value: string): string => `${Buffer.byteLength(value, "utf8")}:${value}`;
+const selectionDigest = (policy: SelectionPolicy, ...fields: string[]): string =>
+  sha256([policy.algorithm, policy.repositoryHash, String(policy.issue), ...fields].map(lengthPrefixed).join(""));
+
+// Each leader's score is independent of the other candidates and of the publication evidence.
+const drawWinner = (policy: SelectionPolicy, stepId: SelectionStep, leaders: string[]): string => {
+  let remaining = leaders;
+  for (let round = 0; remaining.length > 1; round++) {
+    const suffix = round === 0 ? [] : [String(round)];
+    const scores = remaining.map((agent) => selectionDigest(policy, stepId, agent, ...suffix));
+    const minimum = scores.reduce((best, score) => score < best ? score : best);
+    remaining = remaining.filter((_, index) => scores[index] === minimum);
+  }
+  return remaining[0]!;
+};
+
+const pluralityResult = (
+  cursors: CursorsState,
+  stepId: SelectionStep,
+  eligible: readonly string[],
+  ballots = acceptedResponsesAt(cursors, stepId)
+): { winner: string; tiedAgents: string[] } | null => {
+  const counts = new Map<string, number>();
+  for (const agent of cursors.activeRoster) {
+    if (eligible.includes(agent)) counts.set(agent, 0);
+  }
+  let best = 0;
+  for (const { choice } of ballots) {
+    if (choice === undefined || !counts.has(choice)) continue;
+    const count = counts.get(choice)! + 1;
+    counts.set(choice, count);
+    best = Math.max(best, count);
+  }
+  if (best === 0) return null;
+  const leaders = [...counts.keys()].filter((agent) => counts.get(agent) === best);
+  if (leaders.length === 1 || cursors.selectionPolicy === undefined) {
+    return { winner: leaders[0]!, tiedAgents: [] };
+  }
+  const tiedAgents = leaders.sort();
+  return { winner: drawWinner(cursors.selectionPolicy, stepId, tiedAgents), tiedAgents };
+};
+
 export const deterministicWinner = (
   cursors: CursorsState,
-  stepId: "R3.plan-ballot" | "R5.compare-ballot",
+  stepId: SelectionStep,
   eligible: readonly string[]
-): string | null => {
-  const counts = new Map<string, number>();
-  for (const response of acceptedResponsesAt(cursors, stepId)) {
-    if (response.choice === undefined || !eligible.includes(response.choice)) continue;
-    counts.set(response.choice, (counts.get(response.choice) ?? 0) + 1);
-  }
-  if (counts.size === 0) return null;
-  let winner: string | null = null;
-  let best = -1;
-  for (const agent of cursors.activeRoster) {
-    if (!eligible.includes(agent)) continue;
-    const count = counts.get(agent) ?? 0;
-    if (count > best) {
-      winner = agent;
-      best = count;
-    }
-  }
-  return winner;
-};
+): string | null => pluralityResult(cursors, stepId, eligible)?.winner ?? null;
 
 export const deriveDecisionId = (
   kind: "plan-selection" | "implementation-selection" | "consensus",
   inputSetHash: string,
   round?: number | null
 ): string => (round == null ? `${kind}:${inputSetHash}` : `${kind}:${inputSetHash}:r${round}`);
-
-const lengthPrefixed = (value: string): string => `${Buffer.byteLength(value, "utf8")}:${value}`;
 
 const canonicalDerivedCitation = (citation: DerivedInputCitation): string =>
   [
@@ -494,6 +519,24 @@ const hasCompleteActiveDenominator = (
   submissions.length === cursors.activeRoster.length &&
   cursors.activeRoster.every((agent) => submissions.some((submission) => submission.agent === agent));
 
+const selectionFields = (
+  cursors: CursorsState,
+  kind: "plan-selection" | "implementation-selection",
+  inputs: DerivedInputCitation[],
+  tiedAgents: string[]
+) => {
+  const policy = cursors.selectionPolicy;
+  const evidenceHash = computeDerivedInputSetHash(kind, cursors.activeRoster, inputs);
+  const inputSetHash = policy === undefined ? evidenceHash : selectionDigest(policy, evidenceHash);
+  return {
+    ...(policy === undefined ? { algorithm: "plurality-active-roster-v1" as const } : { algorithm: policy.algorithm, tiedAgents }),
+    inputSetHash,
+    activeRoster: [...cursors.activeRoster],
+    inputs,
+    decisionId: deriveDecisionId(kind, inputSetHash)
+  };
+};
+
 export const computePlanSelectionDerived = (
   cursors: CursorsState,
   now: string,
@@ -505,23 +548,18 @@ export const computePlanSelectionDerived = (
   if (!hasCompleteActiveDenominator(cursors, ballots)) return null;
   const batch = publishedBallotBatch(cursors, "R3.plan-ballot", null);
   if (batch === null) return null;
-  const winner = deterministicWinner(cursors, "R3.plan-ballot", planEligible);
-  if (winner === null) return null;
+  const result = pluralityResult(cursors, "R3.plan-ballot", planEligible, ballots);
+  if (result === null) return null;
   const inputs = [
     ...plans.map((submission) => submissionCitation(submission, "plan")),
     ...ballots.map((response) => responseCitation(response, "plan-ballot", batch))
   ];
-  const inputSetHash = computeDerivedInputSetHash("plan-selection", cursors.activeRoster, inputs);
   return {
     kind: "plan-selection",
-    algorithm: "plurality-active-roster-v1",
-    inputSetHash,
-    activeRoster: [...cursors.activeRoster],
-    inputs,
-    decisionId: deriveDecisionId("plan-selection", inputSetHash),
+    ...selectionFields(cursors, "plan-selection", inputs, result.tiedAgents),
     supersedes,
     decidedAt: now,
-    selectedAgents: [winner]
+    selectedAgents: [result.winner]
   };
 };
 
@@ -536,22 +574,18 @@ export const computeImplementationSelectionDerived = (
   if (!hasCompleteActiveDenominator(cursors, ballots)) return null;
   const batch = publishedBallotBatch(cursors, "R5.compare-ballot", null);
   if (batch === null) return null;
-  const winner = deterministicWinner(cursors, "R5.compare-ballot", implementationEligible);
-  if (winner === null) return null;
+  const result = pluralityResult(cursors, "R5.compare-ballot", implementationEligible, ballots);
+  if (result === null) return null;
+  const { winner, tiedAgents } = result;
   const implementation = implementations.find((submission) => submission.agent === winner);
   if (implementation?.productPin === undefined) return null;
   const inputs = [
     ...implementations.map((submission) => submissionCitation(submission, "implementation")),
     ...ballots.map((response) => responseCitation(response, "comparison-ballot", batch))
   ];
-  const inputSetHash = computeDerivedInputSetHash("implementation-selection", cursors.activeRoster, inputs);
   return {
     kind: "implementation-selection",
-    algorithm: "plurality-active-roster-v1",
-    inputSetHash,
-    activeRoster: [...cursors.activeRoster],
-    inputs,
-    decisionId: deriveDecisionId("implementation-selection", inputSetHash),
+    ...selectionFields(cursors, "implementation-selection", inputs, tiedAgents),
     supersedes,
     decidedAt: now,
     winner,
@@ -606,6 +640,7 @@ export const derivedDecisionJournalDetails = (record: DerivedDecisionRecord): Re
   decisionId: record.decisionId,
   inputSetHash: record.inputSetHash,
   algorithm: record.algorithm,
+  ...(record.kind !== "consensus" && record.tiedAgents !== undefined ? { tiedAgents: [...record.tiedAgents] } : {}),
   activeRoster: [...record.activeRoster],
   inputs: record.inputs.map((input) => ({ ...input })),
   supersedes: record.supersedes,

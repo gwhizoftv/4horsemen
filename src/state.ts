@@ -31,6 +31,8 @@ import {
   repositoryPathSchema
 } from "./protocol.js";
 import { githubLoginSchema, githubProfileSchema } from "./githubAuth.js";
+import { githubRepositoryFromOrigin } from "./githubIssue.js";
+import { sha256 } from "./hash.js";
 import { assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
 import { resourceEvidenceSchema } from "./resourceEvidence.js";
 import {
@@ -622,10 +624,15 @@ const consensusDecisionIdSchema = z
   .string()
   .regex(/^consensus:[a-f0-9]{64}:r[1-9][0-9]*$/, "expected a round-bound consensus decision identity");
 
-export const planSelectionDerivedSchema = derivedDecisionBaseSchema
+const DRAW_ALGORITHM = "plurality-draw-v2";
+const selectionBaseSchema = derivedDecisionBaseSchema.extend({
+  algorithm: z.enum(["plurality-active-roster-v1", DRAW_ALGORITHM]),
+  tiedAgents: z.array(agentIdSchema).optional()
+});
+
+const planSelectionSchema = selectionBaseSchema
   .extend({
     kind: z.literal("plan-selection"),
-    algorithm: z.literal("plurality-active-roster-v1"),
     decisionId: planSelectionDecisionIdSchema,
     supersedes: planSelectionDecisionIdSchema.nullable(),
     selectedAgents: z.array(agentIdSchema).min(1)
@@ -636,10 +643,9 @@ export const planSelectionDerivedSchema = derivedDecisionBaseSchema
     message: "decision identity must match the plan-selection input hash"
   });
 
-export const implementationSelectionDerivedSchema = derivedDecisionBaseSchema
+const implementationSelectionSchema = selectionBaseSchema
   .extend({
     kind: z.literal("implementation-selection"),
-    algorithm: z.literal("plurality-active-roster-v1"),
     decisionId: implementationSelectionDecisionIdSchema,
     supersedes: implementationSelectionDecisionIdSchema.nullable(),
     winner: agentIdSchema,
@@ -651,6 +657,29 @@ export const implementationSelectionDerivedSchema = derivedDecisionBaseSchema
     path: ["decisionId"],
     message: "decision identity must match the implementation-selection input hash"
   });
+
+// A historical decision is checked against its own electorate and citations, even after a drop.
+const validSelection = (record: z.infer<typeof planSelectionSchema> | z.infer<typeof implementationSelectionSchema>) => {
+  const { tiedAgents } = record;
+  if (record.algorithm !== DRAW_ALGORITHM) return tiedAgents === undefined;
+  if (tiedAgents === undefined) return false;
+  const plan = record.kind === "plan-selection";
+  const winner = plan ? record.selectedAgents[0]! : record.winner;
+  const candidates = record.inputs.filter((input) => input.kind === (plan ? "plan" : "implementation"));
+  const eligible = (agent: string) => record.activeRoster.includes(agent) && candidates.some((input) => input.agent === agent);
+  if (!eligible(winner)) return false;
+  if (plan) {
+    if (record.selectedAgents.length !== 1) return false;
+  } else if (record.reviser !== winner ||
+    !candidates.some((input) => input.agent === winner && input.productPin === record.implementationPin)) return false;
+  return tiedAgents.length === 0 || (tiedAgents.length >= 2 && tiedAgents.includes(winner) &&
+    tiedAgents.every((agent, i) => eligible(agent) && (i === 0 || tiedAgents[i - 1]! < agent)));
+};
+
+export const planSelectionDerivedSchema = planSelectionSchema.refine(validSelection, "invalid plan winner or tied agents");
+export const implementationSelectionDerivedSchema = implementationSelectionSchema.refine(
+  validSelection, "invalid implementation winner, pin, reviser or tied agents"
+);
 
 export const consensusDerivedSchema = derivedDecisionBaseSchema
   .extend({
@@ -869,6 +898,12 @@ export const cursorsStateSchema = z
       .strict(),
     activeRoster: z.array(agentIdSchema).min(1),
     droppedAgents: z.array(agentIdSchema),
+    // Absence keeps pre-draw issues on the roster rule for their entire lifetime.
+    selectionPolicy: z.object({
+      algorithm: z.literal(DRAW_ALGORITHM),
+      issue: issueSchema,
+      repositoryHash: digestSchema
+    }).strict().optional(),
     derived: derivedStateSchema,
     ownerGuidance: ownerGuidanceSchema.default(emptyOwnerGuidance),
     amendmentSequence: z.number().int().nonnegative().default(0),
@@ -1173,6 +1208,7 @@ export const readStartStateHeader = (paths: IssueRuntimePaths): StartStateHeader
 export const readCursorsState = (paths: IssueRuntimePaths): CursorsState => parseFile(paths.cursors, cursorsStateSchema);
 
 export const initialCursors = (start: StartState, now = new Date().toISOString()): CursorsState => {
+  const repository = githubRepositoryFromOrigin(start.origin);
   const agents: Record<string, AgentCursor> = {};
   for (const agent of start.originalRoster) {
     agents[agent] = {
@@ -1195,6 +1231,11 @@ export const initialCursors = (start: StartState, now = new Date().toISOString()
     issueCursor: { stepId: "R1.join", gateId: "gate-1-join", round: null },
     activeRoster: start.originalRoster,
     droppedAgents: [],
+    selectionPolicy: {
+      algorithm: DRAW_ALGORITHM,
+      issue: start.issue,
+      repositoryHash: sha256(repository === null ? `origin:${start.origin}` : `github:${repository.toLowerCase()}`)
+    },
     derived: { planSelection: null, implementationSelection: null, consensus: null },
     ownerQuestion: null,
     lastOwnerAnswer: null,
