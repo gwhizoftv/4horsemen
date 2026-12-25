@@ -1,0 +1,15 @@
+{
+  "actionId": "8c2e56d7-49c0-436e-961a-f00926b3d457",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "44cac565a5c383dbe80e32dbf0162447e7e29f52da629ba94d0b3023845f9aa1",
+  "issue": 309,
+  "issueSessionId": "issue-309:e273fddea38d630ac4fadc803689f0b480bf38b5",
+  "protocolVersion": 2,
+  "rationale": "This is my own revision: all eleven ballot changes are present at dc5aa708 within the approved files, each new rule has a test that fails when the rule is removed, and before committing I ran lint, typecheck and the full fast (1095), system (367) and end-to-end (2) suites on this same content with no failures; one accepted limit is that an extensionless lowercase root file needs a ./ prefix, because it is otherwise indistinguishable from prose such as looks:12.",
+  "requiredChanges": [],
+  "responseSha256": "616b7ae88a6eb05b13f4040eebd0515c763035cd9cb5264003bef78b159a56ba",
+  "revisionCommitSha": "dc5aa708ad530648d8cc3cf4cb78d791e91cf763",
+  "round": 1
+}
