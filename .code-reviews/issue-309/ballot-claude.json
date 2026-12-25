@@ -1,0 +1,35 @@
+{
+  "actionId": "1611dc74-cd90-4225-aa6f-05ab0c4890c1",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "4cfd7dcd863c72863f1d8cfcf204bb971d868e54",
+      "path": ".signals/issue-309/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "9b7c0fb2b1c37c172744829f16b2a321f1f49584",
+      "path": ".signals/issue-309/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2e7693d5358a8d04c2b0a76f20dee70f38f119f0",
+      "path": ".signals/issue-309/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "8d780ac5b8d29f4ffc6a9979a352f512b3f2a442ccf7f22564b7e94d08e8140e",
+  "issue": 309,
+  "issueSessionId": "issue-309:e273fddea38d630ac4fadc803689f0b480bf38b5",
+  "protocolVersion": 2,
+  "rationale": "This is a vote for my own work, and it matches my highest complete score (85, against 75 for codex and 73.75 for antigravity); no candidate has a critical failure and no unknown affected the choice. The deciding evidence is reproducible: across the same 24 reports, this validator accepted wrapped fields, backticked pins and sources, line ranges and ordinary slash-separated bullets that codex rejects, and it rejected candidate rows outside the table that antigravity accepts. Codex is simpler and would be my second choice, but its false rejections need more repair in the parser; the gaps here are small and listed as required changes.",
+  "requiredChanges": [
+    "In src/evidence.ts, require a file-like path before the line number so a source such as looks:12 is rejected. Keep accepting root files without an extension such as Makefile:12, backticked paths, line ranges, and several files in one source. Test one accepted and one rejected case.",
+    "Add a rejection case to test/evidence.test.ts for an unknown note on a criterion with a numeric rating, asserting its specific message. The suite currently passes with that rule deleted.",
+    "Extend the detached-row test in test/evidence.test.ts to cover a duplicate row and an unbound row placed after the table, not only a bound row separated from it.",
+    "State in the comparison action that a note's labeled lines must follow it with no blank line between them, since a blank line before Repair currently causes a rejection."
+  ],
+  "responseSha256": "7efaa4b71691cd58f6398c8cb8856a33caded0cd760174c2877848234d3af917"
+}

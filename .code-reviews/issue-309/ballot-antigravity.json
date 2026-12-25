@@ -1,0 +1,34 @@
+{
+  "actionId": "78d8dee1-d393-4d7a-95a2-f4049712ea8f",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "4cfd7dcd863c72863f1d8cfcf204bb971d868e54",
+      "path": ".signals/issue-309/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "9b7c0fb2b1c37c172744829f16b2a321f1f49584",
+      "path": ".signals/issue-309/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2e7693d5358a8d04c2b0a76f20dee70f38f119f0",
+      "path": ".signals/issue-309/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "8d780ac5b8d29f4ffc6a9979a352f512b3f2a442ccf7f22564b7e94d08e8140e",
+  "issue": 309,
+  "issueSessionId": "issue-309:e273fddea38d630ac4fadc803689f0b480bf38b5",
+  "protocolVersion": 2,
+  "rationale": "Claude (87.5/100) is the highest complete score with no critical defects: it avoids the real-input false rejections in Codex (backticked pins/paths, line ranges, wrapped findings) and Antigravity (nested-path prose bullets, Agent/Pin tables, missing detached-row check) while staying compact and well-tested; three small validator edge cases are listed in requiredChanges.",
+  "requiredChanges": [
+    "In src/evidence.ts sourceError (line 285), reject placeholder paths like <path>:1, non-path tokens with trailing prose like 'foo:1 anything', and reversed line ranges like src/parse.ts:20-10; add matching negative cases in test/evidence.test.ts.",
+    "In src/evidence.ts checkComparison (lines 368-371), reject conflicting observed or risk notes on a criterion whose table rating is unknown, and add a negative case in test/evidence.test.ts.",
+    "In src/evidence.ts comparisonNotes and checkComparison (lines 261-269, 340-346), reject mismatched labeled lines (such as Resolve: on observed/risk/critical notes or Repair: on unknown notes) and add negative cases in test/evidence.test.ts."
+  ],
+  "responseSha256": "83af13d6d7f9257f1d46206f81137fb7e8fa687d899b1d24f9722876ba4fc41e"
+}

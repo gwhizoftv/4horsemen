@@ -1,0 +1,35 @@
+{
+  "actionId": "3461a42c-b32f-4171-a675-0a275ff69e1d",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "4cfd7dcd863c72863f1d8cfcf204bb971d868e54",
+      "path": ".signals/issue-309/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "9b7c0fb2b1c37c172744829f16b2a321f1f49584",
+      "path": ".signals/issue-309/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2e7693d5358a8d04c2b0a76f20dee70f38f119f0",
+      "path": ".signals/issue-309/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "8d780ac5b8d29f4ffc6a9979a352f512b3f2a442ccf7f22564b7e94d08e8140e",
+  "issue": 309,
+  "issueSessionId": "issue-309:e273fddea38d630ac4fadc803689f0b480bf38b5",
+  "protocolVersion": 2,
+  "rationale": "Claude earned my highest complete assessment because its validator rejected conflicting repairs and detached duplicate scores and its canary confirmed private vote acceptance before publication, with localized citation and table corrections still needed and full-suite verification outstanding.",
+  "requiredChanges": [
+    "Validate the filename separately from its line number in src/evidence.ts. Reject a placeholder such as <path>:42 even as the only source of a critical finding, while keeping valid file references and pipeline reproductions usable.",
+    "Match the full supporting-document SHA as a distinct token. In test/evidence.test.ts append a hex digit to the only plan citation and require a missing-plan diagnostic. Preserve one exact citation for a shared approval commit.",
+    "Distinguish detached assessment rows from unrelated findings using the rubric row shape. Test that a three-column File / Pin / Retried writes table with a full pin and count 3 is accepted, while a detached full duplicate is rejected.",
+    "Accept exact plain totals with redundant trailing zeros such as 88.750. Add a focused pair that also rejects a nonzero excess fraction such as 88.750000000000001 without rounding."
+  ],
+  "responseSha256": "994c6c727716699c223bf677bd35520e1071cb6a53d4800187ea5304b5920ebf"
+}
