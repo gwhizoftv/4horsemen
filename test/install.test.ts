@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { prepareAgentIssueBranches } from "../src/prepareAgentBranch.js";
 import { syncAgentTrust } from "../src/agentTrust.js";
 import { assertInstallDeletionAllowed, install, uninstall } from "../src/install.js";
+import { workspaceTerminalGroup } from "../src/paths.js";
+import type { TerminalBackend } from "../src/terminal.js";
 import { readConfig } from "../src/state.js";
 import { agentOwnerUiDefaults, cloneGitHubWiringProblem, effectOptions } from "../src/setupWorkspace.js";
 import {
@@ -194,7 +196,7 @@ describe("Terminal profiles", () => {
     const file = "/some dir/Test.terminal";
     expect(host.importProfile(name, file).status).toBe("skipped");
     expect(existsSync(record)).toBe(false);
-    fake("pgrep", process.getuid ? `[ "$*" = "-u ${process.getuid()} -x Terminal" ]` : "exit 0");
+    fake("pgrep", process.getuid ? `[ "$*" = "-a -u ${process.getuid()} -x Terminal" ]` : "exit 0");
     vi.stubEnv("REPLY_WORD", "unexpected");
     expect(host.importProfile(name, file).status).toBe("skipped");
     expect(readFileSync(record, "utf8")).toBe(["-", name, file, ""].join("\n"));
@@ -1157,10 +1159,18 @@ describe("coord uninstall — scope", () => {
 
   it("flat --wipe-runtime deletes the outer root when it is the sole workspace", () => {
     const fixture = product();
-    installOnce(fixture);
+    const installed = installOnce(fixture);
     mkdirSync(join(fixture.coordRoot, "issue-1"));
     mkdirSync(join(fixture.coordRoot, "mirror.git"));
-    uninstallOnce(fixture, { wipeRuntime: true });
+    const detachAllOwnerUiSync = vi.fn<TerminalBackend["detachAllOwnerUiSync"]>(() => {
+      expect(existsSync(installed.configPath)).toBe(true);
+      return { killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped" };
+    });
+    uninstallOnce(fixture, { wipeRuntime: true, terminalBackend: { detachAllOwnerUiSync } });
+    expect(detachAllOwnerUiSync).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      namespace: null, terminalGroup: workspaceTerminalGroup(fixture.coordRoot),
+      issues: [1], includeManual: true, agentIds: ["claude"], dryRun: false
+    }));
     expect(existsSync(fixture.coordRoot)).toBe(false);
   });
 

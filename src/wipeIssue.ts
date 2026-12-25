@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { deriveEvidenceBranch } from "./ballotPublication.js";
-import { detachIssue } from "./detachIssue.js";
+import { defaultTerminalBackend, terminalWorkspace, type OwnerTerminalCloser, type TerminalBackend } from "./terminal.js";
 import { git, gitOrThrow, hasUncommittedChanges } from "./gitExec.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
 import { issueRuntimePaths, removeIssueMailbox, RESERVED_EVIDENCE_AGENT } from "./paths.js";
@@ -12,7 +12,6 @@ import {
   type CloneBaseReadyResult
 } from "./prepareAgentBranch.js";
 import type { CoordinatorConfig } from "./state.js";
-import type { OwnerTerminalCloser } from "./tmux.js";
 
 export type WipeIssueLogger = (message: string) => void;
 
@@ -28,6 +27,7 @@ export type WipeIssueOptions = {
   /** When true, also delete `issue-N/coordinator-evidence`. Default keeps it. */
   deleteEvidence?: boolean;
   log?: WipeIssueLogger;
+  terminalBackend?: Pick<TerminalBackend, "detachIssue">;
   terminalCloser?: OwnerTerminalCloser | null;
   /**
    * The workspace's selected GitHub account (#227): `gitArgs` bind remote Git
@@ -205,7 +205,7 @@ const pruneIssueRefs = (input: {
  * In the product worktree, leftover `origin/issue-N/*` tracking refs go, but a
  * local issue branch is kept when it has owner commits or uncommitted work.
  * Leaves the GitHub issue open. Does not uninstall the product.
- * Also tears down tmux + owner Terminal windows via detachIssue.
+ * Also tears down agent sessions and owner windows via detachIssue.
  */
 export const wipeIssue = async (options: WipeIssueOptions): Promise<WipeIssueResult> => {
   const force = options.force === true;
@@ -462,11 +462,10 @@ export const wipeIssue = async (options: WipeIssueOptions): Promise<WipeIssueRes
   } finally {
     // Always tear down UI once wipe has begun (after dirty check), even if clone
     // remotes fail or were already removed by uninstall --delete-clones.
-    const ui = await detachIssue({
+    const ui = await (options.terminalBackend ?? defaultTerminalBackend).detachIssue({
       issue: options.issue,
       agentIds: options.config.agents.map((agent) => agent.id),
-      tmuxNamespace: paths.tmuxNamespace,
-      terminalGroup: paths.terminalGroup,
+      ...terminalWorkspace(paths),
       dryRun,
       log,
       ...(options.terminalCloser === undefined ? {} : { terminalCloser: options.terminalCloser })
