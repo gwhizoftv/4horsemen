@@ -1,0 +1,15 @@
+{
+  "actionId": "5f421752-4c40-4726-91e4-444607edf989",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "0a58ec4435bfb8c9400e972a0eaba5f8d9a2aae006dea22a3c3bde19547937fd",
+  "issue": 312,
+  "issueSessionId": "issue-312:6540505c48660433500a5291dcdc5c336443edba",
+  "protocolVersion": 2,
+  "rationale": "The revision preserves all 369 cases, assertions, fixture isolation and tier assignments, and the documented 16.6-second recovery failure and 16.9-second profile timeout justify the four targeted exceptions to the plan’s timing limits while keeping the global defaults intact, with the author reporting all 367 system and 1,095 fast tests passing on this tree in 109.6 and 100.6 seconds respectively.",
+  "requiredChanges": [],
+  "responseSha256": "ab48368a63a374ae44eef416c36ae88b4b9b7a29ec5cadd8de2168b1a543bfa4",
+  "revisionCommitSha": "e62e8ea1132d6465741d2280f2c9ddd966a527c5",
+  "round": 1
+}

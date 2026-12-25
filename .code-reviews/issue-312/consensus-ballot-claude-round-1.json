@@ -1,0 +1,15 @@
+{
+  "actionId": "08c05d3e-2a1e-4408-a571-982c8d419fab",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "0a58ec4435bfb8c9400e972a0eaba5f8d9a2aae006dea22a3c3bde19547937fd",
+  "issue": 312,
+  "issueSessionId": "issue-312:6540505c48660433500a5291dcdc5c336443edba",
+  "protocolVersion": 2,
+  "rationale": "This is my own revision: it makes both changes the ballots required, giving the remaining timeout-prone Terminal profile test a 30s limit and rerunning both full tiers on that tree (system 367 of 367 in 109.6s, fast 1095 of 1095 in 100.6s), with all 96 installer and 273 run-loop names still matching the baseline; the remaining risk is that other tests could still time out on a heavily loaded machine.",
+  "requiredChanges": [],
+  "responseSha256": "68e85d51a302ed0b3c5a677dd8cfeba2f15e548f12199b57d8a38de4f40c0a26",
+  "revisionCommitSha": "e62e8ea1132d6465741d2280f2c9ddd966a527c5",
+  "round": 1
+}
