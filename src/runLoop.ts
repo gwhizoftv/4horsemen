@@ -717,7 +717,11 @@ const deriveBoundInputsBase = (
   }
   if (stepId === "R4.implement") return selectedPlanInputs(cursors);
   if (stepId === "R5.compare" || stepId === "R5.compare-ballot") {
-    return acceptedAt(cursors, "R4.implement").map((value) => inputFromSubmission(value, "implementation", true));
+    const implementations = acceptedAt(cursors, "R4.implement").map((value) => inputFromSubmission(value, "implementation", true));
+    // Reviewers need the approved requirements even after a restart. Keep ballot bindings unchanged.
+    return stepId === "R5.compare"
+      ? [...implementations, ...selectedPlanInputs(cursors), ...amendmentScopeInputs(cursors)]
+      : implementations;
   }
   if (stepId === "R6.revise") {
     if ((round ?? 1) > 1) {

@@ -122,16 +122,7 @@ export const expandFileMapBraces = (candidate: string): string[] => {
 
 const DISPOSITIONS = "Review Dispositions";
 
-/**
- * Remove named Markdown sections while retaining every other line. A section
- * ends at the next sibling-or-parent ATX heading. A depth-1 section also ends
- * at the next heading because accepted plan sections may use depth 2 beneath it.
- */
-const stripSections = (raw: string, headings: readonly string[]): { kept: string; removed: string[] } => {
-  const targets = new Set(headings.map((heading) => heading.toLowerCase()));
-  const kept: string[] = [];
-  const removed: string[] = [];
-  let skippedDepth: number | null = null;
+function* markdownLines(raw: string) {
   let fence: string | undefined;
   for (const line of raw.split(/\r?\n/)) {
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -143,6 +134,25 @@ const stripSections = (raw: string, headings: readonly string[]): { kept: string
     if (fence !== undefined || opensFence) {
       if (fence === undefined) fence = run;
       else if (run?.startsWith(fence) && info.trim() === "") fence = undefined;
+      yield { line, fenced: true };
+    } else {
+      yield { line, fenced: false };
+    }
+  }
+}
+
+/**
+ * Remove named Markdown sections while retaining every other line. A section
+ * ends at the next sibling-or-parent ATX heading. A depth-1 section also ends
+ * at the next heading because accepted plan sections may use depth 2 beneath it.
+ */
+const stripSections = (raw: string, headings: readonly string[]): { kept: string; removed: string[] } => {
+  const targets = new Set(headings.map((heading) => heading.toLowerCase()));
+  const kept: string[] = [];
+  const removed: string[] = [];
+  let skippedDepth: number | null = null;
+  for (const { line, fenced } of markdownLines(raw)) {
+    if (fenced) {
       // Preserve ordinary file-map examples, but quoted headings and IDs
       // inside a disposition must neither end the section nor count as evidence.
       if (skippedDepth === null) kept.push(line);
@@ -185,6 +195,164 @@ const checkReview = (raw: string): string[] => {
   if (!markdownSection(raw, ["Findings", "Review Findings"])) missing.push("review is missing a Findings section");
   if (!markdownSection(raw, ["Verdict", "Conclusion"])) missing.push("review is missing a Verdict section");
   return missing;
+};
+
+export const COMPARISON_CRITERIA = [
+  ["Correctness", 35], ["Coverage", 20], ["Regression", 15],
+  ["Test quality", 15], ["Simplicity", 10], ["Scope", 5]
+] as const;
+
+export const COMPARISON_COLUMNS = [
+  "Agent", "Pin", ...COMPARISON_CRITERIA.map(([name, weight]) => `${name} ${weight}`),
+  "Earned", "Unknown", "Max", "Critical"
+];
+
+const filled = (value: string): boolean =>
+  !/^(?:[-.?\s]*|none|n\/a|tbd|todo|unknown|<[^>]*>)$/i.test(value.trim());
+
+const validSource = (source: string, candidate: BoundInput, order: InternalOrder): boolean => {
+  if (!filled(source)) return false;
+  const check = /^(recorded-check|check) (.+) exit (-?\d+)$/.exec(source);
+  if (check) {
+    const [, form, rawName, exit] = check;
+    const name = rawName.trim();
+    if (!filled(name) || !Number.isSafeInteger(Number(exit))) return false;
+    const recorded = order.candidateResults?.find(row =>
+      row.agent === candidate.agent && row.commitSha === candidate.commitSha
+    )?.results.find(result => result.name === name);
+    return recorded ? recorded.exitCode === Number(exit) : form === "check";
+  }
+  const detail = /^(?:requirement|repro) (.+)$/.exec(source);
+  if (detail) return filled(detail[1]);
+  const file = /^([^\s:]+):[1-9]\d*$/.exec(source);
+  return file !== null && filled(file[1]);
+};
+
+type ComparisonNote = { agent: string; criterion: string; kind: string };
+
+// Only the bullet prefix and adjacent field labels are structural. The source
+// and finding can contain commands with pipes, logical OR, or embedded colons.
+const comparisonNotes = (lines: string[], candidates: BoundInput[], order: InternalOrder, errors: string[]): ComparisonNote[] => {
+  const notes: ComparisonNote[] = [];
+  for (const [index, line] of lines.entries()) {
+    if (!/^\s*-\s+\S+\s+\/\s+/.test(line)) continue;
+    const match = /^\s*-\s+(\S+)\s+\/\s+([^/]+?)\s+\/\s+(observed|risk|unknown|critical):\s*(.*)$/.exec(line);
+    const candidate = candidates.find(input => input.agent === match?.[1]);
+    const location = `comparison note on line ${index + 1}`;
+    if (!match || !candidate || !COMPARISON_CRITERIA.some(([name]) => name === match[2])) {
+      errors.push(`${location} must name a bound agent, criterion and evidence kind`);
+      continue;
+    }
+    const [, agent, criterion, kind, source] = match;
+    const key = `${location} (${agent} / ${criterion})`;
+    if (kind === "unknown") {
+      if (!filled(source)) errors.push(`${key} must identify the missing evidence`);
+    } else if (!validSource(source.trim(), candidate, order)) {
+      errors.push(`${key} needs file:line, requirement, repro or a check consistent with the recorded results`);
+    }
+    const labels = kind === "unknown" ? ["Resolve"] : kind === "critical" ? ["Finding", "Repair"] : ["Finding"];
+    for (const [offset, label] of labels.entries()) {
+      const field = /^\s+(Finding|Repair|Resolve):\s*(.*)$/.exec(lines[index + offset + 1] ?? "");
+      if (!field || field[1] !== label || !filled(field[2])) errors.push(`${key} needs an indented ${label}: line`);
+    }
+    notes.push({ agent, criterion, kind });
+  }
+  return notes;
+};
+
+const checkAssessment = (row: string[], notes: ComparisonNote[], errors: string[]): void => {
+  const [agent] = row;
+  const last = row[row.length - 1];
+  const flags = last === "none" ? [] : last.split(",").map(name => name.trim());
+  const critical = new Set(notes.filter(note => note.kind === "critical").map(note => note.criterion));
+  if (flags.length !== critical.size || [...critical].some(name => !flags.includes(name))) {
+    errors.push(`${agent} Critical must list exactly the criteria with critical notes, or none`);
+  }
+  if (!notes.length) errors.push(`${agent} needs at least one evidence note`);
+  let quarters = 0;
+  let unknown = 0;
+  for (const [index, [name, weight]] of COMPARISON_CRITERIA.entries()) {
+    const rating = row[index + 2];
+    const kinds = notes.filter(note => note.criterion === name).map(note => note.kind);
+    const label = `${agent} / ${name}`;
+    if (rating === "unknown") {
+      if (!kinds.length || kinds.some(kind => kind !== "unknown")) errors.push(`${label} needs only unknown notes with a resolution`);
+      unknown += weight;
+      continue;
+    }
+    if (!/^[0-4]$/.test(rating)) {
+      errors.push(`${label} must be 0, 1, 2, 3, 4 or unknown`);
+      return; // No meaningful total until all ratings are valid.
+    }
+    if (kinds.includes("unknown")) errors.push(`${label} has an unknown note but a numeric rating`);
+    if (rating !== "4" && !kinds.length) errors.push(`${label} needs evidence for the deduction`);
+    if (rating === "0" && !kinds.includes("observed") && !critical.has(name)) errors.push(`${label} needs an observed failure`);
+    if (rating === "4" && critical.has(name)) errors.push(`${label} cannot have a critical failure at full credit`);
+    quarters += weight * Number(rating);
+  }
+  const earned = quarters / 4;
+  for (const [index, expected] of [earned, unknown, earned + unknown].entries()) {
+    const column = 2 + COMPARISON_CRITERIA.length + index;
+    // All possible points are exact quarters. Permit trailing zeros, never rounding.
+    if (!/^\d+(?:\.\d{1,2}0*)?$/.test(row[column]) || Number(row[column]) !== expected) {
+      errors.push(`${agent} ${COMPARISON_COLUMNS[column]} must be ${expected}`);
+    }
+  }
+};
+
+const checkComparison = (raw: string, order: InternalOrder): string[] => {
+  // Evidence can follow a sibling heading. Plan-specific section boundaries do not apply.
+  const lines = Array.from(markdownLines(raw), ({ line, fenced }) => fenced ? "" : line);
+  const visible = lines.join("\n");
+  const errors: string[] = [];
+  if (!markdownSection(visible, ["Comparison", "Findings"])) {
+    errors.push(
+      "comparison is missing a Comparison or Findings section (use a heading line that is exactly `## Comparison` or `## Findings`, with no subtitle on that line)"
+    );
+  }
+  const candidates = order.inputs.filter(input => input.kind === "implementation");
+  const citations = new Set(visible.match(/\b[a-f0-9]{40}\b/g) ?? []);
+  for (const input of order.inputs) {
+    if (!citations.has(input.commitSha)) errors.push(input.kind === "implementation"
+      ? `comparison does not cite implementation pin ${input.commitSha}`
+      : `cite the ${input.kind} document ${input.commitSha} outside the comparison table`);
+  }
+
+  const notes = comparisonNotes(lines, candidates, order, errors);
+  const rows = lines.map(line => line.trim().replace(/^\||\|$/g, "").split("|").map(cell => cell.trim()));
+  const width = COMPARISON_COLUMNS.length;
+  const headers = rows.flatMap((row, index) =>
+    row.length === width && row.every((cell, i) => cell === COMPARISON_COLUMNS[i]) ? [index] : []);
+  if (headers.length !== 1) return [...errors, "use exactly one comparison table with the supplied header and weights"];
+  const header = headers[0];
+  const separator = rows[header + 1];
+  if (separator?.length !== width || !separator.every(cell => /^:?-+:?$/.test(cell))) {
+    return [...errors, "the comparison header needs a Markdown separator for each column"];
+  }
+
+  const seen = new Set<string>();
+  let end = header + 2;
+  while (end < rows.length && lines[end].includes("|") && !/^\s*-\s+/.test(lines[end])) {
+    const row = rows[end++];
+    const [agent, pin] = row;
+    const candidate = candidates.find(input => input.agent === agent && input.commitSha === pin);
+    if (row.length !== width || !candidate || seen.has(agent)) {
+      errors.push(`comparison line ${end} must have ${width} cells and a unique bound agent with its exact implementation pin`);
+      continue;
+    }
+    seen.add(agent);
+    checkAssessment(row, notes.filter(note => note.agent === agent), errors);
+  }
+  for (const candidate of candidates) {
+    if (!seen.has(candidate.agent)) errors.push(`missing comparison row for ${candidate.agent} at ${candidate.commitSha}`);
+  }
+  for (const [i, row] of rows.entries()) {
+    if ((i < header || i >= end) && row.length === width &&
+        (candidates.some(input => input.agent === row[0]) || /^[a-f0-9]{40}$/.test(row[1]))) {
+      errors.push(`comparison line ${i + 1} is outside the rubric table`);
+    }
+  }
+  return errors;
 };
 
 const approvedTreeRoot = (pattern: string): string => {
@@ -365,15 +533,7 @@ export const evaluateEvidence = async (
     return errors.length === 0 ? satisfied(order, submissionSha) : rejected(order, submissionSha, errors);
   }
   if (order.evidenceId === "comparison-published") {
-    const errors: string[] = [];
-    if (!markdownSection(blob, ["Comparison", "Findings"])) {
-      errors.push(
-        "comparison is missing a Comparison or Findings section (use a heading line that is exactly `## Comparison` or `## Findings`, with no subtitle on that line)"
-      );
-    }
-    for (const input of order.inputs) {
-      if (!blob.includes(input.commitSha)) errors.push(`comparison does not cite implementation pin ${input.commitSha}`);
-    }
+    const errors = checkComparison(blob, order);
     return errors.length === 0 ? satisfied(order, submissionSha) : rejected(order, submissionSha, errors);
   }
 

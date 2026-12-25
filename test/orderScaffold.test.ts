@@ -179,6 +179,10 @@ describe("orderScaffold", () => {
   });
 
   it("lists required comparison headings for R5.compare", () => {
+    const self = "1".repeat(40);
+    const peer = "2".repeat(40);
+    const plan = "3".repeat(40);
+    const proposal = "4".repeat(40);
     const rendered = renderArtifactScaffold({
       stepId: "R5.compare",
       issue: 1,
@@ -186,7 +190,12 @@ describe("orderScaffold", () => {
       agent: "cursor",
       baselineSha: "a".repeat(40),
       automationDigest: "b".repeat(64),
-      inputs: [],
+      inputs: [
+        { kind: "implementation", agent: "cursor", commitSha: self, path: "cursor.json" },
+        { kind: "implementation", agent: "codex", commitSha: peer, path: "codex.json" },
+        { kind: "selected-plan", agent: "cursor", commitSha: plan, path: "plan.md" },
+        { kind: "check-proposal", agent: "codex", commitSha: proposal, path: "proposal.json" }
+      ],
       eligibleChoices: [],
       round: null,
       approvedPaths: []
@@ -197,11 +206,19 @@ describe("orderScaffold", () => {
     expect(rendered).toContain("file path and line number");
     expect(rendered).toContain("reuses existing code and tests");
     expect(rendered).not.toContain("```json");
+    const rows = rendered.split("\n").filter(line => line.startsWith("|"));
+    expect(rows).toHaveLength(4);
+    expect(rows[0]).toContain("Correctness 35 | Coverage 20 | Regression 15 | Test quality 15 | Simplicity 10 | Scope 5 | Earned | Unknown | Max | Critical");
+    expect(rows[2]).toContain(`| cursor | ${self} |`);
+    expect(rows[3]).toContain(`| codex | ${peer} |`);
+    for (const text of ["#1", plan, proposal, "4 fully supported", "0 demonstrated failure", "unknown", "Resolve:",
+      "Repair:", "literal", "recorded-check", "repro", "private", "critical"]) expect(rendered).toContain(text);
+    expect(rendered).not.toContain("github-issue.json");
   });
 
   it("renders only the minimal private response JSON for ballot steps", () => {
-    const plan = artifactScaffoldValue({
-      stepId: "R3.plan-ballot",
+    const context = {
+      stepId: "R3.plan-ballot" as const,
       issue: 1,
       issueSessionId: "s",
       agent: "claude",
@@ -212,7 +229,15 @@ describe("orderScaffold", () => {
       round: null,
       approvedPaths: [],
       actionId: "b2337d85-6617-4e9f-8ace-901453764aa4"
-    });
+    };
+    const plan = artifactScaffoldValue(context);
+    const comparison = { ...context, stepId: "R5.compare-ballot" as const };
+    expect(artifactScaffoldValue(comparison)).toEqual(plan);
+    const text = renderArtifactScaffold(comparison);
+    for (const term of ["highest complete score", "uncertainty", "safest", "requiredChanges", "private"]) {
+      expect(text).toContain(term);
+    }
+    expect(renderArtifactScaffold(context)).not.toContain("highest complete score");
     expect(plan).toEqual({
       actionId: "b2337d85-6617-4e9f-8ace-901453764aa4",
       choice: "<eligible-agent-id>",

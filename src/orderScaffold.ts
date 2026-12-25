@@ -1,5 +1,5 @@
 import { RESPONSE_MAX_BYTES } from "./ballotResponse.js";
-import { computeInputSetHash, revisionProductInputs } from "./evidence.js";
+import { COMPARISON_COLUMNS, COMPARISON_CRITERIA, computeInputSetHash, revisionProductInputs } from "./evidence.js";
 import { isBallotStep, PRESERVATION_NOTE, type BoundInput, type WorkflowStepId } from "./steps.js";
 
 export type ArtifactScaffoldContext = {
@@ -103,6 +103,55 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
   }
 };
 
+const comparisonScaffold = ({ inputs, issue }: ArtifactScaffoldContext): string => {
+  const row = (cells: string[]) => `| ${cells.join(" | ")} |`;
+  const table = [
+    row(COMPARISON_COLUMNS),
+    row(COMPARISON_COLUMNS.map(() => "---")),
+    ...inputs.filter(input => input.kind === "implementation").map(input =>
+      row([input.agent, input.commitSha, ...COMPARISON_CRITERIA.map(() => "?"), "?", "?", "?", "?"]))
+  ];
+  const documents = inputs.filter(input => input.kind !== "implementation")
+    .map(input => `- ${input.kind} from ${input.agent} at ${input.commitSha}`);
+  return `Keep your choice private until ballot publication. Assess each exact implementation once, including your own.
+Read repository issue #${issue} and the approved plan and amendments. Review any check proposals with their code.
+If you cannot establish a requirement from available evidence, mark the affected criterion unknown.
+Replace every ? and preserve the header, separator and pin pairs. Keep supporting document citations outside the table.
+
+${[table.join("\n"), documents.join("\n")].filter(Boolean).join("\n\n")}
+
+Use 4 fully supported, 3 minor gap, 2 material but bounded gap, 1 major gap, 0 demonstrated failure, or unknown for unavailable evidence.
+Check realistic behavior, boundaries and failures for Correctness. For Coverage identify delivered, partial and missing requirements.
+For Regression consider concrete risks to existing behavior, interfaces, platforms and recovery. Higher is safer.
+For Test quality ask whether tests would catch the original failure and regressions at the real boundary.
+For Simplicity assess reuse, clarity, dependencies and duplication.
+For Scope assess focus within approved work. Never reward missing work. Count each defect once unless independent evidence shows another problem.
+
+Earned sums weight × rating / 4 for known cells. Unknown sums unavailable weights. Max = Earned + Unknown.
+Give exact decimal numbers. Incomplete scores span Earned to Max. Never rank them by assuming either endpoint.
+Critical is none or the comma-separated names of deducted numeric criteria with demonstrated blockers. These take precedence over points.
+
+Below the table, cite each deduction, unknown, blocker and decisive difference, with at least one note per candidate.
+Use the column name without its weight. Keep pipes and colons literal within fields. Use adjacent indented lines as shown.
+
+Use observed for direct evidence and risk for an inference. A zero needs observed or critical evidence.
+A critical note covers the deduction and must give the impact and a separate repair.
+
+- <agent> / <criterion> / observed: <source>
+  Finding: <rule and concrete result>
+- <agent> / <criterion> / critical: <source>
+  Finding: <rule, demonstrated failure and impact>
+  Repair: <required repair>
+- <agent> / <criterion> / unknown: <what is missing>
+  Resolve: <what would establish it>
+
+Sources can be path:line, requirement <specific criterion>, repro <command and result> or check <name> exit <integer>.
+Use recorded-check <name> exit <integer> only for an exact coordinator result. A local check must agree with any record for that agent, pin and check name.
+Use repro for independent focused investigations. Missing results are unknown and passing checks alone cannot establish test quality.
+
+`;
+};
+
 const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
   switch (ctx.stepId) {
     case "R2.plan":
@@ -157,6 +206,7 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
         "## Comparison\n" +
         "(or Findings)\n\n" +
         "Cite every bound implementation pin SHA from the inputs list below.\n\n" +
+        comparisonScaffold(ctx) +
         "When a finding reviews implementation code, state in order: file path and line number; " +
         "the rule that must hold; a concrete failure that follows from breaking it; then optionally " +
         "the smallest illustrative test — or a fix sketch if a test cannot express it. Prefer a test over a fix. " +
@@ -175,6 +225,12 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
   if (value === null) return "";
   const json = JSON.stringify(value, null, 2);
   const isResponse = isBallotStep(ctx.stepId);
+  const comparison = ctx.stepId === "R5.compare-ballot"
+    ? "\n\nConsult your own comparison. Cast one private vote. Scores do not elect a winner. " +
+      "Explain any departure from the highest complete score and any uncertainty affecting your choice in rationale. " +
+      "Critical failures take precedence. If all candidates are blocked, explain which is safest to repair and why. " +
+      "Keep the blockers in the reviews and put applicable repairs in requiredChanges. Selection never waives verification or revision approval."
+    : "";
   const changes = isResponse && ctx.stepId !== "R4.amend-ballot"
     ? "\n\nList concrete requiredChanges separately, up to 16 nonblank strings of at most 1,000 non-whitespace UTF-16 units each. " +
       `Use [] when none are needed. Keep the entire response within ${RESPONSE_MAX_BYTES.toLocaleString("en-US")} bytes.` +
@@ -215,5 +271,5 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
     ? '\n\nWhen adding a new build/test entry point, optionally add "checkProposal" to this signal: { "implementationCommitSha": "<the product pin in this signal>", "commands": [{ "name": "<new check name>", "argv": ["<executable>", "<argument>"] }], "entryPointPaths": ["<tracked script or metadata path>"], "description": "<what these ordered commands check>" }. Use commands only to add requirements; do not remove or replace required checks. Existing commands automatically pick up new test cases. Review the bound proposal signals along with their code. Pending proposals carry through revisions when omitted; an explicit proposal for the same entry-point paths corrects that pending proposal before adoption. Coordination runs accepted additions before publication and saves them for eligible future issues; agents must not edit runtime settings.\n'
     : '';
   const reviewChecks = ctx.inputs.some((input) => input.kind === "check-proposal") ? "\n\nReview each bound check-proposal signal with its product code. The normal review decision authorizes these additional commands for final verification and eligible future issues.\n" : "";
-  return reviewChecks + checks + filing + conclusion + changes + preamble + "```json\n" + `${json}\n` + "```" + request;
+  return reviewChecks + checks + filing + conclusion + comparison + changes + preamble + "```json\n" + `${json}\n` + "```" + request;
 };

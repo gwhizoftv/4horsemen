@@ -167,6 +167,27 @@ or
 No subtitle on that same line (e.g. `# Comparison — issue 12` fails). Cite every
 bound implementation pin SHA from the current `action.md`.
 
+Fill the supplied table once, including your own implementation. Keep the
+agent and full SHA together even when candidates share a pin. Cite supporting
+documents separately. Use the same scale throughout, from 4 fully supported,
+3 minor gap, 2 material but bounded gap, 1 major gap to 0 demonstrated failure.
+Use `unknown` for unavailable evidence. Sum weight × rating / 4 for known
+ratings. Report the remaining weight and the resulting range without ranking
+an incomplete assessment by either endpoint.
+
+Use the action's keyed notes for every deduction, unknown, blocker and
+decisive difference. Give at least one per candidate. Distinguish observations
+from inferred risks, explain how to resolve unknowns and count each defect
+once unless there is independent evidence of another problem. A demonstrated
+blocker takes precedence over points. Give its impact and required repair.
+
+Keep the choice private until ballots are published. Explain departures from
+the highest complete score and consequential uncertainty in `rationale`. If
+all candidates are blocked, explain which is safest to repair and why. Retain
+the blockers in the reviews and put applicable repairs in `requiredChanges`.
+Each active reviewer has one vote. Selection preserves all verification and
+revision approval requirements.
+
 ## Implementation discipline
 
 Preserve existing working mechanisms (concurrency models, worker/queue topologies, lock hierarchies, scheduling order, and public lifecycles) unless an explicit requirement or a concrete baseline failure proves the existing mechanism cannot work; do not replace working architecture to defend against speculative edge cases not required by the issue.

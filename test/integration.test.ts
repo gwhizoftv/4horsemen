@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { clearCompletion } from "../src/action.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
 import { writeAgentResponse } from "../src/ballotResponse.js";
-import { computeInputSetHash } from "../src/evidence.js";
+import { COMPARISON_COLUMNS, computeInputSetHash } from "../src/evidence.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentRuntimePaths, createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { buildOrder, CoordinatorRunLoop, type RunLoopDependencies } from "../src/runLoop.js";
@@ -303,9 +303,13 @@ Implement the selected product files.
       expect(second.inputs[0]).toMatchObject({ kind: "selected-plan", commitSha: rejectedPin });
       expect(second.inputs.slice(1, first.inputs.length)).toEqual(first.inputs.slice(1));
       expect(second.requiredChangeIds).toEqual(["[ballot:claude#1]", "[verification-1:cursor#1]"]);
-      const revisionActionText = readFileSync(agentRuntimePaths(paths, "codex").action, "utf8");
-      const file = JSON.parse(revisionActionText.match(/^Manifest: (".*")$/m)![1]) as string;
-      const files = JSON.parse(readFileSync(file, "utf8")).entries as (InternalOrder["inputs"][number] & { localPath: string })[];
+      const exportedInputs = (action: string) => {
+        const file = JSON.parse(action.match(/^Manifest: (".*")$/m)![1]) as string;
+        const manifest = JSON.parse(readFileSync(file, "utf8"));
+        expect(manifest.omitted).toEqual([]);
+        return manifest.entries as (InternalOrder["inputs"][number] & { localPath: string })[];
+      };
+      const files = exportedInputs(readFileSync(agentRuntimePaths(paths, "codex").action, "utf8"));
       expect(files.map(({ kind, agent, commitSha, path }) => ({ kind, agent, commitSha, path }))).toEqual(second.inputs);
       for (const entry of files.filter((item) => item.kind.endsWith("ballot"))) {
         const ballot = JSON.parse(readFileSync(entry.localPath, "utf8"));
@@ -421,19 +425,64 @@ Implement the selected product files.
       await loop.runTick();
 
       expectStep("R5.compare");
+      const inputs = currentOrder("cursor").inputs;
+      const candidates = inputs.filter(input => input.kind === "implementation");
+      const documents = inputs.filter(input => input.kind !== "implementation");
+      expect(candidates.map(input => input.agent)).toEqual(activeAfterDrop);
+      expect(documents.map(input => [input.kind, input.commitSha])).toEqual([
+        ["selected-plan", approvedPin], ["approved-amendment-request", proposalSha],
+        ...activeAfterDrop.map(() => ["amendment-approval", frozen.commitSha])
+      ]);
+      const exported = exportedInputs(readFileSync(agentRuntimePaths(paths, "cursor").action, "utf8"));
+      for (const document of documents) {
+        const entry = exported.find(item => item.kind === document.kind && item.agent === document.agent)!;
+        expect(entry).toMatchObject(document);
+        expect(readFileSync(entry.localPath, "utf8")).toBe(await mirror.readBlob(document.commitSha, document.path));
+      }
+      const scores: Record<string, string> = {
+        claude: "4 | 4 | 1 | 4 | 4 | 4 | 88.75 | 0 | 88.75 | Regression",
+        codex: "3 | 4 | 3 | unknown | 4 | 4 | 72.5 | 15 | 87.5 | none",
+        cursor: "3 | 4 | 3 | 2 | 4 | 4 | 80 | 0 | 80 | none"
+      };
+      const comparison = [
+        "# Comparison", "", `| ${COMPARISON_COLUMNS.join(" | ")} |`, "|" + "---|".repeat(COMPARISON_COLUMNS.length),
+        ...candidates.map(input => `| ${input.agent} | ${input.commitSha} | ${scores[input.agent]} |`),
+        "", ...new Set(documents.map(input => input.commitSha)), "", "## Findings",
+        "- claude / Regression / critical: src/product-claude.txt:1",
+        "  Finding: A failed write must preserve the previous file. It deletes it.",
+        "  Repair: Preserve the previous file until the write succeeds.",
+        ...["codex", "cursor"].flatMap(agent => [
+          `- ${agent} / Correctness / observed: src/product-${agent}.txt:1`,
+          "  Finding: Errors must name the output path. This message omits it.",
+          `- ${agent} / Regression / risk: requirement preserve legacy paths`,
+          "  Finding: Normalization could break case-sensitive paths."
+        ]),
+        "- codex / Test quality / unknown: missing platform results",
+        "  Resolve: Check the path test on a case-sensitive volume.",
+        "- cursor / Test quality / observed: test/product.test.ts:1",
+        "  Finding: The path assertion passes even with the wrong case.", ""
+      ].join("\n");
       for (const agent of activeAfterDrop) {
-        const order = currentOrder(agent);
-        submit(agent, `# Comparison\n\n## Findings\n${order.inputs.map((input) => input.commitSha).join("\n")}\n`);
+        expect(currentOrder(agent).inputs).toEqual(inputs);
+        submit(agent, comparison);
       }
       await loop.runTick();
 
       expectStep("R5.compare-ballot");
-      for (const agent of activeAfterDrop) {
-        respond(agent, {
-          choice: "cursor",
-          rationale: "Select the Cursor implementation."
-        });
-      }
+      for (const agent of activeAfterDrop) expect(currentOrder(agent).inputs).toEqual(candidates);
+      const vote = {
+        choice: "cursor",
+        rationale: "Claude loses data despite 88.75. Codex could exceed 80 but its platform coverage is unknown. Cursor has a bounded test gap.",
+        requiredChanges: ["Assert exact path case and include the path in errors."]
+      };
+      const beforeVote = readCursorsState(paths).evidence.tip;
+      respond("claude", vote);
+      await loop.runTick();
+      expectStep("R5.compare-ballot");
+      const partial = readCursorsState(paths);
+      expect(partial.evidence.tip).toBe(beforeVote);
+      expect(partial.ballotBatches.some(batch => batch.kind === "comparison-ballot-batch" && batch.status === "published")).toBe(false);
+      for (const agent of activeAfterDrop.slice(1)) respond(agent, vote);
       await loop.runTick();
 
       expectStep("R6.revise");
@@ -458,18 +507,15 @@ Implement the selected product files.
       ]);
       const revisionAction = readFileSync(agentRuntimePaths(paths, "cursor").action, "utf8");
       expect(revisionAction).toContain("## Bound input files");
-      const manifestPath = JSON.parse(revisionAction.match(/^Manifest: (".*")$/m)![1]) as string;
-      const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
-        entries: { kind: string; agent: string; commitSha: string; path: string; localPath: string }[];
-        omitted: string[];
-      };
-      expect(manifest.omitted).toEqual([]);
-      const feedback = manifest.entries.filter((entry) => entry.kind === "review" || entry.kind === "consensus-ballot");
+      const feedback = exportedInputs(revisionAction).filter(entry => entry.kind === "review" || entry.kind === "consensus-ballot");
       expect(feedback.map(({ kind, agent, commitSha, path }) => ({ kind, agent, commitSha, path })))
         .toEqual(revisionBefore.inputs.filter((input) => input.kind !== "implementation"));
       for (const entry of feedback) {
         expect(revisionAction).toContain(JSON.stringify(entry.localPath));
-        expect(readFileSync(entry.localPath, "utf8")).toBe(await mirror.readBlob(entry.commitSha, entry.path));
+        const body = readFileSync(entry.localPath, "utf8");
+        expect(body).toBe(await mirror.readBlob(entry.commitSha, entry.path));
+        if (entry.kind === "review") expect(body).toBe(comparison);
+        else expect(JSON.parse(body)).toMatchObject(vote);
       }
       const worktreePath = JSON.parse(revisionAction.match(/^- implementation worktree .*: (".*")$/m)![1]) as string;
       expect(git(worktreePath, "rev-parse", "HEAD")).toBe(revisionBefore.inputs[0].commitSha);

@@ -742,6 +742,113 @@ previous round's published consensus ballot batch.
 When drops leave one active agent, future unresolved work degrades to the solo
 sequence. Completed historical gates and immutable product pins are retained.
 
+### Comparing implementations
+
+Each active reviewer fills one public table for every bound implementation,
+including their own. Keep each agent paired with its full product SHA, even
+when two agents share a commit. Read the issue, the bound approved plan and
+any approved amendments. Review check proposals with the corresponding code.
+Keep the document citations supplied by the action outside the table.
+
+These pilot weights express engineering priorities. Delivery gets 55 points
+because a plausible wrong result is hard to detect and a working subset can
+still leave the request unfinished. Protecting existing behavior and testing
+for failures get 15 points each. The remaining 15 reward maintainability and
+focus within the enforced scope.
+
+| Criterion | Weight | Question for each candidate |
+| --- | ---: | --- |
+| Correctness | 35 | Does it work with realistic inputs, boundary cases and failures? |
+| Coverage | 20 | Which issue and approved-plan requirements are met, partial or missing? |
+| Regression | 15 | What concrete interaction could break existing behavior, interfaces, platforms or recovery? Higher means safer. |
+| Test quality | 15 | Would the tests detect the original failure and meaningful regressions at the real boundary? |
+| Simplicity | 10 | Does it reuse working mechanisms and keep control flow clear without unnecessary dependencies or duplication? |
+| Scope | 5 | Does it avoid unrelated churn within the approved work? Give no credit for omissions. |
+
+Rate each criterion **4** for fully supported, **3** for a minor gap, **2** for
+a material but bounded gap, **1** for a major gap or **0** for demonstrated
+failure. Use `unknown` when evidence is unavailable, including when a
+requirement cannot be established. Earned sums weight × rating / 4 over known
+ratings only. Unknown sums the remaining weights. Max is Earned plus Unknown.
+Use exact decimals. Leave the full interval visible for incomplete assessments.
+
+#### Worked comparison
+
+The following example uses illustrative pins. The action supplies the exact
+header and pin pairs for each report.
+
+| Agent | Pin | Correctness 35 | Coverage 20 | Regression 15 | Test quality 15 | Simplicity 10 | Scope 5 | Earned | Unknown | Max | Critical |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| cursor | 1111111111111111111111111111111111111111 | 3 | 4 | 3 | 2 | 4 | 4 | 80 | 0 | 80 | none |
+| codex | 2222222222222222222222222222222222222222 | 3 | 4 | 3 | unknown | 4 | 4 | 72.5 | 15 | 87.5 | none |
+| claude | 3333333333333333333333333333333333333333 | 4 | 4 | 1 | 4 | 4 | 4 | 88.75 | 0 | 88.75 | Regression |
+
+For the first row, raising Test quality from 2 to 4 adds 7.5 points. Raising
+Correctness from 3 to 4 adds 8.75. The second row spans 72.5–87.5 and overlaps
+80. Neither endpoint is an observed score. These weights give increments of
+1.25, so the issue's illustrative 68 points cannot occur. A demonstrated
+recovery failure takes precedence even though the last row earned 88.75.
+
+Below the table, give at least one note per candidate and cover every
+deduction (including a 3), unknown, blocker and decisive difference. Use
+criterion names without weights. These excerpts show the note formats.
+
+```text
+- cursor / Test quality / observed: test/save.ts:17
+  Finding: The path assertion must detect a changed filename. It passes for the wrong case.
+- cursor / Regression / risk: src/save.ts:38
+  Finding: Legacy paths must keep their case. Normalization could conflate two files on a case-sensitive volume.
+- codex / Test quality / unknown: missing platform results
+  Resolve: Check the path test on a case-sensitive volume.
+- claude / Regression / critical: repro producer | consumer || restore
+  Finding: Recovery must preserve the previous file. A failed write deletes it.
+  Repair: Keep the old file until the replacement succeeds.
+```
+
+Keep each field on one line, with adjacent indented labels. Pipes and colons
+inside fields are literal. For code findings give file and line, rule, failure,
+then an optional illustrative test or fix. Use `observed` for direct evidence
+and `risk` for inference. A zero requires an observation or a `critical` note.
+List each blocked criterion in Critical, separated by commas, or use `none`.
+A critical note on a deducted rating covers that deduction and needs both
+impact and a separate repair.
+
+Other sources include `requirement <specific criterion>`, `repro <command and result>`
+and `check <name> exit <integer>`. Read existing results first. A check must
+agree with any record for that agent, pin and check name. Without a match it
+is a local citation. Reserve `recorded-check <name> exit <integer>` for an
+exact match. Use `repro` for independent focused runs to investigate findings.
+Missing results establish no pass. Green checks alone cannot establish test quality.
+
+Count a defect once. A missing option affects Coverage. An implemented option
+that returns the wrong result affects Correctness. In #299 a real macOS process
+lookup could miss Terminal when invoked from a shell inside it. Independently
+showing that a mock cannot detect ancestor filtering supports a separate
+Test quality deduction.
+
+#### Private vote and pilot review
+
+Keep the choice private until publication. Explain any departure from the
+highest complete score and influential uncertainty in the ballot's `rationale`.
+A private explanation for the example might read “I chose Cursor because
+Claude loses the old file and Codex's platform evidence is unresolved. I can
+reproduce Cursor's bounded test gap and verify the repair.” Put applicable
+repairs in `requiredChanges`. If every candidate has a blocker, retain all
+blockers in the reviews and explain privately which is safest to repair and why.
+
+Each active reviewer casts one vote. Scores are never pooled to elect the
+winner. Tie resolution, scope, verification and revision approval still apply.
+Only new submissions undergo rubric validation. Older accepted comparisons
+remain readable as feedback without rescoring or migration.
+
+For calibration, compare per-criterion disagreement and unknowns on the same
+pins. Inspect overrides in published ballots, trace defects caught in revision
+and confirmed follow-up defects, and measure review time from action records.
+Recompute close comparisons with small weight shifts that keep the total at
+100. Revisit weights or anchors if rankings often reverse or reviewers keep
+missing the same failure mode. Exclude vendor identity and historical winners
+from calibration.
+
 ### Replaying tied votes
 
 Fresh issues store `selectionPolicy` in `cursors.json` at initialization. It holds

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { findAgentLanguageViolations } from "../src/agentLanguage.js";
 import {
   computeInputSetHash,
   evaluateEvidence,
@@ -776,6 +777,90 @@ Implement it.
     const result = await evaluateEvidence(action, sha("c"), mirror("# Comparison\n\nNo bound pin is cited.\n"));
     expect(result).toMatchObject({ status: "rejected" });
     expect(result.outstanding).toContain(`comparison does not cite implementation pin ${input.commitSha}`);
+  });
+
+  it("binds each assessment and its evidence to the candidate, including shared product pins", async () => {
+    const candidates = ["cursor", "codex", "claude"].map((agent, i) => ({
+      kind: "implementation", agent, commitSha: sha(i === 2 ? "2" : "1"), path: `signals/${agent}.json`
+    }));
+    const documents = ["selected-plan", "approved-amendment-request", "amendment-approval", "check-proposal"]
+      .map((kind, i) => ({ kind, agent: "codex", commitSha: sha(String(i + 3)), path: "feedback.md" }));
+    const action = order({ stepId: "R5.compare", evidenceId: "comparison-published",
+      requiredPath: ".code-reviews/issue-1/comparison.md", inputs: [...candidates, ...documents] });
+    const evaluate = (body: string, candidateResults?: InternalOrder["candidateResults"]) =>
+      evaluateEvidence({ ...action, candidateResults }, sha("a"), mirror(body));
+    const header = "| Agent | Pin | Correctness 35 | Coverage 20 | Regression 15 | Test quality 15 | Simplicity 10 | Scope 5 | Earned | Unknown | Max | Critical |";
+    const partial = `| codex | ${sha("1")} | 3 | 4 | 3 | unknown | 4 | 4 | 72.5 | 15 | 87.5 | none |`;
+    const table = [header, "|" + "---|".repeat(12),
+      `| cursor | ${sha("1")} | 3 | 4 | 3 | 2 | 4 | 4 | 80 | 0 | 80 | none |`,
+      partial, `| claude | ${sha("2")} | 4 | 4 | 1 | 4 | 4 | 4 | 88.75 | 0 | 88.75 | Regression |`].join("\n");
+    const repair = "  Repair: Keep the backup until the write succeeds.";
+    const notes = ["cursor", "codex"].map(agent =>
+      `- ${agent} / Correctness / observed: src/save.ts:45
+  Finding: The success message must name the file. It omits the extension.
+- ${agent} / Regression / risk: requirement preserve legacy paths
+  Finding: The new normalization can change mixed case paths.`).join("\n") + `
+- cursor / Test quality / observed: test/save.ts:17
+  Finding: The assertion passes even for the wrong file.
+- codex / Test quality / unknown: missing platform run
+  Resolve: Reproduce on macOS.
+- claude / Regression / critical: repro producer | consumer || restore
+  Finding: A failed write must preserve the backup. It deletes it.
+${repair}`;
+    const report = `# Comparison\n\n${table}\n\n## Evidence\n\n${notes}\n\n${action.inputs.map(i => i.commitSha).join(" ")}`;
+    expect((await evaluate(report)).status).toBe("satisfied");
+    expect((await evaluate(report.replace("# Comparison", "## Findings").replaceAll("\n", "\r\n"))).status).toBe("satisfied");
+    const wrongTotal = await evaluate(report.replace("72.5 | 15 | 87.5", "68 | 0 | 68"));
+    expect(wrongTotal.outstanding).toEqual(["codex Earned must be 72.5", "codex Unknown must be 15", "codex Max must be 87.5"]);
+    expect(findAgentLanguageViolations(wrongTotal.outstanding.join("\n"))).toEqual([]);
+    const blockedZero = report.replace("1 | 4 | 4 | 4 | 88.75 | 0 | 88.75", "0 | 4 | 4 | 4 | 85 | 0 | 85");
+    expect((await evaluate(blockedZero)).status).toBe("satisfied");
+    const unknowns = ["Correctness", "Coverage", "Regression", "Test quality", "Simplicity", "Scope"]
+      .map(name => `- codex / ${name} / unknown: missing checkout\n  Resolve: Restore the exact worktree.`).join("\n");
+    const allUnknown = report.replace(partial,
+      `| codex | ${sha("1")} | unknown | unknown | unknown | unknown | unknown | unknown | 0 | 100 | 100 | none |`)
+      .replace(/- codex [^\n]+\n  [^\n]+\n/g, "") + "\n" + unknowns;
+    expect((await evaluate(allUnknown)).status).toBe("satisfied");
+    const withCheck = report.replace("src/save.ts:45", "check lint exit 1");
+    const results = [{ agent: "cursor", commitSha: sha("1"), results: [{ name: "lint", argv: ["lint"], exitCode: 0 }] }];
+    expect((await evaluate(withCheck)).status).toBe("satisfied");
+    expect((await evaluate(withCheck.replace("exit 1", "exit 0"), results)).status).toBe("satisfied");
+    expect((await evaluate(withCheck.replace("lint", "focused"), results)).status).toBe("satisfied");
+    expect((await evaluate(withCheck.replace("check lint exit 1", "recorded-check lint exit 0"), results)).status).toBe("satisfied");
+    expect((await evaluate(withCheck.replace("check lint", "repro lint"), results)).status).toBe("satisfied");
+    const shared = report.replace("codex / Correctness / observed: src/save.ts:45", "codex / Correctness / observed: check lint exit 1");
+    expect((await evaluate(shared, results)).status).toBe("satisfied");
+    for (const doc of documents) {
+      const { outstanding } = await evaluate(report.replace(doc.commitSha, ""));
+      expect(outstanding).toHaveLength(1);
+      expect(outstanding[0]).toContain(doc.kind);
+      expect(outstanding[0]).toContain(doc.commitSha);
+      expect(findAgentLanguageViolations(outstanding[0])).toEqual([]);
+    }
+    const mutations = [
+      [table, ""], [table, "~~~\n" + table + "\n~~~"], [notes, "```\n" + notes + "\n```"],
+      [table, table + "\n\n" + table], [partial + "\n", ""], [partial, partial + "\n" + partial],
+      [table, table + "\n\n" + partial], ["|---|", "|xxx|"],
+      [partial, partial + "\n" + partial.replace("codex", "extra")], [partial, partial.replace(sha("1"), sha("2"))],
+      ["Correctness 35", "Correctness 30"], ["| 80 |", "| 80 | vote |"], ["| 2 |", "| 5 |"], ["| 2 |", "| 2.0 |"],
+      ["| 2 |", "|  |"], ["| 80 |", "| 80.000000000000001 |"],
+      ["unknown | 4", "4 | 4"], ["Resolve:", "Finding:"], ["Reproduce on macOS.", "TBD"],
+      ["codex / Regression", "cursor / Regression"], ["src/save.ts:45", "src/save.ts"],
+      ["src/save.ts:45", "<path>:1"], ["src/save.ts:45", "repro <command>"], ["src/save.ts:45", "test.ts:0"],
+      ["3 | 2 | 4 | 4 | 80 | 0 | 80", "0 | 2 | 4 | 4 | 68.75 | 0 | 68.75"],
+      ["cursor / Test quality", "gate-1 / Test quality"], ["unknown:", "risk:"],
+      ["| Regression |", "| none |"], ["critical:", "risk:"], [repair, ""],
+      ["src/save.ts:45", "check lint exit 1"], ["src/save.ts:45", "recorded-check absent exit 0"],
+      ["src/save.ts:45", "recorded-check lint exit 1"], ["src/save.ts:45", "check lint exit 0.1"],
+      [report, shared.replace("check lint exit 1", "recorded-check lint exit 0")]
+    ];
+    for (const [before, after] of mutations) {
+      const body = report.replace(before, after);
+      expect(body).not.toBe(report);
+      const result = await evaluate(body, results);
+      expect(result.status, `replace ${before} with ${after}`).toBe("rejected");
+      expect(findAgentLanguageViolations(result.outstanding.join("\n"))).toEqual([]);
+    }
   });
 
   it("rejects repository artifacts for comparison ballot response steps", async () => {
