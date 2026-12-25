@@ -1,0 +1,19 @@
+{
+  "actionId": "7e08b535-2bc5-4d91-b3d3-c1ff16ce4453",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "47fa46f87073fdbfc22a38ac092bab7fc45f969710cbda4593dff5ebd8263e77",
+  "issue": 309,
+  "issueSessionId": "issue-309:e273fddea38d630ac4fadc803689f0b480bf38b5",
+  "protocolVersion": 2,
+  "rationale": "The revised plan incorporates all twenty required changes and review findings across design, tests, and the clean eight-file map: it drops the issueSnapshot path while keeping approved plans and amendments bound to comparison only, uses readable criterion headers and exact Earned/Unknown/Max arithmetic with attainable 1.25-step examples, extracts fence masking without stripSections depth-1 truncation, fixes pipe-safe labeled evidence notes and local/recorded check rules, splits auxiliary citation diagnostics with agent-language checks, and tests pre-publication privacy and a blocked top-scorer end to end.",
+  "requiredChanges": [],
+  "responseSha256": "03398e5064a2ead81d734bb9a675d7748c259d96ab21ae48a083ee48818587df",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "ab86a3d548cc0be45e015016e1c5128566eb93f6",
+    "path": ".plans/issue-309/plan.md"
+  },
+  "round": 1
+}
