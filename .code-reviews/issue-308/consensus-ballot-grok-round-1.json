@@ -1,0 +1,15 @@
+{
+  "actionId": "e1046206-e75b-4b4e-9dbb-ae290f558d0b",
+  "agent": "grok",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "4de9f589752a2a2727e01456a2ba164dea35372f836117d65cc0772a9d03dbed",
+  "issue": 308,
+  "issueSessionId": "issue-308:22ee4d0b2aaaeeebf360c31d16ef0a5a4dc94ba9",
+  "protocolVersion": 2,
+  "rationale": "Codex revision b1076c0be7d2a45c70a0ada9c630df3f6b17bf0a keeps the selected plurality-draw-v2 tally, unique-winner roster and citation checks, and election tests, and it adds the legacy drop-without-policy assertion plus the older-version incompatibility sentence required by the comparison ballot.",
+  "requiredChanges": [],
+  "responseSha256": "1e82418768aa3f7673de90558253af2fbcacc6c280cfcc90698f1aa568ec3907",
+  "revisionCommitSha": "b1076c0be7d2a45c70a0ada9c630df3f6b17bf0a",
+  "round": 1
+}

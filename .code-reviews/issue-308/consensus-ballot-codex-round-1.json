@@ -1,0 +1,15 @@
+{
+  "actionId": "e7c80f42-18e4-4eba-a276-3ae7eaa232fd",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "4de9f589752a2a2727e01456a2ba164dea35372f836117d65cc0772a9d03dbed",
+  "issue": 308,
+  "issueSessionId": "issue-308:22ee4d0b2aaaeeebf360c31d16ef0a5a4dc94ba9",
+  "protocolVersion": 2,
+  "rationale": "The revision verifies that a legacy cursor retains no selection policy after an agent drop and reload, documents the downgrade restriction, and preserves the reviewed election logic.",
+  "requiredChanges": [],
+  "responseSha256": "653e4e820b4e667aefa2e41b6f74a0f09b9d6c62eae25284a621fcbadbef24b3",
+  "revisionCommitSha": "b1076c0be7d2a45c70a0ada9c630df3f6b17bf0a",
+  "round": 1
+}
