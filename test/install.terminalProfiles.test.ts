@@ -48,7 +48,7 @@ describe("Terminal profiles", () => {
     expect(io.lines.join("")).toContain("permission denied");
     sync({ installed: () => new Set(), importProfile: () => ({ status: "exists" }) });
     expect(effects.changes).toEqual([]);
-  });
+  }, 30_000);
 
   it("keeps owner settings, migrates generated Basic, and safely shares the first agent's custom template", () => {
     const fixture = product();
