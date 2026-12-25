@@ -754,6 +754,10 @@ entire run, including pending votes, restarts and reopened selections. Under v1
 the first eligible leader in the persisted active roster wins. Historical
 decisions and their IDs stay unchanged.
 
+Finish issues started with `selectionPolicy` on a coordinator version that
+supports it. Older versions cannot read these issues because their strict
+cursor schema rejects the `selectionPolicy` field.
+
 For v2, take just the eligible active candidates with the highest vote count.
 For each tied candidate, hash these five strings in order, concatenated without
 separators. Prefix each string with its decimal UTF-8 byte length and a colon.

@@ -324,7 +324,12 @@ describe("operational state", () => {
     }).success).toBe(false);
     delete fresh.selectionPolicy;
     writeCursorsState(paths, fresh);
-    expect(readCursorsState(paths)).not.toHaveProperty("selectionPolicy");
+    const legacy = readCursorsState(paths);
+    expect(legacy).not.toHaveProperty("selectionPolicy");
+    writeCursorsState(paths, dropAgent(legacy, "codex"));
+    const afterDrop = readCursorsState(paths);
+    expect(afterDrop.activeRoster).toEqual(["claude"]);
+    expect(afterDrop).not.toHaveProperty("selectionPolicy");
   });
 
   it("freezes a verification policy at start, and still parses a start.json written without one", () => {
