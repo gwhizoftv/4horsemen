@@ -1,0 +1,19 @@
+{
+  "actionId": "ae418224-76c9-4312-9760-754e8031fd5f",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "b1de6c32ca4468322f4fd0bdea48b2cd1a07451aef7955af7a5930b9e3783304",
+  "issue": 312,
+  "issueSessionId": "issue-312:6540505c48660433500a5291dcdc5c336443edba",
+  "protocolVersion": 2,
+  "rationale": "The revised plan incorporates all six required changes ([ballot:codex#1], [ballot:claude#1], [ballot:claude#2], [ballot:antigravity#1], [ballot:antigravity#2], [ballot:antigravity#3]), extracts exactly the 22 declared paths via extractApprovedPaths, and documents well-reasoned dispositions for the deferred ensureBuilt lock and retained focused groups.",
+  "requiredChanges": [],
+  "responseSha256": "5a7e8fd1e80ca5f417635d1dc8b7828a00afabdf19d50ae2f8b8b1baba8df9d2",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "08c4907ea2582a1acba30ed6a896ff60665c7af7",
+    "path": ".plans/issue-312/plan.md"
+  },
+  "round": 1
+}

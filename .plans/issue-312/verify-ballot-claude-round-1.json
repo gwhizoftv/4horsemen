@@ -1,0 +1,19 @@
+{
+  "actionId": "6e5a6220-6acf-407f-8199-07bfaefe615a",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "b1de6c32ca4468322f4fd0bdea48b2cd1a07451aef7955af7a5930b9e3783304",
+  "issue": 312,
+  "issueSessionId": "issue-312:6540505c48660433500a5291dcdc5c336443edba",
+  "protocolVersion": 2,
+  "rationale": "The revision incorporates all six ballot changes in the plan body, its extracted scope is exactly the 22 declared paths, the verified 369-case mapping is unchanged, and it gives sound reasons for deferring the build lock and keeping the smaller focused files separate.",
+  "requiredChanges": [],
+  "responseSha256": "b869fdc886b8d61feaca942725ff13bc544bb5559c91ae2ef7fa9f1a6c192acb",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "08c4907ea2582a1acba30ed6a896ff60665c7af7",
+    "path": ".plans/issue-312/plan.md"
+  },
+  "round": 1
+}
