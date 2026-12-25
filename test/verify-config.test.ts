@@ -2,7 +2,7 @@ import { discoverProjectChecks, chooseProjectChecks, parseCheckCommand, resolveP
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, matchesGlob } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   HookPolicyError,
   renderHookScope,
@@ -23,7 +23,7 @@ import {
 import { renderAgentsProtocolBlock } from "../src/agentsProtocol.js";
 import { applyManagedBlock, ManagedBlockError, removeManagedBlock } from "../src/productIgnore.js";
 import { coordinatorConfigSchema, workspaceDeclarationSchema, type CoordinatorConfig } from "../src/state.js";
-import { git, makeProduct, repoRoot } from "./support/workspaceFixture.js";
+import { git, makeProduct, repoRoot, type ProductFixture } from "./support/workspaceFixture.js";
 import fastConfig from "../vitest.config.js";
 import systemConfig from "../vitest.system.config.js";
 import e2eConfig from "../vitest.e2e.config.js";
@@ -39,6 +39,37 @@ const config = (overrides: Record<string, unknown> = {}): CoordinatorConfig =>
   });
 
 describe("declared verification", () => {
+  it("keeps every suite's fixtures off the index of a path-limited commit", async () => {
+    for (const suite of [fastConfig, systemConfig, e2eConfig]) {
+      expect(suite.test?.setupFiles).toContain("./test/support/isolateGitEnvironment.ts");
+    }
+
+    const outer = makeProduct();
+    let inner: ProductFixture | undefined;
+    try {
+      const gitDir = join(outer.productRoot, ".git");
+      const index = join(gitDir, "index");
+      const before = readFileSync(index);
+      vi.stubEnv("GIT_INDEX_FILE", index);
+      vi.stubEnv("GIT_DIR", gitDir);
+      vi.stubEnv("GIT_WORK_TREE", outer.productRoot);
+      vi.stubEnv("GIT_SHALLOW_FILE", join(gitDir, "shallow"));
+
+      // Re-evaluate the setup as a worker that inherited the outer hook's environment.
+      vi.resetModules();
+      await import("./support/isolateGitEnvironment.js");
+      expect(process.env.GIT_SHALLOW_FILE).toBeUndefined();
+
+      inner = makeProduct("plain", "inner");
+      expect(git(inner.productRoot, "ls-files")).toBe("README.md");
+      expect(readFileSync(index)).toEqual(before);
+    } finally {
+      vi.unstubAllEnvs();
+      inner?.cleanup();
+      outer.cleanup();
+    }
+  });
+
   it("runs argument vectors from any ecosystem, in declared order", () => {
     const ran: string[][] = [];
     const result = runVerifyPhase({
