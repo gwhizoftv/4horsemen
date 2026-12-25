@@ -7,7 +7,7 @@ export default defineConfig({
     exclude: [
       "test/integration.test.ts",
       "test/cli.test.ts",
-      "test/install.test.ts",
+      "test/install.*.test.ts",
       "test/workspace.test.ts",
       "test/wipeIssue.test.ts",
       "test/wrapper.test.ts",

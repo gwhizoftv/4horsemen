@@ -1,0 +1,1058 @@
+import { existsSync, writeFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import { readAction, writeAction } from "../src/action.js";
+import { computeInputSetHash } from "../src/evidence.js";
+import * as hash from "../src/hash.js";
+import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
+import { BareMirror } from "../src/mirror.js";
+import { agentResponsePath, agentRuntimePaths, issueRuntimePaths } from "../src/paths.js";
+import {
+  buildOrder,
+  computeDerivedInputSetHash,
+  computeImplementationSelectionDerived,
+  computePlanSelectionDerived,
+  computeConsensusDerived,
+  deriveBoundInputs,
+  CoordinatorRunLoop,
+  derivedDecisionJournalDetails,
+  deterministicWinner,
+  resolveApprovedPaths
+} from "../src/runLoop.js";
+import {
+  cursorsStateSchema,
+  appendJournal,
+  initialCursors,
+  mutateCursorsState,
+  readCursorsState,
+  readJournal,
+  readStartState,
+  setPaused,
+  writeCursorsState
+} from "../src/state.js";
+import { TmuxController } from "../src/tmux.js";
+import { writeAgentResponse } from "../src/ballotResponse.js";
+import { canonicalBallotPath } from "../src/ballotPublication.js";
+import { applyOwnerAnswer, dropOwnerAgent } from "../src/ownerControls.js";
+import type { AcceptedResponse, BallotBatch, CursorsState } from "../src/state.js";
+import { decide } from "../src/machine.js";
+import { followUpKey } from "../src/githubIssue.js";
+import { createHash, randomUUID } from "node:crypto";
+import { actionIdFor, fixture } from "./support/runLoopFixture.js";
+
+const responseDigestFixture = (seed: string): string =>
+  createHash("sha256").update(seed, "utf8").digest("hex");
+const gitShaFixture = (seed: string): string =>
+  createHash("sha256").update(`git:${seed}`, "utf8").digest("hex").slice(0, 40);
+
+const acceptedResponseFixture = (input: {
+  stepId: AcceptedResponse["stepId"];
+  agent: string;
+  round?: number | null;
+  choice?: string;
+  disposition?: AcceptedResponse["disposition"];
+  acceptedAt?: string;
+  actionId?: string;
+  responseSha256?: string;
+  rationale?: string;
+  path?: string;
+}): AcceptedResponse => {
+  const actionId = input.actionId ?? actionIdFor(input.agent);
+  return {
+    stepId: input.stepId,
+    agent: input.agent,
+    actionId,
+    round: input.round === undefined ? null : input.round,
+    responseSha256: input.responseSha256 ?? responseDigestFixture(input.agent),
+    rationale: input.rationale ?? "fixture rationale",
+    path: input.path ?? `/runtime/accepted-responses/${input.agent}/${actionId}.json`,
+    acceptedAt: input.acceptedAt ?? "2026-08-11T12:00:00.000Z",
+    ...(input.choice === undefined ? {} : { choice: input.choice }),
+    ...(input.disposition === undefined ? {} : { disposition: input.disposition })
+  };
+};
+const publishedBallotBatchFixture = (input: {
+  kind: BallotBatch["kind"];
+  activeRoster: readonly string[];
+  issue?: number;
+  round?: number | null;
+  commitSha?: string;
+  parentSha?: string;
+  inputSetHash?: string;
+  createdAt?: string;
+  status?: BallotBatch["status"];
+  batchId?: string;
+}): BallotBatch => {
+  const now = input.createdAt ?? "2026-08-11T12:00:00.000Z";
+  const round = input.round === undefined ? null : input.round;
+  return {
+    batchId: input.batchId ?? "20000000-0000-4000-8000-000000000001",
+    kind: input.kind,
+    round,
+    inputSetHash: input.inputSetHash ?? responseDigestFixture("batch"),
+    activeRoster: [...input.activeRoster],
+    responses: input.activeRoster.map((agent) => ({
+      agent,
+      actionId: actionIdFor(agent),
+      responseSha256: responseDigestFixture(agent)
+    })),
+    paths: input.activeRoster.map((agent) => canonicalBallotPath(input.kind, input.issue ?? 1, agent, round)),
+    branch: `issue-${input.issue ?? 1}/coordinator-evidence`,
+    parentSha: input.parentSha ?? gitShaFixture("a"),
+    commitSha: input.commitSha ?? gitShaFixture("b"),
+    status: input.status ?? "published",
+    attempts: 1,
+    error: null,
+    supersedes: null,
+    createdAt: now,
+    updatedAt: now
+  };
+};
+
+describe("effectful run loop", () => {
+  describe("plurality selection", () => {
+    const origin = "https://github.com/example/project.git";
+    const now = "2026-08-11T17:00:00.000Z";
+    const pair = ["claude", "codex"];
+    const trio = [...pair, "cursor"];
+    const selectionTick = (paths: ReturnType<typeof issueRuntimePaths>, at?: string) => {
+      // After deriving, the same tick prepares a revision order from the fixture's synthetic pins.
+      const mirror = new BareMirror(paths.mirror, origin, async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" }));
+      return new CoordinatorRunLoop(paths, { tmux: null, mirror, log: () => undefined, now: at ? () => at : undefined }).runTick();
+    };
+    const permutations = <T,>(xs: T[]): T[][] => xs.length < 2 ? [xs] :
+      xs.flatMap((x, i) => permutations(xs.filter((_, j) => j !== i)).map((rest) => [x, ...rest]));
+
+    // Publication always follows the roster, even when the responses arrived in a different order.
+    const publication = (state: CursorsState): BallotBatch => {
+      const batch = publishedBallotBatchFixture({
+        kind: state.issueCursor.stepId === "R3.plan-ballot" ? "plan-ballot-batch" : "comparison-ballot-batch",
+        activeRoster: state.activeRoster, issue: state.selectionPolicy?.issue
+      });
+      batch.responses = state.activeRoster.map((agent) => {
+        const { actionId, responseSha256 } = state.acceptedResponses.find((vote) => vote.agent === agent)!;
+        return { agent, actionId, responseSha256 };
+      });
+      return batch;
+    };
+
+    const election = (base: CursorsState, stepId: "R3.plan-ballot" | "R5.compare-ballot", choices = base.activeRoster) => {
+      const plan = stepId === "R3.plan-ballot";
+      const issue = base.selectionPolicy?.issue ?? 1;
+      const state = cursorsStateSchema.parse({
+        ...base,
+        issueCursor: { stepId, gateId: plan ? "gate-3-selection" : "gate-5-comparison", round: null },
+        accepted: base.activeRoster.map((agent) => ({
+          stepId: plan ? "R2.plan" : "R4.implement", agent, round: null,
+          submissionSha: gitShaFixture(agent), acceptedAt: now,
+          path: plan ? `.plans/issue-${issue}/plan.md` : `.signals/issue-${issue}/implementation-ready-${agent}.json`,
+          ...(plan ? {} : { productPin: gitShaFixture(`product-${agent}`) })
+        })),
+        acceptedResponses: base.activeRoster.map((agent, i) => acceptedResponseFixture({
+          stepId, agent, choice: choices[i], actionId: actionIdFor(agent, i + 1),
+          responseSha256: responseDigestFixture(`${agent}-${choices[i]}`)
+        }))
+      });
+      const batch = publication(state);
+      state.ballotBatches = [batch];
+      state.evidence = { branch: batch.branch, tip: batch.commitSha };
+      return state;
+    };
+
+    it.each([
+      [1, "codex", "claude", "codex", "claude"],
+      [4, "codex", "claude", "cursor", "cursor"],
+      [7, "claude", "codex", "claude", "codex"]
+    ] as const)("reproduces both draws across independent order permutations for issue %i",
+      (issue, plan2, impl2, plan3, impl3) => {
+        const start = readStartState(fixture({ origin }).paths);
+        for (const [originalRoster, plan, implementation] of [[pair, plan2, impl2], [trio, plan3, impl3]] as const) {
+          const base = initialCursors({ ...start, issue, originalRoster }, now);
+          for (const step of ["R3.plan-ballot", "R5.compare-ballot"] as const) {
+            const state = election(base, step);
+            const submissions = permutations(state.accepted);
+            const votes = permutations(state.acceptedResponses);
+            for (const activeRoster of permutations(originalRoster)) {
+              state.activeRoster = activeRoster;
+              state.ballotBatches = [publication(state)];
+              for (const accepted of submissions) for (const acceptedResponses of votes) {
+                const current = { ...state, accepted, acceptedResponses };
+                const record = step === "R3.plan-ballot"
+                  ? computePlanSelectionDerived(current, now)
+                  : computeImplementationSelectionDerived(current, now);
+                expect(record?.tiedAgents).toEqual(originalRoster);
+                if (step === "R3.plan-ballot") {
+                  expect(record).toMatchObject({ selectedAgents: [plan] });
+                } else {
+                  expect(record).toMatchObject({ winner: implementation, reviser: implementation,
+                    implementationPin: gitShaFixture(`product-${implementation}`) });
+                }
+              }
+            }
+          }
+        }
+      });
+
+    it("selects only the two leaders at 2–2–1 and the sole leader at 2–1–1, binding the reviser and pin", () => {
+      const start = readStartState(fixture({ origin }).paths);
+      for (const split of [
+        { voters: [...trio, "antigravity", "opencode"], choices: [...trio, ...pair], plan: "codex", winner: "claude", ties: pair },
+        { voters: [...trio, "antigravity"], choices: [...trio, "cursor"], plan: "cursor", winner: "cursor", ties: [] }
+      ]) {
+        const { voters, choices, plan, winner, ties } = split;
+        const issue = { ...start, issue: 4, originalRoster: voters };
+        const base = initialCursors(issue, now);
+        expect(computePlanSelectionDerived(election(base, "R3.plan-ballot", choices), now))
+          .toMatchObject({ selectedAgents: [plan], tiedAgents: ties });
+        const cursors = election(base, "R5.compare-ballot", choices);
+        const record = computeImplementationSelectionDerived(cursors, now)!;
+        const pin = gitShaFixture(`product-${winner}`);
+        expect(derivedDecisionJournalDetails(record)).toMatchObject({
+          algorithm: "plurality-draw-v2", tiedAgents: ties, winner, reviser: winner, implementationPin: pin
+        });
+        cursors.derived.implementationSelection = record;
+        cursors.issueCursor = { stepId: "R6.revise", gateId: "gate-6-consensus", round: 1 };
+        expect(deriveBoundInputs(issue, cursors, "R6.revise", 1).filter((input) => input.kind === "implementation"))
+          .toEqual([expect.objectContaining({ agent: winner, commitSha: pin })]);
+        expect(decide({ start: issue, cursors })).toEqual([{ type: "prepare-action", agent: winner, stepId: "R6.revise", round: 1 }]);
+      }
+    });
+
+    it("redraws only equal minima and records the entire vote tie", () => {
+      const cursors = election(readCursorsState(fixture({ origin, roster: trio }).paths), "R3.plan-ballot");
+      const original = hash.sha256;
+      const draws: string[] = [];
+      const spy = vi.spyOn(hash, "sha256").mockImplementation((input) => {
+        if (typeof input !== "string" || !input.includes("R3.plan-ballot")) return original(input);
+        draws.push(input);
+        if (draws.length > 5) throw new Error("unexpected extra collision round");
+        if (input.endsWith("1:1")) return (input.endsWith("5:codex1:1") ? "1" : "2").repeat(64);
+        return (input.endsWith("cursor") ? "f" : "0").repeat(64);
+      });
+      try {
+        expect(computePlanSelectionDerived(cursors, now)).toMatchObject({ selectedAgents: ["codex"], tiedAgents: trio });
+        expect(draws).toHaveLength(5);
+        expect(draws.slice(3)).toEqual(draws.slice(0, 2).map((score) => score + "1:1"));
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("ignores ineligible choices and requires complete matching publication and a winning pin", () => {
+      const base = readCursorsState(fixture({ origin }).paths);
+      for (const [step, derive] of [
+        ["R3.plan-ballot", computePlanSelectionDerived], ["R5.compare-ballot", computeImplementationSelectionDerived]
+      ] as const) {
+        const state = election(base, step);
+        expect(derive({ ...state, acceptedResponses: state.acceptedResponses.slice(1) }, now)).toBeNull();
+        expect(derive({ ...state, ballotBatches: [] }, now)).toBeNull();
+        const batch = state.ballotBatches[0]!;
+        expect(derive({ ...state, ballotBatches: [{ ...batch, status: "pending" }] }, now)).toBeNull();
+        expect(derive(election(base, step, ["foreign", "foreign"]), now)).toBeNull();
+        expect(deterministicWinner(state, step, ["claude"])).toBe("claude");
+        batch.responses[0]!.responseSha256 = responseDigestFixture("stale");
+        expect(derive(state, now)).toBeNull();
+      }
+      const missingPin = election(base, "R5.compare-ballot");
+      delete missingPin.accepted[0]!.productPin;
+      expect(computeImplementationSelectionDerived(missingPin, now)).toBeNull();
+    });
+
+    it("binds policy, ordered roster and exact citations without using them all as draw inputs", () => {
+      const base = readCursorsState(fixture().paths);
+      const state = election(base, "R3.plan-ballot");
+      const decision = computePlanSelectionDerived(state, now)!;
+      expect(decision.inputs.map((input) => input.kind)).toEqual(["plan", "plan", "plan-ballot", "plan-ballot"]);
+      expect(decision.selectedAgents).toEqual(["claude"]);
+      const raw = computeDerivedInputSetHash("plan-selection", pair, decision.inputs);
+      const reversed = [...pair].reverse();
+      expect(computeDerivedInputSetHash("plan-selection", reversed, decision.inputs)).not.toBe(raw);
+      expect(computeDerivedInputSetHash("implementation-selection", pair, decision.inputs)).not.toBe(raw);
+      const repo = responseDigestFixture("origin:/origin.git");
+      expect(decision.inputSetHash).toBe(responseDigestFixture(`17:plurality-draw-v264:${repo}1:164:${raw}`));
+
+      const reordered = { ...state, activeRoster: reversed };
+      reordered.ballotBatches = [publication(reordered)];
+      const republished = election(base, "R3.plan-ballot");
+      republished.ballotBatches[0]!.commitSha = gitShaFixture("republished");
+      const reissued = election(base, "R3.plan-ballot");
+      reissued.acceptedResponses[0] = acceptedResponseFixture({
+        stepId: "R3.plan-ballot", agent: "claude", choice: "claude", actionId: actionIdFor("claude", 9),
+        responseSha256: responseDigestFixture("new response"), rationale: "Same vote."
+      });
+      reissued.ballotBatches = [publication(reissued)];
+      for (const variant of [reordered, republished, reissued]) {
+        const next = computePlanSelectionDerived(variant, now)!;
+        expect(next.decisionId).not.toBe(decision.decisionId);
+        expect(next).toMatchObject({ selectedAgents: decision.selectedAgents, tiedAgents: pair });
+      }
+
+      const implementations = election(base, "R5.compare-ballot");
+      const before = computeImplementationSelectionDerived(implementations, now)!;
+      implementations.accepted[0]!.productPin = gitShaFixture("replacement");
+      const after = computeImplementationSelectionDerived(implementations, now)!;
+      expect(after.decisionId).not.toBe(before.decisionId);
+      expect(after).toMatchObject({ winner: before.winner, tiedAgents: pair, implementationPin: gitShaFixture("replacement") });
+    });
+
+    it.each([false, true])("deduplicates a derived journal append left durable before cursor replacement (legacy: %s)", async (legacy) => {
+      const { paths } = fixture({ origin });
+      const state = election(readCursorsState(paths), "R3.plan-ballot");
+      if (legacy) delete state.selectionPolicy;
+      writeCursorsState(paths, state);
+      const record = computePlanSelectionDerived(readCursorsState(paths), now)!;
+      const details = derivedDecisionJournalDetails(record);
+      if (legacy) {
+        expect(record.inputSetHash).toBe(computeDerivedInputSetHash("plan-selection", pair, record.inputs));
+        expect(details).toMatchObject({ algorithm: "plurality-active-roster-v1", selectedAgents: ["claude"] });
+        expect(details).not.toHaveProperty("tiedAgents");
+      } else {
+        expect(details).toMatchObject({ algorithm: "plurality-draw-v2", selectedAgents: ["codex"], tiedAgents: pair });
+      }
+      const event = appendJournal(paths, { type: "decision-derived", details }, now);
+      const after = await selectionTick(paths, "2026-08-11T18:00:00.000Z");
+      expect(after.issueCursor).toMatchObject({ stepId: "R3.plan-revise", round: 1 });
+      expect(after.derived.planSelection).toEqual(record);
+      expect(after.selectionPolicy).toEqual(state.selectionPolicy);
+      expect(readJournal(paths).filter((entry) => entry.type === "decision-derived")).toEqual([event]);
+      if (legacy) {
+        const vote = election({ ...after, activeRoster: [...pair].reverse() }, "R5.compare-ballot");
+        expect(computeImplementationSelectionDerived(vote, now))
+          .toMatchObject({ winner: "codex", algorithm: "plurality-active-roster-v1" });
+      }
+    });
+
+    it.each([["codex", "claude"], ["cursor", "codex"]])("reopens a tied selection after dropping %s", async (dropped, winner) => {
+      const { paths } = fixture({ origin, roster: ["cursor", ...pair] });
+      const state = election(readCursorsState(paths), "R3.plan-ballot");
+      writeCursorsState(paths, state);
+      const first = await selectionTick(paths);
+      expect(first.derived.planSelection?.selectedAgents).toEqual(["codex"]);
+      const decisions = () => readJournal(paths).filter((event) => event.type === "decision-derived");
+      const [prior] = decisions();
+      const reduced = dropOwnerAgent(paths, dropped);
+      expect(reduced.issueCursor.stepId).toBe("R3.plan-ballot");
+      expect(reduced.derived.planSelection).toBeNull();
+      expect(computePlanSelectionDerived(reduced, now)).toBeNull();
+      const batch = publication(reduced);
+      batch.batchId = actionIdFor("new");
+      batch.commitSha = gitShaFixture("reduced");
+      reduced.ballotBatches.push(batch);
+      reduced.evidence.tip = batch.commitSha;
+      writeCursorsState(paths, reduced);
+      const after = await selectionTick(paths);
+      expect(after.selectionPolicy).toEqual(first.selectionPolicy);
+      expect(after.derived.planSelection).toMatchObject({
+        selectedAgents: [winner], tiedAgents: trio.filter((id) => id !== dropped),
+        supersedes: first.derived.planSelection!.decisionId
+      });
+      expect(after.ballotBatches[0]).toEqual(state.ballotBatches[0]);
+      expect(decisions()).toEqual([prior, expect.objectContaining({ details: derivedDecisionJournalDetails(after.derived.planSelection!) })]);
+    });
+  });
+
+  it.each(["rejected", "published", "advanced"])("binds only a published approved revision after dropping to its author (%s)", async (stage) => {
+    const approved = stage !== "rejected";
+    const { paths } = fixture();
+    const start = readStartState(paths);
+    const current = readCursorsState(paths);
+    const { activeRoster, updatedAt: now } = current;
+    const plan = { agent: "codex", path: ".plans/issue-1/plan.md", acceptedAt: now };
+    const original = { ...plan, stepId: "R2.plan" as const, round: null, submissionSha: "1".repeat(40), approvedPaths: ["old.ts"] };
+    const draft = { ...plan, stepId: "R3.plan-revise" as const, round: 1, submissionSha: "2".repeat(40), approvedPaths: ["draft.ts"] };
+    const final = { ...draft, round: 2, submissionSha: "3".repeat(40), approvedPaths: ["new.ts"] };
+    const state = cursorsStateSchema.parse({
+      ...current,
+      issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round: 2 },
+      accepted: [original, { ...original, agent: "claude" }, draft, final],
+      acceptedResponses: activeRoster.flatMap((agent) => [
+        acceptedResponseFixture({ stepId: "R3.plan-ballot", agent, choice: "codex" }),
+        acceptedResponseFixture({ stepId: "R3.plan-verify", agent, round: 1, disposition: "revise" }),
+        acceptedResponseFixture({ stepId: "R3.plan-verify", agent, round: 2,
+          disposition: approved || agent === "codex" ? "approve" : "revise" })
+      ]),
+      ballotBatches: [publishedBallotBatchFixture({ kind: "plan-ballot-batch", activeRoster }),
+        ...[1, 2].map((round) => publishedBallotBatchFixture({ kind: "plan-verify-ballot-batch", activeRoster, round }))]
+    });
+    state.derived.planSelection = computePlanSelectionDerived(state, now);
+    expect(state.derived.planSelection?.selectedAgents).toEqual(["codex"]);
+    writeCursorsState(paths, state);
+    const bound = (step: "R4.implement" | "R6.revise") =>
+      buildOrder(paths, start, state, "codex", step, step === "R6.revise" ? 1 : null, actionIdFor("codex"));
+    if (approved) {
+      expect(bound("R4.implement").approvedPaths).toEqual(["new.ts"]);
+      expect(bound("R6.revise").scopeHash).toBe(bound("R4.implement").scopeHash);
+      const legacy = { ...state, accepted: [original] };
+      const prior = buildOrder(paths, start, legacy, "codex", "R4.implement", null, actionIdFor("codex"));
+      expect(prior.scopeHash).not.toBe(bound("R4.implement").scopeHash);
+      expect(prior.inputs[0]?.commitSha).toBe(original.submissionSha);
+      for (const step of ["R4.implement", "R6.revise"] as const) {
+        expect(await resolveApprovedPaths({ readBlob: async (sha) => {
+          expect(sha).toBe(final.submissionSha);
+          return "`new.ts`";
+        } }, state, step)).toEqual(["new.ts"]);
+      }
+      expect(deriveBoundInputs(start, { ...state, ballotBatches: [] }, "R4.implement", null)).toEqual([]);
+    } else {
+      expect(bound("R4.implement").inputs).toEqual([]);
+    }
+    if (stage === "advanced") {
+      // Replay before the cursor write, then approve the same plan in a fresh batch.
+      const loop = new CoordinatorRunLoop(paths, { tmux: null, log: () => undefined });
+      const batch = state.ballotBatches.find((item) => item.round === 2)!;
+      for (const pin of ["4", "5"]) {
+        batch.commitSha = pin.repeat(40);
+        batch.batchId = randomUUID();
+        for (const entry of batch.responses) {
+          entry.actionId = randomUUID();
+          const vote = state.acceptedResponses.find((item) => item.round === 2 && item.agent === entry.agent)!;
+          vote.actionId = entry.actionId;
+        }
+        for (let attempt = 0; attempt < 2; attempt++) {
+          writeCursorsState(paths, state);
+          await loop["applyDecisions"](start, state, decide({ start, cursors: state }));
+        }
+      }
+      const approvals = readJournal(paths).filter((event) => event.type === "gate-advanced" &&
+        event.details.approvedPlanSha === final.submissionSha);
+      expect(approvals).toHaveLength(2);
+    }
+    const dropped = dropOwnerAgent(paths, "claude");
+    expect(dropped.issueCursor.stepId).toBe("R4.implement");
+    expect(deriveBoundInputs(start, dropped, "R4.implement", null)).toEqual([{
+      kind: "selected-plan", agent: "codex", path: plan.path, commitSha: approved ? final.submissionSha : original.submissionSha
+    }]);
+  });
+
+  it.each(["retry", "revise"] as const)("routes owner %s back into plan verification", (answer) => {
+    const { paths } = fixture();
+    const round = answer === "retry" ? 3 : 2;
+    const questionId = actionIdFor("codex");
+    mutateCursorsState(paths, (current) => ({ ...current,
+      issueCursor: { stepId: "R3.plan-verify", gateId: "gate-3-selection", round },
+      acceptedResponses: [1, round].map((r) => acceptedResponseFixture({
+        stepId: "R3.plan-verify", round: r, agent: "codex", disposition: "escalate"
+      })),
+      ownerQuestion: { id: questionId, kind: "plan-ballot-escalation", round,
+        allowedAnswers: round === 3 ? ["retry", "abandon"] : ["retry", "revise", "abandon"], createdAt: current.updatedAt }
+    }));
+    applyOwnerAnswer(paths, questionId, answer);
+    const after = readCursorsState(paths);
+    expect(after.issueCursor).toEqual({ gateId: "gate-3-selection", round: 3,
+      stepId: answer === "retry" ? "R3.plan-verify" : "R3.plan-revise" });
+    expect(after.acceptedResponses.map((vote) => vote.round)).toEqual(answer === "retry" ? [1] : [1, 2]);
+  });
+
+  it("re-extracts brace-expanded plan paths when binding implement actions", async () => {
+    const { paths } = fixture();
+    const plan = `# Plan
+## Exact File Map
+- \`scripts/setup_{claude,codex}.sh\`
+- \`src/product.ts\`
+`;
+    const now = "2026-08-11T17:00:00.000Z";
+    mutateCursorsState(paths, (current) =>
+      cursorsStateSchema.parse({
+        ...current,
+        issueCursor: { stepId: "R4.implement", gateId: "gate-4-implementations", round: null },
+        derived: {
+          ...current.derived,
+          planSelection: {
+            kind: "plan-selection",
+            algorithm: "plurality-active-roster-v1",
+            inputSetHash: "e".repeat(64),
+            activeRoster: current.activeRoster,
+            inputs: [
+              {
+                kind: "plan",
+                agent: "codex",
+                submissionSha: "b".repeat(40),
+                path: ".plans/issue-1/plan.md"
+              }
+            ],
+            decisionId: `plan-selection:${"e".repeat(64)}`,
+            supersedes: null,
+            decidedAt: now,
+            selectedAgents: ["codex"]
+          }
+        },
+        accepted: [
+          {
+            stepId: "R2.plan",
+            agent: "codex",
+            round: null,
+            submissionSha: "c".repeat(40),
+            path: ".plans/issue-1/plan.md",
+            approvedPaths: ["src/product.ts"],
+            acceptedAt: now
+          }
+        ]
+      })
+    );
+    const cursors = readCursorsState(paths);
+    const approved = await resolveApprovedPaths({ readBlob: async () => plan }, cursors, "R4.implement");
+    expect(approved).toEqual(["scripts/setup_claude.sh", "scripts/setup_codex.sh", "src/product.ts"]);
+    const order = buildOrder(paths, readStartState(paths), cursors, "codex", "R4.implement", null, undefined, [], approved);
+    expect(order.approvedPaths).toEqual(approved);
+    const amended = cursorsStateSchema.parse({ ...cursors, amendmentSequence: 1, amendments: [{
+      sequence: 1, request: { agent: "codex", commitSha: "d".repeat(40), path: ".signals/issue-1/implementation-ready-codex.json" },
+      proposal: { protocolVersion: 1, artifact: "plan-amendment-request", issue: 1, issueSessionId: readStartState(paths).issueSessionId,
+        agent: "codex", actionId: actionIdFor("codex"), inputSetHash: responseDigestFixture("input"), scopeHash: order.scopeHash,
+        explanation: "Necessary regression", additionalPaths: [{ path: "test/product.test.ts", reason: "Regression" }] },
+      plans: [{ agent: "codex", commitSha: "c".repeat(40), path: ".plans/issue-1/plan.md" }],
+      activeRoster: cursors.activeRoster, resume: { stepId: "R4.implement", round: null }, requestedAt: now,
+      outcome: "approved", evidenceSha: "e".repeat(40),
+      ballots: [{ agent: "codex", commitSha: "e".repeat(40), path: ".plans/issue-1/amendment-ballot-codex-1.json" }],
+      rationale: "", decidedAt: now
+    }] });
+    const effective = await resolveApprovedPaths({ readBlob: async () => plan }, amended, "R4.implement");
+    expect(effective).toEqual([...approved, "test/product.test.ts"]);
+    const amendedOrder = buildOrder(paths, readStartState(paths), amended, "codex", "R4.implement", null, undefined, [], effective);
+    expect(amendedOrder.scopeHash).not.toBe(order.scopeHash);
+    expect(amendedOrder.scopeRequired).toBe(true);
+    expect(amendedOrder.exactApprovedPaths).toEqual(["test/product.test.ts"]);
+    expect(amendedOrder.scopeInputs).toHaveLength(2);
+    // Even a replacement plan with identical text is a different authority.
+    const replaced = cursorsStateSchema.parse({ ...amended, accepted: amended.accepted.map((entry) => ({ ...entry, submissionSha: "f".repeat(40) })) });
+    expect(await resolveApprovedPaths({ readBlob: async () => plan }, replaced, "R4.implement")).toEqual(approved);
+    expect(buildOrder(paths, readStartState(paths), replaced, "codex", "R4.implement", null).scopeInputs).toEqual([]);
+  });
+
+  it.each([true, false])("binds only a matching accepted amendment request (matches=%s) and records ready", async (matches) => {
+    const { paths } = fixture();
+    const start = readStartState(paths);
+    const base = readCursorsState(paths);
+    const id = actionIdFor("codex");
+    const sha = "d".repeat(40);
+    const planSha = "c".repeat(40);
+    const seeded = cursorsStateSchema.parse({ ...base, activeRoster: ["codex"],
+      issueCursor: { stepId: "R4.implement", gateId: "gate-4-implementations", round: null },
+      agents: { ...base.agents, codex: { ...base.agents.codex, actionId: id, status: "ordered", stepId: "R4.implement",
+        evidenceId: "implementation-pinned", submissionMode: "git" } },
+      accepted: [{ stepId: "R2.plan", agent: "codex", round: null, submissionSha: planSha,
+        path: ".plans/issue-1/plan.md", approvedPaths: ["src/product.ts"], acceptedAt: start.createdAt }]
+    });
+    writeCursorsState(paths, seeded);
+    const order = buildOrder(paths, start, seeded, "codex", "R4.implement", null, id);
+    const request = { protocolVersion: 1, issue: 1, issueSessionId: start.issueSessionId, agent: "codex",
+      artifact: "plan-amendment-request", actionId: matches ? id : actionIdFor("codex", 1), inputSetHash: computeInputSetHash(order.inputs), scopeHash: order.scopeHash,
+      explanation: "Regression coverage omitted", additionalPaths: [{ path: "test/product.test.ts", reason: "Regression" }] };
+    const runtime = agentRuntimePaths(paths, "codex");
+    writeAction(paths.coordRoot, runtime.action, order);
+    writeFileSync(runtime.complete, sha);
+    writeFileSync(runtime.ready, `ready ${id}`);
+    const mirror = new BareMirror(paths.mirror, start.origin, async (args) => {
+      if (args[2] === "rev-parse") return { exitCode: 0, stdout: Buffer.from(`${sha}\n`), stderr: "" };
+      if (args[2] === "show") return { exitCode: 0, stdout: Buffer.from(args.at(-1)?.includes(".plans/")
+        ? "## Exact File Map\n`src/product.ts`\n" : JSON.stringify(request)), stderr: "" };
+      return { exitCode: 0, stdout: Buffer.alloc(0), stderr: "" };
+    });
+    const at = (seconds: number) => new Date(Date.parse(start.createdAt) + seconds * 1000).toISOString();
+    appendJournal(paths, { type: "gate-advanced", details: { from: "R3.plan-ballot", to: "R4.implement", round: null } }, at(10));
+    const messages: string[] = [];
+    let now = at(30);
+    const loop = new CoordinatorRunLoop(paths, { tmux: null, mirror, now: () => now,
+      log: (message) => messages.push(message) });
+    const after = await loop.runTick();
+    if (!matches) {
+      expect(after.pendingAmendment).toBeNull();
+      expect(after.agents.codex.lastAcceptedActionId).toBeNull();
+      expect(after.agents.codex.outstanding).toContain("amendment request actionId does not match the current action");
+      expect(existsSync(runtime.ready)).toBe(false);
+      expect(readAgentLifecycle(paths).agents.codex.ready?.actionId).toBe(id);
+      return;
+    }
+    expect(after.pendingAmendment?.proposal.actionId).toBe(id);
+    expect(after.agents.codex.lastAcceptedActionId).toBe(id);
+    expect(after.agents.claude.lastAcceptedActionId).toBeNull();
+    expect(existsSync(runtime.ready)).toBe(false);
+    expect(readAgentLifecycle(paths).agents.codex.ready?.actionId).toBe(id);
+    expect(messages).toContain(`Issue 1: R4.implement → R4.amend-ballot (round 1); R4.implement took 20.000s; started at ${at(30)}`);
+    const voted = mutateCursorsState(paths, (current) => ({ ...current,
+      acceptedResponses: [acceptedResponseFixture({ stepId: "R4.amend-ballot", agent: "codex", round: 1, disposition: "approve",
+        path: ".plans/issue-1/amendment-ballot-codex-1.json" })],
+      ballotBatches: [publishedBallotBatchFixture({ kind: "amendment-ballot-batch", activeRoster: ["codex"], round: 1 })]
+    })).state;
+    now = at(40);
+    const resumed = await loop["applyDecisions"](start, voted, [{ type: "resolve-amendment", approved: true }]);
+    now = at(45);
+    await loop["applyDecisions"](start, resumed, [{ type: "advance-step", from: "R4.implement", to: "R5.compare", round: null }]);
+    expect(messages.slice(-2)).toEqual([
+      `Issue 1: R4.amend-ballot (round 1) → R4.implement; R4.amend-ballot (round 1) took 10.000s; started at ${at(40)}`,
+      `Issue 1: R4.implement → R5.compare; R4.implement took 5.000s; started at ${at(45)}`
+    ]);
+  });
+
+  it("recovers durable amendment retirements before preparing votes and refuses delayed old markers", async () => {
+    const { paths } = fixture();
+    const base = readCursorsState(paths);
+    const start = readStartState(paths);
+    const actionId = actionIdFor("codex");
+    const now = start.createdAt;
+    const pending = {
+      sequence: 1, request: { agent: "codex", commitSha: "d".repeat(40), path: ".signals/issue-1/implementation-ready-codex.json" },
+      proposal: { protocolVersion: 1, artifact: "plan-amendment-request", issue: 1, issueSessionId: start.issueSessionId,
+        agent: "codex", actionId, inputSetHash: "e".repeat(64), scopeHash: "f".repeat(64),
+        explanation: "Necessary regression", additionalPaths: [{ path: "test/product.test.ts", reason: "Regression" }] },
+      plans: [{ agent: "codex", commitSha: "c".repeat(40), path: ".plans/issue-1/plan.md" }],
+      activeRoster: base.activeRoster, resume: { stepId: "R4.implement", round: null }, requestedAt: now
+    };
+    writeCursorsState(paths, cursorsStateSchema.parse({ ...base, paused: true, manualPaused: true,
+      issueCursor: { stepId: "R4.amend-ballot", gateId: "gate-4-implementations", round: 1 },
+      amendmentSequence: 1, pendingAmendment: pending, amendmentRetirements: [{ agent: "codex", actionId }]
+    }));
+    const runtime = agentRuntimePaths(paths, "codex");
+    writeFileSync(runtime.action, "old action");
+    writeFileSync(runtime.complete, "d".repeat(40));
+    const responsePath = agentResponsePath(paths, "codex", actionId);
+    writeAgentResponse(responsePath, paths.issueRoot, { actionId, disposition: "approve", rationale: "old vote" });
+    const mirror = new BareMirror(paths.mirror, "/origin.git");
+    mirror.readBlob = async () => "bound document";
+    let loop = new CoordinatorRunLoop(paths, { tmux: null, mirror });
+    await loop.runTick();
+    expect(existsSync(runtime.complete)).toBe(true); // pause blocks even retirement effects
+    mutateCursorsState(paths, (current) => setPaused(current, false));
+    loop = new CoordinatorRunLoop(paths, { tmux: null, mirror });
+    await loop.runTick();
+    const fresh = readAction(runtime.action);
+    expect(fresh.actionId).not.toBe(actionId);
+    expect(fresh.submissionMode).toBe("response");
+    expect(existsSync(runtime.complete)).toBe(false);
+    expect(existsSync(responsePath)).toBe(false);
+    expect(readCursorsState(paths).amendmentRetirements).toEqual([]);
+    writeFileSync(runtime.complete, `response ${actionId}`);
+    await loop.runTick();
+    expect(readCursorsState(paths).acceptedResponses).toEqual([]);
+    expect(readAction(runtime.action).actionId).toBe(fresh.actionId);
+    expect(readAction(runtime.action).body).toContain("does not match ordered action");
+    expect(readCursorsState(paths).amendments).toEqual([]);
+  });
+
+  it("refreshes in-flight approved paths and sends the refreshed action to a fresh session", async () => {
+    const { paths } = fixture();
+    const plan = `# Plan
+## Exact File Map
+- \`scripts/setup_{claude,codex}.sh\`
+- \`src/product.ts\`
+`;
+    const now = "2026-08-11T17:00:00.000Z";
+    const actionId = "10000000-0000-4000-8000-000000000001";
+    const start = readStartState(paths);
+    writeFileSync(
+      paths.start,
+      `${JSON.stringify(
+        {
+          ...start,
+          agents: start.agents.map((agent) =>
+            agent.id === "codex" ? { ...agent, delivery: "both", harnessProcess: "codex" } : agent
+          )
+        },
+        null,
+        2
+      )}\n`
+    );
+    mutateCursorsState(paths, (current) =>
+      cursorsStateSchema.parse({
+        ...current,
+        issueCursor: { stepId: "R4.implement", gateId: "gate-4-implementations", round: null },
+        derived: {
+          ...current.derived,
+          planSelection: {
+            kind: "plan-selection",
+            algorithm: "plurality-active-roster-v1",
+            inputSetHash: "e".repeat(64),
+            activeRoster: current.activeRoster,
+            inputs: [
+              {
+                kind: "plan",
+                agent: "codex",
+                submissionSha: "b".repeat(40),
+                path: ".plans/issue-1/plan.md"
+              }
+            ],
+            decisionId: `plan-selection:${"e".repeat(64)}`,
+            supersedes: null,
+            decidedAt: now,
+            selectedAgents: ["codex"]
+          }
+        },
+        agents: {
+          ...current.agents,
+          claude: {
+            ...current.agents.claude!,
+            stepId: "R4.implement",
+            evidenceId: "implementation-pinned",
+            actionId: null,
+            status: "waiting-peer",
+            attempt: 1,
+            submissionSha: null,
+            outstanding: [],
+            updatedAt: now
+          },
+          codex: {
+            ...current.agents.codex!,
+            stepId: "R4.implement",
+            evidenceId: "implementation-pinned",
+            actionId,
+            status: "ordered",
+            attempt: 1,
+            submissionSha: null,
+            outstanding: ["implementation changes paths outside the approved file map: scripts/setup_codex.sh"],
+            updatedAt: now
+          }
+        },
+        accepted: [
+          {
+            stepId: "R2.plan",
+            agent: "codex",
+            round: null,
+            submissionSha: "c".repeat(40),
+            path: ".plans/issue-1/plan.md",
+            approvedPaths: ["src/product.ts"],
+            acceptedAt: now
+          }
+        ]
+      })
+    );
+    const stale = buildOrder(
+      paths,
+      readStartState(paths),
+      readCursorsState(paths),
+      "codex",
+      "R4.implement",
+      null,
+      actionId,
+      ["implementation changes paths outside the approved file map: scripts/setup_codex.sh"],
+      ["src/product.ts"]
+    );
+    writeAction(paths.coordRoot, agentRuntimePaths(paths, "codex").action, stale);
+    expect(readAction(agentRuntimePaths(paths, "codex").action).body).toMatch(
+      /"approvedPaths": \[\s*"src\/product\.ts"\s*\]/
+    );
+    observeAgentLifecycle(paths, "codex", {
+      kind: "session-start",
+      eventName: "SessionStart",
+      sessionId: "session-1"
+    });
+
+    const mirror = {
+      path: paths.mirror,
+      async initialize() {},
+      async fetchBranch() {
+        return { ok: false as const, details: "unused" };
+      },
+      async readBlob() {
+        return plan;
+      },
+      async changedPaths() {
+        return [];
+      },
+      async materializeWorktree() {},
+      async removeWorktree() {},
+      async publishBranch() {}
+    };
+    let literalNudges = 0;
+    const tmux = new TmuxController(async (args) => {
+      if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tcodex\t0\n", stderr: "" };
+      if (args[0] === "capture-pane") return { exitCode: 0, stdout: "› \n? for shortcuts\n", stderr: "" };
+      if (args[0] === "send-keys" && args.includes("-l")) literalNudges += 1;
+      return { exitCode: 0, stdout: "", stderr: "" };
+    });
+    const loop = new CoordinatorRunLoop(paths, { tmux, mirror: mirror as never });
+    await loop.runTick();
+    const body = readAction(agentRuntimePaths(paths, "codex").action).body;
+    expect(body).toContain("scripts/setup_claude.sh");
+    expect(body).toContain("scripts/setup_codex.sh");
+    expect(literalNudges).toBeGreaterThan(0);
+  });
+});
+
+describe("third revision closeout", () => {
+  const terminalFixture = (disposition: "revise" | "escalate" | "approve" = "revise") => {
+    const { paths } = fixture({ origin: "https://github.com/acme/app.git" });
+    const start = readStartState(paths);
+    const base = readCursorsState(paths);
+    const now = base.updatedAt;
+    const revision = { stepId: "R6.revise", agent: "codex", round: 3, submissionSha: "d".repeat(40),
+      productPin: "e".repeat(40), path: ".signals/issue-1/revision-ready-codex-round-3.json", acceptedAt: now };
+    const cursors = cursorsStateSchema.parse({ ...base,
+      issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round: 3 },
+      accepted: [revision],
+      derived: { ...base.derived, implementationSelection: {
+        kind: "implementation-selection", algorithm: "plurality-active-roster-v1", inputSetHash: "b".repeat(64),
+        activeRoster: base.activeRoster, inputs: [{ kind: "implementation", agent: "codex", submissionSha: "c".repeat(40),
+          path: ".signals/issue-1/implementation-ready-codex.json", productPin: "f".repeat(40) }],
+        decisionId: `implementation-selection:${"b".repeat(64)}`, supersedes: null, decidedAt: now,
+        winner: "codex", reviser: "codex", implementationPin: "f".repeat(40)
+      } },
+      acceptedResponses: base.activeRoster.map((agent) => acceptedResponseFixture({ stepId: "R6.ballot", agent, round: 3,
+        disposition: agent === "claude" ? disposition : "approve" })),
+      ballotBatches: [publishedBallotBatchFixture({ kind: "consensus-ballot-batch", activeRoster: base.activeRoster, round: 3 })]
+    });
+    writeCursorsState(paths, cursors);
+    const mirror = new BareMirror(paths.mirror, start.origin, async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" }));
+    return { paths, start, cursors, mirror, now, revision };
+  };
+
+  it("binds comparison ballots and comparisons on revision round 1", () => {
+    const { paths, start, cursors, revision, now } = terminalFixture();
+    const implementation = { ...revision, stepId: "R4.implement", round: null,
+      submissionSha: "c".repeat(40), productPin: "f".repeat(40), path: ".signals/issue-1/implementation-ready-codex.json" };
+    const comparisons = cursors.activeRoster.map((agent) => ({ stepId: "R5.compare" as const, agent, round: null,
+      submissionSha: gitShaFixture(`comparison-${agent}`), path: ".code-reviews/issue-1/comparison.md", acceptedAt: now }));
+    const batch = publishedBallotBatchFixture({ kind: "comparison-ballot-batch", activeRoster: cursors.activeRoster });
+    const seeded = cursorsStateSchema.parse({ ...cursors,
+      accepted: [implementation, ...comparisons, { ...comparisons[0], agent: "dropped" }],
+      acceptedResponses: cursors.activeRoster.map((agent) => acceptedResponseFixture({
+        stepId: "R5.compare-ballot", agent, choice: "codex"
+      })),
+      ballotBatches: [batch]
+    });
+    const productInput = { kind: "implementation", agent: implementation.agent,
+      commitSha: implementation.productPin, path: implementation.path };
+    const reviews = comparisons.map((comparison) => ({ kind: "review", agent: comparison.agent,
+      commitSha: comparison.submissionSha, path: comparison.path }));
+    const expected = [productInput, ...batch.responses.map((response, index) => ({
+      kind: "consensus-ballot", agent: response.agent, commitSha: batch.commitSha, path: batch.paths[index]
+    })), ...reviews];
+    expect(buildOrder(paths, start, seeded, "codex", "R6.revise", 1).inputs).toEqual(expected);
+    expect(deriveBoundInputs(start, seeded, "R6.revise", null)).toEqual(expected);
+    expect(deriveBoundInputs(start, { ...seeded, ballotBatches: [] }, "R6.revise", 1)).toEqual([productInput, ...reviews]);
+    expect(deriveBoundInputs(start, { ...seeded, accepted: comparisons }, "R6.revise", 1)).toEqual([]);
+  });
+
+  it.each([2, 3])("binds the previous published ballots for revision round %s", (round) => {
+    const { paths, start, cursors, revision } = terminalFixture();
+    const priorRevision = { ...revision, round: round - 1,
+      path: `.signals/issue-1/revision-ready-codex-round-${round - 1}.json` };
+    const implementation = { ...revision, stepId: "R4.implement", round: null,
+      submissionSha: "c".repeat(40), productPin: "f".repeat(40), path: ".signals/issue-1/implementation-ready-codex.json" };
+    const batch = publishedBallotBatchFixture({ kind: "consensus-ballot-batch", activeRoster: cursors.activeRoster,
+      round: round - 1 });
+    const seeded = cursorsStateSchema.parse({ ...cursors,
+      accepted: [implementation, priorRevision],
+      acceptedResponses: cursors.acceptedResponses.map((response) => ({ ...response, round: round - 1 })),
+      ballotBatches: [...cursors.ballotBatches, batch]
+    });
+    const priorInput = { kind: "prior-revision", agent: priorRevision.agent,
+      commitSha: priorRevision.productPin, path: priorRevision.path };
+    const order = buildOrder(paths, start, seeded, "codex", "R6.revise", round);
+    expect(order.inputs).toEqual([priorInput, ...batch.responses.map((response, index) => ({
+      kind: "consensus-ballot", agent: response.agent, commitSha: batch.commitSha, path: batch.paths[index]
+    }))]);
+    expect(deriveBoundInputs(start, { ...seeded, ballotBatches: [] }, "R6.revise", round)).toEqual([priorInput]);
+    expect(deriveBoundInputs(start, seeded, "R6.revise", 1)).toEqual([{
+      kind: "implementation", agent: implementation.agent, commitSha: implementation.productPin, path: implementation.path
+    }]);
+  });
+
+  it.each(["revise", "escalate", "approve"] as const)("derives exact published terminal evidence for %s", (disposition) => {
+    const { cursors, now, revision } = terminalFixture(disposition);
+    const derived = computeConsensusDerived(cursors, 3, now)!;
+    expect(derived.consensusPin).toBe(revision.productPin);
+    expect(derived.algorithm).toBe(disposition === "approve" ? "unanimous-active-roster-v1" : "revision-limit-active-roster-v1");
+    expect(derived.objectors).toEqual(disposition === "approve" ? undefined : ["claude"]);
+    expect(computeConsensusDerived({ ...cursors, ballotBatches: [] }, 3, now)).toBeNull();
+    expect(computeConsensusDerived({ ...cursors, acceptedResponses: cursors.acceptedResponses.slice(1) }, 3, now)).toBeNull();
+    expect(computeConsensusDerived({ ...cursors, accepted: [] }, 3, now)).toBeNull();
+    const wrongReviser = { ...cursors, accepted: [{ ...cursors.accepted[0]!, agent: "claude" }] };
+    expect(computeConsensusDerived(wrongReviser, 3, now)).toBeNull();
+    const staleBatch = { ...cursors, ballotBatches: [{ ...cursors.ballotBatches[0]!, responses: [] }] };
+    expect(computeConsensusDerived(staleBatch, 3, now)).toBeNull();
+    const earlier = cursorsStateSchema.parse({ ...cursors,
+      accepted: [{ ...revision, round: 2 }],
+      acceptedResponses: cursors.acceptedResponses.map((entry) => ({ ...entry, round: 2 })),
+      ballotBatches: [publishedBallotBatchFixture({ kind: "consensus-ballot-batch", activeRoster: cursors.activeRoster, round: 2 })] });
+    expect(computeConsensusDerived(earlier, 2, now)?.algorithm ?? null)
+      .toBe(disposition === "approve" ? "unanimous-active-roster-v1" : null);
+  });
+
+  it.each(["revision-limit", "ballot-escalation"] as const)("retires a legacy %s question once without recording a human answer", async (kind) => {
+    const { paths, cursors, mirror, revision } = terminalFixture("escalate");
+    const question = { id: actionIdFor("codex"), kind, round: 3, allowedAnswers: ["retry", "abandon"], createdAt: cursors.updatedAt };
+    writeCursorsState(paths, cursorsStateSchema.parse({ ...cursors, ownerQuestion: question }));
+    expect(() => applyOwnerAnswer(paths, question.id, "retry")).toThrow(/retry cannot discard/);
+    const loop = () => new CoordinatorRunLoop(paths, { mirror, tmux: null, log: () => undefined });
+    const after = await loop().runTick();
+    expect(after.ownerQuestion).toBeNull();
+    expect(after.lastOwnerAnswer).toBeNull();
+    expect(after.acceptedResponses).toEqual(cursors.acceptedResponses);
+    expect(after.derived.consensus).toMatchObject({ algorithm: "revision-limit-active-roster-v1", consensusPin: revision.productPin });
+    expect(after.issueCursor.stepId).toBe("R6.follow-up");
+    await loop().runTick();
+    expect(readJournal(paths).filter((entry) => entry.type === "owner-question-retired")).toHaveLength(1);
+    expect(readJournal(paths).filter((entry) => entry.type === "owner-answer")).toHaveLength(0);
+    expect(readJournal(paths).filter((entry) => entry.type === "decision-derived")).toHaveLength(1);
+  });
+
+  it("recovers journal-before-state closeout without erasing receipts or bypassing a pause", async () => {
+    const { paths, cursors, mirror, now, revision } = terminalFixture();
+    const record = computeConsensusDerived(cursors, 3, now)!;
+    appendJournal(paths, { type: "decision-derived", details: derivedDecisionJournalDetails(record) }, now);
+    const receipt = { stepId: "R6.follow-up", agent: "claude", round: 3, submissionSha: "a".repeat(40),
+      path: ".signals/issue-1/follow-up-ready-claude-round-3.json", acceptedAt: now,
+      followUp: { number: 2, url: "https://github.com/acme/app/issues/2", revisionCommitSha: revision.productPin } };
+    writeCursorsState(paths, cursorsStateSchema.parse({ ...cursors, manualPaused: true, paused: true, accepted: [...cursors.accepted, receipt] }));
+    const loop = () => new CoordinatorRunLoop(paths, { mirror, tmux: null, log: () => undefined });
+    const paused = await loop().runTick();
+    expect(paused.derived.consensus).toBeNull();
+    mutateCursorsState(paths, (current) => setPaused(current, false));
+    const recovered = await loop().runTick();
+    expect(recovered.derived.consensus?.decisionId).toBe(record.decisionId);
+    expect(recovered.derived.consensus?.decidedAt).toBe(now);
+    expect(recovered.accepted).toContainEqual(receipt);
+    expect(recovered.issueCursor.stepId).toBe("R7.finalize");
+    expect(readJournal(paths).filter((entry) => entry.type === "decision-derived")).toHaveLength(1);
+  });
+
+  it("verifies follow-up issues as the GitHub account frozen into start state", async () => {
+    const { paths } = fixture({ origin: "https://github.com/acme/app.git" });
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), githubAccount: "acct" }));
+    const start = readStartState(paths);
+    const calls: { argv: readonly string[]; env: NodeJS.ProcessEnv | undefined }[] = [];
+    const loop = new CoordinatorRunLoop(paths, { tmux: null, log: () => undefined,
+      mirror: new BareMirror(paths.mirror, start.origin, async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" })),
+      processRunner: async (argv, _cwd, options) => {
+        calls.push({ argv, env: options?.env });
+        return argv[2] === "token" ? { exitCode: 0, stdout: "tok-acct\n", stderr: "" }
+          : { exitCode: 1, stdout: "", stderr: "HTTP 401: Bad credentials" };
+      } });
+    type FollowUpOrder = Parameters<CoordinatorRunLoop["verifyFollowUpIssue"]>[1];
+    type Observation = Parameters<CoordinatorRunLoop["verifyFollowUpIssue"]>[2];
+    const observed = await loop.verifyFollowUpIssue(start, { stepId: "R6.follow-up", agent: "claude" } as FollowUpOrder, {
+      agent: "claude", actionId: randomUUID(), submissionSha: "a".repeat(40), status: "satisfied", outstanding: [],
+      followUpRequest: { revisionCommitSha: "e".repeat(40), followUpIssueUrl: "https://github.com/acme/app/issues/2" } as Observation["followUpRequest"]
+    });
+    const view = calls.find((call) => call.argv[1] === "issue")!;
+    expect(view.argv.slice(0, 3)).toEqual(["gh", "issue", "view"]);
+    expect(view.env?.GH_TOKEN).toBe("tok-acct");
+    expect(observed.status).toBe("retry");
+    expect(observed.outstanding.join("\n")).toContain("GitHub authentication for acct has expired or been revoked.\nRun: coord auth login");
+  });
+
+  it.each(["outage", "pause"] as const)("preserves a receipt through %s and restart, then finalizes the same revision", async (interruption) => {
+    const { paths, start, mirror, revision } = terminalFixture();
+    await new CoordinatorRunLoop(paths, { mirror, tmux: null, log: () => undefined }).runTick();
+    const before = readCursorsState(paths);
+    const actionId = before.agents.claude!.actionId!;
+    const order = buildOrder(paths, start, before, "claude", "R6.follow-up", 3, actionId);
+    expect(order.inputs.filter((input) => input.kind === "consensus-ballot")).toHaveLength(2);
+    const receipt = { protocolVersion: 1, issue: 1, issueSessionId: start.issueSessionId, agent: "claude", artifact: "follow-up-ready",
+      actionId, inputSetHash: computeInputSetHash(order.inputs), round: 3, revisionCommitSha: revision.productPin,
+      followUpIssueUrl: "https://github.com/acme/app/issues/2" };
+    vi.spyOn(mirror, "fetchBranch").mockResolvedValue({ ok: true, ref: "refs/remotes/origin/issue-1/claude", tip: "a".repeat(40) });
+    vi.spyOn(mirror, "isReachable").mockResolvedValue(true);
+    vi.spyOn(mirror, "readBlob").mockImplementation(async (_sha, path) => path === order.requiredPath ? JSON.stringify(receipt) : null);
+    const runtime = agentRuntimePaths(paths, "claude");
+    writeFileSync(runtime.complete, "a".repeat(40));
+    const unavailable = new CoordinatorRunLoop(paths, { mirror, tmux: null, log: () => undefined,
+      processRunner: async () => {
+        if (interruption === "pause") mutateCursorsState(paths, (current) => setPaused(current, true));
+        return { exitCode: 1, stdout: "", stderr: "network timeout" };
+      } });
+    await unavailable.runTick();
+    expect(readCursorsState(paths).agents.claude!.actionId).toBe(actionId);
+    expect(readCursorsState(paths).accepted.filter((entry) => entry.stepId === "R6.follow-up")).toHaveLength(0);
+    expect(existsSync(runtime.complete)).toBe(true);
+    if (interruption === "pause") {
+      expect(readCursorsState(paths).manualPaused).toBe(true);
+      mutateCursorsState(paths, (current) => setPaused(current, false));
+    }
+    const calls: string[][] = [];
+    const restored = new CoordinatorRunLoop(paths, { mirror, tmux: null, log: () => undefined,
+      processRunner: async (argv) => {
+        calls.push([...argv]);
+        return { exitCode: 0, stderr: "", stdout: JSON.stringify({ number: 2, title: "Remaining objections", url: receipt.followUpIssueUrl,
+          body: ["All remaining objections", "Related to https://github.com/acme/app/issues/1", `Revision: ${revision.productPin}`,
+            `Tracking key: ${followUpKey(start.issueSessionId, "claude", revision.productPin)}`].join("\n") }) };
+      } });
+    const after = await restored.runTick();
+    expect(after.accepted.find((entry) => entry.stepId === "R6.follow-up")?.followUp).toEqual({
+      number: 2, url: receipt.followUpIssueUrl, revisionCommitSha: revision.productPin
+    });
+    expect(after.issueCursor.stepId).toBe("R7.finalize");
+    expect(deriveBoundInputs(start, after, "R7.finalize", null)[0]?.commitSha).toBe(revision.productPin);
+    expect(existsSync(runtime.complete)).toBe(false);
+    await restored.runTick();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.slice(0, 3)).toEqual(["gh", "issue", "view"]);
+  });
+
+  it("drops only a late non-reviser, republishes the reduced final batch and preserves the revision with one survivor", () => {
+    const { paths, start, cursors, now, revision } = terminalFixture();
+    const conclusion = computeConsensusDerived(cursors, 3, now)!;
+    writeCursorsState(paths, cursorsStateSchema.parse({ ...cursors,
+      issueCursor: { stepId: "R6.follow-up", gateId: "gate-6-consensus", round: 3 },
+      derived: { ...cursors.derived, consensus: conclusion } }));
+    expect(() => dropOwnerAgent(paths, "codex")).toThrow(/authorized reviser/);
+    const dropped = dropOwnerAgent(paths, "claude");
+    expect(dropped.activeRoster).toEqual(["codex"]);
+    expect(dropped.acceptedResponses).toEqual(cursors.acceptedResponses);
+    expect(dropped.derived.implementationSelection).toEqual(cursors.derived.implementationSelection);
+    expect(decide({ start, cursors: dropped })).toEqual([{ type: "publish-ballot-batch", stepId: "R6.ballot", round: 3 }]);
+    const republished = { ...dropped, ballotBatches: [...dropped.ballotBatches,
+      publishedBallotBatchFixture({ kind: "consensus-ballot-batch", activeRoster: ["codex"], round: 3, commitSha: "9".repeat(40) })] };
+    const successor = computeConsensusDerived(republished, 3, now)!;
+    expect(successor.consensusPin).toBe(revision.productPin);
+    expect(successor.supersedes).toBe(conclusion.decisionId);
+    expect(successor.algorithm).toBe("unanimous-active-roster-v1");
+    const final = { ...republished, derived: { ...republished.derived, consensus: successor } };
+    expect(decide({ start, cursors: final })).toEqual([{ type: "advance-step", from: "R6.ballot", to: "R7.finalize", round: null }]);
+    expect(deriveBoundInputs(start, final, "R7.finalize", null)[0]?.commitSha).toBe(revision.productPin);
+  });
+
+  it.each([null, "https://github.com/acme/app/pull/4"])(
+    "preserves checked finalization across a late drop and retries publication with stored URL %s", async (url) => {
+      const { paths, start, cursors, mirror, now, revision } = terminalFixture();
+      writeFileSync(paths.start, JSON.stringify({ ...start, prPolicy: "coord-merged" }));
+      writeFileSync(paths.issueSnapshot, JSON.stringify({ repository: "acme/app", number: 1,
+        title: "Conclude development", body: "", url: "https://github.com/acme/app/issues/1" }));
+      const finalSha = "9".repeat(40);
+      const finalization = { stepId: "R7.finalize", agent: "codex", round: null, submissionSha: "8".repeat(40),
+        productPin: finalSha, path: ".signals/issue-1/finalization-ready-codex.json", acceptedAt: now,
+        checkResults: [{ name: "check", argv: ["pnpm", "check"], exitCode: 0 }] };
+      const publication = { status: "failed", finalSha, branch: "issue-1/codex-final", url,
+        error: url === null ? "GitHub unavailable" : "protected branch", attempts: 1 };
+      writeCursorsState(paths, cursorsStateSchema.parse({ ...cursors,
+        issueCursor: { stepId: "R7.finalize", gateId: "gate-7-finalized", round: null },
+        derived: { ...cursors.derived, consensus: computeConsensusDerived(cursors, 3, now) },
+        accepted: [...cursors.accepted, finalization, { stepId: "R6.follow-up", agent: "claude", round: 3,
+          submissionSha: "7".repeat(40), path: ".signals/issue-1/follow-up-ready-claude-round-3.json", acceptedAt: now,
+          followUp: { number: 2, url: "https://github.com/acme/app/issues/2", revisionCommitSha: revision.productPin } }],
+        publication }));
+      const dropped = dropOwnerAgent(paths, "claude");
+      expect(dropped.publication).toEqual(publication);
+      expect(dropped.accepted).toContainEqual(finalization);
+      const batch = publishedBallotBatchFixture({ kind: "consensus-ballot-batch", activeRoster: ["codex"], round: 3,
+        commitSha: "6".repeat(40), batchId: randomUUID(), status: "pending" });
+      writeCursorsState(paths, cursorsStateSchema.parse({ ...dropped, ballotBatches: [...dropped.ballotBatches, batch] }));
+      const fetch = vi.spyOn(mirror, "fetchBranch").mockRejectedValue(new Error("network timeout"));
+      const publish = vi.spyOn(mirror, "publishBranch").mockResolvedValue(undefined);
+      const opener = vi.fn(async (input: { body: string }) => {
+        expect(input.body).toContain("Remaining active agents unanimously approved revision 3");
+        expect(input.body).toContain("Dropped agents: claude");
+        expect(input.body).toContain("https://github.com/acme/app/issues/2");
+        expect(input.body).not.toContain("not unanimous approval");
+        return { url: "https://github.com/acme/app/pull/4" };
+      });
+      const merger = vi.fn(async () => undefined);
+      const loop = () => new CoordinatorRunLoop(paths, { mirror, tmux: null, log: () => undefined,
+        pullRequestOpener: opener, pullRequestMerger: merger });
+      const waiting = await loop().runTick();
+      expect(waiting.issueCursor.stepId).toBe("R6.ballot");
+      expect(waiting.publication).toEqual(publication);
+      expect(publish).not.toHaveBeenCalled();
+      expect(opener).not.toHaveBeenCalled();
+      expect(merger).not.toHaveBeenCalled();
+      fetch.mockResolvedValue({ ok: true, ref: "refs/remotes/origin/issue-1/coordinator-evidence", tip: batch.commitSha });
+      const recovered = await loop().runTick();
+      expect(recovered.derived.consensus).toMatchObject({ algorithm: "unanimous-active-roster-v1", consensusPin: revision.productPin });
+      expect(recovered.accepted).toContainEqual(finalization);
+      expect(recovered.publication).toMatchObject({ status: "completed", finalSha, url: "https://github.com/acme/app/pull/4", attempts: 2 });
+      expect(recovered.completed).toBe(true);
+      expect(publish).toHaveBeenCalledExactlyOnceWith(finalSha, publication.branch);
+      expect(opener).toHaveBeenCalledTimes(url === null ? 1 : 0);
+      expect(merger).toHaveBeenCalledExactlyOnceWith({ url: "https://github.com/acme/app/pull/4" });
+      expect(recovered.agents.codex?.actionId).toBeNull();
+    }
+  );
+});
