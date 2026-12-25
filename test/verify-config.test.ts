@@ -2,7 +2,7 @@ import { discoverProjectChecks, chooseProjectChecks, parseCheckCommand, resolveP
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, matchesGlob } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   HookPolicyError,
   renderHookScope,
@@ -410,6 +410,36 @@ describe("shipped examples", () => {
     for (const root of roots) {
       const normalized = root.replace(/^(?:\.\.?\/)+/, "");
       expect(isCoordinationEvidencePath(normalized) || normalized.startsWith("."), root).toBe(false);
+    }
+  });
+
+  it("keeps every suite's fixtures off the index of a path-limited commit", async () => {
+    const setupFile = "./test/support/isolateGitEnvironment.ts";
+    for (const suite of [fastConfig, systemConfig, e2eConfig]) {
+      const files = suite.test?.setupFiles;
+      const list = Array.isArray(files) ? files : files === undefined ? [] : [files];
+      expect(list).toContain(setupFile);
+    }
+
+    const outer = makeProduct();
+    let inner: ReturnType<typeof makeProduct> | undefined;
+    try {
+      const indexPath = join(outer.productRoot, ".git", "index");
+      const indexBefore = readFileSync(indexPath);
+      vi.stubEnv("GIT_INDEX_FILE", indexPath);
+      vi.stubEnv("GIT_DIR", join(outer.productRoot, ".git"));
+      vi.stubEnv("GIT_WORK_TREE", outer.productRoot);
+      vi.stubEnv("GIT_SHALLOW_FILE", join(outer.productRoot, ".git", "shallow"));
+      vi.resetModules();
+      await import("./support/isolateGitEnvironment.js");
+      expect(process.env.GIT_SHALLOW_FILE).toBeUndefined();
+      inner = makeProduct("plain", "inner");
+      expect(git(inner.productRoot, "ls-files")).toBe("README.md");
+      expect(readFileSync(indexPath)).toEqual(indexBefore);
+    } finally {
+      vi.unstubAllEnvs();
+      inner?.cleanup();
+      outer.cleanup();
     }
   });
 

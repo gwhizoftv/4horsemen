@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     include: ["test/integration.test.ts"],
     testTimeout: 120_000,
-    hookTimeout: 120_000
+    hookTimeout: 120_000,
+    setupFiles: ["./test/support/isolateGitEnvironment.ts"]
   }
 });
