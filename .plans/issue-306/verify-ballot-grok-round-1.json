@@ -1,0 +1,19 @@
+{
+  "actionId": "28e8cd3e-9710-41ac-be95-eb2b475eec3e",
+  "agent": "grok",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "86d3c6f9e90cf10806eae84f02743f75bec8f61ef82c51d8bcc3dfa4ab7a1e36",
+  "issue": 306,
+  "issueSessionId": "issue-306:de44f747f109a51efed085d7378d1087e023b90a",
+  "protocolVersion": 2,
+  "rationale": "The revised Claude plan keeps the five-file setup isolation, evaluates the setup module in the regression, uses a plain inner fixture, deletes the remaining Git local-env names, and dispositions every ballot ID and Claude-plan review finding.",
+  "requiredChanges": [],
+  "responseSha256": "3e66d64c821cb6446737e8905ebf243c0fd6844a9af89c29b5a136f266c674b7",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "7dbd8650a3b8da70673e40d99f857000e3143545",
+    "path": ".plans/issue-306/plan.md"
+  },
+  "round": 1
+}

@@ -1,0 +1,19 @@
+{
+  "actionId": "c5b0cef1-e549-4471-862f-31c457190725",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "86d3c6f9e90cf10806eae84f02743f75bec8f61ef82c51d8bcc3dfa4ab7a1e36",
+  "issue": 306,
+  "issueSessionId": "issue-306:de44f747f109a51efed085d7378d1087e023b90a",
+  "protocolVersion": 2,
+  "rationale": "The revision accounts for all nine changes and three reviews, limits scope to the five intended files, covers every Git-local name and tests setup evaluation with an unchanged bare init, a plain inner fixture and a byte comparison of the outer index.",
+  "requiredChanges": [],
+  "responseSha256": "56d52e185fb0f0fcbd26cad5b30091a7a2f9fdf403df9043f07cb778b94acb9e",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "7dbd8650a3b8da70673e40d99f857000e3143545",
+    "path": ".plans/issue-306/plan.md"
+  },
+  "round": 1
+}
