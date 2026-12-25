@@ -1,0 +1,52 @@
+{
+  "actionId": "ca5d91ba-fee1-47ea-85ee-3f744195dda0",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "c839689d85d0138be2aff49f3b0c28f2cebf0bd8bcaef036287e72d085c8ffad",
+  "issue": 308,
+  "issueSessionId": "issue-308:22ee4d0b2aaaeeebf360c31d16ef0a5a4dc94ba9",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "86da74d10edb8391a8cf2365e9b3a478bc4d9583",
+      "path": ".plans/issue-308/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6a50f5ecf7ea444618ddb445c02630c633305473",
+      "path": ".plans/issue-308/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "b7680281dc4e14c880df4921f15301cef252640d",
+      "path": ".plans/issue-308/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan freezes the policy for the whole issue, binds it to new decision IDs, gives fixed winners that reproduce from its written encoding, and changes the fewest files and call sites; its remaining problems are small corrections to the score inputs and tests.",
+  "requiredChanges": [
+    "Remove the tied-ID count and the tied-ID list from each candidate's score, while still recording tiedAgents. As written, the plan's own issue 1 table selects claude in the three-way plan tie but codex in the claude/codex tie, so dropping the losing agent cursor reverses the choice between two candidates whose votes did not change. Recompute the fixed-winner table and the local-origin expectation for the new encoding.",
+    "Add a drop case in which a losing tied agent leaves after selection, and assert that the original winner is selected again once the reduced ballot batch is published. The planned drop case only removes the winner.",
+    "Name the five active voters for the 2-2-1 case and the four active voters for the 2-1-1 case. The listed two-agent and three-agent rosters cannot produce those counts. Assert the exact 2-2-1 winner.",
+    "Keep the existing roster and kind assertions in the citation-hash test comparing raw evidence hashes with raw evidence hashes, and check the v2 wrapper separately. Comparing a raw hash with a wrapped v2 hash passes even if the evidence hash ignores roster or kind."
+  ],
+  "responseSha256": "2ef53dd3ee2bfe9740033cfa7ffcf717d150654fbbea5ffed49af8ad529e17c4",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "3e106172f4bf5d3798dc629036e0cc33114b0c70",
+      "path": ".plans/issue-308/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "9859d563885e2f68150979af363164f56836a1bf",
+      "path": ".plans/issue-308/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "bb59196265a4b394a5790654af2b6e51cf3b5af4",
+      "path": ".plans/issue-308/review.md"
+    }
+  ]
+}
