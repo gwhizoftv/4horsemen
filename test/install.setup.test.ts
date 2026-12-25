@@ -1,0 +1,258 @@
+import childProcess, { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { delimiter, dirname, join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { syncAgentTrust } from "../src/agentTrust.js";
+import { installOnce, product } from "./support/installFixture.js";
+import { git, repoRoot, writeDeclaration } from "./support/workspaceFixture.js";
+
+describe("coord install — two-mode footprint", () => {
+  it("uses the selected pnpm in setup helpers without enabling Corepack, and keeps dry-run inert", () => {
+    const fixture = product("plain");
+    const bin = join(fixture.workspaceRoot, "native-pnpm");
+    const pnpmLog = join(fixture.workspaceRoot, "pnpm.log");
+    const corepackLog = join(fixture.workspaceRoot, "corepack.log");
+    mkdirSync(bin);
+    writeFileSync(join(fixture.productRoot, "package.json"), JSON.stringify({ name: "native-pnpm-fixture" }));
+    writeFileSync(join(fixture.productRoot, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    writeFileSync(join(bin, "pnpm"), '#!/bin/sh\nprintf "%s\\n" "$PWD" "$*" >"$SETUP_PNPM_LOG"\n', { mode: 0o700 });
+    writeFileSync(join(bin, "corepack"), '#!/bin/sh\necho invoked >"$SETUP_COREPACK_LOG"\nexit 42\n', { mode: 0o700 });
+    const setup = (dryRun: boolean) => spawnSync("bash", ["-c",
+      '. "$1"; CLONE_DIR="$2"; DRY_RUN="$3"; common_detect_project',
+      "_", join(repoRoot, "scripts/setup_common.sh"), fixture.productRoot, String(dryRun)], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, SETUP_PNPM_LOG: pnpmLog, SETUP_COREPACK_LOG: corepackLog }
+    });
+
+    const dryRun = setup(true);
+    expect(dryRun.status, dryRun.stderr).toBe(0);
+    expect(dryRun.stdout).toContain("DRY-RUN:");
+    expect(existsSync(pnpmLog)).toBe(false);
+    expect(existsSync(corepackLog)).toBe(false);
+
+    const installed = setup(false);
+    expect(installed.status, installed.stderr).toBe(0);
+    expect(existsSync(corepackLog)).toBe(false);
+    expect(readFileSync(pnpmLog, "utf8")).toBe(`${fixture.productRoot}\ninstall --frozen-lockfile\n`);
+  });
+
+  it("isolates its bootstrap Node PATH from the product environment", () => {
+    const fixture = product();
+    const oldBin = join(fixture.workspaceRoot, "old-node");
+    mkdirSync(oldBin);
+    writeFileSync(join(oldBin, "node"), "#!/bin/sh\necho v16.18.0\n", { mode: 0o700 });
+    const productPath = `${oldBin}${delimiter}${process.env.PATH ?? ""}`;
+    vi.stubEnv("PATH", productPath);
+    const original = childProcess.spawnSync;
+    const paths: (string | undefined)[] = [];
+    const commands: unknown[] = [];
+    const spy = vi.spyOn(childProcess, "spawnSync").mockImplementation((command, args, options) => {
+      if (command !== "pnpm") return original(command, args, options);
+      commands.push(args);
+      paths.push(options?.env?.PATH);
+      return { pid: 0, output: [], stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), status: 0, signal: null };
+    });
+    syncBuiltinESMExports();
+    try {
+      installOnce(fixture, { bootstrap: true });
+      expect(commands).toEqual([["install", "--frozen-lockfile"], ["build"]]);
+      expect(paths).toEqual(Array(2).fill(`${dirname(process.execPath)}${delimiter}${productPath}`));
+      expect(process.env.PATH).toBe(productPath);
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("persists parent trust for all vendors while preserving existing settings and repeat-install bytes", () => {
+    const fixture = product();
+    // Outside the product parent: a home inside it is never trusted as one.
+    const home = join(product().workspaceRoot, "home");
+    const parent = realpathSync(fixture.workspaceRoot);
+    const codexConfig = join(home, ".codex/config.toml");
+    const claudeConfig = join(home, ".claude.json");
+    const agyConfig = join(home, ".gemini/antigravity-cli/settings.json");
+    mkdirSync(dirname(codexConfig), { recursive: true });
+    mkdirSync(dirname(agyConfig), { recursive: true });
+    writeFileSync(codexConfig, `model = "owner-model"\n[projects.'${parent}'] # keep this table\ntrust_level = "untrusted"\nowner_setting = true\n`);
+    writeFileSync(claudeConfig, JSON.stringify({ theme: "dark", projects: { [parent]: { allowedTools: ["Read"] } } }));
+    writeFileSync(agyConfig, JSON.stringify({ model: "owner-model", allowNonWorkspaceAccess: false, trustedWorkspaces: ["/owner/notes"] }));
+    const agents = ["claude", "codex", "grok", "antigravity"];
+    const messages: string[] = [];
+    installOnce(fixture, { agents, home, log: (text) => messages.push(text) });
+    // Grok's trust is requested at launch for its one clone: disclosed here, never written.
+    expect(messages.join("")).toContain(`Selecting Grok trusts ${join(parent, "myserver-grok")}`);
+    for (const vendor of [".cursor", ".grok"]) expect(existsSync(join(home, vendor))).toBe(false);
+    const codex = readFileSync(codexConfig, "utf8");
+    expect(codex).toContain('model = "owner-model"');
+    expect(codex).toContain(`projects.'${parent}'] # keep this table\ntrust_level = "trusted"\nowner_setting = true`);
+    expect(codex).toContain(`[projects.${JSON.stringify(join(parent, "myserver-codex"))}]\ntrust_level = "trusted"`);
+    expect(JSON.parse(readFileSync(claudeConfig, "utf8"))).toMatchObject({ theme: "dark", projects: {
+      [parent]: { hasTrustDialogAccepted: true, allowedTools: ["Read"] },
+      [join(parent, "myserver-claude")]: { hasTrustDialogAccepted: true }
+    } });
+    expect(JSON.parse(readFileSync(agyConfig, "utf8"))).toMatchObject({
+      model: "owner-model", allowNonWorkspaceAccess: false, trustedWorkspaces: ["/owner/notes", parent]
+    });
+    const paths = [codexConfig, claudeConfig, agyConfig];
+    const bytes = paths.map((path) => readFileSync(path, "utf8"));
+    const repeated = installOnce(fixture, { agents, home });
+    expect(repeated.changes.filter((entry) => entry.includes("folder trust"))).toEqual([]);
+    expect(paths.map((path) => readFileSync(path, "utf8"))).toEqual(bytes);
+  }, 30_000);
+
+  it("shares trust with setup scripts, respects vendor homes, and makes dry-run write nothing", () => {
+    const fixture = product();
+    const parent = realpathSync(fixture.workspaceRoot);
+    const home = join(parent, "isolated-home");
+    const options = { dryRun: true, log: () => undefined, changes: [] as string[] };
+    for (const agent of ["claude", "codex", "antigravity"]) {
+      syncAgentTrust({ agent, productRoot: realpathSync(fixture.productRoot), clone: join(parent, `myserver-${agent}`), home, options });
+      expect(readFileSync(join(repoRoot, `scripts/setup_${agent}.sh`), "utf8")).toContain("common_configure_trust\n");
+    }
+    // This artificial home is inside the parent, so trust only each clone.
+    expect(options.changes).toHaveLength(3);
+    expect(existsSync(home)).toBe(false);
+    options.dryRun = false;
+    syncAgentTrust({ agent: "claude", productRoot: fixture.productRoot, clone: join(parent, "myserver-claude"), home,
+      env: { CLAUDE_CONFIG_DIR: join(parent, "claude-config") }, options });
+    expect(existsSync(join(parent, "claude-config/.claude.json"))).toBe(true);
+    // Execute the shared setup helper against an installed clone without
+    // running the rest of the legacy identity/MCP/permission setup.
+    const installed = installOnce(fixture, { agents: ["codex"], home: null });
+    const codexHome = join(parent, "codex-config");
+    const productBin = join(parent, "product-node");
+    mkdirSync(productBin);
+    writeFileSync(join(productBin, "node"), "#!/bin/sh\n[ \"$1\" = --version ] || exit 99\necho v16.18.0\n", { mode: 0o700 });
+    const setupTrust = (dryRun: boolean) => execFileSync("bash", ["-c",
+      '. "$1"; AGENT_NAME=codex; MASTER_ROOT="$2"; CLONE_DIR="$3"; DRY_RUN="$4"; common_configure_trust',
+      "_", join(repoRoot, "scripts/setup_common.sh"), fixture.productRoot, installed.clones[0]!, String(dryRun)], {
+        env: { ...process.env, CODEX_HOME: codexHome, PATH: `${productBin}:/usr/bin:/bin`, COORD_NODE: process.execPath }, stdio: "pipe"
+      });
+    setupTrust(true);
+    expect(existsSync(codexHome)).toBe(false);
+    setupTrust(false);
+    expect(readFileSync(join(codexHome, "config.toml"), "utf8")).toContain(`[projects.${JSON.stringify(parent)}]`);
+    expect(existsSync(home)).toBe(false);
+  });
+
+  it.each(["home", "ancestor", "filesystem root", "shallow folder"])("does not use %s as the shared trusted parent", (layout) => {
+    const fixture = product();
+    const home = realpathSync(fixture.workspaceRoot);
+    const parent = layout === "home" ? home : layout === "ancestor" ? dirname(home) : layout === "filesystem root" ? "/" : "/repos";
+    const productRoot = join(parent, "myserver");
+    const options = { dryRun: false, log: () => undefined, changes: [] as string[] };
+    for (const agent of ["claude", "codex", "antigravity"]) {
+      syncAgentTrust({ agent, productRoot, clone: join(parent, `myserver-${agent}`), home, options });
+    }
+    const claude = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8")) as { projects: Record<string, unknown> };
+    expect(Object.keys(claude.projects)).toEqual([join(parent, "myserver-claude")]);
+    const codex = readFileSync(join(home, ".codex/config.toml"), "utf8");
+    expect(codex).not.toContain(`[projects.${JSON.stringify(parent)}]`);
+    expect(codex).toContain(`[projects.${JSON.stringify(join(parent, "myserver-codex"))}]`);
+    const agy = JSON.parse(readFileSync(join(home, ".gemini/antigravity-cli/settings.json"), "utf8")) as { trustedWorkspaces: string[] };
+    expect(agy.trustedWorkspaces).toEqual([join(parent, "myserver-antigravity")]);
+  });
+
+  it.each(["missing install root", "missing trust module"])("explains setup trust failure for a %s", (scenario) => {
+    const fixture = product();
+    if (scenario === "missing trust module") git(fixture.productRoot, "config", "coord.installRoot", fixture.workspaceRoot);
+    const result = spawnSync("bash", ["-c",
+      '. "$1"; AGENT_NAME=codex; MASTER_ROOT="$2"; CLONE_DIR="$2"; common_configure_trust',
+      "_", join(repoRoot, "scripts/setup_common.sh"), fixture.productRoot], { encoding: "utf8" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("ERROR:");
+    expect(result.stderr).toContain(scenario === "missing install root" ? "coord install/onboard" : "pnpm build");
+  });
+
+  it("adds Codex trust when the same path appears only as an unrelated value", () => {
+    const fixture = product();
+    // A home outside the parent, so the parent itself is trusted and checked.
+    const home = join(product().workspaceRoot, "home");
+    const parent = realpathSync(fixture.workspaceRoot);
+    const config = join(home, ".codex/config.toml");
+    mkdirSync(dirname(config), { recursive: true });
+    const root = JSON.stringify(parent);
+    const sync = () => syncAgentTrust({ agent: "codex", productRoot: fixture.productRoot, clone: join(parent, "myserver-codex"),
+      home, options: { dryRun: false, log: () => undefined, changes: [] } });
+    for (const before of [
+      `sandbox_workspace_write.writable_roots = [${root}]\n`,
+      `[mcp_servers.example]\ncwd = ${root}\n`,
+      `[unrelated]\n${root} = "owner value"\nprojects = "owner value"\n`
+    ]) {
+      writeFileSync(config, before);
+      sync();
+      expect(readFileSync(config, "utf8")).toContain(before);
+      expect(readFileSync(config, "utf8")).toContain(`[projects.${root}]`);
+    }
+    for (const before of [
+      `projects = { ${root} = { trust_level = "untrusted" } }\n`,
+      `projects.${root}.trust_level = "untrusted"\n`,
+      `projects.${root} = { trust_level = "untrusted" }\n`,
+      `[projects]\n${root} = { trust_level = "untrusted" }\n`,
+      `[projects]\n${root}.trust_level = "untrusted"\n`
+    ]) {
+      writeFileSync(config, before);
+      expect(sync).toThrow("Cannot update Codex trust");
+      expect(readFileSync(config, "utf8")).toBe(before);
+    }
+  });
+
+  it.each([
+    ["claude", ".claude.json", '{"projects": []}'],
+    ["antigravity", ".gemini/antigravity-cli/settings.json", '{"trustedWorkspaces": "invalid"}'],
+    ["claude", ".claude.json", "not JSON"]
+  ])("refuses malformed %s trust settings without replacing them", (agent, relative, contents) => {
+    const fixture = product();
+    const home = join(fixture.workspaceRoot, "home");
+    const path = join(home, relative);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, contents);
+    expect(() => syncAgentTrust({ agent, productRoot: fixture.productRoot, clone: fixture.productRoot, home,
+      options: { dryRun: false, log: () => undefined, changes: [] } })).toThrow();
+    expect(readFileSync(path, "utf8")).toBe(contents);
+  });
+});
+
+describe("coord install — preflight before effects", () => {
+  it("rejects a malformed or duplicated agent id before creating anything", () => {
+    const fixture = product();
+    expect(() => installOnce(fixture, { agents: ["../../escaped"] })).toThrow(/not a valid agent id/);
+    expect(() => installOnce(fixture, { agents: ["claude", "claude"] })).toThrow(/more than once/);
+    expect(() => installOnce(fixture, { agents: ["nosuchagent"] })).toThrow(/No launch command/);
+    expect(readdirSync(fixture.workspaceRoot).sort()).toEqual(["d.json", "declare.json", "myserver", "myserver-origin.git"].filter((entry) => readdirSync(fixture.workspaceRoot).includes(entry)));
+    expect(existsSync(join(fixture.workspaceRoot, "escaped"))).toBe(false);
+    expect(existsSync(join(fixture.workspaceRoot, "myserver-claude"))).toBe(false);
+  });
+
+  it("keeps invalid declarations from leaving a wired clone behind", () => {
+    const fixture = product("plain");
+    expect(() => installOnce(fixture, { declarePath: writeDeclaration(fixture.workspaceRoot, { checks: [{ name: "invalid", argv: [] }] }, "bad-checks") })).toThrow(/Invalid --declare/);
+    expect(existsSync(join(fixture.workspaceRoot, "myserver-claude"))).toBe(false);
+  });
+
+  it("refuses to adopt a directory that is not a clone of this product", () => {
+    const notARepo = product();
+    const path = join(notARepo.workspaceRoot, "myserver-claude");
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, "UNRELATED.txt"), "someone else's files\n");
+    expect(() => installOnce(notARepo)).toThrow(/not the root of a git worktree/);
+    expect(readdirSync(path)).toEqual(["UNRELATED.txt"]);
+
+    const wrongOrigin = product();
+    const stranger = join(wrongOrigin.workspaceRoot, "myserver-claude");
+    git(wrongOrigin.workspaceRoot, "init", "-q", stranger);
+    git(stranger, "remote", "add", "origin", "https://example.com/other.git");
+    expect(() => installOnce(wrongOrigin)).toThrow(/not of /);
+  });
+
+  it("leaves no staging file in the clone during a dry run", () => {
+    const fixture = product();
+    const result = installOnce(fixture);
+    const dry = installOnce(fixture, { dryRun: true });
+    expect(dry.changes).toEqual([]);
+    expect(readdirSync(result.clones[0] as string).filter((entry) => entry.includes("coord-tmp"))).toEqual([]);
+  });
+});
