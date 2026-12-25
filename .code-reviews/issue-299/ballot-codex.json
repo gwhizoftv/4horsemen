@@ -1,0 +1,44 @@
+{
+  "actionId": "6aa74a7a-7da4-435c-893d-4ad3f3117d55",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "610a2be7e4ff932ccde8db7978c226243eb09df5",
+      "path": ".signals/issue-299/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "28174034d8353205c2d6388d4c6b9616b8c5248d",
+      "path": ".signals/issue-299/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "61b2bd7597bb51ce66d9253c54ec011dd1080c75",
+      "path": ".signals/issue-299/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "44bf69a55b85d182faf400420c135bce5e7e0923",
+      "path": ".signals/issue-299/implementation-ready-grok.json"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "c60d67dab8c987166ed818c7b3fafbcd1b2e0df4",
+      "path": ".signals/issue-299/implementation-ready-muse.json"
+    }
+  ],
+  "inputSetHash": "a90db5389b28d78f24fcf44b1bf69705df147fba6ca0498563cb4986f5ab69ba",
+  "issue": 299,
+  "issueSessionId": "issue-299:27f2a49243a6b146f15e443aeaf4048fa3579790",
+  "protocolVersion": 2,
+  "rationale": "Codex best matches the observed filename-based imports, renders the intended colors in AppKit, preserves explicit Cursor settings and skips all Terminal access on opt-out, with focused fixes still needed for polling and large preference exports.",
+  "requiredChanges": [
+    "src/terminalProfiles.ts:53–90. Keep polling within the existing deadline when an unrelated window appears before the import window. Exiting on the first nonempty snapshot leaves the custom profile under its temporary name and blocks later imports. Preserve the safeguards against ambiguous matches, old or multi-tab windows, and pre-existing settings. Add a regression in test/install.test.ts with only a new Basic window on the first poll and a unique matching import window on the second. Verify that only the latter qualifies and the requested name is confirmed.",
+    "src/terminalProfiles.ts:110–116. Give the preferences read a bounded buffer large enough for profiles with embedded data and treat process or truncation errors as unreadable. A 1.2 MB export exceeds the current default, skipping installation and silencing doctor. Exercise a valid export over 1 MiB with fake utilities in test/install.test.ts and confirm saved names survive while actual read failures still prevent imports.",
+    "Complete the approved plan’s live macOS verification on the revised pin before acceptance. In an authorized test account, exercise fresh bundled and custom imports through the full corrected path, exact names, prompt-free cleanup, preservation of unrelated windows and default/startup profiles, repeat setup, persistence across Terminal relaunch, and both attached clients’ size, font and distinct colors. Record what ran and any remaining gaps. Do not restart the owner’s active Terminal or make further changes to the owner’s profiles without permission."
+  ],
+  "responseSha256": "7f47fd5ab9f54bc93b77a96cd49ace77b92436d6db63773689595a2a90449ecd"
+}

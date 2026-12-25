@@ -1,0 +1,43 @@
+{
+  "actionId": "66c864cf-5819-4a44-b8ea-e73a6c5a629e",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "610a2be7e4ff932ccde8db7978c226243eb09df5",
+      "path": ".signals/issue-299/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "28174034d8353205c2d6388d4c6b9616b8c5248d",
+      "path": ".signals/issue-299/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "61b2bd7597bb51ce66d9253c54ec011dd1080c75",
+      "path": ".signals/issue-299/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "44bf69a55b85d182faf400420c135bce5e7e0923",
+      "path": ".signals/issue-299/implementation-ready-grok.json"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "c60d67dab8c987166ed818c7b3fafbcd1b2e0df4",
+      "path": ".signals/issue-299/implementation-ready-muse.json"
+    }
+  ],
+  "inputSetHash": "a90db5389b28d78f24fcf44b1bf69705df147fba6ca0498563cb4986f5ab69ba",
+  "issue": 299,
+  "issueSessionId": "issue-299:27f2a49243a6b146f15e443aeaf4048fa3579790",
+  "protocolVersion": 2,
+  "rationale": "Codex has valid, distinct, readable templates and is the only implementation that handles Terminal naming an import after its file, which I have not verified live but which would break custom names in my own, Antigravity's, Grok's and Muse's versions, while Grok's colors cannot be decoded and Muse's decode to black on black.",
+  "requiredChanges": [
+    "src/terminalProfiles.ts:110-114: set an explicit maxBuffer well above 1 MiB on the defaults and plutil reads. Terminal preferences embed fonts and images, and the owner's export is already about 270 KB; past Node's 1 MiB default the profile list is treated as unreadable and nothing is imported. Cover it by extending the existing fake-command test with an export larger than 1 MiB.",
+    "Before acceptance, record the results of the plan's real macOS check, run with the owner's approval: a bundled and a custom name import under their exact names; the import window closes and other windows stay open; the default and startup profiles are unchanged; a repeat run imports nothing; profiles survive a Terminal relaunch; and two attached agent tmux windows match in font size and 80x70 size but differ in color. List any item not run."
+  ],
+  "responseSha256": "b6730a1a1b4b776cee805671016930f9918363209df6b1b8809c96839a06dc7d"
+}

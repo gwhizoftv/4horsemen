@@ -1,0 +1,45 @@
+{
+  "actionId": "e8a9551c-7cce-4d92-a73e-c1eb7b43c6ad",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "610a2be7e4ff932ccde8db7978c226243eb09df5",
+      "path": ".signals/issue-299/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "28174034d8353205c2d6388d4c6b9616b8c5248d",
+      "path": ".signals/issue-299/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "61b2bd7597bb51ce66d9253c54ec011dd1080c75",
+      "path": ".signals/issue-299/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "44bf69a55b85d182faf400420c135bce5e7e0923",
+      "path": ".signals/issue-299/implementation-ready-grok.json"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "c60d67dab8c987166ed818c7b3fafbcd1b2e0df4",
+      "path": ".signals/issue-299/implementation-ready-muse.json"
+    }
+  ],
+  "inputSetHash": "a90db5389b28d78f24fcf44b1bf69705df147fba6ca0498563cb4986f5ab69ba",
+  "issue": 299,
+  "issueSessionId": "issue-299:27f2a49243a6b146f15e443aeaf4048fa3579790",
+  "protocolVersion": 2,
+  "rationale": "Claude's pin 28174034d8353205c2d6388d4c6b9616b8c5248d is the cleanest and smallest implementation with AppKit-valid .terminal archives, a 64 MiB maxBuffer, an in-script Terminal not-running guard, safe try-wrapped window polling, and focused test reuse, requiring only four small defensive fixes.",
+  "requiredChanges": [
+    "In src/terminalProfiles.ts:69,76,80,83,87, wrap the exists settings set checks and default/startup profile equality check in considering case (matching missingTerminalProfiles and IMPORT_WINDOW_HANDLER) and add saving no to close (first window whose id is opened).",
+    "In src/terminalProfiles.ts:103,142-144,154-156 and src/doctor.ts:560, catch exceptions from readdirSync on STOCK_PROFILES and from host.installed() so an unreadable Initial Settings directory or throwing host returns null instead of crashing doctor(), and cover a throwing host in test/doctor.test.ts.",
+    "In src/terminalProfiles.ts:100,107, pass -expect dictionary to plutil -extract \"Window Settings\" raw so a non-dictionary Window Settings value returns null (with a fake-tool test in test/install.test.ts), and pass -u <uid> to pgrep when process.getuid is available.",
+    "In src/install.ts:1052, pass terminalProfileHost: options.terminalProfiles === false ? null : options.terminalProfileHost to doctor() inside onboard() so coord onboard --no-terminal-profiles skips Terminal preference reads as well as imports, and assert host.installed() is not called in test/cli.test.ts."
+  ],
+  "responseSha256": "0d2dce00e75f43ea369e678a5c7ef8d0a81bf5f5a54fa31eacd4965f2566fbff"
+}
