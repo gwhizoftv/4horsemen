@@ -1,0 +1,50 @@
+{
+  "actionId": "569b530b-9e7f-4c5a-925a-82e6e30f4e17",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "13fe5c1b464457df7276f82e5fef3be64b7e580db6c43475dd6453c51c530954",
+  "issue": 312,
+  "issueSessionId": "issue-312:6540505c48660433500a5291dcdc5c336443edba",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "01a648bc0fafc03c07d89f5f8d975429a716a4b5",
+      "path": ".plans/issue-312/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d488cecdaeeb422aaadaefea488d1944f322b159",
+      "path": ".plans/issue-312/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2439a1c199b13499bc2fae9442ee927cb64d4e60",
+      "path": ".plans/issue-312/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan stays within the issue, reuses the existing fixtures without a new locking mechanism, maps all 369 cases exactly once, verifies them by full name with duplicates preserved, and gives the most useful focused files.",
+  "requiredChanges": [
+    "Tests step 4: require matched before-and-after runs of the full pnpm test:system and pnpm test:fast tiers, run one after the other on the same machine after pnpm build, and report wall time, longest files and any timeouts. Family-only timings cannot show contention with hookSync, onboard, cli or doctor. Family timings may stay as extra detail.",
+    "File list: add test/support/yieldEventLoop.ts as a comment-only change, because its rationale names install.test.ts, which this plan deletes. Describe long subprocess-heavy suites generally and leave the hook itself unchanged."
+  ],
+  "responseSha256": "fd9567b9fdc0ee5bf2b4c90beb9c53834b5f2c83b85aa49a7bdea62c18366876",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6897376f1163dea096a5c00f8b58e2f3bf720a2a",
+      "path": ".plans/issue-312/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "3bfe442c15fbba07399082fcff7e466c38c839a8",
+      "path": ".plans/issue-312/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "eb9bb643e3f714622dae527b179d6647718df551",
+      "path": ".plans/issue-312/review.md"
+    }
+  ]
+}

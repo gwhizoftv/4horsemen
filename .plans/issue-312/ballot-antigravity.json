@@ -1,0 +1,51 @@
+{
+  "actionId": "2e971111-9203-4e0b-a6ec-467ad2895119",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "13fe5c1b464457df7276f82e5fef3be64b7e580db6c43475dd6453c51c530954",
+  "issue": 312,
+  "issueSessionId": "issue-312:6540505c48660433500a5291dcdc5c336443edba",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "01a648bc0fafc03c07d89f5f8d975429a716a4b5",
+      "path": ".plans/issue-312/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d488cecdaeeb422aaadaefea488d1944f322b159",
+      "path": ".plans/issue-312/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2439a1c199b13499bc2fae9442ee927cb64d4e60",
+      "path": ".plans/issue-312/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan has an exact 21-path extracted scope, preserves all 369 full test names across well-focused chunks including the Terminal profile defaults case, keeps existing `ensureBuilt` and Vitest mechanisms intact without speculative locking, and only needs mandatory full-tier before/after benchmarking, the stale `yieldEventLoop.ts` comment update, and an explicit `verify-config.test.ts` check.",
+  "requiredChanges": [
+    "In Tests step 4, require controlled same-machine before-and-after full-tier benchmarks of `pnpm test:system` and `pnpm test:fast` (recording wall-clock time, slowest file, pass/skip counts, and any contention regressions or timeouts) instead of relying on isolated family runs plus only 'available' full-tier timings.",
+    "Add `test/support/yieldEventLoop.ts` to the changed file list for a comment-only update so its rationale no longer points solely to the deleted `install.test.ts` file (still needed by remaining long synchronous system suites such as `hookSync.test.ts`, `onboard.test.ts`, and `cli.test.ts`), and confirm the revised plan's extracted approved paths match only the declared file lists.",
+    "Include an explicit run of `test/verify-config.test.ts` in Tests to validate the repository's disjoint suite-partition invariant alongside the `vitest list --filesOnly` check."
+  ],
+  "responseSha256": "77edef1c1d9f65e28f650e2cec659338545cc22e727e012105dcbfa692c08cc8",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6897376f1163dea096a5c00f8b58e2f3bf720a2a",
+      "path": ".plans/issue-312/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "3bfe442c15fbba07399082fcff7e466c38c839a8",
+      "path": ".plans/issue-312/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "eb9bb643e3f714622dae527b179d6647718df551",
+      "path": ".plans/issue-312/review.md"
+    }
+  ]
+}

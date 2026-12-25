@@ -1,0 +1,49 @@
+{
+  "actionId": "7bb8fa04-d102-4552-9d27-440de6ee936a",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "13fe5c1b464457df7276f82e5fef3be64b7e580db6c43475dd6453c51c530954",
+  "issue": 312,
+  "issueSessionId": "issue-312:6540505c48660433500a5291dcdc5c336443edba",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "01a648bc0fafc03c07d89f5f8d975429a716a4b5",
+      "path": ".plans/issue-312/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d488cecdaeeb422aaadaefea488d1944f322b159",
+      "path": ".plans/issue-312/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2439a1c199b13499bc2fae9442ee927cb64d4e60",
+      "path": ".plans/issue-312/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Codex plan maps all 369 cases to focused files, keeps the Terminal profile defaults with the other profile tests, preserves duplicate names and fixture cleanup, and limits the extracted scope to the intended test and configuration files.",
+  "requiredChanges": [
+    "Require matched before-and-after wall times and slowest-file results for both full tiers, pnpm test:system and pnpm test:fast, run separately on the same machine with equivalent build state, worker settings and load. Reuse comparable recorded runs where available and capture missing baseline measurements before editing. Include failures and timeouts so focused speedups cannot hide contention with other files."
+  ],
+  "responseSha256": "5f543cbf2e28e4f694a4bbe2913acf2a9c4071d28c4416a499041811a173eed9",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6897376f1163dea096a5c00f8b58e2f3bf720a2a",
+      "path": ".plans/issue-312/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "3bfe442c15fbba07399082fcff7e466c38c839a8",
+      "path": ".plans/issue-312/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "eb9bb643e3f714622dae527b179d6647718df551",
+      "path": ".plans/issue-312/review.md"
+    }
+  ]
+}
