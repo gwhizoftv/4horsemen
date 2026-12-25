@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { issueRuntimePaths } from "../src/paths.js";
+import type { ProcessRunner } from "../src/runLoop.js";
+import { defaultTerminalBackend } from "../src/terminal.js";
 import {
   agentClientManualCommand,
   defaultClipboardCommand,
@@ -25,6 +27,7 @@ import {
   runTmux,
   scopedCopyCommand,
   TmuxController,
+  tmuxSessionExists,
   vimInsertPrelude,
   type OwnerTerminalLaunch,
   type TmuxResult,
@@ -252,6 +255,21 @@ describe("Claude usage-wait veto", () => {
 });
 
 describe("tmux boundary", () => {
+  it("probes the selected session through the CLI runner and suppresses host probes under Vitest", async () => {
+    const runner = vi.fn<ProcessRunner>().mockResolvedValueOnce(ok()).mockResolvedValueOnce({
+      exitCode: 1, stdout: "", stderr: "missing"
+    });
+    const name = "coord-42-a1b2c3";
+    expect(await defaultTerminalBackend.sessionExists(name, runner, "/work")).toBe(false);
+    expect(runner).not.toHaveBeenCalled();
+    expect(await tmuxSessionExists(name, runner, "/work")).toBe(true);
+    expect(await tmuxSessionExists(name, runner, "/work")).toBe(false);
+    expect(runner.mock.calls).toEqual([
+      [["tmux", "has-session", "-t", name], "/work"],
+      [["tmux", "has-session", "-t", name], "/work"]
+    ]);
+  });
+
   it("keeps flat session names stable and namespaces nested workspaces", () => {
     const runner: TmuxRunner = async () => ok();
     expect(new TmuxController(runner).sessionName(42)).toBe("coord-42");

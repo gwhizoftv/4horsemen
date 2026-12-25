@@ -24,6 +24,7 @@ import {
 } from "../src/state.js";
 import { sha256 } from "../src/hash.js";
 import { TmuxController } from "../src/tmux.js";
+import type { TerminalAdapter, TerminalBackend } from "../src/terminal.js";
 import { DOCTOR_CODES } from "../src/doctor.js";
 import { OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
 import { assertGrokLaunchReady, checkGrokHost } from "../src/grokSandbox.js";
@@ -179,17 +180,23 @@ const fakeLoop = (paths: ReturnType<typeof issueRuntimePaths>): CliRunLoop => ({
   run: async () => undefined
 });
 
-it("attach repairs terminals for a paused issue without running or releasing it", async () => {
+const pausedSoloIssue = async () => {
   const fixture = setup();
-  await runCli(["start", "1", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
+  const args = ["--config", fixture.configPath, "--coord-runtime", fixture.runtime];
+  expect(await runCli(["start", "1", "--profile", "solo", ...args], {
     processRunner: successfulStartGit, makeRunLoop: fakeLoop, io: { stdout: () => undefined }
-  });
+  })).toBe(0);
   const paths = issueRuntimePaths(fixture.runtime, 1);
   const before = readCursorsState(paths);
   writeCursorsState(paths, cursorsStateSchema.parse({ ...before, manualPaused: true, paused: true }));
+  return { fixture, paths, args };
+};
+
+it("attach repairs terminals for a paused issue without running or releasing it", async () => {
+  const { paths, args } = await pausedSoloIssue();
   const bytes = readFileSync(paths.cursors, "utf8");
   let restored = 0;
-  expect(await runCli(["attach", "1", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
+  expect(await runCli(["attach", "1", ...args], {
     io: { stdout: () => undefined }, sessionExists: async () => false,
     makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: async () => { restored++; },
       run: async () => { throw new Error("attach must not run workflow"); } })
@@ -980,6 +987,64 @@ describe("CLI GitHub account selection", () => {
 });
 
 describe("CLI manual mode", () => {
+  it("uses one backend for conflicts, manual launch, issue recovery and scoped detach", async () => {
+    const { fixture, paths, args } = await pausedSoloIssue();
+    const unexpected = () => { throw new Error("unexpected terminal operation"); };
+    const preflight = vi.fn<TerminalAdapter["preflight"]>().mockResolvedValue(undefined);
+    const ensureSession = vi.fn<TerminalAdapter["ensureSession"]>().mockResolvedValue(undefined);
+    const openOwnerAgentClients = vi.fn<TerminalAdapter["openOwnerAgentClients"]>().mockResolvedValue({
+      status: "unsupported", commands: ["alternate attach"]
+    });
+    const create = vi.fn<TerminalBackend["create"]>(() => ({
+      sessionName: (key) => `alternate-${key}`, preflight, ensureSession, openOwnerAgentClients,
+      startSession: unexpected, stopSession: unexpected, target: unexpected, inspectPane: unexpected,
+      capturePane: unexpected, nudge: unexpected, remind: unexpected
+    }));
+    let live = true;
+    const sessionExists = vi.fn<TerminalBackend["sessionExists"]>(async (name) => live && name === "alternate-1");
+    const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockResolvedValue({
+      killedSessions: ["alternate-1"], closedTerminalTitles: [], terminalClose: "skipped"
+    });
+    const output: string[] = [];
+    const dependencies = {
+      terminalBackend: { create, sessionExists, detachIssue, detachAllOwnerUiSync: unexpected },
+      processRunner: successfulStartGit,
+      io: { cwd: fixture.root, stdout: (line: string) => output.push(line), stderr: (line: string) => output.push(line) }
+    };
+    const workspace = { namespace: null, terminalGroup: paths.terminalGroup };
+    const hostPreflight = vi.spyOn(TmuxController.prototype, "preflight").mockImplementation(unexpected);
+    const hostEnsure = vi.spyOn(TmuxController.prototype, "ensureSession").mockImplementation(unexpected);
+    try {
+      expect(await runCli(["manual", ...args], dependencies)).toBe(2);
+      expect(sessionExists).toHaveBeenCalledWith("alternate-1", successfulStartGit, fixture.root);
+      expect(preflight).not.toHaveBeenCalled();
+      expect(ensureSession).not.toHaveBeenCalled();
+      live = false;
+      expect(await runCli(["manual", ...args], dependencies)).toBe(0);
+      expect(create).toHaveBeenCalledWith(workspace);
+      const agents = preflight.mock.calls[0]![0];
+      expect(agents.map((agent) => agent.id)).toEqual(["codex", "claude", "cursor"]);
+      expect(ensureSession).toHaveBeenCalledWith("manual", agents);
+      expect(openOwnerAgentClients).toHaveBeenCalledWith("manual", agents, { onlyMissing: true });
+      expect(output.join("")).toContain("Manual mode ready in alternate-manual");
+      expect(output.join("")).toContain("alternate attach");
+
+      expect(await runCli(["attach", "1", ...args], dependencies)).toBe(0);
+      expect(sessionExists).toHaveBeenCalledWith("alternate-manual", successfulStartGit, fixture.root);
+      const roster = readStartState(paths).agents;
+      expect(ensureSession).toHaveBeenCalledWith(1, roster, expect.any(Function), expect.any(Function),
+        expect.objectContaining({ paths: expect.objectContaining({ issue: 1 }) }));
+      expect(openOwnerAgentClients).toHaveBeenCalledWith(1, roster, { onlyMissing: true, assertAuthority: expect.any(Function) });
+      expect(await runCli(["detach", "1", "--dry-run", ...args], dependencies)).toBe(0);
+      expect(detachIssue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        ...workspace, issue: 1, agentIds: ["codex"], dryRun: true
+      }));
+    } finally {
+      hostPreflight.mockRestore();
+      hostEnsure.mockRestore();
+    }
+  });
+
   it("launches every configured agent without GitHub, runtime, or run-loop effects", async () => {
     const fixture = setup();
     const launches: Array<{ namespace: string | null; group: string; agents: string[] }> = [];

@@ -43,6 +43,7 @@ import {
   writeCursorsState
 } from "../src/state.js";
 import { agentClientManualCommand, TmuxController, type OwnerTerminalLaunch } from "../src/tmux.js";
+import type { TerminalAdapter } from "../src/terminal.js";
 import { renderIssueReport } from "../src/issueReport.js";
 import type { CodexQuotaReader, CodexQuotaResult } from "../src/codexQuota.js";
 import { readBindingRecord } from "../src/codexQuota.js";
@@ -285,6 +286,59 @@ const safetyFixture = (vendor = "codex", dependencies: RunLoopDependencies = {})
 };
 
 describe("owner reminders and advisory diagnostics", () => {
+  it("restores and delivers through the selected adapter with one automatic reservation", async () => {
+    const f = safetyFixture("codex");
+    const paths = agentRuntimePaths(f.paths, "codex");
+    const unused = () => { throw new Error("unexpected terminal operation"); };
+    const deliveries: unknown[] = [];
+    const terminal: TerminalAdapter = {
+      sessionName: unused, preflight: unused, startSession: unused, stopSession: unused,
+      ensureSession: async (issue, agents, assertAuthority, logs, grok) => {
+        assertAuthority!();
+        deliveries.push(["ensure", issue, agents.map((agent) => agent.id), logs!("codex")]);
+        expect(grok?.paths).toBe(f.paths);
+      },
+      openOwnerAgentClients: async (issue, agents, options) => {
+        options!.assertAuthority!();
+        expect(options!.onlyMissing).toBe(true);
+        deliveries.push(["restore", issue, agents[0]!.id]);
+        return { status: "opened", count: 1 };
+      },
+      target: (issue, agent) => `alternate/${issue}/${agent}`,
+      inspectPane: async () => ({ alive: true, foreground: "harness", ownerTyping: false, inputOff: false }),
+      capturePane: async () => IDLE_PANE,
+      nudge: async (issue, agent, path, assertAuthority, id, digest, reserve) => {
+        assertAuthority!();
+        reserve!();
+        const safety = readCursorsState(f.paths).actionSafety.codex!;
+        deliveries.push(["automatic", issue, agent.id, path, id, digest, safety.sends, safety.reserved]);
+        return { status: "sent", reason: "sent", stage: "complete" };
+      },
+      remind: async (issue, agent, text, assertAuthority, onBegin) => {
+        assertAuthority!();
+        onBegin!();
+        deliveries.push(["owner", issue, agent.id, text]);
+        return { status: "sent", reason: "sent", stage: "complete" };
+      }
+    };
+    const loop = f.makeLoop({ terminal });
+    await loop.restoreTerminals();
+    const initial = await loop.runTick();
+    const id = initial.agents.codex!.actionId!;
+    const digest = createHash("sha256").update(readFileSync(paths.action)).digest("hex");
+    expect(initial.actionSafety.codex).toMatchObject({ sends: 1, reserved: false });
+    loop.reminders()[0]!.request();
+    const after = await loop.runTick();
+    expect(deliveries).toEqual([
+      ["ensure", 1, ["codex"], paths.terminalLogs],
+      ["restore", 1, "codex"],
+      ["automatic", 1, "codex", paths.action, id, digest, 1, true],
+      ["owner", 1, "codex", expect.stringContaining(`${id} digest ${digest}`)]
+    ]);
+    expect(after.actionSafety.codex).toMatchObject({ sends: 1, reserved: false });
+    expect(f.ui.sends).toBe(0);
+  });
+
   it("resolves a menu selection against the current action at dispatch", async () => {
     const f = safetyFixture("codex"), loop = f.makeLoop();
     await loop.runTick();

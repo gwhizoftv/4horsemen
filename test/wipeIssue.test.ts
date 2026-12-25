@@ -2,7 +2,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { workspaceTerminalGroup } from "../src/paths.js";
+import type { TerminalBackend } from "../src/terminal.js";
 import { wipeIssue } from "../src/wipeIssue.js";
 import { coordinatorConfigSchema } from "../src/state.js";
 import { git, tryGit } from "./support/workspaceFixture.js";
@@ -128,8 +130,12 @@ describe("wipeIssue", () => {
     writeFileSync(join(claudeDrop, "complete"), `${"a".repeat(40)}\n`);
     writeFileSync(join(keptDrop, "complete"), `${"b".repeat(40)}\n`);
 
+    const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockResolvedValue({
+      killedSessions: ["alternate-9"], closedTerminalTitles: ["window-9"], terminalClose: "skipped"
+    });
     const outcome = await wipeIssue({
       issue: 9,
+      terminalBackend: { detachIssue },
       config,
       configPath,
       coordRoot,
@@ -138,6 +144,12 @@ describe("wipeIssue", () => {
       log: () => undefined
     });
 
+    expect(detachIssue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      issue: 9, namespace: null, terminalGroup: workspaceTerminalGroup(coordRoot),
+      agentIds: ["claude", "codex"], terminalCloser: null, dryRun: false
+    }));
+    expect(outcome.killedSessions).toEqual(["alternate-9"]);
+    expect(outcome.closedTerminalTitles).toEqual(["window-9"]);
     expect(outcome.resetClones).toEqual([claude, codex]);
     expect(outcome.deletedRemoteBranches.sort()).toEqual([
       "issue-9/claude",
