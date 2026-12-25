@@ -1,0 +1,30 @@
+{
+  "actionId": "71be589f-4497-43af-aac7-418b8248800b",
+  "agent": "grok",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "aac0b3c6ff8dcaa94f90a23827514708ede48acd",
+      "path": ".signals/issue-306/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "0700a04321ce0481571948691469cfbc049efa48",
+      "path": ".signals/issue-306/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "57f8d4913cb81a2fa4301c2bba755b434b39d4a8",
+      "path": ".signals/issue-306/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "343ce15eb76d78c3167aae14775a1069be507553f8437f5971421814a81e96bc",
+  "issue": 306,
+  "issueSessionId": "issue-306:de44f747f109a51efed085d7378d1087e023b90a",
+  "protocolVersion": 2,
+  "rationale": "Claude pin aac0b3c6ff8dcaa94f90a23827514708ede48acd matches the selected plan's setup module and regression, stays inside the five-file map, and needs no revision.",
+  "requiredChanges": [],
+  "responseSha256": "529b1a4bc5e90c06d73d05a8b25535570f4c80fd5eed3fc15a782283909385b8"
+}

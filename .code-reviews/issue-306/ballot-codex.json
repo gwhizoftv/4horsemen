@@ -1,0 +1,30 @@
+{
+  "actionId": "2160e0a4-047e-437c-93ae-6946ca619478",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "aac0b3c6ff8dcaa94f90a23827514708ede48acd",
+      "path": ".signals/issue-306/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "0700a04321ce0481571948691469cfbc049efa48",
+      "path": ".signals/issue-306/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "57f8d4913cb81a2fa4301c2bba755b434b39d4a8",
+      "path": ".signals/issue-306/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "343ce15eb76d78c3167aae14775a1069be507553f8437f5971421814a81e96bc",
+  "issue": 306,
+  "issueSessionId": "issue-306:de44f747f109a51efed085d7378d1087e023b90a",
+  "protocolVersion": 2,
+  "rationale": "Codex isolates Git across all three suites, documents why the absolute index overrides fixture directories, keeps the regression outside documentation checks and passed the fast suite, a focused system test and both end-to-end tests under an inherited index.",
+  "requiredChanges": [],
+  "responseSha256": "0815a91dfacb6822b4a5b00762a914eefcc0611d75f1ab252785bbcee3c953e7"
+}
