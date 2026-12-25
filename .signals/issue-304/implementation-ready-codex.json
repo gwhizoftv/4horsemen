@@ -1,0 +1,24 @@
+{
+  "protocolVersion": 1,
+  "issue": 304,
+  "issueSessionId": "issue-304:76bf1bd1eb263b713688efd5d9588aec7108e092",
+  "agent": "codex",
+  "inputSetHash": "ab7f24d7ada2ac54c2cc57cae05df94f10c0473adbbe4754485a0036d8c53c31",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "56414b7013ed7e767177819791e4eea193ee4d03",
+  "scopeHash": "02fd87d5063d985ac1200855411483090326b4f592a990aebd36055744844072",
+  "approvedPaths": [
+    "docs/repo-map.md",
+    "src/cli.ts",
+    "src/install.ts",
+    "src/runLoop.ts",
+    "src/terminal.ts",
+    "src/tmux.ts",
+    "src/wipeIssue.ts",
+    "test/cli.test.ts",
+    "test/install.test.ts",
+    "test/runLoop.test.ts",
+    "test/tmux.test.ts",
+    "test/wipeIssue.test.ts"
+  ]
+}
