@@ -1,0 +1,47 @@
+{
+  "actionId": "62afd2ab-3cef-4492-b4ce-a5230fc4848e",
+  "agent": "grok",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "3cc262d24a2eb62ca080054a21c541c08be97ab8fdbee339173f0bbf4c8b1089",
+  "issue": 304,
+  "issueSessionId": "issue-304:76bf1bd1eb263b713688efd5d9588aec7108e092",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "4c57d61b3ebfb22443ff733c3ae4dc7a267d59e4",
+      "path": ".plans/issue-304/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d3b6fec51b904d6a7a4403a61327c9a72ecdd665",
+      "path": ".plans/issue-304/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "e4345b8a09053d6853a587806c2bd368e9ef5fe0",
+      "path": ".plans/issue-304/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex routes probe, launch, loop, detach, wipe, and uninstall through one backend while preserving the current tmux delivery mechanism, and its substitute-backend tests fail if a coordinator path still bypasses that selection.",
+  "requiredChanges": [],
+  "responseSha256": "b652384ae9af01f39dc7d9e79439bb761391158930fad0a7bbf06f7699512b42",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "3d5f0e60ab21d128ee831435fb18e3e21c556994",
+      "path": ".plans/issue-304/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "0ff27ce7e8816822fa13fff277d9c588ad39e481",
+      "path": ".plans/issue-304/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "ce49d734e78e086a9bf293e2a09551cc7fe261c6",
+      "path": ".plans/issue-304/review.md"
+    }
+  ]
+}

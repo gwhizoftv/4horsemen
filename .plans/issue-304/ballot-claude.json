@@ -1,0 +1,53 @@
+{
+  "actionId": "283095dd-a994-4f17-8a3c-8700ecde5189",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "3cc262d24a2eb62ca080054a21c541c08be97ab8fdbee339173f0bbf4c8b1089",
+  "issue": 304,
+  "issueSessionId": "issue-304:76bf1bd1eb263b713688efd5d9588aec7108e092",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "4c57d61b3ebfb22443ff733c3ae4dc7a267d59e4",
+      "path": ".plans/issue-304/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d3b6fec51b904d6a7a4403a61327c9a72ecdd665",
+      "path": ".plans/issue-304/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "e4345b8a09053d6853a587806c2bd368e9ef5fe0",
+      "path": ".plans/issue-304/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan is the only one that carries a single backend selection through probing, launch, recovery, detach, wipe and uninstall and tests that wiring through real commands, while leaving working tmux delivery untouched; the shared delivery extraction I proposed can safely wait until a second backend exists.",
+  "requiredChanges": [
+    "Document on TerminalAdapter in src/terminal.ts what every nudge and remind implementation must guarantee: check pane liveness, scrollback, foreground process, prompt readiness and composer content before typing; recheck authority across waits; reserve immediately before the first write; and report a partial send as uncertain. State that a second backend must share the existing vendor rules in src/tmux.ts, not copy them, before it enables automatic delivery. Extracting those rules may wait for the backend issue.",
+    "Add a case to test/tmux.test.ts, and list that file in the file map, for the relocated default liveness probe. With a recording runner, assert the exact argv (tmux has-session -t <name>), the forwarded cwd, and that exit code 0 means live and nonzero means absent. The Vitest guard otherwise hides swapped arguments or an inverted result, which could let manual and automated agents share clones.",
+    "Remove validateLauncher from TerminalBackend and keep calling resolveAgentLauncher directly at its current early positions. It checks clone files, permissions, symlinks and containment, which do not vary by terminal, so a substitute backend must not be able to weaken or omit it.",
+    "Remove the profile host provider from TerminalBackend and leave install, onboard and doctor on the existing TerminalProfileHost seam, which already supports injection and null. Routing it through the backend adds wiring that issue 304 does not need.",
+    "Add docs/repo-map.md to the file map and update its harness-surface and agent-launch rows to name src/terminal.ts as the backend contract and default selection point, with src/tmux.ts as the shipped implementation."
+  ],
+  "responseSha256": "bd553ccba4d81c9065b19102ab76972bd4d3674fe1fb7a063af4972d8cad83a5",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "3d5f0e60ab21d128ee831435fb18e3e21c556994",
+      "path": ".plans/issue-304/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "0ff27ce7e8816822fa13fff277d9c588ad39e481",
+      "path": ".plans/issue-304/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "ce49d734e78e086a9bf293e2a09551cc7fe261c6",
+      "path": ".plans/issue-304/review.md"
+    }
+  ]
+}

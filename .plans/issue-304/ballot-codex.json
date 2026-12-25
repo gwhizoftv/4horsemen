@@ -1,0 +1,50 @@
+{
+  "actionId": "4a5015ba-0e71-479c-8f90-f2411ff1ef1d",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "3cc262d24a2eb62ca080054a21c541c08be97ab8fdbee339173f0bbf4c8b1089",
+  "issue": 304,
+  "issueSessionId": "issue-304:76bf1bd1eb263b713688efd5d9588aec7108e092",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "4c57d61b3ebfb22443ff733c3ae4dc7a267d59e4",
+      "path": ".plans/issue-304/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d3b6fec51b904d6a7a4403a61327c9a72ecdd665",
+      "path": ".plans/issue-304/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "e4345b8a09053d6853a587806c2bd368e9ef5fe0",
+      "path": ".plans/issue-304/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Codex plan consistently selects one backend for conflict checks, launch, recovery and teardown, tests substitution through coordinator commands and preserves the current delivery gates and timing.",
+  "requiredChanges": [
+    "Keep the existing early resolveAgentLauncher checks for issue and manual launch independent of backend selection so an injected implementation cannot skip clone containment, symlink, executable and Grok checks. Remove validateLauncher from the backend and expose the existing helper through the terminal entry point.",
+    "Exercise the moved tmux liveness probe with a recording ProcessRunner in an existing test file listed in the map. Verify the original has-session arguments, cwd and zero versus nonzero exit codes. Keep the Vitest no-host guard on the default path and test the probe underneath it without enabling live calls."
+  ],
+  "responseSha256": "c20135dd72be2a1955ec7d8034c797a84d26cbbc2579fd653126a0f643fe30f0",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "3d5f0e60ab21d128ee831435fb18e3e21c556994",
+      "path": ".plans/issue-304/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "0ff27ce7e8816822fa13fff277d9c588ad39e481",
+      "path": ".plans/issue-304/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "ce49d734e78e086a9bf293e2a09551cc7fe261c6",
+      "path": ".plans/issue-304/review.md"
+    }
+  ]
+}
