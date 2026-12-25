@@ -729,9 +729,10 @@ Plan and implementation choices are tallied from the exact accepted active
 ballot set after the coordinator publishes that gate's evidence batch. Agents
 submit private responses; the coordinator archives them, builds one
 fast-forward commit on `issue-<n>/coordinator-evidence`, and only then derives
-selection or advances. The highest vote count wins; ties use persisted
-active-roster order. Selected plans, the implementation owner/pin, and the
-authorized reviser are stored separately. Round 1 binds the selected implementation
+selection or advances. A unique leader wins outright. A tie chooses a starting
+point for revision and conveys no judgment about relative quality. Selected plans,
+the implementation owner/pin, and the authorized reviser are stored separately.
+Round 1 binds the selected implementation
 as its single product parent, plus the published comparison-ballot batch and
 accepted comparisons as feedback. The ballots and comparisons are materialized
 as readable files under the action's Bound input files section. Later rounds bind
@@ -740,6 +741,48 @@ previous round's published consensus ballot batch.
 
 When drops leave one active agent, future unresolved work degrades to the solo
 sequence. Completed historical gates and immutable product pins are retained.
+
+### Replaying tied votes
+
+Fresh issues store `selectionPolicy` in `cursors.json` at initialization. It holds
+`plurality-draw-v2`, the issue number and a repository hash. For a GitHub origin
+recognized by `githubRepositoryFromOrigin`, hash the UTF-8 string `github:` followed
+by the lowercase owner/repository. For other origins hash `origin:` followed by
+the exact frozen origin. All hashes here use SHA-256 in lowercase hexadecimal.
+An older issue without this field retains `plurality-active-roster-v1` for its
+entire run, including pending votes, restarts and reopened selections. Under v1
+the first eligible leader in the persisted active roster wins. Historical
+decisions and their IDs stay unchanged.
+
+Finish issues started with `selectionPolicy` on a coordinator version that
+supports it. Older versions cannot read these issues because their strict
+cursor schema rejects the `selectionPolicy` field.
+
+For v2, take just the eligible active candidates with the highest vote count.
+For each tied candidate, hash these five strings in order, concatenated without
+separators. Prefix each string with its decimal UTF-8 byte length and a colon.
+
+1. `plurality-draw-v2`
+2. The 64-character repository hash
+3. The decimal issue number without leading zeros
+4. `R3.plan-ballot` for plans or `R5.compare-ballot` for implementations
+5. The candidate's saved agent ID
+
+The smallest digest wins. If several candidates share that minimum, score just
+those candidates again, appending a sixth length-prefixed field to each original
+input. This field is the decimal collision round starting at `1`. Repeat for any
+remaining equal minima with the next round number until one winner remains.
+Removing a losing self-voter leaves the other candidates' scores unchanged.
+
+The cursor and `decision-derived` journal event record the algorithm and outcome
+(`selectedAgents` for a plan or `winner`, `implementationPin` and `reviser` for
+an implementation). For v2, `tiedAgents` lists the original vote leaders in ASCII
+order for a tie and is empty for a unique winner. To replay a historical draw,
+use those IDs with the saved policy and stage. The v2 decision ID binds a
+separate hash of the length-prefixed algorithm, repository hash, decimal issue
+number and full evidence hash. The evidence includes the ordered roster and
+exact citations. Republishing identical votes under a different commit changes
+the decision ID while preserving the winner.
 
 ## Additive file-map amendments
 

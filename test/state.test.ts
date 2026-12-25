@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { sha256 } from "../src/hash.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import {
   appendJournal,
@@ -14,6 +15,7 @@ import {
   cursorsStateSchema,
   dropAgent,
   implementationSelectionDerivedSchema,
+  initialCursors,
   initializeOperationalState,
   mutateCursorsState,
   planSelectionDerivedSchema,
@@ -308,6 +310,28 @@ describe("operational state", () => {
     expect(readJournal(paths).at(-1)?.sequence).toBe(1);
   });
 
+  it("freezes the repository and issue for fresh selections without upgrading older cursors", () => {
+    const { paths, start } = initialize();
+    const fresh = readCursorsState(paths);
+    expect(fresh.selectionPolicy).toEqual({
+      algorithm: "plurality-draw-v2", issue: 1, repositoryHash: sha256("origin:file:///origin.git")
+    });
+    for (const origin of ["git@github.com:Example/Project.git", "https://user@github.com/example/project"]) {
+      expect(initialCursors({ ...start, origin }).selectionPolicy?.repositoryHash).toBe(sha256("github:example/project"));
+    }
+    expect(cursorsStateSchema.safeParse({
+      ...fresh, selectionPolicy: { ...fresh.selectionPolicy, algorithm: "unknown" }
+    }).success).toBe(false);
+    delete fresh.selectionPolicy;
+    writeCursorsState(paths, fresh);
+    const legacy = readCursorsState(paths);
+    expect(legacy).not.toHaveProperty("selectionPolicy");
+    writeCursorsState(paths, dropAgent(legacy, "codex"));
+    const afterDrop = readCursorsState(paths);
+    expect(afterDrop.activeRoster).toEqual(["claude"]);
+    expect(afterDrop).not.toHaveProperty("selectionPolicy");
+  });
+
   it("freezes a verification policy at start, and still parses a start.json written without one", () => {
     const { paths } = initialize();
     const legacy = readStartState(paths);
@@ -445,12 +469,34 @@ describe("derived decision state", () => {
     ];
 
     for (const { schema, value } of records) {
-      expect(schema.safeParse(value).success).toBe(true);
+      expect(schema.parse(value)).toEqual(value);
       expect(schema.safeParse({ ...value, inputs: [] }).success).toBe(false);
       expect(schema.safeParse({ ...value, decisionId: "arbitrary" }).success).toBe(false);
       expect(schema.safeParse({ ...value, decisionId: value.decisionId.replace(inputSetHash, "e".repeat(64)) }).success).toBe(
         false
       );
+      if (value.kind === "consensus") continue;
+      expect(schema.safeParse({ ...value, tiedAgents: [] }).success).toBe(false);
+      const activeRoster = ["cursor", "codex", "claude"];
+      const inputs = activeRoster.map((agent) => ({
+        ...base.inputs[0], agent, ...(value.kind === "plan-selection" ? {} : {
+          kind: "implementation", productPin: agent === "codex" ? value.implementationPin : "a".repeat(40)
+        })
+      }));
+      const draw = { ...value, activeRoster, inputs, algorithm: "plurality-draw-v2", tiedAgents: ["claude", "codex"] };
+      expect(schema.parse(draw)).toEqual(draw);
+      expect(schema.safeParse({ ...draw, tiedAgents: [] }).success).toBe(true);
+      for (const tiedAgents of [undefined, ["codex"], ["codex", "claude"], ["codex", "codex"], ["claude", "cursor"]]) {
+        expect(schema.safeParse({ ...draw, tiedAgents }).success).toBe(false);
+      }
+      expect(schema.safeParse({ ...draw, activeRoster: ["codex"] }).success).toBe(false);
+      expect(schema.safeParse({ ...draw, inputs: inputs.slice(0, 2) }).success).toBe(false);
+      if (value.kind === "implementation-selection") {
+        expect(schema.safeParse({ ...draw, reviser: "claude" }).success).toBe(false);
+        expect(schema.safeParse({ ...draw, implementationPin: "a".repeat(40) }).success).toBe(false);
+      } else {
+        expect(schema.safeParse({ ...draw, selectedAgents: ["claude", "codex"] }).success).toBe(false);
+      }
     }
   });
 
