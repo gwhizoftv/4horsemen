@@ -819,7 +819,7 @@ ${repair}`;
       .map(name => `- codex / ${name} / unknown: missing checkout\n  Resolve: Restore the exact worktree.`).join("\n");
     const allUnknown = report.replace(partial,
       `| codex | ${sha("1")} | unknown | unknown | unknown | unknown | unknown | unknown | 0 | 100 | 100 | none |`)
-      .replace(/- codex [^\n]+\n  [^\n]+\n/g, "") + "\n" + unknowns;
+      .replace(/- codex [^\n]+\n {2}[^\n]+\n/g, "") + "\n" + unknowns;
     expect((await evaluate(allUnknown)).status).toBe("satisfied");
     const withCheck = report.replace("src/save.ts:45", "check lint exit 1");
     const results = [{ agent: "cursor", commitSha: sha("1"), results: [{ name: "lint", argv: ["lint"], exitCode: 0 }] }];
