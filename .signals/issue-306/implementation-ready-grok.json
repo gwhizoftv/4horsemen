@@ -1,0 +1,17 @@
+{
+  "protocolVersion": 1,
+  "issue": 306,
+  "issueSessionId": "issue-306:de44f747f109a51efed085d7378d1087e023b90a",
+  "agent": "grok",
+  "inputSetHash": "d61e4ff9adaab283cc7abdf38c6403d4b187ac5cf67329b97c4ee5902ac89b70",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "57f8d4913cb81a2fa4301c2bba755b434b39d4a8",
+  "scopeHash": "3948303a11d89cdf4c0498810038927b04276e2989b7dd9f4e04bd68436fa352",
+  "approvedPaths": [
+    "test/support/isolateGitEnvironment.ts",
+    "test/verify-config.test.ts",
+    "vitest.config.ts",
+    "vitest.e2e.config.ts",
+    "vitest.system.config.ts"
+  ]
+}
