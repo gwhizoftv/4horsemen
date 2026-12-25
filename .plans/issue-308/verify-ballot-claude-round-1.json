@@ -1,0 +1,19 @@
+{
+  "actionId": "3b54cfcb-deef-48f6-be77-62cf94db4f23",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "101e5ce3204c80808e1204d1d2c7d8888a1914a13ee977225a4d4e128e0ee056",
+  "issue": 308,
+  "issueSessionId": "issue-308:22ee4d0b2aaaeeebf360c31d16ef0a5a4dc94ba9",
+  "protocolVersion": 2,
+  "rationale": "The revision resolves all eleven required changes in its design and tests: scores no longer depend on the tied set, collisions redraw without name priority, voters and winners are exact, raw hash checks stay meaningful, and I reproduced every fixed winner and both drop outcomes from the written encoding within the same five-file map.",
+  "requiredChanges": [],
+  "responseSha256": "d4e8c9a7adabcda29461d1fd1fdcd66b2c95f44b8c2d6b1528f000a938b868f0",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "6417769636c0ad6e98959aeeb04a62f36890a1f4",
+    "path": ".plans/issue-308/plan.md"
+  },
+  "round": 1
+}

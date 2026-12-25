@@ -1,0 +1,19 @@
+{
+  "actionId": "1c3e9069-e7e9-434f-adb8-bf3c0c02449f",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "101e5ce3204c80808e1204d1d2c7d8888a1914a13ee977225a4d4e128e0ee056",
+  "issue": 308,
+  "issueSessionId": "issue-308:22ee4d0b2aaaeeebf360c31d16ef0a5a4dc94ba9",
+  "protocolVersion": 2,
+  "rationale": "The five-file revision addresses all eleven changes and the review findings with independent candidate scores, deterministic collision rounds, reproducible split and drop outcomes, and separate checks for raw evidence and the policy wrapper.",
+  "requiredChanges": [],
+  "responseSha256": "0a077bbd18bce42b2f65a3d7c3c5793312ad3266a3d7884bd693f21db5c917b3",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "6417769636c0ad6e98959aeeb04a62f36890a1f4",
+    "path": ".plans/issue-308/plan.md"
+  },
+  "round": 1
+}
