@@ -1,0 +1,30 @@
+{
+  "actionId": "c3d1c7a4-043f-4d78-82f4-01fc80383392",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "d8921ab0795d24a7a22e21eda0c350df416770a8",
+      "path": ".signals/issue-304/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "56414b7013ed7e767177819791e4eea193ee4d03",
+      "path": ".signals/issue-304/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "e5f26e7f9038373f06e44e47af968eb72f406c93",
+      "path": ".signals/issue-304/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "9a0b7aeeadbdbf347829957e145249c92454c42004a6085241fca841b9b05c7f",
+  "issue": 304,
+  "issueSessionId": "issue-304:76bf1bd1eb263b713688efd5d9588aec7108e092",
+  "protocolVersion": 2,
+  "rationale": "Codex preserves backend state during wipe and uninstall, centralizes workspace identity, and passed the focused suites with the profile fixture checking the actual host arguments.",
+  "requiredChanges": [],
+  "responseSha256": "fb95962d6deadb17f8f61c511f20cfc11ac98de3e967c06fde022c9d32b1dc79"
+}
