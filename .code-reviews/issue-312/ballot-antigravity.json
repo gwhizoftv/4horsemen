@@ -1,0 +1,33 @@
+{
+  "actionId": "92db77dc-253e-496d-b4ab-24d69f594454",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5a6ff6e2c69f4ac306da3b874a7b77419aac7a16",
+      "path": ".signals/issue-312/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "e32af6e8ac6f5a61e5942d3583878b8b7a8e9dd5",
+      "path": ".signals/issue-312/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "005abe42f26a5c4de413b51e31db7e74679151b3",
+      "path": ".signals/issue-312/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "cf402843bce1e116433b31f82208174309467916cacaf4632db86afb3e4ddabc",
+  "issue": 312,
+  "issueSessionId": "issue-312:6540505c48660433500a5291dcdc5c336443edba",
+  "protocolVersion": 2,
+  "rationale": "All three pins touch the exact 22 approved paths with verbatim 369-case parity and share a critical Regression finding under 15-worker pnpm test:system contention, and claude (91.25, highest score) is the safest starting point to repair because it already mitigated three of the four contention-vulnerable tests (install.terminalProfiles.test.ts:75, install.mailbox.test.ts:218, and runLoop.recovery.test.ts:409) using the repo's per-test 30_000 convention without altering global Vitest config timeouts, leaving only test/install.terminalProfiles.test.ts:21 to repair (uncertainty: claude's pin was not executed directly because its bound worktree lacks node_modules, so the remaining line-21 timeout is inferred from identical pre-line-53 code executed in the same 15-worker system suite).",
+  "requiredChanges": [
+    "Add an explicit 30_000 ms per-test timeout to 'imports only missing names, records confirmed changes and stops on failure' at test/install.terminalProfiles.test.ts:51 (6 clone/setup cycles; timed out at 16,912 ms under 15-worker pnpm test:system contention), and confirm test/install.terminalProfiles.test.ts:75 (12 clone/setup cycles) has adequate margin (e.g., 60_000 ms matching test/onboard.test.ts:407 if needed under load).",
+    "Re-run full pnpm test:system and pnpm test:fast after the repair to verify 367/367 and 1095/1095 pass with zero timeout failures while preserving exact 96 + 273 vitest list --json full-name parity."
+  ],
+  "responseSha256": "4f3fccf79c6c87c93f9c571c854e0e1bd763f35e8e23caa72d7e6bccf320a57b"
+}
