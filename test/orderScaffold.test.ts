@@ -186,7 +186,12 @@ describe("orderScaffold", () => {
       agent: "cursor",
       baselineSha: "a".repeat(40),
       automationDigest: "b".repeat(64),
-      inputs: [],
+      inputs: [
+        { kind: "implementation", agent: "codex", commitSha: "1".repeat(40), path: ".signals/issue-1/implementation-ready-codex.json" },
+        { kind: "implementation", agent: "cursor", commitSha: "2".repeat(40), path: ".signals/issue-1/implementation-ready-cursor.json" },
+        { kind: "selected-plan", agent: "codex", commitSha: "3".repeat(40), path: ".plans/issue-1/plan.md" },
+        { kind: "check-proposal", agent: "codex", commitSha: "4".repeat(40), path: ".signals/issue-1/implementation-ready-codex.json" }
+      ],
       eligibleChoices: [],
       round: null,
       approvedPaths: []
@@ -197,6 +202,28 @@ describe("orderScaffold", () => {
     expect(rendered).toContain("file path and line number");
     expect(rendered).toContain("reuses existing code and tests");
     expect(rendered).not.toContain("```json");
+    expect(rendered).toContain("| Agent | Pin | Correctness 35 | Coverage 20 | Regression 15 | Test quality 15 | " +
+      "Simplicity 10 | Scope 5 | Earned | Unknown | Max | Critical |");
+    expect(rendered.match(/^\| \w+ \| `[0-9a-f]{40}` \| <rating> /gm)).toEqual(
+      [["codex", "1"], ["cursor", "2"]].map(([agent, pin]) => `| ${agent} | \`${pin!.repeat(40)}\` | <rating> `));
+    expect(rendered).toContain(`- selected-plan from codex: \`${"3".repeat(40)}\``);
+    expect(rendered).toContain(`- check-proposal from codex: \`${"4".repeat(40)}\``);
+    for (const expected of ["issue #1", "4 (fully supported)", "0 (demonstrated failure)", "neither zero nor full credit",
+      "including your own", "with no blank line between them", "/ critical: repro producer | consumer", "  Repair:", "recorded-check", "outranks the total",
+      "Do not state or hint at your ballot choice"]) expect(rendered).toContain(expected);
+    expect(rendered).not.toContain("github-issue.json");
+  });
+
+  it("asks only comparison voters to explain score exceptions, with unchanged response keys", () => {
+    const ctx = { issue: 1, issueSessionId: "s", agent: "claude", baselineSha: "a".repeat(40), automationDigest: "b".repeat(64),
+      inputs: [], eligibleChoices: ["claude", "codex"], round: null, approvedPaths: [], actionId: "b2337d85-6617-4e9f-8ace-901453764aa4" };
+    const compare = renderArtifactScaffold({ ...ctx, stepId: "R5.compare-ballot" });
+    for (const expected of ["do not elect a winner", "departure from your highest complete score", "uncertainty", "safest starting point"]) {
+      expect(compare).toContain(expected);
+      expect(renderArtifactScaffold({ ...ctx, stepId: "R3.plan-ballot" })).not.toContain(expected);
+    }
+    expect(artifactScaffoldValue({ ...ctx, stepId: "R5.compare-ballot" }))
+      .toEqual(artifactScaffoldValue({ ...ctx, stepId: "R3.plan-ballot" }));
   });
 
   it("renders only the minimal private response JSON for ballot steps", () => {
