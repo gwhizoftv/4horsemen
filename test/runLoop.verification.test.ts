@@ -1,0 +1,406 @@
+import {
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { git } from "./support/workspaceFixture.js";
+import { BareMirror } from "../src/mirror.js";
+import { agentRuntimePaths } from "../src/paths.js";
+import { buildOrder, CoordinatorRunLoop } from "../src/runLoop.js";
+import { cursorsStateSchema, readCursorsState, readJournal, readStartState, writeCursorsState } from "../src/state.js";
+import { renderIssueReport } from "../src/issueReport.js";
+import { setOwnerPause } from "../src/ownerControls.js";
+import { randomUUID } from "node:crypto";
+import { hookVerificationRecorder, createVerificationIngestor, verificationMeasurement } from "../src/verificationLog.js";
+import * as stateModule from "../src/state.js";
+import { actionIdFor, fixture, seedPendingPublication } from "./support/runLoopFixture.js";
+
+describe("coordinator verification gates", () => {
+  const cached = { inputs: "tree-excluding-evidence" as const, env: [], probes: [["probe"]] };
+  const gateFixture = (mode: "coordinator" | "local") => {
+    const { root, paths } = fixture();
+    const seed = join(root, "gate-seed");
+    mkdirSync(join(seed, "src"), { recursive: true });
+    git(seed, "init", "-q");
+    writeFileSync(join(seed, "src/a.ts"), "baseline\n");
+    git(seed, "add", ".");
+    git(seed, "commit", "-qm", "baseline");
+    const baselineSha = git(seed, "rev-parse", "HEAD");
+    mkdirSync(join(seed, ".signals/issue-1"), { recursive: true });
+    writeFileSync(join(seed, "src/a.ts"), "implementation\n");
+    writeFileSync(join(seed, ".signals/issue-1/implementation-ready-codex.json"), "{}\n");
+    git(seed, "add", ".");
+    git(seed, "commit", "-qm", "implementation");
+    const implementationPin = git(seed, "rev-parse", "HEAD");
+    writeFileSync(join(seed, ".signals/issue-1/revision-ready-codex.json"), "{}\n");
+    git(seed, "add", ".");
+    git(seed, "commit", "-qm", "evidence only");
+    const consensusSha = git(seed, "rev-parse", "HEAD");
+    rmSync(join(seed, ".signals"), { recursive: true });
+    git(seed, "add", "-u");
+    git(seed, "commit", "-qm", "evidence cleanup");
+    const finalSha = git(seed, "rev-parse", "HEAD");
+    git(root, "clone", "--bare", "-q", seed, paths.mirror);
+    const checks = [
+      { name: "install", argv: ["install"] },
+      { name: "lint", argv: ["lint"], cache: cached },
+      { name: "build", argv: ["build"] },
+      { name: "e2e", argv: ["e2e"], cache: cached, expensive: true }
+    ];
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), baselineSha, checks,
+      ...(mode === "local" ? {} : {
+        verificationDigest: "d".repeat(64),
+        verification: { mode: "coordinator", maxConcurrentExpensive: 1,
+          coordinated: { precommit: [], prepush: [] },
+          candidate: { checks: checks.slice(0, 2), covers: { prefixes: ["src/"], files: [] }, rules: [] } }
+      }) }));
+    const calls: string[] = [];
+    let failing: string | null = null;
+    const processRunner = async (argv: readonly string[], cwd: string) => {
+      if (argv[0] === "native") expect(cwd).not.toBe(seed);
+      calls.push(argv[0]!);
+      if (argv[0] === "probe") return { exitCode: 0, stdout: "probe 1.0\n", stderr: "" };
+      return argv[0] === failing ? { exitCode: 1, stdout: "", stderr: failing === "native" ? "ERR_PNPM_NO_SCRIPT Missing script: test:new" : `${argv[0]} broke` } : { exitCode: 0, stdout: "ok", stderr: "" };
+    };
+    const loop = () => new CoordinatorRunLoop(paths, { tmux: null, mirror: new BareMirror(paths.mirror, seed), processRunner });
+    const observe = (stepId: "R4.implement" | "R6.revise", productPin: string) => {
+      const order = buildOrder(paths, readStartState(paths), readCursorsState(paths), "codex", stepId, stepId === "R6.revise" ? 1 : null);
+      return { order, observation: { agent: "codex", actionId: order.actionId, submissionSha: productPin,
+        status: "satisfied" as const, outstanding: [], productPin } };
+    };
+    return { paths, seed, calls, loop, observe, implementationPin, consensusSha, finalSha, fail: (name: string | null) => { failing = name; } };
+  };
+
+  it.each(["pass", "different", "generic", "details", "shared"] as const)("keeps the actionable final diagnostic and routes %s baseline evidence", async mode => {
+    const { seed, paths, consensusSha, finalSha } = gateFixture("local");
+    const start = { ...readStartState(paths), checks: [{ name: "compile", argv: ["compile"] }] };
+    const cursors = readCursorsState(paths);
+    const order = { ...buildOrder(paths, start, cursors, "codex", "R7.finalize", null),
+      inputs: [{ agent: "codex", commitSha: consensusSha, path: "signal", kind: "consensus" }] };
+    const progress = "progress 50%\n".repeat(500);
+    const loop = new CoordinatorRunLoop(paths, { tmux: null, mirror: new BareMirror(paths.mirror, seed),
+      processRunner: async (_argv, cwd) => {
+        const baseline = git(cwd, "rev-parse", "HEAD") === start.baselineSha;
+        const diagnostic = mode === "generic" ? "An unexpected error occurred"
+          : mode === "details" ? `compiler error A\n  expected ${baseline ? "B" : "A"}`
+          : mode === "shared" ? `TypeError: items is not iterable at ${baseline ? realpathSync(cwd) : cwd}/compile.js`
+          : `compiler error ${baseline ? "B" : "A"}`;
+        const noise = baseline ? " ✓ test/a.test.ts (2 tests) 9ms" : " ✓ test/a.test.ts (3 tests) 12ms";
+        const prefix = baseline ? "[12:30:16] [3/4]" : "[12:30:12] [2/4]";
+        return { exitCode: baseline && mode === "pass" ? 0 : 1, stderr: "build failed",
+          stdout: `${progress}${noise}\n${prefix} ${diagnostic}\r${progress}` };
+      } });
+    const result = await loop.verifyFinalizationChecks(start, order, { agent: "codex", actionId: order.actionId,
+      submissionSha: "e".repeat(40), productPin: finalSha, status: "satisfied", outstanding: [] }, cursors);
+    expect(result.status).toBe(mode === "shared" ? "retry" : "rejected");
+    expect(result.outstanding[0]!.length).toBeLessThan(2500);
+    if (mode === "shared") expect(result.finalRetry?.candidateExcerpt).toContain("TypeError: items is not iterable at {worktree}/compile.js");
+    else if (mode !== "generic") expect(result.outstanding[0]).toContain("compiler error A");
+    if (mode === "different") expect(result.outstanding[1]).toContain("compiler error B");
+    const log = /\(log: (.*?)\)/.exec(result.outstanding[0]!)![1]!;
+    expect(readFileSync(log, "utf8")).toContain(progress);
+    expect(readFileSync(log, "utf8")).toContain("build failed");
+    expect(readJournal(paths).filter(e => e.type === "baseline-check")).toHaveLength(1);
+  });
+
+  it("pauses on a shared missing tool and publishes the original verified pin after owner repair", async () => {
+    const { paths, seed, consensusSha, finalSha } = gateFixture("local");
+    const tool = join(paths.issueRoot, "project-tool");
+    const start = { ...readStartState(paths), profile: "solo" as const, origin: "https://github.com/example/project.git",
+      prPolicy: "coord-open-unmerged" as const, checks: [{ name: "compile", argv: [tool] }] };
+    writeFileSync(paths.start, JSON.stringify(start));
+    const initial = readCursorsState(paths);
+    seedPendingPublication(paths, finalSha);
+    const state = readCursorsState(paths);
+    const agent = "codex", actionId = actionIdFor(agent);
+    const path = ".signals/issue-1/finalization-ready-codex.json";
+    writeCursorsState(paths, cursorsStateSchema.parse({ ...state, activeRoster: [agent], publication: initial.publication,
+      derived: initial.derived, accepted: [{ stepId: "R4.implement", agent, submissionSha: consensusSha, productPin: consensusSha,
+        path: ".signals/issue-1/implementation-ready-codex.json", round: null, acceptedAt: state.updatedAt }],
+      agents: { ...state.agents, codex: { ...state.agents.codex, actionId, stepId: "R7.finalize",
+        evidenceId: "finalization-verified", status: "ordered", submissionMode: "git" } } }));
+    mkdirSync(join(seed, ".signals/issue-1"), { recursive: true });
+    writeFileSync(join(seed, path), JSON.stringify({ protocolVersion: 1, issue: 1, issueSessionId: start.issueSessionId,
+      agent, artifact: "finalization", consensusSha, finalSha, checks: [] }));
+    git(seed, "add", path);
+    git(seed, "commit", "-qm", "publish finalization signal");
+    git(seed, "branch", "issue-1/codex");
+    const submissionSha = git(seed, "rev-parse", "HEAD");
+    const marker = agentRuntimePaths(paths, agent).complete;
+    writeFileSync(marker, submissionSha);
+    const mirror = new BareMirror(paths.mirror, seed);
+    const publish = vi.spyOn(mirror, "publishBranch").mockResolvedValue();
+    const open = vi.fn(async () => ({ url: "https://github.com/example/project/pull/1" }));
+    const tick = () => new CoordinatorRunLoop(paths, { tmux: null, mirror, pullRequestOpener: open }).runTick();
+    const paused = await tick();
+    expect(paused.finalRetry).toMatchObject({ finalSha, submissionSha, baselineSha: start.baselineSha });
+    expect(paused.paused).toBe(true);
+    const report = renderIssueReport(start, paused);
+    expect(report).toContain(paused.finalRetry!.baselineLog);
+    expect(report).toContain(paused.finalRetry!.candidateLog);
+    expect(report).toContain("coord resume");
+    writeFileSync(marker, "0".repeat(40));
+    await tick();
+    expect(readJournal(paths).filter(e => e.type === "baseline-check")).toHaveLength(1);
+    expect(publish).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    writeFileSync(tool, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    setOwnerPause(paths, false);
+    const resumed = readCursorsState(paths);
+    const pending = renderIssueReport(start, resumed);
+    expect(pending).toContain(paused.finalRetry!.candidateLog);
+    expect(pending).toContain(paused.finalRetry!.baselineLog);
+    expect(pending).toContain(finalSha);
+    expect(pending).toContain("verification of the approved commit is pending");
+    expect(pending).not.toContain("Repair the shared failure");
+    expect(renderIssueReport(start, { ...resumed, finalRetry: { ...paused.finalRetry!, actionId: actionIdFor("retired") } }))
+      .not.toContain(paused.finalRetry!.candidateLog);
+    const done = await tick();
+    expect(done.finalRetry).toBeUndefined();
+    expect(done.accepted.find(a => a.stepId === "R7.finalize")).toMatchObject({ submissionSha, productPin: finalSha });
+    expect(readJournal(paths).filter(e => e.type === "final-check").map(e => e.details.exitCode)).toEqual([127, 0]);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(finalSha, "issue-1/codex-final");
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["solo", "reviewed", "consensus"] as const)("adopts checks and retries saving before publication in %s", async (profile) => {
+    const gate = gateFixture("local");
+    const start = { ...readStartState(gate.paths), profile, checks: [], origin: "https://github.com/example/project.git" };
+    writeFileSync(gate.paths.start, JSON.stringify(start));
+    seedPendingPublication(gate.paths, gate.finalSha);
+    let cursors = readCursorsState(gate.paths);
+    cursors.activeRoster = profile === "solo" ? ["codex"] : ["claude", "codex"];
+    cursors.derived.implementationSelection!.implementationPin = gate.implementationPin;
+    const proposal = { implementationCommitSha: gate.implementationPin, commands: [{ name: "native", argv: ["native"] }], entryPointPaths: ["src/a.ts"], description: "Native regression" };
+    cursors.accepted = [
+      { stepId: "R4.implement", agent: "claude", round: null, submissionSha: gate.implementationPin, productPin: gate.implementationPin, path: ".signals/issue-1/implementation-ready-claude.json", acceptedAt: cursors.updatedAt, checkProposal: { ...proposal, commands: [{ name: "losing", argv: ["must-not-run"] }] } },
+      { stepId: "R4.implement", agent: "codex", round: null, submissionSha: gate.implementationPin, productPin: gate.implementationPin,
+        path: ".signals/issue-1/implementation-ready-codex.json", acceptedAt: cursors.updatedAt, checkProposal: proposal },
+      ...cursors.accepted];
+    const common = { inputSetHash: "b".repeat(64), activeRoster: cursors.activeRoster, supersedes: null, decidedAt: cursors.updatedAt };
+    if (profile === "consensus") {
+      const revision = { stepId: "R6.revise" as const, agent: "codex", round: 1, submissionSha: gate.consensusSha, productPin: gate.consensusSha,
+        path: ".signals/issue-1/revision-ready-codex.json", acceptedAt: cursors.updatedAt };
+      cursors.accepted.push(revision);
+      cursors.derived.consensus = { ...common, kind: "consensus", algorithm: "unanimous-active-roster-v1", round: 1,
+        decisionId: `consensus:${common.inputSetHash}:r1`, consensusPin: gate.consensusSha,
+        inputs: [{ kind: "revision", agent: revision.agent, submissionSha: revision.submissionSha, productPin: revision.productPin, path: revision.path }] };
+    } else {
+      cursors.derived.implementationSelection = null;
+      if (profile === "reviewed") cursors.derived.planSelection = { ...common, kind: "plan-selection", algorithm: "plurality-active-roster-v1",
+        decisionId: `plan-selection:${common.inputSetHash}`, selectedAgents: ["codex"],
+        inputs: [{ kind: "plan", agent: "codex", submissionSha: gate.implementationPin, path: ".plans/issue-1/plan.md" }] };
+    }
+    writeCursorsState(gate.paths, cursors);
+    const order = buildOrder(gate.paths, start, cursors, "codex", "R7.finalize", null);
+    expect(order.inputs.find((input) => input.kind === "consensus")?.commitSha)
+      .toBe(profile === "consensus" ? gate.consensusSha : gate.implementationPin);
+    const observation = { agent: "codex", actionId: order.actionId, submissionSha: gate.finalSha, productPin: gate.finalSha, status: "satisfied" as const, outstanding: [] };
+    const frozenBytes = readFileSync(gate.paths.start, "utf8");
+    const loop = gate.loop();
+    cursors = await loop["prepareCheckAmendment"](start, order, observation, cursors);
+    expect(cursors.checkAmendments).toHaveLength(1);
+    expect(cursors.checkAmendments![0]!.commands).toEqual(proposal.commands);
+    expect(readFileSync(gate.paths.start, "utf8")).toBe(frozenBytes);
+    expect(await gate.loop()["prepareCheckAmendment"](start, order, observation, cursors)).toEqual(cursors);
+    gate.fail("native");
+    const failedCheck = await loop.verifyFinalizationChecks(start, order, observation, cursors);
+    expect(failedCheck.status).toBe("rejected");
+    expect(failedCheck.outstanding.join(" ")).toContain("Missing script: test:new");
+    expect(readJournal(gate.paths).filter(event => event.type === "baseline-check")).toHaveLength(0);
+    gate.fail(null);
+    const verified = await gate.loop().verifyFinalizationChecks(start, order, observation, cursors);
+    expect(verified).toMatchObject({ status: "satisfied", policyDigest: cursors.checkAmendments![0]!.policyDigest });
+    const final = cursors.accepted.find((entry) => entry.stepId === "R7.finalize")!;
+    final.policyDigest = verified.policyDigest;
+    final.checkResults = verified.checkResults?.map((result) => ({ ...result, argv: [...result.argv] }));
+    writeCursorsState(gate.paths, cursors);
+    const mirror = new BareMirror(gate.paths.mirror, start.origin);
+    let pushes = 0;
+    mirror.publishBranch = async () => { pushes++; };
+    const publishLoop = () => new CoordinatorRunLoop(gate.paths, { tmux: null, mirror,
+      pullRequestOpener: async () => ({ url: "https://github.com/example/project/pull/1" }) });
+    // Missing config must leave a reachable retry; no branch or PR is published.
+    const failed = await publishLoop().runTick();
+    expect(failed.publication).toMatchObject({ status: "failed", error: expect.stringContaining("config missing") });
+    expect(pushes).toBe(0);
+    writeFileSync(start.configPath, JSON.stringify({ project: "fixture", origin: start.origin, agents: start.agents,
+      branch: start.branchTemplate, checks: [], verify: { precommit: [], prepush: [] }, pollIntervalMs: 4321 }));
+    const completed = await publishLoop().runTick();
+    expect(completed.publication.status).toBe("completed");
+    expect(pushes).toBe(1);
+    expect(stateModule.readConfig(start.configPath)).toMatchObject({ pollIntervalMs: 4321, checks: [], adoptedChecks: [expect.objectContaining({ proposal })] });
+  });
+
+  it("rejects a failing candidate with its command and log, and fails again after a restart", async () => {
+    const gate = gateFixture("coordinator");
+    gate.fail("lint");
+    const { order, observation } = gate.observe("R4.implement", gate.implementationPin);
+    const rejected = await gate.loop().verifyCandidateChecks(readStartState(gate.paths), order, observation, readCursorsState(gate.paths));
+    expect(rejected.status).toBe("rejected");
+    const logPath = /\(log: (.+?)\)/.exec(rejected.outstanding[0]!)?.[1];
+    expect(rejected.outstanding[0]).toContain("candidate check lint failed with exit 1");
+    expect(readFileSync(logPath!, "utf8")).toContain("lint broke");
+    expect(readJournal(gate.paths).filter((event) => event.type === "candidate-check").at(-1)?.details).toMatchObject({ outcome: "failed" });
+    // No receipt exists for a failure: a restarted coordinator runs it again and fails again.
+    const restarted = await gate.loop().verifyCandidateChecks(readStartState(gate.paths), order, observation, readCursorsState(gate.paths));
+    expect(restarted.status).toBe("rejected");
+    expect(gate.calls.filter((call) => call === "lint")).toHaveLength(2);
+  });
+
+  it("shares one execution across equivalent pins and finalization runs only what no receipt covers", async () => {
+    const gate = gateFixture("coordinator");
+    const implemented = gate.observe("R4.implement", gate.implementationPin);
+    const passed = await gate.loop().verifyCandidateChecks(readStartState(gate.paths), implemented.order, implemented.observation,
+      readCursorsState(gate.paths));
+    expect(passed.status).toBe("satisfied");
+    expect(passed.checkResults?.map((result) => [result.name, result.receiptId === undefined])).toEqual([["install", true], ["lint", false]]);
+    expect(gate.calls.filter((call) => call !== "probe")).toEqual(["install", "lint"]);
+
+    // A revision pin differing only by coordination evidence reuses the lint receipt.
+    gate.calls.length = 0;
+    const revised = gate.observe("R6.revise", gate.consensusSha);
+    const reused = await gate.loop().verifyCandidateChecks(readStartState(gate.paths), revised.order, revised.observation,
+      readCursorsState(gate.paths));
+    expect(reused.checkResults?.find((result) => result.name === "lint")).toMatchObject({ reused: true });
+    expect(gate.calls.filter((call) => call !== "probe")).toEqual(["install"]);
+    expect(readJournal(gate.paths).filter((event) => event.type === "verification-reused")).toHaveLength(1);
+
+    const finalOrder = { ...buildOrder(gate.paths, readStartState(gate.paths), readCursorsState(gate.paths), "codex", "R7.finalize", null),
+      inputs: [{ agent: "codex", commitSha: gate.consensusSha, path: ".signals/issue-1/revision-ready-codex.json", kind: "consensus" }] };
+    const finalObservation = { agent: "codex", actionId: finalOrder.actionId, submissionSha: gate.finalSha,
+      status: "satisfied" as const, outstanding: [], productPin: gate.finalSha };
+    gate.calls.length = 0;
+    const final = await gate.loop().verifyFinalizationChecks(readStartState(gate.paths), finalOrder, finalObservation,
+      readCursorsState(gate.paths));
+    expect(final.status).toBe("satisfied");
+    expect(gate.calls.filter((call) => call !== "probe")).toEqual(["install", "build", "e2e"]);
+    expect(readJournal(gate.paths).filter((event) => event.type === "final-check").map((event) => event.details.name))
+      .toEqual(["install", "build", "e2e"]);
+
+    // Without receipts the full declared gate runs.
+    rmSync(join(gate.paths.coordRoot, "verification"), { recursive: true });
+    gate.calls.length = 0;
+    await gate.loop().verifyFinalizationChecks(readStartState(gate.paths), finalOrder, finalObservation, readCursorsState(gate.paths));
+    expect(gate.calls.filter((call) => call !== "probe")).toEqual(["install", "lint", "build", "e2e"]);
+  });
+
+  it("leaves local-mode submissions to the hooks and binds recorded results into later actions", async () => {
+    const gate = gateFixture("local");
+    const { order, observation } = gate.observe("R4.implement", gate.implementationPin);
+    expect(await gate.loop().verifyCandidateChecks(readStartState(gate.paths), order, observation, readCursorsState(gate.paths)))
+      .toBe(observation);
+    expect(gate.calls).toEqual([]);
+
+    const result = { name: "lint", argv: ["lint"], exitCode: 0, reused: true, receiptId: "f".repeat(64), logPath: "/logs/lint.log" };
+    const cursors = { ...readCursorsState(gate.paths), accepted: [{ stepId: "R4.implement" as const, agent: "codex", round: null,
+      submissionSha: "e".repeat(40), productPin: gate.implementationPin, path: ".signals/issue-1/implementation-ready-codex.json",
+      acceptedAt: new Date().toISOString(), checkResults: [result] }] };
+    const compare = buildOrder(gate.paths, readStartState(gate.paths), cursors, "claude", "R5.compare", null);
+    expect(compare.candidateResults).toEqual([{ agent: "codex", commitSha: gate.implementationPin, results: [result] }]);
+  });
+});
+
+describe("advisory verification ingestion", () => {
+  const measurementFixture = () => {
+    const { root, paths } = fixture();
+    const clone = join(root, "measurement-clone");
+    mkdirSync(clone);
+    git(clone, "init", "-q", "--initial-branch=issue-1/codex");
+    git(clone, "config", "consensus.agentId", "codex");
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths),
+      agents: [{ id: "codex", root: clone, launcher: "start-codex.sh", delivery: "pull" }] }));
+    writeFileSync(join(root, "config.json"), JSON.stringify({ project: "fixture", origin: "/origin.git",
+      agents: readStartState(paths).agents, branch: "issue-{issue}/{agent}", checks: [{ name: "test", argv: ["true"] }] }));
+    const warnings: string[] = [];
+    const record = hookVerificationRecorder(clone, join(root, "config.json"), (message) => warnings.push(message));
+    const measurement = verificationMeasurement({ trigger: "hook", phase: "precommit", inputIdentity: "index:abc",
+      classification: "coordination", reason: "evidence only", command: null, exitCode: 0,
+      skipReason: "coordination evidence only", startedAt: readStartState(paths).createdAt, completedAt: readStartState(paths).createdAt });
+    const start = readStartState(paths);
+    const now = new Date(Date.parse(start.createdAt) + 1000).toISOString();
+    return { root, paths, clone, record, warnings, measurement, start, now };
+  };
+
+  it("deduplicates across ticks and restart without rescanning per record, and changes no gates", () => {
+    const { paths, clone, record, warnings, measurement, start, now } = measurementFixture();
+    record(measurement);
+    expect(warnings).toEqual([]);
+    const mailbox = join(clone, ".coord/verification");
+    const recordPath = join(mailbox, readdirSync(mailbox)[0]!);
+    const bytes = readFileSync(recordPath, "utf8");
+    const before = readCursorsState(paths);
+    const ingest = createVerificationIngestor();
+    const reads = vi.spyOn(stateModule, "readJournal");
+    ingest(paths, clone, "codex", start, now);
+    expect(existsSync(recordPath)).toBe(false);
+    writeFileSync(recordPath, bytes);
+    record(verificationMeasurement({ ...measurement }));
+    ingest(paths, clone, "codex", start, now);
+    expect(reads).toHaveBeenCalledTimes(1);
+    writeFileSync(recordPath, bytes); // Append-before-unlink crash replay after restart.
+    createVerificationIngestor()(paths, clone, "codex", start, now);
+    expect(reads).toHaveBeenCalledTimes(2);
+    reads.mockRestore();
+    writeFileSync(recordPath, bytes.replace(readStartState(paths).issueSessionId, "stale-session"));
+    ingest(paths, clone, "codex", start, now);
+    expect(existsSync(recordPath)).toBe(false);
+    const events = readJournal(paths).filter((event) => event.type === "verification-run");
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({ at: now, details: { completedAt: measurement.completedAt } });
+    expect(readCursorsState(paths)).toEqual(before);
+  });
+
+  it("bounds draining and discards invalid, stale, oversized, symlinked and skewed records", () => {
+    const { root, paths, clone, record, measurement, start, now } = measurementFixture();
+    record(measurement);
+    const mailbox = join(clone, ".coord/verification");
+    const recordPath = join(mailbox, `${measurement.measurementId}.json`);
+    const row = JSON.parse(readFileSync(recordPath, "utf8"));
+    const ingest = createVerificationIngestor();
+    for (const changed of [
+      { ...row, issueSessionId: null }, { ...row, issueSessionId: "stale" },
+      { ...row, measurement: { ...measurement, trigger: "coordinator" } },
+      { ...row, measurement: { ...measurement, startedAt: "2000-01-01T00:00:00.000Z", completedAt: "2000-01-01T00:00:00.000Z" } },
+      { ...row, measurement: { ...measurement, startedAt: "2099-01-01T00:00:00.000Z", completedAt: "2099-01-01T00:00:00.000Z" } },
+      { ...row, measurement: { ...measurement, startedAt: now } },
+      { ...row, measurement: { ...measurement, durationMs: 999 } }
+    ]) {
+      writeFileSync(recordPath, JSON.stringify(changed));
+      ingest(paths, clone, "codex", start, now);
+      expect(existsSync(recordPath)).toBe(false);
+    }
+    writeFileSync(recordPath, "x".repeat(65537));
+    ingest(paths, clone, "codex", start, now);
+    expect(existsSync(recordPath)).toBe(false);
+    const target = join(root, "untouched.json");
+    writeFileSync(target, "do not follow");
+    symlinkSync(target, recordPath);
+    ingest(paths, clone, "codex", start, now);
+    expect(readFileSync(target, "utf8")).toBe("do not follow");
+    expect(readdirSync(mailbox)).toEqual([]);
+    for (let index = 0; index < 129; index++) writeFileSync(join(mailbox, `${randomUUID()}.json`), "invalid JSON");
+    ingest(paths, clone, "codex", start, now);
+    expect(readdirSync(mailbox)).toHaveLength(1);
+    ingest(paths, clone, "codex", start, now);
+    expect(readdirSync(mailbox)).toEqual([]);
+    expect(readJournal(paths).filter((event) => event.type === "verification-run")).toEqual([]);
+  });
+
+  it.each(["manual", "unreadable session"])("does not accumulate unattributed %s observations", (kind) => {
+    const { root, paths, clone, warnings, measurement } = measurementFixture();
+    if (kind === "manual") git(clone, "symbolic-ref", "HEAD", "refs/heads/codex/manual");
+    else rmSync(paths.start);
+    const record = hookVerificationRecorder(clone, join(root, "config.json"), (message) => warnings.push(message));
+    record(measurement);
+    expect(warnings.join("")).toContain("no readable matching issue session");
+    expect(existsSync(join(clone, ".coord/verification"))).toBe(false);
+  });
+});
