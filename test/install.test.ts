@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { prepareAgentIssueBranches } from "../src/prepareAgentBranch.js";
 import { syncAgentTrust } from "../src/agentTrust.js";
 import { assertInstallDeletionAllowed, install, uninstall } from "../src/install.js";
+import { issueRuntimePaths } from "../src/paths.js";
 import { readConfig } from "../src/state.js";
 import { agentOwnerUiDefaults, cloneGitHubWiringProblem, effectOptions } from "../src/setupWorkspace.js";
 import {
@@ -1160,7 +1161,14 @@ describe("coord uninstall — scope", () => {
     installOnce(fixture);
     mkdirSync(join(fixture.coordRoot, "issue-1"));
     mkdirSync(join(fixture.coordRoot, "mirror.git"));
-    uninstallOnce(fixture, { wipeRuntime: true });
+    const { terminalGroup } = issueRuntimePaths(fixture.coordRoot, 1);
+    const detached: unknown[] = [];
+    uninstallOnce(fixture, { wipeRuntime: true, terminalBackend: { detachAllOwnerUiSync: (request) => {
+      detached.push({ ...request, configExists: existsSync(join(fixture.coordRoot, "config.json")) });
+      return { killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped" };
+    } } });
+    expect(detached).toEqual([{ agentIds: expect.arrayContaining(["claude"]), namespace: null, terminalGroup,
+      issues: [1], includeManual: true, dryRun: false, log: expect.any(Function), configExists: true }]);
     expect(existsSync(fixture.coordRoot)).toBe(false);
   });
 

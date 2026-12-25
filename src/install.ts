@@ -76,7 +76,7 @@ import {
   type WorkspaceLocation
 } from "./workspace.js";
 import { doctor, type DoctorReport } from "./doctor.js";
-import { detachAllOwnerUiSync } from "./detachIssue.js";
+import { defaultTerminalBackend, type TerminalBackend } from "./terminal.js";
 import {
   removeAgentLifecycleHooks,
   removeAntigravityStatusLine,
@@ -708,6 +708,8 @@ export type UninstallOptions = {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   home?: string | null;
+  /** The command's selected terminal implementation. */
+  terminalBackend?: Pick<TerminalBackend, "detachAllOwnerUiSync">;
 };
 
 export type UninstallResult = { changes: string[]; kept: string[] };
@@ -887,9 +889,9 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
 
   // Tear down owner Terminals + tmux before deleting config (need agent ids).
   {
-    const ui = detachAllOwnerUiSync({
+    const ui = (options.terminalBackend ?? defaultTerminalBackend).detachAllOwnerUiSync({
       agentIds: config.agents.map((agent) => agent.id),
-      tmuxNamespace:
+      namespace:
         workspace.layout === "nested" ? workspaceTerminalGroup(workspace.workspaceRoot) : null,
       terminalGroup: workspaceTerminalGroup(workspace.workspaceRoot),
       issues: listIssueNumbersInWorkspace(workspace.workspaceRoot),
@@ -899,7 +901,7 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     });
     if (ui.killedSessions.length > 0 || ui.closedTerminalTitles.length > 0) {
       effects.changes.push(
-        `detach owner UI (${ui.killedSessions.length} tmux session(s), ${ui.closedTerminalTitles.length} Terminal title(s))`
+        `detach owner UI (${ui.killedSessions.length} terminal session(s), ${ui.closedTerminalTitles.length} Terminal title(s))`
       );
     }
   }

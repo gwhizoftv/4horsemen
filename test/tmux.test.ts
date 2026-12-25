@@ -25,11 +25,13 @@ import {
   runTmux,
   scopedCopyCommand,
   TmuxController,
+  tmuxSessionExists,
   vimInsertPrelude,
   type OwnerTerminalLaunch,
   type TmuxResult,
   type TmuxRunner
 } from "../src/tmux.js";
+import { defaultTerminalBackend } from "../src/terminal.js";
 
 const ok = (stdout = ""): TmuxResult => ({ exitCode: 0, stdout, stderr: "" });
 const commandsIn = (args: readonly string[]): string[][] => {
@@ -2540,6 +2542,22 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       await terminal(["kill-server"]);
       await runner(["kill-server"]);
     }
+  });
+});
+
+describe("tmuxSessionExists", () => {
+  it("asks tmux through the caller's runner, which the default backend never does under Vitest", async () => {
+    const calls: Array<{ argv: readonly string[]; cwd: string }> = [];
+    const exiting = (exitCode: number) => async (argv: readonly string[], cwd: string) => {
+      calls.push({ argv, cwd });
+      return { exitCode, stdout: "", stderr: "" };
+    };
+    expect(await tmuxSessionExists("coord-7", exiting(0), "/work")).toBe(true);
+    expect(await tmuxSessionExists("coord-7", exiting(1), "/work")).toBe(false);
+    const probe = { argv: ["tmux", "has-session", "-t", "coord-7"], cwd: "/work" };
+    expect(calls).toEqual([probe, probe]);
+    expect(await defaultTerminalBackend.sessionExists("coord-7", exiting(0), "/work")).toBe(false);
+    expect(calls).toHaveLength(2);
   });
 });
 

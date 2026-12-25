@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { wipeIssue } from "../src/wipeIssue.js";
+import { issueRuntimePaths } from "../src/paths.js";
 import { coordinatorConfigSchema } from "../src/state.js";
 import { git, tryGit } from "./support/workspaceFixture.js";
 
@@ -128,6 +129,7 @@ describe("wipeIssue", () => {
     writeFileSync(join(claudeDrop, "complete"), `${"a".repeat(40)}\n`);
     writeFileSync(join(keptDrop, "complete"), `${"b".repeat(40)}\n`);
 
+    const detached: unknown[] = [];
     const outcome = await wipeIssue({
       issue: 9,
       config,
@@ -135,8 +137,16 @@ describe("wipeIssue", () => {
       coordRoot,
       completesRoot,
       terminalCloser: null,
+      terminalBackend: { detachIssue: async (request) => {
+        detached.push(request);
+        return { killedSessions: ["pty-9"], closedTerminalTitles: ["pty view"], terminalClose: "closed" };
+      } },
       log: () => undefined
     });
+
+    expect(detached).toEqual([{ issue: 9, agentIds: ["claude", "codex"], namespace: null,
+      terminalGroup: issueRuntimePaths(coordRoot, 9).terminalGroup, dryRun: false, terminalCloser: null, log: expect.any(Function) }]);
+    expect(outcome).toMatchObject({ killedSessions: ["pty-9"], closedTerminalTitles: ["pty view"] });
 
     expect(outcome.resetClones).toEqual([claude, codex]);
     expect(outcome.deletedRemoteBranches.sort()).toEqual([

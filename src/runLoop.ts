@@ -125,7 +125,8 @@ import { assessFollowUpIssue, followUpKey, formatFinalizationPullRequest, github
 import { agentLabel } from "./setupWorkspace.js";
 import { prepareAgentIssueBranches } from "./prepareAgentBranch.js";
 import { coordCliEntry, withGitHubAccount, type GitHubProfile } from "./githubAuth.js";
-import { harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, TmuxController, type OwnerReminderOutcome } from "./tmux.js";
+import { defaultTerminalBackend, harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText,
+  type OwnerReminderOutcome, type TerminalAdapter } from "./terminal.js";
 import { sha256, sha256OfFile } from "./hash.js";
 
 export type ProcessResult = { exitCode: number; stdout: string; stderr: string };
@@ -276,7 +277,10 @@ export { githubRepositoryFromOrigin } from "./githubIssue.js";
 
 export type RunLoopDependencies = {
   mirror?: BareMirror;
-  tmux?: TmuxController | null;
+  /** The workspace's terminal; null disables every terminal effect. */
+  terminal?: TerminalAdapter | null;
+  /** Earlier name for `terminal`, used when that is undefined. */
+  tmux?: TerminalAdapter | null;
   processRunner?: ProcessRunner;
   pullRequestOpener?: PullRequestOpener;
   pullRequestMerger?: PullRequestMerger;
@@ -1058,7 +1062,7 @@ const pollSleep = (milliseconds: number, signal?: AbortSignal): Promise<void> =>
 
 export class CoordinatorRunLoop {
   private readonly mirror: BareMirror;
-  private readonly tmux: TmuxController | null;
+  private readonly terminal: TerminalAdapter | null;
   private readonly processRunner: ProcessRunner;
   /** gh/git calls on GitHub's behalf; product checks keep the unbound processRunner. */
   private readonly githubRunner: ProcessRunner;
@@ -1136,8 +1140,8 @@ export class CoordinatorRunLoop {
         }
       };
       assertOwnerAuthority();
-      outcome = this.tmux === null ? { status: "failed", reason: "terminal-unavailable", stage: "gate" }
-        : await this.tmux.remind(start.issue, config, owed.text, assertOwnerAuthority, () => {
+      outcome = this.terminal === null ? { status: "failed", reason: "terminal-unavailable", stage: "gate" }
+        : await this.terminal.remind(start.issue, config, owed.text, assertOwnerAuthority, () => {
           began = true;
           sentAt = this.now();
         });
@@ -1180,9 +1184,9 @@ export class CoordinatorRunLoop {
         (coverage.hook === "active" && entry?.hookReceipt ? "current-session hook activity and actual-tool guard refusal observed." :
           `runtime hook trust/activity not yet verified for issue ${start.issue}; inspect the terminal's trust prompt and hook setup, then restart the agent if repaired.`));
     }
-    if (this.tmux !== null && typeof this.tmux.issueEnvironmentDiagnostic === "function") this.log(await this.tmux.issueEnvironmentDiagnostic(start.issue));
-    if (this.tmux !== null && typeof this.tmux.agentPlacementDiagnostics === "function") {
-      for (const line of await this.tmux.agentPlacementDiagnostics(start.issue, start.agents.filter((entry) => active.includes(entry.id)))) this.log(line);
+    if (this.terminal !== null && typeof this.terminal.issueEnvironmentDiagnostic === "function") this.log(await this.terminal.issueEnvironmentDiagnostic(start.issue));
+    if (this.terminal !== null && typeof this.terminal.agentPlacementDiagnostics === "function") {
+      for (const line of await this.terminal.agentPlacementDiagnostics(start.issue, start.agents.filter((entry) => active.includes(entry.id)))) this.log(line);
     }
     this.startupReported = true;
   }
@@ -1191,7 +1195,9 @@ export class CoordinatorRunLoop {
     const start = readStartState(paths);
     this.mirror = dependencies.mirror ?? new BareMirror(paths.mirror, start.origin, undefined,
       start.githubAccount === undefined ? null : { account: start.githubAccount, cliEntry: coordCliEntry(), profile: start.githubProfile });
-    this.tmux = dependencies.tmux === undefined ? new TmuxController(undefined, paths.tmuxNamespace, undefined, undefined, undefined, paths.terminalGroup) : dependencies.tmux;
+    const terminal = dependencies.terminal === undefined ? dependencies.tmux : dependencies.terminal;
+    this.terminal = terminal === undefined
+      ? defaultTerminalBackend.create({ namespace: paths.tmuxNamespace, terminalGroup: paths.terminalGroup }) : terminal;
     this.processRunner = dependencies.processRunner ?? runArgv;
     this.githubRunner = withGitHubAccount(this.processRunner, start.githubAccount);
     const pullRequestRunner = withGitHubAccount(runArgv, start.githubAccount);
@@ -1254,17 +1260,17 @@ export class CoordinatorRunLoop {
         throw new StateConflictError("Issue finished or its roster changed during terminal recovery.");
       }
     };
-    if (this.tmux !== null) {
-      await this.tmux.ensureSession(start.issue, agents, assertCurrent, (agentId) => agentRuntimePaths(this.paths, agentId).terminalLogs,
+    if (this.terminal !== null) {
+      await this.terminal.ensureSession(start.issue, agents, assertCurrent, (agentId) => agentRuntimePaths(this.paths, agentId).terminalLogs,
         { paths: this.paths, prepare: async (agent) => {
           assertGrokLaunchReady({ paths: this.paths, agent, host: { env: process.env } });
           await checkGrokHost(agent.root, runArgv);
         } });
       assertCurrent();
-      const opened = await this.tmux.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
+      const opened = await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
       assertCurrent();
       if (opened.status === "opened" && opened.count > 0) {
-        this.log(`Opened ${opened.count} Terminal window(s), one per agent tmux client.`);
+        this.log(`Opened ${opened.count} Terminal window(s), one per agent.`);
       } else if (opened.status === "already-open") {
         this.log(`All ${opened.count} agent Terminal window(s) are already open.`);
       } else if (opened.status !== "opened") {
@@ -1432,7 +1438,7 @@ export class CoordinatorRunLoop {
     // An owner send this poll already reached the terminal.
     if (this.ownerAttemptsThisTick.has(agent)) return cursors;
     const config = start.agents.find((candidate) => candidate.id === agent);
-    if (this.tmux === null || config === undefined || !["nudge", "both"].includes(config.delivery)) return cursors;
+    if (this.terminal === null || config === undefined || !["nudge", "both"].includes(config.delivery)) return cursors;
     cursors = this.ensureActionSafety(cursors, agent, actionId);
     const safety = cursors.actionSafety[agent]!;
     if (safety.reserved) return this.hold(cursors, agent, "delivery-uncertain", `${actionId}:uncertain:${safety.sends}`);
@@ -1451,7 +1457,7 @@ export class CoordinatorRunLoop {
     // An exception or lost authority after any key is ambiguous: leave the durable charge intact.
     let result;
     try {
-      result = await this.tmux.nudge(start.issue, config, agentRuntimePaths(this.paths, agent).action,
+      result = await this.terminal.nudge(start.issue, config, agentRuntimePaths(this.paths, agent).action,
         () => { this.authority(cursors); }, actionId, actionDigest, reserve, { resend: reason === "resend" });
     } catch (error) {
       this.authority(cursors);
@@ -1520,7 +1526,7 @@ export class CoordinatorRunLoop {
 
   /** Quiet work is normal. Only explicit pane conditions can hold unfinished work. */
   private async observeUnfinished(start: StartState, cursors: CursorsState, agent: string, actionId: string): Promise<CursorsState> {
-    if (this.tmux === null) return cursors;
+    if (this.terminal === null) return cursors;
     const safety = cursors.actionSafety[agent]!;
     if (safety.reserved) return this.hold(cursors, agent, "delivery-uncertain", `${actionId}:uncertain:${safety.sends}`);
     const now = this.now();
@@ -1531,8 +1537,8 @@ export class CoordinatorRunLoop {
     const observation = { identity, nextAt: Date.parse(now) + OBSERVATION_INTERVAL_MS, available: false };
     this.paneObservations.set(agent, observation);
     const evidence = this.observationEvidence(agent, actionId);
-    const target = this.tmux.target(start.issue, agent);
-    const pane = await this.tmux.inspectPane(target).catch((error) => {
+    const target = this.terminal.target(start.issue, agent);
+    const pane = await this.terminal.inspectPane(target).catch((error) => {
       this.verbose(`Issue ${start.issue}: ${agent} pane inspection failed: ${error}`);
       return null;
     });
@@ -1542,7 +1548,7 @@ export class CoordinatorRunLoop {
     if (!pane.alive || !pane.ownerTyping) cursors = this.clearScrollbackWait(cursors, agent);
     if (!pane.alive) return this.hold(cursors, agent, "harness-gone", evidence);
     if (agent === "claude") {
-      const text = await this.tmux.capturePane(target).catch((error) => {
+      const text = await this.terminal.capturePane(target).catch((error) => {
         this.verbose(`Issue ${start.issue}: ${agent} pane capture failed: ${error}`);
         return null;
       });
@@ -2189,13 +2195,13 @@ export class CoordinatorRunLoop {
    * as quiet, because the pane and transcript must also be static.
    */
   private async watchOwedWork(start: StartState, cursors: CursorsState, agent: string, actionId: string): Promise<CursorsState> {
-    if (this.tmux === null) return cursors;
+    if (this.terminal === null) return cursors;
     let entry = readAgentLifecycle(this.paths).agents[agent];
     const action = entry?.action;
     if (entry === undefined || action == null || action.actionId !== actionId || action.workflowCompleteAt !== null) return cursors;
     const now = this.now();
     if (action.watch !== null && Date.parse(now) - Date.parse(action.watch.checkedAt) < OBSERVATION_INTERVAL_MS) return cursors;
-    const text = await this.tmux.capturePane(this.tmux.target(start.issue, agent)).catch((error) => {
+    const text = await this.terminal.capturePane(this.terminal.target(start.issue, agent)).catch((error) => {
       this.verbose(`Issue ${start.issue}: ${agent} stall watchdog could not read the pane: ${error}`);
       return null;
     });
@@ -3467,7 +3473,7 @@ export class CoordinatorRunLoop {
           this.log(`[WAIT] ${agent}: completion marker received; checking the submission.`);
         }
       }
-      if (!this.ownerAttemptsThisTick.has(agent) && this.tmux !== null && ["ordered", "intent", "verifying"].includes(cursor.status)) {
+      if (!this.ownerAttemptsThisTick.has(agent) && this.terminal !== null && ["ordered", "intent", "verifying"].includes(cursor.status)) {
         cursors = this.ensureActionSafety(cursors, agent, cursor.actionId);
         cursors = await this.observeResources(start, cursors, agent);
         if (cursors.paused) return cursors;
@@ -3476,7 +3482,7 @@ export class CoordinatorRunLoop {
       }
       if (completion.status === "missing") {
         if (this.ownerAttemptsThisTick.has(agent)) continue;
-        if (this.tmux !== null) {
+        if (this.terminal !== null) {
           if (cursor.status === "ordered") {
             cursors = await this.maybeLifecycleNudge(start, cursors, agent, cursor.actionId);
             if (cursors.paused) return cursors;

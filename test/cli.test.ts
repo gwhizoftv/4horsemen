@@ -23,6 +23,7 @@ import {
   writeCursorsState
 } from "../src/state.js";
 import { sha256 } from "../src/hash.js";
+import type { TerminalBackend } from "../src/terminal.js";
 import { TmuxController } from "../src/tmux.js";
 import { DOCTOR_CODES } from "../src/doctor.js";
 import { OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
@@ -196,6 +197,69 @@ it("attach repairs terminals for a paused issue without running or releasing it"
   })).toBe(0);
   expect(restored).toBe(1);
   expect(readFileSync(paths.cursors, "utf8")).toBe(bytes);
+});
+
+it("uses one substitute terminal for conflicts, manual mode, attach and detach", async () => {
+  const f = setup();
+  const flags = ["--config", f.configPath, "--coord-runtime", f.runtime];
+  await runCli(["start", "1", "--profile", "solo", "--agents", "claude", ...flags], {
+    processRunner: successfulStartGit, makeRunLoop: fakeLoop, io: { stdout: () => undefined }
+  });
+  const paths = issueRuntimePaths(f.runtime, 1);
+  writeCursorsState(paths, cursorsStateSchema.parse({ ...readCursorsState(paths), manualPaused: true, paused: true }));
+  const live = new Set(["pty-1"]);
+  const events: unknown[] = [], output: string[] = [];
+  const unused = async (): Promise<never> => { throw new Error("not used by these commands"); };
+  const ids = (agents: readonly { id: string }[]) => agents.map((agent) => agent.id);
+  const terminalBackend: TerminalBackend = {
+    create: ({ namespace, terminalGroup }) => {
+      expect({ namespace, terminalGroup }).toEqual({ namespace: null, terminalGroup: paths.terminalGroup });
+      return {
+        sessionName: (key) => `pty-${key}`,
+        target: (key, agent) => `${key}/${agent}`,
+        preflight: async (agents) => { events.push(["preflight", ids(agents)]); },
+        ensureSession: async (key, agents) => { events.push(["ensure", key, ids(agents)]); },
+        openOwnerAgentClients: async (key, _agents, options) => {
+          events.push(["open", key, options?.onlyMissing]);
+          return { status: "unsupported", commands: [`pty view ${key}`] };
+        },
+        startSession: unused, stopSession: unused, inspectPane: unused, capturePane: unused, nudge: unused, remind: unused
+      };
+    },
+    sessionExists: async (name) => live.has(name),
+    detachIssue: async (request) => {
+      events.push(["detach", request]);
+      return { killedSessions: ["pty-1"], closedTerminalTitles: [], terminalClose: "skipped" };
+    },
+    detachAllOwnerUiSync: () => { throw new Error("only uninstall uses this"); }
+  };
+  const refuse = async (): Promise<never> => { throw new Error("reached tmux"); };
+  const spies = [vi.spyOn(TmuxController.prototype, "preflight").mockImplementation(refuse),
+    vi.spyOn(TmuxController.prototype, "ensureSession").mockImplementation(refuse)];
+  const run = (...argv: string[]) => runCli([...argv, ...flags], { terminalBackend, processRunner: successfulStartGit,
+    io: { stdout: (message) => output.push(message), stderr: (message) => output.push(message) } });
+  try {
+    expect(await run("manual")).toBe(2);
+    expect(output.join("")).toContain("pty-1");
+    expect(events).toEqual([]);
+
+    live.clear();
+    const all = ["codex", "claude", "cursor"];
+    expect(await run("manual")).toBe(0);
+    expect(events.splice(0)).toEqual([["preflight", all], ["ensure", "manual", all], ["open", "manual", true]]);
+    expect(output.join("")).toContain("pty view manual");
+    expect(output.join("")).toContain("Manual mode ready in pty-manual");
+
+    expect(await run("attach", "1")).toBe(0);
+    expect(events.splice(0)).toEqual([["ensure", 1, ["claude"]], ["open", 1, true]]);
+
+    expect(await run("detach", "1", "--dry-run")).toBe(0);
+    expect(events).toEqual([["detach",
+      { issue: 1, agentIds: ["claude"], namespace: null, terminalGroup: paths.terminalGroup, dryRun: true,
+        log: expect.any(Function) }]]);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
 });
 
 const baselineSha = "a".repeat(40);

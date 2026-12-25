@@ -42,6 +42,7 @@ import {
   releaseHold,
   writeCursorsState
 } from "../src/state.js";
+import type { TerminalAdapter } from "../src/terminal.js";
 import { agentClientManualCommand, TmuxController, type OwnerTerminalLaunch } from "../src/tmux.js";
 import { renderIssueReport } from "../src/issueReport.js";
 import type { CodexQuotaReader, CodexQuotaResult } from "../src/codexQuota.js";
@@ -343,6 +344,62 @@ describe("owner reminders and advisory diagnostics", () => {
       expect(readJournal(f.paths)).toContainEqual(expect.objectContaining({ type: "nudged", agent: "codex",
         details: expect.objectContaining({ owner: true, outcome: "sent", messageKind: "action" }) }));
     });
+
+  it("restores, nudges and reminds through a substitute terminal", async () => {
+    const f = safetyFixture("codex"), events: string[] = [], sent: string[] = [];
+    const unused = async (): Promise<never> => { throw new Error("not used by the loop"); };
+    const terminal: TerminalAdapter = {
+      sessionName: (key) => `pty-${key}`,
+      target: (key, agent) => `pty:${key}:${agent}`,
+      preflight: unused, startSession: unused, stopSession: unused,
+      ensureSession: async (key, agents, assertAuthority, logDir, grok) => {
+        assertAuthority!();
+        expect(logDir!("codex")).toBe(agentRuntimePaths(f.paths, "codex").terminalLogs);
+        expect(grok).toMatchObject({ paths: f.paths, prepare: expect.any(Function) });
+        events.push(`ensure ${key} ${agents.map((agent) => agent.id).join()}`);
+      },
+      openOwnerAgentClients: async (key, _agents, options) => {
+        options!.assertAuthority!();
+        events.push(`open ${key} ${options!.onlyMissing}`);
+        return { status: "already-open", count: 1 };
+      },
+      inspectPane: async (target) => {
+        expect(target).toBe("pty:1:codex");
+        return { alive: true, foreground: "harness", ownerTyping: false, inputOff: false };
+      },
+      capturePane: async (target) => { expect(target).toBe("pty:1:codex"); return IDLE_PANE; },
+      nudge: async (_issue, _agent, _path, assertAuthority, actionId, digest, reserveSend) => {
+        assertAuthority!();
+        expect(readCursorsState(f.paths).actionSafety.codex).toMatchObject({ sends: 0, reserved: false });
+        reserveSend!();
+        expect(readCursorsState(f.paths).actionSafety.codex).toMatchObject({ sends: 1, reserved: true });
+        events.push("nudge");
+        sent.push(`${actionId} ${digest}`);
+        return { status: "sent", reason: "sent", stage: "complete" };
+      },
+      remind: async (_issue, _agent, text, assertAuthority, onBegin) => {
+        assertAuthority!(); onBegin!();
+        events.push("remind");
+        sent.push(text);
+        return { status: "sent", reason: "sent", stage: "complete" };
+      }
+    };
+    const loop = f.makeLoop({ terminal });
+    await loop.restoreTerminals();
+    await loop.runTick();
+    const charged = readCursorsState(f.paths).actionSafety.codex;
+    expect(charged).toMatchObject({ sends: 1, reserved: false });
+    loop.reminders()[0]!.request();
+    await loop.runTick();
+    expect(events).toEqual(["ensure 1 codex", "open 1 true", "nudge", "remind"]);
+    const path = agentRuntimePaths(f.paths, "codex").action;
+    for (const message of sent) {
+      expect(message).toContain(readCursorsState(f.paths).agents.codex!.actionId!);
+      expect(message).toContain(createHash("sha256").update(readFileSync(path)).digest("hex"));
+    }
+    expect(readCursorsState(f.paths).actionSafety.codex).toEqual(charged);
+    expect([f.ui.sends, f.ui.inspections, f.ui.captures]).toEqual([0, 0, 0]); // the fixture's tmux controller
+  });
 
   it("attempts every deliberate selection without a cooldown or automatic duplicate", async () => {
     const f = safetyFixture("codex"), loop = f.makeLoop();
