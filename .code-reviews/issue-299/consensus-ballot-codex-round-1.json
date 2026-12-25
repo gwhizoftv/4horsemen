@@ -1,0 +1,15 @@
+{
+  "actionId": "611eccbe-3777-4712-8d32-18d51a5b853a",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a2984a5031407d3a6ca2bb3c06e73dc880e7b59c899ce50cdfbfb41fda86dfd3",
+  "issue": 299,
+  "issueSessionId": "issue-299:27f2a49243a6b146f15e443aeaf4048fa3579790",
+  "protocolVersion": 2,
+  "rationale": "The revision handles delayed windows and large preference exports, preserves setup opt-out and later doctor warnings, and has 260 passing focused tests plus live confirmation of exact imports, safe cleanup, repeat setup and profile persistence in a fresh Terminal process.",
+  "requiredChanges": [],
+  "responseSha256": "08923d582eb5bbd1395e7bfd3df9282e72f5dd948913f693cf960a0b70e3d639",
+  "revisionCommitSha": "81515899d38b7a7a5e7e737b6208754cff156410",
+  "round": 1
+}

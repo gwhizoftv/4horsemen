@@ -1,0 +1,15 @@
+{
+  "actionId": "76c44b57-6e07-434b-929e-42a648c71b4c",
+  "agent": "muse",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a2984a5031407d3a6ca2bb3c06e73dc880e7b59c899ce50cdfbfb41fda86dfd3",
+  "issue": 299,
+  "issueSessionId": "issue-299:27f2a49243a6b146f15e443aeaf4048fa3579790",
+  "protocolVersion": 2,
+  "rationale": "The revision keeps the opt-out scoped to the whole invocation including onboard's embedded doctor, while the added test pins that a standalone coord doctor still reports the missing profiles, so no drift goes undetected and opted-out runs stay quiet as requested.",
+  "requiredChanges": [],
+  "responseSha256": "0ddd3881d981035fe492b3143d1088a129ae997c989159ea55bbf06a3943cf6c",
+  "revisionCommitSha": "81515899d38b7a7a5e7e737b6208754cff156410",
+  "round": 1
+}
