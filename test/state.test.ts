@@ -14,6 +14,7 @@ import {
   cursorsStateSchema,
   dropAgent,
   implementationSelectionDerivedSchema,
+  initialCursors,
   initializeOperationalState,
   mutateCursorsState,
   planSelectionDerivedSchema,
@@ -77,6 +78,24 @@ const initialize = () => {
 };
 
 describe("operational state", () => {
+  it("freezes the selection policy at start and leaves older cursors without one", () => {
+    const { paths, start, cursors } = initialize();
+    expect(cursors.selectionPolicy).toMatchObject({ algorithm: "plurality-draw-v2", issue: 1 });
+    expect(readCursorsState(paths)).toEqual(cursors);
+    const [https, ssh, other] = ["https://login@github.com/Example/Project.git", "git@github.com:example/project.git",
+      "https://github.com/example/other.git"].map((origin) => initialCursors({ ...start, origin }).selectionPolicy);
+    expect(https).toEqual(ssh);
+    expect(other?.repositoryHash).not.toBe(https?.repositoryHash);
+
+    const older = { ...cursors };
+    delete older.selectionPolicy;
+    writeCursorsState(paths, older);
+    mutateCursorsState(paths, (current) => dropAgent(current, "codex"));
+    expect(readCursorsState(paths)).not.toHaveProperty("selectionPolicy");
+    expect(cursorsStateSchema.safeParse({ ...cursors,
+      selectionPolicy: { ...cursors.selectionPolicy, algorithm: "plurality-draw-v3" } }).success).toBe(false);
+  });
+
   it("validates OpenCode models and pull delivery in config and frozen start state", () => {
     const { paths } = initialize();
     const legacy = readStartState(paths);
@@ -452,6 +471,32 @@ describe("derived decision state", () => {
         false
       );
     }
+  });
+
+  it.each(["plan", "implementation"] as const)("validates the tied set of a drawn %s selection", (kind) => {
+    const pin = "b".repeat(40);
+    const schema = kind === "plan" ? planSelectionDerivedSchema : implementationSelectionDerivedSchema;
+    const value = {
+      ...base,
+      activeRoster: ["codex", "claude", "cursor"],
+      // cursor is active but submitted no candidate.
+      inputs: ["claude", "codex"].map((agent) => ({ ...base.inputs[0], kind, agent, ...(kind === "plan" ? {} : { productPin: pin }) })),
+      kind: `${kind}-selection`,
+      algorithm: "plurality-draw-v2",
+      decisionId: `${kind}-selection:${inputSetHash}`,
+      tiedAgents: ["claude", "codex"],
+      ...(kind === "plan" ? { selectedAgents: ["codex"] } : { winner: "codex", reviser: "codex", implementationPin: pin })
+    };
+    const accepts = (patch: object) => schema.safeParse({ ...value, ...patch }).success;
+    expect(accepts({})).toBe(true);
+    expect(accepts({ tiedAgents: [] })).toBe(true);
+    expect(accepts({ algorithm: "plurality-active-roster-v1", tiedAgents: undefined })).toBe(true);
+    for (const patch of [
+      { tiedAgents: undefined }, { tiedAgents: ["codex"] }, { tiedAgents: ["codex", "claude"] }, { tiedAgents: ["codex", "codex"] },
+      { tiedAgents: ["claude", "cursor"] }, { tiedAgents: ["codex", "cursor"] }, { tiedAgents: ["codex", "dropped"] },
+      { activeRoster: ["codex", "cursor"] }, { algorithm: "plurality-active-roster-v1" }, { algorithm: "unknown" },
+      ...(kind === "plan" ? [{ selectedAgents: ["codex", "claude"] }] : [{ reviser: "claude" }, { implementationPin: "c".repeat(40) }])
+    ]) expect(accepts(patch), JSON.stringify(patch)).toBe(false);
   });
 
   it("binds consensus decision identities to their persisted round", () => {

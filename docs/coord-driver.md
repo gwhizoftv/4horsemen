@@ -729,8 +729,8 @@ Plan and implementation choices are tallied from the exact accepted active
 ballot set after the coordinator publishes that gate's evidence batch. Agents
 submit private responses; the coordinator archives them, builds one
 fast-forward commit on `issue-<n>/coordinator-evidence`, and only then derives
-selection or advances. The highest vote count wins; ties use persisted
-active-roster order. Selected plans, the implementation owner/pin, and the
+selection or advances. The highest vote count wins; tied leaders are separated
+by the [tie draw](#tied-votes). Selected plans, the implementation owner/pin, and the
 authorized reviser are stored separately. Round 1 binds the selected implementation
 as its single product parent, plus the published comparison-ballot batch and
 accepted comparisons as feedback. The ballots and comparisons are materialized
@@ -740,6 +740,45 @@ previous round's published consensus ballot batch.
 
 When drops leave one active agent, future unresolved work degrades to the solo
 sequence. Completed historical gates and immutable product pins are retained.
+
+### Tied votes
+
+When two or more eligible agents share the highest vote count, the coordinator
+draws one of them. The same rule applies to plans and implementations. The draw
+only picks a starting point for revision. It says nothing about relative quality.
+
+Each tied agent gets a score: the lowercase hexadecimal SHA-256 of these five
+fields. The lowest score wins.
+
+1. `plurality-draw-v2`
+2. The repository hash: SHA-256 of `github:` plus the lowercase `owner/repository`
+   for a GitHub origin, or of `origin:` plus the exact origin for any other
+3. The issue number in decimal
+4. `R3.plan-ballot` for plans or `R5.compare-ballot` for implementations
+5. The agent's ID
+
+Each field is written as its UTF-8 byte length in decimal, a colon and then its
+bytes. The fields are joined without separators. If several agents share the
+lowest score, only those agents are scored again with a sixth field, the redraw
+round, starting at `1`. The round increases until one agent has the lowest score.
+
+Roster position, submission order and evidence commits do not affect the draw.
+Republishing the same votes gives a new decision ID but the same winner. If a
+losing agent is dropped and the remaining leaders tie again with unchanged votes,
+the earlier winner is selected again.
+
+To replay a decision, take `selectionPolicy` from `cursors.json` and `tiedAgents`
+from the decision. Both the decision in `cursors.json` and its `decision-derived`
+event in `journal.jsonl` record the `algorithm`, the winner and `tiedAgents`,
+which is empty when one agent led outright.
+
+The policy is saved when an issue starts and does not change during the run. An
+issue started before this policy existed has no `selectionPolicy`. It keeps
+`plurality-active-roster-v1`, where the first tied agent in active-roster order
+wins, for every later selection, including after a restart or a drop. Its
+decisions have no `tiedAgents`. Coordinator versions without this policy cannot
+read the state of issues started with it, so finish those issues on a version that
+supports it.
 
 ## Additive file-map amendments
 

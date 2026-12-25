@@ -31,6 +31,8 @@ import {
   repositoryPathSchema
 } from "./protocol.js";
 import { githubLoginSchema, githubProfileSchema } from "./githubAuth.js";
+import { githubRepositoryFromOrigin } from "./githubIssue.js";
+import { sha256 } from "./hash.js";
 import { assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
 import { resourceEvidenceSchema } from "./resourceEvidence.js";
 import {
@@ -622,10 +624,50 @@ const consensusDecisionIdSchema = z
   .string()
   .regex(/^consensus:[a-f0-9]{64}:r[1-9][0-9]*$/, "expected a round-bound consensus decision identity");
 
+/**
+ * Frozen at issue start. An older cursor without it keeps
+ * `plurality-active-roster-v1` for the whole run; never default or backfill it.
+ */
+const selectionPolicySchema = z.object({
+  algorithm: z.literal("plurality-draw-v2"),
+  issue: issueSchema,
+  repositoryHash: digestSchema
+}).strict();
+
+const selectionAlgorithmSchema = z.enum(["plurality-active-roster-v1", "plurality-draw-v2"]);
+
+const initialSelectionPolicy = (start: StartState): z.infer<typeof selectionPolicySchema> => {
+  const repository = githubRepositoryFromOrigin(start.origin);
+  return {
+    algorithm: "plurality-draw-v2",
+    issue: start.issue,
+    repositoryHash: sha256(repository === null ? `origin:${start.origin}` : `github:${repository.toLowerCase()}`)
+  };
+};
+
+/** v2 records list every tied leader, or none for a unique one; v1 records keep their original shape. */
+const hasValidTie = (
+  record: Pick<z.infer<typeof derivedDecisionBaseSchema>, "activeRoster" | "inputs"> & {
+    algorithm: z.infer<typeof selectionAlgorithmSchema>;
+    tiedAgents?: string[] | undefined;
+  },
+  winner: string | undefined,
+  candidateKind: "plan" | "implementation"
+): boolean => {
+  const tied = record.tiedAgents;
+  if (record.algorithm === "plurality-active-roster-v1") return tied === undefined;
+  if (tied === undefined || winner === undefined || tied.length === 1) return false;
+  return (tied.length === 0 || tied.includes(winner)) &&
+    tied.every((agent, index) => index === 0 || tied[index - 1]! < agent) &&
+    [winner, ...tied].every((agent) => record.activeRoster.includes(agent) &&
+      record.inputs.some((input) => input.kind === candidateKind && input.agent === agent));
+};
+
 export const planSelectionDerivedSchema = derivedDecisionBaseSchema
   .extend({
     kind: z.literal("plan-selection"),
-    algorithm: z.literal("plurality-active-roster-v1"),
+    algorithm: selectionAlgorithmSchema,
+    tiedAgents: z.array(agentIdSchema).optional(),
     decisionId: planSelectionDecisionIdSchema,
     supersedes: planSelectionDecisionIdSchema.nullable(),
     selectedAgents: z.array(agentIdSchema).min(1)
@@ -634,12 +676,16 @@ export const planSelectionDerivedSchema = derivedDecisionBaseSchema
   .refine((record) => record.decisionId === `plan-selection:${record.inputSetHash}`, {
     path: ["decisionId"],
     message: "decision identity must match the plan-selection input hash"
-  });
+  })
+  .refine((record) => hasValidTie(record, record.selectedAgents[0], "plan") &&
+    (record.algorithm === "plurality-active-roster-v1" || record.selectedAgents.length === 1),
+  { message: "plan selection must name one cited winner and a tied set valid for its algorithm" });
 
 export const implementationSelectionDerivedSchema = derivedDecisionBaseSchema
   .extend({
     kind: z.literal("implementation-selection"),
-    algorithm: z.literal("plurality-active-roster-v1"),
+    algorithm: selectionAlgorithmSchema,
+    tiedAgents: z.array(agentIdSchema).optional(),
     decisionId: implementationSelectionDecisionIdSchema,
     supersedes: implementationSelectionDecisionIdSchema.nullable(),
     winner: agentIdSchema,
@@ -650,7 +696,12 @@ export const implementationSelectionDerivedSchema = derivedDecisionBaseSchema
   .refine((record) => record.decisionId === `implementation-selection:${record.inputSetHash}`, {
     path: ["decisionId"],
     message: "decision identity must match the implementation-selection input hash"
-  });
+  })
+  .refine((record) => hasValidTie(record, record.winner, "implementation") &&
+    (record.algorithm === "plurality-active-roster-v1" || (record.reviser === record.winner &&
+      record.inputs.some((input) => input.kind === "implementation" && input.agent === record.winner &&
+        input.productPin === record.implementationPin))),
+  { message: "implementation selection must match its cited winner, pin and reviser and a tied set valid for its algorithm" });
 
 export const consensusDerivedSchema = derivedDecisionBaseSchema
   .extend({
@@ -870,6 +921,7 @@ export const cursorsStateSchema = z
     activeRoster: z.array(agentIdSchema).min(1),
     droppedAgents: z.array(agentIdSchema),
     derived: derivedStateSchema,
+    selectionPolicy: selectionPolicySchema.optional(),
     ownerGuidance: ownerGuidanceSchema.default(emptyOwnerGuidance),
     amendmentSequence: z.number().int().nonnegative().default(0),
     pendingAmendment: pendingAmendmentSchema.nullable().default(null),
@@ -1196,6 +1248,7 @@ export const initialCursors = (start: StartState, now = new Date().toISOString()
     activeRoster: start.originalRoster,
     droppedAgents: [],
     derived: { planSelection: null, implementationSelection: null, consensus: null },
+    selectionPolicy: initialSelectionPolicy(start),
     ownerQuestion: null,
     lastOwnerAnswer: null,
     publication: {

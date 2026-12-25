@@ -396,29 +396,56 @@ const pendingOrFailedBallotBatch = (
   );
 };
 
-export const deterministicWinner = (
+type SelectionStepId = "R3.plan-ballot" | "R5.compare-ballot";
+
+/** Lowest digest wins. Equal minima redraw by round, so no name or seat has priority. */
+const drawTiedLeader = (
+  policy: NonNullable<CursorsState["selectionPolicy"]>,
+  stepId: SelectionStepId,
+  tiedAgents: readonly string[]
+): string => {
+  let remaining = tiedAgents;
+  for (let round = 0; ; round += 1) {
+    const scored = remaining.map((agent) => ({
+      agent,
+      score: sha256([
+        policy.algorithm, policy.repositoryHash, String(policy.issue), stepId, agent,
+        ...(round === 0 ? [] : [String(round)])
+      ].map(lengthPrefixed).join(""))
+    }));
+    const lowest = scored.reduce((best, { score }) => (score < best ? score : best), scored[0]!.score);
+    remaining = scored.filter(({ score }) => score === lowest).map(({ agent }) => agent);
+    if (remaining.length === 1) return remaining[0]!;
+  }
+};
+
+const selectLeader = (
   cursors: CursorsState,
-  stepId: "R3.plan-ballot" | "R5.compare-ballot",
+  stepId: SelectionStepId,
   eligible: readonly string[]
-): string | null => {
+): { winner: string; tiedAgents: string[] } | null => {
   const counts = new Map<string, number>();
   for (const response of acceptedResponsesAt(cursors, stepId)) {
     if (response.choice === undefined || !eligible.includes(response.choice)) continue;
     counts.set(response.choice, (counts.get(response.choice) ?? 0) + 1);
   }
-  if (counts.size === 0) return null;
-  let winner: string | null = null;
-  let best = -1;
-  for (const agent of cursors.activeRoster) {
-    if (!eligible.includes(agent)) continue;
-    const count = counts.get(agent) ?? 0;
-    if (count > best) {
-      winner = agent;
-      best = count;
-    }
-  }
-  return winner;
+  const candidates = cursors.activeRoster.filter((agent) => counts.has(agent));
+  const best = Math.max(...candidates.map((agent) => counts.get(agent)!));
+  const leaders = candidates.filter((agent) => counts.get(agent) === best);
+  const first = leaders[0];
+  if (first === undefined) return null;
+  if (leaders.length === 1) return { winner: first, tiedAgents: [] };
+  // Agent ids are ASCII, so the default sort is locale-independent.
+  const tiedAgents = [...leaders].sort();
+  const policy = cursors.selectionPolicy;
+  return { winner: policy === undefined ? first : drawTiedLeader(policy, stepId, tiedAgents), tiedAgents };
 };
+
+export const deterministicWinner = (
+  cursors: CursorsState,
+  stepId: SelectionStepId,
+  eligible: readonly string[]
+): string | null => selectLeader(cursors, stepId, eligible)?.winner ?? null;
 
 export const deriveDecisionId = (
   kind: "plan-selection" | "implementation-selection" | "consensus",
@@ -466,6 +493,18 @@ export const computeDerivedInputSetHash = (
   return sha256(fields.map(lengthPrefixed).join(""));
 };
 
+/** Issues started before the draw keep the v1 record shape and unwrapped evidence hash. */
+const selectionPolicyFields = (
+  cursors: CursorsState,
+  evidenceHash: string,
+  tiedAgents: string[]
+): Pick<PlanSelectionDerived, "algorithm" | "inputSetHash" | "tiedAgents"> => {
+  const policy = cursors.selectionPolicy;
+  if (policy === undefined) return { algorithm: "plurality-active-roster-v1", inputSetHash: evidenceHash };
+  const fields = [policy.algorithm, policy.repositoryHash, String(policy.issue), evidenceHash];
+  return { algorithm: policy.algorithm, inputSetHash: sha256(fields.map(lengthPrefixed).join("")), tiedAgents };
+};
+
 const submissionCitation = (submission: AcceptedSubmission, kind: DerivedInputKind): DerivedInputCitation => ({
   kind,
   agent: submission.agent,
@@ -505,20 +544,21 @@ export const computePlanSelectionDerived = (
   if (!hasCompleteActiveDenominator(cursors, ballots)) return null;
   const batch = publishedBallotBatch(cursors, "R3.plan-ballot", null);
   if (batch === null) return null;
-  const winner = deterministicWinner(cursors, "R3.plan-ballot", planEligible);
-  if (winner === null) return null;
+  const selection = selectLeader(cursors, "R3.plan-ballot", planEligible);
+  if (selection === null) return null;
+  const { winner, tiedAgents } = selection;
   const inputs = [
     ...plans.map((submission) => submissionCitation(submission, "plan")),
     ...ballots.map((response) => responseCitation(response, "plan-ballot", batch))
   ];
-  const inputSetHash = computeDerivedInputSetHash("plan-selection", cursors.activeRoster, inputs);
+  const evidenceHash = computeDerivedInputSetHash("plan-selection", cursors.activeRoster, inputs);
+  const policyFields = selectionPolicyFields(cursors, evidenceHash, tiedAgents);
   return {
     kind: "plan-selection",
-    algorithm: "plurality-active-roster-v1",
-    inputSetHash,
+    ...policyFields,
     activeRoster: [...cursors.activeRoster],
     inputs,
-    decisionId: deriveDecisionId("plan-selection", inputSetHash),
+    decisionId: deriveDecisionId("plan-selection", policyFields.inputSetHash),
     supersedes,
     decidedAt: now,
     selectedAgents: [winner]
@@ -536,22 +576,23 @@ export const computeImplementationSelectionDerived = (
   if (!hasCompleteActiveDenominator(cursors, ballots)) return null;
   const batch = publishedBallotBatch(cursors, "R5.compare-ballot", null);
   if (batch === null) return null;
-  const winner = deterministicWinner(cursors, "R5.compare-ballot", implementationEligible);
-  if (winner === null) return null;
+  const selection = selectLeader(cursors, "R5.compare-ballot", implementationEligible);
+  if (selection === null) return null;
+  const { winner, tiedAgents } = selection;
   const implementation = implementations.find((submission) => submission.agent === winner);
   if (implementation?.productPin === undefined) return null;
   const inputs = [
     ...implementations.map((submission) => submissionCitation(submission, "implementation")),
     ...ballots.map((response) => responseCitation(response, "comparison-ballot", batch))
   ];
-  const inputSetHash = computeDerivedInputSetHash("implementation-selection", cursors.activeRoster, inputs);
+  const evidenceHash = computeDerivedInputSetHash("implementation-selection", cursors.activeRoster, inputs);
+  const policyFields = selectionPolicyFields(cursors, evidenceHash, tiedAgents);
   return {
     kind: "implementation-selection",
-    algorithm: "plurality-active-roster-v1",
-    inputSetHash,
+    ...policyFields,
     activeRoster: [...cursors.activeRoster],
     inputs,
-    decisionId: deriveDecisionId("implementation-selection", inputSetHash),
+    decisionId: deriveDecisionId("implementation-selection", policyFields.inputSetHash),
     supersedes,
     decidedAt: now,
     winner,
@@ -609,6 +650,7 @@ export const derivedDecisionJournalDetails = (record: DerivedDecisionRecord): Re
   activeRoster: [...record.activeRoster],
   inputs: record.inputs.map((input) => ({ ...input })),
   supersedes: record.supersedes,
+  ...(record.kind === "consensus" || record.tiedAgents === undefined ? {} : { tiedAgents: [...record.tiedAgents] }),
   ...(record.kind === "plan-selection"
     ? { selectedAgents: [...record.selectedAgents] }
     : record.kind === "implementation-selection"
