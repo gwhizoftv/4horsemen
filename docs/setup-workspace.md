@@ -592,7 +592,9 @@ different background for each agent. Existing profiles keep your settings.
 Profiles belong to your macOS account and survive `coord uninstall`.
 
 Use `--no-terminal-profiles` with either command to skip Terminal access for that
-run. `coord install --dry-run` reads saved names and lists planned imports.
+run, including the doctor check inside `coord onboard`. A later `coord doctor`
+still checks for missing profiles. `coord install --dry-run` reads saved names
+and lists planned imports.
 Other platforms skip this step automatically.
 
 To use your own profile, set the agent's `terminalProfile` in the workspace

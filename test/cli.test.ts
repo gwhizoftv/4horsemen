@@ -2537,12 +2537,17 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       installed: vi.fn(() => new Set<string>()),
       importProfile: vi.fn(() => ({ status: "installed" as const }))
     };
-    const run = (...extra: string[]) => runCli([...args, ...extra], {
+    const dependencies = {
       home: null, processRunner: defaultBranchRunner, terminalProfileHost,
-      io: { stdout: (message) => messages.push(message) }
-    });
+      io: { stdout: (message: string) => messages.push(message) }
+    };
+    const run = (...extra: string[]) => runCli([...args, ...extra], dependencies);
     expect(await run("--no-terminal-profiles")).toBe(0);
     expect(terminalProfileHost.installed).not.toHaveBeenCalled();
+    // The opt-out applies to setup, including onboard's own doctor, for this invocation only.
+    expect(await runCli(["doctor", "--product", product.productRoot, "--coord-runtime", product.coordRoot], dependencies)).toBe(0);
+    expect(terminalProfileHost.installed).toHaveBeenCalledTimes(1);
+    expect(messages.join("")).toContain('Missing Terminal profiles: "Claude 1"');
     if (command === "install") {
       expect(await run("--dry-run")).toBe(0);
       expect(messages.join("")).toContain('Would install "Claude 1"');

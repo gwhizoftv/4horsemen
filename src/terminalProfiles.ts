@@ -16,7 +16,7 @@ export type TerminalProfileHost = {
   importProfile(name: string, file: string): TerminalProfileImport;
 };
 
-// Keep the selection rule independent of Terminal so it can run against plain records in tests.
+// Keep polling and selection independent of Terminal so tests can supply window snapshots.
 export const chooseImportWindowScript = `
 on chooseImportWindow(priorIds, snapshots, wanted)
   set candidate to missing value
@@ -24,17 +24,54 @@ on chooseImportWindow(priorIds, snapshots, wanted)
     repeat with snapshot in snapshots
       set wid to windowId of snapshot
       if priorIds does not contain wid and tabCount of snapshot is 1 and profileName of snapshot is wanted then
-        if candidate is not missing value then return missing value
+        -- Ambiguity is final, even if one of the windows later disappears.
+        if candidate is not missing value then return {missing value, true}
         set candidate to wid
       end if
     end repeat
   end considering
-  return candidate
-end chooseImportWindow`;
+  return {candidate, candidate is not missing value}
+end chooseImportWindow
+
+on waitForImportWindow(priorIds, wanted, importName)
+  repeat 25 times
+    delay 0.2
+    set {observed, snapshots} to my importSnapshot(priorIds, wanted, importName)
+    set {candidate, done} to my chooseImportWindow(priorIds, snapshots, observed)
+    if done then return {candidate, observed}
+  end repeat
+  return {missing value, importName}
+end waitForImportWindow`;
 
 // Terminal names a new settings set after the file, even when the plist names it differently.
 const temporaryName = "Coord Temporary Import";
 const importScript = `${chooseImportWindowScript}
+
+on importSnapshot(priorIds, wanted, importName)
+  tell application "Terminal"
+    considering case
+      set savedNames to name of every settings set
+      if savedNames contains wanted then set importName to wanted
+      if savedNames does not contain importName then return {importName, {}}
+      set snapshots to {}
+      -- Resolve the list first so the loop holds numbers, not Terminal object specifiers.
+      set liveIds to id of every window
+      repeat with wid in liveIds
+        if (contents of wid) is not missing value and priorIds does not contain (contents of wid) then
+          try
+            set w to window id (contents of wid)
+            set n to count tabs of w
+            if n > 0 then set end of snapshots to {windowId:(contents of wid), tabCount:n, profileName:(name of current settings of tab 1 of w)}
+          on error
+            -- A window may have disappeared. Never choose from a partial snapshot.
+            return {importName, {}}
+          end try
+        end if
+      end repeat
+      return {importName, snapshots}
+    end considering
+  end tell
+end importSnapshot
 
 on run argv
   set wanted to item 1 of argv
@@ -43,52 +80,37 @@ on run argv
   if (item 2 of argv) ends with "/${temporaryName}.terminal" then set importName to "${temporaryName}"
   if application "Terminal" is not running then return "closed"
   tell application "Terminal"
-    if exists settings set wanted then return "exists"
-    if exists settings set importName then return "conflict"
-    set priorIds to id of every window
-    set oldDefault to name of default settings
-    set oldStartup to name of startup settings
-    open profileFile
-    set closedWindow to false
-    repeat 25 times
-      delay 0.2
-      if exists settings set wanted then set importName to wanted
-      if exists settings set importName then
-        set snapshots to {}
-        -- Resolve the list first so the loop holds numbers, not Terminal object specifiers.
-        set liveIds to id of every window
-        repeat with wid in liveIds
-          if (contents of wid) is not missing value and priorIds does not contain (contents of wid) then
-            set w to window id (contents of wid)
-            set n to count tabs of w
-            if n > 0 then set end of snapshots to {windowId:(contents of wid), tabCount:n, profileName:(name of current settings of tab 1 of w)}
-          end if
-        end repeat
-        if snapshots is not {} then
-          set candidate to my chooseImportWindow(priorIds, snapshots, importName)
-          if candidate is not missing value then
-            set w to window id candidate
-            if (count tabs of w) is 1 and name of current settings of tab 1 of w is importName then
-              -- The tab has a private copy. Rename only the new, uniquely identified saved set.
-              considering case
-                if importName is not wanted then
-                  if exists settings set wanted then return "conflict"
-                  if (count (settings sets whose name is importName)) is not 1 then return "conflict"
-                  set name of settings set importName to wanted
-                end if
-              end considering
-              close w saving no
-              set closedWindow to true
+    considering case
+      set savedNames to name of every settings set
+      if savedNames contains wanted then return "exists"
+      if exists settings set importName then return "conflict"
+      set priorIds to id of every window
+      set oldDefault to name of default settings
+      set oldStartup to name of startup settings
+      open profileFile
+      set {candidate, importName} to my waitForImportWindow(priorIds, wanted, importName)
+      set closedWindow to false
+      if candidate is not missing value then
+        try
+          set w to window id candidate
+          if (count tabs of w) is 1 and name of current settings of tab 1 of w is importName then
+            -- The tab has a private copy. Rename only the new, uniquely identified saved set.
+            if importName is not wanted then
+              if exists settings set wanted then return "conflict"
+              if (count (settings sets whose name is importName)) is not 1 then return "conflict"
+              set name of settings set importName to wanted
             end if
+            close w saving no
+            set closedWindow to true
           end if
-          exit repeat
-        end if
+        end try
       end if
-    end repeat
-    if name of default settings is not oldDefault or name of startup settings is not oldStartup then return "changed"
-    if not (exists settings set wanted) then return "unconfirmed"
-    if not closedWindow then return "check-window"
-    return "installed"
+      set savedNames to name of every settings set
+      if savedNames does not contain wanted then return "unconfirmed"
+      if name of default settings is not oldDefault or name of startup settings is not oldStartup then return "changed"
+      if not closedWindow then return "check-window"
+      return "installed"
+    end considering
   end tell
 end run`;
 
@@ -107,17 +129,20 @@ const profileFiles = (directory: string): Map<string, string> => {
 const closed = "Open Terminal and rerun coord install or coord onboard.";
 export const darwinTerminalProfileHost: TerminalProfileHost = {
   installed() {
-    const read = { encoding: "utf8", timeout: 5_000 } as const;
+    // Font and image archives can push a valid defaults export past Node's 1 MiB limit.
+    const read = { encoding: "utf8", timeout: 5_000, maxBuffer: 64 * 1024 * 1024 } as const;
     const prefs = spawnSync("defaults", ["export", "com.apple.Terminal", "-"], read);
-    if (prefs.status !== 0) return null;
+    if (prefs.error || prefs.status !== 0) return null;
     const names = spawnSync("plutil", ["-extract", "Window Settings", "raw", "-expect", "dictionary", "-o", "-", "-"],
       { ...read, input: prefs.stdout });
-    if (names.status !== 0 && !names.stderr?.includes("No value at that key path")) return null;
-    const result = new Set(names.stdout.split(/\r?\n/).filter(Boolean));
-    try {
-      for (const name of profileFiles(stockDirectory).keys()) result.add(name);
-    } catch {
-      // The app's stock resources are optional. Live settings are checked again before import.
+    if (names.error || (names.status !== 0 && !names.stderr?.includes("No value at that key path"))) return null;
+    const result = new Set(names.status === 0 ? names.stdout.split(/\r?\n/).filter(Boolean) : []);
+    if (process.platform === "darwin") {
+      try {
+        for (const name of profileFiles(stockDirectory).keys()) result.add(name);
+      } catch {
+        return null;
+      }
     }
     return result;
   },
@@ -133,7 +158,7 @@ export const darwinTerminalProfileHost: TerminalProfileHost = {
       case "check-window": return { status: "installed", warning: "Check Terminal for an import window and close it manually." };
       case "closed": return { status: "skipped", reason: closed };
       case "conflict": return { status: "skipped", reason: `Check "${temporaryName}" in Terminal and create the requested profile manually.` };
-      case "changed": return { status: "skipped", reason: "Check the default and startup profiles in Terminal settings." };
+      case "changed": return { status: "installed", warning: "Check the default and startup profiles in Terminal settings." };
       default: return { status: "skipped", reason: "Import unconfirmed. Check Automation permission for Terminal and rerun setup, or import manually." };
     }
   }

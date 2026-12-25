@@ -61,15 +61,16 @@ const editConfig = (configPath: string, mutate: (config: Record<string, unknown>
 describe("coord doctor", () => {
   it("warns about missing Terminal profiles without failing or guessing after a read error", () => {
     const { fixture } = installed();
-    const check = (names: Set<string> | null) => doctor({
+    const check = (installed: () => Set<string> | null) => doctor({
       coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home: null,
-      terminalProfileHost: { installed: () => names, importProfile: () => { throw new Error("doctor is read-only"); } }
+      terminalProfileHost: { installed, importProfile: () => { throw new Error("doctor is read-only"); } }
     });
-    const missing = check(new Set());
+    const missing = check(() => new Set());
     expect(missing.exitCode).toBe(0);
     expect(renderDoctorReport(missing)).toMatch(/Warning: Missing Terminal profiles.*Claude 1.*coord install/);
-    expect(check(null)).toMatchObject({ warnings: [], exitCode: 0 });
-    expect(check(new Set(["Claude 1"]))).toMatchObject({ warnings: [], exitCode: 0 });
+    expect(check(() => null)).toMatchObject({ warnings: [], exitCode: 0 });
+    expect(check(() => { throw new Error("unreadable preferences"); })).toMatchObject({ warnings: [], exitCode: 0 });
+    expect(check(() => new Set(["Claude 1"]))).toMatchObject({ warnings: [], exitCode: 0 });
   });
 
   it.each(["local", "coordinator"] as const)("inspects the active %s policy after saved settings change", (mode) => {

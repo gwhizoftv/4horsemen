@@ -177,7 +177,16 @@ describe("Terminal profiles", () => {
     const stock = host.installed();
     expect(stock).not.toBeNull();
     expect(stock?.has("Agent One")).toBe(false);
-    fake("plutil", 'read plist && [ "$plist" = prefs ] && printf "Agent One\\nAgent Two\\n"');
+    fake("defaults", 'echo "<plist><dict><key>Window Settings</key><string>invalid</string></dict></plist>"');
+    fake("plutil", 'if [ "$4 $5" = "-expect dictionary" ]; then echo "Wrong type" >&2; exit 1; fi; echo invalid');
+    expect(host.installed()).toBeNull();
+    const prefs = join(fixture.workspaceRoot, "Terminal.plist");
+    writeFileSync(prefs, '<plist version="1.0"><dict><key>Window Settings</key><dict>' +
+      '<key>Agent One</key><dict><key>Image</key><data>' + "A".repeat(1_200_000) + '</data></dict>' +
+      '<key>Agent Two</key><dict/></dict></dict></plist>');
+    vi.stubEnv("PREFS", prefs);
+    fake("defaults", '/bin/cat "$PREFS"');
+    fake("plutil", '/usr/bin/cmp -s "$PREFS" - && printf "Agent One\\nAgent Two\\n"');
     expect(host.installed()).toEqual(new Set([...stock!, "Agent One", "Agent Two"]));
     fake("pgrep", "exit 1");
     fake("osascript", 'printf "%s\\n" "$@" > "$RECORD"; /bin/cat > "$RECORD.script"; echo "$REPLY_WORD"');
@@ -185,7 +194,7 @@ describe("Terminal profiles", () => {
     const file = "/some dir/Test.terminal";
     expect(host.importProfile(name, file).status).toBe("skipped");
     expect(existsSync(record)).toBe(false);
-    fake("pgrep", "exit 0");
+    fake("pgrep", process.getuid ? `[ "$*" = "-u ${process.getuid()} -x Terminal" ]` : "exit 0");
     vi.stubEnv("REPLY_WORD", "unexpected");
     expect(host.importProfile(name, file).status).toBe("skipped");
     expect(readFileSync(record, "utf8")).toBe(["-", name, file, ""].join("\n"));
@@ -194,19 +203,30 @@ describe("Terminal profiles", () => {
     expect(script).not.toContain(file);
     vi.stubEnv("REPLY_WORD", "installed");
     expect(host.importProfile(name, file)).toEqual({ status: "installed" });
+    vi.stubEnv("REPLY_WORD", "changed");
+    expect(host.importProfile(name, file)).toMatchObject({ status: "installed", warning: expect.stringContaining("default") });
   });
 
-  it.runIf(process.platform === "darwin")("selects only a unique new single-tab import window", () => {
+  it.runIf(process.platform === "darwin")("waits past unrelated windows and selects only one new matching tab", () => {
     const input = chooseImportWindowScript + `
+      property polls : 0
+      on importSnapshot(priorIds, wanted, importName)
+        set polls to polls + 1
+        set unrelated to {windowId:2, tabCount:1, profileName:"Basic"}
+        if polls is 1 then return {importName, {unrelated}}
+        return {importName, {unrelated, {windowId:3, tabCount:1, profileName:importName}}}
+      end importSnapshot
+      set {chosen, observed} to waitForImportWindow({1}, "Custom", "Coord Temporary Import")
       set a to {windowId:7, tabCount:1, profileName:"Test"}
       set b to {windowId:9, tabCount:1, profileName:"Test"}
       set c to {windowId:8, tabCount:2, profileName:"Test"}
-      set d to {windowId:6, tabCount:1, profileName:"Other"}
-      return {chooseImportWindow({7}, {a,b,d}, "Test"), chooseImportWindow({}, {a,b}, "Test"), ¬
+      set d to {windowId:6, tabCount:1, profileName:"test"}
+      return {polls, chosen, observed, chooseImportWindow({7}, {a,b,d}, "Test"), chooseImportWindow({}, {a,b}, "Test"), ¬
         chooseImportWindow({7}, {a}, "Test"), chooseImportWindow({}, {c}, "Test"), chooseImportWindow({}, {d}, "Test")}
     `;
-    expect(execFileSync("osascript", ["-"], { input, encoding: "utf8", timeout: 5000 }).trim())
-      .toBe("9, missing value, missing value, missing value, missing value");
+    expect(execFileSync("osascript", ["-s", "s", "-"], { input, encoding: "utf8", timeout: 5000 }).trim())
+      .toBe('{2, 3, "Coord Temporary Import", {9, true}, {missing value, true}, {missing value, false}, ' +
+        '{missing value, false}, {missing value, false}}');
   });
 });
 
