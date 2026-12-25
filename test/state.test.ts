@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -464,6 +465,108 @@ describe("derived decision state", () => {
       consensusPin: "b".repeat(40)
     };
     expect(consensusDerivedSchema.safeParse(value).success).toBe(false);
+  });
+
+  it("freezes a v2 selection policy and keeps a missing policy compatible", () => {
+    const { paths, cursors, start } = initialize();
+    const repositoryHash = createHash("sha256").update("origin:file:///origin.git", "utf8").digest("hex");
+    expect(cursors.selectionPolicy).toEqual({
+      algorithm: "plurality-draw-v2",
+      issue: start.issue,
+      repositoryHash
+    });
+    expect(readCursorsState(paths).selectionPolicy).toEqual(cursors.selectionPolicy);
+    const legacy = { ...cursors };
+    delete legacy.selectionPolicy;
+    expect(cursorsStateSchema.parse(legacy).selectionPolicy).toBeUndefined();
+    expect(cursorsStateSchema.safeParse({
+      ...cursors,
+      selectionPolicy: { algorithm: "plurality-draw-v3", issue: 1, repositoryHash }
+    }).success).toBe(false);
+    writeCursorsState(paths, dropAgent(readCursorsState(paths), "claude"));
+    expect(readCursorsState(paths).selectionPolicy).toEqual(cursors.selectionPolicy);
+
+    const identity = (origin: string) => {
+      const workspace = mkdtempSync(join(tmpdir(), "coord-state-"));
+      roots.push(workspace);
+      const root = join(workspace, "coord-runtime");
+      mkdirSync(root, { recursive: true });
+      const nextPaths = issueRuntimePaths(root, 1, join(workspace, "completes"));
+      createIssueRuntime(nextPaths, ["claude", "codex"]);
+      return initializeOperationalState(nextPaths, { ...start, origin, coordRoot: root, configPath: join(root, "config.json") }, start.createdAt)
+        .cursors.selectionPolicy?.repositoryHash;
+    };
+    const githubHash = createHash("sha256").update("github:example/project", "utf8").digest("hex");
+    expect(identity("https://github.com/Example/Project.git")).toBe(githubHash);
+    expect(identity("git@github.com:Example/Project.git")).toBe(githubHash);
+  });
+
+  it("accepts v2 unique and tied selections and rejects invalid tie metadata", () => {
+    const tiedBase = {
+      ...base,
+      inputs: [
+        { kind: "plan" as const, agent: "claude", submissionSha: "a".repeat(40), path: ".plans/issue-1/plan-claude.md" },
+        { kind: "plan" as const, agent: "codex", submissionSha: "b".repeat(40), path: ".plans/issue-1/plan-codex.md" }
+      ]
+    };
+    const uniquePlan = {
+      ...base,
+      kind: "plan-selection" as const,
+      algorithm: "plurality-draw-v2" as const,
+      decisionId: `plan-selection:${inputSetHash}`,
+      selectedAgents: ["codex"],
+      tiedAgents: []
+    };
+    const tiedPlan = {
+      ...tiedBase,
+      kind: "plan-selection" as const,
+      algorithm: "plurality-draw-v2" as const,
+      decisionId: `plan-selection:${inputSetHash}`,
+      selectedAgents: ["codex"],
+      tiedAgents: ["claude", "codex"]
+    };
+    expect(planSelectionDerivedSchema.safeParse(uniquePlan).success).toBe(true);
+    expect(planSelectionDerivedSchema.safeParse(tiedPlan).success).toBe(true);
+    expect(planSelectionDerivedSchema.safeParse({ ...tiedPlan, tiedAgents: undefined }).success).toBe(false);
+    expect(planSelectionDerivedSchema.safeParse({ ...tiedPlan, tiedAgents: ["codex"] }).success).toBe(false);
+    expect(planSelectionDerivedSchema.safeParse({ ...tiedPlan, tiedAgents: ["codex", "claude"] }).success).toBe(false);
+    expect(planSelectionDerivedSchema.safeParse({ ...tiedPlan, tiedAgents: ["claude", "claude"] }).success).toBe(false);
+    expect(planSelectionDerivedSchema.safeParse({ ...tiedPlan, tiedAgents: ["claude", "cursor"] }).success).toBe(false);
+    expect(planSelectionDerivedSchema.safeParse({ ...tiedPlan, tiedAgents: ["claude", "codex"], selectedAgents: ["cursor"] }).success).toBe(false);
+    expect(planSelectionDerivedSchema.safeParse({
+      ...base,
+      kind: "plan-selection",
+      algorithm: "plurality-active-roster-v1",
+      decisionId: `plan-selection:${inputSetHash}`,
+      selectedAgents: ["codex"],
+      tiedAgents: []
+    }).success).toBe(false);
+
+    const uniqueImplementation = {
+      ...base,
+      inputs: [{
+        kind: "implementation" as const,
+        agent: "codex",
+        submissionSha: "a".repeat(40),
+        path: ".signals/issue-1/implementation-ready-codex.json",
+        productPin: "b".repeat(40)
+      }],
+      kind: "implementation-selection" as const,
+      algorithm: "plurality-draw-v2" as const,
+      decisionId: `implementation-selection:${inputSetHash}`,
+      winner: "codex",
+      implementationPin: "b".repeat(40),
+      reviser: "codex",
+      tiedAgents: []
+    };
+    expect(implementationSelectionDerivedSchema.safeParse(uniqueImplementation).success).toBe(true);
+    expect(implementationSelectionDerivedSchema.safeParse({ ...uniqueImplementation, reviser: "claude" }).success).toBe(false);
+    expect(implementationSelectionDerivedSchema.safeParse({ ...uniqueImplementation, implementationPin: "c".repeat(40) }).success).toBe(false);
+    expect(implementationSelectionDerivedSchema.safeParse({
+      ...uniqueImplementation,
+      algorithm: "plurality-active-roster-v1",
+      tiedAgents: ["claude", "codex"]
+    }).success).toBe(false);
   });
 });
 

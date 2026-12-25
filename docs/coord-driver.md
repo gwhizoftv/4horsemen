@@ -729,8 +729,23 @@ Plan and implementation choices are tallied from the exact accepted active
 ballot set after the coordinator publishes that gate's evidence batch. Agents
 submit private responses; the coordinator archives them, builds one
 fast-forward commit on `issue-<n>/coordinator-evidence`, and only then derives
-selection or advances. The highest vote count wins; ties use persisted
-active-roster order. Selected plans, the implementation owner/pin, and the
+selection or advances. The highest vote count wins. A unique leader is selected
+directly. When two or more eligible candidates share that count, a new issue
+draws among those leaders with `plurality-draw-v2`: each candidate is scored
+independently as the SHA-256 of five length-prefixed fields — the algorithm
+name, the frozen repository hash, the decimal issue number, the ballot step ID
+(`R3.plan-ballot` or `R5.compare-ballot`), and the candidate's own ID. The
+smallest digest wins. Equal minima are redrawn with an extra length-prefixed
+collision round starting at `1`, using the original five fields plus that
+round. The decision records the original tied IDs in ascending order and the
+winner. The repository hash is SHA-256 of `github:` plus the lowercase
+owner/repository for GitHub origins, or `origin:` plus the exact frozen origin
+otherwise. For v2 the decision `inputSetHash` wraps the algorithm, repository
+hash, issue, and the unchanged evidence hash. Issues already running without a
+frozen policy keep `plurality-active-roster-v1` and persisted active-roster
+order for the whole run. A later drop reopens selection under the same frozen
+policy; replay uses the same inputs and does not consult roster position,
+names, or ballot arrival order. Selected plans, the implementation owner/pin, and the
 authorized reviser are stored separately. Round 1 binds the selected implementation
 as its single product parent, plus the published comparison-ballot batch and
 accepted comparisons as feedback. The ballots and comparisons are materialized

@@ -19,6 +19,7 @@ import {
   runArgv,
   computeDerivedInputSetHash,
   computePlanSelectionDerived,
+  computeImplementationSelectionDerived,
   computeConsensusDerived,
   deriveBoundInputs,
   CoordinatorRunLoop,
@@ -60,6 +61,7 @@ import { followUpKey } from "../src/githubIssue.js";
 import { createHash, randomUUID } from "node:crypto";
 import { hookVerificationRecorder, createVerificationIngestor, verificationMeasurement } from "../src/verificationLog.js";
 import * as stateModule from "../src/state.js";
+import * as hashModule from "../src/hash.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -223,6 +225,167 @@ const fixture = (options: { prPolicy?: "owner-only" | "coord-open-unmerged" | "c
     pollIntervalMs: 100
   });
   return { root, paths };
+};
+
+const lengthPrefixedFixture = (value: string): string => `${Buffer.byteLength(value, "utf8")}:${value}`;
+const sha256Fixture = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex");
+const repositoryHashFixture = (origin: string): string => {
+  const repository = githubRepositoryFromOrigin(origin);
+  return sha256Fixture(repository === null ? `origin:${origin}` : `github:${repository.toLowerCase()}`);
+};
+const v2InputSetHashFixture = (origin: string, issue: number, rawHash: string): string =>
+  sha256Fixture(["plurality-draw-v2", repositoryHashFixture(origin), String(issue), rawHash].map(lengthPrefixedFixture).join(""));
+
+const selectionFixture = (options: {
+  issue?: number;
+  origin?: string;
+  roster?: readonly string[];
+} = {}) => {
+  const issue = options.issue ?? 1;
+  const roster = [...(options.roster ?? ["claude", "codex"])];
+  const origin = options.origin ?? "/origin.git";
+  const workspace = mkdtempSync(join(tmpdir(), "coord-loop-"));
+  roots.push(workspace);
+  const root = join(workspace, "coord-runtime");
+  mkdirSync(root, { recursive: true });
+  const paths = issueRuntimePaths(root, issue, join(workspace, "completes"));
+  createIssueRuntime(paths, roster);
+  initializeOperationalState(paths, {
+    issue,
+    issueSessionId: `issue-${issue}:${"a".repeat(40)}`,
+    baselineSha: "a".repeat(40),
+    profile: "consensus",
+    originalRoster: roster,
+    branchTemplate: "issue-{issue}/{agent}",
+    baseBranch: "main",
+    maxRevisionRounds: 3,
+    prPolicy: "owner-only",
+    automationDigest: "b".repeat(64),
+    automationDigestScheme: "sha256-length-prefixed-v1",
+    automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }],
+    trustedSourceCommit: "c".repeat(40),
+    origin,
+    coordRoot: root,
+    configPath: join(root, "config.json"),
+    agents: roster.map((id) => ({ id, root: `/clones/${id}`, launcher: `start-${id}.sh`, delivery: "pull" as const })),
+    checks: [{ name: "check", argv: ["node", "-e", "process.exit(0)"] }],
+    pollIntervalMs: 100
+  });
+  return { root, paths, issue, origin, roster };
+};
+
+const seedPlanElection = (
+  paths: ReturnType<typeof selectionFixture>["paths"],
+  input: {
+    roster: readonly string[];
+    choices: Readonly<Record<string, string>>;
+    rosterOrder?: readonly string[];
+    submissionOrder?: readonly string[];
+    ballotOrder?: readonly string[];
+    commitSha?: string;
+    pins?: Readonly<Record<string, string>>;
+    responses?: Readonly<Record<string, { actionId?: string; rationale?: string; responseSha256?: string }>>;
+    omitBallot?: string;
+    unpublished?: boolean;
+    staleDigest?: boolean;
+  }
+) => {
+  const now = "2026-08-11T17:00:00.000Z";
+  const start = readStartState(paths);
+  const current = readCursorsState(paths);
+  const roster = [...(input.rosterOrder ?? input.roster)];
+  const submissionOrder = [...(input.submissionOrder ?? roster)];
+  const ballotOrder = [...(input.ballotOrder ?? roster)].filter((agent) => agent !== input.omitBallot);
+  const accepted = submissionOrder.map((agent) => ({
+    stepId: "R2.plan" as const,
+    agent,
+    round: null,
+    submissionSha: input.pins?.[agent] ?? gitShaFixture(`plan-${agent}`),
+    path: `.plans/issue-${start.issue}/plan-${agent}.md`,
+    acceptedAt: now
+  }));
+  const acceptedResponses = ballotOrder.map((agent) =>
+    acceptedResponseFixture({
+      stepId: "R3.plan-ballot",
+      agent,
+      choice: input.choices[agent],
+      acceptedAt: now,
+      actionId: input.responses?.[agent]?.actionId,
+      rationale: input.responses?.[agent]?.rationale,
+      responseSha256: input.responses?.[agent]?.responseSha256
+    })
+  );
+  const batch = publishedBallotBatchFixture({
+    kind: "plan-ballot-batch",
+    activeRoster: roster,
+    createdAt: now,
+    commitSha: input.commitSha ?? "9".repeat(40),
+    status: input.unpublished ? "pending" : "published"
+  });
+  batch.responses = roster.map((agent) => ({
+    agent,
+    actionId: input.responses?.[agent]?.actionId ?? actionIdFor(agent),
+    responseSha256: input.staleDigest ? "0".repeat(64) : (input.responses?.[agent]?.responseSha256 ?? responseDigestFixture(agent))
+  }));
+  return cursorsStateSchema.parse({
+    ...current,
+    activeRoster: roster,
+    accepted,
+    acceptedResponses,
+    ballotBatches: [batch],
+    evidence: { branch: `issue-${start.issue}/coordinator-evidence`, tip: batch.commitSha }
+  });
+};
+
+const seedImplementationElection = (
+  paths: ReturnType<typeof selectionFixture>["paths"],
+  input: {
+    roster: readonly string[];
+    choices: Readonly<Record<string, string>>;
+    rosterOrder?: readonly string[];
+    submissionOrder?: readonly string[];
+    ballotOrder?: readonly string[];
+    commitSha?: string;
+    missingPin?: string;
+  }
+) => {
+  const now = "2026-08-11T17:00:00.000Z";
+  const start = readStartState(paths);
+  const current = readCursorsState(paths);
+  const roster = [...(input.rosterOrder ?? input.roster)];
+  const submissionOrder = [...(input.submissionOrder ?? roster)];
+  const ballotOrder = [...(input.ballotOrder ?? roster)];
+  const accepted = submissionOrder.map((agent) => ({
+    stepId: "R4.implement" as const,
+    agent,
+    round: null,
+    submissionSha: gitShaFixture(`impl-${agent}`),
+    ...(agent === input.missingPin ? {} : { productPin: gitShaFixture(`pin-${agent}`) }),
+    path: `.signals/issue-${start.issue}/implementation-ready-${agent}.json`,
+    acceptedAt: now
+  }));
+  const acceptedResponses = ballotOrder.map((agent) =>
+    acceptedResponseFixture({
+      stepId: "R5.compare-ballot",
+      agent,
+      choice: input.choices[agent],
+      acceptedAt: now
+    })
+  );
+  const batch = publishedBallotBatchFixture({
+    kind: "comparison-ballot-batch",
+    activeRoster: roster,
+    createdAt: now,
+    commitSha: input.commitSha ?? "8".repeat(40)
+  });
+  return cursorsStateSchema.parse({
+    ...current,
+    activeRoster: roster,
+    accepted,
+    acceptedResponses,
+    ballotBatches: [batch],
+    evidence: { branch: `issue-${start.issue}/coordinator-evidence`, tip: batch.commitSha }
+  });
 };
 
 /** An idle prompt every vendor check accepts, including an empty Codex composer. */
@@ -1835,67 +1998,157 @@ describe("effectful run loop", () => {
     expect(githubRepositoryFromOrigin("/tmp/origin.git")).toBeNull();
   });
 
-  it("uses active roster order as a deterministic ballot tie-break", () => {
-    const { paths } = fixture();
-    const current = readCursorsState(paths);
+  const githubOrigin = "https://github.com/example/project.git";
+  const selfVotes = (roster: readonly string[]): Record<string, string> =>
+    Object.fromEntries(roster.map((agent) => [agent, agent]));
+  const reversed = (roster: readonly string[]): string[] => [...roster].reverse();
+
+  it.each([
+    { issue: 1, roster: ["claude", "codex"], plan: "codex", implementation: "claude" },
+    { issue: 1, roster: ["claude", "codex", "cursor"], plan: "codex", implementation: "claude" },
+    { issue: 4, roster: ["claude", "codex"], plan: "codex", implementation: "claude" },
+    { issue: 4, roster: ["claude", "codex", "cursor"], plan: "cursor", implementation: "cursor" },
+    { issue: 7, roster: ["claude", "codex"], plan: "claude", implementation: "codex" },
+    { issue: 7, roster: ["claude", "codex", "cursor"], plan: "claude", implementation: "codex" }
+  ])("draws GitHub issue $issue tied leaders independently of order ($roster)", ({ issue, roster, plan, implementation }) => {
+    const { paths } = selectionFixture({ issue, origin: githubOrigin, roster });
     const now = "2026-08-11T17:00:00.000Z";
-    const ballots = cursorsStateSchema.parse({
-      ...current,
-      acceptedResponses: [
-        acceptedResponseFixture({
-          stepId: "R3.plan-ballot",
-          agent: "claude",
-          choice: "claude",
-          acceptedAt: now
-        }),
-        acceptedResponseFixture({
-          stepId: "R3.plan-ballot",
-          agent: "codex",
-          choice: "codex",
-          acceptedAt: now
-        })
-      ]
+    const permutations = [
+      {},
+      { rosterOrder: reversed(roster) },
+      { submissionOrder: reversed(roster) },
+      { ballotOrder: reversed(roster) }
+    ];
+    for (const permutation of permutations) {
+      const planState = seedPlanElection(paths, { roster, choices: selfVotes(roster), ...permutation });
+      const planDecision = computePlanSelectionDerived(planState, now);
+      expect(planDecision?.tiedAgents).toEqual([...roster].sort());
+      expect(planDecision?.selectedAgents).toEqual([plan]);
+      expect(deterministicWinner(planState, "R3.plan-ballot", roster)).toBe(plan);
+      const implementationState = seedImplementationElection(paths, { roster, choices: selfVotes(roster), ...permutation });
+      const implementationDecision = computeImplementationSelectionDerived(implementationState, now);
+      expect(implementationDecision?.tiedAgents).toEqual([...roster].sort());
+      expect(implementationDecision?.winner).toBe(implementation);
+      expect(implementationDecision?.reviser).toBe(implementation);
+      expect(implementationDecision?.implementationPin).toBe(gitShaFixture(`pin-${implementation}`));
+    }
+  });
+
+  it.each(["plan", "implementation"] as const)("selects only a 2-2-1 leader at the %s stage", (stage) => {
+    const roster = ["claude", "codex", "cursor", "antigravity", "opencode"];
+    const { paths } = selectionFixture({ issue: 4, origin: githubOrigin, roster });
+    const now = "2026-08-11T17:00:00.000Z";
+    const choices = { claude: "claude", codex: "codex", cursor: "cursor", antigravity: "claude", opencode: "codex" };
+    if (stage === "plan") {
+      const decision = computePlanSelectionDerived(seedPlanElection(paths, { roster, choices }), now);
+      expect(decision?.tiedAgents).toEqual(["claude", "codex"]);
+      expect(decision?.selectedAgents).toEqual(["codex"]);
+    } else {
+      const decision = computeImplementationSelectionDerived(seedImplementationElection(paths, { roster, choices }), now);
+      expect(decision?.tiedAgents).toEqual(["claude", "codex"]);
+      expect(decision?.winner).toBe("claude");
+    }
+  });
+
+  it.each(["plan", "implementation"] as const)("keeps a unique 2-1-1 leader at the %s stage", (stage) => {
+    const roster = ["claude", "codex", "cursor", "antigravity"];
+    const { paths } = selectionFixture({ issue: 4, origin: githubOrigin, roster });
+    const now = "2026-08-11T17:00:00.000Z";
+    const choices = { claude: "claude", codex: "codex", cursor: "cursor", antigravity: "cursor" };
+    if (stage === "plan") {
+      const decision = computePlanSelectionDerived(seedPlanElection(paths, { roster, choices }), now);
+      expect(decision?.tiedAgents).toEqual([]);
+      expect(decision?.selectedAgents).toEqual(["cursor"]);
+    } else {
+      const decision = computeImplementationSelectionDerived(seedImplementationElection(paths, { roster, choices }), now);
+      expect(decision?.tiedAgents).toEqual([]);
+      expect(decision?.winner).toBe("cursor");
+    }
+  });
+
+  it("ignores ineligible choices and refuses incomplete or unpublished selection evidence", () => {
+    const roster = ["claude", "codex"];
+    const { paths } = selectionFixture({ origin: githubOrigin, roster });
+    const now = "2026-08-11T17:00:00.000Z";
+    const ignored = seedPlanElection(paths, { roster, choices: { claude: "cursor", codex: "codex" } });
+    expect(computePlanSelectionDerived(ignored, now)?.selectedAgents).toEqual(["codex"]);
+    expect(computePlanSelectionDerived(ignored, now)?.tiedAgents).toEqual([]);
+    expect(computePlanSelectionDerived(seedPlanElection(paths, { roster, choices: { claude: "nobody", codex: "nobody" } }), now)).toBeNull();
+    expect(computePlanSelectionDerived(seedPlanElection(paths, { roster, choices: selfVotes(roster), omitBallot: "codex" }), now)).toBeNull();
+    expect(computePlanSelectionDerived(seedPlanElection(paths, { roster, choices: selfVotes(roster), unpublished: true }), now)).toBeNull();
+    expect(computePlanSelectionDerived(seedPlanElection(paths, { roster, choices: selfVotes(roster), staleDigest: true }), now)).toBeNull();
+    expect(computeImplementationSelectionDerived(
+      seedImplementationElection(paths, { roster, choices: selfVotes(roster), missingPin: "claude" }),
+      now
+    )).toBeNull();
+  });
+
+  it("binds the winning implementation pin and reviser into the journal, inputs, and machine", () => {
+    const roster = ["claude", "codex"];
+    const { paths } = selectionFixture({ origin: githubOrigin, roster });
+    const start = readStartState(paths);
+    const now = "2026-08-11T17:00:00.000Z";
+    const state = seedImplementationElection(paths, { roster, choices: selfVotes(roster) });
+    const decision = computeImplementationSelectionDerived(state, now);
+    expect(decision?.winner).toBe("claude");
+    expect(decision?.reviser).toBe("claude");
+    expect(decision?.implementationPin).toBe(gitShaFixture("pin-claude"));
+    expect(derivedDecisionJournalDetails(decision!)).toMatchObject({
+      winner: "claude",
+      reviser: "claude",
+      implementationPin: gitShaFixture("pin-claude"),
+      tiedAgents: ["claude", "codex"]
     });
-    expect(deterministicWinner(ballots, "R3.plan-ballot", ["claude", "codex"])).toBe("claude");
-    const reduced = dropAgent(ballots, "claude");
-    expect(deterministicWinner(reduced, "R3.plan-ballot", ["codex"])).toBe("codex");
+    state.derived.implementationSelection = decision;
+    state.issueCursor = { stepId: "R6.revise", gateId: "gate-6-consensus", round: 1 };
+    expect(deriveBoundInputs(start, state, "R6.revise", 1)[0]).toMatchObject({
+      kind: "implementation",
+      agent: "claude",
+      commitSha: gitShaFixture("pin-claude")
+    });
+    expect(decide({ start, cursors: { ...state, issueCursor: { stepId: "R6.revise", gateId: "gate-6-consensus", round: 1 } } }))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ type: "prepare-action", agent: "claude", stepId: "R6.revise" })]));
+  });
+
+  it("redraws only colliding minima and still records every original tied ID", () => {
+    const roster = ["claude", "codex", "cursor"];
+    const { paths } = selectionFixture({ origin: githubOrigin, roster });
+    const now = "2026-08-11T17:00:00.000Z";
+    const state = seedPlanElection(paths, { roster, choices: selfVotes(roster) });
+    const realSha256 = hashModule.sha256;
+    const scoring: string[] = [];
+    const spy = vi.spyOn(hashModule, "sha256").mockImplementation((input) => {
+      if (typeof input === "string" && input.includes(lengthPrefixedFixture("R3.plan-ballot"))) {
+        scoring.push(input);
+        const roundOne = input.endsWith(lengthPrefixedFixture("1"));
+        if (!roundOne && (input.endsWith(lengthPrefixedFixture("claude")) || input.endsWith(lengthPrefixedFixture("cursor")))) {
+          return "0".repeat(64);
+        }
+        if (!roundOne && input.endsWith(lengthPrefixedFixture("codex"))) return "f".repeat(64);
+        if (roundOne && input.endsWith(`${lengthPrefixedFixture("cursor")}${lengthPrefixedFixture("1")}`)) return "0".repeat(64);
+        if (roundOne && input.endsWith(`${lengthPrefixedFixture("claude")}${lengthPrefixedFixture("1")}`)) return "1".repeat(64);
+      }
+      return realSha256(input);
+    });
+    try {
+      const decision = computePlanSelectionDerived(state, now);
+      expect(decision?.selectedAgents).toEqual(["cursor"]);
+      expect(decision?.tiedAgents).toEqual(["claude", "codex", "cursor"]);
+      expect(scoring.filter((input) => !input.endsWith(lengthPrefixedFixture("1")))).toHaveLength(3);
+      expect(scoring.filter((input) => input.endsWith(lengthPrefixedFixture("1"))).map((input) =>
+        input.includes(lengthPrefixedFixture("claude")) ? "claude" : "cursor"
+      ).sort()).toEqual(["claude", "cursor"]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("hashes the decision policy, roster, and exact accepted plan citations", () => {
     const { paths } = fixture();
-    const current = readCursorsState(paths);
+    const start = readStartState(paths);
+    const roster = ["claude", "codex"];
     const now = "2026-08-11T17:00:00.000Z";
-    const accepted = current.activeRoster.map((agent, index) => ({
-      stepId: "R2.plan" as const,
-      agent,
-      round: null,
-      submissionSha: String(index + 1).repeat(40),
-      path: `.plans/issue-1/plan-${agent}.md`,
-      acceptedAt: now
-    }));
-    const acceptedResponses = current.activeRoster.map((agent) =>
-      acceptedResponseFixture({
-        stepId: "R3.plan-ballot",
-        agent,
-        choice: agent,
-        acceptedAt: now,
-        responseSha256: responseDigestFixture(agent)
-      })
-    );
-    const state = cursorsStateSchema.parse({
-      ...current,
-      accepted,
-      acceptedResponses,
-      ballotBatches: [
-        publishedBallotBatchFixture({
-          kind: "plan-ballot-batch",
-          activeRoster: current.activeRoster,
-          createdAt: now,
-          commitSha: "9".repeat(40)
-        })
-      ],
-      evidence: { branch: "issue-1/coordinator-evidence", tip: "9".repeat(40) }
-    });
+    const state = seedPlanElection(paths, { roster, choices: selfVotes(roster) });
     const decision = computePlanSelectionDerived(state, now);
     expect(decision?.inputs.map((input) => input.kind)).toEqual([
       "plan",
@@ -1904,12 +2157,30 @@ describe("effectful run loop", () => {
       "plan-ballot"
     ]);
     expect(decision?.selectedAgents).toEqual(["claude"]);
-    expect(
-      computeDerivedInputSetHash("plan-selection", [...state.activeRoster].reverse(), decision?.inputs ?? [])
-    ).not.toBe(decision?.inputSetHash);
-    expect(
-      computeDerivedInputSetHash("implementation-selection", state.activeRoster, decision?.inputs ?? [])
-    ).not.toBe(decision?.inputSetHash);
+    expect(decision?.tiedAgents).toEqual(["claude", "codex"]);
+    const raw = computeDerivedInputSetHash("plan-selection", state.activeRoster, decision?.inputs ?? []);
+    expect(computeDerivedInputSetHash("plan-selection", [...state.activeRoster].reverse(), decision?.inputs ?? [])).not.toBe(raw);
+    expect(computeDerivedInputSetHash("implementation-selection", state.activeRoster, decision?.inputs ?? [])).not.toBe(raw);
+    expect(decision?.inputSetHash).toBe(v2InputSetHashFixture(start.origin, start.issue, raw));
+    expect(decision?.inputSetHash).not.toBe(raw);
+
+    const baselineId = decision!.decisionId;
+    const variants = [
+      seedPlanElection(paths, { roster, choices: selfVotes(roster), rosterOrder: reversed(roster) }),
+      seedPlanElection(paths, { roster, choices: selfVotes(roster), pins: { claude: gitShaFixture("plan-claude-b"), codex: gitShaFixture("plan-codex") } }),
+      seedPlanElection(paths, {
+        roster,
+        choices: selfVotes(roster),
+        responses: { claude: { actionId: actionIdFor("claude", 1), rationale: "changed prose", responseSha256: responseDigestFixture("claude-b") } }
+      }),
+      seedPlanElection(paths, { roster, choices: selfVotes(roster), commitSha: "7".repeat(40) })
+    ];
+    for (const variant of variants) {
+      const next = computePlanSelectionDerived(variant, now);
+      expect(next?.tiedAgents).toEqual(["claude", "codex"]);
+      expect(next?.selectedAgents).toEqual(["claude"]);
+      expect(next?.decisionId).not.toBe(baselineId);
+    }
   });
 
   it("deduplicates a derived journal append left durable before cursor replacement", async () => {
@@ -1954,6 +2225,105 @@ describe("effectful run loop", () => {
     expect(after.issueCursor).toMatchObject({ stepId: "R3.plan-revise", round: 1 });
     expect(after.derived.planSelection?.decidedAt).toBe(now);
     expect(readJournal(paths).filter((event) => event.type === "decision-derived")).toHaveLength(1);
+  });
+
+  it("replays a journaled v2 plan draw after a crash and keeps a legacy v1 run unchanged", async () => {
+    const roster = ["claude", "codex"];
+    const now = "2026-08-11T17:00:00.000Z";
+    const later = "2026-08-11T18:00:00.000Z";
+    const github = selectionFixture({ origin: githubOrigin, roster });
+    const githubState = seedPlanElection(github.paths, { roster, choices: selfVotes(roster) });
+    writeCursorsState(github.paths, cursorsStateSchema.parse({
+      ...githubState,
+      issueCursor: { stepId: "R3.plan-ballot", gateId: "gate-3-selection", round: null }
+    }));
+    const githubRecord = computePlanSelectionDerived(readCursorsState(github.paths), now);
+    expect(githubRecord?.selectedAgents).toEqual(["codex"]);
+    expect(githubRecord?.algorithm).toBe("plurality-draw-v2");
+    appendJournal(github.paths, { type: "decision-derived", details: derivedDecisionJournalDetails(githubRecord!) }, now);
+    const replayed = await new CoordinatorRunLoop(github.paths, { tmux: null, now: () => later }).runTick();
+    expect(replayed.derived.planSelection).toMatchObject({
+      decidedAt: now,
+      decisionId: githubRecord!.decisionId,
+      algorithm: "plurality-draw-v2",
+      tiedAgents: ["claude", "codex"],
+      selectedAgents: ["codex"]
+    });
+    expect(readJournal(github.paths).filter((event) => event.type === "decision-derived")).toHaveLength(1);
+
+    const legacy = selectionFixture({ origin: githubOrigin, roster });
+    const legacyState = seedPlanElection(legacy.paths, { roster, choices: selfVotes(roster) });
+    const stripped = { ...legacyState, issueCursor: { stepId: "R3.plan-ballot" as const, gateId: "gate-3-selection", round: null } };
+    delete stripped.selectionPolicy;
+    writeCursorsState(legacy.paths, cursorsStateSchema.parse(stripped));
+    const legacyRecord = computePlanSelectionDerived(readCursorsState(legacy.paths), now);
+    const raw = computeDerivedInputSetHash("plan-selection", roster, legacyRecord?.inputs ?? []);
+    expect(legacyRecord).toMatchObject({
+      algorithm: "plurality-active-roster-v1",
+      selectedAgents: ["claude"],
+      inputSetHash: raw
+    });
+    expect(legacyRecord?.tiedAgents).toBeUndefined();
+    appendJournal(legacy.paths, { type: "decision-derived", details: derivedDecisionJournalDetails(legacyRecord!) }, now);
+    const legacyAfter = await new CoordinatorRunLoop(legacy.paths, { tmux: null, now: () => later }).runTick();
+    expect(legacyAfter.selectionPolicy).toBeUndefined();
+    expect(legacyAfter.derived.planSelection).toMatchObject({
+      decidedAt: now,
+      algorithm: "plurality-active-roster-v1",
+      selectedAgents: ["claude"],
+      inputSetHash: raw
+    });
+    expect(legacyAfter.derived.planSelection?.tiedAgents).toBeUndefined();
+    expect(readJournal(legacy.paths).filter((event) => event.type === "decision-derived")[0]?.details).not.toHaveProperty("tiedAgents");
+
+    const implementation = seedImplementationElection(legacy.paths, { roster, choices: selfVotes(roster) });
+    const withoutPolicy = { ...implementation };
+    delete withoutPolicy.selectionPolicy;
+    const implementationRecord = computeImplementationSelectionDerived(cursorsStateSchema.parse(withoutPolicy), now);
+    expect(implementationRecord).toMatchObject({
+      algorithm: "plurality-active-roster-v1",
+      winner: "claude",
+      inputSetHash: computeDerivedInputSetHash("implementation-selection", roster, implementationRecord?.inputs ?? [])
+    });
+    expect(implementationRecord?.tiedAgents).toBeUndefined();
+  });
+
+  it.each(["codex", "cursor"] as const)("reopens a three-way plan tie after dropping %s", async (dropped) => {
+    const roster = ["cursor", "claude", "codex"];
+    const { paths } = selectionFixture({ origin: githubOrigin, roster });
+    const now = "2026-08-11T17:00:00.000Z";
+    const later = "2026-08-11T18:00:00.000Z";
+    const elected = seedPlanElection(paths, { roster, choices: selfVotes(roster) });
+    const first = computePlanSelectionDerived(elected, now);
+    expect(first?.selectedAgents).toEqual(["codex"]);
+    writeCursorsState(paths, cursorsStateSchema.parse({
+      ...elected,
+      issueCursor: { stepId: "R3.plan-revise", gateId: "gate-3-selection", round: 1 },
+      derived: { ...elected.derived, planSelection: first }
+    }));
+    appendJournal(paths, { type: "decision-derived", details: derivedDecisionJournalDetails(first!) }, now);
+    const afterDrop = dropOwnerAgent(paths, dropped, later);
+    expect(afterDrop.issueCursor.stepId).toBe("R3.plan-ballot");
+    expect(afterDrop.derived.planSelection).toBeNull();
+    expect(afterDrop.selectionPolicy).toEqual(elected.selectionPolicy);
+    expect(computePlanSelectionDerived(afterDrop, later)).toBeNull();
+    const survivors = afterDrop.activeRoster;
+    const reduced = seedPlanElection(paths, { roster: survivors, choices: selfVotes(survivors) });
+    writeCursorsState(paths, cursorsStateSchema.parse({
+      ...afterDrop,
+      accepted: reduced.accepted,
+      acceptedResponses: reduced.acceptedResponses,
+      ballotBatches: [...afterDrop.ballotBatches, ...reduced.ballotBatches]
+    }));
+    const reopened = await new CoordinatorRunLoop(paths, { tmux: null, now: () => later }).runTick();
+    expect(reopened.derived.planSelection?.tiedAgents).toEqual([...survivors].sort());
+    expect(reopened.derived.planSelection?.selectedAgents).toEqual([dropped === "codex" ? "claude" : "codex"]);
+    expect(reopened.derived.planSelection?.supersedes).toBe(first!.decisionId);
+    expect(reopened.selectionPolicy).toEqual(afterDrop.selectionPolicy);
+    const events = readJournal(paths).filter((event) => event.type === "decision-derived");
+    expect(events).toHaveLength(2);
+    expect(events[0]?.details.decisionId).toBe(first!.decisionId);
+    expect(afterDrop.ballotBatches.some((batch) => batch.commitSha === elected.ballotBatches[0]?.commitSha)).toBe(true);
   });
 
   it.each(["rejected", "published", "advanced"])("binds only a published approved revision after dropping to its author (%s)", async (stage) => {

@@ -31,6 +31,8 @@ import {
   repositoryPathSchema
 } from "./protocol.js";
 import { githubLoginSchema, githubProfileSchema } from "./githubAuth.js";
+import { githubRepositoryFromOrigin } from "./githubIssue.js";
+import { sha256 } from "./hash.js";
 import { assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
 import { resourceEvidenceSchema } from "./resourceEvidence.js";
 import {
@@ -622,34 +624,96 @@ const consensusDecisionIdSchema = z
   .string()
   .regex(/^consensus:[a-f0-9]{64}:r[1-9][0-9]*$/, "expected a round-bound consensus decision identity");
 
+const selectionAlgorithmSchema = z.enum(["plurality-active-roster-v1", "plurality-draw-v2"]);
+
+const citedSelectionAgents = (
+  inputs: readonly { kind: string; agent: string }[],
+  kind: "plan" | "implementation"
+): Set<string> => new Set(inputs.filter((input) => input.kind === kind).map((input) => input.agent));
+
+const validTiedAgents = (
+  tiedAgents: readonly string[] | undefined,
+  winner: string,
+  activeRoster: readonly string[],
+  cited: ReadonlySet<string>
+): boolean => {
+  if (tiedAgents === undefined) return false;
+  if (tiedAgents.length === 0) return true;
+  if (tiedAgents.length < 2 || !tiedAgents.includes(winner)) return false;
+  return tiedAgents.every((agent, index) =>
+    activeRoster.includes(agent) &&
+    cited.has(agent) &&
+    (index === 0 || tiedAgents[index - 1]! < agent)
+  );
+};
+
+const validPlanSelectionRecord = (record: {
+  algorithm: "plurality-active-roster-v1" | "plurality-draw-v2";
+  tiedAgents?: string[];
+  selectedAgents: string[];
+  activeRoster: string[];
+  inputs: readonly { kind: string; agent: string }[];
+}): boolean => {
+  if (record.algorithm === "plurality-active-roster-v1") return record.tiedAgents === undefined;
+  const winner = record.selectedAgents[0];
+  if (record.selectedAgents.length !== 1 || winner === undefined) return false;
+  const cited = citedSelectionAgents(record.inputs, "plan");
+  return cited.has(winner) && validTiedAgents(record.tiedAgents, winner, record.activeRoster, cited);
+};
+
+const validImplementationSelectionRecord = (record: {
+  algorithm: "plurality-active-roster-v1" | "plurality-draw-v2";
+  tiedAgents?: string[];
+  winner: string;
+  reviser: string;
+  implementationPin: string;
+  activeRoster: string[];
+  inputs: readonly { kind: string; agent: string; productPin?: string }[];
+}): boolean => {
+  if (record.algorithm === "plurality-active-roster-v1") return record.tiedAgents === undefined;
+  if (record.reviser !== record.winner) return false;
+  const citedPin = record.inputs.find((input) => input.kind === "implementation" && input.agent === record.winner);
+  if (citedPin?.productPin !== record.implementationPin) return false;
+  const cited = citedSelectionAgents(record.inputs, "implementation");
+  return validTiedAgents(record.tiedAgents, record.winner, record.activeRoster, cited);
+};
+
 export const planSelectionDerivedSchema = derivedDecisionBaseSchema
   .extend({
     kind: z.literal("plan-selection"),
-    algorithm: z.literal("plurality-active-roster-v1"),
+    algorithm: selectionAlgorithmSchema,
     decisionId: planSelectionDecisionIdSchema,
     supersedes: planSelectionDecisionIdSchema.nullable(),
-    selectedAgents: z.array(agentIdSchema).min(1)
+    selectedAgents: z.array(agentIdSchema).min(1),
+    tiedAgents: z.array(agentIdSchema).optional()
   })
   .strict()
   .refine((record) => record.decisionId === `plan-selection:${record.inputSetHash}`, {
     path: ["decisionId"],
     message: "decision identity must match the plan-selection input hash"
+  })
+  .refine(validPlanSelectionRecord, {
+    message: "plan selection must keep a strict v1 shape or a complete v2 tied set"
   });
 
 export const implementationSelectionDerivedSchema = derivedDecisionBaseSchema
   .extend({
     kind: z.literal("implementation-selection"),
-    algorithm: z.literal("plurality-active-roster-v1"),
+    algorithm: selectionAlgorithmSchema,
     decisionId: implementationSelectionDecisionIdSchema,
     supersedes: implementationSelectionDecisionIdSchema.nullable(),
     winner: agentIdSchema,
     implementationPin: gitShaSchema,
-    reviser: agentIdSchema
+    reviser: agentIdSchema,
+    tiedAgents: z.array(agentIdSchema).optional()
   })
   .strict()
   .refine((record) => record.decisionId === `implementation-selection:${record.inputSetHash}`, {
     path: ["decisionId"],
     message: "decision identity must match the implementation-selection input hash"
+  })
+  .refine(validImplementationSelectionRecord, {
+    message: "implementation selection must keep a strict v1 shape or a complete v2 tied set"
   });
 
 export const consensusDerivedSchema = derivedDecisionBaseSchema
@@ -869,6 +933,14 @@ export const cursorsStateSchema = z
       .strict(),
     activeRoster: z.array(agentIdSchema).min(1),
     droppedAgents: z.array(agentIdSchema),
+    selectionPolicy: z
+      .object({
+        algorithm: z.literal("plurality-draw-v2"),
+        issue: issueSchema,
+        repositoryHash: digestSchema
+      })
+      .strict()
+      .optional(),
     derived: derivedStateSchema,
     ownerGuidance: ownerGuidanceSchema.default(emptyOwnerGuidance),
     amendmentSequence: z.number().int().nonnegative().default(0),
@@ -1172,6 +1244,11 @@ export const readStartStateHeader = (paths: IssueRuntimePaths): StartStateHeader
   parseUncheckedFile(paths.start, startStateHeaderSchema);
 export const readCursorsState = (paths: IssueRuntimePaths): CursorsState => parseFile(paths.cursors, cursorsStateSchema);
 
+const selectionRepositoryHash = (origin: string): string => {
+  const repository = githubRepositoryFromOrigin(origin);
+  return sha256(repository === null ? `origin:${origin}` : `github:${repository.toLowerCase()}`);
+};
+
 export const initialCursors = (start: StartState, now = new Date().toISOString()): CursorsState => {
   const agents: Record<string, AgentCursor> = {};
   for (const agent of start.originalRoster) {
@@ -1195,6 +1272,11 @@ export const initialCursors = (start: StartState, now = new Date().toISOString()
     issueCursor: { stepId: "R1.join", gateId: "gate-1-join", round: null },
     activeRoster: start.originalRoster,
     droppedAgents: [],
+    selectionPolicy: {
+      algorithm: "plurality-draw-v2",
+      issue: start.issue,
+      repositoryHash: selectionRepositoryHash(start.origin)
+    },
     derived: { planSelection: null, implementationSelection: null, consensus: null },
     ownerQuestion: null,
     lastOwnerAnswer: null,
