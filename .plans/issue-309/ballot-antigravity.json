@@ -1,0 +1,54 @@
+{
+  "actionId": "66fc940a-280c-4c4a-88a2-b0152c4011d8",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "82919f6086942b4cf69ec2b19d3ef54517c90e9a74dd4fd0ed02e00efab753a9",
+  "issue": 309,
+  "issueSessionId": "issue-309:e273fddea38d630ac4fadc803689f0b480bf38b5",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "11bb818bb8a1805a729e19293567ed57364aec9f",
+      "path": ".plans/issue-309/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "69afaec4acf6693517f5b0541c0b1ffafce8b930",
+      "path": ".plans/issue-309/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1c3a0f493a6f514d734af26fbcea2297037774a7",
+      "path": ".plans/issue-309/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex is the strongest base: it binds the approved plan and amendments needed to score Requirements coverage, validates Earned/Unknown/Max with exact quarter-point math and criterion-keyed concrete evidence without adding a new file, and tests ballot privacy before quorum plus a higher-scoring blocked candidate end to end; the listed changes fix its grant-boundary, stripSections, local-mode check, pipe-delimiter, header-readability, and auxiliary-citation issues.",
+  "requiredChanges": [
+    "Remove the paths.issueSnapshot reference from R5.compare buildOrder: <issue-root>/github-issue.json is outside launcher --add-dir and Grok sandbox grants and is absent in existing buildOrder fixtures.",
+    "Do not rely on stripSections depth-1 truncation to extract the comparison table and notes; parse non-fenced content reliably under any accepted Comparison or Findings heading (including depth-1 # Comparison with subheadings and sibling ## Evidence).",
+    "Do not reject check <name> exit <code> citations when order.candidateResults is absent (local verification mode) or when a reviewer cites a focused investigative check not in candidateResults; cross-check only against matching recorded entries and test the absent-candidateResults case.",
+    "Eliminate the pipe-delimiter collision in evidence notes (e.g. labeled lines or defined escaping) so shell pipelines and logical-OR code expressions cannot spoof a repair or break parsing, and test a piped reproduction with and without a repair.",
+    "Replace opaque column/note codes (F35, C20, R15, T15, M10, S5 and single letters) with readable short criterion names (e.g. Correctness 35, Coverage 20, Regression 15, Test quality 15, Simplicity 10, Scope 5) so published comparisons are self-explanatory side by side.",
+    "Split the missing-citation error in src/evidence.ts by input.kind so omitted selected-plan or check-proposal commits are not mislabeled as implementation pins, test omitting an auxiliary document with all candidate rows intact, and verify all new rubric rejection diagnostics pass findAgentLanguageViolations."
+  ],
+  "responseSha256": "22df5ba37c6c1f2c8324ee78c46d8e5f65ac4edfeaa97b4b8b63b7ccd2b559e2",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a8bc543fd5d3b09b8c67fbc1bea3f54e57e33192",
+      "path": ".plans/issue-309/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f82379c5db31162b50335afbcadbd15c6168af2c",
+      "path": ".plans/issue-309/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "25b44412134fa3b4489ba8ac5542c7da36b2aebc",
+      "path": ".plans/issue-309/review.md"
+    }
+  ]
+}

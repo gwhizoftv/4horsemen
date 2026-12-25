@@ -1,0 +1,56 @@
+{
+  "actionId": "b27c11b9-3a56-4e70-bf82-d14cb0f06af1",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "82919f6086942b4cf69ec2b19d3ef54517c90e9a74dd4fd0ed02e00efab753a9",
+  "issue": 309,
+  "issueSessionId": "issue-309:e273fddea38d630ac4fadc803689f0b480bf38b5",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "11bb818bb8a1805a729e19293567ed57364aec9f",
+      "path": ".plans/issue-309/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "69afaec4acf6693517f5b0541c0b1ffafce8b930",
+      "path": ".plans/issue-309/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1c3a0f493a6f514d734af26fbcea2297037774a7",
+      "path": ".plans/issue-309/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan is the strongest base because it alone supplies the approved plan needed to judge requirements coverage, ties evidence to each criterion, validates the possible maximum, creates no files, and tests a higher-scoring blocked candidate and pre-publication ballot privacy end to end; its defects are bounded and listed as required changes.",
+  "requiredChanges": [
+    "Keep the approved plan and approved amendment documents bound to the comparison through the existing exporter, but do not point readers at paths.issueSnapshot. That file sits in the issue root, which scripts/lib/launcher.sh deliberately never grants to harnesses. Refer to the issue by number instead. Leave ballot inputs unchanged.",
+    "Make evidence notes safe for literal pipes. A cited shell pipeline or a || b must not create extra fields or be read as a repair. Use a colon-delimited form with free text at the end and a separately labeled repair, or define escaping in both scaffold and parser. Test the same pipeline citation on a critical note with and without its repair.",
+    "Accept truthful check citations when no coordinator result is recorded. Compare a check citation with candidateResults only when that agent, pin and check name has a recorded result; otherwise validate its form only. Test absent results, a matching result and a contradicting result.",
+    "Extract the table and notes reliably under every accepted heading. stripSections ends a depth-1 section at the next heading, so notes under a subheading of '# Comparison' would be lost and a valid report rejected. Handle that case without changing stripSections behavior for plans, and test '# Comparison' followed by a notes subheading.",
+    "Distinguish missing-citation errors by input kind. Keep the existing message for implementation pins; for a plan, amendment or check proposal, name the document kind and SHA so a reviewer does not add it as a candidate row. Test omission of an auxiliary citation with all candidate rows intact.",
+    "Use readable short words in table headers and note keys, such as Correctness 35 and Simplicity 10, instead of F35, M10 and single letters, so the published report can be read without a separate legend. Share one canonical header between scaffold and validator and accept no aliases.",
+    "State in the docs that totals move in steps of 1.25, so the issue's 68-point example is illustrative and cannot occur. Use an attainable partial example such as 72.5 earned, 15 unknown, maximum 87.5.",
+    "Check the new rejection messages with the existing findAgentLanguageViolations helper so corrections shown to agents contain no internal vocabulary."
+  ],
+  "responseSha256": "36c85651096c1fca778c1c41c06edb24b1e41855d6a2bbb5681e4957f2a7bfa5",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a8bc543fd5d3b09b8c67fbc1bea3f54e57e33192",
+      "path": ".plans/issue-309/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f82379c5db31162b50335afbcadbd15c6168af2c",
+      "path": ".plans/issue-309/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "25b44412134fa3b4489ba8ac5542c7da36b2aebc",
+      "path": ".plans/issue-309/review.md"
+    }
+  ]
+}

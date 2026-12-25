@@ -1,0 +1,54 @@
+{
+  "actionId": "5da8bdc0-dd50-44dc-a081-0975491cf111",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "82919f6086942b4cf69ec2b19d3ef54517c90e9a74dd4fd0ed02e00efab753a9",
+  "issue": 309,
+  "issueSessionId": "issue-309:e273fddea38d630ac4fadc803689f0b480bf38b5",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "11bb818bb8a1805a729e19293567ed57364aec9f",
+      "path": ".plans/issue-309/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "69afaec4acf6693517f5b0541c0b1ffafce8b930",
+      "path": ".plans/issue-309/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1c3a0f493a6f514d734af26fbcea2297037774a7",
+      "path": ".plans/issue-309/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The plan gives a returning reviewer the approved requirements, links deductions and blockers to individual criteria, and tests a lower-scoring choice through private voting and revision feedback using existing modules and fixtures.",
+  "requiredChanges": [
+    "Define unambiguous boundaries for evidence, impact and repair so shell pipelines and code containing pipes survive intact. Include the literal-pipe rule in the scaffold and test the same critical reproduction with and without a repair.",
+    "Reserve the recorded-check form for exact matches in candidateResults. Show how to cite a local result or focused investigation as a reproduction even when results are absent or the focused run differs. Test acceptance without recorded results and rejection of a contradictory recorded citation.",
+    "Preserve the implementation pin omission diagnostic for implementation inputs only. Identify missing plan and check-proposal citations by kind and SHA and test a complete candidate table missing just an auxiliary citation.",
+    "Keep the approved plan and amendments available as comparison context only. Treat the issue snapshot as an optional read-only reference, with no change to sandbox grants or dependency on its presence. Explain how to use the issue when the snapshot is unavailable and mark unresolved coverage unknown.",
+    "Keep the heading check and ensure the comparison reader retains evidence under subheadings, including a depth-one Comparison with nested Evidence, while ignoring fenced examples. Test this without changing plan section or file-map extraction.",
+    "Make the published table and evidence keys understandable on their own with descriptive column names or a compact inline legend mapping all six codes to criteria and weights."
+  ],
+  "responseSha256": "028dc21a1c0f100fd62884bcd50c93fcc394955f1cff5d27c68281eeecfac879",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a8bc543fd5d3b09b8c67fbc1bea3f54e57e33192",
+      "path": ".plans/issue-309/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f82379c5db31162b50335afbcadbd15c6168af2c",
+      "path": ".plans/issue-309/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "25b44412134fa3b4489ba8ac5542c7da36b2aebc",
+      "path": ".plans/issue-309/review.md"
+    }
+  ]
+}
