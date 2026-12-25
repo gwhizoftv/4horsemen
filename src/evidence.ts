@@ -214,7 +214,10 @@ export const COMPARISON_HEADER = comparisonRow(COMPARISON_COLUMNS);
 export const COMPARISON_SEPARATOR = comparisonRow(COMPARISON_COLUMNS.map(() => "---"));
 
 const RATING = /^(?:[0-4]|unknown)$/;
-const NOTE_KINDS: readonly string[] = ["observed", "risk", "unknown", "critical"];
+/** Each kind takes exactly these labeled lines. */
+const NOTE_LABELS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["observed", ["Finding"]], ["risk", ["Finding"]], ["unknown", ["Resolve"]], ["critical", ["Finding", "Repair"]]
+]);
 
 type ComparisonNote = {
   agent: string;
@@ -251,7 +254,7 @@ const comparisonNotes = (lines: readonly string[], agents: ReadonlySet<string>):
       const criterion = matched[2]!.trim();
       const kind = matched[3]!.trim();
       // Ordinary bullets may contain slashes; one recognized key makes it a note.
-      if (agents.has(agent) || NOTE_KINDS.includes(kind) || COMPARISON_CRITERIA.some(({ name }) => name === criterion)) {
+      if (agents.has(agent) || NOTE_LABELS.has(kind) || COMPARISON_CRITERIA.some(({ name }) => name === criterion)) {
         current = { agent, criterion, kind, source: matched[4]!.trim(), fields: new Map(), repeated: false };
         label = null;
         notes.push(current);
@@ -274,6 +277,16 @@ const comparisonNotes = (lines: readonly string[], agents: ReadonlySet<string>):
   return notes;
 };
 
+/** Starts with `path:line` or `path:line-line`; extensionless names must look like Makefile or LICENSE. */
+const isFileSource = (source: string): boolean => {
+  const matched = /^(?:`([^`]+):([1-9]\d*)(?:-([1-9]\d*))?`|([^\s:`]+):([1-9]\d*)(?:-([1-9]\d*))?)(?=$|[\s,;.)])/.exec(source);
+  if (matched === null) return false;
+  const path = matched[1] ?? matched[4]!;
+  const start = Number(matched[2] ?? matched[5]);
+  const end = Number(matched[3] ?? matched[6] ?? start);
+  return isFilled(path) && !/[<>]/.test(path) && (/[./]/.test(path) || /^(?:[A-Za-z]*file|[A-Z][A-Z_]+)$/.test(path)) && end >= start;
+};
+
 const sourceError = (source: string, candidate: BoundInput, results: InternalOrder["candidateResults"] = []): string | null => {
   const text = unquote(source);
   const check = /^(recorded-)?check (.+) exit (-?\d+)$/.exec(text);
@@ -287,7 +300,7 @@ const sourceError = (source: string, candidate: BoundInput, results: InternalOrd
   }
   const described = /^(?:requirement|repro) (.+)$/.exec(text)?.[1];
   if (isFilled(described)) return null;
-  if (isFilled(source) && /^(?:`[^`]+:[1-9]\d*(?:-[1-9]\d*)?`|[^\s:`]+:[1-9]\d*(?:-[1-9]\d*)?)(?=$|[\s,;.)])/.test(source)) return null;
+  if (isFileSource(source)) return null;
   return "needs a source: `<file>:<line>`, `requirement <specific criterion>`, `repro <specific reproduction>` or `check <name> exit <code>`";
 };
 
@@ -301,9 +314,10 @@ const checkComparison = (raw: string, order: InternalOrder): string[] => {
       "comparison is missing a Comparison or Findings section (use a heading line that is exactly `## Comparison` or `## Findings`, with no subtitle on that line)"
     );
   }
+  const cited = new Set(visible.match(/\b[0-9a-f]{40}\b/g));
   const uncited = new Set<string>();
   for (const input of order.inputs) {
-    if (visible.includes(input.commitSha)) continue;
+    if (cited.has(input.commitSha)) continue;
     uncited.add(input.kind === "implementation"
       ? `comparison does not cite implementation pin ${input.commitSha}`
       : `comparison does not cite bound ${input.kind} commit ${input.commitSha}; cite it outside the table`);
@@ -327,8 +341,8 @@ const checkComparison = (raw: string, order: InternalOrder): string[] => {
   }
   let end = start + 2;
   while (end < lines.length && /^ {0,3}\|/.test(lines[end]!)) end += 1;
-  if (table.some((cells, index) => (index < start || index >= end) && cells !== null &&
-    /^[0-9a-f]{40}$/.test(unquote(cells[1] ?? "")) && RATING.test(cells[2] ?? ""))) {
+  if (table.some((cells, index) => (index < start || index >= end) && cells?.length === COMPARISON_COLUMNS.length &&
+    (/^[0-9a-f]{40}$/.test(unquote(cells[1]!)) || candidates.some((input) => input.agent === unquote(cells[0]!))))) {
     errors.push("the rating table must be contiguous; move every candidate row directly below its header");
   }
 
@@ -349,8 +363,9 @@ const checkComparison = (raw: string, order: InternalOrder): string[] => {
   const notes = comparisonNotes(lines, new Set(candidates.map((input) => input.agent)));
   for (const [index, note] of notes.entries()) {
     const candidate = candidates.find((input) => input.agent === note.agent);
-    if (candidate === undefined || !COMPARISON_CRITERIA.some(({ name }) => name === note.criterion) || !NOTE_KINDS.includes(note.kind)) {
-      errors.push(`evidence note ${index + 1} must start with \`- agent / criterion / kind:\` using a bound agent, a table criterion name and one of ${NOTE_KINDS.join(", ")}`);
+    const labels = NOTE_LABELS.get(note.kind);
+    if (candidate === undefined || !COMPARISON_CRITERIA.some(({ name }) => name === note.criterion) || labels === undefined) {
+      errors.push(`evidence note ${index + 1} must start with \`- agent / criterion / kind:\` using a bound agent, a table criterion name and one of ${[...NOTE_LABELS.keys()].join(", ")}`);
       continue;
     }
     const key = `${candidate.agent} / ${note.criterion} / ${note.kind}`;
@@ -360,8 +375,11 @@ const checkComparison = (raw: string, order: InternalOrder): string[] => {
       const error = sourceError(note.source, candidate, order.candidateResults);
       if (error !== null) errors.push(`${key} ${error}`);
     }
-    for (const required of note.kind === "unknown" ? ["Resolve"] : note.kind === "critical" ? ["Finding", "Repair"] : ["Finding"]) {
+    for (const required of labels) {
       if (!isFilled(note.fields.get(required))) errors.push(`${key} needs a completed, indented \`${required}:\` line directly below it`);
+    }
+    for (const extra of note.fields.keys()) {
+      if (!labels.includes(extra)) errors.push(`${key} does not take a \`${extra}:\` line`);
     }
     if (note.repeated) errors.push(`${key} repeats a labeled line; use one of each per note`);
   }
@@ -390,6 +408,7 @@ const checkComparison = (raw: string, order: InternalOrder): string[] => {
       if (rating === "unknown") {
         unknown += weight;
         if (!kinds.includes("unknown")) errors.push(`${key} is unknown and needs an unknown note`);
+        if (kinds.some((kind) => kind !== "unknown")) errors.push(`${key} is unknown and takes only unknown notes`);
         continue;
       }
       quarters += weight * Number(rating);
@@ -406,7 +425,7 @@ const checkComparison = (raw: string, order: InternalOrder): string[] => {
       const totals = { Earned: quarters / 4, Unknown: unknown, Max: quarters / 4 + unknown };
       for (const [column, expected] of Object.entries(totals)) {
         const cell = cells[COMPARISON_COLUMNS.indexOf(column)]!;
-        if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(cell) || Number(cell) !== expected) {
+        if (!/^\d{1,3}(?:\.\d{1,2}0*)?$/.test(cell) || Number(cell) !== expected) {
           errors.push(`${candidate.agent} / ${column} must be ${expected}`);
         }
       }

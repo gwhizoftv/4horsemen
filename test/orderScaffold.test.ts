@@ -209,7 +209,7 @@ describe("orderScaffold", () => {
     expect(rendered).toContain(`- selected-plan from codex: \`${"3".repeat(40)}\``);
     expect(rendered).toContain(`- check-proposal from codex: \`${"4".repeat(40)}\``);
     for (const expected of ["issue #1", "4 (fully supported)", "0 (demonstrated failure)", "neither zero nor full credit",
-      "including your own", "/ critical: repro producer | consumer", "  Repair:", "recorded-check", "outranks the total",
+      "including your own", "with no blank line between them", "/ critical: repro producer | consumer", "  Repair:", "recorded-check", "outranks the total",
       "Do not state or hint at your ballot choice"]) expect(rendered).toContain(expected);
     expect(rendered).not.toContain("github-issue.json");
   });

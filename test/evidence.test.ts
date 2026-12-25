@@ -977,7 +977,7 @@ ${repair}`;
     return report.replace(from, () => to);
   };
 
-  it.each([
+  it.each<readonly [string, string]>([
     ["complete, incomplete and blocked candidates", report],
     ["a top-level heading with nested notes", report.replace("## Comparison", "# Comparison")],
     ["the alternate heading with sibling notes", report.replace("## Comparison", "## Findings").replace("### Evidence", "## Evidence")],
@@ -986,6 +986,10 @@ ${repair}`;
       `${report}\n- src / test / docs: all updated\n\n| Agent | Pin | Finding |\n|---|---|---|\n| codex | ${sha("1")} | Slow |\n\n~~~\n${table}\n~~~\n`],
     ["an unrecorded check", report.replace("check lint exit 0", "check focused exit 1")],
     ["a matching recorded check", report.replace("check lint exit 0", "recorded-check lint exit 0")],
+    ...["Makefile:12", "`src/parse.ts:12`", "src/parse.ts:12-20", "src/parse.ts:12, src/print.ts:4"].map((source) =>
+      [`the source ${source}`, report.replace("src/parse.ts:12", source)] as const),
+    ["a findings table with a pin and a count", `${report}\n| File | Pin | Retried writes |\n|---|---|---|\n| src/save.ts | ${sha("1")} | 3 |\n`],
+    ["redundant trailing zeros", report.replace("| 88.75 | 0 | 88.75 |", "| 88.750 | 0 | 88.7500 |")],
     ["an independent run that differs from the record", report.replace("check lint exit 0", "repro pnpm lint exits 1")]
   ])("accepts %s", async (_name, blob) => {
     expect((await evaluate(blob)).outstanding).toEqual([]);
@@ -1014,20 +1018,31 @@ ${repair}`;
     ["an unbound row", () => replaced(codexRow, `${codexRow}\n${codexRow.replace("codex", "ghost")}`), "row 2 does not name a bound"],
     ["a swapped pin", () => replaced(codexRow, codexRow.replace(sha("1"), sha("2"))), "row 1 does not name a bound"],
     ["a detached row", () => replaced(claudeRow, `\n${claudeRow}`), "must be contiguous"],
+    ["a detached duplicate", () => `${report}\n${codexRow}\n`, "must be contiguous"],
+    ["a detached unbound row", () => `${report}\n${codexRow.replace("codex", "ghost")}\n`, "must be contiguous"],
     ["a short row", () => replaced(codexRow, codexRow.replace(" none |", "")), "row 1 must have 12 cells"],
     ...["5", "3.5", "-1", "", "N/A", "<rating>"].map((rating) => [`rating "${rating}"`,
       () => replaced(codexRow, codexRow.replace("| 3 |", `| ${rating} |`)), "codex / Correctness must be 0, 1, 2, 3, 4 or unknown"] as const),
     ["wrong Earned", () => replaced(codexRow, codexRow.replace("| 80 | 0", "| 81 | 0")), "codex / Earned must be 80"],
     ["a partly numeric total", () => replaced(codexRow, codexRow.replace("| 80 | 0", "| 80pts | 0")), "codex / Earned must be 80"],
+    ["an excess fraction", () => replaced(cursorRow, cursorRow.replace("| 88.75 |", "| 88.750000000000001 |")), "cursor / Earned must be 88.75"],
     ["wrong Unknown", () => replaced(claudeRow, claudeRow.replace("| 15 |", "| 0 |")), "claude / Unknown must be 15"],
     ["wrong Max", () => replaced(claudeRow, claudeRow.replace("| 87.5 |", "| 72.5 |")), "claude / Max must be 87.5"],
     ["an unsupported deduction", () => replaced("- codex / Correctness / observed", "- codex / Scope / observed"), "codex / Correctness is below 4"],
     ["an inferred zero", () => replaced(codexRow, codexRow.replace("| 3 | 2 |", "| 0 | 2 |")), "codex / Regression is 0"],
     ["an unknown without its note", () => replaced("claude / Test quality / unknown: no", "claude / Test quality / risk: requirement no"), "claude / Test quality is unknown"],
+    ["an unknown note on a numeric rating", () => `${report}- codex / Scope / unknown: no diff\n  Resolve: Read it.\n`, "codex / Scope has an unknown note but a numeric rating"],
+    ...["observed", "risk"].map((kind) => [`a conflicting ${kind} note on an unknown`,
+      () => `${report}- claude / Test quality / ${kind}: test/a.test.ts:1\n  Finding: Passed locally.\n`, "claude / Test quality is unknown and takes only"] as const),
     ["an unbound note", () => replaced("- codex / Correctness", "- ghost / Correctness"), "evidence note 1 must start"],
     ["an unlisted criterion", () => replaced("- codex / Correctness", "- codex / Speed"), "evidence note 1 must start"],
     ["an unlisted kind", () => replaced("codex / Correctness / observed", "codex / Correctness / seen"), "evidence note 1 must start"],
-    ["a vague source", () => replaced("src/parse.ts:12", "looks wrong"), "codex / Correctness / observed needs a source"],
+    ...["looks wrong", "looks:12", "foo:1 anything", "<path>:12", "src/<file>.ts:12", "src/parse.ts:0", "src/parse.ts:20-10"].map((source) =>
+      [`the source ${source}`, () => replaced("src/parse.ts:12", source), "codex / Correctness / observed needs a source"] as const),
+    ["a placeholder blocker source", () => replaced("repro printf x | consumer || echo lost: 1", "<path>:42"), "cursor / Regression / critical needs a source"],
+    ["a Resolve line on a finding", () => replaced("  Finding: Startup order changes.\n", "  Finding: Startup order changes.\n  Resolve: Run it.\n"), "claude / Regression / risk does not take a `Resolve:`"],
+    ["a Repair line on an unknown", () => replaced("  Resolve: Run that suite at this pin.\n", "  Resolve: Run that suite at this pin.\n  Repair: Fix it.\n"), "claude / Test quality / unknown does not take a `Repair:`"],
+    ["a conflicting second repair", () => replaced(repair, `${repair}  Repair: Delete the old record.\n`), "cursor / Regression / critical repeats a labeled line"],
     ["a placeholder finding", () => replaced("Empty input must be rejected. It returns zero.", "TBD"), "completed, indented `Finding:`"],
     ["an unresolved unknown", () => replaced("  Resolve: Run that suite at this pin.\n", ""), "completed, indented `Resolve:`"],
     ["a fenced note", () => replaced(notes, `\`\`\`\n${notes}\`\`\`\n`), "codex needs at least one evidence note"],
@@ -1038,7 +1053,8 @@ ${repair}`;
     ["a contradicted check", () => replaced("check lint exit 0", "check lint exit 1"), "contradicts the exit code"],
     ["an unsupported recorded claim", () => replaced("check lint exit 0", "recorded-check focused exit 0"), "does not match a coordinator result"],
     ...documents.filter((input) => input.agent !== "claude" || input.kind !== "amendment-approval").map((input) => [`an uncited ${input.kind}`,
-      () => report.replaceAll(input.commitSha, "omitted"), `does not cite bound ${input.kind} commit ${input.commitSha}`] as const)
+      () => report.replaceAll(input.commitSha, "omitted"), `does not cite bound ${input.kind} commit ${input.commitSha}`] as const),
+    ["a plan citation with an extra digit", () => replaced(`selected-plan: ${sha("4")}`, `selected-plan: ${sha("4")}8`), `does not cite bound selected-plan commit ${sha("4")}`]
   ] as const)("rejects %s", async (_name, build, message) => {
     const result = await evaluate(build());
     expect(result.status).toBe("rejected");

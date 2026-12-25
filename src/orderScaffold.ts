@@ -135,7 +135,7 @@ const comparisonRubric = (ctx: ArtifactScaffoldContext): string => {
     "Unknown is the total weight of unknown ratings, and Max is Earned plus Unknown. " +
     "Read an incomplete row as the range Earned to Max; neither end is its score.\n\n" +
     "Below the table, add a note for every rating under 4, every unknown and every critical failure, " +
-    "and at least one per implementation. Cite decisive strengths too. Use exactly these forms, with the labeled lines indented directly below:\n\n" +
+    "and at least one per implementation. Cite decisive strengths too. Use exactly these forms. Indent the labeled lines directly below the note, with no blank line between them:\n\n" +
     "```markdown\n" +
     "- <agent> / Test quality / observed: src/example.test.ts:42\n" +
     "  Finding: <rule and concrete failure>\n" +
@@ -145,7 +145,7 @@ const comparisonRubric = (ctx: ArtifactScaffoldContext): string => {
     "  Finding: <rule and demonstrated impact>\n" +
     "  Repair: <required repair>\n" +
     "```\n\n" +
-    "Use observed for a demonstrated result and risk for an inference; a 0 needs observed or critical. " +
+    "Use observed for a demonstrated result and risk for an inference; a 0 needs observed or critical, and an unknown rating takes only unknown notes. " +
     "A source is `<file>:<line>`, `requirement <specific criterion>`, `repro <command and observed result>` or `check <name> exit <code>`. " +
     "Use `recorded-check <name> exit <code>` only for a result the coordinator lists for that pin, and repro for your own focused run. " +
     "Everything after the kind's colon is literal, including pipes; only a Repair line supplies a repair.\n\n" +

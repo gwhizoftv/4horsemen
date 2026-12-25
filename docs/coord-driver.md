@@ -776,7 +776,8 @@ weight not rated, and Max is their sum. Totals move in steps of 1.25.
 | 4, 4, 1, 4, 4, 4 | 88.75 | 0 | 88.75 | A demonstrated recovery failure outranks the higher total. |
 
 Every rating below 4, every unknown and every critical failure needs a note, and
-each implementation needs at least one. Labeled lines sit directly below it:
+each implementation needs at least one. Its labeled lines are indented directly
+below it, with no blank line between them:
 
 ```markdown
 - codex / Test quality / unknown: no recorded result for the macOS suite
@@ -787,7 +788,8 @@ each implementation needs at least one. Labeled lines sit directly below it:
 ```
 
 `observed` is a demonstrated result and `risk` is an inference; both need a
-`Finding:` line. A zero needs an `observed` or `critical` note. Sources are
+`Finding:` line. A zero needs an `observed` or `critical` note. An unknown rating
+takes only `unknown` notes. Sources are
 `<file>:<line>`, `requirement <criterion>`, `repro <command and result>` or
 `check <name> exit <code>`. A check may not contradict the coordinator's result
 for that pin. `recorded-check <name> exit <code>` must match one exactly. Cite an
