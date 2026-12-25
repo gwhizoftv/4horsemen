@@ -148,7 +148,7 @@ export const darwinTerminalProfileHost: TerminalProfileHost = {
   },
   importProfile(name, file) {
     const user = process.getuid?.();
-    const running = spawnSync("pgrep", [...(user === undefined ? [] : ["-u", String(user)]), "-x", "Terminal"],
+    const running = spawnSync("pgrep", [...(user === undefined ? [] : ["-a", "-u", String(user)]), "-x", "Terminal"],
       { timeout: 5_000 });
     if (running.status !== 0) return { status: "skipped", reason: closed };
     const result = spawnSync("osascript", ["-", name, file], { input: importScript, encoding: "utf8", timeout: 30_000 });
