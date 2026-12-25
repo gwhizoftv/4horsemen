@@ -15,6 +15,6 @@ export default defineConfig({
       "test/agentHookSync.test.ts"
     ],
     testTimeout: 15_000,
-    setupFiles: ["./test/support/yieldEventLoop.ts"]
+    setupFiles: ["./test/support/isolateGitEnvironment.ts", "./test/support/yieldEventLoop.ts"]
   }
 });
