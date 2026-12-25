@@ -1,0 +1,50 @@
+{
+  "actionId": "b4b8def2-019a-4351-a47f-13dea355ea56",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "a37fc76c0edd60b926204978200eb4fec70c0dc24030dae0012493a036abb400",
+  "issue": 306,
+  "issueSessionId": "issue-306:de44f747f109a51efed085d7378d1087e023b90a",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "fec2bb9459263df03aff2205afd5da777c4d634c",
+      "path": ".plans/issue-306/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "808f5e3b81e19139d046662b98df7dfcb43e84e1",
+      "path": ".plans/issue-306/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "acbd1a8c4273bc9162a5e24b1503d097e1ae8722",
+      "path": ".plans/issue-306/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The six-file plan covers direct Git calls and in-process hook inspection across all suites, preserves unrelated worker settings and removes repository-local variables including GIT_SHALLOW_FILE that the production filter leaves behind.",
+  "requiredChanges": [
+    "Specify that the bare init runs with the already-created workspaceRoot as cwd and passes the absolute originPath as the destination argument to git init --bare. The origin directory does not exist yet.",
+    "In the existing verification config regression, also exercise actual setup-module evaluation under stubbed GIT_INDEX_FILE, GIT_DIR and GIT_WORK_TREE. Reset the module cache and dynamically import the setup, then check a raw Git operation against the inner fixture and verify the outer index stays untouched. Ensure this fails if the startup call is removed even when both helpers still clean their own copies. Restore stubs in finally."
+  ],
+  "responseSha256": "9e02e3747f9d0f81c0c8ff1b5edcc0fcc6458556e778907dfe3b6518928f6b3b",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "dc49385cbd0e31d9c3d2e3876a658d08c94e578f",
+      "path": ".plans/issue-306/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2a4c43f10e65b7c6eafc50f1a8207f6812c9f12b",
+      "path": ".plans/issue-306/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "c617184fba8b3c199039ba4c633ec7c437b918a8",
+      "path": ".plans/issue-306/review.md"
+    }
+  ]
+}

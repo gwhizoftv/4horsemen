@@ -1,0 +1,51 @@
+{
+  "actionId": "3f7adcf1-6923-4189-9ffb-20c6653f4faf",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "a37fc76c0edd60b926204978200eb4fec70c0dc24030dae0012493a036abb400",
+  "issue": 306,
+  "issueSessionId": "issue-306:de44f747f109a51efed085d7378d1087e023b90a",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "fec2bb9459263df03aff2205afd5da777c4d634c",
+      "path": ".plans/issue-306/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "808f5e3b81e19139d046662b98df7dfcb43e84e1",
+      "path": ".plans/issue-306/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "acbd1a8c4273bc9162a5e24b1503d097e1ae8722",
+      "path": ".plans/issue-306/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the smallest one that isolates raw Git calls, shell launches and in-process hook inspection in all three suites while reusing hermeticGitEnv, and its prototype passed the fast, system and e2e suites with an inherited absolute index.",
+  "requiredChanges": [
+    "Limit the paths the plan authorizes to the five intended files: vitest.config.ts, vitest.system.config.ts, vitest.e2e.config.ts, test/verify-config.test.ts and test/support/isolateGitEnvironment.ts. As written, extractApprovedPaths returns 17 entries, including githooks/, src/mirror.ts and src/grokSandbox.ts. Move incidental path references into Reuse and Scope or remove their code spans, then confirm that the extracted set is exactly those five files.",
+    "Make the regression test prove that evaluating the setup module performs the scrub. After stubbing GIT_INDEX_FILE, GIT_DIR and GIT_WORK_TREE, call vi.resetModules() and await import() of test/support/isolateGitEnvironment.ts instead of calling the exported function directly. The test must fail if the module stops running the scrub on load.",
+    "State that the inner fixture is created with makeProduct(\"plain\", \"inner\"), because a default makeProduct() creates Go files and would fail the assertion that only README.md is tracked."
+  ],
+  "responseSha256": "1140fe514f903648ec457f52a92ce14a40a0eba03ab84eec003da678f40e5849",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "dc49385cbd0e31d9c3d2e3876a658d08c94e578f",
+      "path": ".plans/issue-306/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2a4c43f10e65b7c6eafc50f1a8207f6812c9f12b",
+      "path": ".plans/issue-306/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "c617184fba8b3c199039ba4c633ec7c437b918a8",
+      "path": ".plans/issue-306/review.md"
+    }
+  ]
+}

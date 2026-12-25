@@ -1,0 +1,52 @@
+{
+  "actionId": "e9d58600-8318-4e86-b41d-4b2bc427b30d",
+  "agent": "grok",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "a37fc76c0edd60b926204978200eb4fec70c0dc24030dae0012493a036abb400",
+  "issue": 306,
+  "issueSessionId": "issue-306:de44f747f109a51efed085d7378d1087e023b90a",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "fec2bb9459263df03aff2205afd5da777c4d634c",
+      "path": ".plans/issue-306/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "808f5e3b81e19139d046662b98df7dfcb43e84e1",
+      "path": ".plans/issue-306/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "acbd1a8c4273bc9162a5e24b1503d097e1ae8722",
+      "path": ".plans/issue-306/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's setup-file plan is the smallest isolation that covers raw Git calls, launchers, and in-process hook inspection, but it needs a corrected file map, a plain inner fixture, a setup-module regression, and the remaining Git local-env names.",
+  "requiredChanges": [
+    "Restrict extractApprovedPaths to the five declared files by removing or un-backticking incidental tokens outside Reuse and Scope, including githooks/, src/mirror.ts, src/grokSandbox.ts, README.md, and other test paths that are not in the file lists.",
+    "In the new verify-config case, create the inner fixture with makeProduct(\"plain\") so the README-only assertion matches the files that fixture actually tracks; default makeProduct() creates a Go module.",
+    "After stubbing GIT_INDEX_FILE, GIT_DIR, and GIT_WORK_TREE, reset modules and re-import the setup file so the regression fails if Vitest loads a setup module that no longer calls isolateGitEnvironment(); a direct function call after the stub does not prove the setup entry.",
+    "Also delete Git local-env names that hermeticGitEnv retains, including GIT_SHALLOW_FILE, GIT_GRAFT_FILE, GIT_IMPLICIT_WORK_TREE, GIT_NO_REPLACE_OBJECTS, and GIT_REPLACE_REF_BASE, so a temporary repository cannot inherit another repository's history boundaries."
+  ],
+  "responseSha256": "14c3939fc0dd31997d0f704aed6aa728c079c43a8cc2afd0f25a1534a4d5d620",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "dc49385cbd0e31d9c3d2e3876a658d08c94e578f",
+      "path": ".plans/issue-306/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2a4c43f10e65b7c6eafc50f1a8207f6812c9f12b",
+      "path": ".plans/issue-306/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "c617184fba8b3c199039ba4c633ec7c437b918a8",
+      "path": ".plans/issue-306/review.md"
+    }
+  ]
+}
