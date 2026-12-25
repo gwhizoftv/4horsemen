@@ -1,0 +1,33 @@
+{
+  "actionId": "ee33bcd8-9ee0-4570-855c-2202b3b1d5d0",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "436b647305c8e2d2e3a9d8ddc81b7ada6fea9d44",
+      "path": ".signals/issue-308/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "0363f525502d4831a2a23bed7700c12aefeb1dae",
+      "path": ".signals/issue-308/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "ab398402d3b240a8e4da9ae28c45dc0acbae4693",
+      "path": ".signals/issue-308/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "e7b5034d7dd466d2265858913e1021abd7695c414554f5a92a018377771d8ab1",
+  "issue": 308,
+  "issueSessionId": "issue-308:22ee4d0b2aaaeeebf360c31d16ef0a5a4dc94ba9",
+  "protocolVersion": 2,
+  "rationale": "All three pins produced identical decisions in my 20,000-election differential check, and Codex's has the smallest change, the best reuse of existing fixtures, complete record validation and no source defect that I found.",
+  "requiredChanges": [
+    "Add a test that drops an agent from an issue whose cursor has no selectionPolicy and expects the field to stay absent, so a later change to the drop path cannot silently move an older issue to the new policy. Both existing drop cases start with the new policy. Extend the older-cursor case in test/state.test.ts.",
+    "State in docs/coord-driver.md that coordinator versions without this policy cannot read the state of issues started with it, because their strict cursor schema rejects selectionPolicy, so owners should finish those issues on a version that supports it."
+  ],
+  "responseSha256": "8edbdbdef1308d3b7f2f5e0a7741020c179c07a667ee3dd1d2e074314540261e"
+}

@@ -1,0 +1,30 @@
+{
+  "actionId": "6ea1266b-55bf-4d9c-87b0-af8336d1dcdd",
+  "agent": "grok",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "436b647305c8e2d2e3a9d8ddc81b7ada6fea9d44",
+      "path": ".signals/issue-308/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "0363f525502d4831a2a23bed7700c12aefeb1dae",
+      "path": ".signals/issue-308/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "ab398402d3b240a8e4da9ae28c45dc0acbae4693",
+      "path": ".signals/issue-308/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "e7b5034d7dd466d2265858913e1021abd7695c414554f5a92a018377771d8ab1",
+  "issue": 308,
+  "issueSessionId": "issue-308:22ee4d0b2aaaeeebf360c31d16ef0a5a4dc94ba9",
+  "protocolVersion": 2,
+  "rationale": "Codex pin 0363f525502d4831a2a23bed7700c12aefeb1dae is the closest complete match to the selected plan: it keeps the positive-maximum tally, rejects a unique v2 winner outside the record roster, reuses the existing fixture with distinct action IDs, and documents both the score and the v2 decision hash.",
+  "requiredChanges": [],
+  "responseSha256": "2b0686450ece0ef71eede8021c30b7edd055a06eb4e2a0658f8289bd7c685176"
+}

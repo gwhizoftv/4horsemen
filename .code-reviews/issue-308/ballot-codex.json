@@ -1,0 +1,30 @@
+{
+  "actionId": "289f5111-7b9c-430c-9c44-755d6b4465d8",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "436b647305c8e2d2e3a9d8ddc81b7ada6fea9d44",
+      "path": ".signals/issue-308/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "0363f525502d4831a2a23bed7700c12aefeb1dae",
+      "path": ".signals/issue-308/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "ab398402d3b240a8e4da9ae28c45dc0acbae4693",
+      "path": ".signals/issue-308/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "e7b5034d7dd466d2265858913e1021abd7695c414554f5a92a018377771d8ab1",
+  "issue": 308,
+  "issueSessionId": "issue-308:22ee4d0b2aaaeeebf360c31d16ef0a5a4dc94ba9",
+  "protocolVersion": 2,
+  "rationale": "Codex validates each winner against the active roster and cited submissions, preserves legacy decisions, and tests both elections with distinct voter identities across every independent permutation of roster, submission and ballot order.",
+  "requiredChanges": [],
+  "responseSha256": "bd6b304355d3512ce2f4e974def46bca25d667ff843ee3e608cf7f7f83b6af91"
+}
