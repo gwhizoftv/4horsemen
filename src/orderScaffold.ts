@@ -1,5 +1,12 @@
 import { RESPONSE_MAX_BYTES } from "./ballotResponse.js";
-import { computeInputSetHash, revisionProductInputs } from "./evidence.js";
+import {
+  COMPARISON_CRITERIA,
+  COMPARISON_HEADER,
+  COMPARISON_SEPARATOR,
+  comparisonRow,
+  computeInputSetHash,
+  revisionProductInputs
+} from "./evidence.js";
 import { isBallotStep, PRESERVATION_NOTE, type BoundInput, type WorkflowStepId } from "./steps.js";
 
 export type ArtifactScaffoldContext = {
@@ -103,6 +110,54 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
   }
 };
 
+const comparisonRubric = (ctx: ArtifactScaffoldContext): string => {
+  const rows = ctx.inputs.filter((input) => input.kind === "implementation").map((input) => comparisonRow([
+    input.agent, `\`${input.commitSha}\``, ...COMPARISON_CRITERIA.map(() => "<rating>"), "<earned>", "<unknown>", "<max>", "<none or criteria>"
+  ]));
+  const documents = [...new Set(ctx.inputs.filter((input) => input.kind !== "implementation")
+    .map((input) => `- ${input.kind} from ${input.agent}: \`${input.commitSha}\``))];
+  return (
+    `Judge requirements against issue #${ctx.issue} and the bound documents. Fill in this table under the heading, outside code fences. ` +
+    "Keep its header and one row per implementation, including your own:\n\n" +
+    [COMPARISON_HEADER, COMPARISON_SEPARATOR, ...rows].join("\n") + "\n\n" +
+    (documents.length === 0 ? "" :
+      "Copy these citations below the table. They are context, not candidates; review any check proposal with its code:\n\n" +
+      documents.join("\n") + "\n\n") +
+    "Ask the same questions of every implementation:\n\n" +
+    "- Correctness: does the behavior work for realistic inputs, boundaries and failure modes?\n" +
+    "- Coverage: which explicit issue and approved-plan requirements are delivered, partial or missing?\n" +
+    "- Regression: what concrete interaction threatens existing behavior, interfaces, environments or recovery? Higher means safer.\n" +
+    "- Test quality: would the tests catch the original failure and meaningful regressions at the real boundary? A green suite alone does not show this.\n" +
+    "- Simplicity: is it maintainable, reusing working mechanisms without needless complexity, dependencies or duplication?\n" +
+    "- Scope: does it stay focused within the approved work? Do not reward omissions.\n\n" +
+    "Rate each 4 (fully supported), 3 (minor gap), 2 (material but bounded gap), 1 (major gap), 0 (demonstrated failure) or " +
+    "unknown (evidence unavailable; neither zero nor full credit). Earned is the sum of weight x rating / 4 over known ratings, " +
+    "Unknown is the total weight of unknown ratings, and Max is Earned plus Unknown. " +
+    "Read an incomplete row as the range Earned to Max; neither end is its score.\n\n" +
+    "Below the table, add a note for every rating under 4, every unknown and every critical failure, " +
+    "and at least one per implementation. Cite decisive strengths too. Use exactly these forms, with the labeled lines indented directly below:\n\n" +
+    "```markdown\n" +
+    "- <agent> / Test quality / observed: src/example.test.ts:42\n" +
+    "  Finding: <rule and concrete failure>\n" +
+    "- <agent> / Correctness / unknown: <missing evidence>\n" +
+    "  Resolve: <what would settle it>\n" +
+    "- <agent> / Regression / critical: repro producer | consumer\n" +
+    "  Finding: <rule and demonstrated impact>\n" +
+    "  Repair: <required repair>\n" +
+    "```\n\n" +
+    "Use observed for a demonstrated result and risk for an inference; a 0 needs observed or critical. " +
+    "A source is `<file>:<line>`, `requirement <specific criterion>`, `repro <command and observed result>` or `check <name> exit <code>`. " +
+    "Use `recorded-check <name> exit <code>` only for a result the coordinator lists for that pin, and repro for your own focused run. " +
+    "Everything after the kind's colon is literal, including pipes; only a Repair line supplies a repair.\n\n" +
+    "In Critical write none, or the comma-separated criterion names that have critical notes. " +
+    "A demonstrated critical failure outranks the total. One critical note also covers that criterion's deduction. " +
+    "If every implementation has a critical failure, keep each one and its repair in the report. " +
+    "Count a defect once unless independent evidence shows a second problem: a missing option is Coverage, a wrong result is Correctness, " +
+    "and a test shown to pass for both right and wrong output is Test quality.\n\n" +
+    "Do not state or hint at your ballot choice in this comparison; it stays private until the ballots are published.\n\n"
+  );
+};
+
 const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
   switch (ctx.stepId) {
     case "R2.plan":
@@ -157,6 +212,7 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
         "## Comparison\n" +
         "(or Findings)\n\n" +
         "Cite every bound implementation pin SHA from the inputs list below.\n\n" +
+        comparisonRubric(ctx) +
         "When a finding reviews implementation code, state in order: file path and line number; " +
         "the rule that must hold; a concrete failure that follows from breaking it; then optionally " +
         "the smallest illustrative test — or a fix sketch if a test cannot express it. Prefer a test over a fix. " +
@@ -183,6 +239,12 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
       (ctx.stepId === "R3.plan-verify"
         ? " A revision request requires at least one change." +
           (ctx.requiredChangeIds?.length ? " Check each of these IDs against the bound ballots.\n" + ctx.requiredChangeIds.join(" ") : "") : "")
+    : "";
+  const exceptions = ctx.stepId === "R5.compare-ballot"
+    ? "\n\nConsult your own published comparison. Scores inform your vote; they do not elect a winner. " +
+      "In rationale, explain any departure from your highest complete score and any uncertainty that affected the choice, using more than one sentence if needed. " +
+      "A demonstrated critical failure outranks points. List the repairs your choice needs in requiredChanges. " +
+      "If every implementation has a critical failure, explain which is the safest starting point to repair and why."
     : "";
   const preamble = isResponse
     ? `\n\nWrite this JSON to the response path (replace any \`<...>\` placeholders):\n\n`
@@ -215,5 +277,5 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
     ? '\n\nWhen adding a new build/test entry point, optionally add "checkProposal" to this signal: { "implementationCommitSha": "<the product pin in this signal>", "commands": [{ "name": "<new check name>", "argv": ["<executable>", "<argument>"] }], "entryPointPaths": ["<tracked script or metadata path>"], "description": "<what these ordered commands check>" }. Use commands only to add requirements; do not remove or replace required checks. Existing commands automatically pick up new test cases. Review the bound proposal signals along with their code. Pending proposals carry through revisions when omitted; an explicit proposal for the same entry-point paths corrects that pending proposal before adoption. Coordination runs accepted additions before publication and saves them for eligible future issues; agents must not edit runtime settings.\n'
     : '';
   const reviewChecks = ctx.inputs.some((input) => input.kind === "check-proposal") ? "\n\nReview each bound check-proposal signal with its product code. The normal review decision authorizes these additional commands for final verification and eligible future issues.\n" : "";
-  return reviewChecks + checks + filing + conclusion + changes + preamble + "```json\n" + `${json}\n` + "```" + request;
+  return reviewChecks + checks + filing + conclusion + changes + exceptions + preamble + "```json\n" + `${json}\n` + "```" + request;
 };

@@ -167,6 +167,18 @@ or
 No subtitle on that same line (e.g. `# Comparison — issue 12` fails). Cite every
 bound implementation pin SHA from the current `action.md`.
 
+Complete the rating table in the action, using its exact header and evidence-note
+format, with one row for every bound implementation, including your own. Apply the
+same questions and anchors to all of them. Cite bound plans, amendments and check
+proposals outside the table. Mark unavailable evidence `unknown` and say what
+would resolve it; it earns neither zero nor full credit. Support every deduction,
+separate observed failures from inferred risks, and count each defect once.
+A demonstrated critical failure outranks the total and needs a stated repair.
+
+Keep your choice out of the comparison. Explain in the private ballot any
+departure from your highest complete score or uncertainty that affected your
+choice. Scores do not elect a winner or waive verification or approval.
+
 ## Implementation discipline
 
 Preserve existing working mechanisms (concurrency models, worker/queue topologies, lock hierarchies, scheduling order, and public lifecycles) unless an explicit requirement or a concrete baseline failure proves the existing mechanism cannot work; do not replace working architecture to defend against speculative edge cases not required by the issue.

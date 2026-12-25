@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { clearCompletion } from "../src/action.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
 import { writeAgentResponse } from "../src/ballotResponse.js";
-import { computeInputSetHash } from "../src/evidence.js";
+import { COMPARISON_HEADER, COMPARISON_SEPARATOR, comparisonRow, computeInputSetHash } from "../src/evidence.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentRuntimePaths, createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { buildOrder, CoordinatorRunLoop, type RunLoopDependencies } from "../src/runLoop.js";
@@ -421,19 +421,60 @@ Implement the selected product files.
       await loop.runTick();
 
       expectStep("R5.compare");
+      const ratings: Record<string, string[]> = {
+        claude: ["4", "4", "1", "4", "4", "4", "88.75", "0", "88.75", "Regression"],
+        codex: ["3", "4", "3", "unknown", "4", "4", "72.5", "15", "87.5", "none"],
+        cursor: ["3", "4", "3", "2", "4", "4", "80", "0", "80", "none"]
+      };
+      const evidenceNotes = `- claude / Regression / critical: repro interrupted write | recovery
+  Finding: Recovery must keep the last good record. A failed write deletes it.
+  Repair: Keep the previous record until the replacement succeeds.
+- codex / Test quality / unknown: no result for the regression test
+  Resolve: Run the regression test at this pin.
+` + [["codex", "Correctness"], ["codex", "Regression"], ["cursor", "Correctness"], ["cursor", "Regression"], ["cursor", "Test quality"]]
+        .map(([agent, criterion]) => `- ${agent} / ${criterion} / risk: src/product-${agent}.txt:1\n  Finding: The boundary is not handled.\n`).join("");
+      const comparisons = new Map<string, string>();
       for (const agent of activeAfterDrop) {
         const order = currentOrder(agent);
-        submit(agent, `# Comparison\n\n## Findings\n${order.inputs.map((input) => input.commitSha).join("\n")}\n`);
+        const implementations = order.inputs.filter((input) => input.kind === "implementation");
+        const supporting = order.inputs.filter((input) => input.kind !== "implementation");
+        expect(implementations.map((input) => input.agent).sort()).toEqual([...activeAfterDrop]);
+        expect(supporting).toEqual([
+          { kind: "selected-plan", agent: "codex", commitSha: approvedPin, path: first.requiredPath },
+          expect.objectContaining({ kind: "approved-amendment-request", commitSha: proposalSha }),
+          ...activeAfterDrop.map(() => expect.objectContaining({ kind: "amendment-approval", commitSha: frozen.commitSha }))
+        ]);
+        const actionText = readFileSync(agentRuntimePaths(paths, agent).action, "utf8");
+        const exported = JSON.parse(readFileSync(JSON.parse(actionText.match(/^Manifest: (".*")$/m)![1]) as string, "utf8")) as {
+          entries: { commitSha: string; path: string; localPath: string }[]; omitted: string[] };
+        expect(exported.omitted).toEqual([]);
+        expect(exported.entries).toHaveLength(supporting.length);
+        for (const entry of exported.entries) {
+          expect(readFileSync(entry.localPath, "utf8")).toBe(await mirror.readBlob(entry.commitSha, entry.path));
+        }
+        const comparison = ["## Comparison", "", COMPARISON_HEADER, COMPARISON_SEPARATOR,
+          ...implementations.map((input) => comparisonRow([input.agent, input.commitSha, ...ratings[input.agent]!])), "",
+          ...supporting.map((input) => `- ${input.kind}: ${input.commitSha}`), "", evidenceNotes].join("\n");
+        comparisons.set(agent, comparison);
+        submit(agent, comparison);
       }
       await loop.runTick();
 
       expectStep("R5.compare-ballot");
-      for (const agent of activeAfterDrop) {
-        respond(agent, {
-          choice: "cursor",
-          rationale: "Select the Cursor implementation."
-        });
-      }
+      expect(currentOrder("claude").inputs.map((input) => input.kind)).toEqual(activeAfterDrop.map(() => "implementation"));
+      const vote = {
+        choice: "cursor",
+        rationale: "Claude scores higher but loses records on recovery; Codex has unknown test quality.",
+        requiredChanges: ["Test the unhandled boundary."]
+      };
+      const tipBeforeVotes = readCursorsState(paths).evidence.tip;
+      respond("claude", vote);
+      await loop.runTick();
+      expectStep("R5.compare-ballot");
+      expect(readCursorsState(paths).acceptedResponses.filter((entry) => entry.stepId === "R5.compare-ballot")).toHaveLength(1);
+      expect(readCursorsState(paths).evidence.tip).toBe(tipBeforeVotes);
+      expect(readCursorsState(paths).ballotBatches.some((batch) => batch.kind === "comparison-ballot-batch")).toBe(false);
+      for (const agent of ["codex", "cursor"]) respond(agent, vote);
       await loop.runTick();
 
       expectStep("R6.revise");
@@ -470,6 +511,8 @@ Implement the selected product files.
       for (const entry of feedback) {
         expect(revisionAction).toContain(JSON.stringify(entry.localPath));
         expect(readFileSync(entry.localPath, "utf8")).toBe(await mirror.readBlob(entry.commitSha, entry.path));
+        if (entry.kind === "review") expect(readFileSync(entry.localPath, "utf8")).toBe(comparisons.get(entry.agent));
+        else expect(JSON.parse(readFileSync(entry.localPath, "utf8"))).toMatchObject(vote);
       }
       const worktreePath = JSON.parse(revisionAction.match(/^- implementation worktree .*: (".*")$/m)![1]) as string;
       expect(git(worktreePath, "rev-parse", "HEAD")).toBe(revisionBefore.inputs[0].commitSha);

@@ -742,6 +742,89 @@ previous round's published consensus ballot batch.
 When drops leave one active agent, future unresolved work degrades to the solo
 sequence. Completed historical gates and immutable product pins are retained.
 
+### Comparing implementations
+
+Each reviewer's `comparison.md` rates every active implementation, including
+their own, on the same six criteria. The action supplies the table with agents
+and pins filled in. It also binds the approved plan and approved amendments,
+which reviewers need to judge coverage. Comparison ballots do not bind those
+documents.
+
+| Criterion | Weight | Why this weight |
+| --- | ---: | --- |
+| Correctness | 35 | A wrong result defeats the purpose of the change. |
+| Coverage | 20 | Missing issue or approved-plan requirements can leave the task unfinished. |
+| Regression | 15 | Existing behavior deserves protection. Deduct for concrete interactions, not speculation. |
+| Test quality | 15 | Tests should catch the original failure and real regressions. A green suite alone does not show this. |
+| Simplicity | 10 | Maintenance cost separates sound solutions without punishing necessary complexity. |
+| Scope | 5 | Hard scope limits already apply. This rewards focus, not omissions. |
+
+That puts 55 points on delivering the requested behavior, 30 on protecting
+existing behavior and detecting failures, and 15 on maintenance and focus. These
+pilot weights are engineering priorities, not estimates from past ballots.
+
+Rate each criterion **4** fully supported, **3** minor gap, **2** material but
+bounded gap, **1** major gap, or **0** demonstrated failure. Use **unknown** when
+evidence is unavailable. A higher Regression rating means a safer change.
+Earned is the sum of `weight × rating / 4` over known ratings, Unknown is the
+weight not rated, and Max is their sum. Totals move in steps of 1.25.
+
+| Example, in table order | Earned | Unknown | Max | Reading |
+| --- | ---: | ---: | ---: | --- |
+| 3, 4, 3, 2, 4, 4 | 80 | 0 | 80 | Raising test quality to 4 adds 7.5. Raising correctness to 4 adds 8.75. |
+| 3, 4, 3, unknown, 4, 4 | 72.5 | 15 | 87.5 | The range overlaps 80, so this row is not ranked above or below it. |
+| 4, 4, 1, 4, 4, 4 | 88.75 | 0 | 88.75 | A demonstrated recovery failure outranks the higher total. |
+
+Every rating below 4, every unknown and every critical failure needs a note, and
+each implementation needs at least one. Labeled lines sit directly below it:
+
+```markdown
+- codex / Test quality / unknown: no recorded result for the macOS suite
+  Resolve: Run that suite at this pin.
+- claude / Regression / critical: repro interrupted write | recovery
+  Finding: Recovery must keep the last good record. A failed write deletes it.
+  Repair: Keep the previous record until the replacement succeeds.
+```
+
+`observed` is a demonstrated result and `risk` is an inference; both need a
+`Finding:` line. A zero needs an `observed` or `critical` note. Sources are
+`<file>:<line>`, `requirement <criterion>`, `repro <command and result>` or
+`check <name> exit <code>`. A check may not contradict the coordinator's result
+for that pin. `recorded-check <name> exit <code>` must match one exactly. Cite an
+independent focused run as `repro`.
+
+Count a defect once unless independent evidence shows a second problem. In #299 a
+mocked process lookup passed although the real macOS lookup could miss Terminal.
+Reproducing that is Correctness evidence. Showing that the mock cannot detect
+ancestor filtering is Test quality evidence. The option still counts toward
+Coverage because it exists.
+
+The coordinator checks the table, bindings, arithmetic, note format and any
+recorded results. It cannot tell whether evidence is persuasive or a defect was
+counted twice; reviewers and the owner judge that. Only new submissions are
+checked. Accepted older comparisons stay readable and are not rescored.
+
+Reviewers keep their choice out of the comparison and cast one private vote. The
+rationale explains any departure from their highest complete score or
+uncertainty that mattered, for example: "Claude scores 88.75 but loses records on
+recovery, so I chose Cursor at 80." If every implementation has a critical
+failure, the reviews keep them all, and the rationale says which is the safest
+to repair. Applicable repairs go in `requiredChanges`. Points never elect a
+winner or waive verification, scope or revision approval.
+
+To assess the pilot, gather published comparisons and ballots and look at:
+
+- the spread of ratings and unknowns per criterion on identical pins
+- votes that depart from the voter's highest complete score, and their reasons
+- defects caught in revision and follow-up defects confirmed later, and whether
+  a comparison had noted them
+- comparison time from `coord analytics`
+
+Recompute close comparisons with small weight shifts that still total 100.
+Revisit the weights or anchors if the order often reverses or reviewers
+repeatedly miss the same failure mode. Do not tune them to favor a vendor or to
+reproduce past winners.
+
 ### Replaying tied votes
 
 Fresh issues store `selectionPolicy` in `cursors.json` at initialization. It holds

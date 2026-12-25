@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { findAgentLanguageViolations } from "../src/agentLanguage.js";
 import {
+  COMPARISON_HEADER,
+  COMPARISON_SEPARATOR,
+  comparisonRow,
   computeInputSetHash,
   evaluateEvidence,
   extractApprovedPaths,
@@ -925,4 +929,125 @@ it.each(["R4.implement", "R6.revise"] as const)("binds additive check proposals 
   }
   expect((await check({ ...checkProposal, entryPointPaths: [".signals/issue-1/ready.json"] })).status).toBe("rejected");
   expect((await check({ ...checkProposal, commands: [{ name: "existing", argv: ["replacement"] }] })).status).toBe("rejected");
+});
+
+describe("weighted comparison evidence", () => {
+  const candidate = (agent: string, pin: string) =>
+    ({ agent, commitSha: sha(pin), path: `.signals/issue-1/implementation-ready-${agent}.json`, kind: "implementation" });
+  const documents = [
+    { agent: "codex", commitSha: sha("4"), path: ".plans/issue-1/plan.md", kind: "selected-plan" },
+    { agent: "claude", commitSha: sha("5"), path: ".signals/issue-1/implementation-ready-claude.json", kind: "approved-amendment-request" },
+    ...["claude", "codex"].map((agent) =>
+      ({ agent, commitSha: sha("6"), path: `.plans/issue-1/amendment-ballot-${agent}-1.json`, kind: "amendment-approval" })),
+    { agent: "cursor", commitSha: sha("7"), path: ".signals/issue-1/implementation-ready-cursor.json", kind: "check-proposal" }
+  ];
+  const action = order({
+    stepId: "R5.compare", evidenceId: "comparison-published", requiredPath: ".code-reviews/issue-1/comparison.md",
+    inputs: [candidate("codex", "1"), candidate("claude", "2"), candidate("cursor", "3"), ...documents],
+    candidateResults: [{ agent: "codex", commitSha: sha("1"), results: [{ name: "lint", argv: ["lint"], exitCode: 0 }] }]
+  });
+  const row = (agent: string, pin: string, ...cells: string[]) => comparisonRow([agent, `\`${sha(pin)}\``, ...cells]);
+  const codexRow = row("codex", "1", "3", "4", "3", "2", "4", "4", "80", "0", "80", "none");
+  const claudeRow = row("claude", "2", "3", "4", "3", "unknown", "4", "4", "72.5", "15", "87.5", "none");
+  const cursorRow = row("cursor", "3", "4", "4", "1", "4", "4", "4", "88.75", "0", "88.75", "Regression");
+  const table = [COMPARISON_HEADER, COMPARISON_SEPARATOR, codexRow, claudeRow, cursorRow].join("\n");
+  const repair = "  Repair: Keep the previous record until the replacement succeeds.\n";
+  const notes = `- codex / Correctness / observed: src/parse.ts:12
+  Finding: Empty input must be rejected. It returns zero.
+- codex / Regression / risk: requirement keep the old flag
+  Finding: The alias may be dropped.
+- codex / Test quality / observed: check lint exit 0
+  Finding: No recorded check exercises the
+    failing boundary.
+- claude / Correctness / observed: \`src/a b.ts:4-9\`
+  Finding: Rounding is wrong at the limit.
+- claude / Regression / risk: src/b.ts:7
+  Finding: Startup order changes.
+- claude / Test quality / unknown: no result for the macOS suite
+  Resolve: Run that suite at this pin.
+- cursor / Regression / critical: repro printf x | consumer || echo lost: 1
+  Finding: Recovery must keep the last good record. A failed write deletes it.
+${repair}`;
+  const citations = documents.map((input) => `- ${input.kind}: ${input.commitSha}`).join("\n");
+  // Every pin stays in prose, so the former substring check would accept each broken report.
+  const report = `## Comparison\n\nPins ${["1", "2", "3"].map(sha).join(" ")}\n\n${table}\n\n${citations}\n\n### Evidence\n\n${notes}`;
+  const evaluate = (blob: string, target = action) => evaluateEvidence(target, sha("c"), mirror(blob));
+  const replaced = (from: string, to: string): string => {
+    expect(report.split(from), from).toHaveLength(2);
+    return report.replace(from, () => to);
+  };
+
+  it.each([
+    ["complete, incomplete and blocked candidates", report],
+    ["a top-level heading with nested notes", report.replace("## Comparison", "# Comparison")],
+    ["the alternate heading with sibling notes", report.replace("## Comparison", "## Findings").replace("### Evidence", "## Evidence")],
+    ["CRLF line endings", report.replaceAll("\n", "\r\n")],
+    ["an unrelated table, ordinary bullets and a fenced example",
+      `${report}\n- src / test / docs: all updated\n\n| Agent | Pin | Finding |\n|---|---|---|\n| codex | ${sha("1")} | Slow |\n\n~~~\n${table}\n~~~\n`],
+    ["an unrecorded check", report.replace("check lint exit 0", "check focused exit 1")],
+    ["a matching recorded check", report.replace("check lint exit 0", "recorded-check lint exit 0")],
+    ["an independent run that differs from the record", report.replace("check lint exit 0", "repro pnpm lint exits 1")]
+  ])("accepts %s", async (_name, blob) => {
+    expect((await evaluate(blob)).outstanding).toEqual([]);
+  });
+
+  it("accepts check citations without recorded results and all-unknown or shared-pin candidates", async () => {
+    expect((await evaluate(report, { ...action, candidateResults: undefined })).outstanding).toEqual([]);
+    const shared = { ...action, inputs: action.inputs.map((input) => input.agent === "claude" && input.kind === "implementation"
+      ? { ...input, commitSha: sha("1") } : input) };
+    const names = ["Correctness", "Coverage", "Regression", "Test quality", "Simplicity", "Scope"];
+    const blob = report.replace(claudeRow, row("claude", "1", ...names.map(() => "unknown"), "0", "100", "100", "none"))
+      .replace(/- claude \/[\s\S]*(?=- cursor \/)/, names.map((name) =>
+        `- claude / ${name} / unknown: the pin does not build here\n  Resolve: Build it on Linux.\n`).join(""));
+    expect((await evaluate(blob, shared)).outstanding).toEqual([]);
+  });
+
+  it.each([
+    ["a bare pin list", () => report.replace(table, ""), "exactly one rating table"],
+    ["a fenced table", () => report.replace(table, `\`\`\`\n${table}\n\`\`\``), "exactly one rating table"],
+    ["a second table", () => `${report}\n${table}\n`, "exactly one rating table"],
+    ["an altered weight", () => replaced("Correctness 35", "Correctness 40"), "exactly one rating table"],
+    ["an extra column", () => replaced("| Critical |", "| Critical | Choice |"), "exactly one rating table"],
+    ["a missing separator", () => replaced(`${COMPARISON_SEPARATOR}\n`, ""), "separator row"],
+    ["an omitted self row", () => replaced(`${codexRow}\n`, ""), `no row for codex at ${sha("1")}`],
+    ["a duplicate row", () => replaced(codexRow, `${codexRow}\n${codexRow}`), "row 2 repeats codex"],
+    ["an unbound row", () => replaced(codexRow, `${codexRow}\n${codexRow.replace("codex", "ghost")}`), "row 2 does not name a bound"],
+    ["a swapped pin", () => replaced(codexRow, codexRow.replace(sha("1"), sha("2"))), "row 1 does not name a bound"],
+    ["a detached row", () => replaced(claudeRow, `\n${claudeRow}`), "must be contiguous"],
+    ["a short row", () => replaced(codexRow, codexRow.replace(" none |", "")), "row 1 must have 12 cells"],
+    ...["5", "3.5", "-1", "", "N/A", "<rating>"].map((rating) => [`rating "${rating}"`,
+      () => replaced(codexRow, codexRow.replace("| 3 |", `| ${rating} |`)), "codex / Correctness must be 0, 1, 2, 3, 4 or unknown"] as const),
+    ["wrong Earned", () => replaced(codexRow, codexRow.replace("| 80 | 0", "| 81 | 0")), "codex / Earned must be 80"],
+    ["a partly numeric total", () => replaced(codexRow, codexRow.replace("| 80 | 0", "| 80pts | 0")), "codex / Earned must be 80"],
+    ["wrong Unknown", () => replaced(claudeRow, claudeRow.replace("| 15 |", "| 0 |")), "claude / Unknown must be 15"],
+    ["wrong Max", () => replaced(claudeRow, claudeRow.replace("| 87.5 |", "| 72.5 |")), "claude / Max must be 87.5"],
+    ["an unsupported deduction", () => replaced("- codex / Correctness / observed", "- codex / Scope / observed"), "codex / Correctness is below 4"],
+    ["an inferred zero", () => replaced(codexRow, codexRow.replace("| 3 | 2 |", "| 0 | 2 |")), "codex / Regression is 0"],
+    ["an unknown without its note", () => replaced("claude / Test quality / unknown: no", "claude / Test quality / risk: requirement no"), "claude / Test quality is unknown"],
+    ["an unbound note", () => replaced("- codex / Correctness", "- ghost / Correctness"), "evidence note 1 must start"],
+    ["an unlisted criterion", () => replaced("- codex / Correctness", "- codex / Speed"), "evidence note 1 must start"],
+    ["an unlisted kind", () => replaced("codex / Correctness / observed", "codex / Correctness / seen"), "evidence note 1 must start"],
+    ["a vague source", () => replaced("src/parse.ts:12", "looks wrong"), "codex / Correctness / observed needs a source"],
+    ["a placeholder finding", () => replaced("Empty input must be rejected. It returns zero.", "TBD"), "completed, indented `Finding:`"],
+    ["an unresolved unknown", () => replaced("  Resolve: Run that suite at this pin.\n", ""), "completed, indented `Resolve:`"],
+    ["a fenced note", () => replaced(notes, `\`\`\`\n${notes}\`\`\`\n`), "codex needs at least one evidence note"],
+    ["a blocker without its repair", () => replaced(repair, ""), "cursor / Regression / critical needs a completed, indented `Repair:`"],
+    ["an unflagged blocker", () => replaced(cursorRow, cursorRow.replace("| Regression |", "| none |")), "cursor / Critical must be none or"],
+    ["a flag without a blocker", () => replaced(codexRow, codexRow.replace("| none |", "| Correctness |")), "codex / Critical must be none or"],
+    ["a blocker with full credit", () => replaced(cursorRow, cursorRow.replace("| 1 |", "| 4 |").replaceAll("88.75", "100")), "needs a numeric rating below 4"],
+    ["a contradicted check", () => replaced("check lint exit 0", "check lint exit 1"), "contradicts the exit code"],
+    ["an unsupported recorded claim", () => replaced("check lint exit 0", "recorded-check focused exit 0"), "does not match a coordinator result"],
+    ...documents.filter((input) => input.agent !== "claude" || input.kind !== "amendment-approval").map((input) => [`an uncited ${input.kind}`,
+      () => report.replaceAll(input.commitSha, "omitted"), `does not cite bound ${input.kind} commit ${input.commitSha}`] as const)
+  ] as const)("rejects %s", async (_name, build, message) => {
+    const result = await evaluate(build());
+    expect(result.status).toBe("rejected");
+    expect(result.outstanding.join("\n")).toContain(message);
+    expect(findAgentLanguageViolations(result.outstanding.join("\n"))).toEqual([]);
+  });
+
+  it("reports a missing document once, without calling it an implementation", async () => {
+    const result = await evaluate(report.replaceAll(sha("6"), "omitted"));
+    expect(result.outstanding).toEqual([`comparison does not cite bound amendment-approval commit ${sha("6")}; cite it outside the table`]);
+  });
 });
