@@ -1,0 +1,15 @@
+{
+  "actionId": "8a7b05b2-7484-41ab-9408-89cd5782b514",
+  "agent": "grok",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "5fbe65786280365d91430925e8a1e4120e55c1d2ca0eb47620055228fdd6d1c9",
+  "issue": 306,
+  "issueSessionId": "issue-306:de44f747f109a51efed085d7378d1087e023b90a",
+  "protocolVersion": 2,
+  "rationale": "Claude revision pin aac0b3c6ff8dcaa94f90a23827514708ede48acd implements the selected five-file setup isolation and planned regression, leaves production hook inspection unchanged, and needs no further change.",
+  "requiredChanges": [],
+  "responseSha256": "5b296ab3b52f904fbbe0d5cef148aee397e094498183e763e3b3fd36ae912815",
+  "revisionCommitSha": "aac0b3c6ff8dcaa94f90a23827514708ede48acd",
+  "round": 1
+}
