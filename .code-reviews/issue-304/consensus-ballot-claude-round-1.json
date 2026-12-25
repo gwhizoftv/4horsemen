@@ -1,0 +1,15 @@
+{
+  "actionId": "164c1bbb-399e-49b4-aca3-b1204c340d3b",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f67ee5d6af4095f16075d6daa6090a87fa96b7ed546e2365b80d3e029cf23418",
+  "issue": 304,
+  "issueSessionId": "issue-304:76bf1bd1eb263b713688efd5d9588aec7108e092",
+  "protocolVersion": 2,
+  "rationale": "The pin is the implementation already compared: it follows the approved plan within the approved files, routes one intact backend through every command, and only relocates types out of tmux.ts while leaving delivery and detachIssue.ts unchanged, and I found no behavioural defect.",
+  "requiredChanges": [],
+  "responseSha256": "9e38aaab443f7aad0e3ab76a82be80c79818dec33f8ce950f09df1119fdcb6a0",
+  "revisionCommitSha": "56414b7013ed7e767177819791e4eea193ee4d03",
+  "round": 1
+}
