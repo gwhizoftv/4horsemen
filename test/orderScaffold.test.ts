@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { artifactScaffoldValue, renderArtifactScaffold } from "../src/orderScaffold.js";
-import { computeInputSetHash } from "../src/evidence.js";
+import { COMPARISON_TABLE_HEADER, computeInputSetHash } from "../src/evidence.js";
 import { followUpIssueArtifactSchema, planAmendmentRequestSchema } from "../src/protocol.js";
 import { BUILD_DISCIPLINE_NOTE, STEP_DEFINITIONS } from "../src/steps.js";
 import { computeImplementationSelectionDerived, deriveBoundInputs } from "../src/runLoop.js";
@@ -178,15 +178,29 @@ describe("orderScaffold", () => {
     expect(rendered).toContain("reuses existing code and test support");
   });
 
-  it("lists required comparison headings for R5.compare", () => {
+  it("lists required comparison headings, rubric table, auxiliary citations, and note rules for R5.compare", () => {
+    const claudePin = "1".repeat(40);
+    const cursorPin = "2".repeat(40);
+    const planSha = "3".repeat(40);
+    const amendSha = "4".repeat(40);
+    const approvalSha = "5".repeat(40);
+    const proposalSha = "6".repeat(40);
     const rendered = renderArtifactScaffold({
       stepId: "R5.compare",
-      issue: 1,
+      issue: 309,
       issueSessionId: "s",
       agent: "cursor",
       baselineSha: "a".repeat(40),
       automationDigest: "b".repeat(64),
-      inputs: [],
+      inputs: [
+        { kind: "implementation", agent: "claude", commitSha: claudePin, path: ".signals/issue-309/implementation-ready-claude.json" },
+        { kind: "implementation", agent: "cursor", commitSha: cursorPin, path: ".signals/issue-309/implementation-ready-cursor.json" },
+        { kind: "selected-plan", agent: "codex", commitSha: planSha, path: ".plans/issue-309/plan.md" },
+        { kind: "approved-amendment-request", agent: "codex", commitSha: amendSha, path: ".signals/issue-309/implementation-ready-codex.json" },
+        { kind: "amendment-approval", agent: "claude", commitSha: approvalSha, path: ".plans/issue-309/amendment-ballot-claude-1.json" },
+        { kind: "amendment-approval", agent: "cursor", commitSha: approvalSha, path: ".plans/issue-309/amendment-ballot-cursor-1.json" },
+        { kind: "check-proposal", agent: "claude", commitSha: proposalSha, path: ".signals/issue-309/implementation-ready-claude.json" }
+      ],
       eligibleChoices: [],
       round: null,
       approvedPaths: []
@@ -196,7 +210,52 @@ describe("orderScaffold", () => {
     expect(rendered).toContain("no em dash or subtitle");
     expect(rendered).toContain("file path and line number");
     expect(rendered).toContain("reuses existing code and tests");
+    expect(rendered).toContain(COMPARISON_TABLE_HEADER);
+    expect(rendered).toContain(`| claude | \`${claudePin}\` |`);
+    expect(rendered).toContain(`| cursor | \`${cursorPin}\` |`);
+    expect(rendered).not.toContain(`| codex | \`${planSha}\` |`);
+    expect(rendered).toContain(`- selected-plan (codex): \`${planSha}\``);
+    expect(rendered).toContain(`- approved-amendment-request (codex): \`${amendSha}\``);
+    expect(rendered.match(new RegExp(approvalSha, "g"))).toHaveLength(1);
+    expect(rendered).toContain(`- check-proposal (claude): \`${proposalSha}\``);
+    expect(rendered).toContain("issue #309");
+    expect(rendered).not.toContain("github-issue.json");
+    expect(rendered).toContain("shell pipelines (`|`) and logical OR (`||`)");
+    expect(rendered).toContain("Finding:");
+    expect(rendered).toContain("Resolve:");
+    expect(rendered).toContain("Repair:");
+    expect(rendered).toContain("recorded-check <name> exit <code>");
+    expect(rendered).toContain("Keep your final ballot choice private");
     expect(rendered).not.toContain("```json");
+  });
+
+  it("renders private exception guidance only on R5.compare-ballot without changing JSON keys", () => {
+    const base = {
+      issue: 1,
+      issueSessionId: "s",
+      agent: "claude",
+      baselineSha: "a".repeat(40),
+      automationDigest: "b".repeat(64),
+      inputs: [],
+      eligibleChoices: ["claude", "codex"],
+      round: null,
+      approvedPaths: [],
+      actionId: "b2337d85-6617-4e9f-8ace-901453764aa4"
+    };
+    const planBallot = renderArtifactScaffold({ ...base, stepId: "R3.plan-ballot" });
+    const compareBallot = renderArtifactScaffold({ ...base, stepId: "R5.compare-ballot" });
+    expect(artifactScaffoldValue({ ...base, stepId: "R5.compare-ballot" })).toEqual({
+      actionId: base.actionId,
+      choice: "<eligible-agent-id>",
+      requiredChanges: [],
+      rationale: "<one sentence>"
+    });
+    expect(compareBallot).toContain("Consult your own comparison before voting");
+    expect(compareBallot).toContain("rubric points do not elect a winner");
+    expect(compareBallot).toContain("departure from your highest complete score");
+    expect(compareBallot).toContain("demonstrated critical failure takes precedence");
+    expect(planBallot).not.toContain("Consult your own comparison before voting");
+    expect(planBallot).not.toContain("rubric points do not elect a winner");
   });
 
   it("renders only the minimal private response JSON for ballot steps", () => {

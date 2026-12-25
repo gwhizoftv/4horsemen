@@ -122,16 +122,9 @@ export const expandFileMapBraces = (candidate: string): string[] => {
 
 const DISPOSITIONS = "Review Dispositions";
 
-/**
- * Remove named Markdown sections while retaining every other line. A section
- * ends at the next sibling-or-parent ATX heading. A depth-1 section also ends
- * at the next heading because accepted plan sections may use depth 2 beneath it.
- */
-const stripSections = (raw: string, headings: readonly string[]): { kept: string; removed: string[] } => {
-  const targets = new Set(headings.map((heading) => heading.toLowerCase()));
-  const kept: string[] = [];
-  const removed: string[] = [];
-  let skippedDepth: number | null = null;
+/** Scan Markdown lines once, marking fenced backtick/tilde code blocks. */
+const scanMarkdownLines = (raw: string): { line: string; fenced: boolean }[] => {
+  const scanned: { line: string; fenced: boolean }[] = [];
   let fence: string | undefined;
   for (const line of raw.split(/\r?\n/)) {
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -143,6 +136,30 @@ const stripSections = (raw: string, headings: readonly string[]): { kept: string
     if (fence !== undefined || opensFence) {
       if (fence === undefined) fence = run;
       else if (run?.startsWith(fence) && info.trim() === "") fence = undefined;
+      scanned.push({ line, fenced: true });
+      continue;
+    }
+    scanned.push({ line, fenced: false });
+  }
+  return scanned;
+};
+
+/** Mask fenced lines with blank lines so line numbers stay intact without exposing fenced examples. */
+const visibleMarkdownLines = (raw: string): string[] =>
+  scanMarkdownLines(raw).map(({ line, fenced }) => (fenced ? "" : line));
+
+/**
+ * Remove named Markdown sections while retaining every other line. A section
+ * ends at the next sibling-or-parent ATX heading. A depth-1 section also ends
+ * at the next heading because accepted plan sections may use depth 2 beneath it.
+ */
+const stripSections = (raw: string, headings: readonly string[]): { kept: string; removed: string[] } => {
+  const targets = new Set(headings.map((heading) => heading.toLowerCase()));
+  const kept: string[] = [];
+  const removed: string[] = [];
+  let skippedDepth: number | null = null;
+  for (const { line, fenced } of scanMarkdownLines(raw)) {
+    if (fenced) {
       // Preserve ordinary file-map examples, but quoted headings and IDs
       // inside a disposition must neither end the section nor count as evidence.
       if (skippedDepth === null) kept.push(line);
@@ -166,6 +183,541 @@ const stripSections = (raw: string, headings: readonly string[]): { kept: string
     kept.push(line);
   }
   return { kept: kept.join("\n"), removed };
+};
+
+export type ComparisonCriterion = {
+  readonly name: string;
+  readonly weight: number;
+  readonly question: string;
+};
+
+export const COMPARISON_CRITERIA: readonly ComparisonCriterion[] = [
+  {
+    name: "Correctness",
+    weight: 35,
+    question: "Does the behavior work for realistic inputs, boundaries and failure modes?"
+  },
+  {
+    name: "Coverage",
+    weight: 20,
+    question: "Which explicit issue and approved-plan requirements are delivered, partial or missing?"
+  },
+  {
+    name: "Regression",
+    weight: 15,
+    question: "What concrete interaction threatens existing behavior, interfaces, environments or recovery? Higher means safer."
+  },
+  {
+    name: "Test quality",
+    weight: 15,
+    question: "Would the tests catch the original failure and meaningful regressions at the real boundary?"
+  },
+  {
+    name: "Simplicity",
+    weight: 10,
+    question: "Is the change maintainable, reusing working mechanisms without unnecessary complexity, dependencies or duplication?"
+  },
+  {
+    name: "Scope",
+    weight: 5,
+    question: "Does it stay focused within the approved work without rewarding omissions?"
+  }
+] as const;
+
+export const COMPARISON_TABLE_COLUMNS: readonly string[] = [
+  "Agent",
+  "Pin",
+  ...COMPARISON_CRITERIA.map((criterion) => `${criterion.name} ${criterion.weight}`),
+  "Earned",
+  "Unknown",
+  "Max",
+  "Critical"
+];
+
+export const COMPARISON_TABLE_HEADER = `| ${COMPARISON_TABLE_COLUMNS.join(" | ")} |`;
+export const COMPARISON_TABLE_SEPARATOR = `| ${COMPARISON_TABLE_COLUMNS.map(() => "---").join(" | ")} |`;
+
+const COMPARISON_CRITERION_NAMES: ReadonlySet<string> = new Set(COMPARISON_CRITERIA.map((criterion) => criterion.name));
+const RUBRIC_HEADER_KEYWORDS = [
+  "correctness",
+  "coverage",
+  "regression",
+  "test quality",
+  "simplicity",
+  "scope",
+  "earned",
+  "unknown",
+  "critical"
+] as const;
+const PLACEHOLDER_VALUE = /^(?:tbd|todo|n\/a|na|none|yes|no|-+|\?+|\.{2,}|<[^>\n]+>)$/i;
+
+const isBlankOrPlaceholder = (value: string): boolean => {
+  const trimmed = value.trim();
+  return trimmed === "" || PLACEHOLDER_VALUE.test(trimmed);
+};
+
+const parseTableRow = (line: string): string[] | null => {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return null;
+  const body = trimmed.replace(/^\|/, "").replace(/\|$/, "");
+  return body.split("|").map((cell) => cell.trim());
+};
+
+const isSeparatorRow = (cells: readonly string[] | null, expectedLength: number): boolean =>
+  cells !== null && cells.length === expectedLength && cells.every((cell) => /^:?-{1,}:?$/.test(cell));
+
+const isExactRubricHeader = (header: readonly string[]): boolean =>
+  header.length === COMPARISON_TABLE_COLUMNS.length &&
+  header.every((cell, index) => cell === COMPARISON_TABLE_COLUMNS[index]);
+
+const isRubricLikeHeader = (header: readonly string[]): boolean => {
+  if (isExactRubricHeader(header)) return true;
+  const normalized = header.map((cell) => cell.toLowerCase());
+  if (normalized.includes("agent") && normalized.includes("pin")) return true;
+  let matches = 0;
+  for (const keyword of RUBRIC_HEADER_KEYWORDS) {
+    if (normalized.some((cell) => cell === keyword || cell.startsWith(`${keyword} `))) matches += 1;
+  }
+  return matches >= 3;
+};
+
+/** Parse a plain unsigned decimal into exact integer quarter-points (multiples of 0.25). */
+const parseExactQuarterPoints = (raw: string): number | null => {
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(raw.trim());
+  if (match === null) return null;
+  const whole = Number.parseInt(match[1]!, 10);
+  const fracTrimmed = (match[2] ?? "").replace(/0+$/, "");
+  if (fracTrimmed.length > 2) return null;
+  const hundredths = whole * 100 + Number.parseInt(fracTrimmed.padEnd(2, "0"), 10);
+  if (hundredths % 25 !== 0) return null;
+  return hundredths / 25;
+};
+
+const formatQuarterPoints = (quarters: number): string => {
+  const whole = Math.floor(quarters / 4);
+  const remainder = quarters % 4;
+  if (remainder === 0) return String(whole);
+  if (remainder === 2) return `${whole}.5`;
+  return `${whole}.${remainder === 1 ? "25" : "75"}`;
+};
+
+const isValidEvidencePath = (path: string): boolean => {
+  if (path.includes(" ") || path.startsWith("/") || path.endsWith("/") || path.includes("//")) return false;
+  const segments = path.split("/");
+  if (!segments.every(isProductPathSegment)) return false;
+  if (segments.length >= 2) {
+    return !(segments[0] ?? "").startsWith("$") && !segments.some((segment) => segment.includes("$("));
+  }
+  return BASE_PATH_SEGMENT_PATTERN.test(path) && path.includes(".");
+};
+
+const isValidFileLineSource = (raw: string): boolean => {
+  const cleaned = raw.trim().replace(/^`([^`]+)`$/, "$1");
+  const match = /^(.+?)(?::([1-9]\d*)(?:-([1-9]\d*))?|#L([1-9]\d*)(?:-L?([1-9]\d*))?)$/.exec(cleaned);
+  if (match === null) return false;
+  const path = match[1] ?? "";
+  const start = Number.parseInt(match[2] ?? match[4] ?? "0", 10);
+  const endRaw = match[3] ?? match[5];
+  if (endRaw !== undefined && Number.parseInt(endRaw, 10) < start) return false;
+  return isValidEvidencePath(path);
+};
+
+const findRecordedCheck = (
+  candidateResults: InternalOrder["candidateResults"],
+  agent: string,
+  pin: string,
+  name: string
+) => {
+  const entry = candidateResults?.find((candidate) => candidate.agent === agent && candidate.commitSha === pin);
+  return entry?.results.find((result) => result.name === name);
+};
+
+type ParsedComparisonRow = {
+  agent: string;
+  pin: string;
+  ratings: readonly (number | "unknown" | undefined)[];
+  criticalCriteria: ReadonlySet<string>;
+};
+
+type ParsedEvidenceNote = {
+  lineNumber: number;
+  agent: string;
+  criterion: string;
+  kind: "observed" | "risk" | "unknown" | "critical";
+  source: string;
+  finding?: string;
+  resolve?: string;
+  repair?: string;
+};
+
+const checkComparison = (raw: string, order: InternalOrder): string[] => {
+  const visibleLines = visibleMarkdownLines(raw);
+  const visibleText = visibleLines.join("\n");
+  const errors: string[] = [];
+
+  if (!markdownSection(visibleText, ["Comparison", "Findings"])) {
+    errors.push(
+      "comparison is missing a Comparison or Findings section (use a heading line that is exactly `## Comparison` or `## Findings`, with no subtitle on that line)"
+    );
+  }
+
+  const checkedCitations = new Set<string>();
+  for (const input of order.inputs) {
+    const key = `${input.kind}\0${input.commitSha}`;
+    if (checkedCitations.has(key)) continue;
+    checkedCitations.add(key);
+    if (!visibleText.includes(input.commitSha)) {
+      errors.push(
+        input.kind === "implementation"
+          ? `comparison does not cite implementation pin ${input.commitSha}`
+          : `comparison does not cite bound ${input.kind} document ${input.commitSha} outside the rubric table`
+      );
+    }
+  }
+
+  const candidates = order.inputs.filter((input) => input.kind === "implementation");
+  const expectedByAgent = new Map(candidates.map((input) => [input.agent, input.commitSha]));
+
+  type ExtractedTable = {
+    startIndex: number;
+    endIndex: number;
+    header: string[];
+    rows: { lineNumber: number; cells: string[] }[];
+  };
+  const rubricTables: ExtractedTable[] = [];
+  for (let index = 0; index < visibleLines.length; index += 1) {
+    const header = parseTableRow(visibleLines[index]!);
+    if (header === null || index + 1 >= visibleLines.length) continue;
+    const separator = parseTableRow(visibleLines[index + 1]!);
+    if (!isSeparatorRow(separator, header.length)) continue;
+    const rows: { lineNumber: number; cells: string[] }[] = [];
+    let cursor = index + 2;
+    while (cursor < visibleLines.length) {
+      const line = visibleLines[cursor]!;
+      if (line.trim() === "" || /^\s*(?:[-*+]\s|#{1,6}(?:\s|$))/.test(line)) break;
+      const cells = parseTableRow(line);
+      if (cells === null) break;
+      rows.push({ lineNumber: cursor + 1, cells });
+      cursor += 1;
+    }
+    if (isRubricLikeHeader(header)) {
+      rubricTables.push({ startIndex: index, endIndex: cursor - 1, header, rows });
+    }
+    index = cursor - 1;
+  }
+
+  if (rubricTables.length === 0) {
+    errors.push("comparison is missing the required rubric table");
+    return errors;
+  }
+  if (rubricTables.length > 1) {
+    errors.push("comparison must contain exactly one rubric table");
+    return errors;
+  }
+
+  const table = rubricTables[0]!;
+  if (!isExactRubricHeader(table.header)) {
+    errors.push(`rubric table header must be exactly: ${COMPARISON_TABLE_HEADER}`);
+    return errors;
+  }
+
+  const parsedRows = new Map<string, ParsedComparisonRow>();
+  for (let rowIndex = 0; rowIndex < table.rows.length; rowIndex += 1) {
+    const row = table.rows[rowIndex]!;
+    if (row.cells.length !== COMPARISON_TABLE_COLUMNS.length) {
+      errors.push(
+        `rubric row ${rowIndex + 1} has ${row.cells.length} cells, expected ${COMPARISON_TABLE_COLUMNS.length}`
+      );
+      continue;
+    }
+    const agent = row.cells[0]!.replace(/^`([^`]+)`$/, "$1").trim();
+    const pin = row.cells[1]!.replace(/^`([^`]+)`$/, "$1").trim();
+    const expectedPin = expectedByAgent.get(agent);
+    if (expectedPin === undefined) {
+      errors.push(`rubric row ${rowIndex + 1} names an unbound candidate`);
+      continue;
+    }
+    if (parsedRows.has(agent)) {
+      errors.push(`rubric duplicates candidate ${agent}`);
+      continue;
+    }
+    if (pin !== expectedPin) {
+      errors.push(`rubric row for ${agent} must cite pin ${expectedPin}`);
+    }
+
+    const ratings: (number | "unknown" | undefined)[] = [];
+    let hasInvalidRating = false;
+    for (let index = 0; index < COMPARISON_CRITERIA.length; index += 1) {
+      const criterion = COMPARISON_CRITERIA[index]!;
+      const cell = row.cells[index + 2]!;
+      if (cell === "unknown") {
+        ratings.push("unknown");
+      } else if (/^[0-4]$/.test(cell)) {
+        ratings.push(Number.parseInt(cell, 10));
+      } else {
+        ratings.push(undefined);
+        hasInvalidRating = true;
+        errors.push(
+          `rubric rating for ${agent} ${criterion.name} must be 0, 1, 2, 3, 4, or unknown`
+        );
+      }
+    }
+
+    if (!hasInvalidRating) {
+      let earnedQuarters = 0;
+      let unknownWeight = 0;
+      for (let index = 0; index < COMPARISON_CRITERIA.length; index += 1) {
+        const criterion = COMPARISON_CRITERIA[index]!;
+        const rating = ratings[index]!;
+        if (rating === "unknown") unknownWeight += criterion.weight;
+        else if (rating !== undefined) earnedQuarters += criterion.weight * rating;
+      }
+      const maxQuarters = earnedQuarters + unknownWeight * 4;
+      const reportedEarned = parseExactQuarterPoints(row.cells[8]!);
+      const reportedUnknown = parseExactQuarterPoints(row.cells[9]!);
+      const reportedMax = parseExactQuarterPoints(row.cells[10]!);
+      if (reportedEarned !== earnedQuarters) {
+        errors.push(`rubric Earned for ${agent} must be ${formatQuarterPoints(earnedQuarters)}`);
+      }
+      if (reportedUnknown !== unknownWeight * 4) {
+        errors.push(`rubric Unknown for ${agent} must be ${unknownWeight}`);
+      }
+      if (reportedMax !== maxQuarters) {
+        errors.push(`rubric Max for ${agent} must be ${formatQuarterPoints(maxQuarters)}`);
+      }
+    }
+
+    const criticalCell = row.cells[11]!;
+    const criticalCriteria = new Set<string>();
+    if (criticalCell !== "none") {
+      const parts = criticalCell.split(",").map((part) => part.trim());
+      if (parts.length === 0 || parts.some((part) => part === "")) {
+        errors.push(`rubric Critical for ${agent} must be none or a comma-separated list of criterion names`);
+      } else {
+        for (const part of parts) {
+          if (!COMPARISON_CRITERION_NAMES.has(part)) {
+            errors.push(`rubric Critical for ${agent} contains an unknown criterion name`);
+            continue;
+          }
+          if (criticalCriteria.has(part)) {
+            errors.push(`rubric Critical for ${agent} duplicates ${part}`);
+            continue;
+          }
+          const criterionIndex = COMPARISON_CRITERIA.findIndex((criterion) => criterion.name === part);
+          const rating = ratings[criterionIndex];
+          if (!hasInvalidRating && (rating === "unknown" || rating === undefined || rating >= 4)) {
+            errors.push(`rubric Critical for ${agent} names ${part}, which must have a deducted numeric rating below 4`);
+          }
+          criticalCriteria.add(part);
+        }
+      }
+    }
+
+    parsedRows.set(agent, { agent, pin: expectedPin, ratings, criticalCriteria });
+  }
+
+  for (const candidate of candidates) {
+    if (!parsedRows.has(candidate.agent)) {
+      errors.push(`rubric is missing candidate row for ${candidate.agent} (${candidate.commitSha})`);
+    }
+  }
+
+  // Parse keyed evidence notes anywhere in visible text outside the rubric table.
+  const notes: ParsedEvidenceNote[] = [];
+  for (let index = 0; index < visibleLines.length; index += 1) {
+    if (index >= table.startIndex && index <= table.endIndex) continue;
+    const line = visibleLines[index]!;
+    const missingColon = /^- ([^/:\n]+?)\s*\/\s*([^/:\n]+?)\s*\/\s*(observed|risk|unknown|critical)\s*$/.exec(line);
+    if (missingColon !== null) {
+      errors.push(`evidence note on line ${index + 1} is missing ':' and source`);
+      continue;
+    }
+    const header = /^- ([^/:\n]+?)\s*\/\s*([^/:\n]+?)\s*\/\s*([^/:\n]+?):(.*)$/.exec(line);
+    if (header === null) continue;
+
+    const lineNumber = index + 1;
+    const agent = header[1]!.trim();
+    const criterion = header[2]!.trim();
+    const kind = header[3]!.trim();
+    const source = header[4]!.trim();
+
+    let finding: string | undefined;
+    let resolve: string | undefined;
+    let repair: string | undefined;
+    let activeField: "finding" | "resolve" | "repair" | null = null;
+    let cursor = index + 1;
+    while (cursor < visibleLines.length) {
+      const next = visibleLines[cursor]!;
+      if (next.trim() === "" || !/^(?: {2,}|\t)/.test(next)) break;
+      const trimmed = next.trim();
+      const labeled = /^([A-Za-z]+):(.*)$/.exec(trimmed);
+      if (labeled !== null) {
+        const label = labeled[1]!;
+        const value = labeled[2]!.trim();
+        if (label === "Finding") {
+          if (finding !== undefined) errors.push(`evidence note on line ${lineNumber} duplicates Finding:`);
+          finding = value;
+          activeField = "finding";
+        } else if (label === "Resolve") {
+          if (resolve !== undefined) errors.push(`evidence note on line ${lineNumber} duplicates Resolve:`);
+          resolve = value;
+          activeField = "resolve";
+        } else if (label === "Repair") {
+          if (repair !== undefined) errors.push(`evidence note on line ${lineNumber} duplicates Repair:`);
+          repair = value;
+          activeField = "repair";
+        } else {
+          errors.push(`evidence note on line ${cursor + 1} uses an unrecognized label; expected Finding:, Resolve:, or Repair:`);
+          activeField = null;
+        }
+      } else if (activeField === "finding") {
+        finding = `${finding ?? ""} ${trimmed}`.trim();
+      } else if (activeField === "resolve") {
+        resolve = `${resolve ?? ""} ${trimmed}`.trim();
+      } else if (activeField === "repair") {
+        repair = `${repair ?? ""} ${trimmed}`.trim();
+      } else {
+        errors.push(`evidence note on line ${cursor + 1} must begin with Finding:, Resolve:, or Repair:`);
+      }
+      cursor += 1;
+    }
+    index = cursor - 1;
+
+    const validAgent = expectedByAgent.has(agent);
+    const validCriterion = COMPARISON_CRITERION_NAMES.has(criterion);
+    const validKind = kind === "observed" || kind === "risk" || kind === "unknown" || kind === "critical";
+    if (!validAgent) errors.push(`evidence note on line ${lineNumber} names an unbound candidate`);
+    if (!validCriterion) errors.push(`evidence note on line ${lineNumber} names an unknown criterion`);
+    if (!validKind) {
+      errors.push(`evidence note on line ${lineNumber} has an invalid kind; expected observed, risk, unknown, or critical`);
+    }
+    if (!validAgent || !validCriterion || !validKind) continue;
+
+    const note: ParsedEvidenceNote = { lineNumber, agent, criterion, kind, source, finding, resolve, repair };
+    const row = parsedRows.get(agent);
+    const criterionIndex = COMPARISON_CRITERIA.findIndex((item) => item.name === criterion);
+    const rating = row?.ratings[criterionIndex];
+
+    if (kind === "unknown") {
+      if (isBlankOrPlaceholder(source)) {
+        errors.push(`unknown evidence note for ${agent} ${criterion} must name the missing evidence`);
+      }
+      if (resolve === undefined || isBlankOrPlaceholder(resolve)) {
+        errors.push(`unknown evidence note for ${agent} ${criterion} requires a nonblank Resolve: line`);
+      }
+      if (repair !== undefined) {
+        errors.push(`unknown evidence note for ${agent} ${criterion} must not include Repair:`);
+      }
+      if (rating !== undefined && rating !== "unknown") {
+        errors.push(`evidence note for ${agent} ${criterion} uses unknown, but the table rating is numeric`);
+      }
+    } else {
+      if (finding === undefined || isBlankOrPlaceholder(finding)) {
+        errors.push(`evidence note for ${agent} ${criterion} requires a nonblank Finding: line`);
+      }
+      if (resolve !== undefined) {
+        errors.push(`evidence note for ${agent} ${criterion} must not include Resolve: unless kind is unknown`);
+      }
+      if (kind === "critical") {
+        if (repair === undefined || isBlankOrPlaceholder(repair)) {
+          errors.push(`critical evidence note for ${agent} ${criterion} requires a nonblank Repair: line`);
+        }
+        if (row !== undefined && !row.criticalCriteria.has(criterion)) {
+          errors.push(`critical evidence note for ${agent} ${criterion} must be listed in the Critical table column`);
+        }
+      }
+      if (rating === "unknown") {
+        errors.push(`evidence note for ${agent} ${criterion} cannot use ${kind} when the table rating is unknown`);
+      }
+
+      // Validate concrete source for observed, risk, and critical notes.
+      const reqMatch = /^requirement\s+(.+)$/i.exec(source);
+      const reproMatch = /^repro\s+(.+)$/i.exec(source);
+      const recordedCheckMatch = /^recorded-check\s+(.+?)\s+exit\s+(-?\d+)$/i.exec(source);
+      const checkMatch = /^check\s+(.+?)\s+exit\s+(-?\d+)$/i.exec(source);
+      const pin = expectedByAgent.get(agent)!;
+      if (isValidFileLineSource(source)) {
+        // Valid file:line or file#Lline reference.
+      } else if (reqMatch !== null) {
+        if (isBlankOrPlaceholder(reqMatch[1]!)) {
+          errors.push(`evidence note for ${agent} ${criterion} must name a specific requirement`);
+        }
+      } else if (reproMatch !== null) {
+        if (isBlankOrPlaceholder(reproMatch[1]!)) {
+          errors.push(`evidence note for ${agent} ${criterion} must describe a specific reproduction`);
+        }
+      } else if (recordedCheckMatch !== null) {
+        const name = recordedCheckMatch[1]!.trim();
+        const exitCode = Number.parseInt(recordedCheckMatch[2]!, 10);
+        if (isBlankOrPlaceholder(name)) {
+          errors.push(`evidence note for ${agent} ${criterion} must name a recorded check`);
+        } else {
+          const recorded = findRecordedCheck(order.candidateResults, agent, pin, name);
+          if (recorded === undefined) {
+            errors.push(`evidence note for ${agent} ${criterion} cites an unrecorded coordinator check`);
+          } else if (recorded.exitCode !== exitCode) {
+            errors.push(
+              `evidence note for ${agent} ${criterion} contradicts recorded check exit ${recorded.exitCode}`
+            );
+          }
+        }
+      } else if (checkMatch !== null) {
+        const name = checkMatch[1]!.trim();
+        const exitCode = Number.parseInt(checkMatch[2]!, 10);
+        if (isBlankOrPlaceholder(name)) {
+          errors.push(`evidence note for ${agent} ${criterion} must name a check`);
+        } else {
+          const recorded = findRecordedCheck(order.candidateResults, agent, pin, name);
+          if (recorded !== undefined && recorded.exitCode !== exitCode) {
+            errors.push(
+              `evidence note for ${agent} ${criterion} contradicts recorded check exit ${recorded.exitCode}`
+            );
+          }
+        }
+      } else {
+        errors.push(
+          `evidence note for ${agent} ${criterion} has an invalid source; expected file:line, requirement, repro, check, or recorded-check`
+        );
+      }
+    }
+    notes.push(note);
+  }
+
+  for (const row of parsedRows.values()) {
+    const rowNotes = notes.filter((note) => note.agent === row.agent);
+    if (rowNotes.length === 0) {
+      errors.push(`comparison is missing an evidence note for ${row.agent}`);
+    }
+    for (let index = 0; index < COMPARISON_CRITERIA.length; index += 1) {
+      const criterion = COMPARISON_CRITERIA[index]!;
+      const rating = row.ratings[index];
+      if (rating === undefined) continue;
+      const matching = rowNotes.filter((note) => note.criterion === criterion.name);
+      if (rating === "unknown") {
+        if (!matching.some((note) => note.kind === "unknown")) {
+          errors.push(`comparison is missing an unknown evidence note for ${row.agent} ${criterion.name}`);
+        }
+      } else {
+        if (rating < 4 && matching.length === 0) {
+          errors.push(
+            `comparison is missing an evidence note for ${row.agent} ${criterion.name} (rating ${rating})`
+          );
+        }
+        if (rating === 0 && !matching.some((note) => note.kind === "observed" || note.kind === "critical")) {
+          errors.push(
+            `comparison rating 0 for ${row.agent} ${criterion.name} requires an observed or critical evidence note`
+          );
+        }
+      }
+    }
+    for (const criticalName of row.criticalCriteria) {
+      if (!rowNotes.some((note) => note.criterion === criticalName && note.kind === "critical")) {
+        errors.push(`rubric Critical flag for ${row.agent} ${criticalName} is missing a critical evidence note`);
+      }
+    }
+  }
+
+  return errors;
 };
 
 export const extractApprovedPaths = (raw: string): string[] => {
@@ -365,15 +917,7 @@ export const evaluateEvidence = async (
     return errors.length === 0 ? satisfied(order, submissionSha) : rejected(order, submissionSha, errors);
   }
   if (order.evidenceId === "comparison-published") {
-    const errors: string[] = [];
-    if (!markdownSection(blob, ["Comparison", "Findings"])) {
-      errors.push(
-        "comparison is missing a Comparison or Findings section (use a heading line that is exactly `## Comparison` or `## Findings`, with no subtitle on that line)"
-      );
-    }
-    for (const input of order.inputs) {
-      if (!blob.includes(input.commitSha)) errors.push(`comparison does not cite implementation pin ${input.commitSha}`);
-    }
+    const errors = checkComparison(blob, order);
     return errors.length === 0 ? satisfied(order, submissionSha) : rejected(order, submissionSha, errors);
   }
 

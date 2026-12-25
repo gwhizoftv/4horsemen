@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { clearCompletion } from "../src/action.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
 import { writeAgentResponse } from "../src/ballotResponse.js";
-import { computeInputSetHash } from "../src/evidence.js";
+import {
+  COMPARISON_TABLE_HEADER,
+  COMPARISON_TABLE_SEPARATOR,
+  computeInputSetHash
+} from "../src/evidence.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentRuntimePaths, createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { buildOrder, CoordinatorRunLoop, type RunLoopDependencies } from "../src/runLoop.js";
@@ -421,17 +425,79 @@ Implement the selected product files.
       await loop.runTick();
 
       expectStep("R5.compare");
+      const compareAction = readFileSync(agentRuntimePaths(paths, "claude").action, "utf8");
+      expect(compareAction).toContain(COMPARISON_TABLE_HEADER);
+      expect(compareAction).not.toContain("github-issue.json");
+      const compareManifestPath = JSON.parse(compareAction.match(/^Manifest: (".*")$/m)![1]) as string;
+      const compareManifest = JSON.parse(readFileSync(compareManifestPath, "utf8")) as {
+        entries: { kind: string; agent: string; commitSha: string; path: string; localPath: string }[];
+      };
+      expect(compareManifest.entries).toContainEqual(expect.objectContaining({ kind: "selected-plan", commitSha: approvedPin }));
+      expect(compareManifest.entries).toContainEqual(expect.objectContaining({ kind: "approved-amendment-request", commitSha: proposalSha }));
+      expect(compareManifest.entries).toContainEqual(expect.objectContaining({ kind: "amendment-approval", commitSha: frozen.commitSha }));
+      const submittedComparisons = new Map<string, string>();
       for (const agent of activeAfterDrop) {
         const order = currentOrder(agent);
-        submit(agent, `# Comparison\n\n## Findings\n${order.inputs.map((input) => input.commitSha).join("\n")}\n`);
+        expect(order.inputs).toContainEqual(expect.objectContaining({ kind: "selected-plan", commitSha: approvedPin }));
+        expect(order.inputs).toContainEqual(expect.objectContaining({ kind: "approved-amendment-request", commitSha: proposalSha }));
+        const pinOf = (candidate: string) =>
+          order.inputs.find((input) => input.kind === "implementation" && input.agent === candidate)!.commitSha;
+        const body = [
+          "# Comparison",
+          "",
+          `Supporting docs: selected-plan \`${approvedPin}\`, amendment \`${proposalSha}\`, approval \`${frozen.commitSha}\`.`,
+          "",
+          COMPARISON_TABLE_HEADER,
+          COMPARISON_TABLE_SEPARATOR,
+          `| claude | \`${pinOf("claude")}\` | 4 | 4 | 1 | 4 | 4 | 4 | 88.75 | 0 | 88.75 | Regression |`,
+          `| codex | \`${pinOf("codex")}\` | 3 | 4 | 3 | unknown | 4 | 4 | 72.5 | 15 | 87.5 | none |`,
+          `| cursor | \`${pinOf("cursor")}\` | 3 | 4 | 3 | 2 | 4 | 4 | 80 | 0 | 80 | none |`,
+          "",
+          "### Evidence",
+          "",
+          "- claude / Regression / critical: repro producer | consumer || true",
+          "  Finding: Recovery deletes the prior record when a write fails.",
+          "  Repair: Preserve the prior record until the new write succeeds.",
+          "- codex / Correctness / observed: src/product-codex.txt:1",
+          "  Finding: Minor gap on empty input.",
+          "- codex / Regression / risk: src/product-codex.txt:1",
+          "  Finding: Inferred risk on reload ordering.",
+          "- codex / Test quality / unknown: regression test not verified on reload path",
+          "  Resolve: Run focused reload test against the codex pin.",
+          "- cursor / Correctness / observed: src/product-cursor.txt:1",
+          "  Finding: Minor formatting gap on edge input.",
+          "- cursor / Regression / risk: check check:fast exit 0",
+          "  Finding: Inferred risk on concurrent writes.",
+          "- cursor / Test quality / observed: test/product.test.ts:1",
+          "  Finding: Regression test omits empty-input assertion."
+        ].join("\n") + "\n";
+        submittedComparisons.set(agent, body);
+        submit(agent, body);
       }
       await loop.runTick();
 
       expectStep("R5.compare-ballot");
       for (const agent of activeAfterDrop) {
+        expect(currentOrder(agent).inputs.every((input) => input.kind === "implementation")).toBe(true);
+      }
+      const evidenceTipBeforeCompareBallot = readCursorsState(paths).evidence.tip;
+      const compareRationale = "Choose cursor (80) over claude (88.75) due to claude's demonstrated Regression blocker and codex's unresolved Test quality uncertainty (72.5-87.5).";
+      const compareChanges = ["Add empty-input regression assertion to test/product.test.ts."];
+      respond("claude", {
+        choice: "cursor",
+        requiredChanges: compareChanges,
+        rationale: compareRationale
+      });
+      await loop.runTick();
+      expectStep("R5.compare-ballot");
+      expect(readCursorsState(paths).evidence.tip).toBe(evidenceTipBeforeCompareBallot);
+      expect(readCursorsState(paths).ballotBatches.some((batch) => batch.kind === "comparison-ballot-batch")).toBe(false);
+
+      for (const agent of ["codex", "cursor"] as const) {
         respond(agent, {
           choice: "cursor",
-          rationale: "Select the Cursor implementation."
+          requiredChanges: compareChanges,
+          rationale: compareRationale
         });
       }
       await loop.runTick();
@@ -469,7 +535,17 @@ Implement the selected product files.
         .toEqual(revisionBefore.inputs.filter((input) => input.kind !== "implementation"));
       for (const entry of feedback) {
         expect(revisionAction).toContain(JSON.stringify(entry.localPath));
-        expect(readFileSync(entry.localPath, "utf8")).toBe(await mirror.readBlob(entry.commitSha, entry.path));
+        const content = readFileSync(entry.localPath, "utf8");
+        expect(content).toBe(await mirror.readBlob(entry.commitSha, entry.path));
+        if (entry.kind === "review") expect(content).toBe(submittedComparisons.get(entry.agent));
+        if (entry.kind === "consensus-ballot") {
+          expect(JSON.parse(content)).toMatchObject({
+            artifact: "comparison-ballot",
+            choice: "cursor",
+            rationale: compareRationale,
+            requiredChanges: compareChanges
+          });
+        }
       }
       const worktreePath = JSON.parse(revisionAction.match(/^- implementation worktree .*: (".*")$/m)![1]) as string;
       expect(git(worktreePath, "rev-parse", "HEAD")).toBe(revisionBefore.inputs[0].commitSha);

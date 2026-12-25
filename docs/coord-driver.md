@@ -742,6 +742,139 @@ previous round's published consensus ballot batch.
 When drops leave one active agent, future unresolved work degrades to the solo
 sequence. Completed historical gates and immutable product pins are retained.
 
+### Weighted comparison rubric
+
+`R5.compare` uses a compact, evidence-based rubric so every reviewer answers the
+same six questions for every bound implementation pin, including its own. The
+rubric makes trade-offs inspectable by the owner and actionable for the reviser
+while keeping final ballot choices private until `R5.compare-ballot` closes.
+
+The pilot weights reserve **55 points for delivering requested behavior, 30 for
+protecting existing behavior and detecting failures, and 15 for maintainability
+and focus**. They express engineering priorities rather than values estimated
+from labeled historical outcomes. Mandatory verification, file-map scope, and
+revision approval gates still apply in full.
+
+| Criterion | Weight | What the reviewer establishes | Why this weight |
+| --- | ---: | --- | --- |
+| Correctness | 35 | Does the behavior work for realistic inputs, boundaries, and failure modes? | Wrong behavior defeats the change even when the patch is clean and tested. |
+| Coverage | 20 | Which explicit issue and approved-plan requirements are delivered, partial, or missing? | Together with correctness this gives 55% to delivering the requested behavior; omissions are usually easier to spot than plausible wrong outputs. |
+| Regression | 15 | What concrete interaction threatens existing behavior, interfaces, environments, or recovery? Higher means safer. | Preserving existing behavior carries substantial weight; limit deductions to concrete interactions rather than speculative edge cases. |
+| Test quality | 15 | Would the tests catch the original failure and meaningful regressions at the real boundary? | Prevention matches regression exposure; test counts and a green suite alone do not establish quality. |
+| Simplicity | 10 | Is the change maintainable, reusing working mechanisms without unnecessary complexity, dependencies, or duplication? | Distinguishes sound solutions when several candidates work while leaving room for necessary complexity. |
+| Scope | 5 | Does it stay focused within the approved work without rewarding omissions? | Hard file-map and amendment gates already enforce boundaries; five points reward focus without favoring incomplete patches. |
+
+To let a fresh reviewer verify `Coverage` without widening harness grants,
+`R5.compare` also binds the selected plan and approved amendment documents
+(materialized under `inputs/` alongside any `check-proposal` signals) and refers
+to the GitHub issue by number rather than exposing `<issue-root>/github-issue.json`.
+`R5.compare-ballot` keeps its existing implementation-only bound inputs.
+
+Each new `.code-reviews/issue-<n>/comparison.md` preserves `## Comparison` (or
+`## Findings`), exact bound pin citations, and actionable findings, and includes
+exactly one rubric table with the canonical header:
+
+```markdown
+| Agent | Pin | Correctness 35 | Coverage 20 | Regression 15 | Test quality 15 | Simplicity 10 | Scope 5 | Earned | Unknown | Max | Critical |
+```
+
+Only `kind === "implementation"` inputs appear as candidate rows; supporting
+documents (`selected-plan`, approved amendments, `check-proposal`) are cited
+outside the table. Scale per criterion: **4** fully supported, **3** minor gap,
+**2** material bounded gap, **1** major gap, **0** demonstrated failure, or
+literal **unknown** for unavailable evidence (neither auto-zero nor full credit).
+
+Because all six weights are multiples of 5, each `weight × rating / 4` term is
+an exact multiple of `1.25` and totals move in `1.25`-point increments (an
+illustrative `68`-point score cannot occur with integer ratings; real partial
+assessments use attainable multiples such as `72.5`). For each row:
+
+- `Earned` = sum of `weight × rating / 4` over known cells;
+- `Unknown` = sum of weights over `unknown` cells;
+- `Max` = `Earned + Unknown`.
+
+Complete rows have `Unknown = 0` and `Max = Earned`. Incomplete rows display the
+`Earned`–`Max` interval and must never silently treat missing evidence as success
+or failure. `Critical` is `none` or a comma-separated list of criterion names
+with deducted numeric cells (`< 4`) backed by `critical` evidence notes.
+
+Keyed evidence notes appear below the table in a pipe-safe labeled form so
+colons in paths, shell pipelines (`|`), and logical OR (`||`) remain literal
+text and only a separate `Repair:` line supplies a repair:
+
+```markdown
+- codex / Regression / critical: repro producer | consumer
+  Finding: Recovery must retain the last good record. A failed write deletes it.
+  Repair: Keep the previous record until the replacement succeeds.
+```
+
+Every deduction (including `3`), every `unknown`, every `Critical` entry, and
+every candidate (at least one note, citing decisive strengths for all-`4` rows)
+must have a keyed note. `observed` and `risk` distinguish direct evidence from
+inference and require `Finding:`; `unknown` names the missing evidence and
+requires `Resolve:`; `critical` records a demonstrated failure with `Finding:`
+and `Repair:` (a single `critical` note also satisfies the deduction, including
+a `0`, without duplicating prose). Accepted sources for `observed`, `risk`, and
+`critical` are `path/file.ext:line`, `requirement <specific criterion>`,
+`repro <command and observed result>`, `check <name> exit <code>` (cross-checked
+against `candidateResults` when recorded for that `(agent, pin, name)` and
+accepted locally when absent), and `recorded-check <name> exit <code>` (must
+match a recorded coordinator result and exit code). Count each defect once
+unless independent evidence establishes a second problem.
+
+#### Worked examples and exceptions
+
+In table order (`Correctness, Coverage, Regression, Test quality, Simplicity, Scope`):
+
+| Candidate scenario | Ratings | Earned | Unknown | Max | Critical | Interpretation |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| Complete | 3, 4, 3, 2, 4, 4 | 80 | 0 | 80 | none | Raising Test quality `2 → 4` adds `7.5`; fixing Correctness `3 → 4` adds `8.75`. |
+| Partially observed | 3, 4, 3, unknown, 4, 4 | 72.5 | 15 | 87.5 | none | Interval `72.5–87.5` overlaps `80`; `Resolve:` explains what settles Test quality. |
+| Higher-scoring blocker | 4, 4, 1, 4, 4, 4 | 88.75 | 0 | 88.75 | Regression | Demonstrated recovery failure takes precedence over the higher total. |
+
+For defect attribution, consider `#299`: a reproduction showing that the real
+macOS process lookup misses Terminal when invoked from a shell inside it is
+`Correctness` (`observed`) evidence; a separate demonstration that the mock
+cannot detect ancestor filtering is `Test quality` (`observed`) evidence; the
+existence of the option still counts toward `Coverage`.
+
+Keep the final choice out of `comparison.md`. In `R5.compare-ballot`, each
+active reviewer casts one private vote (aggregated points never elect a winner;
+ties follow `plurality-draw-v2` below). When departing from the highest complete
+score or choosing despite uncertainty, explain why in the private `rationale`
+and place applicable repairs in `requiredChanges`—for example, choosing the
+complete `80` candidate over the blocked `88.75` candidate and uncertain
+`72.5–87.5` candidate because the `88.75` candidate has a demonstrated recovery
+blocker and the partial candidate's test quality is still unverified. If every
+candidate has a blocker, retain all blockers in the reviews and applicable
+`requiredChanges` and explain privately why the chosen base is safest to repair.
+Selection never waives verification or `R6.ballot` approval. Validation runs
+only on new `R5.compare` submissions, so historical comparisons and completed
+runs remain readable without revalidation or migration.
+
+#### Assessing and recalibrating the pilot
+
+Evaluate the pilot from published comparisons, published ballots, revision
+outcomes, follow-up issues, and existing `coord analytics` timings using five
+signals:
+
+1. **Reviewer disagreement** — spread of per-criterion ratings and unknowns
+   across reviewers evaluating the same pin.
+2. **Score overrides** — frequency and justification of ballots departing from
+   the voter's highest complete score due to blockers or uncertainty.
+3. **Defects caught in revision** — issues found during `R6.revise` or
+   `R6.ballot` that comparison missed.
+4. **Confirmed follow-up defects** — post-merge regressions or `R6.follow-up`
+   issues traced back to the selected candidate.
+5. **Review time** — `R5.compare` and `R5.compare-ballot` durations recorded by
+   `coord analytics`, confirming the rubric stays compact enough to author and
+   review side by side.
+
+Recompute close comparisons under small weight perturbations summing to 100.
+Revisit weights or scoring anchors if small changes routinely reverse close
+comparisons or if reviewers repeatedly miss the same failure mode. Never tune
+weights to favor a particular vendor or to reproduce a historical winner.
+
 ### Replaying tied votes
 
 Fresh issues store `selectionPolicy` in `cursors.json` at initialization. It holds

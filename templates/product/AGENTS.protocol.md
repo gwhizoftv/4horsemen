@@ -165,7 +165,26 @@ or
 ```
 
 No subtitle on that same line (e.g. `# Comparison — issue 12` fails). Cite every
-bound implementation pin SHA from the current `action.md`.
+bound implementation pin SHA from the current `action.md` in the required rubric
+table, and cite bound supporting documents (such as the selected plan, approved
+amendments, or check proposals) outside that table.
+
+Follow the exact table header and keyed evidence-note syntax in the current
+`action.md` to assess every bound implementation candidate (including your own)
+across all six weighted criteria (`Correctness 35`, `Coverage 20`,
+`Regression 15`, `Test quality 15`, `Simplicity 10`, `Scope 5`) using the 4–0
+scale or literal `unknown` (higher always means better). Mark unavailable
+evidence `unknown` with what would resolve it rather than scoring 0 or 4, and
+report exact `Earned`, `Unknown`, and `Max` decimals. Back every deduction,
+unknown, and blocker with concrete evidence (distinguishing direct observations
+from inferred risks, counting each defect once unless independent evidence
+supports a second problem, and reading recorded verification results first). A
+demonstrated critical failure takes precedence over the numeric total; when
+every candidate has a blocker, retain all blockers in the review and applicable
+`requiredChanges`. Keep your final ballot choice private until comparison ballot
+publication; in the private comparison ballot, explain any departure from your
+highest complete score or consequential uncertainty in `rationale`. One vote per
+active reviewer governs selection; rubric points do not elect a winner.
 
 ## Implementation discipline
 

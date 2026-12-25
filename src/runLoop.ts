@@ -716,7 +716,14 @@ const deriveBoundInputsBase = (
     return [inputFromSubmission(plan, verify ? "plan-revision" : "selected-plan"), ...planFeedbackInputs(cursors, current)];
   }
   if (stepId === "R4.implement") return selectedPlanInputs(cursors);
-  if (stepId === "R5.compare" || stepId === "R5.compare-ballot") {
+  if (stepId === "R5.compare") {
+    return [
+      ...acceptedAt(cursors, "R4.implement").map((value) => inputFromSubmission(value, "implementation", true)),
+      ...selectedPlanInputs(cursors),
+      ...amendmentScopeInputs(cursors)
+    ];
+  }
+  if (stepId === "R5.compare-ballot") {
     return acceptedAt(cursors, "R4.implement").map((value) => inputFromSubmission(value, "implementation", true));
   }
   if (stepId === "R6.revise") {

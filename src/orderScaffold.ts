@@ -1,5 +1,11 @@
 import { RESPONSE_MAX_BYTES } from "./ballotResponse.js";
-import { computeInputSetHash, revisionProductInputs } from "./evidence.js";
+import {
+  COMPARISON_CRITERIA,
+  COMPARISON_TABLE_HEADER,
+  COMPARISON_TABLE_SEPARATOR,
+  computeInputSetHash,
+  revisionProductInputs
+} from "./evidence.js";
 import { isBallotStep, PRESERVATION_NOTE, type BoundInput, type WorkflowStepId } from "./steps.js";
 
 export type ArtifactScaffoldContext = {
@@ -149,20 +155,70 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
         "The rule and the failure are the deliverable. Also evaluate whether the plan stays within the issue, " +
         "reuses existing code and test support, justifies every new file, and proposes only focused tests.\n\n" + PRESERVATION_NOTE
       );
-    case "R5.compare":
+    case "R5.compare": {
+      const implementations = ctx.inputs.filter((input) => input.kind === "implementation");
+      const auxiliary: BoundInput[] = [];
+      const seenAuxiliary = new Set<string>();
+      for (const input of ctx.inputs) {
+        if (input.kind === "implementation") continue;
+        const key = `${input.kind}\0${input.commitSha}`;
+        if (seenAuxiliary.has(key)) continue;
+        seenAuxiliary.add(key);
+        auxiliary.push(input);
+      }
+      const rows = (implementations.length > 0
+        ? implementations.map((input) => `| ${input.agent} | \`${input.commitSha}\` | <0-4 or unknown> | <0-4 or unknown> | <0-4 or unknown> | <0-4 or unknown> | <0-4 or unknown> | <0-4 or unknown> | <earned> | <unknown> | <max> | none |`)
+        : [`| <agent> | \`${PLACEHOLDER_SHA}\` | <0-4 or unknown> | <0-4 or unknown> | <0-4 or unknown> | <0-4 or unknown> | <0-4 or unknown> | <0-4 or unknown> | <earned> | <unknown> | <max> | none |`]
+      ).join("\n");
+      const criteriaList = COMPARISON_CRITERIA
+        .map((criterion) => `- ${criterion.name} (${criterion.weight}): ${criterion.question}`)
+        .join("\n");
+      const auxiliarySection = auxiliary.length === 0 ? "" :
+        "\n\nCite these supporting documents outside the rubric table (do not add them as candidate rows):\n" +
+        auxiliary.map((input) => `- ${input.kind} (${input.agent}): \`${input.commitSha}\` at \`${input.path}\``).join("\n") +
+        (auxiliary.some((input) => input.kind === "check-proposal")
+          ? "\nReview each bound check-proposal document with its product code." : "");
       return (
         "\n\nRequired markdown headings for this action (also in protocol.md; the list here is authoritative " +
         "for this action and may change). Use a heading line that is exactly the section name " +
         "(no em dash or subtitle on the same line). Each heading needs a non-empty body:\n\n" +
         "## Comparison\n" +
         "(or Findings)\n\n" +
-        "Cite every bound implementation pin SHA from the inputs list below.\n\n" +
+        `Assess every bound implementation candidate (including your own) against repository issue #${ctx.issue} ` +
+        "and the bound approved plan and amendment documents. Cite every bound implementation pin SHA in the rubric table " +
+        "and cite supporting non-implementation documents outside the table. Keep your final ballot choice private; " +
+        "do not reveal your vote or declare a winner in this comparison.\n\n" +
+        "Include exactly one rubric table with this sole header and one row per bound implementation:\n\n" +
+        `${COMPARISON_TABLE_HEADER}\n${COMPARISON_TABLE_SEPARATOR}\n${rows}${auxiliarySection}\n\n` +
+        "Criteria and weights (apply the same anchors to every candidate; higher always means better):\n" +
+        `${criteriaList}\n\n` +
+        "Rating anchors: 4 fully supported, 3 minor gap, 2 material bounded gap, 1 major gap, " +
+        "0 demonstrated failure, or literal `unknown` when evidence is unavailable (never auto-zero or full credit). " +
+        "Compute exact Earned = sum(weight * rating / 4) for known ratings, Unknown = sum(weight) for unknown ratings, " +
+        "and Max = Earned + Unknown (plain decimals). Show incomplete candidates as the Earned-Max interval without ranking either endpoint as the actual score. " +
+        "In Critical write `none` or a comma-separated set of criterion names matching the critical notes on deducted numeric cells.\n\n" +
+        "Place keyed evidence notes below the table (require a note for every deduction including 3, every `unknown`, every critical flag, " +
+        "and at least one note per candidate; cite decisive strengths too). Colons in paths, shell pipelines (`|`) and logical OR (`||`) " +
+        "are literal text inside a field; only a separate indented `Repair:` line supplies a repair:\n\n" +
+        "- <agent> / <criterion> / <observed|risk|unknown|critical>: <source or missing evidence>\n" +
+        "  Finding: <explanation or impact; required for observed, risk, critical>\n" +
+        "  Resolve: <how to settle missing evidence; required for unknown>\n" +
+        "  Repair: <concrete repair; required for critical>\n\n" +
+        "Valid sources for `observed`, `risk`, and `critical`: `path/file.ext:line` (positive line number), " +
+        "`requirement <specific criterion>`, `repro <command and observed result>`, `check <name> exit <code>` " +
+        "(cross-checked against recorded results when present for that agent, pin and check name; accepted locally when absent without claiming coordinator ownership), " +
+        "or `recorded-check <name> exit <code>` (must match a recorded coordinator result and exit code). " +
+        "Cite an independent focused run as `repro <command and observed result>`, even when a recorded run of that name differs. " +
+        "Rating 0 requires `observed` or `critical`. One `critical` note satisfies both the Critical flag and the deduction (including 0) without duplicating findings. " +
+        "Count each defect once unless independent evidence supports a second problem. A demonstrated critical failure takes precedence over the total; " +
+        "if every candidate has a blocker, retain all blockers in the review.\n\n" +
         "When a finding reviews implementation code, state in order: file path and line number; " +
         "the rule that must hold; a concrete failure that follows from breaking it; then optionally " +
         "the smallest illustrative test — or a fix sketch if a test cannot express it. Prefer a test over a fix. " +
         "Also compare whether each implementation stays within the issue, reuses existing code and tests, " +
         "avoids unnecessary files or refactors, and adds only focused coverage.\n\n" + PRESERVATION_NOTE
       );
+    }
     default:
       return "";
   }
@@ -214,6 +270,11 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
   const checks = ["R4.implement", "R6.revise"].includes(ctx.stepId)
     ? '\n\nWhen adding a new build/test entry point, optionally add "checkProposal" to this signal: { "implementationCommitSha": "<the product pin in this signal>", "commands": [{ "name": "<new check name>", "argv": ["<executable>", "<argument>"] }], "entryPointPaths": ["<tracked script or metadata path>"], "description": "<what these ordered commands check>" }. Use commands only to add requirements; do not remove or replace required checks. Existing commands automatically pick up new test cases. Review the bound proposal signals along with their code. Pending proposals carry through revisions when omitted; an explicit proposal for the same entry-point paths corrects that pending proposal before adoption. Coordination runs accepted additions before publication and saves them for eligible future issues; agents must not edit runtime settings.\n'
     : '';
+  const comparisonBallotGuidance = ctx.stepId === "R5.compare-ballot"
+    ? "\n\nConsult your own comparison before voting. Retain one private vote per active reviewer; rubric points do not elect a winner. " +
+      "A demonstrated critical failure takes precedence over a higher score. If every candidate has a blocker, retain all blockers in your comparison and applicable requiredChanges, " +
+      "and explain privately why your chosen starting point is the safest to repair. In rationale, explain any departure from your highest complete score and any consequential uncertainty affecting your choice."
+    : "";
   const reviewChecks = ctx.inputs.some((input) => input.kind === "check-proposal") ? "\n\nReview each bound check-proposal signal with its product code. The normal review decision authorizes these additional commands for final verification and eligible future issues.\n" : "";
-  return reviewChecks + checks + filing + conclusion + changes + preamble + "```json\n" + `${json}\n` + "```" + request;
+  return reviewChecks + checks + filing + conclusion + changes + comparisonBallotGuidance + preamble + "```json\n" + `${json}\n` + "```" + request;
 };

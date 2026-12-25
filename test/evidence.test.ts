@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { findAgentLanguageViolations } from "../src/agentLanguage.js";
 import {
+  COMPARISON_TABLE_HEADER,
+  COMPARISON_TABLE_SEPARATOR,
   computeInputSetHash,
   evaluateEvidence,
   extractApprovedPaths,
@@ -776,6 +779,189 @@ Implement it.
     const result = await evaluateEvidence(action, sha("c"), mirror("# Comparison\n\nNo bound pin is cited.\n"));
     expect(result).toMatchObject({ status: "rejected" });
     expect(result.outstanding).toContain(`comparison does not cite implementation pin ${input.commitSha}`);
+  });
+
+  it("validates weighted comparison rubrics, headings, pipes, checks, and auxiliary citations", async () => {
+    const claudePin = sha("1");
+    const codexPin = sha("2");
+    const cursorPin = sha("3");
+    const planSha = sha("4");
+    const amendReqSha = sha("5");
+    const amendBallotSha = sha("6");
+    const proposalSha = sha("7");
+    const baseInputs = [
+      { agent: "claude", commitSha: claudePin, path: ".signals/issue-1/implementation-ready-claude.json", kind: "implementation" },
+      { agent: "codex", commitSha: codexPin, path: ".signals/issue-1/implementation-ready-codex.json", kind: "implementation" },
+      { agent: "cursor", commitSha: cursorPin, path: ".signals/issue-1/implementation-ready-cursor.json", kind: "implementation" },
+      { agent: "codex", commitSha: planSha, path: ".plans/issue-1/plan.md", kind: "selected-plan" },
+      { agent: "codex", commitSha: amendReqSha, path: ".signals/issue-1/implementation-ready-codex.json", kind: "approved-amendment-request" },
+      { agent: "claude", commitSha: amendBallotSha, path: ".plans/issue-1/amendment-ballot-claude-1.json", kind: "amendment-approval" },
+      { agent: "codex", commitSha: amendBallotSha, path: ".plans/issue-1/amendment-ballot-codex-1.json", kind: "amendment-approval" },
+      { agent: "claude", commitSha: proposalSha, path: ".signals/issue-1/implementation-ready-claude.json", kind: "check-proposal" }
+    ];
+    const compareOrder = (overrides: Partial<InternalOrder> = {}) => order({
+      stepId: "R5.compare",
+      evidenceId: "comparison-published",
+      requiredPath: ".code-reviews/issue-1/comparison.md",
+      inputs: baseInputs,
+      candidateResults: [
+        { agent: "cursor", commitSha: cursorPin, results: [{ name: "lint", argv: ["pnpm", "lint"], exitCode: 0 }] },
+        { agent: "claude", commitSha: claudePin, results: [{ name: "lint", argv: ["pnpm", "lint"], exitCode: 0 }] }
+      ],
+      ...overrides
+    });
+    const valid = [
+      "## Comparison",
+      "",
+      `Supporting docs: plan \`${planSha}\`, amendment \`${amendReqSha}\`, approval \`${amendBallotSha}\`, proposal \`${proposalSha}\`.`,
+      "",
+      COMPARISON_TABLE_HEADER,
+      COMPARISON_TABLE_SEPARATOR,
+      `| claude | \`${claudePin}\` | 4 | 4 | 1 | 4 | 4 | 4 | 88.75 | 0 | 88.75 | Regression |`,
+      `| codex | \`${codexPin}\` | 3 | 4 | 3 | unknown | 4 | 4 | 72.5 | 15 | 87.5 | none |`,
+      `| cursor | \`${cursorPin}\` | 3 | 4 | 3 | 2 | 4 | 4 | 80 | 0 | 80 | none |`,
+      "",
+      "| File | Observation |",
+      "| --- | --- |",
+      "| src/product.ts | Unrelated findings table does not count as a second rubric. |",
+      "",
+      "### Evidence",
+      "",
+      "- claude / Regression / critical: repro producer | consumer || true",
+      "  Finding: Recovery deletes the prior record when a write fails.",
+      "  Repair: Retain the prior record until the replacement succeeds.",
+      "- claude / Correctness / observed: recorded-check lint exit 0",
+      "  Finding: Passes coordinator lint check and handles valid inputs.",
+      "- codex / Correctness / observed: src/product.ts:12",
+      "  Finding: Minor boundary mismatch on empty input.",
+      "- codex / Regression / risk: src/product.ts:24-30",
+      "  Finding: Inferred risk on retry ordering when state reloads.",
+      "- codex / Test quality / unknown: no test run recorded for retry path",
+      "  Resolve: Run focused retry tests against the codex worktree.",
+      "- cursor / Correctness / observed: requirement issue #1 empty-input handling",
+      "  Finding: Minor wording gap on empty input diagnostic.",
+      "- cursor / Regression / risk: check lint exit 0",
+      "  Finding: Lint passes; inferred risk on concurrent write.",
+      "- cursor / Test quality / observed: test/product.test.ts:18",
+      "  Finding: Mock passes for both right and wrong outputs."
+    ].join("\n");
+
+    expect(await evaluateEvidence(compareOrder(), sha("c"), mirror(valid))).toMatchObject({ status: "satisfied" });
+    expect(await evaluateEvidence(compareOrder(), sha("c"), mirror(valid.replaceAll("\n", "\r\n")))).toMatchObject({ status: "satisfied" });
+    expect(await evaluateEvidence(compareOrder(), sha("c"), mirror(valid.replace("## Comparison", "# Comparison")))).toMatchObject({ status: "satisfied" });
+    expect(
+      await evaluateEvidence(compareOrder(), sha("c"), mirror(valid.replace("## Comparison", "## Findings").replace("### Evidence", "## Evidence")))
+    ).toMatchObject({ status: "satisfied" });
+
+    // Two agents sharing one pin, an all-unknown row, and a 0 rating covered by one critical note.
+    const sharedPin = sha("9");
+    const sharedOrder = compareOrder({
+      inputs: [
+        { agent: "claude", commitSha: sharedPin, path: ".signals/issue-1/implementation-ready-claude.json", kind: "implementation" },
+        { agent: "codex", commitSha: sharedPin, path: ".signals/issue-1/implementation-ready-codex.json", kind: "implementation" }
+      ],
+      candidateResults: undefined
+    });
+    const sharedDoc = [
+      "## Comparison",
+      "",
+      COMPARISON_TABLE_HEADER,
+      COMPARISON_TABLE_SEPARATOR,
+      `| claude | \`${sharedPin}\` | 0 | 4 | 4 | 4 | 4 | 4 | 65 | 0 | 65 | Correctness |`,
+      `| codex | \`${sharedPin}\` | unknown | unknown | unknown | unknown | unknown | unknown | 0 | 100 | 100 | none |`,
+      "",
+      "- claude / Correctness / critical: check local-unit exit 1",
+      "  Finding: Fails primary behavior check on valid input.",
+      "  Repair: Return the parsed value instead of null.",
+      "- codex / Correctness / unknown: worktree unreadable",
+      "  Resolve: Inspect worktree and run unit tests.",
+      "- codex / Coverage / unknown: worktree unreadable",
+      "  Resolve: Compare implementation against the approved plan.",
+      "- codex / Regression / unknown: worktree unreadable",
+      "  Resolve: Check callers of the changed helper.",
+      "- codex / Test quality / unknown: worktree unreadable",
+      "  Resolve: Inspect new test assertions.",
+      "- codex / Simplicity / unknown: worktree unreadable",
+      "  Resolve: Review control flow in changed files.",
+      "- codex / Scope / unknown: worktree unreadable",
+      "  Resolve: Verify changed paths against the file map."
+    ].join("\n");
+    expect(await evaluateEvidence(sharedOrder, sha("c"), mirror(sharedDoc))).toMatchObject({ status: "satisfied" });
+
+    // Independent focused reproduction is accepted even when a recorded check of the same name passed.
+    const withIndependentRepro = valid.replace(
+      "- claude / Correctness / observed: recorded-check lint exit 0",
+      "- claude / Correctness / observed: repro lint failed on strict local fixture"
+    );
+    expect(await evaluateEvidence(compareOrder(), sha("c"), mirror(withIndependentRepro))).toMatchObject({ status: "satisfied" });
+
+    // Unrelated local check name is accepted when candidateResults lacks that check name.
+    const withUnrelatedCheck = valid.replace(
+      "- cursor / Regression / risk: check lint exit 0",
+      "- cursor / Regression / risk: check custom-focused exit 1"
+    );
+    expect(await evaluateEvidence(compareOrder(), sha("c"), mirror(withUnrelatedCheck))).toMatchObject({ status: "satisfied" });
+
+    // Local mode (candidateResults absent) accepts check citations and rejects recorded-check claims.
+    const localDoc = valid.replace("recorded-check lint exit 0", "check lint exit 0");
+    expect(await evaluateEvidence(compareOrder({ candidateResults: undefined }), sha("c"), mirror(localDoc))).toMatchObject({ status: "satisfied" });
+    const unrecordedResult = await evaluateEvidence(compareOrder({ candidateResults: undefined }), sha("c"), mirror(valid));
+    expect(unrecordedResult.status).toBe("rejected");
+    expect(unrecordedResult.outstanding.join(" ")).toContain("unrecorded coordinator check");
+    expect(findAgentLanguageViolations(unrecordedResult.outstanding.join("\n"))).toEqual([]);
+
+    const mutations: readonly [string, string, RegExp][] = [
+      ["bare pin list", `## Comparison\n${[claudePin, codexPin, cursorPin, planSha, amendReqSha, amendBallotSha, proposalSha].join("\n")}\n`, /missing the required rubric table/],
+      ["fenced table only", `## Comparison\n${[claudePin, codexPin, cursorPin, planSha, amendReqSha, amendBallotSha, proposalSha].join("\n")}\n\`\`\`md\n${valid}\n\`\`\`\n`, /missing the required rubric table/],
+      ["tilde-fenced heading and table", `~~~\n${valid}\n~~~\n`, /missing a Comparison or Findings section/],
+      ["fenced notes only", valid.replace("### Evidence\n\n", "### Evidence\n\n```md\n") + "\n```\n", /missing an evidence note/],
+      ["altered header weight", valid.replace("Correctness 35", "Correctness 40"), /rubric table header must be exactly/],
+      ["extra Choice column", valid.replace("| Critical |", "| Critical | Choice |").replace("| --- |", "| --- | --- |"), /rubric table header must be exactly/],
+      ["duplicate rubric table", `${valid}\n\n${COMPARISON_TABLE_HEADER}\n${COMPARISON_TABLE_SEPARATOR}\n| claude | \`${claudePin}\` | 4 | 4 | 4 | 4 | 4 | 4 | 100 | 0 | 100 | none |\n`, /exactly one rubric table/],
+      ["missing self row with pin still in prose", valid.replace(`| codex | \`${codexPin}\` | 3 | 4 | 3 | unknown | 4 | 4 | 72.5 | 15 | 87.5 | none |\n`, "") + `\nProse pin ${codexPin}\n`, /missing candidate row for codex/],
+      ["duplicate candidate row", valid.replace(`| cursor | \`${cursorPin}\` | 3 | 4 | 3 | 2 | 4 | 4 | 80 | 0 | 80 | none |`, `| codex | \`${codexPin}\` | 3 | 4 | 3 | unknown | 4 | 4 | 72.5 | 15 | 87.5 | none |`) + `\n${cursorPin}\n`, /duplicates candidate codex/],
+      ["unbound adversarial candidate row", valid.replace(`| cursor | \`${cursorPin}\``, `| R5.compare | \`${cursorPin}\``), /unbound candidate/],
+      ["swapped candidate pins", valid.replace(`| claude | \`${claudePin}\``, `| claude | \`${codexPin}\``).replace(`| codex | \`${codexPin}\``, `| codex | \`${claudePin}\``), /must cite pin/],
+      ["short pin", valid.replace(`| claude | \`${claudePin}\``, `| claude | \`${claudePin.slice(0, 8)}\``) + `\n${claudePin}\n`, /must cite pin/],
+      ["rating out of range", valid.replace("| 3 | 4 | 3 | 2 | 4 | 4 |", "| 5 | 4 | 3 | 2 | 4 | 4 |"), /rubric rating for cursor Correctness must be 0, 1, 2, 3, 4, or unknown/],
+      ["non-integer rating", valid.replace("| 3 | 4 | 3 | 2 | 4 | 4 |", "| 3.5 | 4 | 3 | 2 | 4 | 4 |"), /rubric rating for cursor Correctness must be 0, 1, 2, 3, 4, or unknown/],
+      ["placeholder rating", valid.replace("| 3 | 4 | 3 | 2 | 4 | 4 |", "| <0-4 or unknown> | 4 | 3 | 2 | 4 | 4 |"), /rubric rating for cursor Correctness must be 0, 1, 2, 3, 4, or unknown/],
+      ["wrong Earned", valid.replace("| 80 | 0 | 80 |", "| 81 | 0 | 80 |"), /Earned for cursor must be 80/],
+      ["unattainable 68 Earned", valid.replace("| 72.5 | 15 | 87.5 |", "| 68 | 15 | 83 |"), /Earned for codex must be 72\.5/],
+      ["wrong Unknown", valid.replace("| 72.5 | 15 | 87.5 |", "| 72.5 | 20 | 87.5 |"), /Unknown for codex must be 15/],
+      ["wrong Max", valid.replace("| 72.5 | 15 | 87.5 |", "| 72.5 | 15 | 72.5 |"), /Max for codex must be 87\.5/],
+      ["non-plain decimal Earned", valid.replace("| 80 | 0 | 80 |", "| 80/100 | 0 | 80 |"), /Earned for cursor must be 80/],
+      ["critical on non-deducted cell", valid.replace("| 88.75 | 0 | 88.75 | Regression |", "| 88.75 | 0 | 88.75 | Correctness |"), /must have a deducted numeric rating below 4/],
+      ["critical note missing Repair line", valid.replace("  Repair: Retain the prior record until the replacement succeeds.\n", ""), /requires a nonblank Repair:/],
+      ["critical flag without critical note", valid.replace("- claude / Regression / critical:", "- claude / Regression / observed:"), /missing a critical evidence note/],
+      ["critical note omitted from Critical column", valid.replace("| 88.75 | 0 | 88.75 | Regression |", "| 88.75 | 0 | 88.75 | none |"), /must be listed in the Critical table column/],
+      ["missing note for rating 3", valid.replace("- codex / Correctness / observed: src/product.ts:12\n  Finding: Minor boundary mismatch on empty input.\n", ""), /missing an evidence note for codex Correctness \(rating 3\)/],
+      ["rating 0 with only risk note", valid.replace("| 3 | 4 | 3 | 2 | 4 | 4 | 80 | 0 | 80 |", "| 3 | 4 | 0 | 2 | 4 | 4 | 68.75 | 0 | 68.75 |"), /rating 0 for cursor Regression requires an observed or critical/],
+      ["missing unknown Resolve", valid.replace("  Resolve: Run focused retry tests against the codex worktree.\n", ""), /requires a nonblank Resolve:/],
+      ["placeholder Finding", valid.replace("  Finding: Minor boundary mismatch on empty input.", "  Finding: TBD"), /requires a nonblank Finding:/],
+      ["placeholder repro source", valid.replace("repro producer | consumer || true", "repro ?"), /specific reproduction/],
+      ["unknown note on numeric cell", valid.replace("- codex / Correctness / observed: src/product.ts:12\n  Finding: Minor boundary mismatch on empty input.", "- codex / Correctness / unknown: missing check\n  Resolve: Run unit test."), /table rating is numeric/],
+      ["observed note on unknown cell", valid.replace("- codex / Test quality / unknown: no test run recorded for retry path\n  Resolve: Run focused retry tests against the codex worktree.", "- codex / Test quality / observed: test/product.test.ts:1\n  Finding: Observed."), /cannot use observed when the table rating is unknown/],
+      ["unbound agent in note", valid + "\n- gate-5 / Correctness / observed: src/product.ts:1\n  Finding: Unbound.\n", /unbound candidate/],
+      ["unknown criterion in note", valid + "\n- cursor / Speed / observed: src/product.ts:1\n  Finding: Invalid.\n", /unknown criterion/],
+      ["unrecognized note label", valid.replace("  Repair: Retain the prior record until the replacement succeeds.", "  Fix: Retain the prior record."), /unrecognized label/],
+      ["contradictory check exit", valid.replace("check lint exit 0", "check lint exit 1"), /contradicts recorded check exit 0/],
+      ["contradictory recorded-check exit", valid.replace("recorded-check lint exit 0", "recorded-check lint exit 1"), /contradicts recorded check exit 0/],
+      ["omitted selected-plan citation", valid.replace(planSha, ""), new RegExp(`bound selected-plan document ${planSha}`)],
+      ["omitted amendment-request citation", valid.replace(amendReqSha, ""), new RegExp(`bound approved-amendment-request document ${amendReqSha}`)],
+      ["omitted amendment-approval citation", valid.replace(amendBallotSha, ""), new RegExp(`bound amendment-approval document ${amendBallotSha}`)],
+      ["omitted check-proposal citation", valid.replace(proposalSha, ""), new RegExp(`bound check-proposal document ${proposalSha}`)]
+    ];
+
+    for (const [label, mutated, pattern] of mutations) {
+      const result = await evaluateEvidence(compareOrder(), sha("c"), mirror(mutated));
+      expect(result.status, label).toBe("rejected");
+      expect(result.outstanding.join("\n"), label).toMatch(pattern);
+      expect(findAgentLanguageViolations(result.outstanding.join("\n")), label).toEqual([]);
+      if (label.startsWith("omitted ")) {
+        expect(result.outstanding.join("\n"), label).not.toContain("implementation pin");
+      }
+    }
   });
 
   it("rejects repository artifacts for comparison ballot response steps", async () => {
