@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { deriveEvidenceBranch } from "./ballotPublication.js";
-import { detachIssue } from "./detachIssue.js";
+import { defaultTerminalBackend, type TerminalBackend } from "./terminal.js";
 import { git, gitOrThrow, hasUncommittedChanges } from "./gitExec.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
 import { issueRuntimePaths, removeIssueMailbox, RESERVED_EVIDENCE_AGENT } from "./paths.js";
@@ -29,6 +29,7 @@ export type WipeIssueOptions = {
   deleteEvidence?: boolean;
   log?: WipeIssueLogger;
   terminalCloser?: OwnerTerminalCloser | null;
+  detachIssue?: TerminalBackend["detachIssue"];
   /**
    * The workspace's selected GitHub account (#227): `gitArgs` bind remote Git
    * to its credential helper and `ghEnv` carries its token for the gh fallback.
@@ -462,10 +463,10 @@ export const wipeIssue = async (options: WipeIssueOptions): Promise<WipeIssueRes
   } finally {
     // Always tear down UI once wipe has begun (after dirty check), even if clone
     // remotes fail or were already removed by uninstall --delete-clones.
-    const ui = await detachIssue({
+    const ui = await (options.detachIssue ?? defaultTerminalBackend.detachIssue)({
       issue: options.issue,
       agentIds: options.config.agents.map((agent) => agent.id),
-      tmuxNamespace: paths.tmuxNamespace,
+      namespace: paths.tmuxNamespace,
       terminalGroup: paths.terminalGroup,
       dryRun,
       log,

@@ -82,10 +82,12 @@ import { applyOwnerAnswer, clearAgentLocalWork, dropOwnerAgent, invalidateUnpubl
   queueOwnerGuidance, setOwnerPause } from "./ownerControls.js";
 import { startInteractiveSession, type InteractiveSession, type TerminalInput, type TerminalOutput } from "./interactive.js";
 import {
+  defaultTerminalBackend,
   resolveAgentLauncher,
-  TmuxController,
-  type OpenOwnerAgentClientsResult
-} from "./tmux.js";
+  type OpenOwnerAgentClientsResult,
+  type TerminalAdapter,
+  type TerminalBackend
+} from "./terminal.js";
 import {
   listIssueNumbersInWorkspace,
   selectWorkspaceLocation,
@@ -97,7 +99,6 @@ import {
 import { issueCommand, renderIssueReport } from "./issueReport.js";
 import { shellQuote } from "./agentHookSync.js";
 import { wipeIssue } from "./wipeIssue.js";
-import { detachIssue } from "./detachIssue.js";
 
 export type CliIo = {
   stdout: (message: string) => void;
@@ -142,8 +143,10 @@ export type CliDependencies = {
     agents: CoordinatorConfig["agents"];
     log?: (message: string) => void;
   }) => Promise<OpenOwnerAgentClientsResult>;
-  /** Test/embedding override for exact tmux liveness probes. */
+  /** Test/embedding override for exact session liveness probes. */
   sessionExists?: (sessionName: string) => Promise<boolean>;
+  /** Test/embedding override for the terminal/multiplexer backend. */
+  terminalBackend?: TerminalBackend;
   /** Test/embedding override for an owner yes/no question; the default answers no without a TTY. */
   confirm?: (question: string) => Promise<boolean>;
   /** Test/embedding override for an owner menu choice; the default returns null without a TTY. */
@@ -847,9 +850,11 @@ const nextContext = (
   return { paths, agent };
 };
 
-const reportOwnerAgentClients = (result: OpenOwnerAgentClientsResult, log: (message: string) => void): void => {
+const reportOwnerAgentClients = (
+  result: OpenOwnerAgentClientsResult, log: (message: string) => void, shipped = true
+): void => {
   if (result.status === "opened") {
-    log(`Opened ${result.count} Terminal window(s), one per agent tmux client.\n`);
+    log(`Opened ${result.count} Terminal window(s), one per agent ${shipped ? "tmux " : ""}client.\n`);
     return;
   }
   if (result.status === "already-open") return;
@@ -869,16 +874,18 @@ const defaultStartEffects = async (input: {
   githubProfile?: GitHubProfile;
   agents: CoordinatorConfig["agents"];
   log?: (message: string) => void;
+  terminal: TerminalAdapter;
+  shipped?: boolean;
 }): Promise<{ cleanup: () => Promise<void> }> => {
   const mirror = new BareMirror(input.paths.mirror, input.origin, undefined,
     input.githubAccount === null ? null : { account: input.githubAccount, cliEntry: coordCliEntry() });
   await mirror.initialize(input.githubAccount === null ? null : input.githubProfile);
-  const tmux = new TmuxController(undefined, input.paths.tmuxNamespace, undefined, undefined, undefined, input.paths.terminalGroup);
-  await tmux.startSession(input.issue, input.agents, (agentId) => agentRuntimePaths(input.paths, agentId).terminalLogs,
+  const terminal = input.terminal;
+  await terminal.startSession(input.issue, input.agents, (agentId) => agentRuntimePaths(input.paths, agentId).terminalLogs,
     { paths: input.paths });
-  const opened = await tmux.openOwnerAgentClients(input.issue, input.agents);
-  reportOwnerAgentClients(opened, input.log ?? ((message) => process.stdout.write(message)));
-  return { cleanup: async () => tmux.stopSession(input.issue) };
+  const opened = await terminal.openOwnerAgentClients(input.issue, input.agents);
+  reportOwnerAgentClients(opened, input.log ?? ((message) => process.stdout.write(message)), input.shipped !== false);
+  return { cleanup: async () => terminal.stopSession(input.issue) };
 };
 
 const defaultManualUi = async (input: {
@@ -886,14 +893,16 @@ const defaultManualUi = async (input: {
   terminalGroup: string;
   agents: CoordinatorConfig["agents"];
   log?: (message: string) => void;
+  backend?: TerminalBackend;
 }): Promise<OpenOwnerAgentClientsResult> => {
-  const tmux = new TmuxController(undefined, input.tmuxNamespace, undefined, undefined, undefined, input.terminalGroup);
-  await tmux.preflight(input.agents);
-  await tmux.ensureSession("manual", input.agents);
-  return tmux.openOwnerAgentClients("manual", input.agents, { onlyMissing: true });
+  const backend = input.backend ?? defaultTerminalBackend;
+  const terminal = backend.create({ namespace: input.tmuxNamespace, terminalGroup: input.terminalGroup });
+  await terminal.preflight(input.agents);
+  await terminal.ensureSession("manual", input.agents);
+  return terminal.openOwnerAgentClients("manual", input.agents, { onlyMissing: true });
 };
 
-const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo): Promise<number> => {
+const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend: TerminalBackend): Promise<number> => {
   const cursors = readCursorsState(paths);
   if (!cursors.completed) return 0;
   if (cursors.postComplete?.some(row => row.status === "running" || row.status === "pending")) {
@@ -901,10 +910,10 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo): Promis
     return 0;
   }
   const start = readStartState(paths);
-  const outcome = await detachIssue({
+  const outcome = await backend.detachIssue({
     issue: start.issue,
     agentIds: start.agents.map((agent) => agent.id),
-    tmuxNamespace: paths.tmuxNamespace,
+    namespace: paths.tmuxNamespace,
     terminalGroup: paths.terminalGroup,
     log: io.stdout
   });
@@ -923,7 +932,7 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo): Promis
   const refused = readiness.filter((result) => result.action === "refused");
   const skipped = readiness.filter((result) => result.action === "skipped-missing").length;
   io.stdout(
-    `Issue ${start.issue} complete: killed ${outcome.killedSessions.length} tmux session(s)` +
+    `Issue ${start.issue} complete: killed ${outcome.killedSessions.length} ${backend === defaultTerminalBackend ? "tmux " : ""}session(s)` +
       (outcome.terminalClose === "closed"
         ? `, closed ${outcome.closedTerminalTitles.length} Terminal window(s)`
         : "") +
@@ -965,9 +974,13 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo): Promis
 export const runCli = async (argv: readonly string[], dependencies: CliDependencies = {}): Promise<number> => {
   const io: CliIo = { ...defaultIo, ...dependencies.io };
   const runner = dependencies.processRunner ?? runArgv;
+  const backend = dependencies.terminalBackend ?? defaultTerminalBackend;
+  const shipped = backend === defaultTerminalBackend;
+  const sessionWord = shipped ? "tmux session" : "session";
   const verboseState = { enabled: false };
   const defaultMakeRunLoop = (paths: IssueRuntimePaths): CliRunLoop =>
     new CoordinatorRunLoop(paths, {
+      terminal: backend.create({ namespace: paths.tmuxNamespace, terminalGroup: paths.terminalGroup }),
       log: (message) => io.stdout(`${message}\n`),
       verbose: (message) => {
         if (verboseState.enabled) io.stdout(`${message}\n`);
@@ -977,14 +990,18 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   const startEffects =
     dependencies.startEffects ??
     (dependencies.makeRunLoop === undefined
-      ? defaultStartEffects
+      ? (input: Parameters<NonNullable<CliDependencies["startEffects"]>>[0]) =>
+        defaultStartEffects({
+          ...input,
+          terminal: backend.create({ namespace: input.paths.tmuxNamespace, terminalGroup: input.paths.terminalGroup }),
+          shipped
+        })
       : async () => ({ cleanup: async () => undefined }));
-  const manualUi = dependencies.manualUi ?? defaultManualUi;
+  const manualUi = dependencies.manualUi ?? ((input: Parameters<NonNullable<CliDependencies["manualUi"]>>[0]) =>
+    defaultManualUi({ ...input, backend }));
   const sessionExists =
     dependencies.sessionExists ??
-    (process.env.VITEST !== undefined
-      ? async () => false
-      : async (sessionName: string) => (await runner(["tmux", "has-session", "-t", sessionName], io.cwd)).exitCode === 0);
+    ((sessionName: string) => backend.sessionExists(sessionName, runner, io.cwd));
 
   const grokHost: GrokHost = { env: io.env, ...(dependencies.home === undefined ? {} : { home: dependencies.home }),
     ...(dependencies.grokTempRoots === undefined ? {} : { tempRoots: dependencies.grokTempRoots }) };
@@ -1105,7 +1122,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   };
 
   const sessionName = (key: number | "manual", identity: WorkspaceUiIdentity): string =>
-    new TmuxController(undefined, identity.tmuxNamespace, null, null, undefined, identity.terminalGroup).sessionName(key);
+    backend.create({ namespace: identity.tmuxNamespace, terminalGroup: identity.terminalGroup }).sessionName(key);
 
   /**
    * Close manual mode: every clone is checked first, so a refusal leaves the
@@ -1128,16 +1145,16 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       io.stdout(readinessSummary(preflight));
       return 1;
     }
-    const outcome = await detachIssue({
+    const outcome = await backend.detachIssue({
       issue: "manual",
       agentIds: cleanup.agents.map((agent) => agent.id),
-      tmuxNamespace: identity.tmuxNamespace,
+      namespace: identity.tmuxNamespace,
       terminalGroup: identity.terminalGroup,
       dryRun,
       log: io.stdout
     });
     io.stdout(
-      `Detached manual mode: killed ${outcome.killedSessions.length} tmux session(s)` +
+      `Detached manual mode: killed ${outcome.killedSessions.length} ${shipped ? "tmux " : ""}session(s)` +
         (outcome.terminalClose === "closed" ? `, closed ${outcome.closedTerminalTitles.length} Terminal window(s)` : "") +
         ".\n"
     );
@@ -1153,14 +1170,14 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     const manual = sessionName("manual", identity);
     if (!(await sessionExists(manual))) return;
     if (await confirm(
-      `Manual mode is still open for this workspace (tmux session ${manual}). ` +
+      `Manual mode is still open for this workspace (${sessionWord} ${manual}). ` +
         `Close its agents and return their clones to ${cleanup.baseBranch}?`
     )) {
       if (await detachManual(workspaceRoot, cleanup, false) === 0) return;
       throw new Error("Manual mode is not fully closed; resolve the clone refusals above, then retry.");
     }
     throw new Error(
-      `Manual mode is active for this workspace (tmux session ${manual}). Run \`coord detach manual\` first.`
+      `Manual mode is active for this workspace (${sessionWord} ${manual}). Run \`coord detach manual\` first.`
     );
   };
 
@@ -1232,7 +1249,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
     // A final tick may complete while q is pending; stopping never tears down
     // agent sessions, even if completed became true during that last effect.
-    return controller.signal.aborted ? stopCode : detachCompletedIssue(paths, io);
+    return controller.signal.aborted ? stopCode : detachCompletedIssue(paths, io, backend);
   };
 
   const assertNoAutomatedSession = async (resolution: StartResolution): Promise<void> => {
@@ -1260,7 +1277,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     for (const [candidate, issue] of sessions) {
       if (await sessionExists(candidate)) {
         throw new Error(
-          `Issue ${issue} is running for this workspace (tmux session ${candidate}). ` +
+          `Issue ${issue} is running for this workspace (${sessionWord} ${candidate}). ` +
             `Run \`coord detach ${issue}\` before \`coord manual\`.`
         );
       }
@@ -1314,10 +1331,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     // clones were switched and runtime created; catch it before any effect.
     const leftover = sessionName(issue, { tmuxNamespace: paths.tmuxNamespace, terminalGroup: paths.terminalGroup });
     if (await sessionExists(leftover)) {
-      if (!(await confirm(`tmux session ${leftover} for issue ${issue} is still open with no runtime state. Close it and start fresh?`))) {
-        throw new Error(`tmux session ${leftover} is left over from an earlier run of issue ${issue}. Run \`coord detach ${issue}\` first.`);
+      if (!(await confirm(`${sessionWord} ${leftover} for issue ${issue} is still open with no runtime state. Close it and start fresh?`))) {
+        throw new Error(`${sessionWord} ${leftover} is left over from an earlier run of issue ${issue}. Run \`coord detach ${issue}\` first.`);
       }
-      await detachIssue({ issue, agentIds: agents.map((agent) => agent.id), tmuxNamespace: paths.tmuxNamespace,
+      await backend.detachIssue({ issue, agentIds: agents.map((agent) => agent.id), namespace: paths.tmuxNamespace,
         terminalGroup: paths.terminalGroup, log: io.stdout });
     }
 
@@ -1498,7 +1515,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       await assertNoAutomatedSession({ ...resolution, runtimeRoot: workspaceRoot });
       if (grok) await checkGrokHost(grok.root, runner, io.env);
       const opened = await manualUi({ ...identity, agents, log: io.stdout });
-      reportOwnerAgentClients(opened, io.stdout);
+      reportOwnerAgentClients(opened, io.stdout, shipped);
       io.stdout(
         `Manual mode ready in ${sessionName("manual", identity)} with ${agents.length} configured agent window(s).\n`
       );
@@ -1677,6 +1694,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         force: flagIsSet(parsed, "force"),
         dryRun: flagIsSet(parsed, "dry-run"),
         ...(dependencies.home === undefined ? {} : { home: dependencies.home }),
+        detachAllOwnerUiSync: backend.detachAllOwnerUiSync,
         log: io.stdout
       });
       return 0;
@@ -1850,16 +1868,16 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       // Without a runtime, scope to the workspace an issue would start in here,
       // never to every workspace's coord-N-* sessions.
       const identity = paths ?? workspaceUiIdentity(resolution.runtimeRoot);
-      const outcome = await detachIssue({
+      const outcome = await backend.detachIssue({
         issue,
         agentIds,
-        tmuxNamespace: identity.tmuxNamespace,
+        namespace: identity.tmuxNamespace,
         terminalGroup: identity.terminalGroup,
         dryRun: flagIsSet(parsed, "dry-run"),
         log: io.stdout
       });
       io.stdout(
-        `Detached issue ${issue}: killed ${outcome.killedSessions.length} tmux session(s)` +
+        `Detached issue ${issue}: killed ${outcome.killedSessions.length} ${shipped ? "tmux " : ""}session(s)` +
           (outcome.terminalClose === "closed"
             ? `, closed ${outcome.closedTerminalTitles.length} Terminal window(s)`
             : "") +
@@ -1883,6 +1901,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         force: flagIsSet(parsed, "force"),
         dryRun: flagIsSet(parsed, "dry-run"),
         deleteEvidence: flagIsSet(parsed, "delete-evidence"),
+        detachIssue: backend.detachIssue,
         log: io.stdout,
         ...(resolution.config.github === undefined ? {} : { github: {
           gitArgs: gitCredentialArgs(resolution.config.github.account, coordCliEntry()),

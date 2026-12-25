@@ -25,11 +25,14 @@ import {
   runTmux,
   scopedCopyCommand,
   TmuxController,
+  tmuxSessionExists,
   vimInsertPrelude,
   type OwnerTerminalLaunch,
   type TmuxResult,
   type TmuxRunner
 } from "../src/tmux.js";
+import { defaultTerminalBackend } from "../src/terminal.js";
+import type { ProcessRunner } from "../src/runLoop.js";
 
 const ok = (stdout = ""): TmuxResult => ({ exitCode: 0, stdout, stderr: "" });
 const commandsIn = (args: readonly string[]): string[][] => {
@@ -2633,4 +2636,25 @@ describe("explicit owner reminder transport", () => {
     if (failure === "send-error") expect(result.detail).toContain("target disappeared");
     if (failure === "authority-change") expect(result.detail).toBe("task changed");
   });
+});
+
+it("maps tmux has-session through the relocated probe and keeps the Vitest default wrapper inert", async () => {
+  const calls: { argv: readonly string[]; cwd: string }[] = [];
+  const runner: ProcessRunner = async (argv, cwd) => {
+    calls.push({ argv, cwd });
+    return { exitCode: argv.at(-1) === "live-session" ? 0 : 1, stdout: "", stderr: "" };
+  };
+  expect(await tmuxSessionExists("live-session", runner, "/probe-cwd")).toBe(true);
+  expect(await tmuxSessionExists("missing-session", runner, "/probe-cwd")).toBe(false);
+  expect(calls).toEqual([
+    { argv: ["tmux", "has-session", "-t", "live-session"], cwd: "/probe-cwd" },
+    { argv: ["tmux", "has-session", "-t", "missing-session"], cwd: "/probe-cwd" }
+  ]);
+  const wrapperCalls: { argv: readonly string[]; cwd: string }[] = [];
+  const wrapperRunner: ProcessRunner = async (argv, cwd) => {
+    wrapperCalls.push({ argv, cwd });
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  expect(await defaultTerminalBackend.sessionExists("live-session", wrapperRunner, "/probe-cwd")).toBe(false);
+  expect(wrapperCalls).toEqual([]);
 });

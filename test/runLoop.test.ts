@@ -43,6 +43,7 @@ import {
   writeCursorsState
 } from "../src/state.js";
 import { agentClientManualCommand, TmuxController, type OwnerTerminalLaunch } from "../src/tmux.js";
+import type { TerminalAdapter } from "../src/terminal.js";
 import { renderIssueReport } from "../src/issueReport.js";
 import type { CodexQuotaReader, CodexQuotaResult } from "../src/codexQuota.js";
 import { readBindingRecord } from "../src/codexQuota.js";
@@ -489,6 +490,62 @@ describe("owner reminders and advisory diagnostics", () => {
     expect(readCursorsState(f.paths).holds).toEqual([]);
     expect(readAgentLifecycle(f.paths).agents.claude).toMatchObject({ health: "healthy" });
     expect(f.ui.sends).toBe(1);
+  });
+
+  it("delivers restore, nudge and reminder through a plain terminal adapter", async () => {
+    const f = safetyFixture("codex");
+    const restore: { key: number | "manual"; logDir: string | undefined; authority: boolean }[] = [];
+    const nudges: { actionId?: string; actionDigest?: string; reserved: boolean }[] = [];
+    const reminders: { began: boolean }[] = [];
+    const adapter: TerminalAdapter = {
+      sessionName: (key) => `plain-${key}`,
+      preflight: async () => undefined,
+      startSession: async () => undefined,
+      stopSession: async () => undefined,
+      ensureSession: async (key, _agents, assertAuthority, terminalLogDir) => {
+        assertAuthority?.();
+        restore.push({ key, logDir: terminalLogDir?.("codex"), authority: true });
+      },
+      openOwnerAgentClients: async (_key, _agents, options) => {
+        options?.assertAuthority?.();
+        return { status: "already-open", count: 1 };
+      },
+      target: (key, agent) => `plain-${key}:${agent}`,
+      inspectPane: async () => ({ alive: true, foreground: "harness", ownerTyping: false, inputOff: false }),
+      capturePane: async () => IDLE_PANE,
+      nudge: async (_issue, _agent, _actionPath, assertAuthority, actionId, actionDigest, reserveSend) => {
+        assertAuthority?.();
+        const before = readCursorsState(f.paths).actionSafety.codex?.sends ?? 0;
+        reserveSend?.();
+        nudges.push({
+          actionId, actionDigest,
+          reserved: (readCursorsState(f.paths).actionSafety.codex?.sends ?? 0) === before + 1
+        });
+        return { status: "sent", reason: "sent", stage: "complete" };
+      },
+      remind: async (_issue, _agent, _text, assertAuthority, onBegin) => {
+        assertAuthority?.();
+        onBegin?.();
+        reminders.push({ began: true });
+        return { status: "sent", reason: "sent", stage: "complete" };
+      }
+    };
+    const loop = f.makeLoop({ terminal: adapter });
+    await loop.restoreTerminals();
+    expect(restore).toEqual([{
+      key: 1,
+      logDir: agentRuntimePaths(f.paths, "codex").terminalLogs,
+      authority: true
+    }]);
+    await loop.runTick();
+    const action = readAgentLifecycle(f.paths).agents.codex!.action!;
+    expect(nudges).toEqual([{ actionId: action.actionId, actionDigest: action.actionDigest, reserved: true }]);
+    expect(readCursorsState(f.paths).actionSafety.codex!.sends).toBe(1);
+    loop.reminders()[0]!.request();
+    await loop.runTick();
+    expect(reminders).toEqual([{ began: true }]);
+    expect(readCursorsState(f.paths).actionSafety.codex!.sends).toBe(1);
+    expect(f.ui.sends).toBe(0);
   });
 });
 

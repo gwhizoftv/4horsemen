@@ -24,6 +24,7 @@ import {
 } from "../src/state.js";
 import { sha256 } from "../src/hash.js";
 import { TmuxController } from "../src/tmux.js";
+import type { TerminalAdapter, TerminalBackend } from "../src/terminal.js";
 import { DOCTOR_CODES } from "../src/doctor.js";
 import { OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
 import { assertGrokLaunchReady, checkGrokHost } from "../src/grokSandbox.js";
@@ -2969,4 +2970,97 @@ it("freezes local hooks for a running issue when saved settings change", async (
   expect(readStartState(issueRuntimePaths(f.runtime, 2)).verify).toEqual(config.verify);
   expect(readStartState(issueRuntimePaths(f.runtime, 2)).postComplete).toEqual(config.postComplete);
   expect(readStartState(issueRuntimePaths(f.runtime, 1)).postComplete).toEqual(frozen.postComplete);
+});
+
+it("routes conflict, manual launch, attach recovery and numeric detach through a substitute backend", async () => {
+  const fixture = setup();
+  await runCli(["start", "1", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
+    processRunner: successfulStartGit, makeRunLoop: fakeLoop, io: { stdout: () => undefined }
+  });
+  const paths = issueRuntimePaths(fixture.runtime, 1);
+  const before = readCursorsState(paths);
+  writeCursorsState(paths, cursorsStateSchema.parse({ ...before, manualPaused: true, paused: true }));
+
+  const created: { namespace: string | null; terminalGroup: string }[] = [];
+  const calls: string[] = [];
+  const live = new Set<string>();
+  const detachRequests: Parameters<TerminalBackend["detachIssue"]>[0][] = [];
+  const adapter = (): TerminalAdapter => ({
+    sessionName: (key) => `adapter-${key}`,
+    preflight: async () => { calls.push("preflight"); },
+    startSession: async () => { calls.push("startSession"); },
+    stopSession: async () => { calls.push("stopSession"); },
+    ensureSession: async (key, _agents, assertAuthority) => {
+      assertAuthority?.();
+      calls.push(`ensure:${key}`);
+    },
+    openOwnerAgentClients: async (key, _agents, options) => {
+      options?.assertAuthority?.();
+      calls.push(`open:${key}:${options?.onlyMissing === true ? "missing" : "all"}`);
+      return { status: "unsupported", commands: [`attach-${key}`] };
+    },
+    target: (key, agent) => `adapter-${key}:${agent}`,
+    inspectPane: async () => ({ alive: true, foreground: "harness", ownerTyping: false, inputOff: false }),
+    capturePane: async () => "› \n? for shortcuts",
+    nudge: async () => ({ status: "sent", reason: "sent", stage: "complete" }),
+    remind: async () => ({ status: "sent", reason: "sent", stage: "complete" })
+  });
+  const backend: TerminalBackend = {
+    create: (input) => {
+      created.push(input);
+      return adapter();
+    },
+    sessionExists: async (name) => live.has(name),
+    detachIssue: async (request) => {
+      detachRequests.push(request);
+      return { killedSessions: [`detached-${request.issue}`], closedTerminalTitles: [], terminalClose: "skipped" };
+    },
+    detachAllOwnerUiSync: () => ({ killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped" })
+  };
+
+  const preflight = vi.spyOn(TmuxController.prototype, "preflight").mockImplementation(async () => {
+    throw new Error("live tmux preflight");
+  });
+  const ensure = vi.spyOn(TmuxController.prototype, "ensureSession").mockImplementation(async () => {
+    throw new Error("live tmux ensure");
+  });
+  try {
+    live.add("adapter-1");
+    const blocked: string[] = [];
+    expect(await runCli(["manual", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
+      terminalBackend: backend, processRunner: successfulStartGit,
+      io: { stderr: (message) => blocked.push(message) }
+    })).toBe(2);
+    expect(blocked.join("")).toContain("adapter-1");
+
+    live.clear();
+    const output: string[] = [];
+    expect(await runCli(["manual", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
+      terminalBackend: backend, processRunner: successfulStartGit,
+      io: { stdout: (message) => output.push(message) }
+    })).toBe(0);
+    expect(created.some((entry) => entry.namespace === paths.tmuxNamespace && entry.terminalGroup === paths.terminalGroup)).toBe(true);
+    expect(calls).toEqual(expect.arrayContaining(["preflight", "ensure:manual", "open:manual:missing"]));
+    expect(output.join("")).toContain("adapter-manual");
+    expect(output.join("")).toContain("attach-manual");
+
+    expect(await runCli(["attach", "1", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
+      terminalBackend: backend, processRunner: successfulStartGit, io: { stdout: () => undefined }
+    })).toBe(0);
+    expect(calls).toEqual(expect.arrayContaining(["ensure:1", "open:1:missing"]));
+
+    const detached: string[] = [];
+    expect(await runCli(["detach", "1", "--dry-run", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
+      terminalBackend: backend, io: { stdout: (message) => detached.push(message) }
+    })).toBe(0);
+    expect(detachRequests).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        issue: 1, namespace: paths.tmuxNamespace, terminalGroup: paths.terminalGroup, dryRun: true
+      })
+    ]));
+    expect(detached.join("")).toContain("Detached issue 1: killed 1 session(s)");
+  } finally {
+    preflight.mockRestore();
+    ensure.mockRestore();
+  }
 });

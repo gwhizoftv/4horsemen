@@ -12,6 +12,8 @@ import {
   chooseImportWindowScript, darwinTerminalProfileHost, defaultTerminalProfileHost, syncTerminalProfiles, type TerminalProfileHost
 } from "../src/terminalProfiles.js";
 import { nestedConfigPath } from "../src/workspace.js";
+import { workspaceTerminalGroup } from "../src/paths.js";
+import type { TerminalBackend } from "../src/terminal.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
 import {
   declaredChecks,
@@ -194,7 +196,7 @@ describe("Terminal profiles", () => {
     const file = "/some dir/Test.terminal";
     expect(host.importProfile(name, file).status).toBe("skipped");
     expect(existsSync(record)).toBe(false);
-    fake("pgrep", process.getuid ? `[ "$*" = "-u ${process.getuid()} -x Terminal" ]` : "exit 0");
+    fake("pgrep", process.getuid ? `[ "$*" = "-a -u ${process.getuid()} -x Terminal" ]` : "exit 0");
     vi.stubEnv("REPLY_WORD", "unexpected");
     expect(host.importProfile(name, file).status).toBe("skipped");
     expect(readFileSync(record, "utf8")).toBe(["-", name, file, ""].join("\n"));
@@ -1157,10 +1159,25 @@ describe("coord uninstall — scope", () => {
 
   it("flat --wipe-runtime deletes the outer root when it is the sole workspace", () => {
     const fixture = product();
-    installOnce(fixture);
+    const installed = installOnce(fixture);
     mkdirSync(join(fixture.coordRoot, "issue-1"));
     mkdirSync(join(fixture.coordRoot, "mirror.git"));
-    uninstallOnce(fixture, { wipeRuntime: true });
+    const detachCalls: { request: Parameters<TerminalBackend["detachAllOwnerUiSync"]>[0]; configExists: boolean }[] = [];
+    uninstallOnce(fixture, {
+      wipeRuntime: true,
+      detachAllOwnerUiSync: (request) => {
+        detachCalls.push({ request, configExists: existsSync(installed.configPath) });
+        return { killedSessions: ["sync-1"], closedTerminalTitles: ["sync-title-1"], terminalClose: "closed" };
+      }
+    });
+    expect(detachCalls).toHaveLength(1);
+    expect(detachCalls[0]?.configExists).toBe(true);
+    expect(detachCalls[0]?.request).toMatchObject({
+      namespace: null,
+      terminalGroup: workspaceTerminalGroup(fixture.coordRoot),
+      issues: [1],
+      includeManual: true
+    });
     expect(existsSync(fixture.coordRoot)).toBe(false);
   });
 

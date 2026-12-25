@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { wipeIssue } from "../src/wipeIssue.js";
 import { coordinatorConfigSchema } from "../src/state.js";
+import { issueRuntimePaths } from "../src/paths.js";
+import type { TerminalBackend } from "../src/terminal.js";
 import { git, tryGit } from "./support/workspaceFixture.js";
 
 const roots: string[] = [];
@@ -128,6 +130,7 @@ describe("wipeIssue", () => {
     writeFileSync(join(claudeDrop, "complete"), `${"a".repeat(40)}\n`);
     writeFileSync(join(keptDrop, "complete"), `${"b".repeat(40)}\n`);
 
+    const detachCalls: Parameters<TerminalBackend["detachIssue"]>[0][] = [];
     const outcome = await wipeIssue({
       issue: 9,
       config,
@@ -135,6 +138,14 @@ describe("wipeIssue", () => {
       coordRoot,
       completesRoot,
       terminalCloser: null,
+      detachIssue: async (request) => {
+        detachCalls.push(request);
+        return {
+          killedSessions: ["wipe-session-9"],
+          closedTerminalTitles: ["wipe-title-9"],
+          terminalClose: "closed"
+        };
+      },
       log: () => undefined
     });
 
@@ -173,6 +184,15 @@ describe("wipeIssue", () => {
     );
     expect(tryGit(product, "ls-remote", "--exit-code", "--heads", "origin", "issue-9/codex").exitCode).not.toBe(0);
     expect(tryGit(claude, "checkout", "issue-9/claude").exitCode).not.toBe(0);
+    expect(detachCalls).toHaveLength(1);
+    expect(detachCalls[0]).toMatchObject({
+      issue: 9,
+      agentIds: ["claude", "codex"],
+      terminalGroup: issueRuntimePaths(coordRoot, 9).terminalGroup,
+      terminalCloser: null
+    });
+    expect(outcome.killedSessions).toEqual(["wipe-session-9"]);
+    expect(outcome.closedTerminalTitles).toEqual(["wipe-title-9"]);
   });
 
   it("keeps the reserved coordinator-evidence branch unless --delete-evidence", async () => {

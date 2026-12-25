@@ -125,7 +125,8 @@ import { assessFollowUpIssue, followUpKey, formatFinalizationPullRequest, github
 import { agentLabel } from "./setupWorkspace.js";
 import { prepareAgentIssueBranches } from "./prepareAgentBranch.js";
 import { coordCliEntry, withGitHubAccount, type GitHubProfile } from "./githubAuth.js";
-import { harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, TmuxController, type OwnerReminderOutcome } from "./tmux.js";
+import { defaultTerminalBackend, type OwnerReminderOutcome, type TerminalAdapter } from "./terminal.js";
+import { harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText } from "./tmux.js";
 import { sha256, sha256OfFile } from "./hash.js";
 
 export type ProcessResult = { exitCode: number; stdout: string; stderr: string };
@@ -276,7 +277,8 @@ export { githubRepositoryFromOrigin } from "./githubIssue.js";
 
 export type RunLoopDependencies = {
   mirror?: BareMirror;
-  tmux?: TmuxController | null;
+  terminal?: TerminalAdapter | null;
+  tmux?: TerminalAdapter | null;
   processRunner?: ProcessRunner;
   pullRequestOpener?: PullRequestOpener;
   pullRequestMerger?: PullRequestMerger;
@@ -1058,7 +1060,7 @@ const pollSleep = (milliseconds: number, signal?: AbortSignal): Promise<void> =>
 
 export class CoordinatorRunLoop {
   private readonly mirror: BareMirror;
-  private readonly tmux: TmuxController | null;
+  private readonly tmux: TerminalAdapter | null;
   private readonly processRunner: ProcessRunner;
   /** gh/git calls on GitHub's behalf; product checks keep the unbound processRunner. */
   private readonly githubRunner: ProcessRunner;
@@ -1191,7 +1193,9 @@ export class CoordinatorRunLoop {
     const start = readStartState(paths);
     this.mirror = dependencies.mirror ?? new BareMirror(paths.mirror, start.origin, undefined,
       start.githubAccount === undefined ? null : { account: start.githubAccount, cliEntry: coordCliEntry(), profile: start.githubProfile });
-    this.tmux = dependencies.tmux === undefined ? new TmuxController(undefined, paths.tmuxNamespace, undefined, undefined, undefined, paths.terminalGroup) : dependencies.tmux;
+    this.tmux = dependencies.terminal !== undefined ? dependencies.terminal
+      : dependencies.tmux !== undefined ? dependencies.tmux
+      : defaultTerminalBackend.create({ namespace: paths.tmuxNamespace, terminalGroup: paths.terminalGroup });
     this.processRunner = dependencies.processRunner ?? runArgv;
     this.githubRunner = withGitHubAccount(this.processRunner, start.githubAccount);
     const pullRequestRunner = withGitHubAccount(runArgv, start.githubAccount);

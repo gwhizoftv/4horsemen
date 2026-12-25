@@ -3,16 +3,42 @@ import { spawn, spawnSync } from "node:child_process";
 import { platform } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isGrokSeat, type AgentConfig } from "./state.js";
-import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside, type IssueRuntimePaths } from "./paths.js";
+import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside } from "./paths.js";
 import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher } from "./setupWorkspace.js";
 import { shellQuote } from "./agentHookSync.js";
 import { sha256 } from "./hash.js";
+import type { ProcessRunner } from "./runLoop.js";
+import type {
+  GateReason,
+  GrokLaunch,
+  NudgeOutcome,
+  OpenOwnerAgentClientsResult,
+  OwnerReminderOutcome,
+  OwnerTerminalCloser,
+  PaneState,
+  PromptBlockedReason,
+  SessionKey,
+  TerminalAdapter,
+  TerminalLogDir
+} from "./terminal.js";
+
+export type {
+  GateReason,
+  GrokLaunch,
+  NudgeOutcome,
+  OpenOwnerAgentClientsResult,
+  OwnerReminderOutcome,
+  OwnerTerminalCloser,
+  PaneState,
+  PromptBlockedReason,
+  SessionKey,
+  TerminalLogDir
+};
 
 export type TmuxResult = { exitCode: number; stdout: string; stderr: string };
 export type TmuxRunner = (
   args: readonly string[], input?: string, env?: NodeJS.ProcessEnv, signal?: AbortSignal
 ) => Promise<TmuxResult>;
-export type SessionKey = number | "manual";
 
 export const runTmux: TmuxRunner = (args, input, env, signal) =>
   new Promise((resolvePromise, reject) => {
@@ -33,12 +59,9 @@ export const runTmux: TmuxRunner = (args, input, env, signal) =>
     child.stdin.end(input ?? "");
   });
 
-export type PaneState = {
-  alive: boolean;
-  foreground: string;
-  ownerTyping: boolean;
-  inputOff: boolean;
-};
+/** CLI liveness probe: true only when tmux reports the named session. */
+export const tmuxSessionExists = async (name: string, runner: ProcessRunner, cwd: string): Promise<boolean> =>
+  (await runner(["tmux", "has-session", "-t", name], cwd)).exitCode === 0;
 
 const safeName = (value: string): string => value.replace(/[^A-Za-z0-9_-]/g, "-");
 
@@ -67,24 +90,6 @@ export const harnessLooksReady = (foreground: string, expected?: string): boolea
   if (expected === "muse" && /^muse-bin-\d[\w.-]*$/.test(foreground)) return true;
   return false;
 };
-
-/** Why a pane refused a paste. A closed union so journal consumers can match it. */
-export type PromptBlockedReason =
-  | "trust-dialog"
-  | "claude-no-prompt"
-  | "claude-usage-wait"
-  | "grok-turn-chrome"
-  | "grok-no-prompt"
-  | "grok-composer-not-ready"
-  | "antigravity-turn-chrome"
-  | "antigravity-verify-overlay"
-  | "antigravity-no-prompt"
-  | "codex-turn-chrome"
-  | "codex-composer-not-ready"
-  | "muse-turn-chrome"
-  | "muse-no-prompt"
-  | "muse-composer-not-ready"
-  | "pane-capture-unavailable";
 
 export type PromptReadiness =
   | { ready: true; reason: "vendor-prompt" }
@@ -529,33 +534,9 @@ export const renderNudgeText = (actionPath: string, actionId?: string, actionDig
       ? `Read and execute coordinator action ${actionId} at ${actionPath}`
       : `Read and execute coordinator action ${actionId} digest ${actionDigest} at ${actionPath}`);
 
-/** Why the pane gate refused. A closed union, like `PromptBlockedReason`. */
-export type GateReason = "ok" | "pane-dead" | "owner-typing" | "input-off" | "foreground-mismatch";
-
 export type GateOutcome = {
   status: "ok" | "busy" | "gone";
   reason: GateReason;
-  detail?: string;
-};
-
-/**
- * The result of one delivery attempt.
- *
- * `reason` stays a closed union value; where in the attempt it was refused
- * lives in `stage` rather than being composed into the reason string, so a
- * consumer matching `reason === "foreground-mismatch"` sees every occurrence.
- */
-export type NudgeOutcome = {
-  status: "sent" | "disabled" | "busy" | "gone";
-  reason: GateReason | PromptBlockedReason | "delivery-disabled" | "sent";
-  stage: "config" | "gate" | "prompt" | "antigravity-recapture" | "mid-send" | "complete";
-  detail?: string;
-};
-
-export type OwnerReminderOutcome = {
-  status: "sent" | "failed" | "uncertain";
-  reason: string;
-  stage: "gate" | "mid-send" | "complete";
   detail?: string;
 };
 
@@ -698,8 +679,6 @@ export type OwnerTerminalLaunch = {
 };
 /** Open one tab and return its TTY, which identifies the tmux client it should start. */
 export type OwnerTerminalOpener = (launch: OwnerTerminalLaunch) => Promise<string>;
-/** Close tabs whose custom title is in this exact list (unique group ids). */
-export type OwnerTerminalCloser = (titles: readonly string[]) => void;
 
 const appleScriptString = (value: string): string => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 
@@ -874,12 +853,6 @@ export const listOpenDarwinTerminalTitles: OwnerTerminalTitleProbe = (titles) =>
 const hostTerminal = <T>(implementation: T): T | null =>
   process.env.VITEST === undefined && platform() === "darwin" ? implementation : null;
 
-export type OpenOwnerAgentClientsResult =
-  | { status: "opened"; count: number }
-  | { status: "already-open"; count: number }
-  | { status: "unsupported"; commands: readonly string[] }
-  | { status: "failed"; error: string; commands: readonly string[] };
-
 /** Return the subset of `titles` that currently exist as Terminal.app windows/tabs. */
 export type OwnerTerminalTitleProbe = (titles: readonly string[]) => string[];
 
@@ -905,17 +878,6 @@ export const resolveAgentLauncher = (agent: AgentConfig): string => {
   }
   if (isGrokSeat(agent.id)) assertGrokLauncher(root, launcher);
   return launcher;
-};
-
-/** Directory that receives one agent's per-run terminal logs. */
-export type TerminalLogDir = (agentId: string) => string;
-
-/** What an issue's Grok pane needs beyond its launcher. Manual sessions have none. */
-export type GrokLaunch = {
-  /** The saved issue locations, which the launcher checks again before granting access. */
-  paths: IssueRuntimePaths;
-  /** Repeat the read-only checks before any pane is repaired, if Grok's own is missing or dead. */
-  prepare?: (agent: AgentConfig) => Promise<void>;
 };
 
 /** A fresh log path per run, so a relaunch can never overwrite earlier evidence. */
@@ -1006,7 +968,7 @@ type OwnerView = {
   offerCommand: boolean;
 };
 
-export class TmuxController {
+export class TmuxController implements TerminalAdapter {
   constructor(
     private readonly runner: TmuxRunner = runTmux,
     private readonly namespace: string | null = null,
