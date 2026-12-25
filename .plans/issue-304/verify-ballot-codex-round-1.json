@@ -1,0 +1,19 @@
+{
+  "actionId": "d5cbab2d-3b71-492c-951c-fc4362f4be9f",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "ebb5887d413cc679cee4ce94e84659e5219ff4a664e401f5b22bed7197109231",
+  "issue": 304,
+  "issueSessionId": "issue-304:76bf1bd1eb263b713688efd5d9588aec7108e092",
+  "protocolVersion": 2,
+  "rationale": "The revision addresses all seven changes and the three reviews through independent launcher checks, unchanged profile handling, direct probe and lifecycle tests, both repository map updates and a delivery contract that preserves owner exceptions and requires shared vendor rules before a second backend enables automatic input.",
+  "requiredChanges": [],
+  "responseSha256": "5e6c12a34880e4fc917e0dc772539719588db2b4ee975ad1a88d93b6fb257e03",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "1baf049c57690ca27fd92962f77363c53929edf2",
+    "path": ".plans/issue-304/plan.md"
+  },
+  "round": 1
+}
