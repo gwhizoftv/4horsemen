@@ -52,6 +52,7 @@ import {
   type EffectOptions,
   type Logger
 } from "./setupWorkspace.js";
+import { defaultTerminalProfileHost, syncTerminalProfiles, type TerminalProfileHost } from "./terminalProfiles.js";
 import {
   agentSeat,
   isGrokSeat,
@@ -122,6 +123,8 @@ export type InstallOptions = {
   completesRoot?: string;
   /** Test/embedding override for user-global vendor settings; null skips them. */
   home?: string | null;
+  terminalProfiles?: boolean;
+  terminalProfileHost?: TerminalProfileHost | null;
   /**
    * GitHub account for this workspace's git and gh operations. Omitted keeps
    * the account the existing workspace config already selects, if any.
@@ -664,6 +667,10 @@ export const install = (options: InstallOptions): InstallResult => {
     JSON.stringify({ ...previous.coordination, installedAt: "" }) === JSON.stringify({ ...stamp, installedAt: "" })
       ? previous.coordination : stamp;
   writeWorkspaceConfig(workspace, config, effects, { previous, replaceAdopted: options.replaceCheckSettings });
+  if (options.terminalProfiles !== false) {
+    const { terminalProfileHost: host = defaultTerminalProfileHost() } = options;
+    if (host) syncTerminalProfiles({ host, config, installRoot, options: effects });
+  }
 
   // ---- step 7: next steps, never run for the operator ----------------------
   options.log(
@@ -960,6 +967,8 @@ export const DEFAULT_AGENTS = ["codex", "claude", "grok", "antigravity", "muse"]
 export type OnboardOptions = {
   installRoot: string;
   productRoot: string;
+  terminalProfiles?: boolean;
+  terminalProfileHost?: TerminalProfileHost | null;
   coordRoot?: string;
   /** Owner override for the completion mailbox root; see InstallOptions. */
   completesRoot?: string;
@@ -1029,11 +1038,16 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     bootstrap: false,
     dryRun: false,
     log: options.log,
+    terminalProfiles: options.terminalProfiles,
+    terminalProfileHost: options.terminalProfileHost,
     ...(options.home === undefined ? {} : { home: options.home }),
     githubProfile: options.githubProfile,
     ...(options.githubAccount === undefined ? {} : { githubAccount: options.githubAccount })
   });
-  const report = doctor({ coordRoot, productRoot, ...(options.home === undefined ? {} : { home: options.home }) });
+  const report = doctor({
+    coordRoot, productRoot, home: options.home,
+    terminalProfileHost: options.terminalProfiles === false ? null : options.terminalProfileHost
+  });
   if (report.exitCode === 0) {
     recordOwnerWorkspace(productRoot, installed.configPath);
     options.log(

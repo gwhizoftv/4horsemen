@@ -84,9 +84,11 @@ export const agentOwnerUiDefaults = (
     case "antigravity":
       return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Gemini 1" };
     case "grok":
+      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Grok 1" };
     case "muse":
+      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Muse 1" };
     case "opencode":
-      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Basic" };
+      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "OpenCode 1" };
     default:
       return { nudgePrelude: [], nudgeSubmit: ["Escape", "Enter"], terminalProfile: "Basic" };
   }
@@ -221,19 +223,25 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
   return coordinatorConfigSchema.parse({
     project: input.project,
     origin: input.origin,
-    agents: input.agents.map((agent) => ({
-      id: agent,
-      // Config-relative, so a workspace directory can be moved with its clones.
-      root: relativeFrom(input.workspaceDir, input.seats?.find((seat) => seat.id === agent)?.clone ??
-        agentCloneDirectory(input.cloneRoot, input.project, agent)),
-      launcher: input.seats?.find((seat) => seat.id === agent)?.launcher ?? `start-${agent}.sh`,
-      // Agents also receive a short action path through the driver.
-      delivery: agent === "opencode" ? "pull"
-        : (isGrokSeat(agent) && input.saved?.agents.find((saved) => saved.id === agent)?.delivery) || "both",
-      harnessProcess: agentHarnessProcess(agent),
-      ...(agent === "opencode" || isGrokSeat(agent) ? { model: input.saved?.agents.find((saved) => saved.id === agent)?.model } : {}),
-      ...agentOwnerUiDefaults(agent)
-    })),
+    agents: input.agents.map((agent) => {
+      const saved = input.saved?.agents.find((item) => item.id === agent);
+      const seat = input.seats?.find((item) => item.id === agent);
+      const ui = agentOwnerUiDefaults(agent);
+      // Only these three seats used to generate Basic. Elsewhere it is an owner override.
+      const migrateBasic = saved?.terminalProfile === "Basic" && ["grok", "muse", "opencode"].includes(agent);
+      if (saved?.terminalProfile !== undefined && !migrateBasic) ui.terminalProfile = saved.terminalProfile;
+      return {
+        id: agent,
+        // Config-relative, so a workspace directory can be moved with its clones.
+        root: relativeFrom(input.workspaceDir, seat?.clone ?? agentCloneDirectory(input.cloneRoot, input.project, agent)),
+        launcher: seat?.launcher ?? `start-${agent}.sh`,
+        // Agents also receive a short action path through the driver.
+        delivery: agent === "opencode" ? "pull" : (isGrokSeat(agent) && saved?.delivery) || "both",
+        harnessProcess: agentHarnessProcess(agent),
+        ...(agent === "opencode" || isGrokSeat(agent) ? { model: saved?.model } : {}),
+        ...ui
+      };
+    }),
     branch: declared.branch ?? "issue-{issue}/{agent}",
     baseBranch: input.baseBranch,
     profile: input.profile,

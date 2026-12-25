@@ -462,7 +462,7 @@ reported by `opencode models openrouter`:
   "model": "openrouter/provider/model:free",
   "nudgePrelude": [],
   "nudgeSubmit": ["Enter"],
-  "terminalProfile": "Basic"
+  "terminalProfile": "OpenCode 1"
 }
 ```
 
@@ -579,9 +579,43 @@ product worktree's **local** Git config. It does not set the three agent-wiring
 keys on that product. The locator is untracked and does not appear in a fresh
 human clone.
 
-Overrides kept on the simple command are `--coord-runtime`, `--clone-root`,
-`--agents`, and `--profile`. Use advanced install for policy declarations,
+Overrides kept on the simple command include `--coord-runtime`, `--clone-root`,
+`--agents`, `--profile`, and `--no-terminal-profiles`. Use advanced install for policy declarations,
 vendoring, tracked product changes, origin/base overrides, or dry runs.
+
+### macOS Terminal profiles
+
+Open Terminal before running `coord onboard` or `coord install`. On macOS, both
+commands import missing profiles named by the workspace's `terminalProfile`
+settings. New profiles use 18-point SF Mono, 80 columns and 70 rows, with a
+different background for each agent. Existing profiles keep your settings.
+Profiles belong to your macOS account and survive `coord uninstall`.
+
+Use `--no-terminal-profiles` with either command to skip Terminal access for that
+run, including the doctor check inside `coord onboard`. A later `coord doctor`
+still checks for missing profiles. `coord install --dry-run` reads saved names
+and lists planned imports.
+Other platforms skip this step automatically.
+
+To use your own profile, set the agent's `terminalProfile` in the workspace
+`config.json` and rerun setup. If the name is missing, setup uses the matching
+bundled profile or copies the first agent's colors for a shared custom name.
+Setup keeps saved names except for the old generated `Basic` on Grok, Muse and
+OpenCode. Those become `Grok 1`, `Muse 1` and `OpenCode 1`. To keep the Basic
+look on those agents, duplicate Basic in Terminal under another name and use
+that name. Running issues keep their original settings.
+
+macOS may ask for permission to control Terminal. Each import can briefly open
+a window. Setup closes only a single new, one-tab window with the imported
+profile. If setup warns about an ambiguous window, check it and close it
+yourself. Terminal takes the profile name from the filename, so setup renames
+its new `Coord Temporary Import` profile to your custom name. If that temporary
+name is already in use, create the custom profile in Terminal yourself.
+
+If Terminal is closed or permission is denied, setup still succeeds. Open
+Terminal, check **System Settings → Privacy & Security → Automation** if needed,
+and repeat the command. `coord doctor` warns about missing profiles without
+changing its exit code. Saved settings can lag behind a recent import.
 
 ## Advanced install
 
@@ -596,6 +630,7 @@ coord install \
   # --bootstrap-coordination   # pnpm install + pnpm build in the coordination install first
   # --clone-root <dir>         # default: the product's parent directory
   # --declare <file.json>      # declare verify / checks / critical paths explicitly
+  # --no-terminal-profiles    # skip macOS Terminal profile setup
   # --dry-run
 ```
 
@@ -607,7 +642,7 @@ coord install \
 | 3 | Write `start-<agent>.sh`; add the managed block to each clone's `.git/info/exclude` |
 | 4 | Record `consensus.*`, `coord.installRoot`, `coord.cliEntry`, `coord.workspaceConfig` in each clone |
 | 5 | Install fail-closed shims into each agent clone's `.git/hooks/` |
-| 6 | Emit the selected flat or nested workspace config under `--coord-runtime` |
+| 6 | Write the workspace config under `--coord-runtime` and import missing macOS Terminal profiles |
 | 7 | Print explicit `coord doctor` / `coord manual` / `coord start` / `coord run` next steps — nothing is auto-started |
 
 Not written by default: the product's `githooks/`, `.gitignore`, `package.json`,
