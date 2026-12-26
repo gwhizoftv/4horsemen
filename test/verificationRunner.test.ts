@@ -205,7 +205,10 @@ describe("dependency identity", () => {
 
 describe("verification runner", () => {
   it("resolves installed partial Node pins and reports an unavailable pin to doctor and hooks", () => {
-    const { root, seed } = setup();
+    const root = mkdtempSync(join(tmpdir(), "coord-verify-"));
+    roots.push(root);
+    const seed = join(root, "seed");
+    mkdirSync(seed);
     const pin = join(seed, ".nvmrc");
     const nvm = join(root, "nvm");
     const pathBin = join(root, "bin");

@@ -83,7 +83,18 @@ fails after the push rather than rerunning the bump job.
 against this repository's own `package.json`, never writing either back.
 
 Tests live in `test/`, one file per module, with shared fixtures under
-`test/support/`.
+`test/support/`. Use the cheapest level in `workspaceFixture.ts` that exercises
+the behavior:
+
+- `makeTempDirectory` — files only, no Git.
+- `makeGitRepo` — an initialized worktree, for an index, config or worktree root.
+- `makeLocalProduct` — a committed product without an origin.
+- `seedTrackingRef` — adds `origin/main` to a local product. Enough for a first
+  install, which clones from the product itself.
+- `makeProduct` — a real bare origin, for tests that push, fetch or clone it.
+  Reinstalling on a clean shared branch fetches, and a failed fetch is only logged.
+
+The [fixture audit](issue-313-fixture-audit.md) records which tests need which level.
 
 ## Start here for a change of kind X
 

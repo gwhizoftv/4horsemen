@@ -7,11 +7,11 @@ import { readConfig } from "../src/state.js";
 import { cloneGitHubWiringProblem } from "../src/setupWorkspace.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
 import { git, repoRoot, tryGit } from "./support/workspaceFixture.js";
-import { product, installOnce, uninstallOnce } from "./support/installFixture.js";
+import { gitRepo, product, trackedProduct, installOnce, uninstallOnce } from "./support/installFixture.js";
 
 describe("coord install — two-mode footprint", () => {
   it("advertises owner-driven manual work after installation", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const output: string[] = [];
     installOnce(fixture, { log: (message) => output.push(message) });
     expect(output.join("")).toContain("coord manual --product ");
@@ -39,7 +39,7 @@ describe("coord install — two-mode footprint", () => {
   });
 
   it("leaves the product master with an empty git status", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     installOnce(fixture);
     expect(git(fixture.productRoot, "status", "--porcelain")).toBe("");
     expect(existsSync(join(fixture.productRoot, "githooks"))).toBe(false);
@@ -129,7 +129,7 @@ describe("coord install — two-mode footprint", () => {
   }, 30_000);
 
   it.each(["edited", "tracked"])("preserves and reports a %s Git shim", state => {
-    const f = product();
+    const f = trackedProduct();
     const clone = installOnce(f).clones[0]!;
     const path = join(clone, ".coord/bin/git");
     if (state === "edited") writeFileSync(path, "# owner edits\n", { flag: "a" });
@@ -212,7 +212,7 @@ describe("coord install — two-mode footprint", () => {
   });
 
   it("launches an agent with the selected account's token only after GitHub accepts it", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const clone = installOnce(fixture, { origin: "https://github.com/example/myserver.git", githubAccount: "acct", githubProfile: { login: "acct", id: 42 } }).clones[0] as string;
     const bin = join(fixture.workspaceRoot, "fake-bin");
     mkdirSync(bin);
@@ -252,7 +252,7 @@ describe("coord install — two-mode footprint", () => {
   });
 
   it("refuses a selected GitHub account on an SSH origin before creating any clone", () => {
-    const fixture = product();
+    const fixture = gitRepo();
     expect(() => installOnce(fixture, { origin: "git@github.com:example/myserver.git", githubAccount: "acct" }))
       .toThrow("needs an https://github.com/");
     expect(existsSync(join(fixture.workspaceRoot, "myserver-claude"))).toBe(false);

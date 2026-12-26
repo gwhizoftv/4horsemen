@@ -13,24 +13,30 @@ import { nestedConfigPath, OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.j
 import {
   ensureBuilt,
   git,
+  makeGitRepo,
+  makeLocalProduct,
   makeProduct,
+  makeTempDirectory,
   repoRoot,
+  seedTrackingRef,
   silence,
   writeDeclaration,
-  type ProductFixture
+  type LocalProduct,
+  type ProductFixture,
+  type TempFixture
 } from "./support/workspaceFixture.js";
 
-const products: ProductFixture[] = [];
+const products: TempFixture[] = [];
 afterEach(() => {
   for (const product of products.splice(0)) product.cleanup();
 });
 
-const product = (name = "myserver", files: Record<string, string> = {
+const defaultFiles: Record<string, string> = {
   "package.json": `${JSON.stringify({ name: "fixture", scripts: { "check:fast": "true", check: "true" } }, null, 2)}\n`,
   "pnpm-lock.yaml": "lockfileVersion: '9.0'\n"
-}): ProductFixture => {
-  ensureBuilt();
-  const fixture = makeProduct("plain", name);
+};
+
+const commitFiles = (fixture: LocalProduct, files: Record<string, string>): void => {
   products.push(fixture);
   for (const [path, contents] of Object.entries(files)) {
     mkdirSync(dirname(join(fixture.productRoot, path)), { recursive: true });
@@ -38,8 +44,23 @@ const product = (name = "myserver", files: Record<string, string> = {
   }
   git(fixture.productRoot, "add", "-f", "--", ...Object.keys(files));
   git(fixture.productRoot, "commit", "-qm", "add checks");
+};
+
+const product = (name = "myserver", files = defaultFiles): LocalProduct => {
+  ensureBuilt();
+  const fixture = makeLocalProduct("plain", name);
+  commitFiles(fixture, files);
+  seedTrackingRef(fixture, `https://github.com/acme/${name}.git`);
+  return fixture;
+};
+
+/** The same product with a real origin that an independent clone can use. */
+const publishedProduct = (): ProductFixture => {
+  ensureBuilt();
+  const fixture = makeProduct("plain");
+  commitFiles(fixture, defaultFiles);
   git(fixture.productRoot, "push", "-q", "origin", "main");
-  git(fixture.productRoot, "remote", "set-url", "origin", `https://github.com/acme/${name}.git`);
+  git(fixture.productRoot, "remote", "set-url", "origin", "https://github.com/acme/myserver.git");
   return fixture;
 };
 
@@ -285,12 +306,14 @@ describe("coord onboard", () => {
   });
 
   it("applies the happy-path defaults without changing the tracked product tree", async () => {
-    const fixture = product();
+    const fixture = publishedProduct();
     const output: string[] = [];
     const aliasParent = join(fixture.workspaceRoot, "aliases");
     const productAlias = join(aliasParent, "myserver");
     // Outside the product parent: a home inside it is never trusted as one.
-    const home = join(product("home-owner").workspaceRoot, "home");
+    const homeOwner = makeTempDirectory();
+    products.push(homeOwner);
+    const home = join(homeOwner.workspaceRoot, "home");
     mkdirSync(aliasParent);
     symlinkSync(fixture.productRoot, productAlias, "dir");
     expect(
@@ -367,7 +390,8 @@ describe("coord onboard", () => {
     expect(localConfigGet(human, OWNER_WORKSPACE_CONFIG_KEY)).toBeNull();
     expect(existsSync(join(human, ".git", "hooks", "coord-hooks.json"))).toBe(false);
 
-    const unrelated = product("unrelated");
+    const unrelated = makeGitRepo("unrelated");
+    products.push(unrelated);
     const errors: string[] = [];
     expect(
       await runCli(["10"], {

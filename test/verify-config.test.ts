@@ -23,7 +23,7 @@ import {
 import { renderAgentsProtocolBlock } from "../src/agentsProtocol.js";
 import { applyManagedBlock, ManagedBlockError, removeManagedBlock } from "../src/productIgnore.js";
 import { coordinatorConfigSchema, workspaceDeclarationSchema, type CoordinatorConfig } from "../src/state.js";
-import { git, makeProduct, repoRoot } from "./support/workspaceFixture.js";
+import { git, makeGitRepo, makeLocalProduct, repoRoot, seedTrackingRef } from "./support/workspaceFixture.js";
 import fastConfig from "../vitest.config.js";
 import systemConfig from "../vitest.system.config.js";
 import e2eConfig from "../vitest.e2e.config.js";
@@ -234,7 +234,7 @@ describe("installer proposals", () => {
   });
 
   it("proposes an exact tracked prose allowlist with empty checks and product fallback", () => {
-    const fixture = makeProduct("plain");
+    const fixture = makeGitRepo();
     try {
       const root = fixture.productRoot;
       const files = ["README.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "docs/guide.md", "docs/AGENTS.md",
@@ -465,10 +465,10 @@ describe("shared change classification", () => {
   });
 
   it("inspects index and actual push refs, not unstaged work or HEAD alone", () => {
-    const fixture = makeProduct("plain");
+    const fixture = makeLocalProduct("plain");
     const root = fixture.productRoot;
     try {
-      git(root, "fetch", "origin");
+      seedTrackingRef(fixture);
       const base = git(root, "rev-parse", "HEAD");
       mkdirSync(join(root, "docs"));
       writeFileSync(join(root, "README.md"), "updated\n");
@@ -723,8 +723,8 @@ describe("test Git isolation", () => {
     for (const suite of [fastConfig, systemConfig, e2eConfig]) {
       expect(suite.test!.setupFiles).toContain("./test/support/isolateGitEnvironment.ts");
     }
-    const outer = makeProduct();
-    let inner: ReturnType<typeof makeProduct> | undefined;
+    const outer = makeLocalProduct();
+    let inner: ReturnType<typeof makeLocalProduct> | undefined;
     try {
       const index = join(outer.productRoot, ".git/index");
       const before = readFileSync(index);
@@ -735,7 +735,7 @@ describe("test Git isolation", () => {
       vi.resetModules();
       await import("./support/isolateGitEnvironment.js");
       expect(process.env.GIT_SHALLOW_FILE).toBeUndefined();
-      inner = makeProduct("plain", "inner");
+      inner = makeLocalProduct("plain", "inner");
       expect(git(inner.productRoot, "ls-files")).toBe("README.md");
       expect(readFileSync(index)).toEqual(before);
     } finally {

@@ -17,37 +17,68 @@ afterEach(() => {
 
 const skipWorktree = (clone: string): boolean => git(clone, "ls-files", "-v", "--", "AGENTS.md").startsWith("S");
 
-const seedClone = (): { clone: string; baseline: string; earlier: string } => {
+type Seeded = { clone: string; baseline: string; earlier: string };
+
+/** Two AGENTS.md commits on main in a new worktree with no origin. */
+const seedHistory = (root: string): { baseline: string; earlier: string } => {
+  mkdirSync(root, { recursive: true });
+  git(root, "init", "-q", "--initial-branch=main");
+  git(root, "config", "user.name", "Fixture");
+  git(root, "config", "user.email", "fixture@example.com");
+  writeFileSync(join(root, "AGENTS.md"), "# product v1\n");
+  git(root, "add", "AGENTS.md");
+  git(root, "commit", "-qm", "v1");
+  const earlier = git(root, "rev-parse", "HEAD");
+  writeFileSync(join(root, "AGENTS.md"), "# product v2\n");
+  git(root, "add", "AGENTS.md");
+  git(root, "commit", "-qm", "v2");
+  return { baseline: git(root, "rev-parse", "HEAD"), earlier };
+};
+
+const newWorkspace = (): string => {
   const workspace = mkdtempSync(join(tmpdir(), "coord-prepare-branch-"));
   roots.push(workspace);
+  return workspace;
+};
+
+/** Leave main on v1 with v2 reachable by SHA, as an agent clone behind its baseline is. */
+const checkoutEarlier = (clone: string, earlier: string): void => {
+  git(clone, "checkout", "-q", "--detach", earlier);
+  git(clone, "checkout", "-q", "-B", "main", earlier);
+};
+
+/** One worktree, for cases that find the baseline locally or refuse before any fetch. */
+const seedLocal = (): Seeded => {
+  const clone = join(newWorkspace(), "app-claude");
+  const history = seedHistory(clone);
+  checkoutEarlier(clone, history.earlier);
+  return { clone, ...history };
+};
+
+/** A clone of a reachable bare origin, or with `offline`, one whose origin URL has nothing behind it. */
+const seedClone = ({ offline = false } = {}): Seeded => {
+  if (offline) {
+    const seeded = seedLocal();
+    git(seeded.clone, "remote", "add", "origin", join(seeded.clone, "..", "origin.git"));
+    return seeded;
+  }
+  const workspace = newWorkspace();
   const product = join(workspace, "app");
   const origin = join(workspace, "origin.git");
   const clone = join(workspace, "app-claude");
-  mkdirSync(product, { recursive: true });
-  git(product, "init", "-q", "--initial-branch=main");
-  git(product, "config", "user.name", "Fixture");
-  git(product, "config", "user.email", "fixture@example.com");
-  writeFileSync(join(product, "AGENTS.md"), "# product v1\n");
-  git(product, "add", "AGENTS.md");
-  git(product, "commit", "-qm", "v1");
-  const earlier = git(product, "rev-parse", "HEAD");
-  writeFileSync(join(product, "AGENTS.md"), "# product v2\n");
-  git(product, "add", "AGENTS.md");
-  git(product, "commit", "-qm", "v2");
-  const baseline = git(product, "rev-parse", "HEAD");
+  const history = seedHistory(product);
   git(product, "clone", "--bare", "-q", product, origin);
   mkdirSync(clone, { recursive: true });
   git(clone, "clone", "-q", origin, clone);
   git(clone, "config", "user.name", "Fixture");
   git(clone, "config", "user.email", "fixture@example.com");
-  git(clone, "checkout", "-q", "--detach", earlier);
-  git(clone, "checkout", "-q", "-B", "main", earlier);
-  return { clone, baseline, earlier };
+  checkoutEarlier(clone, history.earlier);
+  return { clone, ...history };
 };
 
 describe("prepareAgentIssueBranches", () => {
   it("rejoins its exact issue branch without touching local commits, index, worktree or untracked work", () => {
-    const { clone, baseline } = seedClone();
+    const { clone, baseline } = seedLocal();
     const input = { agents: [{ id: "claude", root: clone }], issue: 9,
       branchTemplate: "issue-{issue}/{agent}", baselineSha: baseline, baseBranch: "main" };
     prepareAgentIssueBranches(input);
@@ -74,8 +105,8 @@ describe("prepareAgentIssueBranches", () => {
   });
 
   it("refuses a mixed batch before touching eligible same-branch WIP or another clone", () => {
-    const ready = seedClone();
-    const other = seedClone();
+    const ready = seedLocal();
+    const other = seedLocal();
     const input = { agents: [{ id: "claude", root: ready.clone }], issue: 9,
       branchTemplate: "issue-{issue}/{agent}", baselineSha: ready.baseline, baseBranch: "main" };
     prepareAgentIssueBranches(input);
@@ -94,7 +125,7 @@ describe("prepareAgentIssueBranches", () => {
   });
 
   it("checks out the baseline instruction bytes with ordinary index flags", () => {
-    const { clone, baseline } = seedClone();
+    const { clone, baseline } = seedLocal();
     expect(skipWorktree(clone)).toBe(false);
     expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# product v1\n");
 
@@ -116,7 +147,7 @@ describe("prepareAgentIssueBranches", () => {
   });
 
   it("does not reset an existing issue branch that already has commits", () => {
-    const { clone, baseline } = seedClone();
+    const { clone, baseline } = seedLocal();
     prepareAgentIssueBranches({
       agents: [{ id: "claude", root: clone }],
       issue: 9,
@@ -161,7 +192,7 @@ describe("prepareAgentIssueBranches", () => {
   });
 
   it("refuses a branch switch even for a whitespace edit to product instructions", () => {
-    const { clone, baseline } = seedClone();
+    const { clone, baseline } = seedLocal();
     const original = readFileSync(join(clone, "AGENTS.md"), "utf8");
     const humanEdit = `${original}   \n`;
     writeFileSync(join(clone, "AGENTS.md"), humanEdit);
@@ -179,7 +210,7 @@ describe("prepareAgentIssueBranches", () => {
   });
 
   it.each(["main", "issue-10/claude", "detached"])("refuses a dirty clone on %s", (branch) => {
-    const { clone, baseline } = seedClone();
+    const { clone, baseline } = seedLocal();
     if (branch === "detached") git(clone, "checkout", "-q", "--detach");
     else if (branch !== "main") git(clone, "checkout", "-q", "-b", branch);
     writeFileSync(join(clone, "dirty.txt"), "nope\n");
@@ -204,7 +235,7 @@ describe("start-time dirty refusal advice", () => {
   });
 
   it("names the paths and points untracked-only leftovers at reset-clones, tracked edits at commit/stash", () => {
-    const { clone, baseline } = seedClone();
+    const { clone, baseline } = seedLocal();
     mkdirSync(join(clone, "cache"));
     writeFileSync(join(clone, "cache", "blob"), "x\n");
     expect(prepare(clone, baseline)).toThrow(`uncommitted changes in ${clone} (cache/)`);
@@ -430,7 +461,7 @@ describe("makeAgentClonesBaseReady", () => {
   });
 
   it("refuses dirty work on another issue branch without changing it", () => {
-    const { clone, baseline } = seedClone();
+    const { clone, baseline } = seedLocal();
     git(clone, "checkout", "-qb", "issue-8/claude", baseline);
     writeFileSync(join(clone, "dirty.txt"), "keep me\n");
     const before = git(clone, "status", "--porcelain");
@@ -451,8 +482,8 @@ describe("makeAgentClonesBaseReady", () => {
   });
 
   it("supports an all-clone preflight for wipe without partial cleanup", () => {
-    const first = seedClone();
-    const second = seedClone();
+    const first = seedLocal();
+    const second = seedLocal();
     prepareAgentIssueBranches({
       agents: [{ id: "claude", root: first.clone }],
       issue: 9,
@@ -617,7 +648,7 @@ describe("makeAgentClonesBaseReady", () => {
   });
 
   it("uses and reports the local base when origin is unavailable", () => {
-    const { clone, baseline } = seedClone();
+    const { clone, baseline } = seedClone({ offline: true });
     prepareAgentIssueBranches({
       agents: [{ id: "claude", root: clone }],
       issue: 9,

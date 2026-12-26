@@ -6,13 +6,15 @@ import {
   declaredChecks,
   ensureBuilt,
   git,
+  makeLocalProduct,
   makeProduct,
   passingVerify,
   repoRoot,
+  seedTrackingRef,
   silence,
   tryGit,
   writeDeclaration,
-  type ProductFixture
+  type LocalProduct
 } from "./support/workspaceFixture.js";
 
 /**
@@ -21,19 +23,12 @@ import {
  * the two-mode rule. These tests exist to keep it from doing so.
  */
 
-const fixtures: ProductFixture[] = [];
+const fixtures: LocalProduct[] = [];
 afterEach(() => {
   for (const fixture of fixtures.splice(0)) fixture.cleanup();
 });
 
-const product = (): ProductFixture => {
-  ensureBuilt();
-  const fixture = makeProduct();
-  fixtures.push(fixture);
-  return fixture;
-};
-
-const vendorInstall = (fixture: ProductFixture): ReturnType<typeof install> =>
+const vendorInstall = (fixture: LocalProduct): ReturnType<typeof install> =>
   install({
     home: null,
     installRoot: repoRoot,
@@ -55,7 +50,9 @@ describe("opt-in vendoring into the product tree", () => {
     // clone. They stay harmless here only because that decision keys on
     // coordination wiring, and a human clone has none. If it ever keyed on the
     // hooks' presence instead, this is the developer whose repository breaks.
-    const fixture = product();
+    ensureBuilt();
+    const fixture = makeProduct();
+    fixtures.push(fixture);
     vendorInstall(fixture);
     git(fixture.productRoot, "add", "-A");
     git(fixture.productRoot, "commit", "-qm", "adopt coordination");
@@ -78,7 +75,10 @@ describe("opt-in vendoring into the product tree", () => {
   });
 
   it("refuses to replace a hook the product already tracks", () => {
-    const fixture = product();
+    ensureBuilt();
+    const fixture = makeLocalProduct();
+    fixtures.push(fixture);
+    seedTrackingRef(fixture);
     mkdirSync(join(fixture.productRoot, "githooks"), { recursive: true });
     writeFileSync(join(fixture.productRoot, "githooks", "pre-commit"), "#!/bin/sh\n# the product's own\n");
     git(fixture.productRoot, "add", "-A");

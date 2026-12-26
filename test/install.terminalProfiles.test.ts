@@ -12,7 +12,7 @@ import {
   type TerminalProfileHost
 } from "../src/terminalProfiles.js";
 import { repoRoot, silence } from "./support/workspaceFixture.js";
-import { product, installOnce } from "./support/installFixture.js";
+import { tempDirectory, product, trackedProduct, installOnce } from "./support/installFixture.js";
 
 describe("Terminal profiles", () => {
   const directory = join(repoRoot, "templates", "terminal-profiles");
@@ -113,7 +113,8 @@ describe("Terminal profiles", () => {
 
   it("reads saved names, distinguishes errors, and passes import arguments outside AppleScript", () => {
     expect(defaultTerminalProfileHost()).toBeNull();
-    const fixture = product();
+    const fixture = tempDirectory();
+    expect(readdirSync(fixture.workspaceRoot)).toEqual([]);
     const bin = join(fixture.workspaceRoot, "profile-bin");
     mkdirSync(bin);
     const fake = (command: string, body: string) =>
@@ -184,7 +185,7 @@ describe("Terminal profiles", () => {
 
 describe("coord install — two-mode footprint", () => {
   it("writes per-agent Terminal profile defaults into workspace config", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const result = installOnce(fixture, {
       agents: ["claude", "codex", "grok", "antigravity"]
     });

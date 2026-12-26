@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { readConfig } from "../src/state.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
 import { git, repoRoot } from "./support/workspaceFixture.js";
-import { product, installOnce } from "./support/installFixture.js";
+import { tempDirectory, product, trackedProduct, installOnce } from "./support/installFixture.js";
 
 /**
  * The shim is what stops an agent re-deriving checkout state coordination
@@ -20,17 +20,18 @@ const shimEnv = (): NodeJS.ProcessEnv => {
 
 describe("generated git shim", () => {
   it("check mode decides without running an allowed real Git command, including delegate/manual branches", () => {
-    const f = product();
+    const f = tempDirectory(), cwd = join(f.workspaceRoot, "myserver");
+    mkdirSync(cwd);
     const marker = join(f.workspaceRoot, "real-git-ran");
     const fake = join(f.workspaceRoot, "fake-git");
     // The policy itself may read clone config (to resolve the runtime); only an
     // allowed command actually running would leave the marker.
     writeFileSync(fake, `#!/bin/sh\n[ "$1" = config ] && exit 1\nprintf ran > '${marker}'\n`, { mode: 0o700 });
-    const shim = join(f.productRoot, ".coord/bin/git");
+    const shim = join(cwd, ".coord/bin/git");
     execFileSync("bash", ["-c", '. "$1"; write_git_wrapper "$2" "$3" "$4"', "_",
-      join(repoRoot, "scripts/lib/launcher.sh"), shim, fake, realpathSync(f.productRoot)]);
+      join(repoRoot, "scripts/lib/launcher.sh"), shim, fake, cwd]);
     const check = (args: string[], env: NodeJS.ProcessEnv = {}) => spawnSync(shim, args, {
-      cwd: f.productRoot, encoding: "utf8", env: { ...shimEnv(), COORD_ISSUE: "42", COORD_GIT_POLICY_CHECK: "1", ...env }
+      cwd, encoding: "utf8", env: { ...shimEnv(), COORD_ISSUE: "42", COORD_GIT_POLICY_CHECK: "1", ...env }
     });
     expect(check(["status"]).status).toBe(2);
     for (const result of [check(["log", "-1"]), check(["push"]), check(["-C", f.workspaceRoot, "status"]),
@@ -67,7 +68,7 @@ describe("generated git shim", () => {
   };
 
   it("installs an untracked shim the launcher puts on PATH", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const result = installOnce(fixture, { agents: ["claude"] });
     const clone = result.clones[0] as string;
     const shim = join(clone, ".coord", "bin", "git");
@@ -95,7 +96,7 @@ describe("generated git shim", () => {
   });
 
   it("refuses the reads coordination owns and delegates everything else", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const clone = installOnce(fixture, { agents: ["claude"] }).clones[0] as string;
     liveIssue(clone);
     const head = git(clone, "rev-parse", "HEAD");
@@ -117,7 +118,7 @@ describe("generated git shim", () => {
   });
 
   it("refuses even when the suite itself runs under a delegated git", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const clone = installOnce(fixture, { agents: ["claude"] }).clones[0] as string;
     liveIssue(clone);
     const prior = process.env.COORD_GIT_DELEGATE;
@@ -138,7 +139,7 @@ describe("generated git shim", () => {
    * pass before it can commit anything.
    */
   it("stays out of the way of manual mode and of other repositories", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const clone = installOnce(fixture, { agents: ["claude"] }).clones[0] as string;
     const elsewhere = fixture.productRoot;
 
@@ -155,7 +156,7 @@ describe("generated git shim", () => {
    * route to bytes already on disk — the repetition this change exists to stop.
    */
   it("blocks the pinned peer read only once the action lists the files", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const clone = installOnce(fixture, { agents: ["claude"] }).clones[0] as string;
     const head = git(clone, "rev-parse", "HEAD");
     const tracked = git(clone, "ls-tree", "--name-only", "HEAD").split("\n")[0] as string;
@@ -284,7 +285,7 @@ describe("generated agent launchers", () => {
     { pnpm: false, corepack: true, lockfile: true },
     { pnpm: true, corepack: true, lockfile: false }
   ])("uses native pnpm without Corepack (pnpm=$pnpm, corepack=$corepack, lockfile=$lockfile)", (available) => {
-    const fixture = product("plain");
+    const fixture = trackedProduct("plain");
     const home = join(fixture.workspaceRoot, "home");
     const clone = installOnce(fixture, { home }).clones[0] as string;
     const bin = join(fixture.workspaceRoot, "bin");
@@ -327,7 +328,7 @@ describe("generated agent launchers", () => {
   });
 
   it("launches Muse unsandboxed with automatic delivery and no self-update", () => {
-    const fixture = product("plain");
+    const fixture = trackedProduct("plain");
     const home = join(fixture.workspaceRoot, "home with spaces");
     const completesRoot = join(fixture.workspaceRoot, "completion mailbox");
     const result = installOnce(fixture, { agents: ["muse"], completesRoot, home });
@@ -375,7 +376,7 @@ describe("generated agent launchers", () => {
    * grant being dropped again by a later launcher edit.
    */
   it("launches Antigravity unattended without losing its execution mode", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const result = installOnce(fixture, { agents: ["antigravity"] });
     const clone = result.clones[0] as string;
     const launcher = readFileSync(join(clone, "start-antigravity.sh"), "utf8");

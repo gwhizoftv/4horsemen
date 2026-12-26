@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,56 +70,102 @@ export const tryGit = (cwd: string, ...args: string[]): GitAttempt => {
   return { exitCode: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 };
 
-export type ProductFixture = {
-  workspaceRoot: string;
-  productRoot: string;
-  originPath: string;
-  coordRoot: string;
-  cleanup: () => void;
-};
+/** Anything a suite registers for teardown. */
+export type TempFixture = { workspaceRoot: string; cleanup: () => void };
+
+/** A worktree and separate runtime root. Nothing here promises a reachable origin. */
+export type LocalProduct = TempFixture & { productRoot: string; coordRoot: string };
+
+/** Only a full product promises a real bare repository at `originPath`. */
+export type ProductFixture = LocalProduct & { originPath: string };
 
 export type ProductKind = "go" | "plain";
 
+const buildOrCleanup = <T extends TempFixture>(fixture: T, build: () => void): T => {
+  try {
+    build();
+    return fixture;
+  } catch (error) {
+    fixture.cleanup();
+    throw error;
+  }
+};
+
 /**
- * A product repository in a language coordination has no opinion about, with a
- * bare origin beside it. The Go variant exists to keep the non-Node path
- * exercised: it is the case where the old lockfile-sniffing hooks ran nothing
- * at all and reported success.
+ * The fixtures below are ordered by cost. Use the first one that exercises the
+ * behavior under test.
+ *
+ * A bare directory, for tests that never run Git in it. The path is canonical
+ * because macOS aliases /var to /private/var and the code under test resolves it.
  */
-export const makeProduct = (kind: ProductKind = "go", name = "myserver"): ProductFixture => {
+export const makeTempDirectory = (): TempFixture => {
+  const workspaceRoot = realpathSync(mkdtempSync(join(tmpdir(), "coord-temp-")));
+  return { workspaceRoot, cleanup: () => rmSync(workspaceRoot, { recursive: true, force: true }) };
+};
+
+/** An initialized worktree on `main` with no commit and no origin. */
+export const makeGitRepo = (name = "myserver"): LocalProduct => {
   const workspaceRoot = mkdtempSync(join(tmpdir(), "coord-product-"));
   const coordRoot = mkdtempSync(join(tmpdir(), "coord-runtime-"));
   const productRoot = join(workspaceRoot, name);
-  const originPath = join(workspaceRoot, `${name}-origin.git`);
-
-  mkdirSync(productRoot, { recursive: true });
-  git(productRoot, "init", "-q", "--initial-branch=main");
-  git(productRoot, "config", "user.name", "Fixture");
-  git(productRoot, "config", "user.email", "fixture@example.com");
-  if (kind === "go") {
-    writeFileSync(join(productRoot, "go.mod"), `module example.com/${name}\n\ngo 1.24\n`);
-    mkdirSync(join(productRoot, "cmd"), { recursive: true });
-    writeFileSync(join(productRoot, "cmd", "main.go"), "package main\n\nfunc main() {}\n");
-  } else {
-    writeFileSync(join(productRoot, "README.md"), `# ${name}\n`);
-  }
-  git(productRoot, "add", "-A");
-  git(productRoot, "commit", "-qm", "initial");
-
-  execFileSync("git", ["init", "-q", "--bare", originPath]);
-  git(productRoot, "remote", "add", "origin", originPath);
-  git(productRoot, "push", "-q", "origin", "main");
-
-  return {
-    workspaceRoot,
-    productRoot,
-    originPath,
-    coordRoot,
-    cleanup: () => {
-      rmSync(workspaceRoot, { recursive: true, force: true });
-      rmSync(coordRoot, { recursive: true, force: true });
-    }
+  const cleanup = () => {
+    rmSync(workspaceRoot, { recursive: true, force: true });
+    rmSync(coordRoot, { recursive: true, force: true });
   };
+  return buildOrCleanup({ workspaceRoot, productRoot, coordRoot, cleanup }, () => {
+    mkdirSync(productRoot, { recursive: true });
+    git(productRoot, "init", "-q", "--initial-branch=main");
+    git(productRoot, "config", "user.name", "Fixture");
+    git(productRoot, "config", "user.email", "fixture@example.com");
+  });
+};
+
+/**
+ * A committed product in a language coordination has no opinion about, with no
+ * origin. The Go variant exists to keep the non-Node path exercised: it is the
+ * case where the old lockfile-sniffing hooks ran nothing at all and reported
+ * success.
+ */
+export const makeLocalProduct = (kind: ProductKind = "go", name = "myserver"): LocalProduct => {
+  const fixture = makeGitRepo(name);
+  const { productRoot } = fixture;
+  return buildOrCleanup(fixture, () => {
+    if (kind === "go") {
+      writeFileSync(join(productRoot, "go.mod"), `module example.com/${name}\n\ngo 1.24\n`);
+      mkdirSync(join(productRoot, "cmd"), { recursive: true });
+      writeFileSync(join(productRoot, "cmd", "main.go"), "package main\n\nfunc main() {}\n");
+    } else {
+      writeFileSync(join(productRoot, "README.md"), `# ${name}\n`);
+    }
+    git(productRoot, "add", "-A");
+    git(productRoot, "commit", "-qm", "initial");
+  });
+};
+
+/** Configure an origin URL without creating a repository there; a fetch from the default fails. */
+export const setOriginUrl = (fixture: LocalProduct, url = `${fixture.productRoot}-origin.git`): void => {
+  git(fixture.productRoot, "remote", "add", "origin", url);
+};
+
+/**
+ * Leave a local product as a push to `origin/main` would, without the remote.
+ * Agent clones are made from the product itself, so this covers a first install.
+ * Reinstalling on a clean shared branch fetches, which needs `makeProduct`.
+ */
+export const seedTrackingRef = (fixture: LocalProduct, url?: string): void => {
+  setOriginUrl(fixture, url);
+  git(fixture.productRoot, "update-ref", "refs/remotes/origin/main", "HEAD");
+};
+
+/** A committed product pushed to a real bare origin, for tests that fetch, push or clone it. */
+export const makeProduct = (kind: ProductKind = "go", name = "myserver"): ProductFixture => {
+  const local = makeLocalProduct(kind, name);
+  const originPath = join(local.workspaceRoot, `${name}-origin.git`);
+  return buildOrCleanup({ ...local, originPath }, () => {
+    execFileSync("git", ["init", "-q", "--bare", originPath]);
+    setOriginUrl(local, originPath);
+    git(local.productRoot, "push", "-q", "origin", "main");
+  });
 };
 
 /** A declaration file for `--declare`, so tests never depend on a real toolchain. */

@@ -284,18 +284,26 @@ describe("coordinator verification gates", () => {
   });
 
   it("leaves local-mode submissions to the hooks and binds recorded results into later actions", async () => {
-    const gate = gateFixture("local");
-    const { order, observation } = gate.observe("R4.implement", gate.implementationPin);
-    expect(await gate.loop().verifyCandidateChecks(readStartState(gate.paths), order, observation, readCursorsState(gate.paths)))
+    const { paths } = fixture();
+    const implementationPin = "d".repeat(40);
+    const calls: string[] = [];
+    const loop = new CoordinatorRunLoop(paths, { tmux: null, processRunner: async (argv) => {
+      calls.push(argv[0]!);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    } });
+    const order = buildOrder(paths, readStartState(paths), readCursorsState(paths), "codex", "R4.implement", null);
+    const observation = { agent: "codex", actionId: order.actionId, submissionSha: implementationPin,
+      status: "satisfied" as const, outstanding: [], productPin: implementationPin };
+    expect(await loop.verifyCandidateChecks(readStartState(paths), order, observation, readCursorsState(paths)))
       .toBe(observation);
-    expect(gate.calls).toEqual([]);
+    expect(calls).toEqual([]);
 
     const result = { name: "lint", argv: ["lint"], exitCode: 0, reused: true, receiptId: "f".repeat(64), logPath: "/logs/lint.log" };
-    const cursors = { ...readCursorsState(gate.paths), accepted: [{ stepId: "R4.implement" as const, agent: "codex", round: null,
-      submissionSha: "e".repeat(40), productPin: gate.implementationPin, path: ".signals/issue-1/implementation-ready-codex.json",
+    const cursors = { ...readCursorsState(paths), accepted: [{ stepId: "R4.implement" as const, agent: "codex", round: null,
+      submissionSha: "e".repeat(40), productPin: implementationPin, path: ".signals/issue-1/implementation-ready-codex.json",
       acceptedAt: new Date().toISOString(), checkResults: [result] }] };
-    const compare = buildOrder(gate.paths, readStartState(gate.paths), cursors, "claude", "R5.compare", null);
-    expect(compare.candidateResults).toEqual([{ agent: "codex", commitSha: gate.implementationPin, results: [result] }]);
+    const compare = buildOrder(paths, readStartState(paths), cursors, "claude", "R5.compare", null);
+    expect(compare.candidateResults).toEqual([{ agent: "codex", commitSha: implementationPin, results: [result] }]);
   });
 });
 
