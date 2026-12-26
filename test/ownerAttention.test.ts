@@ -20,25 +20,33 @@ it.each(["```", "~~~"])("recognizes a menu after a clipped %s block but ignores 
   expect(facts(fence + "\n" + menu + "\n" + fence).permission).toBe(false);
   expect(facts(menu + "\n" + fence + "\nmore output").permission).toBe(false);
   expect(facts(fence + "\nUsage limit reached").exhausted).toBe(true);
+  const clipped = "const x = 1;\n" + fence + "\n";
+  expect(ownerPaneFacts(clipped + "Do you want to proceed?\n❯ 1. Yes\n  2. No", "claude").permission).toBe(true);
+  expect(ownerPaneFacts(clipped + "Do you trust this folder?\n❯ 1. Yes\n  2. No", "claude").permission).toBe(true);
 });
 
-it("requires fresh progress after a permission callback and respects a still-visible menu", async () => {
-  const f = safetyFixture();
+it.each(["codex", "claude"])("requires fresh progress after a %s permission callback and respects a still-visible menu", async id => {
+  const f = safetyFixture(id);
   await f.tick();
   f.advance(1); f.working();
   const cursors = readCursorsState(f.paths);
-  const entry = readAgentLifecycle(f.paths).agents.codex!;
+  const entry = readAgentLifecycle(f.paths).agents[id]!;
   f.advance(1);
-  expect(recordDisplayEvent(f.paths, "codex", "permission", "session", "turn-1", f.now())).toBe(true);
-  const status = (agent: typeof entry, pane = idle) => projectOwner("codex", pane, {
-    cursors, entry: agent, bound: false, event: currentDisplayEvent(f.paths, "codex", agent)
+  expect(recordDisplayEvent(f.paths, id, "permission", "session", "turn-1", f.now())).toBe(true);
+  const status = (agent: typeof entry, pane = idle) => projectOwner(id, pane, {
+    cursors, entry: agent, bound: false, event: currentDisplayEvent(f.paths, id, agent)
   }).status;
   expect(status(entry)).toBe("unknown");
+  expect(status(entry, { ...idle, busy: true })).toBe("unknown");
   f.advance(1);
-  const resumed = applyLifecycleObservation(entry, { kind: "tool-activity", eventName: "PostToolUse", sessionId: "session" }, f.now());
-  expect(currentDisplayEvent(f.paths, "codex", resumed)?.kind).toBe("permission");
-  expect(status(resumed, ownerPaneFacts(menu, "codex"))).toBe("blocked-permission");
+  const resumed = observeAgentLifecycle(f.paths, id, {
+    kind: "tool-activity", eventName: "PostToolUse", sessionId: "session"
+  }, f.now()).agents[id]!;
+  expect(currentDisplayEvent(f.paths, id, resumed)?.kind).toBe("permission");
+  expect(status(resumed, ownerPaneFacts(menu, id))).toBe("blocked-permission");
   expect(status(resumed)).toBe("working");
+  expect(status(resumed, { ...idle, busy: true })).toBe("working");
+  expect(status({ ...resumed, action: { ...resumed.action!, workflowCompleteAt: f.now() } })).toBe("idle");
   expect(status({ ...entry, ready: { actionId: entry.action!.actionId, at: f.now() } })).toBe("idle");
 });
 

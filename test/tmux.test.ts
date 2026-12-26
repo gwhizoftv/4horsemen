@@ -2121,9 +2121,46 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       await browser.ensureSession(9, agents);
       const result = await browser.openOwnerAgentClients(9, agents);
       expect(batch).toHaveBeenCalledOnce();
-      const { socket } = await browser.primaryIdentity(9);
+      const primary = await browser.primaryIdentity(9);
+      expect(primary).toMatchObject({ session: "coord-9", id: expect.stringMatching(/^\$\d+$/),
+        created: expect.stringMatching(/^\d+$/), server: expect.stringMatching(/^\d+$/), socket: expect.stringMatching(/^\//) });
       expect(result).toMatchObject({ status: "failed",
-        commands: agents.map(agent => agentClientManualCommand("coord-9", agent.id, "xterm", socket)) });
+        commands: agents.map(agent => agentClientManualCommand("coord-9", agent.id, "xterm", primary.socket)) });
+    } finally { await stop(); }
+  });
+
+  it("handles colons in window names and stops recovery if another client attaches", async () => {
+    const { runner, agents, tabs, clients, stop } = realOwnerViews("browser-restore");
+    const claude = agents.slice(0, 1);
+    const link = "=coord-9-_xterm-claude:";
+    let attachDuringRestore = false;
+    const browser = new TmuxController(async (args, ...rest) => {
+      if (args[0] === "if-shell") {
+        expect(args.join(" ")).not.toContain("#{L:"); // Unavailable on tmux 3.2 and 3.3.
+        if (attachDuringRestore) {
+          await tabs.open(browser.agentAttachLaunches(9, claude)[0]!);
+          await expect.poll(clients).toHaveLength(2);
+        }
+      }
+      return runner(args, ...rest);
+    }, null, launch => tabs.open(launch), null, pause, "grp", null, null, "xterm");
+    try {
+      await browser.ensureSession(9, claude);
+      expect(await browser.openOwnerAgentClients(9, claude)).toEqual({ status: "opened", count: 1 });
+      const primary = await browser.primaryIdentity(9);
+      const pid = Number((await runner(["list-clients", "-F", "#{client_pid}"])).stdout);
+      const pane = (await runner(["display-message", "-p", "-t", link, "#{pane_id}"])).stdout.trim();
+      const check = (restore: boolean) => browser.checkBrowserView(primary, pid, pane, restore, () => undefined);
+      expect((await runner(["new-window", "-t", link, "-n", "claude:logs", "cat"])).exitCode).toBe(0);
+      expect(await check(false)).toBe(false);
+      await expect(browser.checkBrowserView(primary, pid + 1, pane, true, () => undefined)).rejects.toThrow("Viewer changed");
+      expect(await check(true)).toBe(true);
+      expect(await check(false)).toBe(true);
+
+      expect((await runner(["select-window", "-t", link + "=control"])).exitCode).toBe(0);
+      attachDuringRestore = true;
+      await expect(check(true)).rejects.toThrow("Viewer changed");
+      expect(await clients()).toEqual([expect.stringMatching(/ control$/), expect.stringMatching(/ control$/)]);
     } finally { await stop(); }
   });
 

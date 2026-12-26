@@ -957,6 +957,7 @@ type TmuxClient = { tty: string; session: string; id: string; group: string; win
  */
 const SESSION_FORMAT = "#{session_name}:#{session_id}:#{session_group}:#{session_attached}";
 const CLIENT_FORMAT = "#{client_tty}:#{session_name}:#{session_id}:#{session_group}:#{window_name}";
+const BROWSER_CLIENT_FORMAT = "#{client_pid}:#{pane_id}:" + CLIENT_FORMAT;
 
 /** Every row must have this shape: a listing that cannot be trusted proves nothing about any view. */
 const outputRows = (stdout: string, shape: RegExp): string[][] =>
@@ -1040,27 +1041,26 @@ export class TmuxController implements TerminalAdapter {
     const view = this.browserView;
     if (!view || this.kind !== "xterm" || !/^\/dev\/[\w/.-]+$/.test(view.tty)) throw new Error("No verified viewer");
     const deadline = Date.now() + OWNER_ATTACH_TIMEOUT_MS;
-    const clients = await this.runBounded(["list-clients", "-F", CLIENT_FORMAT + ":#{client_pid}:#{pane_id}"], deadline);
+    const clients = await this.runBounded(["list-clients", "-t", view.id, "-F", BROWSER_CLIENT_FORMAT], deadline);
     assertAuthority();
-    const occupants = clients.split("\n").filter(row => row.split(":")[2] === view.id);
-    const [tty, link, , group, window, client, current] = (occupants[0] ?? "").split(":");
-    if (occupants.length !== 1 || tty !== view.tty || link !== view.link || group !== view.group ||
-        group !== primary.session || client !== String(pid)) throw new Error("Viewer changed");
-    if (window === view.window) {
+    const occupants = clients.split("\n").filter(Boolean);
+    const [client, current, tty, link, id, group, ...window] = (occupants[0] ?? "").split(":");
+    if (occupants.length !== 1 || client !== String(pid) || tty !== view.tty || link !== view.link ||
+        id !== view.id || group !== view.group || group !== primary.session || !current?.match(/^%\d+$/) ||
+        !window.length) throw new Error("Viewer changed");
+    if (window.join(":") === view.window) {
       if (current !== pane) throw new Error("Pane replaced");
       return true;
     }
     if (!restore) return false;
-    const guard = [["session_id", view.id], ["session_name", view.link], ["session_group", group],
-      ["session_attached", "1"]]
-      .map(([field, value]) => `#{==:#{${field}},${value}}`).join(",");
-    const ownClient = `#{L:#{?#{&&:#{==:#{client_session},${link}},#{==:#{client_pid},${pid}},#{==:#{client_tty},${tty}}},1,}}`;
-    await this.runBounded(["if-shell", "-F", "-t", view.id, `#{&&:${guard},#{==:${ownClient},1}}`,
+    // tmux 3.2/3.3 have session_attached_list but no client loop. Check
+    // the sole TTY atomically with selection and verify the PID on both sides.
+    const expected = `${primary.server}:${view.link}:${view.id}:${view.group}:1:${view.tty}`;
+    const guard = `#{==:#{pid}:${SESSION_FORMAT}:#{session_attached_list},${expected}}`;
+    await this.runBounded(["if-shell", "-F", "-t", view.id, guard,
       `select-window -t ${view.id}:=${view.window}`], deadline);
     assertAuthority();
-    const candidate: OwnerView = { ...view, state: "pending" };
-    return await this.verifyViews(primary.session, [candidate], assertAuthority) === 1 &&
-      this.checkBrowserView(primary, pid, pane, false, assertAuthority);
+    return this.checkBrowserView(primary, pid, pane, false, assertAuthority);
   }
 
   /** Group id embedded in Terminal custom titles for this workspace. */
