@@ -134,3 +134,9 @@ Never claim coordinator checks as checks you ran. Response ballots do not commit
 Neither suite requires `package.json` to be ahead of `origin/main`: the pre-1.0
 `0.0.N` advance is checked only on the PR into `main`, so do not plan a version
 bump for ordinary commits on an issue branch.
+
+## Test fixtures
+
+Use the least expensive test fixture that exercises the behavior under test.
+Create real Git repositories, remotes and agent clones only when the behavior
+being tested depends on them. Preserve realistic integration coverage.

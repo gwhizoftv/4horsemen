@@ -2,23 +2,66 @@ import { join } from "node:path";
 import { afterEach, vi } from "vitest";
 import { install, uninstall } from "../../src/install.js";
 import {
+  configureLocalOrigin,
   declaredChecks,
   ensureBuilt,
+  makeGitRepo,
+  makeLocalProduct,
   makeProduct,
+  makeTempDirectory,
   passingVerify,
   repoRoot,
+  seedTrackingRef,
   silence,
   writeDeclaration,
-  type ProductFixture
+  type GitRepoFixture,
+  type ProductFixture,
+  type ProductKind,
+  type TempDirectoryFixture
 } from "./workspaceFixture.js";
 
-export const fixtures: ProductFixture[] = [];
+export const fixtures: Array<{ cleanup: () => void }> = [];
 afterEach(() => {
   vi.unstubAllEnvs();
   for (const fixture of fixtures.splice(0)) fixture.cleanup();
 });
 
-export const product = (kind: "go" | "plain" = "go"): ProductFixture => {
+export const tempDirectory = (prefix = "coord-temp-"): TempDirectoryFixture => {
+  const fixture = makeTempDirectory(prefix);
+  fixtures.push(fixture);
+  return fixture;
+};
+
+export const gitRepo = (name = "myserver"): GitRepoFixture => {
+  ensureBuilt();
+  const fixture = makeGitRepo(name);
+  fixtures.push(fixture);
+  return fixture;
+};
+
+export const localProduct = (
+  kind: ProductKind = "go",
+  options: { name?: string; originUrl?: string | false } = {}
+): GitRepoFixture => {
+  ensureBuilt();
+  const fixture = makeLocalProduct(kind, options.name);
+  fixtures.push(fixture);
+  if (options.originUrl !== false) configureLocalOrigin(fixture.productRoot, options.originUrl);
+  return fixture;
+};
+
+export const trackedProduct = (
+  kind: ProductKind = "go",
+  options: { name?: string; originUrl?: string; branch?: string } = {}
+): GitRepoFixture => {
+  ensureBuilt();
+  const fixture = makeLocalProduct(kind, options.name);
+  fixtures.push(fixture);
+  seedTrackingRef(fixture.productRoot, options);
+  return fixture;
+};
+
+export const product = (kind: ProductKind = "go"): ProductFixture => {
   ensureBuilt();
   const fixture = makeProduct(kind);
   fixtures.push(fixture);
@@ -26,7 +69,7 @@ export const product = (kind: "go" | "plain" = "go"): ProductFixture => {
 };
 
 export const installOnce = (
-  fixture: ProductFixture,
+  fixture: GitRepoFixture,
   overrides: Partial<Parameters<typeof install>[0]> = {}
 ): ReturnType<typeof install> => {
   const io = silence();
@@ -48,7 +91,7 @@ export const installOnce = (
   });
 };
 
-export const uninstallOnce = (fixture: ProductFixture, overrides: Partial<Parameters<typeof uninstall>[0]> = {}) =>
+export const uninstallOnce = (fixture: GitRepoFixture, overrides: Partial<Parameters<typeof uninstall>[0]> = {}) =>
   uninstall({
     coordRoot: fixture.coordRoot,
     productRoot: fixture.productRoot,

@@ -12,7 +12,7 @@ import {
   type TerminalProfileHost
 } from "../src/terminalProfiles.js";
 import { repoRoot, silence } from "./support/workspaceFixture.js";
-import { product, installOnce } from "./support/installFixture.js";
+import { installOnce, product, tempDirectory, trackedProduct } from "./support/installFixture.js";
 
 describe("Terminal profiles", () => {
   const directory = join(repoRoot, "templates", "terminal-profiles");
@@ -113,12 +113,13 @@ describe("Terminal profiles", () => {
 
   it("reads saved names, distinguishes errors, and passes import arguments outside AppleScript", () => {
     expect(defaultTerminalProfileHost()).toBeNull();
-    const fixture = product();
-    const bin = join(fixture.workspaceRoot, "profile-bin");
+    const { root } = tempDirectory("coord-terminal-profiles-");
+    expect(readdirSync(root)).toEqual([]);
+    const bin = join(root, "profile-bin");
     mkdirSync(bin);
     const fake = (command: string, body: string) =>
       writeFileSync(join(bin, command), "#!/bin/sh\n" + body + "\n", { mode: 0o700 });
-    const record = join(fixture.workspaceRoot, "args");
+    const record = join(root, "args");
     vi.stubEnv("RECORD", record);
     vi.stubEnv("PATH", bin);
     fake("defaults", "exit 1");
@@ -132,7 +133,7 @@ describe("Terminal profiles", () => {
     fake("defaults", 'echo "<plist><dict><key>Window Settings</key><string>invalid</string></dict></plist>"');
     fake("plutil", 'if [ "$4 $5" = "-expect dictionary" ]; then echo "Wrong type" >&2; exit 1; fi; echo invalid');
     expect(host.installed()).toBeNull();
-    const prefs = join(fixture.workspaceRoot, "Terminal.plist");
+    const prefs = join(root, "Terminal.plist");
     writeFileSync(prefs, '<plist version="1.0"><dict><key>Window Settings</key><dict>' +
       '<key>Agent One</key><dict><key>Image</key><data>' + "A".repeat(1_200_000) + '</data></dict>' +
       '<key>Agent Two</key><dict/></dict></dict></plist>');
@@ -184,7 +185,7 @@ describe("Terminal profiles", () => {
 
 describe("coord install — two-mode footprint", () => {
   it("writes per-agent Terminal profile defaults into workspace config", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const result = installOnce(fixture, {
       agents: ["claude", "codex", "grok", "antigravity"]
     });

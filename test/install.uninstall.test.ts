@@ -9,18 +9,17 @@ import { nestedConfigPath } from "../src/workspace.js";
 import {
   declaredChecks,
   git,
-  makeProduct,
   passingVerify,
   repoRoot,
   silence,
   tryGit,
   writeDeclaration,
-  type ProductFixture
+  type GitRepoFixture
 } from "./support/workspaceFixture.js";
-import { fixtures, product, installOnce, uninstallOnce } from "./support/installFixture.js";
+import { installOnce, trackedProduct, uninstallOnce } from "./support/installFixture.js";
 
 const expectCoordinationDeletionRefused = (
-  fixture: ProductFixture,
+  fixture: GitRepoFixture,
   installed: ReturnType<typeof install>
 ): void => {
   const owned = readConfig(installed.configPath).coordination?.ownsInstallRoot === true;
@@ -81,7 +80,7 @@ describe("install deletion guard", () => {
 
 describe("coord uninstall", () => {
   it("checks all retained indexes before unwiring and allows whole-clone deletion after an index failure", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const { clones } = installOnce(fixture, { agents: ["codex", "claude"] });
     const hooks = join(clones[0]!, ".codex/hooks.json");
     const before = readFileSync(hooks);
@@ -94,7 +93,7 @@ describe("coord uninstall", () => {
   });
 
   it("clears the wiring and the workspace entry, and keeps the clone", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const result = installOnce(fixture);
     const clone = result.clones[0] as string;
 
@@ -111,7 +110,7 @@ describe("coord uninstall", () => {
   });
 
   it("installs the Claude status-line tee in the ignored clone layer and removes it on uninstall", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const home = join(fixture.workspaceRoot, "owner-home");
     mkdirSync(join(home, ".claude"), { recursive: true });
     writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: "echo owner" } }));
@@ -131,7 +130,7 @@ describe("coord uninstall", () => {
   });
 
   it("removes the managed product ignore block only when the install wrote it", () => {
-    const written = product();
+    const written = trackedProduct();
     writeFileSync(join(written.productRoot, ".gitignore"), "# product's own\nbuild/\n");
     installOnce(written, { writeProduct: true });
     uninstallOnce(written);
@@ -139,7 +138,7 @@ describe("coord uninstall", () => {
     expect(remaining).toContain("build/");
     expect(remaining).not.toContain("coordination managed block");
 
-    const untouched = product();
+    const untouched = trackedProduct();
     writeFileSync(join(untouched.productRoot, ".gitignore"), "# product's own\nbuild/\n");
     git(untouched.productRoot, "add", "-A");
     git(untouched.productRoot, "commit", "-qm", "add ignore");
@@ -149,7 +148,7 @@ describe("coord uninstall", () => {
   });
 
   it("refuses to delete a dirty clone without --force", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const result = installOnce(fixture);
     const clone = result.clones[0] as string;
     writeFileSync(join(clone, "cmd", "extra.go"), "package main\n");
@@ -163,7 +162,7 @@ describe("coord uninstall", () => {
   });
 
   it("refuses --delete-coordination for a checkout it did not create", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const installed = installOnce(fixture);
     expectCoordinationDeletionRefused(fixture, installed);
   });
@@ -171,7 +170,7 @@ describe("coord uninstall", () => {
 
 describe("coord uninstall — scope", () => {
   it("keeps owner-authored material in the workspace directory", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const result = installOnce(fixture);
     const plans = join(dirname(result.configPath), ".plans", "issue-7");
     mkdirSync(plans, { recursive: true });
@@ -183,7 +182,7 @@ describe("coord uninstall — scope", () => {
   });
 
   it("decides the dirty-clone refusal before unwiring anything", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const result = install({
       home: null,
       installRoot: repoRoot,
@@ -208,7 +207,7 @@ describe("coord uninstall — scope", () => {
   });
 
   it("flat --wipe-runtime deletes the outer root when it is the sole workspace", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const installed = installOnce(fixture);
     mkdirSync(join(fixture.coordRoot, "issue-1"));
     mkdirSync(join(fixture.coordRoot, "mirror.git"));
@@ -225,10 +224,9 @@ describe("coord uninstall — scope", () => {
   });
 
   it("flat --wipe-runtime never deletes nested siblings when forced on a shared root", () => {
-    const first = product();
+    const first = trackedProduct();
     installOnce(first);
-    const second = makeProduct("go", "otherserver");
-    fixtures.push(second);
+    const second = trackedProduct("go", { name: "otherserver" });
     install({
       home: null,
       installRoot: repoRoot,
@@ -259,7 +257,7 @@ describe("coord uninstall — scope", () => {
   });
 
   it("refuses --delete-coordination because no install owns the checkout", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const installed = installOnce(fixture, { bootstrap: false });
     expectCoordinationDeletionRefused(fixture, installed);
   });

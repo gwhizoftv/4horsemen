@@ -7,14 +7,19 @@ import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { initializeOperationalState } from "../src/state.js";
 import { containmentPolicy, recordContainmentProbe, guardShellRequest, shellGuardResponse, staticGitCalls } from "../src/shellGuard.js";
 import { effectOptions, writeGitWrapper } from "../src/setupWorkspace.js";
-import { git, makeProduct, repoRoot, type ProductFixture } from "./support/workspaceFixture.js";
+import { git, makeGitRepo, makeLocalProduct, makeTempDirectory, repoRoot } from "./support/workspaceFixture.js";
 
-const fixtures: ProductFixture[] = [];
+const fixtures: Array<{ cleanup: () => void }> = [];
 afterEach(() => { for (const fixture of fixtures.splice(0)) fixture.cleanup(); });
 const fixture = () => {
-  const product = makeProduct("plain"); fixtures.push(product);
+  const product = makeLocalProduct("plain"); fixtures.push(product);
   writeGitWrapper({ installRoot: repoRoot, clone: product.productRoot, options: effectOptions(() => undefined, false) });
   return product;
+};
+const worktreeFixture = () => {
+  const repo = makeGitRepo(); fixtures.push(repo);
+  writeGitWrapper({ installRoot: repoRoot, clone: repo.productRoot, options: effectOptions(() => undefined, false) });
+  return repo;
 };
 const vendors = ["claude", "codex", "cursor", "antigravity", "grok"] as const;
 const payload = (vendor: typeof vendors[number], command: string | string[], cwd: string) =>
@@ -24,7 +29,7 @@ const payload = (vendor: typeof vendors[number], command: string | string[], cwd
 
 describe("native shell guard shared policy", () => {
   it("binds only untracked managed shell guards", () => {
-    const { productRoot: clone } = fixture();
+    const { productRoot: clone } = worktreeFixture();
     const path = join(clone, ".codex/hooks.json");
     mkdirSync(dirname(path));
     writeFileSync(path, '{"hooks":{},"note":"owner"}');
@@ -37,7 +42,8 @@ describe("native shell guard shared policy", () => {
   });
 
   it("reports the observed shim without creating lifecycle state or an unbound probe", () => {
-    const { productRoot: clone, coordRoot, workspaceRoot, originPath: origin } = fixture();
+    const { productRoot: clone, coordRoot, workspaceRoot } = worktreeFixture();
+    const origin = "https://github.com/example/fixture.git";
     const configPath = join(coordRoot, "config.json");
     const agents = [{ id: "codex", root: clone, launcher: "start-codex.sh", delivery: "pull" as const }];
     const branch = "issue-{issue}/{agent}";
@@ -106,7 +112,7 @@ describe("native shell guard shared policy", () => {
   });
 
   it("distinguishes shell-local targeting assignments from exported and command-local values", () => {
-    const f = fixture(), clone = f.productRoot, other = f.workspaceRoot;
+    const f = worktreeFixture(), clone = f.productRoot, other = f.workspaceRoot;
     const environment: NodeJS.ProcessEnv = { ...process.env, COORD_ISSUE: "42" };
     delete environment.GIT_DIR;
     delete environment.GIT_WORK_TREE;
@@ -190,8 +196,10 @@ describe("native shell guard shared policy", () => {
     expect(staticGitCalls("echo 'git status'", "/", {})).toEqual([]);
     expect(staticGitCalls("git status".repeat(20000), "/", {})).toEqual([]);
     expect(staticGitCalls(Array(1000).fill("git").join(";"), "/", {}).length).toBeLessThanOrEqual(64);
-    const f = fixture();
-    expect(readFileSync(join(f.productRoot, ".coord/bin/git"), "utf8")).toContain("COORD_GIT_POLICY_CHECK");
-    expect(staticGitCalls("cd /missing/coord-test; git status", f.productRoot, {})).toEqual([]);
+    const dir = makeTempDirectory("coord-shell-guard-");
+    fixtures.push(dir);
+    writeGitWrapper({ installRoot: repoRoot, clone: dir.root, options: effectOptions(() => undefined, false) });
+    expect(readFileSync(join(dir.root, ".coord/bin/git"), "utf8")).toContain("COORD_GIT_POLICY_CHECK");
+    expect(staticGitCalls("cd /missing/coord-test; git status", dir.root, {})).toEqual([]);
   });
 });

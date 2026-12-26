@@ -15,10 +15,10 @@ import {
   selectWorkspaceLocation,
   listIssueNumbersInWorkspace
 } from "../src/workspace.js";
-import { makeProduct, type ProductFixture } from "./support/workspaceFixture.js";
+import { makeGitRepo } from "./support/workspaceFixture.js";
 
 const roots: string[] = [];
-const products: ProductFixture[] = [];
+const products: Array<{ cleanup: () => void }> = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   for (const product of products.splice(0)) product.cleanup();
@@ -232,8 +232,9 @@ describe("workspace layout", () => {
   });
 
   it("uses a safe owner-only locator rather than an agent-wiring key", () => {
-    const product = makeProduct("plain");
+    const product = makeGitRepo("myserver");
     products.push(product);
+    expect(localConfigGet(product.productRoot, "remote.origin.url")).toBeNull();
     const configPath = join(product.coordRoot, "config.json");
     writeConfig(configPath, "myserver", product.productRoot);
     recordOwnerWorkspace(product.productRoot, configPath);
@@ -253,8 +254,8 @@ describe("workspace layout", () => {
   });
 
   it("keeps same-named products registered in their own canonical worktrees", () => {
-    const first = makeProduct("plain", "api");
-    const second = makeProduct("plain", "api");
+    const first = makeGitRepo("api");
+    const second = makeGitRepo("api");
     products.push(first, second);
     const firstConfig = join(first.coordRoot, "config.json");
     const secondConfig = join(second.coordRoot, "config.json");

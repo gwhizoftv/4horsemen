@@ -13,27 +13,32 @@ import {
   ensureBuilt,
   failingPrecommit,
   git,
+  makeLocalProduct,
   makeProduct,
+  makeTempDirectory,
   passingVerify,
   repoRoot,
+  seedTrackingRef,
   silence,
   tryGit,
   writeDeclaration,
+  type GitRepoFixture,
   type ProductFixture
 } from "./support/workspaceFixture.js";
 
-const fixtures: ProductFixture[] = [];
+const fixtures: Array<{ cleanup: () => void }> = [];
 afterEach(() => {
   for (const fixture of fixtures.splice(0)) fixture.cleanup();
 });
 
-type Installed = { fixture: ProductFixture; clone: string; configPath: string };
+type Installed<T extends GitRepoFixture = ProductFixture> = { fixture: T; clone: string; configPath: string };
 
-/** `verify: null` models a manually authored config with undeclared verification. */
-const installed = (verify: unknown = passingVerify, kind: "go" | "plain" = "go", extra: Record<string, unknown> = {}, vendor = false): Installed => {
-  ensureBuilt();
-  const fixture = makeProduct(kind);
-  fixtures.push(fixture);
+const wireInstalled = <T extends GitRepoFixture>(
+  fixture: T,
+  verify: unknown,
+  extra: Record<string, unknown>,
+  vendor: boolean
+): Installed<T> => {
   const declaration: Record<string, unknown> = { checks: declaredChecks, ...extra };
   if (verify !== null) declaration.verify = verify;
   const result = install({
@@ -58,6 +63,28 @@ const installed = (verify: unknown = passingVerify, kind: "go" | "plain" = "go",
     writeFileSync(result.configPath, `${JSON.stringify(config, null, 2)}\n`);
   }
   return { fixture, clone: result.clones[0] as string, configPath: result.configPath };
+};
+
+/** `verify: null` models a manually authored config with undeclared verification. */
+const installed = (verify: unknown = passingVerify, kind: "go" | "plain" = "go", extra: Record<string, unknown> = {}, vendor = false): Installed => {
+  ensureBuilt();
+  const fixture = makeProduct(kind);
+  fixtures.push(fixture);
+  return wireInstalled(fixture, verify, extra, vendor);
+};
+
+/** Single-install variant using a locally seeded tracking ref with no bare origin. */
+const installedLocal = (
+  verify: unknown = passingVerify,
+  kind: "go" | "plain" = "go",
+  extra: Record<string, unknown> = {},
+  vendor = false
+): Installed<GitRepoFixture> => {
+  ensureBuilt();
+  const fixture = makeLocalProduct(kind);
+  fixtures.push(fixture);
+  seedTrackingRef(fixture.productRoot);
+  return wireInstalled(fixture, verify, extra, vendor);
 };
 
 /** The manifest, asserted readable — every test here installs one first. */
@@ -94,7 +121,7 @@ const stageWork = (clone: string, branch = "issue-1/claude", file = "cmd/feature
 
 describe("agent-clone hook wiring", () => {
   it("installs shims that carry no policy and exec the canonical bodies", () => {
-    const { clone } = installed();
+    const { clone } = installedLocal();
     const shim = readFileSync(join(clone, ".git", "hooks", "pre-commit"), "utf8");
     expect(shim).toContain('exec "$body"');
     expect(shim).toContain("coord.installRoot");
@@ -131,7 +158,7 @@ describe("agent-clone hook wiring", () => {
   });
 
   it("blocks when the install root points at a directory that no longer exists", () => {
-    const { clone, fixture } = installed();
+    const { clone, fixture } = installedLocal();
     stageWork(clone);
     git(clone, "config", "--local", "coord.installRoot", join(fixture.workspaceRoot, "moved-away"));
 
@@ -141,7 +168,7 @@ describe("agent-clone hook wiring", () => {
   });
 
   it("enforces branch ownership and the commit-message prefix", () => {
-    const { clone } = installed();
+    const { clone } = installedLocal();
     stageWork(clone, "issue-1/codex");
     const foreign = tryGit(clone, "commit", "-m", "Claude: work");
     expect(foreign.exitCode).not.toBe(0);
@@ -172,7 +199,7 @@ describe("agent-clone hook wiring", () => {
   });
 
   it("still fails closed when an agent clone's identity is malformed", () => {
-    const { clone } = installed();
+    const { clone } = installedLocal();
     stageWork(clone);
     git(clone, "config", "--local", "consensus.agentId", "Not A Valid Id");
 
@@ -205,7 +232,7 @@ describe("agent-clone hook wiring", () => {
 describe("declared verification in the hooks", () => {
   it.each([false, true])("keeps product checks on their Node while selecting the coordinator Node (vendor=%s)", (vendor) => {
     const verify = { precommit: [{ name: "product-node", argv: ["node", "--product-check"] }], prepush: [] };
-    const { clone, fixture } = installed(verify, "go", {}, vendor);
+    const { clone, fixture } = installedLocal(verify, "go", {}, vendor);
     const bin = join(fixture.workspaceRoot, "old-node");
     mkdirSync(bin);
     writeFileSync(join(bin, "node"), "#!/bin/sh\ncase \"$1\" in\n--version) echo v16.18.0;;\n--product-check) echo PRODUCT_NODE_16; exit \"$PRODUCT_CHECK_EXIT\";;\n*) echo AMBIENT_NODE_RAN >&2; exit 99;;\nesac\n", { mode: 0o700 });
@@ -228,7 +255,7 @@ describe("declared verification in the hooks", () => {
   });
 
   it("blocks a commit when a declared precommit command fails, in a non-Node product", () => {
-    const { clone } = installed(failingPrecommit);
+    const { clone } = installedLocal(failingPrecommit);
     expect(existsSync(join(clone, "go.mod"))).toBe(true);
     stageWork(clone);
 
@@ -238,7 +265,7 @@ describe("declared verification in the hooks", () => {
   });
 
   it("blocks a commit when the project declared no verification at all", () => {
-    const { clone } = installed(null, "plain");
+    const { clone } = installedLocal(null, "plain");
     git(clone, "checkout", "-q", "-b", "issue-1/claude");
     writeFileSync(join(clone, "feature.txt"), "work\n");
     git(clone, "add", "-A");
@@ -249,7 +276,7 @@ describe("declared verification in the hooks", () => {
   });
 
   it("allows a commit when the project declared verification empty on purpose", () => {
-    const { clone } = installed({ precommit: [], prepush: [] }, "plain");
+    const { clone } = installedLocal({ precommit: [], prepush: [] }, "plain");
     git(clone, "checkout", "-q", "-b", "issue-1/claude");
     writeFileSync(join(clone, "feature.txt"), "work\n");
     git(clone, "add", "-A");
@@ -296,7 +323,7 @@ describe("declared verification in the hooks", () => {
   });
 
   it("blocks documentation publication when the declared docs command fails", () => {
-    const { clone } = installed(passingVerify, "plain", {
+    const { clone } = installedLocal(passingVerify, "plain", {
       documentation: { paths: ["README.md"], verify: failingPrecommit, checks: declaredChecks }
     });
     stageWork(clone, "claude/docs-fail", "README.md");
@@ -547,7 +574,7 @@ describe("vendored delivery", () => {
 
 describe("hook drift", () => {
   it("reports an edited hook rather than silently repairing it", () => {
-    const { clone } = installed();
+    const { clone } = installedLocal();
     writeFileSync(join(clone, ".git", "hooks", "pre-commit"), "#!/usr/bin/env bash\nexit 0\n");
     expect(
       inspectCloneHooks({ clone, installRoot: repoRoot, installCommit: manifestOf(clone).sourceCommit })
@@ -555,7 +582,7 @@ describe("hook drift", () => {
   });
 
   it("reports hooks shadowed by core.hooksPath", () => {
-    const { clone } = installed();
+    const { clone } = installedLocal();
     git(clone, "config", "--local", "core.hooksPath", "elsewhere");
     expect(
       inspectCloneHooks({ clone, installRoot: repoRoot, installCommit: manifestOf(clone).sourceCommit })
@@ -565,9 +592,9 @@ describe("hook drift", () => {
 
 describe("hook attestation", () => {
   it("includes the shared Node selector in the canonical hook digest", () => {
-    const fixture = makeProduct();
+    const fixture = makeTempDirectory("coord-hook-digest-");
     fixtures.push(fixture);
-    const source = join(fixture.workspaceRoot, "install-copy");
+    const source = join(fixture.root, "install-copy");
     for (const dir of ["githooks", "templates/hooks", "scripts/lib"]) {
       cpSync(join(repoRoot, dir), join(source, dir), { recursive: true });
     }
@@ -595,7 +622,7 @@ describe("hook attestation", () => {
   it("detects an edited hook even when its manifest digest was edited to match", () => {
     // The manifest lives in the agent's own clone. Trusting its digests let an
     // agent rewrite pre-commit to `exit 0`, restamp it, and be certified healthy.
-    const { clone } = installed();
+    const { clone } = installedLocal();
     const hook = join(clone, ".git", "hooks", "pre-commit");
     const forged = "#!/usr/bin/env bash\nexit 0\n";
     writeFileSync(hook, forged);
@@ -612,7 +639,7 @@ describe("hook attestation", () => {
   });
 
   it("refuses a manifest that names a path outside the hooks directory", () => {
-    const { clone, fixture } = installed();
+    const { clone, fixture } = installedLocal();
     const victim = join(fixture.workspaceRoot, "victim.txt");
     writeFileSync(victim, "not coordination's to delete\n");
     const manifest = manifestOf(clone);

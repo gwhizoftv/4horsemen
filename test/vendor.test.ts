@@ -6,12 +6,15 @@ import {
   declaredChecks,
   ensureBuilt,
   git,
+  makeLocalProduct,
   makeProduct,
   passingVerify,
   repoRoot,
+  seedTrackingRef,
   silence,
   tryGit,
   writeDeclaration,
+  type GitRepoFixture,
   type ProductFixture
 } from "./support/workspaceFixture.js";
 
@@ -21,7 +24,7 @@ import {
  * the two-mode rule. These tests exist to keep it from doing so.
  */
 
-const fixtures: ProductFixture[] = [];
+const fixtures: Array<{ cleanup: () => void }> = [];
 afterEach(() => {
   for (const fixture of fixtures.splice(0)) fixture.cleanup();
 });
@@ -33,7 +36,15 @@ const product = (): ProductFixture => {
   return fixture;
 };
 
-const vendorInstall = (fixture: ProductFixture): ReturnType<typeof install> =>
+const trackedLocalProduct = (): GitRepoFixture => {
+  ensureBuilt();
+  const fixture = makeLocalProduct();
+  fixtures.push(fixture);
+  seedTrackingRef(fixture.productRoot);
+  return fixture;
+};
+
+const vendorInstall = (fixture: GitRepoFixture): ReturnType<typeof install> =>
   install({
     home: null,
     installRoot: repoRoot,
@@ -78,7 +89,7 @@ describe("opt-in vendoring into the product tree", () => {
   });
 
   it("refuses to replace a hook the product already tracks", () => {
-    const fixture = product();
+    const fixture = trackedLocalProduct();
     mkdirSync(join(fixture.productRoot, "githooks"), { recursive: true });
     writeFileSync(join(fixture.productRoot, "githooks", "pre-commit"), "#!/bin/sh\n# the product's own\n");
     git(fixture.productRoot, "add", "-A");

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readConfig } from "../src/state.js";
 import { declaredChecks, git, passingVerify, repoRoot, tryGit, writeDeclaration } from "./support/workspaceFixture.js";
-import { product, installOnce, uninstallOnce } from "./support/installFixture.js";
+import { installOnce, localProduct, product, trackedProduct, uninstallOnce } from "./support/installFixture.js";
 
 describe("coord install — idempotence", () => {
   it("makes no changes on a second run", () => {
@@ -22,7 +22,7 @@ describe("coord install — idempotence", () => {
   });
 
   it("dry-run reports work without performing it", () => {
-    const fixture = product();
+    const fixture = localProduct();
     const dry = installOnce(fixture, { dryRun: true });
     expect(dry.changes.length).toBeGreaterThan(0);
     expect(existsSync(dry.configPath)).toBe(false);
@@ -33,7 +33,7 @@ describe("coord install — idempotence", () => {
 
 describe("coord install — emitted config", () => {
   it("uses a supplied tracking branch without creating an owner branch", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const branch = "release/alpha";
     git(fixture.productRoot, "update-ref", `refs/remotes/origin/${branch}`, "HEAD");
     const result = installOnce(fixture, { baseBranch: branch });
@@ -44,7 +44,7 @@ describe("coord install — emitted config", () => {
   });
 
   it.each(["bad..branch", "@{-1}", "missing/branch"])("rejects unusable branch %s before clone/config writes", (branch) => {
-    const fixture = product();
+    const fixture = localProduct();
     // @{-1} is revision shorthand, even when Git can resolve it to a valid branch.
     git(fixture.productRoot, "checkout", "-qb", "feature/work");
     expect(() => installOnce(fixture, { baseBranch: branch })).toThrow(
@@ -55,7 +55,7 @@ describe("coord install — emitted config", () => {
   });
 
   it("is accepted by the driver's own config parser unchanged", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const result = installOnce(fixture);
     const config = readConfig(result.configPath);
     expect(config.project).toBe("myserver");
@@ -85,7 +85,7 @@ describe("coord install — emitted config", () => {
   });
 
   it("records the install stamp under coord-runtime, never in the product tree", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const result = installOnce(fixture);
     expect(result.configPath.startsWith(fixture.coordRoot)).toBe(true);
     expect(result.configPath).toBe(join(fixture.coordRoot, "config.json"));
@@ -93,7 +93,7 @@ describe("coord install — emitted config", () => {
   });
 
   it("installs a new workspace with intentional empty final checks", () => {
-    const fixture = product("plain");
+    const fixture = trackedProduct("plain");
     const result = installOnce(fixture, { declarePath: writeDeclaration(fixture.workspaceRoot, { verify: passingVerify }, "verify-only") });
     expect(readConfig(result.configPath).checks).toEqual([]);
   });
@@ -101,7 +101,7 @@ describe("coord install — emitted config", () => {
 
 describe("coord install — opt-in product changes", () => {
   it("writes the managed ignore block and AGENTS.md only with --write-product", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     installOnce(fixture, { writeProduct: true });
     const ignore = readFileSync(join(fixture.productRoot, ".gitignore"), "utf8");
     expect(ignore).toContain("coordination managed block");
@@ -111,7 +111,7 @@ describe("coord install — opt-in product changes", () => {
   });
 
   it.each(["AGENTS.md", "AGENTS.MD"])("preserves existing product %s verbatim", name => {
-    const f = product();
+    const f = trackedProduct();
     const path = join(f.productRoot, name);
     const original = "# ours\n<!-- coordination protocol — coord install -->\nowner\n<!-- /coordination protocol -->\n";
     writeFileSync(path, original);
@@ -122,7 +122,7 @@ describe("coord install — opt-in product changes", () => {
   });
 
   it("leaves an absent but committed case alias absent", () => {
-    const f = product();
+    const f = trackedProduct();
     writeFileSync(join(f.productRoot, "AGENTS.MD"), "owner");
     git(f.productRoot, "add", "AGENTS.MD");
     git(f.productRoot, "commit", "-qm", "instructions");
@@ -216,7 +216,7 @@ describe("coord install — reinstall", () => {
 });
 
 it("preserves chosen timing on reinstall and refuses malformed saved settings", () => {
-  const fixture = product("plain");
+  const fixture = trackedProduct("plain");
   const settings = { checks: [], verify: { precommit: [{ name: "build", argv: ["true"] }], prepush: [] } };
   const first = installOnce(fixture, { declarePath: undefined, checkSettings: settings });
   git(first.clones[0]!, "checkout", "-qb", "claude/work");

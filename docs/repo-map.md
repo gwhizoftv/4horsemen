@@ -83,7 +83,15 @@ fails after the push rather than rerunning the bump job.
 against this repository's own `package.json`, never writing either back.
 
 Tests live in `test/`, one file per module, with shared fixtures under
-`test/support/`.
+`test/support/`. Use the least expensive fixture that exercises the behavior
+under test (see `docs/issue-313-fixture-audit.md` for the fixture audit):
+
+- `makeTempDirectory` (`test/support/workspaceFixture.ts`) — empty canonicalized temporary directory with no Git initialization, build, or installation.
+- `makeGitRepo` — initialized local worktree on `main` with no commits and no `origin` remote.
+- `makeLocalProduct` — committed Go or plain local product repository with no bare remote (configure a private local `origin` URL when preflight checks require one).
+- `seedTrackingRef` — configures an `origin` URL and writes `refs/remotes/origin/main` locally so single-install tests exercise local cloning without creating a bare remote.
+- `makeProduct` — full product repository with a real bare `origin` and pushed `main`, reserved for tests that push, fetch, inspect bare refs, or clone independently from `origin`.
+- `test/support/installFixture.ts` wraps these tiers with shared `afterEach` cleanup and environment restoration (`tempDirectory`, `gitRepo`, `localProduct`, `trackedProduct`, `product`).
 
 ## Start here for a change of kind X
 
