@@ -1,0 +1,53 @@
+{
+  "actionId": "a9a1f1b6-505d-42b0-b860-e1dcfff439f5",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "a76a955f3f64815fa74b4aaf48ff51393e3c2f6c83dcee75ced786c6d0b915e2",
+  "issue": 307,
+  "issueSessionId": "issue-307:79c77d51e9eb6903ca60bdd9ace8162b9f57573e",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "1dbb1266d0c6bf61b4b3270ba335f74dd01ada1e",
+      "path": ".plans/issue-307/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "e2d298f04f5df291897d2ab0e68663dad5d0147b",
+      "path": ".plans/issue-307/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "fb9651c52c2863b925294852274db45f7595ead1",
+      "path": ".plans/issue-307/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan has the cleanest file map and strongest format-4 publication binding, privacy-safe error handling, abandonment check, saved-issue verification, crash-safe superseded tracking, and run-loop test reuse, needing only runtime-root validation/multi-root support, per-pair endorsement matrix opportunities, tolerant legacy format-3 handling, summary margin/share averages with dual-view doc examples, and a repo-map entry.",
+  "requiredChanges": [
+    "Resolve workspace and --coord-runtime roots once before the per-issue loop so missing --coord-runtime directories, unonboarded --product paths, cross-workspace collisions, and PathSafetyError fail with exit 2 instead of producing an empty exit-0 summary; support multiple explicit --coord-runtime roots with --issues (validating every root exists, rejecting an issue present in more than one root, and preserving single paths containing commas) so multi-workspace samples like the 20-run reference set can be summarized in one command.",
+    "Track and render votes/opportunities (marking zero opportunities explicitly as 0/0 or n/a) in every endorsement matrix cell so cross-roster aggregation distinguishes zero endorsements across shared elections from pairs of agents that never shared an election.",
+    "Read legacy format 2/3 profile and completion metadata tolerantly inside the read-only analytics path (without tightening startStateHeaderSchema) so uncompleted legacy runs classify as incomplete rather than unreadable, legacy solo/reviewed stages classify accurately, and completed format-3 runs with verified Git-backed ballot citations and choices are counted while incomplete historical evidence stays unavailable.",
+    "Include stage-level average margin and average winning vote share alongside per-election margin and winning share in the multi-issue summary, and include concrete example output for both single-issue (--issue) and multi-issue (--issues) views (with denominators, endorsement matrix, and dropped/excluded elections) in docs/analytics.md.",
+    "Add docs/repo-map.md to the changed-files list so the Analytics and Reporting entries reflect the new election analytics module."
+  ],
+  "responseSha256": "539141751beb454a1ce171ec166a74680eb37d95ee0c373db57e339432a0a1e7",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5763df2062afc112a29f72d57c14c626c6ca8cbd",
+      "path": ".plans/issue-307/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "1776a12ee8be9b60a9cfd0cfc0d8b35ee02d5673",
+      "path": ".plans/issue-307/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "29e5f4b2d66c812fabbd30c9a473dd7036097a02",
+      "path": ".plans/issue-307/review.md"
+    }
+  ]
+}

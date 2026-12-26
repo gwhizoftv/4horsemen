@@ -1,0 +1,55 @@
+{
+  "actionId": "51b6f9bf-e4d5-4a40-ae2d-020b123a35df",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "a76a955f3f64815fa74b4aaf48ff51393e3c2f6c83dcee75ced786c6d0b915e2",
+  "issue": 307,
+  "issueSessionId": "issue-307:79c77d51e9eb6903ca60bdd9ace8162b9f57573e",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "1dbb1266d0c6bf61b4b3270ba335f74dd01ada1e",
+      "path": ".plans/issue-307/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "e2d298f04f5df291897d2ab0e68663dad5d0147b",
+      "path": ".plans/issue-307/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "fb9651c52c2863b925294852274db45f7595ead1",
+      "path": ".plans/issue-307/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The plan pairs exact publication checks with safe diagnostics and real restart fixtures, so it provides a focused basis for adding the missing reports while preserving historical decisions and existing analytics.",
+  "requiredChanges": [
+    "Support one completed-run summary across multiple explicitly named runtime roots to reproduce the split reference sample. Preserve literal paths containing commas and the existing single-issue syntax, reject ambiguous matches across roots, and document and test the command using two temporary roots.",
+    "Resolve and validate the workspace or explicit root directories once before per-issue recovery. Keep invalid roots, workspace conflicts and path-safety errors fatal. Report missing, unfinished, abandoned, mismatched or unreadable runs individually and continue with valid runs. Cover a bad root and a missing issue alongside a valid one.",
+    "Show votes over opportunities in every stage's voter-by-candidate matrix. Increment opportunities only when that voter cast a counted ballot and that candidate was eligible. Distinguish no opportunity from zero endorsements in the documentation and mixed-roster test.",
+    "Support completed format-3 Git ballots where the effective decision proves the electorate, eligible candidates, recorded winner and rule and each ballot citation uniquely matches an accepted published choice by stage, voter, commit and path. Test complete and incomplete evidence. Keep this analytics-only path separate from format-4 publication checks and leave shared operational readers unchanged.",
+    "Distinguish unfinished legacy runs from unreadable runs in summaries, and report known solo work and stages outside the profile separately from missing election evidence. Preserve single-run legacy timing and provenance.",
+    "Extend the existing restart and drop cases to assert no false supersession before cursor replacement and no contribution from discarded responses or invalidated batches after reopening. Keep a retained multi-agent election even if the final roster is smaller.",
+    "Exercise the fixed read-error diagnostics with a malformed journal containing a private choice and check both output streams for leakage. Confirm the selected implementation's reviser and cited product pin match the recorded winner under both saved policies."
+  ],
+  "responseSha256": "335da787a21c63fe738bd9c5c853a02c76f4856a1067ced879e40566250661f3",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5763df2062afc112a29f72d57c14c626c6ca8cbd",
+      "path": ".plans/issue-307/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "1776a12ee8be9b60a9cfd0cfc0d8b35ee02d5673",
+      "path": ".plans/issue-307/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "29e5f4b2d66c812fabbd30c9a473dd7036097a02",
+      "path": ".plans/issue-307/review.md"
+    }
+  ]
+}

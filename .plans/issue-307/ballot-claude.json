@@ -1,0 +1,55 @@
+{
+  "actionId": "a91007f0-cf4e-4b01-8eae-23f2bc2bd0d2",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "a76a955f3f64815fa74b4aaf48ff51393e3c2f6c83dcee75ced786c6d0b915e2",
+  "issue": 307,
+  "issueSessionId": "issue-307:79c77d51e9eb6903ca60bdd9ace8162b9f57573e",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "1dbb1266d0c6bf61b4b3270ba335f74dd01ada1e",
+      "path": ".plans/issue-307/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "e2d298f04f5df291897d2ab0e68663dad5d0147b",
+      "path": ".plans/issue-307/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "fb9651c52c2863b925294852274db45f7595ead1",
+      "path": ".plans/issue-307/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan has the most exact publication checks, the safest handling of private choices, the correct treatment of abandoned runs and decisions awaiting their cursor update, and tests through the real drop and restart code, and its gaps can be fixed with small additions rather than a redesign.",
+  "requiredChanges": [
+    "With --issues, let --coord-runtime name several runtime roots, and reject an issue found in more than one. The issue's 20-run reference sample is split 17/3 across two workspaces, so a single root cannot reproduce it. A single existing path that contains a comma must still work. Test with two temporary roots.",
+    "Resolve and validate every runtime root or the workspace once, before the per-issue loop. A nonexistent root, a failed workspace lookup or a path-safety error must exit 2. Only an absent, unfinished or unreadable individual run becomes a reported exclusion.",
+    "Show votes/opportunities in each voter-to-candidate matrix cell, where an opportunity is a counted ballot by that voter while the candidate was eligible. Mark zero opportunities as n/a so never eligible is not read as never endorsed.",
+    "Handle completed format 3 runs accurately. Either count an election when every cited Git ballot matches an accepted submission by stage, voter, commit and path with a recorded choice, or state plainly that format 3 elections are unsupported. Do not describe recorded choices as missing. Do not relax the format 4 checks.",
+    "Report an uncompleted format 2 or 3 run as unfinished, not unreadable, without weakening the operational parsers.",
+    "Add docs/repo-map.md to the changed files so the Analytics row and the 'Reporting on a finished run' row name the new module.",
+    "Make the summary cover every reporting item the issue adds: win rate per candidate where eligible, the endorsement matrix by stage, margin and winning vote share for each election, and dropped elections counted separately as missing, superseded and solo. Show each in the documented example report."
+  ],
+  "responseSha256": "e309d126706cf8b194cdc3ea0a3d2af5c3692028ba98964985b8e42ea1b3c76a",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5763df2062afc112a29f72d57c14c626c6ca8cbd",
+      "path": ".plans/issue-307/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "1776a12ee8be9b60a9cfd0cfc0d8b35ee02d5673",
+      "path": ".plans/issue-307/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "29e5f4b2d66c812fabbd30c9a473dd7036097a02",
+      "path": ".plans/issue-307/review.md"
+    }
+  ]
+}
