@@ -1543,6 +1543,100 @@ describe("CLI", () => {
     expect(errors.join("")).toContain("No journal exists for issue 1");
   });
 
+  it("combines verified historical analytics across roots and separates run and stage exclusions", async () => {
+    const { fixture, paths } = await pausedSoloIssue();
+    const other = join(fixture.root, "second,root");
+    const roster = ["a", "b"];
+    const accepted = roster.map((agent) => ({
+      agent, choice: agent, path: `ballot-${agent}.json`, stepId: "R3.plan-ballot", round: null, submissionSha: agent.repeat(40)
+    }));
+    const createdAt = "2026-08-21T00:00:00.000Z";
+    const save = (issue: number, formatVersion: 2 | 3, completed: boolean, incomplete = false) => {
+      const target = issueRuntimePaths(issue === 2 ? other : fixture.runtime, issue);
+      mkdirSync(target.issueRoot, { recursive: true });
+      writeFileSync(target.start, JSON.stringify({ formatVersion, issue, originalRoster: roster, createdAt,
+        profile: "historical", configPath: fixture.configPath }));
+      writeFileSync(target.cursors, JSON.stringify({ formatVersion, completed, activeRoster: roster, accepted,
+        derived: { planSelection: {
+          kind: "plan-selection", algorithm: "plurality-active-roster-v1", selectedAgents: ["a"], activeRoster: roster,
+          inputSetHash: "c".repeat(64), decisionId: `plan-selection:${"c".repeat(64)}`, supersedes: null, decidedAt: createdAt,
+          inputs: [
+            ...roster.map((agent) => ({ agent, kind: "plan", path: "plan.md", submissionSha: agent.repeat(40) })),
+            ...accepted.slice(0, incomplete ? 1 : 2).map(({ agent, path, submissionSha }) =>
+              ({ kind: "plan-ballot", agent, path, submissionSha }))
+          ]
+        } }
+      }));
+      writeFileSync(target.journal, JSON.stringify({ formatVersion, sequence: 0, type: "started", at: createdAt,
+        details: { issue, profile: formatVersion === 2 ? "solo" : "reviewed" } }) + "\n");
+      return target;
+    };
+    const complete = save(2, 3, true);
+    save(3, 3, true, true);
+    save(4, 3, false);
+    save(5, 2, false);
+    save(6, 2, true);
+    const mismatch = save(7, 3, true);
+    copyFileSync(complete.start, mismatch.start);
+    const corrupt = save(8, 3, true);
+    writeFileSync(corrupt.start, "{");
+    writeCursorsState(paths, { ...readCursorsState(paths), completed: true, abandoned: true });
+    const bytes = () => [complete.start, complete.cursors, complete.journal].map((file) => readFileSync(file, "utf8"));
+    const before = bytes();
+    const output: string[] = [];
+    const io = { env: { COORD_ISSUE: "42" }, stdout: (s: string) => output.push(s), stderr: (s: string) => output.push(s) };
+    const locations = ["--coord-runtime", fixture.runtime, "--coord-runtime", other];
+    expect(await runCli(["analytics", "--issues", "9,8,7,6,5,4,3,2,1, 02", ...locations], { io })).toBe(0);
+    const text = output.join("");
+    expect(text).toContain("Runs requested=9 completed=3 excluded=6");
+    for (const [issue, reason] of [[1, "abandoned"], [4, "unfinished"], [5, "unfinished"], [7, "mismatched issue"],
+      [8, "unreadable"], [9, "missing"]]) expect(text).toContain(`Issue ${issue} excluded (${reason})`);
+    expect(text).toContain("Issue 2  selected=a  tie-break  voters=2  votes [a=1 b=1]");
+    expect(text.indexOf("Issue 2 ")).toBeLessThan(text.indexOf("Issue 3 "));
+    expect(text).toContain("Elections=1 ballots=2 self=2");
+    expect(text).toContain("missing=1 superseded=0 solo=1 outside profile=0");
+    expect(text).toContain("missing=0 superseded=0 solo=1 outside profile=2");
+    expect(text).not.toContain("Token count");
+    output.length = 0;
+    expect(await runCli(["analytics", "--issue", "2", "--coord-runtime", other], { io })).toBe(0);
+    expect(output.join("")).toContain("runtime format 3 (legacy read-only)");
+    expect(output.join("")).toContain("selected=a");
+    expect(bytes()).toEqual(before);
+    output.length = 0;
+    expect(await runCli(["analytics", "--issues", "1,4,9", ...locations], { io })).toBe(0);
+    expect(output.join("")).toContain("No completed runs");
+    expect(await runCli(["analytics", "--issue", "4", "--coord-runtime", fixture.runtime], { io })).toBe(2);
+    expect(output.join("")).toContain("is not completed");
+
+    mkdirSync(issueRuntimePaths(other, 6).issueRoot);
+    symlinkSync(complete.issueRoot, issueRuntimePaths(other, 10).issueRoot);
+    for (const args of [
+      ["--issues", "2,6", ...locations], ["--issues", "2,10", ...locations],
+      ["--issues", "2", ...locations, "--coord-runtime", join(fixture.root, "absent")],
+      ["--issues", "2", "--product", fixture.root], ["--issues", "2", "--product", fixture.root, ...locations],
+      ["--issue", "2", ...locations], ["--issues", "2", "--issue", "2", ...locations],
+      ...["2,,3", "0", "2.0", "2e1", "9007199254740992"].map((list) => ["--issues", list, ...locations])
+    ]) {
+      output.length = 0;
+      expect(await runCli(["analytics", ...args], { io }), args.join(" ")).toBe(2);
+      expect(output.join("")).not.toContain("Runs requested=");
+    }
+  });
+
+  it("keeps damaged unpublished responses out of both analytics output streams", async () => {
+    const { fixture, paths } = await pausedSoloIssue();
+    writeFileSync(paths.journal, '{"type":"response-accepted","details":{"choice":"secret-vote","x":!}}\n', { flag: "a" });
+    for (const flag of ["--issue", "--issues"]) {
+      const output: string[] = [];
+      const capture = (message: string) => output.push(message);
+      const code = await runCli(["analytics", flag, "1", "--coord-runtime", fixture.runtime],
+        { io: { stdout: capture, stderr: capture } });
+      expect(code).toBe(flag === "--issue" ? 2 : 0);
+      expect(output.join("")).toContain(flag === "--issue" ? "Cannot read analytics" : "excluded (unreadable)");
+      expect(output.join("")).not.toMatch(/secret-vote|choice|SyntaxError/);
+    }
+  });
+
   it("reports completed format-2 analytics read-only while run remains fail-closed", async () => {
     const fixture = setup();
     expect(
@@ -2880,6 +2974,13 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     ).toBe(0);
     expect(output.join("")).toContain("Issue 89 analytics");
     expect(output.join("")).toContain("Token count");
+    const io = { stdout: (message: string) => output.push(message), stderr: (message: string) => output.push(message) };
+    const summary = ["analytics", "--issues", "89,90", "--product", product.productRoot];
+    expect(await runCli(summary, { io })).toBe(0);
+    expect(output.join("")).toContain("Issue 90 excluded (missing)");
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), configPath: "/different/config.json" }));
+    expect(await runCli(summary, { io })).toBe(2);
+    expect(output.join("")).toContain("belongs to a different workspace");
   });
 
   it("returns doctor's class-specific exit code", async () => {

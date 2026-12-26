@@ -1,7 +1,7 @@
 import { activateCheckAdditions, persistCheckAdditions } from "./checkAmendments.js";
 import { chooseProjectChecks, NO_CHECKS } from "./projectChecks.js";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { basename, dirname, resolve } from "node:path";
@@ -11,7 +11,8 @@ import { guardVendorSchema, handleAgentEvent, lifecycleVendorSchema } from "./ag
 import type { GrokHost } from "./agentTrust.js";
 import { assertGrokLaunchReady, checkGrokHost, prepareGrokProfile } from "./grokSandbox.js";
 import { guardShellRequest, recordContainmentProbe, shellGuardResponse } from "./shellGuard.js";
-import { buildAnalytics, renderAnalytics } from "./analytics.js";
+import { buildAnalytics, renderAnalytics, renderElections } from "./analytics.js";
+import { electionRows, type ElectionRow } from "./electionAnalytics.js";
 import { initializeAgentLifecycle, readAgentLifecycle } from "./agentLifecycle.js";
 import { doctor, renderDoctorReport } from "./doctor.js";
 import { fetchGitHubDefaultBranch, fetchGitHubIssue, githubRepositoryFromOrigin, renderGitHubIssueSnapshot } from "./githubIssue.js";
@@ -47,6 +48,7 @@ import {
   createIssueRuntime,
   defaultCompletesRoot,
   issueRuntimePaths,
+  PathSafetyError,
   removeIssueMailbox,
   resolveSafeCompletesRoot,
   resolveSafeCoordRoot,
@@ -68,6 +70,7 @@ import {
   mutateCursorsState,
   savedAgentId,
   readAnalyticsRuntime,
+  UnfinishedLegacyRun,
   readConfig,
   readCursorsState,
   readStartState,
@@ -242,7 +245,7 @@ const updateAgentVersions = async (
   return versions;
 };
 
-const parseArgs = (args: readonly string[], booleans: readonly string[] = []): ParsedArgs => {
+const parseArgs = (args: readonly string[], booleans: readonly string[] = [], analyticsRoots?: string[]): ParsedArgs => {
   const positionals: string[] = [];
   const flags = new Map<string, string>();
   for (let index = 0; index < args.length; index += 1) {
@@ -257,7 +260,8 @@ const parseArgs = (args: readonly string[], booleans: readonly string[] = []): P
       continue;
     }
     const name = argument.slice(2);
-    if (name === "" || flags.has(name)) throw new Error(`Invalid or duplicate option ${argument}.`);
+    const collectRoot = analyticsRoots && name === "coord-runtime";
+    if (name === "" || (flags.has(name) && !collectRoot)) throw new Error(`Invalid or duplicate option ${argument}.`);
     if (booleans.includes(name)) {
       flags.set(name, "true");
       continue;
@@ -266,6 +270,7 @@ const parseArgs = (args: readonly string[], booleans: readonly string[] = []): P
     if (value === undefined || value.startsWith("--") || value.startsWith("-")) {
       throw new Error(`Option ${argument} requires a value.`);
     }
+    if (collectRoot) analyticsRoots.push(value);
     flags.set(name, value);
     index += 1;
   }
@@ -350,6 +355,7 @@ Usage:
   coord run --issue <issue> [--product <path> | --coord-runtime <path>] [-v|--verbose]
   coord status --issue <issue> [--product <path> | --coord-runtime <path>]
   coord analytics --issue <issue> [--product <path> | --coord-runtime <path>]
+  coord analytics --issues <n,n,...> [--product <path> | --coord-runtime <path> ...]
   coord next --issue <issue> [--product <path> | --coord-runtime <path>] [--agent <agent>]
   coord answer <question-id> <retry|revise|abandon> --issue <issue> [--product <path> | --coord-runtime <path>]
   coord drop <agent> --issue <issue> [--product <path> | --coord-runtime <path>]
@@ -466,7 +472,7 @@ const commandDescriptions: Record<string, string> = {
   abandon: "End an issue without accepting further work. Example: coord abandon --issue 161.",
   attach: "Reopen missing terminal windows for a running issue without starting a runner. Example: coord attach 161.",
   detach: "Close agent terminal/tmux sessions but retain issue runtime and branches; detach manual also returns clean, pushed clones to base. Example: coord detach 161 --dry-run.",
-  analytics: "Read recorded timing and usage without changing issue state. Example: coord analytics --issue 161.",
+  analytics: "Read timing, usage and published selections with --issue 161. Summarize completed elections with --issues 255,285 and repeat --coord-runtime for multiple roots.",
   next: "Read the current assignment for a registered agent without accepting it. Example: coord next --issue 161 --agent codex.",
   manual: "Open workspace agent terminals without issue automation. Example: coord manual --product /repository.",
   onboard: "Install a coordination workspace for a repository. Example: coord onboard /repository.",
@@ -676,6 +682,8 @@ const matchesConfig = (paths: IssueRuntimePaths, configPath: string): boolean =>
   return resolve(start.configPath) === resolve(configPath);
 };
 
+class RuntimeConflict extends Error {}
+
 /** Find durable state for product-resolved commands, including old nested installs. */
 const existingIssueRuntime = (resolution: StartResolution, issue: number): IssueRuntimePaths | null => {
   const current = issueRuntimePaths(resolution.runtimeRoot, issue);
@@ -687,7 +695,7 @@ const existingIssueRuntime = (resolution: StartResolution, issue: number): Issue
     legacyMatches = matchesConfig(legacy, resolution.configPath);
   }
   if (currentMatches && legacyMatches) {
-    throw new Error(
+    throw new RuntimeConflict(
       `Issue ${issue} has both workspace-scoped and legacy runtime state for ${resolution.config.project}; ` +
         "remove or archive the stale copy before continuing."
     );
@@ -695,7 +703,7 @@ const existingIssueRuntime = (resolution: StartResolution, issue: number): Issue
   if (currentMatches) return withStoredMailbox(current);
   if (legacyMatches) return legacy === null ? null : withStoredMailbox(legacy);
   if (existsSync(current.start)) {
-    throw new Error(`Issue ${issue} runtime at ${current.issueRoot} belongs to a different workspace.`);
+    throw new RuntimeConflict(`Issue ${issue} runtime at ${current.issueRoot} belongs to a different workspace.`);
   }
   return null;
 };
@@ -789,6 +797,84 @@ const existingContext = (parsed: ParsedArgs, io: CliIo): IssueRuntimePaths => {
     throw new Error(`No runtime state exists for issue ${issue} and this repository. Run coord ${issue}.`);
   }
   return paths;
+};
+
+// Parse errors from a damaged state file can contain an unpublished choice.
+// Keep that boundary around lookup as well, since it reads the start header.
+const singleAnalyticsRun = (parsed: ParsedArgs, io: CliIo, issue: number) => {
+  try {
+    const paths = existingContext(parsed, io);
+    const run = readAnalyticsRuntime(paths);
+    if (run.start.issue !== issue) throw new RuntimeConflict(`Saved issue number does not match issue ${issue}.`);
+    return run;
+  } catch (error) {
+    if (error instanceof RuntimeConflict || error instanceof UnfinishedLegacyRun) throw error;
+    if (error instanceof Error && error.message === `No journal exists for issue ${issue}.`) throw error;
+    throw new Error(`Cannot read analytics for issue ${issue}.`);
+  }
+};
+
+const summaryLookup = (parsed: ParsedArgs, io: CliIo, roots: string[]) => {
+  const resolution = roots.length ? null : resolveStart(parsed, io);
+  const locations = resolution ? [resolution.runtimeRoot,
+    ...(resolution.workspace?.layout === "nested" ? [resolution.workspace.coordRoot] : [])] : roots;
+  const directories = locations.map((location) => {
+    if (!location) throw new Error("--coord-runtime requires a directory.");
+    const root = resolveSafeCoordRoot({ coordRoot: resolve(io.cwd, location), agentRoots: [], create: false });
+    if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(`Runtime directory does not exist: ${root}`);
+    }
+    return root;
+  });
+  return (issue: number) => {
+    const matches = directories.map((root) => {
+      const paths = issueRuntimePaths(root, issue);
+      for (const file of [paths.start, paths.cursors, paths.journal]) assertNoSymlink(root, file);
+      return paths;
+    }).filter((paths) => existsSync(paths.issueRoot));
+    if (resolution) return existingIssueRuntime(resolution, issue);
+    if (matches.length > 1) throw new RuntimeConflict(`Issue ${issue} exists in multiple runtime roots.`);
+    return matches.length ? withStoredMailbox(matches[0]) : null;
+  };
+};
+
+const analyticsSummary = (parsed: ParsedArgs, io: CliIo, roots: string[]): string => {
+  if (parsed.flags.has("issue")) throw new Error("Choose --issue or --issues.");
+  const issues = new Set(requireFlag(parsed, "issues").split(",").map((token) => {
+    const value = token.trim();
+    if (!/^[0-9]+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+      throw new Error("--issues requires comma-separated positive integers.");
+    }
+    return parseIssue(value);
+  }));
+  const lookup = summaryLookup(parsed, io, roots);
+  const rows: ElectionRow[] = [];
+  const excluded: string[] = [];
+  for (const issue of [...issues].sort((a, b) => a - b)) {
+    const exclude = (reason: string) => excluded.push(`- Issue ${issue} excluded (${reason})`);
+    let run;
+    try {
+      const paths = lookup(issue);
+      if (!paths) {
+        exclude("missing");
+        continue;
+      }
+      run = readAnalyticsRuntime(paths);
+    } catch (error) {
+      if (error instanceof RuntimeConflict) throw error;
+      if (error instanceof PathSafetyError) throw new Error(`Unsafe runtime path for issue ${issue}.`);
+      if (error instanceof UnfinishedLegacyRun) exclude(error.abandoned ? "abandoned" : "unfinished");
+      else exclude("unreadable");
+      continue;
+    }
+    if (run.start.issue !== issue) exclude("mismatched issue");
+    else if (run.abandoned) exclude("abandoned");
+    else if (!run.completed) exclude("unfinished");
+    else if (!run.journal.some((event) => event.type === "started")) exclude("unreadable");
+    else rows.push(...electionRows(run));
+  }
+  return [`Runs requested=${issues.size} completed=${issues.size - excluded.length} excluded=${excluded.length}`,
+    ...excluded, "", rows.length ? renderElections(rows) : "No completed runs to summarize.", ""].join("\n");
 };
 
 /**
@@ -1441,7 +1527,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   }
 
   try {
-    const parsed = parseArgs(rest, booleanFlags[command] ?? []);
+    const analyticsRoots: string[] = [];
+    const parsed = parseArgs(rest, booleanFlags[command] ?? [], command === "analytics" ? analyticsRoots : undefined);
 
     if (/^[0-9]+$/.test(command)) {
       allowedFlags(parsed, ["product", "profile", "agents", "config", "coord-runtime", "verbose"]);
@@ -1969,10 +2056,18 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
 
     if (command === "analytics") {
-      allowedFlags(parsed, ["issue", "coord-runtime", "product"]);
+      allowedFlags(parsed, ["issue", "issues", "coord-runtime", "product"]);
       if (parsed.positionals.length !== 0) throw new Error("analytics takes no positional arguments.");
-      const paths = existingContext(parsed, io);
-      const runtime = readAnalyticsRuntime(paths);
+      if (analyticsRoots.length && parsed.flags.has("product")) throw new Error("Choose --product or --coord-runtime.");
+      if (parsed.flags.has("issues")) {
+        io.stdout(analyticsSummary(parsed, io, analyticsRoots));
+        return 0;
+      }
+      if (analyticsRoots.length > 1) throw new Error("Multiple runtime roots require --issues.");
+      const value = parsed.flags.get("issue") ?? io.env.COORD_ISSUE;
+      if (value === undefined) throw new Error("--issue or COORD_ISSUE is required.");
+      const issue = parseIssue(value);
+      const runtime = singleAnalyticsRun(parsed, io, issue);
       const home = dependencies.home === undefined ? homedir() : dependencies.home;
       io.stdout(
         renderAnalytics(
@@ -1980,6 +2075,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
             start: runtime.start,
             journal: runtime.journal,
             activeRoster: runtime.activeRoster,
+            elections: electionRows(runtime),
             source: runtime.source,
             transcriptRoots: {
               claude: home === null ? null : resolve(home, ".claude"),
