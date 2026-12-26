@@ -1,0 +1,19 @@
+{
+  "actionId": "41ab211c-b344-4585-84ac-a18906d314a2",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "26b04b0859288cd960f445cacf81dc2d4e1912aaec88e1e1d13367aa1821831c",
+  "issue": 313,
+  "issueSessionId": "issue-313:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "The revised plan incorporates all 20 ballot items in its design, file map and tests, its one rejection within them (keeping the reachable origin for the missing-baseline case) and its refusal to shorten the automated instruction are both well founded, its fixture totals reconcile, and its extracted edit scope contains only the intended files.",
+  "requiredChanges": [],
+  "responseSha256": "164fb3c20d75e7a79b3a1cf849fa41c80dbcd3a3098fd2053d5e924e622c25d9",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "5c74c2f6f6ca6c6eb65a218fcd32806073286521",
+    "path": ".plans/issue-313/plan.md"
+  },
+  "round": 1
+}
