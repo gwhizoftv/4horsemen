@@ -1,0 +1,15 @@
+{
+  "actionId": "da713faf-9058-497b-a4e5-8f9d9dc22df4",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f350a194841623c0c30ad492d7bcb7d285f1e3c2093cba3b81c1d174805ee2f2",
+  "issue": 313,
+  "issueSessionId": "issue-313:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "The revision restores ensureBuilt before localProduct allocates a fixture, all four preflight tests passed from an unbuilt checkout, and the audit now explains both the one-worktree minimum for refusing dirty owner edits and the retained published clone without changing the counts.",
+  "requiredChanges": [],
+  "responseSha256": "4553863f1ccb426048ec464988411539c90eeec1a7d4f8bcc5dd13354d0ccce4",
+  "revisionCommitSha": "f0b529a4b5060a61ed8c8b77052859aa3597e220",
+  "round": 1
+}

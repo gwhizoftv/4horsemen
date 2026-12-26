@@ -1,0 +1,15 @@
+{
+  "actionId": "183ceb7d-4f99-4d4c-a867-c503f0736f03",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f350a194841623c0c30ad492d7bcb7d285f1e3c2093cba3b81c1d174805ee2f2",
+  "issue": 313,
+  "issueSessionId": "issue-313:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "Both requested changes are in and nothing else changed in the product files: localProduct now builds first, so the four preflight cases pass from a checkout without dist, and the audit states the smaller minimum for the owner-edit refusal, which src/prepareAgentBranch.ts:514 confirms; the three installer files that use localProduct (48 tests), typecheck and lint also pass on this pin.",
+  "requiredChanges": [],
+  "responseSha256": "5503dffde93cdc540fb1925754661efe14a9d8fa4a8cb136aa67f506ae07d5da",
+  "revisionCommitSha": "f0b529a4b5060a61ed8c8b77052859aa3597e220",
+  "round": 1
+}
