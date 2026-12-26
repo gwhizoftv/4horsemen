@@ -1,0 +1,54 @@
+{
+  "actionId": "e51a2c58-fed2-45da-8ad9-81e8d1b5a68d",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "9edf8912e25fde9f28c10be7bbd114ab0ec0c79a1c134437ff1498c84970251b",
+  "issue": 313,
+  "issueSessionId": "issue-313:fcd7080380ea070a89f844027c6661165beef351",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "e2cf239e6fab02a93145c03d2429e6339921fda2",
+      "path": ".plans/issue-313/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "712f75dc1f07db6e849b4cb544ee042d582642cc",
+      "path": ".plans/issue-313/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cd51a57c1652a2f538e79e0115494909a0144f56",
+      "path": ".plans/issue-313/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex has the most complete and accurate audit: its before counts matched my measurements in the 11 files I compared, none of its reductions that I probed failed, and its remaining problems are specific and small, while my own plan wrongly keeps most unused remotes and Antigravity's needs broader corrections to its counts, instruction wording and branch-preparation cases.",
+  "requiredChanges": [
+    "Preflight and refusal cases must still reach the refusal they assert. For test/install.setup.test.ts at 231, 237 and 244, test/install.configuration.test.ts at 25 and 47, and test/install.mailbox.test.ts at 293, use a committed main plus a configured private local origin URL. Without an origin, install() stops earlier with a different error. Only test/install.setup.test.ts at 221 can use an uncommitted worktree.",
+    "Make makeTempDirectory return a realpathSync root. On macOS, syncAgentTrust resolves a missing productRoot under /var while the Codex trust test expects /private/var, so an unresolved root fails that test.",
+    "In test/doctor.test.ts, move \"classifies a config coord start could not read\" to a temporary directory holding a malformed config.json. doctor returns before it inspects any clone, so the product, install and agent clone are unused. Update the audit totals to match.",
+    "In test/prepareAgentBranch.test.ts, also use the local two-commit fixture for \"refuses dirty work on another issue branch\" and \"supports an all-clone preflight for wipe\", which refuse before any fetch. Keep a reachable origin for \"leaves instructions intact if branch preparation fails\", because its missing baseline triggers a fetch. For the offline fallback case, keep an origin configured so that git remote remove origin still succeeds.",
+    "In test/doctor.test.ts, drop the planned assertion that the former bare path is absent. Nothing names that path after migration, so the check would not detect a new remote elsewhere. Keep the tracking-tip check, and the no-origin check in test/workspace.test.ts.",
+    "Add an acceptance check for silent fetch failures: no migrated test may log \"could not fetch origin/\" unless the same test did so at baseline. syncAgentClone continues after a failed fetch, so a reinstall test moved to a tracking ref by mistake would stay green without testing the fetch."
+  ],
+  "responseSha256": "560fb8df45d2236960d568682a95fcfbb55324c806d716af72cf7613225ee04e",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5637647ddb00e890a523febf8cc11bfb691698e5",
+      "path": ".plans/issue-313/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "2e634a82a45c4e7f9d2a70c683445eb322f31d3a",
+      "path": ".plans/issue-313/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "57144f9f2da8996f9ea885038c1fefbdb2aa01b9",
+      "path": ".plans/issue-313/review.md"
+    }
+  ]
+}

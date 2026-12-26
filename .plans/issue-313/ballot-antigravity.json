@@ -1,0 +1,54 @@
+{
+  "actionId": "f1e119de-57cb-419b-8ff5-ed3bc1793267",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "9edf8912e25fde9f28c10be7bbd114ab0ec0c79a1c134437ff1498c84970251b",
+  "issue": 313,
+  "issueSessionId": "issue-313:fcd7080380ea070a89f844027c6661165beef351",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "e2cf239e6fab02a93145c03d2429e6339921fda2",
+      "path": ".plans/issue-313/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "712f75dc1f07db6e849b4cb544ee042d582642cc",
+      "path": ".plans/issue-313/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cd51a57c1652a2f538e79e0115494909a0144f56",
+      "path": ".plans/issue-313/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan has the most thorough and empirically verified per-test audit, clean approved paths, and widest tracking-ref reductions across the slowest suites, needing only targeted fixes to install preflight preconditions, macOS temp-dir canonicalization, remaining local cases in doctor and prepareAgentBranch, repo-local docs (AGENTS.md and docs/repo-map.md), and silent-fetch verification.",
+  "requiredChanges": [
+    "Reconcile preflight and negative-install fixture tiers with src/install.ts preconditions: keep only test/install.setup.test.ts:221 as an uncommitted makeGitRepo worktree, and specify committed makeLocalProduct with a configured private local origin (or explicit origin override in installOnce) for test/install.setup.test.ts:231,237,244, test/install.configuration.test.ts:25,47, and test/install.mailbox.test.ts:293 so none abort early on missing origin or uncommitted main.",
+    "Have makeTempDirectory() return realpathSync(mkdtempSync(...)) so macOS /var -> /private/var canonicalization matches syncAgentTrust (src/agentTrust.ts:57-58) in test/install.setup.test.ts:171,208 when productRoot is not created on disk.",
+    "Migrate test/doctor.test.ts:323 ('classifies a config coord start could not read') from installed() to a temporary directory with malformed config.json and update the shared-fixture counts accordingly (18 directory, 151 local Git, 51 full).",
+    "Also migrate the three pre-fetch dirty-refusal seedClone() calls in test/prepareAgentBranch.test.ts (lines 433, 454, and 455, which refuse in snapshotCloneReadiness before resolveCloneBaseTarget fetches origin) to the local two-commit worktree helper, keeping seedClone() for lines 148 and 620.",
+    "Add AGENTS.md (which is a normal tracked H file, not skip-worktree, so owner-driven manual-mode agents also receive the fixture instruction) and docs/repo-map.md (listing the new tiered helpers beside the existing test/support/ sentence) to the file map, and verify AGENTS.md from the working tree in test/agentLanguage.test.ts rather than HEAD:AGENTS.md so the commit adding it passes pre-commit.",
+    "Drop the brittle 'former bare path is absent' assertion from Tests item 2 (keeping the tracking-tip check in doctor and no-origin check in workspace), and add an explicit migration check confirming no migrated reinstall test newly logs 'could not fetch origin/' compared to baseline."
+  ],
+  "responseSha256": "f58d615a55056c781b7a6957fc5afbda6f5b201966463ca431c31ae20e231204",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5637647ddb00e890a523febf8cc11bfb691698e5",
+      "path": ".plans/issue-313/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "2e634a82a45c4e7f9d2a70c683445eb322f31d3a",
+      "path": ".plans/issue-313/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "57144f9f2da8996f9ea885038c1fefbdb2aa01b9",
+      "path": ".plans/issue-313/review.md"
+    }
+  ]
+}
