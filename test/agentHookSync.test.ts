@@ -130,7 +130,7 @@ describe("agent lifecycle hook synchronization", () => {
     expect(activity!.hooks[0]!.command).toContain("agent-event");
     expect(activity!.hooks[0]!.command).toContain("--event 'PreToolUse'");
     const ends = agent === "claude" ? ["PostToolUse", "PostToolUseFailure"] : ["PostToolUse"];
-    for (const event of ends) expect(hooks[event]![0]!.hooks[0]!.command).toContain(`--event '${event}'`);
+    for (const event of [...ends, "PermissionRequest", "Interrupt"]) expect(hooks[event]![0]!.hooks[0]!.command).toContain(`--event '${event}'`);
     if (agent === "codex") expect(hooks).not.toHaveProperty("PostToolUseFailure");
     expect(syncAgentLifecycleHooks({ clone, agent, cliEntry, options }).changed).toBe(false);
     removeAgentLifecycleHooks({ clone, agent, options });

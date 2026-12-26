@@ -90,6 +90,8 @@ describe("detachIssue", () => {
         return ok(
           "coord-manual-abc12def00\n" +
             "coord-manual-abc12def00-claude\n" +
+            "coord-manual-abc12def00-_xterm-claude\n" +
+            "coord-manual-abc12def00-_fallback-claude\n" +
             "coord-manual-abc12def00-stale\n" +
             "coord-manual-def34abc00\n" +
             "coord-2\n"
@@ -109,11 +111,15 @@ describe("detachIssue", () => {
     expect(order).toEqual([
       "close:coord-manual-abc12def00/claude",
       "kill:coord-manual-abc12def00",
-      "kill:coord-manual-abc12def00-claude"
+      "kill:coord-manual-abc12def00-claude",
+      "kill:coord-manual-abc12def00-_xterm-claude",
+      "kill:coord-manual-abc12def00-_fallback-claude"
     ]);
     expect(outcome.killedSessions).toEqual([
       "coord-manual-abc12def00",
-      "coord-manual-abc12def00-claude"
+      "coord-manual-abc12def00-claude",
+      "coord-manual-abc12def00-_xterm-claude",
+      "coord-manual-abc12def00-_fallback-claude"
     ]);
   });
 

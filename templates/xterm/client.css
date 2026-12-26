@@ -1,0 +1,27 @@
+* { box-sizing:border-box }
+body {
+  color-scheme:dark; margin:0; height:100dvh; display:flex; flex-direction:column;
+  background:#10141a; color:#edf2f7; font:14px/1.4 system-ui,sans-serif;
+}
+header,section,nav,#attention { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+header,section,nav { padding:10px 18px; border-bottom:1px solid #313a45 }
+strong { font:700 14px monospace; letter-spacing:.12em; color:#7ce2bd }
+h1 { margin:0 auto 0 0; font-weight:550; font-size:16px }
+button { background:#202833; color:inherit; border:1px solid #3b4757; border-radius:6px; padding:6px 10px; cursor:pointer; font:inherit }
+button:hover:not(:disabled) { background:#304255 }
+button:disabled { opacity:.55; cursor:default }
+button:focus-visible { outline:2px solid #98d6ff }
+section { background:#18212a; color:#9fe6cc; min-height:46px }
+section:has(.urgent) { color:#ffd087; background:#30261d }
+.urgent { border-color:#98622d; background:#402f20; padding:4px 8px; border-radius:5px; color:#ffd087 }
+.unknown { color:#bdc6d0 }
+nav { padding-bottom:0; flex-wrap:nowrap; overflow-x:auto; flex-shrink:0 }
+nav button { white-space:nowrap; border-radius:7px 7px 0 0; padding:9px 14px; background:transparent; border-color:transparent; border-bottom:3px solid transparent }
+nav button[aria-selected=true] { background:#233240; border-bottom-color:#7ce2bd }
+nav span { margin-left:10px; font-size:12px; color:#c2cdd9 }
+nav .working { color:#7ce2bd }
+main { flex:1; min-height:0; position:relative }
+article { position:absolute; inset:0; padding:10px 6px 4px 12px }
+article[aria-hidden=true] { visibility:hidden; pointer-events:none }
+.xterm { height:100% }
+@media (max-width:600px) { header,section,nav { padding-inline:8px; gap:6px } button { font-size:12px } }

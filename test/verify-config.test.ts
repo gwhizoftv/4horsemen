@@ -22,7 +22,7 @@ import {
 } from "../src/changeClassification.js";
 import { renderAgentsProtocolBlock } from "../src/agentsProtocol.js";
 import { applyManagedBlock, ManagedBlockError, removeManagedBlock } from "../src/productIgnore.js";
-import { coordinatorConfigSchema, workspaceDeclarationSchema, type CoordinatorConfig } from "../src/state.js";
+import { themeNames, resolveOwnerUi, coordinatorConfigSchema, workspaceDeclarationSchema, type CoordinatorConfig } from "../src/state.js";
 import { git, makeProduct, repoRoot } from "./support/workspaceFixture.js";
 import fastConfig from "../vitest.config.js";
 import systemConfig from "../vitest.system.config.js";
@@ -37,6 +37,18 @@ const config = (overrides: Record<string, unknown> = {}): CoordinatorConfig =>
     checks: [{ name: "test", argv: ["go", "test", "./..."] }],
     ...overrides
   });
+
+it("validates owner settings against the local palettes and resolves kind separately", () => {
+  expect(Object.keys(JSON.parse(readFileSync(join(repoRoot, "templates/xterm/themes.json"), "utf8")))).toEqual([...themeNames]);
+  expect(resolveOwnerUi(config({ ownerUi: "xterm" }).ownerUi)).toEqual({ kind: "xterm", fontSize: 16, fontFamily: "monospace" });
+  expect(resolveOwnerUi({ kind: "terminal", fontSize: 24 }, "none")).toMatchObject({ kind: "none", fontSize: 24 });
+  for (const ownerUi of ["bad", { kind: "xterm", fontFamily: "x\ny" }, { kind: "none", fontSize: 73 },
+    { kind: "terminal", fontSize: 6.5 }, { kind: "xterm", extra: true }]) {
+    expect(() => config({ ownerUi })).toThrow();
+    expect(workspaceDeclarationSchema.safeParse({ ownerUi }).success).toBe(false);
+  }
+  expect(() => config({ agents: [{ ...config().agents[0], xterm: { theme: "custom" } }] })).toThrow();
+});
 
 describe("declared verification", () => {
   it("runs argument vectors from any ecosystem, in declared order", () => {

@@ -1,10 +1,13 @@
-import type { IssueRuntimePaths } from "./paths.js";
+import { spawnSync } from "node:child_process";
+import { browserBatch, viewerControl } from "./xtermOwnerUi.js";
+import { issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
 import type { ProcessRunner } from "./runLoop.js";
-import type { AgentConfig } from "./state.js";
+import { readConfig, readStartState, ownerUiKindSchema, resolveOwnerUi,
+  type AgentConfig, type OwnerUi, type OwnerUiKind, type ViewerSettings } from "./state.js";
 import {
   detachAllOwnerUiSync, detachIssue, type DetachIssueOptions, type DetachIssueResult
 } from "./detachIssue.js";
-import { TmuxController, tmuxSessionExists } from "./tmux.js";
+import { agentLinks, closeDarwinTerminalWindows, ownerTerminalTitlesToClose, TmuxController, tmuxSessionExists } from "./tmux.js";
 
 export {
   harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, resolveAgentLauncher
@@ -65,7 +68,7 @@ export type OwnerReminderOutcome = {
 export type OwnerTerminalCloser = (titles: readonly string[]) => void;
 
 export type OpenOwnerAgentClientsResult =
-  | { status: "opened"; count: number }
+  | { status: "opened"; count: number; viewer?: "xterm" }
   | { status: "already-open"; count: number }
   | { status: "unsupported"; commands: readonly string[] }
   | { status: "failed"; error: string; commands: readonly string[] };
@@ -131,11 +134,20 @@ export interface TerminalAdapter {
 }
 
 /** Flat workspaces have no session namespace but still need their own owner window group. */
-type TerminalWorkspace = { namespace: string | null; terminalGroup: string };
+type TerminalWorkspace = { namespace: string | null; terminalGroup: string; root?: string; settings?: ViewerSettings };
 
 export const terminalWorkspace = (
   paths: Pick<IssueRuntimePaths, "tmuxNamespace" | "terminalGroup">
 ): TerminalWorkspace => ({ namespace: paths.tmuxNamespace, terminalGroup: paths.terminalGroup });
+
+export const issueTerminalWorkspace = (paths: IssueRuntimePaths, override?: OwnerUiKind, fallback?: OwnerUi): TerminalWorkspace => {
+  let ui = fallback;
+  try {
+    const start = readStartState(paths);
+    ui = start.ownerUi ?? fallback ?? readConfig(start.configPath).ownerUi;
+  } catch { /* wipe also handles absent or incomplete runtime state */ }
+  return { ...terminalWorkspace(paths), root: paths.coordRoot, settings: resolveOwnerUi(ui, override) };
+};
 
 type Teardown = TerminalWorkspace & Pick<DetachIssueOptions, "agentIds" | "dryRun" | "log">;
 
@@ -148,11 +160,52 @@ export interface TerminalBackend {
   detachAllOwnerUiSync(options: Teardown & { issues: readonly number[]; includeManual: boolean }): DetachIssueResult;
 }
 
+const manualKind = (workspace: Teardown) => {
+  const name = new TmuxController(undefined, workspace.namespace, null, null, undefined, workspace.terminalGroup).sessionName("manual");
+  const result = spawnSync("tmux", ["list-sessions", "-F", "#{session_name}:#{@coord-owner-ui}"], { encoding: "utf8", timeout: 2000 });
+  const rows = result.stdout?.split("\n").map(line => line.split(":")) ?? [];
+  const exact = new Set([name, ...workspace.agentIds.flatMap(id => agentLinks(name, id))]);
+  return ownerUiKindSchema.safeParse((rows.find(([session]) => session === name) ??
+    rows.find(([session]) => exact.has(session!)))?.[1]).data;
+};
+
+const closerFor = (options: Teardown, keys: SessionKey[]): OwnerTerminalCloser | null | undefined => {
+  const { root, settings, terminalGroup } = options;
+  if (!root || !settings || options.dryRun) return undefined;
+  if (process.env.VITEST !== undefined) return null;
+  return titles => {
+    const darwin = new Set<string>();
+    if (process.platform === "darwin") for (const key of keys) {
+      const kind = key === "manual" ? manualKind(options) ?? settings.kind :
+        issueTerminalWorkspace(issueRuntimePaths(root, key), undefined, settings).settings?.kind;
+      if (kind === "terminal") for (const title of ownerTerminalTitlesToClose(key, options.agentIds, terminalGroup)) darwin.add(title);
+    }
+    try { viewerControl(root, "close", titles); }
+    finally { if (darwin.size) closeDarwinTerminalWindows([...darwin]); }
+  };
+};
+
 export const defaultTerminalBackend: TerminalBackend = {
-  create: ({ namespace, terminalGroup }) =>
-    new TmuxController(undefined, namespace, undefined, undefined, undefined, terminalGroup),
+  create: ({ namespace, terminalGroup, root, settings = resolveOwnerUi() }) => {
+    if (settings.kind === "terminal" && process.platform === "darwin")
+      return new TmuxController(undefined, namespace, undefined, undefined, undefined, terminalGroup);
+    if (settings.kind === "xterm" && root && process.env.VITEST === undefined)
+      return new TmuxController(undefined, namespace, null, titles => { viewerControl(root, "close", titles); },
+        undefined, terminalGroup, titles => viewerControl(root, "probe", titles), null, "xterm",
+        browserBatch(root, namespace, terminalGroup, settings));
+    return new TmuxController(undefined, namespace, null, null, undefined, terminalGroup, null, null, "none");
+  },
   sessionExists: async (name, runner, cwd) =>
     process.env.VITEST === undefined && tmuxSessionExists(name, runner, cwd),
-  detachIssue: ({ namespace, ...options }) => detachIssue({ ...options, tmuxNamespace: namespace }),
-  detachAllOwnerUiSync: ({ namespace, ...options }) => detachAllOwnerUiSync({ ...options, tmuxNamespace: namespace })
+  detachIssue: options => detachIssue({ ...options, tmuxNamespace: options.namespace,
+    terminalCloser: options.terminalCloser === undefined ? closerFor(options, [options.issue]) : options.terminalCloser }),
+  detachAllOwnerUiSync: options => {
+    const result = detachAllOwnerUiSync({ ...options, tmuxNamespace: options.namespace,
+      terminalCloser: closerFor(options, options.includeManual ? [...options.issues, "manual"] : [...options.issues]) });
+    if (options.root && !options.dryRun && process.env.VITEST === undefined) {
+      try { viewerControl(options.root, "shutdown"); }
+      catch { options.log?.("Browser daemon shutdown failed.\n"); result.terminalClose = "failed"; }
+    }
+    return result;
+  }
 };

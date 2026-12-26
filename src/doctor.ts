@@ -10,6 +10,8 @@ import { isGrokSeat, readConfig, type CoordinatorConfig, type StartState } from 
 import { resolveWorkspaceLocation } from "./workspace.js";
 import { inspectAgentLifecycleHooks, trackedHookWarning } from "./agentHookSync.js";
 import { inspectClaudeStatusLine } from "./claudeStatusLine.js";
+import { resolveOwnerUi } from "./state.js";
+import { xtermReport } from "./xtermOwnerUi.js";
 import { defaultTerminalProfileHost, missingTerminalProfiles, type TerminalProfileHost } from "./terminalProfiles.js";
 
 /**
@@ -49,6 +51,7 @@ export type DoctorFinding = {
 };
 
 export type DoctorReport = {
+  viewer?: string;
   configPath: string;
   findings: DoctorFinding[];
   warnings: string[];
@@ -544,7 +547,10 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
   });
 
   const warnings: string[] = [];
-  const { terminalProfileHost: host = defaultTerminalProfileHost() } = options;
+  const ui = resolveOwnerUi(config.ownerUi, config.ownerUi === undefined && options.terminalProfileHost ? "terminal" : undefined);
+  const viewer = ui.kind === "xterm" ? xtermReport(workspace.workspaceRoot) : undefined;
+  if (viewer?.startsWith("WARN")) warnings.push(viewer);
+  const host = ui.kind === "terminal" ? (options.terminalProfileHost === undefined ? defaultTerminalProfileHost() : options.terminalProfileHost) : null;
   const missing = host && missingTerminalProfiles(host, config);
   if (missing?.length) {
     warnings.push(`Missing Terminal profiles: ${missing.map((name) => JSON.stringify(name)).join(", ")}. ` +
@@ -561,12 +567,13 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
   ];
 
   const exitCode = findings.length === 0 ? 0 : Math.min(...findings.map((item) => item.code));
-  return { configPath, findings, warnings, exitCode };
+  return { configPath, findings, warnings, exitCode, ...(viewer?.startsWith("OK") && { viewer }) };
 };
 
 export const renderDoctorReport = (report: DoctorReport): string => {
-  if (!report.warnings.length && report.findings.length === 0) return `coord doctor: ${report.configPath} — no findings.\n`;
+  if (!report.viewer && !report.warnings.length && report.findings.length === 0) return `coord doctor: ${report.configPath} — no findings.\n`;
   const lines = [`coord doctor: ${report.findings.length} finding(s) for ${report.configPath}`];
+  if (report.viewer) lines.push("  " + report.viewer);
   for (const warning of report.warnings) lines.push(`  Warning: ${warning}`);
   for (const item of report.findings) {
     lines.push(`  [${item.code}] ${item.class}: ${item.subject}`);

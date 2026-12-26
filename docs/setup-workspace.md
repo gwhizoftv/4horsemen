@@ -135,8 +135,63 @@ itself change repository visibility. Owner release gates remain in
 
 GitHub CLI (`gh`) authentication is needed for product issue/PR operations, not
 for public bootstrap. Interactive operation also needs tmux, the configured
-harnesses and the product's own tools. Terminal.app windows are a macOS-only
-integration; on other platforms use tmux without those windows.
+harnesses and the product's own tools. macOS defaults to Terminal.app.
+Other hosts default to manual tmux commands.
+
+### Browser terminals
+
+Use a local macOS or Ubuntu desktop with tmux and a default browser. The
+launcher uses `open` on macOS and `xdg-open` on Ubuntu. The page uses the
+local `@xterm/xterm` and `@xterm/addon-fit` packages. The driver uses `ws`
+for WebSockets. Each viewer needs the optional native `node-pty` 1.1.0 module.
+
+Ubuntu needs Python 3, make and g++ to compile this version, which has no Linux
+prebuilds. Install these before `pnpm install`. After a failed optional build,
+retry with `pnpm install --force` in the driver checkout, then `pnpm build`.
+On macOS the packaged spawn-helper may lack its execute bit. A real xterm
+install or first daemon startup can replace an owned helper with an executable
+local copy. The read-only probe can report a spawn failure before that repair.
+
+```sh
+coord doctor --owner-ui xterm
+coord onboard /path/to/repo --owner-ui xterm
+cd /path/to/repo
+coord 42
+```
+
+The standalone check works before any clone exists. Pass `--coord-runtime`
+with the effective workspace directory to include daemon health. The check
+binds an ephemeral loopback port and runs a short PTY command. It leaves
+the runtime untouched. Installed workspaces include this check in `coord doctor`
+when xterm is selected. If a desktop, browser or native module is missing,
+use the printed manual commands. Startup continues with the agents in tmux.
+
+Set `ownerUi` in the workspace config or declaration. The string `"xterm"`
+uses the default monospace family and size 16 on a new installation. To set
+defaults and customize one agent, merge the corresponding fields below into
+your existing config, retaining that agent's existing launcher and root.
+
+```json
+{
+  "ownerUi": { "kind": "xterm", "fontFamily": "Menlo, monospace", "fontSize": 16 },
+  "agents": [
+    { "id": "codex", "root": "../app-codex", "launcher": "start-codex.sh",
+      "xterm": { "theme": "Ocean", "fontSize": 18 } }
+  ]
+}
+```
+
+Font sizes are integers from 6 through 72. Each agent inherits any omitted
+font field independently. Choose Basic, Grass, Pro, Ocean, Red Sands, Claude 1,
+Codex 1, Cursor 1, Gemini 1, Grok 1, Muse 1 or OpenCode 1. An omitted theme
+uses a matching `terminalProfile` name, then the agent default. Custom Apple
+profile names still work in Terminal mode. Only Terminal mode syncs profiles
+or checks Apple preferences.
+
+`coord onboard` and `coord install` save the flag's kind over declared and
+previous settings and retain saved font overrides. Reinstall existing clones
+to refresh the managed Claude and Codex permission and interrupt hooks.
+On versions without those callbacks, live approval menus can still be detected.
 
 ## Toolchain versions and upgrades
 

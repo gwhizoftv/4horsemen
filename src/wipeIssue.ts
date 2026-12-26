@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { deriveEvidenceBranch } from "./ballotPublication.js";
-import { defaultTerminalBackend, terminalWorkspace, type OwnerTerminalCloser, type TerminalBackend } from "./terminal.js";
+import { defaultTerminalBackend, issueTerminalWorkspace, type OwnerTerminalCloser, type TerminalBackend } from "./terminal.js";
 import { git, gitOrThrow, hasUncommittedChanges } from "./gitExec.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
 import { issueRuntimePaths, removeIssueMailbox, RESERVED_EVIDENCE_AGENT } from "./paths.js";
@@ -239,6 +239,7 @@ export const wipeIssue = async (options: WipeIssueOptions): Promise<WipeIssueRes
   }));
 
   const paths = issueRuntimePaths(options.coordRoot, options.issue, options.completesRoot);
+  const workspace = issueTerminalWorkspace(paths, undefined, options.config.ownerUi);
   const productRoot = options.config.coordination?.productRoot;
   const evidenceBranch = deriveEvidenceBranch(options.config.branch, options.issue);
   const { byBranch: rosterByBranch, finals: finalBranches } = rosterBranchMap(
@@ -465,7 +466,7 @@ export const wipeIssue = async (options: WipeIssueOptions): Promise<WipeIssueRes
     const ui = await (options.terminalBackend ?? defaultTerminalBackend).detachIssue({
       issue: options.issue,
       agentIds: options.config.agents.map((agent) => agent.id),
-      ...terminalWorkspace(paths),
+      ...workspace,
       dryRun,
       log,
       ...(options.terminalCloser === undefined ? {} : { terminalCloser: options.terminalCloser })

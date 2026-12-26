@@ -2104,7 +2104,39 @@ const realOwnerViews = (label: string, locale: NodeJS.ProcessEnv = {}) => {
   };
 };
 
+it("keeps browser fallback on the selected socket with its own unprivileged link", () => {
+  const command = agentClientManualCommand("coord-9", "codex", "xterm", "/private/tmp/one server");
+  expect(command).toContain("coord-9-_fallback-codex");
+  expect(command).not.toMatch(/_xterm|pbcopy|COORD_COPY_TO_CLIPBOARD 1/);
+  expect(command.match(/tmux -S '\/private\/tmp\/one server'/g)).toHaveLength(5);
+  expect(command).toContain("'set-environment' '-r'");
+});
+
 describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
+  it("keeps Terminal and browser selections independent, even across primary repair", async () => {
+    const { runner, agents, tabs, clients, stop } = realOwnerViews("xterm");
+    const terminal = new TmuxController(runner, null, launch => tabs.open(launch, true), null, pause, "grp", null, null);
+    const browser = new TmuxController(runner, null, launch => tabs.open(launch, true), null, pause, "grp", null, null, "xterm");
+    try {
+      await terminal.ensureSession(9, agents);
+      expect((await terminal.openOwnerAgentClients(9, agents)).status).toBe("opened");
+      await runner(["select-window", "-t", "=coord-9-claude:=antigravity"]);
+      await browser.ensureSession(9, agents);
+      expect((await browser.openOwnerAgentClients(9, agents)).status).toBe("opened");
+      await terminal.ensureSession(9, agents);
+      expect(await clients()).toEqual(expect.arrayContaining([expect.stringContaining("coord-9-claude antigravity"),
+        expect.stringContaining("coord-9-_xterm-claude claude")]));
+      const { socket } = await browser.primaryIdentity(9);
+      await tabs.paste(agentClientManualCommand("coord-9", "claude", "xterm", socket));
+      await expect.poll(clients).toEqual(expect.arrayContaining([expect.stringContaining("coord-9-_fallback-claude claude")]));
+      const hooks = async (link: string) => (await runner(["show-hooks", "-t", "=" + link + ":"])).stdout;
+      expect(await hooks("coord-9-_fallback-claude")).not.toContain("after-select-window[275]");
+      expect(await hooks("coord-9-claude")).toContain("after-select-window[275]");
+      expect(await hooks("coord-9-_xterm-claude")).not.toContain("after-select-window[275]");
+      expect((await runner(["show-environment", "-t", "=coord-9-_xterm-claude", "COORD_COPY_TO_CLIPBOARD"])).stdout.trim())
+        .toBe("-COORD_COPY_TO_CLIPBOARD");
+    } finally { await stop(); }
+  });
   it.each([["issue", 9, "coord-9"], ["manual", "manual", "coord-manual-grp"]] as const)(
     "attaches and recovers real %s views typed into shells that are still starting", async (kind, key, primary) => {
       // The manual case also runs without a UTF-8 locale, where tmux rewrites control characters in listings.

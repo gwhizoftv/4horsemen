@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import type { TmuxRunner, OwnerTerminalCloser, TmuxResult, SessionKey } from "./tmux.js";
 import {
-  closeDarwinTerminalWindows,
+  agentLinks, closeDarwinTerminalWindows,
   ownerTerminalTitlesToClose,
   TmuxController
 } from "./tmux.js";
@@ -101,7 +101,7 @@ export const filterSessionsForIssue = (
 ): string[] => {
   const prefix = sessionPrefix(issue, namespace, terminalGroup);
   if (issue === "manual" && agentIds !== undefined) {
-    const exact = new Set([prefix, ...agentIds.map((agentId) => `${prefix}-${safeName(agentId)}`)]);
+    const exact = new Set([prefix, ...agentIds.flatMap((agentId) => agentLinks(prefix, agentId))]);
     return sessionNames.filter((name) => exact.has(name));
   }
   return sessionNames.filter((name) => name === prefix || name.startsWith(`${prefix}-`));

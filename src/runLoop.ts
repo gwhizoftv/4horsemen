@@ -127,7 +127,7 @@ import { prepareAgentIssueBranches } from "./prepareAgentBranch.js";
 import { coordCliEntry, withGitHubAccount, type GitHubProfile } from "./githubAuth.js";
 import {
   defaultTerminalBackend, harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText,
-  terminalWorkspace, type OwnerReminderOutcome, type TerminalAdapter
+  issueTerminalWorkspace, type OwnerReminderOutcome, type TerminalAdapter
 } from "./terminal.js";
 import { sha256, sha256OfFile } from "./hash.js";
 
@@ -1237,7 +1237,7 @@ export class CoordinatorRunLoop {
     this.mirror = dependencies.mirror ?? new BareMirror(paths.mirror, start.origin, undefined,
       start.githubAccount === undefined ? null : { account: start.githubAccount, cliEntry: coordCliEntry(), profile: start.githubProfile });
     const { terminal = dependencies.tmux } = dependencies;
-    this.terminal = terminal === undefined ? defaultTerminalBackend.create(terminalWorkspace(paths)) : terminal;
+    this.terminal = terminal === undefined ? defaultTerminalBackend.create(issueTerminalWorkspace(paths)) : terminal;
     this.processRunner = dependencies.processRunner ?? runArgv;
     this.githubRunner = withGitHubAccount(this.processRunner, start.githubAccount);
     const pullRequestRunner = withGitHubAccount(runArgv, start.githubAccount);
@@ -1310,12 +1310,13 @@ export class CoordinatorRunLoop {
       const opened = await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
       assertCurrent();
       if (opened.status === "opened" && opened.count > 0) {
-        this.log(`Opened ${opened.count} Terminal window(s), one per agent client.`);
+        this.log(opened.viewer === "xterm" ? `Connected ${opened.count} browser terminal(s).` :
+          `Opened ${opened.count} Terminal window(s), one per agent client.`);
       } else if (opened.status === "already-open") {
         this.log(`All ${opened.count} agent Terminal window(s) are already open.`);
       } else if (opened.status !== "opened") {
         this.log(opened.status === "failed"
-          ? `Could not open Terminal windows (${opened.error}).${opened.commands.length > 0 ? " Attach manually:" : ""}`
+          ? `Could not open owner views (${opened.error}).${opened.commands.length > 0 ? " Attach manually:" : ""}`
           : "Owner Terminal auto-open is unavailable on this platform. Attach manually:");
         for (const command of opened.commands) this.log(`  ${command}`);
       }

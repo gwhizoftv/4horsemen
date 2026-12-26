@@ -222,6 +222,24 @@ const uniqueSeats = (ids: readonly string[]): boolean => new Set(ids.map(agentSe
 
 const PROVIDER_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[^\s/\p{Cc}]+)+$/u;
 
+export const ownerUiKindSchema = z.enum(["terminal", "xterm", "none"]);
+export type OwnerUiKind = z.infer<typeof ownerUiKindSchema>;
+const fonts = {
+  fontFamily: z.string().max(256).regex(/^[^\p{Cc}]+$/u).trim().min(1).optional(),
+  fontSize: z.number().int().min(6).max(72).optional()
+};
+export const themeNames = ["Basic", "Grass", "Pro", "Ocean", "Red Sands", "Claude 1", "Codex 1", "Cursor 1",
+  "Gemini 1", "Grok 1", "Muse 1", "OpenCode 1"] as const;
+const ownerUiSchema = z.union([ownerUiKindSchema, z.object({ kind: ownerUiKindSchema, ...fonts }).strict()]);
+export type OwnerUi = z.infer<typeof ownerUiSchema>;
+export const uiSettings = (ui?: OwnerUi) => typeof ui === "string" ? { kind: ui } : ui;
+export const resolveOwnerUi = (ui?: OwnerUi, override?: OwnerUiKind) => {
+  const settings = uiSettings(ui);
+  const kind: OwnerUiKind = override ?? settings?.kind ?? (process.platform === "darwin" ? "terminal" : "none");
+  return { kind, fontFamily: settings?.fontFamily ?? "monospace", fontSize: settings?.fontSize ?? 16 };
+};
+export type ViewerSettings = ReturnType<typeof resolveOwnerUi>;
+
 export const agentConfigSchema = z
   .object({
     id: agentIdSchema,
@@ -238,6 +256,7 @@ export const agentConfigSchema = z
     nudgeSubmit: z.array(z.string().min(1)).optional(),
     /** macOS Terminal.app settings-set (profile) name for owner attach windows. */
     terminalProfile: z.string().min(1).optional(),
+    xterm: z.object({ ...fonts, theme: z.enum(themeNames).optional() }).strict().optional(),
     /**
      * Owner-confirmed Codex quota binding (#140). Explicit configuration is the
      * confirmation: the coordinator never discovers a home or account itself.
@@ -313,6 +332,7 @@ export type PostCompleteRecord = z.infer<typeof postCompleteRecordSchema>;
 
 export const coordinatorConfigSchema = z
   .object({
+    ownerUi: ownerUiSchema.optional(),
     project: z.string().min(1),
     origin: z.string().min(1),
     agents: z.array(agentConfigSchema).min(1),
@@ -431,6 +451,7 @@ function refineVerificationPolicy(
  */
 export const workspaceDeclarationSchema = z
   .object({
+    ownerUi: ownerUiSchema.optional(),
     toolchain: z.string().min(1).optional(),
     verify: verifyConfigSchema.optional(),
     documentation: documentationProfileSchema.optional(),
@@ -466,6 +487,7 @@ export const workspaceDeclarationSchema = z
 
 export const startStateSchema = z
   .object({
+    ownerUi: ownerUiSchema.optional(),
     formatVersion: z.literal(RUNTIME_FORMAT_VERSION),
     issue: issueSchema,
     issueSessionId: issueSessionIdSchema,

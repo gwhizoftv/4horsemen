@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { extractPromptActionIdentity, handleAgentEvent, normalizeAgentEvent, normalizeCursorUsageEvent } from "../src/agentEvent.js";
 import {
-  initializeAgentLifecycle,
+  initializeAgentLifecycle, currentDisplayEvent,
   initialAgentLifecycle,
   applyLifecycleObservation,
   markActionInjected,
@@ -72,6 +72,29 @@ const runtimeFixture = (agent: "codex" | "claude" | "cursor" | "antigravity") =>
 };
 
 describe("vendor lifecycle event normalization", () => {
+  it.each(["codex", "claude"] as const)("isolates %s display callbacks from the workflow", vendor => {
+    const { clone, paths } = runtimeFixture(vendor);
+    const event = (name: string, issue?: number, session = "s") => handleAgentEvent({
+      vendor, clone, issue, raw: { session_id: session, hook_event_name: name, tool_input: "sensitive" }
+    });
+    event("SessionStart", 86);
+    const journal = readJournal(paths);
+    const before = readFileSync(paths.agentLifecycle, "utf8");
+    expect(event("PermissionRequest").observed).toBe(false);
+    expect(event("PermissionRequest", 86, "stale").observed).toBe(false);
+    expect(event("PermissionRequest", 86).observed).toBe(true);
+    const file = join(paths.issueRoot, "agents", vendor, "owner-observation.json");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(file, "utf8")).not.toContain("sensitive");
+    const current = () => currentDisplayEvent(paths, vendor, readAgentLifecycle(paths).agents[vendor]!);
+    expect(current()?.kind).toBe("permission");
+    expect(event("Interrupt", 86).observed).toBe(true);
+    expect(current()?.kind).toBe("interrupt");
+    expect(readFileSync(paths.agentLifecycle, "utf8")).toBe(before);
+    expect(readJournal(paths)).toEqual(journal);
+    event("Stop", 86);
+    expect(current()).toBeNull();
+  });
   it("extracts the action UUID, digest, path, and issue from the exact nudge", () => {
     expect(extractPromptActionIdentity(prompt)).toEqual({
       actionId,
