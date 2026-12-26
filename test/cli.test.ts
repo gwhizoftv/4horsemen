@@ -11,9 +11,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
 import { agentRuntimePaths, issueRuntimePaths } from "../src/paths.js";
-import { buildOrder, runArgv, type ProcessRunner } from "../src/runLoop.js";
+import {
+  buildOrder,
+  computeImplementationSelectionDerived,
+  computePlanSelectionDerived,
+  derivedDecisionJournalDetails,
+  runArgv,
+  type ProcessRunner
+} from "../src/runLoop.js";
+import { canonicalBallotPath } from "../src/ballotPublication.js";
 import type { TerminalInput, TerminalOutput } from "../src/interactive.js";
 import {
+  appendJournal,
   cursorsStateSchema,
   readConfig,
   readCursorsState,
@@ -1583,6 +1592,544 @@ describe("CLI", () => {
       })
     ).toBe(2);
     expect(errors.join("")).toContain("Runtime format versions 2 and 3 are no longer supported");
+  });
+
+  it("summarizes completed analytics across two runtime roots with a comma path, exclusions, and read-only bytes", async () => {
+    const fixture = setup();
+    const rootTwo = join(fixture.root, "runtime,two");
+    mkdirSync(rootTwo, { recursive: true });
+    const now = "2026-08-21T00:05:00.000Z";
+
+    const seedRun = async (input: {
+      runtime: string;
+      issue: number;
+      profile: "consensus" | "reviewed" | "solo";
+      agents?: string;
+      completed: boolean;
+      abandoned?: boolean;
+      planChoices?: readonly string[];
+      implChoices?: readonly string[];
+      unpublishedChoice?: string;
+    }) => {
+      const startArgs = [
+        "start",
+        String(input.issue),
+        "--profile",
+        input.profile,
+        "--config",
+        fixture.configPath,
+        "--coord-runtime",
+        input.runtime,
+        ...(input.agents === undefined ? [] : ["--agents", input.agents])
+      ];
+      expect(
+        await runCli(startArgs, { processRunner: resolvableStartGit, makeRunLoop: fakeLoop })
+      ).toBe(0);
+      const paths = issueRuntimePaths(input.runtime, input.issue);
+      let cursors = readCursorsState(paths);
+      const roster = cursors.activeRoster;
+      const accepted = [...cursors.accepted];
+      const acceptedResponses = [...cursors.acceptedResponses];
+      const ballotBatches = [...cursors.ballotBatches];
+
+      if (input.planChoices !== undefined) {
+        for (const agent of roster) {
+          accepted.push({
+            stepId: "R2.plan",
+            agent,
+            round: null,
+            submissionSha: gitSha(`plan-${input.issue}-${agent}`),
+            path: `.plans/issue-${input.issue}/plan.md`,
+            acceptedAt: now
+          });
+        }
+        const planResponses = roster.map((agent, index) => ({
+          ...acceptedResponseFixture({ stepId: "R3.plan-ballot", agent, choice: input.planChoices![index] }),
+          responseSha256: responseDigest(`plan-${input.issue}-${agent}-${input.planChoices![index]}`),
+          path: canonicalBallotPath("plan-ballot-batch", input.issue, agent, null)
+        }));
+        acceptedResponses.push(...planResponses);
+        const batch: BallotBatch = {
+          ...publishedBallotBatchFixture({
+            kind: "plan-ballot-batch",
+            activeRoster: roster,
+            commitSha: gitSha(`plan-batch-${input.issue}`)
+          }),
+          batchId: `30000000-0000-4000-8000-${String(input.issue).padStart(12, "0")}`,
+          branch: `issue-${input.issue}/coordinator-evidence`,
+          responses: planResponses.map((entry) => ({
+            agent: entry.agent,
+            actionId: entry.actionId,
+            responseSha256: entry.responseSha256
+          })),
+          paths: planResponses.map((entry) => entry.path)
+        };
+        ballotBatches.push(batch);
+      }
+
+      if (input.implChoices !== undefined) {
+        for (const agent of roster) {
+          accepted.push({
+            stepId: "R4.implement",
+            agent,
+            round: null,
+            submissionSha: gitSha(`impl-${input.issue}-${agent}`),
+            productPin: gitSha(`pin-${input.issue}-${agent}`),
+            path: `.signals/issue-${input.issue}/implementation-ready-${agent}.json`,
+            acceptedAt: now
+          });
+        }
+        const implResponses = roster.map((agent, index) => ({
+          ...acceptedResponseFixture({ stepId: "R5.compare-ballot", agent, choice: input.implChoices![index] }),
+          responseSha256: responseDigest(`impl-${input.issue}-${agent}-${input.implChoices![index]}`),
+          path: canonicalBallotPath("comparison-ballot-batch", input.issue, agent, null)
+        }));
+        acceptedResponses.push(...implResponses);
+        const batch: BallotBatch = {
+          ...publishedBallotBatchFixture({
+            kind: "comparison-ballot-batch",
+            activeRoster: roster,
+            commitSha: gitSha(`impl-batch-${input.issue}`)
+          }),
+          batchId: `40000000-0000-4000-8000-${String(input.issue).padStart(12, "0")}`,
+          branch: `issue-${input.issue}/coordinator-evidence`,
+          responses: implResponses.map((entry) => ({
+            agent: entry.agent,
+            actionId: entry.actionId,
+            responseSha256: entry.responseSha256
+          })),
+          paths: implResponses.map((entry) => entry.path)
+        };
+        ballotBatches.push(batch);
+      }
+
+      if (input.unpublishedChoice !== undefined) {
+        acceptedResponses.push({
+          ...acceptedResponseFixture({
+            stepId: "R3.plan-ballot",
+            agent: roster[0]!,
+            choice: input.unpublishedChoice
+          }),
+          path: canonicalBallotPath("plan-ballot-batch", input.issue, roster[0]!, null)
+        });
+        ballotBatches.push({
+          ...publishedBallotBatchFixture({
+            kind: "plan-ballot-batch",
+            activeRoster: roster,
+            status: "pending",
+            commitSha: gitSha(`pending-${input.issue}`)
+          }),
+          batchId: `50000000-0000-4000-8000-${String(input.issue).padStart(12, "0")}`
+        });
+      }
+
+      cursors = cursorsStateSchema.parse({
+        ...cursors,
+        accepted,
+        acceptedResponses,
+        ballotBatches,
+        completed: input.completed,
+        abandoned: input.abandoned ?? false
+      });
+      const planSelection = input.planChoices === undefined ? null : computePlanSelectionDerived(cursors, now);
+      const implementationSelection =
+        input.implChoices === undefined ? null : computeImplementationSelectionDerived(cursors, now);
+      cursors = cursorsStateSchema.parse({
+        ...cursors,
+        derived: { planSelection, implementationSelection, consensus: null }
+      });
+      writeCursorsState(paths, cursors);
+      if (planSelection !== null) {
+        appendJournal(paths, { type: "decision-derived", details: derivedDecisionJournalDetails(planSelection) }, now);
+      }
+      if (implementationSelection !== null) {
+        appendJournal(
+          paths,
+          { type: "decision-derived", details: derivedDecisionJournalDetails(implementationSelection) },
+          now
+        );
+      }
+      return paths;
+    };
+
+    const p10 = await seedRun({
+      runtime: fixture.runtime,
+      issue: 10,
+      profile: "consensus",
+      completed: true,
+      planChoices: ["codex", "codex", "codex"],
+      implChoices: ["codex", "claude", "codex"]
+    });
+    const p11 = await seedRun({
+      runtime: rootTwo,
+      issue: 11,
+      profile: "reviewed",
+      agents: "codex,claude",
+      completed: true,
+      planChoices: ["claude", "claude"]
+    });
+    const p12 = await seedRun({
+      runtime: fixture.runtime,
+      issue: 12,
+      profile: "consensus",
+      agents: "codex,claude",
+      completed: false,
+      unpublishedChoice: "secret-unpublished-agent"
+    });
+    const p13 = await seedRun({
+      runtime: fixture.runtime,
+      issue: 13,
+      profile: "consensus",
+      agents: "codex,claude",
+      completed: true,
+      abandoned: true,
+      planChoices: ["codex", "codex"]
+    });
+    const p14 = await seedRun({
+      runtime: fixture.runtime,
+      issue: 14,
+      profile: "consensus",
+      agents: "codex,claude",
+      completed: true,
+      planChoices: ["codex", "codex"]
+    });
+    // Rewrite issue 14's saved issue number to simulate a copied/mismatched directory.
+    writeFileSync(
+      p14.start,
+      `${JSON.stringify({ ...JSON.parse(readFileSync(p14.start, "utf8")), issue: 10 }, null, 2)}\n`
+    );
+    const p15 = await seedRun({
+      runtime: rootTwo,
+      issue: 15,
+      profile: "solo",
+      agents: "claude",
+      completed: true
+    });
+
+    const watchedFiles = [p10, p11, p12, p13, p14, p15].flatMap((p) => [p.start, p.cursors, p.journal]);
+    const beforeBytes = watchedFiles.map((file) => readFileSync(file, "utf8"));
+
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    expect(
+      await runCli(
+        [
+          "analytics",
+          "--issues",
+          "15, 10, 10, 11, 12, 13, 14, 16",
+          "--coord-runtime",
+          fixture.runtime,
+          "--coord-runtime",
+          rootTwo
+        ],
+        {
+          io: {
+            env: { ...process.env, COORD_ISSUE: "999" },
+            stdout: (msg) => stdout.push(msg),
+            stderr: (msg) => stderr.push(msg)
+          }
+        }
+      )
+    ).toBe(0);
+    const report = stdout.join("");
+    expect(stderr.join("")).toBe("");
+    expect(report).toContain("Requested issues (7): 10, 11, 12, 13, 14, 15, 16");
+    expect(report).toContain("Included completed runs (3): 10, 11, 15");
+    expect(report).toContain("Excluded runs (4): 12, 13, 14, 16");
+    expect(report).toContain("- issue 12 [unfinished]:");
+    expect(report).toContain("- issue 13 [abandoned]:");
+    expect(report).toContain("- issue 14 [mismatched-issue]:");
+    expect(report).toContain("- issue 16 [missing]:");
+    expect(report).toContain("Plan selection (R3.plan-ballot)");
+    expect(report).toContain("Totals: elections=2 (unanimous=2 majority=0 plurality=0 tie-break=0)");
+    expect(report).toContain("Implementation selection (R5.compare-ballot)");
+    expect(report).toContain("Totals: elections=1 (unanimous=0 majority=1 plurality=0 tie-break=0)");
+    expect(report).toContain("- issue 11 [outside-profile]:");
+    expect(report).toContain("- issue 15 [solo]:");
+    expect(report).not.toContain("secret-unpublished-agent");
+
+    // Empty qualifying summary prints cleanly with exit 0.
+    stdout.length = 0;
+    expect(
+      await runCli(["analytics", "--issues", "16", "--coord-runtime", fixture.runtime], {
+        io: { stdout: (msg) => stdout.push(msg) }
+      })
+    ).toBe(0);
+    expect(stdout.join("")).toContain("Included completed runs (0): none");
+
+    // Single-issue view keeps existing sections and adds published election breakdown without leaking unpublished votes.
+    stdout.length = 0;
+    expect(
+      await runCli(["analytics", "--issue", "10", "--coord-runtime", fixture.runtime], {
+        io: { stdout: (msg) => stdout.push(msg) }
+      })
+    ).toBe(0);
+    expect(stdout.join("")).toContain("Issue 10 analytics");
+    expect(stdout.join("")).toContain("Selection votes");
+    expect(stdout.join("")).toContain("- issue 10 (R3.plan-ballot): selected=codex; class=unanimous;");
+    expect(stdout.join("")).toContain("- issue 10 (R5.compare-ballot):");
+
+    stdout.length = 0;
+    expect(
+      await runCli(["analytics", "--issue", "12", "--coord-runtime", fixture.runtime], {
+        io: { stdout: (msg) => stdout.push(msg) }
+      })
+    ).toBe(0);
+    expect(stdout.join("")).toContain("- issue 12 [pending]: no published selection decision yet");
+    expect(stdout.join("")).not.toContain("secret-unpublished-agent");
+
+    expect(watchedFiles.map((file) => readFileSync(file, "utf8"))).toEqual(beforeBytes);
+  });
+
+  it("enforces analytics --issues flag, multi-root, workspace, and symlink error boundaries", async () => {
+    const fixture = setup();
+    const rootTwo = join(fixture.root, "root-two");
+    mkdirSync(rootTwo, { recursive: true });
+    expect(
+      await runCli(
+        ["start", "20", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime],
+        { processRunner: resolvableStartGit, makeRunLoop: fakeLoop }
+      )
+    ).toBe(0);
+    // Corrupt duplicate in rootTwo must still trigger ambiguous-match exit 2 before reading state.
+    const dupDir = join(rootTwo, "issue-20");
+    mkdirSync(dupDir, { recursive: true });
+    writeFileSync(join(dupDir, "start.json"), "{not-json");
+
+    const badInvocations: Array<[string[], RegExp]> = [
+      [["analytics", "--issues", "", "--coord-runtime", fixture.runtime], /positive decimal integers/],
+      [["analytics", "--issues", "1,,2", "--coord-runtime", fixture.runtime], /positive decimal integers/],
+      [["analytics", "--issues", "0", "--coord-runtime", fixture.runtime], /positive integer/],
+      [["analytics", "--issues", "1e2", "--coord-runtime", fixture.runtime], /positive decimal integers/],
+      [["analytics", "--issue", "20", "--issues", "20", "--coord-runtime", fixture.runtime], /mutually exclusive/],
+      [["analytics", "--issue", "20", "--coord-runtime", fixture.runtime, "--coord-runtime", rootTwo], /duplicate option/i],
+      [["analytics", "--issues", "20", "--coord-runtime", fixture.runtime, "--coord-runtime", join(fixture.root, "missing-root")], /does not exist/],
+      [["analytics", "--issues", "20", "--coord-runtime", fixture.runtime, "--coord-runtime", rootTwo], /multiple --coord-runtime roots/],
+      [["analytics", "--issues", "20", "--product", fixture.root], /not a Git worktree/]
+    ];
+    for (const [args, pattern] of badInvocations) {
+      const stderr: string[] = [];
+      expect(await runCli(args, { io: { stderr: (msg) => stderr.push(msg) } }), args.join(" ")).toBe(2);
+      expect(stderr.join(""), args.join(" ")).toMatch(pattern);
+    }
+
+    // Symlinked runtime root or issue directory fails closed with PathSafetyError (exit 2).
+    const symlinkRoot = join(fixture.root, "symlink-runtime");
+    symlinkSync(fixture.runtime, symlinkRoot);
+    const symErr: string[] = [];
+    expect(
+      await runCli(["analytics", "--issues", "20", "--coord-runtime", symlinkRoot], {
+        io: { stderr: (msg) => symErr.push(msg) }
+      })
+    ).toBe(2);
+    expect(symErr.join("")).toMatch(/symlink/i);
+
+    // Cross-workspace conflict under --product fails closed with exit 2.
+    const product = makeProduct("plain");
+    productFixtures.push(product);
+    const otherConfig = join(product.workspaceRoot, "other-config.json");
+    expect(
+      await runCli(
+        ["install", "--product", product.productRoot, "--coord-runtime", product.coordRoot, "--agents", "claude,codex", "--no-terminal-profiles"],
+        { home: null, io: { stdout: () => undefined } }
+      )
+    ).toBe(0);
+    fixtureGit(product.productRoot, "config", "--local", OWNER_WORKSPACE_CONFIG_KEY, join(product.coordRoot, "config.json"));
+    const foreignIssue = issueRuntimePaths(product.coordRoot, 44);
+    mkdirSync(foreignIssue.issueRoot, { recursive: true });
+    writeFileSync(
+      foreignIssue.start,
+      `${JSON.stringify({
+        formatVersion: 4,
+        issue: 44,
+        originalRoster: ["claude", "codex"],
+        createdAt: "2026-08-21T00:00:00.000Z",
+        configPath: otherConfig
+      })}\n`
+    );
+    const wsErr: string[] = [];
+    expect(
+      await runCli(["analytics", "--issues", "44", "--product", product.productRoot], {
+        io: { stderr: (msg) => wsErr.push(msg) }
+      })
+    ).toBe(2);
+    expect(wsErr.join("")).toContain("belongs to a different workspace");
+
+    // Valid --product lookup reports an absent issue as missing without exiting 2.
+    const wsOut: string[] = [];
+    expect(
+      await runCli(["analytics", "--issues", "45", "--product", product.productRoot], {
+        io: { stdout: (msg) => wsOut.push(msg) }
+      })
+    ).toBe(0);
+    expect(wsOut.join("")).toContain("- issue 45 [missing]:");
+  });
+
+  it("handles legacy format 2/3 analytics, format-3 Git ballots, unknown profiles, and private read-error redaction", async () => {
+    const fixture = setup();
+    const now = "2026-08-21T00:05:00.000Z";
+
+    const makeLegacy = async (issue: number, formatVersion: 2 | 3, options: {
+      completed: boolean;
+      profile?: string;
+      withGitBallots?: boolean;
+      dropOneBallot?: boolean;
+    }) => {
+      expect(
+        await runCli(
+          ["start", String(issue), "--profile", "consensus", "--config", fixture.configPath, "--coord-runtime", fixture.runtime],
+          { processRunner: resolvableStartGit, makeRunLoop: fakeLoop }
+        )
+      ).toBe(0);
+      const paths = issueRuntimePaths(fixture.runtime, issue);
+      const startObj = JSON.parse(readFileSync(paths.start, "utf8")) as Record<string, unknown>;
+      startObj.formatVersion = formatVersion;
+      if (options.profile !== undefined) startObj.profile = options.profile;
+      writeFileSync(paths.start, `${JSON.stringify(startObj, null, 2)}\n`);
+
+      const cursorsObj = JSON.parse(readFileSync(paths.cursors, "utf8")) as Record<string, unknown>;
+      cursorsObj.formatVersion = formatVersion;
+      cursorsObj.completed = options.completed;
+      if (options.profile === "solo") {
+        cursorsObj.activeRoster = ["claude"];
+      }
+      if (formatVersion === 3 && options.withGitBallots === true) {
+        const ballotA = gitSha(`f3-ballot-${issue}-claude`);
+        const ballotB = gitSha(`f3-ballot-${issue}-codex`);
+        const planHash = responseDigest(`f3-plan-${issue}`);
+        cursorsObj.derived = {
+          planSelection: {
+            kind: "plan-selection",
+            algorithm: "plurality-active-roster-v1",
+            inputSetHash: planHash,
+            decisionId: `plan-selection:${planHash}`,
+            supersedes: null,
+            activeRoster: ["claude", "codex"],
+            inputs: [
+              { kind: "plan", agent: "claude", submissionSha: gitSha(`f3-plan-${issue}-claude`), path: `.plans/issue-${issue}/plan.md` },
+              { kind: "plan", agent: "codex", submissionSha: gitSha(`f3-plan-${issue}-codex`), path: `.plans/issue-${issue}/plan.md` },
+              { kind: "plan-ballot", agent: "claude", submissionSha: ballotA, path: `.plans/issue-${issue}/ballot-claude.json` },
+              { kind: "plan-ballot", agent: "codex", submissionSha: ballotB, path: `.plans/issue-${issue}/ballot-codex.json` }
+            ],
+            decidedAt: now,
+            selectedAgents: ["codex"]
+          },
+          implementationSelection: null,
+          consensus: null
+        };
+        const accepted = [
+          {
+            stepId: "R3.plan-ballot",
+            agent: "claude",
+            round: null,
+            submissionSha: ballotA,
+            choice: "codex",
+            path: `.plans/issue-${issue}/ballot-claude.json`,
+            acceptedAt: now
+          },
+          {
+            stepId: "R3.plan-ballot",
+            agent: "codex",
+            round: null,
+            submissionSha: ballotB,
+            choice: "codex",
+            path: `.plans/issue-${issue}/ballot-codex.json`,
+            acceptedAt: now
+          }
+        ];
+        cursorsObj.accepted = options.dropOneBallot === true ? accepted.slice(0, 1) : accepted;
+      }
+      writeFileSync(paths.cursors, `${JSON.stringify(cursorsObj, null, 2)}\n`);
+      writeFileSync(
+        paths.journal,
+        `${JSON.stringify({
+          formatVersion,
+          sequence: 0,
+          at: "2026-08-21T00:00:00.000Z",
+          type: "started",
+          details: { issue, profile: options.profile ?? "consensus" }
+        })}\n${JSON.stringify({
+          formatVersion,
+          sequence: 1,
+          at: "2026-08-21T00:01:00.000Z",
+          type: "gate-advanced",
+          details: { from: "R1.join", to: null, round: null }
+        })}\n`
+      );
+      return paths;
+    };
+
+    await makeLegacy(30, 3, { completed: true, withGitBallots: true });
+    await makeLegacy(31, 3, { completed: true, withGitBallots: true, dropOneBallot: true });
+    await makeLegacy(32, 3, { completed: false });
+    await makeLegacy(33, 3, { completed: true, profile: "mystery" });
+    await makeLegacy(34, 3, { completed: true, profile: "reviewed" });
+    await makeLegacy(35, 2, { completed: true, profile: "solo" });
+
+    // Unknown legacy profile keeps single-run timing analytics available.
+    const singleOut: string[] = [];
+    expect(
+      await runCli(["analytics", "--issue", "33", "--coord-runtime", fixture.runtime], {
+        io: { stdout: (msg) => singleOut.push(msg) }
+      })
+    ).toBe(0);
+    expect(singleOut.join("")).toContain("Source: runtime format 3 (legacy read-only)");
+    expect(singleOut.join("")).toContain("elapsed=1.00 min");
+
+    // Unfinished legacy run still fails closed in single-run view, and reports as unfinished in --issues.
+    const legacySingleErr: string[] = [];
+    expect(
+      await runCli(["analytics", "--issue", "32", "--coord-runtime", fixture.runtime], {
+        io: { stderr: (msg) => legacySingleErr.push(msg) }
+      })
+    ).toBe(2);
+    expect(legacySingleErr.join("")).toContain("Legacy runtime for issue 32 is not completed");
+
+    const sumOut: string[] = [];
+    expect(
+      await runCli(["analytics", "--issues", "30,31,32,33,34,35", "--coord-runtime", fixture.runtime], {
+        io: { stdout: (msg) => sumOut.push(msg) }
+      })
+    ).toBe(0);
+    const rendered = sumOut.join("");
+    expect(rendered).toContain("Included completed runs (5): 30, 31, 33, 34, 35");
+    expect(rendered).toContain("- issue 32 [unfinished]: legacy run is not completed");
+    expect(rendered).toContain("- issue 30 (R3.plan-ballot): selected=codex; class=unanimous;");
+    expect(rendered).toContain("- issue 31 [unavailable]:");
+    expect(rendered).toContain("- issue 34 [outside-profile]:");
+    expect(rendered).toContain("- issue 35 [solo]:");
+
+    // Malformed journal line with a private choice must never leak to stdout or stderr in either view.
+    expect(
+      await runCli(
+        ["start", "36", "--profile", "consensus", "--config", fixture.configPath, "--coord-runtime", fixture.runtime],
+        { processRunner: resolvableStartGit, makeRunLoop: fakeLoop }
+      )
+    ).toBe(0);
+    const p36 = issueRuntimePaths(fixture.runtime, 36);
+    writeFileSync(
+      p36.journal,
+      `${readFileSync(p36.journal, "utf8")}{"formatVersion":4,"sequence":1,"at":"${now}","type":"response-accepted","agent":"claude","details":{"choice":"blue-secret-vote","x":!}}\n`
+    );
+
+    const leakSingleOut: string[] = [];
+    const leakSingleErr: string[] = [];
+    expect(
+      await runCli(["analytics", "--issue", "36", "--coord-runtime", fixture.runtime], {
+        io: { stdout: (msg) => leakSingleOut.push(msg), stderr: (msg) => leakSingleErr.push(msg) }
+      })
+    ).toBe(2);
+    expect(`${leakSingleOut.join("")}${leakSingleErr.join("")}`).not.toContain("blue-secret-vote");
+
+    const leakSumOut: string[] = [];
+    const leakSumErr: string[] = [];
+    expect(
+      await runCli(["analytics", "--issues", "30,36", "--coord-runtime", fixture.runtime], {
+        io: { stdout: (msg) => leakSumOut.push(msg), stderr: (msg) => leakSumErr.push(msg) }
+      })
+    ).toBe(0);
+    expect(leakSumOut.join("")).toContain("- issue 36 [unreadable]:");
+    expect(`${leakSumOut.join("")}${leakSumErr.join("")}`).not.toContain("blue-secret-vote");
   });
 
   it("binds the digest to the mandatory GitHub issue independently of optional paths", async () => {

@@ -27,7 +27,7 @@ Nothing in this repository writes issue state into the working tree.
 | Workspace and install | `src/setupWorkspace.ts`, `src/install.ts`, `src/terminalProfiles.ts`, `src/hookSync.ts`, `src/agentHookSync.ts`, `src/agentsProtocol.ts`, `src/productIgnore.ts` | Config generation, clone setup, macOS Terminal profiles, git hooks, vendor lifecycle hooks, runtime protocol and opt-in product guidance |
 | Harness surface | `src/terminal.ts` (backend contract and default selection), `src/tmux.ts` (shipped implementation), `src/agentEvent.ts`, `src/agentLifecycle.ts` | Launching and nudging agent CLIs, readiness detection, lifecycle events (precedence rules: `docs/readiness-policy.md`) |
 | Git access | `src/mirror.ts`, `src/gitExec.ts`, `src/prepareAgentBranch.ts`, `src/materializedInputs.ts` | The bare mirror, blob and diff reads, issue-branch preparation, exporting bound artifacts as files and worktrees so agents do not re-fetch them |
-| Analytics | `src/analytics.ts`, `src/transcriptRead.ts` | Phase timing, agent wait, token and tool attribution with honest coverage |
+| Analytics | `src/analytics.ts`, `src/electionAnalytics.ts`, `src/transcriptRead.ts` | Phase timing, agent wait, published selection-vote reporting, and token/tool attribution with honest coverage |
 | Entry points | `src/cli.ts`, `src/main.ts` | Command parsing, `start` / `next` / `resume` / `analytics` / `install` |
 
 Vendor launch flags live in exactly one place: `launcher_command()` in
@@ -96,4 +96,4 @@ Tests live in `test/`, one file per module, with shared fixtures under
 | Persisted state or config shape | `src/state.ts` |
 | Agent launch, nudging, or readiness | `scripts/lib/launcher.sh`, `src/terminal.ts` (backend contract and default selection), `src/tmux.ts` (shipped implementation), `docs/readiness-policy.md` |
 | Clone setup, hooks, ignore files | `src/setupWorkspace.ts`, `src/install.ts` |
-| Reporting on a finished run | `src/analytics.ts` |
+| Reporting on a finished run | `src/analytics.ts`, `src/electionAnalytics.ts` |

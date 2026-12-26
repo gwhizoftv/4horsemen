@@ -549,7 +549,213 @@ legacy provenance and a count of skipped unknown event kinds, and never writes
 or migrates state. The normal start/cursors/journal readers remain strict, so
 run/resume of the same legacy files still fails closed.
 
-## 6. Deferred from Phase 1
+## 6. Selection vote analytics (#307)
+
+Selection identifies a starting point for revision. It is not a measure of final
+code quality.
+
+`coord analytics` reports published plan selections (`R3.plan-ballot`) and
+implementation selections (`R5.compare-ballot`) read-only, keeping the two
+stages strictly separate. Historical winners and their recorded rules are
+preserved verbatim; reporting never replays tie-breakers or rewrites saved agent
+spellings (for example, historical `cursor` records remain `cursor`).
+
+### Reproducing both views
+
+Single-run breakdown (adds a `Selection votes` section to the existing issue
+analytics output):
+
+```bash
+coord analytics --issue 299 --product /path/to/repo
+# or
+coord analytics --issue 299 --coord-runtime /path/to/coord-runtime
+```
+
+Completed-run summary across a named set of issues (supports multiple explicit
+`--coord-runtime` roots when a sample spans workspaces; each `--coord-runtime`
+value is a literal path, including any commas):
+
+```bash
+coord analytics --issues 285,298,299 --coord-runtime /path/to/coord-runtime
+
+# Multi-workspace sample (for example, reproducing the 20-run #307 reference set):
+coord analytics \
+  --issues 255,256,257,261,267,269,272,274,275,279,280,283,285,286,287,290,295,298,299,301 \
+  --coord-runtime /path/to/first/coord-runtime \
+  --coord-runtime /path/to/second/coord-runtime
+```
+
+Selector and lookup rules for `--issues`:
+
+- `--issues` requires a non-empty comma-separated list of positive decimal
+  integers, deduplicates numerically, sorts ascending, and overrides ambient
+  `COORD_ISSUE`. Combining `--issue` with `--issues` or `--product` with
+  `--coord-runtime` exits 2.
+- Every supplied `--coord-runtime` directory (or `--product` / calling-worktree
+  workspace) is validated once before probing individual runs. Nonexistent
+  roots, non-directory paths, workspace lookup failures, ambiguous matches of
+  one issue across multiple roots, wrong-workspace conflicts, and symlink/path
+  safety violations fail closed with exit 2.
+- Only completed, non-abandoned runs (`completed === true && !abandoned`) are
+  included in `--issues` summaries. Missing, unfinished (including uncompleted
+  format 2/3 runtimes), abandoned, saved-issue-mismatched, and unreadable runs
+  are listed individually under `Excluded runs` without stopping valid runs and
+  without inflating per-stage dropped counts.
+- Both views sanitize state and journal read errors to fixed issue-specific
+  diagnostics so malformed files never echo parser snippets or private choices
+  to stdout or stderr.
+
+### Evidence binding, privacy, and historical limits
+
+- **Authoritative source**: Only the effective `cursors.derived.planSelection`
+  and `cursors.derived.implementationSelection` slots are admitted, evaluated
+  against each decision's own saved `activeRoster` (electorate) and bound
+  candidate citations (so a late drop that retains an earlier multi-agent
+  decision keeps its original denominator). Consensus, plan-verification, and
+  amendment ballots are excluded.
+- **Format 4**: Every voter in the decision electorate must have one ballot
+  citation naming the same `evidenceCommitSha` and matching a unique
+  `published` `BallotBatch` of the matching kind, `round: null`, exact ordered
+  `activeRoster`, canonical ballot paths, and `(agent, actionId, responseSha256)`
+  entries, joined to exactly one matching entry in `cursors.acceptedResponses`.
+  Pending, failed, invalidated, discarded, and unrelated batches or responses
+  never contribute choices, interim tallies, or rates.
+- **Historical formats 2 and 3**: Operational readers remain fail-closed.
+  Read-only analytics tolerantly parses optional legacy profile and abandonment
+  metadata so single-run timing stays intact even for unknown profiles.
+  Completed format-3 runs whose effective decision cites 40-hex Git ballot
+  commits that each uniquely match an accepted submission by stage, `round: null`,
+  voter, commit SHA, path, and eligible choice are admitted; incomplete format-3
+  stages and format-2 runs report `unavailable` rather than guessing.
+- **Superseded decisions**: Counted once per distinct `(issue, stage, decisionId)`
+  by following `supersedes` links from the effective decision and including
+  prior journaled decisions invalidated by a confirmed subsequent `agent-dropped`
+  event even while the derived slot is cleared. A crash-interrupted journal
+  append awaiting cursor replacement earns neither a win nor a supersession.
+- **Stage exclusions** (kept separate from run exclusions and supersessions):
+  `solo` (solo profile, single-agent roster, or single-voter decision),
+  `outside-profile` (such as `R5.compare-ballot` in a `reviewed` run),
+  `pending` (expected stage on an active run with no published decision yet),
+  `missing` (expected stage missing on a completed format-4 run), and
+  `unavailable` (incomplete or inconsistent historical/binding evidence).
+
+### Classification, margin, share, and denominators
+
+Each admitted election is classified once, in this order:
+
+| Classification | Condition (`V` = ballots cast, `W` = winning votes) |
+| --- | --- |
+| `tie-break` | Two or more eligible candidates share the highest vote count (`W`) |
+| `unanimous` | Sole leader and `W === V` (for example, 3–0) |
+| `majority` | Sole leader, `W < V`, and `2 * W > V` (for example, 2–1) |
+| `plurality` | Sole leader and `2 * W <= V` (for example, 2–1–1) |
+
+Ties list every candidate sharing the lead (recovered from vote tallies for
+`plurality-active-roster-v1` and cross-checked against `tiedAgents` for
+`plurality-draw-v2`) along with the recorded tie-break rule:
+`plurality-active-roster-v1 (first eligible leader in active-roster order)` or
+`plurality-draw-v2 (deterministic draw)`.
+
+- **Winning vote share**: `W / V` per election.
+- **Margin**: `W - R` per election, where `R` is the highest vote count among
+  other eligible candidates (`0` on any tie or when no other candidate exists).
+- **Stage summary means**: arithmetic mean of per-election `margin` and
+  per-election `W / V`, weighting each counted election equally (`n/a` when zero
+  elections are counted).
+
+Per-agent and endorsement-matrix denominators (computed strictly over counted
+elections for that stage; rates pool numerators and denominators before
+dividing, and zero denominators render `n/a`):
+
+| Metric | Numerator | Denominator |
+| --- | --- | --- |
+| `participated` | Counted elections where the agent voted or was an eligible candidate | — (count) |
+| `ballots` | Counted ballots cast by the agent | — (count) |
+| `eligible` | Counted elections where the agent was an eligible candidate | — (count) |
+| `winRate` | Wins recorded for the agent (`unanimous + majority + plurality + tie-break`) | `eligible` |
+| `selfVotes` | Ballots where the agent chose itself | `ballots` (includes voter-only appearances) |
+| `peerEndorsements` | Ballots cast by *other* voters (`voter !== candidate`) choosing the candidate | Eligible peer ballots: all ballots cast by other voters in elections where the candidate was eligible |
+| Matrix `[voter -> candidate]` | Counted ballots where `voter` chose `candidate` | Opportunities: counted elections where `voter` cast a ballot and `candidate` was eligible (`n/a` when `0`) |
+
+Self-votes appear on the endorsement matrix diagonal and never enter peer
+endorsement numerators or denominators. For every candidate, the off-diagonal
+column sum of matrix votes equals `peerEndorsements` numerator and the
+off-diagonal column sum of matrix opportunities equals `peerEndorsements`
+denominator.
+
+### Example reports
+
+Worked example combining Issue 101 (two-agent self-vote tie: `claude -> claude`,
+`codex -> codex`, `claude` recorded winner under `plurality-draw-v2`) and
+Issue 102 (three-agent majority: `claude -> claude`, `codex -> claude`,
+`grok -> codex`, `claude` winner under `plurality-active-roster-v1`), alongside
+one excluded unfinished run (Issue 103) and one superseded plan decision on
+Issue 102.
+
+Single-issue excerpt (`coord analytics --issue 101 --coord-runtime /path/to/coord-runtime`):
+
+```text
+Selection votes (identifies a starting point for revision, not final code quality)
+Plan selection (R3.plan-ballot)
+Elections:
+- issue 101 (R3.plan-ballot): selected=claude; class=tie-break; voters=2; votes=claude=1, codex=1; share=1/2 (50.0%); margin=0; rule=plurality-draw-v2 (deterministic draw); tied=claude, codex
+Per agent:
+- claude: participated=1 ballots=1 eligible=1 wins=1 (unanimous=0 majority=0 plurality=0 tie-break=1) winRate=1/1 (100.0%) selfVotes=1/1 (100.0%) peerEndorsements=0/1 (0.0%)
+- codex: participated=1 ballots=1 eligible=1 wins=0 (unanimous=0 majority=0 plurality=0 tie-break=0) winRate=0/1 (0.0%) selfVotes=1/1 (100.0%) peerEndorsements=0/1 (0.0%)
+Endorsement matrix (voter -> candidate; votes/opportunities):
+- claude: claude=1/1, codex=0/1
+- codex: claude=0/1, codex=1/1
+Coverage: missing=0 unavailable=0 solo=0 outside-profile=0 pending=0; superseded=0
+Implementation selection (R5.compare-ballot)
+Elections:
+- none
+Coverage: missing=0 unavailable=0 solo=0 outside-profile=1 pending=0; superseded=0
+- issue 101 [outside-profile]: reviewed profile does not schedule R5.compare-ballot
+```
+
+Multi-issue summary (`coord analytics --issues 101,102,103 --coord-runtime /first --coord-runtime /second`):
+
+```text
+Selection vote summary
+Note: Selection identifies a starting point for revision, not final code quality.
+Requested issues (3): 101, 102, 103
+Included completed runs (2): 101, 102
+Excluded runs (1): 103
+- issue 103 [unfinished]: run is not completed
+
+Plan selection (R3.plan-ballot)
+Totals: elections=2 (unanimous=0 majority=1 plurality=0 tie-break=1); ballots=5; selfVotes=3/5 (60.0%); meanMargin=0.50; meanWinningShare=58.3%
+Elections:
+- issue 101 (R3.plan-ballot): selected=claude; class=tie-break; voters=2; votes=claude=1, codex=1; share=1/2 (50.0%); margin=0; rule=plurality-draw-v2 (deterministic draw); tied=claude, codex
+- issue 102 (R3.plan-ballot): selected=claude; class=majority; voters=3; votes=claude=2, codex=1, grok=0; share=2/3 (66.7%); margin=1; rule=plurality-active-roster-v1 (first eligible leader in active-roster order)
+Per agent:
+- claude: participated=2 ballots=2 eligible=2 wins=2 (unanimous=0 majority=1 plurality=0 tie-break=1) winRate=2/2 (100.0%) selfVotes=2/2 (100.0%) peerEndorsements=1/3 (33.3%)
+- codex: participated=2 ballots=2 eligible=2 wins=0 (unanimous=0 majority=0 plurality=0 tie-break=0) winRate=0/2 (0.0%) selfVotes=1/2 (50.0%) peerEndorsements=1/3 (33.3%)
+- grok: participated=1 ballots=1 eligible=1 wins=0 (unanimous=0 majority=0 plurality=0 tie-break=0) winRate=0/1 (0.0%) selfVotes=0/1 (0.0%) peerEndorsements=0/2 (0.0%)
+Endorsement matrix (voter -> candidate; votes/opportunities):
+- claude: claude=2/2, codex=0/2, grok=0/1
+- codex: claude=1/2, codex=1/2, grok=0/1
+- grok: claude=0/1, codex=1/1, grok=0/1
+Coverage: missing=0 unavailable=0 solo=0 outside-profile=0 pending=0; superseded=1
+- issue 102 [superseded]: 1 decision(s) (plan-selection:...)
+
+Implementation selection (R5.compare-ballot)
+Totals: elections=1 (unanimous=1 majority=0 plurality=0 tie-break=0); ballots=3; selfVotes=1/3 (33.3%); meanMargin=3.00; meanWinningShare=100.0%
+Elections:
+- issue 102 (R5.compare-ballot): selected=codex; class=unanimous; voters=3; votes=claude=0, codex=3, grok=0; share=3/3 (100.0%); margin=3; rule=plurality-active-roster-v1 (first eligible leader in active-roster order)
+Per agent:
+- claude: participated=1 ballots=1 eligible=1 wins=0 (unanimous=0 majority=0 plurality=0 tie-break=0) winRate=0/1 (0.0%) selfVotes=0/1 (0.0%) peerEndorsements=0/2 (0.0%)
+- codex: participated=1 ballots=1 eligible=1 wins=1 (unanimous=1 majority=0 plurality=0 tie-break=0) winRate=1/1 (100.0%) selfVotes=1/1 (100.0%) peerEndorsements=2/2 (100.0%)
+- grok: participated=1 ballots=1 eligible=1 wins=0 (unanimous=0 majority=0 plurality=0 tie-break=0) winRate=0/1 (0.0%) selfVotes=0/1 (0.0%) peerEndorsements=0/2 (0.0%)
+Endorsement matrix (voter -> candidate; votes/opportunities):
+- claude: claude=0/1, codex=1/1, grok=0/1
+- codex: claude=0/1, codex=1/1, grok=0/1
+- grok: claude=0/1, codex=1/1, grok=0/1
+Coverage: missing=0 unavailable=0 solo=0 outside-profile=1 pending=0; superseded=0
+- issue 101 [outside-profile]: reviewed profile does not schedule R5.compare-ballot
+```
+
+## 7. Deferred from Phase 1
 
 The following may be evaluated later only when the metrics justify them:
 `preparedAt`, duration fields beyond `final-check`, delivery-chain events,

@@ -4,7 +4,21 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildAnalytics, renderAnalytics } from "../src/analytics.js";
-import { journalEventSchema, startStateSchema, type JournalEvent } from "../src/state.js";
+import { canonicalBallotPath } from "../src/ballotPublication.js";
+import {
+  buildElectionSummary,
+  evaluateIssueElections,
+  renderElectionSummary
+} from "../src/electionAnalytics.js";
+import {
+  journalEventSchema,
+  startStateSchema,
+  type AnalyticsElectionSource,
+  type BallotBatch,
+  type ImplementationSelectionDerived,
+  type JournalEvent,
+  type PlanSelectionDerived
+} from "../src/state.js";
 import { verificationMeasurement } from "../src/verificationLog.js";
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "support", "fixtures");
@@ -616,7 +630,24 @@ describe("analytics aggregation", () => {
         details: { from: "R3.plan-ballot", to: "R4.implement", round: null }
       })
     ];
-    const report = buildAnalytics({ start, journal, now: "2026-08-21T00:00:24.000Z" });
+    const report = buildAnalytics({
+      start,
+      journal,
+      now: "2026-08-21T00:00:24.000Z",
+      electionSource: {
+        profile: "consensus",
+        completed: false,
+        abandoned: false,
+        originalRoster: ["claude", "codex"],
+        activeRoster: ["claude", "codex"],
+        droppedAgents: [],
+        derived: { planSelection: null, implementationSelection: null },
+        malformedDerived: { plan: false, implementation: false },
+        ballotBatches: [],
+        acceptedResponses: [],
+        legacyAcceptedBallots: []
+      }
+    });
     expect(report.responseLatency).toEqual([
       { agent: "claude", count: 1, medianMs: 10_000, maxMs: 10_000 },
       { agent: "codex", count: 0, medianMs: null, maxMs: null }
@@ -624,8 +655,10 @@ describe("analytics aggregation", () => {
     // Failure retry does not start a new interval or add an agent turn.
     expect(report.evidencePublicationLatency).toEqual({ count: 1, medianMs: 10_000, maxMs: 10_000 });
     expect(report.phases[0]?.actions).toBe(1);
+    expect(report.elections?.plan).toMatchObject({ status: "excluded", reason: "pending" });
     expect(renderAnalytics(report)).toContain("Agent response latency");
     expect(renderAnalytics(report)).toContain("Evidence publication latency");
+    expect(renderAnalytics(report)).not.toContain("selected=");
   });
 
   it("subtracts paused time, anchors retries at the first nudge, and keeps missing check duration nullable", () => {
@@ -835,5 +868,363 @@ describe("analytics aggregation", () => {
     const incomplete = buildAnalytics({ start, journal: withoutCursorTokens, activeRoster: ["codex", "cursor"], transcriptRoots: roots });
     expect(incomplete.usage?.tokenTotal).toBeNull();
     expect(incomplete.usage?.tokenTotalReason).toContain("cursor: coverage=unavailable");
+  });
+});
+
+describe("selection vote analytics", () => {
+  const digest = (tag: string): string => tag.padEnd(64, "a").slice(0, 64).replace(/[^a-f0-9]/g, "b");
+  const sha = (tag: string): string => tag.padEnd(40, "c").slice(0, 40).replace(/[^a-f0-9]/g, "d");
+  const uuidFor = (index: number): string =>
+    `10000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+
+  const syntheticStage = (input: {
+    issue: number;
+    stage: "plan" | "implementation";
+    voters: readonly string[];
+    candidates?: readonly string[];
+    choices: Readonly<Record<string, string>>;
+    winner: string;
+    algorithm?: "plurality-active-roster-v1" | "plurality-draw-v2";
+    tiedAgents?: readonly string[];
+  }): AnalyticsElectionSource => {
+    const isPlan = input.stage === "plan";
+    const stepId: "R3.plan-ballot" | "R5.compare-ballot" = isPlan ? "R3.plan-ballot" : "R5.compare-ballot";
+    const batchKind: "plan-ballot-batch" | "comparison-ballot-batch" = isPlan ? "plan-ballot-batch" : "comparison-ballot-batch";
+    const candidates = input.candidates ?? input.voters;
+    const commitSha = sha(`${input.issue}${input.stage}`);
+    const inputSetHash = digest(`${input.issue}${input.stage}hash`);
+    const algorithm = input.algorithm ?? "plurality-draw-v2";
+    const responses = input.voters.map((agent, index) => {
+      const actionId = uuidFor(input.issue * 100 + index + 1);
+      const responseSha256 = digest(`${input.issue}${agent}${input.choices[agent]}`);
+      const path = canonicalBallotPath(batchKind, input.issue, agent, null);
+      return { stepId, agent, actionId, round: null, responseSha256, path, choice: input.choices[agent]! };
+    });
+    const batch: BallotBatch = {
+      batchId: uuidFor(input.issue * 100 + 99),
+      kind: batchKind,
+      round: null,
+      inputSetHash: digest(`${input.issue}batch`),
+      activeRoster: [...input.voters],
+      responses: responses.map((entry) => ({
+        agent: entry.agent,
+        actionId: entry.actionId,
+        responseSha256: entry.responseSha256
+      })),
+      paths: responses.map((entry) => entry.path),
+      branch: `issue-${input.issue}/coordinator-evidence`,
+      parentSha: sha("parent"),
+      commitSha,
+      status: "published",
+      attempts: 1,
+      error: null,
+      supersedes: null,
+      createdAt: start.createdAt,
+      updatedAt: start.createdAt
+    };
+    const candidateInputs = candidates.map((agent) => ({
+      kind: (isPlan ? "plan" : "implementation") as "plan" | "implementation",
+      agent,
+      submissionSha: sha(`cand${input.issue}${agent}`),
+      path: isPlan
+        ? `.plans/issue-${input.issue}/plan.md`
+        : `.signals/issue-${input.issue}/implementation-ready-${agent}.json`,
+      ...(isPlan ? {} : { productPin: sha(`pin${input.issue}${agent}`) })
+    }));
+    const ballotInputs = responses.map((entry) => ({
+      kind: (isPlan ? "plan-ballot" : "comparison-ballot") as "plan-ballot" | "comparison-ballot",
+      agent: entry.agent,
+      submissionSha: entry.responseSha256,
+      path: entry.path,
+      evidenceCommitSha: commitSha,
+      actionId: entry.actionId
+    }));
+    const baseDecision = {
+      inputSetHash,
+      algorithm,
+      ...(algorithm === "plurality-draw-v2" ? { tiedAgents: [...(input.tiedAgents ?? [])] } : {}),
+      activeRoster: [...input.voters],
+      inputs: [...candidateInputs, ...ballotInputs],
+      supersedes: null,
+      decidedAt: start.createdAt
+    };
+    const planSelection: PlanSelectionDerived | null = isPlan
+      ? {
+          ...baseDecision,
+          kind: "plan-selection",
+          decisionId: `plan-selection:${inputSetHash}`,
+          selectedAgents: [input.winner]
+        }
+      : null;
+    const implementationSelection: ImplementationSelectionDerived | null = isPlan
+      ? null
+      : {
+          ...baseDecision,
+          kind: "implementation-selection",
+          decisionId: `implementation-selection:${inputSetHash}`,
+          winner: input.winner,
+          implementationPin: sha(`pin${input.issue}${input.winner}`),
+          reviser: input.winner
+        };
+    return {
+      profile: "consensus",
+      completed: true,
+      abandoned: false,
+      originalRoster: [...input.voters],
+      activeRoster: [...input.voters],
+      droppedAgents: [],
+      derived: { planSelection, implementationSelection },
+      malformedDerived: { plan: false, implementation: false },
+      ballotBatches: [batch],
+      acceptedResponses: responses,
+      legacyAcceptedBallots: []
+    };
+  };
+
+  it("classifies 3-0 unanimous, 2-1 majority, 2-1-1 plurality, and 2-2-1 tie-break with exact margins and shares", () => {
+    const cases = [
+      {
+        issue: 1,
+        voters: ["alpha", "beta", "gamma"],
+        choices: { alpha: "beta", beta: "beta", gamma: "beta" } as Record<string, string>,
+        winner: "beta",
+        expectedClass: "unanimous" as const,
+        expectedMargin: 3,
+        expectedShare: { numerator: 3, denominator: 3 },
+        expectedTied: [] as string[],
+        expectedVotes: [
+          { agent: "alpha", votes: 0 },
+          { agent: "beta", votes: 3 },
+          { agent: "gamma", votes: 0 }
+        ],
+        algorithm: "plurality-draw-v2" as const
+      },
+      {
+        issue: 2,
+        voters: ["alpha", "beta", "gamma"],
+        choices: { alpha: "alpha", beta: "beta", gamma: "beta" } as Record<string, string>,
+        winner: "beta",
+        expectedClass: "majority" as const,
+        expectedMargin: 1,
+        expectedShare: { numerator: 2, denominator: 3 },
+        expectedTied: [] as string[],
+        expectedVotes: [
+          { agent: "alpha", votes: 1 },
+          { agent: "beta", votes: 2 },
+          { agent: "gamma", votes: 0 }
+        ],
+        algorithm: "plurality-draw-v2" as const
+      },
+      {
+        issue: 3,
+        voters: ["alpha", "beta", "delta", "gamma"],
+        choices: { alpha: "gamma", beta: "gamma", delta: "alpha", gamma: "beta" } as Record<string, string>,
+        winner: "gamma",
+        expectedClass: "plurality" as const,
+        expectedMargin: 1,
+        expectedShare: { numerator: 2, denominator: 4 },
+        expectedTied: [] as string[],
+        expectedVotes: [
+          { agent: "alpha", votes: 1 },
+          { agent: "beta", votes: 1 },
+          { agent: "delta", votes: 0 },
+          { agent: "gamma", votes: 2 }
+        ],
+        algorithm: "plurality-draw-v2" as const
+      },
+      {
+        issue: 4,
+        voters: ["gamma", "alpha", "beta", "delta", "epsilon"],
+        choices: { gamma: "gamma", alpha: "alpha", beta: "gamma", delta: "alpha", epsilon: "beta" } as Record<string, string>,
+        winner: "gamma",
+        expectedClass: "tie-break" as const,
+        expectedMargin: 0,
+        expectedShare: { numerator: 2, denominator: 5 },
+        expectedTied: ["alpha", "gamma"],
+        expectedVotes: [
+          { agent: "alpha", votes: 2 },
+          { agent: "beta", votes: 1 },
+          { agent: "delta", votes: 0 },
+          { agent: "epsilon", votes: 0 },
+          { agent: "gamma", votes: 2 }
+        ],
+        algorithm: "plurality-active-roster-v1" as const
+      }
+    ];
+
+    for (const item of cases) {
+      const electionSource = syntheticStage({
+        issue: item.issue,
+        stage: "implementation",
+        voters: item.voters,
+        choices: item.choices,
+        winner: item.winner,
+        algorithm: item.algorithm,
+        tiedAgents: item.expectedTied
+      });
+      const result = evaluateIssueElections({
+        issue: item.issue,
+        source: { formatVersion: 4, legacy: false },
+        electionSource,
+        journal: []
+      });
+      expect(result.implementation).toMatchObject({
+        status: "admitted",
+        election: {
+          selectedAgent: item.winner,
+          classification: item.expectedClass,
+          margin: item.expectedMargin,
+          winningVoteShare: item.expectedShare,
+          tiedCandidates: item.expectedTied,
+          candidateVotes: item.expectedVotes,
+          algorithm: item.algorithm
+        }
+      });
+    }
+  });
+
+  it("pools self-votes, peer endorsements, win rates, means, and matrix opportunities across rosters and stages", () => {
+    const tie = evaluateIssueElections({
+      issue: 10,
+      source: { formatVersion: 4, legacy: false },
+      electionSource: syntheticStage({
+        issue: 10,
+        stage: "implementation",
+        voters: ["alpha", "beta"],
+        choices: { alpha: "alpha", beta: "beta" },
+        winner: "alpha",
+        tiedAgents: ["alpha", "beta"]
+      }),
+      journal: []
+    });
+    const tieOnly = buildElectionSummary({ requestedIssues: [10], included: [tie], excludedRuns: [] });
+    expect(tieOnly.implementation.agents).toEqual([
+      expect.objectContaining({
+        agent: "alpha",
+        wins: { total: 1, unanimous: 0, majority: 0, plurality: 0, tieBreak: 1 },
+        selfVotes: { numerator: 1, denominator: 1 },
+        peerEndorsements: { numerator: 0, denominator: 1 }
+      }),
+      expect.objectContaining({
+        agent: "beta",
+        wins: { total: 0, unanimous: 0, majority: 0, plurality: 0, tieBreak: 0 },
+        selfVotes: { numerator: 1, denominator: 1 },
+        peerEndorsements: { numerator: 0, denominator: 1 }
+      })
+    ]);
+
+    const majority = evaluateIssueElections({
+      issue: 11,
+      source: { formatVersion: 4, legacy: false },
+      electionSource: syntheticStage({
+        issue: 11,
+        stage: "implementation",
+        voters: ["alpha", "beta", "gamma"],
+        choices: { alpha: "alpha", beta: "alpha", gamma: "beta" },
+        winner: "alpha"
+      }),
+      journal: []
+    });
+    const majorityOnly = buildElectionSummary({ requestedIssues: [11], included: [majority], excludedRuns: [] });
+    expect(majorityOnly.implementation.agents).toEqual([
+      expect.objectContaining({
+        agent: "alpha",
+        selfVotes: { numerator: 1, denominator: 1 },
+        peerEndorsements: { numerator: 1, denominator: 2 }
+      }),
+      expect.objectContaining({
+        agent: "beta",
+        selfVotes: { numerator: 0, denominator: 1 },
+        peerEndorsements: { numerator: 1, denominator: 2 }
+      }),
+      expect.objectContaining({
+        agent: "gamma",
+        selfVotes: { numerator: 0, denominator: 1 },
+        peerEndorsements: { numerator: 0, denominator: 2 }
+      })
+    ]);
+
+    const pooled = buildElectionSummary({ requestedIssues: [10, 11], included: [tie, majority], excludedRuns: [] });
+    expect(pooled.implementation.countedElections).toBe(2);
+    expect(pooled.implementation.totalBallots).toBe(5);
+    expect(pooled.implementation.totalSelfVotes).toEqual({ numerator: 3, denominator: 5 });
+    expect(pooled.implementation.meanMargin).toBeCloseTo(0.5, 10);
+    expect(pooled.implementation.meanWinningVoteShare).toBeCloseTo(7 / 12, 10);
+    expect(pooled.implementation.agents).toEqual([
+      expect.objectContaining({
+        agent: "alpha",
+        eligibleElections: 2,
+        winRate: { numerator: 2, denominator: 2 },
+        selfVotes: { numerator: 2, denominator: 2 },
+        peerEndorsements: { numerator: 1, denominator: 3 }
+      }),
+      expect.objectContaining({
+        agent: "beta",
+        eligibleElections: 2,
+        winRate: { numerator: 0, denominator: 2 },
+        selfVotes: { numerator: 1, denominator: 2 },
+        peerEndorsements: { numerator: 1, denominator: 3 }
+      }),
+      expect.objectContaining({
+        agent: "gamma",
+        eligibleElections: 1,
+        winRate: { numerator: 0, denominator: 1 },
+        selfVotes: { numerator: 0, denominator: 1 },
+        peerEndorsements: { numerator: 0, denominator: 2 }
+      })
+    ]);
+    // Plan stage had no decisions, keeping plan & implementation strictly separate with empty denominators.
+    expect(pooled.plan.countedElections).toBe(0);
+    expect(pooled.plan.meanMargin).toBeNull();
+    expect(pooled.plan.meanWinningVoteShare).toBeNull();
+
+    // Disjoint rosters + voter outside candidate set: verify matrix direction, 0/N vs n/a, and voter-only participation.
+    const disjointPlanA = evaluateIssueElections({
+      issue: 20,
+      source: { formatVersion: 4, legacy: false },
+      electionSource: syntheticStage({
+        issue: 20,
+        stage: "plan",
+        voters: ["alpha", "beta"],
+        choices: { alpha: "alpha", beta: "alpha" },
+        winner: "alpha"
+      }),
+      journal: []
+    });
+    const disjointPlanB = evaluateIssueElections({
+      issue: 21,
+      source: { formatVersion: 4, legacy: false },
+      electionSource: syntheticStage({
+        issue: 21,
+        stage: "plan",
+        voters: ["beta", "gamma", "observer"],
+        candidates: ["beta", "gamma"],
+        choices: { beta: "gamma", gamma: "gamma", observer: "beta" },
+        winner: "gamma"
+      }),
+      journal: []
+    });
+    const mixed = buildElectionSummary({
+      requestedIssues: [20, 21],
+      included: [disjointPlanA, disjointPlanB],
+      excludedRuns: []
+    });
+    expect(mixed.plan.matrix.cells.alpha?.gamma).toEqual({ votes: 0, opportunities: 0 });
+    expect(mixed.plan.matrix.cells.alpha?.beta).toEqual({ votes: 0, opportunities: 1 });
+    expect(mixed.plan.matrix.cells.beta?.alpha).toEqual({ votes: 1, opportunities: 1 });
+    expect(mixed.plan.matrix.cells.observer?.beta).toEqual({ votes: 1, opportunities: 1 });
+    expect(mixed.plan.agents.find((entry) => entry.agent === "observer")).toMatchObject({
+      participated: 1,
+      ballotsCast: 1,
+      eligibleElections: 0,
+      winRate: { numerator: 0, denominator: 0 },
+      selfVotes: { numerator: 0, denominator: 1 },
+      peerEndorsements: { numerator: 0, denominator: 0 }
+    });
+    const rendered = renderElectionSummary(mixed);
+    expect(rendered).toContain("alpha: alpha=1/1, beta=0/1, gamma=n/a");
+    expect(rendered).toContain("observer: alpha=n/a, beta=1/1, gamma=0/1");
+    expect(rendered).toContain("winRate=0/0 (n/a)");
+    expect(rendered).toContain("meanMargin=n/a; meanWinningShare=n/a");
   });
 });

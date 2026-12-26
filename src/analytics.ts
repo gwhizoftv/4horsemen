@@ -1,4 +1,14 @@
-import { ownerPhaseTransition, type JournalEvent, type StartState } from "./state.js";
+import {
+  ownerPhaseTransition,
+  type AnalyticsElectionSource,
+  type JournalEvent,
+  type StartState
+} from "./state.js";
+import {
+  evaluateIssueElections,
+  renderIssueElections,
+  type IssueElectionAnalytics
+} from "./electionAnalytics.js";
 import { readCursorHookUsage } from "./cursorHookUsage.js";
 import { verificationMeasurementSchema } from "./verificationLog.js";
 import {
@@ -80,6 +90,7 @@ export type AnalyticsReport = {
     skippedJournalRecords: number;
   };
   phaseCount: number;
+  elections: IssueElectionAnalytics | null;
   run: {
     startedAt: string;
     endedAt: string;
@@ -578,6 +589,7 @@ export type BuildAnalyticsInput = {
   now?: string;
   transcriptRoots?: Partial<Record<TranscriptVendor, string | null>>;
   source?: AnalyticsReport["source"];
+  electionSource?: AnalyticsElectionSource;
 };
 
 export const buildAnalytics = (input: BuildAnalyticsInput): AnalyticsReport => {
@@ -847,15 +859,26 @@ export const buildAnalytics = (input: BuildAnalyticsInput): AnalyticsReport => {
 
   const durationMs = runValid ? endMs - startMs : null;
   const pausedMs = derivePausedMs(input.journal, startedAt, endedAt);
+  const source = input.source ?? {
+    formatVersion: input.journal[0]?.formatVersion ?? 4,
+    legacy: false,
+    skippedJournalRecords: 0
+  };
+  const elections =
+    input.electionSource === undefined
+      ? null
+      : evaluateIssueElections({
+          issue: input.start.issue,
+          source,
+          electionSource: input.electionSource,
+          journal: input.journal
+        });
 
   return {
     issue: input.start.issue,
-    source: input.source ?? {
-      formatVersion: input.journal[0]?.formatVersion ?? 4,
-      legacy: false,
-      skippedJournalRecords: 0
-    },
+    source,
     phaseCount: phases.length,
+    elections,
     run: {
       startedAt,
       endedAt,
@@ -928,6 +951,7 @@ export const renderAnalytics = (report: AnalyticsReport): string => {
     "",
     "Phase count",
     `${report.phaseCount}`,
+    ...(report.elections === null ? [] : ["", ...renderIssueElections(report.elections)]),
     "",
     "Agent wait (nudged -> intent-seen)",
     ...report.waits.map(

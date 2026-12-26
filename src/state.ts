@@ -1297,6 +1297,63 @@ export const readJournal = (paths: IssueRuntimePaths): JournalEvent[] => {
   });
 };
 
+export type AnalyticsReadErrorKind =
+  | "missing-start"
+  | "missing-cursors"
+  | "missing-journal"
+  | "unfinished-legacy"
+  | "unreadable-start"
+  | "unreadable-cursors"
+  | "unreadable-journal"
+  | "format-mismatch";
+
+/** Fixed, safe analytics read error that never echoes parser snippets or private ballot bytes. */
+export class AnalyticsReadError extends Error {
+  override readonly name = "AnalyticsReadError";
+  readonly kind: AnalyticsReadErrorKind;
+  readonly issue: number;
+
+  constructor(kind: AnalyticsReadErrorKind, issue: number, message: string) {
+    super(message);
+    this.kind = kind;
+    this.issue = issue;
+  }
+}
+
+export type AnalyticsAcceptedSelectionResponse = Pick<
+  AcceptedResponse,
+  "stepId" | "agent" | "actionId" | "round" | "responseSha256" | "path" | "choice"
+>;
+
+export type AnalyticsAcceptedGitBallot = {
+  stepId: "R3.plan-ballot" | "R5.compare-ballot";
+  agent: string;
+  round: number | null;
+  submissionSha: string;
+  path: string;
+  choice?: string;
+};
+
+export type AnalyticsElectionSource = {
+  profile: WorkflowProfile | null;
+  completed: boolean;
+  abandoned: boolean;
+  originalRoster: readonly string[];
+  activeRoster: readonly string[];
+  droppedAgents: readonly string[];
+  derived: {
+    planSelection: PlanSelectionDerived | null;
+    implementationSelection: ImplementationSelectionDerived | null;
+  };
+  malformedDerived: {
+    plan: boolean;
+    implementation: boolean;
+  };
+  ballotBatches: readonly BallotBatch[];
+  acceptedResponses: readonly AnalyticsAcceptedSelectionResponse[];
+  legacyAcceptedBallots: readonly AnalyticsAcceptedGitBallot[];
+};
+
 export type AnalyticsRuntimeState = {
   start: Pick<StartState, "issue" | "originalRoster" | "createdAt">;
   activeRoster: string[];
@@ -1306,7 +1363,66 @@ export type AnalyticsRuntimeState = {
     legacy: boolean;
     skippedJournalRecords: number;
   };
+  electionSource: AnalyticsElectionSource;
 };
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+const parseOptionalProfile = (value: unknown): WorkflowProfile | null => {
+  const parsed = workflowProfileSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+};
+
+const parseLegacyDroppedAgents = (value: unknown): string[] => {
+  if (!Array.isArray(value)) return [];
+  const agents: string[] = [];
+  for (const item of value) {
+    const parsed = agentIdSchema.safeParse(item);
+    if (parsed.success) agents.push(parsed.data);
+  }
+  return agents;
+};
+
+const projectLegacyAcceptedBallots = (value: unknown): AnalyticsAcceptedGitBallot[] => {
+  if (!Array.isArray(value)) return [];
+  const shape = acceptedSubmissionSchema.shape;
+  const results: AnalyticsAcceptedGitBallot[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+    const step = item.stepId;
+    if (step !== "R3.plan-ballot" && step !== "R5.compare-ballot") continue;
+    const agent = shape.agent.safeParse(item.agent);
+    const round = shape.round.safeParse(item.round === undefined ? null : item.round);
+    const submissionSha = shape.submissionSha.safeParse(item.submissionSha);
+    const path = shape.path.safeParse(item.path);
+    if (!agent.success || !round.success || !submissionSha.success || !path.success) continue;
+    const choice = item.choice === undefined ? undefined : shape.choice.safeParse(item.choice);
+    if (choice !== undefined && !choice.success) continue;
+    results.push({
+      stepId: step,
+      agent: agent.data,
+      round: round.data,
+      submissionSha: submissionSha.data,
+      path: path.data,
+      ...(choice?.data === undefined ? {} : { choice: choice.data })
+    });
+  }
+  return results;
+};
+
+const projectSelectionResponses = (responses: readonly AcceptedResponse[]): AnalyticsAcceptedSelectionResponse[] =>
+  responses
+    .filter((response) => response.stepId === "R3.plan-ballot" || response.stepId === "R5.compare-ballot")
+    .map((response) => ({
+      stepId: response.stepId,
+      agent: response.agent,
+      actionId: response.actionId,
+      round: response.round,
+      responseSha256: response.responseSha256,
+      path: response.path,
+      ...(response.choice === undefined ? {} : { choice: response.choice })
+    }));
 
 export const readJournalForAnalytics = (
   paths: IssueRuntimePaths
@@ -1351,39 +1467,182 @@ export const readJournalForAnalytics = (
   return { events, formatVersion, skipped };
 };
 
-/** Read legacy state for analytics without weakening any operational parser. */
+/** Read legacy or current state for analytics without weakening any operational parser or echoing private bytes. */
 export const readAnalyticsRuntime = (paths: IssueRuntimePaths): AnalyticsRuntimeState => {
-  const header = readStartStateHeader(paths);
+  assertNoSymlink(paths.coordRoot, paths.issueRoot);
+  if (!existsSync(paths.start)) {
+    throw new AnalyticsReadError("missing-start", paths.issue, `No runtime state exists for issue ${paths.issue}.`);
+  }
+  assertNoSymlink(paths.coordRoot, paths.start);
+  let rawStart: unknown;
+  try {
+    rawStart = readJsonFile(paths.start);
+  } catch {
+    throw new AnalyticsReadError("unreadable-start", paths.issue, `Issue ${paths.issue} start state could not be read.`);
+  }
+  const headerResult = startStateHeaderSchema.safeParse(rawStart);
+  if (!headerResult.success) {
+    throw new AnalyticsReadError("unreadable-start", paths.issue, `Issue ${paths.issue} start state is invalid.`);
+  }
+  const header = headerResult.data;
+
+  if (!existsSync(paths.cursors)) {
+    throw new AnalyticsReadError("missing-cursors", paths.issue, `Issue ${paths.issue} cursor state is missing.`);
+  }
+  assertNoSymlink(paths.coordRoot, paths.cursors);
+  let rawCursors: unknown;
+  try {
+    rawCursors = readJsonFile(paths.cursors);
+  } catch {
+    throw new AnalyticsReadError("unreadable-cursors", paths.issue, `Issue ${paths.issue} cursor state could not be read.`);
+  }
+
   if (!isLegacyRuntimeFormat(header.formatVersion)) {
-    const start = readStartState(paths);
-    const cursors = readCursorsState(paths);
+    const startResult = startStateSchema.safeParse(rawStart);
+    if (!startResult.success) {
+      throw new AnalyticsReadError("unreadable-start", paths.issue, `Issue ${paths.issue} start state is invalid.`);
+    }
+    const cursorsResult = cursorsStateSchema.safeParse(rawCursors);
+    if (!cursorsResult.success) {
+      throw new AnalyticsReadError("unreadable-cursors", paths.issue, `Issue ${paths.issue} cursor state is invalid.`);
+    }
+    if (!existsSync(paths.journal)) {
+      throw new AnalyticsReadError("missing-journal", paths.issue, `No journal exists for issue ${paths.issue}.`);
+    }
+    assertNoSymlink(paths.coordRoot, paths.journal);
+    let journal: JournalEvent[];
+    try {
+      journal = readJournal(paths);
+    } catch {
+      throw new AnalyticsReadError("unreadable-journal", paths.issue, `Issue ${paths.issue} journal could not be read.`);
+    }
+    const start = startResult.data;
+    const cursors = cursorsResult.data;
     return {
       start,
       activeRoster: cursors.activeRoster,
-      journal: readJournal(paths),
-      source: { formatVersion: RUNTIME_FORMAT_VERSION, legacy: false, skippedJournalRecords: 0 }
+      journal,
+      source: { formatVersion: RUNTIME_FORMAT_VERSION, legacy: false, skippedJournalRecords: 0 },
+      electionSource: {
+        profile: start.profile,
+        completed: cursors.completed,
+        abandoned: cursors.abandoned,
+        originalRoster: start.originalRoster,
+        activeRoster: cursors.activeRoster,
+        droppedAgents: cursors.droppedAgents,
+        derived: {
+          planSelection: cursors.derived.planSelection,
+          implementationSelection: cursors.derived.implementationSelection
+        },
+        malformedDerived: { plan: false, implementation: false },
+        ballotBatches: cursors.ballotBatches,
+        acceptedResponses: projectSelectionResponses(cursors.acceptedResponses),
+        legacyAcceptedBallots: []
+      }
     };
   }
 
-  const cursors = parseUncheckedFile(paths.cursors, analyticsCursorsHeaderSchema);
-  if (cursors.formatVersion !== header.formatVersion) {
-    throw new Error("Legacy start.json and cursors.json use different runtime formats.");
+  const cursorsHeaderResult = analyticsCursorsHeaderSchema.safeParse(rawCursors);
+  if (!cursorsHeaderResult.success) {
+    throw new AnalyticsReadError("unreadable-cursors", paths.issue, `Issue ${paths.issue} cursor state is invalid.`);
   }
-  if (!cursors.completed) {
-    throw new Error(`Legacy runtime for issue ${header.issue} is not completed; analytics will not make it resumable.`);
+  const cursorsHeader = cursorsHeaderResult.data;
+  if (cursorsHeader.formatVersion !== header.formatVersion) {
+    throw new AnalyticsReadError(
+      "format-mismatch",
+      paths.issue,
+      "Legacy start.json and cursors.json use different runtime formats."
+    );
   }
-  const journal = readJournalForAnalytics(paths);
+  if (!cursorsHeader.completed) {
+    throw new AnalyticsReadError(
+      "unfinished-legacy",
+      header.issue,
+      `Legacy runtime for issue ${header.issue} is not completed; analytics will not make it resumable.`
+    );
+  }
+  if (!existsSync(paths.journal)) {
+    throw new AnalyticsReadError("missing-journal", paths.issue, `No journal exists for issue ${paths.issue}.`);
+  }
+  assertNoSymlink(paths.coordRoot, paths.journal);
+  let journal: { events: JournalEvent[]; formatVersion: number; skipped: number };
+  try {
+    journal = readJournalForAnalytics(paths);
+  } catch (error) {
+    if (error instanceof Error && error.message === `No journal exists for issue ${paths.issue}.`) {
+      throw new AnalyticsReadError("missing-journal", paths.issue, error.message);
+    }
+    throw new AnalyticsReadError("unreadable-journal", paths.issue, `Issue ${paths.issue} journal could not be read.`);
+  }
   if (journal.formatVersion !== header.formatVersion) {
-    throw new Error("Legacy start.json and journal.jsonl use different runtime formats.");
+    throw new AnalyticsReadError(
+      "format-mismatch",
+      paths.issue,
+      "Legacy start.json and journal.jsonl use different runtime formats."
+    );
   }
+
+  const rawStartObj = isRecord(rawStart) ? rawStart : {};
+  const rawCursorsObj = isRecord(rawCursors) ? rawCursors : {};
+  const startedEvent = journal.events.find((event) => event.type === "started");
+  const profile =
+    parseOptionalProfile(rawStartObj.profile) ??
+    parseOptionalProfile(startedEvent?.details.profile);
+  const abandoned = typeof rawCursorsObj.abandoned === "boolean" ? rawCursorsObj.abandoned : false;
+  const droppedAgents = parseLegacyDroppedAgents(rawCursorsObj.droppedAgents);
+
+  let planSelection: PlanSelectionDerived | null = null;
+  let implementationSelection: ImplementationSelectionDerived | null = null;
+  let malformedPlan = false;
+  let malformedImplementation = false;
+  let legacyAcceptedBallots: AnalyticsAcceptedGitBallot[] = [];
+
+  if (header.formatVersion === 3) {
+    const rawDerived = isRecord(rawCursorsObj.derived) ? rawCursorsObj.derived : null;
+    if (rawDerived !== null && rawDerived.planSelection !== undefined && rawDerived.planSelection !== null) {
+      const parsed = planSelectionDerivedSchema.safeParse(rawDerived.planSelection);
+      if (parsed.success) planSelection = parsed.data;
+      else malformedPlan = true;
+    }
+    if (
+      rawDerived !== null &&
+      rawDerived.implementationSelection !== undefined &&
+      rawDerived.implementationSelection !== null
+    ) {
+      const parsed = implementationSelectionDerivedSchema.safeParse(rawDerived.implementationSelection);
+      if (parsed.success) implementationSelection = parsed.data;
+      else malformedImplementation = true;
+    }
+    legacyAcceptedBallots = projectLegacyAcceptedBallots(rawCursorsObj.accepted);
+  }
+
   return {
     start: header,
-    activeRoster: cursors.activeRoster,
+    activeRoster: cursorsHeader.activeRoster,
     journal: journal.events,
     source: {
       formatVersion: header.formatVersion,
       legacy: true,
       skippedJournalRecords: journal.skipped
+    },
+    electionSource: {
+      profile,
+      completed: cursorsHeader.completed,
+      abandoned,
+      originalRoster: header.originalRoster,
+      activeRoster: cursorsHeader.activeRoster,
+      droppedAgents,
+      derived: {
+        planSelection,
+        implementationSelection
+      },
+      malformedDerived: {
+        plan: malformedPlan,
+        implementation: malformedImplementation
+      },
+      ballotBatches: [],
+      acceptedResponses: [],
+      legacyAcceptedBallots
     }
   };
 };

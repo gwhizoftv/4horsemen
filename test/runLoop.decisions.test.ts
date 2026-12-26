@@ -18,11 +18,14 @@ import {
   deterministicWinner,
   resolveApprovedPaths
 } from "../src/runLoop.js";
+import { buildAnalytics, renderAnalytics } from "../src/analytics.js";
+import { evaluateIssueElections } from "../src/electionAnalytics.js";
 import {
   cursorsStateSchema,
   appendJournal,
   initialCursors,
   mutateCursorsState,
+  readAnalyticsRuntime,
   readCursorsState,
   readJournal,
   readStartState,
@@ -149,7 +152,8 @@ describe("effectful run loop", () => {
         })),
         acceptedResponses: base.activeRoster.map((agent, i) => acceptedResponseFixture({
           stepId, agent, choice: choices[i], actionId: actionIdFor(agent, i + 1),
-          responseSha256: responseDigestFixture(`${agent}-${choices[i]}`)
+          responseSha256: responseDigestFixture(`${agent}-${choices[i]}`),
+          path: canonicalBallotPath(plan ? "plan-ballot-batch" : "comparison-ballot-batch", issue, agent, null)
         }))
       });
       const batch = publication(state);
@@ -309,11 +313,40 @@ describe("effectful run loop", () => {
         expect(details).toMatchObject({ algorithm: "plurality-draw-v2", selectedAgents: ["codex"], tiedAgents: pair });
       }
       const event = appendJournal(paths, { type: "decision-derived", details }, now);
+      const beforeRuntime = readAnalyticsRuntime(paths);
+      const beforeElections = evaluateIssueElections({
+        issue: 1,
+        source: beforeRuntime.source,
+        electionSource: beforeRuntime.electionSource,
+        journal: beforeRuntime.journal
+      });
+      expect(beforeElections.plan).toMatchObject({
+        status: "excluded",
+        reason: "pending",
+        supersededDecisionIds: []
+      });
       const after = await selectionTick(paths, "2026-08-11T18:00:00.000Z");
       expect(after.issueCursor).toMatchObject({ stepId: "R3.plan-revise", round: 1 });
       expect(after.derived.planSelection).toEqual(record);
       expect(after.selectionPolicy).toEqual(state.selectionPolicy);
       expect(readJournal(paths).filter((entry) => entry.type === "decision-derived")).toEqual([event]);
+      const afterRuntime = readAnalyticsRuntime(paths);
+      const afterElections = evaluateIssueElections({
+        issue: 1,
+        source: afterRuntime.source,
+        electionSource: afterRuntime.electionSource,
+        journal: afterRuntime.journal
+      });
+      expect(afterElections.plan).toMatchObject({
+        status: "admitted",
+        supersededDecisionIds: [],
+        election: {
+          selectedAgent: legacy ? "claude" : "codex",
+          algorithm: legacy ? "plurality-active-roster-v1" : "plurality-draw-v2",
+          classification: "tie-break",
+          tiedCandidates: ["claude", "codex"]
+        }
+      });
       if (legacy) {
         const vote = election({ ...after, activeRoster: [...pair].reverse() }, "R5.compare-ballot");
         expect(computeImplementationSelectionDerived(vote, now))
@@ -333,10 +366,47 @@ describe("effectful run loop", () => {
       expect(reduced.issueCursor.stepId).toBe("R3.plan-ballot");
       expect(reduced.derived.planSelection).toBeNull();
       expect(computePlanSelectionDerived(reduced, now)).toBeNull();
+      const discardedBatch = publication(reduced);
+      discardedBatch.batchId = actionIdFor("discarded");
+      discardedBatch.commitSha = gitShaFixture("discarded");
+      discardedBatch.status = "invalidated";
+      const clearedState = cursorsStateSchema.parse({
+        ...reduced,
+        ballotBatches: [...reduced.ballotBatches, discardedBatch],
+        acceptedResponses: [
+          ...reduced.acceptedResponses,
+          acceptedResponseFixture({
+            stepId: "R3.plan-ballot",
+            agent: reduced.activeRoster[0]!,
+            choice: reduced.activeRoster[1]!,
+            actionId: actionIdFor("discarded-resp"),
+            responseSha256: responseDigestFixture("discarded-resp"),
+            path: canonicalBallotPath("plan-ballot-batch", 1, reduced.activeRoster[0]!, null)
+          })
+        ]
+      });
+      writeCursorsState(paths, clearedState);
+      const clearedRuntime = readAnalyticsRuntime(paths);
+      const clearedReport = buildAnalytics({
+        start: clearedRuntime.start,
+        journal: clearedRuntime.journal,
+        activeRoster: clearedRuntime.activeRoster,
+        source: clearedRuntime.source,
+        electionSource: clearedRuntime.electionSource
+      });
+      expect(clearedReport.elections?.plan).toMatchObject({
+        status: "excluded",
+        reason: "pending",
+        supersededDecisionIds: [first.derived.planSelection!.decisionId]
+      });
+      const clearedRendered = renderAnalytics(clearedReport);
+      expect(clearedRendered).toContain("Elections:\n- none");
+      expect(clearedRendered).not.toContain("selected=");
+
       const batch = publication(reduced);
       batch.batchId = actionIdFor("new");
       batch.commitSha = gitShaFixture("reduced");
-      reduced.ballotBatches.push(batch);
+      reduced.ballotBatches.push(discardedBatch, batch);
       reduced.evidence.tip = batch.commitSha;
       writeCursorsState(paths, reduced);
       const after = await selectionTick(paths);
@@ -347,6 +417,202 @@ describe("effectful run loop", () => {
       });
       expect(after.ballotBatches[0]).toEqual(state.ballotBatches[0]);
       expect(decisions()).toEqual([prior, expect.objectContaining({ details: derivedDecisionJournalDetails(after.derived.planSelection!) })]);
+      // Duplicate journal line for the prior decision must still count as one supersession.
+      const reloaded = readAnalyticsRuntime(paths);
+      const finalElections = evaluateIssueElections({
+        issue: 1,
+        source: reloaded.source,
+        electionSource: reloaded.electionSource,
+        journal: [...reloaded.journal, { ...prior!, sequence: reloaded.journal.length }]
+      });
+      expect(finalElections.plan).toMatchObject({
+        status: "admitted",
+        supersededDecisionIds: [first.derived.planSelection!.decisionId],
+        election: {
+          selectedAgent: winner,
+          voterCount: 2,
+          electorate: reduced.activeRoster,
+          classification: "tie-break"
+        }
+      });
+    });
+
+    it("retains a completed multi-agent election after a late drop and rejects invalid publication bindings", async () => {
+      const { paths } = fixture({ origin, roster: ["cursor", ...pair] });
+      const state = election(readCursorsState(paths), "R5.compare-ballot");
+      writeCursorsState(paths, state);
+      const decided = await selectionTick(paths);
+      expect(decided.derived.implementationSelection).not.toBeNull();
+      const retained = cursorsStateSchema.parse({
+        ...decided,
+        activeRoster: pair,
+        droppedAgents: ["cursor"]
+      });
+      writeCursorsState(paths, retained);
+      appendJournal(paths, { type: "agent-dropped", agent: "cursor", details: {} }, now);
+      const runtime = readAnalyticsRuntime(paths);
+      const retainedResult = evaluateIssueElections({
+        issue: 1,
+        source: runtime.source,
+        electionSource: runtime.electionSource,
+        journal: runtime.journal
+      });
+      expect(retainedResult.implementation).toMatchObject({
+        status: "admitted",
+        supersededDecisionIds: [],
+        election: {
+          voterCount: 3,
+          electorate: ["cursor", "claude", "codex"],
+          classification: "tie-break"
+        }
+      });
+
+      const base = readCursorsState(fixture({ origin, roster: ["codex", "claude"] }).paths);
+      for (const legacyPolicy of [false, true]) {
+        const implState = election(base, "R5.compare-ballot");
+        if (legacyPolicy) delete implState.selectionPolicy;
+        const derived = computeImplementationSelectionDerived(implState, now)!;
+        const goodSource = {
+          profile: "consensus" as const,
+          completed: true,
+          abandoned: false,
+          originalRoster: implState.activeRoster,
+          activeRoster: implState.activeRoster,
+          droppedAgents: [],
+          derived: { planSelection: null, implementationSelection: derived },
+          malformedDerived: { plan: false, implementation: false },
+          ballotBatches: implState.ballotBatches,
+          acceptedResponses: implState.acceptedResponses,
+          legacyAcceptedBallots: []
+        };
+        expect(
+          evaluateIssueElections({
+            issue: 1,
+            source: { formatVersion: 4, legacy: false },
+            electionSource: goodSource,
+            journal: []
+          }).implementation
+        ).toMatchObject({
+          status: "admitted",
+          election: {
+            selectedAgent: legacyPolicy ? "codex" : "claude",
+            algorithm: legacyPolicy ? "plurality-active-roster-v1" : "plurality-draw-v2",
+            tiedCandidates: ["claude", "codex"]
+          }
+        });
+
+        const batch = implState.ballotBatches[0]!;
+        const badCases: Array<[string, typeof goodSource]> = [
+          ["pending batch", { ...goodSource, ballotBatches: [{ ...batch, status: "pending" }] }],
+          ["failed batch", { ...goodSource, ballotBatches: [{ ...batch, status: "failed" }] }],
+          ["invalidated batch", { ...goodSource, ballotBatches: [{ ...batch, status: "invalidated" }] }],
+          ["non-null batch round", { ...goodSource, ballotBatches: [{ ...batch, round: 1 }] }],
+          ["reordered batch roster", { ...goodSource, ballotBatches: [{ ...batch, activeRoster: [...implState.activeRoster].reverse() }] }],
+          ["wrong batch membership", { ...goodSource, ballotBatches: [{ ...batch, activeRoster: ["claude", "cursor"] }] }],
+          ["mismatched batch commit", { ...goodSource, ballotBatches: [{ ...batch, commitSha: gitShaFixture("wrong") }] }],
+          [
+            "wrong response stepId",
+            {
+              ...goodSource,
+              acceptedResponses: [
+                { ...implState.acceptedResponses[0]!, stepId: "R3.plan-ballot" },
+                implState.acceptedResponses[1]!
+              ]
+            }
+          ],
+          [
+            "wrong response actionId",
+            {
+              ...goodSource,
+              acceptedResponses: [
+                { ...implState.acceptedResponses[0]!, actionId: actionIdFor("wrong") },
+                implState.acceptedResponses[1]!
+              ]
+            }
+          ],
+          [
+            "wrong response digest",
+            {
+              ...goodSource,
+              acceptedResponses: [
+                { ...implState.acceptedResponses[0]!, responseSha256: responseDigestFixture("wrong") },
+                implState.acceptedResponses[1]!
+              ]
+            }
+          ],
+          [
+            "non-canonical response path",
+            {
+              ...goodSource,
+              acceptedResponses: [
+                { ...implState.acceptedResponses[0]!, path: ".code-reviews/issue-1/other.json" },
+                implState.acceptedResponses[1]!
+              ]
+            }
+          ],
+          [
+            "ineligible choice",
+            {
+              ...goodSource,
+              acceptedResponses: [
+                { ...implState.acceptedResponses[0]!, choice: "foreign" },
+                implState.acceptedResponses[1]!
+              ]
+            }
+          ],
+          [
+            "mismatched reviser",
+            {
+              ...goodSource,
+              derived: {
+                planSelection: null,
+                implementationSelection: {
+                  ...derived,
+                  reviser: derived.winner === "claude" ? "codex" : "claude"
+                }
+              }
+            }
+          ],
+          [
+            "mismatched product pin",
+            {
+              ...goodSource,
+              derived: {
+                planSelection: null,
+                implementationSelection: {
+                  ...derived,
+                  implementationPin: gitShaFixture("wrong-pin")
+                }
+              }
+            }
+          ]
+        ];
+        if (!legacyPolicy) {
+          badCases.push([
+            "wrong tied leaders",
+            {
+              ...goodSource,
+              derived: {
+                planSelection: null,
+                implementationSelection: { ...derived, tiedAgents: [] }
+              }
+            }
+          ]);
+        }
+
+        for (const [label, broken] of badCases) {
+          const result = evaluateIssueElections({
+            issue: 1,
+            source: { formatVersion: 4, legacy: false },
+            electionSource: broken,
+            journal: []
+          });
+          expect(result.implementation, `${label} (legacy=${legacyPolicy})`).toMatchObject({
+            status: "excluded",
+            reason: "unavailable"
+          });
+        }
+      }
     });
   });
 

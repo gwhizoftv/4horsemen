@@ -1,7 +1,7 @@
 import { activateCheckAdditions, persistCheckAdditions } from "./checkAmendments.js";
 import { chooseProjectChecks, NO_CHECKS } from "./projectChecks.js";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { basename, dirname, resolve } from "node:path";
@@ -12,6 +12,13 @@ import type { GrokHost } from "./agentTrust.js";
 import { assertGrokLaunchReady, checkGrokHost, prepareGrokProfile } from "./grokSandbox.js";
 import { guardShellRequest, recordContainmentProbe, shellGuardResponse } from "./shellGuard.js";
 import { buildAnalytics, renderAnalytics } from "./analytics.js";
+import {
+  buildElectionSummary,
+  evaluateIssueElections,
+  renderElectionSummary,
+  type IssueElectionAnalytics,
+  type RunExclusion
+} from "./electionAnalytics.js";
 import { initializeAgentLifecycle, readAgentLifecycle } from "./agentLifecycle.js";
 import { doctor, renderDoctorReport } from "./doctor.js";
 import { fetchGitHubDefaultBranch, fetchGitHubIssue, githubRepositoryFromOrigin, renderGitHubIssueSnapshot } from "./githubIssue.js";
@@ -47,6 +54,7 @@ import {
   createIssueRuntime,
   defaultCompletesRoot,
   issueRuntimePaths,
+  PathSafetyError,
   removeIssueMailbox,
   resolveSafeCompletesRoot,
   resolveSafeCoordRoot,
@@ -60,6 +68,7 @@ import {
 } from "./runLoop.js";
 import {
   agentSeat,
+  AnalyticsReadError,
   appendJournal,
   atomicWriteJson,
   cursorsStateSchema,
@@ -166,7 +175,15 @@ const defaultIo: CliIo = {
   stdin: () => readFileSync(0, "utf8")
 };
 
-type ParsedArgs = { positionals: string[]; flags: Map<string, string> };
+type ParsedArgs = {
+  positionals: string[];
+  flags: Map<string, string>;
+  multiFlags?: Map<string, string[]>;
+};
+
+class WorkspaceIssueConflictError extends Error {
+  override readonly name = "WorkspaceIssueConflictError";
+}
 
 const coordinatorSourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -242,9 +259,14 @@ const updateAgentVersions = async (
   return versions;
 };
 
-const parseArgs = (args: readonly string[], booleans: readonly string[] = []): ParsedArgs => {
+const parseArgs = (
+  args: readonly string[],
+  booleans: readonly string[] = [],
+  repeatable: readonly string[] = []
+): ParsedArgs => {
   const positionals: string[] = [];
   const flags = new Map<string, string>();
+  const multiFlags = new Map<string, string[]>();
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index] as string;
     if (argument === "-v" || argument === "--verbose") {
@@ -257,7 +279,10 @@ const parseArgs = (args: readonly string[], booleans: readonly string[] = []): P
       continue;
     }
     const name = argument.slice(2);
-    if (name === "" || flags.has(name)) throw new Error(`Invalid or duplicate option ${argument}.`);
+    const allowRepeat = repeatable.includes(name) && !booleans.includes(name);
+    if (name === "" || (flags.has(name) && !allowRepeat)) {
+      throw new Error(`Invalid or duplicate option ${argument}.`);
+    }
     if (booleans.includes(name)) {
       flags.set(name, "true");
       continue;
@@ -266,10 +291,39 @@ const parseArgs = (args: readonly string[], booleans: readonly string[] = []): P
     if (value === undefined || value.startsWith("--") || value.startsWith("-")) {
       throw new Error(`Option ${argument} requires a value.`);
     }
-    flags.set(name, value);
+    if (!flags.has(name)) flags.set(name, value);
+    if (allowRepeat) {
+      const existing = multiFlags.get(name) ?? [];
+      existing.push(value);
+      multiFlags.set(name, existing);
+    }
     index += 1;
   }
-  return { positionals, flags };
+  return { positionals, flags, multiFlags };
+};
+
+const repeatableFlags: Record<string, readonly string[]> = {
+  analytics: ["coord-runtime"]
+};
+
+const parseIssueList = (value: string): number[] => {
+  const tokens = value.split(",");
+  const unique = new Set<number>();
+  for (const token of tokens) {
+    const trimmed = token.trim();
+    if (!/^[0-9]+$/.test(trimmed)) {
+      throw new Error("--issues must be a non-empty comma-separated list of positive decimal integers.");
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed)) {
+      throw new Error("--issues must be a non-empty comma-separated list of positive decimal integers.");
+    }
+    unique.add(parseIssue(String(parsed)));
+  }
+  if (unique.size === 0) {
+    throw new Error("--issues must be a non-empty comma-separated list of positive decimal integers.");
+  }
+  return [...unique].sort((left, right) => left - right);
 };
 
 /**
@@ -350,6 +404,7 @@ Usage:
   coord run --issue <issue> [--product <path> | --coord-runtime <path>] [-v|--verbose]
   coord status --issue <issue> [--product <path> | --coord-runtime <path>]
   coord analytics --issue <issue> [--product <path> | --coord-runtime <path>]
+  coord analytics --issues <n,n,...> [--product <path> | --coord-runtime <path> [--coord-runtime <path>...]]
   coord next --issue <issue> [--product <path> | --coord-runtime <path>] [--agent <agent>]
   coord answer <question-id> <retry|revise|abandon> --issue <issue> [--product <path> | --coord-runtime <path>]
   coord drop <agent> --issue <issue> [--product <path> | --coord-runtime <path>]
@@ -466,7 +521,7 @@ const commandDescriptions: Record<string, string> = {
   abandon: "End an issue without accepting further work. Example: coord abandon --issue 161.",
   attach: "Reopen missing terminal windows for a running issue without starting a runner. Example: coord attach 161.",
   detach: "Close agent terminal/tmux sessions but retain issue runtime and branches; detach manual also returns clean, pushed clones to base. Example: coord detach 161 --dry-run.",
-  analytics: "Read recorded timing and usage without changing issue state. Example: coord analytics --issue 161.",
+  analytics: "Read recorded timing, usage, and published selection votes without changing issue state. Examples: coord analytics --issue 161; coord analytics --issues 255,285 --coord-runtime /first --coord-runtime /second.",
   next: "Read the current assignment for a registered agent without accepting it. Example: coord next --issue 161 --agent codex.",
   manual: "Open workspace agent terminals without issue automation. Example: coord manual --product /repository.",
   onboard: "Install a coordination workspace for a repository. Example: coord onboard /repository.",
@@ -671,6 +726,9 @@ const resolveStart = (parsed: ParsedArgs, io: CliIo): StartResolution => {
 };
 
 const matchesConfig = (paths: IssueRuntimePaths, configPath: string): boolean => {
+  assertNoSymlink(paths.coordRoot, paths.issueRoot);
+  if (!existsSync(paths.issueRoot)) return false;
+  assertNoSymlink(paths.coordRoot, paths.start);
   if (!existsSync(paths.start)) return false;
   const start = readStartStateHeader(paths);
   return resolve(start.configPath) === resolve(configPath);
@@ -687,7 +745,7 @@ const existingIssueRuntime = (resolution: StartResolution, issue: number): Issue
     legacyMatches = matchesConfig(legacy, resolution.configPath);
   }
   if (currentMatches && legacyMatches) {
-    throw new Error(
+    throw new WorkspaceIssueConflictError(
       `Issue ${issue} has both workspace-scoped and legacy runtime state for ${resolution.config.project}; ` +
         "remove or archive the stale copy before continuing."
     );
@@ -695,7 +753,7 @@ const existingIssueRuntime = (resolution: StartResolution, issue: number): Issue
   if (currentMatches) return withStoredMailbox(current);
   if (legacyMatches) return legacy === null ? null : withStoredMailbox(legacy);
   if (existsSync(current.start)) {
-    throw new Error(`Issue ${issue} runtime at ${current.issueRoot} belongs to a different workspace.`);
+    throw new WorkspaceIssueConflictError(`Issue ${issue} runtime at ${current.issueRoot} belongs to a different workspace.`);
   }
   return null;
 };
@@ -1441,7 +1499,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   }
 
   try {
-    const parsed = parseArgs(rest, booleanFlags[command] ?? []);
+    const parsed = parseArgs(rest, booleanFlags[command] ?? [], repeatableFlags[command] ?? []);
 
     if (/^[0-9]+$/.test(command)) {
       allowedFlags(parsed, ["product", "profile", "agents", "config", "coord-runtime", "verbose"]);
@@ -1969,9 +2027,242 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
 
     if (command === "analytics") {
-      allowedFlags(parsed, ["issue", "coord-runtime", "product"]);
+      allowedFlags(parsed, ["issue", "issues", "coord-runtime", "product"]);
       if (parsed.positionals.length !== 0) throw new Error("analytics takes no positional arguments.");
-      const paths = existingContext(parsed, io);
+      if (parsed.flags.has("issue") && parsed.flags.has("issues")) {
+        throw new Error("--issue and --issues are mutually exclusive.");
+      }
+      if (parsed.flags.has("coord-runtime") && parsed.flags.has("product")) {
+        throw new Error("Use --product or --coord-runtime for an issue command, not both.");
+      }
+      const runtimeFlags =
+        parsed.multiFlags?.get("coord-runtime") ??
+        (parsed.flags.has("coord-runtime") ? [requireFlag(parsed, "coord-runtime")] : []);
+
+      if (parsed.flags.has("issues")) {
+        const issues = parseIssueList(parsed.flags.get("issues") ?? "");
+        let explicitRoots: string[] | null = null;
+        let workspaceResolution: StartResolution | null = null;
+
+        if (runtimeFlags.length > 0) {
+          const validatedRoots: string[] = [];
+          const seenCanonical = new Set<string>();
+          for (const rawRoot of runtimeFlags) {
+            const resolvedRoot = resolve(io.cwd, rawRoot);
+            const safeRoot = resolveSafeCoordRoot({ coordRoot: resolvedRoot, agentRoots: [], create: false });
+            if (!existsSync(safeRoot)) {
+              throw new Error(`Coordinator runtime directory does not exist: ${safeRoot}`);
+            }
+            if (!statSync(safeRoot).isDirectory()) {
+              throw new Error(`Coordinator runtime path is not a directory: ${safeRoot}`);
+            }
+            const canonical = realpathSync(safeRoot);
+            if (!seenCanonical.has(canonical)) {
+              seenCanonical.add(canonical);
+              validatedRoots.push(safeRoot);
+            }
+          }
+          explicitRoots = validatedRoots;
+        } else {
+          const workspace = parsed.flags.has("product") ? null : resolveWorkspaceFromWorktree(io.cwd);
+          const config = workspace === null ? null : readConfig(workspace.configPath);
+          workspaceResolution =
+            workspace !== null && config !== null
+              ? {
+                  workspace,
+                  config,
+                  configPath: workspace.configPath,
+                  runtimeRoot: workspace.workspaceRoot,
+                  profile: config.profile
+                }
+              : resolveStart({ positionals: [], flags: new Map([["product", requireFlag(parsed, "product")]]) }, io);
+        }
+
+        const included: IssueElectionAnalytics[] = [];
+        const excludedRuns: RunExclusion[] = [];
+
+        for (const issue of issues) {
+          let paths: IssueRuntimePaths | null = null;
+          if (explicitRoots !== null) {
+            const matches: IssueRuntimePaths[] = [];
+            for (const root of explicitRoots) {
+              const candidate = issueRuntimePaths(root, issue);
+              assertNoSymlink(root, candidate.issueRoot);
+              if (existsSync(candidate.issueRoot)) {
+                matches.push(candidate);
+              }
+            }
+            if (matches.length > 1) {
+              throw new WorkspaceIssueConflictError(
+                `Issue ${issue} exists in multiple --coord-runtime roots.`
+              );
+            }
+            if (matches.length === 0) {
+              excludedRuns.push({ issue, reason: "missing", detail: "no issue runtime directory found" });
+              continue;
+            }
+            const matched = matches[0]!;
+            if (existsSync(matched.start)) assertNoSymlink(matched.coordRoot, matched.start);
+            try {
+              paths = withStoredMailbox(matched);
+            } catch (error) {
+              if (error instanceof PathSafetyError || error instanceof WorkspaceIssueConflictError) throw error;
+              excludedRuns.push({
+                issue,
+                reason: "unreadable",
+                detail: `issue ${issue} start state could not be read`
+              });
+              continue;
+            }
+          } else {
+            try {
+              paths = existingIssueRuntime(workspaceResolution!, issue);
+            } catch (error) {
+              if (error instanceof PathSafetyError || error instanceof WorkspaceIssueConflictError) throw error;
+              excludedRuns.push({
+                issue,
+                reason: "unreadable",
+                detail: `issue ${issue} start state could not be read`
+              });
+              continue;
+            }
+            if (paths === null) {
+              excludedRuns.push({ issue, reason: "missing", detail: "no issue runtime state found" });
+              continue;
+            }
+          }
+
+          let runtime: ReturnType<typeof readAnalyticsRuntime>;
+          try {
+            runtime = readAnalyticsRuntime(paths);
+          } catch (error) {
+            if (error instanceof PathSafetyError || error instanceof WorkspaceIssueConflictError) throw error;
+            if (error instanceof AnalyticsReadError) {
+              if (error.kind === "unfinished-legacy") {
+                excludedRuns.push({ issue, reason: "unfinished", detail: "legacy run is not completed" });
+              } else if (error.kind === "missing-start") {
+                excludedRuns.push({ issue, reason: "missing", detail: "start state is missing" });
+              } else if (error.kind === "missing-cursors") {
+                excludedRuns.push({ issue, reason: "missing", detail: "cursor state is missing" });
+              } else if (error.kind === "missing-journal") {
+                excludedRuns.push({ issue, reason: "missing", detail: "journal is missing" });
+              } else {
+                excludedRuns.push({
+                  issue,
+                  reason: "unreadable",
+                  detail: `issue ${issue} runtime state could not be read`
+                });
+              }
+              continue;
+            }
+            excludedRuns.push({
+              issue,
+              reason: "unreadable",
+              detail: `issue ${issue} runtime state could not be read`
+            });
+            continue;
+          }
+
+          if (runtime.start.issue !== issue) {
+            excludedRuns.push({
+              issue,
+              reason: "mismatched-issue",
+              detail: `saved runtime belongs to issue ${runtime.start.issue}, not ${issue}`
+            });
+            continue;
+          }
+          if (!runtime.journal.some((event) => event.type === "started")) {
+            excludedRuns.push({
+              issue,
+              reason: "unreadable",
+              detail: `issue ${issue} journal has no started event`
+            });
+            continue;
+          }
+          if (runtime.electionSource.abandoned) {
+            excludedRuns.push({ issue, reason: "abandoned", detail: "run was abandoned" });
+            continue;
+          }
+          if (!runtime.electionSource.completed) {
+            excludedRuns.push({ issue, reason: "unfinished", detail: "run is not completed" });
+            continue;
+          }
+
+          included.push(
+            evaluateIssueElections({
+              issue,
+              source: runtime.source,
+              electionSource: runtime.electionSource,
+              journal: runtime.journal
+            })
+          );
+        }
+
+        io.stdout(
+          renderElectionSummary(
+            buildElectionSummary({
+              requestedIssues: issues,
+              included,
+              excludedRuns
+            })
+          )
+        );
+        return 0;
+      }
+
+      if (runtimeFlags.length > 1) {
+        throw new Error("Invalid or duplicate option --coord-runtime.");
+      }
+      const singleIssueValue = parsed.flags.get("issue") ?? io.env.COORD_ISSUE;
+      if (singleIssueValue === undefined) throw new Error("--issue, --issues, or COORD_ISSUE is required.");
+      const singleIssue = parseIssue(singleIssueValue);
+
+      let paths: IssueRuntimePaths;
+      if (parsed.flags.has("coord-runtime")) {
+        const rawRoot = requireFlag(parsed, "coord-runtime");
+        const base = issueRuntimePaths(resolve(io.cwd, rawRoot), singleIssue);
+        assertNoSymlink(base.coordRoot, base.issueRoot);
+        assertNoSymlink(base.coordRoot, base.start);
+        try {
+          paths = withStoredMailbox(base);
+        } catch (error) {
+          if (error instanceof PathSafetyError) throw error;
+          throw new AnalyticsReadError(
+            "unreadable-start",
+            singleIssue,
+            `Issue ${singleIssue} start state could not be read.`
+          );
+        }
+      } else {
+        const workspace = parsed.flags.has("product") ? null : resolveWorkspaceFromWorktree(io.cwd);
+        const config = workspace === null ? null : readConfig(workspace.configPath);
+        const resolution =
+          workspace !== null && config !== null
+            ? {
+                workspace,
+                config,
+                configPath: workspace.configPath,
+                runtimeRoot: workspace.workspaceRoot,
+                profile: config.profile
+              }
+            : resolveStart({ positionals: [], flags: new Map([["product", requireFlag(parsed, "product")]]) }, io);
+        let resolvedPaths: IssueRuntimePaths | null;
+        try {
+          resolvedPaths = existingIssueRuntime(resolution, singleIssue);
+        } catch (error) {
+          if (error instanceof PathSafetyError || error instanceof WorkspaceIssueConflictError) throw error;
+          throw new AnalyticsReadError(
+            "unreadable-start",
+            singleIssue,
+            `Issue ${singleIssue} start state could not be read.`
+          );
+        }
+        if (resolvedPaths === null) {
+          throw new Error(`No runtime state exists for issue ${singleIssue} and this repository. Run coord ${singleIssue}.`);
+        }
+        paths = resolvedPaths;
+      }
+
       const runtime = readAnalyticsRuntime(paths);
       const home = dependencies.home === undefined ? homedir() : dependencies.home;
       io.stdout(
@@ -1981,6 +2272,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
             journal: runtime.journal,
             activeRoster: runtime.activeRoster,
             source: runtime.source,
+            electionSource: runtime.electionSource,
             transcriptRoots: {
               claude: home === null ? null : resolve(home, ".claude"),
               codex: home === null ? null : resolve(home, ".codex")
