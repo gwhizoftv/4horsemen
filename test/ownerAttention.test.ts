@@ -10,12 +10,23 @@ const menu = "Would you like to run the following command?\n  $ cat file\n› 1.
 
 it.each([
   ["codex", menu],
+  ["codex", "Would you like to grant these permissions?\n› 1. Yes\n  2. No"],
+  ["codex", "Would you like to send input to the existing terminal?\n› 1. Yes\n  2. No"],
+  ["claude", "Do you want to create example.ts?\n❯ 1. Yes\n  2. No"],
+  ["claude", "Do you want to overwrite example.ts?\n❯ 1. Yes\n  2. No"],
   ["claude", "Do you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No\nEsc to cancel"],
   ["muse", "Would you like to continue?\n> 1. Allow once\n  2. Deny"],
+  ["grok", "Run this command?\n❯ 1. Yes\n  2. No"],
+  ["grok", "Allow Edit?\n❯ Allow once\n  Deny"],
+  ["grok", "Allow Delete?\n❯ Allow once\n  Deny"],
+  ["grok", "Do you want to run this?\n❯ Allow once\n  Allow this command for the session\n  Deny"],
   ["grok", "Do you want to run this?\n❯ 1. Yes\n  2. No"]
-] as const)("requires live controls for %s, including manual sessions", (id, prompt) => {
+] as const)("requires live controls for %s, including manual sessions (case %#)", (id, prompt) => {
   const status = (text: string) => projectOwner(id, ownerPaneFacts(text, id)).status;
-  expect(status(prompt)).toBe("blocked-permission");
+  const live = projectOwner(id, ownerPaneFacts(prompt, id));
+  expect(live.status).toBe("blocked-permission");
+  expect(live.cleared).not.toContain("blocked-permission");
+  expect(status(prompt.replace(/^[❯›>]/gm, ""))).not.toBe("blocked-permission");
   expect(status(prompt + "\n› \n? for shortcuts")).not.toBe("blocked-permission");
   expect(status(prompt.replace(/^/gm, "quoted "))).not.toBe("blocked-permission");
   expect(status("Usage limit reset · continuing automatically\n❯")).not.toBe("out-of-allowance");

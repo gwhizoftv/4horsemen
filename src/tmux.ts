@@ -532,10 +532,12 @@ export const ownerPaneFacts = (text: string, id: string) => {
   }).slice(-16)
     .map(line => line.trim().replace(/^[│┃]\s*/, "").replace(/\s*[│┃]$/, "")).join("\n");
   const readiness = harnessPromptReadiness(text, id);
-  // tmux capture includes scrollback. Only controls following the latest question are current.
-  const question = [...tail.matchAll(/^(?:⚠️?\s*)?(?:would you like to (?:run|make|allow|proceed|continue)|do you want to (?:proceed|run|allow|make|apply)|(?:allow|approve|confirm) (?:this|command|tool|execution)|permission (?:required|request)|(?:bash|edit|write) command|apply (?:these )?changes)[^\n]*$/gim)].at(-1);
+  // Look above the last selected choice. Options below it can also start with "Allow this".
+  const selected = [...tail.matchAll(/^[❯›▶➤→>][ \t]*(?:\d+[.)][ \t]*)?(?:yes|allow|approve|proceed|no|deny|reject|accept)\b/gim)].at(-1);
+  const title = /^(?:⚠️?\s*)?(?:would you like to (?:run|make|allow|proceed|continue|grant|send)\b|do you want to (?:proceed|run|allow|make|apply|create|overwrite)\b|run this command\?|allow (?:edit|delete)\?|(?:allow|approve|confirm) (?:this|command|tool|execution)|permission (?:required|request)|(?:bash|edit|write) command|apply (?:these )?changes)[^\n]*$/gim;
+  const question = selected && [...tail.slice(0, selected.index).matchAll(title)].at(-1);
   const controls = question && tail.slice(question.index + question[0].length);
-  const permission = !!controls && /^(?:❯|›|▶|➤|→|>)\s*(?:\d+[.)]\s*)?(?:yes|allow|approve|proceed|no\b|deny|reject|accept)\b/im.test(controls) &&
+  const permission = !!controls &&
     /^(?:[❯›▶➤→>]\s*)?(?:\d+[.)]\s*)?(?:no\b|deny|reject|cancel|don't allow)|esc to (?:cancel|deny|reject)/im.test(controls) &&
     !/^[❯›>](?![ \t]*(?:\d+[.)][ \t]*)?(?:yes|allow|approve|proceed|no\b|deny|reject|accept)\b).*$/im.test(controls);
   const trust = readiness.reason === "trust-dialog" && !/^[❯›>]([ \t]*$|[ \t]+[^\d])/m.test(tail) && /^(?:⚠️?\s*)?(?:workspace trust required|do you trust (?:the contents of this directory|this folder)|trust this (?:workspace|folder))\??$/im.test(tail);
