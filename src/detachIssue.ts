@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import type { TmuxRunner, OwnerTerminalCloser, TmuxResult, SessionKey } from "./tmux.js";
 import {
-  closeDarwinTerminalWindows,
+  agentLinks, closeDarwinTerminalWindows,
   ownerTerminalTitlesToClose,
   TmuxController
 } from "./tmux.js";
@@ -101,7 +101,7 @@ export const filterSessionsForIssue = (
 ): string[] => {
   const prefix = sessionPrefix(issue, namespace, terminalGroup);
   if (issue === "manual" && agentIds !== undefined) {
-    const exact = new Set([prefix, ...agentIds.map((agentId) => `${prefix}-${safeName(agentId)}`)]);
+    const exact = new Set([prefix, ...agentIds.flatMap((agentId) => agentLinks(prefix, agentId))]);
     return sessionNames.filter((name) => exact.has(name));
   }
   return sessionNames.filter((name) => name === prefix || name.startsWith(`${prefix}-`));
@@ -117,7 +117,7 @@ const closeTitles = (
     return { closedTerminalTitles: [], terminalClose: "skipped" };
   }
   if (dryRun) {
-    log(`would close Terminal window(s): ${titles.join(", ")}\n`);
+    log(`would close owner views for ${titles.join(", ")}\n`);
     return { closedTerminalTitles: [...titles], terminalClose: "skipped" };
   }
   if (closer === null) {
@@ -126,11 +126,11 @@ const closeTitles = (
   }
   try {
     closer(titles);
-    log(`closed Terminal window(s): ${titles.join(", ")}\n`);
+    log(`asked to close owner views for ${titles.join(", ")}\n`);
     return { closedTerminalTitles: [...titles], terminalClose: "closed" };
   } catch (error) {
     const terminalError = error instanceof Error ? error.message : String(error);
-    log(`could not close Terminal windows (${terminalError}).\n`);
+    log(`could not close owner views (${terminalError}).\n`);
     return { closedTerminalTitles: [...titles], terminalClose: "failed", terminalError };
   }
 };

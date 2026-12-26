@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import {
-  observeAgentLifecycleWithResult,
+  observeAgentLifecycleWithResult, recordDisplayEvent,
   type LifecycleObservation,
   type AgentLifecycleState
 } from "./agentLifecycle.js";
@@ -296,6 +296,22 @@ export const handleAgentEvent = (input: HandleAgentEventInput): HandleAgentEvent
     input.issue ??
     (Number.isInteger(envIssue) && envIssue > 0 ? envIssue : undefined) ??
     issueFromRaw(raw);
+  const name = eventNameOf(raw, input.explicitEvent).toLowerCase();
+  if ((input.vendor === "claude" || input.vendor === "codex") &&
+      (name === "permissionrequest" || name === "interrupt")) {
+    const ignored = { observed: false, issue: issue ?? null, agent, state: null };
+    if (issue == null || configuredAgent !== agent || input.vendor !== agent ||
+        (input.issue === undefined && !(Number.isInteger(envIssue) && envIssue > 0))) return ignored;
+    const paths = issueRuntimePaths(workspace.workspaceRoot, issue);
+    const cursors = readCursorsState(paths);
+    const start = readStartState(paths);
+    const seat = start.agents.find(a => a.id === agent);
+    if (start.issue !== issue || !seat || resolve(dirname(start.configPath), seat.root) !== clone ||
+        !cursors.activeRoster.includes(agent) || cursors.completed || cursors.abandoned) return ignored;
+    const observed = recordDisplayEvent(paths, agent, name === "interrupt" ? "interrupt" : "permission",
+      stringField(raw, "session_id"), stringField(raw, "turn_id", "prompt_id"), input.now ?? new Date().toISOString());
+    return { ...ignored, observed };
+  }
   if (issue === null || issue === undefined) {
     const activeIssues = listIssueNumbersInWorkspace(workspace.workspaceRoot).filter((candidate) => {
       const candidatePaths = issueRuntimePaths(workspace.workspaceRoot, candidate);

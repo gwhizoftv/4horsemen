@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Coord</title>
+  <link id="icon" rel="icon" href="data:,">
+  <link rel="stylesheet" href="xterm.css">
+  <link rel="stylesheet" href="client.css">
+  <script defer src="xterm.js"></script>
+  <script defer src="fit.js"></script>
+  <script defer src="client.js"></script>
+</head>
+<body>
+  <header><strong>COORD</strong><h1 id="title">Connecting…</h1>
+    <button id="copy" disabled>Copy selection</button>
+    <button id="notify" aria-pressed="false">Enable alerts</button>
+  </header>
+  <section aria-label="Attention" aria-live="polite"><b id="count">Checking agents…</b><div id="attention"></div></section>
+  <nav id="tabs" aria-label="Agent terminals" role="tablist"></nav>
+  <main id="panels"></main>
+</body>
+</html>

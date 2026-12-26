@@ -1,7 +1,7 @@
 import { closeSync, existsSync, readFileSync, unlinkSync } from "node:fs";
 import { z } from "zod";
 import { digestSchema, agentIdSchema } from "./protocol.js";
-import type { IssueRuntimePaths } from "./paths.js";
+import { agentRuntimePaths, assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
 import {
   classifyClaudeFailure,
   classifyCursorStatus,
@@ -208,6 +208,50 @@ const parseLifecycleFile = (paths: IssueRuntimePaths): AgentLifecycleState => {
   const result = agentLifecycleStateSchema.safeParse(parsed);
   if (!result.success) throw new Error(`Invalid ${paths.agentLifecycle}: ${z.prettifyError(result.error)}`);
   return result.data;
+};
+
+/** Display reads must never initialize a legacy runtime. */
+export const existingLifecycle = (paths: IssueRuntimePaths): AgentLifecycleState | null => {
+  try {
+    assertNoSymlink(paths.coordRoot, paths.agentLifecycle);
+    return parseLifecycleFile(paths);
+  } catch { return null; }
+};
+
+// These callbacks must not increment stateRevision and invalidate a pending quota result.
+const displayEvent = z.object({
+  kind: z.enum(["permission", "interrupt"]), sessionId: z.string().min(1).max(256),
+  actionId: z.string().uuid().nullable(), actionDigest: digestSchema.nullable(), turnId: z.string().max(256).nullable(),
+  sequence: z.number().int(), at: timestampSchema
+}).strict();
+
+const displayPath = (paths: IssueRuntimePaths, agent: string) =>
+  containedPath(agentRuntimePaths(paths, agent).root, "owner-observation.json");
+
+export const recordDisplayEvent = (
+  paths: IssueRuntimePaths, agent: string, kind: "permission" | "interrupt",
+  sessionId: string | undefined, turnId: string | undefined, at: string
+): boolean => {
+  const entry = existingLifecycle(paths)?.agents[agent];
+  if (!sessionId || entry?.sessionId !== sessionId || entry.retiredSessionIds.includes(sessionId)) return false;
+  if (/^sessionend$/i.test(entry.lastEvent ?? "") || entry.action?.sessionId && entry.action.sessionId !== sessionId ||
+      turnId && entry.action?.turnId && turnId !== entry.action.turnId) return false;
+  const event = displayEvent.parse({ kind, sessionId, turnId: turnId ?? null, at,
+    sequence: entry.hookReceipt?.sequence ?? 0, actionId: entry.action?.actionId ?? null, actionDigest: entry.action?.actionDigest ?? null });
+  atomicWriteJson(paths.coordRoot, displayPath(paths, agent), event);
+  return true;
+};
+
+export const currentDisplayEvent = (paths: IssueRuntimePaths, agent: string, entry: AgentLifecycleEntry) => {
+  try {
+    const path = displayPath(paths, agent);
+    assertNoSymlink(paths.coordRoot, path);
+    const event = displayEvent.parse(JSON.parse(readFileSync(path, "utf8")));
+    return event.sessionId === entry.sessionId && event.actionId === (entry.action?.actionId ?? null) &&
+      event.actionDigest === (entry.action?.actionDigest ?? null) &&
+      (!event.turnId || !entry.action?.turnId || event.turnId === entry.action.turnId) &&
+      event.sequence === (entry.hookReceipt?.sequence ?? 0) ? event : null;
+  } catch { return null; }
 };
 
 export const initializeAgentLifecycle = (
