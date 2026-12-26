@@ -1,0 +1,19 @@
+{
+  "actionId": "576e714c-989a-44cd-81cd-f4d95de106d6",
+  "agent": "grok",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "01bdb54cfe09f50666e98cdb38a266c8053be6cb1b3317b8531fef30997f7fbd",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "The second Codex revision keeps every original ballot repair and adds the two Claude verification fixes: a stopped or stalled owed action no longer stays working, and a status-bar window switch recovers only the browser's own link before input resumes.",
+  "requiredChanges": [],
+  "responseSha256": "a23654d3165e20d3073f40baf5364e9e6af317ff82455518e88e77cbb193dce4",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "6d14c5c567d9845235a1d80917a6b9b2d2f4400d",
+    "path": ".plans/issue-317/plan.md"
+  },
+  "round": 2
+}

@@ -1,0 +1,19 @@
+{
+  "actionId": "cb7d964a-4259-46a3-8db1-8eaf03e2c80b",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "01bdb54cfe09f50666e98cdb38a266c8053be6cb1b3317b8531fef30997f7fbd",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "All 31 change IDs are addressed in the design, file map and tests, and I confirmed both round-1 fixes against the baseline: the lifecycle records distinguish an ended turn from later activity as rules 4 and 5 require, and in a real tmux probe the guarded reselection restored only the browser's own link, routed new input to the right agent and refused to act with a second viewer attached.",
+  "requiredChanges": [],
+  "responseSha256": "e6cbd4f13e682553e27f78916a45805c242134997c4284e9a8182239fa3023d4",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "6d14c5c567d9845235a1d80917a6b9b2d2f4400d",
+    "path": ".plans/issue-317/plan.md"
+  },
+  "round": 2
+}
