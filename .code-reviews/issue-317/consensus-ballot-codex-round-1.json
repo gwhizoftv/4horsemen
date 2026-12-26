@@ -1,0 +1,15 @@
+{
+  "actionId": "fdfa4139-445f-4810-a451-3c5b05291271",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "0a613f4c7192ce5a46eaffa96b55eccdec718780eaf77653787f3f504d0ee02c",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "I verified the scoped revision bbf0b50c79239a5df2f9afcd43dff49ad5c79338 against the requested changes, including installed doctor findings, quota and menu classification, and the real tmux and headless Chrome checks for pane isolation, recovery, roster drops, layout, selection and alert recurrence, with Ubuntu, live vendor prompts and native notifications still unverified.",
+  "requiredChanges": [],
+  "responseSha256": "f3d93dd63945826525f6121ca7aad8d9d341112737af4eb256971da92211a52f",
+  "revisionCommitSha": "bbf0b50c79239a5df2f9afcd43dff49ad5c79338",
+  "round": 1
+}

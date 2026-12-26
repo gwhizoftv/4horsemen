@@ -1,0 +1,15 @@
+{
+  "actionId": "c6d1f928-306e-4609-aa14-1ae05bb49fda",
+  "agent": "grok",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "0a613f4c7192ce5a46eaffa96b55eccdec718780eaf77653787f3f504d0ee02c",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "Codex revision bbf0b50c79239a5df2f9afcd43dff49ad5c79338 keeps pane-checked browser input and applies the comparison repairs for installed doctor, macOS selection, uncertain identity polling, Muse menus, quota, roster drop, layout, and recovery tests.",
+  "requiredChanges": [],
+  "responseSha256": "0be154d158f2179bbef70689e4ede324233a9b69b8ba55c638d8d51518fe14a3",
+  "revisionCommitSha": "bbf0b50c79239a5df2f9afcd43dff49ad5c79338",
+  "round": 1
+}

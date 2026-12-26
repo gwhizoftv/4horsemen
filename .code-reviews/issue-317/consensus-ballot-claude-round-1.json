@@ -1,0 +1,18 @@
+{
+  "actionId": "f2285810-47f2-477d-aa38-ec531fea6f9d",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "0a613f4c7192ce5a46eaffa96b55eccdec718780eaf77653787f3f504d0ee02c",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "All seven changes I asked for are in place. In real Chrome and tmux on macOS, typing order, copy, layout, reload, detach and reopen worked, and the closed page names the command to run. Typecheck, lint and the focused test files passed (263 fast, 143 CLI), and the new tests caught four faults I introduced. I vote revise because real approval prompts still go unreported, which is the hidden-agent problem this issue must fix. The first gap was also in da129a28 and I missed it when comparing; the second is new here. I tried both fixes in a scratch copy: every listed prompt was recognized, idle screens raised no alert, and the focused tests passed. The Codex titles are confirmed in its CLI. Claude's file title is from my own knowledge, and Grok's full menu layout is assumed. Nothing was run on Linux or with live prompts.",
+  "requiredChanges": [
+    "src/tmux.ts:536: recognize more approval titles in `ownerPaneFacts`. A live approval menu must give `blocked-permission`. \"Would you like to grant these permissions?\" and \"Would you like to send input to the existing terminal?\" are both in the installed Codex CLI 0.180.0 and are missed. So are this repo's Grok fixture \"Run this command?\" (test/tmux.test.ts:1488), Grok's \"Allow Edit?\" and \"Allow Delete?\", and Claude's \"Do you want to create <file>?\". With such a menu open the agent shows `unknown`, or `working` for accepted work with no hook event, no alert fires, and `cleared` lists `blocked-permission`. Add `grant` and `send`, `create` and `overwrite`, `run this command?` and `allow edit?` or `allow delete?` to the anchored titles. Add each title to the live-controls cases in test/ownerAttention.test.ts.",
+    "src/tmux.ts:536: choose the last question above the selected row, not the last match in the tail. The new `.at(-1)` treats an unnumbered option such as \"Allow this command for the session\" as the question when it sits below the selected row. The menu \"Do you want to run this? / ❯ Allow once / Allow this command for the session / Deny\" was `blocked-permission` in da129a28 and is now `working` for accepted work. Ignore matches at or after the last selected choice row, and add that menu as a case. The new test for an old question left in scrollback must still pass."
+  ],
+  "responseSha256": "6e4c64b46c518af5509f8d76465d951db6bd91c23920c1175b36d9f44ac611b1",
+  "revisionCommitSha": "bbf0b50c79239a5df2f9afcd43dff49ad5c79338",
+  "round": 1
+}
