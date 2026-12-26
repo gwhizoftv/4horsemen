@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>coord</title>
+  <link id="favicon" rel="icon" href="data:,">
+  <link rel="stylesheet" href="xterm.css">
+  <link rel="stylesheet" href="client.css">
+</head>
+<body>
+  <header>
+    <section id="attention" aria-label="Needs you">
+      <p id="summary" role="status">Connecting…</p>
+      <ul id="entries"></ul>
+      <p id="unknown" hidden></p>
+      <button id="notify" type="button" hidden></button>
+    </section>
+    <div id="tabs" role="tablist" aria-label="Agents"></div>
+  </header>
+  <main id="panes"></main>
+  <script src="xterm.js"></script>
+  <script src="addon-fit.js"></script>
+  <script src="client.js"></script>
+</body>
+</html>

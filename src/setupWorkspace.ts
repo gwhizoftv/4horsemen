@@ -34,8 +34,10 @@ import {
   readConfig,
   coordinatorConfigSchema,
   isGrokSeat,
+  mergeOwnerUi,
   type CheckCommand,
   type CoordinatorConfig,
+  type OwnerUiKind,
   type WorkspaceDeclaration
 } from "./state.js";
 import { repositoryPathSchema } from "./protocol.js";
@@ -206,6 +208,8 @@ export type WorkspaceConfigInput = {
   /** Selected GitHub account name; absent or null for ambient credentials. */
   githubAccount?: string | null;
   githubProfile?: GitHubProfile;
+  /** `--owner-ui`: replaces the kind and keeps declared or saved fonts. */
+  ownerUi?: OwnerUiKind;
 };
 
 /**
@@ -219,6 +223,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
   const verify = declared.verify ?? (input.saved ? undefined : input.proposal.verify ?? { precommit: [], prepush: [] });
   const toolchain = declared.toolchain ?? input.proposal.toolchain;
   const documentation = declared.documentation ?? input.proposal.documentation;
+  const ownerUi = mergeOwnerUi(input.saved?.ownerUi, input.declared?.ownerUi, input.ownerUi);
 
   return coordinatorConfigSchema.parse({
     project: input.project,
@@ -239,7 +244,8 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
         delivery: agent === "opencode" ? "pull" : (isGrokSeat(agent) && saved?.delivery) || "both",
         harnessProcess: agentHarnessProcess(agent),
         ...(agent === "opencode" || isGrokSeat(agent) ? { model: saved?.model } : {}),
-        ...ui
+        ...ui,
+        ...(saved?.xterm === undefined ? {} : { xterm: saved.xterm })
       };
     }),
     branch: declared.branch ?? "issue-{issue}/{agent}",
@@ -260,6 +266,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     workflowCriticalPrefixes: declared.workflowCriticalPrefixes ?? input.proposal.workflowCriticalPrefixes,
     workflowCriticalFiles: declared.workflowCriticalFiles ?? input.proposal.workflowCriticalFiles,
     completesRoot: input.completesRoot,
+    ...(ownerUi === undefined ? {} : { ownerUi }),
     ...(input.githubAccount == null ? {} : { github: { account: input.githubAccount, profile: input.githubProfile } }),
     coordination: stamp
   });

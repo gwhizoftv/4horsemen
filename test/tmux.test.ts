@@ -8,6 +8,7 @@ import type { ProcessRunner } from "../src/runLoop.js";
 import { defaultTerminalBackend } from "../src/terminal.js";
 import {
   agentClientManualCommand,
+  agentLinkName,
   defaultClipboardCommand,
   harnessLooksReady,
   harnessPromptReadiness,
@@ -22,6 +23,8 @@ import {
   resolveAgentLauncher,
   NUDGE_BEFORE_ANTIGRAVITY_MS,
   openDarwinTerminalWindows,
+  OWNER_UI_OPTION,
+  OWNER_VIEWERS,
   renderNudgeText,
   resolveNudgeKeys,
   runTmux,
@@ -29,6 +32,7 @@ import {
   TmuxController,
   tmuxSessionExists,
   vimInsertPrelude,
+  type OwnerPageResult,
   type OwnerTerminalLaunch,
   type TmuxResult,
   type TmuxRunner
@@ -718,6 +722,61 @@ describe("tmux boundary", () => {
         .toEqual({ status: "unsupported", commands: [agentClientManualCommand("coord-1", "claude")] });
     }
     expect(server.calls).toEqual([]);
+  });
+
+  it("hands the whole roster to a page opener and offers separate links when the page fails", async () => {
+    const shown = "coord-1:$0:100:/private/sock\n";
+    const server = fakeOwnerServer("coord-1", ["claude", "codex"]);
+    let primary: TmuxResult = ok(shown);
+    server.state.intercept = (args) => args[0] === "display-message" ? primary : undefined;
+    const agents = ownerAgents("claude", "codex");
+    const requests: unknown[] = [];
+    let answer: () => Promise<OwnerPageResult> = async () => ({ opened: 2, failed: [] });
+    const controller = new TmuxController(server.runner, null, { openPage: (request) => { requests.push(request); return answer(); } },
+      null, pause, null, null, null, "xterm");
+    const open = (options = {}) => controller.openOwnerAgentClients(1, agents, options);
+    const fallback = (id: string) => agentClientManualCommand("coord-1", id, { viewer: "fallback", socket: "/private/sock" });
+
+    expect(await open({ coalesce: true })).toEqual({ status: "opened", count: 2 });
+    expect(requests).toEqual([{ key: 1, agents, coalesce: true, primary: { name: "coord-1", id: "$0", created: "100", socket: "/private/sock" } }]);
+    answer = async () => ({ opened: 0, failed: [] });
+    expect(await open()).toEqual({ status: "already-open", count: 2 });
+    answer = async () => ({ opened: 1, failed: [{ agentId: "codex", reason: "late" }] });
+    expect(await open()).toEqual({ status: "failed", error: "codex: late", commands: [fallback("codex")] });
+    answer = async () => { throw new Error("no browser"); };
+    expect(await open()).toEqual({ status: "failed", error: "claude, codex: no browser", commands: [fallback("claude"), fallback("codex")] });
+
+    // The session was replaced during the attempt, so a command naming it would attach to something else.
+    answer = async () => { primary = ok(shown.replace(":100:", ":200:")); throw new Error("no browser"); };
+    expect(await open()).toMatchObject({ status: "failed", commands: [] });
+    // Lost authority stops the caller instead of becoming a viewer problem.
+    primary = ok(shown);
+    let current = true;
+    answer = async () => { current = false; throw new Error("page gone"); };
+    await expect(open({ assertAuthority: () => { if (!current) throw new Error("lease lost"); } })).rejects.toThrow(/lease lost|page gone/);
+    // Without an identified server nothing is opened at all.
+    requests.length = 0;
+    for (const unknown of [{ exitCode: 1, stdout: "", stderr: "no server running on /private/sock" }, { exitCode: 1, stdout: "", stderr: "timed out" },
+      ok("coord-10:$4:100:/private/sock\n"), ok("garbled\n")]) {
+      primary = unknown;
+      expect(await open()).toMatchObject({ status: "failed", commands: [], error: expect.stringContaining("cannot identify the tmux server for coord-1") });
+    }
+    expect(requests).toEqual([]);
+    // Only the page's own owner session is ever read; nothing creates or removes a link here.
+    expect(server.names()).toEqual(["coord-1"]);
+  });
+
+  it("gives each viewer its own link and pins printed commands to one server", () => {
+    expect(OWNER_VIEWERS.map((viewer) => agentLinkName("coord-7", "claude", viewer)))
+      .toEqual(["coord-7-claude", "coord-7-_xterm-claude", "coord-7-_fallback-claude"]);
+    const command = agentClientManualCommand("coord-7", "claude", { viewer: "fallback", socket: "/tmp/it's here" });
+    expect(command).toContain("'new-session' '-A' '-s' 'coord-7-_fallback-claude' '-t' '=coord-7'");
+    // Every call names the socket, including the ones inside its check.
+    expect(command.replaceAll(`tmux -S '/tmp/it'"'"'s here' `, "")).not.toContain("tmux ");
+    // Only a Terminal link may write the system clipboard.
+    expect(command).not.toContain("COORD_COPY_TO_CLIPBOARD' '1'");
+    expect(command).toContain("'set-environment' '-r' '-t' '=coord-7-_fallback-claude' 'COORD_COPY_TO_CLIPBOARD'");
+    expect(command).not.toMatch(/'set-hook' '-t'/);
   });
 
   it("ensureSession recreates missing agent windows and respawns a dead pane", async () => {
@@ -2179,6 +2238,63 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       expect(await panes("coord-7")).toEqual(running);
       expect(await controller.openOwnerAgentClients(7, claude, { onlyMissing: true })).toEqual({ status: "already-open", count: 1 });
       expect(await clients()).toEqual(views);
+    } finally {
+      await stop();
+    }
+  });
+
+  it("keeps a browser view on its own agent whatever Terminal shows", async () => {
+    const { runner, terminal, agents, lines, tabs, clients, stop } = realOwnerViews("viewers");
+    const link = "coord-manual-grp-_xterm-claude";
+    const open = (viewer: "terminal" | "xterm") => new TmuxController(runner, null, (launch) =>
+      tabs.open({ ...launch, command: `tmux attach-session -t '=${agentLinkName("coord-manual-grp", launch.agentId, viewer)}'` }),
+    null, pause, "grp", null, "cat >/dev/null", viewer);
+    const [fromTerminal, fromBrowser] = [open("terminal"), open("xterm")];
+    const claude = agents.slice(0, 1);
+    const pidOn = async (session: string) =>
+      Number((await lines("list-clients", "-F", "#{session_name} #{client_pid}")).find((line) => line.startsWith(`${session} `))!.split(" ")[1]);
+    const windows = async () => (await clients()).map((line) => line.split(" ").slice(1).join(" "));
+    try {
+      await terminal(["new-session", "-d", "-s", "holder"]);
+      expect(await fromBrowser.ownerPrimary("coord-manual-grp")).toBeNull();
+      await fromBrowser.ensureSession("manual", agents);
+      expect(await fromTerminal.openOwnerAgentClients("manual", claude)).toEqual({ status: "opened", count: 1 });
+      expect(await fromBrowser.openOwnerAgentClients("manual", claude)).toEqual({ status: "opened", count: 1 });
+      expect(await lines("show-options", "-v", "-t", `=${link}:`, OWNER_UI_OPTION)).toEqual(["xterm"]);
+      // Switching agents in Terminal leaves the browser where it was.
+      await runner(["select-window", "-t", "=coord-manual-grp-claude:=antigravity"]);
+      expect(await windows()).toEqual(expect.arrayContaining([`${link} claude`, "coord-manual-grp-claude antigravity"]));
+      // Terminal's copy grant never reaches the browser's link, even on repair.
+      await fromBrowser.ensureSession("manual", agents);
+      expect(await lines("show-environment", "-t", `=${link}`, "COORD_COPY_TO_CLIPBOARD")).toEqual(["-COORD_COPY_TO_CLIPBOARD"]);
+      expect((await runner(["show-hooks", "-t", `=${link}:`])).stdout).not.toContain("[275]");
+      expect((await runner(["show-hooks", "-t", "=coord-manual-grp-claude:"])).stdout).toContain("after-send-keys[275]");
+
+      // A click on the status bar moved the browser; only its own sole client is moved back.
+      const primary = (await fromBrowser.ownerPrimary("coord-manual-grp"))!;
+      expect(primary).toMatchObject({ name: "coord-manual-grp", socket: expect.stringMatching(/^\//) });
+      expect(await fromBrowser.ownerPrimary("coord-manual")).toBeNull();
+      const pid = await pidOn(link);
+      const own = (await fromBrowser.ownerClient(pid))!;
+      await runner(["select-window", "-t", `=${link}:=antigravity`]);
+      const moved = (await fromBrowser.ownerClient(pid))!;
+      expect(moved).toMatchObject({ tty: own.tty, id: own.id, window: "antigravity" });
+      expect(await fromBrowser.reselectOwnWindow({ ...primary, id: "$999" }, "claude", moved)).toBeNull();
+      expect(await fromBrowser.reselectOwnWindow(primary, "claude", { ...moved, tty: "/dev/other" })).toBeNull();
+      expect((await fromBrowser.ownerClient(pid))!.window).toBe("antigravity");
+      expect(await fromBrowser.reselectOwnWindow(primary, "claude", moved)).toMatchObject({ window: "claude" });
+      expect(await fromBrowser.ownerClient(pid)).toEqual(own);
+      expect(await windows()).toContain("coord-manual-grp-claude antigravity");
+      expect(await fromBrowser.ownerClient(process.pid)).toBeNull();
+
+      // Reading a pane tells an exited agent from one that cannot be read.
+      expect(await fromBrowser.observePane("manual", "claude")).toEqual({ status: "unavailable" });
+      await runner(["respawn-pane", "-k", "-t", "=coord-manual-grp:=claude.0", "echo hello; exec sleep 60"]);
+      await expect.poll(() => fromBrowser.observePane("manual", "claude")).toMatchObject({ status: "live", text: expect.stringContaining("hello") });
+      await runner(["set-option", "-w", "-t", "=coord-manual-grp:=claude", "remain-on-exit", "on"]);
+      await runner(["respawn-pane", "-k", "-t", "=coord-manual-grp:=claude.0", "exit 0"]);
+      await expect.poll(() => fromBrowser.observePane("manual", "claude")).toEqual({ status: "dead" });
+      expect(await fromBrowser.observePane("manual", "clau")).toEqual({ status: "unavailable" });
     } finally {
       await stop();
     }

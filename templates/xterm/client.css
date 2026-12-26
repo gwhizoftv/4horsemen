@@ -1,0 +1,37 @@
+:root { color-scheme: dark; font: 14px/1.4 system-ui, sans-serif; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; overflow: hidden; background: #16181d; color: #e8eaee; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible { outline: 2px solid #8ab4ff; outline-offset: 1px; }
+
+#attention { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 12px; background: #20242c; }
+#attention.waiting { background: #5a3410; }
+#attention p { margin: 0; }
+#summary { font-weight: 600; }
+#entries { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+#entries button, #entries span { display: block; padding: 3px 10px; border: 1px solid #d09a5c; border-radius: 4px; background: #2f1c09; text-align: left; }
+#unknown { color: #b6bcc8; }
+#notify { margin-left: auto; padding: 3px 10px; border: 1px solid #59606e; border-radius: 4px; background: transparent; }
+
+#tabs { display: flex; overflow-x: auto; border-bottom: 1px solid #343a46; }
+#tabs button { display: flex; gap: 8px; align-items: center; padding: 8px 14px; border: 0; border-bottom: 3px solid transparent; background: transparent; white-space: nowrap; }
+#tabs button[aria-selected="true"] { border-bottom-color: #8ab4ff; background: #20242c; }
+.chip { padding: 0 8px; border-radius: 9px; font-size: 12px; background: #343a46; color: #dfe3ea; }
+.chip[data-state="working"] { background: #1d5136; }
+.chip[data-state="unknown"] { background: transparent; box-shadow: inset 0 0 0 1px #7d8594; }
+.chip[data-state="needs-decision"], .chip[data-state="blocked-permission"], .chip[data-state="out-of-allowance"] { background: #f0a94a; color: #1d1204; }
+.chip[data-state="gone"] { background: #d8453c; color: #ffffff; }
+
+#panes { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+/* Hidden panes keep their size, so their terminals never shrink to nothing. */
+.pane { position: absolute; inset: 0; display: flex; flex-direction: column; visibility: hidden; }
+.pane.selected { visibility: visible; }
+.pane .notice { margin: 0; padding: 4px 12px; background: #3a2a12; color: #ffe2b8; }
+.pane .terminal-host { flex: 1; min-height: 0; overflow: hidden; }
+/* The fit addon subtracts this element's padding, not its parent's. */
+.pane .xterm { height: 100%; padding: 4px; }
+/* tmux keeps the history, so xterm.js has nothing to scroll and its own gutter only gets in the way. */
+.pane .xterm .xterm-viewport { background-color: transparent !important; overflow: hidden !important; }
+.pane .xterm .scrollbar { display: none !important; }

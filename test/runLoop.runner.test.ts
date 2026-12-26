@@ -18,7 +18,7 @@ import {
   releaseHold
 } from "../src/state.js";
 import { agentClientManualCommand, TmuxController, type OwnerTerminalLaunch } from "../src/tmux.js";
-import type { TerminalAdapter } from "../src/terminal.js";
+import { defaultTerminalBackend, type TerminalAdapter } from "../src/terminal.js";
 import { queueOwnerGuidance } from "../src/ownerControls.js";
 import { createHash, randomUUID } from "node:crypto";
 import { roots, fixture, IDLE_PANE, safetyFixture } from "./support/runLoopFixture.js";
@@ -449,6 +449,40 @@ describe("runner waiting and initialization", () => {
         expect(messages.join("\n")).toContain(agentClientManualCommand("coord-1", agent));
       }
     }
+  });
+
+  it("restores a held issue in the browser it was started with and joins a launch only when automatic", async () => {
+    const { paths } = fixture();
+    const start = readStartState(paths);
+    writeFileSync(paths.start, JSON.stringify({ ...start, ownerUi: { kind: "xterm", fontFamily: "Menlo", fontSize: 16 } }));
+    mutateCursorsState(paths, (state) => ({ ...state, paused: true, manualPaused: true }));
+    const create = vi.spyOn(defaultTerminalBackend, "create").mockReturnValue(null as unknown as TerminalAdapter);
+    void new CoordinatorRunLoop(paths, { log: () => undefined });
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ root: paths.coordRoot, ownerUi: { kind: "xterm", fontFamily: "Menlo", fontSize: 16 } }));
+    create.mockRestore();
+
+    const shown = "coord-1:$0:100:/private/sock\n";
+    const requests: unknown[] = [];
+    let page: () => { opened: number; failed: { agentId: string; reason: string }[] } = () => ({ opened: 2, failed: [] });
+    const tmux = new TmuxController(async (args) => ({ exitCode: 0, stderr: "",
+      stdout: args.at(-1)!.includes("socket_path") ? shown : args[0] === "display-message" ? "0\tclaude\t0\t0\n"
+        : args[0] === "list-windows" ? "control\nclaude\ncodex\n" : "" }), null,
+    { openPage: async ({ agents, coalesce }) => { requests.push([agents.map((agent) => agent.id), coalesce]); return page(); } },
+    null, async () => undefined, null, null, null, "xterm");
+    const messages: string[] = [];
+    const loop = new CoordinatorRunLoop(paths, { tmux, log: (message) => messages.push(message) });
+    await loop.restoreTerminals();
+    await loop.restoreTerminals({ automatic: true });
+    expect(requests).toEqual([[["claude", "codex"], false], [["claude", "codex"], true]]);
+    expect(messages).toEqual(["Opened 2 browser view(s), one per agent client.", "Opened 2 browser view(s), one per agent client."]);
+    page = () => ({ opened: 1, failed: [{ agentId: "codex", reason: "its tmux client exited" }] });
+    await loop.restoreTerminals();
+    expect(messages.slice(2)).toEqual(["Could not open browser views (codex: its tmux client exited). Attach manually:",
+      `  ${agentClientManualCommand("coord-1", "codex", { viewer: "fallback", socket: "/private/sock" })}`]);
+    // The issue ended while the page was opening: that is a refusal, not a viewer problem.
+    page = () => { mutateCursorsState(paths, (state) => ({ ...state, completed: true })); return { opened: 2, failed: [] }; };
+    await expect(loop.restoreTerminals()).rejects.toThrow("Issue finished");
+    expect(messages).toHaveLength(4);
   });
 
   it("opens no more views when the issue finishes while one is being prepared", async () => {

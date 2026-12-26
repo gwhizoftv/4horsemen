@@ -1,7 +1,7 @@
 import { closeSync, existsSync, readFileSync, unlinkSync } from "node:fs";
 import { z } from "zod";
 import { digestSchema, agentIdSchema } from "./protocol.js";
-import type { IssueRuntimePaths } from "./paths.js";
+import { agentRuntimePaths, assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
 import {
   classifyClaudeFailure,
   classifyCursorStatus,
@@ -225,6 +225,71 @@ export const initializeAgentLifecycle = (
 export const readAgentLifecycle = (paths: IssueRuntimePaths): AgentLifecycleState => {
   if (existsSync(paths.agentLifecycle)) return parseLifecycleFile(paths);
   return initializeAgentLifecycle(paths, readStartState(paths).originalRoster);
+};
+
+/**
+ * For display polling: never creates the file, and any problem is simply no
+ * evidence. Workflow code keeps using `readAgentLifecycle`.
+ */
+export const peekAgentLifecycle = (paths: IssueRuntimePaths): AgentLifecycleState | null => {
+  try {
+    return parseLifecycleFile(paths);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The last permission request or interrupt a vendor hook reported. Kept outside
+ * the lifecycle file because every write there advances `stateRevision`, which
+ * would invalidate a quota read that is still in flight.
+ */
+export const ownerObservationSchema = z.object({
+  kind: z.enum(["permission", "interrupt"]),
+  sessionId: z.string().min(1),
+  actionId: z.string().uuid().nullable(),
+  turnId: z.string().min(1).nullable(),
+  /** The next prompt, stop, failure or session end moves the live receipt past this and retires the observation. */
+  hookSequence: z.number().int().nonnegative(),
+  at: timestampSchema
+}).strict();
+export type OwnerObservation = z.infer<typeof ownerObservationSchema>;
+
+const ownerObservationPath = (paths: IssueRuntimePaths, agent: string): string =>
+  containedPath(agentRuntimePaths(paths, agent).root, "owner-observation.json");
+
+/** Vendor events after which no turn is running, whatever case the vendor spells them in. */
+export const endsTurn = (event: string | null): boolean => /^(?:stop|stopfailure|sessionend)$/i.test(event ?? "");
+
+/** Only the agent's established session counts; anything else is a late or foreign callback. */
+export const recordOwnerObservation = (
+  paths: IssueRuntimePaths, agent: string,
+  event: { kind: OwnerObservation["kind"]; sessionId: string; turnId?: string }, now = new Date().toISOString()
+): boolean => {
+  const entry = peekAgentLifecycle(paths)?.agents[agent];
+  // A callback that arrives after its turn ended describes nothing that is still waiting.
+  if (entry === undefined || entry.sessionId !== event.sessionId || endsTurn(entry.lastEvent)) return false;
+  const action = entry.action;
+  // A named turn that is not the accepted one belongs to work that already ended.
+  if (event.turnId !== undefined && action?.turnId != null && entry.lastEventAt === action.acceptedAt && action.turnId !== event.turnId) return false;
+  atomicWriteJson(paths.coordRoot, ownerObservationPath(paths, agent), ownerObservationSchema.parse({
+    kind: event.kind, sessionId: event.sessionId, actionId: action?.actionId ?? null, turnId: event.turnId ?? null,
+    hookSequence: entry.hookReceipt?.sequence ?? 0, at: now
+  }));
+  return true;
+};
+
+/** The observation, if nothing has happened since that retires it. */
+export const readOwnerObservation = (paths: IssueRuntimePaths, agent: string, entry: AgentLifecycleEntry | undefined): OwnerObservation | null => {
+  try {
+    const path = ownerObservationPath(paths, agent);
+    assertNoSymlink(paths.coordRoot, path);
+    const seen = ownerObservationSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+    return entry !== undefined && seen.sessionId === entry.sessionId && seen.actionId === (entry.action?.actionId ?? null) &&
+      seen.hookSequence === (entry.hookReceipt?.sequence ?? 0) ? seen : null;
+  } catch {
+    return null;
+  }
 };
 
 const lifecycleLockPath = (paths: IssueRuntimePaths): string => `${paths.agentLifecycle}.lock`;

@@ -2,6 +2,7 @@
   "project": "myserver",
   "origin": "https://github.com/example/myserver.git",
   "toolchain": "go",
+  "ownerUi": "xterm",
   "agents": [
     { "id": "codex", "root": "../myserver-codex", "launcher": "start-codex.sh", "delivery": "pull", "harnessProcess": "codex" },
     { "id": "claude", "root": "../myserver-claude", "launcher": "start-claude.sh", "delivery": "nudge", "harnessProcess": "claude" }

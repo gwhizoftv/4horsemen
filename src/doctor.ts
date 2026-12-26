@@ -6,10 +6,11 @@ import { canonicalSourceDigest, inspectCloneHooks, readHookManifest } from "./ho
 import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, resolveHookBinding, resolvesExecutable, unresolvableCommands, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
 import { GIT_WRAPPER_RELATIVE_PATH, grokLauncherKind, hasTerminalDeliveryAdapter, postCompleteCwd, postCompleteProductRoot, productName } from "./setupWorkspace.js";
-import { isGrokSeat, readConfig, type CoordinatorConfig, type StartState } from "./state.js";
+import { chosenOwnerUi, isGrokSeat, readConfig, type CoordinatorConfig, type OwnerUiKind, type StartState } from "./state.js";
 import { resolveWorkspaceLocation } from "./workspace.js";
 import { inspectAgentLifecycleHooks, trackedHookWarning } from "./agentHookSync.js";
 import { inspectClaudeStatusLine } from "./claudeStatusLine.js";
+import { inspectXtermHost, type XtermHostInspector, type XtermHostReport } from "./xtermOwnerUi.js";
 import { defaultTerminalProfileHost, missingTerminalProfiles, type TerminalProfileHost } from "./terminalProfiles.js";
 
 /**
@@ -53,6 +54,8 @@ export type DoctorReport = {
   findings: DoctorFinding[];
   warnings: string[];
   exitCode: number;
+  /** Set when the browser viewer was checked. */
+  browserDaemon?: XtermHostReport["daemon"];
 };
 
 const finding = (
@@ -467,10 +470,19 @@ const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: s
 export type DoctorOptions = {
   coordRoot: string;
   terminalProfileHost?: TerminalProfileHost | null;
+  /** Check this viewer instead of the workspace's own choice. */
+  ownerUi?: OwnerUiKind;
+  xtermHost?: XtermHostInspector;
   /** Owner home for Claude's user settings layer; tests pass their own. */
   home?: string | null;
   productRoot?: string;
   project?: string;
+};
+
+/** The browser viewer's host check on its own, for use before anything is installed. Its problems are warnings. */
+export const doctorXtermHost = (root?: string, inspect: XtermHostInspector = inspectXtermHost): DoctorReport => {
+  const { daemon, warnings } = inspect(root === undefined ? {} : { root });
+  return { configPath: "browser viewer", findings: [], warnings, exitCode: 0, browserDaemon: daemon };
 };
 
 export const doctor = (options: DoctorOptions): DoctorReport => {
@@ -544,7 +556,10 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
   });
 
   const warnings: string[] = [];
-  const { terminalProfileHost: host = defaultTerminalProfileHost() } = options;
+  const ownerUi = options.ownerUi ?? chosenOwnerUi(config.ownerUi) ?? "terminal";
+  const browser = ownerUi === "xterm" ? doctorXtermHost(workspace.workspaceRoot, options.xtermHost) : null;
+  warnings.push(...browser?.warnings ?? []);
+  const { terminalProfileHost: host = defaultTerminalProfileHost() } = ownerUi === "terminal" ? options : { terminalProfileHost: null };
   const missing = host && missingTerminalProfiles(host, config);
   if (missing?.length) {
     warnings.push(`Missing Terminal profiles: ${missing.map((name) => JSON.stringify(name)).join(", ")}. ` +
@@ -561,12 +576,14 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
   ];
 
   const exitCode = findings.length === 0 ? 0 : Math.min(...findings.map((item) => item.code));
-  return { configPath, findings, warnings, exitCode };
+  return { configPath, findings, warnings, exitCode, ...(browser === null ? {} : { browserDaemon: browser.browserDaemon }) };
 };
 
 export const renderDoctorReport = (report: DoctorReport): string => {
-  if (!report.warnings.length && report.findings.length === 0) return `coord doctor: ${report.configPath} — no findings.\n`;
-  const lines = [`coord doctor: ${report.findings.length} finding(s) for ${report.configPath}`];
+  const daemon = report.browserDaemon === undefined ? [] : [`  Browser daemon: ${{ live: "running", stopped: "stopped (it starts when a page opens)",
+    stale: "stale record (the next page replaces it)" }[report.browserDaemon]}`];
+  if (!report.warnings.length && report.findings.length === 0) return [`coord doctor: ${report.configPath} — no findings.`, ...daemon, ""].join("\n");
+  const lines = [`coord doctor: ${report.findings.length} finding(s) for ${report.configPath}`, ...daemon];
   for (const warning of report.warnings) lines.push(`  Warning: ${warning}`);
   for (const item of report.findings) {
     lines.push(`  [${item.code}] ${item.class}: ${item.subject}`);

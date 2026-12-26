@@ -12,6 +12,7 @@ import {
   unlinkSync,
   writeFileSync
 } from "node:fs";
+import { platform } from "node:os";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
 import {
@@ -220,6 +221,37 @@ export const savedAgentId = (saved: readonly string[], requested: string): strin
   saved.find((id) => agentSeat(id) === agentSeat(requested)) ?? requested;
 const uniqueSeats = (ids: readonly string[]): boolean => new Set(ids.map(agentSeat)).size === ids.length;
 
+/** Names in templates/xterm/themes.json. A test keeps the two in step. */
+export const XTERM_THEMES = ["Basic", "Grass", "Pro", "Ocean", "Red Sands", "Claude 1", "Codex 1", "Cursor 1",
+  "Gemini 1", "Grok 1", "Muse 1", "OpenCode 1"] as const;
+const ownerFontFields = {
+  fontFamily: z.string().regex(/^[^\p{Cc}]*[^\s\p{Cc}][^\p{Cc}]*$/u, "fontFamily must be nonblank text without control characters").optional(),
+  fontSize: z.number().int().min(6).max(72).optional()
+};
+export const ownerUiKindSchema = z.enum(["terminal", "xterm", "none"]);
+export type OwnerUiKind = z.infer<typeof ownerUiKindSchema>;
+/** Where owner views open. A bare kind leaves saved fonts alone. */
+export const ownerUiSchema = z.union([ownerUiKindSchema, z.object({ kind: ownerUiKindSchema, ...ownerFontFields }).strict()]);
+export type OwnerUiSelection = z.infer<typeof ownerUiSchema>;
+const resolvedOwnerUiSchema = z.object({ kind: ownerUiKindSchema, ...ownerFontFields }).strict().required();
+export type OwnerUi = z.infer<typeof resolvedOwnerUiSchema>;
+
+/** Later selections win field by field; a bare kind changes only the kind. */
+export const mergeOwnerUi = (...selections: readonly (OwnerUiSelection | undefined)[]): OwnerUiSelection | undefined =>
+  selections.reduce((base, next) => next === undefined ? base
+    : typeof base !== "object" ? next
+      : { ...base, ...(typeof next === "string" ? { kind: next } : next) }, undefined);
+
+/** The kind someone chose, or undefined when the platform decides. */
+export const chosenOwnerUi = (selection: OwnerUiSelection | undefined): OwnerUiKind | undefined =>
+  typeof selection === "object" ? selection.kind : selection;
+
+/** Without a selection, Terminal opens on macOS and every other host prints commands. */
+export const resolveOwnerUi = (selection: OwnerUiSelection | undefined, osPlatform: NodeJS.Platform = platform()): OwnerUi => ({
+  fontFamily: "monospace", fontSize: 16,
+  ...(typeof selection === "object" ? selection : { kind: selection ?? (osPlatform === "darwin" ? "terminal" : "none") })
+});
+
 const PROVIDER_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[^\s/\p{Cc}]+)+$/u;
 
 export const agentConfigSchema = z
@@ -238,6 +270,8 @@ export const agentConfigSchema = z
     nudgeSubmit: z.array(z.string().min(1)).optional(),
     /** macOS Terminal.app settings-set (profile) name for owner attach windows. */
     terminalProfile: z.string().min(1).optional(),
+    /** Browser appearance for this agent; each absent field falls back to the workspace. */
+    xterm: z.object({ theme: z.enum(XTERM_THEMES).optional(), ...ownerFontFields }).strict().optional(),
     /**
      * Owner-confirmed Codex quota binding (#140). Explicit configuration is the
      * confirmation: the coordinator never discovers a home or account itself.
@@ -354,6 +388,7 @@ export const coordinatorConfigSchema = z
      * put two products' receipts in one tree.
      */
     completesRoot: z.string().min(1).optional(),
+    ownerUi: ownerUiSchema.optional(),
     /**
      * The GitHub account this workspace's git and gh operations use (#227).
      * The optional public profile supplies the Git author. Absent selection means
@@ -460,7 +495,8 @@ export const workspaceDeclarationSchema = z
           .refine((value) => !value.startsWith("/") && !value.split("/").includes(".."), "context path must be confined")
       )
       .optional(),
-    pollIntervalMs: z.number().int().min(100).max(60_000).optional()
+    pollIntervalMs: z.number().int().min(100).max(60_000).optional(),
+    ownerUi: ownerUiSchema.optional()
   })
   .strict();
 
@@ -508,6 +544,8 @@ export const startStateSchema = z
      */
     completesRoot: z.string().min(1).optional(),
     configPath: z.string().min(1),
+    /** Frozen like the roster; absent on issues started before the setting existed. */
+    ownerUi: resolvedOwnerUiSchema.optional(),
     agents: z.array(agentConfigSchema).min(1),
     /** Observed after fresh-start updates, before launch; absent on older runs. */
     agentVersions: z.record(agentIdSchema, z.string().trim().min(1).nullable()).optional(),
@@ -1206,6 +1244,19 @@ export const readStartState = (paths: IssueRuntimePaths): StartState => parseFil
 export const readStartStateHeader = (paths: IssueRuntimePaths): StartStateHeader =>
   parseUncheckedFile(paths.start, startStateHeaderSchema);
 export const readCursorsState = (paths: IssueRuntimePaths): CursorsState => parseFile(paths.cursors, cursorsStateSchema);
+
+/** The viewer an issue froze at start, or the workspace's for an issue that recorded none or whose state is gone. */
+export const issueOwnerUi = (paths: IssueRuntimePaths, workspace?: OwnerUiSelection): OwnerUi => {
+  let selection = workspace;
+  try {
+    const start = readStartState(paths);
+    if (start.ownerUi !== undefined) return start.ownerUi;
+    selection ??= readConfig(start.configPath).ownerUi;
+  } catch {
+    // Teardown must still work without readable state.
+  }
+  return resolveOwnerUi(selection);
+};
 
 export const initialCursors = (start: StartState, now = new Date().toISOString()): CursorsState => {
   const repository = githubRepositoryFromOrigin(start.origin);

@@ -178,8 +178,11 @@ commands, timing, and how reviewed checks become required during an issue.
 
 ## Platforms
 
-On macOS, the owner UI opens Terminal.app windows for the agents. Other
-platforms use tmux without that integration; native Windows is not promised.
+On macOS, the owner UI opens Terminal.app windows for the agents. On macOS and
+Ubuntu, `--owner-ui xterm` shows them as tabs of one local browser page instead,
+with a list of the agents that need you. See
+[browser tabs](docs/setup-workspace.md#browser-tabs) to choose it. Elsewhere coord
+prints tmux commands to attach by hand; native Windows is not promised.
 
 ## Documentation
 

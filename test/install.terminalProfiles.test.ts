@@ -183,6 +183,41 @@ describe("Terminal profiles", () => {
 });
 
 describe("coord install — two-mode footprint", () => {
+  it("checks the browser viewer before creating clones and keeps its settings on reinstall", () => {
+    const fixture = product();
+    const profiles: TerminalProfileHost = { installed: () => { throw new Error("no Terminal here"); }, importProfile: () => { throw new Error("no Terminal here"); } };
+    const seen: { repair: unknown; clones: boolean }[] = [];
+    const run = (overrides: Parameters<typeof installOnce>[1] = {}) => {
+      const logs: string[] = [];
+      const result = installOnce(fixture, { terminalProfileHost: profiles, log: (message: string) => void logs.push(message),
+        xtermHost: ({ root, repair } = {}) => {
+          expect(root).toBeDefined();
+          seen.push({ repair, clones: readdirSync(dirname(fixture.productRoot)).some((name) => name.endsWith("-claude")) });
+          return { daemon: "stopped", warnings: ["Browser viewer: tmux is not on PATH."] };
+        }, ...overrides });
+      return { ...result, text: logs.join("") };
+    };
+    const first = run({ ownerUi: "xterm" });
+    // The warning comes first and stops nothing.
+    expect(seen).toEqual([{ repair: true, clones: false }]);
+    expect(first.text).toContain("Agent views: xterm");
+    expect(first.text).toContain("Warning: Browser viewer: tmux is not on PATH.");
+    const saved = JSON.parse(readFileSync(first.configPath, "utf8")) as { ownerUi: unknown; agents: { xterm?: unknown }[] };
+    expect(saved.ownerUi).toBe("xterm");
+    saved.ownerUi = { kind: "xterm", fontFamily: "Menlo", fontSize: 18 };
+    saved.agents[0]!.xterm = { theme: "Ocean" };
+    writeFileSync(first.configPath, JSON.stringify(saved));
+    run();
+    expect(readConfig(first.configPath)).toMatchObject({ ownerUi: saved.ownerUi, agents: [{ xterm: { theme: "Ocean" } }] });
+    expect(seen).toHaveLength(2);
+    // Changing only the kind keeps the fonts, and nothing asks this host about Terminal profiles.
+    run({ ownerUi: "none" });
+    expect(readConfig(first.configPath).ownerUi).toEqual({ kind: "none", fontFamily: "Menlo", fontSize: 18 });
+    expect(seen).toHaveLength(2);
+    run({ ownerUi: "xterm", dryRun: true });
+    expect(seen.at(-1)).toMatchObject({ repair: false });
+  });
+
   it("writes per-agent Terminal profile defaults into workspace config", () => {
     const fixture = product();
     const result = installOnce(fixture, {

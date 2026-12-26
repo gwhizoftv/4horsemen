@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -6,6 +7,7 @@ import { workspaceTerminalGroup } from "../src/paths.js";
 import type { TerminalBackend } from "../src/terminal.js";
 import { readConfig } from "../src/state.js";
 import { nestedConfigPath } from "../src/workspace.js";
+import { closeXtermViews, openXtermTitles, readDaemonRecord, shutdownXtermDaemon } from "../src/xtermOwnerUi.js";
 import {
   declaredChecks,
   git,
@@ -18,6 +20,8 @@ import {
   type ProductFixture
 } from "./support/workspaceFixture.js";
 import { fixtures, product, installOnce, uninstallOnce } from "./support/installFixture.js";
+
+type Daemon = { root: string; child: ChildProcess; exited: Promise<unknown> };
 
 const expectCoordinationDeletionRefused = (
   fixture: ProductFixture,
@@ -108,6 +112,40 @@ describe("coord uninstall", () => {
     expect(tryGit(clone, "config", "--local", "--get", "consensus.agentId").exitCode).not.toBe(0);
     expect(readFileSync(join(clone, ".git", "info", "exclude"), "utf8")).not.toContain("coordination managed block");
     expect(existsSync(result.configPath)).toBe(false);
+  });
+
+  it("stops this workspace's browser daemon and no other one", async () => {
+    const fixture = product();
+    const { configPath } = installOnce(fixture, { ownerUi: "xterm", xtermHost: () => ({ daemon: "stopped", warnings: [] }) });
+    const other = join(fixture.workspaceRoot, "other-runtime");
+    const daemons = [dirname(configPath), other].map((root) => {
+      mkdirSync(join(root, "owner-ui"), { mode: 0o700, recursive: true });
+      const child = spawn(process.execPath, [join(repoRoot, "dist", "main.js"), "xterm-daemon", "--coord-runtime", root], { stdio: "ignore", cwd: "/" });
+      return { root, child, exited: new Promise((resolvePromise) => child.once("exit", resolvePromise)) };
+    }) as [Daemon, Daemon];
+    const [mine, theirs] = daemons;
+    try {
+      for (const { root } of daemons) await expect.poll(() => readDaemonRecord(root), { timeout: 10_000 }).not.toBeNull();
+      const live = readDaemonRecord(theirs.root);
+      expect(live!.pid).toBe(theirs.child.pid);
+      // The synchronous calls that teardown uses reach a real daemon.
+      expect(openXtermTitles(mine.root, ["coord-1/claude"])).toEqual([]);
+      closeXtermViews(mine.root, ["coord-1/claude"]);
+      uninstallOnce(fixture, { dryRun: true });
+      expect(readDaemonRecord(mine.root)).not.toBeNull();
+      const { changes } = uninstallOnce(fixture);
+      await mine.exited;
+      expect(existsSync(join(mine.root, "owner-ui"))).toBe(false);
+      expect(changes.join("\n")).not.toContain("Terminal");
+      expect(readDaemonRecord(theirs.root)).toEqual(live);
+      expect(theirs.child.exitCode).toBeNull();
+      // A record left by a process that is gone is only a file.
+      writeFileSync(join(theirs.root, "owner-ui", "daemon.json"), JSON.stringify({ ...live, pid: 2 ** 22 + 1 }), { mode: 0o600 });
+      shutdownXtermDaemon(theirs.root);
+      expect(existsSync(join(theirs.root, "owner-ui"))).toBe(false);
+    } finally {
+      for (const { child } of daemons) child.kill();
+    }
   });
 
   it("installs the Claude status-line tee in the ignored clone layer and removes it on uninstall", () => {

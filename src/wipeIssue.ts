@@ -11,7 +11,7 @@ import {
   makeAgentClonesBaseReady,
   type CloneBaseReadyResult
 } from "./prepareAgentBranch.js";
-import type { CoordinatorConfig } from "./state.js";
+import { issueOwnerUi, type CoordinatorConfig } from "./state.js";
 
 export type WipeIssueLogger = (message: string) => void;
 
@@ -239,6 +239,8 @@ export const wipeIssue = async (options: WipeIssueOptions): Promise<WipeIssueRes
   }));
 
   const paths = issueRuntimePaths(options.coordRoot, options.issue, options.completesRoot);
+  // The teardown below runs after the frozen choice has been deleted with the runtime.
+  const ownerUi = issueOwnerUi(paths, options.config.ownerUi);
   const productRoot = options.config.coordination?.productRoot;
   const evidenceBranch = deriveEvidenceBranch(options.config.branch, options.issue);
   const { byBranch: rosterByBranch, finals: finalBranches } = rosterBranchMap(
@@ -465,7 +467,7 @@ export const wipeIssue = async (options: WipeIssueOptions): Promise<WipeIssueRes
     const ui = await (options.terminalBackend ?? defaultTerminalBackend).detachIssue({
       issue: options.issue,
       agentIds: options.config.agents.map((agent) => agent.id),
-      ...terminalWorkspace(paths),
+      ...terminalWorkspace(paths, ownerUi),
       dryRun,
       log,
       ...(options.terminalCloser === undefined ? {} : { terminalCloser: options.terminalCloser })

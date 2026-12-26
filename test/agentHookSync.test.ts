@@ -132,9 +132,24 @@ describe("agent lifecycle hook synchronization", () => {
     const ends = agent === "claude" ? ["PostToolUse", "PostToolUseFailure"] : ["PostToolUse"];
     for (const event of ends) expect(hooks[event]![0]!.hooks[0]!.command).toContain(`--event '${event}'`);
     if (agent === "codex") expect(hooks).not.toHaveProperty("PostToolUseFailure");
+    for (const event of ["PermissionRequest", "Interrupt"]) {
+      expect(hooks[event]![0]).not.toHaveProperty("matcher");
+      expect(hooks[event]![0]!.hooks[0]!.command).toContain(`--event '${event}'`);
+    }
     expect(syncAgentLifecycleHooks({ clone, agent, cliEntry, options }).changed).toBe(false);
+    // An installation from before these events gains them, and an owner's own handler for one is left alone.
+    const older = json(path) as { hooks: Record<string, unknown[]> };
+    delete older.hooks.Interrupt;
+    older.hooks.PermissionRequest = [{ hooks: [{ type: "command", command: "owner-approves" }] }];
+    writeFileSync(path, JSON.stringify(older));
+    expect(inspectAgentLifecycleHooks({ clone, agent, cliEntry }).kind).not.toBe("current");
+    expect(syncAgentLifecycleHooks({ clone, agent, cliEntry, options }).changed).toBe(true);
+    const refreshed = json(path).hooks as Record<string, unknown[]>;
+    expect(refreshed.PermissionRequest).toHaveLength(2);
+    expect(refreshed.Interrupt).toHaveLength(1);
     removeAgentLifecycleHooks({ clone, agent, options });
-    expect(existsSync(path) ? readFileSync(path, "utf8") : "").not.toContain(AGENT_LIFECYCLE_HOOK_MARKER);
+    expect(readFileSync(path, "utf8")).not.toContain(AGENT_LIFECYCLE_HOOK_MARKER);
+    expect(json(path)).toEqual({ hooks: { PermissionRequest: [{ hooks: [{ type: "command", command: "owner-approves" }] }] } });
   });
 
   it.each(["codex", "claude", "cursor", "antigravity", "grok"] as const)("prefilters %s without starting Node and decodes escaped JSON through Node", (vendor) => {

@@ -3,10 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { workspaceTerminalGroup } from "../src/paths.js";
+import { issueRuntimePaths, workspaceTerminalGroup } from "../src/paths.js";
 import type { TerminalBackend } from "../src/terminal.js";
 import { wipeIssue } from "../src/wipeIssue.js";
-import { coordinatorConfigSchema } from "../src/state.js";
+import { coordinatorConfigSchema, initializeOperationalState } from "../src/state.js";
 import { git, tryGit } from "./support/workspaceFixture.js";
 
 const roots: string[] = [];
@@ -120,6 +120,14 @@ describe("wipeIssue", () => {
     });
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
     mkdirSync(join(coordRoot, "issue-9", "agents"), { recursive: true });
+    const frozen = issueRuntimePaths(coordRoot, 9);
+    initializeOperationalState(frozen, {
+      issue: 9, issueSessionId: `issue-9:${"a".repeat(40)}`, baselineSha: "a".repeat(40), profile: "consensus", originalRoster: ["claude", "codex"],
+      branchTemplate: config.branch, baseBranch: "main", maxRevisionRounds: 3, prPolicy: "owner-only", automationDigest: "b".repeat(64),
+      automationDigestScheme: "sha256-length-prefixed-v1", automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }],
+      trustedSourceCommit: "c".repeat(40), origin, coordRoot, configPath, agents: config.agents, checks: config.checks, pollIntervalMs: 1000,
+      ownerUi: { kind: "xterm", fontFamily: "Menlo", fontSize: 13 }
+    });
     // A receipt left in the mailbox outlives the runtime it belongs to: the
     // next run that reuses issue 9 would read it as that agent's completion.
     const completesRoot = join(workspace, "completes");
@@ -146,7 +154,9 @@ describe("wipeIssue", () => {
 
     expect(detachIssue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       issue: 9, namespace: null, terminalGroup: workspaceTerminalGroup(coordRoot),
-      agentIds: ["claude", "codex"], terminalCloser: null, dryRun: false
+      agentIds: ["claude", "codex"], terminalCloser: null, dryRun: false,
+      // Read before the runtime that froze it is deleted.
+      ownerUi: { kind: "xterm", fontFamily: "Menlo", fontSize: 13 }
     }));
     expect(outcome.killedSessions).toEqual(["alternate-9"]);
     expect(outcome.closedTerminalTitles).toEqual(["window-9"]);

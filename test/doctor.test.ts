@@ -1,10 +1,12 @@
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DOCTOR_CODES, doctor, inspectStartupAgent, renderDoctorReport } from "../src/doctor.js";
 import { initializeOperationalState, readConfig, writeCursorsState, type StartState } from "../src/state.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { install } from "../src/install.js";
+import { inspectXtermHost } from "../src/xtermOwnerUi.js";
 import {
   declaredChecks,
   ensureBuilt,
@@ -71,6 +73,48 @@ describe("coord doctor", () => {
     expect(check(() => null)).toMatchObject({ warnings: [], exitCode: 0 });
     expect(check(() => { throw new Error("unreadable preferences"); })).toMatchObject({ warnings: [], exitCode: 0 });
     expect(check(() => new Set(["Claude 1"]))).toMatchObject({ warnings: [], exitCode: 0 });
+  });
+
+  it("checks the browser viewer only when it is chosen, as warnings beside the usual findings", () => {
+    const { fixture, configPath } = installed();
+    const profiles = { installed: () => new Set<string>(), importProfile: () => { throw new Error("doctor is read-only"); } };
+    const seen: unknown[] = [];
+    const check = (ownerUi?: "terminal" | "xterm" | "none") => doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home: null, ownerUi,
+      terminalProfileHost: profiles, xtermHost: (options) => { seen.push(options); return { daemon: "stale", warnings: ["Browser terminals: node-pty is not installed."] }; } });
+    const before = readFileSync(configPath, "utf8");
+    expect(check().warnings).toEqual([expect.stringContaining("Missing Terminal profiles")]);
+    expect(check("none").warnings).toEqual([]);
+    expect(seen).toEqual([]);
+    editConfig(configPath, (config) => { config.ownerUi = "xterm"; });
+    const browser = check();
+    expect(browser).toMatchObject({ exitCode: 0, findings: [], browserDaemon: "stale", warnings: ["Browser terminals: node-pty is not installed."] });
+    expect(renderDoctorReport(browser)).toMatch(/Browser daemon: .+[^]*Warning: Browser terminals/);
+    expect(seen).toEqual([{ root: dirname(configPath) }]);
+    editConfig(configPath, (config) => { config.checks = [{ name: "gone", argv: ["missing-check-317"] }]; });
+    expect(check()).toMatchObject({ warnings: ["Browser terminals: node-pty is not installed."], findings: [expect.anything()] });
+    editConfig(configPath, (config) => { Object.assign(config, JSON.parse(before)); delete config.ownerUi; });
+    expect(readFileSync(configPath, "utf8")).toBe(before);
+  });
+
+  it("reports what is wrong with this computer for the browser viewer without changing it", () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-host-"));
+    try {
+      const look = (modulePath: string | null = null) => inspectXtermHost({ root, modulePath });
+      expect(look()).toMatchObject({ daemon: "stopped", warnings: expect.arrayContaining([expect.stringContaining("node-pty is not installed")]) });
+      expect(inspectXtermHost({ root, modulePath: null, env: { PATH: "" } }).warnings.join("\n")).toContain("tmux is not on PATH");
+      expect(readdirSync(root)).toEqual([]);
+      // It loads, but no terminal can start: the case an import check alone would miss.
+      const broken = join(root, "broken.js");
+      writeFileSync(broken, "exports.spawn=()=>{throw new Error('posix_spawnp failed.')}");
+      expect(look(broken).warnings.join("\n")).toContain("node-pty is installed but cannot start a terminal");
+      mkdirSync(join(root, "owner-ui"), { mode: 0o700 });
+      const record = { protocol: 1, instance: "99999999-9999-4999-8999-999999999999", pid: 2 ** 22 + 1, port: 9, token: "0".repeat(64) };
+      writeFileSync(join(root, "owner-ui", "daemon.json"), JSON.stringify(record), { mode: 0o600 });
+      expect(look().daemon).toBe("stale");
+      expect(readdirSync(join(root, "owner-ui"))).toEqual(["daemon.json"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.each(["local", "coordinator"] as const)("inspects the active %s policy after saved settings change", (mode) => {

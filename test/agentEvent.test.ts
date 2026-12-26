@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,7 +12,7 @@ import {
   orderAgentAction,
   readAgentLifecycle
 } from "../src/agentLifecycle.js";
-import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
+import { agentRuntimePaths, createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { initializeOperationalState, readJournal } from "../src/state.js";
 import { classifyClaudeFailure, classifyCursorStatus, parseClaudeRateLimits } from "../src/resourceEvidence.js";
 
@@ -282,6 +282,36 @@ describe("vendor lifecycle event normalization", () => {
     route("PostToolUse");
     expect(readJournal(paths)).toHaveLength(journal);
     expect(readAgentLifecycle(paths).agents.claude!.toolActivity).toMatchObject({ sequence: 3, pending: 1 });
+  });
+
+  it.each(["claude", "codex"] as const)("records %s permission and interrupt hooks for display only", (vendor) => {
+    const { clone, paths } = runtimeFixture(vendor);
+    const file = join(agentRuntimePaths(paths, vendor).root, "owner-observation.json");
+    const send = (hook_event_name: string, extra: object = {}, input: object = {}) => handleAgentEvent({ vendor, clone, environmentIssue: "86",
+      now: "2026-12-01T00:00:00.000Z", raw: { hook_event_name, session_id: "s1", ...extra }, ...input });
+    orderAgentAction(paths, vendor, actionId, digest);
+    // No session is established yet, so there is nothing a request could belong to.
+    expect(send("PermissionRequest").observed).toBe(false);
+    send("SessionStart");
+    send("UserPromptSubmit", { prompt: prompt.replace("/runtime/issue-86/agents/codex", agentRuntimePaths(paths, vendor).root), turn_id: "t1", prompt_id: "t1" });
+    const before = [paths.agentLifecycle, paths.journal, paths.cursors].map((path) => readFileSync(path, "utf8"));
+    for (const [name, kind] of [["PermissionRequest", "permission"], ["Interrupt", "interrupt"]] as const) {
+      expect(send(name, { turn_id: "t1", prompt_id: "t1", tool_name: "Bash", tool_input: { command: "deploy --token hunter2" }, prompt: "secret" }))
+        .toEqual({ observed: true, issue: 86, agent: vendor, state: null });
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ kind, sessionId: "s1", actionId, turnId: "t1", at: "2026-12-01T00:00:00.000Z",
+        hookSequence: readAgentLifecycle(paths).agents[vendor]!.hookReceipt!.sequence });
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+    }
+    rmSync(file);
+    // Another session, a turn that already ended, manual mode and a missing issue are all out of scope.
+    expect(send("PermissionRequest", { session_id: "s2" }).observed).toBe(false);
+    expect(send("PermissionRequest", { turn_id: "t0", prompt_id: "t0" }).observed).toBe(false);
+    expect(send("PermissionRequest", {}, { manual: true }).observed).toBe(false);
+    expect(send("PermissionRequest", {}, { environmentIssue: undefined }).observed).toBe(false);
+    expect(existsSync(file)).toBe(false);
+    expect([paths.agentLifecycle, paths.journal, paths.cursors].map((path) => readFileSync(path, "utf8"))).toEqual(before);
+    send("Stop", { turn_id: "t1", prompt_id: "t1" });
+    expect(send("PermissionRequest", { turn_id: "t1", prompt_id: "t1" }).observed).toBe(false);
   });
 
   it("routes a hook through clone identity into the separate lifecycle state", () => {

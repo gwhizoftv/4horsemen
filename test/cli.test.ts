@@ -2,7 +2,7 @@ import { resolveHookBinding } from "../src/hookPolicy.js";
 import { activateCheckAdditions, recordCheckAddition, persistCheckAdditions } from "../src/checkAmendments.js";
 import { coordinatorConfigSchema } from "../src/state.js";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -1021,7 +1021,8 @@ describe("CLI manual mode", () => {
       expect(ensureSession).not.toHaveBeenCalled();
       live = false;
       expect(await runCli(["manual", ...args], dependencies)).toBe(0);
-      expect(create).toHaveBeenCalledWith(workspace);
+      const ownerUi = { kind: process.platform === "darwin" ? "terminal" : "none", fontFamily: "monospace", fontSize: 16 };
+      expect(create).toHaveBeenCalledWith({ ...workspace, root: paths.coordRoot, ownerUi });
       const agents = preflight.mock.calls[0]![0];
       expect(agents.map((agent) => agent.id)).toEqual(["codex", "claude", "cursor"]);
       expect(ensureSession).toHaveBeenCalledWith("manual", agents);
@@ -1043,6 +1044,101 @@ describe("CLI manual mode", () => {
       hostPreflight.mockRestore();
       hostEnsure.mockRestore();
     }
+  });
+
+  it("freezes the viewer a run started with and applies a later --owner-ui to one command only", async () => {
+    const fixture = setup();
+    const args = ["--config", fixture.configPath, "--coord-runtime", fixture.runtime];
+    const configured = JSON.parse(readFileSync(fixture.configPath, "utf8")) as Record<string, unknown>;
+    const configure = (ownerUi: unknown) => writeFileSync(fixture.configPath, JSON.stringify({ ...configured, ownerUi }));
+    configure({ kind: "none", fontFamily: "Menlo" });
+    const created: unknown[] = [];
+    const detached: unknown[] = [];
+    const unexpected = () => { throw new Error("unexpected terminal operation"); };
+    const terminalBackend: TerminalBackend = {
+      create: (workspace) => {
+        if (workspace.ownerUi !== undefined) created.push(workspace.ownerUi);
+        return {
+          ownerUi: workspace.ownerUi?.kind, sessionName: (key) => `s-${key}`, preflight: async () => undefined, ensureSession: async () => undefined,
+          openOwnerAgentClients: async (_key, agents) => workspace.ownerUi?.kind === "none"
+            ? { status: "unsupported", commands: ["tmux by hand"] } : { status: "opened", count: agents.length },
+          startSession: unexpected, stopSession: unexpected, target: unexpected, inspectPane: unexpected,
+          capturePane: unexpected, nudge: unexpected, remind: unexpected
+        };
+      },
+      sessionExists: async () => false,
+      detachIssue: async (options) => { detached.push(options.ownerUi); return { killedSessions: [], closedTerminalTitles: ["a"], terminalClose: "closed", viewer: "xterm" }; },
+      detachAllOwnerUiSync: unexpected
+    };
+    const output: string[] = [];
+    const run = (...argv: string[]) => runCli([...argv, ...args], { terminalBackend, processRunner: successfulStartGit,
+      io: { cwd: fixture.root, stdout: (line) => output.push(line), stderr: (line) => output.push(line) } });
+    // A bad value stops before anything exists.
+    for (const command of [["start", "1"], ["1"], ["manual"], ["attach", "1"]]) {
+      expect(await run(...command, "--owner-ui", "vt100")).toBe(2);
+    }
+    expect(output.join("")).toContain("--owner-ui must be terminal, xterm, or none.");
+    expect(await run("status", "--issue", "1", "--owner-ui", "xterm")).toBe(2);
+    expect(existsSync(fixture.runtime)).toBe(false);
+
+    const effects: unknown[] = [];
+    expect(await runCli(["start", "1", "--profile", "solo", "--owner-ui", "xterm", ...args], { terminalBackend, processRunner: successfulStartGit,
+      makeRunLoop: fakeLoop, io: { stdout: () => undefined },
+      startEffects: async (input) => { effects.push(input.ownerUi); return { cleanup: async () => undefined }; } })).toBe(0);
+    const frozen = { kind: "xterm", fontFamily: "Menlo", fontSize: 16 };
+    const paths = issueRuntimePaths(fixture.runtime, 1);
+    expect(effects).toEqual([frozen]);
+    expect(readStartState(paths).ownerUi).toEqual(frozen);
+
+    // The workspace changes its mind; the running issue does not.
+    configure("terminal");
+    const cursors = readCursorsState(paths);
+    writeCursorsState(paths, cursorsStateSchema.parse({ ...cursors, manualPaused: true, paused: true }));
+    created.length = 0;
+    expect(await run("attach", "1")).toBe(0);
+    expect(await run("attach", "1", "--owner-ui", "none")).toBe(0);
+    expect(created).toEqual([frozen, { ...frozen, kind: "none" }]);
+    expect(output.join("")).toContain("Opened 1 browser view(s)");
+    expect(output.join("")).toContain("tmux by hand");
+    expect(readStartState(paths).ownerUi).toEqual(frozen);
+    expect(await run("detach", "1")).toBe(0);
+    expect(output.join("")).toContain("closed 1 browser view(s)");
+
+    // An issue from before this setting uses the workspace's choice, and manual mode always does.
+    const legacy = readStartState(paths);
+    delete legacy.ownerUi;
+    writeFileSync(paths.start, JSON.stringify(legacy));
+    created.length = 0;
+    const saved = { kind: "terminal", fontFamily: "monospace", fontSize: 16 };
+    expect(await run("attach", "1")).toBe(0);
+    expect(await run("manual")).toBe(0);
+    expect(await run("manual", "--owner-ui", "xterm")).toBe(0);
+    expect(created).toEqual([saved, saved, { ...saved, kind: "xterm" }]);
+    expect(await run("detach", "1")).toBe(0);
+    expect(await run("detach", "manual", "--dry-run")).toBe(0);
+    expect(detached).toEqual([frozen, saved, saved]);
+    expect(JSON.parse(readFileSync(fixture.configPath, "utf8"))).toMatchObject({ ownerUi: "terminal" });
+  });
+
+  it("checks this computer for the browser viewer before anything is installed", async () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-cli-"));
+    roots.push(root);
+    const seen: unknown[] = [];
+    const doctorRun = async (...argv: string[]) => {
+      const output: string[] = [];
+      const code = await runCli(["doctor", ...argv], { io: { cwd: root, stdout: (line) => output.push(line), stderr: (line) => output.push(line) },
+        xtermHost: (options) => { seen.push(options); return { daemon: "stopped", warnings: ["Browser terminals: node-pty is not installed. Fix it."] }; } });
+      return { code, text: output.join("") };
+    };
+    expect(await doctorRun("--owner-ui", "xterm")).toMatchObject({ code: 0, text: expect.stringMatching(/Browser daemon: stopped[^]*Warning: Browser terminals: node-pty/) });
+    expect((await doctorRun("--owner-ui", "xterm", "--coord-runtime", join(root, "empty"))).code).toBe(0);
+    expect((await doctorRun("--owner-ui", "xterm", "--product", root)).code).toBe(0);
+    expect(seen).toEqual([{}, { root: join(root, "empty") }, {}]);
+    expect(readdirSync(root)).toEqual([]);
+    // Every other doctor run still needs an installation.
+    expect((await doctorRun()).code).toBe(2);
+    expect((await doctorRun("--owner-ui", "none")).code).toBe(2);
+    expect(seen).toHaveLength(3);
   });
 
   it("launches every configured agent without GitHub, runtime, or run-loop effects", async () => {
@@ -3102,6 +3198,19 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     ).toBe(0);
     expect(output.join("")).toBe("{}\n");
     expect(errors.join("")).toContain("agent-event");
+  });
+
+  it.each(["claude", "codex"])("never answers a %s permission request, whatever it can record", async (vendor) => {
+    const { fixture, paths } = await pausedSoloIssue();
+    for (const env of [{ COORD_ISSUE: "1" }, { COORD_MANUAL: "1" }, {}]) {
+      const output: string[] = [];
+      expect(await runCli(["agent-event", "--vendor", vendor, "--event", "PermissionRequest", "--clone", join(fixture.root, "clone-codex")], { io: {
+        env, stdout: (message) => output.push(message), stderr: () => undefined,
+        stdin: () => JSON.stringify({ hook_event_name: "PermissionRequest", session_id: "s", tool_input: { command: "x" } })
+      } })).toBe(0);
+      expect(output.join("")).toBe("{}\n");
+    }
+    expect(existsSync(join(agentRuntimePaths(paths, "codex").root, "owner-observation.json"))).toBe(false);
   });
 
   it("drops an oversized status-line payload before parsing and still answers the tee", async () => {

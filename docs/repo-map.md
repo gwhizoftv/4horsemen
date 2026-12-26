@@ -25,6 +25,7 @@ Nothing in this repository writes issue state into the working tree.
 | State machine and run loop | `src/machine.ts`, `src/steps.ts`, `src/state.ts`, `src/runLoop.ts` | Step definitions, gate transitions, persisted start/cursor/journal state, the tick |
 | Action rendering | `src/action.ts`, `src/orderScaffold.ts` | `action.md` front matter and body, per-step JSON and heading scaffolds |
 | Workspace and install | `src/setupWorkspace.ts`, `src/install.ts`, `src/terminalProfiles.ts`, `src/hookSync.ts`, `src/agentHookSync.ts`, `src/agentsProtocol.ts`, `src/productIgnore.ts` | Config generation, clone setup, macOS Terminal profiles, git hooks, vendor lifecycle hooks, runtime protocol and opt-in product guidance |
+| Browser views | `src/xtermOwnerUi.ts` (coordinator side: daemon discovery, page opening, host checks), `src/xtermDaemon.ts` (local server and terminals), `src/ownerAttention.ts` (display status), `templates/xterm/` (page) | One local page per issue or manual session and the list of agents that need the owner; display only, never workflow decisions |
 | Harness surface | `src/terminal.ts` (backend contract and default selection), `src/tmux.ts` (shipped implementation), `src/agentEvent.ts`, `src/agentLifecycle.ts` | Launching and nudging agent CLIs, readiness detection, lifecycle events (precedence rules: `docs/readiness-policy.md`) |
 | Git access | `src/mirror.ts`, `src/gitExec.ts`, `src/prepareAgentBranch.ts`, `src/materializedInputs.ts` | The bare mirror, blob and diff reads, issue-branch preparation, exporting bound artifacts as files and worktrees so agents do not re-fetch them |
 | Analytics | `src/analytics.ts`, `src/electionAnalytics.ts`, `src/transcriptRead.ts` | Published selections, cross-run vote summaries, phase timing, agent wait, token and tool attribution with coverage |
@@ -95,5 +96,6 @@ Tests live in `test/`, one file per module, with shared fixtures under
 | What the coordinator resolves and hands to agents | `src/runLoop.ts` |
 | Persisted state or config shape | `src/state.ts` |
 | Agent launch, nudging, or readiness | `scripts/lib/launcher.sh`, `src/terminal.ts` (backend contract and default selection), `src/tmux.ts` (shipped implementation), `docs/readiness-policy.md` |
+| Browser page, its terminals or agent status | `src/xtermDaemon.ts`, `src/ownerAttention.ts`, `templates/xterm/client.js` |
 | Clone setup, hooks, ignore files | `src/setupWorkspace.ts`, `src/install.ts` |
 | Reporting on a finished run | `src/analytics.ts`, `src/electionAnalytics.ts` |

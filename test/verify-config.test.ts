@@ -22,7 +22,8 @@ import {
 } from "../src/changeClassification.js";
 import { renderAgentsProtocolBlock } from "../src/agentsProtocol.js";
 import { applyManagedBlock, ManagedBlockError, removeManagedBlock } from "../src/productIgnore.js";
-import { coordinatorConfigSchema, workspaceDeclarationSchema, type CoordinatorConfig } from "../src/state.js";
+import { chosenOwnerUi, coordinatorConfigSchema, mergeOwnerUi, resolveOwnerUi, workspaceDeclarationSchema, XTERM_THEMES, type CoordinatorConfig } from "../src/state.js";
+import { xtermThemes } from "../src/xtermOwnerUi.js";
 import { git, makeProduct, repoRoot } from "./support/workspaceFixture.js";
 import fastConfig from "../vitest.config.js";
 import systemConfig from "../vitest.system.config.js";
@@ -411,6 +412,43 @@ describe("shipped examples", () => {
       const normalized = root.replace(/^(?:\.\.?\/)+/, "");
       expect(isCoordinationEvidencePath(normalized) || normalized.startsWith("."), root).toBe(false);
     }
+  });
+
+  it("resolves the viewer from a bare kind or an object, field by field, with a platform default", () => {
+    const shipped = (file: string) => coordinatorConfigSchema.parse(JSON.parse(readFileSync(join(repoRoot, file), "utf8")));
+    const full = shipped("config.example.json");
+    expect(resolveOwnerUi(full.ownerUi, "linux")).toEqual({ kind: "terminal", fontFamily: "Menlo, monospace", fontSize: 14 });
+    expect(full.agents[0]!.xterm).toEqual({ theme: "Codex 1", fontSize: 15 });
+    expect(resolveOwnerUi(shipped("config.product.example.json").ownerUi, "darwin")).toEqual({ kind: "xterm", fontFamily: "monospace", fontSize: 16 });
+    expect(chosenOwnerUi(config().ownerUi)).toBeUndefined();
+    expect([resolveOwnerUi(undefined, "darwin").kind, resolveOwnerUi(undefined, "linux").kind]).toEqual(["terminal", "none"]);
+
+    // Later choices win one field at a time, so a flag never drops saved fonts.
+    expect(mergeOwnerUi(undefined, undefined)).toBeUndefined();
+    const saved = { kind: "terminal" as const, fontFamily: "Menlo", fontSize: 14 };
+    expect(mergeOwnerUi(saved, { kind: "none", fontSize: 18 }, "xterm")).toEqual({ kind: "xterm", fontFamily: "Menlo", fontSize: 18 });
+    const build = (overrides: Partial<Parameters<typeof buildWorkspaceConfig>[0]>) => buildWorkspaceConfig({ project: "p", origin: "https://github.com/example/p.git",
+      agents: ["claude"], baseBranch: "main", profile: "solo", cloneRoot: "/clones", workspaceDir: "/runtime", completesRoot: "/completes",
+      declared: null, proposal: { workflowCriticalPrefixes: [], workflowCriticalFiles: [] }, ...overrides }, undefined);
+    const previous = { ...config({ ownerUi: saved }), agents: [{ ...config().agents[0]!, xterm: { theme: "Ocean" as const } }] };
+    const rebuilt = build({ saved: previous, ownerUi: "xterm" });
+    expect(rebuilt).toMatchObject({ ownerUi: { ...saved, kind: "xterm" }, agents: [{ xterm: { theme: "Ocean" } }] });
+    expect(build({})).not.toHaveProperty("ownerUi");
+  });
+
+  it("ships a complete palette for every theme name and refuses anything else", () => {
+    const themes = xtermThemes();
+    expect(Object.keys(themes).sort()).toEqual([...XTERM_THEMES].sort());
+    for (const [name, theme] of Object.entries(themes)) {
+      expect(Object.keys(theme), name).toEqual(expect.arrayContaining(["background", "foreground", "cursor", "selectionBackground"]));
+      for (const color of Object.values(theme)) expect(color, name).toMatch(/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i);
+    }
+    const accepts = (ownerUi: unknown) => coordinatorConfigSchema.safeParse({ ...config(), ownerUi }).success;
+    for (const good of ["terminal", "xterm", "none", { kind: "xterm" }, { kind: "none", fontSize: 72 }]) expect(accepts(good), JSON.stringify(good)).toBe(true);
+    for (const bad of ["Terminal", "", {}, { fontSize: 12 }, { kind: "xterm", fontSize: 0 }, { kind: "xterm", fontSize: 12.5 }, { kind: "xterm", fontFamily: " " },
+      { kind: "xterm", fontFamily: "Menlo\n" }, { kind: "xterm", theme: "Pro" }]) expect(accepts(bad), JSON.stringify(bad)).toBe(false);
+    const agent = (xterm: unknown) => coordinatorConfigSchema.safeParse({ ...config(), agents: [{ ...config().agents[0], xterm }] }).success;
+    expect([agent({ theme: "Pro" }), agent({ theme: "Homebrew" }), agent({ kind: "xterm" }), agent({ fontFamily: "" })]).toEqual([true, false, false, false]);
   });
 
   it("keeps config.product.example.json parseable by the driver's own schema", () => {

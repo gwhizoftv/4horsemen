@@ -219,8 +219,9 @@ onboarded product it resolves the registered config; explicit callers may use
 configured launchers, creates or repairs the workspace's
 `coord-manual-<group>` tmux session, reuses live agent panes, respawns dead
 panes, creates missing agent windows, opens only missing macOS Terminal clients
-titled `coord-manual-<group>/<agent>`, prints the outcome, and returns. On other
-platforms it prints tmux attach commands.
+titled `coord-manual-<group>/<agent>`, prints the outcome, and returns. With
+`ownerUi` set to `xterm` it opens one [browser page](#browser-views) instead. On
+other platforms it prints tmux attach commands.
 
 There is no coordinator process after launch. Manual mode does not fetch or
 snapshot a GitHub issue, initialize the mirror, create `issue-*` runtime state,
@@ -490,7 +491,9 @@ unpushed owner-only history). If any clone cannot be made base-ready, `coord N`
 `clone-readiness-refused` journal event, and tell the owner to run
 `coord reset-clones N` — not raw `git checkout`. The summary distinguishes
 discarded, checked-out, refused, and skipped clones, and the coordinator never
-creates a cleanup commit or pushes from this path.
+creates a cleanup commit or pushes from this path. Issues started with another
+viewer open and close [browser views](#browser-views) or nothing in place of the
+Terminal windows; everything else here is the same.
 `coord reset-clones N` exposes the same base-ready cleanup without deleting
 `coord-runtime/issue-N` (analytics stay). `--force` matches wipe's discard
 override for unrelated dirt.
@@ -566,6 +569,8 @@ Existing clones keep their old `start-codex.sh` until `coord install` rewrites i
   `Muse 1`, `OpenCode 1` and `Cursor 1` (retained Cursor seats).
   [Workspace setup](setup-workspace.md#macos-terminal-profiles) imports
   missing profiles unless you pass `--no-terminal-profiles`.
+- `xterm` on an agent sets its `theme`, `fontFamily` and `fontSize` in the browser.
+  [Browser tabs](setup-workspace.md#browser-tabs) lists the themes and precedence.
 
 For automatic delivery, a current vendor Stop allows the next prompt even while background work remains;
 no idle text, Working indicator or empty-composer confirmation is required.
@@ -597,6 +602,61 @@ includes both the opaque `actionId` and the SHA-256 digest of the exact
 current action accidentally.
 Phase changes (R1.join → R2.plan, and later RN steps) always print.
 Use `coord N -v` for tick-level nudge and roster logs.
+
+### Browser views
+
+With `ownerUi` set to `xterm`, `coord N`, `coord attach N` and `coord manual` open
+one browser page per issue or manual session. [Browser tabs](setup-workspace.md#browser-tabs)
+covers setup, fonts and themes. Every tab is a normal terminal on that agent: type,
+paste, scroll and answer its prompts as you would in Terminal. Hold Option (macOS)
+or Shift (Linux) while dragging to select text in the browser, then copy with
+Command+C or Ctrl+Shift+C. Ctrl+C still goes to the agent.
+
+**What needs you.** The top of the page lists every agent that is waiting for you,
+whichever tab is open. The browser's own tab shows the count in its title and changes
+its icon. Press **Notify me** to get a desktop notification once for each new item.
+
+| Status | Meaning |
+| --- | --- |
+| Gone | The agent's pane exited, or coord recorded that its CLI is gone |
+| Needs permission | An approval or trust menu is open on its screen |
+| Out of allowance | A usage window or prepaid credit is confirmed empty |
+| Needs your decision | coord has a question for you; the entry shows the `coord answer` command |
+| Working | It holds an unfinished assignment and nothing says that its turn stopped |
+| Idle | Its assignment is finished, or it has none |
+| Unknown | The evidence is missing or contradictory; look at the tab |
+
+An agent that stopped without finishing shows as Unknown, not Working. These statuses
+are for display. They never answer a prompt, change what the coordinator sends or
+release a hold. Claude and Codex report permission requests and interruptions through
+hooks, which store only the kind, time and identity of the event in
+`issue-N/agents/<agent>/owner-observation.json`, never the command or prompt.
+
+**Separate from Terminal.** The page uses its own tmux links, named
+`coord-N-_xterm-<agent>`, so you can use Terminal at the same time. Switching agents
+in one never moves the other. Clicking another window in a tab's tmux status bar moves
+that tab only for a moment: coord blocks its input, shows the tab's own agent again and
+drops anything typed in between. It checks that a tab still shows its own agent before
+passing on what you type.
+
+**Recovery.** Reloading the page keeps it working. If a tab's connection drops, it
+reconnects to the same running agent. If you closed the page, `coord attach N` opens a
+new one. coord waits five seconds for the page. After that it prints tmux commands,
+which use separate `coord-N-_fallback-<agent>` links and work even if the page appears
+later. If the page never opens, run `coord doctor --owner-ui xterm`.
+
+**Local access.** A small daemon per workspace serves the page on 127.0.0.1 with a
+random port. It starts with the first page and stops five minutes after the last
+session ends. Its address, process ID and control token are in
+`<coord-runtime>/owner-ui/daemon.json`, which only you can read. The address given to
+the browser works once and for at most a minute, then changes to one that is valid
+only for that page. Anyone who has the page's address and access to this computer can
+type into its agents, so do not share it. Everything on the page is served from the
+coordination checkout.
+
+**Closing.** `coord detach N`, `coord detach manual`, `coord wipe-issue N` and a
+completed issue close the page and its terminals before ending the tmux session.
+`coord uninstall` also stops the workspace's daemon.
 
 ### Agent-facing language boundary
 
@@ -1015,7 +1075,7 @@ not start a second tick loop. Logs clear and redraw the current edit.
 | --- | --- |
 | `s` | Snapshot of active step/round, roster, commits, publication/PR, holds and queued guidance count |
 | `p` / Space | Toggle manual pause, never release holds |
-| `a` | Reopen missing agent Terminal clients using the existing attach flow |
+| `a` | Reopen missing agent views using the existing attach flow |
 | `d` | Numbered active-agent menu; Enter selects, a separate `y` confirms |
 | `n` | Send an owner reminder to any configured agent, or all agents, including during pauses and holds |
 | `r` | Release a selected hold after inspection; a reminder-limit reset asks a separate `y/N` question |

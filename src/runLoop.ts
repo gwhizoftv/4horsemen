@@ -78,6 +78,7 @@ import {
   cursorsStateSchema,
   emptyResourceObservation,
   ownerPhaseTransition,
+  issueOwnerUi,
   readConfig,
   readCursorsState,
   readJournal,
@@ -127,7 +128,7 @@ import { prepareAgentIssueBranches } from "./prepareAgentBranch.js";
 import { coordCliEntry, withGitHubAccount, type GitHubProfile } from "./githubAuth.js";
 import {
   defaultTerminalBackend, harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText,
-  terminalWorkspace, type OwnerReminderOutcome, type TerminalAdapter
+  ownerClientReport, terminalWorkspace, type OwnerReminderOutcome, type TerminalAdapter
 } from "./terminal.js";
 import { sha256, sha256OfFile } from "./hash.js";
 
@@ -1237,7 +1238,7 @@ export class CoordinatorRunLoop {
     this.mirror = dependencies.mirror ?? new BareMirror(paths.mirror, start.origin, undefined,
       start.githubAccount === undefined ? null : { account: start.githubAccount, cliEntry: coordCliEntry(), profile: start.githubProfile });
     const { terminal = dependencies.tmux } = dependencies;
-    this.terminal = terminal === undefined ? defaultTerminalBackend.create(terminalWorkspace(paths)) : terminal;
+    this.terminal = terminal === undefined ? defaultTerminalBackend.create(terminalWorkspace(paths, issueOwnerUi(paths))) : terminal;
     this.processRunner = dependencies.processRunner ?? runArgv;
     this.githubRunner = withGitHubAccount(this.processRunner, start.githubAccount);
     const pullRequestRunner = withGitHubAccount(runArgv, start.githubAccount);
@@ -1280,12 +1281,12 @@ export class CoordinatorRunLoop {
     this.authority(authority);
     await this.mirror.initialize(githubProfile);
     this.authority(authority);
-    await this.restoreTerminals();
+    await this.restoreTerminals({ automatic: true });
     this.authority(authority);
   }
 
   /** Owner startup/attach may repair terminals while workflow delivery stays held. */
-  async restoreTerminals(): Promise<void> {
+  async restoreTerminals({ automatic = false }: { automatic?: boolean } = {}): Promise<void> {
     const start = readStartState(this.paths);
     const snapshot = readCursorsState(this.paths);
     if (snapshot.completed || snapshot.abandoned) {
@@ -1307,18 +1308,10 @@ export class CoordinatorRunLoop {
           await checkGrokHost(agent.root, runArgv);
         } });
       assertCurrent();
-      const opened = await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
+      const opened = await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent,
+        ...(automatic ? { coalesce: true } : {}) });
       assertCurrent();
-      if (opened.status === "opened" && opened.count > 0) {
-        this.log(`Opened ${opened.count} Terminal window(s), one per agent client.`);
-      } else if (opened.status === "already-open") {
-        this.log(`All ${opened.count} agent Terminal window(s) are already open.`);
-      } else if (opened.status !== "opened") {
-        this.log(opened.status === "failed"
-          ? `Could not open Terminal windows (${opened.error}).${opened.commands.length > 0 ? " Attach manually:" : ""}`
-          : "Owner Terminal auto-open is unavailable on this platform. Attach manually:");
-        for (const command of opened.commands) this.log(`  ${command}`);
-      }
+      for (const line of ownerClientReport(opened, this.terminal.ownerUi)) this.log(line);
     }
   }
 
@@ -3761,7 +3754,7 @@ export class CoordinatorRunLoop {
             initialized = true;
             terminalsRestored = true;
           } else if (!terminalsRestored) {
-            await this.restoreTerminals();
+            await this.restoreTerminals({ automatic: true });
             terminalsRestored = true;
           }
           if (!diagnosed) { await this.reportStartup(); diagnosed = true; }

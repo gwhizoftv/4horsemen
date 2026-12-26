@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -14,7 +14,10 @@ import {
   markObservabilityDegraded,
   observeAgentLifecycleWithResult,
   orderAgentAction,
+  peekAgentLifecycle,
   readAgentLifecycle,
+  readOwnerObservation,
+  recordOwnerObservation,
   recordAgentReady,
   updateActionWatch
 } from "../src/agentLifecycle.js";
@@ -328,5 +331,41 @@ describe("agent lifecycle policy", () => {
       sessionId: "agy-1", rateLimits: { fiveHour: null, sevenDay: null } }, later);
     expect(telemetry.state.agents.antigravity.hookReceipt).toEqual(backward.state.agents.antigravity.hookReceipt);
     expect(agentLifecycleEntrySchema.parse({ ...entry(), hookReceipt: undefined }).hookReceipt).toBeNull();
+  });
+});
+
+describe("owner display evidence", () => {
+  it("reads lifecycle state without ever creating or repairing the file", () => {
+    const paths = runtime();
+    expect(peekAgentLifecycle(paths)).toEqual(readAgentLifecycle(paths));
+    writeFileSync(paths.agentLifecycle, "not json");
+    expect(peekAgentLifecycle(paths)).toBeNull();
+    expect(readFileSync(paths.agentLifecycle, "utf8")).toBe("not json");
+    rmSync(paths.agentLifecycle);
+    expect(peekAgentLifecycle(paths)).toBeNull();
+    expect(recordOwnerObservation(paths, "codex", { kind: "permission", sessionId: "s" }, now)).toBe(false);
+    expect(existsSync(paths.agentLifecycle)).toBe(false);
+  });
+
+  it("keeps an observation beside the lifecycle and retires it at the next turn event", () => {
+    const paths = runtime();
+    const observe = (kind: "session-start" | "prompt-submitted" | "tool-activity" | "stopped", at: string) =>
+      observeAgentLifecycleWithResult(paths, "codex", { kind, eventName: kind, sessionId: "s", turnId: "t" }, at);
+    const seen = () => readOwnerObservation(paths, "codex", readAgentLifecycle(paths).agents.codex);
+    observe("session-start", now);
+    observe("prompt-submitted", now);
+    const before = readFileSync(paths.agentLifecycle, "utf8");
+    expect(recordOwnerObservation(paths, "codex", { kind: "permission", sessionId: "s", turnId: "t" }, later)).toBe(true);
+    expect(readFileSync(paths.agentLifecycle, "utf8")).toBe(before);
+    expect(seen()).toMatchObject({ kind: "permission", turnId: "t", at: later });
+    // Another tool finishing says nothing about this request.
+    observe("tool-activity", later);
+    expect(seen()).not.toBeNull();
+    // A new assignment, or the end of the turn, does.
+    const state = readAgentLifecycle(paths).agents.codex!;
+    expect(readOwnerObservation(paths, "codex", { ...state, action: action("accepted") })).toBeNull();
+    observe("stopped", later);
+    expect(seen()).toBeNull();
+    expect(readOwnerObservation(paths, "codex", undefined)).toBeNull();
   });
 });

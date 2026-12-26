@@ -1,10 +1,11 @@
 import type { IssueRuntimePaths } from "./paths.js";
 import type { ProcessRunner } from "./runLoop.js";
-import type { AgentConfig } from "./state.js";
+import type { AgentConfig, OwnerUi, OwnerUiKind } from "./state.js";
 import {
   detachAllOwnerUiSync, detachIssue, type DetachIssueOptions, type DetachIssueResult
 } from "./detachIssue.js";
 import { TmuxController, tmuxSessionExists } from "./tmux.js";
+import { closeXtermViews, openXtermTitles, shutdownXtermDaemon, xtermPageOpener } from "./xtermOwnerUi.js";
 
 export {
   harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, resolveAgentLauncher
@@ -81,8 +82,24 @@ export type GrokLaunch = {
   prepare?: (agent: AgentConfig) => Promise<void>;
 };
 
+const VIEW_NOUNS: Record<OwnerUiKind, string> = { terminal: "Terminal window(s)", xterm: "browser view(s)", none: "owner view(s)" };
+
+/** What happened to the owner's views, one line each, ending with any commands to run by hand. */
+export const ownerClientReport = (result: OpenOwnerAgentClientsResult, viewer: OwnerUiKind = "terminal"): string[] => {
+  const views = VIEW_NOUNS[viewer];
+  if (result.status === "opened") return result.count > 0 ? [`Opened ${result.count} ${views}, one per agent client.`] : [];
+  if (result.status === "already-open") return [`All ${result.count} agent ${views} are already open.`];
+  const heading = result.status === "failed"
+    ? `Could not open ${viewer === "terminal" ? "Terminal windows" : "browser views"} (${result.error}).${result.commands.length > 0 ? " Attach manually:" : ""}`
+    : viewer === "none" ? "Owner views are not opened automatically. Attach manually:"
+      : "Owner Terminal auto-open is unavailable on this platform. Attach manually:";
+  return [heading, ...result.commands.map((command) => `  ${command}`)];
+};
+
 /** Session names must be stable across commands. Only the issuing adapter interprets a pane target. */
 export interface TerminalAdapter {
+  /** Which viewer this adapter opens, for wording only; absent means Terminal. */
+  readonly ownerUi?: OwnerUiKind;
   sessionName(key: SessionKey): string;
   preflight(agents: readonly AgentConfig[]): Promise<void>;
   startSession(issue: number, agents: readonly AgentConfig[], terminalLogDir?: TerminalLogDir, grok?: GrokLaunch): Promise<void>;
@@ -91,8 +108,10 @@ export interface TerminalAdapter {
     key: SessionKey, agents: readonly AgentConfig[], assertAuthority?: () => void,
     terminalLogDir?: TerminalLogDir, grok?: GrokLaunch
   ): Promise<void>;
+  /** `coalesce` marks an automatic restore: it joins a browser launch still in progress instead of starting another. */
   openOwnerAgentClients(
-    key: SessionKey, agents: readonly AgentConfig[], options?: { onlyMissing?: boolean; assertAuthority?: () => void }
+    key: SessionKey, agents: readonly AgentConfig[],
+    options?: { onlyMissing?: boolean; assertAuthority?: () => void; coalesce?: boolean }
   ): Promise<OpenOwnerAgentClientsResult>;
   issueEnvironmentDiagnostic?(issue: number): Promise<string>;
   agentPlacementDiagnostics?(key: SessionKey, agents: readonly AgentConfig[]): Promise<string[]>;
@@ -130,12 +149,18 @@ export interface TerminalAdapter {
   ): Promise<OwnerReminderOutcome>;
 }
 
-/** Flat workspaces have no session namespace but still need their own owner window group. */
-type TerminalWorkspace = { namespace: string | null; terminalGroup: string };
+/**
+ * Flat workspaces have no session namespace but still need their own owner window group.
+ * `root` holds this workspace's browser daemon. Without `ownerUi` the workspace uses Terminal.
+ */
+export type TerminalWorkspace = { namespace: string | null; terminalGroup: string; root: string; ownerUi?: OwnerUi };
 
 export const terminalWorkspace = (
-  paths: Pick<IssueRuntimePaths, "tmuxNamespace" | "terminalGroup">
-): TerminalWorkspace => ({ namespace: paths.tmuxNamespace, terminalGroup: paths.terminalGroup });
+  paths: Pick<IssueRuntimePaths, "tmuxNamespace" | "terminalGroup" | "coordRoot">, ownerUi?: OwnerUi
+): TerminalWorkspace => ({
+  namespace: paths.tmuxNamespace, terminalGroup: paths.terminalGroup, root: paths.coordRoot,
+  ...(ownerUi === undefined ? {} : { ownerUi })
+});
 
 type Teardown = TerminalWorkspace & Pick<DetachIssueOptions, "agentIds" | "dryRun" | "log">;
 
@@ -145,14 +170,34 @@ export interface TerminalBackend {
   create(workspace: TerminalWorkspace): TerminalAdapter;
   sessionExists(name: string, runner: ProcessRunner, cwd: string): Promise<boolean>;
   detachIssue(options: Teardown & { issue: SessionKey; terminalCloser?: OwnerTerminalCloser | null }): Promise<DetachIssueResult>;
-  detachAllOwnerUiSync(options: Teardown & { issues: readonly number[]; includeManual: boolean }): DetachIssueResult;
+  /** Uninstall only: also stops this workspace's browser daemon. `viewerOf` gives an issue's frozen viewer. */
+  detachAllOwnerUiSync(options: Teardown & {
+    issues: readonly number[]; includeManual: boolean; viewerOf?: (key: SessionKey) => OwnerUiKind | undefined;
+  }): DetachIssueResult;
 }
 
 export const defaultTerminalBackend: TerminalBackend = {
-  create: ({ namespace, terminalGroup }) =>
-    new TmuxController(undefined, namespace, undefined, undefined, undefined, terminalGroup),
+  create: ({ namespace, terminalGroup, root, ownerUi }) => {
+    if (ownerUi === undefined || ownerUi.kind === "terminal") {
+      return new TmuxController(undefined, namespace, undefined, undefined, undefined, terminalGroup);
+    }
+    const browser = ownerUi.kind === "xterm";
+    return new TmuxController(undefined, namespace, browser ? xtermPageOpener(root, ownerUi) : null,
+      browser ? (titles) => closeXtermViews(root, titles) : null, undefined, terminalGroup,
+      browser ? (titles) => openXtermTitles(root, titles) : null, null, browser ? "xterm" : "fallback");
+  },
   sessionExists: async (name, runner, cwd) =>
     process.env.VITEST === undefined && tmuxSessionExists(name, runner, cwd),
-  detachIssue: ({ namespace, ...options }) => detachIssue({ ...options, tmuxNamespace: namespace }),
-  detachAllOwnerUiSync: ({ namespace, ...options }) => detachAllOwnerUiSync({ ...options, tmuxNamespace: namespace })
+  // Both teardown paths choose their own closers: they do not go through `create`.
+  detachIssue: ({ namespace, root, ownerUi, ...options }) => detachIssue({
+    ...options, tmuxNamespace: namespace, viewer: ownerUi?.kind, browserCloser: (titles) => closeXtermViews(root, titles)
+  }),
+  detachAllOwnerUiSync: ({ namespace, root, ownerUi, viewerOf, ...options }) => {
+    const result = detachAllOwnerUiSync({
+      ...options, tmuxNamespace: namespace, viewerOf: (key) => viewerOf?.(key) ?? ownerUi?.kind,
+      browserCloser: (titles) => closeXtermViews(root, titles)
+    });
+    if (options.dryRun !== true) shutdownXtermDaemon(root, options.log);
+    return result;
+  }
 };

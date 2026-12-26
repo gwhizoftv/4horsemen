@@ -21,6 +21,7 @@ import {
   assertNoSymlink,
   defaultCompletesRoot,
   isPathInside,
+  issueRuntimePaths,
   resolveSafeCompletesRoot,
   resolveSafeCoordRoot,
   workspaceTerminalGroup
@@ -52,14 +53,19 @@ import {
   type EffectOptions,
   type Logger
 } from "./setupWorkspace.js";
+import { inspectXtermHost, type XtermHostInspector } from "./xtermOwnerUi.js";
 import { defaultTerminalProfileHost, syncTerminalProfiles, type TerminalProfileHost } from "./terminalProfiles.js";
 import {
   agentSeat,
+  chosenOwnerUi,
   isGrokSeat,
+  issueOwnerUi,
   readConfig,
+  resolveOwnerUi,
   workspaceDeclarationSchema,
   type CoordinatorConfig,
   type InstallStamp,
+  type OwnerUiKind,
   type WorkspaceDeclaration
 } from "./state.js";
 import { agentIdSchema } from "./protocol.js";
@@ -125,6 +131,9 @@ export type InstallOptions = {
   home?: string | null;
   terminalProfiles?: boolean;
   terminalProfileHost?: TerminalProfileHost | null;
+  /** Viewer for the agents' terminals; omitted keeps the declared or saved one. */
+  ownerUi?: OwnerUiKind;
+  xtermHost?: XtermHostInspector;
   /**
    * GitHub account for this workspace's git and gh operations. Omitted keeps
    * the account the existing workspace config already selects, if any.
@@ -526,7 +535,8 @@ export const install = (options: InstallOptions): InstallResult => {
       proposal,
       completesRoot,
       githubAccount,
-      githubProfile
+      githubProfile,
+      ownerUi: options.ownerUi
     },
     stamp
   );
@@ -539,6 +549,13 @@ export const install = (options: InstallOptions): InstallResult => {
   logProjectPolicy(config, explicit, effects);
   effects.log(`Build and test settings (${options.checkSettings ? "selected" : explicit ? "declared" : previous ? "saved" : "detected"}): ${configPath}\n`);
   if (config.checks.length === 0 && (config.verify?.precommit.length ?? 0) === 0 && (config.verify?.prepush.length ?? 0) === 0) effects.log(`${NO_CHECKS}\n`);
+
+  const viewer = chosenOwnerUi(config.ownerUi);
+  effects.log(`Agent views: ${viewer ?? "Terminal on macOS, otherwise printed commands"}\n`);
+  if (viewer === "xterm") {
+    const inspect = options.xtermHost ?? inspectXtermHost;
+    for (const warning of inspect({ root: workspace.workspaceRoot, repair: !options.dryRun }).warnings) effects.log(`Warning: ${warning}\n`);
+  }
 
   if (githubProfile || githubAccount === null) configureExistingMirrorAuthor(workspace, githubProfile, effects);
 
@@ -667,7 +684,7 @@ export const install = (options: InstallOptions): InstallResult => {
     JSON.stringify({ ...previous.coordination, installedAt: "" }) === JSON.stringify({ ...stamp, installedAt: "" })
       ? previous.coordination : stamp;
   writeWorkspaceConfig(workspace, config, effects, { previous, replaceAdopted: options.replaceCheckSettings });
-  if (options.terminalProfiles !== false) {
+  if (options.terminalProfiles !== false && (viewer ?? "terminal") === "terminal") {
     const { terminalProfileHost: host = defaultTerminalProfileHost() } = options;
     if (host) syncTerminalProfiles({ host, config, installRoot, options: effects });
   }
@@ -893,14 +910,17 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
       agentIds: config.agents.map((agent) => agent.id),
       namespace: workspace.layout === "nested" ? terminalGroup : null,
       terminalGroup,
+      root: workspace.workspaceRoot,
       issues: listIssueNumbersInWorkspace(workspace.workspaceRoot),
       includeManual: true,
+      viewerOf: (key) => (key === "manual" ? resolveOwnerUi(config.ownerUi)
+        : issueOwnerUi(issueRuntimePaths(workspace.workspaceRoot, key), config.ownerUi)).kind,
       dryRun: options.dryRun,
       log: effects.log
     });
     if (ui.killedSessions.length > 0 || ui.closedTerminalTitles.length > 0) {
       effects.changes.push(
-        `detach owner UI (${ui.killedSessions.length} session(s), ${ui.closedTerminalTitles.length} Terminal title(s))`
+        `detach owner UI (${ui.killedSessions.length} session(s), ${ui.closedTerminalTitles.length} owner view(s))`
       );
     }
   }
@@ -970,6 +990,8 @@ export type OnboardOptions = {
   productRoot: string;
   terminalProfiles?: boolean;
   terminalProfileHost?: TerminalProfileHost | null;
+  ownerUi?: OwnerUiKind;
+  xtermHost?: XtermHostInspector;
   coordRoot?: string;
   /** Owner override for the completion mailbox root; see InstallOptions. */
   completesRoot?: string;
@@ -1041,13 +1063,16 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     log: options.log,
     terminalProfiles: options.terminalProfiles,
     terminalProfileHost: options.terminalProfileHost,
+    ownerUi: options.ownerUi,
+    xtermHost: options.xtermHost,
     ...(options.home === undefined ? {} : { home: options.home }),
     githubProfile: options.githubProfile,
     ...(options.githubAccount === undefined ? {} : { githubAccount: options.githubAccount })
   });
   const report = doctor({
     coordRoot, productRoot, home: options.home,
-    terminalProfileHost: options.terminalProfiles === false ? null : options.terminalProfileHost
+    terminalProfileHost: options.terminalProfiles === false ? null : options.terminalProfileHost,
+    xtermHost: options.xtermHost
   });
   if (report.exitCode === 0) {
     recordOwnerWorkspace(productRoot, installed.configPath);

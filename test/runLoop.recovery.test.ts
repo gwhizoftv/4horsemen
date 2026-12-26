@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { git } from "./support/workspaceFixture.js";
-import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
+import { observeAgentLifecycle, readAgentLifecycle, recordOwnerObservation } from "../src/agentLifecycle.js";
 import { agentRuntimePaths } from "../src/paths.js";
 import { runArgv } from "../src/runLoop.js";
 import {
@@ -177,19 +177,24 @@ describe("vendor resource evidence and recovery", () => {
     ["keeps the hold when the deadline did not advance", codexLimits(100, 50), undefined, true],
     ["keeps the hold when a manual pause arrives during the read", codexLimits(30, 200), "pause", true],
     ["keeps the hold when the agent's lifecycle changes during the read", codexLimits(30, 200), "lifecycle", true],
-    ["keeps the hold when the binding changes during the read", codexLimits(30, 200), "rebind", true]
+    ["keeps the hold when the binding changes during the read", codexLimits(30, 200), "rebind", true],
+    ["still releases the hold when a permission request arrives during the read", codexLimits(30, 200), "permission", false]
   ])("%s", async (_label, second, during, stillHeld) => {
     let pause = false;
     const f = quotaFixture([codexLimits(100, 50), second], () => {
       if (!pause) return;
       if (during === "pause") mutateCursorsState(f.paths, (current) => setPaused(current, true, f.now()));
       if (during === "lifecycle") observeAgentLifecycle(f.paths, "codex", { kind: "stopped", eventName: "Stop", sessionId: "session" }, f.now());
+      if (during === "permission") {
+        expect(recordOwnerObservation(f.paths, "codex", { kind: "permission", sessionId: "session" }, f.now())).toBe(true);
+      }
       if (during === "rebind") {
         const start = readStartState(f.paths);
         writeFileSync(f.paths.start, JSON.stringify({ ...start, agents: [{ ...start.agents[0], codexQuota: {
           ...start.agents[0]!.codexQuota, codexHome: "/other/.codex" } }] }));
       }
     });
+    if (during === "permission") observeAgentLifecycle(f.paths, "codex", { kind: "session-start", eventName: "SessionStart", sessionId: "session" }, f.now());
     await f.tick();
     const held = await f.tick();
     expect(held.holds).toEqual([expect.objectContaining({ reason: "vendor-failure", confidence: "exact",
@@ -200,6 +205,7 @@ describe("vendor resource evidence and recovery", () => {
     const after = await f.tick();
     expect(f.reads).toHaveLength(2);
     expect(after.holds.length === 1).toBe(stillHeld);
+    if (during === "permission") expect(existsSync(join(agentRuntimePaths(f.paths, "codex").root, "owner-observation.json"))).toBe(true);
     if (during === "lifecycle" || during === "rebind") {
       // A stale snapshot neither holds nor releases; it re-queues a read under the binding spacing.
       expect(after.actionSafety.codex?.resource).toMatchObject({ terminal: null, nextAt: f.now() });

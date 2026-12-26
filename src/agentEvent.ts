@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import {
+  recordOwnerObservation,
   observeAgentLifecycleWithResult,
   type LifecycleObservation,
   type AgentLifecycleState
@@ -238,6 +239,21 @@ export const normalizeCursorUsageEvent = (
   return null;
 };
 
+/**
+ * A permission request or an interrupt from Claude or Codex. Only identities are
+ * kept: the payload can carry the command and its arguments.
+ */
+const normalizeOwnerObservation = (
+  vendor: LifecycleVendor, raw: JsonObject, explicitEvent?: string
+): { kind: "permission" | "interrupt"; sessionId?: string; turnId?: string } | null => {
+  if (vendor !== "claude" && vendor !== "codex") return null;
+  const name = eventNameOf(raw, explicitEvent).toLowerCase();
+  if (name !== "permissionrequest" && name !== "interrupt") return null;
+  const turnId = vendor === "claude" ? stringField(raw, "turn_id", "prompt_id") : stringField(raw, "turn_id");
+  return { kind: name === "interrupt" ? "interrupt" : "permission", sessionId: stringField(raw, "session_id"),
+    ...(turnId === undefined ? {} : { turnId }) };
+};
+
 const issueFromRaw = (raw: JsonObject): number | null => {
   const prompt = stringField(raw, "prompt");
   const action = prompt === undefined ? null : extractPromptActionIdentity(prompt);
@@ -261,6 +277,8 @@ export type HandleAgentEventInput = {
   agent?: string;
   issue?: number;
   environmentIssue?: string;
+  /** `COORD_MANUAL` is set: this session belongs to no issue. */
+  manual?: boolean;
   explicitEvent?: string;
   now?: string;
 };
@@ -291,12 +309,14 @@ export const handleAgentEvent = (input: HandleAgentEventInput): HandleAgentEvent
     return { observed: false, issue: null, agent, state: null };
   }
   const workspace = workspaceLocationFromConfig(resolved.configPath);
+  const display = normalizeOwnerObservation(input.vendor, raw, input.explicitEvent);
+  if (display !== null && input.manual === true) return { observed: false, issue: null, agent, state: null };
   const envIssue = input.environmentIssue === undefined ? NaN : Number(input.environmentIssue);
   let issue =
     input.issue ??
     (Number.isInteger(envIssue) && envIssue > 0 ? envIssue : undefined) ??
     issueFromRaw(raw);
-  if (issue === null || issue === undefined) {
+  if (display === null && (issue === null || issue === undefined)) {
     const activeIssues = listIssueNumbersInWorkspace(workspace.workspaceRoot).filter((candidate) => {
       const candidatePaths = issueRuntimePaths(workspace.workspaceRoot, candidate);
       if (!existsSync(candidatePaths.start) || !existsSync(candidatePaths.cursors)) return false;
@@ -316,6 +336,13 @@ export const handleAgentEvent = (input: HandleAgentEventInput): HandleAgentEvent
   const start = readStartState(paths);
   if (!start.originalRoster.includes(agent)) throw new Error(`Agent ${agent} is not in issue ${issue}'s roster.`);
   const now = input.now ?? new Date().toISOString();
+  if (display !== null) {
+    // Display evidence only: no lifecycle revision, delivery, receipt or journal change.
+    const { completed, abandoned, activeRoster } = readCursorsState(paths);
+    const observed = display.sessionId !== undefined && !completed && !abandoned && activeRoster.includes(agent) &&
+      recordOwnerObservation(paths, agent, { ...display, sessionId: display.sessionId }, now);
+    return { observed, issue, agent, state: null };
+  }
   const observation = normalizeAgentEvent(input.vendor, raw, input.explicitEvent);
   const usage = normalizeCursorUsageEvent(input.vendor, raw, input.explicitEvent);
   if (observation === null && usage === null) return { observed: false, issue, agent, state: null };

@@ -136,7 +136,8 @@ itself change repository visibility. Owner release gates remain in
 GitHub CLI (`gh`) authentication is needed for product issue/PR operations, not
 for public bootstrap. Interactive operation also needs tmux, the configured
 harnesses and the product's own tools. Terminal.app windows are a macOS-only
-integration; on other platforms use tmux without those windows.
+integration. On macOS or Ubuntu you can use [browser tabs](#browser-tabs)
+instead, and any platform can attach with the tmux commands coord prints.
 
 ## Toolchain versions and upgrades
 
@@ -580,10 +581,75 @@ keys on that product. The locator is untracked and does not appear in a fresh
 human clone.
 
 Overrides kept on the simple command include `--coord-runtime`, `--clone-root`,
-`--agents`, `--profile`, and `--no-terminal-profiles`. Use advanced install for policy declarations,
+`--agents`, `--profile`, `--owner-ui`, and `--no-terminal-profiles`. Use advanced install for policy declarations,
 vendoring, tracked product changes, origin/base overrides, or dry runs.
 
+### Browser tabs
+
+coord can show an issue's agents as tabs of one local browser page. The agents
+still run in tmux, so closing the page or the browser never stops them.
+
+```bash
+coord doctor --owner-ui xterm     # check this computer; works before onboarding
+coord onboard --owner-ui xterm    # use browser tabs in this workspace
+coord attach 42 --owner-ui xterm  # or only for this command
+```
+
+`ownerUi` in the workspace `config.json` holds the choice:
+
+| Value | Agent views |
+| --- | --- |
+| `terminal` | Terminal.app windows (the default on macOS) |
+| `xterm` | One browser page with a tab per agent (macOS and Ubuntu) |
+| `none` | Nothing opens; coord prints the tmux commands (the default elsewhere) |
+
+Use the object form to set the browser font too, and `xterm` on an agent for its
+own look:
+
+```json
+{
+  "ownerUi": { "kind": "xterm", "fontFamily": "Menlo, monospace", "fontSize": 14 },
+  "agents": [{ "id": "codex", "xterm": { "theme": "Ocean", "fontSize": 16 } }]
+}
+```
+
+The font defaults to 16-point monospace. An agent without a `theme` uses the
+bundled palette named like its `terminalProfile`, then its vendor's. The themes are
+Basic, Grass, Pro, Ocean, Red Sands, Claude 1, Codex 1, Cursor 1, Gemini 1, Grok 1,
+Muse 1 and OpenCode 1. Your own Terminal profiles are not read.
+
+`--owner-ui` replaces only the kind, so saved fonts and themes stay. `onboard` and
+`install` save it. `start` freezes the choice for that issue, and later workspace
+changes do not affect it. On `attach`, `manual` and a resumed `coord N` the flag
+lasts for that command.
+
+**Requirements.** The browser terminals need the optional package `node-pty`, which
+`pnpm install` fetches with the other dependencies. It ships ready to use for macOS.
+On Linux it is compiled during installation, so install Python 3, make and g++ first:
+
+```bash
+sudo apt-get install -y python3 make g++
+pnpm install --force   # repeats a build that failed earlier
+```
+
+Without it everything else still works: `doctor`, `onboard` and `install` warn, and
+coord prints commands to attach by hand. On macOS, `node-pty` 1.1.0 ships a helper
+that is not executable. Installing with `xterm`, or opening the first page, corrects
+the copy in the coordination checkout and leaves pnpm's shared store alone.
+
+**Existing workspaces.** Run `coord install` again to add the permission and
+interrupt hooks to the Claude and Codex clones, then restart the agent panes. If the
+CLI asks you to review the changed hooks, accept them. The page also recognizes
+permission menus on screen, so an older CLI without these hooks still shows most
+requests. Such a CLI may warn once about an unknown hook event.
+
+[Browser views](coord-driver.md#browser-views) explains the page, its status list
+and recovery.
+
 ### macOS Terminal profiles
+
+This section applies when agent views open in Terminal. With `ownerUi` set to
+`xterm` or `none`, setup and doctor never contact Terminal.
 
 Open Terminal before running `coord onboard` or `coord install`. On macOS, both
 commands import missing profiles named by the workspace's `terminalProfile`
@@ -630,6 +696,7 @@ coord install \
   # --bootstrap-coordination   # pnpm install + pnpm build in the coordination install first
   # --clone-root <dir>         # default: the product's parent directory
   # --declare <file.json>      # declare verify / checks / critical paths explicitly
+  # --owner-ui xterm          # terminal, xterm (browser tabs) or none
   # --no-terminal-profiles    # skip macOS Terminal profile setup
   # --dry-run
 ```
@@ -690,7 +757,7 @@ coord wipe-issue N --product /path/to/app
   # --dry-run
 ```
 
-To close owner Terminal windows and kill issue tmux sessions without wiping
+To close the agent views and kill issue tmux sessions without wiping
 runtime or branches:
 
 ```bash
@@ -700,7 +767,7 @@ coord detach N --product /path/to/app
 For owner-driven work with no GitHub issue or coordinator artifacts, run
 `coord manual` from the onboarded product (or pass `--product`). It creates or
 repairs the workspace-scoped `coord-manual-<group>` agent UI and returns; repeat
-launches reuse healthy panes and open only missing Terminal clients. Agents
+launches reuse healthy panes and open only missing agent views. Agents
 follow owner chat on `<agent>/<name>` scratch branches, with all installed git
 safety and verification rules still active. Automated and manual sessions may
 not share one workspace; detach the active mode first. Close manual UI with:
@@ -709,7 +776,7 @@ not share one workspace; detach the active mode first. Close manual UI with:
 coord detach manual --product /path/to/app
 ```
 
-Re-open Terminal views afterward with `coord N` (recreates tmux/agents and
+Re-open the views afterward with `coord N` (recreates tmux/agents and
 missing windows) or `coord attach N` while the coordinator is already running.
 
 By default uninstall clears the agent-clone hook wiring, the managed exclude block, the
@@ -782,6 +849,8 @@ Five scoping rules matter:
   mailbox—even with `--force`.
   Without force, a shared flat runtime is still refused as an extra confirmation
   boundary.
+- Uninstall also stops this workspace's browser daemon and removes its
+  `owner-ui/` files. Other workspaces have their own.
 - Owner tmux/Terminal teardown is limited to issue identities under this
   workspace plus its exact `coord-manual-<group>` identity. Manual cleanup runs
   even with no `issue-*` directories. Uninstall must not kill another product's

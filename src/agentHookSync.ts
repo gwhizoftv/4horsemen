@@ -126,8 +126,10 @@ const eventArray = (hooks: JsonObject, event: string, path: string): unknown[] =
 const nestedEvents: Record<"codex" | "claude" | "grok", readonly string[]> = {
   // The guard only: Grok has no lifecycle, token or usage hooks here.
   grok: ["PreToolUse"],
-  codex: ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd", "PreToolUse", "PostToolUse"],
-  claude: ["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "SessionEnd", "PreToolUse", "PostToolUse", "PostToolUseFailure"]
+  // PermissionRequest and Interrupt feed the owner's attention display only; the handler never answers one.
+  codex: ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd", "PreToolUse", "PostToolUse", "PermissionRequest", "Interrupt"],
+  claude: ["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "SessionEnd", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+    "PermissionRequest", "Interrupt"]
 };
 
 /** Every event an earlier coord installed for the Cursor CLI, kept for removal on upgrade. */
