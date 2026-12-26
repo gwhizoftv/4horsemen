@@ -1,0 +1,36 @@
+{
+  "actionId": "c7bd5f07-6cde-4a57-be72-4e3289bd1dbb",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "03f2241eac2a8b27151a8473f48326126e925484",
+      "path": ".signals/issue-307/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "fd6d52ca40b053a38e4370e39ef6e17a1576a46d",
+      "path": ".signals/issue-307/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ebdb5be58920efb4fa477686b082c5081b0b0394",
+      "path": ".signals/issue-307/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "a339684533ed77ee7aef708973f0ed1435e2edb3d2764d72de03718ba71097cc",
+  "issue": 307,
+  "issueSessionId": "issue-307:79c77d51e9eb6903ca60bdd9ace8162b9f57573e",
+  "protocolVersion": 2,
+  "rationale": "Codex achieved the highest comparison score (83.75 vs 82.5 for both peers) with full plan coverage, distinct RuntimeConflict typing, single-pass supersession handling, saved-issue checks in both views, and the simplest codebase (199-line election module); its remaining defects are five small, localized fixes listed in requiredChanges.",
+  "requiredChanges": [
+    "In src/cli.ts (singleAnalyticsRun, lines 804-815), narrow error sanitization so only state and journal read/parse failures are replaced with `Cannot read analytics for issue N.`, preserving existing actionable workspace-resolution, missing-issue, and PathSafetyError diagnostics for single-run `coord analytics --issue`.",
+    "In src/state.ts (legacyAnalyticsCursors, line 1378), parse optional `abandoned` tolerantly (for example with `.catch(false)`) so a null or non-boolean value in format 2/3 cursors.json leaves legacy timing analytics readable.",
+    "In src/electionAnalytics.ts (electionRows, line 134), classify absent decisions on abandoned runs (`run.abandoned`) as `missing` rather than `pending`.",
+    "In src/cli.ts (summaryLookup, lines 821-835), deduplicate resolved explicit `--coord-runtime` directories before checking `matches.length > 1` so repeating the same directory does not report a false multi-root conflict.",
+    "In test/cli.test.ts, test/runLoop.decisions.test.ts, and test/analytics.test.ts, add an end-to-end completed format-4 multi-agent election test through `coord analytics --issue`/`--issues`, append an `agent-dropped` journal event in the retained-election check (`test/runLoop.decisions.test.ts:339`) asserting `superseded === 0`, and test non-empty plan + implementation stage separation alongside a non-first recorded winner in `test/analytics.test.ts` (plus regression coverage for the fixes above)."
+  ],
+  "responseSha256": "73c1d978f9564f007c796efcf82d5c8b8614f53bc7eec6afade8ae4b565c06a6"
+}

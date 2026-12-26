@@ -1,0 +1,32 @@
+{
+  "actionId": "4194c656-13cd-47bb-95c2-c46852b7f9b1",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "03f2241eac2a8b27151a8473f48326126e925484",
+      "path": ".signals/issue-307/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "fd6d52ca40b053a38e4370e39ef6e17a1576a46d",
+      "path": ".signals/issue-307/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ebdb5be58920efb4fa477686b082c5081b0b0394",
+      "path": ".signals/issue-307/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "a339684533ed77ee7aef708973f0ed1435e2edb3d2764d72de03718ba71097cc",
+  "issue": 307,
+  "issueSessionId": "issue-307:79c77d51e9eb6903ca60bdd9ace8162b9f57573e",
+  "protocolVersion": 2,
+  "rationale": "This is my own implementation and also my highest complete score (97.5, against 91.25 for antigravity and 83.75 for codex), so there is no departure from the scores, but the self-assessment deserves some discount. All three reproduce the reference totals, so the choice rests on what each would need repaired. Codex has the simplest code, but it replaces the existing guidance for a run that was never started, or a wrong location, with a generic read error, contrary to the approved plan, and labels an abandoned run's absent vote pending. Antigravity is equally correct and gives the most specific coverage reasons, but it is much larger, repeats workspace lookup inline, and adds symlink refusals to a helper shared with other commands. That last risk was inferred from call sites, not reproduced. The claude version keeps the existing guidance and needs only a small repair. Two uncertainties remain: my full fast and system suites had five failures under load that passed on a lighter rerun, without one fully clean run of both, and I have no passing test runs for the peer pins.",
+  "requiredChanges": [
+    "In src/cli.ts, lookupStartHeader now rethrows start-header read failures as IssueStateReadError for every command that resolves an issue, which discards the original error type and cause. Keep the original error as `cause`, or limit the wrapping to the analytics lookups, so other commands keep their existing failure details. Analytics output must still use the fixed message and never print the cause, because it can quote a private ballot."
+  ],
+  "responseSha256": "0297ad190f1b90fe86038ab443c6117cb517e404ff985c4290a4f0730b3894b5"
+}

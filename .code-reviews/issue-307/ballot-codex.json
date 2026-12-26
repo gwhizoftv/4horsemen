@@ -1,0 +1,35 @@
+{
+  "actionId": "ffe32cab-8efd-4a96-8999-dc4d53f025a6",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "03f2241eac2a8b27151a8473f48326126e925484",
+      "path": ".signals/issue-307/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "fd6d52ca40b053a38e4370e39ef6e17a1576a46d",
+      "path": ".signals/issue-307/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ebdb5be58920efb4fa477686b082c5081b0b0394",
+      "path": ".signals/issue-307/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "a339684533ed77ee7aef708973f0ed1435e2edb3d2764d72de03718ba71097cc",
+  "issue": 307,
+  "issueSessionId": "issue-307:79c77d51e9eb6903ca60bdd9ace8162b9f57573e",
+  "protocolVersion": 2,
+  "rationale": "Codex had my highest complete score and reproduced the reference totals while rejecting mismatched issue identities and keeping stale solo decisions out of election rates. Its restart tests retained invalidated evidence through republication. No pin had a demonstrated critical failure, and the action supplied no coordinator check results, so I relied on the focused reproductions and source review.",
+  "requiredChanges": [
+    "Deduplicate resolved runtime directories before counting matches for --issues. Test that repeating the same directory as R and R/. counts the issue once while two distinct roots containing the issue still fail with exit 2.",
+    "In single-run analytics treat an abandoned run as terminal when a scheduled election has no effective decision. Show missing for those slots and test abandoned true with completed false alongside a live pending run.",
+    "Preserve actionable workspace lookup diagnostics for --issue, including a non-Git --product path. Keep fixed issue-specific messages for damaged saved state, including lookup-time header reads. Cover both cases without echoing private choices on either stream.",
+    "Add an aggregation test with counted plan and implementation elections in the same sample. Assert positive, distinct stage totals, win categories and endorsement denominators so dropping or mixing implementation rows fails the test."
+  ],
+  "responseSha256": "2500d9bcaea583ad8161bfbafe47d43b9094edb7ba255c685df8b6c45d362477"
+}
