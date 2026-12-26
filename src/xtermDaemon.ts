@@ -2,6 +2,7 @@ import { readFileSync, unlinkSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
 import { issueRuntimePaths } from "./paths.js";
 import { atomicWriteJson, readCursorsState, themeNames, type AgentConfig, type ViewerSettings } from "./state.js";
@@ -9,7 +10,7 @@ import { agentOwnerUiDefaults } from "./setupWorkspace.js";
 import { ownerSnapshot } from "./ownerAttention.js";
 import { resolveTerminalProfile, TmuxController, runTmux, type TmuxRunner } from "./tmux.js";
 import {
-  assets, daemonAddress, daemonFile, nativePty, readDaemon, secret, startIdentity,
+  assets, daemonAddress, daemonBuild, daemonFile, nativePty, readDaemon, secret, startIdentity, writeLaunchFile,
   type DaemonRecord, type Pty, type Registration, type SpawnPty
 } from "./xtermOwnerUi.js";
 
@@ -70,6 +71,7 @@ const dispose = (pty: Pty) => {
 // Application close codes distinguish permanent withdrawal from a transport interruption.
 const REVOKED = 4001;
 const DROPPED = 4002;
+const DUPLICATE = 4003;
 const closeSocket = (socket: WebSocket, code: number) => {
   socket.close(code);
   setTimeout(() => socket.terminate(), 500).unref();
@@ -77,27 +79,48 @@ const closeSocket = (socket: WebSocket, code: number) => {
 
 type View = { verified: boolean; check: () => void; pause: () => void; close: (code?: number) => void };
 type Page = {
-  spec: Registration; generation: string; codes: Map<string, number>; credential?: string;
-  titles: string[]; panes: Map<string, string>; views: Map<string, View>; feed?: WebSocket;
+  spec: Registration; generation: string; codes: Map<string, { until: number; file: string }>; credential?: string;
+  titles: string[]; panes: Map<string, string>; views: Map<string, View>; feed?: { socket: WebSocket; id: string };
   observer: TmuxController; runner: TmuxRunner; polling?: boolean; lastLaunch: number;
   dropped: Set<string>; uncertain: boolean;
+};
+
+const clearLaunches = (page: Page, through = Infinity, onlyFile?: string) => {
+  for (const [code, { until, file }] of page.codes) {
+    if (until > through || (onlyFile && file !== onlyFile)) continue;
+    page.codes.delete(code);
+    try { unlinkSync(file); } catch { /* The code is invalid even if cleanup fails. */ }
+  }
 };
 
 const suspend = (page: Page) => {
   page.uncertain = true;
   for (const view of page.views.values()) view.pause();
-  if (page.feed) send(page.feed, { available: false, samples: [] });
+  if (page.feed) send(page.feed.socket, { available: false, samples: [] });
 };
 
 const onServer = (socket: string, runner: TmuxRunner): TmuxRunner => async (args, input, env, signal) => {
-  const result = await runner(["-S", socket, ...args], input, env, signal ?? AbortSignal.timeout(2500));
+  // Preserve pane text, selection glyphs and inspection delimiters even under LC_ALL=C.
+  const command = args[0] === "-u" ? args : ["-u", ...args];
+  const result = await runner(["-S", socket, ...command], input, env, signal ?? AbortSignal.timeout(2500));
   if (args[0] === "display-message" && (result.exitCode || !result.stdout.trim())) throw new Error("Unavailable pane");
   return result;
 };
 
 const samePrimary = async (page: Page) => {
-  const actual = await page.observer.primaryIdentity(page.spec.key);
   const expected = page.spec.primary;
+  let actual;
+  try { actual = await page.observer.primaryIdentity(page.spec.key); }
+  catch (error) {
+    // display-message can succeed with blank session fields for a missing
+    // target. Confirm absence separately so a failed read only pauses input.
+    const sessions = await page.runner(["list-sessions", "-F", "#{session_id}:#{session_name}"]);
+    const rows = sessions.stdout.trimEnd().split("\n");
+    if (!sessions.exitCode && rows.every(row => /^\$\d+:[^:]+$/.test(row)) &&
+        !rows.includes(expected.id + ":" + expected.session)) return false;
+    if (sessions.exitCode && /no server running|error connecting to .*\((?:No such file or directory|Connection refused)\)/i.test(sessions.stderr)) return false;
+    throw error;
+  }
   return actual.id === expected.id && actual.created === expected.created && actual.session === expected.session &&
     actual.socket === expected.socket && actual.server === expected.server;
 };
@@ -238,7 +261,7 @@ const connectView = (page: Page, agent: AgentConfig, socket: WebSocket, spawn: S
 
 export const serve = async (root: string, spawn = nativePty(true), runner = runTmux, now = Date.now) => {
   const files = assets();
-  for (const file of Object.values(files)) readFileSync(file);
+  const build = daemonBuild();
   if (await probePty(spawn) !== "node-pty ready") throw new Error("PTY not available");
   const pages = new Map<string, Page>();
   // Fence a registration still resolving panes while a detach is in progress.
@@ -250,8 +273,8 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
   const host = new URL(origin).host;
   const revoke = (page: Page) => {
     pages.delete(page.generation);
-    page.codes.clear();
-    if (page.feed) closeSocket(page.feed, REVOKED);
+    clearLaunches(page);
+    if (page.feed) closeSocket(page.feed.socket, REVOKED);
     for (const view of page.views.values()) view.close(REVOKED);
   };
   const current = (page: Page) => {
@@ -281,7 +304,13 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     }
     return true;
   };
+  let stopped = false;
   const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    closeSequence++;
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
     clearInterval(timer);
     for (const page of pages.values()) revoke(page);
     for (const socket of sockets.clients) if (socket.readyState === WebSocket.OPEN) closeSocket(socket, REVOKED);
@@ -294,18 +323,18 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     if (page.polling) return;
     page.polling = true;
     try {
+      clearLaunches(page, now());
       const { key, agents } = page.spec;
       if (!await samePrimary(page)) return revoke(page);
       if (!current(page)) return;
       page.uncertain = false;
-      for (const [code, until] of page.codes) if (until <= now()) page.codes.delete(code);
       if (!page.feed) return;
       for (const view of page.views.values()) view.check();
       const snapshot = await ownerSnapshot(page.observer, key,
         agents.filter(a => !page.dropped.has(a.id)).map(a => ({ id: a.id, bound: !!a.codexQuota })),
         key === "manual" ? undefined : issueRuntimePaths(root, key));
       if (!snapshot.available) return suspend(page);
-      if (current(page) && !page.uncertain && page.feed) send(page.feed, { ...snapshot, dropped: [...page.dropped] });
+      if (current(page) && !page.uncertain && page.feed) send(page.feed.socket, { ...snapshot, dropped: [...page.dropped] });
     } catch {
       suspend(page);
     } finally { page.polling = false; }
@@ -338,9 +367,12 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
         if (old.uncertain) throw new Error("Issue unavailable");
         continue;
       }
+      // A drop can happen while resolving panes. Compare both rosters at
+      // the same point in time so the stale request keeps the surviving PTYs.
       const retained = old.spec.agents.filter(a => !old.dropped.has(a.id));
-      if (JSON.stringify({ ...old.spec, agents: retained }) === JSON.stringify(spec) &&
-          agents.every(a => old.panes.get(a.id) === candidate.panes.get(a.id))) page = old;
+      const requested = agents.filter(a => !old.dropped.has(a.id));
+      if (isDeepStrictEqual({ ...old.spec, agents: retained }, { ...spec, agents: requested }) &&
+          requested.every(a => old.panes.get(a.id) === candidate.panes.get(a.id))) page = old;
       else revoke(old);
     }
     pages.set(page.generation, page);
@@ -350,16 +382,18 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     }
     const generation = page.generation;
     if (page.feed || (page.lastLaunch && now() - page.lastLaunch < (onlyMissing ? 5500 : 5000))) return { generation };
-    page.lastLaunch = now();
     const code = secret();
-    page.codes.set(code, now() + 60000);
-    return { generation, code };
+    const file = writeLaunchFile(root, record, code);
+    page.lastLaunch = now();
+    page.codes.set(code, { until: now() + 60000, file });
+    return { generation, file };
   };
   const control = async (input: {
-    op: string; socket?: string; generation: string; registration: Registration; titles: string[]; onlyMissing: boolean; pending?: boolean
+    op: string; socket?: string; generation: string; registration: Registration; titles: string[]; onlyMissing: boolean; file?: string
   }) => {
-    if (input.op === "health") return {};
-    if (input.op === "shutdown") { closeSequence++; setImmediate(stop); return {}; }
+    if (stopped) throw new Error("Viewer stopped");
+    if (input.op === "health") return { build };
+    if (input.op === "shutdown") { stop(); return {}; }
     if (input.op === "register") return register(input.registration, input.onlyMissing);
     if (input.op === "probe" || input.op === "close") {
       if (input.op === "close") closeSequence++;
@@ -378,7 +412,10 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     const page = pages.get(input.generation);
     if (!page) throw new Error("Stale page");
     if (input.op === "cancel") {
-      if (!input.pending || !page.feed) revoke(page);
+      // A stale attach owns only its pending launch. A redeemed page can
+      // still be in use even when its feed is momentarily disconnected.
+      if (input.file) clearLaunches(page, Infinity, input.file);
+      if (!page.codes.size && !page.credential) revoke(page);
       return {};
     }
     if (input.op === "status" && current(page)) return { ready: !!page.feed, verified: verified(page) };
@@ -413,8 +450,8 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       if (url.startsWith("/launch/")) {
         const code = url.slice(8);
         for (const page of pages.values()) {
-          if ((page.codes.get(code) ?? 0) <= now() || !current(page) || page.feed) continue;
-          page.codes.clear();
+          if ((page.codes.get(code)?.until ?? 0) <= now() || !current(page) || page.feed) continue;
+          clearLaunches(page);
           page.credential = secret();
           return res.writeHead(303, { Location: "/p/" + page.credential + "/" }).end();
         }
@@ -439,7 +476,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     const scoped = resolvePage(req.url ?? "");
     if (!scoped || req.headers.host !== host || req.headers.origin !== origin) return socket.destroy();
     const { page, path } = scoped;
-    const agent = page.spec.agents.find(a => path === "term/" + a.id);
+    const agent = page.spec.agents.find(a => path === page.feed?.id + "/term/" + a.id);
     if (path !== "status" && (!agent || page.uncertain || page.dropped.has(agent.id) || page.views.has(agent.id) || !page.feed)) return socket.destroy();
     sockets.handleUpgrade(req, socket, head, ws => {
       const beat = () => beats.set(ws, now());
@@ -448,17 +485,26 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       ws.on("error", () => ws.terminate());
       if (agent) {
         connectView(page, agent, ws, spawn, () => current(page));
+      } else if (page.feed) {
+        // The first live page keeps its PTYs. A second page must not enter
+        // the transport retry loop and keep displacing the active viewer.
+        closeSocket(ws, DUPLICATE);
       } else {
-        page.codes.clear();
-        page.feed?.terminate();
-        page.feed = ws;
+        clearLaunches(page);
+        page.feed = { socket: ws, id: secret() };
         page.lastLaunch = 0;
-        ws.on("close", () => { if (page.feed === ws) page.feed = undefined; });
-        send(ws, { ready: true, dropped: [...page.dropped] });
+        ws.on("close", () => {
+          if (page.feed?.socket !== ws) return;
+          page.feed = undefined;
+          for (const view of page.views.values()) view.close();
+        });
+        send(ws, { ready: true, feed: page.feed.id, dropped: [...page.dropped] });
         void poll(page);
       }
     });
   });
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
   try { atomicWriteJson(root, daemonFile(root), record); }
   catch (error) { stop(); throw error; }
   return { record, stop };

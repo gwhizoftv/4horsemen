@@ -176,10 +176,32 @@ describe("coord uninstall — scope", () => {
     const plans = join(dirname(result.configPath), ".plans", "issue-7");
     mkdirSync(plans, { recursive: true });
     writeFileSync(join(plans, "plan.md"), "# owner-authored plan\n");
+    const viewer = join(dirname(result.configPath), "owner-ui");
+    mkdirSync(viewer, { mode: 0o700 });
+    writeFileSync(join(viewer, "notes.html"), "keep");
 
     uninstallOnce(fixture);
     expect(existsSync(result.configPath)).toBe(false);
     expect(readFileSync(join(plans, "plan.md"), "utf8")).toContain("owner-authored");
+    expect(readFileSync(join(viewer, "notes.html"), "utf8")).toBe("keep");
+  });
+
+  it("removes leftover browser launches and an otherwise empty nested workspace without wiping runtime", () => {
+    const fixture = product();
+    mkdirSync(join(fixture.coordRoot, "issue-8"));
+    const flat = join(fixture.coordRoot, "owner-ui");
+    mkdirSync(flat, { mode: 0o700 });
+    const nested = dirname(installOnce(fixture, { ownerUi: "none" }).configPath);
+    expect(nested).toBe(dirname(nestedConfigPath(fixture.coordRoot, "myserver")));
+    const viewer = join(nested, "owner-ui");
+    mkdirSync(viewer, { mode: 0o700 });
+    const launch = join(viewer, "launch-" + "a".repeat(64) + ".html");
+    writeFileSync(launch, "expired", { mode: 0o600 });
+    uninstallOnce(fixture, { dryRun: true });
+    expect(existsSync(launch)).toBe(true);
+    uninstallOnce(fixture);
+    expect(existsSync(nested)).toBe(false);
+    expect(existsSync(flat)).toBe(true);
   });
 
   it("decides the dirty-clone refusal before unwiring anything", () => {
@@ -249,14 +271,19 @@ describe("coord uninstall — scope", () => {
     expect(existsSync(otherWorkspace)).toBe(true);
     mkdirSync(join(first.coordRoot, "issue-1"));
     mkdirSync(join(first.coordRoot, "mirror.git"));
+    mkdirSync(join(first.coordRoot, "owner-ui"), { mode: 0o700 });
+    mkdirSync(join(otherWorkspace, "owner-ui"), { mode: 0o700 });
 
     expect(() => uninstallOnce(first, { wipeRuntime: true })).toThrow(/other workspace/);
     expect(existsSync(otherWorkspace)).toBe(true);
+    expect(existsSync(join(first.coordRoot, "owner-ui"))).toBe(true);
     uninstallOnce(first, { wipeRuntime: true, force: true });
     expect(existsSync(first.coordRoot)).toBe(true);
     expect(existsSync(nestedConfigPath(first.coordRoot, "otherserver"))).toBe(true);
     expect(existsSync(join(first.coordRoot, "issue-1"))).toBe(false);
     expect(existsSync(join(first.coordRoot, "mirror.git"))).toBe(false);
+    expect(existsSync(join(first.coordRoot, "owner-ui"))).toBe(false);
+    expect(existsSync(join(otherWorkspace, "owner-ui"))).toBe(true);
   });
 
   it("refuses --delete-coordination because no install owns the checkout", () => {

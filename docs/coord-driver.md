@@ -453,7 +453,9 @@ lasts for that invocation. Older issues use available workspace settings.
 See [setup](setup-workspace.md#browser-terminals) for themes and prerequisites.
 
 Browser mode opens a single local page. Select a tab to type or paste into
-its tmux client. When tmux or an application uses the mouse, hold **Option**
+its tmux client. The first connected page keeps control if you open a second
+copy. To switch copies, close the first page and reload the second.
+When tmux or an application uses the mouse, hold **Option**
 on macOS or **Shift** on Linux while dragging to select text. Choose
 **Copy selection** to copy it to the clipboard.
 Resizing the visible panel fits the terminal to it. During reconnect, input
@@ -471,7 +473,8 @@ decision flow to answer it. A live approval or trust menu shows
 exhaustion shows `out-of-allowance` and an exited harness shows `gone`.
 Activity can show `working`, a ready or completed assignment can show `idle`.
 A stopped or stalled turn, missing evidence or a permission callback without
-a visible menu can leave status `unknown`. No callback answers a prompt.
+a visible menu can leave status `unknown`. After approval, fresh tool activity
+on the accepted action can restore `working`. No callback answers a prompt.
 
 The daemon polls every two seconds. The banner, title and icon work without
 notifications. **Enable alerts** asks the browser for permission and alerts
@@ -480,8 +483,10 @@ Manual sessions rely only on pane evidence.
 
 The daemon binds an ephemeral port on `127.0.0.1`. The private `owner-ui/`
 directory under the effective workspace runtime holds `daemon.json` with
-the PID, port, protocol, instance and control token. Keep that file and
-browser URLs private. The launch URL is single use for 60 seconds. Its
+the PID, port, protocol, instance and control token. The desktop opener gets
+the path to an owner-readable HTML file in that directory. The daemon removes
+it on use, cancellation or expiry. Keep these files and browser URLs private.
+The launch URL is single use for 60 seconds. Its
 redirect grants access to one registration, including interactive terminal
 input. Never forward the port or share the page. Permission and interrupt
 callbacks replace the current agent's `owner-observation.json` with session,
@@ -491,10 +496,12 @@ Closing the browser detaches its clients. Agents and the daemon survive.
 Use `coord attach 42` to reconnect. After a failed launch or a five-second
 page timeout, use the printed tmux commands or retry attach. A late page can
 still connect. The browser's `-_xterm-` links and the commands' `-_fallback-`
-links use the same tmux server and independent window selections. A stale
-daemon is replaced on the next open. Detach, completion and wipe revoke the
-matching page before killing sessions. Uninstall also shuts down the daemon
-for that workspace.
+links use the same tmux server and independent window selections. After an
+upgrade the next open replaces the old daemon and closes its pages. Reattach
+other open issues to restore their views. Agents continue running in tmux.
+Detach, completion and wipe revoke the matching page and close matching
+Terminal windows, including those opened with an attach override, before
+killing sessions. Uninstall also shuts down the daemon for that workspace.
 
 ### Terminal sessions and recovery
 

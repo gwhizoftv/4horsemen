@@ -1026,13 +1026,7 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend
   const alreadyBase = readiness.filter((result) => result.action === "already-base").length;
   const refused = readiness.filter((result) => result.action === "refused");
   const skipped = readiness.filter((result) => result.action === "skipped-missing").length;
-  io.stdout(
-    `Issue ${start.issue} complete: killed ${outcome.killedSessions.length} session(s)` +
-      (outcome.terminalClose === "closed"
-        ? `, closed ${outcome.closedTerminalTitles.length} Terminal window(s)`
-        : "") +
-      ".\n"
-  );
+  io.stdout(`Issue ${start.issue} complete: killed ${outcome.killedSessions.length} session(s).\n`);
   io.stdout(
     `Clone readiness: cleaned ${cleaned}, checked out ${checkedOut}, already base ${alreadyBase}, ` +
       `refused ${refused.length}, skipped ${skipped}.\n`
@@ -1240,11 +1234,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       dryRun,
       log: io.stdout
     });
-    io.stdout(
-      `Detached manual mode: killed ${outcome.killedSessions.length} session(s)` +
-        (outcome.terminalClose === "closed" ? `, closed ${outcome.closedTerminalTitles.length} Terminal window(s)` : "") +
-        ".\n"
-    );
+    io.stdout(`Detached manual mode: killed ${outcome.killedSessions.length} session(s).\n`);
     // Re-checked from scratch: an agent may have changed its clone while closing.
     const readiness = dryRun ? preflight : makeManualClonesBaseReady({ ...cleanup, phase: "apply", log: io.stdout });
     io.stdout(readinessSummary(readiness));
@@ -1990,13 +1980,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         dryRun: flagIsSet(parsed, "dry-run"),
         log: io.stdout
       });
-      io.stdout(
-        `Detached issue ${issue}: killed ${outcome.killedSessions.length} session(s)` +
-          (outcome.terminalClose === "closed"
-            ? `, closed ${outcome.closedTerminalTitles.length} Terminal window(s)`
-            : "") +
-          ". Runtime left intact.\n"
-      );
+      io.stdout(`Detached issue ${issue}: killed ${outcome.killedSessions.length} session(s). Runtime left intact.\n`);
       return 0;
     }
 

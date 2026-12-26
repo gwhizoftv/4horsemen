@@ -26,10 +26,13 @@ async function start() {
   let enabled = false;
   let selected;
   let connected = false;
+  let feedId;
   let revoked = false;
+  let duplicate = false;
   const dropped = new Set();
   const REVOKED = 4001;
   const DROPPED = 4002;
+  const DUPLICATE = 4003;
   let snapshot;
   try {
     const saved = JSON.parse(sessionStorage.getItem(cache));
@@ -79,7 +82,9 @@ async function start() {
     const list = byId("attention");
     if (revoked) {
       const command = key === "manual" ? "coord manual" : "coord attach " + key;
-      byId("count").textContent = "Coord closed this page. To reopen, run " + command + ".";
+      byId("count").textContent = duplicate
+        ? "This session is open in another tab. Close that tab and reload here to take over."
+        : "Coord closed this page. To reopen, run " + command + ".";
       document.title = title + " · Closed";
       list.replaceChildren();
       notify.disabled = true;
@@ -186,7 +191,7 @@ async function start() {
     };
     view.connect = () => {
       if (socket || !connected || revoked || dropped.has(id)) return;
-      socket = connection("term/" + id);
+      socket = connection(feedId + "/term/" + id);
       socket.binaryType = "arraybuffer";
       socket.onopen = () => term.reset();
       socket.onmessage = ({ data }) => {
@@ -211,6 +216,7 @@ async function start() {
       const message = JSON.parse(data);
       for (const id of message.dropped || []) dropped.add(id);
       if (message.ready) {
+        feedId = message.feed;
         connected = true;
         for (const view of views.values()) view.connect();
       } else snapshot = message;
@@ -219,7 +225,12 @@ async function start() {
     feed.onclose = ({ code }) => {
       connected = false;
       snapshot = undefined;
-      if (code === REVOKED) revoked = true;
+      duplicate = code === DUPLICATE;
+      if (code === REVOKED || duplicate) revoked = true;
+      for (const view of views.values()) {
+        view.verified = false;
+        view.term.options.disableStdin = true;
+      }
       render();
       if (!revoked) setTimeout(subscribe, 2000);
     };

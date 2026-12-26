@@ -1,6 +1,6 @@
 import { resolveProjectChecks, NO_CHECKS, type CheckSettings } from "./projectChecks.js";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { syncAgentTrust } from "./agentTrust.js";
@@ -738,8 +738,24 @@ const otherWorkspaceConfigs = (coordRoot: string, selectedConfig: string): strin
 const flatRuntimeTargets = (coordRoot: string): string[] => {
   if (!existsSync(coordRoot)) return [];
   return readdirSync(coordRoot)
-    .filter((entry) => entry === "mirror.git" || /^issue-[1-9][0-9]*$/.test(entry))
+    .filter((entry) => entry === "mirror.git" || entry === "owner-ui" || /^issue-[1-9][0-9]*$/.test(entry))
     .map((entry) => join(coordRoot, entry));
+};
+
+// A crash may leave unredeemed launch files behind. Without --wipe-runtime
+// leave unrelated files, symlinks and any new daemon or startup alone.
+const removeStoppedViewer = (workspaceRoot: string, effects: EffectOptions) => {
+  const dir = join(workspaceRoot, "owner-ui");
+  if (!existsSync(dir) || !lstatSync(dir).isDirectory()) return;
+  const entries = readdirSync(dir, { withFileTypes: true });
+  if (entries.some(entry => entry.name === "daemon.json" || entry.name === "start.lock")) return;
+  const launches = entries.filter(entry => entry.isFile() && /^launch-[a-f0-9]{64}\.html$/.test(entry.name));
+  if (!launches.length && entries.length) return;
+  effects.changes.push(`clean up browser launches in ${dir}`);
+  effects.log(`${effects.dryRun ? "would clean up" : "cleaning up"} browser launches in ${dir}\n`);
+  if (effects.dryRun) return;
+  for (const entry of launches) rmSync(join(dir, entry.name), { force: true });
+  if (launches.length === entries.length) rmdirSync(dir);
 };
 
 /**
@@ -915,6 +931,7 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
 
   // Remove the selected config, not the surrounding flat runtime. A nested
   // workspace directory is removed only when that makes it empty.
+  if (!options.wipeRuntime) removeStoppedViewer(workspace.workspaceRoot, effects);
   effects.changes.push(`delete workspace config ${configPath}`);
   if (!options.dryRun) rmSync(configPath, { force: true });
   effects.log(`${options.dryRun ? "would delete" : "deleted"} workspace config ${configPath}\n`);

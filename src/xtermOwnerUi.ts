@@ -1,14 +1,17 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync,
-  renameSync, unlinkSync
+  chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
+  renameSync, unlinkSync, writeFileSync
 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, resolve } from "node:path";
+import { createConnection } from "node:net";
+import { basename, dirname, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { coordCliEntry } from "./githubAuth.js";
+import { sha256, sha256OfFile } from "./hash.js";
 import { resolvesExecutable } from "./hookPolicy.js";
 import { assertNoSymlink, containedPath, issueRuntimePaths } from "./paths.js";
 import { acquireExclusiveLock, readStartState, type AgentConfig, type ViewerSettings } from "./state.js";
@@ -41,6 +44,15 @@ export const assets = (): Record<string, string> => {
     "themes.json": resolve(dir, "themes.json"), "xterm.js": xterm,
     "xterm.css": resolve(dirname(xterm), "../css/xterm.css"), "fit.js": require.resolve("@xterm/addon-fit")
   };
+};
+
+// Capture the running build once at daemon startup. Package versions alone
+// miss local rebuilds and fixes installed between releases.
+export const daemonBuild = () => {
+  const dist = dirname(coordCliEntry());
+  const modules = readdirSync(dist).filter(name => name.endsWith(".js")).sort().map(name => resolve(dist, name));
+  const files = [resolve(dist, "../package.json"), ...modules, ...Object.values(assets())];
+  return sha256(files.map(sha256OfFile).join(""));
 };
 
 // node-pty 1.1.0 macOS tarballs can ship a non-executable spawn-helper.
@@ -90,16 +102,36 @@ const checkPrivate = (path: string, dir: boolean) => {
 export const readDaemon = (root: string): DaemonRecord | null => {
   const path = daemonFile(root);
   assertNoSymlink(root, path);
-  if (!existsSync(path)) return null;
-  checkPrivate(dirname(path), true);
-  checkPrivate(path, false);
-  const raw = readFileSync(path, "utf8");
+  let raw: string;
+  try {
+    checkPrivate(dirname(path), true);
+    checkPrivate(path, false);
+    raw = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
   try { return recordSchema.parse(JSON.parse(raw)); }
   catch { return null; }
 };
 
 export const daemonAddress = (record: DaemonRecord) => "http://127.0.0.1:" + record.port;
-type Reply = { instance: string; code?: string; generation?: string; titles?: string[]; ready?: boolean; verified?: string[] };
+
+// The desktop opener and browser can both expose their argv. Give them only
+// an independently named, owner-readable file, never a redeemable URL.
+export const writeLaunchFile = (root: string, record: DaemonRecord, code: string) => {
+  const dir = dirname(daemonFile(root));
+  assertNoSymlink(root, dir);
+  checkPrivate(dir, true);
+  const file = containedPath(dir, "launch-" + secret() + ".html");
+  const url = daemonAddress(record) + "/launch/" + code;
+  writeFileSync(file, '<!doctype html><meta name="referrer" content="no-referrer">' +
+    '<meta http-equiv="refresh" content="0;url=' + url + '"><title>Opening Coord</title>',
+    { flag: "wx", mode: 0o600 });
+  return file;
+};
+
+type Reply = { instance: string; build?: string; file?: string; generation?: string; titles?: string[]; ready?: boolean; verified?: string[] };
 const control = async (record: DaemonRecord, op: string, args: object = {}): Promise<Reply> => {
   const res = await fetch(daemonAddress(record) + "/control", {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(1500),
@@ -112,23 +144,47 @@ const control = async (record: DaemonRecord, op: string, args: object = {}): Pro
   return reply;
 };
 
-export const healthy = async (root: string) => {
+const probeDaemon = async (root: string) => {
   const record = readDaemon(root);
-  if (record && await control(record, "health").catch(() => null)) return record;
-  return null;
+  if (!record) return null;
+  const reply = await control(record, "health").catch(() => null);
+  return reply && { record, current: reply.build === daemonBuild() };
+};
+
+export const healthy = async (root: string) => {
+  const live = await probeDaemon(root);
+  return live?.current ? live.record : null;
+};
+
+// Even older daemons acknowledge shutdown before removing their record.
+const shutdown = async (root: string, record: DaemonRecord) => {
+  await control(record, "shutdown");
+  const until = Date.now() + 2000;
+  while (readDaemon(root)?.instance === record.instance) {
+    if (Date.now() >= until) throw new Error("Viewer shutdown timed out");
+    await wait(50);
+  }
+};
+
+const withStartupLock = async <T>(root: string, run: () => Promise<T>) => {
+  const dir = dirname(daemonFile(root));
+  const lock = containedPath(dir, "start.lock");
+  assertNoSymlink(root, lock);
+  checkPrivate(dir, true);
+  const fd = acquireExclusiveLock(lock);
+  try { return await run(); }
+  finally { closeSync(fd); unlinkSync(lock); }
 };
 
 const launches = new Map<string, Promise<DaemonRecord>>();
 const discover = async (root: string): Promise<DaemonRecord> => {
   const dir = dirname(daemonFile(root));
-  const lock = containedPath(dir, "start.lock");
-  assertNoSymlink(root, lock);
+  assertNoSymlink(root, dir);
   mkdirSync(dir, { mode: 0o700, recursive: true });
-  checkPrivate(dir, true);
-  const fd = acquireExclusiveLock(lock);
-  try {
-    const live = await healthy(root);
-    if (live) return live;
+  return withStartupLock(root, async () => {
+    const live = await probeDaemon(root);
+    if (live?.current) return live.record;
+    if (live) await shutdown(root, live.record);
     const child = spawn(process.execPath, [coordCliEntry(), "owner-ui", "serve", resolve(root)],
       { detached: true, cwd: dir, stdio: "ignore" });
     let failed = false;
@@ -143,7 +199,7 @@ const discover = async (root: string): Promise<DaemonRecord> => {
     }
     if (child.exitCode === null) child.kill();
     throw new Error("Viewer startup failed");
-  } finally { closeSync(fd); unlinkSync(lock); }
+  });
 };
 export const discoverDaemon = (root: string) => {
   const pending = launches.get(root) ?? discover(root).finally(() => launches.delete(root));
@@ -163,19 +219,27 @@ export const browserBatch = (root: string, namespace: string | null, group: stri
   const registration: Registration = { key, primary, agents, namespace, group, settings, start: startIdentity(root, key) };
   const daemon = await discoverDaemon(root);
   check();
-  const { generation, code } = await control(daemon, "register", { registration, onlyMissing });
+  const { generation, file } = await control(daemon, "register", { registration, onlyMissing });
   let failed = false;
   let acknowledged = false;
   let deadline = Date.now() + 5000;
+  // Reused pages and coalesced launches belong to another attach.
+  const cancelLaunch = async () => {
+    if (file) await control(daemon, "cancel", { generation, file, pending: true });
+  };
   const assertCurrent = async () => {
     try { check(); } catch (error) {
-      await control(daemon, "cancel", { generation }).catch(() => undefined);
+      await cancelLaunch().catch(() => undefined);
       throw error;
     }
   };
   await assertCurrent();
-  if (code) void Promise.resolve().then(() => open(daemonAddress(daemon) + "/launch/" + code))
-    .then(ok => { failed = !ok; }, () => { failed = true; });
+  if (file) void Promise.resolve().then(() => {
+    if (dirname(file) !== dirname(daemonFile(root)) || !/^launch-[a-f0-9]{64}\.html$/.test(basename(file))) return false;
+    assertNoSymlink(root, file);
+    checkPrivate(file, false);
+    return open(pathToFileURL(file).href);
+  }).then(ok => { failed = !ok; }, () => { failed = true; });
   for (;;) {
     const state = await control(daemon, "status", { generation });
     await assertCurrent();
@@ -183,14 +247,48 @@ export const browserBatch = (root: string, namespace: string | null, group: stri
     const missing = agents.map(a => a.id).filter(id => !state.verified?.includes(id));
     if (!missing.length || Date.now() >= deadline) return missing;
     if (failed && !state.ready) {
-      await control(daemon, "cancel", { generation, pending: true });
+      await cancelLaunch();
       return missing;
     }
     await wait(100);
   }
 };
 
-export const viewerControl = (root: string, op: "probe" | "close" | "shutdown", titles: readonly string[] = []): string[] => {
+type ViewerOperation = "probe" | "close" | "shutdown";
+
+// A failed HTTP request alone could be a timeout or an authentication error.
+// Confirm refusal on loopback before retiring a record, even for a reused PID.
+const portClosed = (port: number) => new Promise<boolean>(resolveClosed => {
+  const socket = createConnection({ host: "127.0.0.1", port, signal: AbortSignal.timeout(500) });
+  socket.once("connect", () => { socket.destroy(); resolveClosed(false); });
+  socket.once("error", error => resolveClosed((error as NodeJS.ErrnoException).code === "ECONNREFUSED"));
+});
+
+const controlViewer = async (root: string, op: ViewerOperation, titles: string[]) => {
+  const daemon = readDaemon(root);
+  if (daemon) {
+    try {
+      if (op === "shutdown") {
+        await shutdown(root, daemon);
+        return [];
+      }
+      const socket = spawnSync("tmux", ["display-message", "-p", "#{socket_path}"],
+        { encoding: "utf8", timeout: 1000 }).stdout?.trim();
+      return (await control(daemon, op, { titles, socket })).titles ?? [];
+    } catch (error) {
+      if (op === "probe" || !await portClosed(daemon.port)) throw error;
+    }
+  }
+  // Startup may have published a replacement while the request was in flight.
+  // Only teardown may discard a malformed or demonstrably dead record.
+  const path = daemonFile(root);
+  if (op !== "probe" && existsSync(path)) await withStartupLock(root, async () => {
+    if (readDaemon(root)?.instance === daemon?.instance && existsSync(path)) unlinkSync(path);
+  });
+  return [];
+};
+
+export const viewerControl = (root: string, op: ViewerOperation, titles: readonly string[] = []): string[] => {
   if (!existsSync(daemonFile(root))) return [];
   const child = spawnSync(process.execPath, [coordCliEntry(), "owner-ui", "control"], {
     input: JSON.stringify({ root, op, titles }), encoding: "utf8", timeout: 4500, killSignal: "SIGKILL"
@@ -224,11 +322,7 @@ export const viewerCommand = async (operation?: string, directory?: string): Pro
     } else {
       const { op, root, titles, repair } = JSON.parse(readFileSync(0, "utf8"));
       if (operation === "control") {
-        const daemon = readDaemon(root);
-        const socket = op === "shutdown" ? undefined :
-          spawnSync("tmux", ["display-message", "-p", "#{socket_path}"], { encoding: "utf8", timeout: 1000 }).stdout?.trim();
-        const reply = daemon && await control(daemon, op, { titles, socket });
-        process.stdout.write(JSON.stringify(reply?.titles ?? []));
+        process.stdout.write(JSON.stringify(await controlViewer(root, op, titles)));
       } else if (operation === "probe") {
         let status = "unavailable";
         try { status = !root || !existsSync(daemonFile(root)) ? "stopped" : await healthy(root) ? "live" : "stale"; }
