@@ -117,7 +117,7 @@ const closeTitles = (
     return { closedTerminalTitles: [], terminalClose: "skipped" };
   }
   if (dryRun) {
-    log(`would close Terminal window(s): ${titles.join(", ")}\n`);
+    log(`would close owner views for ${titles.join(", ")}\n`);
     return { closedTerminalTitles: [...titles], terminalClose: "skipped" };
   }
   if (closer === null) {
@@ -126,11 +126,11 @@ const closeTitles = (
   }
   try {
     closer(titles);
-    log(`closed Terminal window(s): ${titles.join(", ")}\n`);
+    log(`asked to close owner views for ${titles.join(", ")}\n`);
     return { closedTerminalTitles: [...titles], terminalClose: "closed" };
   } catch (error) {
     const terminalError = error instanceof Error ? error.message : String(error);
-    log(`could not close Terminal windows (${terminalError}).\n`);
+    log(`could not close owner views (${terminalError}).\n`);
     return { closedTerminalTitles: [...titles], terminalClose: "failed", terminalError };
   }
 };

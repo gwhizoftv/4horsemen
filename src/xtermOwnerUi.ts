@@ -1,14 +1,16 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync,
-  renameSync, unlinkSync
+  chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
+  renameSync, unlinkSync, writeFileSync
 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { coordCliEntry } from "./githubAuth.js";
+import { sha256, sha256OfFile } from "./hash.js";
 import { resolvesExecutable } from "./hookPolicy.js";
 import { assertNoSymlink, containedPath, issueRuntimePaths } from "./paths.js";
 import { acquireExclusiveLock, readStartState, type AgentConfig, type ViewerSettings } from "./state.js";
@@ -41,6 +43,15 @@ export const assets = (): Record<string, string> => {
     "themes.json": resolve(dir, "themes.json"), "xterm.js": xterm,
     "xterm.css": resolve(dirname(xterm), "../css/xterm.css"), "fit.js": require.resolve("@xterm/addon-fit")
   };
+};
+
+// Capture the running build once at daemon startup. Package versions alone
+// miss local rebuilds and fixes installed between releases.
+export const daemonBuild = () => {
+  const dist = dirname(coordCliEntry());
+  const modules = readdirSync(dist).filter(name => name.endsWith(".js")).sort().map(name => resolve(dist, name));
+  const files = [resolve(dist, "../package.json"), ...modules, ...Object.values(assets())];
+  return sha256(files.map(sha256OfFile).join(""));
 };
 
 // node-pty 1.1.0 macOS tarballs can ship a non-executable spawn-helper.
@@ -99,7 +110,22 @@ export const readDaemon = (root: string): DaemonRecord | null => {
 };
 
 export const daemonAddress = (record: DaemonRecord) => "http://127.0.0.1:" + record.port;
-type Reply = { instance: string; code?: string; generation?: string; titles?: string[]; ready?: boolean; verified?: string[] };
+
+// The desktop opener and browser can both expose their argv. Give them only
+// an independently named, owner-readable file, never a redeemable URL.
+export const writeLaunchFile = (root: string, record: DaemonRecord, code: string) => {
+  const dir = dirname(daemonFile(root));
+  assertNoSymlink(root, dir);
+  checkPrivate(dir, true);
+  const file = containedPath(dir, "launch-" + secret() + ".html");
+  const url = daemonAddress(record) + "/launch/" + code;
+  writeFileSync(file, '<!doctype html><meta name="referrer" content="no-referrer">' +
+    '<meta http-equiv="refresh" content="0;url=' + url + '"><title>Opening Coord</title>',
+    { flag: "wx", mode: 0o600 });
+  return file;
+};
+
+type Reply = { instance: string; build?: string; file?: string; generation?: string; titles?: string[]; ready?: boolean; verified?: string[] };
 const control = async (record: DaemonRecord, op: string, args: object = {}): Promise<Reply> => {
   const res = await fetch(daemonAddress(record) + "/control", {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(1500),
@@ -112,10 +138,16 @@ const control = async (record: DaemonRecord, op: string, args: object = {}): Pro
   return reply;
 };
 
-export const healthy = async (root: string) => {
+const probeDaemon = async (root: string) => {
   const record = readDaemon(root);
-  if (record && await control(record, "health").catch(() => null)) return record;
-  return null;
+  if (!record) return null;
+  const reply = await control(record, "health").catch(() => null);
+  return reply && { record, current: reply.build === daemonBuild() };
+};
+
+export const healthy = async (root: string) => {
+  const live = await probeDaemon(root);
+  return live?.current ? live.record : null;
 };
 
 const launches = new Map<string, Promise<DaemonRecord>>();
@@ -127,8 +159,18 @@ const discover = async (root: string): Promise<DaemonRecord> => {
   checkPrivate(dir, true);
   const fd = acquireExclusiveLock(lock);
   try {
-    const live = await healthy(root);
-    if (live) return live;
+    const live = await probeDaemon(root);
+    if (live?.current) return live.record;
+    if (live) {
+      // Older daemons also understand authenticated shutdown. Wait for them
+      // to release their own record before publishing a replacement.
+      await control(live.record, "shutdown");
+      const until = Date.now() + 2000;
+      while (readDaemon(root)?.instance === live.record.instance) {
+        if (Date.now() >= until) throw new Error("Viewer shutdown timed out");
+        await wait(50);
+      }
+    }
     const child = spawn(process.execPath, [coordCliEntry(), "owner-ui", "serve", resolve(root)],
       { detached: true, cwd: dir, stdio: "ignore" });
     let failed = false;
@@ -163,7 +205,7 @@ export const browserBatch = (root: string, namespace: string | null, group: stri
   const registration: Registration = { key, primary, agents, namespace, group, settings, start: startIdentity(root, key) };
   const daemon = await discoverDaemon(root);
   check();
-  const { generation, code } = await control(daemon, "register", { registration, onlyMissing });
+  const { generation, file } = await control(daemon, "register", { registration, onlyMissing });
   let failed = false;
   let acknowledged = false;
   let deadline = Date.now() + 5000;
@@ -174,8 +216,12 @@ export const browserBatch = (root: string, namespace: string | null, group: stri
     }
   };
   await assertCurrent();
-  if (code) void Promise.resolve().then(() => open(daemonAddress(daemon) + "/launch/" + code))
-    .then(ok => { failed = !ok; }, () => { failed = true; });
+  if (file) void Promise.resolve().then(() => {
+    if (dirname(file) !== dirname(daemonFile(root)) || !/^launch-[a-f0-9]{64}\.html$/.test(basename(file))) return false;
+    assertNoSymlink(root, file);
+    checkPrivate(file, false);
+    return open(pathToFileURL(file).href);
+  }).then(ok => { failed = !ok; }, () => { failed = true; });
   for (;;) {
     const state = await control(daemon, "status", { generation });
     await assertCurrent();

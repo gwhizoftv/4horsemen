@@ -2,9 +2,10 @@ import { runInNewContext } from "node:vm";
 import { readFileSync, writeFileSync, mkdtempSync, rmSync, mkdirSync, statSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { ensureBuilt } from "./support/workspaceFixture.js";
 import { mutateCursorsState, resolveOwnerUi } from "../src/state.js";
@@ -12,9 +13,11 @@ import { projectOwner } from "../src/ownerAttention.js";
 import { fixture } from "./support/runLoopFixture.js";
 import { ownerPaneFacts, runTmux, TmuxController, type TmuxRunner } from "../src/tmux.js";
 import { appearance, probePty, serve } from "../src/xtermDaemon.js";
+import * as ownerUi from "../src/xtermOwnerUi.js";
 import { startIdentity, browserBatch, discoverDaemon, viewerControl, daemonAddress, daemonFile, nativePty, readDaemon, type Pty, type SpawnPty } from "../src/xtermOwnerUi.js";
 
 const roots: string[] = [];
+beforeAll(() => { ensureBuilt(); }, 30000);
 const runtime = () => {
   const root = mkdtempSync(join(tmpdir(), "coord-view-"));
   roots.push(root);
@@ -84,7 +87,7 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
     });
     await wait(1);
     const message = (data: object) => sockets[0]!.onmessage({ data: JSON.stringify(data) });
-    message({ ready: true });
+    message({ ready: true, feed: "active" });
     const update = (text: string | null, question?: object) => message({ available: true, question, samples: [
       { id: "codex", status: "working", reasons: [] },
       projectOwner("claude", text === null ? null : ownerPaneFacts(text, "claude"))
@@ -139,6 +142,11 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
   manual.sockets[0]!.onclose({ code: 4001 });
   expect(manual.get("count").textContent).toContain("coord manual");
   expect(manual.retries).toHaveLength(0);
+  const duplicate = await page();
+  duplicate.sockets[0]!.onclose({ code: 4003 });
+  expect(duplicate.get("count").textContent).toContain("another tab");
+  expect(duplicate.retries).toHaveLength(0);
+  expect(duplicate.terminals.every(t => t.options.disableStdin)).toBe(true);
 });
 
 it("resolves fonts independently and keeps custom Apple profiles out of browser themes", () => {
@@ -155,12 +163,13 @@ it("distinguishes failed spawn and timeout and waits for PTY exit", async () => 
   expect(kill).toHaveBeenCalledWith("SIGKILL");
 });
 
+const launchUrl = (file: string) => readFileSync(file, "utf8").match(/url=(http:\/\/127\.0\.0\.1:\d+\/launch\/[a-f0-9]{64})"/)![1]!;
 const requests = (record: Awaited<ReturnType<typeof serve>>["record"]) => {
   const origin = daemonAddress(record);
   const control = (op: string, data = {}, headers = {}) => fetch(origin + "/control", {
     method: "POST", headers: { Authorization: "Bearer " + record.token, ...headers }, body: JSON.stringify({ op, ...data })
   });
-  const redeem = (code: string) => fetch(origin + "/launch/" + code, { redirect: "manual" });
+  const redeem = (url: string) => fetch(url, { redirect: "manual" });
   const connect = (path: string, from = origin) => new WebSocket(origin.replace("http:", "ws:") + path, { origin: from });
   return { origin, control, redeem, connect };
 };
@@ -176,14 +185,17 @@ it("scopes single-use codes, assets, control and upgrades to one live registrati
     expect((await control("health", {}, { Origin: origin })).status).toBe(403);
     const register = async () => (await control("register", { registration })).json();
     const first = await register();
-    expect((await register()).code).toBeUndefined();
+    expect((await register()).file).toBeUndefined();
     time += 61000;
-    expect((await redeem(first.code)).status).toBe(403);
-    const { code } = await register();
-    const landing = await redeem(code);
+    expect((await redeem(launchUrl(first.file))).status).toBe(403);
+    const { file } = await register();
+    const url = launchUrl(file);
+    const landing = await redeem(url);
     expect(landing.status).toBe(303);
+    expect(existsSync(first.file)).toBe(false);
+    expect(existsSync(file)).toBe(false);
     const path = landing.headers.get("location")!;
-    expect((await redeem(code)).status).toBe(403);
+    expect((await redeem(url)).status).toBe(403);
     expect((await fetch(origin + "/client.js")).status).toBe(403);
     expect((await fetch(origin + path + "client.js")).status).toBe(200);
     expect(await (await fetch(origin + path + "config")).text()).not.toContain(record.token);
@@ -193,6 +205,9 @@ it("scopes single-use codes, assets, control and upgrades to one live registrati
     }
     const feed = connect(path + "status");
     await once(feed, "message");
+    const duplicate = connect(path + "status");
+    expect((await once(duplicate, "close"))[0]).toBe(4003);
+    expect(feed.readyState).toBe(WebSocket.OPEN);
     const closing = once(feed, "close");
     await control("close", { titles: new TmuxController(undefined, null, null, null, undefined, "test")
       .ownerTerminalTitles("manual", ["claude"]) });
@@ -206,7 +221,6 @@ it("coalesces a stale daemon restart and authenticates shutdown without relying 
   try { if (await probePty(nativePty(false)) !== "node-pty ready") return ctx.skip(); }
   catch { return ctx.skip(); }
   const root = runtime();
-  ensureBuilt();
   writeFileSync(daemonFile(root), JSON.stringify({
     pid: process.pid, version: 1, instance: "0".repeat(64), token: "a".repeat(64), port: 1
   }), { mode: 0o600 });
@@ -215,10 +229,33 @@ it("coalesces a stale daemon restart and authenticates shutdown without relying 
     expect(first.pid).toBe(second.pid);
     expect(first.token).not.toBe("a".repeat(64));
     expect(first.pid).not.toBe(process.pid);
+    expect((await discoverDaemon(root)).instance).toBe(first.instance);
   } finally {
     viewerControl(root, "shutdown");
   }
   await expect.poll(() => existsSync(daemonFile(root))).toBe(false);
+});
+
+it("reports an older live daemon as stale and retires it on attach, leaving tmux alone", async ctx => {
+  try { if (await probePty(nativePty(false)) !== "node-pty ready") return ctx.skip(); }
+  catch { return ctx.skip(); }
+  const root = runtime();
+  const build = vi.spyOn(ownerUi, "daemonBuild").mockReturnValueOnce("previous-build");
+  const old = await serve(root, fake, mockRunner).finally(() => build.mockRestore());
+  try {
+    expect(await ownerUi.healthy(root)).toBeNull();
+    expect(readDaemon(root)?.instance).toBe(old.record.instance);
+    const { control } = requests(old.record);
+    const { file } = await (await control("register", { registration })).json();
+    expect(existsSync(file)).toBe(true);
+    const next = await discoverDaemon(root);
+    expect(next.instance).not.toBe(old.record.instance);
+    expect(existsSync(file)).toBe(false);
+    expect((await ownerUi.healthy(root))?.instance).toBe(next.instance);
+  } finally {
+    old.stop();
+    viewerControl(root, "shutdown");
+  }
 });
 
 it("keeps a slow launch redeemable but reports the missing browser after five seconds", async () => {
@@ -232,9 +269,15 @@ it("keeps a slow launch redeemable but reports the missing browser after five se
     expect(a).toEqual(["codex", "claude"]);
     expect(b).toEqual(a);
     expect(open).toHaveBeenCalledTimes(1);
-    const url = open.mock.calls[0]![0];
-    expect(url).not.toContain(record.token);
+    const argument = open.mock.calls[0]![0];
+    const file = fileURLToPath(argument);
+    const url = launchUrl(file);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(file).toMatch(/\/owner-ui\/launch-[a-f0-9]{64}\.html$/);
+    expect(argument).not.toContain(record.token);
+    expect(argument).not.toContain(url.split("/").at(-1)!);
     expect((await fetch(url, { redirect: "manual" })).status).toBe(303);
+    expect(existsSync(file)).toBe(false);
   } finally { stop(); }
 });
 
@@ -268,12 +311,12 @@ for (const key of ["manual", 1] as const) it(`preserves the original panes and g
     const spec = { ...registration, key, primary: await tmux.primaryIdentity(key), start: startIdentity(root, key) };
     const panes = async () => (await runner(["list-panes", "-s", "-t", target, "-F", "#{pane_id}:#{pane_pid}"])).stdout;
     const before = await panes();
-    const { code } = await (await control("register", { registration: spec })).json();
-    const path = (await redeem(code)).headers.get("location")!;
+    const { file } = await (await control("register", { registration: spec })).json();
+    const path = (await redeem(launchUrl(file))).headers.get("location")!;
     const feed = connect(path + "status");
-    await once(feed, "message");
-    const terminal = async (id: string) => {
-      const socket = connect(path + "term/" + id);
+    const feedId = JSON.parse((await once(feed, "message"))[0].toString()).feed;
+    const terminal = async (id: string, owner = feedId) => {
+      const socket = connect(path + owner + "/term/" + id);
       const verified: boolean[] = [];
       socket.on("message", (data, binary) => { if (!binary) verified.push(JSON.parse(data.toString()).verified); });
       await expect.poll(() => verified.at(-1), { timeout: 6000 }).toBe(true);
@@ -281,6 +324,8 @@ for (const key of ["manual", 1] as const) it(`preserves the original panes and g
     };
     const a = await terminal("codex");
     const b = await terminal("claude");
+    expect((await once(connect(path + "status"), "close"))[0]).toBe(4003);
+    expect(feed.readyState).toBe(WebSocket.OPEN);
     const capture = (id: string) => tmux.capturePane(tmux.target(key, id));
     a.socket.send(JSON.stringify({ cols: 95, rows: 31 }));
     b.socket.send(Buffer.from("bravo\r"));
@@ -308,7 +353,7 @@ for (const key of ["manual", 1] as const) it(`preserves the original panes and g
       expect((await dropped)[0]).toBe(4002);
       expect((await control("register", { registration: { ...spec, agents: [agents[0]] } })).status).toBe(200);
       expect(feed.readyState).toBe(WebSocket.OPEN);
-      await once(connect(path + "term/claude"), "error");
+      await once(connect(path + feedId + "/term/claude"), "error");
       a.socket.send(Buffer.from("survivor\r"));
       await expect.poll(() => capture("codex"), until).toContain("survivor");
       expect(await capture("codex")).not.toMatch(/dropped|uncertain|unreadable/);
@@ -346,8 +391,43 @@ for (const key of ["manual", 1] as const) it(`preserves the original panes and g
     await expect.poll(() => capture("codex")).toContain("fresh");
     expect(await capture("codex")).not.toContain("wrong-pane");
     expect(await capture("claude")).not.toMatch(/wrong-pane|fresh/);
+    const released = once(recovered.socket, "close");
+    feed.close();
+    await released;
+    await expect.poll(() => tmux.listIssueSessions("manual")).toEqual([target]);
+    expect(await panes()).toBe(before);
+    const replacement = connect(path + "status");
+    const nextId = JSON.parse((await once(replacement, "message"))[0].toString()).feed;
+    expect(nextId).not.toBe(feedId);
+    await once(connect(path + feedId + "/term/codex"), "error");
+    const reattached = await terminal("codex", nextId);
+    const detached = once(reattached.socket, "close");
     await control("close", { titles: tmux.ownerTerminalTitles("manual", ["codex"]) });
+    expect((await detached)[0]).toBe(4001);
     await expect.poll(() => tmux.listIssueSessions("manual")).toEqual([target]);
     expect(await panes()).toBe(before);
   } finally { stop(); await wait(20); await runner(["kill-server"]); }
 }, 25000);
+
+it.for([true, false])("retires a missing primary (another session remains: %s)", async (other, ctx) => {
+  const root = runtime();
+  const runner: TmuxRunner = args => runTmux(["-L", "coord-missing-" + process.pid, "-f", "/dev/null", ...args]);
+  const tmux = new TmuxController(runner, null, null, null, undefined, "test", null, null, "xterm");
+  const target = tmux.sessionName("manual");
+  if ((await runner(["new-session", "-d", "-s", target, "-n", "codex", "cat"])).exitCode) return ctx.skip();
+  const { record, stop } = await serve(root, fake);
+  try {
+    const { control, redeem, connect } = requests(record);
+    const spec = { ...registration, primary: await tmux.primaryIdentity("manual"), agents: agents.slice(0, 1) };
+    const { file } = await (await control("register", { registration: spec })).json();
+    const path = (await redeem(launchUrl(file))).headers.get("location")!;
+    const feed = connect(path + "status");
+    await once(feed, "message");
+    // Keep tmux running so display-message reports success with blank fields.
+    if (other) expect((await runner(["new-session", "-d", "-s", "unrelated", "cat"])).exitCode).toBe(0);
+    const closed = once(feed, "close");
+    expect((await runner(["kill-session", "-t", "=" + target])).exitCode).toBe(0);
+    expect((await closed)[0]).toBe(4001);
+    expect((await fetch(daemonAddress(record) + path)).status).toBe(403);
+  } finally { stop(); await wait(20); await runner(["kill-server"]); }
+});

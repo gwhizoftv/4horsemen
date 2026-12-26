@@ -8,6 +8,34 @@ import { safetyFixture, IDLE_PANE } from "./support/runLoopFixture.js";
 const idle = ownerPaneFacts(IDLE_PANE, "codex");
 const menu = "Would you like to run the following command?\n  $ cat file\n› 1. Yes, proceed (y)\n  2. No (esc)";
 
+it.each(["```", "~~~"])("recognizes a menu after a clipped %s block but ignores completed examples", fence => {
+  const facts = (text: string) => ownerPaneFacts(text, "codex");
+  expect(facts("some code\n" + fence + "\n" + menu).permission).toBe(true);
+  expect(facts(fence + "\n" + menu + "\n" + fence).permission).toBe(false);
+  expect(facts(menu + "\n" + fence + "\nmore output").permission).toBe(false);
+  expect(facts(fence + "\nUsage limit reached").exhausted).toBe(true);
+});
+
+it("requires fresh progress after a permission callback and respects a still-visible menu", async () => {
+  const f = safetyFixture();
+  await f.tick();
+  f.advance(1); f.working();
+  const cursors = readCursorsState(f.paths);
+  const entry = readAgentLifecycle(f.paths).agents.codex!;
+  f.advance(1);
+  expect(recordDisplayEvent(f.paths, "codex", "permission", "session", "turn-1", f.now())).toBe(true);
+  const status = (agent: typeof entry, pane = idle) => projectOwner("codex", pane, {
+    cursors, entry: agent, bound: false, event: currentDisplayEvent(f.paths, "codex", agent)
+  }).status;
+  expect(status(entry)).toBe("unknown");
+  f.advance(1);
+  const resumed = applyLifecycleObservation(entry, { kind: "tool-activity", eventName: "PostToolUse", sessionId: "session" }, f.now());
+  expect(currentDisplayEvent(f.paths, "codex", resumed)?.kind).toBe("permission");
+  expect(status(resumed, ownerPaneFacts(menu, "codex"))).toBe("blocked-permission");
+  expect(status(resumed)).toBe("working");
+  expect(status({ ...entry, ready: { actionId: entry.action!.actionId, at: f.now() } })).toBe("idle");
+});
+
 it.each([
   ["codex", menu],
   ["codex", "Would you like to grant these permissions?\n› 1. Yes\n  2. No"],

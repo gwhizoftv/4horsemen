@@ -525,12 +525,11 @@ export type GateOutcome = {
 /** Observation only. A selection cursor and a current question must coexist
  * at the screen tail. This classifier never grants permission to type. */
 export const ownerPaneFacts = (text: string, id: string) => {
-  let fenced = false;
-  const tail = stripAnsi(text).trimEnd().split("\n").filter(line => {
-    if (/^\s*(?:```|~~~)/.test(line)) { fenced = !fenced; return false; }
-    return !fenced;
-  }).slice(-16)
-    .map(line => line.trim().replace(/^[│┃]\s*/, "").replace(/\s*[│┃]$/, "")).join("\n");
+  // A capture can start halfway through a code block. A live menu must
+  // follow the last fence, regardless of how many earlier fences scrolled off.
+  const tail = stripAnsi(text).trimEnd().split("\n").slice(-16)
+    .map(line => line.trim().replace(/^[│┃]\s*/, "").replace(/\s*[│┃]$/, "")).join("\n")
+    .split(/^(?:```|~~~).*$/m).at(-1)!;
   const readiness = harnessPromptReadiness(text, id);
   // Look above the last selected choice. Options below it can also start with "Allow this".
   const selected = [...tail.matchAll(/^[❯›▶➤→>][ \t]*(?:\d+[.)][ \t]*)?(?:yes|allow|approve|proceed|no|deny|reject|accept)\b/gim)].at(-1);
@@ -1023,9 +1022,10 @@ export class TmuxController implements TerminalAdapter {
 
   async primaryIdentity(key: SessionKey): Promise<PrimaryIdentity> {
     const session = this.sessionName(key);
-    const [id, created, server, name, socket] = (await this.runBounded(["display-message", "-p", "-t",
+    // Without -u a C-locale tmux client replaces even the field separators with underscores.
+    const [id, created, server, name, socket] = (await this.runBounded(["-u", "display-message", "-p", "-t",
       `=${session}:`, "#{session_id}\t#{session_created}\t#{pid}\t#{session_name}\t#{socket_path}"],
-    Date.now() + OWNER_ATTACH_TIMEOUT_MS)).trimEnd().split("\t");
+    Date.now() + OWNER_ATTACH_TIMEOUT_MS)).replace(/\n$/, "").split("\t");
     if (!socket || !isAbsolute(socket) || !id || !/^\$\d+$/.test(id) || !created || !server || name !== session)
       throw new Error("Missing tmux primary");
     return { session, socket, id, created, server };

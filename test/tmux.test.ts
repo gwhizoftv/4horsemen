@@ -2113,6 +2113,20 @@ it("keeps browser fallback on the selected socket with its own unprivileged link
 });
 
 describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
+  it("identifies the browser target and prints socket-bound fallback commands under LC_ALL=C", async () => {
+    const { runner, agents, stop } = realOwnerViews("browser-c", { LC_ALL: "C" });
+    const batch = vi.fn(async () => agents.map(agent => agent.id));
+    const browser = new TmuxController(runner, null, null, null, pause, "grp", null, null, "xterm", batch);
+    try {
+      await browser.ensureSession(9, agents);
+      const result = await browser.openOwnerAgentClients(9, agents);
+      expect(batch).toHaveBeenCalledOnce();
+      const { socket } = await browser.primaryIdentity(9);
+      expect(result).toMatchObject({ status: "failed",
+        commands: agents.map(agent => agentClientManualCommand("coord-9", agent.id, "xterm", socket)) });
+    } finally { await stop(); }
+  });
+
   it("keeps Terminal and browser selections independent, even across primary repair", async () => {
     const { runner, agents, tabs, clients, stop } = realOwnerViews("xterm");
     const terminal = new TmuxController(runner, null, launch => tabs.open(launch, true), null, pause, "grp", null, null);

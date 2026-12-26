@@ -66,20 +66,21 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
   if (!evidence) return result(live.busy ? "working" : "unknown");
   if (!cursor || !entry || !evidence.cursors.activeRoster.includes(id) ||
       (entry.sessionId && entry.retiredSessionIds.includes(entry.sessionId)) ||
-      quotaUnknown ||
-      (evidence.event?.kind === "permission" && (matching || !action))) return result("unknown");
+      quotaUnknown) return result("unknown");
   if (cursor.actionId && !matching) return result("unknown");
   if ((matching && action.workflowCompleteAt) ||
       (entry.ready && entry.ready.actionId === (cursor.actionId ?? cursor.lastAcceptedActionId)))
     return result("idle");
 
-  // Stop preserves acceptedAt. Tool activity may leave lastEvent at Stop.
+  // Stop preserves acceptedAt. Tool activity advances neither lastEvent nor
+  // the receipt sequence on a permission callback. Only newer activity can
+  // establish progress past either boundary. A visible menu always wins above.
   const failure = entry.lastFailure;
   const boundary = Math.max(
     /^(stop|stopfailure|sessionend|session-end|failed|interrupt|turnfailed)$/i.test(entry.lastEvent ?? "") ? stamp(entry.lastEventAt) : 0,
     matching && failure?.actionId === action.actionId && failure.sessionId === entry.sessionId &&
       (!failure.turnId || !action.turnId || failure.turnId === action.turnId) ? stamp(failure.evidence.observedAt) : 0,
-    evidence.event?.kind === "interrupt" ? stamp(evidence.event.at) : 0,
+    stamp(evidence.event?.at),
     matching ? stamp(action.waitReportedAt) : 0);
   if (matching && action.delivery === "accepted" && action.sessionId && action.sessionId === entry.sessionId &&
       !action.workflowCompleteAt && ["ordered", "intent", "verifying"].includes(cursor.status) &&

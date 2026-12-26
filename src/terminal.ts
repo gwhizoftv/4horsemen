@@ -7,7 +7,9 @@ import { readConfig, readStartState, ownerUiKindSchema, resolveOwnerUi,
 import {
   detachAllOwnerUiSync, detachIssue, type DetachIssueOptions, type DetachIssueResult
 } from "./detachIssue.js";
-import { agentLinks, closeDarwinTerminalWindows, ownerTerminalTitlesToClose, TmuxController, tmuxSessionExists } from "./tmux.js";
+import {
+  agentLinkName, agentLinks, closeDarwinTerminalWindows, ownerTerminalTitlesToClose, TmuxController, tmuxSessionExists
+} from "./tmux.js";
 
 export {
   harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, resolveAgentLauncher
@@ -160,28 +162,43 @@ export interface TerminalBackend {
   detachAllOwnerUiSync(options: Teardown & { issues: readonly number[]; includeManual: boolean }): DetachIssueResult;
 }
 
-const manualKind = (workspace: Teardown) => {
-  const name = new TmuxController(undefined, workspace.namespace, null, null, undefined, workspace.terminalGroup).sessionName("manual");
-  const result = spawnSync("tmux", ["list-sessions", "-F", "#{session_name}:#{@coord-owner-ui}"], { encoding: "utf8", timeout: 2000 });
-  const rows = result.stdout?.split("\n").map(line => line.split(":")) ?? [];
-  const exact = new Set([name, ...workspace.agentIds.flatMap(id => agentLinks(name, id))]);
-  return ownerUiKindSchema.safeParse((rows.find(([session]) => session === name) ??
-    rows.find(([session]) => exact.has(session!)))?.[1]).data;
+/** An attach override can leave Terminal links alongside the frozen viewer.
+ * Check them before killing sessions, without probing Terminal on xterm-only runs. */
+export const darwinTitlesToClose = (options: Teardown, keys: SessionKey[], listing: string) => {
+  const { root, settings, namespace, terminalGroup, agentIds } = options;
+  if (!root || !settings) return [];
+  const tmux = new TmuxController(undefined, namespace, null, null, undefined, terminalGroup);
+  const sessions = new Map(listing.split("\n").map(row => {
+    const [name, group, kind] = row.split(":");
+    return [name, { group, kind }];
+  }));
+  return keys.flatMap(key => {
+    const name = tmux.sessionName(key);
+    const primary = sessions.get(name);
+    let kind;
+    if (key === "manual") {
+      const saved = primary?.kind || agentIds.flatMap(id => agentLinks(name, id))
+        .map(link => sessions.get(link)?.kind).find(Boolean);
+      kind = ownerUiKindSchema.safeParse(saved).data ?? settings.kind;
+    } else {
+      kind = issueTerminalWorkspace(issueRuntimePaths(root, key), undefined, settings).settings?.kind;
+    }
+    const ids = kind === "terminal" ? agentIds : agentIds.filter(id =>
+      sessions.get(agentLinkName(name, id))?.group === (primary?.group || name));
+    return ownerTerminalTitlesToClose(key, ids, terminalGroup);
+  });
 };
 
 const closerFor = (options: Teardown, keys: SessionKey[]): OwnerTerminalCloser | null | undefined => {
-  const { root, settings, terminalGroup } = options;
+  const { root, settings } = options;
   if (!root || !settings || options.dryRun) return undefined;
   if (process.env.VITEST !== undefined) return null;
   return titles => {
-    const darwin = new Set<string>();
-    if (process.platform === "darwin") for (const key of keys) {
-      const kind = key === "manual" ? manualKind(options) ?? settings.kind :
-        issueTerminalWorkspace(issueRuntimePaths(root, key), undefined, settings).settings?.kind;
-      if (kind === "terminal") for (const title of ownerTerminalTitlesToClose(key, options.agentIds, terminalGroup)) darwin.add(title);
-    }
+    const darwin = process.platform === "darwin" ? darwinTitlesToClose(options, keys,
+      spawnSync("tmux", ["list-sessions", "-F", "#{session_name}:#{session_group}:#{@coord-owner-ui}"],
+        { encoding: "utf8", timeout: 2000 }).stdout ?? "") : [];
     try { viewerControl(root, "close", titles); }
-    finally { if (darwin.size) closeDarwinTerminalWindows([...darwin]); }
+    finally { if (darwin.length) closeDarwinTerminalWindows(darwin); }
   };
 };
 
