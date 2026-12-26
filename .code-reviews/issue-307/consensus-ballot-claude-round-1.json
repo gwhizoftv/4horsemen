@@ -1,0 +1,15 @@
+{
+  "actionId": "f52cf0c3-835b-4681-a19f-a16a6804a5d2",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "8c6aa1e4fbcb01241ffbb1efc37eae8a27f6cf09dfd5474f3d2aa49db6eb4ebf",
+  "issue": 307,
+  "issueSessionId": "issue-307:79c77d51e9eb6903ca60bdd9ace8162b9f57573e",
+  "protocolVersion": 2,
+  "rationale": "Every required change from the three comparison ballots is present in be066377: workspace and missing-run guidance is preserved while damaged state still gives a fixed message, the shared start-header wrapper keeps the original cause, abandoned runs report missing instead of pending, repeated runtime directories count once while distinct duplicates still fail, a malformed legacy abandonment value no longer blocks timing, and the requested format-4, stage-separation and retained-drop tests were added. My read-only rerun of the 20 reference runs gave output identical to the previous pin, matching the issue's 57 ballots, 31 self-votes and 6 ties. In a scratch copy the test typecheck passed, as did 67 tests in the analytics and decision files and the 8 analytics-named CLI tests; I did not run the full suites. One non-blocking observation: an absent issue under an explicit --coord-runtime says it cannot be read rather than that it does not exist.",
+  "requiredChanges": [],
+  "responseSha256": "3e5fa7f28450ec26708d483a8d341a3b31a361eb59a7efb994d6e6ed12db858b",
+  "revisionCommitSha": "be066377ae9e94ecd1c524ad304479ceec410cfd",
+  "round": 1
+}

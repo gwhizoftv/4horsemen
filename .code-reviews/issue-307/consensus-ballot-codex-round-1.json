@@ -1,0 +1,15 @@
+{
+  "actionId": "2051c6c0-359c-44ea-b599-d12c5749e646",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "8c6aa1e4fbcb01241ffbb1efc37eae8a27f6cf09dfd5474f3d2aa49db6eb4ebf",
+  "issue": 307,
+  "issueSessionId": "issue-307:79c77d51e9eb6903ca60bdd9ace8162b9f57573e",
+  "protocolVersion": 2,
+  "rationale": "The revision resolves the lookup, privacy and legacy-state findings, and the focused tests confirm separate stage totals, retained votes after a drop and correct handling of abandoned runs while the 20-run sample still yields 57 implementation ballots, 31 self-votes and six ties.",
+  "requiredChanges": [],
+  "responseSha256": "e9916126f52622033cf5cde88aadf1a3faaf72e7f5efd64a03654561c948b31d",
+  "revisionCommitSha": "be066377ae9e94ecd1c524ad304479ceec410cfd",
+  "round": 1
+}

@@ -1,0 +1,15 @@
+{
+  "actionId": "21d58394-8904-40ae-9661-68a24803278f",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "8c6aa1e4fbcb01241ffbb1efc37eae8a27f6cf09dfd5474f3d2aa49db6eb4ebf",
+  "issue": 307,
+  "issueSessionId": "issue-307:79c77d51e9eb6903ca60bdd9ace8162b9f57573e",
+  "protocolVersion": 2,
+  "rationale": "Codex revision be066377ae9e94ecd1c524ad304479ceec410cfd cleanly resolves all five required changes within the approved 9-file map—narrowing single-run error sanitization via IssueStateReadError/PathSafetyError without leaking damaged start data, parsing legacy abandoned tolerantly with .catch(false), classifying abandoned runs without decisions as missing rather than pending, deduplicating explicit runtime roots via realpathSync, and adding focused format-4 CLI, drop-retention, and two-stage separation tests.",
+  "requiredChanges": [],
+  "responseSha256": "09faaf12bf1623554c3da67eac3b9632bfd577087d4dd49384531c76946a6ac8",
+  "revisionCommitSha": "be066377ae9e94ecd1c524ad304479ceec410cfd",
+  "round": 1
+}
