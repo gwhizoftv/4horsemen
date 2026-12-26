@@ -1,0 +1,27 @@
+{
+  "actionId": "eaea2371-c663-48de-b07b-32ce49b8f8be",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "d7cfccd3ff00f757da90f2daacd7fde92851c719",
+      "path": ".signals/issue-313/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "24a0dd681a165b91b4bc3a490402b3ca02b27a27",
+      "path": ".signals/issue-313/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "d4458ba8204b63334e11d5a1f8856038e61edf667aaad0a1e391f89ec0d801ef",
+  "issue": 313,
+  "issueSessionId": "issue-313:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "Codex has my highest complete score, 96.25 against 92.5, and neither implementation has a critical failure. Both make the same reductions with no new failed transfers, but the Codex audit also compares the installer's warning stream, which the plan requires and mine only infers from exit codes. Its one demonstrated regression affects only filtered runs from an unbuilt checkout and needs a one-line repair. One uncertainty is that I traced all 20 changed suites at the earlier Codex pin 085a8dd0 rather than the bound pin, which differs from it only in two test files that pass.",
+  "requiredChanges": [
+    "In test/support/installFixture.ts:46, call ensureBuilt() in localProduct before creating the fixture, as product and trackedProduct do. Without dist, running test/install.setup.test.ts with -t \"preflight before effects\" fails the cases at lines 230 and 236: install() reports that the coordination install is not built instead of the declaration and adoption errors they assert. The baseline passes the same command. Confirm by removing dist in a scratch copy and running that filter."
+  ],
+  "responseSha256": "4b36f1c334e3e3620c7597794ef66229c49cc1ed46fc992d0113ee20abbff309"
+}

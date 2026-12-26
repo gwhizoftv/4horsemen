@@ -1,0 +1,27 @@
+{
+  "actionId": "cc681b90-6d2f-436f-b99e-fcc8c679b811",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "d7cfccd3ff00f757da90f2daacd7fde92851c719",
+      "path": ".signals/issue-313/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "24a0dd681a165b91b4bc3a490402b3ca02b27a27",
+      "path": ".signals/issue-313/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "d4458ba8204b63334e11d5a1f8856038e61edf667aaad0a1e391f89ec0d801ef",
+  "issue": 313,
+  "issueSessionId": "issue-313:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "Both pins remove 240 repository creations while preserving real transport controls. Codex earned the highest complete score because it distinguishes origins from mirrors and directly accounts for the 16 installer warnings separately from other failed fetches. Claude's transfer results leave the per-install warning comparison unverified. Neither pin showed a critical failure. The local refusal reproduction establishes a small documentation gap in the Codex inventory. The reported timeouts under load did not distinguish the implementations, and the action supplied no coordinator results.",
+  "requiredChanges": [
+    "In docs/issue-313-fixture-audit.md, distinguish the minimum fixture for 'preserves owner edits to AGENTS.md on refusal' from the published fixture retained under the approved plan. A single committed worktree with a dirty tracked AGENTS.md on claude/notes suffices. src/prepareAgentBranch.ts:514 refuses before contacting origin. Keep the actual setup counts unchanged and explain why the full control remains."
+  ],
+  "responseSha256": "5decb1fb4f033468f40ff9b9ceadf9e9eb0419a1c65c6b33b1a8bc075d3fce59"
+}
