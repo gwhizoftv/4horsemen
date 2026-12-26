@@ -1,0 +1,15 @@
+{
+  "actionId": "4d1cfc42-133b-4bad-be12-fd809fc937c6",
+  "agent": "grok",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "804218ed6aee7f0a3dec38306f2a4610fc233e2dc8855ebe0c9202fcc72d950a",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "Codex revision d8db59e6e93620e29a2aa210a08d240e64e8dc32 recognizes the missed Codex, Claude, and Grok approval titles, takes the last question above the selected choice so a session-allow option is not treated as the question, and keeps the earlier doctor, selection, poll, and pane-check repairs.",
+  "requiredChanges": [],
+  "responseSha256": "c065c6a77bd49f0a25f2f0707537bb6d501ecaa6707fe832ed420863aa822766",
+  "revisionCommitSha": "d8db59e6e93620e29a2aa210a08d240e64e8dc32",
+  "round": 2
+}
