@@ -43,13 +43,13 @@ const start = startStateSchema.parse({
 });
 
 describe("published election analytics", () => {
-  const plan = (issue: number, voters: string, choices: string, candidates = voters) => {
+  const planRun = (issue: number, voters: string, choices: string, candidates = voters): AnalyticsRuntimeState => {
     const activeRoster = [...voters];
     const gitBallots = activeRoster.map((agent, i) => ({
       agent, stepId: "R3.plan-ballot" as const, round: null, choice: choices[i],
       path: `ballot-${agent}.json`, submissionSha: agent.repeat(40)
     }));
-    const run: AnalyticsRuntimeState = {
+    return {
       start: { ...start, issue }, activeRoster, journal: readJournalFixture(),
       completed: true, abandoned: false, profile: "consensus",
       source: { formatVersion: 3, legacy: true, skippedJournalRecords: 0 },
@@ -63,8 +63,8 @@ describe("published election analytics", () => {
         ]
       } }
     };
-    return electionRows(run)[0];
   };
+  const plan = (...args: Parameters<typeof planRun>) => electionRows(planRun(...args))[0];
 
   it.each([
     ["abc", "aaa", "unanimous", 3, 1],
@@ -79,6 +79,33 @@ describe("published election analytics", () => {
     const totals = summarizeStage([row], "plan");
     expect(totals.wins[category]).toBe(1);
     expect(Object.values(totals.wins).reduce((a, b) => a + b)).toBe(1);
+  });
+
+  it("keeps wins and endorsement denominators separate when both stages have results", () => {
+    const run = planRun(2, "abc", "aab");
+    const comparisons = run.activeRoster.map((agent) => ({
+      agent, stepId: "R5.compare-ballot" as const, round: null, choice: "b",
+      path: `comparison-${agent}.json`, submissionSha: agent.repeat(40)
+    }));
+    run.gitBallots.push(...comparisons);
+    run.derived.implementationSelection = {
+      kind: "implementation-selection", decisionId: `implementation-selection:${"b".repeat(64)}`, inputSetHash: "b".repeat(64),
+      supersedes: null, algorithm: "plurality-active-roster-v1", activeRoster: run.activeRoster, decidedAt: start.createdAt,
+      winner: "b", reviser: "b", implementationPin: "b".repeat(40), inputs: [
+        ...run.activeRoster.map((agent) => ({ kind: "implementation" as const, agent,
+          submissionSha: agent.repeat(40), productPin: agent.repeat(40), path: "ready.json" })),
+        ...comparisons.map(({ agent, submissionSha, path }) => ({ kind: "comparison-ballot" as const, agent, submissionSha, path }))
+      ]
+    };
+    const rows = [plan(1, "ab", "ab"), ...electionRows(run)];
+    const plans = summarizeStage(rows, "plan");
+    expect(plans).toMatchObject({ elections: 2, ballots: 5, wins: { majority: 1, "tie-break": 1, unanimous: 0 } });
+    expect(plans.agents.get("b")).toMatchObject({ wins: 0, peers: 1, opportunities: 3 });
+    expect(plans.agents.get("a")?.votes.get("b")).toEqual({ votes: 0, opportunities: 2 });
+    const implementations = summarizeStage(rows, "implementation");
+    expect(implementations).toMatchObject({ elections: 1, ballots: 3, wins: { unanimous: 1, majority: 0, "tie-break": 0 } });
+    expect(implementations.agents.get("b")).toMatchObject({ wins: 1, categories: { unanimous: 1 }, peers: 2, opportunities: 2 });
+    expect(implementations.agents.get("a")?.votes.get("b")).toEqual({ votes: 1, opportunities: 1 });
   });
 
   it("pools only eligible opportunities and gives every election equal weight in the means", () => {

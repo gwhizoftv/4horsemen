@@ -336,8 +336,13 @@ describe("effectful run loop", () => {
           issue: 1, stage: "implementation", election: null, reason: "missing", superseded: 0
         });
       }
-      run.activeRoster = [decision.winner];
-      expect(electionRows(run)[1].election?.ballots).toHaveLength(2);
+      appendJournal(paths, { type: "decision-derived", details: derivedDecisionJournalDetails(decision) }, now);
+      const dropped = pair.find((agent) => agent !== decision.winner)!;
+      appendJournal(paths, { type: "agent-dropped", agent: dropped, details: {} }, now);
+      writeCursorsState(paths, { ...state, activeRoster: [decision.winner] });
+      const retained = electionRows(readAnalyticsRuntime(paths))[1];
+      expect(retained.superseded).toBe(0);
+      expect(retained.election?.ballots).toHaveLength(2);
     });
 
     it.each([false, true])("deduplicates a derived journal append left durable before cursor replacement (legacy: %s)", async (legacy) => {

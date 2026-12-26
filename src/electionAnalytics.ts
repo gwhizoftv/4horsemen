@@ -140,7 +140,7 @@ export const electionRows = (run: AnalyticsRuntimeState): ElectionRow[] => stage
     return { ...row, election: null, reason: "outside profile" };
   }
   if ((decision?.activeRoster ?? run.activeRoster).length === 1) return { ...row, election: null, reason: "solo" };
-  if (!decision) return { ...row, election: null, reason: run.completed ? "missing" : "pending" };
+  if (!decision) return { ...row, election: null, reason: run.completed || run.abandoned ? "missing" : "pending" };
   const election = readElection(run, stage, decision);
   return election ? { ...row, election } : { ...row, election: null, reason: "missing" };
 });

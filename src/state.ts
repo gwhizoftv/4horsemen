@@ -1370,7 +1370,7 @@ const legacyBallot = acceptedSubmissionSchema.pick({
 }).extend({ choice: agentIdSchema.optional().catch(undefined) }).strip();
 
 const legacyAnalyticsCursors = analyticsCursorsHeaderSchema.extend({
-  abandoned: z.boolean().optional().default(false),
+  abandoned: z.boolean().catch(false),
   derived: z.object({
     planSelection: planSelectionDerivedSchema.nullable().catch(null),
     implementationSelection: implementationSelectionDerivedSchema.nullable().catch(null)

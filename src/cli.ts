@@ -307,6 +307,18 @@ const parseIssue = (value: string): number => {
   return issue;
 };
 
+// Header errors can quote saved data. Distinguish them from workspace lookup
+// failures while retaining the original diagnostic for operational commands.
+class IssueStateReadError extends Error {}
+
+const lookupStartHeader = (paths: IssueRuntimePaths) => {
+  try {
+    return readStartStateHeader(paths);
+  } catch (cause) {
+    throw new IssueStateReadError(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+};
+
 /**
  * Re-derive the paths using the mailbox root frozen in `start.json`.
  *
@@ -318,7 +330,7 @@ const parseIssue = (value: string): number => {
  */
 const withStoredMailbox = (paths: IssueRuntimePaths): IssueRuntimePaths => {
   if (!existsSync(paths.start)) return paths;
-  const start = readStartStateHeader(paths);
+  const start = lookupStartHeader(paths);
   if (start.completesRoot === undefined || resolve(start.completesRoot) === paths.completesRoot) return paths;
   return issueRuntimePaths(paths.coordRoot, paths.issue, start.completesRoot);
 };
@@ -678,7 +690,7 @@ const resolveStart = (parsed: ParsedArgs, io: CliIo): StartResolution => {
 
 const matchesConfig = (paths: IssueRuntimePaths, configPath: string): boolean => {
   if (!existsSync(paths.start)) return false;
-  const start = readStartStateHeader(paths);
+  const start = lookupStartHeader(paths);
   return resolve(start.configPath) === resolve(configPath);
 };
 
@@ -799,18 +811,28 @@ const existingContext = (parsed: ParsedArgs, io: CliIo): IssueRuntimePaths => {
   return paths;
 };
 
-// Parse errors from a damaged state file can contain an unpublished choice.
-// Keep that boundary around lookup as well, since it reads the start header.
 const singleAnalyticsRun = (parsed: ParsedArgs, io: CliIo, issue: number) => {
+  const unreadable = `Cannot read analytics for issue ${issue}.`;
+  let paths;
   try {
-    const paths = existingContext(parsed, io);
+    paths = existingContext(parsed, io);
+  } catch (error) {
+    if (error instanceof IssueStateReadError) throw new Error(unreadable);
+    // The overlapping mailbox path can itself come from damaged start data.
+    if (error instanceof PathSafetyError) {
+      throw new PathSafetyError(`Unsafe runtime path for issue ${issue}. ` +
+        "Check whether the completion mailbox overlaps the coordinator runtime.");
+    }
+    throw error;
+  }
+  try {
     const run = readAnalyticsRuntime(paths);
     if (run.start.issue !== issue) throw new RuntimeConflict(`Saved issue number does not match issue ${issue}.`);
     return run;
   } catch (error) {
     if (error instanceof RuntimeConflict || error instanceof UnfinishedLegacyRun) throw error;
     if (error instanceof Error && error.message === `No journal exists for issue ${issue}.`) throw error;
-    throw new Error(`Cannot read analytics for issue ${issue}.`);
+    throw new Error(unreadable);
   }
 };
 
@@ -818,16 +840,17 @@ const summaryLookup = (parsed: ParsedArgs, io: CliIo, roots: string[]) => {
   const resolution = roots.length ? null : resolveStart(parsed, io);
   const locations = resolution ? [resolution.runtimeRoot,
     ...(resolution.workspace?.layout === "nested" ? [resolution.workspace.coordRoot] : [])] : roots;
-  const directories = locations.map((location) => {
+  const directories = new Set<string>();
+  for (const location of locations) {
     if (!location) throw new Error("--coord-runtime requires a directory.");
     const root = resolveSafeCoordRoot({ coordRoot: resolve(io.cwd, location), agentRoots: [], create: false });
     if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
       throw new Error(`Runtime directory does not exist: ${root}`);
     }
-    return root;
-  });
+    directories.add(realpathSync(root));
+  }
   return (issue: number) => {
-    const matches = directories.map((root) => {
+    const matches = Array.from(directories, (root) => {
       const paths = issueRuntimePaths(root, issue);
       for (const file of [paths.start, paths.cursors, paths.journal]) assertNoSymlink(root, file);
       return paths;
