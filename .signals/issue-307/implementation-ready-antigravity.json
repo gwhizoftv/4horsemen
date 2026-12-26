@@ -1,0 +1,21 @@
+{
+  "protocolVersion": 1,
+  "issue": 307,
+  "issueSessionId": "issue-307:79c77d51e9eb6903ca60bdd9ace8162b9f57573e",
+  "agent": "antigravity",
+  "inputSetHash": "b96323737e1ea99a964ce5d6ad3a6b55687a908f3e1670db64fd1100bccb37f3",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "03f2241eac2a8b27151a8473f48326126e925484",
+  "scopeHash": "6fa18a11eacc220bb299cb58e931de5a76b12a7214eb49209f5f714a9388a6f5",
+  "approvedPaths": [
+    "docs/analytics.md",
+    "docs/repo-map.md",
+    "src/analytics.ts",
+    "src/cli.ts",
+    "src/electionAnalytics.ts",
+    "src/state.ts",
+    "test/analytics.test.ts",
+    "test/cli.test.ts",
+    "test/runLoop.decisions.test.ts"
+  ]
+}
