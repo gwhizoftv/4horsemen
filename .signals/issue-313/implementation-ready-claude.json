@@ -3,10 +3,10 @@
   "issue": 313,
   "issueSessionId": "issue-313:fcd7080380ea070a89f844027c6661165beef351",
   "agent": "claude",
-  "inputSetHash": "6d75b3454a06b289955be169aaeba6b9b1c8472208ec44ffaf77b6b651a9ee93",
+  "inputSetHash": "730b9c1d34d4e0a04afe8084962c87e3a2889f56f97a9afbba54b77864a535ce",
   "artifact": "implementation-ready",
-  "implementationCommitSha": "c6ae30e174256216f7e8af72ad54b7c183d4b1ae",
-  "scopeHash": "d7b4d456cdbc924347b3c8397096242fec6104ef549da25d305a27487f2641b4",
+  "implementationCommitSha": "d7cfccd3ff00f757da90f2daacd7fde92851c719",
+  "scopeHash": "484354d45dd1018ee43a09fae392ad1c9cf053fd274fe1032b04cbedbe246e73",
   "approvedPaths": [
     "AGENTS.md",
     "docs/issue-313-fixture-audit.md",
