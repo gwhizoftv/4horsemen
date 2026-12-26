@@ -44,6 +44,7 @@ export const gitRepo = () => track(makeGitRepo());
 
 /** Pass installer preflight without seeding shared history or contacting a server. */
 export const localProduct = (kind: ProductKind = "go") => {
+  ensureBuilt();
   const fixture = track(makeLocalProduct(kind));
   git(fixture.productRoot, "remote", "add", "origin", join(fixture.workspaceRoot, "unused.git"));
   return fixture;

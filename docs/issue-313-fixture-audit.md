@@ -503,6 +503,8 @@ Independent local histories check post-pin ancestry and product or cross-issue e
 
 `seedLocalClone` puts main at v1 and keeps v2 addressable. The online `seedClone` publishes the same history and clones it. Multiple participants get separate roots. Offline preparation still removes the remote before the fallback. The base-refresh test also clones a publisher.
 
+The owner-edit refusal needs only one committed worktree with an uncommitted edit to the tracked `AGENTS.md` on `claude/notes`. `planManualClone` rejects dirty paths before contacting origin. The plan keeps a clone of published history here to check that the refusal preserves the owner's branch and edits even when origin is reachable. The row counts the full setup actually used.
+
 | Test | Current fixture | Required fixture | Action |
 | --- | --- | --- | --- |
 | rejoins its exact issue branch without touching local commits, index, worktree or untracked work | W R C | W | Reduce — Local branch, index and history |
@@ -517,7 +519,7 @@ Independent local histories check post-pin ancestry and product or cross-issue e
 | names the paths and points untracked-only leftovers at reset-clones, tracked edits at commit/stash | W R C | W | Reduce — Local branch, index and history |
 | returns clean, published clones to base and keeps branch refs and base instructions | 2W 2R 2C | 2W 2R 2C | Keep — Published refs and base readiness |
 | refuses the whole batch on unpushed commits, dirt or a local base ahead, changing nothing | 4W 4R 4C | 4W 4R 4C | Keep — Published refs and base readiness |
-| preserves owner edits to AGENTS.md on refusal | W R C | W R C | Keep — Manual refusal on published clone |
+| preserves owner edits to AGENTS.md on refusal | W R C | W R C | Keep — Published clone control, minimum one local worktree |
 | judges publication by origin now, not a stale tracking ref or an unreachable origin | 2W 2R 2C | 2W 2R 2C | Keep — Published refs and base readiness |
 | dry-run moves no ref, even when origin has advanced | W R C | W R C | Keep — Published refs and base readiness |
 | discards tracked and untracked WIP only on the completed issue branch | W R C | W R C | Keep — Published refs and base readiness |
