@@ -1,0 +1,19 @@
+{
+  "actionId": "2a47d0a2-da06-4bc5-a4d4-2075cc93e5ca",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "051a96fe25055b8e4b369e2e03efcc8b16ba99fce78ecdb2af0b5ac4c02e3f52",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "The revised design, file map and regression tests cover all 29 changes and the relevant review findings, with independent links justified by the shared current window that could otherwise redirect input to another agent.",
+  "requiredChanges": [],
+  "responseSha256": "5d4649de3d09dea7aa16243fd8b1df69e67edc278965f558a0059de78d2dfd8e",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "6a583e8a1d86cf7f6a92079a313a08e6647d8652",
+    "path": ".plans/issue-317/plan.md"
+  },
+  "round": 1
+}

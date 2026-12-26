@@ -1,0 +1,19 @@
+{
+  "actionId": "879d48e7-4ef6-4135-8fe7-64fb27d64688",
+  "agent": "grok",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "051a96fe25055b8e4b369e2e03efcc8b16ba99fce78ecdb2af0b5ac4c02e3f52",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "The revised Codex plan incorporates every listed ballot change and the selected-plan review findings, keeps independent browser links so Terminal window switches cannot redirect typing, and rejects the shared-link remedy with a convincing current-window argument.",
+  "requiredChanges": [],
+  "responseSha256": "40128cf5bd1a74aa09d068d6119522d3d1d8d19692e858892534a828b815f25c",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "6a583e8a1d86cf7f6a92079a313a08e6647d8652",
+    "path": ".plans/issue-317/plan.md"
+  },
+  "round": 1
+}

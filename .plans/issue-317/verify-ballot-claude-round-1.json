@@ -1,0 +1,22 @@
+{
+  "actionId": "ccbf5909-324b-4dad-95f6-70c24271fab9",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "051a96fe25055b8e4b369e2e03efcc8b16ba99fce78ecdb2af0b5ac4c02e3f52",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "All 29 change IDs have a disposition backed by the design, file map and tests, and rejecting the shared link is justified, but two gaps I reproduced remain: a stopped agent that still owes work would show as working, and a single status-bar click would disable a browser tab with no stated recovery.",
+  "requiredChanges": [
+    "Live attention, state rule 4 (review finding C2, claude#4): accepted, still-owed work must not support 'working' once the turn has ended. I ran the baseline lifecycle code: after a prompt is accepted and a Stop arrives, the action keeps delivery 'accepted' and workflowCompleteAt null, with no ready receipt. An agent that stops to ask something in prose would therefore show 'working' indefinitely, which hides a stuck agent. The plan already discounts old accepted work after Interrupt; apply the same rule to Stop, failure and session end, and when the watchdog has set waitReportedAt with no later activity. Show 'unknown' in those cases unless positive evidence supports another state, and let a later prompt or tool event restore 'working'. Add these cases to test/ownerAttention.test.ts.",
+    "Keep input and clipboard scoped: define how a browser tab recovers after its window changes. coord turns tmux mouse support on and leaves the status bar visible. In a tmux 3.7b probe, one click on that bar moved a browser link from its agent's window to another. As written, the plan then disables the tab's input, and prepareView never moves an occupied link, so the owner cannot switch back and no recovery is stated. Have the daemon reselect the agent's window on the browser's own link, after confirming that its registered client is the only one attached, then re-verify and re-enable input; otherwise reconnect that view automatically. Never move a Terminal or fallback link. Extend the browser-link switch case in test/tmux.test.ts to assert that input resumes and reaches only the original agent."
+  ],
+  "responseSha256": "52551f2d238e81a7ea678526ccb19871a8bf935d3c87c67ad5b0ed897764ef73",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "6a583e8a1d86cf7f6a92079a313a08e6647d8652",
+    "path": ".plans/issue-317/plan.md"
+  },
+  "round": 1
+}
