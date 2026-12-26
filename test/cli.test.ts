@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
 import { agentRuntimePaths, issueRuntimePaths } from "../src/paths.js";
+import { canonicalBallotPath } from "../src/ballotPublication.js";
 import { buildOrder, runArgv, type ProcessRunner } from "../src/runLoop.js";
 import type { TerminalInput, TerminalOutput } from "../src/interactive.js";
 import {
@@ -1585,6 +1586,158 @@ describe("CLI", () => {
     expect(errors.join("")).toContain("Runtime format versions 2 and 3 are no longer supported");
   });
 
+  describe("analytics election summaries", () => {
+    type Save = { format?: 2 | 3 | 4; profile?: string; completed?: boolean; abandoned?: boolean; savedIssue?: number;
+      voted?: boolean; roster?: string[]; missingBallot?: boolean };
+
+    /** Rewrite one started issue as a synthetic saved run where codex wins the plan vote 2–0. */
+    const analyticsRuns = async () => {
+      const fixture = setup();
+      expect(await runCli(["start", "1", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
+        processRunner: resolvableStartGit, makeRunLoop: fakeLoop, io: { stdout: () => undefined }
+      })).toBe(0);
+      const source = issueRuntimePaths(fixture.runtime, 1);
+      const template = [source.start, source.cursors].map((path) => JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>);
+      const save = (root: string, issue: number, options: Save = {}) => {
+        const { format = 4, profile = "consensus", completed = true, abandoned = false, savedIssue = issue,
+          voted = true, roster = ["codex", "claude"], missingBallot = false } = options;
+        const paths = issueRuntimePaths(root, issue);
+        const kind = "plan-ballot-batch";
+        const vote = (agent: string) => ({ ...acceptedResponseFixture({ stepId: "R3.plan-ballot", agent, choice: "codex" }),
+          path: canonicalBallotPath(kind, savedIssue, agent, null) });
+        const batch = { ...publishedBallotBatchFixture({ kind, activeRoster: roster }), paths: roster.map((agent) => vote(agent).path) };
+        const inputSetHash = responseDigest(`decision-${issue}`);
+        const legacy = format !== 4;
+        const planSelection = !voted ? null : {
+          kind: "plan-selection", algorithm: "plurality-active-roster-v1", inputSetHash, decisionId: `plan-selection:${inputSetHash}`,
+          supersedes: null, activeRoster: roster, decidedAt: batch.createdAt, selectedAgents: ["codex"],
+          inputs: [
+            ...roster.map((agent) => ({ kind: "plan", agent, submissionSha: gitSha(agent), path: "plan.md" })),
+            ...roster.map((agent) => ({ kind: "plan-ballot", agent, path: vote(agent).path, ...(legacy ? { submissionSha: gitSha(`vote-${agent}`) }
+              : { submissionSha: responseDigest(agent), evidenceCommitSha: batch.commitSha, actionId: actionIdFor(agent) }) }))
+          ]
+        };
+        const accepted = legacy ? roster.slice(missingBallot ? 1 : 0).map((agent) => ({ stepId: "R3.plan-ballot", agent, round: null,
+          submissionSha: gitSha(`vote-${agent}`), choice: "codex", path: vote(agent).path, acceptedAt: batch.createdAt, oldField: true })) : [];
+        const [start, cursors] = template;
+        mkdirSync(paths.issueRoot, { recursive: true });
+        writeFileSync(paths.start, JSON.stringify({ ...start, formatVersion: format, profile, issue: savedIssue,
+          issueSessionId: String(start!.issueSessionId).replace(/^issue-1:/, `issue-${savedIssue}:`) }));
+        writeFileSync(paths.cursors, JSON.stringify({ ...cursors, formatVersion: format, completed, abandoned, activeRoster: roster,
+          derived: { planSelection, implementationSelection: null, consensus: null }, accepted,
+          acceptedResponses: legacy || !voted ? [] : roster.map(vote), ballotBatches: legacy || !voted ? [] : [batch] }));
+        writeFileSync(paths.journal, `${JSON.stringify({ formatVersion: format, sequence: 0, at: batch.createdAt, type: "started", details: {} })}\n`);
+        return paths;
+      };
+      const first = join(fixture.root, "first"), second = join(fixture.root, "second,with comma");
+      const run = async (...args: string[]) => {
+        const out: string[] = [], err: string[] = [];
+        const code = await runCli(["analytics", ...args], { home: null,
+          io: { cwd: fixture.root, env: { COORD_ISSUE: "77" }, stdout: (text) => out.push(text), stderr: (text) => err.push(text) } });
+        return { code, out: out.join(""), err: err.join("") };
+      };
+      return { fixture, first, second, save, run, both: ["--coord-runtime", first, "--coord-runtime", second] };
+    };
+
+    it("summarizes analytics over two roots, keeps valid runs and changes no saved bytes", async () => {
+      const { first, second, save, run, both } = await analyticsRuns();
+      const kept = save(first, 12);
+      save(second, 3);
+      save(first, 4, { completed: false });
+      save(first, 5, { abandoned: true });
+      save(second, 6, { savedIssue: 12 });
+      writeFileSync(save(second, 7).cursors, "{");
+      save(first, 9, { profile: "solo", voted: false, roster: ["codex"] });
+      const bytes = () => [kept.start, kept.cursors, kept.journal].map((path) => readFileSync(path, "utf8"));
+      const before = bytes();
+
+      const summary = await run("--issues", "12, 3,4,5,6,7,8,9,012", ...both);
+      expect(summary).toMatchObject({ code: 0, err: "" });
+      expect(summary.out).toContain("Runs: requested=8 included=3 excluded=5");
+      for (const [issue, reason] of [[4, "unfinished"], [5, "abandoned"], [6, "mismatched"], [7, "unreadable"], [8, "missing"]]) {
+        expect(summary.out).toContain(`- Issue ${issue} excluded, ${reason}:`);
+      }
+      expect(summary.out).toContain("Counted: elections=2 ballots=4 self-votes=2/4 (50.0%); unanimous=2");
+      expect(summary.out).toContain("Dropped: missing=0 superseded=0 solo=1 outside-profile=0");
+      expect(summary.out.indexOf("- Issue 3: codex won")).toBeLessThan(summary.out.indexOf("- Issue 12: codex won"));
+
+      const single = await run("--issue", "3", "--coord-runtime", second);
+      expect(single.code).toBe(0);
+      expect(single.out).toContain("Phase count\n");
+      expect(single.out).toContain("- Issue 3: codex won, unanimous; voters=2; votes codex=2 claude=0");
+      expect(bytes()).toEqual(before);
+      expect(await run("--issues", "8", ...both)).toMatchObject({ code: 0, out: expect.stringContaining("No completed run qualified") });
+    });
+
+    it("rejects invalid analytics selectors, locations and ambiguous runs with exit 2", async () => {
+      const { fixture, first, second, save, run, both } = await analyticsRuns();
+      save(first, 1);
+      save(second, 1);
+      writeFileSync(save(second, 2).start, "{");
+      symlinkSync(first, join(fixture.root, "linked"));
+      symlinkSync(issueRuntimePaths(first, 1).issueRoot, issueRuntimePaths(first, 3).issueRoot);
+      for (const [message, ...args] of [
+        ["comma-separated list", "--issues", "1,,2", ...both],
+        ["comma-separated list", "--issues", "1e2", ...both],
+        ["positive integer", "--issues", "0", ...both],
+        ["not both", "--issue", "1", "--issues", "1", ...both],
+        ["not both", "--issues", "1", "--product", first, "--coord-runtime", first],
+        ["Invalid or duplicate option", "--issues", "1", "--issues", "2", ...both],
+        ["only with --issues", "--issue", "1", ...both],
+        ["more than one --coord-runtime", "--issues", "1", ...both],
+        ["not an existing directory", "--issues", "1", "--coord-runtime", first, "--coord-runtime", join(fixture.root, "typo")],
+        ["symlink", "--issues", "1", "--coord-runtime", join(fixture.root, "linked")],
+        ["symlink", "--issues", "3", "--coord-runtime", first],
+        ["Unknown option --json", "--issues", "1", "--json", "true", ...both]
+      ] as const) {
+        const result = await run(...args);
+        expect(result, args.join(" ")).toMatchObject({ code: 2, out: "" });
+        expect(result.err).toContain(message);
+      }
+      expect((await run("--issues", "1", "--product", join(fixture.root, "nowhere"))).code).toBe(2);
+    });
+
+    it("reads historical analytics evidence without guessing or losing timing", async () => {
+      const { first, save, run } = await analyticsRuns();
+      save(first, 1, { format: 3 });
+      save(first, 2, { format: 3, missingBallot: true });
+      save(first, 3, { format: 3, completed: false });
+      save(first, 4, { format: 2 });
+      save(first, 5, { format: 2, profile: "solo", voted: false, roster: ["codex"] });
+      save(first, 6, { format: 3, profile: "reviewed" });
+      save(first, 7, { format: 3, profile: "retired-profile" });
+      const { code, out } = await run("--issues", "1,2,3,4,5,6,7", "--coord-runtime", first);
+      expect(code).toBe(0);
+      expect(out).toContain("- Issue 3 excluded, unfinished");
+      const [plan, implementation] = out.split("Implementation selection");
+      expect(plan).toContain("Counted: elections=3 ballots=6");
+      expect(plan).toContain("Dropped: missing=2 superseded=0 solo=1 outside-profile=0");
+      expect(plan).toContain("- Issue 2 dropped, unavailable");
+      expect(implementation).toContain("Dropped: missing=4 superseded=0 solo=1 outside-profile=1");
+      const single = await run("--issue", "7", "--coord-runtime", first);
+      expect(single.out).toContain("Source: runtime format 3 (legacy read-only)");
+      expect(single.out).toContain("- Issue 7: codex won, unanimous");
+      expect((await run("--issue", "3", "--coord-runtime", first)).err).toContain("is not completed");
+    });
+
+    it("never repeats a private choice from damaged state in analytics output", async () => {
+      const { first, save, run } = await analyticsRuns();
+      const paths = save(first, 1, { voted: false, completed: false });
+      const journal = readFileSync(paths.journal, "utf8");
+      const start = readFileSync(paths.start, "utf8");
+      for (const [path, original] of [[paths.journal, journal], [paths.start, start]] as const) {
+        writeFileSync(path, `${path === paths.journal ? journal : ""}{"type":"response-accepted","details":{"choice":"blue","x":!}}\n`);
+        const single = await run("--issue", "1", "--coord-runtime", first);
+        expect(single).toMatchObject({ code: 2, out: "", err: "coord: Cannot read the saved state of issue 1.\n" });
+        const summary = await run("--issues", "1", "--coord-runtime", first);
+        expect(summary).toMatchObject({ code: 0, err: "" });
+        expect(summary.out).toContain("- Issue 1 excluded, unreadable");
+        expect(summary.out).not.toContain("blue");
+        writeFileSync(path, original);
+      }
+    });
+  });
+
   it("binds the digest to the mandatory GitHub issue independently of optional paths", async () => {
     const fixture = setup();
     const config = readConfig(fixture.configPath);
@@ -2880,6 +3033,20 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     ).toBe(0);
     expect(output.join("")).toContain("Issue 89 analytics");
     expect(output.join("")).toContain("Token count");
+
+    const summarize = async () => {
+      const text: string[] = [];
+      const code = await runCli(["analytics", "--issues", "88,89", "--product", product.productRoot], {
+        home, io: { stdout: (message) => text.push(message), stderr: (message) => text.push(message) } });
+      return { code, text: text.join("") };
+    };
+    const summary = await summarize();
+    expect(summary.code).toBe(0);
+    expect(summary.text).toContain("- Issue 88 excluded, missing");
+    expect(summary.text).toContain("- Issue 89 excluded, unfinished");
+    // Another workspace's run is a conflict, not a missing run.
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), configPath: "/elsewhere/config.json" }));
+    expect(await summarize()).toMatchObject({ code: 2, text: expect.stringContaining("belongs to a different workspace") });
   });
 
   it("returns doctor's class-specific exit code", async () => {

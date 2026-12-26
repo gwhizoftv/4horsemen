@@ -1297,10 +1297,35 @@ export const readJournal = (paths: IssueRuntimePaths): JournalEvent[] => {
   });
 };
 
+/** An analytics refusal whose message is fixed text and safe to print. */
+export class AnalyticsReadError extends Error {}
+
+export class UnfinishedLegacyRunError extends AnalyticsReadError {
+  constructor(issue: number, readonly abandoned: boolean) {
+    super(`Legacy runtime for issue ${issue} is not completed; analytics will not make it resumable.`);
+  }
+}
+
+/** The recorded facts election reporting may use. Unpublished choices must not leave the reporting module. */
+export type ElectionEvidence = {
+  formatVersion: number;
+  profile: WorkflowProfile | null;
+  completed: boolean;
+  abandoned: boolean;
+  activeRoster: string[];
+  planSelection: PlanSelectionDerived | "invalid" | null;
+  implementationSelection: ImplementationSelectionDerived | "invalid" | null;
+  batches: Pick<BallotBatch, "kind" | "round" | "activeRoster" | "responses" | "paths" | "commitSha" | "status">[];
+  responses: Pick<AcceptedResponse, "stepId" | "agent" | "actionId" | "round" | "responseSha256" | "choice" | "path">[];
+  /** Format 3 only: ballots accepted as Git commits. */
+  submissions: Pick<AcceptedSubmission, "stepId" | "agent" | "round" | "submissionSha" | "choice" | "path">[];
+};
+
 export type AnalyticsRuntimeState = {
   start: Pick<StartState, "issue" | "originalRoster" | "createdAt">;
   activeRoster: string[];
   journal: JournalEvent[];
+  elections: ElectionEvidence;
   source: {
     formatVersion: number;
     legacy: boolean;
@@ -1312,7 +1337,7 @@ export const readJournalForAnalytics = (
   paths: IssueRuntimePaths
 ): { events: JournalEvent[]; formatVersion: number; skipped: number } => {
   if (!existsSync(paths.journal)) {
-    throw new Error(`No journal exists for issue ${paths.issue}.`);
+    throw new AnalyticsReadError(`No journal exists for issue ${paths.issue}.`);
   }
   const lines = readFileSync(paths.journal, "utf8").split("\n").filter((line) => line !== "");
   const events: JournalEvent[] = [];
@@ -1347,8 +1372,47 @@ export const readJournalForAnalytics = (
     }
     events.push(parsed.data);
   }
-  if (formatVersion === null) throw new Error(`No journal exists for issue ${paths.issue}.`);
+  if (formatVersion === null) throw new AnalyticsReadError(`No journal exists for issue ${paths.issue}.`);
   return { events, formatVersion, skipped };
+};
+
+const legacyBallotSchema = acceptedSubmissionSchema
+  .pick({ stepId: true, agent: true, round: true, submissionSha: true, choice: true, path: true }).strip();
+
+const record = (value: unknown): Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+
+/** Optional legacy fields degrade to missing evidence; they never make older timing unreadable. */
+const legacyElectionEvidence = (
+  paths: IssueRuntimePaths,
+  header: z.infer<typeof analyticsCursorsHeaderSchema>,
+  journal: readonly JournalEvent[]
+): ElectionEvidence => {
+  const cursors = record(readJsonFile(paths.cursors));
+  const derived = record(cursors.derived);
+  const provable = header.formatVersion === 3;
+  const slot = <T>(value: unknown, schema: z.ZodType<T>): T | "invalid" | null => {
+    if (!provable || value === undefined || value === null) return null;
+    const parsed = schema.safeParse(value);
+    return parsed.success ? parsed.data : "invalid";
+  };
+  const profile = [record(readJsonFile(paths.start)).profile, journal.find((event) => event.type === "started")?.details.profile]
+    .map((value) => workflowProfileSchema.safeParse(value)).find((parsed) => parsed.success);
+  return {
+    formatVersion: header.formatVersion,
+    profile: profile?.data ?? null,
+    completed: header.completed,
+    abandoned: cursors.abandoned === true,
+    activeRoster: header.activeRoster,
+    planSelection: slot(derived.planSelection, planSelectionDerivedSchema),
+    implementationSelection: slot(derived.implementationSelection, implementationSelectionDerivedSchema),
+    batches: [],
+    responses: [],
+    submissions: (provable && Array.isArray(cursors.accepted) ? cursors.accepted as unknown[] : []).flatMap((entry) => {
+      const parsed = legacyBallotSchema.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    })
+  };
 };
 
 /** Read legacy state for analytics without weakening any operational parser. */
@@ -1361,25 +1425,38 @@ export const readAnalyticsRuntime = (paths: IssueRuntimePaths): AnalyticsRuntime
       start,
       activeRoster: cursors.activeRoster,
       journal: readJournal(paths),
+      elections: {
+        formatVersion: RUNTIME_FORMAT_VERSION,
+        profile: start.profile,
+        completed: cursors.completed,
+        abandoned: cursors.abandoned,
+        activeRoster: cursors.activeRoster,
+        planSelection: cursors.derived.planSelection,
+        implementationSelection: cursors.derived.implementationSelection,
+        batches: cursors.ballotBatches,
+        responses: cursors.acceptedResponses,
+        submissions: []
+      },
       source: { formatVersion: RUNTIME_FORMAT_VERSION, legacy: false, skippedJournalRecords: 0 }
     };
   }
 
   const cursors = parseUncheckedFile(paths.cursors, analyticsCursorsHeaderSchema);
   if (cursors.formatVersion !== header.formatVersion) {
-    throw new Error("Legacy start.json and cursors.json use different runtime formats.");
+    throw new AnalyticsReadError("Legacy start.json and cursors.json use different runtime formats.");
   }
   if (!cursors.completed) {
-    throw new Error(`Legacy runtime for issue ${header.issue} is not completed; analytics will not make it resumable.`);
+    throw new UnfinishedLegacyRunError(header.issue, record(readJsonFile(paths.cursors)).abandoned === true);
   }
   const journal = readJournalForAnalytics(paths);
   if (journal.formatVersion !== header.formatVersion) {
-    throw new Error("Legacy start.json and journal.jsonl use different runtime formats.");
+    throw new AnalyticsReadError("Legacy start.json and journal.jsonl use different runtime formats.");
   }
   return {
     start: header,
     activeRoster: cursors.activeRoster,
     journal: journal.events,
+    elections: legacyElectionEvidence(paths, cursors, journal.events),
     source: {
       formatVersion: header.formatVersion,
       legacy: true,

@@ -1,4 +1,5 @@
-import { ownerPhaseTransition, type JournalEvent, type StartState } from "./state.js";
+import { evaluateElections, renderIssueElections, type IssueElections } from "./electionAnalytics.js";
+import { ownerPhaseTransition, type ElectionEvidence, type JournalEvent, type StartState } from "./state.js";
 import { readCursorHookUsage } from "./cursorHookUsage.js";
 import { verificationMeasurementSchema } from "./verificationLog.js";
 import {
@@ -117,6 +118,8 @@ export type AnalyticsReport = {
     tokenTotal: TokenUsage | null;
     tokenTotalReason: string | null;
   } | null;
+  /** Published plan and implementation selections; null when the caller supplied no evidence. */
+  elections: IssueElections | null;
 };
 
 export type AnalyticsStart = Pick<StartState, "issue" | "originalRoster" | "createdAt">;
@@ -578,6 +581,7 @@ export type BuildAnalyticsInput = {
   now?: string;
   transcriptRoots?: Partial<Record<TranscriptVendor, string | null>>;
   source?: AnalyticsReport["source"];
+  elections?: ElectionEvidence;
 };
 
 export const buildAnalytics = (input: BuildAnalyticsInput): AnalyticsReport => {
@@ -870,7 +874,8 @@ export const buildAnalytics = (input: BuildAnalyticsInput): AnalyticsReport => {
     evidencePublicationLatency: deriveEvidencePublicationLatency(input.journal),
     finalChecks: deriveFinalChecks(input.journal),
     verification: deriveVerification(input.journal),
-    usage
+    usage,
+    elections: input.elections === undefined ? null : evaluateElections(input.start.issue, input.elections, input.journal)
   };
 };
 
@@ -952,6 +957,7 @@ export const renderAnalytics = (report: AnalyticsReport): string => {
         : `${(report.evidencePublicationLatency.maxMs / 1000).toFixed(1)}s`
     }`
   ];
+  if (report.elections !== null) lines.push("", ...renderIssueElections(report.elections));
   if (report.usage !== null) {
     lines.push("", "Token count");
     for (const agent of report.usage.agents) {

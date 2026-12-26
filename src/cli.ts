@@ -1,7 +1,7 @@
 import { activateCheckAdditions, persistCheckAdditions } from "./checkAmendments.js";
 import { chooseProjectChecks, NO_CHECKS } from "./projectChecks.js";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { basename, dirname, resolve } from "node:path";
@@ -14,6 +14,7 @@ import { guardShellRequest, recordContainmentProbe, shellGuardResponse } from ".
 import { buildAnalytics, renderAnalytics } from "./analytics.js";
 import { initializeAgentLifecycle, readAgentLifecycle } from "./agentLifecycle.js";
 import { doctor, renderDoctorReport } from "./doctor.js";
+import { evaluateElections, renderElectionSummary, type IssueElections, type RunExclusion } from "./electionAnalytics.js";
 import { fetchGitHubDefaultBranch, fetchGitHubIssue, githubRepositoryFromOrigin, renderGitHubIssueSnapshot } from "./githubIssue.js";
 import {
   coordCliEntry,
@@ -47,6 +48,7 @@ import {
   createIssueRuntime,
   defaultCompletesRoot,
   issueRuntimePaths,
+  PathSafetyError,
   removeIssueMailbox,
   resolveSafeCompletesRoot,
   resolveSafeCoordRoot,
@@ -60,6 +62,7 @@ import {
 } from "./runLoop.js";
 import {
   agentSeat,
+  AnalyticsReadError,
   appendJournal,
   atomicWriteJson,
   cursorsStateSchema,
@@ -73,7 +76,9 @@ import {
   readStartState,
   readStartStateHeader,
   replaceCursor,
+  UnfinishedLegacyRunError,
   verifyPhaseSchema,
+  type AnalyticsRuntimeState,
   type CoordinatorConfig,
   type CursorsState
 } from "./state.js";
@@ -166,7 +171,12 @@ const defaultIo: CliIo = {
   stdin: () => readFileSync(0, "utf8")
 };
 
-type ParsedArgs = { positionals: string[]; flags: Map<string, string> };
+type ParsedArgs = {
+  positionals: string[];
+  flags: Map<string, string>;
+  /** Every value of an option the command lets the owner repeat, when it was repeated. */
+  repeated?: Map<string, string[]>;
+};
 
 const coordinatorSourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -242,9 +252,10 @@ const updateAgentVersions = async (
   return versions;
 };
 
-const parseArgs = (args: readonly string[], booleans: readonly string[] = []): ParsedArgs => {
+const parseArgs = (args: readonly string[], booleans: readonly string[] = [], repeatable: readonly string[] = []): ParsedArgs => {
   const positionals: string[] = [];
   const flags = new Map<string, string>();
+  const repeated = new Map<string, string[]>();
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index] as string;
     if (argument === "-v" || argument === "--verbose") {
@@ -257,7 +268,7 @@ const parseArgs = (args: readonly string[], booleans: readonly string[] = []): P
       continue;
     }
     const name = argument.slice(2);
-    if (name === "" || flags.has(name)) throw new Error(`Invalid or duplicate option ${argument}.`);
+    if (name === "" || (flags.has(name) && !repeatable.includes(name))) throw new Error(`Invalid or duplicate option ${argument}.`);
     if (booleans.includes(name)) {
       flags.set(name, "true");
       continue;
@@ -266,10 +277,12 @@ const parseArgs = (args: readonly string[], booleans: readonly string[] = []): P
     if (value === undefined || value.startsWith("--") || value.startsWith("-")) {
       throw new Error(`Option ${argument} requires a value.`);
     }
-    flags.set(name, value);
+    const first = flags.get(name);
+    if (first === undefined) flags.set(name, value);
+    else repeated.set(name, [...(repeated.get(name) ?? [first]), value]);
     index += 1;
   }
-  return { positionals, flags };
+  return { positionals, flags, repeated };
 };
 
 /**
@@ -288,6 +301,8 @@ const booleanFlags: Record<string, readonly string[]> = {
   auth: ["with-token"]
 };
 
+const repeatableFlags: Record<string, readonly string[]> = { analytics: ["coord-runtime"] };
+
 const flagIsSet = (parsed: ParsedArgs, name: string): boolean => parsed.flags.get(name) === "true";
 
 const requireFlag = (parsed: ParsedArgs, name: string): string => {
@@ -302,6 +317,17 @@ const parseIssue = (value: string): number => {
   return issue;
 };
 
+/** One issue's saved state failed to read; the message may quote damaged file contents. */
+class IssueStateReadError extends Error {}
+
+const lookupStartHeader = (paths: IssueRuntimePaths): ReturnType<typeof readStartStateHeader> => {
+  try {
+    return readStartStateHeader(paths);
+  } catch (error) {
+    throw new IssueStateReadError(error instanceof Error ? error.message : String(error));
+  }
+};
+
 /**
  * Re-derive the paths using the mailbox root frozen in `start.json`.
  *
@@ -313,7 +339,7 @@ const parseIssue = (value: string): number => {
  */
 const withStoredMailbox = (paths: IssueRuntimePaths): IssueRuntimePaths => {
   if (!existsSync(paths.start)) return paths;
-  const start = readStartStateHeader(paths);
+  const start = lookupStartHeader(paths);
   if (start.completesRoot === undefined || resolve(start.completesRoot) === paths.completesRoot) return paths;
   return issueRuntimePaths(paths.coordRoot, paths.issue, start.completesRoot);
 };
@@ -350,6 +376,7 @@ Usage:
   coord run --issue <issue> [--product <path> | --coord-runtime <path>] [-v|--verbose]
   coord status --issue <issue> [--product <path> | --coord-runtime <path>]
   coord analytics --issue <issue> [--product <path> | --coord-runtime <path>]
+  coord analytics --issues <a,b,c> [--product <path> | --coord-runtime <path> [--coord-runtime <path>...]]
   coord next --issue <issue> [--product <path> | --coord-runtime <path>] [--agent <agent>]
   coord answer <question-id> <retry|revise|abandon> --issue <issue> [--product <path> | --coord-runtime <path>]
   coord drop <agent> --issue <issue> [--product <path> | --coord-runtime <path>]
@@ -466,7 +493,7 @@ const commandDescriptions: Record<string, string> = {
   abandon: "End an issue without accepting further work. Example: coord abandon --issue 161.",
   attach: "Reopen missing terminal windows for a running issue without starting a runner. Example: coord attach 161.",
   detach: "Close agent terminal/tmux sessions but retain issue runtime and branches; detach manual also returns clean, pushed clones to base. Example: coord detach 161 --dry-run.",
-  analytics: "Read recorded timing and usage without changing issue state. Example: coord analytics --issue 161.",
+  analytics: "Read recorded timing, usage and selection votes without changing issue state; --issues compares votes across completed runs. Example: coord analytics --issue 161.",
   next: "Read the current assignment for a registered agent without accepting it. Example: coord next --issue 161 --agent codex.",
   manual: "Open workspace agent terminals without issue automation. Example: coord manual --product /repository.",
   onboard: "Install a coordination workspace for a repository. Example: coord onboard /repository.",
@@ -672,7 +699,7 @@ const resolveStart = (parsed: ParsedArgs, io: CliIo): StartResolution => {
 
 const matchesConfig = (paths: IssueRuntimePaths, configPath: string): boolean => {
   if (!existsSync(paths.start)) return false;
-  const start = readStartStateHeader(paths);
+  const start = lookupStartHeader(paths);
   return resolve(start.configPath) === resolve(configPath);
 };
 
@@ -789,6 +816,87 @@ const existingContext = (parsed: ParsedArgs, io: CliIo): IssueRuntimePaths => {
     throw new Error(`No runtime state exists for issue ${issue} and this repository. Run coord ${issue}.`);
   }
   return paths;
+};
+
+const parseIssueList = (value: string): number[] => {
+  const issues = value.split(",").map((entry) => {
+    const token = entry.trim();
+    if (!/^[0-9]+$/.test(token) || !Number.isSafeInteger(Number(token))) {
+      throw new Error("--issues must be a comma-separated list of positive issue numbers.");
+    }
+    return parseIssue(token);
+  });
+  return [...new Set(issues)].sort((left, right) => left - right);
+};
+
+const unreadableRun = (issue: number): Error => new Error(`Cannot read the saved state of issue ${issue}.`);
+
+/** Read one run without repeating file contents, which can include private ballots, in an error. */
+const readAnalyticsRun = (paths: IssueRuntimePaths): AnalyticsRuntimeState => {
+  try {
+    return readAnalyticsRuntime(paths);
+  } catch (error) {
+    if (error instanceof AnalyticsReadError || error instanceof PathSafetyError) throw error;
+    throw unreadableRun(paths.issue);
+  }
+};
+
+/** Validate every location once, then return the per-issue lookup for a summary. */
+const summaryLookup = (parsed: ParsedArgs, io: CliIo): (issue: number) => IssueRuntimePaths | null => {
+  const checked = (paths: IssueRuntimePaths): IssueRuntimePaths => {
+    for (const path of [paths.start, paths.cursors, paths.journal]) assertNoSymlink(paths.coordRoot, path);
+    return paths;
+  };
+  if (!parsed.flags.has("coord-runtime")) {
+    const product = parsed.flags.get("product");
+    const resolution = resolveStart(
+      { positionals: [], flags: new Map(product === undefined ? [] : [["product", product]]) }, io);
+    return (issue) => {
+      checked(issueRuntimePaths(resolution.runtimeRoot, issue));
+      if (resolution.workspace?.layout === "nested") checked(issueRuntimePaths(resolution.workspace.coordRoot, issue));
+      return existingIssueRuntime(resolution, issue);
+    };
+  }
+  if (parsed.flags.has("product")) throw new Error("Use --product or --coord-runtime for an issue command, not both.");
+  const values = parsed.repeated?.get("coord-runtime") ?? [requireFlag(parsed, "coord-runtime")];
+  const runtimeRoots = [...new Set(values.map((value) => {
+    if (value === "") throw new Error("--coord-runtime is required.");
+    const root = resolveSafeCoordRoot({ coordRoot: resolve(io.cwd, value), agentRoots: [] });
+    if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error(`--coord-runtime ${root} is not an existing directory.`);
+    return root;
+  }))];
+  return (issue) => {
+    const matches = runtimeRoots.map((root) => checked(issueRuntimePaths(root, issue))).filter((paths) => existsSync(paths.issueRoot));
+    if (matches.length > 1) {
+      throw new Error(`Issue ${issue} has saved state in more than one --coord-runtime. Name only the one to report.`);
+    }
+    return matches[0] === undefined ? null : withStoredMailbox(matches[0]);
+  };
+};
+
+/** One run's elections, or the reason it cannot join a summary. */
+const summaryRun = (issue: number, lookup: ReturnType<typeof summaryLookup>): IssueElections | RunExclusion => {
+  let paths: IssueRuntimePaths | null;
+  let runtime: AnalyticsRuntimeState;
+  try {
+    paths = lookup(issue);
+  } catch (error) {
+    if (error instanceof IssueStateReadError) return { issue, reason: "unreadable" };
+    throw error;
+  }
+  if (paths === null) return { issue, reason: "missing" };
+  try {
+    runtime = readAnalyticsRun(paths);
+  } catch (error) {
+    if (error instanceof PathSafetyError) throw error;
+    if (error instanceof UnfinishedLegacyRunError) return { issue, reason: error.abandoned ? "abandoned" : "unfinished" };
+    return { issue, reason: "unreadable" };
+  }
+  if (runtime.start.issue !== issue) return { issue, reason: "mismatched" };
+  if (!runtime.journal.some((event) => event.type === "started")) return { issue, reason: "unreadable" };
+  if (runtime.elections.abandoned) return { issue, reason: "abandoned" };
+  if (!runtime.elections.completed) return { issue, reason: "unfinished" };
+  return evaluateElections(issue, runtime.elections, runtime.journal);
 };
 
 /**
@@ -1441,7 +1549,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   }
 
   try {
-    const parsed = parseArgs(rest, booleanFlags[command] ?? []);
+    const parsed = parseArgs(rest, booleanFlags[command] ?? [], repeatableFlags[command] ?? []);
 
     if (/^[0-9]+$/.test(command)) {
       allowedFlags(parsed, ["product", "profile", "agents", "config", "coord-runtime", "verbose"]);
@@ -1969,10 +2077,28 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
 
     if (command === "analytics") {
-      allowedFlags(parsed, ["issue", "coord-runtime", "product"]);
+      allowedFlags(parsed, ["issue", "issues", "coord-runtime", "product"]);
       if (parsed.positionals.length !== 0) throw new Error("analytics takes no positional arguments.");
-      const paths = existingContext(parsed, io);
-      const runtime = readAnalyticsRuntime(paths);
+      const list = parsed.flags.get("issues");
+      if (list !== undefined) {
+        if (parsed.flags.has("issue")) throw new Error("Use --issue or --issues, not both.");
+        const issues = parseIssueList(list);
+        const lookup = summaryLookup(parsed, io);
+        const runs = issues.map((issue) => summaryRun(issue, lookup));
+        io.stdout(renderElectionSummary(
+          runs.filter((run) => "stages" in run), runs.filter((run) => "reason" in run)));
+        return 0;
+      }
+      if ((parsed.repeated?.size ?? 0) > 0) throw new Error("Repeat --coord-runtime only with --issues.");
+      let paths: IssueRuntimePaths;
+      try {
+        paths = existingContext(parsed, io);
+      } catch (error) {
+        if (!(error instanceof IssueStateReadError)) throw error;
+        throw unreadableRun(parseIssue(parsed.flags.get("issue") ?? io.env.COORD_ISSUE ?? ""));
+      }
+      if (!existsSync(paths.start)) throw new Error(`No runtime state exists for issue ${paths.issue}.`);
+      const runtime = readAnalyticsRun(paths);
       const home = dependencies.home === undefined ? homedir() : dependencies.home;
       io.stdout(
         renderAnalytics(
@@ -1981,6 +2107,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
             journal: runtime.journal,
             activeRoster: runtime.activeRoster,
             source: runtime.source,
+            elections: runtime.elections,
             transcriptRoots: {
               claude: home === null ? null : resolve(home, ".claude"),
               codex: home === null ? null : resolve(home, ".codex")

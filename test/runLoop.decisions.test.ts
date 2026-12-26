@@ -1,6 +1,7 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { readAction, writeAction } from "../src/action.js";
+import { evaluateElections, renderIssueElections } from "../src/electionAnalytics.js";
 import { computeInputSetHash } from "../src/evidence.js";
 import * as hash from "../src/hash.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
@@ -23,6 +24,7 @@ import {
   appendJournal,
   initialCursors,
   mutateCursorsState,
+  readAnalyticsRuntime,
   readCursorsState,
   readJournal,
   readStartState,
@@ -31,7 +33,7 @@ import {
 } from "../src/state.js";
 import { TmuxController } from "../src/tmux.js";
 import { writeAgentResponse } from "../src/ballotResponse.js";
-import { canonicalBallotPath } from "../src/ballotPublication.js";
+import { ballotBatchKindForStep, canonicalBallotPath } from "../src/ballotPublication.js";
 import { applyOwnerAnswer, dropOwnerAgent } from "../src/ownerControls.js";
 import type { AcceptedResponse, BallotBatch, CursorsState } from "../src/state.js";
 import { decide } from "../src/machine.js";
@@ -149,6 +151,7 @@ describe("effectful run loop", () => {
         })),
         acceptedResponses: base.activeRoster.map((agent, i) => acceptedResponseFixture({
           stepId, agent, choice: choices[i], actionId: actionIdFor(agent, i + 1),
+          path: canonicalBallotPath(ballotBatchKindForStep(stepId), issue, agent, null),
           responseSha256: responseDigestFixture(`${agent}-${choices[i]}`)
         }))
       });
@@ -156,6 +159,11 @@ describe("effectful run loop", () => {
       state.ballotBatches = [batch];
       state.evidence = { branch: batch.branch, tip: batch.commitSha };
       return state;
+    };
+
+    const reported = (paths: ReturnType<typeof issueRuntimePaths>, stage: 0 | 1 = 0) => {
+      const { start, elections, journal } = readAnalyticsRuntime(paths);
+      return evaluateElections(start.issue, elections, journal).stages[stage]!;
     };
 
     it.each([
@@ -309,7 +317,11 @@ describe("effectful run loop", () => {
         expect(details).toMatchObject({ algorithm: "plurality-draw-v2", selectedAgents: ["codex"], tiedAgents: pair });
       }
       const event = appendJournal(paths, { type: "decision-derived", details }, now);
+      // Durable in the journal but not yet effective: neither a win nor a replaced decision.
+      expect(reported(paths)).toMatchObject({ status: "pending", election: null, superseded: 0 });
       const after = await selectionTick(paths, "2026-08-11T18:00:00.000Z");
+      expect(reported(paths)).toMatchObject({ status: "counted", superseded: 0, election: {
+        winner: record.selectedAgents[0], algorithm: record.algorithm, category: "tie-break", leaders: pair } });
       expect(after.issueCursor).toMatchObject({ stepId: "R3.plan-revise", round: 1 });
       expect(after.derived.planSelection).toEqual(record);
       expect(after.selectionPolicy).toEqual(state.selectionPolicy);
@@ -333,6 +345,14 @@ describe("effectful run loop", () => {
       expect(reduced.issueCursor.stepId).toBe("R3.plan-ballot");
       expect(reduced.derived.planSelection).toBeNull();
       expect(computePlanSelectionDerived(reduced, now)).toBeNull();
+      // An unpublished batch, even one later invalidated by a restart, reveals nothing.
+      for (const status of ["pending", "invalidated"] as const) {
+        writeCursorsState(paths, { ...reduced, ballotBatches: [...reduced.ballotBatches,
+          { ...publication(reduced), batchId: actionIdFor("stale"), commitSha: gitShaFixture("stale"), status }] });
+        const open = reported(paths);
+        expect(open).toEqual({ stage: "plan", status: "pending", reason: "no published selection yet", election: null, superseded: 1 });
+        expect(renderIssueElections({ issue: 1, stages: [open] }).join("\n")).not.toMatch(/claude|codex|cursor/);
+      }
       const batch = publication(reduced);
       batch.batchId = actionIdFor("new");
       batch.commitSha = gitShaFixture("reduced");
@@ -346,7 +366,54 @@ describe("effectful run loop", () => {
         supersedes: first.derived.planSelection!.decisionId
       });
       expect(after.ballotBatches[0]).toEqual(state.ballotBatches[0]);
+      expect(reported(paths)).toMatchObject({ status: "counted", superseded: 1,
+        election: { winner, ballots: after.activeRoster.map((agent) => ({ voter: agent, choice: agent })) } });
+      const { elections, journal } = readAnalyticsRuntime(paths);
+      expect(evaluateElections(1, elections, [...journal, ...journal]).stages[0]!.superseded).toBe(1);
       expect(decisions()).toEqual([prior, expect.objectContaining({ details: derivedDecisionJournalDetails(after.derived.planSelection!) })]);
+    });
+
+    it.each([false, true])("reports only a fully proven implementation election (legacy policy: %s)", (legacy) => {
+      const { paths } = fixture({ origin, roster: trio });
+      const state = election(readCursorsState(paths), "R5.compare-ballot", ["claude", "codex", "codex"]);
+      if (legacy) delete state.selectionPolicy;
+      const decision = computeImplementationSelectionDerived(state, now)!;
+      state.derived.implementationSelection = decision;
+      appendJournal(paths, { type: "decision-derived", details: derivedDecisionJournalDetails(decision) }, now);
+      appendJournal(paths, { type: "agent-dropped", agent: "cursor", details: {} }, now);
+      // A final-round drop keeps the decision made by the larger electorate.
+      writeCursorsState(paths, cursorsStateSchema.parse({ ...state, activeRoster: pair, droppedAgents: ["cursor"] }));
+      expect(reported(paths, 1)).toMatchObject({ status: "counted", superseded: 0,
+        election: { winner: "codex", category: "majority", winnerVotes: 2, margin: 1, ballots: { length: 3 } } });
+
+      const { elections } = readAnalyticsRuntime(paths);
+      type Evidence = Omit<typeof elections, "implementationSelection"> & { implementationSelection: typeof decision };
+      const damage: Record<string, (evidence: Evidence) => void> = {
+        pending: (e) => { e.batches[0]!.status = "pending"; },
+        failed: (e) => { e.batches[0]!.status = "failed"; },
+        invalidated: (e) => { e.batches[0]!.status = "invalidated"; },
+        round: (e) => { e.batches[0]!.round = 1; },
+        "roster order": (e) => { e.batches[0]!.activeRoster.reverse(); },
+        membership: (e) => { e.batches[0]!.responses.pop(); },
+        commit: (e) => { e.batches[0]!.commitSha = gitShaFixture("other"); },
+        "published path": (e) => { e.batches[0]!.paths[0] = "elsewhere.json"; },
+        step: (e) => { e.responses[0]!.stepId = "R3.plan-ballot"; },
+        action: (e) => { e.responses[0]!.actionId = actionIdFor("other"); },
+        digest: (e) => { e.responses[0]!.responseSha256 = responseDigestFixture("other"); },
+        path: (e) => { e.responses[0]!.path = "elsewhere.json"; },
+        duplicate: (e) => { e.responses.push({ ...e.responses[0]! }); },
+        "missing choice": (e) => { delete e.responses[0]!.choice; },
+        "ineligible choice": (e) => { e.responses[0]!.choice = "foreign"; },
+        "changed lead": (e) => { for (const vote of e.responses) vote.choice = "claude"; },
+        reviser: (e) => { e.implementationSelection.reviser = "claude"; },
+        pin: (e) => { e.implementationSelection.implementationPin = gitShaFixture("other"); },
+        ...(legacy ? {} : { ties: (e: Evidence) => { e.implementationSelection.tiedAgents = pair; } })
+      };
+      for (const [name, apply] of Object.entries(damage)) {
+        const evidence = structuredClone(elections) as Evidence;
+        apply(evidence);
+        expect(evaluateElections(1, evidence, []).stages[1], name).toMatchObject({ status: "unavailable", election: null });
+      }
     });
   });
 

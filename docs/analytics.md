@@ -549,7 +549,157 @@ legacy provenance and a count of skipped unknown event kinds, and never writes
 or migrates state. The normal start/cursors/journal readers remain strict, so
 run/resume of the same legacy files still fails closed.
 
-## 6. Deferred from Phase 1
+## 6. Plan and implementation selection votes
+
+A selection picks the starting point for revision. It does not measure final
+code quality.
+
+One run's selections appear in its normal analytics report. A second command
+compares the completed runs you name:
+
+```bash
+coord analytics --issue 285 --product <path>
+coord analytics --issues 255,285 --product <path>
+coord analytics --issues 255,285 --coord-runtime <first> --coord-runtime <second>
+```
+
+`--issues` takes issue numbers separated by commas. Repeated numbers count once
+and the report is sorted by issue. It ignores `COORD_ISSUE`. Repeat
+`--coord-runtime` when the runs are in several workspaces; each value is one
+whole path, so commas in a path are safe. A missing directory, or an issue found
+in more than one of them, stops the command with exit 2. Neither command
+changes saved state or searches for other runs.
+
+The sample in issue 307 spans two workspaces. Reproduce it with:
+
+```bash
+coord analytics \
+  --issues 255,256,257,261,267,269,272,274,275,279,280,283,285,286,287,290,295,298,299,301 \
+  --coord-runtime <4horsemen>/coord-runtime \
+  --coord-runtime <4horsemen-new-coord>/coord-runtime
+```
+
+It reports 20 implementation elections with 57 ballots and 31 self-votes: 6
+unanimous, 8 majority and 6 tie-breaks. Codex won 15 (6 unanimous, 5 majority,
+4 tie-breaks) and chose itself on 18 of 20 ballots.
+
+### What counts
+
+Each run contributes at most one plan election (`R3.plan-ballot`) and one
+implementation election (`R5.compare-ballot`). The saved effective decision
+supplies the winner, rule, voters and candidates. Its own voter list is used,
+even if an agent was dropped later. An election counts only if every voter's
+ballot matches the published batch that decision cites. Otherwise the whole
+election is left out; it is never partly counted.
+
+Before a decision takes effect the report says `pending` and shows no choices or
+interim count. The same is true after a roster change reopens voting.
+
+| Result | Meaning |
+| --- | --- |
+| `unanimous` | every voter chose the winner |
+| `majority` | more than half chose the winner, but not all |
+| `plurality` | one candidate led with half the votes or fewer |
+| `tie-break` | two or more candidates shared the lead |
+
+A tie lists every leader and how the saved rule resolved it:
+`plurality-active-roster-v1` took the first tied candidate in roster order, and
+`plurality-draw-v2` used a deterministic draw. The report shows the recorded
+winner and never reruns the rule.
+
+### Denominators
+
+Plan and implementation figures are never combined. Summaries add up the counts
+first and divide once. `n/a` means the denominator is zero.
+
+| Figure | Numerator | Denominator |
+| --- | --- | --- |
+| `participated` | counted elections the agent voted in | counted elections in the stage |
+| `wins` | elections the agent won | counted elections where it was a candidate |
+| `self-votes` | ballots the agent cast for itself | all ballots it cast |
+| `peer endorsements` | other agents' ballots for it | other agents' ballots in elections where it was a candidate |
+| Endorsement entry | the voter's ballots for that candidate | the voter's ballots while that candidate was eligible |
+| `share` | the winner's votes | ballots in that election |
+
+`margin` is the winner's votes minus the highest other count, so a tie has
+margin 0. With no other candidate, that count is 0. Mean margin and mean winning
+share give every election equal weight. In the endorsement table, `0/3` means
+the voter passed over the candidate three times; `n/a` means they never shared
+an election. An entry where both names match is a self-vote.
+
+### What is left out
+
+Runs are excluded as a whole, listed once, and add nothing to the dropped
+counts: `missing`, `unreadable`, `mismatched` (the folder holds another issue),
+`abandoned` (even if it had completed) and `unfinished`. Read errors never quote
+the damaged file, because it could contain a private ballot.
+
+Within an included run, each stage's dropped elections are counted by reason:
+
+- `missing`: the decision was not saved (`missing`), or it and its ballots do
+  not fully match (`unavailable`).
+- `superseded`: earlier decisions that a later decision or a roster change
+  replaced. The same run can also contribute its effective election.
+- `solo`: only one agent was working, so there was no election.
+- `outside-profile`: the profile has no such vote. `reviewed` runs have no
+  implementation vote.
+
+Completed runtime format 3 runs count when each cited Git ballot matches one
+recorded ballot. Format 2 lacks that proof, so its elections are `unavailable`.
+Agents appear under the names saved with the run.
+
+### Example
+
+Two invented runs. In issue 1, Claude and Codex each chose themselves and the
+tie went to Codex. In issue 2, Claude and Codex chose Claude, and Grok chose
+Codex. This is the implementation part of
+`coord analytics --issues 1,2,3 --coord-runtime <path>`:
+
+```text
+Selection summary
+A selection picks the starting point for revision. It does not measure final code quality.
+Runs: requested=3 included=2 excluded=1
+- Issue 3 excluded, unfinished: the run is not finished
+
+Implementation selection (R5.compare-ballot)
+Counted: elections=2 ballots=5 self-votes=3/5 (60.0%); unanimous=0 majority=1 plurality=0 tie-break=1
+Mean margin=0.50; mean winning share=58.3%
+Dropped: missing=0 superseded=1 solo=0 outside-profile=0
+- Issue 2 superseded decisions=1
+Elections
+- Issue 1: codex won, tie-break; voters=2; votes codex=1 claude=1; share=1/2 (50.0%); margin=0; rule=plurality-active-roster-v1
+  Tied: codex, claude; resolved by first tied candidate in roster order
+- Issue 2: claude won, majority; voters=3; votes claude=2 codex=1 grok=0; share=2/3 (66.7%); margin=1; rule=plurality-draw-v2
+Agents
+- claude: participated=2/2 ballots=2; wins=1/2 (50.0%) [unanimous=0 majority=1 plurality=0 tie-break=0]; self-votes=2/2 (100.0%); peer endorsements=1/3 (33.3%)
+- codex: participated=2/2 ballots=2; wins=1/2 (50.0%) [unanimous=0 majority=0 plurality=0 tie-break=1]; self-votes=1/2 (50.0%); peer endorsements=1/3 (33.3%)
+- grok: participated=1/2 ballots=1; wins=0/1 (0.0%) [unanimous=0 majority=0 plurality=0 tie-break=0]; self-votes=0/1 (0.0%); peer endorsements=0/2 (0.0%)
+Endorsements (voter: candidate=votes/opportunities)
+- claude: claude=2/2 codex=0/2 grok=0/1
+- codex: claude=1/2 codex=1/2 grok=0/1
+- grok: claude=0/1 codex=1/1 grok=0/1
+```
+
+In issue 1 alone, each agent's self-vote rate is 1/1 and its peer endorsements
+are 0/1. Only Codex gets the win. The single-run view of issue 1, if it were
+still comparing implementations after a unanimous plan vote, would show:
+
+```text
+Plan and implementation selection
+A selection picks the starting point for revision. It does not measure final code quality.
+Plan selection (R3.plan-ballot)
+- Issue 1: claude won, unanimous; voters=2; votes codex=0 claude=2; share=2/2 (100.0%); margin=2; rule=plurality-active-roster-v1
+Agents
+- claude: participated=1/1 ballots=1; wins=1/1 (100.0%) [unanimous=1 majority=0 plurality=0 tie-break=0]; self-votes=1/1 (100.0%); peer endorsements=1/1 (100.0%)
+- codex: participated=1/1 ballots=1; wins=0/1 (0.0%) [unanimous=0 majority=0 plurality=0 tie-break=0]; self-votes=0/1 (0.0%); peer endorsements=0/1 (0.0%)
+Endorsements (voter: candidate=votes/opportunities)
+- claude: claude=1/1 codex=0/1
+- codex: claude=1/1 codex=0/1
+Implementation selection (R5.compare-ballot)
+- pending: no published selection yet
+```
+
+## 7. Deferred from Phase 1
 
 The following may be evaluated later only when the metrics justify them:
 `preparedAt`, duration fields beyond `final-check`, delivery-chain events,

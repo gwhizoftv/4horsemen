@@ -4,7 +4,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildAnalytics, renderAnalytics } from "../src/analytics.js";
-import { journalEventSchema, startStateSchema, type JournalEvent } from "../src/state.js";
+import { canonicalBallotPath } from "../src/ballotPublication.js";
+import { evaluateElections, renderElectionSummary, summarizeStage, type ElectionStage } from "../src/electionAnalytics.js";
+import { journalEventSchema, startStateSchema, type ElectionEvidence, type JournalEvent } from "../src/state.js";
 import { verificationMeasurement } from "../src/verificationLog.js";
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "support", "fixtures");
@@ -100,6 +102,118 @@ describe("coordinator verification measurements", () => {
       criticalPathWaitMs: 22_000
     });
     expect(renderAnalytics(report)).toContain("Reused results=1; joined runs=1");
+  });
+});
+
+/** One finished run with a single published election; choices maps each voter, in roster order, to a candidate. */
+const electionRun = (
+  issue: number, stage: ElectionStage, choices: Record<string, string>, winner: string,
+  { candidates = Object.keys(choices), draw = false }: { candidates?: string[]; draw?: boolean } = {}
+) => {
+  const plan = stage === "plan";
+  const activeRoster = Object.keys(choices);
+  const kind = plan ? "plan-ballot-batch" as const : "comparison-ballot-batch" as const;
+  const commitSha = "c".repeat(40), responseSha256 = "d".repeat(64), productPin = "e".repeat(40), inputSetHash = "f".repeat(64);
+  const actionId = "10000000-0000-4000-8000-000000000001";
+  const path = (agent: string) => canonicalBallotPath(kind, issue, agent, null);
+  const counts = candidates.map((agent) => Object.values(choices).filter((choice) => choice === agent).length);
+  const leaders = candidates.filter((_, index) => counts[index] === Math.max(...counts)).sort();
+  const decision = {
+    inputSetHash, activeRoster, supersedes: null, decidedAt: start.createdAt,
+    ...(draw ? { algorithm: "plurality-draw-v2" as const, tiedAgents: leaders.length > 1 ? leaders : [] }
+      : { algorithm: "plurality-active-roster-v1" as const }),
+    inputs: [
+      ...candidates.map((agent) => ({ kind: plan ? "plan" as const : "implementation" as const, agent,
+        submissionSha: "a".repeat(40), path: "artifact", ...(plan ? {} : { productPin }) })),
+      ...activeRoster.map((agent) => ({ kind: plan ? "plan-ballot" as const : "comparison-ballot" as const, agent,
+        submissionSha: responseSha256, path: path(agent), evidenceCommitSha: commitSha, actionId }))
+    ]
+  };
+  const evidence: ElectionEvidence = {
+    formatVersion: 4, profile: "consensus", completed: true, abandoned: false, activeRoster,
+    planSelection: plan ? { ...decision, kind: "plan-selection", decisionId: `plan-selection:${inputSetHash}`, selectedAgents: [winner] } : null,
+    implementationSelection: plan ? null : { ...decision, kind: "implementation-selection",
+      decisionId: `implementation-selection:${inputSetHash}`, winner, reviser: winner, implementationPin: productPin },
+    batches: [{ kind, round: null, activeRoster, commitSha, status: "published", paths: activeRoster.map(path),
+      responses: activeRoster.map((agent) => ({ agent, actionId, responseSha256 })) }],
+    responses: activeRoster.map((agent) => ({ stepId: plan ? "R3.plan-ballot" : "R5.compare-ballot", agent, actionId,
+      round: null, responseSha256, choice: choices[agent]!, path: path(agent) })),
+    submissions: []
+  };
+  return { evidence, result: evaluateElections(issue, evidence, []) };
+};
+
+describe("selection analytics", () => {
+  it.each([
+    [["a", "a", "a"], "a", "unanimous", ["a"], 3, 3],
+    [["a", "a", "b"], "a", "majority", ["a"], 2, 1],
+    [["a", "a", "b", "c"], "a", "plurality", ["a"], 2, 1],
+    // The recorded winner is kept even though neither rule is replayed.
+    [["a", "a", "b", "b", "c"], "b", "tie-break", ["a", "b"], 2, 0]
+  ])("classifies %j once", (picks, winner, category, leaders, winnerVotes, margin) => {
+    const choices = Object.fromEntries(picks.map((choice, index) => ["abcde"[index]!, choice]));
+    for (const draw of [false, true]) {
+      const { result } = electionRun(1, "implementation", choices, winner, { draw });
+      const election = result.stages[1]!.election!;
+      expect(election).toMatchObject({ winner, category, leaders, winnerVotes, margin });
+      expect(election.votes.map(({ agent }) => agent)).toEqual(Object.keys(choices));
+      const summary = summarizeStage("implementation", [result]);
+      expect(Object.values(summary.wins).reduce((total, wins) => total + wins, 0)).toBe(1);
+      expect(summary.agents.filter((agent) => agent.totalWins === 1).map(({ agent }) => agent)).toEqual([winner]);
+      if (category === "tie-break") expect(renderElectionSummary([result], []))
+        .toContain(`Tied: a, b; resolved by ${draw ? "deterministic draw" : "first tied candidate in roster order"}`);
+    }
+  });
+
+  it("pools self-votes, peer endorsements and eligibility across rosters without mixing stages", () => {
+    const tie = electionRun(1, "implementation", { a: "a", b: "b" }, "a").result;
+    const byAgent = (issues: Parameters<typeof summarizeStage>[1]) =>
+      Object.fromEntries(summarizeStage("implementation", issues).agents.map((agent) => [agent.agent, agent]));
+    expect(byAgent([tie])).toMatchObject({
+      a: { selfVotes: 1, ballots: 1, peerEndorsements: 0, eligiblePeerBallots: 1, wins: { "tie-break": 1 } },
+      b: { selfVotes: 1, ballots: 1, peerEndorsements: 0, eligiblePeerBallots: 1, totalWins: 0 }
+    });
+    const majority = electionRun(2, "implementation", { a: "a", b: "a", c: "b" }, "a").result;
+    expect(byAgent([majority])).toMatchObject({
+      a: { selfVotes: 1, peerEndorsements: 1, eligiblePeerBallots: 2 },
+      b: { selfVotes: 0, peerEndorsements: 1, eligiblePeerBallots: 2 }
+    });
+
+    const pooled = summarizeStage("implementation", [majority, tie]);
+    expect(pooled.elections.map(({ issue }) => issue)).toEqual([1, 2]);
+    expect(pooled).toMatchObject({ ballots: 5, selfVotes: 3, meanMargin: 0.5, wins: { majority: 1, "tie-break": 1 } });
+    expect(pooled.meanShare).toBeCloseTo(7 / 12);
+    expect(byAgent([majority, tie])).toMatchObject({
+      a: { totalWins: 2, eligible: 2 },
+      b: { selfVotes: 1, ballots: 2, peerEndorsements: 1, eligiblePeerBallots: 3 },
+      c: { participated: 1, eligible: 1, totalWins: 0 }
+    });
+
+    // d votes without being a candidate and never shares an election with a or b.
+    const apart = electionRun(3, "implementation", { c: "c", d: "c" }, "c", { candidates: ["c"] }).result;
+    const plan = electionRun(4, "plan", { a: "b", b: "b" }, "b").result;
+    const text = renderElectionSummary([tie, majority, apart, plan], []);
+    expect(text).toContain("- c: a=0/1 b=1/1 c=1/2");
+    expect(text).toContain("- d: a=n/a b=n/a c=1/1");
+    expect(text).toContain("- d: participated=1/3 ballots=1; wins=n/a");
+    expect(summarizeStage("plan", [tie, majority, apart, plan])).toMatchObject({ ballots: 2, wins: { unanimous: 1 } });
+    expect(summarizeStage("plan", [tie])).toMatchObject({ meanMargin: null, meanShare: null, agents: [] });
+  });
+
+  it("separates solo, outside-profile, missing and unproven stages from election rates", () => {
+    const { evidence } = electionRun(1, "plan", { a: "a", b: "a" }, "a");
+    const none = { planSelection: null, implementationSelection: null };
+    const statuses = (change: Partial<ElectionEvidence>) =>
+      evaluateElections(1, { ...evidence, ...change }, []).stages.map(({ status }) => status);
+    expect(statuses({})).toEqual(["counted", "missing"]);
+    expect(statuses({ profile: "reviewed" })).toEqual(["counted", "outside-profile"]);
+    expect(statuses({ ...none, profile: "solo" })).toEqual(["solo", "solo"]);
+    expect(statuses({ ...none, activeRoster: ["a"] })).toEqual(["solo", "solo"]);
+    expect(statuses({ ...none, completed: false })).toEqual(["pending", "pending"]);
+    expect(statuses({ ...none, formatVersion: 2 })).toEqual(["unavailable", "unavailable"]);
+    const unproven = evaluateElections(1, { ...evidence, responses: evidence.responses.slice(1) }, []);
+    expect(unproven.stages[0]).toMatchObject({ status: "unavailable", election: null });
+    expect(summarizeStage("plan", [unproven])).toMatchObject({ elections: [], ballots: 0, agents: [], dropped: { missing: 1, solo: 0 } });
   });
 });
 
@@ -626,6 +740,11 @@ describe("analytics aggregation", () => {
     expect(report.phases[0]?.actions).toBe(1);
     expect(renderAnalytics(report)).toContain("Agent response latency");
     expect(renderAnalytics(report)).toContain("Evidence publication latency");
+    // Publication events alone are not a decision, so they give no tally.
+    const { evidence } = electionRun(89, "plan", { claude: "codex", codex: "codex" }, "codex");
+    const open = buildAnalytics({ start, journal, elections: { ...evidence, planSelection: null, completed: false } });
+    expect(open.elections?.stages[0]).toMatchObject({ status: "pending", election: null, superseded: 0 });
+    expect(renderAnalytics(open)).toContain("- pending: no published selection yet");
   });
 
   it("subtracts paused time, anchors retries at the first nudge, and keeps missing check duration nullable", () => {
