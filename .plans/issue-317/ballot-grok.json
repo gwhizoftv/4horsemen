@@ -1,0 +1,59 @@
+{
+  "actionId": "fea81769-d459-4650-8217-4cb0ae5d0590",
+  "agent": "grok",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "c58fca80f02a682487b5b3611d3377b973be5940488f7980c3ef9a19ad956a97",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "9cb7740cdc28d9692f0e43ea3020f52aed408a50",
+      "path": ".plans/issue-317/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "9b6d418349cd8cc862fe5fbe48d07d307d3f7fa6",
+      "path": ".plans/issue-317/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "24d5d9a54f1075797aa5f1b1e104e82714d0ece7",
+      "path": ".plans/issue-317/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the closest starting point because it already covers optional node-pty packaging, a real PTY check, permission evidence, token launch, clipboard-grant suppression, and detach closer selection, and its file map can carry the remaining isolation and attention repairs.",
+  "requiredChanges": [
+    "Give each browser view its own current window, for example a separate linked session for that agent, so a Terminal client that switches windows on the existing agent link cannot move the browser tab or deliver typing to another agent. Test a window switch after Terminal and the browser are both attached.",
+    "Map needs-decision only from a pending owner question. Map every other hold to the matching listed attention state or to unknown.",
+    "Report gone only after a positive dead-pane reply or a harness-gone hold. A failed tmux inspection is unknown.",
+    "Do not treat a five-second permission-hook wait as blocked-permission. Show unknown until a visible menu or other positive evidence confirms the request.",
+    "Persist the selected owner UI with a manual session so a later detach closes xterm views and does not run osascript.",
+    "Record permission and interrupt observations without incrementing the lifecycle revision that quota recovery uses to discard a concurrent result.",
+    "Poll attention with a read-only lifecycle read that leaves a missing lifecycle file absent.",
+    "Let coord doctor run the xterm availability check before a workspace is installed, and keep a missing native module as a warning.",
+    "Do not map Claude usage-reset or continuation text to out-of-allowance.",
+    "On a failed page reveal after the browser was closed, leave the owner a usable attach path even if a retained PTY still holds the link. Retire an idle PTY only after the replacement client is verified.",
+    "When Terminal and the browser view the same agent at once, keep xterm copy from running pbcopy, including through hooks already installed on the Terminal link and through the printed fallback command."
+  ],
+  "responseSha256": "e5950056bfa17898134b25a68de9296240a5d3d90d7e714489137abdc952435c",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "4d3ae98244c0d9fca96f743a424c336ee8a82ca9",
+      "path": ".plans/issue-317/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "83db6ce535f824cf0d652272e28c0615a5d2ce4c",
+      "path": ".plans/issue-317/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "3c0e03c78aee7a4751fc7684c6e75ca6d8deecc4",
+      "path": ".plans/issue-317/review.md"
+    }
+  ]
+}

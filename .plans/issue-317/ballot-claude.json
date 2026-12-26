@@ -1,0 +1,58 @@
+{
+  "actionId": "95542c74-69c6-4c81-b2a0-5ec8a74753d9",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "c58fca80f02a682487b5b3611d3377b973be5940488f7980c3ef9a19ad956a97",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "9cb7740cdc28d9692f0e43ea3020f52aed408a50",
+      "path": ".plans/issue-317/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "9b6d418349cd8cc862fe5fbe48d07d307d3f7fa6",
+      "path": ".plans/issue-317/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "24d5d9a54f1075797aa5f1b1e104e82714d0ece7",
+      "path": ".plans/issue-317/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan has the soundest view design, because its separate browser link prevents the shared-window input mix-up that I confirmed in tmux and that my own plan would allow, and its remaining faults can be corrected without replacing its core design.",
+  "requiredChanges": [
+    "Availability check: replace 'native load' with a bounded helper that opens and reaps a short-lived real PTY. node-pty 1.1.0 packages its macOS spawn-helper as mode 0644, so the module loads but every spawn fails with 'posix_spawnp failed'. Repair the execute bit during install or on first daemon start; doctor and dry runs must only report it. Test a successful import followed by a spawn failure. In the docs, state that Linux has no prebuilt binary and needs a compiler, and that 'pnpm install --force' is needed to retry a failed optional build.",
+    "Browser launch: do not put the reusable page token in the open or xdg-open arguments, which other local accounts can read by default. Launch with a short-lived, single-use code that the daemon exchanges for the page token, and test that a reused or expired code is refused.",
+    "tmux server: resolve the server socket through the trusted runner and pass it explicitly for every daemon attach, client lookup and pane sample. Clearing TMUX alone sends a coord started inside a non-default tmux server to the wrong server. Cover this with the existing isolated-socket fixture.",
+    "Permission evidence: an unrecognized approval menu must not appear as 'working' just because the agent still owes an action. Record the PermissionRequest event for Claude and Codex as supporting evidence, adding src/agentHookSync.ts, src/agentEvent.ts, src/agentLifecycle.ts and their existing tests to the file map. A recognized live menu gives blocked-permission; an outstanding request with no recognized menu gives unknown, never working or idle. Manual sessions record no hook events, so the menu recognizer must work there alone.",
+    "Permission evidence must stay display-only. Keep it from changing nudge readiness, action delivery or the journal, and do not let it advance the lifecycle stateRevision that src/runLoop.ts compares when applying a Codex quota read. Test that a permission event arriving during a quota read leaves that result applicable.",
+    "Status polling must be read-only. readAgentLifecycle creates the lifecycle file when it is missing, so parse an existing file with agentLifecycleStateSchema and treat a missing one as unavailable evidence. Assert that the file is still absent after polling.",
+    "Page acknowledgment: state the time bound, and do not revoke the page or its launch when a slow browser exceeds it. Print the manual commands, keep the registration valid so a late page can connect, and test both the late connection and that the printed command works after a failed reveal.",
+    "Owner questions: define 'affected active agent'. One issue-wide question must add one to the attention count and send one notification, not one per agent, while the relevant chips still show needs-decision over an idle pane. Do not disclose which agent escalated.",
+    "Separate browser link: keep it, and say why it still meets the issue's attach requirement. It joins the same session group and shows the same agent pane, while a shared link has one current window for all its clients. Test that switching windows in either viewer leaves the other on its own agent, and that detach, wipe, manual cleanup and uninstall leave no browser link behind.",
+    "File map: add docs/repo-map.md for the new source modules, and test/wipeIssue.test.ts because src/wipeIssue.ts changes and the plan already runs that suite."
+  ],
+  "responseSha256": "34055e165a008a757bcda750cfe4923041c095f26b62a7c966fef97363181fbe",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "4d3ae98244c0d9fca96f743a424c336ee8a82ca9",
+      "path": ".plans/issue-317/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "83db6ce535f824cf0d652272e28c0615a5d2ce4c",
+      "path": ".plans/issue-317/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "3c0e03c78aee7a4751fc7684c6e75ca6d8deecc4",
+      "path": ".plans/issue-317/review.md"
+    }
+  ]
+}

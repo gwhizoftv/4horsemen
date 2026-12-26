@@ -1,0 +1,56 @@
+{
+  "actionId": "c7621071-e53f-4f28-ae61-c017af4db23c",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "c58fca80f02a682487b5b3611d3377b973be5940488f7980c3ef9a19ad956a97",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "9cb7740cdc28d9692f0e43ea3020f52aed408a50",
+      "path": ".plans/issue-317/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "9b6d418349cd8cc862fe5fbe48d07d307d3f7fa6",
+      "path": ".plans/issue-317/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "24d5d9a54f1075797aa5f1b1e104e82714d0ece7",
+      "path": ".plans/issue-317/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Codex plan isolates each browser tab from Terminal window changes, verifies the actual input-bearing PTY and preserves the coordinator’s delivery lifecycle while providing a workable path to pre-install diagnostics and manual fallback.",
+  "requiredChanges": [
+    "Resolve the actual tmux socket through the trusted runner that prepares the link. Pass it explicitly to PTY attach after clearing nested tmux variables, and use that server consistently for client lookup, verification, polling, reconnect and fallback commands. Exercise a non-default socket in realOwnerViews.",
+    "Keep independent window selection for Terminal and browser links in the same primary group. Explain why both use the existing exact-target attach operation and verification against the same agent pane. In realOwnerViews, change Terminal A to another window after both viewers attach, then prove browser A input still reaches only A. Check both opening orders and that an existing Terminal copy grant cannot authorize browser or fallback pbcopy.",
+    "Replace the native import check with a bounded real PTY spawn and exit check in the pre-wiring and standalone doctor probe. Reap the probe on failure or timeout. Specify how the selected package supplies an executable macOS spawn-helper, including for existing installations enabling xterm via attach. Keep doctor and dry runs read-only. Test a successful import followed by spawn failure, plus a frozen install and build without node-pty.",
+    "Pass only a short-lived, single-use launch code to open or xdg-open. Exchange it for the scoped, revocable page credential and keep reusable credentials out of process arguments and logs. Test expiration, replay, cross-page denial and revocation, including asset requests and socket upgrades.",
+    "Define the page readiness deadline and recovery for slow launches. Keep a healthy page usable, require acknowledgment before reporting browser success and guarantee a usable manual command when a launcher exits zero but no page connects. Test delayed arrival, timeout, later attach and reconnect after the last client destroys its link. Verify each actual socket PTY before accepting input.",
+    "Replace readAgentLifecycle in attention polling with a non-initializing read validated by agentLifecycleStateSchema. Missing or invalid evidence must remain unavailable. Test that opening and polling a legacy issue leaves the file absent and never advances lifecycle revision or changes quota recovery.",
+    "Specify positive permission evidence in the shared coordinator classifier for issue and manual views. Test hidden Claude and Codex approval menus during owed work, a parallel tool completion, quoted menus, ambiguous evidence, and clearance after approval and denial. Preserve nudge results and distinguish genuine waiting from auto-approved requests. If hook evidence is needed, keep it outside workflow revision updates and list the affected files and regression tests.",
+    "Define one destination per ownerQuestion using the active selected plan author for plan questions or the active implementation reviser for consensus questions. If no unique target exists, surface one issue-level entry. Test one count and opt-in alert per decision across a multi-agent roster, no private voter disclosure, and clearance only on resolution."
+  ],
+  "responseSha256": "6f3b7721de9ecb25d71dbd1b8b9dee20a77f4555ebc89e3e81523abe6210197b",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "4d3ae98244c0d9fca96f743a424c336ee8a82ca9",
+      "path": ".plans/issue-317/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "83db6ce535f824cf0d652272e28c0615a5d2ce4c",
+      "path": ".plans/issue-317/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "3c0e03c78aee7a4751fc7684c6e75ca6d8deecc4",
+      "path": ".plans/issue-317/review.md"
+    }
+  ]
+}
