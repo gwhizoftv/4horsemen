@@ -1,4 +1,5 @@
 import { runInNewContext } from "node:vm";
+import { spawn as spawnProcess } from "node:child_process";
 import { readFileSync, writeFileSync, mkdtempSync, rmSync, mkdirSync, statSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -8,7 +9,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { ensureBuilt } from "./support/workspaceFixture.js";
-import { mutateCursorsState, resolveOwnerUi } from "../src/state.js";
+import { mutateCursorsState, readCursorsState, resolveOwnerUi, StateConflictError } from "../src/state.js";
 import { projectOwner } from "../src/ownerAttention.js";
 import { fixture } from "./support/runLoopFixture.js";
 import { ownerPaneFacts, runTmux, TmuxController, type TmuxRunner } from "../src/tmux.js";
@@ -217,6 +218,33 @@ it("scopes single-use codes, assets, control and upgrades to one live registrati
   expect(existsSync(daemonFile(root))).toBe(false);
 });
 
+it.each(["close", "shutdown"] as const)("treats a refused daemon connection as stopped during %s", async op => {
+  const root = runtime();
+  const { record, stop } = await serve(root, fake, mockRunner);
+  stop();
+  // The recorded PID still exists, even though its port has closed.
+  writeFileSync(daemonFile(root), JSON.stringify(record), { mode: 0o600 });
+  expect(viewerControl(root, op, ["coord-1/claude"])).toEqual([]);
+  expect(existsSync(daemonFile(root))).toBe(false);
+  expect(viewerControl(root, op)).toEqual([]);
+});
+
+it.for(["SIGTERM", "SIGINT"] as const)("cleans up a running daemon on %s", async (signal, ctx) => {
+  try { if (await probePty(nativePty(false)) !== "node-pty ready") return ctx.skip(); }
+  catch { return ctx.skip(); }
+  const root = runtime();
+  const child = spawnProcess(process.execPath, [ensureBuilt(), "owner-ui", "serve", root], { stdio: "ignore" });
+  const exited = once(child, "exit");
+  try {
+    await expect.poll(() => readDaemon(root)?.pid, { timeout: 5000 }).toBe(child.pid);
+    expect(child.kill(signal)).toBe(true);
+    expect(await exited).toEqual([0, null]);
+    expect(existsSync(daemonFile(root))).toBe(false);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+});
+
 it("coalesces a stale daemon restart and authenticates shutdown without relying on pid ownership", async ctx => {
   try { if (await probePty(nativePty(false)) !== "node-pty ready") return ctx.skip(); }
   catch { return ctx.skip(); }
@@ -230,10 +258,16 @@ it("coalesces a stale daemon restart and authenticates shutdown without relying 
     expect(first.token).not.toBe("a".repeat(64));
     expect(first.pid).not.toBe(process.pid);
     expect((await discoverDaemon(root)).instance).toBe(first.instance);
+    const invalid = { ...first, token: "b".repeat(64) };
+    writeFileSync(daemonFile(root), JSON.stringify(invalid));
+    try {
+      expect(() => viewerControl(root, "shutdown")).toThrow("Browser daemon unavailable");
+      expect(readDaemon(root)).toEqual(invalid);
+    } finally { writeFileSync(daemonFile(root), JSON.stringify(first)); }
   } finally {
     viewerControl(root, "shutdown");
   }
-  await expect.poll(() => existsSync(daemonFile(root))).toBe(false);
+  expect(existsSync(daemonFile(root))).toBe(false);
 });
 
 it("reports an older live daemon as stale and retires it on attach, leaving tmux alone", async ctx => {
@@ -256,6 +290,30 @@ it("reports an older live daemon as stale and retires it on attach, leaving tmux
     old.stop();
     viewerControl(root, "shutdown");
   }
+});
+
+it("cancels an interrupted attach's own launch and leaves a coalesced launch redeemable", async () => {
+  const root = runtime();
+  const { record, stop } = await serve(root, fake, mockRunner);
+  const open = vi.fn(async () => true);
+  const attach = browserBatch(root, null, "test", settings, open);
+  const interrupt = () => {
+    let checks = 0;
+    return attach("manual", primary, agents, () => {
+      if (++checks === 2) throw new StateConflictError("Roster changed");
+    }, true);
+  };
+  try {
+    await expect(interrupt()).rejects.toThrow("Roster changed");
+    const { control, redeem } = requests(record);
+    const { file } = await (await control("register", {
+      registration: { key: "manual", primary, agents, namespace: null, group: "test", settings }
+    })).json();
+    const url = launchUrl(file);
+    await expect(interrupt()).rejects.toThrow("Roster changed");
+    expect(open).not.toHaveBeenCalled();
+    expect((await redeem(url)).status).toBe(303);
+  } finally { stop(); }
 });
 
 it("keeps a slow launch redeemable but reports the missing browser after five seconds", async () => {
@@ -281,7 +339,9 @@ it("keeps a slow launch redeemable but reports the missing browser after five se
   } finally { stop(); }
 });
 
-for (const key of ["manual", 1] as const) it(`preserves the original panes and gates real PTY input for session ${key}`, async ctx => {
+const scenarios = ["manual", "drop during input", "drop during registration", "drop during status"] as const;
+it.for(scenarios)("preserves the original panes and gates real PTY input (%s)", { timeout: 25000 }, async (scenario, ctx) => {
+  const key = scenario === "manual" ? "manual" : 1;
   let spawn: SpawnPty;
   try { spawn = nativePty(false); } catch { return ctx.skip(); }
   if (await probePty(spawn) !== "node-pty ready") return ctx.skip();
@@ -330,6 +390,26 @@ for (const key of ["manual", 1] as const) it(`preserves the original panes and g
     a.socket.send(JSON.stringify({ cols: 95, rows: 31 }));
     b.socket.send(Buffer.from("bravo\r"));
     await expect.poll(() => capture("claude")).toContain("bravo");
+    if (scenario === "drop during registration" || scenario === "drop during status") {
+      const open = vi.fn(async () => true);
+      const attach = browserBatch(root, null, "test", settings, open);
+      const dropped = once(b.socket, "close");
+      let checks = 0;
+      await expect(attach(key, spec.primary, agents, () => {
+        // Change the roster after the check preceding the requested operation.
+        if (!readCursorsState(paths).activeRoster.includes("claude")) throw new StateConflictError("Roster changed");
+        if (++checks === (scenario === "drop during registration" ? 1 : 2)) {
+          mutateCursorsState(paths, state => ({ ...state, activeRoster: ["codex"] }));
+        }
+      }, true)).rejects.toThrow("Roster changed");
+      expect(open).not.toHaveBeenCalled();
+      a.socket.send(Buffer.from("survivor\r"));
+      expect((await dropped)[0]).toBe(4002);
+      await expect.poll(() => capture("codex")).toContain("survivor");
+      expect(feed.readyState).toBe(WebSocket.OPEN);
+      expect(await panes()).toBe(before);
+      return;
+    }
     if (key === 1) {
       const until = { timeout: 5500 };
       failPrimary = true;
@@ -407,7 +487,7 @@ for (const key of ["manual", 1] as const) it(`preserves the original panes and g
     await expect.poll(() => tmux.listIssueSessions("manual")).toEqual([target]);
     expect(await panes()).toBe(before);
   } finally { stop(); await wait(20); await runner(["kill-server"]); }
-}, 25000);
+});
 
 it.for([true, false])("retires a missing primary (another session remains: %s)", async (other, ctx) => {
   const root = runtime();

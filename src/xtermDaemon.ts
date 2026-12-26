@@ -2,6 +2,7 @@ import { readFileSync, unlinkSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
 import { issueRuntimePaths } from "./paths.js";
 import { atomicWriteJson, readCursorsState, themeNames, type AgentConfig, type ViewerSettings } from "./state.js";
@@ -84,9 +85,9 @@ type Page = {
   dropped: Set<string>; uncertain: boolean;
 };
 
-const clearLaunches = (page: Page, through = Infinity) => {
+const clearLaunches = (page: Page, through = Infinity, onlyFile?: string) => {
   for (const [code, { until, file }] of page.codes) {
-    if (until > through) continue;
+    if (until > through || (onlyFile && file !== onlyFile)) continue;
     page.codes.delete(code);
     try { unlinkSync(file); } catch { /* The code is invalid even if cleanup fails. */ }
   }
@@ -303,7 +304,13 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     }
     return true;
   };
+  let stopped = false;
   const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    closeSequence++;
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
     clearInterval(timer);
     for (const page of pages.values()) revoke(page);
     for (const socket of sockets.clients) if (socket.readyState === WebSocket.OPEN) closeSocket(socket, REVOKED);
@@ -360,9 +367,12 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
         if (old.uncertain) throw new Error("Issue unavailable");
         continue;
       }
+      // A drop can happen while resolving panes. Compare both rosters at
+      // the same point in time so the stale request keeps the surviving PTYs.
       const retained = old.spec.agents.filter(a => !old.dropped.has(a.id));
-      if (JSON.stringify({ ...old.spec, agents: retained }) === JSON.stringify(spec) &&
-          agents.every(a => old.panes.get(a.id) === candidate.panes.get(a.id))) page = old;
+      const requested = agents.filter(a => !old.dropped.has(a.id));
+      if (isDeepStrictEqual({ ...old.spec, agents: retained }, { ...spec, agents: requested }) &&
+          requested.every(a => old.panes.get(a.id) === candidate.panes.get(a.id))) page = old;
       else revoke(old);
     }
     pages.set(page.generation, page);
@@ -379,10 +389,11 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     return { generation, file };
   };
   const control = async (input: {
-    op: string; socket?: string; generation: string; registration: Registration; titles: string[]; onlyMissing: boolean; pending?: boolean
+    op: string; socket?: string; generation: string; registration: Registration; titles: string[]; onlyMissing: boolean; file?: string
   }) => {
+    if (stopped) throw new Error("Viewer stopped");
     if (input.op === "health") return { build };
-    if (input.op === "shutdown") { closeSequence++; setImmediate(stop); return {}; }
+    if (input.op === "shutdown") { stop(); return {}; }
     if (input.op === "register") return register(input.registration, input.onlyMissing);
     if (input.op === "probe" || input.op === "close") {
       if (input.op === "close") closeSequence++;
@@ -401,7 +412,10 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     const page = pages.get(input.generation);
     if (!page) throw new Error("Stale page");
     if (input.op === "cancel") {
-      if (!input.pending || !page.feed) revoke(page);
+      // A stale attach owns only its pending launch. A redeemed page can
+      // still be in use even when its feed is momentarily disconnected.
+      if (input.file) clearLaunches(page, Infinity, input.file);
+      if (!page.codes.size && !page.credential) revoke(page);
       return {};
     }
     if (input.op === "status" && current(page)) return { ready: !!page.feed, verified: verified(page) };
@@ -489,6 +503,8 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       }
     });
   });
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
   try { atomicWriteJson(root, daemonFile(root), record); }
   catch (error) { stop(); throw error; }
   return { record, stop };
