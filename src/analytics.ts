@@ -1,4 +1,5 @@
 import { ownerPhaseTransition, type JournalEvent, type StartState } from "./state.js";
+import { stages, summarizeStage, type ElectionRow } from "./electionAnalytics.js";
 import { readCursorHookUsage } from "./cursorHookUsage.js";
 import { verificationMeasurementSchema } from "./verificationLog.js";
 import {
@@ -74,6 +75,7 @@ export type AgentUsageAnalytics = {
 
 export type AnalyticsReport = {
   issue: number;
+  elections?: ElectionRow[];
   source: {
     formatVersion: number;
     legacy: boolean;
@@ -573,6 +575,7 @@ const unavailableUsage = (
 
 export type BuildAnalyticsInput = {
   start: AnalyticsStart;
+  elections?: ElectionRow[];
   journal: readonly JournalEvent[];
   activeRoster?: readonly string[];
   now?: string;
@@ -850,6 +853,7 @@ export const buildAnalytics = (input: BuildAnalyticsInput): AnalyticsReport => {
 
   return {
     issue: input.start.issue,
+    elections: input.elections,
     source: input.source ?? {
       formatVersion: input.journal[0]?.formatVersion ?? 4,
       legacy: false,
@@ -892,6 +896,54 @@ const formatTokens = (tokens: TokenUsage | null): string => {
 
 const formatPhase = (phase: Pick<PhaseUsageAnalytics, "phase" | "round">): string =>
   `${phase.phase}${phase.round === null ? "" : ` round ${phase.round}`}`;
+
+const fraction = (n: number, d: number) => d === 0 ? "n/a" : `${n}/${d}`;
+const categories = (wins: Record<string, number>) =>
+  Object.entries(wins).map(([name, count]) => `${name}=${count}`).join(" ");
+
+export const renderElections = (rows: readonly ElectionRow[]): string => {
+  const lines = ["Published selections (starting points for revision)"];
+  for (const stage of stages) {
+    const totals = summarizeStage(rows, stage);
+    lines.push("", stage === "plan" ? "Plan (R3.plan-ballot)" : "Implementation (R5.compare-ballot)");
+    for (const row of rows) {
+      if (row.stage !== stage) continue;
+      const prefix = `- Issue ${row.issue}${row.superseded ? ` (superseded=${row.superseded})` : ""}`;
+      if (!row.election) {
+        lines.push(`${prefix}  ${row.reason}`);
+        continue;
+      }
+      const { winner, category, ballots, counts, leaders, algorithm, margin } = row.election;
+      const rule = algorithm === "plurality-draw-v2" ? "deterministic draw" : "first leader in roster order";
+      const votes = [...counts].map(([id, count]) => `${id}=${count}`).join(" ");
+      lines.push(`${prefix}  selected=${winner}  ${category}  voters=${ballots.length}  votes [${votes}]`,
+        `  margin=${margin}  winning share=${fraction(counts.get(winner)!, ballots.length)}  rule=${algorithm}` +
+        (leaders.length > 1 ? ` (${rule})  leaders=${leaders.join(",")}` : ""));
+    }
+    const { excluded, agents, meanMargin, meanShare } = totals;
+    lines.push(`Elections=${totals.elections} ballots=${totals.ballots} self=${totals.self}  ${categories(totals.wins)}`,
+      `Mean margin=${meanMargin?.toFixed(2) ?? "n/a"}  mean winning share=${meanShare === null ? "n/a" : (100 * meanShare).toFixed(2) + "%"}`,
+      `Excluded  missing=${excluded.missing} superseded=${excluded.superseded} solo=${excluded.solo}` +
+        ` outside profile=${excluded["outside profile"]} pending=${excluded.pending}`);
+    const ids = [...agents.keys()].sort();
+    if (!ids.length) continue;
+    for (const id of ids) {
+      const a = agents.get(id)!;
+      lines.push(`- ${id}  participated=${a.cast} ballots=${a.cast} eligible=${a.eligible} wins/eligible=${fraction(a.wins, a.eligible)}` +
+        ` self=${fraction(a.self, a.cast)} peer=${fraction(a.peers, a.opportunities)}`,
+        `  Wins  ${categories(a.categories)}`);
+    }
+    lines.push("Endorsements by voter -> candidate (votes/opportunities)");
+    for (const id of ids) {
+      const cells = agents.get(id)!.votes;
+      lines.push(`- ${id} -> ` + ids.map((candidate) => {
+        const cell = cells.get(candidate);
+        return `${candidate}=${cell ? fraction(cell.votes, cell.opportunities) : "n/a"}`;
+      }).join(" "));
+    }
+  }
+  return lines.join("\n");
+};
 
 export const renderAnalytics = (report: AnalyticsReport): string => {
   const lines = [
@@ -989,5 +1041,6 @@ export const renderAnalytics = (report: AnalyticsReport): string => {
     }
     lines.push("Cross-roster tool total: intentionally not reported");
   }
+  if (report.elections) lines.push("", renderElections(report.elections));
   return `${lines.join("\n")}\n`;
 };

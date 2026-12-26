@@ -3,8 +3,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildAnalytics, renderAnalytics } from "../src/analytics.js";
-import { journalEventSchema, startStateSchema, type JournalEvent } from "../src/state.js";
+import { buildAnalytics, renderAnalytics, renderElections } from "../src/analytics.js";
+import { electionRows, summarizeStage } from "../src/electionAnalytics.js";
+import { journalEventSchema, startStateSchema, type AnalyticsRuntimeState, type JournalEvent } from "../src/state.js";
 import { verificationMeasurement } from "../src/verificationLog.js";
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "support", "fixtures");
@@ -39,6 +40,96 @@ const start = startStateSchema.parse({
   checks: [{ name: "true", argv: ["true"] }],
   pollIntervalMs: 1000,
   createdAt: "2026-08-21T00:00:00.000Z"
+});
+
+describe("published election analytics", () => {
+  const planRun = (issue: number, voters: string, choices: string, candidates = voters): AnalyticsRuntimeState => {
+    const activeRoster = [...voters];
+    const gitBallots = activeRoster.map((agent, i) => ({
+      agent, stepId: "R3.plan-ballot" as const, round: null, choice: choices[i],
+      path: `ballot-${agent}.json`, submissionSha: agent.repeat(40)
+    }));
+    return {
+      start: { ...start, issue }, activeRoster, journal: readJournalFixture(),
+      completed: true, abandoned: false, profile: "consensus",
+      source: { formatVersion: 3, legacy: true, skippedJournalRecords: 0 },
+      acceptedResponses: [], ballotBatches: [], gitBallots,
+      derived: { implementationSelection: null, planSelection: {
+        kind: "plan-selection", decisionId: `plan-selection:${"a".repeat(64)}`, inputSetHash: "a".repeat(64),
+        supersedes: null, algorithm: "plurality-active-roster-v1", activeRoster, decidedAt: start.createdAt,
+        selectedAgents: [candidates[0]], inputs: [
+          ...[...candidates].map((agent) => ({ kind: "plan" as const, agent, submissionSha: agent.repeat(40), path: "plan.md" })),
+          ...gitBallots.map(({ agent, submissionSha, path }) => ({ kind: "plan-ballot" as const, agent, submissionSha, path }))
+        ]
+      } }
+    };
+  };
+  const plan = (...args: Parameters<typeof planRun>) => electionRows(planRun(...args))[0];
+
+  it.each([
+    ["abc", "aaa", "unanimous", 3, 1],
+    ["abc", "aab", "majority", 1, 2 / 3],
+    ["abcd", "aabc", "plurality", 1, 1 / 2],
+    ["abcde", "aabbc", "tie-break", 0, 2 / 5]
+  ] as const)("classifies %s voting %s once", (roster, votes, category, margin, share) => {
+    const row = plan(1, roster, votes);
+    expect(row.election).toMatchObject({ winner: "a", category, margin, share,
+      leaders: margin ? ["a"] : ["a", "b"] });
+    expect(row.election?.counts.get(roster.at(-1)!)).toBe(0);
+    const totals = summarizeStage([row], "plan");
+    expect(totals.wins[category]).toBe(1);
+    expect(Object.values(totals.wins).reduce((a, b) => a + b)).toBe(1);
+  });
+
+  it("keeps wins and endorsement denominators separate when both stages have results", () => {
+    const run = planRun(2, "abc", "aab");
+    const comparisons = run.activeRoster.map((agent) => ({
+      agent, stepId: "R5.compare-ballot" as const, round: null, choice: "b",
+      path: `comparison-${agent}.json`, submissionSha: agent.repeat(40)
+    }));
+    run.gitBallots.push(...comparisons);
+    run.derived.implementationSelection = {
+      kind: "implementation-selection", decisionId: `implementation-selection:${"b".repeat(64)}`, inputSetHash: "b".repeat(64),
+      supersedes: null, algorithm: "plurality-active-roster-v1", activeRoster: run.activeRoster, decidedAt: start.createdAt,
+      winner: "b", reviser: "b", implementationPin: "b".repeat(40), inputs: [
+        ...run.activeRoster.map((agent) => ({ kind: "implementation" as const, agent,
+          submissionSha: agent.repeat(40), productPin: agent.repeat(40), path: "ready.json" })),
+        ...comparisons.map(({ agent, submissionSha, path }) => ({ kind: "comparison-ballot" as const, agent, submissionSha, path }))
+      ]
+    };
+    const rows = [plan(1, "ab", "ab"), ...electionRows(run)];
+    const plans = summarizeStage(rows, "plan");
+    expect(plans).toMatchObject({ elections: 2, ballots: 5, wins: { majority: 1, "tie-break": 1, unanimous: 0 } });
+    expect(plans.agents.get("b")).toMatchObject({ wins: 0, peers: 1, opportunities: 3 });
+    expect(plans.agents.get("a")?.votes.get("b")).toEqual({ votes: 0, opportunities: 2 });
+    const implementations = summarizeStage(rows, "implementation");
+    expect(implementations).toMatchObject({ elections: 1, ballots: 3, wins: { unanimous: 1, majority: 0, "tie-break": 0 } });
+    expect(implementations.agents.get("b")).toMatchObject({ wins: 1, categories: { unanimous: 1 }, peers: 2, opportunities: 2 });
+    expect(implementations.agents.get("a")?.votes.get("b")).toEqual({ votes: 1, opportunities: 1 });
+  });
+
+  it("pools only eligible opportunities and gives every election equal weight in the means", () => {
+    const tie = plan(1, "ab", "ab");
+    const majority = plan(2, "abc", "aab");
+    for (const id of ["a", "b"]) {
+      expect(summarizeStage([tie], "plan").agents.get(id)).toMatchObject({ cast: 1, self: 1, peers: 0, opportunities: 1 });
+      expect(summarizeStage([majority], "plan").agents.get(id)).toMatchObject({ peers: 1, opportunities: 2 });
+    }
+    const rows = [tie, majority, plan(3, "abc", "aax")];
+    const totals = summarizeStage(rows, "plan");
+    expect(totals).toMatchObject({ elections: 2, ballots: 5, self: 3, meanMargin: 0.5, excluded: { missing: 1 } });
+    expect(totals.meanShare).toBeCloseTo(7 / 12);
+    expect(totals.agents.get("b")).toMatchObject({ self: 1, cast: 2, peers: 1, opportunities: 3 });
+    expect(totals.agents.get("c")?.eligible).toBe(1);
+    expect(summarizeStage(rows, "implementation").meanShare).toBeNull();
+    const text = renderElections([...rows, plan(4, "ad", "aa", "a")]);
+    expect(text).toContain("wins/eligible=3/3");
+    expect(text).toContain("b -> a=1/2 b=1/2 c=0/1 d=n/a");
+    expect(text).toContain("d -> a=1/1 b=n/a c=n/a d=n/a");
+    expect(text).toContain("wins/eligible=n/a self=0/1 peer=n/a");
+    expect(text).toContain("first leader in roster order");
+    expect(text).toContain("Mean margin=n/a  mean winning share=n/a");
+  });
 });
 
 describe("verification measurements", () => {
@@ -616,7 +707,14 @@ describe("analytics aggregation", () => {
         details: { from: "R3.plan-ballot", to: "R4.implement", round: null }
       })
     ];
-    const report = buildAnalytics({ start, journal, now: "2026-08-21T00:00:24.000Z" });
+    const elections = electionRows({
+      start, journal, activeRoster: start.originalRoster, completed: false, abandoned: false,
+      derived: { planSelection: null, implementationSelection: null }, gitBallots: [], acceptedResponses: [],
+      ballotBatches: [], source: { formatVersion: 4, legacy: false, skippedJournalRecords: 0 }
+    });
+    const report = buildAnalytics({ start, journal, elections, now: "2026-08-21T00:00:24.000Z" });
+    expect(renderAnalytics(report)).toContain("Issue 89  pending");
+    expect(renderAnalytics(report)).not.toContain("selected=");
     expect(report.responseLatency).toEqual([
       { agent: "claude", count: 1, medianMs: 10_000, maxMs: 10_000 },
       { agent: "codex", count: 0, medianMs: null, maxMs: null }

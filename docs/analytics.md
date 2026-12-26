@@ -1,5 +1,123 @@
 # Four Horsemen analytics — what we can measure today, and what we cannot
 
+## Published selections and endorsements (#307)
+
+Use `coord analytics --issue 1` in an onboarded worktree to see timing, usage
+and votes for a single issue. You can specify `--product <path>` or a single
+`--coord-runtime <directory>`. A live run can already have a decided plan
+while implementation voting is pending. A win identifies the starting point
+for revision. It says nothing about final code quality.
+
+For example, in a two-agent plan election where each agent voted for its
+own plan, the report includes these lines.
+
+```text
+Plan (R3.plan-ballot)
+- Issue 1  selected=a  tie-break  voters=2  votes [a=1 b=1]
+  margin=0  winning share=1/2  rule=plurality-active-roster-v1 (first leader in roster order)  leaders=a,b
+Elections=1 ballots=2 self=2  unanimous=0 majority=0 plurality=0 tie-break=1
+Mean margin=0.00  mean winning share=50.00%
+Excluded  missing=0 superseded=0 solo=0 outside profile=0 pending=0
+- a  participated=1 ballots=1 eligible=1 wins/eligible=1/1 self=1/1 peer=0/1
+  Wins  unanimous=0 majority=0 plurality=0 tie-break=1
+- b  participated=1 ballots=1 eligible=1 wins/eligible=0/1 self=1/1 peer=0/1
+  Wins  unanimous=0 majority=0 plurality=0 tie-break=0
+Endorsements by voter -> candidate (votes/opportunities)
+- a -> a=1/1 b=0/1
+- b -> a=0/1 b=1/1
+```
+
+### Compare completed runs
+
+Use `coord analytics --issues 1,2,3` to pool explicitly selected issues.
+The list overrides `COORD_ISSUE`. Choose one of `--issues` and `--issue`.
+Positive decimal numbers are sorted and duplicates count once. Repeat
+`--coord-runtime` to combine workspaces. Each argument names one directory,
+even if it contains commas. For example, to reproduce the 20-run sample,
+set `FIRST` and `SECOND` to the two runtime directories and run
+
+```bash
+coord analytics --issues 255,256,257,261,267,269,272,274,275,279,280,283,285,286,287,290,295,298,299,301 \
+  --coord-runtime "$FIRST" --coord-runtime "$SECOND"
+```
+
+The sample has 57 implementation ballots, 31 self-votes and six tied
+implementation elections. The summary reads only the requested runs and
+skips transcript analysis. A missing directory, unsafe path, workspace
+conflict or issue found under multiple roots stops the command with exit 2.
+An absent, unreadable, mismatched, unfinished or abandoned run is listed
+separately and contributes no elections, even if an abandoned run once
+finished. With no qualifying runs the report says so.
+
+In this example issue 2 adds a third voter. Agents a and b chose a, and c
+chose b. Issue 3 is still running. The plan portion of the summary reads
+
+```text
+Runs requested=3 completed=2 excluded=1
+- Issue 3 excluded (unfinished)
+
+Published selections (starting points for revision)
+
+Plan (R3.plan-ballot)
+- Issue 1  selected=a  tie-break  voters=2  votes [a=1 b=1]
+  margin=0  winning share=1/2  rule=plurality-active-roster-v1 (first leader in roster order)  leaders=a,b
+- Issue 2  selected=a  majority  voters=3  votes [a=2 b=1 c=0]
+  margin=1  winning share=2/3  rule=plurality-active-roster-v1
+Elections=2 ballots=5 self=3  unanimous=0 majority=1 plurality=0 tie-break=1
+Mean margin=0.50  mean winning share=58.33%
+Excluded  missing=0 superseded=0 solo=0 outside profile=0 pending=0
+- a  participated=2 ballots=2 eligible=2 wins/eligible=2/2 self=2/2 peer=1/3
+  Wins  unanimous=0 majority=1 plurality=0 tie-break=1
+- b  participated=2 ballots=2 eligible=2 wins/eligible=0/2 self=1/2 peer=1/3
+  Wins  unanimous=0 majority=0 plurality=0 tie-break=0
+- c  participated=1 ballots=1 eligible=1 wins/eligible=0/1 self=0/1 peer=0/2
+  Wins  unanimous=0 majority=0 plurality=0 tie-break=0
+Endorsements by voter -> candidate (votes/opportunities)
+- a -> a=2/2 b=0/2 c=0/1
+- b -> a=1/2 b=1/2 c=0/1
+- c -> a=0/1 b=1/1 c=0/1
+```
+
+### Reading the numbers
+
+Plan and implementation (`R5.compare-ballot`) have separate totals. The
+decision's saved voter roster and eligible candidate citations govern each
+election, including eligible candidates with zero votes. Agent IDs retain
+their saved spelling. Each voter casts one counted ballot per participation.
+
+- A shared lead is a **tie-break**. The report keeps the recorded winner
+  and lists all leaders. The v1 policy takes the first leader in roster
+  order. The v2 policy uses a deterministic draw. Reporting never replays it.
+  A sole leader wins by **unanimous** support, **majority** (strictly more
+  than half but short of unanimity), or **plurality** (at most half).
+- Margin is the winner's votes minus the strongest other count, with zero
+  for an absent runner-up. Winning share is winner votes over all ballots.
+  The two means weight each election equally before rounding.
+- Win rate is wins over eligible elections. Self-votes use all ballots
+  cast by the voter, even if the voter was sometimes ineligible to win.
+  Peer support counts votes received from other agents over their ballots
+  while this candidate was eligible. These rates pool counts across runs.
+- Each matrix cell counts votes over ballots cast by that voter while that
+  candidate was eligible. `0/2` means two opportunities and no endorsement.
+  `n/a` means no opportunities. Other rates and means also show `n/a`
+  when the denominator is zero.
+
+### Evidence and exclusions
+
+Only the effective saved selection counts. Format 4 requires a matching
+published batch and one accepted response per voter, bound by stage, round,
+ordered roster, commit, path, action and digest. Completed format 3 can
+prove a vote by matching each cited Git ballot to an accepted choice by
+stage, voter, commit and path. Format 2 lacks this binding. Reading never
+opens private response files or fetches evidence from Git.
+
+Missing or inconsistent evidence excludes the entire affected stage. A
+pending stage reveals no interim count. Solo work and comparisons outside
+the reviewed profile are separate exclusions. Superseded counts track
+distinct former decisions replaced or invalidated by a roster change.
+A restart or repeated journal entry adds no extra win. A retained decision
+keeps its original voters even after a later drop.
+
 ## Verification measurements (#162)
 
 `verification-run` records runner invocations and explicit skips separately from

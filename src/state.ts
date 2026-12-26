@@ -1300,6 +1300,13 @@ export const readJournal = (paths: IssueRuntimePaths): JournalEvent[] => {
 export type AnalyticsRuntimeState = {
   start: Pick<StartState, "issue" | "originalRoster" | "createdAt">;
   activeRoster: string[];
+  profile?: WorkflowProfile;
+  completed: boolean;
+  abandoned: boolean;
+  derived: Pick<DerivedState, "planSelection" | "implementationSelection">;
+  ballotBatches: Pick<BallotBatch, "kind" | "round" | "status" | "commitSha" | "activeRoster" | "responses" | "paths">[];
+  acceptedResponses: Pick<AcceptedResponse, "stepId" | "round" | "agent" | "path" | "actionId" | "responseSha256" | "choice">[];
+  gitBallots: Pick<AcceptedSubmission, "stepId" | "round" | "agent" | "path" | "submissionSha" | "choice">[];
   journal: JournalEvent[];
   source: {
     formatVersion: number;
@@ -1351,34 +1358,83 @@ export const readJournalForAnalytics = (
   return { events, formatVersion, skipped };
 };
 
+export class UnfinishedLegacyRun extends Error {
+  constructor(issue: number, readonly abandoned: boolean) {
+    super(`Legacy runtime for issue ${issue} is not completed; analytics will not make it resumable.`);
+  }
+}
+
+// Optional historical evidence must never prevent reading the timing records.
+const legacyBallot = acceptedSubmissionSchema.pick({
+  stepId: true, round: true, agent: true, submissionSha: true, path: true
+}).extend({ choice: agentIdSchema.optional().catch(undefined) }).strip();
+
+const legacyAnalyticsCursors = analyticsCursorsHeaderSchema.extend({
+  abandoned: z.boolean().catch(false),
+  derived: z.object({
+    planSelection: planSelectionDerivedSchema.nullable().catch(null),
+    implementationSelection: implementationSelectionDerivedSchema.nullable().catch(null)
+  }).catch({ planSelection: null, implementationSelection: null }),
+  accepted: z.array(z.unknown()).catch([])
+});
+
+const selectionStep = ({ stepId }: { stepId: WorkflowStepId }) =>
+  stepId === "R3.plan-ballot" || stepId === "R5.compare-ballot";
+
 /** Read legacy state for analytics without weakening any operational parser. */
 export const readAnalyticsRuntime = (paths: IssueRuntimePaths): AnalyticsRuntimeState => {
-  const header = readStartStateHeader(paths);
+  const rawStart = readJsonFile(paths.start);
+  const header = startStateHeaderSchema.parse(rawStart);
   if (!isLegacyRuntimeFormat(header.formatVersion)) {
     const start = readStartState(paths);
     const cursors = readCursorsState(paths);
     return {
       start,
       activeRoster: cursors.activeRoster,
+      profile: start.profile,
+      completed: cursors.completed,
+      abandoned: cursors.abandoned,
+      derived: { planSelection: cursors.derived.planSelection, implementationSelection: cursors.derived.implementationSelection },
+      ballotBatches: cursors.ballotBatches
+        .filter(({ kind }) => kind === "plan-ballot-batch" || kind === "comparison-ballot-batch")
+        .map(({ kind, round, status, commitSha, activeRoster, responses, paths }) =>
+          ({ kind, round, status, commitSha, activeRoster, responses, paths })),
+      acceptedResponses: cursors.acceptedResponses.filter(selectionStep).map(
+        ({ stepId, round, agent, path, actionId, responseSha256, choice }) =>
+          ({ stepId, round, agent, path, actionId, responseSha256, choice })
+      ),
+      gitBallots: [],
       journal: readJournal(paths),
       source: { formatVersion: RUNTIME_FORMAT_VERSION, legacy: false, skippedJournalRecords: 0 }
     };
   }
 
-  const cursors = parseUncheckedFile(paths.cursors, analyticsCursorsHeaderSchema);
+  const cursors = parseUncheckedFile(paths.cursors, legacyAnalyticsCursors);
   if (cursors.formatVersion !== header.formatVersion) {
     throw new Error("Legacy start.json and cursors.json use different runtime formats.");
   }
   if (!cursors.completed) {
-    throw new Error(`Legacy runtime for issue ${header.issue} is not completed; analytics will not make it resumable.`);
+    throw new UnfinishedLegacyRun(header.issue, cursors.abandoned);
   }
   const journal = readJournalForAnalytics(paths);
   if (journal.formatVersion !== header.formatVersion) {
     throw new Error("Legacy start.json and journal.jsonl use different runtime formats.");
   }
+  const profile = z.object({ profile: workflowProfileSchema }).safeParse(rawStart).data?.profile ??
+    workflowProfileSchema.safeParse(journal.events.find((event) => event.type === "started")?.details.profile).data;
   return {
     start: header,
     activeRoster: cursors.activeRoster,
+    profile,
+    completed: cursors.completed,
+    abandoned: cursors.abandoned,
+    derived: header.formatVersion === 3 ? cursors.derived : { planSelection: null, implementationSelection: null },
+    ballotBatches: [],
+    acceptedResponses: [],
+    gitBallots: header.formatVersion === 3 ? cursors.accepted.flatMap((entry) => {
+      const ballot = legacyBallot.safeParse(entry);
+      return ballot.success && selectionStep(ballot.data) ? [ballot.data] : [];
+    }) : [],
     journal: journal.events,
     source: {
       formatVersion: header.formatVersion,

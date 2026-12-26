@@ -2,6 +2,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { readAction, writeAction } from "../src/action.js";
 import { computeInputSetHash } from "../src/evidence.js";
+import { electionRows } from "../src/electionAnalytics.js";
 import * as hash from "../src/hash.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
 import { BareMirror } from "../src/mirror.js";
@@ -23,6 +24,7 @@ import {
   appendJournal,
   initialCursors,
   mutateCursorsState,
+  readAnalyticsRuntime,
   readCursorsState,
   readJournal,
   readStartState,
@@ -149,6 +151,7 @@ describe("effectful run loop", () => {
         })),
         acceptedResponses: base.activeRoster.map((agent, i) => acceptedResponseFixture({
           stepId, agent, choice: choices[i], actionId: actionIdFor(agent, i + 1),
+          path: canonicalBallotPath(plan ? "plan-ballot-batch" : "comparison-ballot-batch", issue, agent, null),
           responseSha256: responseDigestFixture(`${agent}-${choices[i]}`)
         }))
       });
@@ -294,6 +297,54 @@ describe("effectful run loop", () => {
       expect(after).toMatchObject({ winner: before.winner, tiedAgents: pair, implementationPin: gitShaFixture("replacement") });
     });
 
+    it.each([false, true])("admits only the bound published implementation election (legacy: %s)", (legacy) => {
+      const { paths } = fixture({ origin });
+      const state = election(readCursorsState(paths), "R5.compare-ballot");
+      if (legacy) delete state.selectionPolicy;
+      state.derived.implementationSelection = computeImplementationSelectionDerived(state, now)!;
+      writeCursorsState(paths, state);
+      const run = readAnalyticsRuntime(paths);
+      run.acceptedResponses.reverse();
+      const decision = run.derived.implementationSelection!;
+      expect(electionRows(run)[1].election).toMatchObject({
+        winner: decision.winner, algorithm: decision.algorithm, leaders: pair, category: "tie-break"
+      });
+      const invalid: ((copy: typeof run) => void)[] = [
+        (r) => { r.ballotBatches[0].status = "pending"; },
+        (r) => { r.ballotBatches[0].status = "failed"; },
+        (r) => { r.ballotBatches[0].status = "invalidated"; },
+        (r) => { r.ballotBatches[0].round = 1; },
+        (r) => { r.ballotBatches[0].activeRoster.reverse(); },
+        (r) => { r.ballotBatches[0].responses.pop(); },
+        (r) => { r.ballotBatches[0].commitSha = gitShaFixture("other"); },
+        (r) => { r.ballotBatches[0].paths.reverse(); },
+        (r) => { r.acceptedResponses[0].stepId = "R3.plan-ballot"; },
+        (r) => { r.acceptedResponses[0].round = 1; },
+        (r) => { r.acceptedResponses[0].actionId = actionIdFor("discarded"); },
+        (r) => { r.acceptedResponses[0].responseSha256 = responseDigestFixture("unbound"); },
+        (r) => { r.acceptedResponses[0].path = "other"; },
+        (r) => { r.acceptedResponses[0].choice = "private"; },
+        (r) => { r.acceptedResponses.push(r.acceptedResponses[0]); },
+        (r) => { r.derived.implementationSelection!.reviser = "other"; },
+        (r) => { r.derived.implementationSelection!.implementationPin = gitShaFixture("other"); }
+      ];
+      if (!legacy) invalid.push((r) => { r.derived.implementationSelection!.tiedAgents = []; });
+      for (const mutate of invalid) {
+        const copy = structuredClone(run);
+        mutate(copy);
+        expect(electionRows(copy)[1], String(mutate)).toEqual({
+          issue: 1, stage: "implementation", election: null, reason: "missing", superseded: 0
+        });
+      }
+      appendJournal(paths, { type: "decision-derived", details: derivedDecisionJournalDetails(decision) }, now);
+      const dropped = pair.find((agent) => agent !== decision.winner)!;
+      appendJournal(paths, { type: "agent-dropped", agent: dropped, details: {} }, now);
+      writeCursorsState(paths, { ...state, activeRoster: [decision.winner] });
+      const retained = electionRows(readAnalyticsRuntime(paths))[1];
+      expect(retained.superseded).toBe(0);
+      expect(retained.election?.ballots).toHaveLength(2);
+    });
+
     it.each([false, true])("deduplicates a derived journal append left durable before cursor replacement (legacy: %s)", async (legacy) => {
       const { paths } = fixture({ origin });
       const state = election(readCursorsState(paths), "R3.plan-ballot");
@@ -309,7 +360,11 @@ describe("effectful run loop", () => {
         expect(details).toMatchObject({ algorithm: "plurality-draw-v2", selectedAgents: ["codex"], tiedAgents: pair });
       }
       const event = appendJournal(paths, { type: "decision-derived", details }, now);
+      expect(electionRows(readAnalyticsRuntime(paths))[0]).toMatchObject({ election: null, reason: "pending", superseded: 0 });
       const after = await selectionTick(paths, "2026-08-11T18:00:00.000Z");
+      expect(electionRows(readAnalyticsRuntime(paths))[0]).toMatchObject({
+        election: { winner: legacy ? "claude" : "codex", category: "tie-break" }, superseded: 0
+      });
       expect(after.issueCursor).toMatchObject({ stepId: "R3.plan-revise", round: 1 });
       expect(after.derived.planSelection).toEqual(record);
       expect(after.selectionPolicy).toEqual(state.selectionPolicy);
@@ -329,7 +384,14 @@ describe("effectful run loop", () => {
       expect(first.derived.planSelection?.selectedAgents).toEqual(["codex"]);
       const decisions = () => readJournal(paths).filter((event) => event.type === "decision-derived");
       const [prior] = decisions();
+      const stale = { ...state.ballotBatches[0], status: "pending" as const, batchId: actionIdFor("stale"),
+        commitSha: gitShaFixture("stale") };
+      first.ballotBatches.push(stale);
+      writeCursorsState(paths, first);
+      appendJournal(paths, { type: "response-accepted", agent: dropped, details: { choice: "discarded" } }, now);
       const reduced = dropOwnerAgent(paths, dropped);
+      expect(reduced.ballotBatches[1].status).toBe("invalidated");
+      expect(electionRows(readAnalyticsRuntime(paths))[0]).toMatchObject({ election: null, reason: "pending", superseded: 1 });
       expect(reduced.issueCursor.stepId).toBe("R3.plan-ballot");
       expect(reduced.derived.planSelection).toBeNull();
       expect(computePlanSelectionDerived(reduced, now)).toBeNull();
@@ -347,6 +409,10 @@ describe("effectful run loop", () => {
       });
       expect(after.ballotBatches[0]).toEqual(state.ballotBatches[0]);
       expect(decisions()).toEqual([prior, expect.objectContaining({ details: derivedDecisionJournalDetails(after.derived.planSelection!) })]);
+      appendJournal(paths, { type: "decision-derived", details: prior.details }, now);
+      const report = electionRows(readAnalyticsRuntime(paths))[0];
+      expect(report).toMatchObject({ superseded: 1, election: { winner, category: "tie-break" } });
+      expect(report.election?.ballots).toEqual(reduced.activeRoster.map((voter) => ({ voter, choice: voter })));
     });
   });
 

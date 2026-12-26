@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
 import { agentRuntimePaths, issueRuntimePaths } from "../src/paths.js";
-import { buildOrder, runArgv, type ProcessRunner } from "../src/runLoop.js";
+import { buildOrder, computeImplementationSelectionDerived, computePlanSelectionDerived, runArgv, type ProcessRunner } from "../src/runLoop.js";
 import type { TerminalInput, TerminalOutput } from "../src/interactive.js";
 import {
   cursorsStateSchema,
@@ -1543,6 +1543,172 @@ describe("CLI", () => {
     expect(errors.join("")).toContain("No journal exists for issue 1");
   });
 
+  it("reports both published format-4 elections in single and summary analytics", async () => {
+    const { configPath, runtime } = setup();
+    expect(await runCli(["start", "1", "--config", configPath, "--coord-runtime", runtime], {
+      processRunner: successfulStartGit, makeRunLoop: fakeLoop, io: { stdout: () => undefined }
+    })).toBe(0);
+    const paths = issueRuntimePaths(runtime, 1);
+    const state = readCursorsState(paths);
+    const output: string[] = [];
+    const report = async (flag: string) => {
+      output.length = 0;
+      expect(await runCli(["analytics", flag, "1", "--coord-runtime", runtime], {
+        home: null, io: { stdout: (s) => output.push(s) }
+      })).toBe(0);
+      return output.join("");
+    };
+    expect(await report("--issue")).toContain("Issue 1  pending");
+    writeCursorsState(paths, { ...state, completed: false, abandoned: true });
+    const abandoned = await report("--issue");
+    expect(abandoned.split("\n").filter((line) => line === "- Issue 1  missing")).toHaveLength(2);
+    expect(abandoned).not.toContain("Issue 1  pending");
+
+    const { activeRoster, updatedAt: now } = state;
+    for (const stepId of ["R3.plan-ballot", "R5.compare-ballot"] as const) {
+      const plan = stepId === "R3.plan-ballot";
+      const batch = publishedBallotBatchFixture({ activeRoster, createdAt: now, commitSha: gitSha(stepId),
+        kind: plan ? "plan-ballot-batch" : "comparison-ballot-batch" });
+      batch.batchId = actionIdFor(plan ? "p" : "i");
+      for (const [i, agent] of activeRoster.entries()) {
+        state.accepted.push({ agent, round: null, acceptedAt: now, submissionSha: gitSha(stepId + agent),
+          stepId: plan ? "R2.plan" : "R4.implement",
+          path: plan ? ".plans/issue-1/plan.md" : `.signals/issue-1/implementation-ready-${agent}.json`,
+          ...(plan ? {} : { productPin: gitSha(agent) }) });
+        const choice = plan || agent === "codex" ? "codex" : "claude";
+        const response = { agent, actionId: actionIdFor(String(state.acceptedResponses.length)),
+          responseSha256: responseDigest(stepId + agent) };
+        batch.responses[i] = response;
+        state.acceptedResponses.push({ ...acceptedResponseFixture({ stepId, agent, choice, acceptedAt: now }),
+          ...response, path: batch.paths[i] });
+      }
+      state.ballotBatches.push(batch);
+    }
+    state.derived.planSelection = computePlanSelectionDerived(state, now);
+    state.derived.implementationSelection = computeImplementationSelectionDerived(state, now);
+    writeCursorsState(paths, { ...state, completed: true });
+    for (const flag of ["--issue", "--issues"]) {
+      const text = await report(flag);
+      expect(text).toContain("Plan (R3.plan-ballot)\n- Issue 1  selected=codex  unanimous  voters=3");
+      expect(text).toContain("Implementation (R5.compare-ballot)\n- Issue 1  selected=claude  majority  voters=3");
+      expect(text).not.toContain("fixture rationale");
+    }
+  });
+
+  it("combines verified historical analytics across roots and separates run and stage exclusions", async () => {
+    const { fixture, paths } = await pausedSoloIssue();
+    const other = join(fixture.root, "second,root");
+    const roster = ["a", "b"];
+    const accepted = roster.map((agent) => ({
+      agent, choice: agent, path: `ballot-${agent}.json`, stepId: "R3.plan-ballot", round: null, submissionSha: agent.repeat(40)
+    }));
+    const createdAt = "2026-08-21T00:00:00.000Z";
+    const save = (issue: number, formatVersion: 2 | 3, completed: boolean, incomplete = false) => {
+      const target = issueRuntimePaths(issue === 2 ? other : fixture.runtime, issue);
+      mkdirSync(target.issueRoot, { recursive: true });
+      writeFileSync(target.start, JSON.stringify({ formatVersion, issue, originalRoster: roster, createdAt,
+        profile: "historical", configPath: fixture.configPath }));
+      writeFileSync(target.cursors, JSON.stringify({ formatVersion, completed, abandoned: formatVersion === 3 ? null : undefined,
+        activeRoster: roster, accepted,
+        derived: { planSelection: {
+          kind: "plan-selection", algorithm: "plurality-active-roster-v1", selectedAgents: ["a"], activeRoster: roster,
+          inputSetHash: "c".repeat(64), decisionId: `plan-selection:${"c".repeat(64)}`, supersedes: null, decidedAt: createdAt,
+          inputs: [
+            ...roster.map((agent) => ({ agent, kind: "plan", path: "plan.md", submissionSha: agent.repeat(40) })),
+            ...accepted.slice(0, incomplete ? 1 : 2).map(({ agent, path, submissionSha }) =>
+              ({ kind: "plan-ballot", agent, path, submissionSha }))
+          ]
+        } }
+      }));
+      writeFileSync(target.journal, JSON.stringify({ formatVersion, sequence: 0, type: "started", at: createdAt,
+        details: { issue, profile: formatVersion === 2 ? "solo" : "reviewed" } }) + "\n");
+      return target;
+    };
+    const complete = save(2, 3, true);
+    save(3, 3, true, true);
+    save(4, 3, false);
+    save(5, 2, false);
+    save(6, 2, true);
+    const mismatch = save(7, 3, true);
+    copyFileSync(complete.start, mismatch.start);
+    const corrupt = save(8, 3, true);
+    writeFileSync(corrupt.start, "{");
+    writeCursorsState(paths, { ...readCursorsState(paths), completed: true, abandoned: true });
+    const bytes = () => [complete.start, complete.cursors, complete.journal].map((file) => readFileSync(file, "utf8"));
+    const before = bytes();
+    const output: string[] = [];
+    const io = { env: { COORD_ISSUE: "42" }, stdout: (s: string) => output.push(s), stderr: (s: string) => output.push(s) };
+    const locations = ["--coord-runtime", fixture.runtime, "--coord-runtime", other, "--coord-runtime", other + "/."];
+    expect(await runCli(["analytics", "--issues", "9,8,7,6,5,4,3,2,1, 02", ...locations], { io })).toBe(0);
+    const text = output.join("");
+    expect(text).toContain("Runs requested=9 completed=3 excluded=6");
+    for (const [issue, reason] of [[1, "abandoned"], [4, "unfinished"], [5, "unfinished"], [7, "mismatched issue"],
+      [8, "unreadable"], [9, "missing"]]) expect(text).toContain(`Issue ${issue} excluded (${reason})`);
+    expect(text).toContain("Issue 2  selected=a  tie-break  voters=2  votes [a=1 b=1]");
+    expect(text.indexOf("Issue 2 ")).toBeLessThan(text.indexOf("Issue 3 "));
+    expect(text).toContain("Elections=1 ballots=2 self=2");
+    expect(text).toContain("missing=1 superseded=0 solo=1 outside profile=0");
+    expect(text).toContain("missing=0 superseded=0 solo=1 outside profile=2");
+    expect(text).not.toContain("Token count");
+    output.length = 0;
+    expect(await runCli(["analytics", "--issue", "2", "--coord-runtime", other], { io })).toBe(0);
+    expect(output.join("")).toContain("runtime format 3 (legacy read-only)");
+    expect(output.join("")).toContain("selected=a");
+    expect(bytes()).toEqual(before);
+    output.length = 0;
+    expect(await runCli(["analytics", "--issues", "1,4,9", ...locations], { io })).toBe(0);
+    expect(output.join("")).toContain("No completed runs");
+    expect(await runCli(["analytics", "--issue", "4", "--coord-runtime", fixture.runtime], { io })).toBe(2);
+    expect(output.join("")).toContain("is not completed");
+
+    mkdirSync(issueRuntimePaths(other, 6).issueRoot);
+    output.length = 0;
+    expect(await runCli(["analytics", "--issues", "2,6", ...locations], { io })).toBe(2);
+    expect(output.join("")).toContain("Issue 6 exists in multiple runtime roots.");
+    expect(output.join("")).not.toContain("Runs requested=");
+    symlinkSync(complete.issueRoot, issueRuntimePaths(other, 10).issueRoot);
+    for (const args of [
+      ["--issues", "2,10", ...locations],
+      ["--issues", "2", ...locations, "--coord-runtime", join(fixture.root, "absent")],
+      ["--issues", "2", "--product", fixture.root], ["--issues", "2", "--product", fixture.root, ...locations],
+      ["--issue", "2", ...locations], ["--issues", "2", "--issue", "2", ...locations],
+      ...["2,,3", "0", "2.0", "2e1", "9007199254740992"].map((list) => ["--issues", list, ...locations])
+    ]) {
+      output.length = 0;
+      expect(await runCli(["analytics", ...args], { io }), args.join(" ")).toBe(2);
+      expect(output.join("")).not.toContain("Runs requested=");
+    }
+  });
+
+  it.each(["journal", "start"] as const)("keeps damaged %s data out of both analytics output streams", async (file) => {
+    const { fixture, paths } = await pausedSoloIssue();
+    writeFileSync(paths[file], '{"type":"response-accepted","details":{"choice":"secret-vote","x":!}}\n',
+      { flag: file === "journal" ? "a" : "w" });
+    for (const flag of ["--issue", "--issues"]) {
+      const output: string[] = [];
+      const capture = (message: string) => output.push(message);
+      const code = await runCli(["analytics", flag, "1", "--coord-runtime", fixture.runtime],
+        { io: { stdout: capture, stderr: capture } });
+      expect(code).toBe(flag === "--issue" ? 2 : 0);
+      expect(output.join("")).toContain(flag === "--issue" ? "Cannot read analytics for issue 1." : "excluded (unreadable)");
+      expect(output.join("")).not.toMatch(/secret-vote|choice|SyntaxError/);
+    }
+  });
+
+  it("keeps workspace and path safety guidance for single-run analytics", async () => {
+    const { fixture: { root, runtime }, paths } = await pausedSoloIssue();
+    const output: string[] = [];
+    const capture = (message: string) => output.push(message);
+    const io = { cwd: root, stdout: capture, stderr: capture };
+    expect(await runCli(["analytics", "--issue", "1", "--product", root], { io })).toBe(2);
+    expect(output.join("")).toContain("run from an onboarded repository or pass --product");
+    output.length = 0;
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), completesRoot: join(runtime, "secret-vote") }));
+    expect(await runCli(["analytics", "--issue", "1", "--coord-runtime", runtime], { io })).toBe(2);
+    expect(output.join("")).toContain("overlaps the coordinator runtime");
+    expect(output.join("")).not.toContain("secret-vote");
+  });
+
   it("reports completed format-2 analytics read-only while run remains fail-closed", async () => {
     const fixture = setup();
     expect(
@@ -1558,7 +1724,7 @@ describe("CLI", () => {
     );
     writeFileSync(
       paths.cursors,
-      `${JSON.stringify({ ...JSON.parse(readFileSync(paths.cursors, "utf8")), formatVersion: 2, completed: true }, null, 2)}\n`
+      `${JSON.stringify({ ...JSON.parse(readFileSync(paths.cursors, "utf8")), formatVersion: 2, completed: true, abandoned: null }, null, 2)}\n`
     );
     copyFileSync(
       join(process.cwd(), "test", "support", "fixtures", "analytics-journal-format2.jsonl"),
@@ -2880,6 +3046,19 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     ).toBe(0);
     expect(output.join("")).toContain("Issue 89 analytics");
     expect(output.join("")).toContain("Token count");
+    const io = { stdout: (message: string) => output.push(message), stderr: (message: string) => output.push(message) };
+    const summary = ["analytics", "--issues", "89,90", "--product", product.productRoot];
+    expect(await runCli(summary, { io })).toBe(0);
+    expect(output.join("")).toContain("Issue 90 excluded (missing)");
+    expect(await runCli(["analytics", "--issue", "90", "--product", product.productRoot], { io })).toBe(2);
+    expect(output.join("")).toContain("No runtime state exists for issue 90 and this repository. Run coord 90.");
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), configPath: "/different/config.json" }));
+    expect(await runCli(summary, { io })).toBe(2);
+    expect(output.join("")).toContain("belongs to a different workspace");
+    output.length = 0;
+    writeFileSync(paths.start, '{"choice":"secret-vote","x":!}');
+    expect(await runCli(["analytics", "--issue", "89", "--product", product.productRoot], { io })).toBe(2);
+    expect(output.join("")).toBe("coord: Cannot read analytics for issue 89.\n");
   });
 
   it("returns doctor's class-specific exit code", async () => {
