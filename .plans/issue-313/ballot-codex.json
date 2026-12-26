@@ -3,15 +3,10 @@
   "agent": "codex",
   "artifact": "plan-ballot",
   "choice": "codex",
-  "inputSetHash": "9edf8912e25fde9f28c10be7bbd114ab0ec0c79a1c134437ff1498c84970251b",
+  "inputSetHash": "eb7a4def12f22df853737265ac0a622058d4bfa5e0abf105784c38a9c18003ba",
   "issue": 313,
   "issueSessionId": "issue-313:fcd7080380ea070a89f844027c6661165beef351",
   "plans": [
-    {
-      "agent": "antigravity",
-      "commitSha": "e2cf239e6fab02a93145c03d2429e6339921fda2",
-      "path": ".plans/issue-313/plan.md"
-    },
     {
       "agent": "claude",
       "commitSha": "712f75dc1f07db6e849b4cb544ee042d582642cc",
@@ -37,11 +32,6 @@
   ],
   "responseSha256": "71e5ab0eb5e8af22f315bfdfd40c1ab5f64fb7c6178dc5690bc1be3630131774",
   "reviews": [
-    {
-      "agent": "antigravity",
-      "commitSha": "5637647ddb00e890a523febf8cc11bfb691698e5",
-      "path": ".plans/issue-313/review.md"
-    },
     {
       "agent": "claude",
       "commitSha": "2e634a82a45c4e7f9d2a70c683445eb322f31d3a",
