@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { uninstall } from "../src/install.js";
 import { readConfig } from "../src/state.js";
 import { git, repoRoot, tryGit } from "./support/workspaceFixture.js";
-import { product, installOnce, uninstallOnce } from "./support/installFixture.js";
+import { product, tempDirectory, trackedProduct, localProduct, installOnce, uninstallOnce } from "./support/installFixture.js";
 
 describe("completion mailbox wiring", () => {
   /**
@@ -15,7 +15,7 @@ describe("completion mailbox wiring", () => {
    * last. The clone key is how both writers reach the same mailbox.
    */
   it("records the mailbox root in the clone and grants only the current drop", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const result = installOnce(fixture, { agents: ["claude", "codex"] });
     const config = JSON.parse(readFileSync(result.configPath, "utf8")) as {
       completesRoot?: string;
@@ -64,7 +64,7 @@ describe("completion mailbox wiring", () => {
    * splits into two arguments — all of which reach the vendor, not the file.
    */
   it("passes each harness exactly its own current drop, and nothing in manual mode", () => {
-    const fixture = product("plain");
+    const fixture = trackedProduct("plain");
     // A space in the path: the grant has to survive as one argument.
     const completesRoot = join(fixture.workspaceRoot, "completion mailbox");
     const agents = ["claude", "codex", "antigravity"] as const;
@@ -141,7 +141,7 @@ describe("completion mailbox wiring", () => {
   });
 
   it("starts Grok only with the prepared profile, passing no added directories and no approval mode", () => {
-    const fixture = product("plain");
+    const fixture = trackedProduct("plain");
     const home = join(fixture.workspaceRoot, "home");
     const clone = installOnce(fixture, { agents: ["grok"], home }).clones[0] as string;
     const bin = join(fixture.workspaceRoot, "stub bin"), capture = join(fixture.workspaceRoot, "grok.args");
@@ -242,7 +242,7 @@ esac
    * the mailbox existed.
    */
   it("withdraws the peer-clone trust and non-workspace access an older Antigravity install kept", () => {
-    const fixture = product();
+    const fixture = tempDirectory();
     const script = readFileSync(join(repoRoot, "scripts", "setup_antigravity.sh"), "utf8");
     const program = /^node - "\$SETTINGS_FILE" "\$CLONE_DIR" <<'EOF'\n([\s\S]*?)\nEOF$/m.exec(script)?.[1];
     expect(program).toBeDefined();
@@ -289,8 +289,8 @@ esac
   });
 
   it("refuses a second workspace that would share one mailbox", () => {
-    const first = product();
-    const second = product();
+    const first = trackedProduct();
+    const second = localProduct();
     const shared = join(first.workspaceRoot, "shared-mailbox");
     installOnce(first, { completesRoot: shared });
     // Same receipts directory for a different workspace: issue-42/claude/complete
@@ -299,7 +299,7 @@ esac
   });
 
   it("uninstall clears the mailbox key so a stale grant cannot survive", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     const installed = installOnce(fixture, { agents: ["claude"] });
     uninstallOnce(fixture);
     expect(tryGit(installed.clones[0] as string, "config", "--local", "--get", "coord.completesRoot").exitCode).not.toBe(

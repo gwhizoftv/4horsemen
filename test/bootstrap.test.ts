@@ -34,7 +34,7 @@ type BootstrapFixture = {
   env: NodeJS.ProcessEnv;
 };
 
-const fixture = (): BootstrapFixture => {
+const toolFixture = (): BootstrapFixture => {
   const root = mkdtempSync(join(tmpdir(), "coord-bootstrap-"));
   roots.push(root);
   const source = join(root, "source");
@@ -42,7 +42,6 @@ const fixture = (): BootstrapFixture => {
   const home = join(root, "home");
   const fakeBin = join(root, "bin");
   const pnpmLog = join(root, "pnpm.log");
-  mkdirSync(source);
   mkdirSync(home);
   mkdirSync(fakeBin);
   mkdirSync(join(home, "bin"));
@@ -56,22 +55,6 @@ const fixture = (): BootstrapFixture => {
   for (const name of ["git", "dirname", "readlink", "grep"]) symlinkSync(`/usr/bin/${name}`, join(fakeBin, name));
   for (const name of ["sh", "bash", "cat", "ln", "mkdir"]) symlinkSync(`/bin/${name}`, join(fakeBin, name));
   for (const name of ["tmux", "gh"]) writeFileSync(join(fakeBin, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  execFileSync("git", ["init", "-q", "--bare", origin]);
-  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: source });
-  git(source, "config", "user.name", "Bootstrap fixture");
-  git(source, "config", "user.email", "fixture@example.com");
-  writeFileSync(join(source, "package.json"), "{\"name\":\"bootstrap-fixture\"}\n");
-  writeFileSync(join(source, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
-  writeFileSync(join(source, ".gitignore"), "dist/\n");
-  writeFileSync(join(source, "coord"), "#!/bin/sh\nexit 0\n");
-  chmodSync(join(source, "coord"), 0o755);
-  mkdirSync(join(source, "scripts/lib"), { recursive: true });
-  writeFileSync(join(source, "scripts/lib/node-runtime.sh"), readFileSync(join(repoRoot, "scripts/lib/node-runtime.sh")), { mode: 0o755 });
-  git(source, "add", ".gitignore", "package.json", "pnpm-lock.yaml", "coord", "scripts/lib/node-runtime.sh");
-  git(source, "commit", "-qm", "initial");
-  git(source, "remote", "add", "origin", origin);
-  git(source, "push", "-q", "-u", "origin", "main");
-
   writeFileSync(join(fakeBin, "node"), "#!/bin/sh\necho v26.0.0\n");
   chmodSync(join(fakeBin, "node"), 0o755);
   writeFileSync(
@@ -100,6 +83,28 @@ const fixture = (): BootstrapFixture => {
       BOOTSTRAP_PNPM_LOG: pnpmLog
     }
   };
+};
+
+const fixture = (): BootstrapFixture => {
+  const input = toolFixture();
+  const { source, origin } = input;
+  mkdirSync(source);
+  execFileSync("git", ["init", "-q", "--bare", origin]);
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: source });
+  git(source, "config", "user.name", "Bootstrap fixture");
+  git(source, "config", "user.email", "fixture@example.com");
+  writeFileSync(join(source, "package.json"), "{\"name\":\"bootstrap-fixture\"}\n");
+  writeFileSync(join(source, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  writeFileSync(join(source, ".gitignore"), "dist/\n");
+  writeFileSync(join(source, "coord"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(source, "coord"), 0o755);
+  mkdirSync(join(source, "scripts/lib"), { recursive: true });
+  writeFileSync(join(source, "scripts/lib/node-runtime.sh"), readFileSync(join(repoRoot, "scripts/lib/node-runtime.sh")), { mode: 0o755 });
+  git(source, "add", ".gitignore", "package.json", "pnpm-lock.yaml", "coord", "scripts/lib/node-runtime.sh");
+  git(source, "commit", "-qm", "initial");
+  git(source, "remote", "add", "origin", origin);
+  git(source, "push", "-q", "-u", "origin", "main");
+  return input;
 };
 
 const bootstrap = (input: BootstrapFixture, args: readonly string[], env: NodeJS.ProcessEnv = input.env) =>
@@ -140,7 +145,7 @@ describe("coord bootstrap", () => {
   });
 
   it.each(["declined", "no terminal", "no brew"])("stops before cloning without a required tool (%s)", (reason) => {
-    const input = fixture();
+    const input = toolFixture();
     const tool = reason === "no brew" ? "bash" : "pnpm";
     unlinkSync(join(input.fakeBin, tool));
     if (reason !== "no brew") fakeBrew(input, "exit 42", "n");
@@ -155,7 +160,7 @@ describe("coord bootstrap", () => {
   });
 
   it.each([0, 2])("stops if tmux remains missing after an approved install (brew exit %i)", (code) => {
-    const input = fixture();
+    const input = toolFixture();
     unlinkSync(join(input.fakeBin, "tmux"));
     fakeBrew(input, `exit ${code}`);
     const root = join(input.root, "install");

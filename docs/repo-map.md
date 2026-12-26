@@ -83,7 +83,11 @@ fails after the push rather than rerunning the bump job.
 against this repository's own `package.json`, never writing either back.
 
 Tests live in `test/`, one file per module, with shared fixtures under
-`test/support/`.
+`test/support/`. Use `makeTempDirectory` for filesystem-only tests and
+`makeGitRepo` for a local worktree. Use `makeLocalProduct` for a committed
+product and `seedTrackingRef` when an install only needs the remembered shared
+tip. Use `makeProduct` for a reachable bare origin. The
+[fixture audit](issue-313-fixture-audit.md) records the case-by-case decisions.
 
 ## Start here for a change of kind X
 

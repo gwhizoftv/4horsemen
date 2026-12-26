@@ -33,12 +33,12 @@ import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
 import { effectOptions, writeAgentLauncher, writeGitWrapper } from "../src/setupWorkspace.js";
 import { ingestContainmentProbe } from "../src/shellGuard.js";
 import { renderGitHubIssueSnapshot } from "../src/githubIssue.js";
-import { ensureBuilt, git as fixtureGit, makeProduct, repoRoot, writeDeclaration, type ProductFixture } from "./support/workspaceFixture.js";
+import { ensureBuilt, git as fixtureGit, makeProduct, makeLocalProduct, seedTrackingRef, repoRoot, writeDeclaration, type LocalProduct } from "./support/workspaceFixture.js";
 import { createHash } from "node:crypto";
 import type { AcceptedResponse, BallotBatch } from "../src/state.js";
 
 const roots: string[] = [];
-const productFixtures: ProductFixture[] = [];
+const productFixtures: LocalProduct[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   for (const fixture of productFixtures.splice(0)) fixture.cleanup();
@@ -351,8 +351,10 @@ describe("fresh-start agent maintenance", () => {
     "stale launcher", "found as agent", "current"])("checks the Grok host on fresh start (%s)", async (scenario) => {
     const f = setup(), paths = issueRuntimePaths(f.runtime, 1);
     const clone = join(f.root, "clone-cursor"), bin = join(f.root, "vendor bin"), log = join(bin, "log");
-    fixtureGit(clone, "init", "-q", "-b", "issue-1/cursor");
-    fixtureGit(clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "--allow-empty", "-m", "base");
+    if (scenario === "current" || scenario === "found as agent" || scenario === "stale launcher") {
+      fixtureGit(clone, "init", "-q", "-b", "issue-1/cursor");
+      fixtureGit(clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "--allow-empty", "-m", "base");
+    }
     mkdirSync(bin);
     symlinkSync(process.execPath, join(bin, "node"));
     const version = { "Cursor CLI": "2026.12.10-bbb5732", "Grok 1.x": "grok 1.0.4 [unified]", "Grok 3.x": "grok 3.0.0 [unified]",
@@ -2730,11 +2732,8 @@ describe("CLI — install, doctor, and the hook bridge", () => {
 
   const installedWorkspace = () => {
     ensureBuilt();
-    const product = makeProduct();
+    const product = seedTrackingRef(makeLocalProduct(), "https://github.com/example/myserver.git");
     productFixtures.push(product);
-    execFileSync("git", ["remote", "set-url", "origin", "https://github.com/example/myserver.git"], {
-      cwd: product.productRoot
-    });
     const declarePath = writeDeclaration(product.workspaceRoot, {
       checks: [{ name: "test", argv: ["true"] }],
       verify: { precommit: [{ name: "ok", argv: ["true"] }], prepush: [] },
@@ -2743,7 +2742,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     return { product, declarePath };
   };
 
-  const installArgs = (product: ProductFixture, declarePath: string): string[] => [
+  const installArgs = (product: LocalProduct, declarePath: string): string[] => [
     "install",
     "--product",
     product.productRoot,
@@ -3133,7 +3132,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
 });
 
 it("activates adopted commands from code evidence, not an old manifest's pathname", () => {
-  const fixture = makeProduct("plain"); productFixtures.push(fixture);
+  const fixture = makeLocalProduct("plain"); productFixtures.push(fixture);
   const root = fixture.productRoot;
   writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: {} }));
   fixtureGit(root, "add", "."); fixtureGit(root, "commit", "-qm", "manifest before tests");
