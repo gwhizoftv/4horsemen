@@ -1,0 +1,38 @@
+{
+  "actionId": "1508c958-c7d6-4528-8ed3-768e603c9345",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "eac339d5efc26a45179e3d024d6576177a7a99a0",
+      "path": ".signals/issue-317/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "da129a28b86e8556fd055a31c560f398e6558899",
+      "path": ".signals/issue-317/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "348be226aa775a06791b3e4475cffe686a010d6d",
+      "path": ".signals/issue-317/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "4019d999b346c883adef42e4657a7910191dd8f7ac3315c21f3d7aca1689b9e5",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "codex has my highest complete score (82.5; claude 76.25, grok 26.25). In the shared browser script it kept typing in order and recovered from a window switch, reload, closed page, stalled tmux and killed daemon, and its 653 focused tests passed. It reuses the existing link checks in 749 new source lines, against 1,339 in mine. Its known defects are bounded: the first three required changes worked in a scratch copy; the other four are untried. My version selects text on macOS but has its own input and status defects and unrequested features. grok has a critical failure: typing or a reload can end its daemon and disconnect every agent. Correction to my comparison: coord also reads quota once per bound agent, not only after a hold; the quota change states this. That change departs from the plan's literal wording, so reviewers should confirm it. No version was run on Linux, with live permission prompts or with real notifications.",
+  "requiredChanges": [
+    "templates/xterm/client.js:136: set `macOptionClickForcesSelection: true` and `altClickMovesCursor: false` on the Terminal. tmux mouse mode is on, so on macOS no drag can select text and Copy selection stays disabled. The second option stops a missed Option-click from sending cursor keys to the agent. Name the modifier in docs/coord-driver.md (Option on macOS, Shift on Linux), and assert both options in the existing page test. In a scratch copy, Option-drag then selected and copied text and sent the agent nothing.",
+    "templates/xterm/client.css:24: move the panel padding from `article` to `.xterm`, which FitAddon subtracts, and set `overflow:hidden` on `article`. Today the last row ends up to 9 px below the window, and a hidden tab with a larger font makes the page scroll. In a scratch copy no row was cut off and the page did not scroll at four window sizes from 1100x620 to 1920x1000.",
+    "src/tmux.ts:541: accept a leading `■` before usage-limit text in `ownerPaneFacts`. Codex CLI uses that mark for its notices, and \"■ You've hit your usage limit.\" is not recognized today. Add that line to the existing classifier cases, and keep \"■ Conversation interrupted\" from matching.",
+    "src/ownerAttention.ts:57: do not treat a quota read that was never due as missing evidence. coord checks a binding once per agent and otherwise reads only after a hold, and each new assignment resets the record to `starts: 0`. With the existing quota fixture, a healthy bound Codex seat showed `working` after its first read, then `unknown` for the record a later assignment starts with, and stayed there. Keep `unknown` when the resource record is absent, or a read is due, in flight, failed or ended. Update the bound case in test/ownerAttention.test.ts, and cover both a healthy bound agent showing `working` and a failed read showing `unknown`.",
+    "src/xtermDaemon.ts:225: when an agent leaves the active roster, keep the page and the remaining agents' terminals working, and close and mark only the dropped agent's tab. Today the whole page is revoked and its reconnect is refused while the other agent is still active, which I reproduced with a two-agent issue. Never let a dropped agent's tab accept input. Add a test that drops one of two agents and still types into the other.",
+    "templates/xterm/client.js: when coord closes or revokes a page, say so and name the command that opens a new one. Today it shows \"reconnecting\" and \"0 need attention\" and retries forever after detach or completion. Use a distinct WebSocket close code so that an ordinary dropped connection still reconnects.",
+    "test/xtermDaemon.test.ts: extend the page test so that closing a terminal socket must open a new one for the same agent. Both new suites still pass with the retry at templates/xterm/client.js:176 removed."
+  ],
+  "responseSha256": "19ee13ceef9f9b7c867385700d9a0ebe50bf0772df1ebc307702c702e076ee41"
+}

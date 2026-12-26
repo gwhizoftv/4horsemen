@@ -1,0 +1,35 @@
+{
+  "actionId": "de64f207-e443-4ff2-9b79-db0f3b4d93f2",
+  "agent": "grok",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "eac339d5efc26a45179e3d024d6576177a7a99a0",
+      "path": ".signals/issue-317/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "da129a28b86e8556fd055a31c560f398e6558899",
+      "path": ".signals/issue-317/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "348be226aa775a06791b3e4475cffe686a010d6d",
+      "path": ".signals/issue-317/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "4019d999b346c883adef42e4657a7910191dd8f7ac3315c21f3d7aca1689b9e5",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "I choose Codex pin da129a28b86e8556fd055a31c560f398e6558899 even though my published comparison scored Claude higher at 93.75 versus Codex 92.5, because scores do not elect a winner and the selected plan requires confirming the original agent pane before fresh input. Claude src/xtermDaemon.ts:239-243 matches TTY, session ID and window ID only, while Codex src/tmux.ts:1040-1047 also checks the registered pane ID and fails closed on Pane replaced, which is the input-routing rule in issue 317. Grok is not the choice because its daemon omits start identity, frozen fonts, TTY and sole-occupant recovery, and live quota or hold sampling. I could not rerun a join-pane repro here because tmux fork is not permitted, so that remaining uncertainty is why pane confirmation in the bound Codex code decides the vote. Codex still needs the listed doctor, macOS copy, poll-revoke and Muse-menu repairs before it is ready.",
+  "requiredChanges": [
+    "In src/cli.ts, keep coord doctor --owner-ui xterm as a pre-install host check only when no workspace is located; an installed workspace must still run the full doctor report, preserve existing findings and exit behavior, and include the xterm check.",
+    "In templates/xterm/client.js, enable macOS browser selection while tmux mouse mode is on, including macOptionClickForcesSelection, so Copy selection can copy a drag from the terminal.",
+    "In src/xtermDaemon.ts, do not revoke a live page solely because one primary identity read failed during polling; gate input while identity is uncertain and recover only after the original server is confirmed.",
+    "In src/tmux.ts ownerPaneFacts, recognize Muse approval menus such as \"Would you like to continue?\" with Allow once and Deny, matching the selected plan's Muse choice coverage."
+  ],
+  "responseSha256": "a64efae185744ba68f103b63c54bd1dde6ae5b23e14b9bc58b3ba2d99abdde7b"
+}

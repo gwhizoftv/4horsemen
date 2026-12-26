@@ -1,0 +1,37 @@
+{
+  "actionId": "4f52b2fe-5c5e-4b98-8945-acb996835340",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "eac339d5efc26a45179e3d024d6576177a7a99a0",
+      "path": ".signals/issue-317/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "da129a28b86e8556fd055a31c560f398e6558899",
+      "path": ".signals/issue-317/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "348be226aa775a06791b3e4475cffe686a010d6d",
+      "path": ".signals/issue-317/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "4019d999b346c883adef42e4657a7910191dd8f7ac3315c21f3d7aca1689b9e5",
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "protocolVersion": 2,
+  "rationale": "Codex has my highest complete score and was the only pin to discard the marker when an agent's active pane changed inside an unchanged tmux window. Grok and Claude both wrote it into the other agent's pane despite unchanged client and window identities, a critical failure of input isolation. Codex also distinguished absent bound quota evidence from unbound work. Its lost second permission alert and permanent revocation on a transient read need repair. No coordinator suite results or live desktop sessions were available to establish broader platform behavior, so I relied on the isolated tmux and WebSocket reproductions and the shared projection fixtures.",
+  "requiredChanges": [
+    "src/xtermDaemon.ts:218–249 must distinguish a temporarily unreadable primary or issue snapshot from a confirmed change of server, session, start or roster. Gate input, discard queued bytes, show uncertainty and retry verification on the existing page. Resume only after proving the same primary, pane and owned client. Keep definitive revocation for detach and stale generations. In test/xtermDaemon.test.ts inject one failed identity read, verify no input during uncertainty and prove recovery on the same page without restarting agents. Also cover genuine replacement.",
+    "templates/xterm/client.js:89 and src/ownerAttention.ts:54 must track whether each individual block was observed to clear. A live manual prompt without the previous menu may still be unknown overall. Permit a fresh notification for the next permission request even if another reason persists. Preserve deduplication through failed samples, disconnect and reload. Exercise two different menu commands separated by a confirmed clear prompt and require two alerts, versus one across an unreadable sample.",
+    "src/tmux.ts:535 must recognize the live Muse 'Would you like to continue?' question with active '> 1. Allow once' and '2. Deny' controls. Add distinct vendor fixtures in test/ownerAttention.test.ts for Muse, Grok, Claude and Codex, including quoted or historical negative cases. Preserve composer and nudge behavior.",
+    "test/xtermDaemon.test.ts:68 must preserve granted Notification permission across simulated reload. Assert that alerts remain enabled, an unresolved episode is silent after reload and a new episode alerts on that reloaded page.",
+    "src/xtermDaemon.ts:123 and 223–225 should avoid repeatedly parsing the full issue state synchronously on every nested check during one input or resize operation. Keep per-view ordering and immediate revocation checks. Revalidate issue identity at the point of use and discard input if authority changed while awaiting tmux. Cover a roster change during an outstanding verification.",
+    "Retain the server, session, pane, client PID and TTY checks at src/tmux.ts:1040–1048. Extend the private-server regression at test/xtermDaemon.test.ts:209 with a same-window join of the other agent's pane. Confirm that a marker submitted while the wrong pane is active reaches neither pane and is never replayed after recovery."
+  ],
+  "responseSha256": "76cd629adc69bfe14565d8dcecf8731c02db0a893fe65766dd2b89fd84539a7b"
+}
