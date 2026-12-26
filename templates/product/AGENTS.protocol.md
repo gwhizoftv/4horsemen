@@ -190,6 +190,10 @@ avoid unrelated cleanup and speculative flexibility. Add the fewest focused
 tests needed, prefer extending an existing test file, and still run every
 required check.
 
+Use the least expensive test fixture that exercises the behavior under
+test. Create real Git repositories, remotes and agent clones only when
+the behavior being tested depends on them. Preserve realistic integration coverage.
+
 ## Necessary files missing from the approved plan
 
 During implementation or revision, do not quietly expand the file map or

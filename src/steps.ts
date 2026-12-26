@@ -57,7 +57,10 @@ export const BUILD_DISCIPLINE_NOTE =
   "\n\nKeep the work within the issue and make the smallest change that fully solves it. " +
   "Inspect and reuse existing functions, types, helpers, tests, and fixtures before creating new ones. " +
   "Justify every new file, abstraction, and dependency; avoid unrelated cleanup and speculative flexibility. " +
-  "Add the fewest focused tests needed, prefer extending an existing test file, and still run every required check.\n\n" + PRESERVATION_NOTE;
+  "Add the fewest focused tests needed, prefer extending an existing test file, and still run every required check. " +
+  "Use the least expensive test fixture that exercises the behavior under test. " +
+  "Create real Git repositories, remotes and agent clones only when the behavior being tested depends on them. " +
+  "Preserve realistic integration coverage.\n\n" + PRESERVATION_NOTE;
 
 export type StepDefinition = {
   id: WorkflowStepId;

@@ -25,6 +25,10 @@ must not fabricate `.plans/`, `.signals/`, `.code-reviews/`, `action.md`, or
 `complete`. Identity, commit-prefix, verification, hook, no-main, no-peer,
 no-force, and skip-worktree rules apply in both modes.
 
+Use the least expensive test fixture that exercises the behavior under
+test. Create real Git repositories, remotes and agent clones only when
+the behavior being tested depends on them. Preserve realistic integration coverage.
+
 ## Plans and reviews
 
 This file is the automated-action protocol. Follow it when the coordinator has

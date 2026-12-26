@@ -239,7 +239,20 @@ describe("agent-facing language", () => {
       expect(rendered.get(step), step).toContain(PRESERVATION_NOTE);
       expect(rendered.get(step)?.match(/Preserve existing working mechanisms/g), step).toHaveLength(1);
     }
-    expect(renderAgentsProtocolBlock(repoRoot)).toContain(PRESERVATION_NOTE);
+    const protocol = renderAgentsProtocolBlock(repoRoot);
+    expect(protocol).toContain(PRESERVATION_NOTE);
+
+    const guidance = "Use the least expensive test fixture that exercises the behavior under test. " +
+      "Create real Git repositories, remotes and agent clones only when the behavior being tested depends on them. " +
+      "Preserve realistic integration coverage.";
+    const occurrences = (text: string) => text.replace(/\s+/g, " ").split(guidance).length - 1;
+    const workingFile = readFileSync(join(repoRoot, "AGENTS.md"), "utf8");
+    const ownerGuidance = removeManagedBlock(workingFile, "AGENTS.md", AGENTS_PROTOCOL_MARKERS).content;
+    expect(occurrences(ownerGuidance), "AGENTS.md").toBe(1);
+    expect(occurrences(protocol), "agent protocol").toBe(1);
+    for (const step of ["R2.plan", "R3.plan-revise", "R4.implement", "R6.revise"] as const) {
+      expect(occurrences(rendered.get(step) ?? ""), step).toBe(1);
+    }
   });
 
   it("keeps internal vocabulary out of every generated action type", () => {

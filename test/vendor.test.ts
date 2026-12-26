@@ -1,19 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { install } from "../src/install.js";
-import {
-  declaredChecks,
-  ensureBuilt,
-  git,
-  makeProduct,
-  passingVerify,
-  repoRoot,
-  silence,
-  tryGit,
-  writeDeclaration,
-  type ProductFixture
-} from "./support/workspaceFixture.js";
+import { describe, expect, it } from "vitest";
+import { installOnce, product, trackedProduct } from "./support/installFixture.js";
+import { git, tryGit, type LocalProduct } from "./support/workspaceFixture.js";
 
 /**
  * `--write-product --vendor` is the one path that puts coordination's hook
@@ -21,33 +10,8 @@ import {
  * the two-mode rule. These tests exist to keep it from doing so.
  */
 
-const fixtures: ProductFixture[] = [];
-afterEach(() => {
-  for (const fixture of fixtures.splice(0)) fixture.cleanup();
-});
-
-const product = (): ProductFixture => {
-  ensureBuilt();
-  const fixture = makeProduct();
-  fixtures.push(fixture);
-  return fixture;
-};
-
-const vendorInstall = (fixture: ProductFixture): ReturnType<typeof install> =>
-  install({
-    home: null,
-    installRoot: repoRoot,
-    productRoot: fixture.productRoot,
-    coordRoot: fixture.coordRoot,
-    agents: ["claude"],
-    profile: "solo",
-    declarePath: writeDeclaration(fixture.workspaceRoot, { checks: declaredChecks, verify: passingVerify }),
-    writeProduct: true,
-    vendor: true,
-    bootstrap: false,
-    dryRun: false,
-    log: silence().log
-  });
+const vendorInstall = (fixture: LocalProduct) =>
+  installOnce(fixture, { home: null, writeProduct: true, vendor: true });
 
 describe("opt-in vendoring into the product tree", () => {
   it("leaves a human clone able to commit even with the committed hooks switched on", () => {
@@ -78,7 +42,7 @@ describe("opt-in vendoring into the product tree", () => {
   });
 
   it("refuses to replace a hook the product already tracks", () => {
-    const fixture = product();
+    const fixture = trackedProduct();
     mkdirSync(join(fixture.productRoot, "githooks"), { recursive: true });
     writeFileSync(join(fixture.productRoot, "githooks", "pre-commit"), "#!/bin/sh\n# the product's own\n");
     git(fixture.productRoot, "add", "-A");

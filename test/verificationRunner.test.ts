@@ -20,7 +20,7 @@ import { runVerification, type RunVerificationInput } from "../src/verificationR
 import { runArgv } from "../src/runLoop.js";
 import { verificationEnvironment } from "../src/verificationEnvironment.js";
 import { HookPolicyError, runVerifyPhase, unresolvableCommands } from "../src/hookPolicy.js";
-import { git } from "./support/workspaceFixture.js";
+import { git, makeTempDirectory } from "./support/workspaceFixture.js";
 import { sha256 } from "../src/hash.js";
 
 const roots: string[] = [];
@@ -205,7 +205,10 @@ describe("dependency identity", () => {
 
 describe("verification runner", () => {
   it("resolves installed partial Node pins and reports an unavailable pin to doctor and hooks", () => {
-    const { root, seed } = setup();
+    const { workspaceRoot: root } = makeTempDirectory("coord-node-pin-");
+    roots.push(root);
+    const seed = join(root, "seed");
+    mkdirSync(seed);
     const pin = join(seed, ".nvmrc");
     const nvm = join(root, "nvm");
     const pathBin = join(root, "bin");

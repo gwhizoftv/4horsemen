@@ -10,20 +10,23 @@ import {
   declaredChecks,
   ensureBuilt,
   git,
-  makeProduct,
+  makeLocalProduct,
+  makeTempDirectory,
+  seedTrackingRef,
+  type TempDirectory,
   passingVerify,
   repoRoot,
   silence,
   writeDeclaration,
-  type ProductFixture
+  type LocalProduct
 } from "./support/workspaceFixture.js";
 
-const fixtures: ProductFixture[] = [];
+const fixtures: TempDirectory[] = [];
 afterEach(() => {
   for (const fixture of fixtures.splice(0)) fixture.cleanup();
 });
 
-type Installed = { fixture: ProductFixture; clone: string; configPath: string };
+type Installed = { fixture: LocalProduct; clone: string; configPath: string };
 
 const installed = (
   declaration: Record<string, unknown> = { checks: declaredChecks, verify: passingVerify },
@@ -31,9 +34,8 @@ const installed = (
   agents: readonly string[] = ["claude"]
 ): Installed => {
   ensureBuilt();
-  const fixture = makeProduct(kind);
+  const fixture = seedTrackingRef(makeLocalProduct(kind), "https://github.com/example/myserver.git");
   fixtures.push(fixture);
-  git(fixture.productRoot, "remote", "set-url", "origin", "https://github.com/example/myserver.git");
   const result = install({
     home: null,
     installRoot: repoRoot,
@@ -51,7 +53,7 @@ const installed = (
   return { fixture, clone: result.clones[0] as string, configPath: result.configPath };
 };
 
-const report = (fixture: ProductFixture) => doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home: null });
+const report = (fixture: LocalProduct) => doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home: null });
 
 const editConfig = (configPath: string, mutate: (config: Record<string, unknown>) => void): void => {
   const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
@@ -72,7 +74,7 @@ describe("coord doctor", () => {
     expect(existsSync(join(dirname(configPath), "owner-ui"))).toBe(false);
   });
   it("repairs a private copy without chmod of a hard-linked store entry", () => {
-    const fixture = makeProduct("plain");
+    const fixture = makeTempDirectory();
     fixtures.push(fixture);
     const root = fixture.workspaceRoot;
     writeFileSync(join(root, "package.json"), '{"version":"1.1.0"}');
@@ -165,6 +167,8 @@ describe("coord doctor", () => {
   });
   it("reports nothing on a healthy install", () => {
     const { fixture } = installed();
+    const trackingTip = git(fixture.productRoot, "rev-parse", "refs/remotes/origin/main");
+    expect(trackingTip).toBe(git(fixture.productRoot, "rev-parse", "HEAD"));
     const result = report(fixture);
     expect(result.findings).toEqual([]);
     expect(result.exitCode).toBe(0);
@@ -255,7 +259,7 @@ describe("coord doctor", () => {
     // A genuine vendor install: the copies exist, so what makes them stale is
     // the recorded source commit, not their absence.
     ensureBuilt();
-    const fixture = makeProduct();
+    const fixture = seedTrackingRef(makeLocalProduct());
     fixtures.push(fixture);
     install({
       home: null,
@@ -346,9 +350,10 @@ describe("coord doctor — broken clones and configs", () => {
   });
 
   it("classifies a config coord start could not read", () => {
-    const { fixture, configPath } = installed();
-    writeFileSync(configPath, "{ not json");
-    const result = report(fixture);
+    const root = makeTempDirectory();
+    fixtures.push(root);
+    writeFileSync(join(root.workspaceRoot, "config.json"), "{ not json");
+    const result = doctor({ coordRoot: root.workspaceRoot, project: "myserver", home: null });
     expect(result.exitCode).toBe(DOCTOR_CODES.startCompatibility);
     expect(result.findings[0]?.class).toBe("startCompatibility");
   });
