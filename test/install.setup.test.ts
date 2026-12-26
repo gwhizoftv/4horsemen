@@ -225,7 +225,7 @@ describe("coord install — preflight before effects", () => {
     expect(() => installOnce(fixture, { agents: ["../../escaped"] })).toThrow(/not a valid agent id/);
     expect(() => installOnce(fixture, { agents: ["claude", "claude"] })).toThrow(/more than once/);
     expect(() => installOnce(fixture, { agents: ["nosuchagent"] })).toThrow(/No launch command/);
-    expect(readdirSync(fixture.workspaceRoot).sort()).toEqual(["d.json", "declare.json", "myserver", "myserver-origin.git"].filter((entry) => readdirSync(fixture.workspaceRoot).includes(entry)));
+    expect(readdirSync(fixture.workspaceRoot).sort()).toEqual(["declare.json", "myserver"]);
     expect(existsSync(join(fixture.workspaceRoot, "escaped"))).toBe(false);
     expect(existsSync(join(fixture.workspaceRoot, "myserver-claude"))).toBe(false);
   });

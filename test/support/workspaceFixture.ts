@@ -99,20 +99,26 @@ const buildOrCleanup = <T extends TempFixture>(fixture: T, build: () => void): T
  * because macOS aliases /var to /private/var and the code under test resolves it.
  */
 export const makeTempDirectory = (): TempFixture => {
-  const workspaceRoot = realpathSync(mkdtempSync(join(tmpdir(), "coord-temp-")));
-  return { workspaceRoot, cleanup: () => rmSync(workspaceRoot, { recursive: true, force: true }) };
+  const created = mkdtempSync(join(tmpdir(), "coord-temp-"));
+  const fixture = { workspaceRoot: created, cleanup: () => rmSync(created, { recursive: true, force: true }) };
+  return buildOrCleanup(fixture, () => { fixture.workspaceRoot = realpathSync(created); });
 };
 
 /** An initialized worktree on `main` with no commit and no origin. */
 export const makeGitRepo = (name = "myserver"): LocalProduct => {
   const workspaceRoot = mkdtempSync(join(tmpdir(), "coord-product-"));
-  const coordRoot = mkdtempSync(join(tmpdir(), "coord-runtime-"));
   const productRoot = join(workspaceRoot, name);
-  const cleanup = () => {
-    rmSync(workspaceRoot, { recursive: true, force: true });
-    rmSync(coordRoot, { recursive: true, force: true });
+  const fixture = {
+    workspaceRoot,
+    productRoot,
+    coordRoot: "",
+    cleanup: () => {
+      rmSync(workspaceRoot, { recursive: true, force: true });
+      if (fixture.coordRoot !== "") rmSync(fixture.coordRoot, { recursive: true, force: true });
+    }
   };
-  return buildOrCleanup({ workspaceRoot, productRoot, coordRoot, cleanup }, () => {
+  return buildOrCleanup(fixture, () => {
+    fixture.coordRoot = mkdtempSync(join(tmpdir(), "coord-runtime-"));
     mkdirSync(productRoot, { recursive: true });
     git(productRoot, "init", "-q", "--initial-branch=main");
     git(productRoot, "config", "user.name", "Fixture");

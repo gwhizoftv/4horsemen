@@ -249,7 +249,7 @@ describe("agent-facing language", () => {
       expect(occurrences(rendered.get(step)!), step).toBe(1);
     }
     expect(occurrences(renderAgentsProtocolBlock(repoRoot))).toBe(1);
-    // The working file, so the commit that introduces the rule can pass. An installed clone also carries the protocol block.
+    // The working file, so the commit that introduces the rule can pass. A managed copy of the protocol must not stand in for the owner's rule.
     const rootGuidance = readFileSync(join(repoRoot, "AGENTS.md"), "utf8");
     expect(occurrences(removeManagedBlock(rootGuidance, "AGENTS.md", AGENTS_PROTOCOL_MARKERS).content)).toBe(1);
   });

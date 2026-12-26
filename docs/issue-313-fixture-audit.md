@@ -13,9 +13,11 @@ All 58 test files ran, 1,477 test cases. 363 cases created a repository, and 187
 | --- | ---: | ---: | ---: |
 | Repositories (`git init`) | 397 | 363 | 34 |
 | Bare origins and mirrors (`git init --bare`) | 251 | 76 | 175 |
-| Clones | 259 | 244 | 15 |
-| Bare clones (`git clone --bare`) | 72 | 56 | 16 |
-| Linked worktrees | 82 | 82 | 0 |
+| Clones | 267 | 252 | 15 |
+| Bare clones (`git clone --bare`) | 73 | 57 | 16 |
+| Linked worktrees | 83 | 83 | 0 |
+
+Leaving out linked worktrees, that is 988 repositories before and 748 after, 240 fewer.
 
 Most of the waste was one helper. `makeProduct` always created a bare origin and
 pushed to it, but agent clones are made from the product itself whenever it has
@@ -43,9 +45,13 @@ counted twice.
 Every test ran with Git's Trace2 event output pointed at a directory of its own,
 set in a `beforeEach`. Each `init`, `clone` and `worktree add` was then counted
 from the recorded command lines, including those run by the installer, hooks,
-launchers and scripts. `PATH` was not changed. Commands a test runs with an
-environment that does not inherit from the test process are not visible; the
-`bootstrap` script is the known case, so its own clones are not in the table.
+launchers and scripts. `PATH` was not changed. Two files clear the Git
+environment, which hides commands from the trace: `bootstrap` runs its script in
+a fresh one, and `mirrorGit` in `wipeIssue` drops every `GIT_` variable. Both
+were traced again on the baseline with the trace variable passed through. That
+added 8 clones made by the bootstrap script, and the mirror clone and linked
+worktree in the last `wipeIssue` case. Those tests did not change fixture, so
+the same number is added to both sides.
 
 - Counts are per expanded case: each `it.each` row counts once, retries are excluded.
 - A linked worktree is not a new repository and has its own column.
@@ -87,7 +93,7 @@ Before → after. Files that create no repository are listed below the table.
 | `agentHookSync.test.ts` | 37 | 7 | 0 | 7 | 0 | 0 | 0 | 0 |
 | `agentLanguage.test.ts` | 16 | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | `ballotPublication.test.ts` | 10 | 1 | 0 | 1 | 0 | 0 | 2 | 1 |
-| `bootstrap.test.ts` | 14 | 14 | 5 | 14 → 9 | 14 → 9 | 1 | 0 | 0 |
+| `bootstrap.test.ts` | 14 | 14 | 5 | 14 → 9 | 14 → 9 | 9 | 0 | 0 |
 | `cli.test.ts` | 141 | 63 | 26 | 68 → 59 | 20 → 3 | 18 | 0 | 0 |
 | `doctor.test.ts` | 29 | 29 | 29 | 30 → 29 | 30 → 0 | 31 → 30 | 0 | 0 |
 | `finalization.test.ts` | 2 | 2 | 0 | 4 | 0 | 0 | 0 | 0 |
@@ -113,7 +119,7 @@ Before → after. Files that create no repository are listed below the table.
 | `vendor.test.ts` | 2 | 2 | 1 | 2 | 2 → 1 | 3 | 0 | 0 |
 | `verificationRunner.test.ts` | 14 | 13 | 1 | 13 → 12 | 0 | 0 | 13 → 12 | 21 |
 | `verify-config.test.ts` | 66 | 3 | 3 | 4 | 4 → 0 | 0 | 0 | 0 |
-| `wipeIssue.test.ts` | 8 | 8 | 0 | 8 | 0 | 10 | 9 | 0 |
+| `wipeIssue.test.ts` | 8 | 8 | 0 | 8 | 0 | 10 | 10 | 1 |
 | `workspace.test.ts` | 11 | 3 | 2 | 4 | 3 → 0 | 0 | 0 | 0 |
 
 No repository in these 26 files: `action.test.ts`, `agentLifecycle.test.ts`, `analytics.test.ts`, `ballotResponse.test.ts`, `codexQuota.test.ts`, `cursorHookUsage.test.ts`, `detachIssue.test.ts`, `evidence.test.ts`, `githubAuth.test.ts`, `githubIssue.test.ts`, `hash.test.ts`, `interactive.test.ts`, `issueReport.test.ts`, `machine.test.ts`, `orderScaffold.test.ts`, `paths.test.ts`, `protocol.test.ts`, `runLoop.decisions.test.ts`, `runLoop.delivery.test.ts`, `runLoop.workflow.test.ts`, `state.test.ts`, `tmux.test.ts`, `transcriptRead.test.ts`, `versionBump.test.ts`, `workflows.test.ts`, `wrapper.test.ts`.
@@ -154,8 +160,7 @@ reduced cases. The fixture levels are described in [the repo map](repo-map.md).
 | Test | Current fixture | Required fixture | Action |
 | --- | --- | --- | --- |
 | • stops before cloning without a required tool (declined)<br>• stops before cloning without a required tool (no terminal)<br>• stops before cloning without a required tool (no brew)<br>• stops if tmux remains missing after an approved install (brew exit 0)<br>• stops if tmux remains missing after an approved install (brew exit 2) | 1 repo, 1 bare origin | fake tools and home; it stops before cloning | Reduce → directory only |
-| • builds from a pipe when pnpm is accepted but the separate gh and tmux offer is declined<br>• offers Node for an old PATH runtime and resolves the new Node even later on PATH<br>• reports a checkout error without offering Node if the selector is missing<br>• reports a checkout error without offering Node if the selector is not executable<br>• stops before frozen install for the wrong effective pnpm major<br>• keeps selector diagnostics out of the Node path for overrides and nvm discovery<br>• honors --root over the environment, builds, owns its clone, and manages the PATH link<br>• fast-forwards a clean checkout and refuses a dirty one without moving HEAD | 1 repo, 1 bare origin | as is | Keep: the script clones, updates or inspects a real source |
-| • does not claim a pre-existing checkout and refuses foreign launchers | 1 repo, 1 bare origin, 1 clone | as is | Keep: the script clones, updates or inspects a real source |
+| • builds from a pipe when pnpm is accepted but the separate gh and tmux offer is declined<br>• offers Node for an old PATH runtime and resolves the new Node even later on PATH<br>• reports a checkout error without offering Node if the selector is missing<br>• reports a checkout error without offering Node if the selector is not executable<br>• stops before frozen install for the wrong effective pnpm major<br>• keeps selector diagnostics out of the Node path for overrides and nvm discovery<br>• honors --root over the environment, builds, owns its clone, and manages the PATH link<br>• fast-forwards a clean checkout and refuses a dirty one without moving HEAD<br>• does not claim a pre-existing checkout and refuses foreign launchers | 1 repo, 1 bare origin, 1 clone | as is | Keep: the script clones, updates or inspects a real source |
 
 ### cli.test.ts
 
@@ -383,7 +388,8 @@ reduced cases. The fixture levels are described in [the repo map](repo-map.md).
 | Test | Current fixture | Required fixture | Action |
 | --- | --- | --- | --- |
 | • deletes origin and local issue-N refs including tracking and -final, then wipe cannot resume | 1 repo, 2 clones, 2 bare clones | as is | Keep: deletes or protects real refs on the origin, clones and mirror |
-| • keeps the reserved coordinator-evidence branch unless --delete-evidence<br>• keeps origin when the product pushed commits the clone does not have<br>• returns to base with the product instructions and ordinary index flags<br>• wipes a clean issue clone through its local base when origin is unavailable<br>• refuses dirty clones without --force<br>• unregisters materialized worktrees before deleting the runtime | 1 repo, 1 clone, 1 bare clone | as is | Keep: deletes or protects real refs on the origin, clones and mirror |
+| • keeps the reserved coordinator-evidence branch unless --delete-evidence<br>• keeps origin when the product pushed commits the clone does not have<br>• returns to base with the product instructions and ordinary index flags<br>• wipes a clean issue clone through its local base when origin is unavailable<br>• refuses dirty clones without --force | 1 repo, 1 clone, 1 bare clone | as is | Keep: deletes or protects real refs on the origin, clones and mirror |
+| • unregisters materialized worktrees before deleting the runtime | 1 repo, 1 clone, 2 bare clones, 1 linked worktree | as is | Keep: unregisters a real worktree from the mirror |
 | • keeps product-local issue branches that have owner commits or uncommitted work | 1 repo, 2 clones, 1 bare clone | as is | Keep: deletes or protects real refs on the origin, clones and mirror |
 
 ### workspace.test.ts

@@ -143,6 +143,8 @@ describe("coord doctor", () => {
   });
   it("reports nothing on a healthy install", () => {
     const { fixture } = installed();
+    // The seeded ref must match what a push to origin would have left.
+    expect(git(fixture.productRoot, "rev-parse", "refs/remotes/origin/main")).toBe(git(fixture.productRoot, "rev-parse", "HEAD"));
     const result = report(fixture);
     expect(result.findings).toEqual([]);
     expect(result.exitCode).toBe(0);

@@ -255,8 +255,9 @@ describe("workspace layout", () => {
 
   it("keeps same-named products registered in their own canonical worktrees", () => {
     const first = makeGitRepo("api");
+    products.push(first);
     const second = makeGitRepo("api");
-    products.push(first, second);
+    products.push(second);
     const firstConfig = join(first.coordRoot, "config.json");
     const secondConfig = join(second.coordRoot, "config.json");
     writeConfig(firstConfig, "api", first.productRoot);
