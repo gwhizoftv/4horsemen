@@ -453,12 +453,15 @@ lasts for that invocation. Older issues use available workspace settings.
 See [setup](setup-workspace.md#browser-terminals) for themes and prerequisites.
 
 Browser mode opens a single local page. Select a tab to type or paste into
-its tmux client. Use **Copy selection** to copy selected text. Hold the
-browser's mouse-selection modifier when the application is using the mouse.
+its tmux client. When tmux or an application uses the mouse, hold **Option**
+on macOS or **Shift** on Linux while dragging to select text. Choose
+**Copy selection** to copy it to the clipboard.
 Resizing the visible panel fits the terminal to it. During reconnect, input
 is disabled. If tmux switches a browser link to another window, the viewer
 drops pending input and checks exclusive ownership before restoring the
-agent window. Re-enter any discarded text after reconnection.
+agent window. Re-enter any discarded text after reconnection. If an agent
+leaves the issue, its tab closes to input while the other tabs stay live.
+After detach, open a fresh page with `coord attach 42` or `coord manual`.
 
 The header lists active attention reasons and unknowns. Click an agent
 entry to focus it. A pending owner question appears once, scoped to the

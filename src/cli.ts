@@ -94,6 +94,7 @@ import {
 } from "./terminal.js";
 import {
   listIssueNumbersInWorkspace,
+  OWNER_WORKSPACE_CONFIG_KEY, flatConfigPath, resolveWorkspaceLocation,
   selectWorkspaceLocation,
   resolveWorkspaceFromProduct,
   resolveWorkspaceFromWorktree,
@@ -397,7 +398,7 @@ Happy path: bootstrap once, onboard a repository once, create GitHub issue N, th
 \`coord N\` from that onboarded repository. Agents author plans on issue-N/<agent>.
 
 Use --owner-ui terminal|xterm|none on onboard, install, start, numeric issues, attach or manual.
-Run coord doctor --owner-ui xterm to check browser support before installation.
+Run coord doctor --owner-ui xterm to check browser support before or after installation.
 In Terminal mode, onboard and install add missing agent profiles to a running Terminal.
 Use --no-terminal-profiles to skip Terminal access during setup.
 
@@ -1798,21 +1799,31 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     if (command === "doctor") {
       allowedFlags(parsed, ["product", "project", "coord-runtime", "owner-ui"]);
       if (parsed.positionals.length !== 0) throw new Error("doctor takes no positional arguments.");
-      if (ownerUi !== undefined) {
-        if (ownerUi !== "xterm") throw new Error("The standalone doctor probe requires --owner-ui xterm.");
-        io.stdout(xtermReport(parsed.flags.has("coord-runtime") ? resolve(io.cwd, requireFlag(parsed, "coord-runtime")) : undefined) + "\n");
-        return 0;
+      if (ownerUi !== undefined && ownerUi !== "xterm") throw new Error("The standalone doctor probe requires --owner-ui xterm.");
+      const productRoot = parsed.flags.has("product") ? resolve(io.cwd, requireFlag(parsed, "product")) : undefined;
+      const runtime = parsed.flags.has("coord-runtime") ? resolve(io.cwd, requireFlag(parsed, "coord-runtime")) : undefined;
+      let project = parsed.flags.has("project") ? requireFlag(parsed, "project") : undefined;
+      if (ownerUi === "xterm") {
+        // Only an absent installation permits a standalone probe. A broken locator still needs diagnosis.
+        const repo = runtime ? null : worktreeRoot(productRoot ?? io.cwd);
+        if (runtime && !project && !productRoot && existsSync(flatConfigPath(runtime))) {
+          project = readConfig(flatConfigPath(runtime)).project;
+        }
+        const target = project ?? (productRoot && basename(productRoot));
+        const installed = runtime
+          ? target && resolveWorkspaceLocation(runtime, target, { acceptUnreadableFlat: true })
+          : repo && (localConfigGet(repo, OWNER_WORKSPACE_CONFIG_KEY) ?? localConfigGet(repo, WORKSPACE_CONFIG_KEY));
+        if (!installed) {
+          io.stdout(xtermReport(runtime) + "\n");
+          return 0;
+        }
       }
-      // Without --coord-runtime, inspect the workspace this repository or clone is installed in.
-      const located = parsed.flags.has("coord-runtime") ? null
-        : parsed.flags.has("product") ? resolveWorkspaceFromProduct(resolve(io.cwd, requireFlag(parsed, "product")))
-          : resolveWorkspaceFromWorktree(io.cwd);
+      const located = runtime ? null : productRoot ? resolveWorkspaceFromProduct(productRoot) : resolveWorkspaceFromWorktree(io.cwd);
       const report = doctor({
-        terminalProfileHost: dependencies.terminalProfileHost,
-        coordRoot: located?.coordRoot ?? resolve(io.cwd, requireFlag(parsed, "coord-runtime")),
-        ...(parsed.flags.has("product") ? { productRoot: resolve(io.cwd, requireFlag(parsed, "product")) } : {}),
-        ...(parsed.flags.has("project") ? { project: requireFlag(parsed, "project") }
-          : located !== null && !parsed.flags.has("product") ? { project: readConfig(located.configPath).project } : {}),
+        terminalProfileHost: dependencies.terminalProfileHost, ownerUi,
+        coordRoot: located?.coordRoot ?? runtime!,
+        productRoot,
+        project: project ?? (located && !productRoot ? readConfig(located.configPath).project : undefined),
         ...(dependencies.home === undefined ? {} : { home: dependencies.home })
       });
       (report.exitCode === 0 ? io.stdout : io.stderr)(renderDoctorReport(report));

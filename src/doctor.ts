@@ -469,6 +469,7 @@ const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: s
 
 export type DoctorOptions = {
   coordRoot: string;
+  ownerUi?: "xterm";
   terminalProfileHost?: TerminalProfileHost | null;
   /** Owner home for Claude's user settings layer; tests pass their own. */
   home?: string | null;
@@ -493,6 +494,7 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
     // class. Letting readConfig throw produced a generic exit 2 and no finding.
     const report: DoctorReport = {
       configPath,
+      ...(options.ownerUi === "xterm" && { viewer: xtermReport(workspace.workspaceRoot) }),
       warnings: [],
       findings: [
         finding(
@@ -547,7 +549,8 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
   });
 
   const warnings: string[] = [];
-  const ui = resolveOwnerUi(config.ownerUi, config.ownerUi === undefined && options.terminalProfileHost ? "terminal" : undefined);
+  const ui = resolveOwnerUi(config.ownerUi, options.ownerUi ??
+    (config.ownerUi === undefined && options.terminalProfileHost ? "terminal" : undefined));
   const viewer = ui.kind === "xterm" ? xtermReport(workspace.workspaceRoot) : undefined;
   if (viewer?.startsWith("WARN")) warnings.push(viewer);
   const host = ui.kind === "terminal" ? (options.terminalProfileHost === undefined ? defaultTerminalProfileHost() : options.terminalProfileHost) : null;

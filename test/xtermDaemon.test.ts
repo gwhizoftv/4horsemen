@@ -7,10 +7,12 @@ import { setTimeout as wait } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { ensureBuilt } from "./support/workspaceFixture.js";
-import { resolveOwnerUi } from "../src/state.js";
-import { runTmux, TmuxController, type TmuxRunner } from "../src/tmux.js";
+import { mutateCursorsState, resolveOwnerUi } from "../src/state.js";
+import { projectOwner } from "../src/ownerAttention.js";
+import { fixture } from "./support/runLoopFixture.js";
+import { ownerPaneFacts, runTmux, TmuxController, type TmuxRunner } from "../src/tmux.js";
 import { appearance, probePty, serve } from "../src/xtermDaemon.js";
-import { browserBatch, discoverDaemon, viewerControl, daemonAddress, daemonFile, nativePty, readDaemon, type Pty, type SpawnPty } from "../src/xtermOwnerUi.js";
+import { startIdentity, browserBatch, discoverDaemon, viewerControl, daemonAddress, daemonFile, nativePty, readDaemon, type Pty, type SpawnPty } from "../src/xtermOwnerUi.js";
 
 const roots: string[] = [];
 const runtime = () => {
@@ -40,7 +42,12 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
   const source = readFileSync("templates/xterm/client.js", "utf8");
   const storage = new Map<string, string>();
   const notices: string[] = [];
-  const page = async () => {
+  class Notification {
+    static permission = "default";
+    static async requestPermission() { return this.permission = "granted"; }
+    constructor(_title: string, options: {body: string}) { notices.push(options.body); }
+  }
+  const page = async (key: number | string = 42) => {
     class Element {
       children: Element[] = [];
       textContent = ""; href = ""; style = {}; dataset = {}; onclick?: () => void;
@@ -56,57 +63,82 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
     };
     const document = { createElement: () => new Element(), getElementById: get, title: "" };
     const sockets: Socket[] = [];
+    const retries: Array<() => void> = [];
     class Socket {
       onmessage!: (event: {data: string}) => void;
-      constructor(url: string) { if (url.endsWith("status")) sockets.push(this); }
+      onclose!: (event: {code: number}) => void;
+      constructor(readonly url: string) { sockets.push(this); }
     }
     const focus = vi.fn();
+    const terminals: Terminal[] = [];
     class Terminal {
+      constructor(readonly options: Record<string, unknown>) { terminals.push(this); }
       loadAddon() {} open() {} onData() {} onBinary() {} onSelectionChange() {} focus = focus;
-    }
-    class Notification {
-      static permission = "default";
-      static async requestPermission() { return this.permission = "granted"; }
-      constructor(_title: string, options: {body: string}) { notices.push(options.body); }
     }
     runInNewContext(source, {
       document, location: { host: "localhost", pathname: "/" }, navigator: {}, window: { Notification }, Notification,
       sessionStorage: { getItem: (k: string) => storage.get(k), setItem: (k: string, v: string) => storage.set(k, v) },
       fetch: async (path: string) => ({ok: true, json: () => path === "themes.json" ? { Basic: {} } :
-        {key: 42, agents: agents.map(a => ({ id: a.id, theme: "Basic" })), generation: "one"}}),
-      WebSocket: Socket, Terminal, FitAddon: { FitAddon: class {} }, ResizeObserver: class { observe() {} }
+        {key, agents: agents.map(a => ({ id: a.id, theme: "Basic" })), generation: "one"}}),
+      setTimeout: (fn: () => void) => retries.push(fn), WebSocket: Socket, Terminal, FitAddon: { FitAddon: class {} }, ResizeObserver: class { observe() {} }
     });
     await wait(1);
     const message = (data: object) => sockets[0]!.onmessage({ data: JSON.stringify(data) });
     message({ ready: true });
-    const update = (status: string, question?: object) => message({ available: true, question, samples: [
+    const update = (text: string | null, question?: object) => message({ available: true, question, samples: [
       { id: "codex", status: "working", reasons: [] },
-      { id: "claude", status, reasons: status === "blocked-permission" ? [status] : [] }
+      projectOwner("claude", text === null ? null : ownerPaneFacts(text, "claude"))
     ] });
-    return { update, get, document, focus };
+    return { update, get, document, focus, sockets, retries, terminals };
   };
-  const { update, get, document, focus } = await page();
-  update("idle");
+  const prompt = "❯ ";
+  const menu = "Bash command\ncat file\nDo you want to proceed?\n❯ 1. Yes\n  2. No";
+  const { update, get, document, focus, terminals } = await page();
+  expect(terminals[0]!.options).toMatchObject({ macOptionClickForcesSelection: true, altClickMovesCursor: false });
+  update(prompt);
   await get("notify").onclick!();
   const original = get("icon").href;
-  update("blocked-permission");
+  update(menu);
   expect(get("count").textContent).toContain("1 needs attention");
   expect(get("icon").href).not.toBe(original);
   expect(document.title).toContain("(1)");
   const calls = focus.mock.calls.length;
   get("attention").children[0]!.onclick!();
   expect(focus.mock.calls.length).toBeGreaterThan(calls);
-  update("unknown");
-  update("blocked-permission");
+  update(null); // Failed capture cannot establish clearance.
+  update(menu);
   const reload = await page();
-  reload.update("blocked-permission");
+  expect(reload.get("notify").textContent).toBe("Disable alerts");
+  reload.update(menu);
   expect(notices).toEqual(["claude · blocked-permission"]);
-  update("idle");
-  update("blocked-permission");
-  update("idle", { id: "q1", agent: null });
-  update("idle", { id: "q1", agent: null });
-  expect(get("attention").children).toHaveLength(1);
-  expect(notices).toHaveLength(3);
+  // Redrawing the prompt leaves the old question in tmux scrollback.
+  const cleared = [prompt, menu, prompt].join("\n");
+  reload.update(cleared);
+  expect(reload.get("count").textContent).toContain("0 need attention");
+  reload.update(cleared + "\n" + menu.replace("cat file", "ls"));
+  expect(notices).toEqual(["claude · blocked-permission", "claude · blocked-permission"]);
+  reload.update("Usage limit reached");
+  reload.update(menu);
+  expect(notices.at(-1)).toBe("claude · blocked-permission");
+  reload.update(prompt, { id: "q1", agent: null });
+  reload.update(prompt, { id: "q1", agent: null });
+  expect(reload.get("count").textContent).toContain("1 needs attention");
+  expect(notices).toHaveLength(5);
+
+  const { sockets, retries } = reload;
+  sockets[2]!.onclose({ code: 1006 });
+  retries.shift()!();
+  expect(sockets).toHaveLength(4);
+  expect(sockets[3]!.url).toMatch(/term\/claude$/);
+  sockets[3]!.onclose({ code: 4002 });
+  expect(reload.get("tabs").children[1]!.children[0]!.textContent).toBe("left issue");
+  sockets[0]!.onclose({ code: 4001 });
+  expect(reload.get("count").textContent).toContain("coord attach 42");
+  expect(retries).toHaveLength(0);
+  const manual = await page("manual");
+  manual.sockets[0]!.onclose({ code: 4001 });
+  expect(manual.get("count").textContent).toContain("coord manual");
+  expect(manual.retries).toHaveLength(0);
 });
 
 it("resolves fonts independently and keeps custom Apple profiles out of browser themes", () => {
@@ -164,7 +196,7 @@ it("scopes single-use codes, assets, control and upgrades to one live registrati
     const closing = once(feed, "close");
     await control("close", { titles: new TmuxController(undefined, null, null, null, undefined, "test")
       .ownerTerminalTitles("manual", ["claude"]) });
-    await closing;
+    expect((await closing)[0]).toBe(4001);
     expect((await fetch(origin + path)).status).toBe(403);
   } finally { stop(); }
   expect(existsSync(daemonFile(root))).toBe(false);
@@ -206,20 +238,34 @@ it("keeps a slow launch redeemable but reports the missing browser after five se
   } finally { stop(); }
 });
 
-it("keeps two real PTYs on the private server, rejects switched input and reattaches to the original panes", async ctx => {
+for (const key of ["manual", 1] as const) it(`preserves the original panes and gates real PTY input for session ${key}`, async ctx => {
   let spawn: SpawnPty;
   try { spawn = nativePty(false); } catch { return ctx.skip(); }
   if (await probePty(spawn) !== "node-pty ready") return ctx.skip();
-  const root = runtime();
-  const runner: TmuxRunner = args => runTmux(["-L", "coord-view-" + process.pid, "-f", "/dev/null", ...args]);
+  const { root, paths } = fixture({ roster: ["codex", "claude"] });
+  mkdirSync(join(root, "owner-ui"), { mode: 0o700 });
+  const runner: TmuxRunner = args => runTmux(["-L", "coord-view-" + process.pid + "-" + key, "-f", "/dev/null", ...args]);
   const tmux = new TmuxController(runner, null, null, null, undefined, "test", null, null, "xterm");
-  const target = primary.session;
+  const target = tmux.sessionName(key);
   if ((await runner(["new-session", "-d", "-s", target, "-n", "codex", "cat"])).exitCode) return ctx.skip();
-  const { record, stop } = await serve(root, spawn);
+  let failPrimary = false;
+  let dropDuringCheck = false;
+  const { record, stop } = await serve(root, spawn, async (args, ...rest) => {
+    if (failPrimary && args.at(-1)?.includes("session_created")) {
+      failPrimary = false;
+      throw new Error("transient primary read");
+    }
+    const result = await runTmux(args, ...rest);
+    if (dropDuringCheck && args.includes("list-clients") && args.at(-1)?.includes("pane_id")) {
+      dropDuringCheck = false;
+      mutateCursorsState(paths, state => ({ ...state, activeRoster: ["codex"] }));
+    }
+    return result;
+  });
   try {
     await runner(["new-window", "-t", target, "-n", "claude", "cat"]);
     const { control, redeem, connect } = requests(record);
-    const spec = { ...registration, primary: await tmux.primaryIdentity("manual") };
+    const spec = { ...registration, key, primary: await tmux.primaryIdentity(key), start: startIdentity(root, key) };
     const panes = async () => (await runner(["list-panes", "-s", "-t", target, "-F", "#{pane_id}:#{pane_pid}"])).stdout;
     const before = await panes();
     const { code } = await (await control("register", { registration: spec })).json();
@@ -235,10 +281,46 @@ it("keeps two real PTYs on the private server, rejects switched input and reatta
     };
     const a = await terminal("codex");
     const b = await terminal("claude");
-    const capture = (id: string) => tmux.capturePane(tmux.target("manual", id));
+    const capture = (id: string) => tmux.capturePane(tmux.target(key, id));
     a.socket.send(JSON.stringify({ cols: 95, rows: 31 }));
     b.socket.send(Buffer.from("bravo\r"));
     await expect.poll(() => capture("claude")).toContain("bravo");
+    if (key === 1) {
+      const until = { timeout: 5500 };
+      failPrimary = true;
+      await expect.poll(() => a.verified.at(-1), until).toBe(false);
+      await expect.poll(() => b.verified.at(-1), until).toBe(false);
+      a.socket.send(Buffer.from("uncertain\r"));
+      await expect.poll(() => a.verified, until).toEqual([true, false, true]);
+      await expect.poll(() => b.verified.at(-1), until).toBe(true);
+      expect(feed.readyState).toBe(WebSocket.OPEN);
+      const saved = readFileSync(paths.cursors);
+      writeFileSync(paths.cursors, "{");
+      try {
+        b.socket.send(Buffer.from("unreadable\r"));
+        await expect.poll(() => b.verified.at(-1), until).toBe(false);
+      } finally { writeFileSync(paths.cursors, saved); }
+      await expect.poll(() => b.verified.at(-1), until).toBe(true);
+      await expect.poll(() => a.verified.at(-1), until).toBe(true);
+      const dropped = once(b.socket, "close");
+      dropDuringCheck = true;
+      b.socket.send(Buffer.from("dropped\r"));
+      expect((await dropped)[0]).toBe(4002);
+      expect((await control("register", { registration: { ...spec, agents: [agents[0]] } })).status).toBe(200);
+      expect(feed.readyState).toBe(WebSocket.OPEN);
+      await once(connect(path + "term/claude"), "error");
+      a.socket.send(Buffer.from("survivor\r"));
+      await expect.poll(() => capture("codex"), until).toContain("survivor");
+      expect(await capture("codex")).not.toMatch(/dropped|uncertain|unreadable/);
+      expect(await capture("claude")).not.toMatch(/dropped|uncertain|unreadable|survivor/);
+      expect(await panes()).toBe(before);
+      const closed = once(feed, "close");
+      expect((await runner(["rename-session", "-t", "=" + target, "old"])).exitCode).toBe(0);
+      expect((await runner(["new-session", "-d", "-s", target, "-n", "codex", "cat"])).exitCode).toBe(0);
+      expect((await closed)[0]).toBe(4001);
+      expect((await fetch(daemonAddress(record) + path)).status).toBe(403);
+      return;
+    }
     const link = target + "-_xterm-codex";
     expect((await runner(["select-window", "-t", "=" + link + ":=claude"])).exitCode).toBe(0);
     a.socket.send(Buffer.from("discard\r"));
@@ -249,8 +331,21 @@ it("keeps two real PTYs on the private server, rejects switched input and reatta
     expect(await capture("codex")).not.toMatch(/bravo|discard/);
     a.socket.close();
     await expect.poll(() => tmux.listIssueSessions("manual")).not.toContain(link);
-    await terminal("codex");
+    const reopened = await terminal("codex");
     expect(await panes()).toBe(before);
+    // The window ID, session, TTY and client PID survive this change of active pane.
+    const other = (await runner(["display-message", "-p", "-t", tmux.target(key, "claude"), "#{pane_id}"])).stdout.trim();
+    const gated = once(reopened.socket, "close");
+    expect((await runner(["join-pane", "-s", other, "-t", tmux.target(key, "codex")])).exitCode).toBe(0);
+    reopened.socket.send(Buffer.from("wrong-pane\r"));
+    await gated;
+    expect((await runner(["break-pane", "-d", "-s", other, "-n", "claude"])).exitCode).toBe(0);
+    await expect.poll(() => tmux.listIssueSessions(key)).not.toContain(link);
+    const recovered = await terminal("codex");
+    recovered.socket.send(Buffer.from("fresh\r"));
+    await expect.poll(() => capture("codex")).toContain("fresh");
+    expect(await capture("codex")).not.toContain("wrong-pane");
+    expect(await capture("claude")).not.toMatch(/wrong-pane|fresh/);
     await control("close", { titles: tmux.ownerTerminalTitles("manual", ["codex"]) });
     await expect.poll(() => tmux.listIssueSessions("manual")).toEqual([target]);
     expect(await panes()).toBe(before);

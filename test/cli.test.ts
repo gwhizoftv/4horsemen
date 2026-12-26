@@ -3090,6 +3090,15 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     const errors: string[] = [];
     expect(await runCli(doctorArgs, { home: null, io: { stderr: (message) => errors.push(message) } })).toBe(DOCTOR_CODES.launcher);
     expect(errors.join("")).toContain("launcher");
+    fixtureGit(product.productRoot, "config", "--local", OWNER_WORKSPACE_CONFIG_KEY, join(product.coordRoot, "config.json"));
+    for (const args of [doctorArgs, ["doctor"]]) {
+      const output: string[] = [];
+      expect(await runCli([...args, "--owner-ui", "xterm"], { home: null, io: {
+        cwd: product.productRoot, stderr: message => output.push(message)
+      } })).toBe(DOCTOR_CODES.launcher);
+      expect(output.join("")).toContain("launcher");
+      expect(output.join("")).toContain("xterm:");
+    }
   });
 
   it("serves the hook bridge from the workspace config", async () => {

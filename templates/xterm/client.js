@@ -26,6 +26,10 @@ async function start() {
   let enabled = false;
   let selected;
   let connected = false;
+  let revoked = false;
+  const dropped = new Set();
+  const REVOKED = 4001;
+  const DROPPED = 4002;
   let snapshot;
   try {
     const saved = JSON.parse(sessionStorage.getItem(cache));
@@ -73,12 +77,29 @@ async function start() {
   }
   function render() {
     const list = byId("attention");
+    if (revoked) {
+      const command = key === "manual" ? "coord manual" : "coord attach " + key;
+      byId("count").textContent = "Coord closed this page. To reopen, run " + command + ".";
+      document.title = title + " · Closed";
+      list.replaceChildren();
+      notify.disabled = true;
+      for (const view of views.values()) {
+        view.chip.textContent = "closed";
+        view.term.options.disableStdin = true;
+      }
+      return;
+    }
     const urgent = new Map();
     const unknown = [];
-    const retain = new Set();
     const question = snapshot?.question;
     if (question) urgent.set("question/" + question.id, { id: question.agent, label: "needs-decision" });
     for (const [id, view] of views) {
+      if (dropped.has(id)) {
+        view.chip.textContent = "left issue";
+        view.chip.className = "unknown";
+        view.term.options.disableStdin = true;
+        continue;
+      }
       const sample = connected && snapshot?.samples.find(item => item.id === id);
       const state = sample?.status || "unknown";
       const reasons = sample?.reasons || [];
@@ -86,13 +107,14 @@ async function start() {
         if (reason !== "needs-decision") urgent.set(id + "/" + reason, { id, label: reason });
       }
       if (state === "unknown") unknown.push(id);
-      if (!sample || reasons.length || state === "unknown") retain.add(id);
+      for (const reason of sample?.cleared || []) episodes.delete(id + "/" + reason);
       view.chip.textContent = state + (view.verified ? "" : " · reconnecting");
       view.chip.className = reasons.length ? "urgent" : state;
     }
-    if (!connected || !snapshot?.available) retain.add("question");
-    for (const episode of episodes) {
-      if (!urgent.has(episode) && !retain.has(episode.split("/")[0])) episodes.delete(episode);
+    if (connected && snapshot?.available) {
+      for (const episode of episodes) {
+        if (episode.startsWith("question/") && !urgent.has(episode)) episodes.delete(episode);
+      }
     }
     const n = urgent.size;
     const count = n + " need" + (n === 1 ? "s" : "") + " attention";
@@ -133,12 +155,13 @@ async function start() {
     panel.setAttribute("aria-label", id);
     tab.setAttribute("aria-controls", panel.id);
     panel.style.background = theme.background;
-    const term = new Terminal({ theme, fontSize, fontFamily, disableStdin: true, cursorBlink: true });
+    const term = new Terminal({ theme, fontSize, fontFamily, disableStdin: true, cursorBlink: true,
+      macOptionClickForcesSelection: true, altClickMovesCursor: false });
     const addon = new FitAddon.FitAddon();
     term.loadAddon(addon);
     term.open(panel);
     const send = data => {
-      if (!view.verified || socket?.readyState !== WebSocket.OPEN) return;
+      if (!connected || revoked || dropped.has(id) || !view.verified || socket?.readyState !== WebSocket.OPEN) return;
       if (socket.bufferedAmount > 1048576) socket.close();
       else socket.send(data);
     };
@@ -162,7 +185,7 @@ async function start() {
       render();
     };
     view.connect = () => {
-      if (socket || !connected) return;
+      if (socket || !connected || revoked || dropped.has(id)) return;
       socket = connection("term/" + id);
       socket.binaryType = "arraybuffer";
       socket.onopen = () => term.reset();
@@ -170,29 +193,35 @@ async function start() {
         if (typeof data === "string") verify(JSON.parse(data).verified === true);
         else term.write(new Uint8Array(data));
       };
-      socket.onclose = () => {
+      socket.onclose = ({ code }) => {
         socket = undefined;
+        if (code === DROPPED) dropped.add(id);
+        if (code === REVOKED) revoked = true;
         verify(false);
-        setTimeout(view.connect, 2000);
+        if (!revoked && !dropped.has(id)) setTimeout(view.connect, 2000);
       };
     };
   }
   reveal(agents[0].id);
   render();
   function subscribe() {
+    if (revoked) return;
     const feed = connection("status");
     feed.onmessage = ({ data }) => {
       const message = JSON.parse(data);
+      for (const id of message.dropped || []) dropped.add(id);
       if (message.ready) {
         connected = true;
         for (const view of views.values()) view.connect();
-      } else { snapshot = message; render(); }
+      } else snapshot = message;
+      render();
     };
-    feed.onclose = () => {
+    feed.onclose = ({ code }) => {
       connected = false;
       snapshot = undefined;
+      if (code === REVOKED) revoked = true;
       render();
-      setTimeout(subscribe, 2000);
+      if (!revoked) setTimeout(subscribe, 2000);
     };
   }
   subscribe();

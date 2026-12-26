@@ -6,7 +6,7 @@ import { ownerPaneFacts, type TmuxController, type SessionKey } from "./tmux.js"
 type Block = "gone" | "blocked-permission" | "out-of-allowance" | "needs-decision";
 export type OwnerStatus = Block | "working" | "idle" | "unknown";
 export type OwnerSample = {
-  id: string; status: OwnerStatus; reasons: Block[];
+  id: string; status: OwnerStatus; reasons: Block[]; cleared: Block[];
 };
 type Pane = ReturnType<typeof ownerPaneFacts> | "dead" | null;
 type Evidence = {
@@ -48,13 +48,25 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
   if (live?.permission) reasons.push("blocked-permission");
   if (live?.exhausted || exhausted) reasons.push("out-of-allowance");
   if (evidence && ownerDecision(evidence.cursors)?.agent === id) reasons.push("needs-decision");
-  const result = (status: OwnerStatus): OwnerSample => ({ id, status, reasons });
+  // Only the initial binding check and explicit triggers require a read.
+  // A new assignment starts with zero reads even after a successful binding.
+  const quotaUnknown = evidence?.bound && (!resource ||
+    (!resource.starts && !evidence.cursors.resourceBindingChecks[id]) ||
+    resource.inFlight || resource.terminal || resource.nextAt || resource.failures);
+  // A live prompt can prove a menu cleared even when activity is unknown.
+  const cleared: Block[] = [];
+  if (live && evidence !== null) {
+    if (!live.permission) cleared.push("blocked-permission");
+    if (!reasons.includes("gone")) cleared.push("gone");
+    if (!quotaUnknown && !reasons.includes("out-of-allowance")) cleared.push("out-of-allowance");
+  }
+  const result = (status: OwnerStatus): OwnerSample => ({ id, status, reasons, cleared });
   if (reasons[0]) return result(reasons[0]);
   if (!live || live.waiting || holds.length || evidence === null) return result("unknown");
   if (!evidence) return result(live.busy ? "working" : "unknown");
   if (!cursor || !entry || !evidence.cursors.activeRoster.includes(id) ||
       (entry.sessionId && entry.retiredSessionIds.includes(entry.sessionId)) ||
-      (evidence.bound && (!resource?.starts || resource.inFlight || resource.terminal || resource.nextAt || resource.failures)) ||
+      quotaUnknown ||
       (evidence.event?.kind === "permission" && (matching || !action))) return result("unknown");
   if (cursor.actionId && !matching) return result("unknown");
   if ((matching && action.workflowCompleteAt) ||

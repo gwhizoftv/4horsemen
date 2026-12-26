@@ -8,15 +8,45 @@ import { safetyFixture, IDLE_PANE } from "./support/runLoopFixture.js";
 const idle = ownerPaneFacts(IDLE_PANE, "codex");
 const menu = "Would you like to run the following command?\n  $ cat file\n› 1. Yes, proceed (y)\n  2. No (esc)";
 
-it.each(["codex", "claude", "muse", "grok"])("requires live controls for %s, including manual sessions", id => {
+it.each([
+  ["codex", menu],
+  ["claude", "Do you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No\nEsc to cancel"],
+  ["muse", "Would you like to continue?\n> 1. Allow once\n  2. Deny"],
+  ["grok", "Do you want to run this?\n❯ 1. Yes\n  2. No"]
+] as const)("requires live controls for %s, including manual sessions", (id, prompt) => {
   const status = (text: string) => projectOwner(id, ownerPaneFacts(text, id)).status;
-  expect(status(menu)).toBe("blocked-permission");
-  expect(status(menu + "\n› \n? for shortcuts")).not.toBe("blocked-permission");
-  expect(status(menu.replace(/^/gm, "quoted "))).not.toBe("blocked-permission");
+  expect(status(prompt)).toBe("blocked-permission");
+  expect(status(prompt + "\n› \n? for shortcuts")).not.toBe("blocked-permission");
+  expect(status(prompt.replace(/^/gm, "quoted "))).not.toBe("blocked-permission");
   expect(status("Usage limit reset · continuing automatically\n❯")).not.toBe("out-of-allowance");
   expect(status("Usage limit reached")).toBe("out-of-allowance");
+  expect(status("■ You've hit your usage limit.")).toBe("out-of-allowance");
+  expect(status("■ Conversation interrupted")).not.toBe("out-of-allowance");
   expect(projectOwner(id, null).status).toBe("unknown");
   expect(projectOwner(id, "dead").status).toBe("gone");
+});
+
+it("distinguishes a later assignment with no quota check due from missing or failed evidence", async () => {
+  const f = safetyFixture();
+  await f.tick();
+  f.advance(1); f.working();
+  const cursors = readCursorsState(f.paths);
+  const entry = readAgentLifecycle(f.paths).agents.codex!;
+  const check = () => projectOwner("codex", idle, { cursors, entry, bound: true }).status;
+  const safety = cursors.actionSafety.codex!;
+  expect(check()).toBe("unknown");
+  cursors.resourceBindingChecks.codex = f.now();
+  expect(safety.resource.starts).toBe(0);
+  expect(check()).toBe("working");
+  const initial = safety.resource;
+  for (const patch of [{ starts: 1, failures: 1 }, { nextAt: f.now() }, { inFlight: "pending" }, { terminal: "ended" }]) {
+    safety.resource = { ...initial, ...patch };
+    expect(check()).toBe("unknown");
+  }
+  safety.resource = { ...initial, starts: 1 };
+  expect(check()).toBe("working");
+  delete cursors.actionSafety.codex;
+  expect(check()).toBe("unknown");
 });
 
 it("respects actual turn boundaries and stalls despite retained debt and static chrome", async () => {

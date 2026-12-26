@@ -67,11 +67,26 @@ const dispose = (pty: Pty) => {
   try { pty.kill("SIGHUP"); } catch { /* already gone */ }
 };
 
-type View = { verified: boolean; check: () => Promise<void>; close: () => void };
+// Application close codes distinguish permanent withdrawal from a transport interruption.
+const REVOKED = 4001;
+const DROPPED = 4002;
+const closeSocket = (socket: WebSocket, code: number) => {
+  socket.close(code);
+  setTimeout(() => socket.terminate(), 500).unref();
+};
+
+type View = { verified: boolean; check: () => void; pause: () => void; close: (code?: number) => void };
 type Page = {
   spec: Registration; generation: string; codes: Map<string, number>; credential?: string;
   titles: string[]; panes: Map<string, string>; views: Map<string, View>; feed?: WebSocket;
   observer: TmuxController; runner: TmuxRunner; polling?: boolean; lastLaunch: number;
+  dropped: Set<string>; uncertain: boolean;
+};
+
+const suspend = (page: Page) => {
+  page.uncertain = true;
+  for (const view of page.views.values()) view.pause();
+  if (page.feed) send(page.feed, { available: false, samples: [] });
 };
 
 const onServer = (socket: string, runner: TmuxRunner): TmuxRunner => async (args, input, env, signal) => {
@@ -102,39 +117,48 @@ const connectView = (page: Page, agent: AgentConfig, socket: WebSocket, spawn: S
   const { key, primary, group, namespace } = page.spec;
   const pane = page.panes.get(agent.id)!;
   let pty: Pty | undefined;
+  let attached = false;
   let stopped = false;
   let pending = 0;
   let epoch = 0;
   let queue = Promise.resolve();
   const view: View = {
     verified: false,
-    check: async () => { if (view.verified && !pending) enqueue(); },
-    close: () => {
+    check: () => { if (attached && !pending) enqueue(); },
+    pause: () => setVerified(false),
+    close: (code = 1012) => {
       if (stopped) return;
       stopped = true;
       view.verified = false;
       if (page.views.get(agent.id) === view) page.views.delete(agent.id);
       if (pty) dispose(pty);
-      socket.close(1012);
-      setTimeout(() => socket.terminate(), 500).unref();
+      closeSocket(socket, code);
     }
   };
   const check = () => {
-    if (stopped || socket.readyState !== WebSocket.OPEN || page.views.get(agent.id) !== view || !authorized())
+    if (stopped || socket.readyState !== WebSocket.OPEN || page.views.get(agent.id) !== view || page.uncertain)
       throw new Error("Viewer revoked");
+  };
+  // Nested tmux checks use the live in-memory gate. Reread issue authority at
+  // the point of use, after awaiting tmux and immediately before side effects.
+  const authorize = () => {
+    if (!authorized()) throw new Error("Inactive issue");
+    check();
   };
   const verify = async () => {
     check();
-    if (!await samePrimary(page) || await paneId(page, agent.id) !== pane) throw new Error("Stale target");
+    const same = await samePrimary(page).catch(() => { suspend(page); return false; });
+    if (!same || await paneId(page, agent.id) !== pane) throw new Error("Stale target");
     check();
   };
   const controller = new TmuxController(page.runner, namespace, async launch => {
     await verify();
+    authorize();
     const env = { ...process.env, LANG: "en_US.UTF-8", LC_ALL: process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8" };
     for (const name of ["TMUX", "TMUX_PANE", "COORD_COPY_TO_CLIPBOARD"]) Reflect.deleteProperty(env, name);
     pty = spawn("tmux", ["-S", primary.socket, ...launch.attach!],
       { name: "xterm-256color", env, encoding: null, cols: 100, rows: 30 });
-    pty.onExit(view.close);
+    pty.onExit(() => view.close());
     pty.onData(data => {
       if (socket.bufferedAmount > MAX_QUEUE) view.close();
       else if (socket.readyState === WebSocket.OPEN) socket.send(data, { binary: true });
@@ -167,18 +191,26 @@ const connectView = (page: Page, agent: AgentConfig, socket: WebSocket, spawn: S
     queue = queue.then(async () => {
       if (stopped || mine !== epoch || !pty) return;
       await verify();
-      if (!await controller.checkBrowserView(primary, pty.pid, pane, false, check)) {
+      const own = await controller.checkBrowserView(primary, pty.pid, pane, false, check);
+      if (mine !== epoch) return;
+      if (!own) {
         setVerified(false);
+        const restoring = epoch;
         await verify();
+        authorize();
         if (!await controller.checkBrowserView(primary, pty.pid, pane, true, check)) throw new Error("Cannot restore");
         await verify();
-        setVerified(true);
+        authorize();
+        if (epoch === restoring) setVerified(true);
         return;
       }
-      check();
+      authorize();
+      if (!view.verified) return setVerified(true);
       if (data) pty.write(data);
       if (size) pty.resize(...size);
-    }).catch(view.close).finally(() => { pending -= length; });
+    }).catch(() => {
+      if (!page.uncertain) view.close();
+    }).finally(() => { pending -= length; });
   }
   socket.on("message", (data, binary) => {
     if (!view.verified || stopped || !Buffer.isBuffer(data)) return;
@@ -188,8 +220,8 @@ const connectView = (page: Page, agent: AgentConfig, socket: WebSocket, spawn: S
       if ([cols, rows].every(n => Number.isInteger(n) && n > 0 && n <= 1000)) enqueue(undefined, [cols, rows]);
     } catch { /* Ignore invalid dimensions. */ }
   });
-  socket.once("close", view.close);
-  socket.once("error", view.close);
+  socket.once("close", () => view.close());
+  socket.once("error", () => view.close());
   page.views.set(agent.id, view);
   void (async () => {
     await verify();
@@ -197,9 +229,10 @@ const connectView = (page: Page, agent: AgentConfig, socket: WebSocket, spawn: S
     await verify();
     if (opened.status !== "opened" || !pty || !await controller.checkBrowserView(primary, pty.pid, pane, false, check))
       throw new Error("Unverified viewer");
-    check();
+    authorize();
+    attached = true;
     setVerified(true);
-  })().catch(view.close);
+  })().catch(() => view.close());
   return view;
 };
 
@@ -215,26 +248,43 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
   const record: DaemonRecord = { port: await listen(server), pid: process.pid, version: 1, instance: secret(), token: secret() };
   const origin = daemonAddress(record);
   const host = new URL(origin).host;
+  const revoke = (page: Page) => {
+    pages.delete(page.generation);
+    page.codes.clear();
+    if (page.feed) closeSocket(page.feed, REVOKED);
+    for (const view of page.views.values()) view.close(REVOKED);
+  };
   const current = (page: Page) => {
     if (pages.get(page.generation) !== page) return false;
     const { key, agents, start } = page.spec;
     if (key === "manual") return true;
+    let state;
+    let identity;
     try {
-      const state = readCursorsState(issueRuntimePaths(root, key));
-      return startIdentity(root, key) === start && !state.abandoned && !state.completed &&
-        state.activeRoster.length === agents.length && agents.every(agent => state.activeRoster.includes(agent.id));
-    } catch { return false; }
-  };
-  const revoke = (page: Page) => {
-    pages.delete(page.generation);
-    page.codes.clear();
-    page.feed?.terminate();
-    for (const view of page.views.values()) view.close();
+      state = readCursorsState(issueRuntimePaths(root, key));
+      identity = startIdentity(root, key);
+    } catch {
+      suspend(page);
+      return false;
+    }
+    const active = state.activeRoster;
+    if (identity !== start || state.abandoned || state.completed || !active.length ||
+        active.some(id => !page.panes.has(id) || page.dropped.has(id))) {
+      revoke(page);
+      return false;
+    }
+    for (const { id } of agents) {
+      if (!active.includes(id) && !page.dropped.has(id)) {
+        page.dropped.add(id);
+        page.views.get(id)?.close(DROPPED);
+      }
+    }
+    return true;
   };
   const stop = () => {
     clearInterval(timer);
     for (const page of pages.values()) revoke(page);
-    for (const socket of sockets.clients) socket.terminate();
+    for (const socket of sockets.clients) if (socket.readyState === WebSocket.OPEN) closeSocket(socket, REVOKED);
     sockets.close();
     server.close();
     try { if (readDaemon(root)?.instance === record.instance) unlinkSync(daemonFile(root)); } catch { /* replaced */ }
@@ -245,16 +295,19 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     page.polling = true;
     try {
       const { key, agents } = page.spec;
-      if (!current(page)) return revoke(page);
-      if (!await samePrimary(page).catch(() => false)) return revoke(page);
+      if (!await samePrimary(page)) return revoke(page);
+      if (!current(page)) return;
+      page.uncertain = false;
       for (const [code, until] of page.codes) if (until <= now()) page.codes.delete(code);
       if (!page.feed) return;
-      for (const view of page.views.values()) void view.check();
+      for (const view of page.views.values()) view.check();
       const snapshot = await ownerSnapshot(page.observer, key,
-        agents.map(a => ({ id: a.id, bound: !!a.codexQuota })), key === "manual" ? undefined : issueRuntimePaths(root, key));
-      if (current(page) && page.feed) send(page.feed, snapshot);
+        agents.filter(a => !page.dropped.has(a.id)).map(a => ({ id: a.id, bound: !!a.codexQuota })),
+        key === "manual" ? undefined : issueRuntimePaths(root, key));
+      if (!snapshot.available) return suspend(page);
+      if (current(page) && !page.uncertain && page.feed) send(page.feed, { ...snapshot, dropped: [...page.dropped] });
     } catch {
-      if (page.feed) send(page.feed, { available: false, samples: [] });
+      suspend(page);
     } finally { page.polling = false; }
   };
   const beats = new WeakMap<WebSocket, number>();
@@ -272,6 +325,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     const observer = new TmuxController(bound, namespace, null, null, undefined, group, null, null, "xterm");
     const candidate: Page = {
       generation: secret(), codes: new Map(), lastLaunch: 0, observer, spec, runner: bound, views: new Map(), panes: new Map(),
+      dropped: new Set(), uncertain: false,
       titles: observer.agentAttachLaunches(key, agents).map(a => a.windowTitle)
     };
     if (!await samePrimary(candidate)) throw new Error("Wrong server");
@@ -280,12 +334,20 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     let page = candidate;
     for (const old of pages.values()) {
       if (old.spec.group !== group || old.spec.key !== key || old.spec.primary.socket !== primary.socket) continue;
-      if (JSON.stringify(old.spec) === JSON.stringify(spec) &&
+      if (!current(old)) {
+        if (old.uncertain) throw new Error("Issue unavailable");
+        continue;
+      }
+      const retained = old.spec.agents.filter(a => !old.dropped.has(a.id));
+      if (JSON.stringify({ ...old.spec, agents: retained }) === JSON.stringify(spec) &&
           agents.every(a => old.panes.get(a.id) === candidate.panes.get(a.id))) page = old;
       else revoke(old);
     }
     pages.set(page.generation, page);
-    if (!current(page)) { revoke(page); throw new Error("Inactive"); }
+    if (!current(page)) {
+      if (page === candidate) revoke(page);
+      throw new Error("Inactive");
+    }
     const generation = page.generation;
     if (page.feed || (page.lastLaunch && now() - page.lastLaunch < (onlyMissing ? 5500 : 5000))) return { generation };
     page.lastLaunch = now();
@@ -314,12 +376,12 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       return { titles };
     }
     const page = pages.get(input.generation);
-    if (!page || !current(page)) throw new Error("Stale page");
+    if (!page) throw new Error("Stale page");
     if (input.op === "cancel") {
       if (!input.pending || !page.feed) revoke(page);
       return {};
     }
-    if (input.op === "status") return { ready: !!page.feed, verified: verified(page) };
+    if (input.op === "status" && current(page)) return { ready: !!page.feed, verified: verified(page) };
     throw new Error("No operation");
   };
   const resolvePage = (url: string) => {
@@ -378,7 +440,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     if (!scoped || req.headers.host !== host || req.headers.origin !== origin) return socket.destroy();
     const { page, path } = scoped;
     const agent = page.spec.agents.find(a => path === "term/" + a.id);
-    if (path !== "status" && (!agent || page.views.has(agent.id) || !page.feed)) return socket.destroy();
+    if (path !== "status" && (!agent || page.uncertain || page.dropped.has(agent.id) || page.views.has(agent.id) || !page.feed)) return socket.destroy();
     sockets.handleUpgrade(req, socket, head, ws => {
       const beat = () => beats.set(ws, now());
       beat();
@@ -392,7 +454,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
         page.feed = ws;
         page.lastLaunch = 0;
         ws.on("close", () => { if (page.feed === ws) page.feed = undefined; });
-        send(ws, { ready: true });
+        send(ws, { ready: true, dropped: [...page.dropped] });
         void poll(page);
       }
     });

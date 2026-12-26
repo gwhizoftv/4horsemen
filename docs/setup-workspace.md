@@ -162,8 +162,10 @@ coord 42
 The standalone check works before any clone exists. Pass `--coord-runtime`
 with the effective workspace directory to include daemon health. The check
 binds an ephemeral loopback port and runs a short PTY command. It leaves
-the runtime untouched. Installed workspaces include this check in `coord doctor`
-when xterm is selected. If a desktop, browser or native module is missing,
+the runtime untouched. In an installed workspace, `coord doctor --owner-ui xterm`
+also runs the normal installation checks and preserves their exit codes. If the
+workspace already selects xterm, `coord doctor` includes the browser check.
+If a desktop, browser or native module is missing,
 use the printed manual commands. Startup continues with the agents in tmux.
 
 Set `ownerUi` in the workspace config or declaration. The string `"xterm"`
