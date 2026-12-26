@@ -52,6 +52,8 @@ import {
   type EffectOptions,
   type Logger
 } from "./setupWorkspace.js";
+import { resolveOwnerUi, type OwnerUiKind } from "./state.js";
+import { xtermReport } from "./xtermOwnerUi.js";
 import { defaultTerminalProfileHost, syncTerminalProfiles, type TerminalProfileHost } from "./terminalProfiles.js";
 import {
   agentSeat,
@@ -123,6 +125,7 @@ export type InstallOptions = {
   completesRoot?: string;
   /** Test/embedding override for user-global vendor settings; null skips them. */
   home?: string | null;
+  ownerUi?: OwnerUiKind;
   terminalProfiles?: boolean;
   terminalProfileHost?: TerminalProfileHost | null;
   /**
@@ -523,6 +526,7 @@ export const install = (options: InstallOptions): InstallResult => {
       workspaceDir: workspace.workspaceRoot,
       declared,
       saved: previous,
+      ownerUi: options.ownerUi,
       proposal,
       completesRoot,
       githubAccount,
@@ -531,6 +535,9 @@ export const install = (options: InstallOptions): InstallResult => {
     stamp
   );
 
+  const ui = resolveOwnerUi(config.ownerUi, config.ownerUi === undefined && options.terminalProfileHost ? "terminal" : undefined);
+  effects.log(`Owner UI: ${ui.kind}\n`);
+  if (ui.kind === "xterm") effects.log(xtermReport(workspace.workspaceRoot, !options.dryRun) + "\n");
   if (options.replaceCheckSettings) {
     config.adoptedChecks = [];
     delete config.verification;
@@ -667,7 +674,7 @@ export const install = (options: InstallOptions): InstallResult => {
     JSON.stringify({ ...previous.coordination, installedAt: "" }) === JSON.stringify({ ...stamp, installedAt: "" })
       ? previous.coordination : stamp;
   writeWorkspaceConfig(workspace, config, effects, { previous, replaceAdopted: options.replaceCheckSettings });
-  if (options.terminalProfiles !== false) {
+  if (ui.kind === "terminal" && options.terminalProfiles !== false) {
     const { terminalProfileHost: host = defaultTerminalProfileHost() } = options;
     if (host) syncTerminalProfiles({ host, config, installRoot, options: effects });
   }
@@ -893,6 +900,7 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
       agentIds: config.agents.map((agent) => agent.id),
       namespace: workspace.layout === "nested" ? terminalGroup : null,
       terminalGroup,
+      root: workspace.workspaceRoot, settings: resolveOwnerUi(config.ownerUi),
       issues: listIssueNumbersInWorkspace(workspace.workspaceRoot),
       includeManual: true,
       dryRun: options.dryRun,
@@ -968,6 +976,7 @@ export const DEFAULT_AGENTS = ["codex", "claude", "grok", "antigravity", "muse"]
 export type OnboardOptions = {
   installRoot: string;
   productRoot: string;
+  ownerUi?: OwnerUiKind;
   terminalProfiles?: boolean;
   terminalProfileHost?: TerminalProfileHost | null;
   coordRoot?: string;
@@ -1039,6 +1048,7 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     bootstrap: false,
     dryRun: false,
     log: options.log,
+    ownerUi: options.ownerUi,
     terminalProfiles: options.terminalProfiles,
     terminalProfileHost: options.terminalProfileHost,
     ...(options.home === undefined ? {} : { home: options.home }),

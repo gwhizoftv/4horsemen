@@ -209,7 +209,7 @@ describe("coord uninstall — scope", () => {
 
   it("flat --wipe-runtime deletes the outer root when it is the sole workspace", () => {
     const fixture = product();
-    const installed = installOnce(fixture);
+    const installed = installOnce(fixture, {ownerUi: "none"});
     mkdirSync(join(fixture.coordRoot, "issue-1"));
     mkdirSync(join(fixture.coordRoot, "mirror.git"));
     const detachAllOwnerUiSync = vi.fn<TerminalBackend["detachAllOwnerUiSync"]>(() => {
@@ -219,6 +219,7 @@ describe("coord uninstall — scope", () => {
     uninstallOnce(fixture, { wipeRuntime: true, terminalBackend: { detachAllOwnerUiSync } });
     expect(detachAllOwnerUiSync).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       namespace: null, terminalGroup: workspaceTerminalGroup(fixture.coordRoot),
+      root: fixture.coordRoot, settings: expect.objectContaining({ kind: "none" }),
       issues: [1], includeManual: true, agentIds: ["claude"], dryRun: false
     }));
     expect(existsSync(fixture.coordRoot)).toBe(false);

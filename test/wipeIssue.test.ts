@@ -119,6 +119,7 @@ describe("wipeIssue", () => {
       coordination: stamp(workspace, product)
     });
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+    config.ownerUi = "xterm";
     mkdirSync(join(coordRoot, "issue-9", "agents"), { recursive: true });
     // A receipt left in the mailbox outlives the runtime it belongs to: the
     // next run that reuses issue 9 would read it as that agent's completion.
@@ -146,6 +147,7 @@ describe("wipeIssue", () => {
 
     expect(detachIssue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       issue: 9, namespace: null, terminalGroup: workspaceTerminalGroup(coordRoot),
+      root: coordRoot, settings: expect.objectContaining({ kind: "xterm" }),
       agentIds: ["claude", "codex"], terminalCloser: null, dryRun: false
     }));
     expect(outcome.killedSessions).toEqual(["alternate-9"]);

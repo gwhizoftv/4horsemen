@@ -2,7 +2,7 @@ import { constants, accessSync, existsSync, lstatSync, mkdirSync, readFileSync, 
 import { spawn, spawnSync } from "node:child_process";
 import { platform } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { isGrokSeat, type AgentConfig } from "./state.js";
+import { isGrokSeat, type AgentConfig, type OwnerUiKind } from "./state.js";
 import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside } from "./paths.js";
 import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher } from "./setupWorkspace.js";
 import { shellQuote } from "./agentHookSync.js";
@@ -522,6 +522,32 @@ export type GateOutcome = {
   detail?: string;
 };
 
+/** Observation only. A selection cursor and a current question must coexist
+ * at the screen tail. This classifier never grants permission to type. */
+export const ownerPaneFacts = (text: string, id: string) => {
+  let fenced = false;
+  const tail = stripAnsi(text).trimEnd().split("\n").filter(line => {
+    if (/^\s*(?:```|~~~)/.test(line)) { fenced = !fenced; return false; }
+    return !fenced;
+  }).slice(-16)
+    .map(line => line.trim().replace(/^[│┃]\s*/, "").replace(/\s*[│┃]$/, "")).join("\n");
+  const readiness = harnessPromptReadiness(text, id);
+  // Look above the last selected choice. Options below it can also start with "Allow this".
+  const selected = [...tail.matchAll(/^[❯›▶➤→>][ \t]*(?:\d+[.)][ \t]*)?(?:yes|allow|approve|proceed|no|deny|reject|accept)\b/gim)].at(-1);
+  const title = /^(?:⚠️?\s*)?(?:would you like to (?:run|make|allow|proceed|continue|grant|send)\b|do you want to (?:proceed|run|allow|make|apply|create|overwrite)\b|run this command\?|allow (?:edit|delete)\?|(?:allow|approve|confirm) (?:this|command|tool|execution)|permission (?:required|request)|(?:bash|edit|write) command|apply (?:these )?changes)[^\n]*$/gim;
+  const question = selected && [...tail.slice(0, selected.index).matchAll(title)].at(-1);
+  const controls = question && tail.slice(question.index + question[0].length);
+  const permission = !!controls &&
+    /^(?:[❯›▶➤→>]\s*)?(?:\d+[.)]\s*)?(?:no\b|deny|reject|cancel|don't allow)|esc to (?:cancel|deny|reject)/im.test(controls) &&
+    !/^[❯›>](?![ \t]*(?:\d+[.)][ \t]*)?(?:yes|allow|approve|proceed|no\b|deny|reject|accept)\b).*$/im.test(controls);
+  const trust = readiness.reason === "trust-dialog" && !/^[❯›>]([ \t]*$|[ \t]+[^\d])/m.test(tail) && /^(?:⚠️?\s*)?(?:workspace trust required|do you trust (?:the contents of this directory|this folder)|trust this (?:workspace|folder))\??$/im.test(tail);
+  const quota = tail.split("\n").reverse().find(line =>
+    /^(?:[⎿●⚠■]\s*)?(?:usage limit |you(?:'ve|’ve| have) hit your |your usage limit |continuing (?:automatically|shortly)|out of credits|you(?:'re| are) out of credits)/i.test(line));
+  return { permission: permission || trust, busy: paneHasBusyIndicator(text, id),
+    exhausted: !!quota && /(?:limit reached|hit your .*limit|out of credits)/i.test(quota),
+    waiting: readiness.reason === "claude-usage-wait" };
+};
+
 /** Resolve macOS Terminal.app profile name for an owner attach window. */
 export const resolveTerminalProfile = (agent: AgentConfig): string =>
   agent.terminalProfile ?? agentOwnerUiDefaults(agent.id).terminalProfile;
@@ -610,11 +636,25 @@ const sessionClipboardSyncOptions = (session: string, primary = session): string
 };
 
 /** Linked session that gives one agent's owner view its own current window. */
-const agentLinkName = (session: string, agentId: string): string => `${session}-${safeName(agentId)}`;
+export const agentLinkName = (session: string, agentId: string, kind: OwnerUiKind = "terminal"): string =>
+  `${session}-${kind === "xterm" ? "_xterm-" : kind === "none" ? "_fallback-" : ""}${safeName(agentId)}`;
+
+export const agentLinks = (session: string, agent: string): string[] =>
+  (["terminal", "xterm", "none"] as const).map((kind) => agentLinkName(session, agent, kind));
+
+const manualSelection = (session: string, kind: OwnerUiKind): string[][] =>
+  session.startsWith("coord-manual-") ? [["set-option", "-t", `=${session}:`, "@coord-owner-ui", kind]] : [];
+
+const noClipboard = (session: string): string[][] => [
+  ["set-environment", "-r", "-t", `=${session}`, COORD_COPY_TO_CLIPBOARD_ENV],
+  ...["session-window-changed", "after-select-window", "after-copy-mode", "after-send-keys"].map((hook) =>
+    ["set-hook", "-u", "-t", `=${session}:`, `${hook}[275]`])
+];
 
 /** Settings every linked session needs, on first launch and on repair. */
-const linkedSessionOptions = (link: string, primary: string, agentId: string): string[][] => [
-  ...sessionScrollOptions(link), ...clientWheelOptions(link, agentId), ...sessionClipboardSyncOptions(link, primary)
+const linkedSessionOptions = (link: string, primary: string, agentId: string, kind: OwnerUiKind, ui = kind): string[][] => [
+  ...sessionScrollOptions(link), ...clientWheelOptions(link, agentId), ...manualSelection(link, ui),
+  ...(kind === "terminal" ? sessionClipboardSyncOptions(link, primary) : noClipboard(link))
 ];
 
 /**
@@ -622,8 +662,11 @@ const linkedSessionOptions = (link: string, primary: string, agentId: string): s
  * reading yet, and the terminal driver then drops everything past a short line
  * limit, so coord configures the link itself and types only this attach.
  */
-export const agentClientAttachCommand = (session: string, agentId: string): string =>
-  `tmux attach-session -t ${shellQuote(`=${agentLinkName(session, agentId)}`)}`;
+const attachArgs = (session: string, agentId: string, kind: OwnerUiKind) =>
+  ["attach-session", "-t", `=${agentLinkName(session, agentId, kind)}`];
+
+export const agentClientAttachCommand = (session: string, agentId: string, kind: OwnerUiKind = "terminal"): string =>
+  `tmux attach-session -t ${shellQuote(attachArgs(session, agentId, kind)[2]!)}`;
 
 /**
  * Printed for the owner to paste into a running shell; never typed by coord.
@@ -632,24 +675,34 @@ export const agentClientAttachCommand = (session: string, agentId: string): stri
  * may be pasted much later, so it first checks that the primary still exists and
  * that the link is absent, or idle and in the primary's group.
  */
-export const agentClientManualCommand = (session: string, agentId: string): string => {
-  const link = agentLinkName(session, agentId);
+export const agentClientManualCommand = (
+  session: string, agentId: string, ui: OwnerUiKind = "terminal", socket?: string
+): string => {
+  const kind = ui === "terminal" ? "terminal" : "none";
+  const link = agentLinkName(session, agentId, kind);
+  const tmux = socket ? `tmux -S ${shellQuote(socket)}` : "tmux";
   // Quote exact targets (= is special to zsh), hook indices, formats and command strings.
-  const attach = "tmux " + [
+  const attach = tmux + " " + [
     ["new-session", "-A", "-s", link, "-t", `=${session}`],
     ["select-window", "-t", agentWindowTarget(link, agentId)],
     ["set-option", "destroy-unattached", "on"],
     ...windowScrollOptions(link, agentId),
-    ...linkedSessionOptions(link, session, agentId)
+    ...linkedSessionOptions(link, session, agentId, kind, ui)
   ].map((args) => args.map(shellQuote).join(" ")).join(" ';' ");
   // A name cannot contain `:`, so an ungrouped link can never equal the primary's group.
-  const usable = `[ "$(tmux display-message -p -t '=${link}:' '#{session_attached}:#{?session_group,#{session_group},:}')" = ` +
-    `"0:$(tmux display-message -p -t '=${session}:' '#{session_group}')" ]`;
-  return `if tmux has-session -t '=${session}' && { ! tmux has-session -t '=${link}' 2>/dev/null || ${usable}; }; ` +
+  const usable = `[ "$(${tmux} display-message -p -t '=${link}:' '#{session_attached}:#{?session_group,#{session_group},:}')" = ` +
+    `"0:$(${tmux} display-message -p -t '=${session}:' '#{session_group}')" ]`;
+  return `if ${tmux} has-session -t '=${session}' && { ! ${tmux} has-session -t '=${link}' 2>/dev/null || ${usable}; }; ` +
     `then ${attach}; else echo 'coord: ${link} is already open, or is not part of a running ${session}; nothing was changed.' >&2; fi`;
 };
 
+export type PrimaryIdentity = { socket: string; session: string; id: string; created: string; server: string };
+export type BrowserBatch = (
+  key: SessionKey, primary: PrimaryIdentity, agents: readonly AgentConfig[], assertAuthority: () => void, onlyMissing: boolean
+) => Promise<string[]>;
+
 export type OwnerTerminalLaunch = {
+  attach?: string[];
   agentId: string;
   command: string;
   terminalProfile: string;
@@ -963,8 +1016,52 @@ export class TmuxController implements TerminalAdapter {
     /** Workspace fingerprint for Terminal titles; defaults to tmux namespace. */
     private readonly titleGroup: string | null = null,
     private readonly titleProbe: OwnerTerminalTitleProbe | null = hostTerminal(listOpenDarwinTerminalTitles),
-    private readonly clipboardCommand: string | null = defaultClipboardCommand()
+    private readonly clipboardCommand: string | null = defaultClipboardCommand(),
+    private readonly kind: OwnerUiKind = "terminal",
+    private readonly browserBatch?: BrowserBatch
   ) {}
+
+  async primaryIdentity(key: SessionKey): Promise<PrimaryIdentity> {
+    const session = this.sessionName(key);
+    const [id, created, server, name, socket] = (await this.runBounded(["display-message", "-p", "-t",
+      `=${session}:`, "#{session_id}\t#{session_created}\t#{pid}\t#{session_name}\t#{socket_path}"],
+    Date.now() + OWNER_ATTACH_TIMEOUT_MS)).trimEnd().split("\t");
+    if (!socket || !isAbsolute(socket) || !id || !/^\$\d+$/.test(id) || !created || !server || name !== session)
+      throw new Error("Missing tmux primary");
+    return { session, socket, id, created, server };
+  }
+
+  // A daemon controller owns exactly one verified client. Never reuse a name
+  // or an unrelated occupant's TTY as evidence that input is safe.
+  private browserView?: OwnerView;
+
+  async checkBrowserView(primary: PrimaryIdentity, pid: number, pane: string, restore: boolean,
+    assertAuthority: () => void): Promise<boolean> {
+    const view = this.browserView;
+    if (!view || this.kind !== "xterm" || !/^\/dev\/[\w/.-]+$/.test(view.tty)) throw new Error("No verified viewer");
+    const deadline = Date.now() + OWNER_ATTACH_TIMEOUT_MS;
+    const clients = await this.runBounded(["list-clients", "-F", CLIENT_FORMAT + ":#{client_pid}:#{pane_id}"], deadline);
+    assertAuthority();
+    const occupants = clients.split("\n").filter(row => row.split(":")[2] === view.id);
+    const [tty, link, , group, window, client, current] = (occupants[0] ?? "").split(":");
+    if (occupants.length !== 1 || tty !== view.tty || link !== view.link || group !== view.group ||
+        group !== primary.session || client !== String(pid)) throw new Error("Viewer changed");
+    if (window === view.window) {
+      if (current !== pane) throw new Error("Pane replaced");
+      return true;
+    }
+    if (!restore) return false;
+    const guard = [["session_id", view.id], ["session_name", view.link], ["session_group", group],
+      ["session_attached", "1"]]
+      .map(([field, value]) => `#{==:#{${field}},${value}}`).join(",");
+    const ownClient = `#{L:#{?#{&&:#{==:#{client_session},${link}},#{==:#{client_pid},${pid}},#{==:#{client_tty},${tty}}},1,}}`;
+    await this.runBounded(["if-shell", "-F", "-t", view.id, `#{&&:${guard},#{==:${ownClient},1}}`,
+      `select-window -t ${view.id}:=${view.window}`], deadline);
+    assertAuthority();
+    const candidate: OwnerView = { ...view, state: "pending" };
+    return await this.verifyViews(primary.session, [candidate], assertAuthority) === 1 &&
+      this.checkBrowserView(primary, pid, pane, false, assertAuthority);
+  }
 
   /** Group id embedded in Terminal custom titles for this workspace. */
   private terminalTitleGroup(): string | null {
@@ -989,7 +1086,8 @@ export class TmuxController implements TerminalAdapter {
     const group = this.terminalTitleGroup();
     return agents.map((agent) => ({
       agentId: agent.id,
-      command: agentClientAttachCommand(session, agent.id),
+      command: agentClientAttachCommand(session, agent.id, this.kind),
+      ...(this.kind === "xterm" && { attach: attachArgs(session, agent.id, this.kind) }),
       terminalProfile: resolveTerminalProfile(agent),
       windowTitle: ownerTerminalWindowTitle(key, agent.id, group)
     }));
@@ -1006,7 +1104,7 @@ export class TmuxController implements TerminalAdapter {
     if (listed.exitCode !== 0) return [];
     const exactManualNames =
       key === "manual" && agentIds !== undefined
-        ? new Set([session, ...agentIds.map((agentId) => `${session}-${safeName(agentId)}`)])
+        ? new Set([session, ...agentIds.flatMap((agentId) => agentLinks(session, agentId))])
         : null;
     return listed.stdout
       .split("\n")
@@ -1101,7 +1199,7 @@ export class TmuxController implements TerminalAdapter {
   private async survivingLink(session: string, agents: readonly AgentConfig[]): Promise<string | null> {
     const listed = await this.boundedResult(["list-sessions", "-F", SESSION_FORMAT], Date.now() + OWNER_ATTACH_TIMEOUT_MS);
     if (listed.exitCode !== 0) return null; // No server is running yet.
-    const links = agents.map((agent) => agentLinkName(session, agent.id));
+    const links = agents.flatMap((agent) => agentLinks(session, agent.id));
     // tmux names a group after the primary it was first linked to.
     return parseSessions(listed.stdout).find((item) => links.includes(item.name) && item.group === session)?.name ?? null;
   }
@@ -1155,7 +1253,7 @@ export class TmuxController implements TerminalAdapter {
       return;
     }
     if (current.join(":") !== window) throw new Error(`cannot select ${window} in ${link}`);
-    await this.runBounded(joinCommands(linkedSessionOptions(link, session, agentId)), deadline);
+    await this.runBounded(joinCommands(linkedSessionOptions(link, session, agentId, this.kind)), deadline);
     assertAuthority();
   }
 
@@ -1195,6 +1293,7 @@ export class TmuxController implements TerminalAdapter {
           if (client.window === view.window) {
             view.state = "attached";
             attached += 1;
+            if (this.kind === "xterm") this.browserView = view;
           } else {
             Object.assign(view, { state: "failed", reason: `its Terminal tab opened on window ${client.window}` });
           }
@@ -1250,8 +1349,32 @@ export class TmuxController implements TerminalAdapter {
     const session = this.sessionName(key);
     let launches = this.agentAttachLaunches(key, agents);
     const opener = this.ownerTerminalOpener;
+    if (this.browserBatch) {
+      const check = options.assertAuthority ?? (() => undefined);
+      check();
+      let primary: PrimaryIdentity;
+      try { primary = await this.primaryIdentity(key); }
+      catch {
+        check();
+        return { status: "failed", error: "Cannot identify tmux server. Retry attach in the original server context.", commands: [] };
+      }
+      check();
+      let failed: string[];
+      try { failed = await this.browserBatch(key, primary, agents, check, !!options.onlyMissing); }
+      catch { failed = agents.map(a => a.id); }
+      check();
+      if (!failed.length) return { status: "opened", count: agents.length, viewer: "xterm" };
+      const current = await this.primaryIdentity(key).catch(() => null);
+      check();
+      if (!current || current.socket !== primary.socket || current.server !== primary.server ||
+          current.id !== primary.id || current.created !== primary.created) {
+        return { status: "failed", error: "The tmux session changed. Retry attach from the original server.", commands: [] };
+      }
+      return { status: "failed", error: "Browser unavailable or viewer unverified. Retry attach or use the commands below.",
+        commands: failed.map(id => agentClientManualCommand(session, id, "xterm", primary.socket)) };
+    }
     if (opener === null) {
-      return { status: "unsupported", commands: launches.map((launch) => agentClientManualCommand(session, launch.agentId)) };
+      return { status: "unsupported", commands: launches.map((launch) => agentClientManualCommand(session, launch.agentId, this.kind)) };
     }
     let revoked = false;
     const assertAuthority = (): void => {
@@ -1276,10 +1399,10 @@ export class TmuxController implements TerminalAdapter {
         };
       }
       assertAuthority();
-      launches = launches.filter((launch) => !live.has(agentLinkName(session, launch.agentId)));
+      launches = launches.filter((launch) => !live.has(agentLinkName(session, launch.agentId, this.kind)));
     }
     const views = launches.map((launch): OwnerView => ({
-      launch, link: agentLinkName(session, launch.agentId), window: safeName(launch.agentId),
+      launch, link: agentLinkName(session, launch.agentId, this.kind), window: safeName(launch.agentId),
       id: "", group: "", created: false, tty: "", state: "pending", reason: "", offerCommand: true
     }));
     let opened: number;
@@ -1361,7 +1484,10 @@ export class TmuxController implements TerminalAdapter {
         if (launched.exitCode !== 0) throw new Error(`cannot launch ${agent.id} in ${target}: ${launched.stderr}`);
       }
       await this.configureAntigravityWheel(session, agents);
-      await this.configureSessionOptions(session, sessionClipboardSyncOptions(session));
+      await this.configureSessionOptions(session, [
+        ...manualSelection(session, this.kind),
+        ...(this.kind === "terminal" ? sessionClipboardSyncOptions(session) : noClipboard(session))
+      ]);
     } catch (error) {
       await this.runner(["kill-session", "-t", session]);
       throw error;
@@ -1474,11 +1600,19 @@ export class TmuxController implements TerminalAdapter {
         lines.push(`[WARN] ${agents.map((agent) => agent.id).join(", ")}: cannot tell whether a Terminal is attached (${errorMessage(error)}).`);
         return lines;
       }
-      const missing = this.agentAttachLaunches(key, agents).filter((launch) => !live.has(agentLinkName(session, launch.agentId)));
-      const titled = missing.length === 0 ? [] : this.titleProbe(missing.map((launch) => launch.windowTitle));
+      const launches = this.agentAttachLaunches(key, agents);
+      let verified: string[] | null = null;
+      if (this.browserBatch) {
+        try { verified = this.titleProbe(launches.map(l => l.windowTitle)); }
+        catch { verified = []; }
+      }
+      const missing = launches.filter(launch => !live.has(agentLinkName(session, launch.agentId, this.kind)) ||
+        (verified && !verified.includes(launch.windowTitle)));
+      const titled = verified ?? (missing.length === 0 ? [] : this.titleProbe(missing.map((launch) => launch.windowTitle)));
       const reopen = key === "manual" ? "coord manual" : `coord attach ${key}`;
       for (const launch of missing) {
-        lines.push(titled.includes(launch.windowTitle)
+        if (verified) lines.push(`[WARN] ${launch.agentId}: no verified browser viewer. Run ${reopen} to reconnect.`);
+        else lines.push(titled.includes(launch.windowTitle)
           ? `[WARN] ${launch.agentId}: Terminal window ${launch.windowTitle} has no attached tmux client; run ${reopen} to open a working one.`
           : `[WARN] ${launch.agentId}: no Terminal window titled ${launch.windowTitle}; run ${reopen} to reopen it.`);
       }
@@ -1626,17 +1760,23 @@ export class TmuxController implements TerminalAdapter {
     // them all before replacing the old unconditional per-client grant.
     await this.configureAntigravityWheel(session, agents, assertAuthority);
     assertAuthority();
-    await this.configureSessionOptions(session, sessionClipboardSyncOptions(session));
+    await this.configureSessionOptions(session, [
+        ...manualSelection(session, this.kind),
+        ...(this.kind === "terminal" ? sessionClipboardSyncOptions(session) : noClipboard(session))
+      ]);
     assertAuthority();
     const sessions = await this.listSessions();
     assertAuthority();
     const primary = sessions.find((item) => item.name === session);
     for (const agent of agents) {
-      const link = agentLinkName(session, agent.id);
-      // A session that only shares the name is not ours to configure.
-      if (!sessions.some((item) => item.name === link && sameGroup(primary, item))) continue;
-      await this.configureSessionOptions(link, linkedSessionOptions(link, session, agent.id));
-      assertAuthority();
+      for (const kind of ["terminal", "xterm", "none"] as const) {
+        if (kind === "terminal" && this.kind !== "terminal") continue;
+        const link = agentLinkName(session, agent.id, kind);
+        // A session that only shares the name is not ours to configure.
+        if (!sessions.some((item) => item.name === link && sameGroup(primary, item))) continue;
+        await this.configureSessionOptions(link, linkedSessionOptions(link, session, agent.id, kind, this.kind));
+        assertAuthority();
+      }
     }
   }
 

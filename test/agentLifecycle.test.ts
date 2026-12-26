@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,7 +7,7 @@ import {
   agentLifecycleEntrySchema,
   agentLifecycleStateSchema,
   containmentCoverage,
-  initialAgentLifecycle,
+  initialAgentLifecycle, existingLifecycle, recordDisplayEvent,
   initializeAgentLifecycle,
   markActionInjected,
   markActionWorkflowComplete,
@@ -44,6 +44,16 @@ const runtime = (agent = "codex") => {
 };
 
 describe("agent lifecycle policy", () => {
+  it("neither recreates nor repairs missing or corrupt lifecycle evidence during observation", () => {
+    const paths = runtime();
+    rmSync(paths.agentLifecycle);
+    expect(existingLifecycle(paths)).toBeNull();
+    expect(recordDisplayEvent(paths, "codex", "permission", "s", undefined, now)).toBe(false);
+    expect(existsSync(paths.agentLifecycle)).toBe(false);
+    writeFileSync(paths.agentLifecycle, "{");
+    expect(existingLifecycle(paths)).toBeNull();
+    expect(readFileSync(paths.agentLifecycle, "utf8")).toBe("{");
+  });
   it("loads runtimes written before issue 222 and drops the removed turn-tracking keys", () => {
     const legacy = {
       formatVersion: 1, stateRevision: 3, updatedAt: now,
