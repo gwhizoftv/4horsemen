@@ -245,9 +245,13 @@ describe("agent-facing language", () => {
     const guidance = "Use the least expensive test fixture that exercises the behavior under test. " +
       "Create real Git repositories, remotes and agent clones only when the behavior being tested depends on them. " +
       "Preserve realistic integration coverage.";
-    const actions = (["R2.plan", "R3.plan-revise", "R4.implement", "R6.revise"] as const).map((step) => rendered.get(step));
-    for (const text of [readFileSync(join(repoRoot, "AGENTS.md"), "utf8"), protocol, ...actions]) {
-      expect(text?.replace(/\s+/g, " ").split(guidance)).toHaveLength(2);
+    const occurrences = (text: string) => text.replace(/\s+/g, " ").split(guidance).length - 1;
+    const workingFile = readFileSync(join(repoRoot, "AGENTS.md"), "utf8");
+    const ownerGuidance = removeManagedBlock(workingFile, "AGENTS.md", AGENTS_PROTOCOL_MARKERS).content;
+    expect(occurrences(ownerGuidance), "AGENTS.md").toBe(1);
+    expect(occurrences(protocol), "agent protocol").toBe(1);
+    for (const step of ["R2.plan", "R3.plan-revise", "R4.implement", "R6.revise"] as const) {
+      expect(occurrences(rendered.get(step) ?? ""), step).toBe(1);
     }
   });
 

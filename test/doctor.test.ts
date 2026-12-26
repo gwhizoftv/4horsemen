@@ -142,7 +142,8 @@ describe("coord doctor", () => {
   });
   it("reports nothing on a healthy install", () => {
     const { fixture } = installed();
-    expect(git(fixture.productRoot, "rev-parse", "origin/main")).toBe(git(fixture.productRoot, "rev-parse", "HEAD"));
+    const trackingTip = git(fixture.productRoot, "rev-parse", "refs/remotes/origin/main");
+    expect(trackingTip).toBe(git(fixture.productRoot, "rev-parse", "HEAD"));
     const result = report(fixture);
     expect(result.findings).toEqual([]);
     expect(result.exitCode).toBe(0);
