@@ -2,67 +2,41 @@
 
 | Agent | Pin | Correctness 35 | Coverage 20 | Regression 15 | Test quality 15 | Simplicity 10 | Scope 5 | Earned | Unknown | Max | Critical |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| codex | `085a8dd0d2797b9bfdb41db595cbdb1c6fd5f6f2` | 4 | 4 | 4 | 3 | 4 | 4 | 96.25 | 0 | 96.25 | none |
-| claude | `c6ae30e174256216f7e8af72ad54b7c183d4b1ae` | 3 | 3 | 3 | 3 | 4 | 4 | 78.75 | 0 | 78.75 | none |
-| antigravity | `2d3a727e5e1379a69cb2509f314e40fc8e9dc9ad` | 3 | 2 | 3 | 3 | 3 | 4 | 71.25 | 0 | 71.25 | none |
+| codex | `24a0dd681a165b91b4bc3a490402b3ca02b27a27` | 4 | 3 | 4 | 4 | 4 | 4 | 95 | 0 | 95 | none |
+| claude | `d7cfccd3ff00f757da90f2daacd7fde92851c719` | 3 | 3 | 4 | 4 | 4 | 4 | 86.25 | 0 | 86.25 | none |
 
-- selected-plan from codex: `5c74c2f6f6ca6c6eb65a218fcd32806073286521`
+- selected-plan from codex: `a00aa0cadb02dd2e0ff95eb8dc086393367b78cc`
 
-All three implementations change the same 27 approved product paths. Each adds only the requested audit, extends existing tests and uses the shared fixture modules. None changes production scheduling, installation logic, test partitioning, dependencies or time limits. All three put the instruction in the root guidance, shipped protocol and four build actions.
+I expanded the grouped rows and recounted both inventories against issue #313. Each accounts for all 58 files, including 26 with no repository creation. The same 187 of 363 creating cases use cheaper fixtures. Both inventories sum to 988 repositories before migration and 748 after, with 83 linked worktrees in each pass. Of 220 shared product setups, 18 now use directories, 152 use local Git and 50 keep a bare origin.
 
-Each audit reports the same breakdown for the 220 full products at baseline. After migration, 50 use real origins, 152 use local Git and 18 use directories. All three preserve the actual push, independent clone, clean reinstall, missing-baseline fetch and offline fallback paths. The differences below concern the evidence for those savings, fixture cleanup and what the tests would detect.
+Both pins stay within the 27 approved product paths. Each adds only the audit, extends existing cases and leaves scheduling, timeouts, dependencies and production behavior intact. Both keep real push, fresh human clone, clean reinstall and offline fallback tests. Each puts the full rule in the owner guidance, protocol and four build actions. I checked the owner counts in memory for both pins. They were one with or without the managed block, zero with only the managed copy and two with a duplicate owner rule.
 
-The action lists no coordinator check results or check proposals. These ratings use the bound source, the audits and focused checks of the assertions described below. I checked assertion inputs in memory and did not run the product suites.
+The action lists no check proposals or coordinator results. The ratings use the bound files, the audits and the focused checks described here. The audits report timeouts under load. I did not rerun the full suites or assume they passed.
 
 ### Codex
 
-- codex / Correctness / observed: test/prepareAgentBranch.test.ts:645
-  Finding: The offline fallback must still try the unavailable origin. The test prepares the issue branch with both commits present, removes the configured remote, then checks the local base, log and cleanup. The separate missing-baseline test at line 173 still calls the reachable factory.
-- codex / Coverage / observed: docs/issue-313-fixture-audit.md:29
-  Finding: The count must include child processes that clear tracing. The audit adds eight bootstrap clones and the wipe mirror and linked checkout from source. Its 988 to 748 repository total keeps the 83 linked worktree additions separate. Line 39 also distinguishes the 16 installer warnings from the other failed fetches.
-- codex / Regression / observed: test/support/workspaceFixture.ts:100
-  Finding: Setup must release its first root if the second allocation fails. The outer cleanup guard owns the workspace before runtime creation. Teardown also attempts runtime removal if workspace removal throws.
+- codex / Coverage / observed: docs/issue-313-fixture-audit.md:520
+  Finding: The inventory must distinguish the minimum setup from a full integration control retained by the plan. The owner-edit row lists a worktree, bare origin and second checkout in both columns. At `src/prepareAgentBranch.ts:514` dirty paths cause refusal before any origin lookup. I reproduced the case with one committed worktree and no remote. `makeManualClonesBaseReady` refused with AGENTS.md in the reason, preserved the owner bytes and stayed on claude/notes. The plan calls for keeping this published fixture, but the row omits the cheaper minimum that reproduces the refusal.
+- codex / Correctness / observed: docs/issue-313-fixture-audit.md:37
+  Finding: A failed installer fetch can leave a reinstall test green. The observer recorded the same 16 warnings in the same six cases on both sides and separated the other 19 failed fetches. The only fetch removed was for setup. At `test/verify-config.test.ts:468` the tracking ref now stays at the initial commit through both later commits.
+- codex / Regression / observed: test/prepareAgentBranch.test.ts:645
+  Finding: Offline recovery must reach an actual failed fetch. The test removes the configured remote after preparing the branch and checks the unsynced tip, fallback log and clean checkout. The missing-baseline case at line 173 keeps a reachable origin.
+- codex / Test quality / observed: test/install.terminalProfiles.test.ts:116
+  Finding: The command test must expose accidental product setup. It checks the directory is empty before writing fake tools, so creating a product or bare remote would fail immediately. The real command arguments and error paths still run.
 - codex / Simplicity / observed: test/vendor.test.ts:14
-  Finding: The existing installer should own the common setup. Both vendor cases reuse `installOnce` and its cleanup registry, retaining a published product for the human checkout and a local tracking tip for the ownership refusal.
-- codex / Test quality / observed: test/agentLanguage.test.ts:249
-  Finding: The root rule must be checked independently of any managed protocol overlay. I counted the normalized instruction with the bound template between `AGENTS_PROTOCOL_MARKERS` in memory. The raw working file counted two with both copies present and one after removing the root rule. The assertion therefore rejects the first layout and accepts the missing rule in the second. The existing prose check at line 378 strips the overlay first.
+  Finding: Vendor cases share the existing installer and teardown registry. The human checkout uses a pushed product, while the ownership refusal uses a cached tip and the same install overrides.
 
 ### Claude
 
-- claude / Correctness / observed: test/verify-config.test.ts:471
-  Finding: The outgoing comparison needs a stable base through later commits. The helper seeds the tracking tip before the documentation commit and leaves the index and working tree distinct, so the test still exercises actual push ranges without a setup fetch.
-- claude / Correctness / observed: docs/issue-313-fixture-audit.md:116
-  Finding: Physical totals must include setup that clears Git environment variables. In `test/wipeIssue.test.ts:52` the helper removes Trace2 along with the other Git variables. Lines 612 and 616 create another bare mirror and a linked checkout. The wipe row reports nine bare clones and zero linked checkouts. The actual counts are ten and one. The eight script clones explicitly excluded at audit line 48 also belong in the physical totals. These omissions affect both sides equally.
-- claude / Coverage / observed: test/doctor.test.ts:144
-  Finding: The approved healthy-install case requires checking that the product tracking tip equals its initial commit. This case checks only the doctor report. A different resolvable commit in the tracking ref would not be compared with HEAD.
-- claude / Coverage / observed: docs/issue-313-fixture-audit.md:60
-  Finding: Migration acceptance requires comparing installer warnings by case, including discarded log messages. The audit compares transfer arguments and exit codes and infers warnings from the 33 failed onboarding and CLI fetches. The fetch at `src/prepareAgentBranch.ts:45` runs without the branch argument and bypasses the warning at `src/setupWorkspace.ts:464`. Counting both paths together cannot establish which installs logged that warning.
-- claude / Regression / risk: test/workspace.test.ts:257
-  Finding: Every constructed fixture must be registered before the next fallible allocation. If creating the second same-name worktree throws, the first worktree and its runtime never enter the teardown list. The same window exists between the two directory allocations at `test/support/workspaceFixture.ts:108`.
-- claude / Test quality / observed: test/install.setup.test.ts:228
-  Finding: Rejecting invalid agents must leave the new origin-free workspace unchanged except for the supplied declaration. Applying the filtered expectation to `declare.json`, `myserver` and an unexpected `myserver-origin.git` accepts all three. An early bare-origin write would pass.
-- claude / Test quality / observed: test/agentLanguage.test.ts:254
-  Finding: Owner guidance needs its own assertion. With the same in-memory managed block, removing the block before counting yields one with the owner instruction present and zero without it. This catches a missing owner rule.
-- claude / Simplicity / observed: test/support/installFixture.ts:29
-  Finding: Each fixture level shares the existing cleanup list. Registering local products before configuring the URL or tracking ref also covers failures during those Git calls.
-
-### Antigravity
-
-- antigravity / Correctness / observed: test/doctor.test.ts:329
-  Finding: Malformed configuration must still reach the startup compatibility diagnosis. The directory-only case supplies the project explicitly, passes a null home and checks both the exit code and the finding class. The healthy install at line 145 also verifies the fully qualified tracking ref against HEAD.
-- antigravity / Correctness / observed: docs/issue-313-fixture-audit.md:47
-  Finding: Count expanded rows and repeated setups. The three profiles at `test/runLoop.verification.test.ts:164` each call the gate helper. Together with five diagnostic rows and three individual calls they leave eleven gate setups after migration, twelve before. The table reports nine and ten. The advisory cases also initialize four worktrees, including both rows at line 407.
-- antigravity / Correctness / observed: docs/issue-313-fixture-audit.md:158
-  Finding: Physical setup must follow the executed helper. The stub at `test/runLoop.inputs.test.ts:325` initializes the target twice during replacement and creates no bare mirror or linked checkout. The inventory assigns it a seed, mirror and linked worktrees. The finalization row at line 154 also counts two initializations where `test/finalization.test.ts:36`, 47, 55 and 58 create four.
-- antigravity / Coverage / observed: docs/issue-313-fixture-audit.md:144
-  Finding: The inventory must identify every creating case and show retained resources as well as savings. The remaining direct CLI cases are grouped by topic without titles or multiplicities. Lines 150–162 also group whole suites. The savings at lines 55–58 leave no per-file or overall retained clone and linked-worktree counts to reconcile against.
-- antigravity / Regression / risk: test/workspace.test.ts:257
-  Finding: Every constructed fixture must be registered before the next fallible allocation. If the second same-name worktree fails to initialize, the first workspace and runtime escape cleanup. The two allocations at `test/support/workspaceFixture.ts:111` also precede the cleanup guard.
-- antigravity / Test quality / observed: test/install.setup.test.ts:227
-  Finding: The invalid-agent case must detect newly created origins. Its filtered expectation accepts `declare.json`, `myserver` and an unexpected `myserver-origin.git` together. Creating that repository before rejection would pass.
-- antigravity / Test quality / observed: test/agentLanguage.test.ts:250
-  Finding: The owner rule must be independent of the managed protocol. The same in-memory overlay check counted two occurrences with the root instruction and one without it. The raw-file assertion can therefore accept guidance supplied only by the overlay.
-- antigravity / Simplicity / observed: test/support/workspaceFixture.ts:175
-  Finding: The common fresh-product path should avoid redundant Git processes. When origin is absent, `seedTrackingRef` queries it and then `configureLocalOrigin` at line 158 queries it again before adding it. The extra lookup runs for each freshly seeded product. The optional target and branch also have no callers overriding their defaults in this migration.
-- antigravity / Coverage / observed: docs/issue-313-fixture-audit.md:166
-  Finding: The transport check needs to distinguish real synchronization from silent fallback. The audit reports per-case logger observations across twelve installer suites, identifies all six pre-existing warning cases and records the successful fast-forwards separately.
+- claude / Correctness / observed: docs/issue-313-fixture-audit.md:282
+  Finding: Classify bare repositories by their role. The first mirror case reports two bare origins. `test/mirror.test.ts:22` initializes one origin and lines 43–47 initialize and fetch into a separate mirror. Conversely, the branch setup at `test/prepareAgentBranch.test.ts:70` creates its origin with a bare clone, so the audit table at line 112 shows zero origins despite 18 remaining. Grouping by Git command preserves the grand total but misstates the origin counts.
+- claude / Coverage / observed: docs/issue-313-fixture-audit.md:66
+  Finding: Migration acceptance requires comparing installer warnings per case and installation, including discarded logs. Lines 67–77 infer warning behavior from transfer results across 33 failed onboarding and CLI fetches. The fetch at `src/prepareAgentBranch.ts:45` bypasses the installer warning at `src/setupWorkspace.ts:464`. The report therefore leaves the actual warning comparison unverified. I found no evidence of a new failed transfer.
+- claude / Coverage / observed: docs/issue-313-fixture-audit.md:313
+  Finding: A retained fixture with an uncertain minimum needs a specific follow-up. The manual refusal row flags the lack of origin contact and proposes checking local history against the same assertions. The origin-free reproduction above confirms that distinction for the shared readiness code.
+- claude / Regression / observed: test/workspace.test.ts:257
+  Finding: Each independent checkout needs an owner before the next allocation can fail. The first same-name product enters teardown before the second is created. The test still resolves both distinct runtime configurations.
+- claude / Test quality / observed: test/doctor.test.ts:147
+  Finding: A cached shared tip must match the initial product commit. The assertion resolves the full remote-tracking ref and compares it with HEAD. The separate divergence control at `test/install.clones.test.ts:150` checks the installed clone against the actual bare branch.
+- claude / Simplicity / observed: test/support/workspaceFixture.ts:152
+  Finding: URL-only preflight and cached-tip installs share the origin configuration helper. The cached variant seeds a tracking ref directly. The full product extends the same committed fixture with an actual push.
