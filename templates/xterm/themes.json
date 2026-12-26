@@ -1,0 +1,14 @@
+{
+  "Basic": { "background": "#1e1e1e", "foreground": "#d4d4d4", "cursor": "#d4d4d4", "selectionBackground": "#264f78" },
+  "Grass": { "background": "#0f1a12", "foreground": "#d7f5d0", "cursor": "#9be37a", "selectionBackground": "#245c32" },
+  "Pro": { "background": "#111827", "foreground": "#e5e7eb", "cursor": "#93c5fd", "selectionBackground": "#1d4ed8" },
+  "Ocean": { "background": "#0b1c2c", "foreground": "#d6eaf8", "cursor": "#5dade2", "selectionBackground": "#1a5276" },
+  "Red Sands": { "background": "#2a1512", "foreground": "#f6e0d5", "cursor": "#e6b8a2", "selectionBackground": "#7b3f32" },
+  "Claude 1": { "background": "#1c1410", "foreground": "#f3e6d8", "cursor": "#d97757", "selectionBackground": "#6b3a2a" },
+  "Codex 1": { "background": "#101418", "foreground": "#e8eef4", "cursor": "#7dd3fc", "selectionBackground": "#164e63" },
+  "Cursor 1": { "background": "#14121a", "foreground": "#ece7f8", "cursor": "#c4b5fd", "selectionBackground": "#4c1d95" },
+  "Gemini 1": { "background": "#10161c", "foreground": "#e2eef8", "cursor": "#67e8f9", "selectionBackground": "#155e75" },
+  "Grok 1": { "background": "#121212", "foreground": "#f5f5f5", "cursor": "#f97316", "selectionBackground": "#7c2d12" },
+  "Muse 1": { "background": "#16121c", "foreground": "#f3e8ff", "cursor": "#e879f9", "selectionBackground": "#701a75" },
+  "OpenCode 1": { "background": "#0f172a", "foreground": "#e2e8f0", "cursor": "#38bdf8", "selectionBackground": "#0c4a6e" }
+}

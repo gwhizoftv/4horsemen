@@ -117,6 +117,19 @@ describe("agent lifecycle hook synchronization", () => {
     expect(readFileSync(path, "utf8")).not.toContain(AGENT_LIFECYCLE_HOOK_MARKER);
   });
 
+  it.each(["codex", "claude"] as const)("installs and removes %s PermissionRequest and Interrupt observation hooks", (agent) => {
+    const { clone, cliEntry } = fixture();
+    const options = effectOptions(() => undefined, false);
+    const path = syncAgentLifecycleHooks({ clone, agent, cliEntry, options }).path!;
+    const events = json(path).hooks as Record<string, unknown[]>;
+    expect(events.PermissionRequest).toBeDefined();
+    expect(events.Interrupt).toBeDefined();
+    expect(JSON.stringify(events.PermissionRequest)).toContain(AGENT_LIFECYCLE_HOOK_MARKER);
+    removeAgentLifecycleHooks({ clone, agent, options });
+    expect(existsSync(path) ? readFileSync(path, "utf8") : "").not.toContain("PermissionRequest");
+    expect(existsSync(path) ? readFileSync(path, "utf8") : "").not.toContain("Interrupt");
+  });
+
   it.each(["codex", "claude"] as const)("installs all-tools %s activity hooks beside the Bash shell guard", (agent) => {
     const { clone, cliEntry } = fixture();
     const path = agentLifecycleHookPath(clone, agent)!;

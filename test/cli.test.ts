@@ -1011,7 +1011,7 @@ describe("CLI manual mode", () => {
       processRunner: successfulStartGit,
       io: { cwd: fixture.root, stdout: (line: string) => output.push(line), stderr: (line: string) => output.push(line) }
     };
-    const workspace = { namespace: null, terminalGroup: paths.terminalGroup };
+    const workspace = { namespace: null, terminalGroup: paths.terminalGroup, runtimeRoot: fixture.runtime };
     const hostPreflight = vi.spyOn(TmuxController.prototype, "preflight").mockImplementation(unexpected);
     const hostEnsure = vi.spyOn(TmuxController.prototype, "ensureSession").mockImplementation(unexpected);
     try {
@@ -1260,6 +1260,46 @@ describe("CLI manual mode", () => {
     expect(output.join("")).toContain("coord manual");
     expect(output.join("")).toContain("coord detach manual");
     expect(output.join("")).toContain("coord analytics --issue");
+    expect(output.join("")).toContain("--owner-ui terminal|xterm|none");
+  });
+});
+
+describe("CLI owner UI selection", () => {
+  it("rejects a bad --owner-ui value before start effects and freezes a valid choice", async () => {
+    const fixture = setup();
+    const args = ["--config", fixture.configPath, "--coord-runtime", fixture.runtime];
+    const errors: string[] = [];
+    expect(await runCli(["start", "1", "--profile", "solo", "--owner-ui", "browser", ...args], {
+      processRunner: successfulStartGit, makeRunLoop: fakeLoop,
+      io: { stdout: () => undefined, stderr: (message) => errors.push(message) }
+    })).toBe(2);
+    expect(errors.join("")).toContain("--owner-ui must be terminal, xterm, or none.");
+    expect(existsSync(issueRuntimePaths(fixture.runtime, 1).start)).toBe(false);
+
+    expect(await runCli(["start", "1", "--profile", "solo", "--owner-ui", "none", ...args], {
+      processRunner: successfulStartGit, makeRunLoop: fakeLoop, io: { stdout: () => undefined }
+    })).toBe(0);
+    expect(readStartState(issueRuntimePaths(fixture.runtime, 1)).ownerUi).toMatchObject({ kind: "none" });
+  });
+
+  it("runs standalone xterm doctor before workspace locator resolution", async () => {
+    const output: string[] = [];
+    expect(await runCli(["doctor", "--owner-ui", "xterm"], {
+      io: { stdout: (message) => output.push(message), stderr: (message) => output.push(message) }
+    })).toBe(0);
+    expect(output.join("")).toMatch(/Owner UI daemon:/);
+  });
+
+  it("keeps PermissionRequest agent-event fail-open and non-deciding", async () => {
+    const output: string[] = [];
+    expect(await runCli(["agent-event", "--vendor", "claude", "--event", "PermissionRequest"], {
+      io: {
+        stdin: () => JSON.stringify({ hook_event_name: "PermissionRequest", prompt: "secret" }),
+        stdout: (message) => output.push(message),
+        stderr: () => undefined
+      }
+    })).toBe(0);
+    expect(output.join("")).toBe("{}\n");
   });
 });
 

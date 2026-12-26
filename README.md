@@ -178,8 +178,10 @@ commands, timing, and how reviewed checks become required during an issue.
 
 ## Platforms
 
-On macOS, the owner UI opens Terminal.app windows for the agents. Other
-platforms use tmux without that integration; native Windows is not promised.
+On macOS, the default owner UI opens Terminal.app windows for the agents. Set
+`ownerUi` to `xterm` for a local browser page, or `none` to print tmux attach
+commands. Other platforms default to printed commands; native Windows is not
+promised. The browser daemon listens only on 127.0.0.1.
 
 ## Documentation
 

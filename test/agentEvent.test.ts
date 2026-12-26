@@ -10,7 +10,8 @@ import {
   applyLifecycleObservation,
   markActionInjected,
   orderAgentAction,
-  readAgentLifecycle
+  readAgentLifecycle,
+  readOwnerObservation
 } from "../src/agentLifecycle.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { initializeOperationalState, readJournal } from "../src/state.js";
@@ -439,5 +440,45 @@ describe("vendor lifecycle event normalization", () => {
       details: { kind: "tool-used", sessionId: "conversation-1", turnId: "generation-1" }
     });
     expect(readAgentLifecycle(paths).agents.cursor).toMatchObject({ lastEvent: null, toolActivity: { sequence: 1, pending: 0 } });
+  });
+
+  it("records sanitized permission and interrupt observations without changing lifecycle or the journal", () => {
+    const { clone, paths } = runtimeFixture("claude");
+    const before = readAgentLifecycle(paths);
+    const journal = readJournal(paths);
+    const permission = handleAgentEvent({
+      vendor: "claude",
+      clone,
+      issue: 86,
+      raw: {
+        hook_event_name: "PermissionRequest",
+        session_id: "s1",
+        prompt: "secret prompt",
+        tool_input: { command: "rm -rf /" }
+      }
+    });
+    expect(permission).toMatchObject({ observed: true, issue: 86, agent: "claude", state: null });
+    const observation = readOwnerObservation(paths, "claude");
+    expect(observation).toMatchObject({ kind: "permission-request", sessionId: "s1" });
+    expect(JSON.stringify(observation)).not.toContain("secret prompt");
+    expect(JSON.stringify(observation)).not.toContain("rm -rf");
+    expect(readAgentLifecycle(paths)).toEqual(before);
+    expect(readJournal(paths)).toEqual(journal);
+
+    expect(handleAgentEvent({
+      vendor: "claude", clone, issue: 86, environmentManual: "1",
+      raw: { hook_event_name: "Interrupt", session_id: "s1" }
+    }).observed).toBe(false);
+    expect(handleAgentEvent({
+      vendor: "claude", clone,
+      raw: { hook_event_name: "PermissionRequest", session_id: "s1" }
+    }).observed).toBe(false);
+
+    expect(handleAgentEvent({
+      vendor: "claude", clone, issue: 86,
+      raw: { hook_event_name: "Interrupt", session_id: "s1" }
+    }).observed).toBe(true);
+    expect(readOwnerObservation(paths, "claude")?.kind).toBe("interrupt");
+    expect(readAgentLifecycle(paths).stateRevision).toBe(before.stateRevision);
   });
 });

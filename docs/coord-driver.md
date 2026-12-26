@@ -461,6 +461,9 @@ Perl is unavailable the recorder falls back to the prior untimestamped stream.
 
 On macOS, `coord start` / `coord N` also opens one Terminal.app window per
 agent, each attached to that agent's tmux window (separate clients — no Ctrl-b n).
+`--owner-ui xterm` opens one local browser page instead; `--owner-ui none`
+prints attach commands. The frozen start snapshot keeps that choice for resume
+and attach unless the current invocation overrides it.
 A resume of `coord N` recreates missing tmux sessions and dead agent panes, and
 opens Terminal windows that are not already open. Windows are titled on the **tab**
 as `coord-N-<group>/<agent>`, where `<group>`
@@ -520,7 +523,10 @@ issue branch or creates it at the baseline. Agents stay on the prepared branch.
 
 Nudge delivery uses literal `send-keys -l` (not paste-buffer — some TUIs such
 as Antigravity ignore paste). Every onboarded agent defaults to `delivery: both`.
-Per-agent config controls owner UI:
+Workspace `ownerUi` selects `terminal`, `xterm`, or `none`. Per-agent `xterm`
+overrides may set a bundled theme and fonts. Existing installations should
+re-run `coord install` so Claude and Codex receive the new PermissionRequest
+and Interrupt observation hooks. Per-agent config controls owner UI:
 
 - `nudgePrelude` — tmux key names sent before the text (Codex default: `i` for
   vim insert, sent only when its footer shows `Vim: Normal`). Generated Codex

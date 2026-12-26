@@ -6,7 +6,8 @@ import { canonicalSourceDigest, inspectCloneHooks, readHookManifest } from "./ho
 import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, resolveHookBinding, resolvesExecutable, unresolvableCommands, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
 import { GIT_WRAPPER_RELATIVE_PATH, grokLauncherKind, hasTerminalDeliveryAdapter, postCompleteCwd, postCompleteProductRoot, productName } from "./setupWorkspace.js";
-import { isGrokSeat, readConfig, type CoordinatorConfig, type StartState } from "./state.js";
+import { isGrokSeat, ownerUiKindOf, readConfig, type CoordinatorConfig, type StartState } from "./state.js";
+import { doctorOwnerUiHost, ownerUiHostWarningsSync } from "./xtermOwnerUi.js";
 import { resolveWorkspaceLocation } from "./workspace.js";
 import { inspectAgentLifecycleHooks, trackedHookWarning } from "./agentHookSync.js";
 import { inspectClaudeStatusLine } from "./claudeStatusLine.js";
@@ -471,6 +472,20 @@ export type DoctorOptions = {
   home?: string | null;
   productRoot?: string;
   project?: string;
+  ownerUi?: "terminal" | "xterm" | "none";
+};
+
+export const doctorOwnerUiStandalone = async (runtimeRoot?: string | null): Promise<DoctorReport> => {
+  const report = await doctorOwnerUiHost(runtimeRoot);
+  return {
+    configPath: runtimeRoot ?? "(no runtime)",
+    findings: [],
+    warnings: [
+      `Owner UI daemon: ${report.daemon}; node-pty: ${report.pty}.`,
+      ...report.warnings
+    ],
+    exitCode: 0
+  };
 };
 
 export const doctor = (options: DoctorOptions): DoctorReport => {
@@ -544,11 +559,17 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
   });
 
   const warnings: string[] = [];
+  const selectedUi = options.ownerUi ?? ownerUiKindOf(config.ownerUi);
   const { terminalProfileHost: host = defaultTerminalProfileHost() } = options;
-  const missing = host && missingTerminalProfiles(host, config);
+  const missing = selectedUi === "xterm" || selectedUi === "none" ? null : host && missingTerminalProfiles(host, config);
   if (missing?.length) {
     warnings.push(`Missing Terminal profiles: ${missing.map((name) => JSON.stringify(name)).join(", ")}. ` +
       "Open Terminal and rerun coord onboard or coord install. Recently imported profiles may take a moment to appear.");
+  }
+  if (selectedUi === "xterm") {
+    const host = ownerUiHostWarningsSync(workspace.workspaceRoot);
+    warnings.push(`Owner UI daemon: ${host.daemon}; node-pty: ${host.pty}.`);
+    warnings.push(...host.warnings);
   }
   const findings = [
     ...checkInstallRoot(config),

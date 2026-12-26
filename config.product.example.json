@@ -14,6 +14,7 @@
   "digestPaths": [],
   "contextPaths": [],
   "pollIntervalMs": 1000,
+  "ownerUi": "terminal",
 
   "verify": {
     "precommit": [{ "name": "vet", "argv": ["go", "vet", "./..."] }],

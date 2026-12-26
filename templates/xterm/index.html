@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>coord owner UI</title>
+    <link rel="stylesheet" href="xterm.css">
+    <link rel="stylesheet" href="client.css">
+  </head>
+  <body>
+    <header id="banner" role="status" aria-live="polite">
+      <strong id="banner-count">Attention 0</strong>
+      <ol id="banner-list"></ol>
+      <button type="button" id="notify-opt-in">Enable notifications</button>
+    </header>
+    <nav id="tabs" aria-label="Agent terminals"></nav>
+    <main id="panes"></main>
+    <script src="xterm.js"></script>
+    <script src="addon-fit.js"></script>
+    <script src="client.js"></script>
+  </body>
+</html>

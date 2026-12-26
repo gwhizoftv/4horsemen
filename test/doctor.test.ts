@@ -1,7 +1,9 @@
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { DOCTOR_CODES, doctor, inspectStartupAgent, renderDoctorReport } from "../src/doctor.js";
+import { DOCTOR_CODES, doctor, doctorOwnerUiStandalone, inspectStartupAgent, renderDoctorReport } from "../src/doctor.js";
+import { ownerUiPidfilePath } from "../src/xtermOwnerUi.js";
+import { mkdirSync } from "node:fs";
 import { initializeOperationalState, readConfig, writeCursorsState, type StartState } from "../src/state.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { install } from "../src/install.js";
@@ -383,5 +385,27 @@ describe("coord doctor — broken clones and configs", () => {
     manifest.files["../../../victim"] = "a".repeat(64);
     writeFileSync(manifestFile, JSON.stringify(manifest, null, 2));
     expect(report(fixture).findings.map((item) => item.code)).toContain(DOCTOR_CODES.hooks);
+  });
+
+  it("reports xterm host status without requiring an installed workspace or writing daemon files", async () => {
+    const standalone = await doctorOwnerUiStandalone(null);
+    expect(standalone.exitCode).toBe(0);
+    expect(standalone.findings).toEqual([]);
+    expect(standalone.warnings.join("\n")).toMatch(/Owner UI daemon:/);
+
+    const { fixture, configPath } = installed();
+    const before = readFileSync(configPath);
+    editConfig(configPath, (config) => { config.ownerUi = "xterm"; });
+    const runtime = fixture.coordRoot;
+    mkdirSync(join(runtime, "owner-ui"), { recursive: true, mode: 0o700 });
+    writeFileSync(ownerUiPidfilePath(runtime), `${JSON.stringify({
+      pid: 999_999, port: 9, instanceId: "stale", protocolVersion: 1, token: "a".repeat(64)
+    })}\n`, { mode: 0o600 });
+    const reportXterm = doctor({
+      coordRoot: runtime, productRoot: fixture.productRoot, home: null, ownerUi: "xterm", terminalProfileHost: null
+    });
+    expect(reportXterm.warnings.join("\n")).toMatch(/stale|daemon/i);
+    expect(readFileSync(ownerUiPidfilePath(runtime), "utf8")).toContain("stale");
+    writeFileSync(configPath, before);
   });
 });

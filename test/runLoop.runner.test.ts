@@ -692,4 +692,32 @@ describe("effectful run loop", () => {
     expect(git(clone, "ls-files", "-v", "--", "AGENTS.md")).toMatch(/^H /);
     expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# local work\n");
   });
+
+  it("reports fallback attach commands when a frozen xterm restore cannot open views", async () => {
+    const { paths } = fixture();
+    const start = readStartState(paths);
+    writeFileSync(paths.start, JSON.stringify({
+      ...start,
+      ownerUi: { kind: "xterm", fontFamily: "monospace", fontSize: 16 }
+    }));
+    const views = ownerViews();
+    const tmux = new TmuxController(async (args) => {
+      if (args[0] === "display-message" && args.includes("#{pane_dead}\t#{pane_current_command}\t#{pane_in_mode}\t#{pane_input_off}")) {
+        return { exitCode: 0, stdout: "0\tclaude\t0\t0\n", stderr: "" };
+      }
+      if (args[0] === "list-windows") return { exitCode: 0, stdout: "claude\ncodex\n", stderr: "" };
+      if (args[0] === "has-session") return { exitCode: 0, stdout: "", stderr: "" };
+      const rewritten = args.map((arg) => arg.replaceAll("coord-1-_xterm-", "coord-1-"));
+      const stdout = views.reply(rewritten)
+        .replaceAll("coord-1-claude", "coord-1-_xterm-claude")
+        .replaceAll("coord-1-codex", "coord-1-_xterm-codex");
+      return { exitCode: 0, stdout, stderr: "" };
+    }, null, async () => { throw new Error("browser refused"); }, null, async () => undefined, null, () => [], null, {
+      viewer: "xterm"
+    });
+    const messages: string[] = [];
+    await new CoordinatorRunLoop(paths, { tmux, log: (message) => messages.push(message) }).restoreTerminals();
+    expect(messages.join("\n")).toContain("browser refused");
+    expect(messages.join("\n")).toContain("coord-1-_fallback-claude");
+  });
 });

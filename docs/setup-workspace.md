@@ -136,7 +136,10 @@ itself change repository visibility. Owner release gates remain in
 GitHub CLI (`gh`) authentication is needed for product issue/PR operations, not
 for public bootstrap. Interactive operation also needs tmux, the configured
 harnesses and the product's own tools. Terminal.app windows are a macOS-only
-integration; on other platforms use tmux without those windows.
+integration. Use `--owner-ui xterm` for a local browser on macOS or Ubuntu, or
+`--owner-ui none` to print tmux attach commands. Ubuntu xterm installs need
+Python 3, make and g++; `pnpm install --force` retries a failed optional
+node-pty build after those tools are installed.
 
 ## Toolchain versions and upgrades
 

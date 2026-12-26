@@ -2652,3 +2652,33 @@ describe("explicit owner reminder transport", () => {
     if (failure === "authority-change") expect(result.detail).toBe("task changed");
   });
 });
+
+describe("owner UI viewer links", () => {
+  it("names browser and fallback links separately and prints an unprivileged fallback command", async () => {
+    const { agentLinkName, agentClientManualCommand, panePermissionMenu, paneUsageExhausted } = await import("../src/tmux.js");
+    expect(agentLinkName("coord-7", "codex")).toBe("coord-7-codex");
+    expect(agentLinkName("coord-7", "codex", "xterm")).toBe("coord-7-_xterm-codex");
+    expect(agentLinkName("coord-7", "codex", "fallback")).toBe("coord-7-_fallback-codex");
+    const printed = agentClientManualCommand("coord-7", "codex", "fallback", "/tmp/tmux.sock");
+    expect(printed).toContain("tmux -S '/tmp/tmux.sock'");
+    expect(printed).toContain("coord-7-_fallback-codex");
+    expect(printed).not.toContain("COORD_COPY_TO_CLIPBOARD 1");
+    expect(printed).toContain("set-environment");
+    expect(printed).toContain("-r");
+    expect(panePermissionMenu("Do you want to proceed?\n❯ 1. Yes\n  2. No", "claude")).toBe(true);
+    expect(paneUsageExhausted("usage limit reached", "codex")).toBe(true);
+    expect(paneUsageExhausted("Usage limit reset · continuing automatically", "codex")).toBe(false);
+  });
+
+  it("opens xterm views on reserved links without granting clipboard copy", async () => {
+    const server = fakeOwnerServer("coord-1", ["claude"]);
+    const controller = new TmuxController(
+      server.runner, null, server.attach, null, async () => undefined, "grp", () => [], "pbcopy",
+      { viewer: "xterm" }
+    );
+    const opened = await controller.openOwnerAgentClients(1, ownerAgents("claude"));
+    expect(opened.status).toBe("opened");
+    expect(server.names()).toContain("coord-1-_xterm-claude");
+    expect(server.calls.some((args) => args.join(" ").includes("COORD_COPY_TO_CLIPBOARD 1") || args.join(" ").includes("pbcopy"))).toBe(false);
+  });
+});

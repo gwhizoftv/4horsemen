@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import {
   observeAgentLifecycleWithResult,
+  readAgentLifecycleIfPresent,
+  writeOwnerObservation,
   type LifecycleObservation,
   type AgentLifecycleState
 } from "./agentLifecycle.js";
@@ -261,6 +263,7 @@ export type HandleAgentEventInput = {
   agent?: string;
   issue?: number;
   environmentIssue?: string;
+  environmentManual?: string;
   explicitEvent?: string;
   now?: string;
 };
@@ -273,6 +276,23 @@ export type HandleAgentEventResult = {
 };
 
 /** Resolve one hook callback to its owner runtime and persist only normalized data. */
+export const normalizeOwnerObservation = (
+  vendor: LifecycleVendor,
+  rawValue: unknown,
+  explicitEvent?: string
+): { kind: "permission-request" | "interrupt"; sessionId: string | null; turnId: string | null } | null => {
+  if (vendor !== "claude" && vendor !== "codex") return null;
+  const raw = object(rawValue);
+  if (raw === null) return null;
+  const eventName = (explicitEvent ?? stringField(raw, "hook_event_name", "hookEventName") ?? "").toLowerCase();
+  if (eventName !== "permissionrequest" && eventName !== "interrupt") return null;
+  return {
+    kind: eventName === "interrupt" ? "interrupt" : "permission-request",
+    sessionId: stringField(raw, "session_id") ?? null,
+    turnId: stringField(raw, "turn_id", "prompt_id") ?? null
+  };
+};
+
 export const handleAgentEvent = (input: HandleAgentEventInput): HandleAgentEventResult => {
   const raw = object(input.raw);
   if (raw === null) return { observed: false, issue: null, agent: null, state: null };
@@ -292,6 +312,42 @@ export const handleAgentEvent = (input: HandleAgentEventInput): HandleAgentEvent
   }
   const workspace = workspaceLocationFromConfig(resolved.configPath);
   const envIssue = input.environmentIssue === undefined ? NaN : Number(input.environmentIssue);
+  const ownerObservation = normalizeOwnerObservation(input.vendor, raw, input.explicitEvent);
+  if (ownerObservation !== null) {
+    if (input.environmentManual === "1") return { observed: false, issue: null, agent, state: null };
+    const explicitIssue =
+      input.issue ?? (Number.isInteger(envIssue) && envIssue > 0 ? envIssue : undefined);
+    if (explicitIssue === undefined) return { observed: false, issue: null, agent, state: null };
+    const paths = issueRuntimePaths(workspace.workspaceRoot, explicitIssue);
+    if (!existsSync(paths.start)) return { observed: false, issue: explicitIssue, agent, state: null };
+    const start = readStartState(paths);
+    if (!start.originalRoster.includes(agent)) throw new Error(`Agent ${agent} is not in issue ${explicitIssue}'s roster.`);
+    const cursors = existsSync(paths.cursors) ? readCursorsState(paths) : null;
+    if (cursors !== null && !cursors.activeRoster.includes(agent)) {
+      return { observed: false, issue: explicitIssue, agent, state: null };
+    }
+    const lifecycle = readAgentLifecycleIfPresent(paths);
+    const entry = lifecycle?.agents[agent];
+    if (
+      ownerObservation.sessionId !== null &&
+      entry?.sessionId !== null &&
+      entry?.sessionId !== undefined &&
+      ownerObservation.sessionId !== entry.sessionId
+    ) {
+      return { observed: false, issue: explicitIssue, agent, state: null };
+    }
+    const now = input.now ?? new Date().toISOString();
+    writeOwnerObservation(paths, agent, {
+      kind: ownerObservation.kind,
+      sessionId: ownerObservation.sessionId ?? entry?.sessionId ?? null,
+      actionId: entry?.action?.actionId ?? null,
+      actionDigest: entry?.action?.actionDigest ?? null,
+      turnId: ownerObservation.turnId ?? entry?.action?.turnId ?? null,
+      hookReceiptSequence: entry?.hookReceipt?.sequence ?? null,
+      observedAt: now
+    });
+    return { observed: true, issue: explicitIssue, agent, state: null };
+  }
   let issue =
     input.issue ??
     (Number.isInteger(envIssue) && envIssue > 0 ? envIssue : undefined) ??

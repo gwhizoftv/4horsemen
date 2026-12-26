@@ -10,7 +10,8 @@
       "harnessProcess": "codex",
       "nudgePrelude": ["i"],
       "nudgeSubmit": ["Enter"],
-      "terminalProfile": "Grass"
+      "terminalProfile": "Grass",
+      "xterm": { "theme": "Grass" }
     },
     {
       "id": "claude",
@@ -60,6 +61,7 @@
   "digestPaths": [],
   "contextPaths": ["docs/repo-map.md"],
   "pollIntervalMs": 1000,
+  "ownerUi": { "kind": "xterm", "fontFamily": "monospace", "fontSize": 16 },
   "verify": {
     "precommit": [{ "name": "check:fast", "argv": ["pnpm", "check:fast"] }],
     "prepush": [{ "name": "test:e2e", "argv": ["pnpm", "test:e2e"] }]

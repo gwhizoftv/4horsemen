@@ -55,6 +55,8 @@ export type DetachIssueOptions = {
   tmuxRunner?: TmuxRunner;
   /** Override Terminal closer (tests). `null` skips closing. Default: platform closer. */
   terminalCloser?: OwnerTerminalCloser | null;
+  ownerUi?: { kind: "terminal" | "xterm" | "none" };
+  runtimeRoot?: string;
 };
 
 export type DetachIssueResult = {
@@ -101,7 +103,14 @@ export const filterSessionsForIssue = (
 ): string[] => {
   const prefix = sessionPrefix(issue, namespace, terminalGroup);
   if (issue === "manual" && agentIds !== undefined) {
-    const exact = new Set([prefix, ...agentIds.map((agentId) => `${prefix}-${safeName(agentId)}`)]);
+    const exact = new Set([
+      prefix,
+      ...agentIds.flatMap((agentId) => [
+        `${prefix}-${safeName(agentId)}`,
+        `${prefix}-_xterm-${safeName(agentId)}`,
+        `${prefix}-_fallback-${safeName(agentId)}`
+      ])
+    ]);
     return sessionNames.filter((name) => exact.has(name));
   }
   return sessionNames.filter((name) => name === prefix || name.startsWith(`${prefix}-`));
@@ -142,7 +151,9 @@ const closeTitles = (
 export const detachIssue = async (options: DetachIssueOptions): Promise<DetachIssueResult> => {
   const log = options.log ?? (() => undefined);
   const dryRun = options.dryRun === true;
-  const closer = resolveTerminalCloser(options.terminalCloser);
+  const closer = options.ownerUi?.kind === "xterm" || options.ownerUi?.kind === "none"
+    ? (options.terminalCloser === undefined ? null : options.terminalCloser)
+    : resolveTerminalCloser(options.terminalCloser);
   const titleGroup = options.terminalGroup ?? options.tmuxNamespace ?? null;
   const tmux = new TmuxController(
     resolveTmuxRunner(options.tmuxRunner),
@@ -182,6 +193,8 @@ export type DetachAllOwnerUiOptions = {
   dryRun?: boolean;
   log?: DetachIssueLogger;
   terminalCloser?: OwnerTerminalCloser | null;
+  ownerUi?: { kind: "terminal" | "xterm" | "none" };
+  runtimeRoot?: string;
   /** Inject session list (tests). */
   listSessions?: () => string[];
   /** Inject session killer (tests). */
@@ -230,7 +243,9 @@ export const detachAllOwnerUiSync = (options: DetachAllOwnerUiOptions): DetachIs
     }
   }
 
-  const closer = resolveTerminalCloser(options.terminalCloser);
+  const closer = options.ownerUi?.kind === "xterm" || options.ownerUi?.kind === "none"
+    ? (options.terminalCloser === undefined ? null : options.terminalCloser)
+    : resolveTerminalCloser(options.terminalCloser);
   const closed = closeTitles([...titles], closer, dryRun, log);
 
   const killedSessions: string[] = [];

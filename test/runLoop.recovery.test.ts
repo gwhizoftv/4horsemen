@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { git } from "./support/workspaceFixture.js";
-import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
+import { observeAgentLifecycle, readAgentLifecycle, readOwnerObservation, writeOwnerObservation } from "../src/agentLifecycle.js";
 import { agentRuntimePaths } from "../src/paths.js";
 import { runArgv } from "../src/runLoop.js";
 import {
@@ -212,6 +212,29 @@ describe("vendor resource evidence and recovery", () => {
       expect(after.actionSafety.codex).toEqual(held.actionSafety.codex && { ...held.actionSafety.codex,
         resource: after.actionSafety.codex?.resource }); // the send budget was never refilled
     }
+  });
+
+  it("releases a quota hold after a permission observation that does not change lifecycle revision", async () => {
+    const f = quotaFixture([codexLimits(100, 50), codexLimits(30, 200)], () => {
+      writeOwnerObservation(f.paths, "codex", {
+        kind: "permission-request",
+        sessionId: "session",
+        actionId: null,
+        actionDigest: null,
+        turnId: null,
+        hookReceiptSequence: null,
+        observedAt: f.now()
+      });
+    });
+    await f.tick();
+    const held = await f.tick();
+    expect(held.holds).toEqual([expect.objectContaining({ reason: "vendor-failure" })]);
+    const revision = readAgentLifecycle(f.paths).stateRevision;
+    f.advance(hoursFromBase(50) * 1000 + 30_000 - Date.parse(f.now()));
+    const after = await f.tick();
+    expect(readOwnerObservation(f.paths, "codex")?.kind).toBe("permission-request");
+    expect(readAgentLifecycle(f.paths).stateRevision).toBe(revision);
+    expect(after.holds).toEqual([]);
   });
 
   const bucketLimits = (windows: Record<string, [percent: number, resetHours: number, duration?: number]>, unreported: string[] = []) => {

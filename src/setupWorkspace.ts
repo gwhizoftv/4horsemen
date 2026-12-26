@@ -34,6 +34,7 @@ import {
   readConfig,
   coordinatorConfigSchema,
   isGrokSeat,
+  mergeOwnerUiSetting,
   type CheckCommand,
   type CoordinatorConfig,
   type WorkspaceDeclaration
@@ -206,6 +207,7 @@ export type WorkspaceConfigInput = {
   /** Selected GitHub account name; absent or null for ambient credentials. */
   githubAccount?: string | null;
   githubProfile?: GitHubProfile;
+  ownerUi?: import("./state.js").OwnerUiKind;
 };
 
 /**
@@ -239,7 +241,8 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
         delivery: agent === "opencode" ? "pull" : (isGrokSeat(agent) && saved?.delivery) || "both",
         harnessProcess: agentHarnessProcess(agent),
         ...(agent === "opencode" || isGrokSeat(agent) ? { model: saved?.model } : {}),
-        ...ui
+        ...ui,
+        ...(saved?.xterm === undefined ? {} : { xterm: saved.xterm })
       };
     }),
     branch: declared.branch ?? "issue-{issue}/{agent}",
@@ -261,6 +264,10 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     workflowCriticalFiles: declared.workflowCriticalFiles ?? input.proposal.workflowCriticalFiles,
     completesRoot: input.completesRoot,
     ...(input.githubAccount == null ? {} : { github: { account: input.githubAccount, profile: input.githubProfile } }),
+    ...(() => {
+      const ownerUi = mergeOwnerUiSetting(input.ownerUi, declared.ownerUi, input.saved?.ownerUi);
+      return ownerUi === undefined ? {} : { ownerUi };
+    })(),
     coordination: stamp
   });
 };

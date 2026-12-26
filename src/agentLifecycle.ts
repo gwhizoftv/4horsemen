@@ -1,7 +1,8 @@
 import { closeSync, existsSync, readFileSync, unlinkSync } from "node:fs";
 import { z } from "zod";
 import { digestSchema, agentIdSchema } from "./protocol.js";
-import type { IssueRuntimePaths } from "./paths.js";
+import { relative } from "node:path";
+import { agentRuntimePaths, containedPath, type IssueRuntimePaths } from "./paths.js";
 import {
   classifyClaudeFailure,
   classifyCursorStatus,
@@ -225,6 +226,48 @@ export const initializeAgentLifecycle = (
 export const readAgentLifecycle = (paths: IssueRuntimePaths): AgentLifecycleState => {
   if (existsSync(paths.agentLifecycle)) return parseLifecycleFile(paths);
   return initializeAgentLifecycle(paths, readStartState(paths).originalRoster);
+};
+
+/** Read-only lifecycle parse. Missing or invalid files stay untouched. */
+export const readAgentLifecycleIfPresent = (paths: IssueRuntimePaths): AgentLifecycleState | null => {
+  if (!existsSync(paths.agentLifecycle)) return null;
+  try {
+    return parseLifecycleFile(paths);
+  } catch {
+    return null;
+  }
+};
+
+export const ownerObservationSchema = z.object({
+  kind: z.enum(["permission-request", "interrupt"]),
+  sessionId: z.string().min(1).nullable(),
+  actionId: z.string().uuid().nullable(),
+  actionDigest: digestSchema.nullable(),
+  turnId: z.string().min(1).nullable(),
+  hookReceiptSequence: z.number().int().nonnegative().nullable(),
+  observedAt: timestampSchema
+}).strict();
+export type OwnerObservation = z.infer<typeof ownerObservationSchema>;
+
+const ownerObservationPath = (paths: IssueRuntimePaths, agent: string): string =>
+  containedPath(paths.coordRoot, relative(paths.coordRoot, `${agentRuntimePaths(paths, agent).root}/owner-observation.json`));
+
+export const readOwnerObservation = (paths: IssueRuntimePaths, agent: string): OwnerObservation | null => {
+  const path = ownerObservationPath(paths, agent);
+  if (!existsSync(path)) return null;
+  try {
+    return ownerObservationSchema.parse(JSON.parse(readFileSync(path, "utf8")) as unknown);
+  } catch {
+    return null;
+  }
+};
+
+export const writeOwnerObservation = (
+  paths: IssueRuntimePaths,
+  agent: string,
+  observation: OwnerObservation
+): void => {
+  atomicWriteJson(paths.coordRoot, ownerObservationPath(paths, agent), ownerObservationSchema.parse(observation));
 };
 
 const lifecycleLockPath = (paths: IssueRuntimePaths): string => `${paths.agentLifecycle}.lock`;

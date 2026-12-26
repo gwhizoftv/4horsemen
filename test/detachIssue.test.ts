@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detachAllOwnerUiSync, detachIssue, discoverCoordIssues } from "../src/detachIssue.js";
+import { detachAllOwnerUiSync, detachIssue, discoverCoordIssues, filterSessionsForIssue } from "../src/detachIssue.js";
 import type { TmuxResult, TmuxRunner } from "../src/tmux.js";
 
 const ok = (stdout = ""): TmuxResult => ({ exitCode: 0, stdout, stderr: "" });
@@ -306,6 +306,55 @@ describe("detachIssue Vitest safety", () => {
       log: () => undefined
     });
     expect(outcome.killedSessions).toEqual([]);
+    expect(outcome.terminalClose).toBe("unsupported");
+  });
+});
+
+describe("detachIssue owner UI links", () => {
+  it("kills browser and fallback links and skips the Darwin closer for xterm", async () => {
+    const killed: string[] = [];
+    const closed: string[] = [];
+    const runner: TmuxRunner = async (args) => {
+      if (args[0] === "list-sessions") {
+        return ok("coord-2\ncoord-2-claude\ncoord-2-_xterm-claude\ncoord-2-_fallback-claude\n");
+      }
+      if (args[0] === "kill-session") {
+        killed.push(args[2] ?? "");
+        return ok();
+      }
+      return ok();
+    };
+    const outcome = await detachIssue({
+      issue: 2,
+      agentIds: ["claude"],
+      tmuxRunner: runner,
+      ownerUi: { kind: "xterm" },
+      terminalCloser: (titles) => { closed.push(...titles); },
+      log: () => undefined
+    });
+    expect(killed).toEqual(["coord-2", "coord-2-claude", "coord-2-_xterm-claude", "coord-2-_fallback-claude"]);
+    expect(closed).toEqual(["coord-2/claude"]);
+    expect(outcome.killedSessions).toEqual(killed);
+    expect(filterSessionsForIssue(
+      ["coord-manual-grp", "coord-manual-grp-claude", "coord-manual-grp-_xterm-claude", "coord-manual-grp-_fallback-claude", "other"],
+      "manual",
+      null,
+      "grp",
+      ["claude"]
+    )).toEqual([
+      "coord-manual-grp", "coord-manual-grp-claude", "coord-manual-grp-_xterm-claude", "coord-manual-grp-_fallback-claude"
+    ]);
+  });
+
+  it("does not invoke a closer for none when none is injected", async () => {
+    const runner: TmuxRunner = async (args) => args[0] === "list-sessions" ? ok("coord-3\n") : ok();
+    const outcome = await detachIssue({
+      issue: 3,
+      agentIds: ["claude"],
+      tmuxRunner: runner,
+      ownerUi: { kind: "none" },
+      log: () => undefined
+    });
     expect(outcome.terminalClose).toBe("unsupported");
   });
 });

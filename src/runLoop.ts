@@ -79,6 +79,7 @@ import {
   emptyResourceObservation,
   ownerPhaseTransition,
   readConfig,
+  resolveOwnerUi,
   readCursorsState,
   readJournal,
   readStartState,
@@ -1237,7 +1238,12 @@ export class CoordinatorRunLoop {
     this.mirror = dependencies.mirror ?? new BareMirror(paths.mirror, start.origin, undefined,
       start.githubAccount === undefined ? null : { account: start.githubAccount, cliEntry: coordCliEntry(), profile: start.githubProfile });
     const { terminal = dependencies.tmux } = dependencies;
-    this.terminal = terminal === undefined ? defaultTerminalBackend.create(terminalWorkspace(paths)) : terminal;
+    this.terminal = terminal === undefined
+      ? defaultTerminalBackend.create(terminalWorkspace(paths, resolveOwnerUi({
+        frozen: start.ownerUi,
+        saved: existsSync(start.configPath) ? readConfig(start.configPath).ownerUi : undefined
+      })))
+      : terminal;
     this.processRunner = dependencies.processRunner ?? runArgv;
     this.githubRunner = withGitHubAccount(this.processRunner, start.githubAccount);
     const pullRequestRunner = withGitHubAccount(runArgv, start.githubAccount);

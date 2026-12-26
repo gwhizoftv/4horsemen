@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { workspaceTerminalGroup } from "../src/paths.js";
 import type { TerminalBackend } from "../src/terminal.js";
 import { wipeIssue } from "../src/wipeIssue.js";
-import { coordinatorConfigSchema } from "../src/state.js";
+import { coordinatorConfigSchema, initializeOperationalState } from "../src/state.js";
+import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { git, tryGit } from "./support/workspaceFixture.js";
 
 const roots: string[] = [];
@@ -637,5 +638,72 @@ describe("wipeIssue", () => {
 
     expect(existsSync(worktree)).toBe(false);
     expect(mirrorGit(mirror, "worktree", "list")).not.toContain(worktree);
+  });
+
+  it("keeps the frozen owner UI identity after runtime removal starts", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "coord-wipe-ui-"));
+    roots.push(workspace);
+    const origin = join(workspace, "origin.git");
+    const product = join(workspace, "app");
+    const claude = join(workspace, "app-claude");
+    const coordRoot = join(workspace, "coord-runtime");
+    mkdirSync(coordRoot, { recursive: true });
+    mkdirSync(product, { recursive: true });
+    git(product, "init", "-q", "--initial-branch=main");
+    git(product, "config", "user.name", "Fixture");
+    git(product, "config", "user.email", "fixture@example.com");
+    writeFileSync(join(product, "README.md"), "# app\n");
+    git(product, "add", "README.md");
+    git(product, "commit", "-qm", "init");
+    git(product, "clone", "--bare", "-q", product, origin);
+    git(product, "remote", "add", "origin", origin);
+    git(product, "push", "-q", "-u", "origin", "main");
+    initClone(claude, origin);
+    git(claude, "checkout", "-qb", "issue-12/claude");
+    git(coordRoot, "clone", "--bare", "-q", origin, join(coordRoot, "mirror.git"));
+    const configPath = join(coordRoot, "config.json");
+    const config = coordinatorConfigSchema.parse({
+      project: "app", origin, ownerUi: "terminal",
+      agents: [{ id: "claude", root: claude, launcher: "start-claude.sh", delivery: "both" }],
+      branch: "issue-{issue}/{agent}", baseBranch: "main", profile: "solo",
+      maxRevisionRounds: 3, prPolicy: "owner-only", digestPaths: [], pollIntervalMs: 1000,
+      checks: [{ name: "true", argv: ["true"] }],
+      coordination: stamp(workspace, product)
+    });
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+    const paths = issueRuntimePaths(coordRoot, 12);
+    createIssueRuntime(paths, ["claude"]);
+    initializeOperationalState(paths, {
+      issue: 12,
+      issueSessionId: `issue-12:${"a".repeat(40)}`,
+      baselineSha: "a".repeat(40),
+      profile: "solo",
+      originalRoster: ["claude"],
+      branchTemplate: "issue-{issue}/{agent}",
+      baseBranch: "main",
+      maxRevisionRounds: 3,
+      prPolicy: "owner-only",
+      automationDigest: "b".repeat(64),
+      automationDigestScheme: "sha256-length-prefixed-v1",
+      automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }],
+      trustedSourceCommit: "c".repeat(40),
+      origin,
+      coordRoot,
+      configPath,
+      agents: [{ id: "claude", root: claude, launcher: "start-claude.sh", delivery: "both" }],
+      checks: [{ name: "true", argv: ["true"] }],
+      pollIntervalMs: 1000,
+      ownerUi: { kind: "xterm", fontFamily: "monospace", fontSize: 16 }
+    });
+    const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockResolvedValue({
+      killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped"
+    });
+    await wipeIssue({
+      issue: 12, terminalBackend: { detachIssue }, config, configPath, coordRoot,
+      terminalCloser: null, log: () => undefined, force: true
+    });
+    expect(detachIssue).toHaveBeenCalledWith(expect.objectContaining({
+      ownerUi: { kind: "xterm", fontFamily: "monospace", fontSize: 16 }
+    }));
   });
 });

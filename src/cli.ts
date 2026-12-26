@@ -14,7 +14,8 @@ import { guardShellRequest, recordContainmentProbe, shellGuardResponse } from ".
 import { buildAnalytics, renderAnalytics, renderElections } from "./analytics.js";
 import { electionRows, type ElectionRow } from "./electionAnalytics.js";
 import { initializeAgentLifecycle, readAgentLifecycle } from "./agentLifecycle.js";
-import { doctor, renderDoctorReport } from "./doctor.js";
+import { doctor, doctorOwnerUiStandalone, renderDoctorReport } from "./doctor.js";
+import { runOwnerUiControlCli, runOwnerUiDaemonCli, runOwnerUiProbeCli } from "./xtermDaemon.js";
 import { fetchGitHubDefaultBranch, fetchGitHubIssue, githubRepositoryFromOrigin, renderGitHubIssueSnapshot } from "./githubIssue.js";
 import {
   coordCliEntry,
@@ -73,12 +74,15 @@ import {
   UnfinishedLegacyRun,
   readConfig,
   readCursorsState,
+  parseOwnerUiFlag,
   readStartState,
   readStartStateHeader,
   replaceCursor,
+  resolveOwnerUi,
   verifyPhaseSchema,
   type CoordinatorConfig,
-  type CursorsState
+  type CursorsState,
+  type OwnerUiKind
 } from "./state.js";
 import { type WorkflowProfile } from "./steps.js";
 import { applyOwnerAnswer, clearAgentLocalWork, dropOwnerAgent, invalidateUnpublishedBatches,
@@ -144,6 +148,8 @@ export type CliDependencies = {
   manualUi?: (input: {
     tmuxNamespace: string | null;
     terminalGroup: string;
+    coordRoot?: string;
+    ownerUi?: ReturnType<typeof resolveOwnerUi>;
     agents: CoordinatorConfig["agents"];
     log?: (message: string) => void;
   }) => Promise<OpenOwnerAgentClientsResult>;
@@ -353,17 +359,17 @@ const help = `Four Horsemen (coord) — owner-side workflow driver
 Usage:
   coord --version | -V | version
   coord onboard <repository> [--coord-runtime <path>] [--completes-root <path>] [--agents <a,b,c>] [--profile <p>] [--declare <file>]
-                [--github-account <login>] [--base-branch <branch>] [--no-terminal-profiles]
-  coord <issue> [--product <path>] [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose]
-  coord manual [--product <path> | --config <path> --coord-runtime <path>]
+                [--github-account <login>] [--base-branch <branch>] [--no-terminal-profiles] [--owner-ui terminal|xterm|none]
+  coord <issue> [--product <path>] [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose] [--owner-ui terminal|xterm|none]
+  coord manual [--product <path> | --config <path> --coord-runtime <path>] [--owner-ui terminal|xterm|none]
   coord install --product <path> --coord-runtime <external-path> --agents <a,b,c> [--profile <p>]
                 [--completes-root <path>] [--clone-root <dir>] [--declare <file>] [--github-account <login>] [--base-branch <branch>]
-                [--write-product] [--vendor] [--bootstrap-coordination] [--dry-run] [--no-terminal-profiles]
+                [--write-product] [--vendor] [--bootstrap-coordination] [--dry-run] [--no-terminal-profiles] [--owner-ui terminal|xterm|none]
   coord uninstall --coord-runtime <path> --product <path> [--delete-clones] [--force]
                   [--wipe-runtime] [--delete-coordination] [--dry-run]
-  coord doctor [--coord-runtime <path>] [--product <path>]
-  coord start <issue> --product <path> [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose]
-  coord start <issue> --config <path> --coord-runtime <external-path> [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose]
+  coord doctor [--coord-runtime <path>] [--product <path>] [--owner-ui terminal|xterm|none]
+  coord start <issue> --product <path> [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose] [--owner-ui terminal|xterm|none]
+  coord start <issue> --config <path> --coord-runtime <external-path> [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose] [--owner-ui terminal|xterm|none]
   coord run --issue <issue> [--product <path> | --coord-runtime <path>] [-v|--verbose]
   coord status --issue <issue> [--product <path> | --coord-runtime <path>]
   coord analytics --issue <issue> [--product <path> | --coord-runtime <path>]
@@ -374,7 +380,7 @@ Usage:
   coord pause|resume|restart-action|abandon --issue <issue> [--product <path> | --coord-runtime <path>]
   coord resume --issue <issue> [--agent <agent> | --hold <id>] [--reset-nudge-budget] [--run]
                [--product <path> | --coord-runtime <path>]
-  coord attach <issue> [--product <path> | --coord-runtime <path>]
+  coord attach <issue> [--product <path> | --coord-runtime <path>] [--owner-ui terminal|xterm|none]
   coord detach <issue> [--product <path> | --coord-runtime <path>] [--dry-run]
   coord detach manual [--product <path> | --config <path> --coord-runtime <path>] [--dry-run]
   coord wipe-issue <issue> [--product <path> | --config <path> --coord-runtime <path>] [--force] [--dry-run] [--delete-evidence]
@@ -549,11 +555,21 @@ type StartResolution = {
 type WorkspaceUiIdentity = {
   tmuxNamespace: string | null;
   terminalGroup: string;
+  coordRoot: string;
+  ownerUi?: ReturnType<typeof resolveOwnerUi>;
 };
 
-const workspaceUiIdentity = (workspaceRoot: string): WorkspaceUiIdentity => {
+const workspaceUiIdentity = (
+  workspaceRoot: string,
+  ownerUi?: ReturnType<typeof resolveOwnerUi>
+): WorkspaceUiIdentity => {
   const paths = issueRuntimePaths(workspaceRoot, 1);
-  return { tmuxNamespace: paths.tmuxNamespace, terminalGroup: paths.terminalGroup };
+  return {
+    tmuxNamespace: paths.tmuxNamespace,
+    terminalGroup: paths.terminalGroup,
+    coordRoot: workspaceRoot,
+    ...(ownerUi === undefined ? {} : { ownerUi })
+  };
 };
 
 const resolvedAgents = (resolution: StartResolution): CoordinatorConfig["agents"] =>
@@ -578,11 +594,16 @@ const resolveIssueAgents = (resolution: StartResolution, list: string | undefine
   return { agents, roster };
 };
 
-type ManualCleanup = { agents: readonly { id: string; root: string }[]; baseBranch: string };
+type ManualCleanup = {
+  agents: readonly { id: string; root: string }[];
+  baseBranch: string;
+  ownerUi?: CoordinatorConfig["ownerUi"];
+};
 
 const manualCleanup = (config: CoordinatorConfig, configPath: string): ManualCleanup => ({
   agents: config.agents.map((agent) => ({ id: agent.id, root: resolve(dirname(configPath), agent.root) })),
-  baseBranch: config.baseBranch
+  baseBranch: config.baseBranch,
+  ...(config.ownerUi === undefined ? {} : { ownerUi: config.ownerUi })
 });
 
 const defaultConfirm = async (question: string): Promise<boolean> => {
@@ -976,7 +997,9 @@ const defaultStartEffects = (backend: TerminalBackend): NonNullable<CliDependenc
   const mirror = new BareMirror(input.paths.mirror, input.origin, undefined,
     input.githubAccount === null ? null : { account: input.githubAccount, cliEntry: coordCliEntry() });
   await mirror.initialize(input.githubAccount === null ? null : input.githubProfile);
-  const terminal = backend.create(terminalWorkspace(input.paths));
+  const terminal = backend.create(terminalWorkspace(input.paths, resolveOwnerUi({
+    frozen: readStartState(input.paths).ownerUi
+  })));
   await terminal.startSession(input.issue, input.agents, (agentId) => agentRuntimePaths(input.paths, agentId).terminalLogs,
     { paths: input.paths });
   const opened = await terminal.openOwnerAgentClients(input.issue, input.agents);
@@ -985,7 +1008,7 @@ const defaultStartEffects = (backend: TerminalBackend): NonNullable<CliDependenc
 };
 
 const defaultManualUi = (backend: TerminalBackend): NonNullable<CliDependencies["manualUi"]> => async (input) => {
-  const terminal = backend.create(terminalWorkspace(input));
+  const terminal = backend.create(terminalWorkspace(input, input.ownerUi));
   await terminal.preflight(input.agents);
   await terminal.ensureSession("manual", input.agents);
   return terminal.openOwnerAgentClients("manual", input.agents, { onlyMissing: true });
@@ -1002,7 +1025,7 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend
   const outcome = await backend.detachIssue({
     issue: start.issue,
     agentIds: start.agents.map((agent) => agent.id),
-    ...terminalWorkspace(paths),
+    ...terminalWorkspace(paths, resolveOwnerUi({ frozen: start.ownerUi })),
     log: io.stdout
   });
   const readiness = makeAgentClonesBaseReady({
@@ -1064,9 +1087,20 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   const runner = dependencies.processRunner ?? runArgv;
   const terminalBackend = dependencies.terminalBackend ?? defaultTerminalBackend;
   const verboseState = { enabled: false };
+  let invocationOwnerUi: OwnerUiKind | undefined;
+  const issueOwnerUi = (paths: IssueRuntimePaths) => {
+    const start = existsSync(paths.start) ? readStartState(paths) : null;
+    let saved;
+    try { saved = start === null ? undefined : readConfig(start.configPath).ownerUi; } catch { saved = undefined; }
+    return resolveOwnerUi({
+      ...(invocationOwnerUi === undefined ? {} : { flag: invocationOwnerUi }),
+      ...(start?.ownerUi === undefined ? {} : { frozen: start.ownerUi }),
+      ...(saved === undefined ? {} : { saved })
+    });
+  };
   const defaultMakeRunLoop = (paths: IssueRuntimePaths): CliRunLoop =>
     new CoordinatorRunLoop(paths, {
-      terminal: terminalBackend.create(terminalWorkspace(paths)),
+      terminal: terminalBackend.create(terminalWorkspace(paths, issueOwnerUi(paths))),
       log: (message) => io.stdout(`${message}\n`),
       verbose: (message) => {
         if (verboseState.enabled) io.stdout(`${message}\n`);
@@ -1210,7 +1244,9 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
    * terminals closed and the clones returned to base.
    */
   const detachManual = async (workspaceRoot: string, cleanup: ManualCleanup, dryRun: boolean): Promise<number> => {
-    const identity = workspaceUiIdentity(workspaceRoot);
+    const identity = workspaceUiIdentity(workspaceRoot, resolveOwnerUi({
+      saved: cleanup.ownerUi
+    }));
     const reportRefusals = (results: readonly CloneBaseReadyResult[]): number => {
       const refused = results.filter((result) => result.action === "refused");
       if (refused.length === 0) return 0;
@@ -1228,7 +1264,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     const outcome = await terminalBackend.detachIssue({
       issue: "manual",
       agentIds: cleanup.agents.map((agent) => agent.id),
-      ...terminalWorkspace(identity),
+      ...terminalWorkspace(identity, identity.ownerUi),
       dryRun,
       log: io.stdout
     });
@@ -1413,7 +1449,14 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (!(await confirm(`Session ${leftover} for issue ${issue} is still open with no runtime state. Close it and start fresh?`))) {
         throw new Error(`Session ${leftover} is left over from an earlier run of issue ${issue}. Run \`coord detach ${issue}\` first.`);
       }
-      await terminalBackend.detachIssue({ issue, agentIds: agents.map((agent) => agent.id), ...terminalWorkspace(paths), log: io.stdout });
+      await terminalBackend.detachIssue({
+        issue, agentIds: agents.map((agent) => agent.id),
+        ...terminalWorkspace(paths, resolveOwnerUi({
+          ...(invocationOwnerUi === undefined ? {} : { flag: invocationOwnerUi }),
+          saved: config.ownerUi
+        })),
+        log: io.stdout
+      });
     }
 
     const githubAccount = config.github?.account ?? null;
@@ -1493,7 +1536,11 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         workflowCriticalPrefixes: config.workflowCriticalPrefixes,
         workflowCriticalFiles: config.workflowCriticalFiles,
         pollIntervalMs: config.pollIntervalMs,
-        contextPaths: config.contextPaths
+        contextPaths: config.contextPaths,
+        ownerUi: resolveOwnerUi({
+          ...(invocationOwnerUi === undefined ? {} : { flag: invocationOwnerUi }),
+          saved: config.ownerUi
+        })
       });
       initializeAgentLifecycle(paths, roster.map((agent) => agent.id));
       // The issue branch may carry other files, and the granted directories exist only now.
@@ -1552,9 +1599,26 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   try {
     const analyticsRoots: string[] = [];
     const parsed = parseArgs(rest, booleanFlags[command] ?? [], command === "analytics" ? analyticsRoots : undefined);
+    if (parsed.flags.has("owner-ui")) invocationOwnerUi = parseOwnerUiFlag(parsed.flags.get("owner-ui") as string);
+
+    if (command === "owner-ui-daemon") {
+      allowedFlags(parsed, ["coord-runtime"]);
+      return await runOwnerUiDaemonCli(resolve(io.cwd, requireFlag(parsed, "coord-runtime")));
+    }
+    if (command === "owner-ui-control") {
+      allowedFlags(parsed, ["coord-runtime"]);
+      return await runOwnerUiControlCli(
+        resolve(io.cwd, requireFlag(parsed, "coord-runtime")),
+        io.stdin()
+      );
+    }
+    if (command === "owner-ui-probe") {
+      allowedFlags(parsed, []);
+      return await runOwnerUiProbeCli();
+    }
 
     if (/^[0-9]+$/.test(command)) {
-      allowedFlags(parsed, ["product", "profile", "agents", "config", "coord-runtime", "verbose"]);
+      allowedFlags(parsed, ["product", "profile", "agents", "config", "coord-runtime", "verbose", "owner-ui"]);
       if (parsed.positionals.length !== 0) throw new Error("coord <issue> takes no additional positional arguments.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(command);
@@ -1578,7 +1642,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
 
     if (command === "manual") {
-      allowedFlags(parsed, ["product", "config", "coord-runtime"]);
+      allowedFlags(parsed, ["product", "config", "coord-runtime", "owner-ui"]);
       if (parsed.positionals.length !== 0) throw new Error("manual takes no positional arguments.");
       const resolution = resolveStart(parsed, io);
       const agents = resolvedAgents(resolution);
@@ -1590,7 +1654,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         agentRoots: agents.map((agent) => agent.root),
         create: false
       });
-      const identity = workspaceUiIdentity(workspaceRoot);
+      const identity = workspaceUiIdentity(workspaceRoot, resolveOwnerUi({
+        ...(invocationOwnerUi === undefined ? {} : { flag: invocationOwnerUi }),
+        saved: resolution.config.ownerUi
+      }));
       await assertNoAutomatedSession({ ...resolution, runtimeRoot: workspaceRoot });
       if (grok) await checkGrokHost(grok.root, runner, io.env);
       const opened = await manualUi({ ...identity, agents, log: io.stdout });
@@ -1647,7 +1714,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
 
     if (command === "onboard") {
       allowedFlags(parsed, ["coord-runtime", "completes-root", "clone-root", "agents", "profile", "declare", "github-account", "base-branch",
-        ...(booleanFlags.onboard ?? [])]);
+        "owner-ui", ...(booleanFlags.onboard ?? [])]);
       if (parsed.positionals.length !== 1) throw new Error("onboard requires exactly one repository path.");
       const agents = (parsed.flags.get("agents") ?? DEFAULT_AGENTS.join(","))
         .split(",")
@@ -1674,6 +1741,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const result = onboard({
         terminalProfiles: !flagIsSet(parsed, "no-terminal-profiles"),
         terminalProfileHost: dependencies.terminalProfileHost,
+        ...(invocationOwnerUi === undefined ? {} : { ownerUi: invocationOwnerUi }),
         githubProfile,
         checkSettings: selection,
         replaceCheckSettings: selection.changed,
@@ -1711,6 +1779,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         "origin",
         "base-branch",
         "github-account",
+        "owner-ui",
         ...(booleanFlags.install ?? [])
       ]);
       if (parsed.positionals.length !== 0) throw new Error("install takes no positional arguments.");
@@ -1736,6 +1805,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       install({
         terminalProfiles: !flagIsSet(parsed, "no-terminal-profiles"),
         terminalProfileHost: dependencies.terminalProfileHost,
+        ...(invocationOwnerUi === undefined ? {} : { ownerUi: invocationOwnerUi }),
         installRoot: coordinatorSourceRoot,
         productRoot: installProduct,
         githubProfile,
@@ -1780,14 +1850,20 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
 
     if (command === "doctor") {
-      allowedFlags(parsed, ["product", "project", "coord-runtime"]);
+      allowedFlags(parsed, ["product", "project", "coord-runtime", "owner-ui"]);
       if (parsed.positionals.length !== 0) throw new Error("doctor takes no positional arguments.");
+      if (invocationOwnerUi === "xterm" && !parsed.flags.has("coord-runtime") && !parsed.flags.has("product") && !parsed.flags.has("project")) {
+        const report = await doctorOwnerUiStandalone(null);
+        io.stdout(renderDoctorReport(report));
+        return report.exitCode;
+      }
       // Without --coord-runtime, inspect the workspace this repository or clone is installed in.
       const located = parsed.flags.has("coord-runtime") ? null
         : parsed.flags.has("product") ? resolveWorkspaceFromProduct(resolve(io.cwd, requireFlag(parsed, "product")))
           : resolveWorkspaceFromWorktree(io.cwd);
       const report = doctor({
-        terminalProfileHost: dependencies.terminalProfileHost,
+        terminalProfileHost: invocationOwnerUi === "xterm" || invocationOwnerUi === "none" ? null : dependencies.terminalProfileHost,
+        ...(invocationOwnerUi === undefined ? {} : { ownerUi: invocationOwnerUi }),
         coordRoot: located?.coordRoot ?? resolve(io.cwd, requireFlag(parsed, "coord-runtime")),
         ...(parsed.flags.has("product") ? { productRoot: resolve(io.cwd, requireFlag(parsed, "product")) } : {}),
         ...(parsed.flags.has("project") ? { project: requireFlag(parsed, "project") }
@@ -1863,7 +1939,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
           ...(parsed.flags.has("agent") ? { agent: requireFlag(parsed, "agent") } : {}),
           ...(parsed.flags.has("issue") ? { issue: parseIssue(requireFlag(parsed, "issue")) } : {}),
           ...(explicitEvent === undefined ? {} : { explicitEvent }),
-          environmentIssue: io.env.COORD_ISSUE
+          environmentIssue: io.env.COORD_ISSUE,
+          environmentManual: io.env.COORD_MANUAL
         });
       } catch (error) {
         io.stderr(`coord agent-event: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -1907,7 +1984,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
 
     if (command === "start") {
-      allowedFlags(parsed, ["profile", "agents", "config", "coord-runtime", "product", "verbose"]);
+      allowedFlags(parsed, ["profile", "agents", "config", "coord-runtime", "product", "verbose", "owner-ui"]);
       if (parsed.positionals.length !== 1) throw new Error("start requires exactly one issue number.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(parsed.positionals[0] as string);
@@ -1917,7 +1994,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
 
     if (command === "attach") {
-      allowedFlags(parsed, ["product", "config", "coord-runtime"]);
+      allowedFlags(parsed, ["product", "config", "coord-runtime", "owner-ui"]);
       if (parsed.positionals.length !== 1) throw new Error("attach requires exactly one issue number.");
       const issue = parseIssue(parsed.positionals[0] as string);
       const resolution = resolveStart(parsed, io);
@@ -1946,11 +2023,16 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
           : readStartState(paths).agents.map((agent) => agent.id);
       // Without a runtime, scope to the workspace an issue would start in here,
       // never to every workspace's coord-N-* sessions.
-      const identity = paths ?? workspaceUiIdentity(resolution.runtimeRoot);
+      const identity = paths ?? workspaceUiIdentity(
+        resolution.runtimeRoot,
+        resolveOwnerUi({ saved: resolution.config.ownerUi })
+      );
       const outcome = await terminalBackend.detachIssue({
         issue,
         agentIds,
-        ...terminalWorkspace(identity),
+        ...terminalWorkspace(identity, paths === null
+          ? resolveOwnerUi({ saved: resolution.config.ownerUi })
+          : resolveOwnerUi({ frozen: readStartState(paths).ownerUi, saved: resolution.config.ownerUi })),
         dryRun: flagIsSet(parsed, "dry-run"),
         log: io.stdout
       });

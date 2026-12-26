@@ -110,6 +110,16 @@ describe("coord uninstall", () => {
     expect(existsSync(result.configPath)).toBe(false);
   });
 
+  it("shuts down only the uninstalled workspace owner UI daemon", () => {
+    const fixture = product();
+    installOnce(fixture, { ownerUi: "xterm" });
+    const other = join(fixture.coordRoot, "other-owner-ui");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, "keep"), "yes");
+    uninstallOnce(fixture);
+    expect(existsSync(join(other, "keep"))).toBe(true);
+  });
+
   it("installs the Claude status-line tee in the ignored clone layer and removes it on uninstall", () => {
     const fixture = product();
     const home = join(fixture.workspaceRoot, "owner-home");

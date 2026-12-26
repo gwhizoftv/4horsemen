@@ -13,6 +13,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { platform } from "node:os";
 import { z } from "zod";
 import {
   actionIdSchema,
@@ -222,6 +223,99 @@ const uniqueSeats = (ids: readonly string[]): boolean => new Set(ids.map(agentSe
 
 const PROVIDER_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[^\s/\p{Cc}]+)+$/u;
 
+export const OWNER_UI_KINDS = ["terminal", "xterm", "none"] as const;
+export type OwnerUiKind = (typeof OWNER_UI_KINDS)[number];
+export const DEFAULT_OWNER_UI_FONT_FAMILY = "monospace";
+export const DEFAULT_OWNER_UI_FONT_SIZE = 16;
+export const BUNDLED_XTERM_THEMES = [
+  "Basic", "Grass", "Pro", "Ocean", "Red Sands",
+  "Claude 1", "Codex 1", "Cursor 1", "Gemini 1", "Grok 1", "Muse 1", "OpenCode 1"
+] as const;
+
+const ownerUiFontFamilySchema = z.string().min(1).refine(
+  (value) => value.trim() === value && value.trim() !== "" && !/[\p{Cc}]/u.test(value),
+  "fontFamily must be a non-blank name without control characters"
+);
+const ownerUiFontSizeSchema = z.number().int().min(6).max(72);
+export const ownerUiKindSchema = z.enum(OWNER_UI_KINDS);
+export const ownerUiObjectSchema = z.object({
+  kind: ownerUiKindSchema,
+  fontFamily: ownerUiFontFamilySchema.optional(),
+  fontSize: ownerUiFontSizeSchema.optional()
+}).strict();
+export const ownerUiSchema = z.union([ownerUiKindSchema, ownerUiObjectSchema]);
+export const resolvedOwnerUiSchema = z.object({
+  kind: ownerUiKindSchema,
+  fontFamily: ownerUiFontFamilySchema,
+  fontSize: ownerUiFontSizeSchema
+}).strict();
+export const agentXtermSchema = z.object({
+  theme: z.string().refine((value) => (BUNDLED_XTERM_THEMES as readonly string[]).includes(value),
+    "xterm theme must be a bundled palette name").optional(),
+  fontFamily: ownerUiFontFamilySchema.optional(),
+  fontSize: ownerUiFontSizeSchema.optional()
+}).strict();
+
+export type OwnerUiSetting = z.infer<typeof ownerUiSchema>;
+export type ResolvedOwnerUi = z.infer<typeof resolvedOwnerUiSchema>;
+export type AgentXtermOverrides = z.infer<typeof agentXtermSchema>;
+
+export const ownerUiKindOf = (value: OwnerUiSetting | undefined): OwnerUiKind | undefined =>
+  value === undefined ? undefined : typeof value === "string" ? value : value.kind;
+
+export const defaultOwnerUiKind = (osPlatform: NodeJS.Platform = platform()): OwnerUiKind =>
+  osPlatform === "darwin" ? "terminal" : "none";
+
+export const parseOwnerUiFlag = (value: string): OwnerUiKind => {
+  const parsed = ownerUiKindSchema.safeParse(value);
+  if (!parsed.success) throw new Error("--owner-ui must be terminal, xterm, or none.");
+  return parsed.data;
+};
+
+export const resolveOwnerUi = (input: {
+  flag?: OwnerUiKind;
+  saved?: OwnerUiSetting;
+  frozen?: ResolvedOwnerUi;
+  osPlatform?: NodeJS.Platform;
+} = {}): ResolvedOwnerUi => {
+  const savedFonts = typeof input.saved === "object" ? input.saved : undefined;
+  const kind = input.flag ?? input.frozen?.kind ?? ownerUiKindOf(input.saved) ?? defaultOwnerUiKind(input.osPlatform);
+  return {
+    kind,
+    fontFamily: input.frozen?.fontFamily ?? savedFonts?.fontFamily ?? DEFAULT_OWNER_UI_FONT_FAMILY,
+    fontSize: input.frozen?.fontSize ?? savedFonts?.fontSize ?? DEFAULT_OWNER_UI_FONT_SIZE
+  };
+};
+
+export const mergeOwnerUiSetting = (
+  flag: OwnerUiKind | undefined,
+  declared: OwnerUiSetting | undefined,
+  saved: OwnerUiSetting | undefined
+): OwnerUiSetting | undefined => {
+  if (flag === undefined) return declared ?? saved;
+  const fonts = typeof declared === "object" ? declared : typeof saved === "object" ? saved : undefined;
+  if (fonts?.fontFamily === undefined && fonts?.fontSize === undefined) return flag;
+  return {
+    kind: flag,
+    ...(fonts.fontFamily === undefined ? {} : { fontFamily: fonts.fontFamily }),
+    ...(fonts.fontSize === undefined ? {} : { fontSize: fonts.fontSize })
+  };
+};
+
+export const resolveAgentXtermAppearance = (
+  agent: { id: string; terminalProfile?: string; xterm?: AgentXtermOverrides },
+  workspace: ResolvedOwnerUi,
+  profileName: string,
+  defaultProfileName = "Basic"
+): { theme: string; fontFamily: string; fontSize: number } => {
+  const bundled = (name: string): boolean => (BUNDLED_XTERM_THEMES as readonly string[]).includes(name);
+  return {
+    theme: agent.xterm?.theme ?? (bundled(profileName) ? profileName : bundled(defaultProfileName) ? defaultProfileName : "Basic"),
+    fontFamily: agent.xterm?.fontFamily ?? workspace.fontFamily,
+    fontSize: agent.xterm?.fontSize ?? workspace.fontSize
+  };
+};
+
 export const agentConfigSchema = z
   .object({
     id: agentIdSchema,
@@ -238,6 +332,8 @@ export const agentConfigSchema = z
     nudgeSubmit: z.array(z.string().min(1)).optional(),
     /** macOS Terminal.app settings-set (profile) name for owner attach windows. */
     terminalProfile: z.string().min(1).optional(),
+    /** Browser appearance overrides. Theme names must be bundled; Apple archives are never read. */
+    xterm: agentXtermSchema.optional(),
     /**
      * Owner-confirmed Codex quota binding (#140). Explicit configuration is the
      * confirmation: the coordinator never discovers a home or account itself.
@@ -354,6 +450,8 @@ export const coordinatorConfigSchema = z
      * put two products' receipts in one tree.
      */
     completesRoot: z.string().min(1).optional(),
+    /** Owner view: Terminal.app, a local browser, or printed attach commands. */
+    ownerUi: ownerUiSchema.optional(),
     /**
      * The GitHub account this workspace's git and gh operations use (#227).
      * The optional public profile supplies the Git author. Absent selection means
@@ -460,7 +558,8 @@ export const workspaceDeclarationSchema = z
           .refine((value) => !value.startsWith("/") && !value.split("/").includes(".."), "context path must be confined")
       )
       .optional(),
-    pollIntervalMs: z.number().int().min(100).max(60_000).optional()
+    pollIntervalMs: z.number().int().min(100).max(60_000).optional(),
+    ownerUi: ownerUiSchema.optional()
   })
   .strict();
 
@@ -507,6 +606,8 @@ export const startStateSchema = z
      * derived default only for those older documents.
      */
     completesRoot: z.string().min(1).optional(),
+    /** Frozen at start. Absent on older snapshots; readers fall back to workspace then platform defaults. */
+    ownerUi: resolvedOwnerUiSchema.optional(),
     configPath: z.string().min(1),
     agents: z.array(agentConfigSchema).min(1),
     /** Observed after fresh-start updates, before launch; absent on older runs. */
@@ -1036,6 +1137,7 @@ export const journalEventSchema = z
 
 export type CoordinatorConfig = z.infer<typeof coordinatorConfigSchema>;
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
+export type StartOwnerUi = z.infer<typeof resolvedOwnerUiSchema>;
 export type CheckCommand = z.infer<typeof checkCommandSchema>;
 export type VerifyConfig = z.infer<typeof verifyConfigSchema>;
 export type VerifyPhase = z.infer<typeof verifyPhaseSchema>;

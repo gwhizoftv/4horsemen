@@ -1,10 +1,22 @@
+import { platform } from "node:os";
 import type { IssueRuntimePaths } from "./paths.js";
 import type { ProcessRunner } from "./runLoop.js";
-import type { AgentConfig } from "./state.js";
+import {
+  defaultOwnerUiKind,
+  resolveOwnerUi,
+  type AgentConfig,
+  type OwnerUiKind,
+  type ResolvedOwnerUi
+} from "./state.js";
 import {
   detachAllOwnerUiSync, detachIssue, type DetachIssueOptions, type DetachIssueResult
 } from "./detachIssue.js";
 import { TmuxController, tmuxSessionExists } from "./tmux.js";
+import {
+  closeOwnerUiViews,
+  createXtermOwnerHandlers,
+  shutdownOwnerUiDaemon
+} from "./xtermOwnerUi.js";
 
 export {
   harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, resolveAgentLauncher
@@ -131,13 +143,33 @@ export interface TerminalAdapter {
 }
 
 /** Flat workspaces have no session namespace but still need their own owner window group. */
-type TerminalWorkspace = { namespace: string | null; terminalGroup: string };
+export type TerminalWorkspace = {
+  namespace: string | null;
+  terminalGroup: string;
+  ownerUi?: ResolvedOwnerUi;
+  runtimeRoot?: string;
+};
 
 export const terminalWorkspace = (
-  paths: Pick<IssueRuntimePaths, "tmuxNamespace" | "terminalGroup">
-): TerminalWorkspace => ({ namespace: paths.tmuxNamespace, terminalGroup: paths.terminalGroup });
+  paths: Pick<IssueRuntimePaths, "tmuxNamespace" | "terminalGroup"> & { coordRoot?: string },
+  ownerUi?: ResolvedOwnerUi
+): TerminalWorkspace => ({
+  namespace: paths.tmuxNamespace,
+  terminalGroup: paths.terminalGroup,
+  ...(ownerUi === undefined ? {} : { ownerUi }),
+  ...(paths.coordRoot === undefined ? {} : { runtimeRoot: paths.coordRoot })
+});
 
-type Teardown = TerminalWorkspace & Pick<DetachIssueOptions, "agentIds" | "dryRun" | "log">;
+export const resolveWorkspaceOwnerUi = (input: {
+  flag?: OwnerUiKind;
+  frozen?: ResolvedOwnerUi;
+  saved?: CoordinatorOwnerUi;
+  osPlatform?: NodeJS.Platform;
+} = {}): ResolvedOwnerUi => resolveOwnerUi(input);
+
+type CoordinatorOwnerUi = import("./state.js").OwnerUiSetting;
+
+type Teardown = TerminalWorkspace & Pick<DetachIssueOptions, "agentIds" | "dryRun" | "log" | "ownerUi" | "runtimeRoot" | "terminalCloser">;
 
 /** Select once per command, including operations that have no running issue loop. */
 export interface TerminalBackend {
@@ -148,11 +180,80 @@ export interface TerminalBackend {
   detachAllOwnerUiSync(options: Teardown & { issues: readonly number[]; includeManual: boolean }): DetachIssueResult;
 }
 
+const selectedOwnerUi = (workspace: TerminalWorkspace): ResolvedOwnerUi =>
+  workspace.ownerUi ?? resolveOwnerUi({ osPlatform: platform() });
+
+const xtermHandlers = (workspace: TerminalWorkspace) => {
+  if (workspace.runtimeRoot === undefined || process.env.VITEST !== undefined) return null;
+  return createXtermOwnerHandlers(workspace.runtimeRoot);
+};
+
 export const defaultTerminalBackend: TerminalBackend = {
-  create: ({ namespace, terminalGroup }) =>
-    new TmuxController(undefined, namespace, undefined, undefined, undefined, terminalGroup),
+  create: (workspace) => {
+    const ownerUi = selectedOwnerUi(workspace);
+    if (ownerUi.kind === "xterm") {
+      const handlers = xtermHandlers(workspace);
+      return new TmuxController(
+        undefined, workspace.namespace,
+        handlers?.opener ?? null,
+        handlers?.closer ?? null,
+        undefined,
+        workspace.terminalGroup,
+        handlers?.probe ?? null,
+        null,
+        { viewer: "xterm", runtimeRoot: workspace.runtimeRoot }
+      );
+    }
+    if (ownerUi.kind === "none") {
+      return new TmuxController(
+        undefined, workspace.namespace, null, null, undefined, workspace.terminalGroup, null, null,
+        { viewer: "none", runtimeRoot: workspace.runtimeRoot }
+      );
+    }
+    return new TmuxController(
+      undefined, workspace.namespace, undefined, undefined, undefined, workspace.terminalGroup,
+      undefined, undefined,
+      { viewer: "terminal", runtimeRoot: workspace.runtimeRoot }
+    );
+  },
   sessionExists: async (name, runner, cwd) =>
     process.env.VITEST === undefined && tmuxSessionExists(name, runner, cwd),
-  detachIssue: ({ namespace, ...options }) => detachIssue({ ...options, tmuxNamespace: namespace }),
-  detachAllOwnerUiSync: ({ namespace, ...options }) => detachAllOwnerUiSync({ ...options, tmuxNamespace: namespace })
+  detachIssue: ({ namespace, ownerUi, runtimeRoot, ...options }) => {
+    const kind = ownerUi?.kind ?? defaultOwnerUiKind();
+    const closer = options.terminalCloser !== undefined
+      ? options.terminalCloser
+      : kind === "xterm" && runtimeRoot !== undefined && process.env.VITEST === undefined
+        ? (titles: readonly string[]) => {
+          const session = titles[0]?.split("/")[0];
+          if (session !== undefined) closeOwnerUiViews(runtimeRoot, session, session);
+        }
+        : kind === "none" ? null : undefined;
+    return detachIssue({
+      ...options,
+      tmuxNamespace: namespace,
+      ownerUi,
+      runtimeRoot,
+      ...(closer === undefined ? {} : { terminalCloser: closer })
+    });
+  },
+  detachAllOwnerUiSync: ({ namespace, ownerUi, runtimeRoot, ...options }) => {
+    const kind = ownerUi?.kind ?? defaultOwnerUiKind();
+    const closer = options.terminalCloser !== undefined
+      ? options.terminalCloser
+      : kind === "none" || kind === "xterm" ? null : undefined;
+    const result = detachAllOwnerUiSync({
+      ...options,
+      tmuxNamespace: namespace,
+      ownerUi,
+      runtimeRoot,
+      ...(closer === undefined ? {} : { terminalCloser: closer })
+    });
+    if (kind === "xterm" && runtimeRoot !== undefined && options.dryRun !== true && process.env.VITEST === undefined) {
+      if (runtimeRoot) {
+        for (const issue of options.issues ?? []) closeOwnerUiViews(runtimeRoot, `coord-${issue}`, `coord-${issue}`);
+        shutdownOwnerUiDaemon(runtimeRoot);
+      }
+    }
+    return result;
+  }
 };

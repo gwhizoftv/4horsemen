@@ -198,4 +198,24 @@ describe("coord install — two-mode footprint", () => {
       antigravity: "Gemini 1"
     });
   });
+
+  it("skips Terminal profile sync for xterm and none and preserves saved appearance on reinstall", () => {
+    const fixture = product();
+    const importProfile = vi.fn(() => { throw new Error("profile host must stay unused"); });
+    const terminalProfileHost = { installed: () => { throw new Error("profile host must stay unused"); }, importProfile };
+    const first = installOnce(fixture, {
+      agents: ["claude"], ownerUi: "xterm", terminalProfileHost
+    });
+    expect(importProfile).not.toHaveBeenCalled();
+    expect(readConfig(first.configPath).ownerUi).toBe("xterm");
+    const saved = readConfig(first.configPath);
+    saved.ownerUi = { kind: "xterm", fontFamily: "Menlo", fontSize: 14 };
+    saved.agents[0] = { ...saved.agents[0]!, xterm: { theme: "Ocean" } };
+    writeFileSync(first.configPath, `${JSON.stringify(saved, null, 2)}\n`);
+    const second = installOnce(fixture, { agents: ["claude"], ownerUi: "xterm", terminalProfileHost });
+    expect(readConfig(second.configPath).ownerUi).toEqual({ kind: "xterm", fontFamily: "Menlo", fontSize: 14 });
+    expect(readConfig(second.configPath).agents[0]?.xterm?.theme).toBe("Ocean");
+    installOnce(fixture, { agents: ["claude"], ownerUi: "none", terminalProfileHost });
+    expect(importProfile).not.toHaveBeenCalled();
+  });
 });

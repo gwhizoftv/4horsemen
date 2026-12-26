@@ -2,12 +2,19 @@ import { constants, accessSync, existsSync, lstatSync, mkdirSync, readFileSync, 
 import { spawn, spawnSync } from "node:child_process";
 import { platform } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { isGrokSeat, type AgentConfig } from "./state.js";
+import { isGrokSeat, resolveAgentXtermAppearance, resolveOwnerUi, type AgentConfig } from "./state.js";
 import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside } from "./paths.js";
 import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher } from "./setupWorkspace.js";
 import { shellQuote } from "./agentHookSync.js";
 import { sha256 } from "./hash.js";
 import type { ProcessRunner } from "./runLoop.js";
+import {
+  attachOwnerUiAgent,
+  openOwnerUiBrowser,
+  ownerUiLaunchUrl,
+  registerOwnerUiSession,
+  waitForOwnerUiReady
+} from "./xtermOwnerUi.js";
 import type {
   GateReason, GrokLaunch, NudgeOutcome, OpenOwnerAgentClientsResult, OwnerReminderOutcome,
   OwnerTerminalCloser, PaneState, PromptBlockedReason, SessionKey, TerminalLogDir, TerminalAdapter
@@ -369,6 +376,40 @@ export const paneHasBusyIndicator = (paneText: string, agentId: string): boolean
  * foreground during splash while keys are discarded; Claude may still be on the
  * trust dialog. These are keystroke-safety checks, not idle detection.
  */
+const liveTail = (paneText: string): string =>
+  stripAnsi(paneText).split("\n").filter((line) => line.trim() !== "" && !/^\s*[-*>`]/.test(line)).slice(-16).join("\n");
+
+/** Observation-only trust dialog. Readiness and send gates stay unchanged. */
+export const paneTrustDialog = (paneText: string): boolean => {
+  const plain = stripAnsi(paneText);
+  return /trust this folder/i.test(plain) ||
+    /^[ \t]*(?:│[ \t]*)?(?:⚠\uFE0F?[ \t]*)?(?:workspace trust required|do you trust the contents of this directory\?|trust this workspace\??)[ \t]*│?[ \t]*$/im.test(plain);
+};
+
+/** Anchored vendor approval menu at the current tail, excluding quoted history. */
+export const panePermissionMenu = (paneText: string, agentId: string): boolean => {
+  const tail = liveTail(paneText);
+  const choices = /(?:^|\n)\s*(?:❯\s*)?(?:[1-9][).:]|\[[yYnN]\])\s+\S+/m.test(tail);
+  if (!choices) return false;
+  if (agentId === "claude") return /do you want to (?:proceed|allow|make this edit)|allow this (?:command|tool|edit)/i.test(tail);
+  if (agentId === "codex") return /allow (?:command|this)|approve (?:this|command)|yes,? proceed/i.test(tail);
+  if (agentId === "muse" || agentId === "grok" || agentId === "cursor") return /allow|approve|permission/i.test(tail);
+  return /allow|approve|do you want to/i.test(tail);
+};
+
+/** Confirmed current usage exhaustion. Reset and continuation messages are not exhaustion. */
+export const paneUsageExhausted = (paneText: string, agentId: string): boolean => {
+  const tail = liveTail(paneText);
+  if (/(?:usage limit has reset|continuing (?:automatically|shortly)|continue automatically|automatic continue)/i.test(tail) &&
+    !/(?:usage limit reached|hit your(?: .+)? limit|out of (?:credits|allowance)|credits? (?:exhausted|spent))/i.test(tail)) {
+    return false;
+  }
+  if (agentId === "claude" || agentId === "codex" || agentId === "muse" || agentId === "grok" || agentId === "cursor") {
+    return /(?:usage limit reached|hit your(?: .+)? limit|out of (?:credits|allowance)|credits? (?:exhausted|spent)|quota exceeded)/i.test(tail);
+  }
+  return false;
+};
+
 export const harnessPromptReadiness = (
   paneText: string,
   agentId: string
@@ -565,10 +606,10 @@ const clientWheelOptions = (client: string, agentId: string): string[][] => {
 /** Exact target: a bare window name can also match another window's prefix. */
 const agentWindowTarget = (session: string, agentId: string): string => `=${session}:=${safeName(agentId)}`;
 
-const windowScrollOptions = (session: string, agentId: string): string[][] => {
+const windowScrollOptions = (session: string, agentId: string, grantClipboard = true): string[][] => {
   const target = agentWindowTarget(session, agentId);
   return [
-    ["set-option", "-w", "-t", target, COORD_COPY_WINDOW_OPTION, "1"],
+    ...(grantClipboard ? [["set-option", "-w", "-t", target, COORD_COPY_WINDOW_OPTION, "1"]] : []),
     // Older tmux lacks scrollbars; -q ignores only unknown/ambiguous options.
     ...(agentId === "claude" || isGrokSeat(agentId)
       ? [["set-option", "-w", "-q", "-t", target, "pane-scrollbars", "on"]] : [])
@@ -609,12 +650,26 @@ const sessionClipboardSyncOptions = (session: string, primary = session): string
   ];
 };
 
+export type OwnerViewer = "terminal" | "xterm" | "fallback";
+
 /** Linked session that gives one agent's owner view its own current window. */
-const agentLinkName = (session: string, agentId: string): string => `${session}-${safeName(agentId)}`;
+export const agentLinkName = (session: string, agentId: string, viewer: OwnerViewer = "terminal"): string => {
+  const agent = safeName(agentId);
+  if (viewer === "xterm") return `${session}-_xterm-${agent}`;
+  if (viewer === "fallback") return `${session}-_fallback-${agent}`;
+  return `${session}-${agent}`;
+};
+
+const unprivilegedLinkOptions = (link: string): string[][] => [
+  ["set-environment", "-t", `=${link}`, "-r", COORD_COPY_TO_CLIPBOARD_ENV],
+  ...["session-window-changed", "after-select-window", "after-copy-mode", "after-send-keys"].map((hook) =>
+    ["set-hook", "-u", "-t", `=${link}:`, `${hook}[275]`])
+];
 
 /** Settings every linked session needs, on first launch and on repair. */
-const linkedSessionOptions = (link: string, primary: string, agentId: string): string[][] => [
-  ...sessionScrollOptions(link), ...clientWheelOptions(link, agentId), ...sessionClipboardSyncOptions(link, primary)
+const linkedSessionOptions = (link: string, primary: string, agentId: string, grantClipboard = true): string[][] => [
+  ...sessionScrollOptions(link), ...clientWheelOptions(link, agentId),
+  ...(grantClipboard ? sessionClipboardSyncOptions(link, primary) : unprivilegedLinkOptions(link))
 ];
 
 /**
@@ -622,8 +677,10 @@ const linkedSessionOptions = (link: string, primary: string, agentId: string): s
  * reading yet, and the terminal driver then drops everything past a short line
  * limit, so coord configures the link itself and types only this attach.
  */
-export const agentClientAttachCommand = (session: string, agentId: string): string =>
-  `tmux attach-session -t ${shellQuote(`=${agentLinkName(session, agentId)}`)}`;
+export const agentClientAttachCommand = (
+  session: string, agentId: string, viewer: OwnerViewer = "terminal", socketPath?: string
+): string =>
+  `tmux${socketPath === undefined ? "" : ` -S ${shellQuote(socketPath)}`} attach-session -t ${shellQuote(`=${agentLinkName(session, agentId, viewer)}`)}`;
 
 /**
  * Printed for the owner to paste into a running shell; never typed by coord.
@@ -632,20 +689,24 @@ export const agentClientAttachCommand = (session: string, agentId: string): stri
  * may be pasted much later, so it first checks that the primary still exists and
  * that the link is absent, or idle and in the primary's group.
  */
-export const agentClientManualCommand = (session: string, agentId: string): string => {
-  const link = agentLinkName(session, agentId);
+export const agentClientManualCommand = (
+  session: string, agentId: string, viewer: OwnerViewer = "terminal", socketPath?: string
+): string => {
+  const link = agentLinkName(session, agentId, viewer);
+  const tmux = socketPath === undefined ? "tmux" : `tmux -S ${shellQuote(socketPath)}`;
+  const grantClipboard = viewer === "terminal";
   // Quote exact targets (= is special to zsh), hook indices, formats and command strings.
-  const attach = "tmux " + [
+  const attach = `${tmux} ` + [
     ["new-session", "-A", "-s", link, "-t", `=${session}`],
     ["select-window", "-t", agentWindowTarget(link, agentId)],
     ["set-option", "destroy-unattached", "on"],
-    ...windowScrollOptions(link, agentId),
-    ...linkedSessionOptions(link, session, agentId)
+    ...windowScrollOptions(link, agentId, grantClipboard),
+    ...linkedSessionOptions(link, session, agentId, grantClipboard)
   ].map((args) => args.map(shellQuote).join(" ")).join(" ';' ");
   // A name cannot contain `:`, so an ungrouped link can never equal the primary's group.
-  const usable = `[ "$(tmux display-message -p -t '=${link}:' '#{session_attached}:#{?session_group,#{session_group},:}')" = ` +
-    `"0:$(tmux display-message -p -t '=${session}:' '#{session_group}')" ]`;
-  return `if tmux has-session -t '=${session}' && { ! tmux has-session -t '=${link}' 2>/dev/null || ${usable}; }; ` +
+  const usable = `[ "$(${tmux} display-message -p -t '=${link}:' '#{session_attached}:#{?session_group,#{session_group},:}')" = ` +
+    `"0:$(${tmux} display-message -p -t '=${session}:' '#{session_group}')" ]`;
+  return `if ${tmux} has-session -t '=${session}' && { ! ${tmux} has-session -t '=${link}' 2>/dev/null || ${usable}; }; ` +
     `then ${attach}; else echo 'coord: ${link} is already open, or is not part of a running ${session}; nothing was changed.' >&2; fi`;
 };
 
@@ -963,8 +1024,49 @@ export class TmuxController implements TerminalAdapter {
     /** Workspace fingerprint for Terminal titles; defaults to tmux namespace. */
     private readonly titleGroup: string | null = null,
     private readonly titleProbe: OwnerTerminalTitleProbe | null = hostTerminal(listOpenDarwinTerminalTitles),
-    private readonly clipboardCommand: string | null = defaultClipboardCommand()
-  ) {}
+    private readonly clipboardCommand: string | null = defaultClipboardCommand(),
+    private readonly ownerView: {
+      viewer?: "terminal" | "xterm" | "none";
+      runtimeRoot?: string;
+      socketPath?: string;
+    } = {}
+  ) {
+    this.xtermSocketPath = ownerView.socketPath;
+  }
+
+  private xtermSocketPath: string | undefined;
+  private xtermRegistrationId: string | undefined;
+
+  private ownerViewer(): OwnerViewer {
+    if (this.ownerView.viewer === "xterm") return "xterm";
+    if (this.ownerView.viewer === "none") return "fallback";
+    return "terminal";
+  }
+
+  private fallbackViewer(): OwnerViewer {
+    return this.ownerView.viewer === "xterm" || this.ownerView.viewer === "none" ? "fallback" : "terminal";
+  }
+
+  private grantClipboard(): boolean {
+    return this.ownerView.viewer !== "xterm" && this.ownerView.viewer !== "none" &&
+      this.clipboardCommand !== null && this.clipboardCommand.trim() !== "";
+  }
+
+  private linkName(session: string, agentId: string): string {
+    return agentLinkName(session, agentId, this.ownerViewer());
+  }
+
+  private managedLinkNames(session: string, agentIds: readonly string[]): string[] {
+    return agentIds.flatMap((agentId) => [
+      agentLinkName(session, agentId, "terminal"),
+      agentLinkName(session, agentId, "xterm"),
+      agentLinkName(session, agentId, "fallback")
+    ]);
+  }
+
+  private manualCommand(session: string, agentId: string): string {
+    return agentClientManualCommand(session, agentId, this.fallbackViewer(), this.xtermSocketPath ?? this.ownerView.socketPath);
+  }
 
   /** Group id embedded in Terminal custom titles for this workspace. */
   private terminalTitleGroup(): string | null {
@@ -989,7 +1091,7 @@ export class TmuxController implements TerminalAdapter {
     const group = this.terminalTitleGroup();
     return agents.map((agent) => ({
       agentId: agent.id,
-      command: agentClientAttachCommand(session, agent.id),
+      command: agentClientAttachCommand(session, agent.id, this.ownerViewer(), this.xtermSocketPath ?? this.ownerView.socketPath),
       terminalProfile: resolveTerminalProfile(agent),
       windowTitle: ownerTerminalWindowTitle(key, agent.id, group)
     }));
@@ -1006,7 +1108,7 @@ export class TmuxController implements TerminalAdapter {
     if (listed.exitCode !== 0) return [];
     const exactManualNames =
       key === "manual" && agentIds !== undefined
-        ? new Set([session, ...agentIds.map((agentId) => `${session}-${safeName(agentId)}`)])
+        ? new Set([session, ...this.managedLinkNames(session, agentIds)])
         : null;
     return listed.stdout
       .split("\n")
@@ -1101,7 +1203,7 @@ export class TmuxController implements TerminalAdapter {
   private async survivingLink(session: string, agents: readonly AgentConfig[]): Promise<string | null> {
     const listed = await this.boundedResult(["list-sessions", "-F", SESSION_FORMAT], Date.now() + OWNER_ATTACH_TIMEOUT_MS);
     if (listed.exitCode !== 0) return null; // No server is running yet.
-    const links = agents.map((agent) => agentLinkName(session, agent.id));
+    const links = this.managedLinkNames(session, agents.map((agent) => agent.id));
     // tmux names a group after the primary it was first linked to.
     return parseSessions(listed.stdout).find((item) => links.includes(item.name) && item.group === session)?.name ?? null;
   }
@@ -1155,7 +1257,7 @@ export class TmuxController implements TerminalAdapter {
       return;
     }
     if (current.join(":") !== window) throw new Error(`cannot select ${window} in ${link}`);
-    await this.runBounded(joinCommands(linkedSessionOptions(link, session, agentId)), deadline);
+    await this.runBounded(joinCommands(linkedSessionOptions(link, session, agentId, this.grantClipboard() && this.ownerViewer() === "terminal")), deadline);
     assertAuthority();
   }
 
@@ -1250,8 +1352,19 @@ export class TmuxController implements TerminalAdapter {
     const session = this.sessionName(key);
     let launches = this.agentAttachLaunches(key, agents);
     const opener = this.ownerTerminalOpener;
+    if (this.ownerView.viewer === "xterm" && this.ownerView.runtimeRoot !== undefined && process.env.VITEST === undefined) {
+      try {
+        await this.prepareXtermPage(key, agents, options.assertAuthority ?? (() => undefined));
+      } catch (error) {
+        return {
+          status: "failed",
+          error: error instanceof Error ? error.message : String(error),
+          commands: launches.map((launch) => this.manualCommand(session, launch.agentId))
+        };
+      }
+    }
     if (opener === null) {
-      return { status: "unsupported", commands: launches.map((launch) => agentClientManualCommand(session, launch.agentId)) };
+      return { status: "unsupported", commands: launches.map((launch) => this.manualCommand(session, launch.agentId)) };
     }
     let revoked = false;
     const assertAuthority = (): void => {
@@ -1276,10 +1389,10 @@ export class TmuxController implements TerminalAdapter {
         };
       }
       assertAuthority();
-      launches = launches.filter((launch) => !live.has(agentLinkName(session, launch.agentId)));
+      launches = launches.filter((launch) => !live.has(this.linkName(session, launch.agentId)));
     }
     const views = launches.map((launch): OwnerView => ({
-      launch, link: agentLinkName(session, launch.agentId), window: safeName(launch.agentId),
+      launch, link: this.linkName(session, launch.agentId), window: safeName(launch.agentId),
       id: "", group: "", created: false, tty: "", state: "pending", reason: "", offerCommand: true
     }));
     let opened: number;
@@ -1288,7 +1401,9 @@ export class TmuxController implements TerminalAdapter {
         try {
           await this.prepareView(session, view, assertAuthority);
           if (view.state === "attached") continue;
-          view.tty = (await opener(view.launch)).trim();
+          view.tty = this.ownerView.viewer === "xterm" && this.ownerView.runtimeRoot !== undefined && this.xtermRegistrationId !== undefined
+            ? attachOwnerUiAgent(this.ownerView.runtimeRoot, this.xtermRegistrationId, view.launch.agentId)
+            : (await opener(view.launch)).trim();
           assertAuthority();
           if (view.tty === "") throw new Error("Terminal did not report a TTY for its new tab");
         } catch (error) {
@@ -1308,10 +1423,46 @@ export class TmuxController implements TerminalAdapter {
       return {
         status: "failed",
         error: [...failed.map((view) => `${view.launch.agentId}: ${view.reason}`), ...problems].join("; "),
-        commands: failed.filter((view) => view.offerCommand).map((view) => agentClientManualCommand(session, view.launch.agentId))
+        commands: failed
+          .filter((view) => this.ownerViewer() !== "terminal" || view.offerCommand)
+          .map((view) => this.manualCommand(session, view.launch.agentId))
       };
     }
     return opened > 0 ? { status: "opened", count: opened } : { status: "already-open", count: agents.length };
+  }
+
+  private async prepareXtermPage(
+    key: SessionKey,
+    agents: readonly AgentConfig[],
+    assertAuthority: () => void
+  ): Promise<void> {
+    const runtimeRoot = this.ownerView.runtimeRoot;
+    if (runtimeRoot === undefined) throw new Error("xterm owner UI requires a runtime root");
+    const session = this.sessionName(key);
+    const socket = await this.runner(["display-message", "-p", "-t", `=${session}:`, "#{socket_path}"]);
+    assertAuthority();
+    if (socket.exitCode !== 0 || socket.stdout.trim() === "") {
+      throw new Error(`cannot resolve tmux socket for ${session}`);
+    }
+    this.xtermSocketPath = socket.stdout.trim();
+    const registration = await registerOwnerUiSession(runtimeRoot, {
+      id: session,
+      group: this.terminalTitleGroup() ?? session,
+      session,
+      key,
+      socketPath: this.xtermSocketPath,
+      agents: agents.map((agent) => ({
+        id: agent.id,
+        ...resolveAgentXtermAppearance(agent, resolveOwnerUi(), resolveTerminalProfile(agent), agentOwnerUiDefaults(agent.id).terminalProfile)
+      }))
+    });
+    this.xtermRegistrationId = registration.id;
+    assertAuthority();
+    if (await waitForOwnerUiReady(runtimeRoot, registration.id, 50)) return;
+    await openOwnerUiBrowser(ownerUiLaunchUrl(registration.port, registration.code));
+    const ready = await waitForOwnerUiReady(runtimeRoot, registration.id, 5_000);
+    assertAuthority();
+    if (!ready) throw new Error("browser page did not acknowledge within five seconds");
   }
 
   async preflight(agents: readonly AgentConfig[]): Promise<void> {
@@ -1361,7 +1512,7 @@ export class TmuxController implements TerminalAdapter {
         if (launched.exitCode !== 0) throw new Error(`cannot launch ${agent.id} in ${target}: ${launched.stderr}`);
       }
       await this.configureAntigravityWheel(session, agents);
-      await this.configureSessionOptions(session, sessionClipboardSyncOptions(session));
+      if (this.grantClipboard()) await this.configureSessionOptions(session, sessionClipboardSyncOptions(session));
     } catch (error) {
       await this.runner(["kill-session", "-t", session]);
       throw error;
@@ -1474,7 +1625,7 @@ export class TmuxController implements TerminalAdapter {
         lines.push(`[WARN] ${agents.map((agent) => agent.id).join(", ")}: cannot tell whether a Terminal is attached (${errorMessage(error)}).`);
         return lines;
       }
-      const missing = this.agentAttachLaunches(key, agents).filter((launch) => !live.has(agentLinkName(session, launch.agentId)));
+      const missing = this.agentAttachLaunches(key, agents).filter((launch) => !live.has(this.linkName(session, launch.agentId)));
       const titled = missing.length === 0 ? [] : this.titleProbe(missing.map((launch) => launch.windowTitle));
       const reopen = key === "manual" ? "coord manual" : `coord attach ${key}`;
       for (const launch of missing) {
@@ -1626,16 +1777,24 @@ export class TmuxController implements TerminalAdapter {
     // them all before replacing the old unconditional per-client grant.
     await this.configureAntigravityWheel(session, agents, assertAuthority);
     assertAuthority();
-    await this.configureSessionOptions(session, sessionClipboardSyncOptions(session));
+    if (this.grantClipboard()) await this.configureSessionOptions(session, sessionClipboardSyncOptions(session));
+    else await this.configureSessionOptions(session, unprivilegedLinkOptions(session));
     assertAuthority();
+    if (key === "manual") {
+      await this.runner(["set-option", "-t", `=${session}:`, "@coord-owner-ui", this.ownerView.viewer ?? "terminal"]);
+      assertAuthority();
+    }
     const sessions = await this.listSessions();
     assertAuthority();
     const primary = sessions.find((item) => item.name === session);
     for (const agent of agents) {
-      const link = agentLinkName(session, agent.id);
-      // A session that only shares the name is not ours to configure.
-      if (!sessions.some((item) => item.name === link && sameGroup(primary, item))) continue;
-      await this.configureSessionOptions(link, linkedSessionOptions(link, session, agent.id));
+      for (const viewer of ["terminal", "xterm", "fallback"] as const) {
+        const link = agentLinkName(session, agent.id, viewer);
+        // A session that only shares the name is not ours to configure.
+        if (!sessions.some((item) => item.name === link && sameGroup(primary, item))) continue;
+        const grant = viewer === "terminal" && this.grantClipboard();
+        await this.configureSessionOptions(link, linkedSessionOptions(link, session, agent.id, grant));
+      }
       assertAuthority();
     }
   }
@@ -1667,6 +1826,31 @@ export class TmuxController implements TerminalAdapter {
       ]),
       ";", "respawn-pane", "-k", "-t", target, "-c", resolve(agent.root), command
     ]);
+  }
+
+  async inspectPaneObservation(target: string): Promise<PaneState & { commandFailed: boolean }> {
+    const inspected = await this.runner([
+      "display-message",
+      "-p",
+      "-t",
+      target,
+      "#{pane_dead}\t#{pane_current_command}\t#{pane_in_mode}\t#{pane_input_off}"
+    ]);
+    if (inspected.exitCode !== 0) {
+      return { alive: false, foreground: "", ownerTyping: false, inputOff: false, commandFailed: true };
+    }
+    const pane = await this.inspectPaneFrom(inspected.stdout);
+    return { ...pane, commandFailed: false };
+  }
+
+  private inspectPaneFrom(stdout: string): PaneState {
+    const [dead = "1", foreground = "", inMode = "0", inputOff = "0"] = stdout.trim().split("\t");
+    return {
+      alive: dead !== "1",
+      foreground,
+      ownerTyping: inMode === "1",
+      inputOff: inputOff === "1"
+    };
   }
 
   async inspectPane(target: string): Promise<PaneState> {

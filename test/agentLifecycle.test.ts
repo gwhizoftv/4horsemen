@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -15,8 +15,11 @@ import {
   observeAgentLifecycleWithResult,
   orderAgentAction,
   readAgentLifecycle,
+  readAgentLifecycleIfPresent,
+  readOwnerObservation,
   recordAgentReady,
-  updateActionWatch
+  updateActionWatch,
+  writeOwnerObservation
 } from "../src/agentLifecycle.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 
@@ -328,5 +331,30 @@ describe("agent lifecycle policy", () => {
       sessionId: "agy-1", rateLimits: { fiveHour: null, sevenDay: null } }, later);
     expect(telemetry.state.agents.antigravity.hookReceipt).toEqual(backward.state.agents.antigravity.hookReceipt);
     expect(agentLifecycleEntrySchema.parse({ ...entry(), hookReceipt: undefined }).hookReceipt).toBeNull();
+  });
+
+  it("reads a missing or invalid lifecycle file without initializing it and stores observations separately", () => {
+    const paths = runtime();
+    const before = readFileSync(paths.agentLifecycle);
+    const revision = readAgentLifecycle(paths).stateRevision;
+    unlinkSync(paths.agentLifecycle);
+    expect(readAgentLifecycleIfPresent(paths)).toBeNull();
+    expect(existsSync(paths.agentLifecycle)).toBe(false);
+    writeFileSync(paths.agentLifecycle, "{");
+    expect(readAgentLifecycleIfPresent(paths)).toBeNull();
+    expect(readFileSync(paths.agentLifecycle, "utf8")).toBe("{");
+    writeFileSync(paths.agentLifecycle, before);
+    writeOwnerObservation(paths, "codex", {
+      kind: "permission-request",
+      sessionId: "s1",
+      actionId: null,
+      actionDigest: null,
+      turnId: null,
+      hookReceiptSequence: null,
+      observedAt: now
+    });
+    expect(readOwnerObservation(paths, "codex")?.kind).toBe("permission-request");
+    expect(readAgentLifecycle(paths).stateRevision).toBe(revision);
+    expect(readFileSync(paths.agentLifecycle)).toEqual(before);
   });
 });

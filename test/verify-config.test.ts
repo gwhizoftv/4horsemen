@@ -417,6 +417,38 @@ describe("shipped examples", () => {
     const example = JSON.parse(readFileSync(join(repoRoot, "config.product.example.json"), "utf8")) as unknown;
     expect(coordinatorConfigSchema.safeParse(example).success).toBe(true);
   });
+
+  it("accepts owner UI shorthand, object defaults, palettes and rejects invalid appearance", async () => {
+    const { resolveOwnerUi, resolveAgentXtermAppearance, BUNDLED_XTERM_THEMES } = await import("../src/state.js");
+    expect(config({ ownerUi: "xterm" }).ownerUi).toBe("xterm");
+    expect(config({ ownerUi: { kind: "xterm", fontFamily: "monospace", fontSize: 16 } }).ownerUi).toEqual({
+      kind: "xterm", fontFamily: "monospace", fontSize: 16
+    });
+    expect(resolveOwnerUi({ saved: "xterm", osPlatform: "linux" })).toEqual({
+      kind: "xterm", fontFamily: "monospace", fontSize: 16
+    });
+    expect(resolveOwnerUi({ saved: { kind: "none", fontSize: 18 }, flag: "xterm" })).toMatchObject({
+      kind: "xterm", fontSize: 18
+    });
+    expect(resolveAgentXtermAppearance(
+      { id: "codex", terminalProfile: "Grass", xterm: { theme: "Ocean" } },
+      resolveOwnerUi({ saved: { kind: "xterm", fontFamily: "Menlo", fontSize: 14 } }),
+      "Grass"
+    )).toEqual({ theme: "Ocean", fontFamily: "Menlo", fontSize: 14 });
+    expect(BUNDLED_XTERM_THEMES).toContain("Grok 1");
+    expect(coordinatorConfigSchema.safeParse({
+      ...config(), ownerUi: { kind: "xterm", fontSize: 4 }
+    }).success).toBe(false);
+    expect(coordinatorConfigSchema.safeParse({
+      ...config(),
+      agents: [{ id: "claude", root: "../myserver-claude", launcher: "start-claude.sh", xterm: { theme: "Custom Apple" } }]
+    }).success).toBe(false);
+    const shipped = coordinatorConfigSchema.parse(JSON.parse(readFileSync(join(repoRoot, "config.example.json"), "utf8")));
+    expect(shipped.ownerUi).toEqual({ kind: "xterm", fontFamily: "monospace", fontSize: 16 });
+    expect(shipped.agents.find((agent) => agent.id === "codex")?.xterm?.theme).toBe("Grass");
+    const product = coordinatorConfigSchema.parse(JSON.parse(readFileSync(join(repoRoot, "config.product.example.json"), "utf8")));
+    expect(product.ownerUi).toBe("terminal");
+  });
 });
 
 describe("shared change classification", () => {
