@@ -1,40 +1,50 @@
 # Issue 313 — Count and remove unused Git fixtures
 
-Audit the 58 test files at baseline fcd7080380ea070a89f844027c6661165beef351 before changing setup. The shared product factory alone accounts for **220 expected creations in 206 expanded cases**. In the proposed migration, 17 setups need only directories, 152 can use local Git without a bare origin, and 51 keep a real remote. These estimates come from reading the source and assume one successful pass.
+Audit all 58 test files at baseline fcd7080380ea070a89f844027c6661165beef351. For one successful pass, the shared product family accounts for **220 expected setups in 206 expanded cases**. The revised estimate is **18 directory-only, 152 local Git and 50 full setups**, saving 170 bare origins. These are projections from the source. Count direct Git setup and downstream clone operations separately.
 
 ## Exact File List to be changed or deleted
 
-No deletions. Extend the existing helpers in `test/support/workspaceFixture.ts` and the per-test registration and installer wrappers in `test/support/installFixture.ts`.
+No deletions. Extend the existing helpers in `test/support/workspaceFixture.ts` and the cleanup registry and installer wrappers in `test/support/installFixture.ts`.
 
-The table gives the exact migration scope for the shared product family. Numbers in the last column identify **baseline fixture call lines**, including all rows of a named table test. The two numeric columns count full product setups before and after. Retain real origins for the listed remote interactions. Where a test still installs, keep the actual installation and agent clones.
+### Shared product family
 
-| File | Before | Planned | Change |
-| --- | ---: | ---: | --- |
-| `test/hookSync.test.ts` | 39 | 24 | Use a directory for the selector digest at 568. Use local tracking refs for single-install hook, commit and drift checks at 97, 134, 144, 175, 208, 231, 241, 252, 299, 550, 558, 598 and 615. Keep push and reinstall paths on real remotes. |
-| `test/doctor.test.ts` | 30 | 0 | Seed tracking refs for the installed helper and stale vendor stamp. Keep the same origin URLs, genuine vendoring, clone damage and diagnostics. |
-| `test/onboard.test.ts` | 17 | 1 | Keep the happy-path product at 288 for the independent human clone. Give the outside home at 293 a separate directory and the unregistered worktree at 370 a local repo. Other products need local commits, tracking refs and their existing GitHub URLs. |
-| `test/install.clones.test.ts` | 12 | 6 | Use local tracking at 14, 42, 132 and 215, and a local worktree for SSH refusal at 255. Retain the human, wiring, pushed aliases, divergence and credential repair cases. |
-| `test/install.configuration.test.ts` | 21 | 8 | Use local products for dry-run and invalid branches at 25 and 47, tracking refs at 36, 58, 88, 96, 104, 114, 125 and 219. Keep actual fetches for clean-base reinstalls and fast-forward coverage. |
-| `test/install.uninstall.test.ts` | 13 | 0 | Use tracking refs for all initial installs including the second named product. Keep real indexes, hooks, dirty clones, ownership and shared-runtime layouts. |
-| `test/install.mailbox.test.ts` | 11 | 4 | Directory for the embedded settings script at 245. Use tracking refs at 18, 67, 144, 292 and 302. Use a separate local product for the rejected claim at 293. Keep the reinstall and existing Cursor/Grok clone paths. |
-| `test/install.launchers.test.ts` | 14 | 2 | Directory with a child working directory for fake Git at 23. Keep reinstallation at 201 and 218. Use tracking refs for the remaining real launcher and shim installs. |
-| `test/install.terminalProfiles.test.ts` | 4 | 2 | Replace the full setup at 116 with one directory for fake tools, preferences and recorded arguments. Use tracking refs at 187. Keep both reinstall tests. |
-| `test/install.setup.test.ts` | 21 | 1 | Directories for pnpm at 12, external homes at 72 and 173, trust layouts at 142, 171 and 208. Local Git config at 160. Local worktrees for preflight at 221, 231, 237 and 244. Use tracking refs at 41, 107 and 252. Keep the repeated install at 70. |
-| `test/shellGuard.test.ts` | 11 | 0 | Keep the real wrapper. Use a directory at 193, local index/config or worktree at 27, 40 and 109, and committed plain repositories for log and pinned reads. Supply the probe's origin string without creating a remote. |
-| `test/vendor.test.ts` | 2 | 1 | Use tracking for the tracked-hook refusal at 81. Keep the push and fresh human clone at 58. |
-| `test/verify-config.test.ts` | 4 | 1 | Use an index for the tracked prose proposal at 237 and two independent local repositories with real indexes for isolation at 726 and 738. Keep the actual fetch and outgoing-ref case at 468. |
-| `test/cli.test.ts` | 18 | 1 | Use local tracking for installedWorkspace, local history for adopted commands at 3136. Preserve the independent product, remote and clone refs at 1268. |
-| `test/workspace.test.ts` | 3 | 0 | Use independent initialized worktrees for the owner locator, symlink and two same-name products. |
-| Total | 220 | 51 | Reconcile these estimates against the completed audit. |
+Each row counts full product setups before migration, then the proposed replacements by type. Local Git includes initialized worktrees, committed products and locally seeded tracking refs. Full setups include a real bare origin. Line numbers identify baseline fixture calls, including all parameter rows. Keep real installation and agent clones wherever the test examines them.
 
-Additional changes outside those factory counts follow.
+| File | Before | Directory | Local Git | Full | Change |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `test/hookSync.test.ts` | 39 | 1 | 14 | 24 | Directory for the selector digest at 568. Seed local tracking refs for single-install hook, commit and drift checks at 97, 134, 144, 175, 208, 231, 241, 252, 299, 550, 558, 598 and 615. Keep push and reinstall paths on real remotes. |
+| `test/doctor.test.ts` | 30 | 1 | 29 | 0 | At 324 write malformed config.json under a temporary coordRoot and call doctor with an explicit project and null home. Keep both startCompatibility assertions without a product, install or clone. Seed tracking refs for the remaining installed cases and stale vendor stamp. Preserve explicit URLs, genuine vendoring, clone damage and diagnostics. |
+| `test/onboard.test.ts` | 17 | 1 | 15 | 1 | Keep the happy-path product at 288 for its independent human clone. Use a separate directory for the outside home at 293 and a local worktree at 370. The other 14 setups need local commits, tracking refs and the existing GitHub URLs. |
+| `test/install.clones.test.ts` | 12 | 0 | 6 | 6 | Seed tracking refs at 14, 42, 132 and 215. Use a local worktree with the existing explicit SSH origin for the account refusal at 255. Retain human, wiring, pushed alias, divergence and credential repair cases. |
+| `test/install.configuration.test.ts` | 21 | 0 | 13 | 8 | At 25 and 47 use makeLocalProduct with committed main and a configured private local origin URL. Keep the feature branch checkout so revision shorthand has a previous branch. Preserve all three refusal rows and dry-run assertions. Seed tracking refs at 36, 58, 88, 96, 104, 114, 125 and 219. Keep real fetches for clean-base reinstalls and fast-forwards. |
+| `test/install.uninstall.test.ts` | 13 | 0 | 13 | 0 | Use tracking refs for initial installs including the second named product. Keep real indexes, hooks, dirty clones, ownership and shared runtimes. |
+| `test/install.mailbox.test.ts` | 11 | 1 | 6 | 4 | Directory for the settings script at 245. Seed tracking refs at 18, 67, 144, 292 and 302. Give the second claim at 293 a separate makeLocalProduct with committed main and its own configured private local origin URL. Only the mailbox is shared. Keep reinstall and existing Cursor/Grok clone paths. |
+| `test/install.launchers.test.ts` | 14 | 1 | 11 | 2 | Directory with a child working directory for fake Git at 23. Keep reinstalls at 201 and 218. Seed tracking refs for the remaining real launcher and shim installs. |
+| `test/install.terminalProfiles.test.ts` | 4 | 1 | 1 | 2 | At 116 use one empty directory for fake tools, preferences and recorded arguments. Seed tracking refs at 187. Keep both reinstall tests. |
+| `test/install.setup.test.ts` | 21 | 11 | 9 | 1 | Directories for pnpm at 12, outside homes at 72 and 173, trust layouts at 142, 171 and 208. Local Git config at 160. Of the preflight cases, only 221 can use an uncommitted makeGitRepo. At 231, 237 and 244 use makeLocalProduct with committed main and a configured private local origin URL distinct from the stranger's. Seed tracking refs at 41, 107 and 252. Keep the repeated install at 70. |
+| `test/shellGuard.test.ts` | 11 | 1 | 10 | 0 | Keep the real wrapper. Use a directory at 193, local index/config or worktree at 27, 40 and 109, and committed plain repositories for log and pinned reads. Supply the probe's origin string without creating a remote. |
+| `test/vendor.test.ts` | 2 | 0 | 1 | 1 | Seed tracking before the product-only hook commit at 81. Keep the push and fresh human clone at 58. |
+| `test/verify-config.test.ts` | 4 | 0 | 4 | 0 | Use an index at 237. At 468 use a committed plain local product and seed refs/remotes/origin/main at the initial base instead of fetching. Keep that ref fixed through the docs and product commits. Keep separate real indexes at 726 and 738, including the tracked inner README. |
+| `test/cli.test.ts` | 18 | 0 | 17 | 1 | Use local tracking for installedWorkspace and local history for adopted commands at 3136. Preserve the independent product, remote and clone refs at 1268. |
+| `test/workspace.test.ts` | 3 | 0 | 3 | 0 | Independent initialized worktrees and runtime roots for the owner locator, symlink and two same-name products. |
+| Total | 220 | 18 | 152 | 50 | Reconcile with the completed audit. |
 
-- `test/prepareAgentBranch.test.ts` — Share the two-commit instruction history. For the known-local baseline, rejoin and dirty refusal tests through line 207, prepare that history in the target worktree directly with main at v1 and the v2 object available. Keep seedClone for the missing-baseline fetch at 148 and for publication, refresh, reset and offline behavior.
-- `test/runLoop.verification.test.ts` — Use the existing runtime fixture and distinct valid test pins for local candidate bypass at 287. Retain the real loop, recorded calls and comparison evidence. Keep real mirrors for range checks and finalization.
-- `test/verificationRunner.test.ts` — Give the partial Node pin case at 208 only a directory with the seed, fake binaries and NVM layout. Keep Git for actual verification worktrees and receipt identities.
-- `test/bootstrap.test.ts` — Split tool and home setup from source seeding. The three missing-tool and two failed tmux offer rows stop before cloning. Pass a private absent source path and retain the real script, failure messages and absent-install assertions.
-- In the CLI file above, omit the extra issue-branch init and empty commit for the nine Grok host failures that exit at compatibility checking. Keep the repository for stale-launcher and successful rows, and for real branch, credential and sandbox checks.
-- `src/steps.ts` and `templates/product/AGENTS.protocol.md` — Add the testing instruction to BUILD_DISCIPLINE_NOTE and the protocol's Implementation discipline section. Extend the existing rendering assertions in `test/agentLanguage.test.ts`.
+### Direct setup outside the shared product counts
+
+- `test/prepareAgentBranch.test.ts` — Share the two-commit AGENTS history. Keep main at v1 with v2 accessible by SHA and the same identity, index and branch state. Of 30 seedClone call sites, the three rows at 182 bring the total to 32 setups. Use one local worktree for the 10 setups at 50, 77, 78, 97, 119, 164, 182 (three) and 207, plus the three dirty refusals at 433, 454 and 455. Keep two independent roots in the batch refusal. At 620 retain seedClone with an explicit offline variant that uses the same local history and configures a private origin URL without creating a bare repository. Keep branch preparation, the existing remote removal and the failed-fetch fallback with all logging and cleanup assertions. The other 18 setups keep the reachable seedClone path, including 148 where a missing baseline triggers a real fetch. This removes 14 bare origins and 14 second clones.
+- `test/runLoop.verification.test.ts` — Use the existing runtime fixture and distinct valid test pins for local candidate bypass at 287. Retain the real loop, runner call recording, identity assertion and comparison evidence. Keep real mirrors for range checks and finalization.
+- `test/verificationRunner.test.ts` — Give the partial Node pin case at 208 a directory with the seed, fake binaries and NVM layout. Retain the existing schema parse and hook error checks. These two verification cases each avoid one seed repository and one bare mirror.
+- `test/bootstrap.test.ts` — Split tool and home setup from source seeding. The three missing-tool and two failed tmux offer rows at 142 and 157 stop before cloning. Skip five source repositories and five bare origins. Pass a private absent source path and retain the real script, failure messages and absent-install assertions.
+- In the CLI file above, skip the issue-branch init and empty commit at 354–355 for the nine Grok host failures that exit at compatibility checking. Keep the repository for the stale-launcher and two successful rows, and for real branch, credential and sandbox checks.
+
+For these direct migrations alone, 14 branch setups retain one worktree apiece and 16 others skip repository initialization entirely (2 verification, 5 bootstrap, 9 CLI). That saves 19 bare origins, 2 bare mirrors and 14 second clones in addition to the shared family reductions. The doctor change also saves one agent clone. Report these as separate resource counts so an avoided clone is counted once.
+
+### Workflow and documentation
+
+- `AGENTS.md` — Add the full instruction below to the tracked repository guidance for both manual and automated work. Preserve managed text and index flags.
+- `docs/repo-map.md` — Beside the test support entry, briefly identify makeTempDirectory, makeGitRepo, makeLocalProduct, seedTrackingRef and makeProduct and when to use them. Link to the audit and keep historical data there.
+- `src/steps.ts` and `templates/product/AGENTS.protocol.md` — Include the same instruction in BUILD_DISCIPLINE_NOTE and the protocol's Implementation discipline section.
+- `test/agentLanguage.test.ts` — Extend the existing architecture guidance check to cover the working file, rendered protocol and four build actions.
 
 ## Exact file list to be created
 
@@ -50,30 +60,42 @@ Give each creating case an identifiable file and test title, fixture chain, curr
 
 Reproduce the table by counting calls inside test bodies to `makeProduct`, installer `product`, onboarding and vendor `product`, doctor and hook `installed`, CLI `installedWorkspace`, and shell guard `fixture`. This gives 187 call sites in 173 declarations before expanding rows, including five vendors. Count direct setup separately, including `runtimeFixture`, `wireClone`, `seedClone`, `initClone`, `gateFixture`, `editingFixture`, mirror `repository` and bootstrap `fixture`. Check the local identity/index tests, pin and finalization history, ballot publication, bound worktrees, verification, wipe, mirror and integration tests individually. Retain actual Git where branch, index, fetch, attribution, cross-clone isolation or worktree semantics are the assertion. The shared `runLoopFixture.fixture` and `safetyFixture` already support runtime-only tests.
 
+Use the inventory columns **Test | Current fixture | Required fixture | Action** and include the multiplicity and evidence described above. Record the 27 doctor declarations as 29 cases (two parameter tables) and 30 setups (two installs in one case). The malformed-config row moves one of those setups to a directory. Moving the outgoing-ref test to a seeded ref then converts one more full product to local Git.
+
 ### 2. Extract only the levels in use
 
-- In workspaceFixture, extract `makeTempDirectory` with a unique `mkdtempSync` root and cleanup. It performs no Git, build or installation. Create only necessary subdirectories at each caller. A separate home must stay outside the product parent, including after canonicalization.
-- Extract `makeGitRepo` for a child worktree initialized on main with no remote. Layer `makeLocalProduct(kind, name)` on it for committed fixtures, reusing `git`, `ProductKind`, identity, Go/plain files, initial commit and separate runtime layout. Keep `makeProduct` and `ProductFixture` as the real bare-origin extension with the existing push, name and tracking semantics. Only that type promises an existing `originPath`. Use shared structural fields for local consumers and cleanup-only registries.
-- For installs using only a cached tip, let `seedTrackingRef` configure the local origin URL and write `refs/remotes/origin/main` from the intended commit via `git update-ref`. Use a private local path for unused URLs and preserve existing explicit overrides. Set the tip **after** onboarding's additional files are committed and **before** intentional local divergence. Keep the explicit release refs. This exercises the real local clone and checkout path in `ensureAgentClone`. Keep a reachable remote for actual transport, origin inspection and independent cloning. In particular, `syncAgentClone` fetches on a clean shared branch during reinstall. Check the effective URL, including any existing GitHub URL substitution, before removing a bare repository.
-- Keep `product` for full installs. Add named lighter choices in installFixture using the same `fixtures` and `afterEach`, with `vi.unstubAllEnvs` intact. Make `installOnce` and `uninstallOnce` accept just the paths they consume. Preflight needs a real worktree, an explicit local origin where validated and committed main where branch validation runs. Keep `ensureBuilt` where installation, hooks or setup execute built code. Preserve `repoRoot`, `silence`, `writeDeclaration`, `declaredChecks`, `passingVerify` and `tryGit`. Reuse each suite's current setup and teardown, sharing the installation body between local and remote variants. No shared mutable checkout or new config factory.
+- In workspaceFixture, have `makeTempDirectory()` return a unique `realpathSync(mkdtempSync(...))` root and cleanup. Perform no Git, build or installation. Derive the trust test's product child from that canonical parent at 171 and 208 even when the child is absent. Keep outside homes on independent roots. This matches `syncAgentTrust` when macOS aliases /var to /private/var.
+- Extract `makeGitRepo` for a child worktree initialized on main without an origin. Layer `makeLocalProduct(kind, name)` on it for committed fixtures, reusing `git`, `ProductKind`, identity, Go/plain files, initial commit and separate runtime layout. Keep `makeProduct` and `ProductFixture` as the real bare-origin extension with the existing push, name and tracking semantics. Only this extension promises an existing `originPath`. Use shared structural fields for local consumers and cleanup-only registries.
+- For URL-only preconditions use `git remote add origin` with a private unused path inside the fixture. In `src/install.ts`, agent IDs are checked first, then origin, mailbox claim, shared branch, declaration and clone adoption. The file table supplies the earlier requirements so tests reach the exact original failures. Keep the previous main checkout for `@{-1}`. No URL-only case should attempt transport.
+- For cached tips, let `seedTrackingRef` set up the appropriate origin URL and write `refs/remotes/origin/main` from the intended commit with `git update-ref`. Use private paths for unused URLs and preserve explicit overrides. Set the tip **after** onboarding's extra files are committed and **before** intentional local divergence. Keep the explicit release refs. This exercises the real local clone and checkout path in `ensureAgentClone`. In the outgoing-ref test, `inspectOutgoingChanges` computes the merge base against that local tracking ref. Only the setup fetch is redundant.
+- Keep real remotes for actual transport, direct bare-ref inspection and independent cloning. In particular, `syncAgentClone` fetches on a clean shared branch during reinstall. Check the effective URL, including any existing GitHub URL substitution, before removing a bare repository. For branch preparation, `startPoint` fetches a missing SHA. The dirty cases refuse before `resolveCloneBaseTarget`, while the offline case must reach its failed fetch with origin already removed.
+- Keep `product` for full installs. Add named lighter choices in installFixture using the same `fixtures` and `afterEach`, with `vi.unstubAllEnvs` intact. Make `installOnce` and `uninstallOnce` accept just the paths they consume. Keep `ensureBuilt` where installation, hooks or setup execute built code. Preserve `repoRoot`, `silence`, `writeDeclaration`, `declaredChecks`, `passingVerify` and `tryGit`. Share the installation body between local and remote variants. Keep per-suite teardown, with no shared mutable checkout or new config factory.
 
 ### 3. Migrate in cost order and publish the guidance
 
 Start with hookSync, doctor, onboard and prepareAgentBranch. The existing Vitest results cache lists roughly 90, 88, 88 and 76 seconds for those files. Treat this as historical prioritization only. It also contains obsolete unsplit suites. Use current complete file timings when available, then work down through the remaining reductions. Record the ordering source in the inventory. Preserve existing test names, assertions, isolation, process boundaries, suite assignment and scheduling.
 
-Add this instruction verbatim to the two automated workflow surfaces above.
+Use this instruction verbatim in root `AGENTS.md`, `BUILD_DISCIPLINE_NOTE` and the shipped protocol.
 
 > Use the least expensive test fixture that exercises the behavior under test. Create real Git repositories, remotes and agent clones only when the behavior being tested depends on them. Preserve realistic integration coverage.
 
-`renderAgentsProtocolBlock` reads the shipped protocol and the action renderer uses the shared build instructions. Keep the clone-local `AGENTS.md`, its index flags, product runtime logic and hooks untouched.
+The tracked root file reaches owner-driven sessions. `renderAgentsProtocolBlock` reads the shipped protocol, and the action renderer uses the shared build instructions. The conditional wording applies across products without referring to this repository's helpers. Keep those names in the repository map. Leave product runtime logic, hook behavior, queues, locks and public lifecycles unchanged.
 
 ## Tests
 
-Extend existing tests without adding another full fixture.
+Extend existing cases without another full fixture or a separate helper suite.
 
-1. In `test/install.terminalProfiles.test.ts`, check that the command-handling fixture starts empty before creating profile-bin. The current workspace contains a product and bare origin. Preserve all fake commands, environment restoration, large plist, error and argument assertions.
-2. In `test/workspace.test.ts`, assert the owner-locator worktree has no configured origin using localConfigGet. In the healthy installation case of `test/doctor.test.ts`, check the local tracking tip matches the initial product commit and the former bare path is absent. The original setup creates that remote in both suites. Retain the real human-clone and push/fetch assertions elsewhere as positive controls.
-3. In `test/agentLanguage.test.ts`, extend the existing architecture guidance test using renderEveryStep and renderAgentsProtocolBlock. Assert the full instruction once in plan, plan revision, implementation and revision actions and the protocol, normalizing whitespace. It is absent today. Keep the existing preservation and vocabulary checks.
+1. In `test/install.terminalProfiles.test.ts`, assert that the command-handling workspace starts empty before creating profile-bin. It currently contains a product and bare origin. Preserve fake commands, environment restoration, large plist, error and argument checks.
+2. In `test/workspace.test.ts`, assert the owner-locator worktree has no configured origin using localConfigGet. The baseline sets one. In the healthy install case of `test/doctor.test.ts`, check that the tracking tip equals the initial product commit. This guards the seeded ref, which must match the baseline push. Keep the real human-clone, divergence and push/fetch controls elsewhere.
+3. In `test/agentLanguage.test.ts`, extend the existing architecture guidance test using renderEveryStep and renderAgentsProtocolBlock. Normalize whitespace and assert the full instruction once in the working copy of root AGENTS.md, the protocol and each plan, plan revision, implementation and revision action. Read the root file directly using readFileSync and repoRoot so the new words are visible before commit. Preserve the separate vocabulary and architecture checks. The instruction is absent at baseline.
+
+### Migration acceptance
+
+Before migrating, capture a baseline for the affected install and reinstall cases. Repeat with the same cases, parameters and environment after migration. Compare by test title, row and installation, ignoring randomized root names. Inspect existing log buffers, including silence().lines and CLI output. For discarded messages temporarily observe the test-side logger before it drops them, forwarding its original behavior. In cases with transport, confirm the attempted ref and exit status using per-case Git Trace2 events in a private temporary directory if needed. Keep diagnostics local, avoid modifying PATH and remove temporary instrumentation before publication.
+
+**No migrated case may newly log “could not fetch origin/”.** A failed fetch can leave an apparently passing reinstall. Retain successful fetches at the same boundary, including the reachable missing-baseline fetch. Restore a reachable fixture if a success becomes a failure or disappears from the behavior under test. Distinguish the intentional offline fallback and removal of setup-only fetches. Record the comparisons and any pre-existing failures in the audit. Rerun the affected cases without instrumentation.
+
+Confirm exact preflight diagnostics and absence of writes, canonical trust paths and unchanged malformed settings, both doctor classifications, the two independent dirty roots, and the offline fallback log, local base and cleanup. In the outgoing-ref case retain staged versus unstaged, earlier tip versus HEAD, missing ref, malformed input and mixed-range assertions. Recount allocations per file and confirm the same test cases and conditions, isolation and cleanup. Durations are supporting observations.
 
 During implementation, exercise the changed suites in batches using the declared configs. The following commands cover the file map.
 
@@ -84,7 +106,7 @@ pnpm exec vitest run --config vitest.system.config.ts test/install.*.test.ts tes
 pnpm exec vitest run --config vitest.config.ts test/shellGuard.test.ts test/vendor.test.ts test/verify-config.test.ts test/agentLanguage.test.ts
 ```
 
-Recount allocations from the migrated paths and confirm all previous cases still execute under the same conditions. Check for unexpected fetch failures and leftover fixture paths. Treat durations as supporting observations only. Respect hook and coordinator ownership of mandatory checks. The project commands are `pnpm check:fast` for lint, typecheck, fast and system suites and `pnpm check` for build, those checks and e2e. Do not duplicate the hook's checks before committing.
+Respect hook and coordinator ownership of mandatory checks. The project commands are `pnpm check:fast` for lint, typecheck, fast and system suites and `pnpm check` for build, those checks and e2e. Do not duplicate the hook's checks before committing.
 
 ## Alternatives Rejected
 
@@ -98,4 +120,41 @@ A count of helper definitions misses repeated allocations and direct Git setup. 
 
 ## Conclusion
 
-Deliver a reproducible repository-wide inventory, smaller fixtures for the confirmed cases and a tested instruction for future agents. Acceptance depends on reconciled setup counts, preserved behavior and required checks. The estimate of 169 avoided bare origins covers only the shared product family.
+Deliver the reproducible inventory, smaller fixtures and tested workflow guidance. Reconcile the projected 170 avoided bare origins in the shared product family separately from the direct setup savings. Acceptance requires preserved behavior and isolation, the fetch comparison and the required checks.
+
+## Review Dispositions
+
+This revision builds on the selected plan `cd51a57c1652a2f538e79e0115494909a0144f56`. The three ballots are bound at `65894f25e081576e1e0e9f1d59a8cf47b2b2071e`. References below use the baseline line numbers in the file map.
+
+### Claude review `2e634a82a45c4e7f9d2a70c683445eb322f31d3a`
+
+- [ballot:claude#1] Incorporated in the setup, configuration and mailbox rows. Require committed main and a private origin for the six specified calls. The invalid-agent case at 221 stops before origin validation.
+- [ballot:claude#2] Incorporated in Reuse and Scope §2. The directory helper returns the real path, including for missing product children.
+- [ballot:claude#3] Incorporated in the doctor row and totals. The malformed flat config needs only a directory.
+- [ballot:claude#4] Incorporated in direct branch setup. Both dirty refusals use local history, 148 keeps its reachable origin and 620 retains a configured origin for removal.
+- [ballot:claude#5] **X1 incorporated** in Tests item 2. Drop the obsolete bare-path assertion and retain the two meaningful ref and URL checks.
+- [ballot:claude#6] **X2 incorporated** in Migration acceptance. Compare baseline and migrated installer logs and transport outcomes per case, including otherwise discarded messages.
+
+Claude's C1–C2 and A1–A7 assess alternative plans. The shared table distinguishes local installs from transport, the direct list covers early exits, and the workflow test checks current text. No option matrix or additional config helper is needed.
+
+### Codex review `57144f9f2da8996f9ea885038c1fefbdb2aa01b9`
+
+- [ballot:codex#1] Incorporated in the three installer rows and §2. Keep the previous branch, exact refusals, dry run and distinct second workspace.
+- [ballot:codex#2] Incorporated in §2 and Migration acceptance. Canonicalize the trust parent and isolate outside homes.
+- [ballot:codex#3] **Finding 7 incorporated** in the doctor row. Preserve both startCompatibility assertions using an explicit project and malformed config.
+- [ballot:codex#4] Incorporated in direct branch setup. Retain the transition to an unavailable origin at 620 without a bare repository, and a successful fetch at 148.
+- [ballot:codex#5] Incorporated in the verify-config row and the two separate counts. Seed the initial tip locally at 468. That moves one full setup to local Git after the doctor adjustment.
+- [ballot:codex#6] Incorporated in Migration acceptance. Require comparable diagnostic capture and successful transport where previously exercised.
+- [ballot:codex#7] Incorporated in Tests items 1–2. Retain the empty root, absent origin, matching tip and real transport controls without deriving a former filename.
+- [ballot:codex#8] Incorporated in Workflow and documentation, §3 and Tests item 3. Verify the complete rule in the working file and automated surfaces, preserving managed text and index flags.
+
+Codex findings 1–6 address the other plans. The direct setup list, expanded counts, explicit helper paths, existing positive controls and per-install classifications cover the same boundaries here.
+
+### Antigravity review `5637647ddb00e890a523febf8cc11bfb691698e5`
+
+- [ballot:antigravity#1] **Finding 1 incorporated** in the setup, configuration and mailbox rows. Specify the preconditions for each intended refusal and dry run.
+- [ballot:antigravity#2] **Finding 4 incorporated** in §2. Resolve the newly created root before constructing paths for the trust cases at 171 and 208.
+- [ballot:antigravity#3] **Finding 3, doctor and outgoing refs, incorporated** in the shared table. The doctor correction alone yields 18 directory, 151 local and 51 full. The additional outgoing-ref reduction requested in the review and Codex ballot brings this to 18, 152 and 50.
+- [ballot:antigravity#4] **Finding 3, branch preparation, incorporated with a boundary correction** in direct setup. Move 433, 454 and 455 to local history. Keep seedClone at 148 and 620. Reject the review's proposed removal of the reachable origin at 148 because startPoint fetches before reporting the missing baseline. At 620 use the offline variant so the remote removal succeeds and the subsequent fallback still follows a failed fetch. A real bare repository there would be discarded before use.
+- [ballot:antigravity#5] **Finding 2 partially incorporated** in Workflow and documentation, §3 and Tests item 3. Add the root instructions and structural helper guide. Read the working file for the new assertion. Reject shortening the automated rule because the issue explicitly conditions real Git setup on the behavior under test, and automated agents receive that rule through the delivered protocol and actions. Keep product-specific helper names out of those surfaces.
+- [ballot:antigravity#6] Incorporated in Tests item 2 and Migration acceptance. Remove the naming-dependent assertion and reject any new installer fetch failure relative to baseline.
