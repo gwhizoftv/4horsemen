@@ -1,0 +1,9 @@
+{
+  "protocolVersion": 1,
+  "issue": 317,
+  "issueSessionId": "issue-317:fcd7080380ea070a89f844027c6661165beef351",
+  "agent": "grok",
+  "artifact": "participation-ready",
+  "baselineSha": "fcd7080380ea070a89f844027c6661165beef351",
+  "automationDigest": "669ae7433fc64e8d7c7e62bc4038230b363f0ca180021123f92af2630e6dfafa"
+}
