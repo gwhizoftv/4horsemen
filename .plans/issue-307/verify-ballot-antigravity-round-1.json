@@ -1,0 +1,19 @@
+{
+  "actionId": "c7877ef4-672f-4ac9-b47a-6c72dada9166",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "fdf7f68bdb37606b4153b45b79fde3b2e071c8ba8a2707e26602460f15432787",
+  "issue": 307,
+  "issueSessionId": "issue-307:79c77d51e9eb6903ca60bdd9ace8162b9f57573e",
+  "protocolVersion": 2,
+  "rationale": "The revised plan incorporates all 19 required changes and review findings with a clean file map, upfront multi-root and workspace validation, pairwise matrix opportunities, tolerant format-2/3 handling with verified format-3 Git ballots, privacy-safe diagnostics, summary margin and share means with dual-view doc examples, and focused run-loop, unit, and CLI tests.",
+  "requiredChanges": [],
+  "responseSha256": "8e63eb007940012b795112286c75ded3522b875d0eac628641ba576247751f44",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "321452a88ea3c75c7505d3adaabf04d2d5c52ba9",
+    "path": ".plans/issue-307/plan.md"
+  },
+  "round": 1
+}

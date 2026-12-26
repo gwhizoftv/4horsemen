@@ -1,0 +1,19 @@
+{
+  "actionId": "a42f1645-2817-4819-b09e-d3620ad583b4",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "fdf7f68bdb37606b4153b45b79fde3b2e071c8ba8a2707e26602460f15432787",
+  "issue": 307,
+  "issueSessionId": "issue-307:79c77d51e9eb6903ca60bdd9ace8162b9f57573e",
+  "protocolVersion": 2,
+  "rationale": "The revision addresses all 19 requests and the review findings with explicit cross-workspace lookup rules, separate historical and current publication checks, eligibility-based reporting, and focused privacy, restart and roster-change tests within the nine listed files.",
+  "requiredChanges": [],
+  "responseSha256": "ee95b829a55b28a6c53070be875a2d7f90bdac3cc813690966d2a6e44d7e0064",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "321452a88ea3c75c7505d3adaabf04d2d5c52ba9",
+    "path": ".plans/issue-307/plan.md"
+  },
+  "round": 1
+}
