@@ -1,6 +1,6 @@
 import { resolveProjectChecks, NO_CHECKS, type CheckSettings } from "./projectChecks.js";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { syncAgentTrust } from "./agentTrust.js";
@@ -52,6 +52,8 @@ import {
   type EffectOptions,
   type Logger
 } from "./setupWorkspace.js";
+import { resolveOwnerUi, type OwnerUiKind } from "./state.js";
+import { xtermReport } from "./xtermOwnerUi.js";
 import { defaultTerminalProfileHost, syncTerminalProfiles, type TerminalProfileHost } from "./terminalProfiles.js";
 import {
   agentSeat,
@@ -123,6 +125,7 @@ export type InstallOptions = {
   completesRoot?: string;
   /** Test/embedding override for user-global vendor settings; null skips them. */
   home?: string | null;
+  ownerUi?: OwnerUiKind;
   terminalProfiles?: boolean;
   terminalProfileHost?: TerminalProfileHost | null;
   /**
@@ -523,6 +526,7 @@ export const install = (options: InstallOptions): InstallResult => {
       workspaceDir: workspace.workspaceRoot,
       declared,
       saved: previous,
+      ownerUi: options.ownerUi,
       proposal,
       completesRoot,
       githubAccount,
@@ -531,6 +535,9 @@ export const install = (options: InstallOptions): InstallResult => {
     stamp
   );
 
+  const ui = resolveOwnerUi(config.ownerUi, config.ownerUi === undefined && options.terminalProfileHost ? "terminal" : undefined);
+  effects.log(`Owner UI: ${ui.kind}\n`);
+  if (ui.kind === "xterm") effects.log(xtermReport(workspace.workspaceRoot, !options.dryRun) + "\n");
   if (options.replaceCheckSettings) {
     config.adoptedChecks = [];
     delete config.verification;
@@ -667,7 +674,7 @@ export const install = (options: InstallOptions): InstallResult => {
     JSON.stringify({ ...previous.coordination, installedAt: "" }) === JSON.stringify({ ...stamp, installedAt: "" })
       ? previous.coordination : stamp;
   writeWorkspaceConfig(workspace, config, effects, { previous, replaceAdopted: options.replaceCheckSettings });
-  if (options.terminalProfiles !== false) {
+  if (ui.kind === "terminal" && options.terminalProfiles !== false) {
     const { terminalProfileHost: host = defaultTerminalProfileHost() } = options;
     if (host) syncTerminalProfiles({ host, config, installRoot, options: effects });
   }
@@ -731,8 +738,24 @@ const otherWorkspaceConfigs = (coordRoot: string, selectedConfig: string): strin
 const flatRuntimeTargets = (coordRoot: string): string[] => {
   if (!existsSync(coordRoot)) return [];
   return readdirSync(coordRoot)
-    .filter((entry) => entry === "mirror.git" || /^issue-[1-9][0-9]*$/.test(entry))
+    .filter((entry) => entry === "mirror.git" || entry === "owner-ui" || /^issue-[1-9][0-9]*$/.test(entry))
     .map((entry) => join(coordRoot, entry));
+};
+
+// A crash may leave unredeemed launch files behind. Without --wipe-runtime
+// leave unrelated files, symlinks and any new daemon or startup alone.
+const removeStoppedViewer = (workspaceRoot: string, effects: EffectOptions) => {
+  const dir = join(workspaceRoot, "owner-ui");
+  if (!existsSync(dir) || !lstatSync(dir).isDirectory()) return;
+  const entries = readdirSync(dir, { withFileTypes: true });
+  if (entries.some(entry => entry.name === "daemon.json" || entry.name === "start.lock")) return;
+  const launches = entries.filter(entry => entry.isFile() && /^launch-[a-f0-9]{64}\.html$/.test(entry.name));
+  if (!launches.length && entries.length) return;
+  effects.changes.push(`clean up browser launches in ${dir}`);
+  effects.log(`${effects.dryRun ? "would clean up" : "cleaning up"} browser launches in ${dir}\n`);
+  if (effects.dryRun) return;
+  for (const entry of launches) rmSync(join(dir, entry.name), { force: true });
+  if (launches.length === entries.length) rmdirSync(dir);
 };
 
 /**
@@ -893,6 +916,7 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
       agentIds: config.agents.map((agent) => agent.id),
       namespace: workspace.layout === "nested" ? terminalGroup : null,
       terminalGroup,
+      root: workspace.workspaceRoot, settings: resolveOwnerUi(config.ownerUi),
       issues: listIssueNumbersInWorkspace(workspace.workspaceRoot),
       includeManual: true,
       dryRun: options.dryRun,
@@ -907,6 +931,7 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
 
   // Remove the selected config, not the surrounding flat runtime. A nested
   // workspace directory is removed only when that makes it empty.
+  if (!options.wipeRuntime) removeStoppedViewer(workspace.workspaceRoot, effects);
   effects.changes.push(`delete workspace config ${configPath}`);
   if (!options.dryRun) rmSync(configPath, { force: true });
   effects.log(`${options.dryRun ? "would delete" : "deleted"} workspace config ${configPath}\n`);
@@ -968,6 +993,7 @@ export const DEFAULT_AGENTS = ["codex", "claude", "grok", "antigravity", "muse"]
 export type OnboardOptions = {
   installRoot: string;
   productRoot: string;
+  ownerUi?: OwnerUiKind;
   terminalProfiles?: boolean;
   terminalProfileHost?: TerminalProfileHost | null;
   coordRoot?: string;
@@ -1039,6 +1065,7 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     bootstrap: false,
     dryRun: false,
     log: options.log,
+    ownerUi: options.ownerUi,
     terminalProfiles: options.terminalProfiles,
     terminalProfileHost: options.terminalProfileHost,
     ...(options.home === undefined ? {} : { home: options.home }),

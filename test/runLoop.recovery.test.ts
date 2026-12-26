@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { git } from "./support/workspaceFixture.js";
-import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
+import { observeAgentLifecycle, readAgentLifecycle, recordDisplayEvent } from "../src/agentLifecycle.js";
 import { agentRuntimePaths } from "../src/paths.js";
 import { runArgv } from "../src/runLoop.js";
 import {
@@ -169,6 +169,7 @@ describe("vendor resource evidence and recovery", () => {
   });
 
   it.each([
+    ["releases a cleared hold during a permission observation", codexLimits(30, 200), "permission", false],
     ["releases only its resource hold on complete fresh clearance", codexLimits(30, 200), undefined, false],
     ["keeps the hold when a previously blocked window is missing", (() => {
       const other = { limitId: "other", primary: { usedPercent: 1, windowDurationMins: 300, resetsAt: null }, secondary: null };
@@ -183,6 +184,7 @@ describe("vendor resource evidence and recovery", () => {
     const f = quotaFixture([codexLimits(100, 50), second], () => {
       if (!pause) return;
       if (during === "pause") mutateCursorsState(f.paths, (current) => setPaused(current, true, f.now()));
+      if (during === "permission") expect(recordDisplayEvent(f.paths, "codex", "permission", "session", undefined, f.now())).toBe(true);
       if (during === "lifecycle") observeAgentLifecycle(f.paths, "codex", { kind: "stopped", eventName: "Stop", sessionId: "session" }, f.now());
       if (during === "rebind") {
         const start = readStartState(f.paths);
@@ -195,6 +197,7 @@ describe("vendor resource evidence and recovery", () => {
     expect(held.holds).toEqual([expect.objectContaining({ reason: "vendor-failure", confidence: "exact",
       evidence: expect.objectContaining({ vendor: "codex", failureClass: "usage-window" }) })]);
     expect(f.ui.sends).toBe(1);
+    if (during === "permission") f.working();
     pause = during !== undefined;
     f.advance(hoursFromBase(50) * 1000 + 30_000 - Date.parse(f.now()));
     const after = await f.tick();

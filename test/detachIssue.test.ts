@@ -1,10 +1,26 @@
 import { describe, expect, it } from "vitest";
 import { detachAllOwnerUiSync, detachIssue, discoverCoordIssues } from "../src/detachIssue.js";
+import { darwinTitlesToClose } from "../src/terminal.js";
+import { resolveOwnerUi } from "../src/state.js";
 import type { TmuxResult, TmuxRunner } from "../src/tmux.js";
 
 const ok = (stdout = ""): TmuxResult => ({ exitCode: 0, stdout, stderr: "" });
 
 describe("detachIssue", () => {
+  it("closes only matching Terminal links from an override on an xterm workspace", () => {
+    const options = { root: "/tmp/coord-view-test", namespace: "abc", terminalGroup: "abc",
+      agentIds: ["codex", "claude"], settings: resolveOwnerUi("xterm") };
+    const titles = (listing: string) => darwinTitlesToClose(options, [2, "manual"], listing);
+    const browser = [
+      "coord-2-abc:coord-2-abc:", "coord-2-abc-_xterm-codex:coord-2-abc:",
+      "coord-2-abc-_fallback-claude:coord-2-abc:", "coord-2-abc-claude:other:",
+      "coord-manual-abc:coord-manual-abc:xterm", "coord-2-xyz-codex:coord-2-xyz:"
+    ].join("\n");
+    expect(titles(browser)).toEqual([]);
+    expect(titles(browser + "\ncoord-2-abc-codex:coord-2-abc:\ncoord-manual-abc-claude:coord-manual-abc:terminal"))
+      .toEqual(["coord-2-abc/codex", "coord-manual-abc/claude"]);
+  });
+
   it("closes Terminal windows before killing tmux so titles still match", async () => {
     const order: string[] = [];
     const runner: TmuxRunner = async (args) => {
@@ -90,6 +106,8 @@ describe("detachIssue", () => {
         return ok(
           "coord-manual-abc12def00\n" +
             "coord-manual-abc12def00-claude\n" +
+            "coord-manual-abc12def00-_xterm-claude\n" +
+            "coord-manual-abc12def00-_fallback-claude\n" +
             "coord-manual-abc12def00-stale\n" +
             "coord-manual-def34abc00\n" +
             "coord-2\n"
@@ -109,11 +127,15 @@ describe("detachIssue", () => {
     expect(order).toEqual([
       "close:coord-manual-abc12def00/claude",
       "kill:coord-manual-abc12def00",
-      "kill:coord-manual-abc12def00-claude"
+      "kill:coord-manual-abc12def00-claude",
+      "kill:coord-manual-abc12def00-_xterm-claude",
+      "kill:coord-manual-abc12def00-_fallback-claude"
     ]);
     expect(outcome.killedSessions).toEqual([
       "coord-manual-abc12def00",
-      "coord-manual-abc12def00-claude"
+      "coord-manual-abc12def00-claude",
+      "coord-manual-abc12def00-_xterm-claude",
+      "coord-manual-abc12def00-_fallback-claude"
     ]);
   });
 

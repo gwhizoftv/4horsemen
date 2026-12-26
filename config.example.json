@@ -1,5 +1,6 @@
 {
   "project": "4horsemen",
+  "ownerUi": { "kind": "xterm", "fontFamily": "monospace", "fontSize": 16 },
   "origin": "https://github.com/example/4horsemen.git",
   "agents": [
     {
@@ -10,7 +11,8 @@
       "harnessProcess": "codex",
       "nudgePrelude": ["i"],
       "nudgeSubmit": ["Enter"],
-      "terminalProfile": "Grass"
+      "terminalProfile": "Grass",
+      "xterm": { "theme": "Codex 1", "fontSize": 17 }
     },
     {
       "id": "claude",

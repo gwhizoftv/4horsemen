@@ -192,6 +192,21 @@ const pausedSoloIssue = async () => {
   return { fixture, paths, args };
 };
 
+it("validates the UI before workspace resolution, probes an empty host and freezes start choices", async () => {
+  const fixture = setup();
+  const output: string[] = [];
+  const io = { cwd: fixture.root, stdout: (s: string) => output.push(s), stderr: (s: string) => output.push(s) };
+  for (const command of ["1", "start", "manual", "attach", "onboard", "install"]) {
+    expect(await runCli([command, "--owner-ui", "bad"], { io })).toBe(2);
+    expect(output.at(-1)).toContain("--owner-ui");
+  }
+  expect(await runCli(["doctor", "--owner-ui", "xterm"], { io })).toBe(0);
+  expect(output.at(-1)).toContain("xterm");
+  expect(await runCli(["start", "1", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime,
+    "--owner-ui", "xterm"], { processRunner: successfulStartGit, makeRunLoop: fakeLoop, io })).toBe(0);
+  expect(readStartState(issueRuntimePaths(fixture.runtime, 1)).ownerUi).toMatchObject({ kind: "xterm", fontSize: 16 });
+});
+
 it("attach repairs terminals for a paused issue without running or releasing it", async () => {
   const { paths, args } = await pausedSoloIssue();
   const bytes = readFileSync(paths.cursors, "utf8");
@@ -1029,7 +1044,10 @@ describe("CLI manual mode", () => {
       expect(output.join("")).toContain("Manual mode ready in alternate-manual");
       expect(output.join("")).toContain("alternate attach");
 
-      expect(await runCli(["attach", "1", ...args], dependencies)).toBe(0);
+      const frozen = readFileSync(paths.start, "utf8");
+      expect(await runCli(["attach", "1", ...args, "--owner-ui", "xterm"], dependencies)).toBe(0);
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ root: paths.coordRoot, settings: expect.objectContaining({kind: "xterm"}) }));
+      expect(readFileSync(paths.start, "utf8")).toBe(frozen);
       expect(sessionExists).toHaveBeenCalledWith("alternate-manual", successfulStartGit, fixture.root);
       const roster = readStartState(paths).agents;
       expect(ensureSession).toHaveBeenCalledWith(1, roster, expect.any(Function), expect.any(Function),
@@ -3072,6 +3090,15 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     const errors: string[] = [];
     expect(await runCli(doctorArgs, { home: null, io: { stderr: (message) => errors.push(message) } })).toBe(DOCTOR_CODES.launcher);
     expect(errors.join("")).toContain("launcher");
+    fixtureGit(product.productRoot, "config", "--local", OWNER_WORKSPACE_CONFIG_KEY, join(product.coordRoot, "config.json"));
+    for (const args of [doctorArgs, ["doctor"]]) {
+      const output: string[] = [];
+      expect(await runCli([...args, "--owner-ui", "xterm"], { home: null, io: {
+        cwd: product.productRoot, stderr: message => output.push(message)
+      } })).toBe(DOCTOR_CODES.launcher);
+      expect(output.join("")).toContain("launcher");
+      expect(output.join("")).toContain("xterm:");
+    }
   });
 
   it("serves the hook bridge from the workspace config", async () => {
@@ -3086,6 +3113,17 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     expect(scope.join("")).toBe("prefix\tcmd/\nfile\tgo.mod\nfile\tgo.sum\n");
 
     expect(await runCli(["hook-verify", "--clone", clone, "--phase", "precommit"], { io: { stdout: () => undefined } })).toBe(0);
+  });
+
+  it("never infers manual permission or interrupt callbacks into a live issue", async () => {
+    for (const event of ["Interrupt", "PermissionRequest"]) {
+      const output: string[] = [];
+      expect(await runCli(["agent-event", "--vendor", "codex", "--event", event], { io: {
+        env: { COORD_MANUAL: "1" }, stdin: () => '{"cwd":"/missing"}',
+        stdout: s => output.push(s), stderr: s => output.push(s)
+      } })).toBe(0);
+      expect(output).toEqual(["{}\n"]);
+    }
   });
 
   it("keeps the observational agent-event bridge fail-open", async () => {

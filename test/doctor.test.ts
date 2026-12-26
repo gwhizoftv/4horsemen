@@ -1,6 +1,7 @@
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, statSync, chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { repairHelper } from "../src/xtermOwnerUi.js";
 import { DOCTOR_CODES, doctor, inspectStartupAgent, renderDoctorReport } from "../src/doctor.js";
 import { initializeOperationalState, readConfig, writeCursorsState, type StartState } from "../src/state.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
@@ -59,6 +60,30 @@ const editConfig = (configPath: string, mutate: (config: Record<string, unknown>
 };
 
 describe("coord doctor", () => {
+  it("probes xterm without touching Apple settings or creating daemon files", () => {
+    const { fixture, configPath } = installed();
+    editConfig(configPath, config => { config.ownerUi = "xterm"; });
+    let inspected = false;
+    const result = doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home: null,
+      terminalProfileHost: { installed: () => { inspected = true; return null; }, importProfile: () => { throw Error(); } } });
+    expect(result.exitCode).toBe(0);
+    expect(renderDoctorReport(result)).toContain("daemon stopped");
+    expect(inspected).toBe(false);
+    expect(existsSync(join(dirname(configPath), "owner-ui"))).toBe(false);
+  });
+  it("repairs a private copy without chmod of a hard-linked store entry", () => {
+    const fixture = makeProduct("plain");
+    fixtures.push(fixture);
+    const root = fixture.workspaceRoot;
+    writeFileSync(join(root, "package.json"), '{"version":"1.1.0"}');
+    const store = join(root, "store");
+    writeFileSync(store, "test", { mode: 0o600 });
+    const helper = join(root, "spawn-helper");
+    linkSync(store, helper);
+    repairHelper(root, join(root, "pty.node"));
+    expect(statSync(helper).mode & 0o777).toBe(0o700);
+    expect(statSync(store).mode & 0o777).toBe(0o600);
+  });
   it("warns about missing Terminal profiles without failing or guessing after a read error", () => {
     const { fixture } = installed();
     const check = (installed: () => Set<string> | null) => doctor({

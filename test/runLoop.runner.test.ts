@@ -424,6 +424,21 @@ describe("runner waiting and initialization", () => {
     }
   });
 
+  it("reports a failed browser launch with socket-specific fallback links while preserving the issue", async () => {
+    const { paths } = fixture();
+    const before = readFileSync(paths.cursors, "utf8");
+    const views = ownerViews();
+    const tmux = new TmuxController(async args => ({
+      exitCode: 0, stderr: "", stdout: args.at(-1)?.includes("socket_path")
+        ? "$1\t11\t12\tcoord-1\t/tmp/server\n" : args[0] === "display-message" ? "0\tclaude\t0\t0\n" : views.reply(args)
+    }), null, null, null, async () => undefined, null, null, null, "xterm", async () => { throw Error("private"); });
+    const messages: string[] = [];
+    await new CoordinatorRunLoop(paths, { tmux, log: line => messages.push(line) }).restoreTerminals();
+    expect(messages.join("\n")).toContain(agentClientManualCommand("coord-1", "claude", "xterm", "/tmp/server"));
+    expect(messages.join("\n")).not.toContain("private");
+    expect(readFileSync(paths.cursors, "utf8")).toBe(before);
+  });
+
   it.each(["unsupported", "failed", "unlisted", "already-open"])("keeps restoring during routine state changes and reports %s owner terminals", async (status) => {
     const { paths } = fixture();
     const before = readCursorsState(paths).stateRevision;
