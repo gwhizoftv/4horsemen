@@ -1,18 +1,18 @@
 {
-  "actionId": "91526e49-c5eb-4586-9e51-3d976d2f6069",
+  "actionId": "5bd4f802-bbeb-4bd7-bc86-39060783b8b1",
   "agent": "codex",
   "artifact": "plan-verify-ballot",
   "disposition": "approve",
-  "inputSetHash": "26b04b0859288cd960f445cacf81dc2d4e1912aaec88e1e1d13367aa1821831c",
+  "inputSetHash": "a5ee9d1145bf26089219aaa91ad1eeef97e5f2e85d83a9fe25c6219863c7cd2f",
   "issue": 313,
   "issueSessionId": "issue-313:fcd7080380ea070a89f844027c6661165beef351",
   "protocolVersion": 2,
-  "rationale": "The revised file map, setup counts and tests account for all 20 changes and the review findings, preserving required fetches, the offline transition, installer preconditions and the full workflow guidance.",
+  "rationale": "The revised plan addresses all 14 changes and both reviews through explicit installer preconditions, canonical trust paths, independent doctor and branch cases, reconciled fixture counts, per-case fetch checks and separate tests for owner and automated guidance.",
   "requiredChanges": [],
-  "responseSha256": "d0c45955c2417810eb8432fd0d848b70589694a176a2209f0a3cd9c27b4c8f98",
+  "responseSha256": "598f9cd0ac3fd33e08d46d85d72d6ad7fa8181740f41c258445b17fe0d6c5c89",
   "revisedPlan": {
     "agent": "codex",
-    "commitSha": "5c74c2f6f6ca6c6eb65a218fcd32806073286521",
+    "commitSha": "a00aa0cadb02dd2e0ff95eb8dc086393367b78cc",
     "path": ".plans/issue-313/plan.md"
   },
   "round": 1
