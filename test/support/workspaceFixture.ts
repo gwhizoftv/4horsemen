@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,57 +70,82 @@ export const tryGit = (cwd: string, ...args: string[]): GitAttempt => {
   return { exitCode: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 };
 
-export type ProductFixture = {
-  workspaceRoot: string;
-  productRoot: string;
-  originPath: string;
-  coordRoot: string;
-  cleanup: () => void;
-};
-
+export type TempDirectory = { workspaceRoot: string; cleanup: () => void };
+export type LocalProduct = TempDirectory & { productRoot: string; coordRoot: string };
+export type ProductFixture = LocalProduct & { originPath: string };
 export type ProductKind = "go" | "plain";
 
-/**
- * A product repository in a language coordination has no opinion about, with a
- * bare origin beside it. The Go variant exists to keep the non-Node path
- * exercised: it is the case where the old lockfile-sniffing hooks ran nothing
- * at all and reported success.
- */
-export const makeProduct = (kind: ProductKind = "go", name = "myserver"): ProductFixture => {
-  const workspaceRoot = mkdtempSync(join(tmpdir(), "coord-product-"));
-  const coordRoot = mkdtempSync(join(tmpdir(), "coord-runtime-"));
-  const productRoot = join(workspaceRoot, name);
-  const originPath = join(workspaceRoot, `${name}-origin.git`);
-
-  mkdirSync(productRoot, { recursive: true });
-  git(productRoot, "init", "-q", "--initial-branch=main");
-  git(productRoot, "config", "user.name", "Fixture");
-  git(productRoot, "config", "user.email", "fixture@example.com");
-  if (kind === "go") {
-    writeFileSync(join(productRoot, "go.mod"), `module example.com/${name}\n\ngo 1.24\n`);
-    mkdirSync(join(productRoot, "cmd"), { recursive: true });
-    writeFileSync(join(productRoot, "cmd", "main.go"), "package main\n\nfunc main() {}\n");
-  } else {
-    writeFileSync(join(productRoot, "README.md"), `# ${name}\n`);
+export const makeTempDirectory = (prefix = "coord-test-"): TempDirectory => {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  const cleanup = () => rmSync(root, { recursive: true, force: true });
+  try {
+    return { workspaceRoot: realpathSync(root), cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
   }
-  git(productRoot, "add", "-A");
-  git(productRoot, "commit", "-qm", "initial");
-
-  execFileSync("git", ["init", "-q", "--bare", originPath]);
-  git(productRoot, "remote", "add", "origin", originPath);
-  git(productRoot, "push", "-q", "origin", "main");
-
-  return {
-    workspaceRoot,
-    productRoot,
-    originPath,
-    coordRoot,
-    cleanup: () => {
-      rmSync(workspaceRoot, { recursive: true, force: true });
-      rmSync(coordRoot, { recursive: true, force: true });
-    }
-  };
 };
+
+// A caller cannot register cleanup until construction has succeeded.
+const prepare = <T extends TempDirectory, R>(fixture: T, build: (input: T) => R): R => {
+  try {
+    return build(fixture);
+  } catch (error) {
+    fixture.cleanup();
+    throw error;
+  }
+};
+
+/** A fresh worktree with an unborn main and an independent runtime root. */
+export const makeGitRepo = (name = "myserver"): LocalProduct =>
+  prepare(makeTempDirectory("coord-product-"), (workspace) => {
+    const productRoot = join(workspace.workspaceRoot, name);
+    mkdirSync(productRoot);
+    git(productRoot, "init", "-q", "--initial-branch=main");
+    const runtime = makeTempDirectory("coord-runtime-");
+    return {
+      workspaceRoot: workspace.workspaceRoot, productRoot, coordRoot: runtime.workspaceRoot,
+      cleanup: () => {
+        try { workspace.cleanup(); } finally { runtime.cleanup(); }
+      }
+    };
+  });
+
+/** A committed main without a remote. Keep the non-Node Go project as the default. */
+export const makeLocalProduct = (kind: ProductKind = "go", name = "myserver"): LocalProduct =>
+  prepare(makeGitRepo(name), (fixture) => {
+    const { productRoot } = fixture;
+    git(productRoot, "config", "user.name", "Fixture");
+    git(productRoot, "config", "user.email", "fixture@example.com");
+    if (kind === "go") {
+      writeFileSync(join(productRoot, "go.mod"), `module example.com/${name}\n\ngo 1.24\n`);
+      mkdirSync(join(productRoot, "cmd"), { recursive: true });
+      writeFileSync(join(productRoot, "cmd", "main.go"), "package main\n\nfunc main() {}\n");
+    } else {
+      writeFileSync(join(productRoot, "README.md"), `# ${name}\n`);
+    }
+    git(productRoot, "add", "-A");
+    git(productRoot, "commit", "-qm", "initial");
+    return fixture;
+  });
+
+/** Remember the shared tip for local cloning. The default URL is private and never contacted. */
+export const seedTrackingRef = (fixture: LocalProduct, origin = join(fixture.workspaceRoot, "unused.git")): LocalProduct =>
+  prepare(fixture, (local) => {
+    git(local.productRoot, "remote", "add", "origin", origin);
+    git(local.productRoot, "update-ref", "refs/remotes/origin/main", "HEAD");
+    return local;
+  });
+
+/** A reachable bare origin for real pushes, fetches and independent clones. */
+export const makeProduct = (kind: ProductKind = "go", name = "myserver"): ProductFixture =>
+  prepare(makeLocalProduct(kind, name), (fixture) => {
+    const originPath = join(fixture.workspaceRoot, `${name}-origin.git`);
+    execFileSync("git", ["init", "-q", "--bare", originPath]);
+    git(fixture.productRoot, "remote", "add", "origin", originPath);
+    git(fixture.productRoot, "push", "-q", "origin", "main");
+    return { ...fixture, originPath };
+  });
 
 /** A declaration file for `--declare`, so tests never depend on a real toolchain. */
 export const writeDeclaration = (dir: string, value: unknown, name = "declare"): string => {
