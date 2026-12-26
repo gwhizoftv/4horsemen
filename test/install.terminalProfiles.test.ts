@@ -18,6 +18,21 @@ describe("Terminal profiles", () => {
   const directory = join(repoRoot, "templates", "terminal-profiles");
   const template = (name: string) => readFileSync(join(directory, name + ".terminal"), "utf8");
 
+  it("skips Apple access and preserves the saved fonts and agent palette on reinstall", () => {
+    const fixture = product();
+    const installed = vi.fn(() => { throw new Error("unexpected Apple access"); });
+    const terminalProfileHost = { installed, importProfile: vi.fn() };
+    const { configPath } = installOnce(fixture, { ownerUi: "xterm", terminalProfileHost });
+    const config = readConfig(configPath);
+    expect(config.ownerUi).toBe("xterm");
+    config.ownerUi = { kind: "xterm", fontSize: 20 };
+    config.agents[0]!.xterm = { theme: "Grass" };
+    writeFileSync(configPath, JSON.stringify(config));
+    installOnce(fixture, { ownerUi: "none", terminalProfileHost });
+    expect(readConfig(configPath)).toMatchObject({ ownerUi: { kind: "none", fontSize: 20 }, agents: [{ xterm: { theme: "Grass" } }] });
+    expect(installed).not.toHaveBeenCalled();
+  }, 30000);
+
   it("imports only missing names, records confirmed changes and stops on failure", () => {
     const fixture = product();
     const names = new Set(["Claude 1"]);

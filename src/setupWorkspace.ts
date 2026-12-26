@@ -32,7 +32,7 @@ import {
   atomicWriteJson,
   acquireExclusiveLock,
   readConfig,
-  coordinatorConfigSchema,
+  coordinatorConfigSchema, uiSettings, type OwnerUiKind,
   isGrokSeat,
   type CheckCommand,
   type CoordinatorConfig,
@@ -185,6 +185,7 @@ export const proposeProjectPolicy = (productRoot: string): ProjectPolicyProposal
 // ------------------------------------------------------------------ config --
 
 export type WorkspaceConfigInput = {
+  ownerUi?: OwnerUiKind;
   project: string;
   origin: string;
   baseBranch: string;
@@ -220,7 +221,10 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
   const toolchain = declared.toolchain ?? input.proposal.toolchain;
   const documentation = declared.documentation ?? input.proposal.documentation;
 
+  const appearance = { ...uiSettings(input.saved?.ownerUi), ...uiSettings(input.declared?.ownerUi) };
+  const kind = input.ownerUi ?? appearance.kind;
   return coordinatorConfigSchema.parse({
+    ...(kind && { ownerUi: appearance.fontSize || appearance.fontFamily ? { ...appearance, kind } : kind }),
     project: input.project,
     origin: input.origin,
     agents: input.agents.map((agent) => {
@@ -239,6 +243,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
         delivery: agent === "opencode" ? "pull" : (isGrokSeat(agent) && saved?.delivery) || "both",
         harnessProcess: agentHarnessProcess(agent),
         ...(agent === "opencode" || isGrokSeat(agent) ? { model: saved?.model } : {}),
+        ...(saved?.xterm && { xterm: saved.xterm }),
         ...ui
       };
     }),

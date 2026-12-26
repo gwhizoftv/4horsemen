@@ -1,5 +1,6 @@
 {
   "project": "myserver",
+  "ownerUi": "none",
   "origin": "https://github.com/example/myserver.git",
   "toolchain": "go",
   "agents": [
