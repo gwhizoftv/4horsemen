@@ -1,9 +1,15 @@
+import { writeFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { applyLifecycleObservation, readAgentLifecycle, recordDisplayEvent, currentDisplayEvent } from "../src/agentLifecycle.js";
-import { readCursorsState } from "../src/state.js";
+import {
+  applyLifecycleObservation, currentDisplayEvent, observeAgentLifecycle, readAgentLifecycle, recordDisplayEvent
+} from "../src/agentLifecycle.js";
+import { BareMirror } from "../src/mirror.js";
+import { agentRuntimePaths } from "../src/paths.js";
+import { CoordinatorRunLoop } from "../src/runLoop.js";
+import { readCursorsState, readStartState } from "../src/state.js";
 import { ownerDecision, projectOwner } from "../src/ownerAttention.js";
 import { ownerPaneFacts } from "../src/tmux.js";
-import { safetyFixture, IDLE_PANE } from "./support/runLoopFixture.js";
+import { actionIdFor, fixture, safetyFixture, IDLE_PANE } from "./support/runLoopFixture.js";
 
 const idle = ownerPaneFacts(IDLE_PANE, "codex");
 const menu = "Would you like to run the following command?\n  $ cat file\n› 1. Yes, proceed (y)\n  2. No (esc)";
@@ -63,6 +69,59 @@ it.each([
   expect(status("■ Conversation interrupted")).not.toBe("out-of-allowance");
   expect(projectOwner(id, null).status).toBe("unknown");
   expect(projectOwner(id, "dead").status).toBe("gone");
+});
+
+it("shows an accepted agent as idle while its peer still owes work, even without a ready receipt", async () => {
+  const { paths } = fixture();
+  const { issue, issueSessionId, baselineSha, automationDigest, origin } = readStartState(paths);
+  const sha = "d".repeat(40);
+  const join = { protocolVersion: 1, artifact: "participation-ready", issue, issueSessionId,
+    agent: "codex", baselineSha, automationDigest };
+  const mirror = new BareMirror(paths.mirror, origin, async args => ({
+    exitCode: 0, stderr: "", stdout: Buffer.from(args[2] === "show" ? JSON.stringify(join) : args[2] === "rev-parse" ? sha : "")
+  }));
+  const loop = new CoordinatorRunLoop(paths, { tmux: null, mirror, log: () => undefined });
+  const ordered = await loop.runTick();
+  const { actionId, actionDigest } = ordered.agents.codex!;
+  observeAgentLifecycle(paths, "codex", { kind: "prompt-submitted", eventName: "UserPromptSubmit",
+    sessionId: "session", turnId: "turn", actionId: actionId!, actionDigest: actionDigest! });
+  observeAgentLifecycle(paths, "codex", { kind: "stopped", eventName: "Stop", sessionId: "session", turnId: "turn" });
+  writeFileSync(agentRuntimePaths(paths, "codex").complete, sha);
+  const cursors = await loop.runTick();
+  const entry = readAgentLifecycle(paths).agents.codex!;
+  const cursor = cursors.agents.codex!;
+  expect(cursor).toMatchObject({ status: "waiting-peer", actionId: null, actionDigest: null, lastAcceptedActionId: actionId });
+  expect(cursors.agents.claude?.status).toBe("ordered");
+  expect(entry).toMatchObject({ lastEvent: "Stop", ready: null, action: { actionId, workflowCompleteAt: expect.any(String) } });
+  expect(projectOwner("codex", idle, { cursors, entry, bound: false }).status).toBe("idle");
+
+  const sample = (pane = idle) => projectOwner("codex", pane, { cursors, entry, bound: true });
+  const safety = cursors.actionSafety.codex!;
+  const unknownQuota = () => {
+    const { status, cleared } = sample();
+    expect(status).toBe("unknown");
+    expect(cleared).not.toContain("out-of-allowance");
+  };
+  unknownQuota(); // No successful quota observation yet.
+  safety.resource.starts = 1;
+  expect(sample().status).toBe("idle");
+  expect(sample().cleared).toContain("out-of-allowance");
+  expect(sample(ownerPaneFacts(menu, "codex")).status).toBe("blocked-permission");
+  expect(sample({ ...idle, exhausted: true }).status).toBe("out-of-allowance");
+  entry.sessionId = "replacement";
+  unknownQuota();
+  entry.sessionId = "session";
+  entry.ready = { actionId: actionId!, at: cursor.updatedAt };
+  expect(sample().status).toBe("idle");
+  safety.resource.failures = 1;
+  unknownQuota();
+  safety.resource.failures = 0;
+  safety.actionId = actionIdFor("codex", 5);
+  unknownQuota();
+  safety.actionId = actionId!;
+  cursor.status = "ordered";
+  cursor.actionId = actionIdFor("codex", 6);
+  unknownQuota();
 });
 
 it("distinguishes a later assignment with no quota check due from missing or failed evidence", async () => {

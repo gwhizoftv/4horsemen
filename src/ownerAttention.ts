@@ -31,12 +31,18 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
   const cursor = evidence?.cursors.agents[id];
   const entry = evidence?.entry;
   const action = entry?.action;
-  const matching = action && action.actionId === cursor?.actionId && action.actionDigest === cursor.actionDigest &&
-    (!action.sessionId || action.sessionId === entry.sessionId);
+  const sameSession = !action?.sessionId || action.sessionId === entry?.sessionId;
+  const matching = action && sameSession && action.actionId === cursor?.actionId && action.actionDigest === cursor.actionDigest;
+  // Acceptance clears the current ID and digest but retains the finished
+  // turn and its quota observation until the next assignment. Never use
+  // this fallback for active work, delivery or holds.
+  const waitingAfterAcceptance = cursor?.status === "waiting-peer" && cursor.actionId === null &&
+    sameSession && action?.actionId === cursor.lastAcceptedActionId;
   const holds = evidence?.cursors.holds.filter(h => h.agent === id && h.actionId === cursor?.actionId &&
     (!h.sessionId || h.sessionId === entry?.sessionId)) ?? [];
   const safety = evidence?.cursors.actionSafety[id];
-  const resource = safety && safety.actionId === cursor?.actionId ? safety.resource : null;
+  const resourceId = waitingAfterAcceptance ? cursor.lastAcceptedActionId : cursor?.actionId;
+  const resource = safety && safety.actionId === resourceId ? safety.resource : null;
   const live = pane === "dead" ? null : pane;
   const exhausted = holds.some(({ evidence: quota, resetsAt }) =>
     quota?.classConfidence === "confirmed" &&
@@ -68,7 +74,7 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
       (entry.sessionId && entry.retiredSessionIds.includes(entry.sessionId)) ||
       quotaUnknown) return result("unknown");
   if (cursor.actionId && !matching) return result("unknown");
-  if ((matching && action.workflowCompleteAt) ||
+  if (waitingAfterAcceptance || (matching && action.workflowCompleteAt) ||
       (entry.ready && entry.ready.actionId === (cursor.actionId ?? cursor.lastAcceptedActionId)))
     return result("idle");
 
