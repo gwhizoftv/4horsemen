@@ -1,0 +1,54 @@
+{
+  "actionId": "1c0240be-a6f2-45c9-8019-ce8205d1b1db",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "3eb8eea79328aa4dce4e3b507424940570b3af72f770405ae66270df8457f26a",
+  "issue": 329,
+  "issueSessionId": "issue-329:af16e497b831a34903b81de3aa40ea24ecbe25e5",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "fe2682d4fd0061af19222535483d5392ba66e996",
+      "path": ".plans/issue-329/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7e4e795bb823e099a3fa1db90f9883c742903b90",
+      "path": ".plans/issue-329/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "8d71804c5360df9b41d3f58af96831fbe5abba43",
+      "path": ".plans/issue-329/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "I choose my own plan because it is the only one that gives the exact replacement text, applies each rule only to the actions the issue names, limits wider runs to issues about the tests themselves and corrects the repo map given to agents, with a scratch trial (author-reported) in which the updated tests failed on the old wording and passed on the new; the peer reviews found real gaps that the required changes address, but I would keep the current reviewer sentence in the other evidence-only actions because the issue's last acceptance example asks for that.",
+  "requiredChanges": [
+    "Named commands: in \"Checks that actually run\" in both templates/product/AGENTS.protocol.md and AGENTS.md, qualify \"Follow the named commands in the action or plan\" so that naming a hook or coordinator command in a plan does not assign it to the agent. Keep the narrow exception for issues about the tests themselves. Assert this in the existing alignment case in test/verify-config.test.ts.",
+    "Final checks: change \"owns final checks\" to \"owns any configured final checks\" in src/action.ts, templates/product/AGENTS.protocol.md and AGENTS.md, so the text is accurate for a product with no final checks configured.",
+    "Finalization: stop rendering \"Run focused tests while developing. The hooks own mandatory commit/push checks...\" in the finalization action. Say instead that installed hooks run whatever the workspace configures, and that the agent does not run the full suite itself even if the hooks run no checks. Do not give finalization the instruction to run the issue's test files. Update the test/action.test.ts assertion that currently pins the old text for finalization.",
+    "Reviewer's own work: say in the review rule that the implementations' test files and suites include the reviewer's own implementation. Use the same wording in src/action.ts, templates/product/AGENTS.protocol.md and AGENTS.md.",
+    "AGENTS.md test runner: say that small checks written by the reviewer may use the test runner, as the action text and the protocol template already do.",
+    "AGENTS.md suites: keep a factual description of `pnpm check:fast` as a repository script beside the one for `pnpm check`, without promising that a hook runs it, so that \"Neither suite requires package.json...\" still refers to two described suites."
+  ],
+  "responseSha256": "01dea8fecd37dc01ad8a0b53a4de0c4f22c6861c41f86ca383ef2db8b03ab512",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "df673fe72b6f6b3b2f7b2eb9c65d7df5088411ca",
+      "path": ".plans/issue-329/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a7578a46c6889160cd0907b397b1d5b90c7bee8a",
+      "path": ".plans/issue-329/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6f4aac58eb454fc590a5426f014615135cede00a",
+      "path": ".plans/issue-329/review.md"
+    }
+  ]
+}

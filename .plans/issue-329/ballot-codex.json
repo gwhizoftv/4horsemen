@@ -1,0 +1,53 @@
+{
+  "actionId": "83c94085-1d89-4666-8deb-9e4191cbc195",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "3eb8eea79328aa4dce4e3b507424940570b3af72f770405ae66270df8457f26a",
+  "issue": 329,
+  "issueSessionId": "issue-329:af16e497b831a34903b81de3aa40ea24ecbe25e5",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "fe2682d4fd0061af19222535483d5392ba66e996",
+      "path": ".plans/issue-329/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7e4e795bb823e099a3fa1db90f9883c742903b90",
+      "path": ".plans/issue-329/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "8d71804c5360df9b41d3f58af96831fbe5abba43",
+      "path": ".plans/issue-329/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude gives concrete wording for both verification modes, keeps planning free of implementation test duties, restricts wider runs to issues about tests and corrects the conflicting repo map that agents can receive as context.",
+  "requiredChanges": [
+    "Qualify “Follow the named commands in the action or plan” in AGENTS.md and templates/product/AGENTS.protocol.md. Naming a hook or coordinator check does not assign it to an agent. Wider runs require an explicit request in the approved plan for an issue about the tests themselves.",
+    "Use “any configured final checks” consistently in the shared verification text in src/action.ts, the protocol and AGENTS.md. Avoid implying that every workspace runs a final suite in the repo map or the coordinator-mode explanation.",
+    "Make the review rule explicit in the action, protocol and AGENTS.md. It includes the reviewer's own implementation. Reviewers may use a test runner for small checks they write for this review and cite those checks, including the same check across candidates. Cover this distinction in the existing wording tests.",
+    "Keep the version guidance coherent in AGENTS.md when removing the fixed precommit claim. Describe both check:fast and check as available scripts before referring to both suites, or reword “Neither suite” so it has a clear subject.",
+    "Keep finalization limited to cleanup and evidence. Replace the shared development direction and mandatory-check claim for finalization with wording about configured hooks, which may run no checks. Update the existing finalization assertion to avoid requiring development tests or a guaranteed hook run."
+  ],
+  "responseSha256": "6cebf80274a51ee101bd23a1a74b2a52d5020b55c4a328d97c780d99be624e7d",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "df673fe72b6f6b3b2f7b2eb9c65d7df5088411ca",
+      "path": ".plans/issue-329/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a7578a46c6889160cd0907b397b1d5b90c7bee8a",
+      "path": ".plans/issue-329/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6f4aac58eb454fc590a5426f014615135cede00a",
+      "path": ".plans/issue-329/review.md"
+    }
+  ]
+}

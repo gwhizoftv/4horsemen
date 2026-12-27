@@ -1,0 +1,54 @@
+{
+  "actionId": "f258e7f5-562f-4b06-9a1b-739576d5f49f",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "3eb8eea79328aa4dce4e3b507424940570b3af72f770405ae66270df8457f26a",
+  "issue": 329,
+  "issueSessionId": "issue-329:af16e497b831a34903b81de3aa40ea24ecbe25e5",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "fe2682d4fd0061af19222535483d5392ba66e996",
+      "path": ".plans/issue-329/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7e4e795bb823e099a3fa1db90f9883c742903b90",
+      "path": ".plans/issue-329/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "8d71804c5360df9b41d3f58af96831fbe5abba43",
+      "path": ".plans/issue-329/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan provides concrete draft wording for every surface, drops the blanket check clause cleanly from BUILD_DISCIPLINE_NOTE, narrows the wider-run exception to test-focused issues, and includes agent-loaded docs/repo-map.md, needing only targeted wording fixes for R7.finalize, non-review actions, optional final checks, named commands, own-implementation review wording, and AGENTS.md coherence.",
+  "requiredChanges": [
+    "In src/action.ts, omit the repealed reviewer sentence ('Reviewers read existing verification results for unchanged implementations and run additional tests only to investigate a finding; missing results are not a pass.') from all non-implementation-review actions (R1.join, R2.plan, R3.review, R3.plan-ballot, R3.plan-revise, R3.plan-verify, R4.amend-ballot, R6.follow-up, R7.finalize) instead of retaining it, keeping their evidence-only or response-ballot responsibility lines unchanged; assert in test/action.test.ts that no action emits 'run additional tests only to investigate a finding'.",
+    "In src/action.ts, replace R7.finalize's responsibility line instead of leaving 'Run focused tests while developing. The hooks own mandatory commit/push checks...' unchanged, so finalization states that it only removes current-issue coordination files and publishes finalization evidence, installed hooks run whatever the workspace configures, do not run the full suite even if hooks run no checks, and the coordinator runs any configured final checks; update test/action.test.ts accordingly.",
+    "Qualify 'owns final checks' to 'owns any configured final checks' at src/action.ts:181, templates/product/AGENTS.protocol.md:226, and AGENTS.md:134 so no sentence implies final checks exist on a product with none configured.",
+    "Qualify 'Follow the named commands in the action or plan' in templates/product/AGENTS.protocol.md:236-237 and AGENTS.md:119-120 so listing a hook or coordinator command in a plan does not direct an agent to run it manually.",
+    "State explicitly in the reviewer rule across src/action.ts, templates/product/AGENTS.protocol.md, and AGENTS.md that 'the implementations' test files or suites' includes your own implementation, and include the test-runner allowance for reviewer-written small checks in AGENTS.md to match src/action.ts and templates/product/AGENTS.protocol.md.",
+    "In AGENTS.md, keep a factual description of both pnpm check:fast and pnpm check as repository scripts (without promising verify.precommit runs pnpm check:fast) before 'Neither suite requires package.json to be ahead of origin/main', or reword that sentence so 'Neither suite' does not dangle."
+  ],
+  "responseSha256": "30921585195f0a884297f41a06b1f023506a437ad19c80bd73b4df2115643f3c",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "df673fe72b6f6b3b2f7b2eb9c65d7df5088411ca",
+      "path": ".plans/issue-329/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a7578a46c6889160cd0907b397b1d5b90c7bee8a",
+      "path": ".plans/issue-329/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6f4aac58eb454fc590a5426f014615135cede00a",
+      "path": ".plans/issue-329/review.md"
+    }
+  ]
+}
