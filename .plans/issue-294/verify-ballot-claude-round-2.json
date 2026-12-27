@@ -1,0 +1,23 @@
+{
+  "actionId": "20ca297f-5cf9-442c-9988-cb11f9e8da69",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "db6264a1cd24517309c5caf702c7c5b3c70d3ce31e40051e78c5f199c1d7c495",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "The other listed changes are present in the design, file map, tests and dispositions, but an action ID shown only below the input can still make coord press Enter on an empty Claude box or submit an owner's Claude or unboxed Codex draft.",
+  "requiredChanges": [
+    "[verification-1:codex#4] [verification-1:codex#5] Design 2 keeps Claude's pending match running from the last marker to the bottom of the pane, so an action ID shown only in the owner's status line counts as typed. I ran the design's prototype on the measured ruled box with the ID in the row below it. An empty box, or one with the dim suggestion, gets Enter alone and one charge, and the action is never typed. A box holding `my private draft` also gets Enter, which submits the draft. That contradicts Design 2's own rule that a Claude box holding other text is refused, and its reason for handling the same footer for Antigravity. When the Claude box is recognized, look for the ID only in the box's rows. Keep ID matching inside them, and keep today's matching when there is no box.",
+    "[verification-1:codex#5] Test 8 says an ID only in the changed footer never sends Enter, but Design 2 leaves unboxed Codex input without its placeholder as today. With an unboxed `my private draft`, a blank row, then `87% window remaining` and the ID, the prototype sends Enter and submits the draft, with and without hook evidence. Evidence 6 says unboxed is the only Codex layout measured. Bound the pending match there at the first blank row after the marker. In every captured Codex frame with a prompt, a blank row or the end of the pane follows the input, and coord's own message has no blank rows. A draft cut short this way is still refused, because the empty check keeps using all the rows.",
+    "Add tests through nudge that fail with the plan as written. Claude box with the current ID only in its status line: empty and dim-suggestion boxes get the full message once with one charge; a draft is claude-composer-not-ready with no keys and no charge; its own wrapped prompt still gets Enter only. Unboxed Codex with a reworded footer holding the ID: a draft is codex-composer-not-ready with no keys and no charge, with and without evidence, and a wrapped pending message still gets Enter only. Update the dispositions of [verification-1:codex#4] and [verification-1:codex#5] to match."
+  ],
+  "responseSha256": "1317ff608cf4b3b3ae938953bedd5967642fbd758fea160f95fadec8e679b26d",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "7d1cc2ad20a7a463b4b330d8b57cbd8d4770a124",
+    "path": ".plans/issue-294/plan.md"
+  },
+  "round": 2
+}

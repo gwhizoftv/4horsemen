@@ -1,0 +1,19 @@
+{
+  "actionId": "fe8cf4b0-8947-4f38-b29e-f25e946f5420",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "db6264a1cd24517309c5caf702c7c5b3c70d3ce31e40051e78c5f199c1d7c495",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "The round-2 revision cleanly incorporates all 31 required changes with empirical frame measurements for Antigravity's color-103 startup hint and Claude's dim-suggestion box, closes the disk-receipt freshSession race, strips borders before menu checks, bounds Codex input before pending-ID matching, adds the stale-probe version test, and convincingly justifies typing into an empty Antigravity box above a footer containing the action ID.",
+  "requiredChanges": [],
+  "responseSha256": "17dbd6436e4721f2e0c76321d73265af2c3bced991730acba8afc43a74ea4e40",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "7d1cc2ad20a7a463b4b330d8b57cbd8d4770a124",
+    "path": ".plans/issue-294/plan.md"
+  },
+  "round": 2
+}

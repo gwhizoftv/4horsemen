@@ -1,0 +1,19 @@
+{
+  "actionId": "9e12a510-73e7-41bd-a1d8-e8170cef8af6",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "db6264a1cd24517309c5caf702c7c5b3c70d3ce31e40051e78c5f199c1d7c495",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "The nine-file plan addresses the session, draft, menu, startup and diagnostic findings with focused regression tests, and sending the full message when only the footer shows its ID preserves delivery without treating a status line as editable input.",
+  "requiredChanges": [],
+  "responseSha256": "423db80ef3136ffb117904ef4ec91a09a3c097db43dffce5edd709bf699068fb",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "7d1cc2ad20a7a463b4b330d8b57cbd8d4770a124",
+    "path": ".plans/issue-294/plan.md"
+  },
+  "round": 2
+}
