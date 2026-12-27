@@ -1,0 +1,19 @@
+{
+  "actionId": "5d257407-911d-43f7-875b-6727ce7f9e05",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "7450ecb9eb92a64c9e0bc058a2614e4e6a46787acd78cb335fe477fa82d1aaf5",
+  "issue": 329,
+  "issueSessionId": "issue-329:af16e497b831a34903b81de3aa40ea24ecbe25e5",
+  "protocolVersion": 2,
+  "rationale": "This is my own revision, so I checked its result in a scratch copy: it incorporates 16 of the 17 required changes in full, all 14 rendered actions carry the rule the plan assigns them, no old wording is left in the edited files, and only the 11 listed files change; the exception is [ballot:antigravity#1], which is incorporated for finalization and rejected for the other eight actions because the issue says other evidence-only actions keep their current instructions, with a test that fixes that boundary.",
+  "requiredChanges": [],
+  "responseSha256": "6080dd74f09e7137d58f9367096fb1406a9d95f6a07164752605235930edae66",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "13a7ffeb900830f4eb527f71979f3be78c137499",
+    "path": ".plans/issue-329/plan.md"
+  },
+  "round": 1
+}
