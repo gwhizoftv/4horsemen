@@ -1822,6 +1822,42 @@ describe("tmux boundary", () => {
       for (const hookIdle of [undefined, idle]) expect(await nudge(id, pane, { hookIdle })).toEqual(expected);
     });
 
+    const labelled = (width: number) => `${"─".repeat(width - 14)} my-session ──`;
+    it.each([
+      ["a labelled rule", labelled(80)], ["a labelled rule of another width", labelled(74)], ["no rule", "  Done."]
+    ])("types into Claude's prompt under %s only when it is empty", async (_name, top) => {
+      for (const status of ["Opus", `Opus · ${action}`, "repo\n  ❯ main"]) {
+        const pane = (input: string) => `❯ old prompt\n\n● reply\n\n${top}\n❯ ${input}\n${rule}\n  ${status}\n  ⏵⏵ auto mode on (shift+tab to cycle)`;
+        for (const hookIdle of [undefined, idle]) {
+          // Only a recognized box separates an empty prompt from a marker in the status line.
+          if (top === labelled(80) || !status.includes("❯")) {
+            for (const input of ["", suggestion]) expect(await nudge("claude", pane(input), { hookIdle })).toEqual(CLAUDE_FULL);
+            expect(await nudge("claude", pane(own), { hookIdle })).toEqual(CLAUDE_ENTER_ONLY);
+          }
+          for (const draft of ["my draft", `my draft ${suggestion}`, "\n  my draft", "my draft\n  ❯", "my draft\n\n  second paragraph"]) {
+            for (const panes of [pane(draft), [pane(""), pane(draft)], [claudePane(), pane(draft)]]) {
+              expect(await nudge("claude", panes, { hookIdle })).toEqual(refused("claude-composer-not-ready"));
+            }
+          }
+        }
+      }
+    });
+
+    it.each([
+      ["a permission menu", "Do you want to proceed?\n❯ 1. Yes\n  2. No\n  auto mode on"],
+      ["a draft after another marker", `done\n${rule}\n> my draft\n${rule}\n  auto mode on`],
+      ["a shell command", `done\n${rule}\n! rm notes\n${rule}\n  auto mode on`],
+      ["no input row", "done\n  auto mode on"],
+      ["an unindented draft under a labelled rule", `done\n${labelled(74)}\n❯\nmy draft\n${rule}\n  auto mode on`],
+      ["a draft that mentions this action", `done\n❯ check ${action} later\n${rule}\n  auto mode on`]
+    ])("sends Claude nothing over %s", async (_name, pane) => {
+      for (const hookIdle of [undefined, idle]) {
+        for (const panes of [pane, [claudePane(), pane]]) {
+          expect(await nudge("claude", panes, { hookIdle })).toEqual(refused("claude-composer-not-ready"));
+        }
+      }
+    });
+
     it("defers without a charge when the last capture no longer fits the chosen keys", async () => {
       const codexPane = (input: string, footer = "? for shortcuts") => `done\n\n› ${input}\n\n  ${footer}`;
       const [insert, normal] = ["Insert", "Normal"].map((mode) => codexPane("", `? for shortcuts · Vim: ${mode}`)) as [string, string];

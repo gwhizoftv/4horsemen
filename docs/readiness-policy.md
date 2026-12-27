@@ -103,9 +103,14 @@ Antigravity's startup hint in palette color 103. Any other text is a draft. The
 box ends only at a rule with the same column and width as the one above it, so an
 indented divider or marker belongs to the draft, and so does any other row in the
 box, indented or not. If no matching rule closes Claude's box, only an empty first
-row with nothing but a rule under it passes. A Claude screen with no plain rule
-directly above its prompt, such as one with a label in it, is not checked for a
-draft.
+row with nothing but a rule under it passes. The rule above Claude's prompt can hold
+a label.
+
+Any other Claude layout is refused unless its prompt is seen to be empty: a bare
+marker, or one with only the dim suggestion, and no indented row under it. A
+permission menu, a shell command or a screen with no prompt marker is refused too.
+With no rule above the prompt, unindented text under an empty first row is read as
+status text, not as a draft.
 
 The live input is the last prompt marker on the screen. An earlier marker is used
 instead only when the last one is part of its draft, or is in an indented status
@@ -117,9 +122,9 @@ and refused.
 If the prompt holds only this action's message, coord presses Enter instead of
 typing it again. Antigravity and Muse must hold the complete current message;
 Claude and Codex match the action ID in their input rows. An ID shown below the
-input, in a status line or footer, does not count, except on a Claude screen with
-no plain rule above its prompt. In Codex, nothing under its dim placeholder counts
-as typed, and a dialog below the input blocks Enter.
+input, in a status line or footer, does not count. If Claude's prompt is not in a
+closed box, it must start with this action's message. In Codex, nothing under its
+dim placeholder counts as typed, and a dialog below the input blocks Enter.
 
 Muse, Claude and Codex are read once more just before the first key. If the
 message has appeared or gone since, or Codex has entered or left Vim Normal mode,
