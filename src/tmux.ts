@@ -170,6 +170,26 @@ const closingRule = (top: PaneLine | undefined, rows: readonly PaneLine[], marke
   return stripAnsi(top.raw).trimEnd() === edge ? rows.findIndex((line, index) => index > 0 && stripAnsi(line.raw).trimEnd() === edge) : -1;
 };
 
+/**
+ * Index of the live input row: the last one that starts with `marker`. An
+ * indented marker is wrapped draft text when nothing further left separates it
+ * from an earlier input row, and status text when only that earlier row has a
+ * box. Antigravity's marker is always in the first column.
+ */
+const inputRow = (lines: readonly PaneLine[], marker: string): number => {
+  const columns = lines.map((line) => line.plain.startsWith(marker) ? stripAnsi(line.raw).indexOf(marker) : -1);
+  if (marker === ">") return columns.lastIndexOf(0);
+  const boxed = (row: number): boolean => closingRule(lines[row - 1], lines.slice(row), marker) > 0;
+  let at = columns.map((column) => column >= 0).lastIndexOf(true);
+  for (let row = at - 1; row >= 0; row -= 1) {
+    const column = columns[row]!;
+    if (column < 0 || column >= columns[at]!) continue;
+    const wrapped = lines.slice(row + 1, at).every((line) => stripAnsi(line.raw).search(/\S/) > column);
+    if (wrapped || (boxed(row) && !boxed(at))) at = row;
+  }
+  return at;
+};
+
 type CodexTail = { composer: PaneLine[]; footer: PaneLine[] };
 
 /**
@@ -179,7 +199,7 @@ type CodexTail = { composer: PaneLine[]; footer: PaneLine[] };
  */
 const codexTail = (paneText: string): CodexTail | null => {
   const lines = paneLines(paneText);
-  const composerAt = lines.map((line) => line.plain.startsWith("›")).lastIndexOf(true);
+  const composerAt = inputRow(lines, "›");
   if (composerAt < 0) return null;
   const after = lines.slice(composerAt);
   const footerAt = after.findIndex((line) => CODEX_FOOTER.test(line.plain));
@@ -217,29 +237,36 @@ const CODEX_GAP = /^[\s\u2800-\u28ff]*$/;
 /**
  * Codex's input rows whatever its footer says: up to the closing rule, or up to
  * the first gap when there is no box. `empty` needs proof that nothing is typed:
- * a box, or the dim placeholder that Codex paints only then.
+ * a box, or the dim placeholder that Codex paints only then. `typed` leaves out
+ * the rows under that placeholder, which cannot hold a sent message.
  */
-const codexInput = (paneText: string): { above: PaneLine[]; rows: PaneLine[]; below: PaneLine[]; indent: string; empty: boolean } | null => {
+const codexInput = (paneText: string): {
+  above: PaneLine[]; rows: PaneLine[]; typed: PaneLine[]; below: PaneLine[]; indent: string; empty: boolean;
+} | null => {
   const all = paneRows(paneText);
-  const at = all.map((line) => line.plain.startsWith("›")).lastIndexOf(true);
-  if (at < 0) return null;
-  const above = all.slice(0, at).filter((line) => line.plain !== "");
+  const lines = all.filter((line) => line.plain !== "");
+  const live = lines[inputRow(lines, "›")];
+  if (live === undefined) return null;
+  const at = all.indexOf(live);
+  const above = lines.slice(0, lines.indexOf(live));
   const rest = all.slice(at);
   const marker = stripAnsi(rest[0]!.raw);
   const closed = closingRule(above.at(-1), rest, "›");
   const gap = rest.findIndex((line, index) => index > 0 && CODEX_GAP.test(line.plain));
   const end = closed > 0 ? closed : gap > 0 ? gap : rest.length;
   const rows = rest.slice(0, end).filter((line) => line.plain !== "");
-  return { above, rows, below: rest.slice(closed > 0 ? end + 1 : end).filter((line) => !CODEX_GAP.test(line.plain)),
-    indent: marker.slice(0, marker.indexOf("›")), empty: codexComposerEmpty(rows) && (closed > 0 || rows[0]!.plain !== "›") };
+  const placeholder = live.plain !== "›" && composerLineEmpty(live.raw);
+  return { above, rows, typed: placeholder ? [] : rows,
+    below: rest.slice(closed > 0 ? end + 1 : end).filter((line) => !CODEX_GAP.test(line.plain)),
+    indent: marker.slice(0, marker.indexOf("›")), empty: codexComposerEmpty(rows) && (closed > 0 || placeholder) };
 };
 
 /** Codex's composer when only its footer wording changed. Used solely for a session whose hooks report idle. */
-const codexDriftTail = (paneText: string): (CodexTail & { empty: boolean }) | null => {
+const codexDriftTail = (paneText: string): (CodexTail & { empty: boolean; typed: PaneLine[] }) | null => {
   const input = codexInput(paneText);
   return input !== null && !turnHintAbove(input.above) && input.below.length <= 2 && !dialogBelow(input.below) &&
     input.below.every((line) => stripAnsi(line.raw).startsWith(`${input.indent}  `))
-    ? { composer: input.rows, footer: input.below, empty: input.empty } : null;
+    ? { composer: input.rows, footer: input.below, empty: input.empty, typed: input.typed } : null;
 };
 
 /** An empty Codex composer: an owner draft would be submitted with the prompt. */
@@ -314,22 +341,19 @@ const wholePromptPending = (rows: PaneLine[] | undefined, actionPath: string, ac
     renderNudgeText(actionPath, actionId, actionDigest, resend).replace(/\s+/g, "") === typed);
 };
 
-/** The last row that starts with `marker` in the first column. An indented one is a wrapped draft row. */
-const markerRow = (lines: readonly PaneLine[], marker: ">" | "❯"): number =>
-  lines.map((line) => stripAnsi(line.raw).startsWith(marker)).lastIndexOf(true);
-
 /**
- * Antigravity's or Claude's input box: the last marker row directly between two
+ * Antigravity's or Claude's input box: the live input row directly between two
  * matching rules, with wrapped rows indented. It stays painted during a turn, so
  * it is not evidence of idleness. Status and task rows can follow it.
  */
 const ruledComposer = (paneText: string, marker: ">" | "❯"): { above: PaneLine[]; rows: PaneLine[]; below: PaneLine[] } | null => {
   const lines = paneLines(paneText);
-  const at = markerRow(lines, marker);
+  const at = inputRow(lines, marker);
   if (at < 1) return null;
   const end = closingRule(lines[at - 1], lines.slice(at), marker);
   const rows = lines.slice(at, at + end);
-  return end < 0 || rows.slice(1).some((line) => !stripAnsi(line.raw).startsWith("  "))
+  const indent = " ".repeat(stripAnsi(lines[at]!.raw).indexOf(marker) + 2);
+  return end < 0 || rows.slice(1).some((line) => !stripAnsi(line.raw).startsWith(indent))
     ? null : { above: lines.slice(0, at - 1), rows, below: lines.slice(at + end + 1) };
 };
 
@@ -341,20 +365,23 @@ const emptyInputAt = (lines: readonly PaneLine[], at: number, vendor: "antigravi
  * A running Antigravity turn paints a braille spinner row above the box, with
  * any text after it (`⣷ Reading file...`), up to nine rows up when it lists its
  * steps. Rows before the last code fence are quoted output, not live chrome.
+ * Below the box, where background tasks have their own rows, only `Thinking` counts.
  */
 const antigravityTurnChrome = (paneText: string): boolean => {
-  const rows = ruledComposer(paneText, ">")?.above ?? paneLines(paneText);
+  const box = ruledComposer(paneText, ">");
+  if (box?.below.some((line) => inFlightStatusLine(line.plain, "Thinking"))) return true;
+  const rows = box?.above ?? paneLines(paneText);
   const fence = rows.map((line) => /^(?:```|~~~)/.test(line.plain)).lastIndexOf(true);
   return rows.slice(fence + 1).slice(-16)
     .some((line) => /^[\u2801-\u28ff]\s/.test(line.plain) || inFlightStatusLine(line.plain, "Thinking"));
 };
 
-/** A visible input row with no menu open below it. Older layouts have no box but name the vendor. */
+/** A visible input row with no dialog open below it. Older layouts have no box but name the vendor. */
 const antigravityPrompt = (paneText: string): boolean => {
   const box = ruledComposer(paneText, ">");
-  if (box !== null) return !menuBelow(box.below);
+  if (box !== null) return !dialogBelow(box.below);
   const lines = paneLines(paneText);
-  const at = markerRow(lines, ">");
+  const at = inputRow(lines, ">");
   return at >= 0 && /Antigravity|Gemini|accept-edits/i.test(stripAnsi(paneText)) && emptyInputAt(lines, at, "antigravity");
 };
 
@@ -431,6 +458,17 @@ const bareInputMarker = (paneText: string, vendor: "antigravity" | "claude"): bo
     !turnHintAbove(lines.slice(0, at)) && !dialogBelow(lines.slice(at + 1));
 };
 
+/**
+ * Claude's input row under a rule that no matching rule closes, as in a half-drawn
+ * or changed box. Where its text ends is unknown, so only an empty row is safe.
+ */
+const openClaudeBox = (paneText: string): { empty: boolean } | null => {
+  const lines = paneLines(paneText);
+  const at = inputRow(lines, "❯");
+  return at > 0 && CODEX_RULE.test(lines[at - 1]!.plain) && ruledComposer(paneText, "❯") === null
+    ? { empty: emptyInputAt(lines, at, "claude") } : null;
+};
+
 const holdsActionId = (rows: readonly PaneLine[] | undefined, actionId: string): boolean =>
   (rows ?? []).map((line) => line.plain).join("").replace(/\s+/g, "").includes(actionId);
 
@@ -445,11 +483,14 @@ export const pendingPromptInComposer = (paneText: string, agentId: string, actio
   const lines = paneLines(paneText);
   const composerAt = lines.map((line) => COMPOSER_LINE.test(line.plain)).lastIndexOf(true);
   // An ID shown below the input, by a status line or a reworded footer, was not typed.
+  if (agentId === "claude" && openClaudeBox(paneText) !== null) return false;
   if (agentId !== "codex") {
     const box = agentId === "claude" ? ruledComposer(paneText, "❯")?.rows : undefined;
     return holdsActionId(box ?? (composerAt < 0 ? [] : lines.slice(composerAt)), actionId);
   }
-  return holdsActionId(codexTail(paneText)?.composer.slice(0, codexInput(paneText)?.rows.length), actionId);
+  // Enter would answer a dialog below the input instead of submitting the message.
+  const input = codexInput(paneText);
+  return input !== null && !dialogBelow(input.below) && holdsActionId(codexTail(paneText)?.composer.slice(0, input.typed.length), actionId);
 };
 
 /**
@@ -2101,12 +2142,12 @@ export class TmuxController implements TerminalAdapter {
     const hookIdle = (): boolean => confirmed && options.resend !== true && options.hookIdle?.() === true;
     // Both describe the latest capture: the refusal that hook evidence overrode, and Codex's tail as then parsed.
     let overridden: NudgeOutcome | null = null;
-    let codexDrift: CodexTail | null = null;
+    let codexDrift: ReturnType<typeof codexDriftTail> = null;
     const promptPending = (text: string): boolean => actionId !== undefined && (
       agent.id === "muse" ? wholePromptPending(museComposer(text) ?? undefined, actionPath, actionId, actionDigest)
         : agent.id === "antigravity" ? wholePromptPending(ruledComposer(text, ">")?.rows, actionPath, actionId, actionDigest)
           // Hook evidence excuses only an empty prompt or Codex's parsed input, so an ID elsewhere was not typed.
-          : overridden !== null ? holdsActionId(codexDrift?.composer, actionId)
+          : overridden !== null ? holdsActionId(codexDrift?.typed, actionId)
             : pendingPromptInComposer(text, agent.id, actionId));
     // Keystroke safety only. Codex queues a prompt typed mid-turn, so its
     // turn chrome vetoes only keys that include Escape, which cancels a turn.
@@ -2134,6 +2175,9 @@ export class TmuxController implements TerminalAdapter {
           return { status: "busy", reason: `${agent.id}-composer-not-ready`, stage };
         }
       }
+      if (agent.id === "claude" && openClaudeBox(text)?.empty === false) {
+        return { status: "busy", reason: "claude-composer-not-ready", stage };
+      }
       if (agent.id === "muse" && !museComposerEmpty(text) && !promptPending(text)) {
         return { status: "busy", reason: "muse-composer-not-ready", stage };
       }
@@ -2146,7 +2190,7 @@ export class TmuxController implements TerminalAdapter {
       if (refused === null || stage === "mid-send" || !hookIdle()) return refused;
       if (refused.reason === "codex-composer-not-ready") {
         const drift = codexDriftTail(text);
-        if (drift === null || !(drift.empty || (actionId !== undefined && holdsActionId(drift.composer, actionId)))) return refused;
+        if (drift === null || !(drift.empty || (actionId !== undefined && holdsActionId(drift.typed, actionId)))) return refused;
         codexDrift = drift;
       } else if (!(refused.reason === "antigravity-no-prompt" && bareInputMarker(text, "antigravity")) &&
         !(refused.reason === "claude-no-prompt" && bareInputMarker(text, "claude"))) return refused;

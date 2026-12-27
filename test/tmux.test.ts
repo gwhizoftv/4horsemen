@@ -1653,6 +1653,8 @@ describe("tmux boundary", () => {
     const CLAUDE_ENTER_ONLY = { ...FULL, keys: ["Escape", "Enter"] };
     const refused = (reason: string) => ({ reason, keys: [], charges: 0 });
     const idle = () => true;
+    /** The whole screen moved two columns right. */
+    const inset = (pane: string) => pane.replace(/^(?=.)/gm, "  ");
     /** Later captures repeat the last pane. */
     const nudge = async (id: string, panes: string | string[], options: { resend?: boolean; hookIdle?: () => boolean } = {},
       foreground = id === "antigravity" ? "agy" : id, harnessProcess: string | undefined = foreground) => {
@@ -1688,12 +1690,15 @@ describe("tmux boundary", () => {
       ["a thought summary", "/x/antigravity/ready\n⡿ Protocol demands re-evaluating state"],
       ["a spinner above its steps", `/x/antigravity/ready\n⣻ 5/7 steps · Editing\n${"  ✓ step\n".repeat(7)}`],
       ["Thinking…", "Thinking…"],
+      ["Thinking… below the box", "done", "1 task running\nThinking…\ncoord lifecycle"],
       ["Working…", "Working…"]
-    ])("blocks a running Antigravity turn whose box is still painted: %s", async (_name, above) => {
-      const running = agyPane(">", "coord lifecycle", above);
+    ])("blocks a running Antigravity turn whose box is still painted: %s", async (_name, above, below = "coord lifecycle") => {
+      const running = agyPane(">", below, above);
       expect(readyReason(running)).toBe("antigravity-turn-chrome");
       expect(paneHasBusyIndicator(running, "antigravity")).toBe(true);
-      expect(await nudge("antigravity", [agyPane(), running], { hookIdle: idle })).toEqual(refused("antigravity-turn-chrome"));
+      for (const panes of [running, [agyPane(), running]]) {
+        expect(await nudge("antigravity", panes, { hookIdle: idle })).toEqual(refused("antigravity-turn-chrome"));
+      }
     });
 
     it("keeps the other Antigravity vetoes when the box is painted", () => {
@@ -1707,10 +1712,14 @@ describe("tmux boundary", () => {
       ["the measured quota menu", agyPane(">", "● Usage\n> Upgrade to AI Ultra\n  Not now\nKeyboard: ↑/↓ Navigate  enter Select", "/x/antigravity")],
       ["a ▶ menu", agyPane(">", "Allow this command?\n▶ 1. Yes\n  2. No", "/x/antigravity")],
       ["a ❯ menu", agyPane(">", "Allow this command?\n❯ 1. Yes\n  2. No", "/x/antigravity")],
-      ["a framed menu", agyPane(">", "│ Allow this command? │\n│ ▶ 1. Yes │\n│   2. No │", "/x/antigravity")]
+      ["a framed menu", agyPane(">", "│ Allow this command? │\n│ ▶ 1. Yes │\n│   2. No │", "/x/antigravity")],
+      ["framed choices without a cursor", agyPane(">", "│ Allow this command? │\n│ 1. Yes │\n│ 2. No │")],
+      ["a plain question", agyPane(">", "Continue? (y/n)")]
     ])("never types into %s, with or without hook evidence", async (_name, pane) => {
-      expect(await nudge("antigravity", pane)).toEqual(refused("antigravity-no-prompt"));
-      expect(await nudge("antigravity", pane, { hookIdle: idle })).toEqual(refused("antigravity-no-prompt"));
+      for (const panes of [pane, [agyPane(), pane]]) {
+        expect(await nudge("antigravity", panes)).toEqual(refused("antigravity-no-prompt"));
+        expect(await nudge("antigravity", panes, { hookIdle: idle })).toEqual(refused("antigravity-no-prompt"));
+      }
     });
 
     it.each([
@@ -1743,12 +1752,27 @@ describe("tmux boundary", () => {
       ["antigravity", "a quoted row", "", agyPane("> my draft\n  > quoted")],
       ["antigravity", "a lone marker", "Gemini\n", agyPane("> my draft\n  >")],
       ["claude", "a divider", "", claudePane("\n  ────────────\n  do not send")],
-      ["claude", "a lone marker", "", claudePane("my draft\n  ❯")]
+      ["claude", "a lone marker", "", claudePane("my draft\n  ❯")],
+      ["claude", "a typed box", "", claudePane("my draft\n  ────\n  ❯\n  ────")],
+      ["claude", "a lone marker in an inset box", "", inset(claudePane("my draft\n  ❯"))],
+      ["claude", "text above a status line with a marker", "", claudePane("my draft", "repo\n  ❯ main")]
     ])("keeps the whole %s draft when it contains %s", async (id, _name, brand, draft) => {
       const empty = id === "claude" ? claudePane() : agyPane();
       for (const hookIdle of [undefined, idle]) {
         for (const panes of [brand + draft, [empty, brand + draft]]) {
           expect(await nudge(id, panes, { hookIdle })).toEqual(refused(`${id}-composer-not-ready`));
+        }
+      }
+    });
+
+    it.each([["shorter", "─".repeat(79)], ["wider", "─".repeat(90)], ["missing", ""]])("still checks Claude's box for a draft when its closing rule is %s", async (_name, closing) => {
+      for (const status of ["Opus", action]) {
+        const pane = (input: string) => `done\n${rule}\n❯ ${input}\n${closing}\n  ${status}`;
+        for (const hookIdle of [undefined, idle]) {
+          for (const panes of [pane("my draft"), [claudePane(), pane("my draft")]]) {
+            expect(await nudge("claude", panes, { hookIdle })).toEqual(refused("claude-composer-not-ready"));
+          }
+          if (closing !== "") expect(await nudge("claude", pane(""), { hookIdle })).toEqual(CLAUDE_FULL);
         }
       }
     });
@@ -1814,7 +1838,8 @@ describe("tmux boundary", () => {
 
       it.each([
         ["boxed", boxed(placeholder)], ["blank boxed", boxed("")], ["unboxed", unboxed(placeholder)], ["boxed with the ID in its footer", boxed(placeholder, withId)],
-        ["animated", unboxed(placeholder).replace(`${placeholder}\n\n`, `${placeholder}\n   ⠠      ⢀\n`)]
+        ["animated", unboxed(placeholder).replace(`${placeholder}\n\n`, `${placeholder}\n   ⠠      ⢀\n`)],
+        ["inset", `› old prompt\n\n• answer\n${inset(boxed(placeholder))}`]
       ])("excuses an empty %s prompt only with hook evidence", async (_name, pane) => {
         expect(await nudge("codex", pane)).toEqual(notReady);
         expect(await nudge("codex", pane, { hookIdle: idle })).toEqual(FULL);
@@ -1833,6 +1858,15 @@ describe("tmux boundary", () => {
         expect(await nudge("codex", mixed, { hookIdle: idle })).toEqual(ENTER_ONLY);
       });
 
+      it.each(["  │ 1. Yes │\n  │ 2. No │", "  Continue? (y/n)"])("does not press Enter for its pending prompt above a dialog: %j", async (dialog) => {
+        for (const pane of [boxed(own, dialog), unboxed(own, dialog)]) {
+          for (const panes of [pane, [boxed(own), pane]]) {
+            expect(await nudge("codex", panes)).toEqual(notReady);
+            expect(await nudge("codex", panes, { hookIdle: idle })).toEqual(notReady);
+          }
+        }
+      });
+
       it.each([
         ["a wrapped draft", boxed("draft\n  wrapped")],
         ["a draft under a blank first row", boxed("\n  private")],
@@ -1842,6 +1876,10 @@ describe("tmux boundary", () => {
         // Codex's startup animation scatters braille dots over the row above the footer.
         ["that draft during the startup animation", unboxed("draft", withId).replace("draft\n\n", "draft\n   ⠠      ⢀\n")],
         ["a draft directly under the placeholder", `done\n› ${placeholder}\n  private\n\n  87% window remaining`],
+        ["a footer ID directly under the placeholder", `done\n› ${placeholder}\n${withId}`],
+        ["a draft between the placeholder and a footer ID", `done\n› ${placeholder}\n  private\n${withId}`],
+        ["a lone marker in an unboxed draft", unboxed("draft\n  ›", "  ? for shortcuts")],
+        ["a typed box in an unboxed draft", unboxed("draft\n  ────\n  ›\n  ────", "  ? for shortcuts")],
         ...["Continue? (y/n)", "Proceed (y/n)", "Proceed [Y/n]", "Continue? (yes/no)", "Approve this command", "Press any key to continue"]
           .map((question): [string, string] => [question, boxed(placeholder, `  87% window remaining\n  ${question}`)]),
         ["numbered choices", boxed(placeholder, "  1. Yes\n  2. No")],
@@ -1850,8 +1888,10 @@ describe("tmux boundary", () => {
         ["a menu", boxed(placeholder, "  Allow?\n  ▶ Yes")],
         ["a live turn", `• Reviewing parser consistency (2m 39s • esc to interrupt)\n${boxed(placeholder)}`]
       ])("still refuses %s", async (_name, pane) => {
-        expect(await nudge("codex", pane)).toEqual(notReady);
-        expect(await nudge("codex", pane, { hookIdle: idle })).toEqual(notReady);
+        for (const panes of [pane, [unboxed(placeholder, "  ? for shortcuts"), pane]]) {
+          expect(await nudge("codex", panes)).toEqual(notReady);
+          expect(await nudge("codex", panes, { hookIdle: idle })).toEqual(notReady);
+        }
       });
     });
   });
