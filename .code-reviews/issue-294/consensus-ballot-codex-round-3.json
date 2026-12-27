@@ -1,0 +1,15 @@
+{
+  "actionId": "d463017a-81e1-42e8-a8d4-bb33d8d8b67d",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "dec165659e6757e4f84548a66e06a315a0e05830fce77c85a16cbf1ce993b711",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "Revision 1508a7c1 applies the dialog veto to the branded Antigravity fallback, and my focused TmuxController probes confirmed zero keys and charges in 20 confirmation and menu cases across initial capture and recapture, with and without idle evidence, while all six controls covering the exact #290 pane, the legacy prompt and ordinary task rows delivered once.",
+  "requiredChanges": [],
+  "responseSha256": "6f7ea307860bc2d5870f673f2cdbe4e41bb104c42c89b251027c9c1148771ed1",
+  "revisionCommitSha": "1508a7c1eb88d333a65d86bd72a4d79d59f070f8",
+  "round": 3
+}

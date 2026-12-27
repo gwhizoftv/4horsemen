@@ -1,0 +1,15 @@
+{
+  "actionId": "a4715bbf-2520-4b07-b678-1d229ee0786e",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "dec165659e6757e4f84548a66e06a315a0e05830fce77c85a16cbf1ce993b711",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "Claude's round-3 revision (1508a7c1eb88d333a65d86bd72a4d79d59f070f8) cleanly excludes Antigravity background-task and subagent rows from dialogBelow without relaxing real dialogs, closes the dialogBelow gap in legacy unboxed branded Antigravity prompts, updates docs/readiness-policy.md and test/tmux.test.ts within the nine approved product paths, and passes all 27 focused tmux and runLoop repro probes.",
+  "requiredChanges": [],
+  "responseSha256": "92d84f14940387c9973edba501c5b34496d0313097139a85c69278c81323125a",
+  "revisionCommitSha": "1508a7c1eb88d333a65d86bd72a4d79d59f070f8",
+  "round": 3
+}

@@ -1,0 +1,15 @@
+{
+  "actionId": "0fd6a381-72b1-4a97-a46c-8eb221242d15",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "dec165659e6757e4f84548a66e06a315a0e05830fce77c85a16cbf1ce993b711",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "1508a7c1 makes both round 2 changes: the older Antigravity layout now refuses questions and cursorless choices at both captures, and task or subagent rows no longer block delivery. The focused terminal and run-loop suites, lint and typecheck passed on this code, captured-frame results are unchanged, and in 6,120 generated screens Antigravity never received keys over a draft, dialog or running turn. Remaining wrong sends in that grid also occur on main, so I do not require them here: a Claude draft with no plain rule directly above it, a dialog painted below a still-visible Claude box, and a pending Codex message whose closing rule changed directly above a dialog.",
+  "requiredChanges": [],
+  "responseSha256": "6ed2d7a8a70f307a0ba33497667947ee44d9b122607a3cc7ca86de01858dc8e5",
+  "revisionCommitSha": "1508a7c1eb88d333a65d86bd72a4d79d59f070f8",
+  "round": 3
+}
