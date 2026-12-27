@@ -201,6 +201,7 @@ describe("orderScaffold", () => {
     expect(rendered).toContain("no em dash or subtitle");
     expect(rendered).toContain("file path and line number");
     expect(rendered).toContain("reuses existing code and tests");
+    expect(rendered).toContain("repro for a small check you wrote and ran yourself, not for a run of an implementation's own tests");
     expect(rendered).not.toContain("```json");
     expect(rendered).toContain("| Agent | Pin | Correctness 35 | Coverage 20 | Regression 15 | Test quality 15 | " +
       "Simplicity 10 | Scope 5 | Earned | Unknown | Max | Critical |");
@@ -287,6 +288,7 @@ describe("orderScaffold", () => {
   });
 
   it("limits build discipline to planning, implementation, and revision tasks", () => {
+    expect(BUILD_DISCIPLINE_NOTE).not.toContain("every required check");
     expect(
       Object.values(STEP_DEFINITIONS)
         .filter((definition) => definition.task.includes(BUILD_DISCIPLINE_NOTE))

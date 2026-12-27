@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { clearReady, parseAction, parseCompletion, parseReady, readAction, readReady, renderAction, writeAction } from "../src/action.js";
 import { findAgentLanguageViolations } from "../src/agentLanguage.js";
-import type { InternalOrder } from "../src/steps.js";
+import { STEP_DEFINITIONS, type InternalOrder } from "../src/steps.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -56,9 +56,43 @@ describe("verification instructions", () => {
       expect(raw).toContain("do not claim coordinator-owned checks");
       expect(raw).toContain("Evidence-only signals and amendment requests do not need product tests");
       if (["R4.implement", "R6.revise", "R7.finalize"].includes(stepId)) {
-        expect(raw).toContain("hooks own mandatory commit/push checks");
+        expect(raw).toMatch(/Installed hooks (?:still )?run whatever the workspace configures/);
       } else expect(raw).toContain("not a manual product suite");
     });
+
+  it.each(["local", "coordinator"] as const)("limits test runs by action in %s mode", (verificationMode) => {
+    const implement = "Run each test file this issue adds or changes, in full, in your own clone.";
+    const review = "Do not run the implementations' test files or suites, including your own, even if no results are recorded.";
+    const finalize = "This action only removes current-issue coordination files and publishes finalization evidence.";
+    const other = "Reviewers read existing verification results for unchanged implementations and run additional tests only to investigate a finding; missing results are not a pass.";
+    const base = order("/runtime");
+    for (const { id, task, submissionMode, requiredPath } of Object.values(STEP_DEFINITIONS)) {
+      const raw = renderAction({
+        ...base, stepId: id, task, submissionMode, verificationMode,
+        requiredPath: submissionMode === "git" ? requiredPath(base.issue, base.agent, base.round) : "",
+        responsePath: submissionMode === "response" ? "/runtime/response.json" : null
+      });
+      const expected = ["R4.implement", "R6.revise"].includes(id) ? implement
+        : ["R5.compare", "R5.compare-ballot", "R6.ballot"].includes(id) ? review
+        : id === "R7.finalize" ? finalize : other;
+      for (const rule of [implement, review, finalize, other]) {
+        expect(raw.split(rule).length - 1, `${id}: ${rule}`).toBe(rule === expected ? 1 : 0);
+      }
+      expect(raw, id).toContain("owns any configured final checks at the approved pin");
+      expect(raw, id).not.toMatch(/pnpm|Run focused tests while developing|hooks own mandatory commit\/push checks/);
+      if (expected === implement || expected === finalize) {
+        expect(raw, id).toContain("Do not run the full suite yourself, even if the hooks run no checks.");
+      }
+      if (expected === implement || expected === review) {
+        expect(raw, id).toContain("Only when this issue is about the tests themselves may its approved plan explicitly ask for a wider run.");
+      }
+      if (expected === review) {
+        expect(raw, id).toContain("Judge them by reading the code and tests.");
+        expect(raw, id).toContain("write, run and cite small checks of your own, with the test runner if useful, including the same check against every implementation");
+        expect(raw, id).toContain("Report missing results as missing, not as a pass.");
+      }
+    }
+  });
 
   it("states coordinator-owned suites only in coordinator mode and renders each bound pin's recorded results", () => {
     const local = renderAction({ ...order("/runtime"), stepId: "R4.implement" });
