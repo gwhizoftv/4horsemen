@@ -1,0 +1,40 @@
+{
+  "actionId": "18c00ed8-0682-404a-be9a-67ea1243ea1a",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "99055d87885f9b829ea7cc78d253cfb95a597423",
+      "path": ".signals/issue-294/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "39cc07169931d69158b00c45a7ad3fb111e1f7aa",
+      "path": ".signals/issue-294/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c83974133e6b9ed84d621c2d42e7969954b7b340",
+      "path": ".signals/issue-294/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "9a16899dbf92d04fe26d0204c54931630a5eccede7ce4e43409abb3dac8f1c71",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "Every pin sent keys into the divider draft, so none is safe to accept as submitted. Claude is my safest repair base and has my highest complete score. It restored #290 delivery, rejected the parenthesized confirmation, mixed-footer draft and unboxed live turn, and preserved the 60/240-second warning cadence even with alternating codes. Its handoff test exercises receipt and Stop before ordering. Codex better protected last-capture changes, but also typed into a confirmation and lost warnings during quiet watchdog retries. Antigravity submitted a draft from a footer ID and typed during unboxed Thinking. Claude's remaining numbered-menu and divider failures both require a veto, and its stale pending and Vim decisions can be checked locally before reservation. My probes simulated terminal I/O and the action lists no coordinator results, so these observations support a repair choice only.",
+  "requiredChanges": [
+    "src/tmux.ts:312 — Keep indented horizontal dividers inside wrapped Antigravity and Claude drafts. Match the closing rule to the opening column and width before trimming. For both > and ❯, test an 80-column rule, empty marker, two spaces plus 12 rule glyphs, two spaces plus ‘do not send’, real bottom rule and footer. Require refusal with no keys or reservation, with and without idle evidence, including a draft appearing on recapture.",
+    "src/tmux.ts:197 — Block numbered selection rows in the relaxed dialog check even without a cursor. An empty Codex box above indented ‘1. Yes’ and ‘2. No’ currently gets a paste and Enter. Assert zero keys and charges, also for framed choices and ‘Continue? (y/n)’. Preserve delivery above ‘87% window remaining’ and ‘? for help’ with evidence.",
+    "src/tmux.ts:2172 — Validate the pending versus paste decision for Codex and Claude on the final capture before the first key. Defer without charging when it changes. Test an empty Codex box gaining the full current prompt and a Claude box losing it. Neither a duplicate paste nor an empty submission is safe. Retain the existing Muse check and normal Enter-only recovery for a stable pending message.",
+    "src/tmux.ts:2157 — Recheck the Codex Vim prelude against the last capture before reserving. With hook-idle footer drift, a transition out of Normal currently injects a literal i. Test both mode changes for zero keys and charges and stable Normal for one correct prelude.",
+    "src/tmux.ts:226 and 434 — Reuse one input boundary for pending IDs and drift. Treat a braille-only separator after a dim Codex placeholder as a gap outside the two status rows. Test hook-idle delivery once with the dotted gap, ‘87% window remaining’ and ‘? for help’, refusal without evidence, and no Enter for footer IDs over drafts. Preserve the full multiline draft check.",
+    "src/runLoop.ts:1578 — Time the warning from the first qualifying scrape refusal in the continuous hook-idle wait. Four minutes in scrollback currently trigger a warning on the first scrape. Test a long gated interval followed by a static refusal. Warn after 60 seconds of actual refusal and repeat 180 seconds later. Preserve cadence through watchdog attempts and alternating refusal codes. Clear stale timing when the wait ends.",
+    "src/runLoop.ts:1584 — Use one nudge-deferred journal event per action and code. The hook-idle warning adds a second event alongside journalDeferral. Keep the owner warning with code and version, and change test/runLoop.recovery.test.ts:715 to count all matching events by type, agent, action and code across repeats, regardless of event ID prefix.",
+    "test/tmux.test.ts:1670 — Retain exact send keys for each vendor. Filtering Escape unconditionally lets an erroneous Escape plus Enter pass the Antigravity Enter-only assertion. Verify the actual Claude submit sequence separately.",
+    "test/runLoop.recovery.test.ts:631 — Restore both original #290 transcript rows and the exact scrolled pane in the delivery test. Keep the ready, Stop, status render and next-action order, and verify a single delivery across subsequent ticks."
+  ],
+  "responseSha256": "39af45bf9cd8d01b2fe8ec49ad1fdfe8f6daebf775c8c10ca86eff3f104b6e8b"
+}

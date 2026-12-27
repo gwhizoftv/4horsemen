@@ -1,0 +1,36 @@
+{
+  "actionId": "5c3adf53-0978-4c89-8864-d71c0ddb8899",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "99055d87885f9b829ea7cc78d253cfb95a597423",
+      "path": ".signals/issue-294/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "39cc07169931d69158b00c45a7ad3fb111e1f7aa",
+      "path": ".signals/issue-294/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c83974133e6b9ed84d621c2d42e7969954b7b340",
+      "path": ".signals/issue-294/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "9a16899dbf92d04fe26d0204c54931630a5eccede7ce4e43409abb3dac8f1c71",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "Claude (`39cc07169931d69158b00c45a7ad3fb111e1f7aa`) earned the highest complete score (75 vs 72.5 for antigravity and 70 for codex) with full Design 1-5 coverage, a clean strictRefusal/proofRefusal structure, and working handling of confirmation/key-hint dialogs, shift+tab footers, Antigravity recapture recovery, Claude box indentation, and drifted Claude footer action IDs, leaving only bounded, cleanly localized repairs in R6.",
+  "requiredChanges": [
+    "src/runLoop.ts:1571-1591 and src/runLoop.ts:1078-1083: track non-gate refusal duration from the first non-gate refusal per (actionId, actionDigest, sessionId, since, code) instead of max(idle.since, orderedAt) so a transient refusal after a pane-gate wait does not warn immediately, scope hookIdleWarnings by code and actionDigest, and treat empty or case-insensitive 'unknown' sanitized probe/launch versions as missing.",
+    "src/tmux.ts:407-411 and src/tmux.ts:2127: restrict bareInputMarker to '>' for Antigravity and '>' or '›' for Claude rather than accepting '❯' or '│ ❯' on Antigravity, and enforce !options.resend inside TmuxController.nudge.",
+    "src/tmux.ts:209-229: require a blank or braille-only separator directly after an unboxed Codex dim placeholder (or end of pane) so an immediately following indented continuation row is never treated as a footer line, exclude braille-only animation rows from the two-row footer limit, and support unboxed Codex pending-prompt submit-only recovery when codexTail is null on mixed known/changed footers.",
+    "src/tmux.ts:2172-2174 and src/tmux.ts:338: extend the final pre-send capture promptPending(latest) !== submitOnly guard (and Codex Vim Normal mode change check) from muse to claude and codex, and limit antigravityPrompt's menuBelow scan on a ruled box to rows below the bottom rule.",
+    "test/tmux.test.ts and test/runLoop.recovery.test.ts: add focused tests covering pane-gate deferral before a transient non-gate refusal, Antigravity rejecting '❯' and '│ ❯' under hookIdle, unboxed Codex dim-placeholder-plus-continuation, braille-separator empty prompt with two changed footer rows, mixed-footer pending recovery, and Claude/Codex final-capture submitOnly flips; stop filtering out 'Escape' when asserting Claude keys."
+  ],
+  "responseSha256": "d3901ba556d92716c8a24ea05a40fa12ba54534aab58a09e66a70fd3989d396e"
+}

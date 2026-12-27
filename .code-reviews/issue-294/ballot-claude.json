@@ -1,0 +1,33 @@
+{
+  "actionId": "7c82e484-0939-4061-8b75-a49e3d03f5f7",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "99055d87885f9b829ea7cc78d253cfb95a597423",
+      "path": ".signals/issue-294/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "39cc07169931d69158b00c45a7ad3fb111e1f7aa",
+      "path": ".signals/issue-294/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c83974133e6b9ed84d621c2d42e7969954b7b340",
+      "path": ".signals/issue-294/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "9a16899dbf92d04fe26d0204c54931630a5eccede7ce4e43409abb3dac8f1c71",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "codex has my highest complete score (87.5; claude 80, antigravity 68.75), and I found no critical failure in any pin. It refused all 1,510 captured running-turn frames, delivers over the issue 290 pane, times the drift warning from the first refusal as the plan asks, and alone rechecks Claude and Codex prompts at the last capture, so none is typed twice. Its one demonstrated wrong send, answering a (y/n) question under hook evidence, has a one-expression fix that worked in a scratch copy. claude, my own pin, lets more dialog wording through and can warn on a single refused frame. antigravity sends over a Codex footer saying `esc to interrupt` and can press Enter without typing the action on a drifted Claude prompt. Uncertainty: in codex a drifted status line containing `shift+tab` stays refused, which follows the plan and still warns the owner, and all Antigravity frames except the issue's own pane came from 1.6.4, not 1.6.1. I ran focused tests only.",
+  "requiredChanges": [
+    "src/tmux.ts:271, interactiveTail: refuse yes/no prompts written with parentheses or full words, not only [y/n]. Today an empty Codex, Claude or Antigravity drift prompt above `Continue? (y/n)` or `Proceed (y/n)` gets the full message and Enter when hook evidence is present, although the plan requires a question below the prompt to be refused. Replacing the last alternative with [([]\\s*y(?:es)?\\s*\\/\\s*no?\\s*[\\])] was enough in a scratch copy. Add cases to the existing drift tests in test/tmux.test.ts for `Continue? (y/n)`, `Proceed (y/n)`, `Proceed [Y/n]` and `Continue? (yes/no)` that expect no keys and no charge, and keep the reworded-footer case sending.",
+    "test/agentLifecycle.test.ts: add a case showing that hookIdleSince returns null when the session has ready and Stop evidence but its health is not healthy. Removing that condition from src/agentLifecycle.ts currently leaves all the new tests passing."
+  ],
+  "responseSha256": "42e95ac3c0971d05e81ae198cebd137a9c8c601a92ade98811b9c232375580e1"
+}
