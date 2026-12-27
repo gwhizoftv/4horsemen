@@ -1,0 +1,55 @@
+{
+  "actionId": "df90ed2f-8604-4a3b-aa5a-dec3b7e643d4",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "9383e8e3ac895a9d9a837ffb35a0bd33ffc257506ad04f983ad34d8fcc17cebd",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "934300cf631c4da3b07282c22b7894b555da3f27",
+      "path": ".plans/issue-294/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7f411538aa8f7f1a54736c36d7339ecf7a17cfaf",
+      "path": ".plans/issue-294/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "e4dc566ba137d5f517b3896a4693064375adb64d",
+      "path": ".plans/issue-294/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Codex plan best preserves delivery authority while rechecking session evidence before typing, protecting drafts and handling footer drift across hook-backed agents, and the peer reviews supply concrete fixes for missed live screens and lifecycle timing.",
+  "requiredChanges": [
+    "Adopt the measured Antigravity spinner guard from Claude's replay for both delivery and watchdog checks. In the bounded live rows above the composer, a leading nonblank braille spinner followed by a space can carry arbitrary status text. Cover Reading file and a spinner above a multi-step list with the box painted, including a spinner appearing at recapture. Keep quoted and fenced examples from becoming busy signals.",
+    "Replace the single-footer cap with explicit support for the observed Antigravity background-task row, divider and optional status line below a complete box. Keep interactive tails blocked on strict and relaxed paths, including the Upgrade to AI Ultra quota choice and a permission menu with a different selection glyph. Test an idle task tail and an interactive tail with the same empty box.",
+    "Handle Claude's measured SGR 2 dim suggestion after the ❯ marker when deciding whether its composer is empty. Test the issue 312 style at JOIN and on a later handoff, alongside normal text, a draft mixed with a dim suggestion and wrapped drafts. Never discard real text just because some of the line is dim.",
+    "Handle a valid ready receipt consumed before the first session-bearing hook. Let a subsequent matching first Stop establish the session for that receipt when the prior send and action establish continuity. Keep this distinct from a replacement, restart or legacy missing evidence. Test ready before first identity, both Stop/ready orders, and session A's ready followed by session B's startup and Stop. Only corroborated current evidence may relax parsing or trigger a disagreement warning.",
+    "Explicitly handle Codex footer drift when strict codexTail returns a non-null composer containing the bottom rule and footer as apparent draft rows. Re-evaluate a matching closed box on this failure too. Test 87% window remaining and ? for help with an empty box, a real wrapped draft and Vim Normal, ensuring the same parsed boundary drives emptiness, pending-message recognition and key selection.",
+    "Resolve the warning version from a valid current-session containment probe, then the recorded startup version in start.agentVersions for that agent, then unknown. Identify startup-only evidence as such and test absent, stale and unknown probe versions with a known startup version.",
+    "Document and test recovery when an action is refreshed under the same UUID. Preserve Enter-only recovery for the complete current normal or resend message with wrapping. A quoted UUID or an obsolete digest must leave the draft intact and uncharged, with an actionable refusal explaining how to inspect and clear stale input."
+  ],
+  "responseSha256": "f02e09e32a85683d5781d144e7990f187b3bc7735c7f7c22a6383651d7552ea9",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "0466c72351a22eaa890d660fa46fe63b26be660a",
+      "path": ".plans/issue-294/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "4d8519c46415600f027b9359cdbf1d6fdb8b223c",
+      "path": ".plans/issue-294/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c6adeced146e7c920a181e62453afc004cb8524a",
+      "path": ".plans/issue-294/review.md"
+    }
+  ]
+}

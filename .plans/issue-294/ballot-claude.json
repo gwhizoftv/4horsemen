@@ -1,0 +1,56 @@
+{
+  "actionId": "389dcd19-bee3-4c12-a19f-cebabd0eb25e",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "9383e8e3ac895a9d9a837ffb35a0bd33ffc257506ad04f983ad34d8fcc17cebd",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "934300cf631c4da3b07282c22b7894b555da3f27",
+      "path": ".plans/issue-294/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7f411538aa8f7f1a54736c36d7339ecf7a17cfaf",
+      "path": ".plans/issue-294/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "e4dc566ba137d5f517b3896a4693064375adb64d",
+      "path": ".plans/issue-294/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "In my prototypes of each plan's written rules, claude's was the only one that refused all 1,510 captured running-turn frames, while codex's and antigravity's read most of them as ready, and the gaps the reviews found in it can be fixed by the listed changes within its nine-file scope.",
+  "requiredChanges": [
+    "Diagnostic version: use the current session's containment probe version when it is present and not \"unknown\", then start.agentVersions[agent], then \"unknown\". Test the case where the probe is missing but the launch version is recorded.",
+    "Codex footer drift: with hook-idle evidence only, accept changed or missing footer rows below a closed Codex box whose top and bottom rules match in width and column. Handle the case where codexTail returns a non-null composer that wrongly includes the rule and footer rows, not only the null case. Use the same parsed rows for emptiness, pending text and Vim mode. Drafts, dialogs and live turns must still be refused. Test \"87% window remaining\" with an empty box, with a wrapped draft and with an added dialog line.",
+    "Antigravity submit-only recovery: press Enter alone only when the box's own rows equal the complete current normal or resend message, including path, ID and digest, ignoring wrap whitespace as musePromptPending does. A draft that quotes the action ID, a prompt with an old digest, or an ID in the footer must be refused as antigravity-composer-not-ready. Do not change pending-prompt matching for Claude or Codex.",
+    "Menus below the Antigravity box: do not ignore everything under the closing rule. Refuse when a row there starts with a selection cursor (such as > ❯ › ▶ ➤ →) followed by text, or when the permission check factored out of ownerPaneFacts, without recursion, matches. Keep accepting the status line and background-task rows. Test a menu using ▶ or ❯ below an empty box, and the measured quota menu.",
+    "Hook-idle bare-marker fallback: also refuse when the row after the bare marker is indented, because it may be the continuation of a draft whose first line is empty. Test this with changed box rules for Antigravity.",
+    "Hook-idle session identity: require a non-null current sessionId and freshSession to be false, so a ready receipt kept from a replaced session cannot combine with the new session's Stop. Also require the ready action ID to match the cursor's current or last accepted action. Leave ordinary ready-file authorization unchanged. Test session replacement followed by Stop.",
+    "Pass hook-idle evidence to nudge as a synchronous predicate instead of a boolean. Read it again after the 2.5-second Antigravity wait and immediately before reserving a send that depends on it. If it no longer holds, only the strict check applies. Test a tool hook arriving during the recapture: no keys and no charge.",
+    "Foreground check for relaxed sends: when the agent's configuration omits harnessProcess, compare against the vendor default from agentHarnessProcess, or do not relax. Otherwise the gate accepts any foreground process, including a shell left behind by an exited CLI."
+  ],
+  "responseSha256": "f1a6a140f5ef3c36cb7c34830dab2db9b5bd82fdc272bafdd65237b2e586d12e",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "0466c72351a22eaa890d660fa46fe63b26be660a",
+      "path": ".plans/issue-294/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "4d8519c46415600f027b9359cdbf1d6fdb8b223c",
+      "path": ".plans/issue-294/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c6adeced146e7c920a181e62453afc004cb8524a",
+      "path": ".plans/issue-294/review.md"
+    }
+  ]
+}

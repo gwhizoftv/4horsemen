@@ -1,0 +1,53 @@
+{
+  "actionId": "753e56af-3a1a-4887-9b4a-7a2453969671",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "9383e8e3ac895a9d9a837ffb35a0bd33ffc257506ad04f983ad34d8fcc17cebd",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "934300cf631c4da3b07282c22b7894b555da3f27",
+      "path": ".plans/issue-294/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7f411538aa8f7f1a54736c36d7339ecf7a17cfaf",
+      "path": ".plans/issue-294/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "e4dc566ba137d5f517b3896a4693064375adb64d",
+      "path": ".plans/issue-294/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the strongest foundation because its replay of 1,604 real agy 1.6.4 frames caught live-box braille spinners, the quota menu below the box, launcher chevron matching, and Claude's dim prompt suggestions without overreaching into unmeasured Claude draft checks, and incorporating these five targeted revisions completes AC #3/#4 and closes the remaining safety gaps.",
+  "requiredChanges": [
+    "Guard lines below Antigravity's closing rule against non-`>` permission/confirmation menus (factoring a non-recursive permission matcher from ownerPaneFacts), accept CODEX_RULE horizontal rule characters rather than only `─`, and filter fenced markdown blocks in antigravityTurnChrome so quoted spinner prose cannot falsely block delivery.",
+    "Support Codex boxed-composer footer-copy drift under hookIdle (AC #3) by recognizing an unambiguous closed rule pair (top CODEX_RULE and matching-column bottom rule) with 1-2 short non-dialog footer rows while still strictly enforcing codexComposerEmpty for unsent drafts, preserving codexVimNormal, and rejecting unexpected dialog lines.",
+    "Require active non-retired sessionId, same-session Stop/ready corroboration (handling ready arriving before or after Stop without binding ready to null sessionId), valid cursor actionId/lastAcceptedActionId match, no tool activity or failure after Stop, confirmed expected foreground process (using agentHarnessProcess fallback when harnessProcess is omitted), and a live revalidation predicate re-checked after Antigravity's 2.5s recapture and before reservation; never relax on resend or Grok seats.",
+    "For Antigravity submit-only recovery alongside antigravity-composer-not-ready, compare only the parsed composer rows against the complete current normal or resend renderNudgeText (not pendingPromptInComposer's actionId substring over the pane tail), while keeping existing pendingPromptInComposer behavior intact for Codex and Claude.",
+    "Ensure hookIdle's bare-marker fallback also rejects indented draft continuation lines below the marker and live permission/menu prompts, and resolve the diagnostic vendor version from same-session containment.probe.vendorVersion (when not unknown), falling back to start.agentVersions[agent], then unknown."
+  ],
+  "responseSha256": "cab5e24dd3575f33d45a4acdc8f84cf39ea0dd513feb87f2b6d6bfeb60a142b8",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "0466c72351a22eaa890d660fa46fe63b26be660a",
+      "path": ".plans/issue-294/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "4d8519c46415600f027b9359cdbf1d6fdb8b223c",
+      "path": ".plans/issue-294/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c6adeced146e7c920a181e62453afc004cb8524a",
+      "path": ".plans/issue-294/review.md"
+    }
+  ]
+}
