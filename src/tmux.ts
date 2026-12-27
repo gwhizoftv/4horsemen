@@ -159,9 +159,11 @@ type PaneLine = { raw: string; plain: string; row: number };
 const paneRows = (paneText: string): PaneLine[] => paneText.split("\n").map((raw, row) => ({ raw, plain: stripAnsi(raw).trim(), row }));
 const paneLines = (paneText: string): PaneLine[] => paneRows(paneText).filter((line) => line.plain !== "");
 const startColumn = (line: PaneLine): number => stripAnsi(line.raw).search(/\S/);
+/** A rule with text in it, such as `──── name ──`. */
+const LABELLED_RULE = /^[─━═┄┅┈┉]{2,} .* [─━═┄┅┈┉]{2,}$/;
 /** A box edge: a rule, or one repeated symbol in a changed box, such as `====`. */
-const isEdge = (line: PaneLine | undefined): boolean =>
-  line !== undefined && (CODEX_RULE.test(line.plain) || /^([\p{P}\p{S}])\1{3,}$/u.test(line.plain));
+const isEdge = (line: PaneLine | undefined): boolean => line !== undefined &&
+  (CODEX_RULE.test(line.plain) || LABELLED_RULE.test(line.plain) || /^([\p{P}\p{S}])\1{3,}$/u.test(line.plain));
 
 /** How the lines after `from`, up to `to`, relate to it: all further right than `column`, and with no blank row anywhere. */
 const span = (lines: readonly PaneLine[], from: number, to: number, column: number): { indented: boolean; unbroken: boolean } => ({
@@ -171,14 +173,17 @@ const span = (lines: readonly PaneLine[], from: number, to: number, column: numb
 
 /**
  * Index in `rows`, which starts at the input row, of the rule that closes its
- * box: the same column and width as the rule above it. An indented divider was
- * typed, so it stays in the draft.
+ * box: the same column and width as the rule above it, which in Claude can hold
+ * a label. An indented divider was typed, so it stays in the draft.
  */
 const closingRule = (top: PaneLine | undefined, rows: readonly PaneLine[], marker: string): number => {
-  if (top === undefined || !CODEX_RULE.test(top.plain)) return -1;
+  const labelled = marker === "❯" && top !== undefined && LABELLED_RULE.test(top.plain);
+  if (top === undefined || !(labelled || CODEX_RULE.test(top.plain))) return -1;
   const first = stripAnsi(rows[0]!.raw);
-  const edge = first.slice(0, first.indexOf(marker)) + top.plain;
-  return stripAnsi(top.raw).trimEnd() === edge ? rows.findIndex((line, index) => index > 0 && stripAnsi(line.raw).trimEnd() === edge) : -1;
+  const indent = first.slice(0, first.indexOf(marker));
+  const edge = indent + (labelled ? top.plain.charAt(0).repeat(top.plain.length) : top.plain);
+  return stripAnsi(top.raw).trimEnd() === indent + top.plain
+    ? rows.findIndex((line, index) => index > 0 && stripAnsi(line.raw).trimEnd() === edge) : -1;
 };
 
 /**
@@ -197,9 +202,9 @@ const inputRow = (lines: readonly PaneLine[], marker: string): number => {
     // input of its own. Then a blank row between them means the earlier one is history.
     const separate = isEdge(lines[at - 1]) || (marker === "›" && lines[at]!.plain !== marker);
     if (belowBox) return indented && !isEdge(lines[at - 1]) && (unbroken || !separate);
-    // Only Codex has an input without an edge above it.
-    if (marker !== "›" && !isEdge(lines[row - 1])) return false;
-    return separate ? indented && unbroken : indented || unbroken;
+    if (indented) return unbroken || !separate;
+    // Without an edge above it, only a Codex row can own one that is not indented.
+    return unbroken && !separate && (marker === "›" || isEdge(lines[row - 1]));
   };
   let at = columns.map((column) => column >= 0).lastIndexOf(true);
   for (let row = at - 1; row >= 0; row -= 1) {
@@ -486,35 +491,43 @@ const bareInputMarker = (paneText: string, vendor: "antigravity" | "claude"): bo
     !turnHintAbove(lines.slice(0, at)) && !dialogBelow(lines.slice(at + 1));
 };
 
-/**
- * Claude's input row under a rule that no matching rule closes, as in a half-drawn
- * or changed box. Where its text ends is unknown, so only an empty row is safe.
- */
-const openClaudeBox = (paneText: string): { empty: boolean } | null => {
-  const lines = paneLines(paneText);
-  const at = inputRow(lines, "❯");
-  return at > 0 && CODEX_RULE.test(lines[at - 1]!.plain) && ruledComposer(paneText, "❯") === null
-    ? { empty: emptyInputAt(lines, at, "claude") } : null;
-};
-
 const holdsActionId = (rows: readonly PaneLine[] | undefined, actionId: string): boolean =>
   (rows ?? []).map((line) => line.plain).join("").replace(/\s+/g, "").includes(actionId);
 
 /**
+ * Claude's input. Outside a closed box, where its text ends is unknown. So it is
+ * empty only if its row and the next one show that, and it holds this action's
+ * message only if it starts with it: an ID further on can be in a status line.
+ */
+const claudeInput = (paneText: string): { empty: boolean; holds: (actionId: string) => boolean } => {
+  const box = ruledComposer(paneText, "❯");
+  if (box !== null) {
+    return { empty: box.rows.length === 1 && composerLineEmpty(box.rows[0]!.raw, "claude"), holds: (actionId) => holdsActionId(box.rows, actionId) };
+  }
+  const lines = paneLines(paneText);
+  const live = inputRow(lines, "❯");
+  const at = live < 0 ? lines.map((line) => COMPOSER_LINE.test(line.plain)).lastIndexOf(true) : live;
+  const typed = at < 0 ? "" : lines.slice(at).map((line) => line.plain).join("").slice(1).replace(/\s+/g, "");
+  return {
+    empty: live < 0 ? bareInputMarker(paneText, "claude") : emptyInputAt(lines, live, "claude"),
+    holds: (actionId) => ["", RESEND_PREFIX].some((prefix) =>
+      typed.startsWith(`${prefix}Read and execute coordinator action ${actionId}`.replace(/\s+/g, "")))
+  };
+};
+
+/**
  * True when this action's prompt is still sitting unsent in the composer, so a
- * resend submits it instead of typing it a second time. Codex's composer is
- * parsed; other vendors use the lines from the last composer line down, so
- * already-submitted history above it never counts. Wrapping can split the
- * UUID, so whitespace is ignored.
+ * resend submits it instead of typing it a second time. Codex's and Claude's
+ * composers are parsed; other vendors use the lines from the last composer line
+ * down, so already-submitted history above it never counts. Wrapping can split
+ * the UUID, so whitespace is ignored.
  */
 export const pendingPromptInComposer = (paneText: string, agentId: string, actionId: string): boolean => {
-  const lines = paneLines(paneText);
-  const composerAt = lines.map((line) => COMPOSER_LINE.test(line.plain)).lastIndexOf(true);
-  // An ID shown below the input, by a status line or a reworded footer, was not typed.
-  if (agentId === "claude" && openClaudeBox(paneText) !== null) return false;
+  if (agentId === "claude") return claudeInput(paneText).holds(actionId);
   if (agentId !== "codex") {
-    const box = agentId === "claude" ? ruledComposer(paneText, "❯")?.rows : undefined;
-    return holdsActionId(box ?? (composerAt < 0 ? [] : lines.slice(composerAt)), actionId);
+    const lines = paneLines(paneText);
+    const composerAt = lines.map((line) => COMPOSER_LINE.test(line.plain)).lastIndexOf(true);
+    return holdsActionId(composerAt < 0 ? [] : lines.slice(composerAt), actionId);
   }
   // Enter would answer a dialog below the input instead of submitting the message.
   const input = codexInput(paneText);
@@ -2197,13 +2210,14 @@ export class TmuxController implements TerminalAdapter {
           return { status: "busy", reason: "codex-composer-not-ready", stage, detail: codexComposerDetail(composer) };
         }
       }
-      if ((agent.id === "antigravity" || agent.id === "claude") && !promptPending(text)) {
-        const rows = ruledComposer(text, agent.id === "claude" ? "❯" : ">")?.rows;
-        if (rows !== undefined && !(rows.length === 1 && composerLineEmpty(rows[0]!.raw, agent.id))) {
-          return { status: "busy", reason: `${agent.id}-composer-not-ready`, stage };
+      if (agent.id === "antigravity" && !promptPending(text)) {
+        const rows = ruledComposer(text, ">")?.rows;
+        if (rows !== undefined && !(rows.length === 1 && composerLineEmpty(rows[0]!.raw, "antigravity"))) {
+          return { status: "busy", reason: "antigravity-composer-not-ready", stage };
         }
       }
-      if (agent.id === "claude" && openClaudeBox(text)?.empty === false) {
+      // A layout that is not recognized is refused too: the prompt must be seen to be empty.
+      if (agent.id === "claude" && !claudeInput(text).empty && !promptPending(text)) {
         return { status: "busy", reason: "claude-composer-not-ready", stage };
       }
       if (agent.id === "muse" && !museComposerEmpty(text) && !promptPending(text)) {
