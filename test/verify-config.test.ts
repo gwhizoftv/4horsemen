@@ -358,14 +358,30 @@ describe("installer proposals", () => {
 
 describe("shipped examples", () => {
   it("aligns tracked and refreshed verification instructions with evidence exemptions", () => {
-    const tracked = readFileSync(join(repoRoot, "AGENTS.md"), "utf8").split("<!-- coordination protocol")[0]!;
-    const protocol = renderAgentsProtocolBlock(repoRoot);
-    for (const content of [tracked, protocol, tracked + protocol]) {
+    const normalize = (text: string) => text.replace(/\s+/g, " ");
+    const tracked = normalize(readFileSync(join(repoRoot, "AGENTS.md"), "utf8").split("<!-- coordination protocol")[0]!);
+    const protocol = normalize(renderAgentsProtocolBlock(repoRoot));
+    for (const content of [tracked, protocol]) {
       expect(content).not.toContain("Run `pnpm check:fast` before commits");
-      expect(content).toMatch(/not a manual product\s+suite/);
-      expect(content).toMatch(/hook owns (?:that|its) mandatory check/);
-      expect(content).toMatch(/investigate (?:a finding|findings)/);
+      expect(content).not.toContain("`verify.precommit` is `pnpm check:fast`");
+      expect(content).not.toContain("every required check");
+      expect(content).not.toMatch(/hook owns (?:that|its) mandatory check/i);
+      expect(content).not.toMatch(/investigate (?:a finding|findings)/i);
+      expect(content).toContain("not a manual product suite");
+      expect(content).toContain("run each test file this issue adds or changes, in full, in your own clone.");
+      expect(content).toContain("Do not run the full suite yourself, even if the hooks run no checks.");
+      expect(content).toContain("do not run the implementations' test files or suites, including your own, even if no results are recorded.");
+      expect(content).toContain("write, run and cite small checks of your own, with the test runner if useful, including the same check against every implementation");
+      expect(content).toContain("Report missing results as missing, not as a pass.");
+      expect(content).toContain("Only when an issue is about the tests themselves may its approved plan explicitly ask for a wider run.");
+      expect(content).toContain("Naming a hook or coordinator command in a plan does not assign it to you.");
+      expect(content).toContain("owns any configured final checks");
     }
+    expect(tracked).toContain("Either list may be empty");
+    expect(tracked).toContain("owner-driven manual work, which has no final coordinator check");
+    expect(protocol).toContain("When finalizing, do not run the full suite yourself, even if the hooks run no checks.");
+    expect(protocol).toContain("coord owns any configured candidate and final checks");
+    expect(protocol).not.toContain("pnpm");
   });
 
   it("declares a focused docs profile, not a Markdown-wide exemption", () => {
