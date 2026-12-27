@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { clearReady, parseAction, parseCompletion, parseReady, readAction, readReady, renderAction, writeAction } from "../src/action.js";
 import { findAgentLanguageViolations } from "../src/agentLanguage.js";
-import type { InternalOrder } from "../src/steps.js";
+import { STEP_DEFINITIONS, type InternalOrder, type WorkflowStepId } from "../src/steps.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -52,13 +52,37 @@ describe("verification instructions", () => {
     "states check ownership for %s", (stepId) => {
       const raw = renderAction({ ...order("/runtime"), stepId });
       expect(raw).toContain("## Verification responsibilities");
-      expect(raw).toContain("coordinator validates artifacts, pins, and evidence");
+      expect(raw).toContain("coordinator validates artifacts, pins, and evidence, and owns any configured final checks");
       expect(raw).toContain("do not claim coordinator-owned checks");
       expect(raw).toContain("Evidence-only signals and amendment requests do not need product tests");
+      expect(raw).not.toContain("hooks own mandatory commit/push checks");
       if (["R4.implement", "R6.revise", "R7.finalize"].includes(stepId)) {
-        expect(raw).toContain("hooks own mandatory commit/push checks");
+        expect(raw).toMatch(/Installed hooks (?:still )?run whatever the workspace configures/);
       } else expect(raw).toContain("not a manual product suite");
     });
+
+  it.each(["local", "coordinator"] as const)("limits test runs by action in %s verification mode", (verificationMode) => {
+    const rules = {
+      build: "Run each test file this issue adds or changes, in full, in your own clone. Do not run the full suite yourself, even if the hooks run no checks.",
+      judge: "Do not run the implementations' test files or suites, including your own, even if no results are recorded.",
+      finalize: "publishes finalization evidence. Do not run the full suite yourself, even if the hooks run no checks.",
+      other: "run additional tests only to investigate a finding; missing results are not a pass"
+    };
+    const expected: Partial<Record<WorkflowStepId, keyof typeof rules>> = {
+      "R4.implement": "build", "R6.revise": "build", "R5.compare": "judge", "R5.compare-ballot": "judge", "R6.ballot": "judge",
+      "R7.finalize": "finalize"
+    };
+    for (const { id, submissionMode } of Object.values(STEP_DEFINITIONS)) {
+      const raw = renderAction({ ...order("/runtime"), stepId: id, submissionMode, verificationMode, responsePath: "/runtime/response.json" });
+      const found = Object.entries(rules).filter(([, rule]) => raw.includes(rule)).map(([name]) => name);
+      expect(found, id).toEqual([expected[id] ?? "other"]);
+      if (expected[id] === "judge") {
+        expect(raw, id).toContain("You may write, run and cite small checks of your own, with the test runner if useful, including the same check against every implementation");
+        expect(raw, id).toContain("Report missing results as missing, not as a pass.");
+      }
+      expect(raw, id).not.toMatch(/pnpm|Run focused tests while developing/);
+    }
+  });
 
   it("states coordinator-owned suites only in coordinator mode and renders each bound pin's recorded results", () => {
     const local = renderAction({ ...order("/runtime"), stepId: "R4.implement" });

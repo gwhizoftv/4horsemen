@@ -116,24 +116,39 @@ bound implementation pin SHA from the current `action.md`.
 
 ## Checks that actually run
 
-Do not modify the product `githooks/` tree as the way to satisfy checks. Follow
-the named commands in the action or plan.
+Do not modify the product `githooks/` tree as the way to satisfy checks. Run the
+commands the action or plan assigns to you, within the test-run limits in this
+section. Naming a hook or coordinator command in a plan does not assign it to
+you.
 
 Passing the clone’s commit/push hooks is not enough for final acceptance. The
 coordinator may run a stricter check list on the approved commit before the PR.
 In plans, name real commands; do not guess them from tracked hook files.
 
-In this repository, product `verify.precommit` is `pnpm check:fast` (lint,
-typecheck, fast tests — no Vite build). The hook owns that mandatory check;
-do not manually duplicate it immediately before committing. Run focused tests
-while developing. Publishing only coordination evidence (plans, reviews,
-signals, amendments, escalations) needs artifact/format/evidence validation,
-not a manual product suite. Reviewers read existing verification results for
-unchanged implementations and run additional tests only to investigate findings.
+The workspace config decides which checks the commit and push hooks run
+(`verify.precommit` and `verify.prepush`). Either list may be empty, so do not
+assume a hook ran any tests.
+
+In automated implementation and revision actions, run each test file this issue
+adds or changes, in full, in your own clone. Do not run the full suite yourself,
+even if the hooks run no checks. In automated comparison and ballot actions, do
+not run the implementations' test files or suites, including your own, even if
+no results are recorded. Judge them by reading the code and tests. You may write,
+run and cite small checks of your own, with the test runner if useful, including
+the same check against every implementation. Report missing results as missing,
+not as a pass. Only when an issue is about the tests themselves may its approved
+plan explicitly ask for a wider run. These limits do not apply to owner-driven
+manual work, which has no final coordinator check.
+
+Publishing only coordination evidence (plans, reviews, signals, amendments,
+escalations) needs artifact/format/evidence validation, not a manual product
+suite.
 Allowlisted documentation uses the project's declared documentation profile;
-mixed or unknown changes use product checks. The coordinator owns final checks
-at the approved pin, classified against the frozen issue baseline, not the last
-cleanup commit. Full product `pnpm check` includes build, check:fast, and e2e.
+mixed or unknown changes use product checks. The coordinator owns any configured
+final checks at the approved pin, classified against the frozen issue baseline,
+not the last cleanup commit. The main check scripts here are `pnpm check:fast`
+(lint, typecheck, and the fast and system tests, with no build) and `pnpm check`
+(the build, `check:fast` and the e2e tests).
 Never claim coordinator checks as checks you ran. Response ballots do not commit.
 Neither suite requires `package.json` to be ahead of `origin/main`: the pre-1.0
 `0.0.N` advance is checked only on the PR into `main`, so do not plan a version

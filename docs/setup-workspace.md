@@ -1224,9 +1224,13 @@ classification applies on manual agent scratch branches. Mixed docs/product
 changes use product checks; without a docs profile even a README uses them.
 
 Agents validate evidence format rather than manually running a product suite to
-publish a plan or review. Hooks own mandatory local checks; do not duplicate the
-full hook command immediately before committing. Review unchanged implementations
-using existing verification results, adding tests only to investigate findings.
+publish a plan or review. Hooks run whatever local checks the workspace declares,
+possibly none. In automated issues, implementers and revisers run each test file
+the issue adds or changes, in full, but not the full suite. Agents comparing or
+voting on implementations read the code and tests. They do not run the
+implementations' test files or suites, including their own, but may run small
+checks they write themselves. Only when an issue is about the tests themselves
+may its approved plan explicitly ask for a wider run.
 Coordinator-owned final checks are not results an agent should claim to have run.
 Response-mode ballots continue to avoid commits and pushes entirely.
 

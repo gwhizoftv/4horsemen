@@ -363,9 +363,16 @@ describe("shipped examples", () => {
     for (const content of [tracked, protocol, tracked + protocol]) {
       expect(content).not.toContain("Run `pnpm check:fast` before commits");
       expect(content).toMatch(/not a manual product\s+suite/);
-      expect(content).toMatch(/hook owns (?:that|its) mandatory check/);
-      expect(content).toMatch(/investigate (?:a finding|findings)/);
+      const text = content.replace(/\s+/g, " ");
+      expect(text).toContain("run each test file this issue adds or changes, in full, in your own clone. Do not run the full suite yourself, even if the hooks run no checks.");
+      expect(text).toContain("do not run the implementations' test files or suites, including your own, even if no results are recorded.");
+      expect(text).toContain("You may write, run and cite small checks of your own, with the test runner if useful, including the same check against every implementation. Report missing results as missing, not as a pass.");
+      expect(text).toContain("about the tests themselves may its approved plan explicitly ask for a wider run.");
+      expect(text).toContain("Naming a hook or coordinator command in a plan does not assign it to you.");
+      expect(text).toContain("coordinator owns any configured final checks");
+      expect(text).not.toMatch(/every required check|`verify\.precommit` is `pnpm check:fast`/);
     }
+    expect(protocol).not.toContain("pnpm");
   });
 
   it("declares a focused docs profile, not a Markdown-wide exemption", () => {

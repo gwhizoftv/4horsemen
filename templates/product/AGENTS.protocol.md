@@ -187,8 +187,7 @@ Keep the work within the issue and make the smallest change that fully solves
 it. Inspect and reuse existing functions, types, helpers, tests, and fixtures
 before creating new ones. Justify every new file, abstraction, and dependency;
 avoid unrelated cleanup and speculative flexibility. Add the fewest focused
-tests needed, prefer extending an existing test file, and still run every
-required check.
+tests needed and prefer extending an existing test file.
 
 Use the least expensive test fixture that exercises the behavior under
 test. Create real Git repositories, remotes and agent clones only when
@@ -215,26 +214,43 @@ single `basedOn` product parent; scope approvals are separate evidence.
 
 Publishing only coordination evidence (plans, reviews, signals, amendments,
 escalations) requires artifact/format/evidence validation, not a manual product
-suite. For product commits the hook owns its mandatory check; do not manually
-duplicate it immediately before committing. Use focused tests while developing.
-Reviewers read existing verification results for unchanged implementations and
-run additional tests only to investigate a finding; missing results are not a
-pass. Response-mode ballots still do not commit or push.
+suite. Response-mode ballots still do not commit or push.
+
+When implementing or revising, run each test file this issue adds or changes, in
+full, in your own clone. Do not run the full suite yourself, even if the hooks
+run no checks. Installed hooks still run whatever the workspace configures, and
+the coordinator runs any configured final checks before finalizing.
+
+When comparing implementations or voting on them, do not run the
+implementations' test files or suites, including your own, even if no results
+are recorded. Judge them by reading the code and tests. You may write, run and
+cite small checks of your own, with the test runner if useful, including the
+same check against every implementation. Report missing results as missing, not
+as a pass.
+
+When finalizing, do not run the full suite yourself, even if the hooks run no
+checks.
+
+Only when an issue is about the tests themselves may its approved plan
+explicitly ask for a wider run.
 
 Hooks classify the staged index and outgoing push ranges. Explicitly allowlisted
 documentation uses the declared documentation profile; unknown or mixed changes
-retain product checks. The coordinator owns final checks at the approved pin,
-classified from the frozen issue baseline, never just the last cleanup commit.
+retain product checks. The coordinator owns any configured final checks at the
+approved pin, classified from the frozen issue baseline, never just the last
+cleanup commit.
 Report only checks you actually ran; do not claim coordinator-owned checks.
 
-When an issue runs in coordinator verification mode, coord owns the candidate
-and final suites: it checks every implementation and revision pin, returns a
-failure with its command and log, and lists each pin's results in later
+When an issue runs in coordinator verification mode, coord owns any configured
+candidate and final checks: it checks every implementation and revision pin,
+returns a failure with its command and log, and lists each pin's results in later
 actions. Cite coord's recorded results instead of re-running those suites; the
 hooks then run only the coordinated cheap checks.
 
-Do not modify the product `githooks/` tree as the way to satisfy checks. Follow
-the named commands in the action or plan.
+Do not modify the product `githooks/` tree as the way to satisfy checks. Run the
+commands the action or plan assigns to you, within the test-run limits in this
+section. Naming a hook or coordinator command in a plan does not assign it to
+you.
 
 Passing the clone’s commit/push hooks is not enough for final acceptance. The
 coordinator may run a stricter check list on the approved commit before the PR.

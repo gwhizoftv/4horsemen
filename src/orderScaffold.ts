@@ -147,7 +147,7 @@ const comparisonRubric = (ctx: ArtifactScaffoldContext): string => {
     "```\n\n" +
     "Use observed for a demonstrated result and risk for an inference; a 0 needs observed or critical, and an unknown rating takes only unknown notes. " +
     "A source is `<file>:<line>`, `requirement <specific criterion>`, `repro <command and observed result>` or `check <name> exit <code>`. " +
-    "Use `recorded-check <name> exit <code>` only for a result the coordinator lists for that pin, and repro for your own focused run. " +
+    "Use `recorded-check <name> exit <code>` only for a result the coordinator lists for that pin, and repro for a small check you wrote and ran yourself, not for a run of an implementation's own tests. " +
     "Everything after the kind's colon is literal, including pipes; only a Repair line supplies a repair.\n\n" +
     "In Critical write none, or the comma-separated criterion names that have critical notes. " +
     "A demonstrated critical failure outranks the total. One critical note also covers that criterion's deduction. " +

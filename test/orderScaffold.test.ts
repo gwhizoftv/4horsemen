@@ -212,6 +212,7 @@ describe("orderScaffold", () => {
       "including your own", "with no blank line between them", "/ critical: repro producer | consumer", "  Repair:", "recorded-check", "outranks the total",
       "Do not state or hint at your ballot choice"]) expect(rendered).toContain(expected);
     expect(rendered).not.toContain("github-issue.json");
+    expect(rendered).toContain("repro for a small check you wrote and ran yourself, not for a run of an implementation's own tests");
   });
 
   it("asks only comparison voters to explain score exceptions, with unchanged response keys", () => {
@@ -292,6 +293,7 @@ describe("orderScaffold", () => {
         .filter((definition) => definition.task.includes(BUILD_DISCIPLINE_NOTE))
         .map((definition) => definition.id)
     ).toEqual(["R2.plan", "R3.plan-revise", "R4.implement", "R6.revise"]);
+    expect(BUILD_DISCIPLINE_NOTE).not.toContain("every required check");
   });
 });
 
