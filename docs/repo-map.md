@@ -64,10 +64,13 @@ it, which is why neither has its own copy.
 
 ## Commands that actually run
 
-- `pnpm check:fast` — lint, typecheck, fast tests. Required before every commit
-  that touches product code. This is the declared `verify.precommit`.
-- `pnpm check` — build plus `check:fast` plus e2e. The coordinator's gate.
-- `pnpm test:e2e` — the declared `verify.prepush` for workflow-critical paths.
+The workspace config decides which checks the hooks and the coordinator run, and
+its lists may be empty. In an automated issue, the action says which tests an
+agent runs itself.
+
+- `pnpm check:fast` — lint, typecheck, and the fast and system tests. No build.
+- `pnpm check` — build plus `check:fast` plus e2e.
+- `pnpm test:e2e` — the e2e tests.
 - `pnpm bump-version` — advances `package.json` by one patch. Run by the
   `version-bump-on-merge` workflow on a push to `main`; there is no reason to
   run it by hand.

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { clearReady, parseAction, parseCompletion, parseReady, readAction, readReady, renderAction, writeAction } from "../src/action.js";
 import { findAgentLanguageViolations } from "../src/agentLanguage.js";
-import type { InternalOrder } from "../src/steps.js";
+import { STEP_DEFINITIONS, type InternalOrder } from "../src/steps.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -53,12 +53,70 @@ describe("verification instructions", () => {
       const raw = renderAction({ ...order("/runtime"), stepId });
       expect(raw).toContain("## Verification responsibilities");
       expect(raw).toContain("coordinator validates artifacts, pins, and evidence");
+      expect(raw).toContain("owns any configured final checks");
       expect(raw).toContain("do not claim coordinator-owned checks");
       expect(raw).toContain("Evidence-only signals and amendment requests do not need product tests");
+      expect(raw).not.toContain("hooks own mandatory commit/push checks");
       if (["R4.implement", "R6.revise", "R7.finalize"].includes(stepId)) {
-        expect(raw).toContain("hooks own mandatory commit/push checks");
+        expect(raw).toMatch(/Installed hooks (?:still )?run whatever the workspace configures/);
       } else expect(raw).toContain("not a manual product suite");
     });
+
+  it.each(["local", "coordinator"] as const)("limits test runs by action in %s verification mode", (verificationMode) => {
+    const issueRule = "Run each test file this issue adds or changes, in full, in your own clone.";
+    const finalizeRule = "This action only removes current-issue coordination files and publishes finalization evidence.";
+    const reviewRule = "Do not run the implementations' test files or suites, including your own, even if no results are recorded.";
+    const evidenceNote = "Reviewers read existing verification results for unchanged implementations and run additional tests only to investigate a finding; missing results are not a pass.";
+    const widerNote = "Only when this issue is about the tests themselves may its approved plan explicitly ask for a wider run.";
+
+    for (const step of Object.values(STEP_DEFINITIONS)) {
+      const raw = renderAction({
+        ...order("/runtime"),
+        stepId: step.id,
+        evidenceId: step.evidenceId,
+        submissionMode: step.submissionMode,
+        requiredPath: step.submissionMode === "git" ? ".signals/issue-1/artifact.json" : "",
+        responsePath: step.submissionMode === "response" ? "/runtime/response.json" : null,
+        verificationMode
+      });
+      expect(raw, step.id).not.toMatch(/\bpnpm\b/i);
+      expect(raw, step.id).not.toContain("Run focused tests while developing");
+      expect(raw, step.id).not.toContain("hooks own mandatory commit/push checks");
+      expect(raw, step.id).not.toContain("every required check");
+      expect(raw, step.id).toContain("owns any configured final checks");
+
+      if (step.id === "R4.implement" || step.id === "R6.revise") {
+        expect(raw, step.id).toContain(issueRule);
+        expect(raw, step.id).toContain("Do not run the full suite yourself, even if the hooks run no checks.");
+        expect(raw, step.id).toContain(widerNote);
+        expect(raw, step.id).toContain("coordinator runs any configured final checks before finalizing.");
+        expect(raw, step.id).not.toContain(finalizeRule);
+        expect(raw, step.id).not.toContain(reviewRule);
+        expect(raw, step.id).not.toContain(evidenceNote);
+      } else if (step.id === "R7.finalize") {
+        expect(raw, step.id).toContain(finalizeRule);
+        expect(raw, step.id).toContain("Do not run the full suite yourself, even if the hooks run no checks.");
+        expect(raw, step.id).toContain("Installed hooks run whatever the workspace configures");
+        expect(raw, step.id).not.toContain(issueRule);
+        expect(raw, step.id).not.toContain(reviewRule);
+        expect(raw, step.id).not.toContain(evidenceNote);
+      } else if (step.id === "R5.compare" || step.id === "R5.compare-ballot" || step.id === "R6.ballot") {
+        expect(raw, step.id).toContain(reviewRule);
+        expect(raw, step.id).toContain("Judge them by reading the code and tests.");
+        expect(raw, step.id).toContain("You may write, run and cite small checks of your own, with the test runner if useful, including the same check against every implementation.");
+        expect(raw, step.id).toContain("Report missing results as missing, not as a pass.");
+        expect(raw, step.id).toContain(widerNote);
+        expect(raw, step.id).not.toContain(issueRule);
+        expect(raw, step.id).not.toContain(finalizeRule);
+        expect(raw, step.id).not.toContain(evidenceNote);
+      } else {
+        expect(raw, step.id).toContain(evidenceNote);
+        expect(raw, step.id).not.toContain(issueRule);
+        expect(raw, step.id).not.toContain(finalizeRule);
+        expect(raw, step.id).not.toContain(reviewRule);
+      }
+    }
+  });
 
   it("states coordinator-owned suites only in coordinator mode and renders each bound pin's recorded results", () => {
     const local = renderAction({ ...order("/runtime"), stepId: "R4.implement" });

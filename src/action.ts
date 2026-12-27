@@ -148,12 +148,40 @@ const scopeInputText = (order: InternalOrder): string =>
     "\n\n## Approved file-map amendments\n\nThese bound documents authorize the additional exact paths; they are not product parents.\n\n" +
     order.scopeInputs!.map((input) => `- ${input.kind} from ${input.agent}: \`${input.commitSha}\` at ${encodePath(input.path)}`).join("\n");
 
+const WIDER_RUN_NOTE =
+  "Only when this issue is about the tests themselves may its approved plan explicitly ask for a wider run.";
+
+const ISSUE_TESTS_RULE =
+  "Run each test file this issue adds or changes, in full, in your own clone. " +
+  "Do not run the full suite yourself, even if the hooks run no checks. " +
+  `${WIDER_RUN_NOTE} ` +
+  "Installed hooks still run whatever the workspace configures, and the coordinator runs any configured final checks before finalizing.";
+
+const FINALIZE_TESTS_RULE =
+  "This action only removes current-issue coordination files and publishes finalization evidence. " +
+  "Do not run the full suite yourself, even if the hooks run no checks. " +
+  "Installed hooks run whatever the workspace configures, and the coordinator runs any configured final checks.";
+
+const REVIEW_TESTS_RULE =
+  "Do not run the implementations' test files or suites, including your own, even if no results are recorded. " +
+  "Judge them by reading the code and tests. " +
+  "You may write, run and cite small checks of your own, with the test runner if useful, including the same check against every implementation. " +
+  `Report missing results as missing, not as a pass. ${WIDER_RUN_NOTE}`;
+
+const EVIDENCE_REVIEW_NOTE =
+  "Reviewers read existing verification results for unchanged implementations and run additional tests only to investigate a finding; missing results are not a pass.";
+
+const isProductAuthorStep = (stepId: InternalOrder["stepId"]): boolean =>
+  stepId === "R4.implement" || stepId === "R6.revise";
+
+const isImplementationReviewStep = (stepId: InternalOrder["stepId"]): boolean =>
+  stepId === "R5.compare" || stepId === "R5.compare-ballot" || stepId === "R6.ballot";
+
 const coordinatorVerificationNote = (order: InternalOrder): string =>
   order.verificationMode !== "coordinator" ? ""
-    : ["R4.implement", "R6.revise"].includes(order.stepId)
+    : isProductAuthorStep(order.stepId)
       ? "\n\nThis issue runs in coordinator verification mode: coord runs the declared candidate checks on your submitted product pin " +
-        "and returns any failure with its command and log. Run focused tests while developing; do not run the full suite yourself. " +
-        "The commit hooks run only the coordinated cheap checks."
+        "and returns any failure with its command and log. The commit hooks run only the coordinated cheap checks."
       : "\n\nThis issue runs in coordinator verification mode: cite coord's recorded check results for the bound pins instead of re-running those suites.";
 
 const candidateResultsSection = (results: InternalOrder["candidateResults"] = []): string => {
@@ -171,14 +199,19 @@ const candidateResultsSection = (results: InternalOrder["candidateResults"] = []
 const verificationSection = (order: InternalOrder): string => {
   const responsibility = order.submissionMode === "response"
     ? "Validate this response's format and bound inputs. Do not commit or push, and do not run a product suite merely to cast a ballot."
-    : ["R4.implement", "R6.revise", "R7.finalize"].includes(order.stepId)
-      ? "Run focused tests while developing. The hooks own mandatory commit/push checks; do not manually duplicate their full commands immediately before committing."
-      : "Publishing only coordination evidence requires artifact/format/evidence validation, not a manual product suite.";
+    : isProductAuthorStep(order.stepId)
+      ? ISSUE_TESTS_RULE
+      : order.stepId === "R7.finalize"
+        ? FINALIZE_TESTS_RULE
+        : "Publishing only coordination evidence requires artifact/format/evidence validation, not a manual product suite.";
+  const reviewerSentence = isProductAuthorStep(order.stepId) || order.stepId === "R7.finalize"
+    ? ""
+    : `${isImplementationReviewStep(order.stepId) ? REVIEW_TESTS_RULE : EVIDENCE_REVIEW_NOTE} `;
   return candidateResultsSection(order.candidateResults) + "\n\n## Verification responsibilities\n\n" + responsibility +
     coordinatorVerificationNote(order) + "\n\n" +
-    "Reviewers read existing verification results for unchanged implementations and run additional tests only to investigate a finding; missing results are not a pass. " +
+    reviewerSentence +
     "Hooks classify the staged index and outgoing ranges: allowlisted documentation uses the declared docs profile; mixed or unknown changes retain product checks. " +
-    "The coordinator validates artifacts, pins, and evidence, and owns final checks at the approved pin against the frozen issue baseline. " +
+    "The coordinator validates artifacts, pins, and evidence, and owns any configured final checks at the approved pin against the frozen issue baseline. " +
     "Report only checks you actually ran; do not claim coordinator-owned checks. Evidence-only signals and amendment requests do not need product tests.";
 };
 

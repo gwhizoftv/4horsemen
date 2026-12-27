@@ -843,7 +843,7 @@ below it, with no blank line between them:
 
 ```markdown
 - codex / Test quality / unknown: no recorded result for the macOS suite
-  Resolve: Run that suite at this pin.
+  Resolve: A coordinator result for that suite at this pin.
 - claude / Regression / critical: repro interrupted write | recovery
   Finding: Recovery must keep the last good record. A failed write deletes it.
   Repair: Keep the previous record until the replacement succeeds.
@@ -854,8 +854,9 @@ below it, with no blank line between them:
 takes only `unknown` notes. Sources are
 `<file>:<line>`, `requirement <criterion>`, `repro <command and result>` or
 `check <name> exit <code>`. A check may not contradict the coordinator's result
-for that pin. `recorded-check <name> exit <code>` must match one exactly. Cite an
-independent focused run as `repro`.
+for that pin. `recorded-check <name> exit <code>` must match one exactly. Cite a
+small check you wrote and ran yourself as `repro`, not a run of an
+implementation's own tests.
 
 Count a defect once unless independent evidence shows a second problem. In #299 a
 mocked process lookup passed although the real macOS lookup could miss Terminal.

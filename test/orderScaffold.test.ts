@@ -209,8 +209,10 @@ describe("orderScaffold", () => {
     expect(rendered).toContain(`- selected-plan from codex: \`${"3".repeat(40)}\``);
     expect(rendered).toContain(`- check-proposal from codex: \`${"4".repeat(40)}\``);
     for (const expected of ["issue #1", "4 (fully supported)", "0 (demonstrated failure)", "neither zero nor full credit",
-      "including your own", "with no blank line between them", "/ critical: repro producer | consumer", "  Repair:", "recorded-check", "outranks the total",
+      "including your own", "with no blank line between them", "/ critical: repro producer | consumer", "  Repair:", "recorded-check",
+      "repro for a small check you wrote and ran yourself, not for a run of an implementation's own tests", "outranks the total",
       "Do not state or hint at your ballot choice"]) expect(rendered).toContain(expected);
+    expect(rendered).not.toContain("for your own focused run");
     expect(rendered).not.toContain("github-issue.json");
   });
 
@@ -292,6 +294,10 @@ describe("orderScaffold", () => {
         .filter((definition) => definition.task.includes(BUILD_DISCIPLINE_NOTE))
         .map((definition) => definition.id)
     ).toEqual(["R2.plan", "R3.plan-revise", "R4.implement", "R6.revise"]);
+    expect(BUILD_DISCIPLINE_NOTE).not.toContain("every required check");
+    for (const definition of Object.values(STEP_DEFINITIONS)) {
+      expect(definition.task, definition.id).not.toContain("every required check");
+    }
   });
 });
 
