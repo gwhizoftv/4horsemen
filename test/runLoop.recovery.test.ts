@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { git } from "./support/workspaceFixture.js";
-import { observeAgentLifecycle, readAgentLifecycle, recordDisplayEvent } from "../src/agentLifecycle.js";
+import { mutateAgentLifecycle, observeAgentLifecycle, readAgentLifecycle, recordDisplayEvent } from "../src/agentLifecycle.js";
 import { agentRuntimePaths } from "../src/paths.js";
 import { runArgv } from "../src/runLoop.js";
 import {
@@ -624,5 +624,106 @@ describe("ready-driven delivery and stall watchdog", () => {
     expect(readAgentLifecycle(f.paths).agents.codex!.action!.resentAt).not.toBeNull();
     expect(readJournal(f.paths)).toContainEqual(expect.objectContaining({ type: "nudged",
       details: expect.objectContaining({ resend: true, readiness: "pending-prompt-submitted" }) }));
+  });
+
+  describe("an idle agent whose screen changed (issue 294)", () => {
+    const rule = "─".repeat(80);
+    const issue290Pane = `  confirming the fixes, plus JSON schema/size validation via node -e.\n\n${rule}\n>\n${rule}\ncoord lifecycle`;
+    const drifted = "done\n========\n>\n========\nnew footer";
+
+    /** Deliver one action, finish its turn, then order the next one with `pane` on screen. */
+    const handoff = async (pane: string, options: { stopped?: boolean; launched?: string; probe?: { sessionId: string; vendorVersion: string } } = {}) => {
+      const f = safetyFixture("antigravity");
+      f.ui.quiet = true;
+      if (options.launched !== undefined) {
+        writeFileSync(f.paths.start, JSON.stringify({ ...readStartState(f.paths), agentVersions: { antigravity: options.launched } }));
+      }
+      const render = () => observeAgentLifecycle(f.paths, "antigravity", { kind: "status", eventName: "status-line", sessionId: "session" }, f.now());
+      render();
+      const loop = f.makeLoop();
+      await loop.runTick();
+      writeFileSync(agentRuntimePaths(f.paths, "antigravity").ready, `ready ${readCursorsState(f.paths).agents.antigravity!.actionId!}\n`);
+      await loop.runTick();
+      f.advance(9_000);
+      if (options.stopped !== false) f.stop();
+      render(); // Overwrites lastEvent, as the vendor's status line does after every Stop.
+      if (options.probe !== undefined) {
+        const probe = { ...options.probe, policyRevision: "1", binding: "a".repeat(64), at: f.now(), resolvedGit: "", issueEnv: true,
+          shim: "unverified" as const, toolResult: "hook-denied" as const };
+        mutateAgentLifecycle(f.paths, (state) => ({ ...state, agents: { ...state.agents,
+          antigravity: { ...state.agents.antigravity!, containment: { hookDenial: null, probe } } } }));
+      }
+      const { next } = nextAction(f, "antigravity");
+      expect(f.ui.sends).toBe(1);
+      f.ui.text = pane;
+      return { f, loop, next };
+    };
+
+    it("delivers the next action exactly once over the issue 290 pane", async () => {
+      const { f, loop, next } = await handoff(issue290Pane);
+      await loop.runTick(); await loop.runTick();
+      expect(f.ui.sends).toBe(2);
+      expect(f.ui.sentTexts.at(-1)).toContain(next);
+    });
+
+    it.each([
+      ["claude", "❯", "\x1b[2mTry \"how do I log an error?\"\x1b[0m"],
+      ["antigravity", "\x1b[38;5;111m>\x1b[39m", "\x1b[38;5;103mAccept-edits mode: file edits auto-approved (shift+tab to cycle)\x1b[39m"]
+    ])("does not mistake %s's own hint for a draft at JOIN or the next handoff", async (vendor, marker, hint) => {
+      const f = safetyFixture(vendor);
+      f.ui.quiet = true;
+      f.ui.text = `done\n${rule}\n${marker} ${hint}\n${rule}\nfooter`;
+      const loop = f.makeLoop();
+      await loop.runTick();
+      expect(f.ui.sends).toBe(1);
+      const { previous, next } = nextAction(f, vendor);
+      writeFileSync(agentRuntimePaths(f.paths, vendor).ready, `ready ${previous}\n`);
+      await loop.runTick(); await loop.runTick();
+      expect(f.ui.sends).toBe(2);
+      expect(f.ui.sentTexts.at(-1)).toContain(next);
+    });
+
+    it("sends once over a drifted pane, but not when a tool starts during the recapture", async () => {
+      const { f, loop } = await handoff(drifted);
+      let captures = 0;
+      f.ui.onCapture = () => {
+        if (++captures === 2) observeAgentLifecycle(f.paths, "antigravity", { kind: "tool-start", eventName: "PreInvocation", sessionId: "session" }, f.now());
+      };
+      await loop.runTick();
+      expect(f.ui.sends).toBe(1);
+      expect(readCursorsState(f.paths).actionSafety.antigravity!.sends).toBe(0);
+      f.ui.onCapture = undefined;
+      f.stop();
+      await loop.runTick(); await loop.runTick();
+      expect(f.ui.sends).toBe(2);
+      expect(readJournal(f.paths)).toContainEqual(expect.objectContaining({ type: "nudged",
+        details: expect.objectContaining({ readiness: "hook-idle" }) }));
+    });
+
+    it.each([
+      { probe: { sessionId: "session", vendorVersion: "1.6.4" }, launched: "1.6.1", version: "(antigravity 1.6.4)" },
+      { probe: undefined, launched: "1.6.1", version: "(antigravity 1.6.1 at issue start)" },
+      { probe: { sessionId: "session", vendorVersion: "unknown" }, launched: "1.6.1", version: "(antigravity 1.6.1 at issue start)" },
+      { probe: { sessionId: "older", vendorVersion: "9.9.9" }, launched: "1.6.1", version: "(antigravity 1.6.1 at issue start)" },
+      { probe: undefined, launched: undefined, version: "(antigravity version unknown)" }
+    ])("warns that hooks and the screen disagree, naming the code and $version", async ({ version, ...options }) => {
+      const { f, loop } = await handoff("a brand new screen", options);
+      const warnings = () => f.messages.filter((message) => message.startsWith("[WARN]") && message.includes("reported idle"));
+      const after = async (ms: number) => { f.advance(ms); await loop.runTick(); return warnings().length; };
+      expect([await after(0), await after(50_000), await after(11_000), await after(120_000), await after(61_000)]).toEqual([0, 0, 1, 1, 2]);
+      expect(warnings()[0]).toContain(`antigravity-no-prompt ${version}`);
+      expect(readJournal(f.paths).filter((event) => String(event.details.eventId).startsWith("hook-idle:"))).toHaveLength(1);
+      expect(f.ui.sends).toBe(1);
+      f.ui.text = issue290Pane;
+      await loop.runTick();
+      expect(f.ui.sends).toBe(2);
+    });
+
+    it("does not warn when no Stop was seen", async () => {
+      const { f, loop } = await handoff("a brand new screen", { stopped: false });
+      for (let minute = 0; minute < 5; minute++) { f.advance(60_000); await loop.runTick(); }
+      expect(f.messages.join("\n")).not.toContain("reported idle");
+      expect(f.ui.sends).toBe(1);
+    });
   });
 });

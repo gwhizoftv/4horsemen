@@ -29,12 +29,14 @@ export type PromptBlockedReason =
   | "trust-dialog"
   | "claude-no-prompt"
   | "claude-usage-wait"
+  | "claude-composer-not-ready"
   | "grok-turn-chrome"
   | "grok-no-prompt"
   | "grok-composer-not-ready"
   | "antigravity-turn-chrome"
   | "antigravity-verify-overlay"
   | "antigravity-no-prompt"
+  | "antigravity-composer-not-ready"
   | "codex-turn-chrome"
   | "codex-composer-not-ready"
   | "muse-turn-chrome"
@@ -119,7 +121,7 @@ export interface TerminalAdapter {
    */
   nudge(
     issue: number, agent: AgentConfig, actionPath: string, assertAuthority?: () => void,
-    actionId?: string, actionDigest?: string, reserveSend?: () => void, options?: { resend?: boolean }
+    actionId?: string, actionDigest?: string, reserveSend?: () => void, options?: { resend?: boolean; hookIdle?: () => boolean }
   ): Promise<NudgeOutcome>;
 
   /**

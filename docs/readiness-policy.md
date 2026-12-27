@@ -60,14 +60,20 @@ one of these holds:
 Whichever of the receipt or the order arrives second triggers the send. A
 successful send clears `ready` and the fresh-session flag, so each send is
 authorized exactly once. No Stop, turn ID, idle epoch, execution state, idle
-sentinel or hook-versus-file timestamp takes part.
+sentinel or hook-versus-file timestamp takes part. A Stop can only help a send
+that is already authorized get past changed screen text; see
+[Changed CLI screens](#changed-cli-screens).
 
 The reread protocol is compatible with this. If the reread finds a newer action
 B, the agent executes it and writes no ready file, so B is never sent. If B is
 published after the agent wrote ready, the agent never saw B, so it is sent.
 
 A reissue under the same action UUID has a new digest and is therefore unsent;
-the agent is idle and waiting, so its ready receipt authorizes the send.
+the agent is idle and waiting, so its ready receipt authorizes the send. If the
+older prompt is still unsent in an Antigravity or Muse prompt box, it no longer
+matches the current message, so the send is refused without a charge. Inspect
+the terminal and clear that text to resume delivery. An owner reminder would be
+typed after it.
 
 ## Keystroke safety
 
@@ -78,10 +84,27 @@ Every automatic send passes these checks, re-read before each key batch:
 - the vendor prompt checks: trust dialogs, Claude usage-limit screens,
   Antigravity's verify overlay, a visible prompt after startup, and live turn
   chrome where an Escape-bearing submit would cancel the turn;
-- vim/INSERT prelude selection, and for Codex an empty composer (an owner draft
-  would be submitted with the prompt). In a boxed prompt, coord excludes the
-  divider just above the footer when it matches the top divider and both start
-  in the `›` marker's column.
+- vim/INSERT prelude selection, and an empty prompt box for Codex, Antigravity
+  and Claude (an owner draft would be submitted with the prompt). In a boxed
+  Codex prompt, coord excludes the divider just above the footer when it matches
+  the top divider and both start in the `›` marker's column.
+
+Antigravity draws `>` between two rules. That box stays on screen during a turn,
+so it shows where to type, not that the agent is idle. A row above it that starts
+with a braille spinner means a turn is running, whatever text follows. A row
+below it that starts with a selection cursor is a menu, which Enter would answer.
+Status and background-task rows below the box are ignored. The older layout
+without rules needs an empty `>` row and a visible vendor name.
+
+The vendor's own hint in the box counts as empty: Claude's dim suggestion and
+Antigravity's startup hint in palette color 103. Any other text is a draft. A
+Claude screen without its ruled box is not checked for a draft.
+
+If the prompt holds only this action's message, coord presses Enter instead of
+typing it again. Antigravity and Muse must hold the complete current message;
+Claude and Codex match the action ID in their input rows. An ID shown below the
+input, in a status line or footer, does not count, except on a Claude screen
+without its ruled box.
 
 A refusal before any key costs nothing and is retried on a later poll. A
 transport failure after reservation keeps its durable charge and creates a
@@ -102,6 +125,30 @@ exactly that message. If the same message was already waiting, only Enter is
 sent. Sign-in, trust and permission screens replace the composer, and Enter
 would answer them, so they block both keys. Owner reminders pass the same
 checks. A refusal after the text was typed becomes a `delivery-uncertain` hold.
+
+### Changed CLI screens
+
+A CLI update can change a footer, rule or marker that coord looks for. When the
+hooks show the agent is idle, coord accepts such a screen if the prompt itself is
+still recognizably empty. The evidence is this session's `ready` receipt and
+`Stop`, both after the last send, with healthy hooks and no open tool call. A
+tool, prompt, send or new session clears it, and a replaced session has none
+until it has been sent a prompt.
+
+This excuses only `antigravity-no-prompt`, `claude-no-prompt` and
+`codex-composer-not-ready`, never in a watchdog resend, and only with the
+vendor's process in the foreground. Drafts, menus, questions and running turns
+are still refused. The evidence is read again just before the first key. Such a
+send is journaled with `readiness: "hook-idle"`. This evidence never authorizes a
+send by itself.
+
+If the screen is still refused a minute after the hooks reported idle, coord logs
+one `[WARN]` line, repeated every three minutes while it lasts, and journals one
+`nudge-deferred` event for that action and code. The line names the refusal code
+and the CLI version: from this session's containment probe, else the version seen
+at issue start, else `version unknown`. Inspect the terminal and clear any text
+or menu. If the prompt is empty and idle, the display has probably changed: send
+the action with `n` and report the code and version.
 
 ## Acknowledgment is display-only
 
@@ -165,12 +212,14 @@ Prompt readiness (`PromptBlockedReason`):
 | `trust-dialog` | the harness is on its trust-this-folder prompt |
 | `claude-no-prompt` | no idle prompt is visible |
 | `claude-usage-wait` | Claude is waiting for a usage limit |
+| `claude-composer-not-ready` | Claude's prompt box holds text that is not this action's message |
 | `grok-turn-chrome` | a turn is in flight |
 | `grok-no-prompt` | Grok's composer is not visible; it may be waiting for sign-in, trust or a permission answer |
 | `grok-composer-not-ready` | the composer holds text that is not exactly this message |
-| `antigravity-turn-chrome` | a turn is in flight |
+| `antigravity-turn-chrome` | a turn is in flight, shown by a spinner row, a live status word or `esc to cancel` |
 | `antigravity-verify-overlay` | the account-verify overlay is up and discards keys |
-| `antigravity-no-prompt` | splash or no prompt yet |
+| `antigravity-no-prompt` | splash, no prompt yet, or a menu below the prompt |
+| `antigravity-composer-not-ready` | Antigravity's prompt box holds text that is not this action's complete current message |
 | `codex-turn-chrome` | Codex's `Working (… esc to interrupt)` status line is up |
 | `codex-composer-not-ready` | draft text or an unrecognized layout prevented coord from confirming an empty Codex prompt |
 | `muse-turn-chrome` | Muse's busy line with its elapsed timer (`(3s · esc to interrupt)`, possibly shortened or clipped) is up; Enter would steer that turn |
