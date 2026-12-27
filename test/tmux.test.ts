@@ -1733,6 +1733,7 @@ describe("tmux boundary", () => {
       ["an empty box above a status line showing the ID", agyPane(">", action), FULL],
       ["the startup hint", agyPane(startupHint), FULL],
       ["this action's wrapped prompt", agyPane(`> ${own}`), ENTER_ONLY],
+      ["this action's prompt wrapped without an indent", agyPane(`> ${own.replaceAll("\n  ", "\n")}`), ENTER_ONLY],
       ["this action's resend prompt", agyPane(`> ${wrapped(renderNudgeText(path, action, digest, true))}`), ENTER_ONLY],
       ["a draft", agyPane("> my private draft", action), refused("antigravity-composer-not-ready")],
       ["a draft quoting the ID", agyPane(`> check ${action} later`), refused("antigravity-composer-not-ready")],
@@ -1762,7 +1763,16 @@ describe("tmux boundary", () => {
       ["claude", "a lone marker", "", claudePane("my draft\n  ❯")],
       ["claude", "a typed box", "", claudePane("my draft\n  ────\n  ❯\n  ────")],
       ["claude", "a lone marker in an inset box", "", inset(claudePane("my draft\n  ❯"))],
-      ["claude", "text above a status line with a marker", "", claudePane("my draft", "repo\n  ❯ main")]
+      ["claude", "text above a status line with a marker", "", claudePane("my draft", "repo\n  ❯ main")],
+      // Rows after the first can also start in the first column.
+      ["antigravity", "an unindented row", "", agyPane(">\ndo not send this draft")],
+      ["antigravity", "an unindented row under a visible vendor name", "Gemini\n", agyPane(">\ndo not send this draft")],
+      ["antigravity", "an unindented row under the startup hint", "", agyPane(`${startupHint}\ndo not send this draft`)],
+      ["antigravity", "an unindented lone marker", "", agyPane("> my draft\n>")],
+      ["claude", "an unindented row", "", claudePane("\ndo not send this draft")],
+      ["claude", "an unindented row under a blank one", "", claudePane("\n\ndo not send this draft")],
+      ["claude", "an unindented row under the suggestion", "", claudePane(`${suggestion}\ndo not send this draft`)],
+      ["claude", "an unindented lone marker", "", claudePane("my draft\n❯")]
     ])("keeps the whole %s draft when it contains %s", async (id, _name, brand, draft) => {
       const empty = id === "claude" ? claudePane() : agyPane();
       for (const hookIdle of [undefined, idle]) {
@@ -1776,12 +1786,40 @@ describe("tmux boundary", () => {
       for (const status of ["Opus", action]) {
         const pane = (input: string) => `done\n${rule}\n❯ ${input}\n${closing}\n  ${status}`;
         for (const hookIdle of [undefined, idle]) {
-          for (const panes of [pane("my draft"), [claudePane(), pane("my draft")]]) {
-            expect(await nudge("claude", panes, { hookIdle })).toEqual(refused("claude-composer-not-ready"));
+          for (const draft of ["my draft", "\nmy draft", "my draft\n❯", "my draft\n\n  ❯ quoted"]) {
+            for (const panes of [pane(draft), [claudePane(), pane(draft)]]) {
+              expect(await nudge("claude", panes, { hookIdle })).toEqual(refused("claude-composer-not-ready"));
+            }
           }
-          if (closing !== "") expect(await nudge("claude", pane(""), { hookIdle })).toEqual(CLAUDE_FULL);
+          if (closing !== "") {
+            for (const empty of [pane(""), inset(pane(""))]) expect(await nudge("claude", empty, { hookIdle })).toEqual(CLAUDE_FULL);
+          }
         }
       }
+    });
+
+    // The live screen moved right under older rows that did not. A blank row or
+    // unindented prose separates them, so the older prompt or box is history.
+    const codexPlaceholder = dim("Ask Codex to do anything");
+    const codexInset = (input: string) => inset(`› ${input}\n\n  ? for shortcuts`);
+    const codexInsetBox = (input: string) => inset(`${rule}\n› ${input}\n${rule}\n  Context 87% left · ? for shortcuts`);
+    const codexTurn = "› old prompt\n\n  Worked for 5m 21s • 5:42 AM\n\n";
+    const codexQuote = `${rule}\n› ${codexPlaceholder}\n${rule}\n`;
+    const claudeQuote = `Box:\n${rule}\n❯\n${rule}\nLooks good.\n`;
+    it.each([
+      ["codex", "an empty box under an old turn", codexTurn + codexInsetBox(codexPlaceholder), FULL],
+      ["codex", "an empty prompt under an old turn", codexTurn + codexInset(codexPlaceholder), FULL],
+      ["codex", "its own pending prompt under an old turn", codexTurn + codexInset(own), ENTER_ONLY],
+      ["codex", "an empty prompt under a quoted box and prose", `${codexQuote}Looks good.\n${codexInset(codexPlaceholder)}`, FULL],
+      ["codex", "an empty prompt under a quoted box and a turn summary", `${codexQuote}\n  Worked for 3s\n\n${codexInset(codexPlaceholder)}`, FULL],
+      ["codex", "a boxed draft under an old turn", codexTurn + codexInsetBox("my draft"), refused("codex-composer-not-ready")],
+      ["codex", "a draft ending in a lone marker under an old turn", codexTurn + codexInset("my draft\n  ›"), refused("codex-composer-not-ready")],
+      ["claude", "an empty box under an old turn", `❯ old prompt\n\n  Done.\n${inset(claudePane())}`, CLAUDE_FULL],
+      ["claude", "a boxed draft under an old turn", `❯ old prompt\n\n  Done.\n${inset(claudePane("my draft"))}`, refused("claude-composer-not-ready")],
+      ["claude", "an unclosed draft under a quoted box and prose", `${claudeQuote}  ${"─".repeat(78)}\n  ❯ my draft\n  ${"─".repeat(70)}\n    Opus`,
+        refused("claude-composer-not-ready")]
+    ])("reads the live %s input when an inset screen shows %s", async (id, _name, pane, expected) => {
+      for (const hookIdle of [undefined, idle]) expect(await nudge(id, pane, { hookIdle })).toEqual(expected);
     });
 
     it("defers without a charge when the last capture no longer fits the chosen keys", async () => {
@@ -1812,6 +1850,9 @@ describe("tmux boundary", () => {
     it.each([
       ["antigravity", "an indented draft", "done\n====\n>\n  private continuation\n===="],
       ["antigravity", "an indented draft under a vendor banner", "Gemini\n====\n>\n  private continuation\n===="],
+      ["antigravity", "an unindented draft", "done\n====\n>\nprivate continuation\n===="],
+      ["antigravity", "an unindented draft in an unclosed box", `done\n${rule}\n>\nprivate continuation\n${"─".repeat(79)}`],
+      ["antigravity", "a draft ending in an unindented lone marker", "done\n====\n> draft\n>\n===="],
       ["antigravity", "a menu", "done\n>\n====\n│ ▶ 1. Yes │"],
       ["antigravity", "a question", "done\n>\n====\nContinue? (y/n)"],
       ["antigravity", "a draft", "done\n> draft\n===="],
@@ -1887,6 +1928,8 @@ describe("tmux boundary", () => {
         ["a footer ID directly under the placeholder", `done\n› ${placeholder}\n${withId}`],
         ["a draft between the placeholder and a footer ID", `done\n› ${placeholder}\n  private\n${withId}`],
         ["a lone marker in an unboxed draft", unboxed("draft\n  ›", "  ? for shortcuts")],
+        ["an unindented lone marker in an unboxed draft", unboxed("draft\n›", "  ? for shortcuts")],
+        ["a lone marker after a blank row in an unboxed draft", unboxed("draft\n\n  ›", "  ? for shortcuts")],
         ["a typed box in an unboxed draft", unboxed("draft\n  ────\n  ›\n  ────", "  ? for shortcuts")],
         ...["Continue? (y/n)", "Proceed (y/n)", "Proceed [Y/n]", "Continue? (yes/no)", "Approve this command", "Press any key to continue"]
           .map((question): [string, string] => [question, boxed(placeholder, `  87% window remaining\n  ${question}`)]),
