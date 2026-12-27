@@ -1,0 +1,56 @@
+{
+  "actionId": "4d2fc43f-b362-4de3-b785-0c9f6ef499a8",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "d465fb081380d7242fb2c4783ef54aeec48268c22e692faaf29babee5cabb8f3",
+  "issue": 337,
+  "issueSessionId": "issue-337:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "8bc31f8758019c9285b773dbece6b30564935857",
+      "path": ".plans/issue-337/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "755564bbe00f18ba69f24ddb623fad3731226e90",
+      "path": ".plans/issue-337/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "b4b06b6fc02fcc30ffd231692c1d42ad3be701fb",
+      "path": ".plans/issue-337/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Codex plan best preserves owner approval and tracked files, invalidates stale receipts before execution and confines folder handling to generated installs while reusing the existing startup and verification sequence.",
+  "requiredChanges": [
+    "Add src/doctor.ts to the file map. When no issue is bound, check relative executables against an existing configured clone, resolving the approved install folder inside that clone. Exercise onboarding with a relative subfolder script and verify successful doctor results and owner registration.",
+    "Use the selected folder's .nvmrc when present, with checkout-root fallback, for clone installs, doctor lookup and the generated final install. Include the effective pin and Node version in freshness checks. Test a nested pin and verify the following root check keeps its own environment.",
+    "Specify the strict final-check schema extension in src/state.ts and use it for workspace checks, frozen start checks, amendment commands and the CheckCommand type. Round-trip a generated installCwd through those schemas and reject unsafe paths or caching. Preserve existing hook and owner command schemas, and keep frozen checks independent of later config edits.",
+    "Show the saved install choice in the existing keep/change flow. Keep must preserve an approved command or explicit none without another install prompt. Change must allow enabling, replacing or revoking it interactively. Preserve declaration precedence, cancellation and unrelated verification settings on an install-only edit.",
+    "Define freshness using relevant outputs observed after a successful install, including Yarn PnP layouts and legitimate zero-dependency installs. Support a confined output indicator for custom commands outside the standard layouts. Test repeat skip, then deletion and refresh of only the affected clone. A failed refresh that recreates partial output must still be retried.",
+    "Cover generated dependency files as well as directories in narrowly scoped clone-local excludes. Exercise fresh issue checkout after generating an untracked Yarn PnP loader or node_modules in a project without matching ignore rules. Preserve the dirty-work refusal for unrelated files.",
+    "Remove only the coordinator-owned per-clone receipt on uninstall of retained clones, respect dry runs and leave dependency trees alone. Cover this in an existing uninstall or onboarding fixture and include the chosen test file and command in the plan.",
+    "Use a root .yarnrc.yml as additional modern Yarn evidence alongside the packageManager pin and lockfile format. Keep detection file-only and require an explicit choice for inconclusive or conflicting evidence."
+  ],
+  "responseSha256": "4f8098f53027cb1bf40b2c5b4ce1b0306e191920f77ef5f681c4fd2b2517bc13",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5da448582b20258466022a350f8e154ea47d3f8c",
+      "path": ".plans/issue-337/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "804e47391b5326eb95d6792269629f7a29cd4325",
+      "path": ".plans/issue-337/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "530f6f0eb0d02949a65449e01155d72822fca98b",
+      "path": ".plans/issue-337/review.md"
+    }
+  ]
+}
