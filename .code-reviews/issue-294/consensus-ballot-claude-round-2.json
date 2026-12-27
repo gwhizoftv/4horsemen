@@ -1,0 +1,17 @@
+{
+  "actionId": "95ddd3a2-801f-4773-a3f6-40be78726996",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "355453d9b25b0bd87d69ee2166423c3c0a0131cdeb2c57f4c171f46d0ba8488c",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "Every round 1 change is covered and I found no remaining case from those ballots that sends keys wrongly, but the wider Antigravity dialog check introduces a false refusal that can stall an idle agent, the failure this issue is about: captured frames show about 200 task rows with free command text below the box, though none of those happened to contain a blocking word. A scratch version of this one exemption sent past both rows, still refused every dialog tried, and left all captured-frame results unchanged.",
+  "requiredChanges": [
+    "src/tmux.ts:382 (antigravityPrompt) and 458 (bareInputMarker) — Background-task and subagent rows below Antigravity's box must not count as a dialog; the policy says they are ignored. They quote arbitrary command text, and the strict path now applies dialogBelow to them. An empty box above '● [10:01:02] grep -rn enter src ... running' or '● Agent(research: Auditor)  Does Enter submit twice? · 4m2s' returns antigravity-no-prompt, with or without hook evidence, for as long as the task runs, so a long-lived task blocks delivery indefinitely. 51564575 sent on the strict path. Leave rows that start with '● [<time>' or '● <Name>(' out of the dialog check only. Test both rows as ready, on the ruled box and on a drifted one with evidence, and keep refusing '● Usage' menus, a question or numbered choices under a task row, and a Thinking row."
+  ],
+  "responseSha256": "c351e75e8257168eb84eb170b24d558211f3320144a4a920c9830780538cdcee",
+  "revisionCommitSha": "95c0097ef44ea20756b9922a47f48d2c58639e02",
+  "round": 2
+}

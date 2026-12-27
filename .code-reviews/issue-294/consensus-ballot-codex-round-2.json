@@ -1,0 +1,17 @@
+{
+  "actionId": "995b8c7b-9b1e-4c2f-b147-7d880f2f8e5c",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "355453d9b25b0bd87d69ee2166423c3c0a0131cdeb2c57f4c171f46d0ba8488c",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "Focused probes on 95c0097e confirmed the six original cases and the scrolled #290 delivery, but the branded fallback still let a changed Antigravity prompt bypass the dialog guard and sent keys into a permission question.",
+  "requiredChanges": [
+    "src/tmux.ts:385 — A visible vendor name must never let delivery answer a question or cursorless menu. The legacy branch calls emptyInputAt (line 362), which checks only menu cursors. In TmuxController.nudge, the rows ‘done’, ‘====’, ‘>’, ‘====’, ‘Continue? (y/n)’ were refused with idle evidence. Replacing ‘done’ with ‘Gemini’ or ‘/x/antigravity/ready’ produced vendor-prompt and one charged paste plus Enter, even without evidence. The same happened on recapture with ‘│ Allow this command? │’, ‘│ 1. Yes │’, ‘│ 2. No │’ below the changed box. Apply the dialogBelow veto below the legacy marker as for a closed box. In test/tmux.test.ts require zero keys and charges for these branded cases at both captures with and without hooks, retaining the idle ‘Antigravity CLI’, ‘>’, ‘? for shortcuts · Gemini’ control and #290."
+  ],
+  "responseSha256": "48eeeb6aa0020481f7d3edd63e91d9c847a76b0578d12fd8d5f617b26adda4d7",
+  "revisionCommitSha": "95c0097ef44ea20756b9922a47f48d2c58639e02",
+  "round": 2
+}

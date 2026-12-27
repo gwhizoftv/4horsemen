@@ -1,0 +1,15 @@
+{
+  "actionId": "79f89fd4-f51a-485d-b020-861abbccb980",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "355453d9b25b0bd87d69ee2166423c3c0a0131cdeb2c57f4c171f46d0ba8488c",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "Revision 95c0097ef44ea20756b9922a47f48d2c58639e02 preserves all R1 fixes and further hardens inset/nested box parsing via inputRow, unclosed Claude boxes via openClaudeBox, Codex pending-prompt safety against footer IDs under dim placeholders and dialogs below the input, and below-box Antigravity Thinking/dialog checks within the 9 approved product files, passing all 21 focused repro probes.",
+  "requiredChanges": [],
+  "responseSha256": "7a051bcdcd5d63a99ac5bb6ee59c03f033e32b371e92103875678e53cf35b507",
+  "revisionCommitSha": "95c0097ef44ea20756b9922a47f48d2c58639e02",
+  "round": 2
+}
