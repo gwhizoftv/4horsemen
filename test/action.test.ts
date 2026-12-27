@@ -79,7 +79,7 @@ describe("verification instructions", () => {
         expect(raw.split(rule).length - 1, `${id}: ${rule}`).toBe(rule === expected ? 1 : 0);
       }
       expect(raw, id).toContain("owns any configured final checks at the approved pin");
-      expect(raw, id).not.toMatch(/pnpm|Run focused tests while developing|hooks own mandatory commit\/push checks/);
+      expect(raw, id).not.toMatch(/pnpm|Run focused tests while developing|hooks own mandatory commit\/push checks|every required check/);
       if (expected === implement || expected === finalize) {
         expect(raw, id).toContain("Do not run the full suite yourself, even if the hooks run no checks.");
       }
