@@ -1,0 +1,33 @@
+{
+  "actionId": "cb9126cd-44c7-4286-8b1c-b38766e5b248",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d6e48a1b72c678c9085ecf66b70959b121ec5135",
+      "path": ".signals/issue-329/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "6d929f28c071cdbc7ed174b9b603bce32dd8a2e4",
+      "path": ".signals/issue-329/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cef07e843dd1797774e3bc13042a828aa8c5b5c4",
+      "path": ".signals/issue-329/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "46f41bd606e7a6c083000559cf69050e237452978aa934a7b793d67780f8cf91",
+  "issue": 329,
+  "issueSessionId": "issue-329:af16e497b831a34903b81de3aa40ea24ecbe25e5",
+  "protocolVersion": 2,
+  "rationale": "Claude and Codex tied at the highest complete score (96.25) with semantically identical product wording across all eight non-test files, and no coordinator check results were recorded for any pin (leaving final suite verification to the coordinator). I choose Claude because its src/action.ts preserves the baseline order.submissionMode === 'response' branch precedence in concise const style and keeps the approved plan's AGENTS.md paragraph structure, needing only two small test-hardening additions in test/action.test.ts and test/verify-config.test.ts.",
+  "requiredChanges": [
+    "In test/action.test.ts ('limits test runs by action'), pass each step's real task from STEP_DEFINITIONS into renderAction, assert exact single occurrence of the expected rule rather than substring presence alone, and assert WIDER_RUN_NOTE, 'Judge them by reading the code and tests.', and absence of 'every required check'.",
+    "In test/verify-config.test.ts ('aligns tracked and refreshed verification instructions with evidence exemptions'), assert whitespace-normalized 'Either list may be empty' and 'owner-driven manual work, which has no final coordinator check' on AGENTS.md, 'When finalizing, do not run the full suite yourself' and 'coord owns any configured candidate and final checks' on templates/product/AGENTS.protocol.md, and absence of 'hook owns (that|its) mandatory check' and 'investigate (a finding|findings)'."
+  ],
+  "responseSha256": "0f9ba687e9410aa5e38d96233b8bf9d42c4a53697a9bd51efea45692b424b1e6"
+}

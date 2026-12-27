@@ -1,0 +1,32 @@
+{
+  "actionId": "cc061569-60d6-4fa5-a0e3-36d623a9ab98",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d6e48a1b72c678c9085ecf66b70959b121ec5135",
+      "path": ".signals/issue-329/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "6d929f28c071cdbc7ed174b9b603bce32dd8a2e4",
+      "path": ".signals/issue-329/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cef07e843dd1797774e3bc13042a828aa8c5b5c4",
+      "path": ".signals/issue-329/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "46f41bd606e7a6c083000559cf69050e237452978aa934a7b793d67780f8cf91",
+  "issue": 329,
+  "issueSessionId": "issue-329:af16e497b831a34903b81de3aa40ea24ecbe25e5",
+  "protocolVersion": 2,
+  "rationale": "All three pins tied at 96.25 with no critical failures and produced identical output in my 34 rendering cases per pin. The coordinator supplied no check results for any pin, so those outcomes remain unknown and gave none an advantage. Codex breaks the tie because its action test renders each real step task and counts rule occurrences in both modes. That catches duplicate guidance and instructions leaking from the shared task into planning. Its remaining test gap is confined to one assertion that rejects a harmless Markdown line wrap.",
+  "requiredChanges": [
+    "In test/verify-config.test.ts:378, check “Either list may be empty” against whitespace-normalized tracked AGENTS.md text. A line break after “may” must preserve the match, while removing the sentence must still fail the assertion."
+  ],
+  "responseSha256": "c4fc710b655ad654013f96fdfae6e091dd66f299b70889e99a023655bc871138"
+}

@@ -1,0 +1,30 @@
+{
+  "actionId": "07111ca4-6b0e-4184-bd15-e234f793bf07",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d6e48a1b72c678c9085ecf66b70959b121ec5135",
+      "path": ".signals/issue-329/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "6d929f28c071cdbc7ed174b9b603bce32dd8a2e4",
+      "path": ".signals/issue-329/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cef07e843dd1797774e3bc13042a828aa8c5b5c4",
+      "path": ".signals/issue-329/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "46f41bd606e7a6c083000559cf69050e237452978aa934a7b793d67780f8cf91",
+  "issue": 329,
+  "issueSessionId": "issue-329:af16e497b831a34903b81de3aa40ea24ecbe25e5",
+  "protocolVersion": 2,
+  "rationale": "I choose Codex, my highest complete score (96.25), at cef07e843dd1797774e3bc13042a828aa8c5b5c4. All three implementations render byte-identical actions and the same Markdown wording, so the choice rests on code structure and tests. Codex's action test is the strongest at that boundary: it renders each action with its real task, requires each rule exactly once or not at all, and protects the narrow wider-run exception, which my own tests miss in the rendered actions. Antigravity's tests protect more of the protocol template but are longer and more repetitive, and would not notice the run rule returning to the shared build note. Codex's tests do not assert the template's finalization rule or its coordinator-mode wording; both sentences are correct in its text and the plan did not require those assertions, so I do not ask for a revision, though adding them would be worthwhile if another change is needed. The remaining uncertainty is that the coordinator lists no check results for any pin, so the configured final check is still open; typecheck and lint passed in my own copy of each pin.",
+  "requiredChanges": [],
+  "responseSha256": "3f0cf817d9cfa788c537949190c849e8eb8af2164d9c916b42f133c5ba00524d"
+}
