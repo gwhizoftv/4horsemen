@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   applyLifecycleObservation,
+  hookIdleSince,
   agentLifecycleEntrySchema,
   agentLifecycleStateSchema,
   containmentCoverage,
@@ -58,7 +59,7 @@ describe("agent lifecycle policy", () => {
     const legacy = {
       formatVersion: 1, stateRevision: 3, updatedAt: now,
       agents: { codex: {
-        ...entry(), freshSession: undefined, ready: undefined, toolActivity: undefined,
+        ...entry(), freshSession: undefined, ready: undefined, toolActivity: undefined, idleEvidence: undefined,
         execution: "working", turnId: "t", recentTurnIds: ["t"], stoppedTurnIds: [], pendingInputCount: 0,
         backgroundActive: false, stoppedAt: null, idleEpoch: 4,
         stopObservation: { turns: ["t"], completedActions: [], stoppedActionId: null },
@@ -168,6 +169,49 @@ describe("agent lifecycle policy", () => {
     orderAgentAction(paths, "codex", actionId, "c".repeat(64), later);
     expect(readAgentLifecycle(paths).agents.codex!.action).toMatchObject({ delivery: "ordered", resentAt: null, watch: null, waitReportedAt: null });
     expect(markActionWorkflowComplete(paths, "codex", actionId, later).pickedUpByReread).toBe(true);
+  });
+
+  it.each([true, false])("requires both ready and an identified Stop since delivery (ready first %s)", readyFirst => {
+    const paths = runtime();
+    const next = "22222222-2222-4222-8222-222222222222";
+    const cursor = { actionId: next, lastAcceptedActionId: actionId };
+    orderAgentAction(paths, "codex", actionId, digest, now);
+    markActionInjected(paths, "codex", actionId, digest, now);
+    const stop = { kind: "stopped", sessionId: "s", eventName: "Stop" } as const;
+    if (readyFirst) recordAgentReady(paths, "codex", actionId, now);
+    observeAgentLifecycleWithResult(paths, "codex", stop, readyFirst ? later : now);
+    if (!readyFirst) recordAgentReady(paths, "codex", actionId, later);
+    const current = orderAgentAction(paths, "codex", next, digest, later).agents.codex!;
+    const status = applyLifecycleObservation(current, { kind: "status", sessionId: "s", eventName: "status-line" }, later);
+    expect(hookIdleSince(status, cursor)).toBe(later);
+    expect(hookIdleSince(applyLifecycleObservation(status, stop, "2026-08-18T01:00:00Z"), cursor)).toBe(later);
+    expect(hookIdleSince(status, { ...cursor, lastAcceptedActionId: null })).toBeNull();
+    for (const kind of ["tool-start", "tool-activity", "failed", "prompt-submitted", "session-start", "session-end"] as const) {
+      const active = applyLifecycleObservation(status, { kind, eventName: kind, sessionId: "s" }, later);
+      expect(hookIdleSince(active, cursor)).toBeNull();
+    }
+    expect(markActionInjected(paths, "codex", next, digest, later).agents.codex!.idleEvidence).toEqual(entry().idleEvidence);
+  });
+
+  it.each([true, false])("does not pair A's ready with B's Stop (receipt on disk at startup %s)", onDisk => {
+    const paths = runtime();
+    const cursor = { actionId, lastAcceptedActionId: null };
+    orderAgentAction(paths, "codex", actionId, digest, now);
+    const status = (sessionId: string) =>
+      observeAgentLifecycleWithResult(paths, "codex", { kind: "status", eventName: "status", sessionId }, now);
+    if (!onDisk) recordAgentReady(paths, "codex", actionId, now);
+    status("A");
+    expect(readAgentLifecycle(paths).agents.codex!.idleEvidence.readyAt).toBeNull();
+    if (!onDisk) {
+      markActionInjected(paths, "codex", actionId, digest, now);
+      recordAgentReady(paths, "codex", actionId, now);
+    }
+    status("B");
+    if (onDisk) recordAgentReady(paths, "codex", actionId, now);
+    const current = observeAgentLifecycleWithResult(paths, "codex",
+      { kind: "stopped", eventName: "Stop", sessionId: "B" }, later).state.agents.codex!;
+    expect(current.ready?.actionId).toBe(actionId);
+    expect(hookIdleSince(current, cursor)).toBeNull();
   });
 
   it("rejects a stale stop after a session replacement", () => {

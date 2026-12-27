@@ -28,6 +28,7 @@ export type PaneState = {
 export type PromptBlockedReason =
   | "trust-dialog"
   | "claude-no-prompt"
+  | "claude-composer-not-ready"
   | "claude-usage-wait"
   | "grok-turn-chrome"
   | "grok-no-prompt"
@@ -35,6 +36,7 @@ export type PromptBlockedReason =
   | "antigravity-turn-chrome"
   | "antigravity-verify-overlay"
   | "antigravity-no-prompt"
+  | "antigravity-composer-not-ready"
   | "codex-turn-chrome"
   | "codex-composer-not-ready"
   | "muse-turn-chrome"
@@ -44,6 +46,8 @@ export type PromptBlockedReason =
 
 /** Why the pane gate refused. A closed union, like `PromptBlockedReason`. */
 export type GateReason = "ok" | "pane-dead" | "owner-typing" | "input-off" | "foreground-mismatch";
+
+export type NudgeOptions = { resend?: boolean; hookIdle?: () => boolean };
 
 /**
  * The result of one delivery attempt.
@@ -119,7 +123,7 @@ export interface TerminalAdapter {
    */
   nudge(
     issue: number, agent: AgentConfig, actionPath: string, assertAuthority?: () => void,
-    actionId?: string, actionDigest?: string, reserveSend?: () => void, options?: { resend?: boolean }
+    actionId?: string, actionDigest?: string, reserveSend?: () => void, options?: NudgeOptions
   ): Promise<NudgeOutcome>;
 
   /**

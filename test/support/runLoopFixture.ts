@@ -56,7 +56,14 @@ export const fixture = (options: { prPolicy?: "owner-only" | "coord-open-unmerge
 };
 
 /** An idle prompt every vendor check accepts, including an empty Codex composer. */
-export const IDLE_PANE = "❯ Antigravity Gemini >\n› \n? for shortcuts";
+export const IDLE_PANE = "❯ Antigravity Gemini\n>\n› \n? for shortcuts";
+export const AGY_290 = [
+  "  Checks run: isolated tmux 3.7b probes reproducing each finding and",
+  "  confirming the fixes, plus JSON schema/size validation via node -e.",
+  "", "─".repeat(80), ">", "─".repeat(80), "coord lifecycle"
+].join("\n");
+export const AGY_HINT = "\x1b[38;5;103mAccept-edits mode: file edits auto-approved (shift+tab to cycle)\x1b[39m";
+export const CLAUDE_HINT = '\x1b[2mTry "how do I log an error?"\x1b[0m';
 /** Measured Muse Code 1.4.10 idle tail: voice-input rule, empty composer, rule and status footer. */
 const MUSE_IDLE_PANE = "── Voice input (alt(option)+v to start) ────\n❯\n────────────────\n  muse-wonder-1.0 · high · /clone · Launch overrides";
 

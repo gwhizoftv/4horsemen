@@ -9,7 +9,7 @@ import { shellQuote } from "./agentHookSync.js";
 import { sha256 } from "./hash.js";
 import type { ProcessRunner } from "./runLoop.js";
 import type {
-  GateReason, GrokLaunch, NudgeOutcome, OpenOwnerAgentClientsResult, OwnerReminderOutcome,
+  GateReason, GrokLaunch, NudgeOptions, NudgeOutcome, OpenOwnerAgentClientsResult, OwnerReminderOutcome,
   OwnerTerminalCloser, PaneState, PromptBlockedReason, SessionKey, TerminalLogDir, TerminalAdapter
 } from "./terminal.js";
 
@@ -112,14 +112,16 @@ const CODEX_FOOTER = /^(?:(?:←\s+for agents\s+·\s+)?\?\s+for shortcuts|Contex
 const CODEX_RULE = /^[─━═┄┅┈┉]+$/;
 
 /**
- * Ignore each vendor's measured placeholder styling: Codex paints it dim
- * (SGR 2); Muse uses foreground RGB 103,108,116; Grok paints its suggested
+ * Ignore each vendor's measured placeholder styling: Codex and Claude paint it dim
+ * (SGR 2); Antigravity uses color 103; Muse uses foreground RGB 103,108,116; Grok paints its suggested
  * reply italic in RGB 88,88,88, and typing replaces it. Other text is an unsent
  * draft, which a nudge must not append to and submit.
  */
-const composerLineEmpty = (rawLine: string, vendor: "codex" | "muse" | "grok" = "codex"): boolean => {
+const composerLineEmpty = (
+  rawLine: string, vendor: "codex" | "muse" | "grok" | "claude" | "antigravity" = "codex",
+  marker = vendor === "codex" ? "›" : vendor === "antigravity" ? ">" : "❯"
+): boolean => {
   const esc = String.fromCharCode(0x1b);
-  const marker = vendor === "codex" ? "›" : "❯";
   let dim = false;
   let italic = false;
   let foreground: string | null = null;
@@ -127,7 +129,9 @@ const composerLineEmpty = (rawLine: string, vendor: "codex" | "muse" | "grok" = 
   for (const part of rawLine.slice(rawLine.indexOf(marker) + 1).split(new RegExp(`(${esc}\\[[0-9;]*m)`))) {
     const sgr = new RegExp(`^${esc}\\[([0-9;]*)m$`).exec(part);
     if (sgr === null) {
-      const placeholder = vendor === "codex" ? dim : vendor === "muse" ? foreground === "2;103;108;116"
+      const placeholder = vendor === "codex" || vendor === "claude" ? dim
+        : vendor === "antigravity" ? foreground === "5;103"
+        : vendor === "muse" ? foreground === "2;103;108;116"
         : italic && foreground === "2;88;88;88";
       if (!placeholder) visible += stripAnsi(part);
       continue;
@@ -153,9 +157,56 @@ const composerLineEmpty = (rawLine: string, vendor: "codex" | "muse" | "grok" = 
 
 type PaneLine = { raw: string; plain: string };
 
-const paneLines = (paneText: string): PaneLine[] => paneText.split("\n")
+const paneLines = (paneText: string, keepBlanks = false): PaneLine[] => paneText.split("\n")
   .map((raw) => ({ raw, plain: stripAnsi(raw).trim() }))
-  .filter((line) => line.plain !== "");
+  .filter((line) => keepBlanks || line.plain !== "");
+
+const indented = (line: PaneLine | undefined): boolean => !!line && /^\s/.test(stripAnsi(line.raw));
+const withoutBorder = (line: string): string => line.trim().replace(/^[│┃]\s*/, "").replace(/\s*[│┃]$/, "");
+const menuRow = (line: PaneLine): boolean => /^[>❯›▶➤→]\s*\S/.test(withoutBorder(line.plain));
+
+/** Keep editable rows separate from the transcript, task list and status line. */
+const ruledComposer = (lines: PaneLine[], marker: ">" | "❯") => {
+  const start = lines.map(line => line.plain.startsWith(marker)).lastIndexOf(true);
+  if (start < 1 || !CODEX_RULE.test(lines[start - 1]!.plain)) return null;
+  let end = start + 1;
+  while (end < lines.length && !CODEX_RULE.test(lines[end]!.plain)) {
+    if (!stripAnsi(lines[end]!.raw).startsWith("  ")) return null;
+    end++;
+  }
+  return end === lines.length ? null : {
+    before: lines.slice(0, start - 1), composer: lines.slice(start, end), footer: lines.slice(end + 1)
+  };
+};
+
+// The box stays painted while agy works. The spinner can precede arbitrary tool
+// text and a multi-step list. Ignore quoted examples, even in a clipped fence.
+const antigravityTurnChrome = (lines: PaneLine[]): boolean => {
+  const above = ruledComposer(lines, ">")?.before ?? lines;
+  for (const { plain } of above.slice(-16).reverse()) {
+    if (/^(?:```|~~~)/.test(plain)) break;
+    if (/^[\u2801-\u28ff] /.test(plain) || inFlightStatusLine(plain, "Thinking")) return true;
+  }
+  return false;
+};
+
+const antigravityPrompt = (lines: PaneLine[], plain: string): boolean => {
+  const box = ruledComposer(lines, ">");
+  if (box) return !box.footer.some(menuRow);
+  // Older branded prompts have no rules. A launcher version ending in ">"
+  // is not a prompt, and an indented next line could be a draft continuation.
+  const at = lines.map(line => line.plain.startsWith(">")).lastIndexOf(true);
+  return at >= 0 && /Antigravity|Gemini|accept-edits/i.test(plain) &&
+    composerLineEmpty(lines[at]!.raw, "antigravity") && !indented(lines[at + 1]) && !lines.slice(at + 1).some(menuRow);
+};
+
+// Both rules must align with the marker. An indented divider can be typed text.
+const codexEdge = (top: PaneLine | undefined, first: PaneLine): string | null => {
+  if (!top || !CODEX_RULE.test(top.plain)) return null;
+  const marker = stripAnsi(first.raw);
+  const edge = marker.slice(0, marker.indexOf("›")) + top.plain;
+  return stripAnsi(top.raw).trimEnd() === edge ? edge : null;
+};
 
 /**
  * Codex's composer (which may wrap) and the known footer lines below it;
@@ -170,15 +221,8 @@ const codexTail = (paneText: string): { composer: PaneLine[]; footer: PaneLine[]
   const footerAt = after.findIndex((line) => CODEX_FOOTER.test(line.plain));
   const composer = footerAt < 0 ? after : after.slice(0, footerAt);
   const footer = footerAt < 0 ? [] : after.slice(footerAt);
-  // In the 0.174.0 box, both rules start in the marker's column. Matching
-  // only the rules can discard an indented divider typed under an unboxed prompt.
-  const top = lines[composerAt - 1];
-  if (footerAt > 1 && top && CODEX_RULE.test(top.plain)) {
-    const marker = stripAnsi(after[0]!.raw);
-    const edge = marker.slice(0, marker.indexOf("›")) + top.plain;
-    if (stripAnsi(top.raw).trimEnd() === edge && stripAnsi(composer.at(-1)!.raw).trimEnd() === edge) {
-      composer.pop();
-    }
+  if (footerAt > 1 && codexEdge(lines[composerAt - 1], after[0]!) === stripAnsi(composer.at(-1)!.raw).trimEnd()) {
+    composer.pop();
   }
   return composer[0]?.plain.startsWith("›") === true && footer.every((line) => CODEX_FOOTER.test(line.plain))
     ? { composer, footer }
@@ -201,9 +245,53 @@ const codexComposerDetail = (composer: PaneLine[] | undefined): string => {
   return `${composer.length} composer line${composer.length === 1 ? "" : "s"}, line ${continuation ? 2 : 1} ${preview}`;
 };
 
+/** An unfamiliar footer can be part of a non-null strict parse. Bound the ID
+ * search before deciding to submit. A blank separator alone never proves the
+ * composer empty: a draft may itself contain a blank line. */
+const codexInput = (paneText: string) => {
+  const lines = paneLines(paneText, true);
+  const at = lines.map(line => line.plain.startsWith("›")).lastIndexOf(true);
+  if (at < 0) return null;
+  const first = lines[at]!;
+  const before = lines.slice(0, at).filter(line => line.plain);
+  const edge = codexEdge(before.at(-1), first);
+  const bottom = edge === null ? -1 : lines.findIndex((line, i) => i > at && stripAnsi(line.raw).trimEnd() === edge);
+  const boxed = bottom > at;
+  const hint = first.plain !== "›" && composerLineEmpty(first.raw);
+  const gap = lines.findIndex((line, i) => i > at && /^[\s\u2800-\u28ff]*$/.test(line.plain));
+  const end = boxed ? bottom : hint ? at + 1 : gap < 0 ? lines.length : gap;
+  return {
+    before, bounded: boxed || hint,
+    composer: lines.slice(at, end).filter(line => line.plain),
+    footer: lines.slice(boxed ? end + 1 : end).filter(line => line.plain)
+  };
+};
+
+const interactiveTail = (rows: PaneLine[]): boolean => rows.some(line => menuRow(line) ||
+  /\?$|\b(?:enter|escape|esc|tab|press|confirm|cancel|allow|deny|approve|reject|ctrl|alt|dialog)\b|\[\s*y\/n\s*\]/i.test(withoutBorder(line.plain)));
+const interruptible = (before: PaneLine[]): boolean =>
+  before.slice(-8).some(line => /esc to interrupt/i.test(line.plain));
+
+const codexDriftTail = (paneText: string) => {
+  const input = codexInput(paneText);
+  return input?.bounded && input.footer.length <= 2 && input.footer.every(indented) &&
+    !interactiveTail(input.footer) && !interruptible(input.before) ? input : null;
+};
+
 /** Codex's footer names its vim mode; the `i` prelude is only needed to leave NORMAL. */
-const codexVimNormal = (paneText: string): boolean =>
-  codexTail(paneText)?.footer.some((line) => /Vim: Normal/.test(line.plain)) === true;
+const codexVimNormal = (paneText: string, drift = false): boolean =>
+  (drift ? codexDriftTail(paneText) : codexTail(paneText))?.footer.some(line => /Vim: Normal/.test(line.plain)) === true;
+
+const emptyDriftPrompt = (paneText: string, agent: "claude" | "antigravity"): boolean => {
+  const lines = paneLines(paneText);
+  const at = lines.map(line => COMPOSER_LINE.test(line.plain)).lastIndexOf(true);
+  if (at < 0) return false;
+  const first = lines[at]!;
+  const marker = first.plain[0]!;
+  return (marker === ">" || (agent === "claude" && marker === "›")) &&
+    composerLineEmpty(first.raw, agent, marker) && !indented(lines[at + 1]) &&
+    !interactiveTail(lines.slice(at + 1)) && !interruptible(lines.slice(0, at));
+};
 
 const MUSE_RULE = /^─+$/;
 /** The status footer names the model first: `muse-wonder-1.0 · high · <path> · Launch overrides`. */
@@ -247,12 +335,14 @@ const museTurnChrome = (paneText: string): boolean => {
 };
 
 /**
- * Muse submit-only recovery requires the whole current prompt in the live
+ * Muse and Antigravity recovery require the whole current prompt in the live
  * composer, not just its action ID: an owner draft quoting the ID, or the
  * prompt for an older digest of the same action, must not be submitted.
  */
-const musePromptPending = (paneText: string, actionPath: string, actionId: string, actionDigest?: string): boolean => {
-  const typed = museComposer(paneText)?.map((line) => line.plain).join("").replace(/^❯/, "").replace(/\s+/g, "");
+const exactPromptPending = (
+  composer: PaneLine[] | null | undefined, actionPath: string, actionId: string, actionDigest?: string
+): boolean => {
+  const typed = composer?.map((line) => line.plain).join("").replace(/^[❯>]/, "").replace(/\s+/g, "");
   return typed !== undefined && [false, true].some((resend) =>
     renderNudgeText(actionPath, actionId, actionDigest, resend).replace(/\s+/g, "") === typed);
 };
@@ -321,14 +411,22 @@ const COMPOSER_LINE = /^(?:[❯›>]|│ ❯)/;
 /**
  * True when this action's prompt is still sitting unsent in the composer, so a
  * resend submits it instead of typing it a second time. Codex's composer is
- * parsed; other vendors use the lines from the last composer line down, so
+ * parsed, as is a recognized Claude box; other layouts use the last marker down, so
  * already-submitted history above it never counts. Wrapping can split the
  * UUID, so whitespace is ignored.
  */
 export const pendingPromptInComposer = (paneText: string, agentId: string, actionId: string): boolean => {
   const lines = paneLines(paneText);
   const composerAt = lines.map((line) => COMPOSER_LINE.test(line.plain)).lastIndexOf(true);
-  const composer = agentId === "codex" ? codexTail(paneText)?.composer ?? [] : composerAt < 0 ? [] : lines.slice(composerAt);
+  let composer = composerAt < 0 ? [] : lines.slice(composerAt);
+  if (agentId === "codex") {
+    const strict = codexTail(paneText);
+    const input = codexInput(paneText);
+    if (!strict || !input) return false;
+    composer = strict.composer.slice(0, input.composer.length);
+  } else if (agentId === "claude") {
+    composer = ruledComposer(lines, "❯")?.composer ?? composer;
+  }
   return composer.map((line) => line.plain).join("").replace(/\s+/g, "").includes(actionId);
 };
 
@@ -357,7 +455,7 @@ export const paneHasBusyIndicator = (paneText: string, agentId: string): boolean
   switch (agentId) {
     case "codex": return codexTurnChrome(live);
     case "muse": return museTurnChrome(live);
-    case "antigravity": return inFlightStatusLine(live, "Generating|Running|Working|Thinking");
+    case "antigravity": return antigravityTurnChrome(paneLines(paneText)) || inFlightStatusLine(live, "Generating|Running|Working");
     default: return false;
   }
 };
@@ -391,17 +489,19 @@ export const harnessPromptReadiness = (
       if (claudeUsageWait(plain)) return { ready: false, reason: "claude-usage-wait" };
       if (/❯|auto mode|-- INSERT --|-- NORMAL --|-- VISUAL/i.test(plain)) return ready();
       return { ready: false, reason: "claude-no-prompt" };
-    case "antigravity":
+    case "antigravity": {
+      const lines = paneLines(paneText);
       // Escape cancels an in-flight turn; do not nudge while working.
-      if (/esc to cancel/i.test(plain) || inFlightStatusLine(plain, "Generating|Running|Working")) {
+      if (/esc to cancel/i.test(plain) || inFlightStatusLine(plain, "Generating|Running|Working") || antigravityTurnChrome(lines)) {
         return { ready: false, reason: "antigravity-turn-chrome" };
       }
       // Account-verify overlay still shows `>` / Accept-edits; keys are discarded.
       if (/Verifying your account|account eligibility|Please try again shortly/i.test(plain)) {
         return { ready: false, reason: "antigravity-verify-overlay" };
       }
-      if (/>|shortcuts|Accept-edits/i.test(plain) && /Antigravity|Gemini|accept-edits/i.test(plain)) return ready();
+      if (antigravityPrompt(lines, plain)) return ready();
       return { ready: false, reason: "antigravity-no-prompt" };
+    }
     case "codex":
       // Codex accepts keys once the process is up; block only on its live turn status.
       if (codexTurnChrome(plain)) return { ready: false, reason: "codex-turn-chrome" };
@@ -520,6 +620,7 @@ export type GateOutcome = {
   status: "ok" | "busy" | "gone";
   reason: GateReason;
   detail?: string;
+  foreground?: string;
 };
 
 /** Observation only. A selection cursor and a current question must coexist
@@ -528,7 +629,7 @@ export const ownerPaneFacts = (text: string, id: string) => {
   // A capture can start halfway through a code block. A live menu must
   // follow the last fence, regardless of how many earlier fences scrolled off.
   const tail = stripAnsi(text).trimEnd().split("\n").slice(-16)
-    .map(line => line.trim().replace(/^[│┃]\s*/, "").replace(/\s*[│┃]$/, "")).join("\n")
+    .map(withoutBorder).join("\n")
     .split(/^(?:```|~~~).*$/m).at(-1)!;
   const readiness = harnessPromptReadiness(text, id);
   // Look above the last selected choice. Options below it can also start with "Allow this".
@@ -1848,7 +1949,7 @@ export class TmuxController implements TerminalAdapter {
     if (!harnessLooksReady(pane.foreground, isGrokSeat(agent.id) ? agentHarnessProcess(agent.id) : agent.harnessProcess)) {
       return { status: "busy", reason: "foreground-mismatch", detail: pane.foreground };
     }
-    return { status: "ok", reason: "ok" };
+    return { status: "ok", reason: "ok", foreground: pane.foreground };
   }
 
   async capturePane(target: string): Promise<string> {
@@ -1959,7 +2060,7 @@ export class TmuxController implements TerminalAdapter {
     actionId?: string,
     actionDigest?: string,
     reserveSend: () => void = () => undefined,
-    options: { resend?: boolean } = {}
+    options: NudgeOptions = {}
   ): Promise<NudgeOutcome> {
     if (agent.delivery !== "nudge" && agent.delivery !== "both") {
       return { status: "disabled", reason: "delivery-disabled", stage: "config" };
@@ -1974,8 +2075,14 @@ export class TmuxController implements TerminalAdapter {
       return this.deliverGrok(target, agent, messages[options.resend === true ? 1 : 0]!, actionId === undefined ? [] : messages,
         assertAuthority, reserveSend);
     }
-    const promptPending = (text: string): boolean => actionId !== undefined && (agent.id === "muse"
-      ? musePromptPending(text, actionPath, actionId, actionDigest) : pendingPromptInComposer(text, agent.id, actionId));
+    const promptPending = (text: string): boolean => {
+      if (actionId === undefined) return false;
+      if (agent.id === "muse" || agent.id === "antigravity") {
+        const rows = agent.id === "muse" ? museComposer(text) : ruledComposer(paneLines(text), ">")?.composer;
+        return exactPromptPending(rows, actionPath, actionId, actionDigest);
+      }
+      return pendingPromptInComposer(text, agent.id, actionId);
+    };
     // Keystroke safety only. Codex queues a prompt typed mid-turn, so its
     // turn chrome vetoes only keys that include Escape, which cancels a turn.
     // Muse is not among them: Enter steers its running turn.
@@ -1990,6 +2097,12 @@ export class TmuxController implements TerminalAdapter {
       const readiness = readinessFor(text);
       if (!readiness.ready) return { status: "busy", reason: readiness.reason, stage };
       if (stage === "mid-send") return null;
+      if (agent.id === "antigravity" || agent.id === "claude") {
+        const box = ruledComposer(paneLines(text), agent.id === "antigravity" ? ">" : "❯");
+        if (box && (box.composer.length !== 1 || !composerLineEmpty(box.composer[0]!.raw, agent.id)) && !promptPending(text)) {
+          return { status: "busy", reason: `${agent.id}-composer-not-ready`, stage };
+        }
+      }
       if (agent.id === "codex") {
         const composer = codexTail(text)?.composer;
         if (!codexComposerEmpty(composer) && !promptPending(text)) {
@@ -2001,23 +2114,44 @@ export class TmuxController implements TerminalAdapter {
       }
       return null;
     };
+    // Only relax an absent prompt or an otherwise unrecognized Codex tail.
+    // Keep the refusal to return if evidence disappears before the first key.
+    let relaxed: NudgeOutcome | null = null;
+    let drifted = false;
+    const confirmed = (gate: GateOutcome) =>
+      harnessLooksReady(gate.foreground ?? "", agent.harnessProcess || agentHarnessProcess(agent.id));
+    const checkCapture = (text: string, stage: "prompt" | "antigravity-recapture" | "mid-send", gate: GateOutcome) => {
+      const refusal = proofRefusal(text, stage);
+      drifted = false;
+      if (!refusal || options.resend || stage === "mid-send" || !options.hookIdle) return refusal;
+      const safe = refusal.reason === "codex-composer-not-ready" ? codexComposerEmpty(codexDriftTail(text)?.composer)
+        : refusal.reason === "antigravity-no-prompt" ? emptyDriftPrompt(text, "antigravity")
+        : refusal.reason === "claude-no-prompt" && emptyDriftPrompt(text, "claude");
+      if (!safe || !options.hookIdle()) return refusal;
+      if (!confirmed(gate)) return { status: "busy", reason: "foreground-mismatch", stage: "gate" } as const;
+      relaxed = refusal;
+      drifted = true;
+      return null;
+    };
     let paneText = await this.capturePane(target);
     assertAuthority();
-    const refused = proofRefusal(paneText, "prompt");
+    const refused = checkCapture(paneText, "prompt", initial);
     if (refused !== null) return refused;
     if (agent.id === "antigravity") {
       await this.sleep(NUDGE_BEFORE_ANTIGRAVITY_MS);
       assertAuthority();
       paneText = await this.capturePane(target);
       assertAuthority();
-      const refused = proofRefusal(paneText, "antigravity-recapture");
+      const refused = checkCapture(paneText, "antigravity-recapture", initial);
       if (refused !== null) return refused;
     }
     // A prompt still sitting in the composer is submitted, not typed again.
-    const submitOnly = promptPending(paneText);
+    // A relaxed prompt is required to be empty, so a footer cannot make it pending.
+    const submitOnly = !drifted && promptPending(paneText);
     const text = submitOnly ? null : renderNudgeText(actionPath, actionId, actionDigest, options.resend === true);
     const { prelude, submit } = resolveNudgeKeys(agent, paneText);
-    const preludeKeys = submitOnly || (agent.id === "codex" && !codexVimNormal(paneText)) ? [] : prelude;
+    const normal = agent.id === "codex" && codexVimNormal(paneText, drifted);
+    const preludeKeys = submitOnly || (agent.id === "codex" && !normal) ? [] : prelude;
     let began = false;
     const send = async (args: readonly string[]): Promise<NudgeOutcome | null> => {
       const gate = await this.injectionGate(target, agent, assertAuthority);
@@ -2026,15 +2160,20 @@ export class TmuxController implements TerminalAdapter {
       if (agent.id === "claude" || agent.id === "codex" || agent.id === "muse") {
         const latest = await this.capturePane(target);
         assertAuthority();
-        const refused = proofRefusal(latest, began ? "mid-send" : "prompt");
+        const refused = checkCapture(latest, began ? "mid-send" : "prompt", gate);
         if (refused !== null) return refused;
         // The batch was chosen from the first capture. A prompt that appeared or was
         // submitted since would be typed twice or answered with a bare Enter: defer
         // before spending credit and choose again on the next poll.
-        if (agent.id === "muse" && !began && promptPending(latest) !== submitOnly) {
-          return { status: "busy", reason: "muse-composer-not-ready", stage: "prompt" };
+        if (!began && ((!drifted && promptPending(latest)) !== submitOnly ||
+            (agent.id === "codex" && !submitOnly && codexVimNormal(latest, drifted) !== normal))) {
+          return { status: "busy", reason: `${agent.id}-composer-not-ready`, stage: "prompt" };
         }
       }
+      if (relaxed && !confirmed(gate)) {
+        return { status: "busy", reason: "foreground-mismatch", stage: began ? "mid-send" : "gate" };
+      }
+      if (relaxed && !began && !options.hookIdle?.()) return relaxed;
       if (!began) { reserveSend(); began = true; }
       const result = await this.runner(args);
       assertAuthority();
@@ -2045,7 +2184,8 @@ export class TmuxController implements TerminalAdapter {
     if (refusedDuringSend !== null) return refusedDuringSend;
     // This is transport success only. A matching vendor prompt-submit hook
     // acknowledges acceptance, even if it arrives after this method returns.
-    return { status: "sent", reason: "sent", stage: "complete", ...(submitOnly ? { detail: "pending-prompt-submitted" } : {}) };
+    return { status: "sent", reason: "sent", stage: "complete",
+      ...(relaxed ? { detail: "hook-idle" } : submitOnly ? { detail: "pending-prompt-submitted" } : {}) };
   }
 
   /** Share vendor key layout and text/key timing between automatic and owner delivery. */

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { issueRuntimePaths } from "../src/paths.js";
 import type { ProcessRunner } from "../src/runLoop.js";
 import { defaultTerminalBackend } from "../src/terminal.js";
+import { AGY_290, AGY_HINT, CLAUDE_HINT } from "./support/runLoopFixture.js";
 import {
   agentClientManualCommand,
   defaultClipboardCommand,
@@ -25,6 +26,7 @@ import {
   renderNudgeText,
   resolveNudgeKeys,
   runTmux,
+  stripAnsi,
   scopedCopyCommand,
   TmuxController,
   tmuxSessionExists,
@@ -1268,6 +1270,136 @@ describe("tmux boundary", () => {
         `${esc}[38;2;196;167;103m1 warning${esc}[39m · ${esc}[1mf2${esc}[0m to view`
     ].join("\n");
   };
+
+  describe("issue 294: scrolled prompts and changed status lines", () => {
+    const id = "11111111-2222-4333-8444-555555555555";
+    const digest = "a".repeat(64);
+    const message = renderNudgeText("/a", id, digest);
+    const wrap = (s: string) => s.replace("2222-4333", "2222-\n  4333");
+    const box = (marker: string, draft = "", footer = "coord lifecycle") =>
+      ["─".repeat(80), marker + " " + draft, "─".repeat(80), footer].join("\n");
+    const attempt = async (vendor: string, pane: string, options: {
+      idle?: () => boolean; second?: string; foreground?: string; resend?: boolean
+    } = {}) => {
+      const calls: { args: readonly string[] }[] = [];
+      const display = "0\t" + (options.foreground ?? (vendor === "antigravity" ? "agy" : vendor)) + "\t0\t0";
+      let captures = 0, charges = 0;
+      const controller = new TmuxController(async args => {
+        const prompt = args[0] === "capture-pane" && captures++ > 0 ? options.second ?? pane : pane;
+        return runnerWithPrompt(calls, display, prompt)(args);
+      }, null, null, null, noopSleep);
+      const outcome = await controller.nudge(1, { id: vendor, root: "/clone", launcher: vendor, delivery: "both" },
+        "/a", undefined, id, digest, () => { charges++; }, { hookIdle: options.idle, resend: options.resend });
+      const keys = calls.flatMap(({ args }) => commandsIn(args)).filter(args => args[0] === "send-keys").map(args => args.at(-1));
+      return { outcome, keys, charges };
+    };
+    const idle = () => true;
+    const sent = { keys: [message, "Enter"], charges: 1 };
+    const claudeSent = { keys: [message, "Escape", "Enter"], charges: 1 };
+    const pending = { keys: ["Enter"], charges: 1 };
+    const refused = { keys: [], charges: 0, outcome: { status: "busy" } };
+
+    it("recognizes the exact scrolled 1.6.1 box and idle task rows independently of the footer", () => {
+      for (const pane of [AGY_290, box(">", "", ""), box(">", "", "other status").replaceAll("─", "━"),
+        box(">", "", "● background task\n────────\nchanged footer"),
+        "~~~text\n⣷ Reading file...\n~~~\n- ⣷ Reading file...\n" + AGY_290]) {
+        expect(harnessPromptReadiness(pane, "antigravity").ready).toBe(true);
+        expect(paneHasBusyIndicator(pane, "antigravity")).toBe(false);
+      }
+    });
+
+    it("blocks a live turn above the still-painted box, including at recapture", async () => {
+      for (const status of ["⣷ Reading file...", "⣻ 5/7 steps · checking\n1\n2\n3\n4\n5\n6\n7", "Thinking…", "Working…"]) {
+        const pane = status + "\n" + box(">");
+        expect(harnessPromptReadiness(pane, "antigravity").reason).toBe("antigravity-turn-chrome");
+        expect(paneHasBusyIndicator(pane, "antigravity")).toBe(true);
+        expect(await attempt("antigravity", AGY_290, { second: pane, idle })).toMatchObject(refused);
+      }
+      for (const [text, code] of [["esc to cancel", "antigravity-turn-chrome"], ["Verifying your account", "antigravity-verify-overlay"],
+        ["Trust this folder?", "trust-dialog"]]) {
+        expect(harnessPromptReadiness(text + "\n" + AGY_290, "antigravity").reason).toBe(code);
+      }
+    });
+
+    it("never answers the launcher or a menu under a painted box", async () => {
+      for (const pane of ["Antigravity CLI\nversion <26.12.1>", "accept-edits", box(">", "", "> Upgrade to AI Ultra"),
+        ...["▶", "❯", "│ ▶"].map(cursor => box(">", "", "Allow this command?\n" + cursor + " 1. Yes │\n  2. No"))]) {
+        expect(harnessPromptReadiness(pane, "antigravity").reason).toBe("antigravity-no-prompt");
+        for (const hook of [undefined, idle]) expect(await attempt("antigravity", pane, { idle: hook })).toMatchObject(refused);
+      }
+    });
+
+    it("admits the startup hint and recovers only the current complete Antigravity message", async () => {
+      for (const pane of [box(">", AGY_HINT), box(">", "", id)]) expect(await attempt("antigravity", pane)).toMatchObject(sent);
+      for (const draft of [stripAnsi(AGY_HINT), AGY_HINT + " draft", "inspect " + id,
+        message.replace(digest, "b".repeat(64)), "my draft", "\n  continuation"]) {
+        expect(await attempt("antigravity", box(">", draft, id), { idle })).toMatchObject({
+          ...refused, outcome: { reason: "antigravity-composer-not-ready" }
+        });
+      }
+      for (const resend of [true, false]) {
+        expect(await attempt("antigravity", box(">", wrap(renderNudgeText("/a", id, digest, resend))))).toMatchObject(pending);
+      }
+    });
+
+    it.each(["antigravity", "claude"])("requires current evidence, a foreground harness and an empty %s drift prompt", async vendor => {
+      const drift = "─────+\n>\n─────+\nother status";
+      expect(await attempt(vendor, drift)).toMatchObject(refused);
+      expect(await attempt(vendor, drift, { idle })).toMatchObject({
+        ...(vendor === "claude" ? claudeSent : sent), outcome: { detail: "hook-idle" }
+      });
+      expect(await attempt(vendor, drift, { idle, resend: true })).toMatchObject(refused);
+      expect(await attempt(vendor, drift, { idle, foreground: "bash" })).toMatchObject(refused);
+      for (const pane of [">\n  private", "> text", ">\nConfirm?", ">\n│ ▶ 1. Yes │", "no input", "esc to interrupt\n>"]) {
+        expect(await attempt(vendor, pane, { idle })).toMatchObject(refused);
+      }
+      let count = 0;
+      expect(await attempt(vendor, drift, { idle: () => ++count < 3 })).toMatchObject(refused);
+    });
+
+    it("checks continuations and hook evidence again after the Antigravity wait", async () => {
+      for (const brand of ["Gemini\n", ""]) {
+        const pane = brand + "====\n>\n  private\n====";
+        expect(await attempt("antigravity", AGY_290, { second: pane, idle })).toMatchObject(refused);
+      }
+      let count = 0;
+      expect(await attempt("antigravity", ">", { idle: () => ++count === 1 })).toMatchObject(refused);
+    });
+
+    it("protects the measured Claude box through the final capture and excludes status IDs", async () => {
+      for (const prompt of ["", CLAUDE_HINT]) expect(await attempt("claude", box("❯", prompt, id))).toMatchObject(claudeSent);
+      for (const draft of ["owner draft", CLAUDE_HINT + "draft", "draft " + CLAUDE_HINT, "\n  private"]) {
+        expect(await attempt("claude", box("❯"), { second: box("❯", draft, id), idle }))
+          .toMatchObject({ ...refused, outcome: { reason: "claude-composer-not-ready" } });
+        expect(await attempt("claude", "> " + draft, { idle })).toMatchObject(refused);
+      }
+      expect(await attempt("claude", box("❯", wrap(message)))).toMatchObject({ keys: ["Escape", "Enter"], charges: 1 });
+      expect(await attempt("claude", "> " + CLAUDE_HINT + "\nstatus " + id, { idle })).toMatchObject(claudeSent);
+    });
+
+    it.each([true, false])("bounds Codex pending IDs before inspecting a changed footer (boxed %s)", async boxed => {
+      const pane = (draft = esc + "[2mAsk Codex" + esc + "[0m", extra = "") => {
+        const footer = "  87% window remaining · " + id + extra + "\n  ? for help";
+        return boxed ? box("›", draft, footer) : "› " + draft + "\n\n" + footer;
+      };
+      expect(await attempt("codex", pane())).toMatchObject(refused);
+      expect(await attempt("codex", pane(), { idle })).toMatchObject(sent);
+      expect(await attempt("codex", pane(undefined, " · Vim: Normal"), { idle }))
+        .toMatchObject({ keys: ["i", " " + message, "Enter"], charges: 1 });
+      for (const hook of [undefined, idle]) {
+        for (const draft of ["owner draft", "first\n  wrapped", "\n  private"]) {
+          expect(await attempt("codex", pane(draft), { idle: hook }))
+            .toMatchObject({ ...refused, outcome: { reason: "codex-composer-not-ready" } });
+        }
+        expect(await attempt("codex", pane(wrap(message)), { idle: hook })).toMatchObject(pending);
+      }
+      if (!boxed) expect(await attempt("codex", pane("draft").replace("\n\n", "\n  ⡀ ⣷\n"), { idle })).toMatchObject(refused);
+      for (const unsafe of [pane() + "\nUnexpected dialog", pane().replace("? for help", "▶ Yes"),
+        pane().replace("? for help", "Allow command?"), "• Reviewing (2m • esc to interrupt)\n" + pane()]) {
+        expect(await attempt("codex", unsafe, { idle })).toMatchObject(refused);
+      }
+    });
+  });
 
   it("sends once for an empty boxed Codex composer and submits a wrapped pending prompt with Enter alone", async () => {
     const action = "11111111-2222-3333-4444-555555555555";

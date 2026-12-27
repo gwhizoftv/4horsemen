@@ -13,7 +13,7 @@ import {
   type Classification,
   type FailureFields
 } from "./resourceEvidence.js";
-import { acquireExclusiveLock, atomicWriteJson, readStartState } from "./state.js";
+import { acquireExclusiveLock, atomicWriteJson, readStartState, type AgentCursor } from "./state.js";
 
 /** Independent from the workflow runtime format: hook traffic is not workflow authority. */
 export const AGENT_LIFECYCLE_FORMAT_VERSION = 1;
@@ -109,6 +109,8 @@ export const claudeRateLimitsSchema = z
   })
   .strict();
 
+const noIdleEvidence = () => ({ readyAt: null, turnEndedAt: null });
+
 export const agentLifecycleEntrySchema = z
   .object({
     action: lifecycleActionSchema.nullable(),
@@ -118,6 +120,10 @@ export const agentLifecycleEntrySchema = z
     freshSession: z.boolean().default(false),
     /** A consumed ready receipt: the agent is idle after this action and may be sent the next one. */
     ready: z.object({ actionId: z.string().uuid(), at: timestampSchema }).strict().nullable().default(null),
+    /** Corroboration for a changed prompt layout only. Never authorizes a send. */
+    idleEvidence: z.object({
+      readyAt: timestampSchema.nullable(), turnEndedAt: timestampSchema.nullable()
+    }).default(noIdleEvidence),
     /** Tool hooks seen; `pending` counts tool starts without a matching end in the current turn. */
     toolActivity: z.object({
       sequence: z.number().int().nonnegative(), pending: z.number().int().nonnegative(), at: timestampSchema.nullable()
@@ -146,6 +152,19 @@ export const agentLifecycleStateSchema = z
 
 export type LifecycleAction = z.infer<typeof lifecycleActionSchema>;
 export type AgentLifecycleEntry = z.infer<typeof agentLifecycleEntrySchema>;
+export const hookIdleSince = (
+  entry: AgentLifecycleEntry, cursor: Pick<AgentCursor, "actionId" | "lastAcceptedActionId">
+): string | null => {
+  const { sessionId, ready, action, idleEvidence: { readyAt, turnEndedAt } } = entry;
+  if (!sessionId || entry.freshSession || entry.retiredSessionIds.includes(sessionId) ||
+      entry.health !== "healthy" || entry.toolActivity.pending !== 0 || !turnEndedAt || !readyAt ||
+      !ready || (ready.actionId !== cursor.actionId && ready.actionId !== cursor.lastAcceptedActionId) ||
+      !action || action.actionId !== cursor.actionId || action.delivery !== "ordered" || action.workflowCompleteAt !== null) {
+    return null;
+  }
+  return Date.parse(readyAt) > Date.parse(turnEndedAt) ? readyAt : turnEndedAt;
+};
+
 export type AgentLifecycleState = z.infer<typeof agentLifecycleStateSchema>;
 
 export type LifecycleFailure = z.infer<typeof lifecycleFailureSchema>;
@@ -173,6 +192,7 @@ const emptyEntry = (now: string): AgentLifecycleEntry => ({
   retiredSessionIds: [],
   freshSession: false,
   ready: null,
+  idleEvidence: noIdleEvidence(),
   toolActivity: { sequence: 0, pending: 0, at: null },
   health: "unknown",
   degradedCause: null,
@@ -382,6 +402,7 @@ export const markActionInjected = (
       {
         ...current,
         ready: null,
+        idleEvidence: noIdleEvidence(),
         freshSession: false,
         health: acceptedDuringAttempt ? "healthy" : "unknown",
         degradedCause: null,
@@ -410,7 +431,9 @@ export const recordAgentReady = (
   mutateAgentLifecycle(paths, (state) => {
     const current = state.agents[agent];
     if (current === undefined || current.ready?.actionId === actionId) return state;
-    return replaceEntry(state, agent, { ...current, ready: { actionId, at: now } }, now);
+    return replaceEntry(state, agent, {
+      ...current, ready: { actionId, at: now }, idleEvidence: { ...current.idleEvidence, readyAt: now }
+    }, now);
   });
 
 /** Durable stall-watchdog bookkeeping for the current action only. */
@@ -566,7 +589,7 @@ export const applyLifecycleObservation = (
   // Tool hooks are watchdog activity only: they never touch delivery or health.
   if (observation.kind === "tool-start" || observation.kind === "tool-activity") {
     const { sequence, pending } = entry.toolActivity;
-    return agentLifecycleEntrySchema.parse({ ...entry, toolActivity: {
+    return agentLifecycleEntrySchema.parse({ ...entry, idleEvidence: { ...entry.idleEvidence, turnEndedAt: null }, toolActivity: {
       sequence: sequence + 1,
       pending: observation.kind === "tool-start" ? pending + 1 : Math.max(0, pending - 1),
       at: now
@@ -574,6 +597,17 @@ export const applyLifecycleObservation = (
   }
 
   const newSession = sessionChanged || (entry.sessionId === null && incomingSession !== null);
+  // A Stop can be the first identified callback after delivery. Preserve a
+  // receipt consumed during that turn, but never carry it into a new process.
+  let idleEvidence = entry.idleEvidence;
+  if (observation.kind === "session-start" || observation.kind === "session-end" ||
+      (newSession && observation.kind !== "stopped")) {
+    idleEvidence = noIdleEvidence();
+  } else if (observation.kind === "stopped") {
+    idleEvidence = { ...idleEvidence, turnEndedAt: incomingSession ? idleEvidence.turnEndedAt ?? now : null };
+  } else if (observation.kind === "prompt-submitted" || observation.kind === "failed") {
+    idleEvidence = { ...idleEvidence, turnEndedAt: null };
+  }
   const sessionId = incomingSession ?? entry.sessionId;
   const retiredSessionIds = sessionChanged
     ? [...new Set([...entry.retiredSessionIds, entry.sessionId as string])].slice(-16)
@@ -609,6 +643,7 @@ export const applyLifecycleObservation = (
     ...entry,
     lastFailure,
     containment: sessionChanged ? null : entry.containment,
+    idleEvidence,
     action,
     sessionId,
     retiredSessionIds,

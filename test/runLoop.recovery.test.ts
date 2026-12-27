@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { git } from "./support/workspaceFixture.js";
-import { observeAgentLifecycle, readAgentLifecycle, recordDisplayEvent } from "../src/agentLifecycle.js";
+import { mutateAgentLifecycle, observeAgentLifecycle, readAgentLifecycle, recordDisplayEvent } from "../src/agentLifecycle.js";
 import { agentRuntimePaths } from "../src/paths.js";
 import { runArgv } from "../src/runLoop.js";
 import {
@@ -21,7 +21,7 @@ import { parseClaudeRateLimits, parseCodexRateLimits } from "../src/resourceEvid
 import { resourceBindingPaths } from "../src/paths.js";
 import type { RunLoopDependencies } from "../src/runLoop.js";
 import { randomUUID } from "node:crypto";
-import { roots, actionIdFor, IDLE_PANE, safetyFixture } from "./support/runLoopFixture.js";
+import { roots, actionIdFor, AGY_290, AGY_HINT, CLAUDE_HINT, IDLE_PANE, safetyFixture } from "./support/runLoopFixture.js";
 
 const QUOTA_BASE = Date.parse("2026-09-22T12:00:00.000Z");
 const hoursFromBase = (hours: number): number => QUOTA_BASE / 1000 + hours * 3600;
@@ -486,6 +486,90 @@ describe("ready-driven delivery and stall watchdog", () => {
     for (let tick = 0; tick < 10; tick++) { f.advance(5_000); await loop.runTick(); }
     expect(f.ui.sends).toBe(6);
     expect(sent.map((id) => f.ui.sentTexts.filter((text) => text.includes(id)).length)).toEqual([1, 1, 1, 1, 1, 1]);
+  });
+
+  it.each(["antigravity", "claude"])("delivers JOIN and the next handoff once with %s startup hints", async vendor => {
+    const f = safetyFixture(vendor);
+    const prompt = vendor === "claude" ? "❯ " + CLAUDE_HINT : "> " + AGY_HINT;
+    f.ui.text = "────────\n" + prompt + "\n────────\ncoord lifecycle";
+    f.ui.quiet = true;
+    await f.tick();
+    expect(f.ui.sends).toBe(1);
+    const { previous, next } = nextAction(f, vendor);
+    writeFileSync(agentRuntimePaths(f.paths, vendor).ready, "ready " + previous);
+    f.ui.busy = true; // consume the receipt while the pane is in scrollback
+    await f.tick();
+    f.stop();
+    observeAgentLifecycle(f.paths, vendor, { kind: "status", eventName: "status-line", sessionId: "session" }, f.now());
+    f.ui.busy = false;
+    if (vendor === "antigravity") f.ui.text = AGY_290;
+    await f.tick();
+    await f.tick();
+    expect(f.ui.sentTexts).toEqual([expect.stringContaining(previous), expect.stringContaining(next)]);
+  });
+
+  it.each([false, true])("rechecks Stop after the Antigravity wait (tool arrived %s)", async interrupted => {
+    const f = safetyFixture("antigravity");
+    await f.tick();
+    f.stop();
+    const { previous, next } = nextAction(f, "antigravity");
+    writeFileSync(agentRuntimePaths(f.paths, "antigravity").ready, "ready " + previous);
+    f.ui.text = "====\n>\n====\nchanged footer";
+    let captures = 0;
+    f.ui.onCapture = () => {
+      if (++captures === 2 && interrupted) observeAgentLifecycle(f.paths, "antigravity",
+        { kind: "tool-activity", eventName: "PreInvocation", sessionId: "session" }, f.now());
+    };
+    await f.tick();
+    expect(f.ui.sentTexts.filter(text => text.includes(next))).toHaveLength(interrupted ? 0 : 1);
+    expect(readCursorsState(f.paths).actionSafety.antigravity?.sends).toBe(interrupted ? 0 : 1);
+    expect(readJournal(f.paths).filter(row => row.type === "nudged" && row.details.readiness === "hook-idle"))
+      .toHaveLength(interrupted ? 0 : 1);
+  });
+
+  it.each([
+    ["session", "1.6.4", "1.6.1", "1.6.4"],
+    ["other", "9.9.9", "1.6.1", "1.6.1 at issue start"],
+    ["session", "unknown", "1.6.1", "1.6.1 at issue start"],
+    [null, null, "1.6.1", "1.6.1 at issue start"],
+    [null, null, null, "version unknown"]
+  ])("warns on sustained disagreement with the best version (%s, %s, %s)", async (sessionId, vendorVersion, launch, expected) => {
+    const f = safetyFixture("antigravity");
+    writeFileSync(f.paths.start, JSON.stringify({ ...readStartState(f.paths), agentVersions: { antigravity: launch } }));
+    const loop = f.makeLoop();
+    await loop.runTick();
+    f.working();
+    const { previous } = nextAction(f, "antigravity");
+    writeFileSync(agentRuntimePaths(f.paths, "antigravity").ready, "ready " + previous);
+    f.ui.text = "unknown screen";
+    const warnings = () => f.messages.filter(line => line.includes("[WARN]") && line.includes("antigravity-no-prompt"));
+    await loop.runTick();
+    f.advance(60_000); await loop.runTick();
+    expect(warnings()).toHaveLength(0);
+    f.stop();
+    if (sessionId && vendorVersion) mutateAgentLifecycle(f.paths, state => {
+      state.agents.antigravity!.containment = { hookDenial: null, probe: {
+        sessionId, vendorVersion, at: f.now(), policyRevision: "v1", binding: "a".repeat(64),
+        resolvedGit: "/bin/git", issueEnv: true, shim: "unverified", toolResult: "unknown"
+      } };
+      return { ...state };
+    });
+    await loop.runTick();
+    f.advance(59_999); await loop.runTick();
+    expect(warnings()).toHaveLength(0);
+    f.advance(1); await loop.runTick();
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]).toContain(expected);
+    expect(warnings()[0]).not.toContain("9.9.9");
+    f.advance(179_999); await loop.runTick();
+    expect(warnings()).toHaveLength(1);
+    f.advance(1); await loop.runTick();
+    expect(warnings()).toHaveLength(2);
+    expect(f.ui.sends).toBe(1);
+    expect(readJournal(f.paths).filter(row => row.type === "nudge-deferred" && row.details.code === "antigravity-no-prompt")).toHaveLength(1);
+    f.ui.text = AGY_290;
+    await loop.runTick();
+    expect(f.ui.sends).toBe(2);
   });
 
   it("issue 413: a prompt acknowledged into the live Claude turn is never sent again across that turn's Stops", async () => {
