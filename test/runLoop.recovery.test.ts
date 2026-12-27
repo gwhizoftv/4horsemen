@@ -628,7 +628,8 @@ describe("ready-driven delivery and stall watchdog", () => {
 
   describe("an idle agent whose screen changed (issue 294)", () => {
     const rule = "─".repeat(80);
-    const issue290Pane = `  confirming the fixes, plus JSON schema/size validation via node -e.\n\n${rule}\n>\n${rule}\ncoord lifecycle`;
+    const issue290Pane = "  Checks run: isolated tmux 3.7b probes reproducing each finding and\n" +
+      `  confirming the fixes, plus JSON schema/size validation via node -e.\n\n${rule}\n>\n${rule}\ncoord lifecycle`;
     const drifted = "done\n========\n>\n========\nnew footer";
 
     /** Deliver one action, finish its turn, then order the next one with `pane` on screen. */
@@ -661,7 +662,7 @@ describe("ready-driven delivery and stall watchdog", () => {
 
     it("delivers the next action exactly once over the issue 290 pane", async () => {
       const { f, loop, next } = await handoff(issue290Pane);
-      await loop.runTick(); await loop.runTick();
+      for (let tick = 0; tick < 4; tick++) { await loop.runTick(); f.advance(5_000); }
       expect(f.ui.sends).toBe(2);
       expect(f.ui.sentTexts.at(-1)).toContain(next);
     });
@@ -700,23 +701,62 @@ describe("ready-driven delivery and stall watchdog", () => {
         details: expect.objectContaining({ readiness: "hook-idle" }) }));
     });
 
+    type Handoff = Awaited<ReturnType<typeof handoff>>;
+    const warnings = ({ f }: Handoff) => f.messages.filter((message) => message.startsWith("[WARN]") && message.includes("reported idle"));
+    const deferrals = ({ f, next }: Handoff, code: string) => readJournal(f.paths).filter((event) => event.type === "nudge-deferred" &&
+      event.agent === "antigravity" && event.actionId === next && event.details.code === code);
+    /** Poll every 30 seconds; return the seconds at which a warning appeared. */
+    const warnedAt = async (run: Handoff, seconds: number, screen?: (at: number) => string) => {
+      const at: number[] = [];
+      for (let now = 0; now <= seconds; now += 30) {
+        if (screen !== undefined) run.f.ui.text = screen(now);
+        const before = warnings(run).length;
+        await run.loop.runTick();
+        if (warnings(run).length > before) at.push(now);
+        run.f.advance(30_000);
+      }
+      return at;
+    };
+
     it.each([
       { probe: { sessionId: "session", vendorVersion: "1.6.4" }, launched: "1.6.1", version: "(antigravity 1.6.4)" },
       { probe: undefined, launched: "1.6.1", version: "(antigravity 1.6.1 at issue start)" },
       { probe: { sessionId: "session", vendorVersion: "unknown" }, launched: "1.6.1", version: "(antigravity 1.6.1 at issue start)" },
       { probe: { sessionId: "older", vendorVersion: "9.9.9" }, launched: "1.6.1", version: "(antigravity 1.6.1 at issue start)" },
+      { probe: { sessionId: "session", vendorVersion: "\u001b" }, launched: " Unknown ", version: "(antigravity version unknown)" },
       { probe: undefined, launched: undefined, version: "(antigravity version unknown)" }
     ])("warns that hooks and the screen disagree, naming the code and $version", async ({ version, ...options }) => {
-      const { f, loop } = await handoff("a brand new screen", options);
-      const warnings = () => f.messages.filter((message) => message.startsWith("[WARN]") && message.includes("reported idle"));
-      const after = async (ms: number) => { f.advance(ms); await loop.runTick(); return warnings().length; };
-      expect([await after(0), await after(50_000), await after(11_000), await after(120_000), await after(61_000)]).toEqual([0, 0, 1, 1, 2]);
-      expect(warnings()[0]).toContain(`antigravity-no-prompt ${version}`);
-      expect(readJournal(f.paths).filter((event) => String(event.details.eventId).startsWith("hook-idle:"))).toHaveLength(1);
+      const run = await handoff("a brand new screen", options);
+      const { f, loop } = run;
+      expect(await warnedAt(run, 270)).toEqual([60, 240]);
+      expect(warnings(run)[0]).toContain(`antigravity-no-prompt ${version}`);
+      expect(deferrals(run, "antigravity-no-prompt")).toHaveLength(1);
       expect(f.ui.sends).toBe(1);
       f.ui.text = issue290Pane;
       await loop.runTick();
       expect(f.ui.sends).toBe(2);
+    });
+
+    it("counts only refused time toward the warning, not time held at the pane gate", async () => {
+      const run = await handoff("a brand new screen");
+      run.f.ui.busy = true;
+      expect(await warnedAt(run, 240)).toEqual([]);
+      run.f.ui.busy = false;
+      expect(await warnedAt(run, 30)).toEqual([]);
+      run.f.ui.busy = true;
+      await run.loop.runTick();
+      run.f.ui.busy = false;
+      expect(await warnedAt(run, 240)).toEqual([60, 240]);
+    });
+
+    it("keeps one cadence while codes alternate and reports a new code once it settles", async () => {
+      const draft = `${rule}\n> my draft\n${rule}`;
+      const run = await handoff("a brand new screen");
+      expect(await warnedAt(run, 240, (at) => at % 60 === 0 ? "a brand new screen" : draft)).toEqual([60, 240]);
+      expect(await warnedAt(run, 90, () => draft)).toEqual([60]);
+      expect(warnings(run).at(-1)).toContain("antigravity-composer-not-ready");
+      for (const code of ["antigravity-no-prompt", "antigravity-composer-not-ready"]) expect(deferrals(run, code)).toHaveLength(1);
+      expect(run.f.ui.sends).toBe(1);
     });
 
     it("does not warn when no Stop was seen", async () => {

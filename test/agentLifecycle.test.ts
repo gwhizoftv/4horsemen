@@ -355,6 +355,7 @@ describe("agent lifecycle policy", () => {
     }
     const current = readAgentLifecycle(paths).agents.antigravity;
     expect(hookIdleSince(current, { actionId: next, lastAcceptedActionId: actionId })).toBe(idle ? later : null);
+    expect(hookIdleSince({ ...current!, health: "degraded" }, { actionId: next, lastAcceptedActionId: actionId })).toBeNull();
     // The receipt must belong to this cursor.
     expect(hookIdleSince(current, { actionId: next, lastAcceptedActionId: next })).toBeNull();
   });

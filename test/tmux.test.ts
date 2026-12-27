@@ -1649,6 +1649,8 @@ describe("tmux boundary", () => {
 
     const FULL = { reason: "sent", keys: ["text", "Enter"], charges: 1 };
     const ENTER_ONLY = { reason: "sent", keys: ["Enter"], charges: 1 };
+    const CLAUDE_FULL = { ...FULL, keys: ["text", "Escape", "Enter"] };
+    const CLAUDE_ENTER_ONLY = { ...FULL, keys: ["Escape", "Enter"] };
     const refused = (reason: string) => ({ reason, keys: [], charges: 0 });
     const idle = () => true;
     /** Later captures repeat the last pane. */
@@ -1666,9 +1668,7 @@ describe("tmux boundary", () => {
       const { reason } = await controller.nudge(1, { id, root: "/clone", launcher: "x", delivery: "both",
         ...(harnessProcess === "" ? {} : { harnessProcess }) }, path, undefined, action, digest, () => { charges++; }, options);
       return { reason, charges, keys: calls.flatMap(commandsIn).filter((args) => args[0] === "send-keys")
-        // Claude's submit begins with Escape, which types nothing.
-        .map((args) => args.at(-1)!).filter((key) => key !== "Escape")
-        .map((key) => key.includes("coordinator action") ? "text" : key) };
+        .map((args) => args.at(-1)!).map((key) => key.includes("coordinator action") ? "text" : key) };
     };
 
     it.each([
@@ -1729,22 +1729,52 @@ describe("tmux boundary", () => {
 
     // The status line can show the current action, which is not typed text.
     it.each(["Opus", `Opus · ${action}`])("protects a draft in Claude's box but not its dim suggestion (status line: %s)", async (status) => {
-      for (const input of ["", suggestion]) expect(await nudge("claude", claudePane(input, status))).toEqual(FULL);
-      expect(await nudge("claude", claudePane(own, status))).toEqual(ENTER_ONLY);
+      for (const input of ["", suggestion]) expect(await nudge("claude", claudePane(input, status))).toEqual(CLAUDE_FULL);
+      expect(await nudge("claude", claudePane(own, status))).toEqual(CLAUDE_ENTER_ONLY);
       for (const input of ["my draft", `my draft ${suggestion}`, "\n  second row", `${suggestion}\n  second row`]) {
         expect(await nudge("claude", claudePane(input, status))).toEqual(refused("claude-composer-not-ready"));
       }
       expect(await nudge("claude", [claudePane("", status), claudePane("my draft", status)])).toEqual(refused("claude-composer-not-ready"));
     });
 
+    // A typed divider or marker is indented under the first row, so neither ends the box nor starts another.
+    it.each([
+      ["antigravity", "a divider", "", agyPane(">\n  ────────────\n  do not send")],
+      ["antigravity", "a quoted row", "", agyPane("> my draft\n  > quoted")],
+      ["antigravity", "a lone marker", "Gemini\n", agyPane("> my draft\n  >")],
+      ["claude", "a divider", "", claudePane("\n  ────────────\n  do not send")],
+      ["claude", "a lone marker", "", claudePane("my draft\n  ❯")]
+    ])("keeps the whole %s draft when it contains %s", async (id, _name, brand, draft) => {
+      const empty = id === "claude" ? claudePane() : agyPane();
+      for (const hookIdle of [undefined, idle]) {
+        for (const panes of [brand + draft, [empty, brand + draft]]) {
+          expect(await nudge(id, panes, { hookIdle })).toEqual(refused(`${id}-composer-not-ready`));
+        }
+      }
+    });
+
+    it("defers without a charge when the last capture no longer fits the chosen keys", async () => {
+      const codexPane = (input: string, footer = "? for shortcuts") => `done\n\n› ${input}\n\n  ${footer}`;
+      const [insert, normal] = ["Insert", "Normal"].map((mode) => codexPane("", `? for shortcuts · Vim: ${mode}`)) as [string, string];
+      for (const [id, first, last] of [
+        ["claude", claudePane(), claudePane(own)], ["claude", claudePane(own), claudePane()],
+        ["codex", codexPane(""), codexPane(own)], ["codex", codexPane(own), codexPane("")],
+        ["codex", insert, normal], ["codex", normal, insert]
+      ] as const) {
+        expect(await nudge(id, [first, last], { hookIdle: idle })).toEqual(refused(`${id}-composer-not-ready`));
+      }
+    });
+
     it.each([
       ["antigravity", drifted],
+      ["antigravity", drifted.replace("new footer", "plan mode on (shift+tab to cycle)")],
       ["claude", "done\n>\nfooter"],
       ["claude", `done\n> ${suggestion}\nfooter`],
       ["claude", `done\n>\n${action}`]
     ])("sends to an empty drifted %s prompt only with hook evidence", async (id, pane) => {
       expect(await nudge(id, pane, { hookIdle: () => false })).toEqual(refused(`${id}-no-prompt`));
-      expect(await nudge(id, pane, { hookIdle: idle })).toEqual(FULL);
+      expect(await nudge(id, pane, { hookIdle: idle, resend: true })).toEqual(refused(`${id}-no-prompt`));
+      expect(await nudge(id, pane, { hookIdle: idle })).toEqual(id === "claude" ? CLAUDE_FULL : FULL);
     });
 
     it.each([
@@ -1753,6 +1783,9 @@ describe("tmux boundary", () => {
       ["antigravity", "a menu", "done\n>\n====\n│ ▶ 1. Yes │"],
       ["antigravity", "a question", "done\n>\n====\nContinue? (y/n)"],
       ["antigravity", "a draft", "done\n> draft\n===="],
+      ["antigravity", "a draft ending in a lone marker", "done\n====\n> draft\n  >\n===="],
+      ["antigravity", "another vendor's marker", "done\n❯\nfooter"],
+      ["antigravity", "another vendor's framed marker", "done\n│ ❯\nfooter"],
       ["antigravity", "no marker", "done\nfooter"],
       ["claude", "a draft with a dim suggestion", `done\n> draft ${suggestion}\nfooter`],
       ["claude", "a draft wrapped under a suggestion", `done\n> ${suggestion}\n  wrapped draft\nfooter`],
@@ -1780,7 +1813,8 @@ describe("tmux boundary", () => {
       const withId = `  87% window remaining · ${action}`;
 
       it.each([
-        ["boxed", boxed(placeholder)], ["blank boxed", boxed("")], ["unboxed", unboxed(placeholder)], ["boxed with the ID in its footer", boxed(placeholder, withId)]
+        ["boxed", boxed(placeholder)], ["blank boxed", boxed("")], ["unboxed", unboxed(placeholder)], ["boxed with the ID in its footer", boxed(placeholder, withId)],
+        ["animated", unboxed(placeholder).replace(`${placeholder}\n\n`, `${placeholder}\n   ⠠      ⢀\n`)]
       ])("excuses an empty %s prompt only with hook evidence", async (_name, pane) => {
         expect(await nudge("codex", pane)).toEqual(notReady);
         expect(await nudge("codex", pane, { hookIdle: idle })).toEqual(FULL);
@@ -1793,6 +1827,10 @@ describe("tmux boundary", () => {
           expect(await nudge("codex", pane)).toEqual(ENTER_ONLY);
           expect(await nudge("codex", pane, { hookIdle: idle })).toEqual(ENTER_ONLY);
         }
+        // A known footer row above a changed one fails the strict parse.
+        const mixed = unboxed(own, "  ? for shortcuts\n  87% window remaining");
+        expect(await nudge("codex", mixed)).toEqual(notReady);
+        expect(await nudge("codex", mixed, { hookIdle: idle })).toEqual(ENTER_ONLY);
       });
 
       it.each([
@@ -1803,7 +1841,11 @@ describe("tmux boundary", () => {
         ["an unboxed draft above a footer with the ID", unboxed("draft", withId)],
         // Codex's startup animation scatters braille dots over the row above the footer.
         ["that draft during the startup animation", unboxed("draft", withId).replace("draft\n\n", "draft\n   ⠠      ⢀\n")],
-        ["a question", boxed(placeholder, "  87% window remaining\n  Continue? (y/n)")],
+        ["a draft directly under the placeholder", `done\n› ${placeholder}\n  private\n\n  87% window remaining`],
+        ...["Continue? (y/n)", "Proceed (y/n)", "Proceed [Y/n]", "Continue? (yes/no)", "Approve this command", "Press any key to continue"]
+          .map((question): [string, string] => [question, boxed(placeholder, `  87% window remaining\n  ${question}`)]),
+        ["numbered choices", boxed(placeholder, "  1. Yes\n  2. No")],
+        ["framed choices", boxed(placeholder, "  │ 1. Yes │\n  │ 2. No │")],
         ["an unindented row", `${boxed(placeholder)}\nUnexpected dialog`],
         ["a menu", boxed(placeholder, "  Allow?\n  ▶ Yes")],
         ["a live turn", `• Reviewing parser consistency (2m 39s • esc to interrupt)\n${boxed(placeholder)}`]

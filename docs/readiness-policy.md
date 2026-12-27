@@ -97,14 +97,20 @@ Status and background-task rows below the box are ignored. The older layout
 without rules needs an empty `>` row and a visible vendor name.
 
 The vendor's own hint in the box counts as empty: Claude's dim suggestion and
-Antigravity's startup hint in palette color 103. Any other text is a draft. A
-Claude screen without its ruled box is not checked for a draft.
+Antigravity's startup hint in palette color 103. Any other text is a draft. The
+box ends only at a rule with the same column and width as the one above it, so an
+indented divider or marker belongs to the draft. A Claude screen without its
+ruled box is not checked for a draft.
 
 If the prompt holds only this action's message, coord presses Enter instead of
 typing it again. Antigravity and Muse must hold the complete current message;
 Claude and Codex match the action ID in their input rows. An ID shown below the
 input, in a status line or footer, does not count, except on a Claude screen
 without its ruled box.
+
+Muse, Claude and Codex are read once more just before the first key. If the
+message has appeared or gone since, or Codex has entered or left Vim Normal mode,
+the chosen keys no longer fit and coord defers.
 
 A refusal before any key costs nothing and is retried on a later poll. A
 transport failure after reservation keeps its durable charge and creates a
@@ -137,18 +143,20 @@ until it has been sent a prompt.
 
 This excuses only `antigravity-no-prompt`, `claude-no-prompt` and
 `codex-composer-not-ready`, never in a watchdog resend, and only with the
-vendor's process in the foreground. Drafts, menus, questions and running turns
-are still refused. The evidence is read again just before the first key. Such a
+vendor's process in the foreground. Drafts, menus, numbered choices, questions,
+rows that say what to press and running turns are still refused. The evidence is read again just before the first key. Such a
 send is journaled with `readiness: "hook-idle"`. This evidence never authorizes a
 send by itself.
 
-If the screen is still refused a minute after the hooks reported idle, coord logs
-one `[WARN]` line, repeated every three minutes while it lasts, and journals one
-`nudge-deferred` event for that action and code. The line names the refusal code
-and the CLI version: from this session's containment probe, else the version seen
-at issue start, else `version unknown`. Inspect the terminal and clear any text
-or menu. If the prompt is empty and idle, the display has probably changed: send
-the action with `n` and report the code and version.
+If the screen is refused for a minute while the hooks report idle, coord logs
+one `[WARN]` line and repeats it every three minutes while it lasts. Time held
+at the pane gate does not count. A different code that lasts a minute gets its
+own line. The journal keeps its usual single `nudge-deferred` event for that
+action and code. The line names the refusal code and the CLI version: from this
+session's containment probe, else the version seen at issue start, else `version
+unknown`. Inspect the terminal and clear any text or menu. If the prompt is
+empty and idle, the display has probably changed: send the action with `n` and
+report the code and version.
 
 ## Acknowledgment is display-only
 
