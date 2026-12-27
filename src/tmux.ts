@@ -153,10 +153,21 @@ const composerLineEmpty = (rawLine: string, vendor: "codex" | "claude" | "antigr
   return visible.trim() === "";
 };
 
-type PaneLine = { raw: string; plain: string };
+/** `row` is the position on the screen, so blank rows still count after they are filtered out. */
+type PaneLine = { raw: string; plain: string; row: number };
 
-const paneRows = (paneText: string): PaneLine[] => paneText.split("\n").map((raw) => ({ raw, plain: stripAnsi(raw).trim() }));
+const paneRows = (paneText: string): PaneLine[] => paneText.split("\n").map((raw, row) => ({ raw, plain: stripAnsi(raw).trim(), row }));
 const paneLines = (paneText: string): PaneLine[] => paneRows(paneText).filter((line) => line.plain !== "");
+const startColumn = (line: PaneLine): number => stripAnsi(line.raw).search(/\S/);
+/** A box edge: a rule, or one repeated symbol in a changed box, such as `====`. */
+const isEdge = (line: PaneLine | undefined): boolean =>
+  line !== undefined && (CODEX_RULE.test(line.plain) || /^([\p{P}\p{S}])\1{3,}$/u.test(line.plain));
+
+/** How the lines after `from`, up to `to`, relate to it: all further right than `column`, and with no blank row anywhere. */
+const span = (lines: readonly PaneLine[], from: number, to: number, column: number): { indented: boolean; unbroken: boolean } => ({
+  indented: lines.slice(from + 1, to + 1).every((line) => startColumn(line) > column),
+  unbroken: lines[to]!.row - lines[from]!.row === to - from
+});
 
 /**
  * Index in `rows`, which starts at the input row, of the rule that closes its
@@ -171,21 +182,28 @@ const closingRule = (top: PaneLine | undefined, rows: readonly PaneLine[], marke
 };
 
 /**
- * Index of the live input row: the last one that starts with `marker`. An
- * indented marker is wrapped draft text when nothing further left separates it
- * from an earlier input row, and status text when only that earlier row has a
- * box. Antigravity's marker is always in the first column.
+ * Index of the live input row: the last one that starts with `marker`, unless
+ * an earlier input row owns it as draft or status text. Antigravity's marker is
+ * always in the first column.
  */
 const inputRow = (lines: readonly PaneLine[], marker: string): number => {
-  const columns = lines.map((line) => line.plain.startsWith(marker) ? stripAnsi(line.raw).indexOf(marker) : -1);
-  if (marker === ">") return columns.lastIndexOf(0);
-  const boxed = (row: number): boolean => closingRule(lines[row - 1], lines.slice(row), marker) > 0;
+  const columns = lines.map((line) => line.plain.startsWith(marker) && (marker !== ">" || startColumn(line) === 0) ? startColumn(line) : -1);
+  const owns = (row: number, at: number): boolean => {
+    const closed = row + closingRule(lines[row - 1], lines.slice(row), marker);
+    const belowBox = closed > row && closed < at;
+    const { indented, unbroken } = span(lines, belowBox ? closed : row, at, columns[row]!);
+    if (closed > at) return indented || unbroken;
+    // An edge above it, or in Codex any text, shows that the later row can be an
+    // input of its own. Then a blank row between them means the earlier one is history.
+    const separate = isEdge(lines[at - 1]) || (marker === "›" && lines[at]!.plain !== marker);
+    if (belowBox) return indented && !isEdge(lines[at - 1]) && (unbroken || !separate);
+    // Only Codex has an input without an edge above it.
+    if (marker !== "›" && !isEdge(lines[row - 1])) return false;
+    return separate ? indented && unbroken : indented || unbroken;
+  };
   let at = columns.map((column) => column >= 0).lastIndexOf(true);
   for (let row = at - 1; row >= 0; row -= 1) {
-    const column = columns[row]!;
-    if (column < 0 || column >= columns[at]!) continue;
-    const wrapped = lines.slice(row + 1, at).every((line) => stripAnsi(line.raw).search(/\S/) > column);
-    if (wrapped || (boxed(row) && !boxed(at))) at = row;
+    if (columns[row]! >= 0 && columns[row]! <= columns[at]! && owns(row, at)) at = row;
   }
   return at;
 };
@@ -344,24 +362,30 @@ const wholePromptPending = (rows: PaneLine[] | undefined, actionPath: string, ac
 };
 
 /**
- * Antigravity's or Claude's input box: the live input row directly between two
- * matching rules, with wrapped rows indented. It stays painted during a turn, so
- * it is not evidence of idleness. Status and task rows can follow it.
+ * Antigravity's or Claude's input box: the live input row and the rest of its
+ * text between two matching rules. Unindented rows with a blank row among them
+ * are a transcript between dividers instead. The box stays painted during a turn,
+ * so it is not evidence of idleness. Status and task rows can follow it.
  */
 const ruledComposer = (paneText: string, marker: ">" | "❯"): { above: PaneLine[]; rows: PaneLine[]; below: PaneLine[] } | null => {
   const lines = paneLines(paneText);
   const at = inputRow(lines, marker);
   if (at < 1) return null;
   const end = closingRule(lines[at - 1], lines.slice(at), marker);
-  const rows = lines.slice(at, at + end);
-  const indent = " ".repeat(stripAnsi(lines[at]!.raw).indexOf(marker) + 2);
-  return end < 0 || rows.slice(1).some((line) => !stripAnsi(line.raw).startsWith(indent))
-    ? null : { above: lines.slice(0, at - 1), rows, below: lines.slice(at + end + 1) };
+  if (end < 0) return null;
+  const { indented, unbroken } = span(lines, at, at + end - 1, startColumn(lines[at]!));
+  return indented || unbroken ? { above: lines.slice(0, at - 1), rows: lines.slice(at, at + end), below: lines.slice(at + end + 1) } : null;
 };
 
-/** Nothing typed on this input row or wrapped under it, and no menu open below. */
-const emptyInputAt = (lines: readonly PaneLine[], at: number, vendor: "antigravity" | "claude"): boolean =>
-  composerLineEmpty(lines[at]!.raw, vendor) && !/^\s/.test(stripAnsi(lines[at + 1]?.raw ?? "")) && !menuBelow(lines.slice(at + 1));
+/**
+ * Nothing typed on this input row or under it, and no menu open below. Under a
+ * box edge, only the other edge can follow an empty row; other text is a draft.
+ */
+const emptyInputAt = (lines: readonly PaneLine[], at: number, vendor: "antigravity" | "claude"): boolean => {
+  const next = lines[at + 1];
+  return composerLineEmpty(lines[at]!.raw, vendor) && !menuBelow(lines.slice(at + 1)) && (next === undefined ||
+    (startColumn(next) <= startColumn(lines[at]!) && (!isEdge(lines[at - 1]) || isEdge(next))));
+};
 
 /**
  * A running Antigravity turn paints a braille spinner row above the box, with
@@ -457,7 +481,8 @@ const COMPOSER_LINE = /^(?:[❯›>]|│ ❯)/;
 const bareInputMarker = (paneText: string, vendor: "antigravity" | "claude"): boolean => {
   const lines = paneLines(paneText);
   const at = lines.map((line) => COMPOSER_LINE.test(line.plain)).lastIndexOf(true);
-  return at >= 0 && (vendor === "claude" ? /^[>›]/ : /^>/).test(stripAnsi(lines[at]!.raw)) && emptyInputAt(lines, at, vendor) &&
+  return at >= 0 && (vendor === "claude" ? /^[>›]/ : /^>/).test(stripAnsi(lines[at]!.raw)) &&
+    inputRow(lines, lines[at]!.plain.charAt(0)) === at && emptyInputAt(lines, at, vendor) &&
     !turnHintAbove(lines.slice(0, at)) && !dialogBelow(lines.slice(at + 1));
 };
 

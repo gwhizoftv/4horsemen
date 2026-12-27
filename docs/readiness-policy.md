@@ -101,10 +101,18 @@ such dialog below.
 The vendor's own hint in the box counts as empty: Claude's dim suggestion and
 Antigravity's startup hint in palette color 103. Any other text is a draft. The
 box ends only at a rule with the same column and width as the one above it, so an
-indented divider or marker belongs to the draft. If no matching rule closes
-Claude's box, only an empty first row passes. A Claude screen with no plain rule
+indented divider or marker belongs to the draft, and so does any other row in the
+box, indented or not. If no matching rule closes Claude's box, only an empty first
+row with nothing but a rule under it passes. A Claude screen with no plain rule
 directly above its prompt, such as one with a label in it, is not checked for a
 draft.
+
+The live input is the last prompt marker on the screen. An earlier marker is used
+instead only when the last one is part of its draft, or is in an indented status
+row under its box. A blank row or unindented prose between them makes the earlier
+one history. The exception is a lone `›` after a blank row under Codex's unboxed
+prompt: Codex paints its placeholder in an empty prompt, so that is read as a draft
+and refused.
 
 If the prompt holds only this action's message, coord presses Enter instead of
 typing it again. Antigravity and Muse must hold the complete current message;
