@@ -93,23 +93,25 @@ Antigravity draws `>` between two rules. That box stays on screen during a turn,
 so it shows where to type, not that the agent is idle. A row above it that starts
 with a braille spinner means a turn is running, whatever text follows, and so
 does a `Thinking…` row above or below it. A menu, choice or question below the box
-blocks, because Enter would answer it. Status and background-task rows there are
-ignored. The older layout without rules needs an empty `>` row and a visible
-vendor name.
+blocks, because Enter would answer it. Ordinary status rows there are ignored, and
+so are background-task and subagent rows, whatever command text they quote. The
+older layout without rules needs an empty `>` row, a visible vendor name and no
+such dialog below.
 
 The vendor's own hint in the box counts as empty: Claude's dim suggestion and
 Antigravity's startup hint in palette color 103. Any other text is a draft. The
 box ends only at a rule with the same column and width as the one above it, so an
 indented divider or marker belongs to the draft. If no matching rule closes
-Claude's box, only an empty first row passes. A Claude screen with no rule above
-its prompt is not checked for a draft.
+Claude's box, only an empty first row passes. A Claude screen with no plain rule
+directly above its prompt, such as one with a label in it, is not checked for a
+draft.
 
 If the prompt holds only this action's message, coord presses Enter instead of
 typing it again. Antigravity and Muse must hold the complete current message;
 Claude and Codex match the action ID in their input rows. An ID shown below the
 input, in a status line or footer, does not count, except on a Claude screen with
-no rule above its prompt. In Codex, nothing under its dim placeholder counts as
-typed, and a dialog below the input blocks Enter.
+no plain rule above its prompt. In Codex, nothing under its dim placeholder counts
+as typed, and a dialog below the input blocks Enter.
 
 Muse, Claude and Codex are read once more just before the first key. If the
 message has appeared or gone since, or Codex has entered or left Vim Normal mode,

@@ -1645,6 +1645,8 @@ describe("tmux boundary", () => {
     const hint = "Accept-edits mode: file edits auto-approved (shift+tab to cycle)";
     const startupHint = `${esc}[38;5;111m>${esc}[39m ${esc}[38;5;103m${hint}${esc}[39m`;
     const drifted = "done\n========\n>\n========\nnew footer";
+    const tasks = "● [10:01:02] grep -rn enter src ... running\n● Agent(research: Auditor)  Does Enter submit twice? · 4m2s";
+    const choices = "│ Allow this command? │\n│ 1. Yes │\n│ 2. No │";
     const readyReason = (pane: string) => harnessPromptReadiness(pane, "antigravity").reason;
 
     const FULL = { reason: "sent", keys: ["text", "Enter"], charges: 1 };
@@ -1679,6 +1681,7 @@ describe("tmux boundary", () => {
       ["no footer", agyPane(">", "")],
       ["heavier rules", agyPane().replaceAll("─", "━")],
       ["background-task rows", agyPane(">", `● [10:01:02] pnpm test ... running\n${rule}\ncoord lifecycle`)],
+      ["task rows that quote dialog words", agyPane(">", `${tasks}\n${rule}\ncoord lifecycle`)],
       ["quoted chrome", agyPane(">", "coord lifecycle", "```\n⣷ Reading file...\nThinking…\n```\n- ⣷ Reading file...")]
     ])("reads an idle Antigravity box with %s as ready", (_name, pane) => {
       expect(harnessPromptReadiness(pane, "antigravity")).toEqual({ ready: true, reason: "vendor-prompt" });
@@ -1690,7 +1693,7 @@ describe("tmux boundary", () => {
       ["a thought summary", "/x/antigravity/ready\n⡿ Protocol demands re-evaluating state"],
       ["a spinner above its steps", `/x/antigravity/ready\n⣻ 5/7 steps · Editing\n${"  ✓ step\n".repeat(7)}`],
       ["Thinking…", "Thinking…"],
-      ["Thinking… below the box", "done", "1 task running\nThinking…\ncoord lifecycle"],
+      ["Thinking… below the box", "done", `${tasks}\nThinking…\ncoord lifecycle`],
       ["Working…", "Working…"]
     ])("blocks a running Antigravity turn whose box is still painted: %s", async (_name, above, below = "coord lifecycle") => {
       const running = agyPane(">", below, above);
@@ -1713,8 +1716,12 @@ describe("tmux boundary", () => {
       ["a ▶ menu", agyPane(">", "Allow this command?\n▶ 1. Yes\n  2. No", "/x/antigravity")],
       ["a ❯ menu", agyPane(">", "Allow this command?\n❯ 1. Yes\n  2. No", "/x/antigravity")],
       ["a framed menu", agyPane(">", "│ Allow this command? │\n│ ▶ 1. Yes │\n│   2. No │", "/x/antigravity")],
-      ["framed choices without a cursor", agyPane(">", "│ Allow this command? │\n│ 1. Yes │\n│ 2. No │")],
-      ["a plain question", agyPane(">", "Continue? (y/n)")]
+      ["framed choices without a cursor", agyPane(">", choices)],
+      ["a plain question", agyPane(">", "Continue? (y/n)")],
+      ["choices under task rows", agyPane(">", `${tasks}\n${choices}`)],
+      // A visible vendor name selects the older layout, which has no box to end the input.
+      ["a question under a changed box", drifted.replace("done", "Gemini").replace("new footer", "Continue? (y/n)")],
+      ["choices under a changed box", drifted.replace("done", "/x/antigravity/ready").replace("new footer", choices)]
     ])("never types into %s, with or without hook evidence", async (_name, pane) => {
       for (const panes of [pane, [agyPane(), pane]]) {
         expect(await nudge("antigravity", panes)).toEqual(refused("antigravity-no-prompt"));
@@ -1792,6 +1799,7 @@ describe("tmux boundary", () => {
     it.each([
       ["antigravity", drifted],
       ["antigravity", drifted.replace("new footer", "plan mode on (shift+tab to cycle)")],
+      ["antigravity", drifted.replace("new footer", tasks)],
       ["claude", "done\n>\nfooter"],
       ["claude", `done\n> ${suggestion}\nfooter`],
       ["claude", `done\n>\n${action}`]

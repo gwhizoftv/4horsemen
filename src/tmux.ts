@@ -224,8 +224,10 @@ const codexTail = (paneText: string): CodexTail | null => {
 const unframed = (line: PaneLine): string => line.plain.replace(/^[│┃]\s*|\s*[│┃]$/g, "");
 /** A selected menu entry. Below an input row it means Enter would answer a menu. */
 const menuBelow = (rows: readonly PaneLine[]): boolean => rows.some((line) => /^[❯›▶➤→>]\s*\S/.test(unframed(line)));
+/** Antigravity's background-task and subagent rows, `● [10:01:02] <command>` and `● Agent(…)`, quote free text. */
+const TASK_ROW = /^● (?:\[\d|\w+\()/;
 /** A row that asks something, offers choices or says what to press belongs to a dialog, not a status line. */
-const dialogBelow = (rows: readonly PaneLine[]): boolean => menuBelow(rows) || rows.some((line) =>
+const dialogBelow = (rows: readonly PaneLine[]): boolean => menuBelow(rows) || rows.some((line) => !TASK_ROW.test(line.plain) &&
   /\?$|\by(?:es)?\s*\/\s*no?\b|^\[?\d+[.)\]]\s|^(?:allow|approve|confirm|deny|reject)\b|\b(?:enter|esc(?:ape)?|press)\b|[↑↓]/i.test(unframed(line)));
 
 /** A live status row just above the input row, whatever text it starts with. */
@@ -382,7 +384,8 @@ const antigravityPrompt = (paneText: string): boolean => {
   if (box !== null) return !dialogBelow(box.below);
   const lines = paneLines(paneText);
   const at = inputRow(lines, ">");
-  return at >= 0 && /Antigravity|Gemini|accept-edits/i.test(stripAnsi(paneText)) && emptyInputAt(lines, at, "antigravity");
+  return at >= 0 && /Antigravity|Gemini|accept-edits/i.test(stripAnsi(paneText)) && emptyInputAt(lines, at, "antigravity") &&
+    !dialogBelow(lines.slice(at + 1));
 };
 
 const GROK_FOOTER = /\[unified\]$|\bCtrl\+x:shortcuts\b/;
