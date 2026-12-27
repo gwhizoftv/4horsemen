@@ -1,8 +1,9 @@
 # Plan Review for Issue #329
 
-Peer plans reviewed:
+Bound plans reviewed:
 - codex: `8d71804c5360df9b41d3f58af96831fbe5abba43` at `.plans/issue-329/plan.md`
 - claude: `7e4e795bb823e099a3fa1db90f9883c742903b90` at `.plans/issue-329/plan.md`
+- antigravity: `fe2682d4fd0061af19222535483d5392ba66e996` at `.plans/issue-329/plan.md`
 
 ## Findings
 
@@ -49,9 +50,31 @@ Peer plans reviewed:
 
 *Scope, reuse, new files, and tests (Claude):* Preserves all existing mechanisms (wording-only, no hook/config/check changes), creates zero new files, and reuses existing functions (`verificationSection`, `coordinatorVerificationNote`, `comparisonRubric`, `BUILD_DISCIPLINE_NOTE`) and the three existing unit test files with zero Git fixtures and focused assertions. Expanding the file list to `docs/repo-map.md`, `docs/setup-workspace.md`, and `docs/coord-driver.md` is well-motivated for `docs/repo-map.md` (an agent-loaded `contextPaths` file), though `docs/setup-workspace.md` and `docs/coord-driver.md` go slightly beyond the files named in issue #329.
 
+---
+
+### Antigravity plan (`fe2682d4fd0061af19222535483d5392ba66e996`)
+
+1. **Plan claim / section:** `Exact File List to be changed or deleted` (`src/action.ts`, `src/steps.ts`, `templates/product/AGENTS.protocol.md`, `AGENTS.md`) — allows `"plus any wider run named in the approved plan"` without restricting that exception to issues about the tests themselves.
+   **Rule that must hold:** Issue #329's Limits state: `"When an issue is about the tests themselves, as #312 was, its approved plan can ask for wider runs."` Ordinary plans that happen to list repository check commands must not silently authorize full-suite runs.
+   **Concrete failure if followed as written:** An agent implementing a non-test issue whose approved plan mentions a broader suite command can read `"plus any wider run named in the approved plan"` as permission to run the full suite during implementation, reintroducing the wasted runs issue #329 removes.
+   **Smallest correction:** Restrict the exception to issues about the tests themselves (e.g., `"Only when an issue is about the tests themselves may its approved plan ask for a wider run"`).
+
+2. **Plan claim / section:** `Exact File List to be changed or deleted` (`src/steps.ts` line 60 and `src/action.ts` line 179) — puts the whole-file test-run instruction in `BUILD_DISCIPLINE_NOTE` and keeps the reviewer rule in the shared second paragraph rendered on all 14 actions.
+   **Rule that must hold:** Planning and other evidence-only actions should not receive irrelevant test-execution instructions (`R2.plan`/`R3.plan-revise` do not run tests, and non-review actions do not compare implementations).
+   **Concrete failure if followed as written:** `R2.plan` and `R3.plan-revise` carry `BUILD_DISCIPLINE_NOTE` and are told to run added/changed test files before any code exists, and all non-comparison actions (`R1.join`, `R2.plan`, `R3.review`, `R4.implement`, `R6.revise`, `R7.finalize`, plan/amendment ballots) receive the comparison/ballot reviewer rule, diverging from `"Other evidence-only actions keep their current instructions"`.
+   **Smallest correction:** Drop `"and still run every required check"` from `BUILD_DISCIPLINE_NOTE` (and its protocol mirror) rather than adding a run command there, and render the reviewer test-run rule only on `R5.compare`, `R5.compare-ballot`, and `R6.ballot` while omitting the repealed reviewer sentence on all other actions.
+
+3. **Plan claim / section:** `Exact File List to be changed or deleted` and `Reuse and Scope` — omits `docs/repo-map.md`.
+   **Rule that must hold:** Agent-loaded context files configured via `contextPaths` in `config.example.json` should not contradict the updated `AGENTS.md` hook rule.
+   **Concrete failure if followed as written:** `docs/repo-map.md:67-68`—injected into automated actions in this repository via `## Repo context`—continues telling agents that `pnpm check:fast` is `"Required before every commit that touches product code. This is the declared verify.precommit"`, contradicting `AGENTS.md`'s statement that `verify.precommit` is workspace-configured and may be empty.
+   **Smallest correction:** Add `docs/repo-map.md` to the file list to describe `pnpm check:fast` and `pnpm test:e2e` as repository scripts that hooks run only when configured by the workspace.
+
+*Scope, reuse, new files, and tests (Antigravity):* Preserves all existing mechanisms, creates zero new files, handles `R7.finalize`, `"any configured final checks"`, and `AGENTS.md`'s `"Neither suite"` cleanly, and reuses the three existing unit test files without Git fixtures.
+
 ## Conclusion
 
-Both peer plans correctly identify the core wording surfaces and the unlisted `test/verify-config.test.ts` dependency, create no new files, avoid expensive Git fixtures, and preserve existing working mechanisms. However, neither plan should be implemented unmodified:
+All three bound plans (`8d71804c5360df9b41d3f58af96831fbe5abba43`, `7e4e795bb823e099a3fa1db90f9883c742903b90`, and `fe2682d4fd0061af19222535483d5392ba66e996`) identify the core wording files and `test/verify-config.test.ts`, create no new files, avoid expensive Git fixtures, and preserve existing working mechanisms, but each needs targeted fixes before implementation:
 
-- **Codex (`8d71804c5360df9b41d3f58af96831fbe5abba43`)** has the cleaner step-scoping model (removing the repealed reviewer sentence from non-review actions rather than keeping it), but needs to explicitly specify `R7.finalize`'s replacement text instead of claiming to leave an existing cleanup-only branch intact, resolve the `docs/setup-workspace.md` vs agent-loaded `docs/repo-map.md` scope mismatch, and clarify how `AGENTS.md` preserves both suite referents before `"Neither suite"`.
+- **Codex (`8d71804c5360df9b41d3f58af96831fbe5abba43`)** has the cleanest step-scoping model (removing the repealed reviewer sentence from non-review actions rather than keeping it), but needs to explicitly specify `R7.finalize`'s replacement text instead of claiming to leave an existing cleanup-only branch intact, resolve the `docs/setup-workspace.md` vs agent-loaded `docs/repo-map.md` scope mismatch, and clarify how `AGENTS.md` preserves both suite referents before `"Neither suite"`.
 - **Claude (`7e4e795bb823e099a3fa1db90f9883c742903b90`)** provides concrete draft copy and catches `docs/repo-map.md`, but must stop retaining the repealed reviewer sentence on nine non-review actions, must update `R7.finalize`'s obsolete `"Run focused tests while developing. The hooks own mandatory commit/push checks"` line, and should qualify `"owns final checks"` as `"owns any configured final checks"` and fix the dangling `"Neither suite"` and missing test-runner mention in `AGENTS.md`.
+- **Antigravity (`fe2682d4fd0061af19222535483d5392ba66e996`)** handles `R7.finalize`, conditional final checks, and `AGENTS.md` coherence cleanly, but should narrow the wider-run plan exception strictly to test-focused issues, scope the reviewer rule to `R5.compare`/`R5.compare-ballot`/`R6.ballot` while dropping `"and still run every required check"` from `BUILD_DISCIPLINE_NOTE`, and update agent-loaded `docs/repo-map.md`.
