@@ -1,0 +1,15 @@
+{
+  "actionId": "f22ae897-12b5-44d0-9814-505cc0bffdb7",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "c5b0c88559f5403cdf999ec9640fd3916f1c1786ba741e283e65af4601dbc3e5",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "Revision 5156457524b9825fdc0d2abdec72f089a1fd6891 addresses every R5 required change—tracking non-gate refusal duration separately from pane-gate waits with sanitized version fallbacks, restricting bareInputMarker by vendor and column with direct resend guarding, handling unboxed Codex separators/braille gaps/mixed-footer pending recovery, guarding final-capture submitOnly and Codex Vim flips across Claude/Codex/Muse, scoping Antigravity menu scans below the bottom rule, and adding focused tests—and passed all 21 focused repro probes within the 9 approved files.",
+  "requiredChanges": [],
+  "responseSha256": "3e3e8562183163254793a7f4c20bfaa4297bd4250641ea61095c7426a4cf93cf",
+  "revisionCommitSha": "5156457524b9825fdc0d2abdec72f089a1fd6891",
+  "round": 1
+}

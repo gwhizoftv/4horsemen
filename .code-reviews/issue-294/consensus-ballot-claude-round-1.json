@@ -1,0 +1,18 @@
+{
+  "actionId": "87368618-31dd-4774-a98a-c81e5644b3b1",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "c5b0c88559f5403cdf999ec9640fd3916f1c1786ba741e283e65af4601dbc3e5",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "The revision covers the earlier required changes, but its stricter closing rule reopens a hole in Claude's draft check: a draft in a box whose rules differ in width is submitted with the prompt, which 39cc0716 refused; half-drawn bottom rules do occur in captured Antigravity frames, though none of the 1,904 captured Claude frames shows one. A scratch repair refused every such draft in 18,240 generated screens and left the captured Claude results unchanged. Not required: an unboxed Codex draft with a lone › on a wrapped line is still typed into, as it was before this issue.",
+  "requiredChanges": [
+    "src/tmux.ts:326 (ruledComposer), 2121 (strictRefusal) and 447 (pendingPromptInComposer) — When Claude's first-column ❯ row sits directly under a rule but no matching rule closes the box, refuse with claude-composer-not-ready unless the input row is empty, and do not count an action ID from the rows below it as pending. ruledComposer now returns null for such a box, which skips Claude's draft check: 'my unsent draft' above a bottom rule 79 columns wide under an 80-column top rule gets the message and Enter, and with the action ID in the status line gets a bare Enter. 39cc0716 refused both. Reusing emptyInputAt for the row is enough. Keep sending to an empty ❯ row between mismatched rules.",
+    "test/tmux.test.ts and docs/readiness-policy.md — Cover a Claude draft above a shorter, a wider and a missing bottom rule, with and without the action ID in the status line and with and without hook evidence: no keys, no charge. Assert that an empty ❯ row between mismatched rules still sends. State in the policy that a Claude box whose closing rule does not match is still checked for a draft."
+  ],
+  "responseSha256": "a71c1f1b19e6e2b57e674d5e5933202d3c6788c02d57d2e3235ebbb25df1c3b9",
+  "revisionCommitSha": "5156457524b9825fdc0d2abdec72f089a1fd6891",
+  "round": 1
+}

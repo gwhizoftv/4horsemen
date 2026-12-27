@@ -1,0 +1,22 @@
+{
+  "actionId": "c4824a48-fdc1-4ee5-968d-9555023be8e0",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "c5b0c88559f5403cdf999ec9640fd3916f1c1786ba741e283e65af4601dbc3e5",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "The revision restored #290 delivery and fixed the earlier divider, changed-key and warning defects, but focused in-memory probes against 51564575 still sent keys over drafts, into permission prompts and during a visible Thinking turn, so the remaining safety failures require another revision.",
+  "requiredChanges": [
+    "src/tmux.ts:346 — Live Antigravity Thinking… must veto delivery even when its input box is still painted. With 80-glyph rule, >, matching rule, Thinking…, coord lifecycle on successive rows, readiness returned vendor-prompt, the watchdog reported idle and nudge sent text and Enter for one charge without hooks. Check for a live Thinking row below the box as well as above, preserving quoted examples and ordinary task rows. Assert busy and zero keys or charges both initially and when the row appears on recapture.",
+    "src/tmux.ts:355 — A permission dialog below the scrolled Antigravity box must never receive keys. With the empty #290 box over ‘│ Allow this command? │’, ‘│ 1. Yes │’, ‘│ 2. No │’, menuBelow misses the cursorless choices. Text and Enter went to the runner for one charge, also when the dialog appeared only on recapture. A plain ‘Continue? (y/n)’ did the same. Apply the relevant dialog veto on the strict path too. Assert no keys or charge with and without hooks and preserve the normal status and background-task cases.",
+    "src/tmux.ts:2127 — Pending recovery must not press Enter into a dialog. With the full current Codex message inside matching rules, replacing the two changed status rows with indented framed ‘1. Yes’ and ‘2. No’ at final capture sent Enter and charged once. A static ‘Continue? (y/n)’ did too without hooks. The strict pending shortcut skips dialogBelow. Check for dialogs outside the input before allowing Enter, at both captures. Retain Enter alone for the same message above benign changed footer rows.",
+    "src/tmux.ts:231 — An unboxed dim Codex placeholder proves that a status ID below it was not typed. With ‘› ’ plus dim Ask Codex immediately followed by indented ‘87% window remaining · <current UUID>’ and no blank separator, nudge sent Enter alone for one charge with or without hooks. A private continuation between those rows also received Enter. Limit ID matching at the measured placeholder even without a gap, while retaining the draft guard for ambiguous continuations. Test that neither case triggers Enter-only recovery and a real continuation is refused without charge.",
+    "src/tmux.ts:182 — A wrapped ‘›’ inside an unboxed Codex draft cannot start a new empty composer. With ‘› my private draft’, ‘  ›’, a blank row and ‘  ? for shortcuts’, the last trimmed marker discarded the draft. A paste and Enter spent one charge even on final recapture. Keep indented continuations in the current input in both codexTail and codexInput at line 224. Test zero keys and charges and retain support for a genuinely inset box with matching rules.",
+    "src/tmux.ts:319 — A Claude draft enclosed by matching rules must stay protected when the entire box shifts together. Indenting both 80-column rules and ‘❯ my private draft’ by two spaces hid the box from markerRow. Strict readiness still saw ❯ and sent text, Escape and Enter for one charge, including when the draft appeared at final capture. Recognize an aligned inset box or defer safely. Cover both captures with zero keys and charges while keeping an indented marker inside a draft from starting another box."
+  ],
+  "responseSha256": "8f20aec5764c1a86675db7540af5c8b25d66865219b196d11e79eb43c536d80e",
+  "revisionCommitSha": "5156457524b9825fdc0d2abdec72f089a1fd6891",
+  "round": 1
+}
