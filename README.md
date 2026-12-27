@@ -188,6 +188,8 @@ macOS defaults to Terminal.app. Other hosts default to printed tmux commands.
 Select `--owner-ui none` for those commands on either platform. Native Windows
 is unsupported. See [browser setup](docs/setup-workspace.md#browser-terminals)
 and [recovery](docs/coord-driver.md#browser-views-and-attention).
+If coord runs on a server, you can
+[open the page on your desktop](docs/setup-workspace.md#view-agents-from-another-computer) over SSH.
 
 ## Documentation
 
