@@ -1,0 +1,19 @@
+{
+  "actionId": "2ed1cc99-1c4f-48a6-abbc-82088e86c7d2",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "7a42f3dc5010fd333ed9fc0fcb8a90c0a372c67470e43ba391997ef83628409f",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "The revision confines pending-ID checks to the measured Claude and Codex input rows, covers footer-only IDs and wrapped input in the delivery tests, and retains the earlier session, prompt and diagnostic safeguards within the nine-file scope.",
+  "requiredChanges": [],
+  "responseSha256": "d14e9f2ba984de88ce392230e7f56bed9b9a042590d0128b3d5f7853ce441917",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "7a5146ee71135e6c60b6211d618e74505e278286",
+    "path": ".plans/issue-294/plan.md"
+  },
+  "round": 3
+}

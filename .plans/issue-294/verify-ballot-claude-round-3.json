@@ -1,0 +1,19 @@
+{
+  "actionId": "a75654c5-5cd3-480c-9030-55bdeef53fc2",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "7a42f3dc5010fd333ed9fc0fcb8a90c0a372c67470e43ba391997ef83628409f",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "All 34 required changes and the review findings are incorporated or convincingly justified in the design, the nine-file map and the tests; one disclosed limit remains, that a Claude prompt with a changed marker and the action ID in the status line can get Enter alone while empty, which spends a send but cannot submit a draft.",
+  "requiredChanges": [],
+  "responseSha256": "376e1424b977d02f99a1fa47b5584b12b7be7cf08d7211395a7dac7cf31b2f9e",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "7a5146ee71135e6c60b6211d618e74505e278286",
+    "path": ".plans/issue-294/plan.md"
+  },
+  "round": 3
+}
