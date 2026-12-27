@@ -36,7 +36,9 @@ Findings that shape the design:
    Antigravity's status line then overwrites `lastEvent`, so the `Stop` is lost.
 6. **Codex had no box in these logs.** Every prompt captured was unboxed, so a
    rule that needs a closed box would not have helped there. Its dim placeholder
-   appeared in 549 of the 550 frames where nothing was typed.
+   appeared in 549 of the 550 frames where nothing was typed. In all 541 frames that
+   show both, a blank row separates the prompt from the footer; in two of them Codex's
+   startup animation had scattered braille dots over that row.
 7. **Codex's live row also holds any text**, such as
    `• Reviewing parser consistency (2m 39s • esc to interrupt)`.
 8. **Antigravity starts with a hint inside its box:** `> ` followed by `Accept-edits mode:
@@ -93,11 +95,18 @@ The `coord lifecycle` footer is coord's own optional text and is not evidence.
   inspect the terminal and clear that text. It does not suggest `n`, because an owner
   reminder would be typed after it.
 - Claude and Codex keep matching by action ID, but `pendingPromptInComposer` now looks
-  only at Codex's real input rows. A changed footer is parsed as input today, so an ID
-  shown there would wrongly send Enter. `codexInput` finds the end of the input first: a
-  rule matching the top one in width and column, or the dim placeholder. Without either,
-  matching is as today. With or without hook evidence, that decision comes before the
-  Enter-only choice.
+  only at their input rows. An ID shown below the input, in a status line or a reworded
+  footer, was not typed. Today it sends Enter alone, which submits an owner's draft or
+  spends a send on an empty prompt.
+  - **Claude:** the rows of its recognized box. Without that box, matching is as today.
+  - **Codex:** `codexInput` finds the end of the input: a rule matching the top one in
+    width and column, or the dim placeholder. Otherwise the input ends at the first blank
+    row after the marker, where a row holding only braille dots counts as blank. This
+    limits only the ID match. The empty check still uses every row, so a draft with a
+    blank line in it is still refused.
+  - This decision comes before the Enter-only choice, with or without hook evidence.
+  - A draft that quotes the current ID inside the input still gets Enter for these two
+    vendors, as today. The ballots asked to keep that matching.
 
 ### 3. Record evidence that a session is idle (`src/agentLifecycle.ts`)
 
@@ -162,7 +171,7 @@ The `coord lifecycle` footer is coord's own optional text and is not evidence.
 No files are deleted.
 
 - `src/tmux.ts`: the box parser, Antigravity turn chrome and prompt checks, both draft
-  checks, Codex's input boundary, the relaxed checks and the evidence recheck in `nudge`.
+  checks, the input rows used for pending text, the relaxed checks and the evidence recheck in `nudge`.
 - `src/terminal.ts`: the two new refusal codes and the `hookIdle` option.
 - `src/agentLifecycle.ts`: `idleEvidence` and `hookIdleSince`.
 - `src/runLoop.ts`: pass the evidence function; add the rationales, version and warning.
@@ -183,8 +192,8 @@ None. Every change fits an existing module and an existing test file.
 
 Reused code: `paneLines`, `stripAnsi`, `inFlightStatusLine`, `CODEX_RULE`,
 `COMPOSER_LINE`, `composerLineEmpty` (extended to both measured hints), `codexTail`,
-`codexComposerEmpty`, `pendingPromptInComposer`, `freshSession`, `musePromptPending` (generalized), `renderNudgeText`,
-`injectionGate`, `harnessLooksReady`, `agentHarnessProcess`, `journalDeferral`,
+`codexComposerEmpty`, `pendingPromptInComposer`, `freshSession`, `musePromptPending`
+(generalized), `renderNudgeText`, `injectionGate`, `harnessLooksReady`, `agentHarnessProcess`, `journalDeferral`,
 `appendJournal`, `OBSERVATION_INTERVAL_MS`, `SCROLLBACK_REMINDER_MS`,
 `start.agentVersions` and the stored containment probe.
 
@@ -206,8 +215,9 @@ Focused command while developing:
 The commit hook runs `pnpm check:fast`. The coordinator owns `pnpm check`.
 
 In the scratch copy, the 485 existing tests in ten related files pass with this design.
-I also ran 79 trial cases covering the list below: all pass with it, 46 fail on the
-current source, and 12 fail on the previous version of this plan. **(fails today)** marks groups containing those; the rest are guards.
+I also ran 85 trial cases covering the list below: all pass with it, 50 fail on the
+current source, and 4 fail on the previous version of this plan. **(fails today)** marks
+groups containing cases that fail on the current source; the rest are guards.
 
 In `test/tmux.test.ts`, as compact tables:
 
@@ -237,12 +247,16 @@ In `test/tmux.test.ts`, as compact tables:
 7. **(fails today)** Claude's measured `❯` box: empty or with the dim suggestion is sent; a
    draft, a mix, a wrapped draft and a draft that appears at the final capture are
    `claude-composer-not-ready` with no keys and no charge. Its own prompt gets Enter only.
+   The same holds with the current ID in the status line below the box: an empty or
+   suggestion box gets the full message once with one charge, and a draft is refused.
 8. **(fails today)** Codex with `87% window remaining` and `? for help` is sent with
    evidence, boxed and unboxed, with Vim Normal keys when shown, and Enter only for its
    own prompt. Wrapped drafts, a blank first row with a continuation, dialog and menu
    rows, and a live row with other text are refused. An action ID only in the changed
-   footer never sends Enter: without evidence it is refused, with it the full message is
-   typed. A wrapped pending message still gets Enter without evidence.
+   footer never sends Enter. An empty prompt is refused without evidence and gets the full
+   message with it. A draft is `codex-composer-not-ready` with no keys and no charge either
+   way, boxed or unboxed. A wrapped pending message above that footer still gets Enter
+   only, with and without evidence.
 
 In `test/agentLifecycle.test.ts`:
 
@@ -291,6 +305,8 @@ In `test/runLoop.recovery.test.ts`, "ready-driven delivery and stall watchdog":
 - **A vendor could restyle its hint, or add one in another color.** It would be refused as
   a draft. The `[WAIT]` line names the code at once, and the warning follows when hooks say
   idle. JOIN has no hook evidence, so there only the `[WAIT]` line appears.
+- **A Codex layout without a blank row above its footer** would again count a footer ID as
+  typed when an owner's draft is in an unboxed prompt, as today. No captured frame has it.
 - **The Claude guard is new behavior.** It applies only to the measured box, and refused
   nothing but typed text in 1,904 frames from 11 issues.
 - **A new prompt glyph or an extra Codex footer row still blocks delivery.** That is
@@ -341,7 +357,7 @@ Reviews:
 | [ballot:codex#2] | Incorporated in Design 1, tests 1 and 4. There is no footer row limit for Antigravity. |
 | [ballot:codex#3] | Incorporated in Design 2 for the `❯` box and Design 4 for a changed marker, tests 6, 7 and 10. |
 | [ballot:codex#4] | Incorporated in Design 3, test 9. |
-| [ballot:codex#5] | Incorporated in Design 2 and 4, test 8. |
+| [ballot:codex#5] | Incorporated in Design 2 and 4, test 8, boxed and unboxed. |
 | [ballot:codex#6] | Incorporated in Design 5, test 12. A probe from another session is ignored, and the launch version is labelled. |
 | [ballot:codex#7] | Incorporated in Design 2 and the policy document, test 5. |
 | [verification-1:claude#1] | Incorporated in Design 2, tests 5 and 10. |
@@ -351,17 +367,20 @@ Reviews:
 | [verification-1:codex#1] | Incorporated in Design 3, test 9: both receipt orders and the valid first `Stop` after a send. Ordinary authorization is unchanged. |
 | [verification-1:codex#2] | Incorporated in Design 1 and 4 by dropping borders before the check, test 4. |
 | [verification-1:codex#3] | Incorporated in Design 1, test 6. |
-| [verification-1:codex#4] | Incorporated. Design 4 names the changed markers that reach `claude-no-prompt`; Design 2 adds the guard for the `❯` box at every capture. Tests 6, 7 and 10. |
-| [verification-1:codex#5] | Incorporated in Design 2: `codexInput` sets the boundary before the pending decision and is reused for drift, pending text and Vim mode. Test 8. |
+| [verification-1:codex#4] | Incorporated. Design 4 names the changed markers that reach `claude-no-prompt`; Design 2 adds the guard for the `❯` box at every capture, and an ID in the status line no longer bypasses it. Tests 6, 7 and 10. |
+| [verification-1:codex#5] | Incorporated in Design 2: `codexInput` sets the boundary before the pending decision and is reused for drift, pending text and Vim mode. An unboxed draft is bounded at the blank row. Test 8. |
 | [verification-1:codex#6] | A different outcome, justified in Design 2: an empty box is safe to type into, and refusing would stall every send for an owner whose status line shows the action ID. The same footer never causes Enter alone and never hides a draft. Test 5. |
 | [verification-1:codex#7] | Incorporated in test 12. |
+| [verification-2:claude#1] | Incorporated in Design 2, test 7: Claude's match uses only the rows of its recognized box. |
+| [verification-2:claude#2] | Incorporated in Design 2, Evidence 6 and Risks, test 8. The blank-row rule also accepts the startup animation's dots, which two captured frames need. |
+| [verification-2:claude#3] | Incorporated in tests 7 and 8. The dispositions of [verification-1:codex#4] and [verification-1:codex#5] are updated. |
 
 ### Findings about this plan
 
 | Finding | Disposition |
 | --- | --- |
 | codex 2 | Incorporated: menus and trailing rows in Design 1 and 4, and the ordinary Claude draft check in Design 2, limited to the measured box. Tests 4, 6 and 7. |
-| codex 3 | Incorporated for Antigravity, and for a Codex footer that holds the ID. Claude and Codex otherwise keep their matching, as [ballot:claude#3] and [ballot:antigravity#4] require. |
+| codex 3 | Incorporated for Antigravity. For Claude and Codex, an ID below the input no longer counts. They otherwise keep their matching, as [ballot:claude#3] and [ballot:antigravity#4] require. |
 | codex 4 | Its spinner check is kept, with recapture and watchdog tests. |
 | codex 5, 6, 7 | Incorporated in Design 3 and 4. |
 | codex 8 | Incorporated in Design 4. |
