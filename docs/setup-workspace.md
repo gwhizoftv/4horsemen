@@ -195,6 +195,32 @@ previous settings and retain saved font overrides. Reinstall existing clones
 to refresh the managed Claude and Codex permission and interrupt hooks.
 On versions without those callbacks, live approval menus can still be detected.
 
+### View agents from another computer
+
+When coord runs on an Ubuntu server, such as an EC2 instance, you can open the
+same browser page on your desktop. Both computers need a coord checkout that
+includes `scripts/remote-view.sh`, and your desktop needs SSH access to the
+server. Install the browser requirements above on the server. It needs no
+desktop or browser, so ignore a doctor warning about a missing `xdg-open`.
+
+Onboard on the server with `--owner-ui none` and start the issue there inside
+tmux, so it keeps running after you disconnect. Then run this on your desktop:
+
+```sh
+~/.local/share/coordination/scripts/remote-view.sh my-server 42 ~/work/my-app
+```
+
+The arguments are the SSH host, the issue number or `manual`, and the
+repository's path on the server. Keep the command running while you use the
+page. After a network drop it reconnects and the page recovers. Ctrl-C closes
+the tunnel and leaves coord and the agents running. Run it again to reopen the
+page, after closing any copy that is still open.
+
+The page can type into your agents' terminals. The script connects the two
+computers only through SSH and listens only on `127.0.0.1`. Do not open the
+port in a firewall or security group, and do not run it on a shared desktop
+account.
+
 ## Toolchain versions and upgrades
 
 The project pins pnpm **12.15.0** in `package.json` and Node **26.12.1** in

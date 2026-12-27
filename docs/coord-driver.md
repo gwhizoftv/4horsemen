@@ -488,8 +488,9 @@ the path to an owner-readable HTML file in that directory. The daemon removes
 it on use, cancellation or expiry. Keep these files and browser URLs private.
 The launch URL is single use for 60 seconds. Its
 redirect grants access to one registration, including interactive terminal
-input. Never forward the port or share the page. Permission and interrupt
-callbacks replace the current agent's `owner-observation.json` with session,
+input. Never publish the port or share the page. To open it from another
+computer, use only the [SSH tunnel](setup-workspace.md#view-agents-from-another-computer)
+that `scripts/remote-view.sh` makes. Permission and interrupt callbacks replace the current agent's `owner-observation.json` with session,
 action, turn and receipt identity. They do not record prompts or tool arguments.
 
 Closing the browser detaches its clients. Agents and the daemon survive.
