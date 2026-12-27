@@ -58,9 +58,10 @@ one of these holds:
 - a **hold release**: the action was last sent under an older hold generation.
 
 Whichever of the receipt or the order arrives second triggers the send. A
-successful send clears `ready` and the fresh-session flag, so each send is
-authorized exactly once. No Stop, turn ID, idle epoch, execution state, idle
-sentinel or hook-versus-file timestamp takes part.
+successful send clears `ready`, `idleEvidence`, and the fresh-session flag, so
+each send is authorized exactly once. `Stop` still authorizes no send: no Stop,
+turn ID, idle epoch, execution state, idle sentinel or hook-versus-file
+timestamp triggers delivery.
 
 The reread protocol is compatible with this. If the reread finds a newer action
 B, the agent executes it and writes no ready file, so B is never sent. If B is
@@ -77,11 +78,41 @@ Every automatic send passes these checks, re-read before each key batch:
   and the harness in the foreground;
 - the vendor prompt checks: trust dialogs, Claude usage-limit screens,
   Antigravity's verify overlay, a visible prompt after startup, and live turn
-  chrome where an Escape-bearing submit would cancel the turn;
-- vim/INSERT prelude selection, and for Codex an empty composer (an owner draft
-  would be submitted with the prompt). In a boxed prompt, coord excludes the
-  divider just above the footer when it matches the top divider and both start
-  in the `›` marker's column.
+  chrome where an Escape-bearing submit would cancel the turn. Antigravity
+  recognizes its ruled `>` composer directly between horizontal rules (ignoring
+  its measured color-103 startup hint `Accept-edits mode: ...` and accepting
+  idle status/task rows below while rejecting selection-cursor rows even inside
+  `│`/`┃` borders), and treats any leading non-blank braille spinner row or
+  live `Thinking` line above the box as in-flight turn chrome (`antigravity-turn-chrome`).
+  The legacy unboxed Antigravity layout requires an empty last `>` row with a
+  vendor name visible, no indented continuation row, and no menu cursor below;
+- vim/INSERT prelude selection, and empty-composer draft protection for Codex
+  (dim SGR 2 placeholder), Antigravity's ruled `>` box (color-103 hint), and
+  Claude's measured ruled `❯` box (dim SGR 2 suggestion). In a boxed Codex
+  prompt, coord excludes the divider just above the footer when it matches the
+  top divider and both start in the `›` marker's column. For Antigravity's
+  ruled box, Enter-only submit-only recovery requires the box's own rows to
+  equal the complete current normal or resend message (path, action ID, and
+  digest, ignoring wrap whitespace). If an action is refreshed under the same
+  UUID, its digest changes, so an older unsent prompt is refused as
+  `antigravity-composer-not-ready` without charging a send, instructing the
+  owner to inspect and clear stale input rather than sending `n`. For Claude's
+  measured box and Codex (`codexInput`), pending-ID matching inspects only the
+  real input rows (bounded by matching rules, Codex's dim placeholder, or the
+  first blank/braille separator row) so an action ID printed only in a status
+  line or reworded footer never sends Enter alone or hides a draft;
+- corroborated display-drift relaxation (`hook-idle`): when the current
+  non-fresh, healthy session has both a valid `ready` receipt and a same-session
+  `Stop` (`idleEvidence.readyAt` and `idleEvidence.turnEndedAt`), zero open
+  tool calls, and the expected vendor process in the foreground (falling back
+  to the vendor default from `agentHarnessProcess` when `harnessProcess` is
+  omitted), coord may excuse only `antigravity-no-prompt`, `claude-no-prompt`,
+  or `codex-composer-not-ready` while still checking for an empty marker/bounded
+  input, non-indented continuation, no menus/questions/key prompts below, and
+  no `esc to interrupt` above. `Stop` never authorizes a send on its own;
+  evidence is re-read synchronously after Antigravity's 2.5-second wait and
+  immediately before reservation, and a send that relied on it is journaled
+  with `readiness: "hook-idle"`. Grok and Muse report no `Stop` and never relax.
 
 A refusal before any key costs nothing and is retried on a later poll. A
 transport failure after reservation keeps its durable charge and creates a
@@ -164,6 +195,7 @@ Prompt readiness (`PromptBlockedReason`):
 | --- | --- |
 | `trust-dialog` | the harness is on its trust-this-folder prompt |
 | `claude-no-prompt` | no idle prompt is visible |
+| `claude-composer-not-ready` | the Claude prompt box holds text that is not this action's message |
 | `claude-usage-wait` | Claude is waiting for a usage limit |
 | `grok-turn-chrome` | a turn is in flight |
 | `grok-no-prompt` | Grok's composer is not visible; it may be waiting for sign-in, trust or a permission answer |
@@ -171,6 +203,7 @@ Prompt readiness (`PromptBlockedReason`):
 | `antigravity-turn-chrome` | a turn is in flight |
 | `antigravity-verify-overlay` | the account-verify overlay is up and discards keys |
 | `antigravity-no-prompt` | splash or no prompt yet |
+| `antigravity-composer-not-ready` | the Antigravity prompt box holds text that is not this action's complete current message |
 | `codex-turn-chrome` | Codex's `Working (… esc to interrupt)` status line is up |
 | `codex-composer-not-ready` | draft text or an unrecognized layout prevented coord from confirming an empty Codex prompt |
 | `muse-turn-chrome` | Muse's busy line with its elapsed timer (`(3s · esc to interrupt)`, possibly shortened or clipped) is up; Enter would steer that turn |
@@ -187,10 +220,17 @@ read as chrome.
 Every automatic readiness refusal appends a `nudge-deferred` event carrying
 `layer`, `code`, `human`, `gateWaiting` and the hook health. `gateWaiting` is
 true while the action is out and unanswered; the line reaches normal stdout only
-then, and an unchanged code repeating on later ticks stays verbose. Sends record
-`nudged` with the reason (`initial`, `idle`, `reissue` or `resend`) and, for a
-ready-authorized send, `readyFor`. A late submission hook that resolves
-uncertainty records an automatic `hold-released` event with
+then, and an unchanged code repeating on later ticks stays verbose. When a
+non-gate screen refusal persists for one minute while current-session hooks
+report idle (`ready` receipt and `Stop`, zero open tool calls), coord logs a
+`[WARN]` naming the code and observed vendor version (same-session containment
+probe, then `start.agentVersions` labelled `at issue start`, then `version
+unknown`), repeats every three minutes while it lasts, and journals one
+`nudge-deferred` event per action and code with `hookIdleSince` and
+`vendorVersion`. Sends record `nudged` with the reason (`initial`, `idle`,
+`reissue` or `resend`), `readiness` (`vendor-prompt`, `pending-prompt-submitted`,
+or `hook-idle`), and, for a ready-authorized send, `readyFor`. A late submission
+hook that resolves uncertainty records an automatic `hold-released` event with
 `reason: "prompt-submitted"`.
 
 ## Issue 177 incident evidence (issue 195)

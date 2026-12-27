@@ -1847,6 +1847,277 @@ describe("tmux boundary", () => {
     expect(calls.map((call) => call.args[0])).toEqual(["display-message", "capture-pane"]);
   });
 
+  describe("Antigravity, Claude and Codex readiness, drafts and hook-idle drift (issue 294)", () => {
+    const rule80 = "─".repeat(80);
+    const agyBox = (input = "", above = "", footer = "coord lifecycle", rule = rule80): string =>
+      `${above}${above === "" || above.endsWith("\n") ? "" : "\n"}${rule}\n>${input === "" ? "" : ` ${input}`}\n${rule}${footer === "" ? "" : `\n${footer}`}\n`;
+    const issue290Pane = agyBox(
+      "",
+      "  Checks run: isolated tmux 3.7b probes reproducing each finding and\n  confirming the fixes, plus JSON schema/size validation via node -e.\n\n"
+    );
+    const claudeBox = (input = "", above = "", footer = "  auto mode", rule = rule80): string =>
+      `${above}${above === "" || above.endsWith("\n") ? "" : "\n"}${rule}\n❯${input === "" ? "" : ` ${input}`}\n${rule}${footer === "" ? "" : `\n${footer}`}\n`;
+    const action = "11111111-2222-3333-4444-555555555555";
+    const digest = "a".repeat(64);
+    const prompt = renderNudgeText("/runtime/action.md", action, digest);
+    const resendPrompt = renderNudgeText("/runtime/action.md", action, digest, true);
+    const agyHintText = "Accept-edits mode: file edits auto-approved (shift+tab to cycle)";
+    const agyColor103Hint = `${esc}[38;5;103m${agyHintText}${esc}[39m`;
+    const claudeDimHint = `${esc}[2mTry "how do I log an error?"${esc}[0m`;
+    const runNudge = async (
+      agent: { id: string; harnessProcess?: string; nudgePrelude?: string[]; nudgeSubmit?: string[] },
+      captures: string | readonly string[],
+      options: { foreground?: string; hookIdle?: () => boolean; resend?: boolean; actionId?: string; actionDigest?: string } = {}
+    ) => {
+      const list = Array.isArray(captures) ? [...captures] : [captures];
+      const keys: string[] = [];
+      let reserved = 0;
+      const controller = new TmuxController(async (args) => {
+        if (args[0] === "display-message") return ok(`0\t${options.foreground ?? agent.harnessProcess ?? (agent.id === "antigravity" ? "agy" : agent.id)}\t0\t0`);
+        if (args[0] === "capture-pane") return ok(list.length > 1 ? list.shift()! : list[0]!);
+        if (args.includes("send-keys")) {
+          for (const cmd of commandsIn(args)) if (cmd[0] === "send-keys") keys.push(cmd.at(-1)!);
+        }
+        return ok();
+      }, null, null, null, noopSleep);
+      const outcome = await controller.nudge(
+        1,
+        { root: "/clone", launcher: `start-${agent.id}.sh`, delivery: "both", ...agent },
+        "/runtime/action.md",
+        undefined,
+        options.actionId ?? action,
+        options.actionDigest ?? digest,
+        () => { reserved += 1; },
+        { resend: options.resend, hookIdle: options.hookIdle }
+      );
+      return { outcome, keys, reserved };
+    };
+
+    it("1. accepts the exact issue-290 scrolled agy 1.6.1 pane and idle box variants", () => {
+      const cases = [
+        issue290Pane,
+        agyBox("", "done", "custom status bar"),
+        agyBox("", "done", ""),
+        agyBox("", "done", "coord lifecycle", "━".repeat(60)),
+        agyBox("", "done", "coord lifecycle", "═".repeat(60)),
+        agyBox("", "done", `● Building workspace\n${rule80}\ncoord lifecycle`)
+      ];
+      for (const pane of cases) {
+        expect(harnessPromptReadiness(pane, "antigravity")).toEqual({ ready: true, reason: "vendor-prompt" });
+      }
+    });
+
+    it("2. blocks Antigravity braille spinners above the box on delivery, recapture and watchdog, while ignoring fenced/bulleted prose", async () => {
+      const sevenSteps = Array.from({ length: 7 }, (_, i) => `  ${i + 1}. step ${i + 1}`).join("\n");
+      const pathHeader = "/clones/4horsemen-antigravity/src/tmux.ts";
+      for (const busy of [
+        agyBox("", `${pathHeader}\n⣷ Reading file...`),
+        agyBox("", `${pathHeader}\n⠋ Checking the parser layout`),
+        agyBox("", `${pathHeader}\n⣻ 5/7 steps · Running checks\n${sevenSteps}`)
+      ]) {
+        expect(harnessPromptReadiness(busy, "antigravity")).toEqual({ ready: false, reason: "antigravity-turn-chrome" });
+        expect(paneHasBusyIndicator(busy, "antigravity")).toBe(true);
+      }
+      const recapture = await runNudge({ id: "antigravity", harnessProcess: "agy" }, [issue290Pane, agyBox("", "⣷ Reading file...")]);
+      expect(recapture).toEqual({
+        outcome: { status: "busy", reason: "antigravity-turn-chrome", stage: "antigravity-recapture" },
+        keys: [],
+        reserved: 0
+      });
+      for (const prose of [
+        agyBox("", "```\n⣷ Reading file...\n```\nDone."),
+        agyBox("", "- ⣷ Reading file...\n• ⣾ Managing tasks...")
+      ]) {
+        expect(harnessPromptReadiness(prose, "antigravity")).toEqual({ ready: true, reason: "vendor-prompt" });
+        expect(paneHasBusyIndicator(prose, "antigravity")).toBe(false);
+      }
+    });
+
+    it("3. preserves Thinking, Working, esc to cancel, verify overlay and trust dialog with the box painted", () => {
+      for (const [above, reason] of [
+        ["Thinking…", "antigravity-turn-chrome"],
+        ["Thinking for 12s", "antigravity-turn-chrome"],
+        ["Working…", "antigravity-turn-chrome"],
+        ["esc to cancel", "antigravity-turn-chrome"],
+        ["⚠ Verifying your account...\nPlease try again shortly.", "antigravity-verify-overlay"],
+        ["Do you trust this folder?", "trust-dialog"]
+      ] as const) {
+        expect(harnessPromptReadiness(agyBox("", above), "antigravity")).toEqual({ ready: false, reason });
+      }
+    });
+
+    it("4. refuses launcher chevron output, quota menus and bordered/unbordered permission menus below an empty box", async () => {
+      const blocked = [
+        "Found '/clones/4horsemen-antigravity/.nvmrc' with version <26.12.1>\nLoading…\n",
+        agyBox("", "Quota reached", "> Upgrade to AI Ultra\n  Dismiss"),
+        agyBox("", "Confirm", "▶ 1. Yes\n  2. No"),
+        agyBox("", "Confirm", "❯ 1. Yes\n  2. No"),
+        agyBox("", "Confirm", "│ Allow this command? │\n│ ▶ 1. Yes │\n│   2. No │")
+      ];
+      for (const pane of blocked) {
+        expect(harnessPromptReadiness(pane, "antigravity")).toEqual({ ready: false, reason: "antigravity-no-prompt" });
+        for (const hookIdle of [undefined, () => true]) {
+          expect(await runNudge({ id: "antigravity", harnessProcess: "agy" }, pane, { hookIdle }))
+            .toEqual({ outcome: { status: "busy", reason: "antigravity-no-prompt", stage: "prompt" }, keys: [], reserved: 0 });
+        }
+      }
+      const withTask = agyBox("", "done", `● Background task\n${rule80}\ncoord lifecycle`);
+      expect(await runNudge({ id: "antigravity", harnessProcess: "agy" }, withTask))
+        .toMatchObject({ outcome: { status: "sent" }, reserved: 1 });
+    });
+
+    it("5. protects Antigravity drafts, quoted IDs and stale digests while accepting color-103 startup hint and exact wrapped prompts", async () => {
+      for (const bad of [
+        agyBox("owner draft"),
+        agyBox(`please inspect ${action} later`),
+        agyBox(renderNudgeText("/runtime/action.md", action, "0".repeat(64))),
+        agyBox("owner draft", "", `coord lifecycle · ${action}`),
+        agyBox(agyHintText),
+        agyBox(`${agyColor103Hint} extra`)
+      ]) {
+        expect(await runNudge({ id: "antigravity", harnessProcess: "agy" }, bad))
+          .toEqual({ outcome: { status: "busy", reason: "antigravity-composer-not-ready", stage: "prompt" }, keys: [], reserved: 0 });
+      }
+      for (const wrapped of [
+        prompt.replace(" digest ", "\n  digest "),
+        resendPrompt.replace(" digest ", "\n  digest ")
+      ]) {
+        expect(await runNudge({ id: "antigravity", harnessProcess: "agy" }, agyBox(wrapped)))
+          .toEqual({ outcome: { status: "sent", reason: "sent", stage: "complete", detail: "pending-prompt-submitted" }, keys: ["Enter"], reserved: 1 });
+      }
+      expect(await runNudge({ id: "antigravity", harnessProcess: "agy" }, agyBox("", "", `coord lifecycle · ${action}`)))
+        .toEqual({ outcome: { status: "sent", reason: "sent", stage: "complete" }, keys: [prompt, "Enter"], reserved: 1 });
+      expect(await runNudge({ id: "antigravity", harnessProcess: "agy" }, agyBox(agyColor103Hint)))
+        .toEqual({ outcome: { status: "sent", reason: "sent", stage: "complete" }, keys: [prompt, "Enter"], reserved: 1 });
+    });
+
+    it("6. relaxes Antigravity and Claude display drift only with live hookIdle evidence and verified foreground", async () => {
+      const agyDrift = "+++++++\n>\n+++++++\nnew footer\n";
+      const claudeDrift = `+++++++\n> ${claudeDimHint}\n+++++++\nnew footer\n`;
+      expect(await runNudge({ id: "antigravity", harnessProcess: "agy" }, agyDrift))
+        .toEqual({ outcome: { status: "busy", reason: "antigravity-no-prompt", stage: "prompt" }, keys: [], reserved: 0 });
+      expect(await runNudge({ id: "antigravity", harnessProcess: "agy" }, agyDrift, { hookIdle: () => true }))
+        .toEqual({ outcome: { status: "sent", reason: "sent", stage: "complete", detail: "hook-idle" }, keys: [prompt, "Enter"], reserved: 1 });
+      expect(await runNudge({ id: "claude", harnessProcess: "claude", nudgePrelude: [], nudgeSubmit: ["Enter"] }, claudeDrift))
+        .toEqual({ outcome: { status: "busy", reason: "claude-no-prompt", stage: "prompt" }, keys: [], reserved: 0 });
+      expect(await runNudge({ id: "claude", harnessProcess: "claude", nudgePrelude: [], nudgeSubmit: ["Enter"] }, claudeDrift, { hookIdle: () => true }))
+        .toEqual({ outcome: { status: "sent", reason: "sent", stage: "complete", detail: "hook-idle" }, keys: [prompt, "Escape", "Enter"], reserved: 1 });
+
+      // Indented draft (with and without brand, and at recapture), menus, questions, text, mixed text, no marker, live turn.
+      for (const blocked of [
+        "+++++++\n>\n  indented draft\n+++++++\n",
+        "Gemini\n>\n  indented draft\n",
+        "+++++++\n>\n+++++++\n▶ 1. Yes\n  2. No\n",
+        "+++++++\n>\n+++++++\nAllow this command?\n",
+        "+++++++\n> owner draft\n+++++++\n",
+        `+++++++\n> ${agyColor103Hint} extra\n+++++++\n`,
+        "just plain output without any marker\n",
+        "• Working (12s • esc to interrupt)\n+++++++\n>\n+++++++\n"
+      ]) {
+        expect(await runNudge({ id: "antigravity", harnessProcess: "agy" }, blocked, { hookIdle: () => true }))
+          .toMatchObject({ outcome: { status: "busy", reason: "antigravity-no-prompt" }, keys: [], reserved: 0 });
+      }
+      expect(await runNudge({ id: "antigravity", harnessProcess: "agy" }, [agyDrift, "+++++++\n>\n  indented draft\n+++++++\n"], { hookIdle: () => true }))
+        .toEqual({ outcome: { status: "busy", reason: "antigravity-no-prompt", stage: "antigravity-recapture" }, keys: [], reserved: 0 });
+      expect(await runNudge({ id: "claude", harnessProcess: "claude", nudgePrelude: [], nudgeSubmit: ["Enter"] }, `+++++++\n> ${claudeDimHint} extra\n+++++++\n`, { hookIdle: () => true }))
+        .toEqual({ outcome: { status: "busy", reason: "claude-no-prompt", stage: "prompt" }, keys: [], reserved: 0 });
+      // Shell foreground with no configured harnessProcess must not relax.
+      expect(await runNudge({ id: "antigravity" }, agyDrift, { foreground: "bash", hookIdle: () => true }))
+        .toEqual({ outcome: { status: "busy", reason: "antigravity-no-prompt", stage: "prompt" }, keys: [], reserved: 0 });
+      // Evidence lost after Antigravity's wait, or synchronously right before reservation.
+      let calls = 0;
+      expect(await runNudge({ id: "antigravity", harnessProcess: "agy" }, agyDrift, { hookIdle: () => ++calls <= 1 }))
+        .toEqual({ outcome: { status: "busy", reason: "antigravity-no-prompt", stage: "antigravity-recapture" }, keys: [], reserved: 0 });
+      let preReserveCalls = 0;
+      expect(await runNudge({ id: "antigravity", harnessProcess: "agy" }, agyDrift, { hookIdle: () => ++preReserveCalls <= 2 }))
+        .toEqual({ outcome: { status: "busy", reason: "antigravity-no-prompt", stage: "antigravity-recapture" }, keys: [], reserved: 0 });
+    });
+
+    it("7. protects Claude's measured ❯ box while accepting empty/dim suggestion and bounding pending IDs to box rows", async () => {
+      const claudeAgent = { id: "claude", harnessProcess: "claude", nudgePrelude: [], nudgeSubmit: ["Enter"] };
+      for (const okPane of [
+        claudeBox(""),
+        claudeBox(claudeDimHint),
+        claudeBox("", "", `status · ${action}`),
+        claudeBox(claudeDimHint, "", `status · ${action}`)
+      ]) {
+        expect(await runNudge(claudeAgent, okPane))
+          .toEqual({ outcome: { status: "sent", reason: "sent", stage: "complete" }, keys: [prompt, "Escape", "Enter"], reserved: 1 });
+      }
+      for (const badPane of [
+        claudeBox("owner draft"),
+        claudeBox(`${claudeDimHint} extra`),
+        claudeBox("first line\n  wrapped draft"),
+        claudeBox("owner draft", "", `status · ${action}`)
+      ]) {
+        expect(await runNudge(claudeAgent, badPane))
+          .toEqual({ outcome: { status: "busy", reason: "claude-composer-not-ready", stage: "prompt" }, keys: [], reserved: 0 });
+      }
+      // Draft appearing at the final pre-send capture blocks without keys or charge.
+      expect(await runNudge(claudeAgent, [claudeBox(claudeDimHint), claudeBox("owner draft")]))
+        .toEqual({ outcome: { status: "busy", reason: "claude-composer-not-ready", stage: "prompt" }, keys: [], reserved: 0 });
+      // Own wrapped prompt inside the box gets submit keys only (no literal text).
+      expect(await runNudge(claudeAgent, claudeBox(prompt.replace(" digest ", "\n  digest "))))
+        .toEqual({ outcome: { status: "sent", reason: "sent", stage: "complete", detail: "pending-prompt-submitted" }, keys: ["Escape", "Enter"], reserved: 1 });
+    });
+
+    it("8. handles Codex footer drift boxed and unboxed, protects drafts and dialogs, and bounds footer-only action IDs", async () => {
+      const codexAgent = { id: "codex", harnessProcess: "codex", nudgePrelude: ["i"], nudgeSubmit: ["Enter"] };
+      const dimPlaceholder = `${esc}[2mAsk Codex to do anything${esc}[0m`;
+      const boxedDrift = (input = dimPlaceholder, footer = "  87% window remaining\n  ? for help", above = "• done") =>
+        `${above}\n${rule80}\n› ${input}\n${rule80}\n${footer}\n`;
+      const unboxedDrift = (input = dimPlaceholder, footer = "  87% window remaining\n  ? for help", above = "• done", sep = "") =>
+        `${above}\n› ${input}\n${sep}\n${footer}\n`;
+
+      // Refused without hookIdle, sent with hookIdle (boxed, unboxed, and with braille-dot separator + Vim Normal).
+      for (const pane of [boxedDrift(), unboxedDrift(), unboxedDrift(dimPlaceholder, "  87% window remaining\n  ? for help", "• done", "  ⠀⠁")]) {
+        expect(await runNudge(codexAgent, pane))
+          .toMatchObject({ outcome: { status: "busy", reason: "codex-composer-not-ready" }, keys: [], reserved: 0 });
+        expect(await runNudge(codexAgent, pane, { hookIdle: () => true }))
+          .toEqual({ outcome: { status: "sent", reason: "sent", stage: "complete", detail: "hook-idle" }, keys: [prompt, "Enter"], reserved: 1 });
+      }
+      expect(await runNudge(codexAgent, boxedDrift(dimPlaceholder, "  87% window remaining · Vim: Normal\n  ? for help"), { hookIdle: () => true }))
+        .toEqual({ outcome: { status: "sent", reason: "sent", stage: "complete", detail: "hook-idle" }, keys: ["i", ` ${prompt}`, "Enter"], reserved: 1 });
+
+      // Drafts, blank first row + continuation, dialog/menu rows, and live turn with arbitrary text stay refused even with hookIdle.
+      for (const bad of [
+        boxedDrift("first draft\n  wrapped row"),
+        unboxedDrift("first draft\n  wrapped row"),
+        boxedDrift("\n  private continuation"),
+        "• done\n›\n  private continuation\n\n  87% window remaining\n  ? for help\n",
+        boxedDrift(dimPlaceholder, "  87% window remaining\n  ? for help\nUnexpected dialog"),
+        boxedDrift(dimPlaceholder, "  Allow this command?\n  ▶ 1. Yes"),
+        boxedDrift(dimPlaceholder, "  87% window remaining\n  ? for help", "• Reviewing parser consistency (2m 39s • esc to interrupt)")
+      ]) {
+        expect(await runNudge(codexAgent, bad, { hookIdle: () => true }))
+          .toMatchObject({ outcome: { status: "busy", reason: "codex-composer-not-ready" }, keys: [], reserved: 0 });
+      }
+
+      // Action ID only in changed footer: never sends Enter; empty refuses without evidence & sends full message with it; drafts refuse both ways.
+      const footerWithId = `  87% window remaining · ${action}\n  ? for help`;
+      for (const emptyWithFooterId of [boxedDrift(dimPlaceholder, footerWithId), unboxedDrift(dimPlaceholder, footerWithId)]) {
+        expect(await runNudge(codexAgent, emptyWithFooterId))
+          .toMatchObject({ outcome: { status: "busy", reason: "codex-composer-not-ready" }, keys: [], reserved: 0 });
+        expect(await runNudge(codexAgent, emptyWithFooterId, { hookIdle: () => true }))
+          .toEqual({ outcome: { status: "sent", reason: "sent", stage: "complete", detail: "hook-idle" }, keys: [prompt, "Enter"], reserved: 1 });
+      }
+      for (const draftWithFooterId of [boxedDrift("my private draft", footerWithId), unboxedDrift("my private draft", footerWithId)]) {
+        for (const hookIdle of [undefined, () => true]) {
+          expect(await runNudge(codexAgent, draftWithFooterId, { hookIdle }))
+            .toMatchObject({ outcome: { status: "busy", reason: "codex-composer-not-ready" }, keys: [], reserved: 0 });
+        }
+      }
+      // Wrapped pending message above changed footer still gets Enter only, with and without evidence.
+      const wrappedPrompt = prompt.replace("2222-3333", "2222-\n  3333");
+      for (const pendingPane of [boxedDrift(wrappedPrompt), unboxedDrift(wrappedPrompt)]) {
+        for (const hookIdle of [undefined, () => true]) {
+          expect(await runNudge(codexAgent, pendingPane, { hookIdle }))
+            .toEqual({ outcome: { status: "sent", reason: "sent", stage: "complete", detail: "pending-prompt-submitted" }, keys: ["Enter"], reserved: 1 });
+        }
+      }
+    });
+  });
+
   it("does not insert while the owner is in pane mode or the harness is gone", async () => {
     const busy = new TmuxController(async () => ok("0\tclaude\t1\n"), null, null, null, noopSleep);
     expect(

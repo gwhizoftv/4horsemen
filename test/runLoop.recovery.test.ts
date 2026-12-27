@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { git } from "./support/workspaceFixture.js";
-import { observeAgentLifecycle, readAgentLifecycle, recordDisplayEvent } from "../src/agentLifecycle.js";
+import { observeAgentLifecycle, readAgentLifecycle, recordContainmentEvidence, recordDisplayEvent } from "../src/agentLifecycle.js";
 import { agentRuntimePaths } from "../src/paths.js";
 import { runArgv } from "../src/runLoop.js";
 import {
@@ -624,5 +624,219 @@ describe("ready-driven delivery and stall watchdog", () => {
     expect(readAgentLifecycle(f.paths).agents.codex!.action!.resentAt).not.toBeNull();
     expect(readJournal(f.paths)).toContainEqual(expect.objectContaining({ type: "nudged",
       details: expect.objectContaining({ resend: true, readiness: "pending-prompt-submitted" }) }));
+  });
+
+  it("10. delivers issue-290 scrolled agy 1.6.1 pane after ready, Stop and status-line, and handles startup hints", async () => {
+    const esc = String.fromCharCode(0x1b);
+    const rule = "─".repeat(80);
+    const issue290Pane = [
+      "  Checks run: isolated tmux 3.7b probes reproducing each finding and",
+      "  confirming the fixes, plus JSON schema/size validation via node -e.",
+      "",
+      rule,
+      ">",
+      rule,
+      "coord lifecycle"
+    ].join("\n");
+    const agyStartupPane = `${rule}\n> ${esc}[38;5;103mAccept-edits mode: file edits auto-approved (shift+tab to cycle)${esc}[39m\n${rule}\ncoord lifecycle\n`;
+    const f = safetyFixture("antigravity");
+    f.ui.quiet = true;
+    f.ui.text = agyStartupPane;
+    observeAgentLifecycle(f.paths, "antigravity", { kind: "status", eventName: "status-line", sessionId: "agy-1" }, f.now());
+    const loop = f.makeLoop();
+    await loop.runTick();
+    expect(f.ui.sends).toBe(1);
+
+    // Next action after ready, Stop, and status-line overwriting lastEvent.
+    const { previous, next } = nextAction(f, "antigravity");
+    f.advance(5_000);
+    writeFileSync(agentRuntimePaths(f.paths, "antigravity").ready, `ready ${previous}\n`);
+    f.ui.text = issue290Pane;
+    await loop.runTick(); // consumes ready and delivers via strict box match
+    expect(f.ui.sends).toBe(2);
+    expect(f.ui.sentTexts.at(-1)).toContain(next);
+
+    // Now test with Stop + status-line BEFORE next action is ordered (exact issue-290 timeline).
+    const { previous: r1, next: r2 } = nextAction(f, "antigravity");
+    f.advance(5_000);
+    writeFileSync(agentRuntimePaths(f.paths, "antigravity").ready, `ready ${r1}\n`);
+    observeAgentLifecycle(f.paths, "antigravity", { kind: "stopped", eventName: "Stop", sessionId: "agy-1" }, f.now());
+    f.advance(1_000);
+    observeAgentLifecycle(f.paths, "antigravity", { kind: "status", eventName: "status-line", sessionId: "agy-1" }, f.now());
+    expect(readAgentLifecycle(f.paths).agents.antigravity?.lastEvent).toBe("status-line");
+    await loop.runTick();
+    expect(f.ui.sends).toBe(3);
+    expect(f.ui.sentTexts.at(-1)).toContain(r2);
+    await loop.runTick();
+    expect(f.ui.sends).toBe(3);
+
+    // Claude measured dim suggestion does not block JOIN or the next handoff.
+    const claude = safetyFixture("claude");
+    claude.ui.quiet = true;
+    claude.ui.text = `${rule}\n❯ ${esc}[2mTry "how do I log an error?"${esc}[0m\n${rule}\n  auto mode\n`;
+    const claudeLoop = claude.makeLoop();
+    await claudeLoop.runTick();
+    expect(claude.ui.sends).toBe(1);
+    const { previous: cPrev, next: cNext } = nextAction(claude, "claude");
+    writeFileSync(agentRuntimePaths(claude.paths, "claude").ready, `ready ${cPrev}\n`);
+    await claudeLoop.runTick();
+    expect(claude.ui.sends).toBe(2);
+    expect(claude.ui.sentTexts.at(-1)).toContain(cNext);
+  });
+
+  it("11. delivers a drifted pane via hook-idle and aborts without charge if a tool hook lands during recapture", async () => {
+    const drifted = "+++++++\n>\n+++++++\nnew footer\n";
+    const setupEstablished = () => {
+      const f = safetyFixture("antigravity");
+      f.ui.quiet = true;
+      observeAgentLifecycle(f.paths, "antigravity", { kind: "status", eventName: "status-line", sessionId: "agy-1" }, f.now());
+      return f;
+    };
+
+    const f1 = setupEstablished();
+    const loop1 = f1.makeLoop();
+    await loop1.runTick();
+    expect(f1.ui.sends).toBe(1);
+    const { previous: p1, next: n1 } = nextAction(f1, "antigravity");
+    f1.advance(5_000);
+    writeFileSync(agentRuntimePaths(f1.paths, "antigravity").ready, `ready ${p1}\n`);
+    observeAgentLifecycle(f1.paths, "antigravity", { kind: "stopped", eventName: "Stop", sessionId: "agy-1" }, f1.now());
+    f1.ui.text = drifted;
+    await loop1.runTick();
+    expect(f1.ui.sends).toBe(2);
+    expect(f1.ui.sentTexts.at(-1)).toContain(n1);
+    expect(readJournal(f1.paths)).toContainEqual(expect.objectContaining({
+      type: "nudged", agent: "antigravity", actionId: n1, details: expect.objectContaining({ readiness: "hook-idle" })
+    }));
+
+    // Tool hook arriving during Antigravity's recapture cancels relaxation with zero keys and zero charge.
+    const f2 = setupEstablished();
+    const loop2 = f2.makeLoop();
+    await loop2.runTick();
+    expect(f2.ui.sends).toBe(1);
+    const { previous: p2 } = nextAction(f2, "antigravity");
+    f2.advance(5_000);
+    writeFileSync(agentRuntimePaths(f2.paths, "antigravity").ready, `ready ${p2}\n`);
+    observeAgentLifecycle(f2.paths, "antigravity", { kind: "stopped", eventName: "Stop", sessionId: "agy-1" }, f2.now());
+    f2.ui.text = drifted;
+    const baseCaptures = f2.ui.captures;
+    f2.ui.onCapture = () => {
+      if (f2.ui.captures === baseCaptures + 2) {
+        observeAgentLifecycle(f2.paths, "antigravity", { kind: "tool-activity", eventName: "PreInvocation", sessionId: "agy-1" }, f2.now());
+      }
+    };
+    await loop2.runTick();
+    expect(f2.ui.sends).toBe(1);
+    expect(readCursorsState(f2.paths).actionSafety.antigravity?.sends).toBe(0);
+  });
+
+  it("12. warns after one minute and repeats every three minutes for a hook-idle refusal, resolving probe, launch and unknown versions", async () => {
+    const setupRefused = (options: { probeSession?: string; probeVersion?: string; launchVersion?: string | null; withStop?: boolean } = {}) => {
+      const f = safetyFixture("antigravity");
+      f.ui.quiet = true;
+      if (options.launchVersion !== undefined) {
+        const start = readStartState(f.paths);
+        writeFileSync(f.paths.start, JSON.stringify({ ...start, agentVersions: { antigravity: options.launchVersion } }));
+      }
+      observeAgentLifecycle(f.paths, "antigravity", { kind: "status", eventName: "status-line", sessionId: "agy-1" }, f.now());
+      const loop = f.makeLoop();
+      return { f, loop };
+    };
+
+    const prepareRefused = async (
+      f: ReturnType<typeof safetyFixture>,
+      loop: ReturnType<ReturnType<typeof safetyFixture>["makeLoop"]>,
+      options: { probeSession?: string; probeVersion?: string; withStop?: boolean } = {}
+    ) => {
+      await loop.runTick();
+      expect(f.ui.sends).toBe(1);
+      if (options.probeVersion !== undefined) {
+        recordContainmentEvidence(f.paths, "antigravity", {
+          probe: {
+            sessionId: "agy-1", policyRevision: "rev1", binding: "a".repeat(64), at: f.now(),
+            vendorVersion: options.probeVersion, resolvedGit: "/clone/.coord/bin/git", issueEnv: true, shim: "unverified", toolResult: "hook-denied"
+          }
+        }, f.now());
+        if (options.probeSession && options.probeSession !== "agy-1") {
+          const current = readAgentLifecycle(f.paths);
+          writeFileSync(f.paths.agentLifecycle, JSON.stringify({
+            ...current,
+            agents: {
+              ...current.agents,
+              antigravity: {
+                ...current.agents.antigravity!,
+                containment: {
+                  hookDenial: null,
+                  probe: { ...current.agents.antigravity!.containment!.probe!, sessionId: options.probeSession }
+                }
+              }
+            }
+          }));
+        }
+      }
+      const { previous, next } = nextAction(f, "antigravity");
+      f.advance(5_000);
+      writeFileSync(agentRuntimePaths(f.paths, "antigravity").ready, `ready ${previous}\n`);
+      if (options.withStop !== false) {
+        observeAgentLifecycle(f.paths, "antigravity", { kind: "stopped", eventName: "Stop", sessionId: "agy-1" }, f.now());
+      }
+      f.ui.text = "unrecognized screen with no marker";
+      await loop.runTick();
+      return next;
+    };
+
+    // Main cadence + probe version + recovery when prompt returns.
+    const { f, loop } = setupRefused({ launchVersion: "1.6.1" });
+    const nextId = await prepareRefused(f, loop, { probeVersion: "1.6.4" });
+    const warns = () => f.messages.filter((m) => m.startsWith("[WARN] Issue 1: antigravity reported idle"));
+    expect(warns()).toHaveLength(0);
+    f.advance(59_999);
+    await loop.runTick();
+    expect(warns()).toHaveLength(0);
+    f.advance(1);
+    await loop.runTick();
+    expect(warns()).toHaveLength(1);
+    expect(warns()[0]).toContain("antigravity-no-prompt (antigravity 1.6.4)");
+    expect(warns()[0]).toContain("press n and select antigravity");
+    // No repeat before 3 minutes, then one repeat at 3 minutes, still one hook-idle-refusal journal event.
+    f.advance(179_999);
+    await loop.runTick();
+    expect(warns()).toHaveLength(1);
+    f.advance(1);
+    await loop.runTick();
+    expect(warns()).toHaveLength(2);
+    const conflictEvents = readJournal(f.paths).filter((e) =>
+      e.type === "nudge-deferred" && typeof e.details.eventId === "string" && e.details.eventId.startsWith("hook-idle-refusal:")
+    );
+    expect(conflictEvents).toHaveLength(1);
+    expect(conflictEvents[0]?.details).toMatchObject({ code: "antigravity-no-prompt", vendorVersion: "antigravity 1.6.4" });
+    expect(f.ui.sends).toBe(1);
+    // Delivers once the prompt returns.
+    f.ui.text = IDLE_PANE;
+    await loop.runTick();
+    expect(f.ui.sends).toBe(2);
+    expect(f.ui.sentTexts.at(-1)).toContain(nextId);
+
+    // Version precedence: launch fallback (missing probe, unknown probe, stale probe from another session), then unknown, and no warning without Stop.
+    for (const scenario of [
+      { probeVersion: undefined, launchVersion: "1.6.1", expected: "(antigravity 1.6.1 at issue start)" },
+      { probeVersion: "unknown", launchVersion: "1.6.1", expected: "(antigravity 1.6.1 at issue start)" },
+      { probeSession: "other-session", probeVersion: "9.9.9", launchVersion: "1.6.1", expected: "(antigravity 1.6.1 at issue start)" },
+      { probeVersion: undefined, launchVersion: null, expected: "(antigravity version unknown)" }
+    ]) {
+      const run = setupRefused({ launchVersion: scenario.launchVersion });
+      await prepareRefused(run.f, run.loop, { probeSession: scenario.probeSession, probeVersion: scenario.probeVersion });
+      run.f.advance(60_000);
+      await run.loop.runTick();
+      const warning = run.f.messages.find((m) => m.startsWith("[WARN] Issue 1: antigravity reported idle"));
+      expect(warning).toContain(scenario.expected);
+      expect(warning).not.toContain("9.9.9");
+    }
+
+    const noStop = setupRefused({ launchVersion: "1.6.1" });
+    await prepareRefused(noStop.f, noStop.loop, { probeVersion: "1.6.4", withStop: false });
+    noStop.f.advance(5 * 60_000);
+    await noStop.loop.runTick();
+    expect(noStop.f.messages.some((m) => m.startsWith("[WARN] Issue 1: antigravity reported idle"))).toBe(false);
   });
 });

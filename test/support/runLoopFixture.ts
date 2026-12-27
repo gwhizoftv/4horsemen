@@ -56,7 +56,7 @@ export const fixture = (options: { prPolicy?: "owner-only" | "coord-open-unmerge
 };
 
 /** An idle prompt every vendor check accepts, including an empty Codex composer. */
-export const IDLE_PANE = "❯ Antigravity Gemini >\n› \n? for shortcuts";
+export const IDLE_PANE = "❯ Antigravity Gemini\n> \n› \n? for shortcuts";
 /** Measured Muse Code 1.4.10 idle tail: voice-input rule, empty composer, rule and status footer. */
 const MUSE_IDLE_PANE = "── Voice input (alt(option)+v to start) ────\n❯\n────────────────\n  muse-wonder-1.0 · high · /clone · Launch overrides";
 

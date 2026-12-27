@@ -11,13 +11,15 @@ import { spawn } from "node:child_process";
 import { clearCompletion, clearReady, createActionId, readAction, readCompletion, readReady, writeAction } from "./action.js";
 import {
   containmentCoverage,
+  hookIdleSince,
   markActionInjected,
   markActionWorkflowComplete,
   mutateAgentLifecycle,
   orderAgentAction,
   readAgentLifecycle,
   recordAgentReady,
-  updateActionWatch
+  updateActionWatch,
+  type AgentLifecycleEntry
 } from "./agentLifecycle.js";
 import { locateTranscript, type TranscriptVendor } from "./transcriptRead.js";
 import {
@@ -1055,6 +1057,7 @@ const DEFERRAL_RATIONALE: Readonly<Record<string, string>> = {
   "foreground-mismatch": "the foreground process is not this agent's harness",
   "trust-dialog": "the application is waiting for you to answer its folder-trust prompt; inspect its terminal",
   "claude-no-prompt": "no idle indication is visible in the pane",
+  "claude-composer-not-ready": "the Claude prompt box holds text that is not this action's message; inspect the Claude window and clear any text in the prompt box to resume coord message delivery",
   "claude-usage-wait": "Claude is waiting for a usage limit; coordinator input is blocked",
   "grok-turn-chrome": "the agent is still working; no intervention needed",
   "grok-no-prompt": "no idle Grok prompt box is visible; it may be waiting for you to sign in or answer a trust or permission prompt, so inspect its terminal",
@@ -1062,6 +1065,7 @@ const DEFERRAL_RATIONALE: Readonly<Record<string, string>> = {
   "antigravity-turn-chrome": "the agent is still working; no intervention needed",
   "antigravity-verify-overlay": "the account-verify overlay is up and discards keystrokes",
   "antigravity-no-prompt": "no idle indication is visible in the pane",
+  "antigravity-composer-not-ready": "the Antigravity prompt box holds text that is not this action's message; inspect the Antigravity window and clear any text in the prompt box to resume coord message delivery",
   "codex-turn-chrome": "the agent is still working; no intervention needed",
   "codex-composer-not-ready": "coord could not confirm an empty Codex prompt box",
   "muse-turn-chrome": "the agent is still working; no intervention needed",
@@ -1075,6 +1079,23 @@ const deferralRationale = (code: string, detail?: string): string => {
   if (code !== "codex-composer-not-ready") return rationale;
   return rationale + (detail ? ` (${detail})` : "") +
     ". Inspect the Codex window and clear any text in the prompt box to resume coord message delivery, or press n and select codex to send an owner reminder.";
+};
+
+const sanitizeVersion = (value: string): string =>
+  value.replace(/[^\x20-\x7e]+/g, " ").trim().slice(0, 80);
+
+const hookIdleVersion = (start: StartState, entry: AgentLifecycleEntry, agent: string): string => {
+  const probe = entry.containment?.probe;
+  if (probe && probe.sessionId === entry.sessionId && probe.vendorVersion !== "unknown") {
+    const clean = sanitizeVersion(probe.vendorVersion);
+    if (clean !== "") return `${agent} ${clean}`;
+  }
+  const launched = start.agentVersions?.[agent];
+  if (typeof launched === "string") {
+    const clean = sanitizeVersion(launched);
+    if (clean !== "" && clean !== "unknown") return `${agent} ${clean} at issue start`;
+  }
+  return `${agent} version unknown`;
 };
 
 // Delivery protection is independent of the wait before checking for lost delivery.
@@ -1121,6 +1142,7 @@ export class CoordinatorRunLoop {
   private loggedPhaseSequence: number | null = null;
   /** Local probes are advisory; restarting may probe again without changing workflow state. */
   private readonly paneObservations = new Map<string, { identity: string; nextAt: number; available: boolean }>();
+  private readonly hookIdleWarnings = new Map<string, { key: string; lastWarnedAt: number }>();
   private readonly ingestVerificationMeasurements = createVerificationIngestor();
   private readonly ownerReminders: { agent: string; requestId: string }[] = [];
   private readonly ownerAttemptsThisTick = new Set<string>();
@@ -1487,6 +1509,12 @@ export class CoordinatorRunLoop {
     const delay = NUDGE_REPEAT_DELAYS_MS[safety.sends - 1] ?? 0;
     if (safety.lastSendAt !== null && Date.parse(this.now()) - Date.parse(safety.lastSendAt) < delay) return cursors;
     const ready = readAgentLifecycle(this.paths).agents[agent]?.ready ?? null;
+    const lastAcceptedActionId = cursors.agents[agent]?.lastAcceptedActionId ?? null;
+    const hookIdle = reason === "resend" || isGrokSeat(agent)
+      ? () => false
+      : () => hookIdleSince(readAgentLifecycle(this.paths).agents[agent], {
+          actionId, lastAcceptedActionId, actionDigest
+        }) !== null;
     let sentAt = this.now();
     const reserve = (): void => {
       this.authority(cursors);
@@ -1499,7 +1527,7 @@ export class CoordinatorRunLoop {
     let result;
     try {
       result = await this.terminal.nudge(start.issue, config, agentRuntimePaths(this.paths, agent).action,
-        () => { this.authority(cursors); }, actionId, actionDigest, reserve, { resend: reason === "resend" });
+        () => { this.authority(cursors); }, actionId, actionDigest, reserve, { resend: reason === "resend", hookIdle });
     } catch (error) {
       this.authority(cursors);
       if (error instanceof StateConflictError) throw error;
@@ -1520,6 +1548,7 @@ export class CoordinatorRunLoop {
         ? this.hold(cursors, agent, "delivery-uncertain", `${actionId}:uncertain:${safety.sends + 1}`) : cursors;
     }
     if (result.status === "sent") {
+      this.hookIdleWarnings.delete(agent);
       markActionInjected(this.paths, agent, actionId, actionDigest, sentAt,
         { holdGeneration: safety.holdGeneration, resent: reason === "resend" });
       if (ready !== null && reason !== "resend") {
@@ -1536,10 +1565,74 @@ export class CoordinatorRunLoop {
     }
     if (result.status === "gone") return this.hold(cursors, agent, "harness-gone", this.observationEvidence(agent, actionId));
     if (result.status === "busy") {
-      return this.journalDeferral(start, cursors, agent, actionId, actionDigest, "scrape", result.reason,
+      cursors = this.journalDeferral(start, cursors, agent, actionId, actionDigest, "scrape", result.reason,
         deferralRationale(result.reason, result.detail), result.detail);
+      if (reason !== "resend") {
+        this.warnHookIdleRefusal(start, cursors, agent, actionId, actionDigest, result.reason, result.stage);
+      }
+      return cursors;
     }
     return cursors;
+  }
+
+  /**
+   * Surface a persistent prompt-check refusal when current-session hooks say
+   * the agent is idle (ready + Stop, zero pending tools), rather than stalling
+   * silently. Waits one minute so a single mid-repaint frame never warns, then
+   * repeats every three minutes in memory while journaling once per action+code.
+   */
+  private warnHookIdleRefusal(
+    start: StartState,
+    cursors: CursorsState,
+    agent: string,
+    actionId: string,
+    actionDigest: string,
+    code: string,
+    stage: string
+  ): void {
+    if (stage === "gate") return;
+    const entry = readAgentLifecycle(this.paths).agents[agent];
+    const since = hookIdleSince(entry, {
+      actionId,
+      lastAcceptedActionId: cursors.agents[agent]?.lastAcceptedActionId ?? null,
+      actionDigest
+    });
+    if (since === null || entry === undefined) {
+      this.hookIdleWarnings.delete(agent);
+      return;
+    }
+    const now = this.now();
+    const nowMs = Date.parse(now);
+    const waitStart = Math.max(Date.parse(since), Date.parse(entry.action?.orderedAt ?? since));
+    if (!Number.isFinite(waitStart) || nowMs - waitStart < OBSERVATION_INTERVAL_MS) return;
+    const key = `${actionId}:${code}`;
+    const previous = this.hookIdleWarnings.get(agent);
+    if (previous?.key === key && nowMs - previous.lastWarnedAt < SCROLLBACK_REMINDER_MS) return;
+    this.hookIdleWarnings.set(agent, { key, lastWarnedAt: nowMs });
+    const minutes = Math.max(1, Math.round((nowMs - Date.parse(since)) / 60_000));
+    const version = hookIdleVersion(start, entry, agent);
+    appendJournal(
+      this.paths,
+      {
+        type: "nudge-deferred",
+        agent,
+        actionId,
+        details: {
+          eventId: `hook-idle-refusal:${start.issueSessionId}:${agent}:${actionId}:${code}`,
+          layer: "scrape",
+          code,
+          hookIdleSince: since,
+          vendorVersion: version
+        }
+      },
+      now
+    );
+    this.log(
+      `[WARN] Issue ${start.issue}: ${agent} reported idle ${minutes} min ago (ready receipt and Stop hook, no open tool calls), ` +
+      `but its screen check still refuses delivery: ${code} (${version}). ` +
+      `Inspect its terminal and clear any text or menu there. If its prompt is empty and idle, ` +
+      `the CLI's display may have changed: press n and select ${agent}, then report this code and version.`
+    );
   }
 
   /** A correlated submit callback resolves this attempt, including after a crash or timeout. */

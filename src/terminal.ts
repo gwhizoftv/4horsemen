@@ -28,6 +28,7 @@ export type PaneState = {
 export type PromptBlockedReason =
   | "trust-dialog"
   | "claude-no-prompt"
+  | "claude-composer-not-ready"
   | "claude-usage-wait"
   | "grok-turn-chrome"
   | "grok-no-prompt"
@@ -35,6 +36,7 @@ export type PromptBlockedReason =
   | "antigravity-turn-chrome"
   | "antigravity-verify-overlay"
   | "antigravity-no-prompt"
+  | "antigravity-composer-not-ready"
   | "codex-turn-chrome"
   | "codex-composer-not-ready"
   | "muse-turn-chrome"
@@ -113,13 +115,18 @@ export interface TerminalAdapter {
    * must share the vendor rules in tmux.ts before enabling automatic delivery. Keep timed
    * batches, draft protection, submit-only recovery and key choices intact. Recapture for
    * Antigravity and gate each Grok key, checking the exact composer before Enter.
+   * An optional synchronous `hookIdle` predicate may excuse only display-drift refusals
+   * (`antigravity-no-prompt`, `claude-no-prompt`, `codex-composer-not-ready`) while the
+   * expected vendor process is foreground and negative guards pass, rechecked after waits
+   * and immediately before reservation.
    * Recheck authority across waits and before further writes. Call reserveSend once,
    * just before the first write. A partial send must surface as mid-send or throw so the loop
    * can keep the reservation and hold uncertain delivery. Sent only means injection.
    */
   nudge(
     issue: number, agent: AgentConfig, actionPath: string, assertAuthority?: () => void,
-    actionId?: string, actionDigest?: string, reserveSend?: () => void, options?: { resend?: boolean }
+    actionId?: string, actionDigest?: string, reserveSend?: () => void,
+    options?: { resend?: boolean; hookIdle?: () => boolean }
   ): Promise<NudgeOutcome>;
 
   /**

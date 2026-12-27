@@ -7,6 +7,7 @@ import {
   agentLifecycleEntrySchema,
   agentLifecycleStateSchema,
   containmentCoverage,
+  hookIdleSince,
   initialAgentLifecycle, existingLifecycle, recordDisplayEvent,
   initializeAgentLifecycle,
   markActionInjected,
@@ -338,5 +339,97 @@ describe("agent lifecycle policy", () => {
       sessionId: "agy-1", rateLimits: { fiveHour: null, sevenDay: null } }, later);
     expect(telemetry.state.agents.antigravity.hookReceipt).toEqual(backward.state.agents.antigravity.hookReceipt);
     expect(agentLifecycleEntrySchema.parse({ ...entry(), hookReceipt: undefined }).hookReceipt).toBeNull();
+  });
+
+  it("tracks corroborated ready + Stop idle evidence across orders, status renders, invalidations and session replacement", () => {
+    const t0 = "2026-08-18T00:00:00.000Z";
+    const t1 = "2026-08-18T00:00:10.000Z";
+    const t2 = "2026-08-18T00:00:20.000Z";
+    const t3 = "2026-08-18T00:00:30.000Z";
+    const prevAction = "22222222-2222-4222-8222-222222222222";
+    const cursor = { actionId, lastAcceptedActionId: prevAction, actionDigest: digest };
+
+    // Order 1: ready before Stop (after prior send established session).
+    const paths1 = runtime("antigravity");
+    observeAgentLifecycleWithResult(paths1, "antigravity", { kind: "status", eventName: "status-line", sessionId: "agy-1" }, t0);
+    orderAgentAction(paths1, "antigravity", prevAction, digest, t0);
+    markActionInjected(paths1, "antigravity", prevAction, digest, t0);
+    orderAgentAction(paths1, "antigravity", actionId, digest, t1);
+    recordAgentReady(paths1, "antigravity", prevAction, t1);
+    expect(hookIdleSince(readAgentLifecycle(paths1).agents.antigravity, cursor)).toBeNull();
+    observeAgentLifecycleWithResult(paths1, "antigravity", { kind: "stopped", eventName: "Stop", sessionId: "agy-1" }, t2);
+    expect(hookIdleSince(readAgentLifecycle(paths1).agents.antigravity, cursor)).toBe(t2);
+    // Survives status-line render and repeated Stop (keeping first turnEndedAt).
+    observeAgentLifecycleWithResult(paths1, "antigravity", { kind: "status", eventName: "status-line", sessionId: "agy-1" }, t3);
+    expect(hookIdleSince(readAgentLifecycle(paths1).agents.antigravity, cursor)).toBe(t2);
+    const repeatStop = observeAgentLifecycleWithResult(paths1, "antigravity", { kind: "stopped", eventName: "Stop", sessionId: "agy-1" }, t3);
+    expect(readAgentLifecycle(paths1).agents.antigravity?.idleEvidence.turnEndedAt).toBe(t2);
+    expect(repeatStop.changed).toBe(true); // lastEvent moved from status-line back to Stop
+    expect(observeAgentLifecycleWithResult(paths1, "antigravity", { kind: "stopped", eventName: "Stop", sessionId: "agy-1" }, t3).changed).toBe(false);
+
+    // Invalidations: tool hook, prompt-submitted, failed, send, session-end, session-start.
+    for (const invalidation of [
+      () => observeAgentLifecycleWithResult(paths1, "antigravity", { kind: "tool-activity", eventName: "PreInvocation", sessionId: "agy-1" }, t3),
+      () => observeAgentLifecycleWithResult(paths1, "antigravity", { kind: "prompt-submitted", eventName: "UserPromptSubmit", sessionId: "agy-1" }, t3),
+      () => observeAgentLifecycleWithResult(paths1, "antigravity", { kind: "failed", eventName: "StopFailure", sessionId: "agy-1" }, t3)
+    ]) {
+      observeAgentLifecycleWithResult(paths1, "antigravity", { kind: "stopped", eventName: "Stop", sessionId: "agy-1" }, t2);
+      expect(hookIdleSince(readAgentLifecycle(paths1).agents.antigravity, cursor)).toBe(t2);
+      invalidation();
+      expect(hookIdleSince(readAgentLifecycle(paths1).agents.antigravity, cursor)).toBeNull();
+    }
+    observeAgentLifecycleWithResult(paths1, "antigravity", { kind: "stopped", eventName: "Stop", sessionId: "agy-1" }, t2);
+    markActionInjected(paths1, "antigravity", actionId, digest, t3);
+    expect(readAgentLifecycle(paths1).agents.antigravity?.idleEvidence).toEqual({ readyAt: null, turnEndedAt: null });
+    expect(hookIdleSince(readAgentLifecycle(paths1).agents.antigravity, cursor)).toBeNull();
+
+    // Order 2: Stop before ready.
+    const paths2 = runtime("claude");
+    observeAgentLifecycleWithResult(paths2, "claude", { kind: "session-start", eventName: "SessionStart", sessionId: "cl-1" }, t0);
+    orderAgentAction(paths2, "claude", prevAction, digest, t0);
+    markActionInjected(paths2, "claude", prevAction, digest, t0);
+    orderAgentAction(paths2, "claude", actionId, digest, t1);
+    observeAgentLifecycleWithResult(paths2, "claude", { kind: "stopped", eventName: "Stop", sessionId: "cl-1" }, t1);
+    expect(hookIdleSince(readAgentLifecycle(paths2).agents.claude, cursor)).toBeNull();
+    recordAgentReady(paths2, "claude", prevAction, t2);
+    expect(hookIdleSince(readAgentLifecycle(paths2).agents.claude, cursor)).toBe(t2);
+    observeAgentLifecycleWithResult(paths2, "claude", { kind: "session-end", eventName: "SessionEnd", sessionId: "cl-1" }, t3);
+    expect(hookIdleSince(readAgentLifecycle(paths2).agents.claude, cursor)).toBeNull();
+
+    // First Stop after a send (when sessionId was still null) may name the session; a first status render clears evidence.
+    const paths3 = runtime("antigravity");
+    orderAgentAction(paths3, "antigravity", prevAction, digest, t0);
+    markActionInjected(paths3, "antigravity", prevAction, digest, t0);
+    orderAgentAction(paths3, "antigravity", actionId, digest, t1);
+    recordAgentReady(paths3, "antigravity", prevAction, t1);
+    observeAgentLifecycleWithResult(paths3, "antigravity", { kind: "stopped", eventName: "Stop", sessionId: "agy-first" }, t2);
+    expect(hookIdleSince(readAgentLifecycle(paths3).agents.antigravity, cursor)).toBe(t2);
+
+    const paths4 = runtime("antigravity");
+    orderAgentAction(paths4, "antigravity", prevAction, digest, t0);
+    markActionInjected(paths4, "antigravity", prevAction, digest, t0);
+    orderAgentAction(paths4, "antigravity", actionId, digest, t1);
+    recordAgentReady(paths4, "antigravity", prevAction, t1);
+    observeAgentLifecycleWithResult(paths4, "antigravity", { kind: "status", eventName: "status-line", sessionId: "agy-restarted" }, t2);
+    observeAgentLifecycleWithResult(paths4, "antigravity", { kind: "stopped", eventName: "Stop", sessionId: "agy-restarted" }, t3);
+    expect(hookIdleSince(readAgentLifecycle(paths4).agents.antigravity, cursor)).toBeNull();
+
+    // Session A's ready with session B's startup and Stop gives none, whether recorded before B started or read from disk afterwards.
+    for (const readAfterStart of [false, true]) {
+      const paths5 = runtime("claude");
+      observeAgentLifecycleWithResult(paths5, "claude", { kind: "session-start", eventName: "SessionStart", sessionId: "s-a" }, t0);
+      orderAgentAction(paths5, "claude", prevAction, digest, t0);
+      markActionInjected(paths5, "claude", prevAction, digest, t0);
+      orderAgentAction(paths5, "claude", actionId, digest, t1);
+      if (!readAfterStart) recordAgentReady(paths5, "claude", prevAction, t1);
+      observeAgentLifecycleWithResult(paths5, "claude", { kind: "session-start", eventName: "SessionStart", sessionId: "s-b" }, t2);
+      if (readAfterStart) recordAgentReady(paths5, "claude", prevAction, t2);
+      observeAgentLifecycleWithResult(paths5, "claude", { kind: "stopped", eventName: "Stop", sessionId: "s-b" }, t3);
+      expect(hookIdleSince(readAgentLifecycle(paths5).agents.claude, cursor)).toBeNull();
+    }
+
+    // Legacy entries without idleEvidence default to empty evidence.
+    expect(agentLifecycleEntrySchema.parse({ ...entry(), idleEvidence: undefined }).idleEvidence)
+      .toEqual({ readyAt: null, turnEndedAt: null });
   });
 });

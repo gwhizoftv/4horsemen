@@ -118,6 +118,11 @@ export const agentLifecycleEntrySchema = z
     freshSession: z.boolean().default(false),
     /** A consumed ready receipt: the agent is idle after this action and may be sent the next one. */
     ready: z.object({ actionId: z.string().uuid(), at: timestampSchema }).strict().nullable().default(null),
+    /** Corroborated ready + Stop evidence for display-drift checks; never authorizes a send. */
+    idleEvidence: z.object({
+      readyAt: timestampSchema.nullable(),
+      turnEndedAt: timestampSchema.nullable()
+    }).strict().default({ readyAt: null, turnEndedAt: null }),
     /** Tool hooks seen; `pending` counts tool starts without a matching end in the current turn. */
     toolActivity: z.object({
       sequence: z.number().int().nonnegative(), pending: z.number().int().nonnegative(), at: timestampSchema.nullable()
@@ -167,12 +172,15 @@ export type LifecycleObservation = {
   rateLimits?: ClaudeRateLimits;
 };
 
+const emptyIdleEvidence = () => ({ readyAt: null, turnEndedAt: null });
+
 const emptyEntry = (now: string): AgentLifecycleEntry => ({
   action: null,
   sessionId: null,
   retiredSessionIds: [],
   freshSession: false,
   ready: null,
+  idleEvidence: emptyIdleEvidence(),
   toolActivity: { sequence: 0, pending: 0, at: null },
   health: "unknown",
   degradedCause: null,
@@ -382,6 +390,7 @@ export const markActionInjected = (
       {
         ...current,
         ready: null,
+        idleEvidence: emptyIdleEvidence(),
         freshSession: false,
         health: acceptedDuringAttempt ? "healthy" : "unknown",
         degradedCause: null,
@@ -410,8 +419,45 @@ export const recordAgentReady = (
   mutateAgentLifecycle(paths, (state) => {
     const current = state.agents[agent];
     if (current === undefined || current.ready?.actionId === actionId) return state;
-    return replaceEntry(state, agent, { ...current, ready: { actionId, at: now } }, now);
+    return replaceEntry(state, agent, {
+      ...current,
+      ready: { actionId, at: now },
+      idleEvidence: { ...current.idleEvidence, readyAt: now }
+    }, now);
   });
+
+export type HookIdleCursor = {
+  actionId: string | null;
+  lastAcceptedActionId: string | null;
+  actionDigest?: string | null;
+};
+
+/**
+ * When the current established session has both a valid ready receipt and a
+ * confirmed turn end with zero open tool calls for an unsent current action.
+ * Advisory for display-drift checks and warnings only; never authorizes a send.
+ */
+export const hookIdleSince = (
+  entry: AgentLifecycleEntry | undefined,
+  cursor?: HookIdleCursor
+): string | null => {
+  if (entry === undefined) return null;
+  if (entry.sessionId === null || entry.retiredSessionIds.includes(entry.sessionId)) return null;
+  if (entry.freshSession || entry.health !== "healthy" || entry.toolActivity.pending !== 0) return null;
+  const { readyAt, turnEndedAt } = entry.idleEvidence;
+  if (readyAt === null || turnEndedAt === null || entry.ready === null) return null;
+  if (cursor !== undefined) {
+    const readyMatches =
+      (cursor.actionId !== null && entry.ready.actionId === cursor.actionId) ||
+      (cursor.lastAcceptedActionId !== null && entry.ready.actionId === cursor.lastAcceptedActionId);
+    if (!readyMatches) return null;
+    const action = entry.action;
+    if (action === null || cursor.actionId === null || action.actionId !== cursor.actionId) return null;
+    if (cursor.actionDigest != null && action.actionDigest !== cursor.actionDigest) return null;
+    if (action.delivery !== "ordered" || action.workflowCompleteAt !== null) return null;
+  }
+  return Date.parse(readyAt) >= Date.parse(turnEndedAt) ? readyAt : turnEndedAt;
+};
 
 /** Durable stall-watchdog bookkeeping for the current action only. */
 export const updateActionWatch = (
@@ -563,17 +609,23 @@ export const applyLifecycleObservation = (
 
   if (observation.kind === "telemetry") return applyTelemetry(entry, observation, now);
 
-  // Tool hooks are watchdog activity only: they never touch delivery or health.
+  // Tool hooks are watchdog activity only: they never touch delivery or health,
+  // but any tool invocation invalidates a prior turn-end observation.
   if (observation.kind === "tool-start" || observation.kind === "tool-activity") {
     const { sequence, pending } = entry.toolActivity;
-    return agentLifecycleEntrySchema.parse({ ...entry, toolActivity: {
-      sequence: sequence + 1,
-      pending: observation.kind === "tool-start" ? pending + 1 : Math.max(0, pending - 1),
-      at: now
-    } });
+    return agentLifecycleEntrySchema.parse({
+      ...entry,
+      idleEvidence: { ...entry.idleEvidence, turnEndedAt: null },
+      toolActivity: {
+        sequence: sequence + 1,
+        pending: observation.kind === "tool-start" ? pending + 1 : Math.max(0, pending - 1),
+        at: now
+      }
+    });
   }
 
-  const newSession = sessionChanged || (entry.sessionId === null && incomingSession !== null);
+  const firstSessionSighting = entry.sessionId === null && incomingSession !== null;
+  const newSession = sessionChanged || firstSessionSighting;
   const sessionId = incomingSession ?? entry.sessionId;
   const retiredSessionIds = sessionChanged
     ? [...new Set([...entry.retiredSessionIds, entry.sessionId as string])].slice(-16)
@@ -599,6 +651,25 @@ export const applyLifecycleObservation = (
     }
   }
 
+  // Session lifecycle changes clear both idle timestamps. A first Stop naming
+  // an otherwise-unnamed session may corroborate a ready receipt recorded since
+  // the last send; any other first sighting (status/start) could be a restart.
+  let idleEvidence = entry.idleEvidence;
+  if (
+    sessionChanged ||
+    observation.kind === "session-start" ||
+    observation.kind === "session-end" ||
+    (firstSessionSighting && observation.kind !== "stopped")
+  ) {
+    idleEvidence = emptyIdleEvidence();
+  } else if (observation.kind === "stopped") {
+    idleEvidence = incomingSession === null
+      ? entry.idleEvidence
+      : { ...entry.idleEvidence, turnEndedAt: entry.idleEvidence.turnEndedAt ?? now };
+  } else if (observation.kind === "prompt-submitted" || observation.kind === "failed") {
+    idleEvidence = { ...entry.idleEvidence, turnEndedAt: null };
+  }
+
   // A tool call cannot outlive its turn or process, even when its end hook never fired.
   const endsTools = ["stopped", "failed", "session-start", "session-end"].includes(observation.kind);
   const toolActivity = endsTools || sessionChanged ? { ...entry.toolActivity, pending: 0 } : entry.toolActivity;
@@ -613,6 +684,7 @@ export const applyLifecycleObservation = (
     sessionId,
     retiredSessionIds,
     freshSession,
+    idleEvidence,
     toolActivity,
     health: "healthy",
     degradedCause: null,
