@@ -1,9 +1,0 @@
-{
-  "protocolVersion": 1,
-  "issue": 294,
-  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
-  "agent": "claude",
-  "artifact": "participation-ready",
-  "baselineSha": "5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
-  "automationDigest": "a14d7e28ccaabcb7cd128581cc67c2c23ab6debe9c59bbf1bcb85f2b46beefea"
-}
