@@ -11,13 +11,15 @@ import { spawn } from "node:child_process";
 import { clearCompletion, clearReady, createActionId, readAction, readCompletion, readReady, writeAction } from "./action.js";
 import {
   containmentCoverage,
+  hookIdleSince,
   markActionInjected,
   markActionWorkflowComplete,
   mutateAgentLifecycle,
   orderAgentAction,
   readAgentLifecycle,
   recordAgentReady,
-  updateActionWatch
+  updateActionWatch,
+  type AgentLifecycleEntry
 } from "./agentLifecycle.js";
 import { locateTranscript, type TranscriptVendor } from "./transcriptRead.js";
 import {
@@ -1062,12 +1064,26 @@ const DEFERRAL_RATIONALE: Readonly<Record<string, string>> = {
   "antigravity-turn-chrome": "the agent is still working; no intervention needed",
   "antigravity-verify-overlay": "the account-verify overlay is up and discards keystrokes",
   "antigravity-no-prompt": "no idle indication is visible in the pane",
+  "claude-composer-not-ready": "the Claude prompt box holds text that is not this action's message; inspect its terminal and clear that text to resume delivery",
+  "antigravity-composer-not-ready": "the Antigravity prompt box holds text that is not this action's current message; inspect its terminal and clear that text to resume delivery",
   "codex-turn-chrome": "the agent is still working; no intervention needed",
   "codex-composer-not-ready": "coord could not confirm an empty Codex prompt box",
   "muse-turn-chrome": "the agent is still working; no intervention needed",
   "muse-no-prompt": "no idle Muse prompt is visible in the pane",
   "muse-composer-not-ready": "the Muse prompt box holds text that is not this action's message",
   "pane-capture-unavailable": "coord cannot read the terminal to check whether input is safe; inspect the agent terminal"
+};
+
+/** The CLI version already on record: this session's own probe, else the one seen at launch. */
+const observedVersion = (start: StartState, agent: string, entry: AgentLifecycleEntry): string => {
+  const known = (value: string | null | undefined): string | null => {
+    const printable = (value ?? "").replace(/[^\x20-\x7e]+/g, " ").trim().slice(0, 80);
+    return printable === "" || printable.toLowerCase() === "unknown" ? null : printable;
+  };
+  const probe = entry.containment?.probe;
+  const probed = probe?.sessionId === entry.sessionId ? known(probe?.vendorVersion) : null;
+  const launched = known(start.agentVersions?.[agent]);
+  return `${agent} ${probed ?? (launched === null ? "version unknown" : `${launched} at issue start`)}`;
 };
 
 const deferralRationale = (code: string, detail?: string): string => {
@@ -1231,6 +1247,14 @@ export class CoordinatorRunLoop {
     }
     this.startupReported = true;
   }
+
+  /**
+   * Each agent's current hook-idle wait: when its screen refusals began, and the last warning.
+   * Console cadence only; a restarted coordinator may repeat a warning once.
+   */
+  private readonly hookIdleWaits = new Map<string, {
+    wait: string; refusedAt: number | null; code: string; codeAt: number; warnedAt: number | null; warnedCode: string | null;
+  }>();
 
   constructor(readonly paths: IssueRuntimePaths, dependencies: RunLoopDependencies = {}) {
     const start = readStartState(paths);
@@ -1499,9 +1523,11 @@ export class CoordinatorRunLoop {
     let result;
     try {
       result = await this.terminal.nudge(start.issue, config, agentRuntimePaths(this.paths, agent).action,
-        () => { this.authority(cursors); }, actionId, actionDigest, reserve, { resend: reason === "resend" });
+        () => { this.authority(cursors); }, actionId, actionDigest, reserve,
+        { resend: reason === "resend", hookIdle: () => reason !== "resend" && this.hookIdle(cursors, agent, actionDigest) !== null });
     } catch (error) {
       this.authority(cursors);
+      this.warnHookIdleRefusal(start, cursors, agent, actionId, actionDigest, null);
       if (error instanceof StateConflictError) throw error;
       cursors = this.reconcileSubmitted(cursors, agent);
       return cursors.actionSafety[agent]?.reserved
@@ -1509,6 +1535,9 @@ export class CoordinatorRunLoop {
     }
     this.authority(cursors);
     if (result.status !== "busy" || result.reason !== "owner-typing") cursors = this.clearScrollbackWait(cursors, agent);
+    const screenRefused = result.status === "busy" && (result.stage === "prompt" || result.stage === "antigravity-recapture") &&
+      result.reason !== "claude-usage-wait";
+    this.warnHookIdleRefusal(start, cursors, agent, actionId, actionDigest, screenRefused ? result.reason : null);
     // Native retry ownership remains known even if earlier keys were ambiguous.
     // Leave any reservation charged until explicit owner recovery.
     if (result.status === "busy" && result.reason === "claude-usage-wait") {
@@ -1540,6 +1569,44 @@ export class CoordinatorRunLoop {
         deferralRationale(result.reason, result.detail), result.detail);
     }
     return cursors;
+  }
+
+  /** The lifecycle entry and time when hooks and the ready receipt agree that this agent is idle for this order. */
+  private hookIdle(cursors: CursorsState, agent: string, actionDigest: string): { entry: AgentLifecycleEntry; since: string } | null {
+    const entry = readAgentLifecycle(this.paths).agents[agent];
+    const since = hookIdleSince(entry, cursors.agents[agent]);
+    return entry === undefined || since === null || entry.action?.actionDigest !== actionDigest ? null : { entry, since };
+  }
+
+  /**
+   * A screen check that keeps refusing an agent whose hooks report idle is probably reading a changed CLI.
+   * Only time spent refused counts: a null `code` (the pane gate, or any other outcome) restarts the minute.
+   */
+  private warnHookIdleRefusal(
+    start: StartState, cursors: CursorsState, agent: string, actionId: string, actionDigest: string, code: string | null
+  ): void {
+    const previous = this.hookIdleWaits.get(agent);
+    const idle = code === null ? null : this.hookIdle(cursors, agent, actionDigest);
+    if (code === null || idle === null) {
+      if (previous !== undefined) previous.refusedAt = null;
+      return;
+    }
+    const now = Date.parse(this.now());
+    const wait = [actionId, actionDigest, idle.entry.sessionId, idle.since].join(" ");
+    const current = previous?.wait === wait ? previous : { wait, refusedAt: null, code, codeAt: now, warnedAt: null, warnedCode: null };
+    this.hookIdleWaits.set(agent, current);
+    if (current.refusedAt === null || current.code !== code) Object.assign(current, { code, codeAt: now });
+    current.refusedAt ??= now;
+    // Alternating codes keep one cadence; a new code that settles for a minute is reported on its own.
+    const settled = code !== current.warnedCode && now - current.codeAt >= OBSERVATION_INTERVAL_MS;
+    if (now - current.refusedAt < OBSERVATION_INTERVAL_MS ||
+      (current.warnedAt !== null && now - current.warnedAt < SCROLLBACK_REMINDER_MS && !settled)) return;
+    Object.assign(current, { warnedAt: now, warnedCode: code });
+    const version = observedVersion(start, agent, idle.entry);
+    this.log(`[WARN] Issue ${start.issue}: ${agent} reported idle ${Math.round((now - Date.parse(idle.since)) / 60_000)} min ago ` +
+      `(ready receipt and Stop hook, no open tool calls), but its screen check still refuses delivery: ${code} (${version}). ` +
+      `Inspect its terminal and clear any text or menu there. If its prompt is empty and idle, the CLI's display may have changed: ` +
+      `press n and select ${agent}, then report this code and version.`);
   }
 
   /** A correlated submit callback resolves this attempt, including after a crash or timeout. */

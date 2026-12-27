@@ -7,6 +7,7 @@ import {
   agentLifecycleEntrySchema,
   agentLifecycleStateSchema,
   containmentCoverage,
+  hookIdleSince,
   initialAgentLifecycle, existingLifecycle, recordDisplayEvent,
   initializeAgentLifecycle,
   markActionInjected,
@@ -319,6 +320,44 @@ describe("agent lifecycle policy", () => {
     const replacement = observeAgentLifecycleWithResult(paths, "antigravity", { ...observation, sessionId: "agy-2" }, later);
     expect(replacement.changed).toBe(true);
     expect(replacement.state.agents.antigravity.hookReceipt?.sequence).toBe(before.agents.antigravity.hookReceipt!.sequence + 1);
+  });
+
+  it.each<{ name: string; steps: string[]; idle: boolean; unnamed?: boolean }>([
+    { name: "ready, then Stop", steps: ["ready", "stopped s1"], idle: true },
+    { name: "Stop, then ready", steps: ["stopped s1", "ready"], idle: true },
+    { name: "later status renders and a repeated Stop", steps: ["ready", "stopped s1", "status s1", "stopped s1"], idle: true },
+    { name: "a first Stop that names the session", steps: ["ready", "stopped s1"], idle: true, unnamed: true },
+    { name: "a new Stop after a tool", steps: ["ready", "stopped s1", "tool-activity s1", "stopped s1"], idle: true },
+    { name: "ready alone", steps: ["ready"], idle: false },
+    { name: "Stop alone", steps: ["stopped s1"], idle: false },
+    { name: "a Stop without a session", steps: ["ready", "stopped"], idle: false, unnamed: true },
+    { name: "a first status render that names the session", steps: ["ready", "status s1", "stopped s1"], idle: false, unnamed: true },
+    { name: "a later tool", steps: ["ready", "stopped s1", "tool-activity s1"], idle: false },
+    { name: "a later prompt", steps: ["ready", "stopped s1", "prompt-submitted s1"], idle: false },
+    { name: "a send", steps: ["ready", "stopped s1", "send"], idle: false },
+    { name: "a replaced session's receipt", steps: ["ready", "status s2", "stopped s2"], idle: false },
+    { name: "a replaced session's receipt read afterwards", steps: ["status s2", "ready", "stopped s2"], idle: false }
+  ])("reports hook-idle evidence for the current session only: $name", ({ steps, idle, unnamed }) => {
+    const paths = runtime("antigravity");
+    const next = "22222222-2222-4222-8222-222222222222";
+    const observe = (step: string) => {
+      const [kind, sessionId] = step.split(" ");
+      observeAgentLifecycleWithResult(paths, "antigravity", { kind: kind as "status", eventName: kind!, sessionId }, later);
+    };
+    if (unnamed !== true) observe("status s1");
+    orderAgentAction(paths, "antigravity", actionId, digest, now);
+    markActionInjected(paths, "antigravity", actionId, digest, now);
+    orderAgentAction(paths, "antigravity", next, digest, now);
+    for (const step of steps) {
+      if (step === "ready") recordAgentReady(paths, "antigravity", actionId, later);
+      else if (step === "send") markActionInjected(paths, "antigravity", next, digest, later);
+      else observe(step);
+    }
+    const current = readAgentLifecycle(paths).agents.antigravity;
+    expect(hookIdleSince(current, { actionId: next, lastAcceptedActionId: actionId })).toBe(idle ? later : null);
+    expect(hookIdleSince({ ...current!, health: "degraded" }, { actionId: next, lastAcceptedActionId: actionId })).toBeNull();
+    // The receipt must belong to this cursor.
+    expect(hookIdleSince(current, { actionId: next, lastAcceptedActionId: next })).toBeNull();
   });
 
   it("records duplicate hook receipts without counting tool callbacks or telemetry", () => {

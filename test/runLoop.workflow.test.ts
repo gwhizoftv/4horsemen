@@ -728,7 +728,7 @@ describe("effectful run loop", () => {
     }, f.now());
     // The prompt may already be running in this first-seen session: it is not fresh.
     expect(readAgentLifecycle(f.paths).agents[vendor]?.freshSession).toBe(false);
-    f.ui.text = "❯ ready"; // The action UUID has scrolled out of the captured viewport.
+    f.ui.text = "ready\n❯"; // The action UUID has scrolled out of the captured viewport.
     f.advance(120_000);
     await f.tick();
     await f.tick();

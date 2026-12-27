@@ -1629,6 +1629,360 @@ describe("tmux boundary", () => {
     });
   });
 
+  describe("ruled prompt boxes and hook-idle drift (issue 294)", () => {
+    const action = "11111111-2222-3333-4444-555555555555";
+    const digest = "f".repeat(64);
+    const path = "/clones/antigravity/action.md";
+    const rule = "─".repeat(80);
+    const dim = (text: string) => `${esc}[2m${text}${esc}[0m`;
+    const wrapped = (text: string) => `${text.slice(0, 70)}\n  ${text.slice(70, 140)}\n  ${text.slice(140)}`;
+    const own = wrapped(renderNudgeText(path, action, digest));
+    /** The idle pane from issue 290; only the input, footer and transcript vary. */
+    const agyPane = (input = ">", below = "coord lifecycle", above = "  Checks run: isolated tmux 3.7b probes reproducing each finding and\n" +
+      "  confirming the fixes, plus JSON schema/size validation via node -e.") => `${above}\n\n${rule}\n${input}\n${rule}\n${below}`;
+    const claudePane = (input = "", status = "Opus") => `done\n${rule}\n❯\u00a0${input}\n${rule}\n  ${status}\n  ⏵⏵ auto mode on (shift+tab to cycle)`;
+    const suggestion = dim('Try "how do I log an error?"');
+    const hint = "Accept-edits mode: file edits auto-approved (shift+tab to cycle)";
+    const startupHint = `${esc}[38;5;111m>${esc}[39m ${esc}[38;5;103m${hint}${esc}[39m`;
+    const drifted = "done\n========\n>\n========\nnew footer";
+    const tasks = "● [10:01:02] grep -rn enter src ... running\n● Agent(research: Auditor)  Does Enter submit twice? · 4m2s";
+    const choices = "│ Allow this command? │\n│ 1. Yes │\n│ 2. No │";
+    const readyReason = (pane: string) => harnessPromptReadiness(pane, "antigravity").reason;
+
+    const FULL = { reason: "sent", keys: ["text", "Enter"], charges: 1 };
+    const ENTER_ONLY = { reason: "sent", keys: ["Enter"], charges: 1 };
+    const CLAUDE_FULL = { ...FULL, keys: ["text", "Escape", "Enter"] };
+    const CLAUDE_ENTER_ONLY = { ...FULL, keys: ["Escape", "Enter"] };
+    const refused = (reason: string) => ({ reason, keys: [], charges: 0 });
+    const idle = () => true;
+    /** The whole screen moved two columns right. */
+    const inset = (pane: string) => pane.replace(/^(?=.)/gm, "  ");
+    /** Later captures repeat the last pane. */
+    const nudge = async (id: string, panes: string | string[], options: { resend?: boolean; hookIdle?: () => boolean } = {},
+      foreground = id === "antigravity" ? "agy" : id, harnessProcess: string | undefined = foreground) => {
+      const captures = [panes].flat();
+      const calls: string[][] = [];
+      let charges = 0;
+      const controller = new TmuxController(async (args) => {
+        calls.push([...args]);
+        if (args[0] === "display-message") return ok(`0\t${foreground}\t0\t0`);
+        if (args[0] === "capture-pane") return ok(captures.length > 1 ? captures.shift()! : captures[0]!);
+        return ok();
+      }, null, null, null, noopSleep);
+      const { reason } = await controller.nudge(1, { id, root: "/clone", launcher: "x", delivery: "both",
+        ...(harnessProcess === "" ? {} : { harnessProcess }) }, path, undefined, action, digest, () => { charges++; }, options);
+      return { reason, charges, keys: calls.flatMap(commandsIn).filter((args) => args[0] === "send-keys")
+        .map((args) => args.at(-1)!).map((key) => key.includes("coordinator action") ? "text" : key) };
+    };
+
+    it.each([
+      ["the exact issue 290 pane", agyPane()],
+      ["another footer", agyPane(">", "my status 42%")],
+      ["no footer", agyPane(">", "")],
+      ["heavier rules", agyPane().replaceAll("─", "━")],
+      ["background-task rows", agyPane(">", `● [10:01:02] pnpm test ... running\n${rule}\ncoord lifecycle`)],
+      ["task rows that quote dialog words", agyPane(">", `${tasks}\n${rule}\ncoord lifecycle`)],
+      ["quoted chrome", agyPane(">", "coord lifecycle", "```\n⣷ Reading file...\nThinking…\n```\n- ⣷ Reading file...")]
+    ])("reads an idle Antigravity box with %s as ready", (_name, pane) => {
+      expect(harnessPromptReadiness(pane, "antigravity")).toEqual({ ready: true, reason: "vendor-prompt" });
+      expect(paneHasBusyIndicator(pane, "antigravity")).toBe(false);
+    });
+
+    it.each([
+      ["any spinner text", "/x/antigravity/ready\n⣷ Reading file...\n└ Tip: Use /model"],
+      ["a thought summary", "/x/antigravity/ready\n⡿ Protocol demands re-evaluating state"],
+      ["a spinner above its steps", `/x/antigravity/ready\n⣻ 5/7 steps · Editing\n${"  ✓ step\n".repeat(7)}`],
+      ["Thinking…", "Thinking…"],
+      ["Thinking… below the box", "done", `${tasks}\nThinking…\ncoord lifecycle`],
+      ["Working…", "Working…"]
+    ])("blocks a running Antigravity turn whose box is still painted: %s", async (_name, above, below = "coord lifecycle") => {
+      const running = agyPane(">", below, above);
+      expect(readyReason(running)).toBe("antigravity-turn-chrome");
+      expect(paneHasBusyIndicator(running, "antigravity")).toBe(true);
+      for (const panes of [running, [agyPane(), running]]) {
+        expect(await nudge("antigravity", panes, { hookIdle: idle })).toEqual(refused("antigravity-turn-chrome"));
+      }
+    });
+
+    it("keeps the other Antigravity vetoes when the box is painted", () => {
+      expect(readyReason(agyPane(">", "esc to cancel"))).toBe("antigravity-turn-chrome");
+      expect(readyReason(agyPane(">", "", "Verifying your account"))).toBe("antigravity-verify-overlay");
+      expect(readyReason(agyPane(">", "", "Do you trust the contents of this directory?"))).toBe("trust-dialog");
+    });
+
+    it.each([
+      ["launcher output", "Found '/w/4horsemen-antigravity/.nvmrc' with version <26.12.1>"],
+      ["the measured quota menu", agyPane(">", "● Usage\n> Upgrade to AI Ultra\n  Not now\nKeyboard: ↑/↓ Navigate  enter Select", "/x/antigravity")],
+      ["a ▶ menu", agyPane(">", "Allow this command?\n▶ 1. Yes\n  2. No", "/x/antigravity")],
+      ["a ❯ menu", agyPane(">", "Allow this command?\n❯ 1. Yes\n  2. No", "/x/antigravity")],
+      ["a framed menu", agyPane(">", "│ Allow this command? │\n│ ▶ 1. Yes │\n│   2. No │", "/x/antigravity")],
+      ["framed choices without a cursor", agyPane(">", choices)],
+      ["a plain question", agyPane(">", "Continue? (y/n)")],
+      ["choices under task rows", agyPane(">", `${tasks}\n${choices}`)],
+      // A visible vendor name selects the older layout, which has no box to end the input.
+      ["a question under a changed box", drifted.replace("done", "Gemini").replace("new footer", "Continue? (y/n)")],
+      ["choices under a changed box", drifted.replace("done", "/x/antigravity/ready").replace("new footer", choices)]
+    ])("never types into %s, with or without hook evidence", async (_name, pane) => {
+      for (const panes of [pane, [agyPane(), pane]]) {
+        expect(await nudge("antigravity", panes)).toEqual(refused("antigravity-no-prompt"));
+        expect(await nudge("antigravity", panes, { hookIdle: idle })).toEqual(refused("antigravity-no-prompt"));
+      }
+    });
+
+    it.each([
+      ["an empty box above a status line showing the ID", agyPane(">", action), FULL],
+      ["the startup hint", agyPane(startupHint), FULL],
+      ["this action's wrapped prompt", agyPane(`> ${own}`), ENTER_ONLY],
+      ["this action's prompt wrapped without an indent", agyPane(`> ${own.replaceAll("\n  ", "\n")}`), ENTER_ONLY],
+      ["this action's resend prompt", agyPane(`> ${wrapped(renderNudgeText(path, action, digest, true))}`), ENTER_ONLY],
+      ["a draft", agyPane("> my private draft", action), refused("antigravity-composer-not-ready")],
+      ["a draft quoting the ID", agyPane(`> check ${action} later`), refused("antigravity-composer-not-ready")],
+      ["the prompt for an older digest", agyPane(`> ${wrapped(renderNudgeText(path, action, "b".repeat(64)))}`), refused("antigravity-composer-not-ready")],
+      ["the hint's words typed", agyPane(`> ${hint}`), refused("antigravity-composer-not-ready")],
+      ["typed text after the hint", agyPane(`${startupHint} and mine`), refused("antigravity-composer-not-ready")]
+    ])("handles an Antigravity box holding %s", async (_name, pane, expected) => {
+      expect(await nudge("antigravity", pane)).toEqual(expected);
+    });
+
+    // The status line can show the current action, which is not typed text.
+    it.each(["Opus", `Opus · ${action}`])("protects a draft in Claude's box but not its dim suggestion (status line: %s)", async (status) => {
+      for (const input of ["", suggestion]) expect(await nudge("claude", claudePane(input, status))).toEqual(CLAUDE_FULL);
+      expect(await nudge("claude", claudePane(own, status))).toEqual(CLAUDE_ENTER_ONLY);
+      for (const input of ["my draft", `my draft ${suggestion}`, "\n  second row", `${suggestion}\n  second row`]) {
+        expect(await nudge("claude", claudePane(input, status))).toEqual(refused("claude-composer-not-ready"));
+      }
+      expect(await nudge("claude", [claudePane("", status), claudePane("my draft", status)])).toEqual(refused("claude-composer-not-ready"));
+    });
+
+    // A typed divider or marker is indented under the first row, so neither ends the box nor starts another.
+    it.each([
+      ["antigravity", "a divider", "", agyPane(">\n  ────────────\n  do not send")],
+      ["antigravity", "a quoted row", "", agyPane("> my draft\n  > quoted")],
+      ["antigravity", "a lone marker", "Gemini\n", agyPane("> my draft\n  >")],
+      ["claude", "a divider", "", claudePane("\n  ────────────\n  do not send")],
+      ["claude", "a lone marker", "", claudePane("my draft\n  ❯")],
+      ["claude", "a typed box", "", claudePane("my draft\n  ────\n  ❯\n  ────")],
+      ["claude", "a lone marker in an inset box", "", inset(claudePane("my draft\n  ❯"))],
+      ["claude", "text above a status line with a marker", "", claudePane("my draft", "repo\n  ❯ main")],
+      // Rows after the first can also start in the first column.
+      ["antigravity", "an unindented row", "", agyPane(">\ndo not send this draft")],
+      ["antigravity", "an unindented row under a visible vendor name", "Gemini\n", agyPane(">\ndo not send this draft")],
+      ["antigravity", "an unindented row under the startup hint", "", agyPane(`${startupHint}\ndo not send this draft`)],
+      ["antigravity", "an unindented lone marker", "", agyPane("> my draft\n>")],
+      ["claude", "an unindented row", "", claudePane("\ndo not send this draft")],
+      ["claude", "an unindented row under a blank one", "", claudePane("\n\ndo not send this draft")],
+      ["claude", "an unindented row under the suggestion", "", claudePane(`${suggestion}\ndo not send this draft`)],
+      ["claude", "an unindented lone marker", "", claudePane("my draft\n❯")]
+    ])("keeps the whole %s draft when it contains %s", async (id, _name, brand, draft) => {
+      const empty = id === "claude" ? claudePane() : agyPane();
+      for (const hookIdle of [undefined, idle]) {
+        for (const panes of [brand + draft, [empty, brand + draft]]) {
+          expect(await nudge(id, panes, { hookIdle })).toEqual(refused(`${id}-composer-not-ready`));
+        }
+      }
+    });
+
+    it.each([["shorter", "─".repeat(79)], ["wider", "─".repeat(90)], ["missing", ""]])("still checks Claude's box for a draft when its closing rule is %s", async (_name, closing) => {
+      for (const status of ["Opus", action]) {
+        const pane = (input: string) => `done\n${rule}\n❯ ${input}\n${closing}\n  ${status}`;
+        for (const hookIdle of [undefined, idle]) {
+          for (const draft of ["my draft", "\nmy draft", "my draft\n❯", "my draft\n\n  ❯ quoted"]) {
+            for (const panes of [pane(draft), [claudePane(), pane(draft)]]) {
+              expect(await nudge("claude", panes, { hookIdle })).toEqual(refused("claude-composer-not-ready"));
+            }
+          }
+          if (closing !== "") {
+            for (const empty of [pane(""), inset(pane(""))]) expect(await nudge("claude", empty, { hookIdle })).toEqual(CLAUDE_FULL);
+          }
+        }
+      }
+    });
+
+    // The live screen moved right under older rows that did not. A blank row or
+    // unindented prose separates them, so the older prompt or box is history.
+    const codexPlaceholder = dim("Ask Codex to do anything");
+    const codexInset = (input: string) => inset(`› ${input}\n\n  ? for shortcuts`);
+    const codexInsetBox = (input: string) => inset(`${rule}\n› ${input}\n${rule}\n  Context 87% left · ? for shortcuts`);
+    const codexTurn = "› old prompt\n\n  Worked for 5m 21s • 5:42 AM\n\n";
+    const codexQuote = `${rule}\n› ${codexPlaceholder}\n${rule}\n`;
+    const claudeQuote = `Box:\n${rule}\n❯\n${rule}\nLooks good.\n`;
+    it.each([
+      ["codex", "an empty box under an old turn", codexTurn + codexInsetBox(codexPlaceholder), FULL],
+      ["codex", "an empty prompt under an old turn", codexTurn + codexInset(codexPlaceholder), FULL],
+      ["codex", "its own pending prompt under an old turn", codexTurn + codexInset(own), ENTER_ONLY],
+      ["codex", "an empty prompt under a quoted box and prose", `${codexQuote}Looks good.\n${codexInset(codexPlaceholder)}`, FULL],
+      ["codex", "an empty prompt under a quoted box and a turn summary", `${codexQuote}\n  Worked for 3s\n\n${codexInset(codexPlaceholder)}`, FULL],
+      ["codex", "a boxed draft under an old turn", codexTurn + codexInsetBox("my draft"), refused("codex-composer-not-ready")],
+      ["codex", "a draft ending in a lone marker under an old turn", codexTurn + codexInset("my draft\n  ›"), refused("codex-composer-not-ready")],
+      ["claude", "an empty box under an old turn", `❯ old prompt\n\n  Done.\n${inset(claudePane())}`, CLAUDE_FULL],
+      ["claude", "a boxed draft under an old turn", `❯ old prompt\n\n  Done.\n${inset(claudePane("my draft"))}`, refused("claude-composer-not-ready")],
+      ["claude", "an unclosed draft under a quoted box and prose", `${claudeQuote}  ${"─".repeat(78)}\n  ❯ my draft\n  ${"─".repeat(70)}\n    Opus`,
+        refused("claude-composer-not-ready")]
+    ])("reads the live %s input when an inset screen shows %s", async (id, _name, pane, expected) => {
+      for (const hookIdle of [undefined, idle]) expect(await nudge(id, pane, { hookIdle })).toEqual(expected);
+    });
+
+    const labelled = (width: number) => `${"─".repeat(width - 14)} my-session ──`;
+    it.each([
+      ["a labelled rule", labelled(80)], ["a labelled rule of another width", labelled(74)], ["no rule", "  Done."]
+    ])("types into Claude's prompt under %s only when it is empty", async (_name, top) => {
+      for (const status of ["Opus", `Opus · ${action}`, "repo\n  ❯ main"]) {
+        const pane = (input: string) => `❯ old prompt\n\n● reply\n\n${top}\n❯ ${input}\n${rule}\n  ${status}\n  ⏵⏵ auto mode on (shift+tab to cycle)`;
+        for (const hookIdle of [undefined, idle]) {
+          // Only a recognized box separates an empty prompt from a marker in the status line.
+          if (top === labelled(80) || !status.includes("❯")) {
+            for (const input of ["", suggestion]) expect(await nudge("claude", pane(input), { hookIdle })).toEqual(CLAUDE_FULL);
+            expect(await nudge("claude", pane(own), { hookIdle })).toEqual(CLAUDE_ENTER_ONLY);
+          }
+          for (const draft of ["my draft", `my draft ${suggestion}`, "\n  my draft", "my draft\n  ❯", "my draft\n\n  second paragraph"]) {
+            for (const panes of [pane(draft), [pane(""), pane(draft)], [claudePane(), pane(draft)]]) {
+              expect(await nudge("claude", panes, { hookIdle })).toEqual(refused("claude-composer-not-ready"));
+            }
+          }
+        }
+      }
+    });
+
+    it.each([
+      ["a permission menu", "Do you want to proceed?\n❯ 1. Yes\n  2. No\n  auto mode on"],
+      ["a draft after another marker", `done\n${rule}\n> my draft\n${rule}\n  auto mode on`],
+      ["a shell command", `done\n${rule}\n! rm notes\n${rule}\n  auto mode on`],
+      ["no input row", "done\n  auto mode on"],
+      ["an unindented draft under a labelled rule", `done\n${labelled(74)}\n❯\nmy draft\n${rule}\n  auto mode on`],
+      ["a draft that mentions this action", `done\n❯ check ${action} later\n${rule}\n  auto mode on`]
+    ])("sends Claude nothing over %s", async (_name, pane) => {
+      for (const hookIdle of [undefined, idle]) {
+        for (const panes of [pane, [claudePane(), pane]]) {
+          expect(await nudge("claude", panes, { hookIdle })).toEqual(refused("claude-composer-not-ready"));
+        }
+      }
+    });
+
+    it("defers without a charge when the last capture no longer fits the chosen keys", async () => {
+      const codexPane = (input: string, footer = "? for shortcuts") => `done\n\n› ${input}\n\n  ${footer}`;
+      const [insert, normal] = ["Insert", "Normal"].map((mode) => codexPane("", `? for shortcuts · Vim: ${mode}`)) as [string, string];
+      for (const [id, first, last] of [
+        ["claude", claudePane(), claudePane(own)], ["claude", claudePane(own), claudePane()],
+        ["codex", codexPane(""), codexPane(own)], ["codex", codexPane(own), codexPane("")],
+        ["codex", insert, normal], ["codex", normal, insert]
+      ] as const) {
+        expect(await nudge(id, [first, last], { hookIdle: idle })).toEqual(refused(`${id}-composer-not-ready`));
+      }
+    });
+
+    it.each([
+      ["antigravity", drifted],
+      ["antigravity", drifted.replace("new footer", "plan mode on (shift+tab to cycle)")],
+      ["antigravity", drifted.replace("new footer", tasks)],
+      ["claude", "done\n>\nfooter"],
+      ["claude", `done\n> ${suggestion}\nfooter`],
+      ["claude", `done\n>\n${action}`]
+    ])("sends to an empty drifted %s prompt only with hook evidence", async (id, pane) => {
+      expect(await nudge(id, pane, { hookIdle: () => false })).toEqual(refused(`${id}-no-prompt`));
+      expect(await nudge(id, pane, { hookIdle: idle, resend: true })).toEqual(refused(`${id}-no-prompt`));
+      expect(await nudge(id, pane, { hookIdle: idle })).toEqual(id === "claude" ? CLAUDE_FULL : FULL);
+    });
+
+    it.each([
+      ["antigravity", "an indented draft", "done\n====\n>\n  private continuation\n===="],
+      ["antigravity", "an indented draft under a vendor banner", "Gemini\n====\n>\n  private continuation\n===="],
+      ["antigravity", "an unindented draft", "done\n====\n>\nprivate continuation\n===="],
+      ["antigravity", "an unindented draft in an unclosed box", `done\n${rule}\n>\nprivate continuation\n${"─".repeat(79)}`],
+      ["antigravity", "a draft ending in an unindented lone marker", "done\n====\n> draft\n>\n===="],
+      ["antigravity", "a menu", "done\n>\n====\n│ ▶ 1. Yes │"],
+      ["antigravity", "a question", "done\n>\n====\nContinue? (y/n)"],
+      ["antigravity", "a draft", "done\n> draft\n===="],
+      ["antigravity", "a draft ending in a lone marker", "done\n====\n> draft\n  >\n===="],
+      ["antigravity", "another vendor's marker", "done\n❯\nfooter"],
+      ["antigravity", "another vendor's framed marker", "done\n│ ❯\nfooter"],
+      ["antigravity", "no marker", "done\nfooter"],
+      ["claude", "a draft with a dim suggestion", `done\n> draft ${suggestion}\nfooter`],
+      ["claude", "a draft wrapped under a suggestion", `done\n> ${suggestion}\n  wrapped draft\nfooter`],
+      ["claude", "a live turn", "✻ Reading (3s · esc to interrupt)\n>\nfooter"]
+    ])("still refuses a drifted %s pane showing %s", async (id, _name, pane) => {
+      expect(await nudge(id, pane, { hookIdle: idle })).toEqual(refused(`${id}-no-prompt`));
+      if (id === "antigravity") expect(await nudge(id, [drifted, pane], { hookIdle: idle })).toEqual(refused("antigravity-no-prompt"));
+    });
+
+    it("relaxes only while the evidence holds and the vendor's process is confirmed", async () => {
+      for (const readings of [1, 2]) { // Lost during the 2.5-second wait, then just before the reservation.
+        let reading = 0;
+        expect(await nudge("antigravity", drifted, { hookIdle: () => reading++ < readings })).toEqual(refused("antigravity-no-prompt"));
+      }
+      expect(await nudge("antigravity", drifted, { hookIdle: idle }, "bash", "")).toEqual(refused("antigravity-no-prompt"));
+      expect(await nudge("antigravity", drifted, { hookIdle: idle }, "agy", "")).toEqual(FULL);
+    });
+
+    describe("a reworded Codex footer", () => {
+      const placeholder = dim("Ask Codex to do anything");
+      const reworded = "  87% window remaining · Vim: Insert\n  ? for help";
+      const boxed = (input: string, footer = reworded) => `done\n${rule}\n› ${input}\n${rule}\n${footer}`;
+      const unboxed = (input: string, footer = reworded) => `done\n\n› ${input}\n\n${footer}`;
+      const notReady = refused("codex-composer-not-ready");
+      const withId = `  87% window remaining · ${action}`;
+
+      it.each([
+        ["boxed", boxed(placeholder)], ["blank boxed", boxed("")], ["unboxed", unboxed(placeholder)], ["boxed with the ID in its footer", boxed(placeholder, withId)],
+        ["animated", unboxed(placeholder).replace(`${placeholder}\n\n`, `${placeholder}\n   ⠠      ⢀\n`)],
+        ["inset", `› old prompt\n\n• answer\n${inset(boxed(placeholder))}`]
+      ])("excuses an empty %s prompt only with hook evidence", async (_name, pane) => {
+        expect(await nudge("codex", pane)).toEqual(notReady);
+        expect(await nudge("codex", pane, { hookIdle: idle })).toEqual(FULL);
+      });
+
+      it("leaves Vim Normal mode and submits its own pending prompt with Enter alone", async () => {
+        expect(await nudge("codex", boxed(placeholder, reworded.replace("Insert", "Normal")), { hookIdle: idle }))
+          .toEqual({ ...FULL, keys: ["i", ...FULL.keys] });
+        for (const pane of [boxed(own), boxed(own, withId), unboxed(own, withId)]) {
+          expect(await nudge("codex", pane)).toEqual(ENTER_ONLY);
+          expect(await nudge("codex", pane, { hookIdle: idle })).toEqual(ENTER_ONLY);
+        }
+        // A known footer row above a changed one fails the strict parse.
+        const mixed = unboxed(own, "  ? for shortcuts\n  87% window remaining");
+        expect(await nudge("codex", mixed)).toEqual(notReady);
+        expect(await nudge("codex", mixed, { hookIdle: idle })).toEqual(ENTER_ONLY);
+      });
+
+      it.each(["  │ 1. Yes │\n  │ 2. No │", "  Continue? (y/n)"])("does not press Enter for its pending prompt above a dialog: %j", async (dialog) => {
+        for (const pane of [boxed(own, dialog), unboxed(own, dialog)]) {
+          for (const panes of [pane, [boxed(own), pane]]) {
+            expect(await nudge("codex", panes)).toEqual(notReady);
+            expect(await nudge("codex", panes, { hookIdle: idle })).toEqual(notReady);
+          }
+        }
+      });
+
+      it.each([
+        ["a wrapped draft", boxed("draft\n  wrapped")],
+        ["a draft under a blank first row", boxed("\n  private")],
+        ["an unboxed draft", unboxed("draft")],
+        ["a boxed draft above a footer with the ID", boxed("draft", withId)],
+        ["an unboxed draft above a footer with the ID", unboxed("draft", withId)],
+        // Codex's startup animation scatters braille dots over the row above the footer.
+        ["that draft during the startup animation", unboxed("draft", withId).replace("draft\n\n", "draft\n   ⠠      ⢀\n")],
+        ["a draft directly under the placeholder", `done\n› ${placeholder}\n  private\n\n  87% window remaining`],
+        ["a footer ID directly under the placeholder", `done\n› ${placeholder}\n${withId}`],
+        ["a draft between the placeholder and a footer ID", `done\n› ${placeholder}\n  private\n${withId}`],
+        ["a lone marker in an unboxed draft", unboxed("draft\n  ›", "  ? for shortcuts")],
+        ["an unindented lone marker in an unboxed draft", unboxed("draft\n›", "  ? for shortcuts")],
+        ["a lone marker after a blank row in an unboxed draft", unboxed("draft\n\n  ›", "  ? for shortcuts")],
+        ["a typed box in an unboxed draft", unboxed("draft\n  ────\n  ›\n  ────", "  ? for shortcuts")],
+        ...["Continue? (y/n)", "Proceed (y/n)", "Proceed [Y/n]", "Continue? (yes/no)", "Approve this command", "Press any key to continue"]
+          .map((question): [string, string] => [question, boxed(placeholder, `  87% window remaining\n  ${question}`)]),
+        ["numbered choices", boxed(placeholder, "  1. Yes\n  2. No")],
+        ["framed choices", boxed(placeholder, "  │ 1. Yes │\n  │ 2. No │")],
+        ["an unindented row", `${boxed(placeholder)}\nUnexpected dialog`],
+        ["a menu", boxed(placeholder, "  Allow?\n  ▶ Yes")],
+        ["a live turn", `• Reviewing parser consistency (2m 39s • esc to interrupt)\n${boxed(placeholder)}`]
+      ])("still refuses %s", async (_name, pane) => {
+        for (const panes of [pane, [unboxed(placeholder, "  ? for shortcuts"), pane]]) {
+          expect(await nudge("codex", panes)).toEqual(notReady);
+          expect(await nudge("codex", panes, { hookIdle: idle })).toEqual(notReady);
+        }
+      });
+    });
+  });
+
   it("reports which pane predicate deferred a delivery", async () => {
     const gate = async (fields: string) => {
       const controller = new TmuxController(async (args) => {
