@@ -1,0 +1,19 @@
+{
+  "actionId": "9e4530e8-60a2-41ed-af24-1a1d376875a3",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "9ef81bce9a0de88da3b656b71af0d69176fb4d8559d49bfd4133364d56e0449a",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "The revised plan cleanly incorporates all 20 required changes across Antigravity box/spinner/menu/draft handling, Codex boxed and unboxed footer drift, session-bound live-rechecked hook-idle evidence, and versioned contradiction warnings, with reasonable, well-justified dispositions for deferred items and a tight nine-file map.",
+  "requiredChanges": [],
+  "responseSha256": "4afcbc35825801798f46f9ea25340c8b419d102284f4a6d20651e5a996c49361",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "45efb1ac2ae0c0081e827e8fd2ab65b8dd4e1ff4",
+    "path": ".plans/issue-294/plan.md"
+  },
+  "round": 1
+}

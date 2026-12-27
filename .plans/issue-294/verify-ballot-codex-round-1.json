@@ -1,0 +1,27 @@
+{
+  "actionId": "52fba13e-9378-41e6-8d13-3113ca650c5f",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "9ef81bce9a0de88da3b656b71af0d69176fb4d8559d49bfd4133364d56e0449a",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "The revised plan addresses the scrolled pane and spinner evidence, but the proposed checks still allow stale session evidence and several strict-path shortcuts to bypass the intended safeguards.",
+  "requiredChanges": [
+    "[ballot:claude#6] [ballot:antigravity#3] [ballot:codex#4] Design 3 clears evidence on replacement but cannot distinguish a receipt still on disk. A writes ready for the last accepted action, B's startup or status arrives before consumeReady, the poll records A's receipt, then B reports Stop. B is healthy with zero pending and freshSession still true. Both timestamps now qualify despite no delivery to B. Require freshSession false or equivalent continuity for relaxation and warnings, preserving ordinary authorization. Test this order as well as ready consumed before replacement and the valid first Stop after a send.",
+    "[ballot:antigravity#1] [ballot:claude#4] [ballot:codex#2] Design 1 and Alternatives claim the cursor rule covers every ownerPaneFacts permission match. At src/tmux.ts:531 that matcher strips vertical borders. I verified permission=true for an empty ruled box followed by “│ Allow this command? │”, “│ ▶ 1. Yes │”, “│   2. No │”. None of those trimmed rows starts with a cursor. Normalize the borders before checking or share the non-recursive matcher. Test refusal with no keys or charge on strict and relaxed paths, retaining idle task rows.",
+    "[ballot:claude#5] [ballot:antigravity#5] Codex review 2. Design 1 still accepts a branded bare > when the rules change, even with an indented draft continuation directly under it. Design 4 checks indentation only after strict refusal, so a visible Gemini banner bypasses the safeguard. Apply the continuation veto to the legacy bare-marker branch too. Test the changed-rule draft with the brand present and absent, including at recapture.",
+    "[ballot:codex#3] Codex review 2. Explain and test a reachable Claude guard in Design 4. At src/tmux.ts:392 every ❯ row, including normal, mixed dim and wrapped drafts, already passes strict readiness. A relaxed-only check cannot protect that marker or prove the proposed negative cases. Specify the actual drift marker that reaches claude-no-prompt and how its styling is parsed. Exercise nudge with that marker and with the measured ❯ suggestion at JOIN and handoff. Protect recognized owner text before typing, including the final capture, without rejecting that suggestion.",
+    "[ballot:claude#2] [ballot:codex#5] Design 4 must handle the non-null misparsed Codex box before a pending-ID shortcut can authorize Enter. I confirmed that a UUID only in the changed footer makes pendingPromptInComposer return true at src/tmux.ts:328–332. The strict path then skips codex-composer-not-ready entirely. Define how the bounded composer is selected before this decision and reused for Vim and pending keys, preserving existing matching within real input. Test the footer-only ID with and without evidence and a wrapped pending message.",
+    "[ballot:claude#3] Design 2 and test 5 only say an ID in the Antigravity footer does not count as pending. That permits a full paste into the empty box. Specify and test the requested antigravity-composer-not-ready outcome with zero keys and no charge for the footer-only ID, or explicitly justify a different outcome in the disposition.",
+    "[ballot:codex#6] Test 11 omits the requested stale probe case. Supply a probe for a different session with a concrete version and a known, different start.agentVersions value. Assert that the warning uses the labeled startup observation and omits the stale version."
+  ],
+  "responseSha256": "0d7855aaccbda2cd24f91c39b817f322af0352e474036087026a084ae6861bf4",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "45efb1ac2ae0c0081e827e8fd2ab65b8dd4e1ff4",
+    "path": ".plans/issue-294/plan.md"
+  },
+  "round": 1
+}

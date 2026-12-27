@@ -1,0 +1,24 @@
+{
+  "actionId": "e07bda00-cb08-4e92-9997-57083e1deb84",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "9ef81bce9a0de88da3b656b71af0d69176fb4d8559d49bfd4133364d56e0449a",
+  "issue": 294,
+  "issueSessionId": "issue-294:5c94f3a14e17faa00e5eb57f33c8b1e3c7f8ffc6",
+  "protocolVersion": 2,
+  "rationale": "Replaying the startup of four finished Antigravity logs in finer steps showed that this plan would refuse the CLI's own startup hint as an unsent draft and stall the first send, and one explicitly requested version test is missing; the other required changes and findings are addressed.",
+  "requiredChanges": [
+    "Design 2 blocks the first send to Antigravity. At startup agy 1.6.4 paints a hint inside its box: `> ` then SGR 38;5;103 `Accept-edits mode: file edits auto-approved (shift+tab to cycle)`. In the logs of issues 299, 307, 312 and 313 it was still there when coord typed the first action. The plan refuses it as antigravity-composer-not-ready, so JOIN would stall. Treat box text painted only in color 103 as empty by extending composerLineEmpty, on both the strict and hook-idle paths. Typed text uses the default color and must still be refused, as must a mix of the two.",
+    "Correct the Risks entry that says no Antigravity placeholder appeared in any frame, and add the startup hint to the evidence. The earlier samples were too coarse at startup to show it.",
+    "Add tests that fail with the plan as written: the measured startup box with its color-103 hint is sent the first action through nudge, once and with one charge. The same words in the default color, and the hint followed by normal text, are refused with no keys and no charge.",
+    "Test 11 omits a case that [ballot:codex#6] asked for by name. Add a stale probe: a containment probe recorded for another session, with a known launch version, must report the launch version labelled as from issue start."
+  ],
+  "responseSha256": "0c6e61c5ea1bb2d797f4246410400fef523a7842c12a2010a24126b72ea92409",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "45efb1ac2ae0c0081e827e8fd2ab65b8dd4e1ff4",
+    "path": ".plans/issue-294/plan.md"
+  },
+  "round": 1
+}
