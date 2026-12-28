@@ -1,0 +1,33 @@
+{
+  "actionId": "eb29d878-70f6-4621-807a-5bd8684f1723",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "8f57b73ea1adabd1f87b070064a24e75de2fd909",
+      "path": ".signals/issue-343/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "a8da43bffac8291a0294f903ed49abd9a4fc4c72",
+      "path": ".signals/issue-343/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "3dd781bd12adb5de81cd638270c62888ab47a90c28227f575e04de64c6c825db",
+  "issue": 343,
+  "issueSessionId": "issue-343:711d7625c4663401f2b875c85681c034e84ac921",
+  "protocolVersion": 2,
+  "rationale": "I choose claude, which is my own implementation and also my highest complete score, but the 1.25 point margin is too small to decide this and I weighed the repairs instead. Its worst defect is serious: dropping the reviewer after an early agreement discards accepted work, which Codex's version handles correctly. In a scratch copy, changing one condition fixed it: all accepted work was kept and review 2 went to the remaining peer at the fixed commit. I have not run the test files against that repair. Codex's version is much smaller and its reuse is better, but its open problems are in recovering a review: restarting one the reviewer had already started waited indefinitely, a reviewer window lost with the tmux server was not recreated, and one failed pane inspection paused the whole issue until the owner released it. A rejection reason could also put a live closing keyword in the pull request body. Claude's version passed the same checks for all four, and its tests exercise the real restart in a live pane and through an open browser view. Neither version has been run with live vendor CLIs, and when Codex first reports a session after a restart remains unverified.",
+  "requiredChanges": [
+    "Keep the agreed revision, approved scope, accepted reviews and fixes after any permitted drop once agents have agreed, not only after round 3 or with one survivor (src/ownerControls.ts:55). Republish the reduced consensus ballot at the agreed round, then give the next review to the next eligible agent. Today, dropping one of three agents after a round 1 or 2 agreement discards every implementation and orders a new plan revision.",
+    "Add a run loop regression for that drop: three agents, agreement in round 1, an accepted review and fix, then drop the reviewer. Assert that all accepted work remains, no new plan or implementation is ordered, and review 2 goes to the remaining peer at the fixed commit with the earlier review and answers.",
+    "Accept an idle Antigravity prompt in the older layout without a ruled box, using the existing antigravityPrompt check plus strict empty input checks (src/tmux.ts:1197). Drafts, dialogs and running turns must still defer the restart.",
+    "Do not treat quoted text as a running Claude turn (src/tmux.ts:1196). Match the live status line, not any mention of \"esc to interrupt\" in the last eight lines, so an idle reviewer whose last answer quotes the phrase can still be restarted.",
+    "Extend the restart screen tests with idle and draft cases for the measured boxed Antigravity and Codex prompts, the older Antigravity layout, and an idle Claude prompt below quoted status text. Antigravity is the default reviewer and has no idle case today.",
+    "Make docs/coord-driver.md agree with the corrected drop behavior in both the reviewer paragraph and the Drops paragraph, which currently disagree for agreements before round 3.",
+    "Reduce duplication where behavior stays the same. In particular, share document packet and checkout preparation between materializeFinalReview and materializeBoundInputs, as Codex's version does, without weakening the checks on the filtered checkout."
+  ],
+  "responseSha256": "771ba0fa333e4e98c04243d4fc6ff5e62a64f00474c903afd226d28c6d9404eb"
+}

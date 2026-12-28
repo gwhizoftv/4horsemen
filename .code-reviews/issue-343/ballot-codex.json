@@ -1,0 +1,31 @@
+{
+  "actionId": "17b4d019-cb40-47ec-8bc0-99b1f9aa2307",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "8f57b73ea1adabd1f87b070064a24e75de2fd909",
+      "path": ".signals/issue-343/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "a8da43bffac8291a0294f903ed49abd9a4fc4c72",
+      "path": ".signals/issue-343/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "3dd781bd12adb5de81cd638270c62888ab47a90c28227f575e04de64c6c825db",
+  "issue": 343,
+  "issueSessionId": "issue-343:711d7625c4663401f2b875c85681c034e84ac921",
+  "protocolVersion": 2,
+  "rationale": "Both pins have a critical restart failure. In scripted captures Codex would interrupt a running Claude turn and Claude would discard an unboxed multiline draft. Neither is safe to ship. Claude is the safer starting point for repair and had my highest complete score (47.5 versus 41.25). Its busy check already stops that live turn, the draft problem can be isolated to the unboxed prompt guard, and its tests assert actual sends through stale receipts and interrupted launches. Its replay also refuses an extra review after a clean result, where Codex proceeds to cleanup. Both accepted a mismatched saved input hash. Codex has stronger former-voter checks, which the revision needs to retain in effect. There were no recorded suite results for either pin. My checks simulated tmux and replayed saved state, so real terminal and startup behavior still need focused verification.",
+  "requiredChanges": [
+    "src/tmux.ts:1199. A restart requires positive evidence that the whole composer is empty on both captures. The unboxed Claude screen `❯ \\nmy draft\\n` currently authorizes respawn-pane -k because line 389 allows unknown text at the prompt's indentation. Defer on any unrecognized content below that prompt, including after a footer. Extend test/tmux.test.ts with a blank first line and a same-column draft on either capture. Assert no restart command and retain a known idle footer as a positive control.",
+    "src/finalReview.ts:79–95. Replay must verify each accepted review and fix against the exact inputs for its round, including the prior review and response when applicable. A clean report at the correct pin with a 64-zero inputSetHash currently permits finalization and auto-merge. Recompute each hash from the corresponding historical inputs and stop on any mismatch. Test a corrupted review and a corrupted fix independently, with no cleanup input or automatic merge, plus valid replay across a later fix.",
+    "src/runLoop.ts:857. Using the saved plan must require the original published verification batch and matching accepted approvals, including former voters. The saved path currently trusts only the plan citation, so a missing approval after a drop can still authorize fix scope. Verify the frozen batch identity, voters, response digests and approval dispositions before using that scope. Test a three-to-two drop with intact evidence, then a missing or altered former vote that must prevent proceeding.",
+    "src/runLoop.ts:1411. A dead assigned reviewer must enter review recovery before generic terminal restoration can relaunch it. Otherwise a published review retains a stale confirmed session at line 2286 while delivery rejects the replacement at line 2221. Cover coordinator startup with the confirmed pane dead and no completion. Preserve the hold, allow one replacement after release, and redeliver the same action and round only after an unused new session reports. Preserve any already submitted completion.",
+    "src/ownerControls.ts:54,199. Preserve accepted final-review work when a reviewer drops after early unanimous consensus and the surviving voters still select the same plan and product. For a three-to-two drop, the old three-voter batch cannot match the reduced roster at src/runLoop.ts:359. Treating the temporary absence of a reduced batch as a changed selection clears the revision and review chain. Test round-one consensus with unchanged unanimous choices and an accepted blocker. Retain the owed answer, then assign the next independent reviewer at the resulting pin. Keep invalidation for an actual selection change."
+  ],
+  "responseSha256": "b3ecaf9b86fd62d5fe2bdf55a3ba7f377cf55ee11f93b6d7e705d1e5195bdec6"
+}
