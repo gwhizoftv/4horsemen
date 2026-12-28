@@ -1,0 +1,19 @@
+{
+  "actionId": "044f3093-bc2c-41ca-bcfa-b0e55a1d3b3e",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "72671227172701e9754aa57caa772d851b80777d68f1c86b10b8257c2c439a83",
+  "issue": 341,
+  "issueSessionId": "issue-341:b3a87072df9f7937c224c5a9cd4f5b7f3b1a60a1",
+  "protocolVersion": 2,
+  "rationale": "Claude's revised plan addresses every ballot requirement and review finding, narrows extractApprovedPaths to exactly src/tmux.ts, test/support/workspaceFixture.ts, and test/tmux.test.ts, cleanly separates coord-authored predicate checks from the echoed stock wheel fallback, and requires both Ubuntu tmux 3.4 and macOS verification runs.",
+  "requiredChanges": [],
+  "responseSha256": "fdf87211706a179a831bab10b291b69394e8a3bdc10a28603a91d84ef61e2c13",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "43fa2a7a45a006ddccece2f8c3835407d26cb4f7",
+    "path": ".plans/issue-341/plan.md"
+  },
+  "round": 1
+}

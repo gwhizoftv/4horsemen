@@ -1,0 +1,19 @@
+{
+  "actionId": "d0ff63e7-601d-4520-95b0-aa4c2cb374fb",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "72671227172701e9754aa57caa772d851b80777d68f1c86b10b8257c2c439a83",
+  "issue": 341,
+  "issueSessionId": "issue-341:b3a87072df9f7937c224c5a9cd4f5b7f3b1a60a1",
+  "protocolVersion": 2,
+  "rationale": "The revision satisfies all nine requests with the exact three-file scope, separate generated-condition and stock-fallback checks, and required Ubuntu and macOS runs, while the deferred ancestor test retains coverage on macOS.",
+  "requiredChanges": [],
+  "responseSha256": "f8a44cf801617b5c98483d367b897e366264a506e0d237b095dd4bf18786ef5d",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "43fa2a7a45a006ddccece2f8c3835407d26cb4f7",
+    "path": ".plans/issue-341/plan.md"
+  },
+  "round": 1
+}

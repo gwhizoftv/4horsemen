@@ -1,0 +1,19 @@
+{
+  "actionId": "808b6f51-97dc-41a2-8f3a-68c06f0a45c0",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "72671227172701e9754aa57caa772d851b80777d68f1c86b10b8257c2c439a83",
+  "issue": 341,
+  "issueSessionId": "issue-341:b3a87072df9f7937c224c5a9cd4f5b7f3b1a60a1",
+  "protocolVersion": 2,
+  "rationale": "I wrote this plan, so I checked the pinned revision directly: the coordinator's own path extraction returns only the three intended files, the operand check is separate from the copied stock fallback, the Ubuntu and macOS runs are required with gaps reported, all nine change IDs and every finding about this plan have a disposition, and the one deferral, the ancestor trust case, predates the issue and causes none of its failures.",
+  "requiredChanges": [],
+  "responseSha256": "5c9a5d2b26baf01b20e0afe30913b4a7708ab6e172e54bc8b1778198517db4a5",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "43fa2a7a45a006ddccece2f8c3835407d26cb4f7",
+    "path": ".plans/issue-341/plan.md"
+  },
+  "round": 1
+}
