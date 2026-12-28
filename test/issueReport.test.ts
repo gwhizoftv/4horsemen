@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { computeInputSetHash } from "../src/evidence.js";
 import { renderIssueReport } from "../src/issueReport.js";
 import { applyLifecycleObservation, initialAgentLifecycle } from "../src/agentLifecycle.js";
 import type { CursorsState, StartState } from "../src/state.js";
@@ -322,10 +323,12 @@ it("reports a final review's reviewer, wait, recovery commands and effect on mer
   expect(report).toContain("coord restart-action --agent claude --issue 1");
 
   const blocked = { stepId: "R6.final-review" as const, agent: "claude", round: 1, submissionSha: "9".repeat(40), acceptedAt: base.updatedAt,
-    path: ".code-reviews/issue-1/final-review-claude-round-1.md", finalReview: { actionId: review.assignment.actionId, inputSetHash: "a".repeat(64),
-      reviewedSha: impl, verdict: "One blocker.", findings: [{ id: "B1", severity: "blocking" as const, path: "src/a.ts", line: 1, rule: "Rule.", failure: "Failure." }] } };
+    path: ".code-reviews/issue-1/final-review-claude-round-1.md", finalReview: { actionId: review.assignment.actionId,
+      inputSetHash: computeInputSetHash([{ kind: "review-target", agent: "cursor", commitSha: impl, path: "." }]), reviewedSha: impl, verdict: "One blocker.", findings: [{ id: "B1", severity: "blocking" as const, path: "src/a.ts", line: 1, rule: "Rule.", failure: "Failure." }] } };
   const fixed = { stepId: "R6.final-fix" as const, agent: "cursor", round: 1, submissionSha: "8".repeat(40), productPin: "7".repeat(40), acceptedAt: base.updatedAt,
-    path: ".signals/issue-1/final-fix-ready-cursor-round-1.json", finalFix: { actionId: review.assignment.actionId, inputSetHash: "a".repeat(64),
+    path: ".signals/issue-1/final-fix-ready-cursor-round-1.json", finalFix: { actionId: review.assignment.actionId, inputSetHash: computeInputSetHash([
+      { kind: "final-review", agent: "claude", commitSha: blocked.submissionSha, path: blocked.path },
+      { kind: "prior-revision", agent: "cursor", commitSha: impl, path: review.authority.revision.path }]),
       reviewSubmissionSha: blocked.submissionSha, parentSha: impl, dispositions: [{ id: "B1", disposition: "fixed" as const, explanation: "Fixed." }] } };
   const skipped = { by: "owner" as const, reason: "the owner skipped it", at: base.updatedAt };
   report = renderIssueReport(run, { ...base, accepted: [...base.accepted, blocked, fixed], finalReview: { ...review, assignment: null, skipped,

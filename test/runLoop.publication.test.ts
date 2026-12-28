@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { git } from "./support/workspaceFixture.js";
+import { computeInputSetHash } from "../src/evidence.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentRuntimePaths } from "../src/paths.js";
 import { buildOrder, CoordinatorRunLoop, githubRepositoryFromOrigin } from "../src/runLoop.js";
@@ -414,17 +415,25 @@ describe("effectful run loop", () => {
     const consensus = { kind: "consensus", algorithm: "unanimous-active-roster-v1", inputSetHash, activeRoster: state.activeRoster,
       inputs: state.derived.implementationSelection!.inputs, decisionId: `consensus:${inputSetHash}:r1`, supersedes: null, decidedAt: now, round: 1, consensusPin: sha("agreed") };
     let pin = sha("agreed");
+    let productPath = ".signals/issue-1/revision-ready-codex-round-1.json";
+    let earlier: Parameters<typeof computeInputSetHash>[0] = [];
     const history = rounds.flatMap(({ findings, answers, changed = true }, index) => {
       const round = index + 1;
-      const common = { actionId: "10000000-0000-4000-8000-000000000001", inputSetHash };
+      const actionId = "10000000-0000-4000-8000-000000000001";
       const entry = (stepId: "R6.final-review" | "R6.final-fix", agent: string) => ({ stepId, agent, round, submissionSha: sha(`${stepId}${round}`),
         path: STEP_DEFINITIONS[stepId].requiredPath(1, agent, round), acceptedAt: now });
-      const review = { ...entry("R6.final-review", "claude"), finalReview: { ...common, reviewedSha: pin, verdict: `Verdict of review ${round}.`, findings } };
+      const review = { ...entry("R6.final-review", "claude"), finalReview: { actionId, reviewedSha: pin,
+        inputSetHash: computeInputSetHash([{ kind: "review-target", agent: "codex", commitSha: pin, path: "." }, ...earlier]), verdict: `Verdict of review ${round}.`, findings } };
       if (answers === undefined) return [review];
       const parentSha = pin;
       if (changed) pin = sha(`fixed${round}`);
-      return [review, { ...entry("R6.final-fix", "codex"), productPin: pin, finalFix: { ...common, reviewSubmissionSha: review.submissionSha, parentSha,
-        dispositions: answers.map(([id, disposition]) => ({ id, disposition, explanation: `Answer to ${id}.` })) } }];
+      const report = { kind: "final-review", agent: "claude", commitSha: review.submissionSha, path: review.path };
+      const fix = { ...entry("R6.final-fix", "codex"), productPin: pin, finalFix: { actionId, reviewSubmissionSha: review.submissionSha, parentSha,
+        inputSetHash: computeInputSetHash([report, { kind: "prior-revision", agent: "codex", commitSha: parentSha, path: productPath }]),
+        dispositions: answers.map(([id, disposition]) => ({ id, disposition, explanation: `Answer to ${id}.` })) } };
+      earlier = [report, { kind: "final-fix", agent: "codex", commitSha: fix.submissionSha, path: fix.path }];
+      productPath = fix.path;
+      return [review, fix];
     });
     writeCursorsState(paths, cursorsStateSchema.parse({ ...state, accepted: [...history, ...state.accepted],
       finalReview: { authority: { consensus, author: "codex", plans: [], verification: null,

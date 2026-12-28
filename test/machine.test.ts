@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { finalReviewOutcome, selectFinalReviewer } from "../src/finalReview.js";
+import { computeInputSetHash } from "../src/evidence.js";
+import { finalReviewChain, finalReviewInputs, finalReviewOutcome, selectFinalReviewer } from "../src/finalReview.js";
 import { decide } from "../src/machine.js";
 import { planAmendmentRequestSchema } from "../src/protocol.js";
 import {
@@ -9,7 +10,8 @@ import {
   startStateSchema,
   type AcceptedResponse,
   type AcceptedSubmission,
-  type BallotBatch
+  type BallotBatch,
+  type CursorsState
 } from "../src/state.js";
 import { STEP_DEFINITIONS } from "../src/steps.js";
 
@@ -165,6 +167,16 @@ const implementationDerived = {
   reviser: "codex"
 };
 
+/** Give each final review and fix the hash of the inputs its order had. */
+const withInputHashes = (run: Parameters<typeof finalReviewChain>[0], cursors: CursorsState): CursorsState => {
+  const final = (entry: CursorsState["accepted"][number]) => entry.finalReview !== undefined || entry.finalFix !== undefined;
+  return cursors.accepted.filter(final).reduce<CursorsState>((state, entry) => {
+    const inputSetHash = computeInputSetHash(finalReviewInputs(state, finalReviewChain(run, state)!.rounds, entry.stepId as "R6.final-review" | "R6.final-fix", entry.round!));
+    return { ...state, accepted: [...state.accepted, { ...entry, ...(entry.finalReview && { finalReview: { ...entry.finalReview, inputSetHash } }),
+      ...(entry.finalFix && { finalFix: { ...entry.finalFix, inputSetHash } }) }] };
+  }, { ...cursors, accepted: cursors.accepted.filter((entry) => !final(entry)) });
+};
+
 describe("independent final review", () => {
   const agreed = gitSha("agreed");
   const consensus = { kind: "consensus", algorithm: "unanimous-active-roster-v1", inputSetHash: "f".repeat(64), activeRoster: roster,
@@ -186,12 +198,12 @@ describe("independent final review", () => {
       parentSha, dispositions: [{ id, disposition, explanation: "Because." }] } });
   const state = (accepted: object[] = [], patch: object = {}) => {
     const base = initialCursors(start, now);
-    return cursorsStateSchema.parse({ ...base, issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round: 1 },
+    return withInputHashes(start, cursorsStateSchema.parse({ ...base, issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round: 1 },
       derived: { ...base.derived, implementationSelection: implementationDerived, consensus }, accepted,
       acceptedResponses: consensusResponses(1, null), ballotBatches: [consensusBatch(1)],
       finalReview: { authority: { consensus, author: "codex", plans: [], verification: null,
         revision: { agent: "codex", commitSha: gitSha("revision"), path: ".signals/issue-1/revision-ready-codex-round-1.json" } },
-      assignment: null, skipped: null }, ...patch });
+      assignment: null, skipped: null }, ...patch }));
   };
   const next = (accepted: object[], patch: object = {}, run = enabled()) => decide({ start: run, cursors: state(accepted, patch) });
 

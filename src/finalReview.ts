@@ -1,8 +1,10 @@
+import { computeInputSetHash } from "./evidence.js";
+import { REVIEW_TARGET_KIND } from "./materializedInputs.js";
 import type { FinalFixRecord, FinalReviewFinding, FinalReviewRecord } from "./protocol.js";
 import { FINAL_REVIEW_ROUNDS } from "./protocol.js";
 import { agentSeat } from "./state.js";
 import type { AcceptedSubmission, CursorsState, FinalAuthority, StartState } from "./state.js";
-import { STEP_DEFINITIONS, coordMergesPullRequest } from "./steps.js";
+import { STEP_DEFINITIONS, coordMergesPullRequest, type BoundInput } from "./steps.js";
 
 /**
  * Rules for the independent review of the final change, derived only from
@@ -59,25 +61,106 @@ export const blockersOf = (review: FinalReviewRecord): FinalReviewFinding[] =>
 export const finalAuthority = (cursors: Pick<CursorsState, "finalReview">): FinalAuthority | null =>
   cursors.finalReview?.authority ?? null;
 
+export const inputFromSubmission = (submission: AcceptedSubmission, kind: string, usePin = false): BoundInput => ({
+  agent: submission.agent,
+  commitSha: usePin ? (submission.productPin ?? submission.submissionSha) : submission.submissionSha,
+  path: submission.path,
+  kind
+});
+
+/** Proposal evidence lives after the product pin; bind and export its own commit. */
+export const withCheckProposals = (cursors: CursorsState, inputs: readonly BoundInput[]): BoundInput[] => {
+  const extra: BoundInput[] = [];
+  for (const input of inputs.filter((entry) => ["implementation", "revision", "prior-revision", "consensus", REVIEW_TARGET_KIND].includes(entry.kind))) {
+    const matches = cursors.accepted.filter((submission) => submission.productPin === input.commitSha && submission.agent === input.agent);
+    const target = matches.filter((submission) => submission.stepId === "R6.final-fix").at(-1) ?? matches[0];
+    if (!target) continue;
+    // Revision and final-fix rounds count separately; every fix follows the agreed revision.
+    const fixed = target.stepId === "R6.final-fix";
+    const revisionRound = fixed ? finalAuthority(cursors)?.consensus.round ?? 0 : target.round ?? 0;
+    const sources = target.stepId === "R4.implement" ? [target] : cursors.accepted.filter((submission) =>
+      submission.stepId === "R4.implement" ? submission.agent === (cursors.derived.implementationSelection?.winner ?? input.agent) :
+      submission.agent === input.agent && (submission.stepId === "R6.revise" ? (submission.round ?? 0) <= revisionRound
+        : fixed && submission.stepId === "R6.final-fix" && (submission.round ?? 0) <= (target.round ?? 0)));
+    for (const source of sources.filter((submission) => submission.checkProposal !== undefined)) {
+      if (!extra.some((entry) => entry.commitSha === source.submissionSha)) extra.push(inputFromSubmission(source, "check-proposal"));
+    }
+  }
+  return [...inputs, ...extra];
+};
+
+/**
+ * The approved plan consensus saved, or null when it can no longer be shown to
+ * be approved. A later drop does not withdraw a vote, so former voters count: each
+ * must still match both the published batch and the accepted approval.
+ */
+export const savedPlans = (cursors: CursorsState): AcceptedSubmission[] | null => {
+  const { plans = [], verification = null } = finalAuthority(cursors) ?? {};
+  const found = plans.flatMap((plan) => cursors.accepted.filter((submission) => submission.agent === plan.agent &&
+    submission.submissionSha === plan.commitSha && submission.path === plan.path).slice(0, 1));
+  if (found.length !== plans.length) return null;
+  const verified = found.find((plan) => plan.stepId === "R3.plan-revise");
+  if (verified === undefined) return found;
+  const batch = cursors.ballotBatches.find((entry) => entry.batchId === verification?.batchId && entry.commitSha === verification.commitSha &&
+    entry.kind === "plan-verify-ballot-batch" && entry.round === verified.round && entry.status === "published");
+  const intact = verification !== null && batch !== undefined && batch.responses.length === verification.voters.length &&
+    verification.voters.every((voter, index) => {
+      const entry = batch.responses[index]!;
+      return entry.agent === voter.agent && entry.responseSha256 === voter.responseSha256 && cursors.acceptedResponses.some((vote) =>
+        vote.stepId === "R3.plan-verify" && vote.round === verified.round && vote.agent === voter.agent && vote.actionId === entry.actionId &&
+        vote.responseSha256 === voter.responseSha256 && vote.disposition === "approve");
+    });
+  return intact ? found : null;
+};
+
+/**
+ * What one review or answer reads. Nothing accepted after its order is used, so
+ * this also rebuilds the exact inputs of an order that was accepted long ago.
+ */
+export const finalReviewInputs = (
+  cursors: CursorsState, rounds: readonly FinalReviewRound[], stepId: "R6.final-review" | "R6.final-fix", round: number
+): BoundInput[] => {
+  const authority = finalAuthority(cursors);
+  if (authority === null) return [];
+  const prior = rounds.find((entry) => entry.round === round - 1);
+  const history = { ...cursors, accepted: cursors.accepted.filter((entry) => entry.stepId !== "R6.final-fix" || (entry.round ?? 0) < round) };
+  if (stepId === "R6.final-review") {
+    const target = round === 1 ? authority.consensus.consensusPin : prior?.fix?.productPin;
+    return target === undefined ? [] : withCheckProposals(history, [
+      ...(savedPlans(cursors) ?? []).map((plan) => inputFromSubmission(plan, "selected-plan")),
+      { agent: authority.author, commitSha: target, path: ".", kind: REVIEW_TARGET_KIND },
+      ...(prior?.fix == null ? [] : [inputFromSubmission(prior.review, "final-review"), inputFromSubmission(prior.fix, "final-fix")])
+    ]);
+  }
+  const current = rounds.find((entry) => entry.round === round);
+  return current === undefined ? [] : withCheckProposals(history, [
+    inputFromSubmission(current.review, "final-review"),
+    { agent: authority.author, commitSha: current.review.finalReview.reviewedSha,
+      path: prior?.fix?.path ?? authority.revision.path, kind: "prior-revision" }
+  ]);
+};
+
 /**
  * Follow accepted reviews and answers from the agreed revision. Every link must
- * name its predecessor; an accepted record left over means the history does not
- * describe one product line, and nothing may be authorized from it.
+ * name its predecessor and the exact inputs of its round; an accepted record left
+ * over means the history does not describe one product line. Nothing may be
+ * authorized from that, or from a plan whose approval is no longer intact.
  */
-export const finalReviewChain = (
-  start: Pick<StartState, "issue">, cursors: Pick<CursorsState, "finalReview" | "accepted">
-): FinalReviewChain | null => {
+export const finalReviewChain = (start: Pick<StartState, "issue">, cursors: CursorsState): FinalReviewChain | null => {
   const authority = finalAuthority(cursors);
   if (authority === null) return null;
   const records = cursors.accepted.filter((entry) => entry.stepId === "R6.final-review" || entry.stepId === "R6.final-fix");
   const expectedPath = (entry: AcceptedSubmission): boolean =>
     entry.path === STEP_DEFINITIONS[entry.stepId].requiredPath(start.issue, entry.agent, entry.round);
   const rounds: FinalReviewRound[] = [];
+  const bound = (stepId: "R6.final-review" | "R6.final-fix", round: number, inputSetHash: string | undefined): boolean =>
+    inputSetHash === computeInputSetHash(finalReviewInputs(cursors, rounds, stepId, round));
   let pin = authority.consensus.consensusPin;
   let used = 0;
   for (let round = 1; round <= FINAL_REVIEW_ROUNDS; round += 1) {
     const review = records.find((entry): entry is ReviewSubmission => entry.stepId === "R6.final-review" &&
-      entry.round === round && entry.agent !== authority.author && entry.finalReview?.reviewedSha === pin && expectedPath(entry));
+      entry.round === round && entry.agent !== authority.author && entry.finalReview?.reviewedSha === pin && expectedPath(entry) &&
+      bound("R6.final-review", round, entry.finalReview.inputSetHash));
     if (review === undefined) break;
     const answer = { round, review, fix: null as FixSubmission | null };
     rounds.push(answer);
@@ -86,14 +169,15 @@ export const finalReviewChain = (
     const parent = pin;
     const fix = records.find((entry): entry is FixSubmission => entry.stepId === "R6.final-fix" && entry.round === round &&
       entry.agent === authority.author && entry.productPin !== undefined && entry.finalFix?.parentSha === parent &&
-      entry.finalFix.reviewSubmissionSha === review.submissionSha && expectedPath(entry));
+      entry.finalFix.reviewSubmissionSha === review.submissionSha && expectedPath(entry) &&
+      bound("R6.final-fix", round, entry.finalFix.inputSetHash));
     if (fix === undefined) break;
     answer.fix = fix;
     used += 1;
     pin = fix.productPin;
   }
-  return { pin, rounds, inconsistent: used === records.length ? null
-    : "accepted final reviews and fixes do not form one product history" };
+  return { pin, rounds, inconsistent: savedPlans(cursors) === null ? "the votes that approved its plan are missing or changed"
+    : used === records.length ? null : "accepted final reviews and fixes do not form one product history" };
 };
 
 export type FinalReviewNext =

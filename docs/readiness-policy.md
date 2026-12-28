@@ -45,7 +45,9 @@ cannot stand in for that. Coord saves the review's action ID first and creates n
 running tool, and a ready file for its last accepted action. Work that coord withdrew
 gets no ready file, so its finished turn is enough. A session that has done nothing
 needs neither. The pane must run the vendor's CLI outside copy mode and show an empty
-prompt box in two captures. Changed-screen exceptions do not apply here. A failed
+prompt in two captures. In a layout without a box around the prompt, every row below it
+must be a footer coord knows, because any other row could be an unsent draft.
+Changed-screen exceptions do not apply here. A failed
 inspection only delays the restart: it never counts as an exited CLI. Coord saves the
 attempt, and tmux then replaces the process only if the pane, window and process are
 still the ones it saw.
@@ -63,7 +65,11 @@ a restart that happened nor assumes one that did not.
 **If the new session exits** with the review still owed, coord raises `harness-gone`.
 Releasing that hold allows one more restart, and the same action and round go to the
 next proven session. Events from the lost session are ignored. A `complete` file that
-is already there is checked first, so submitted work is not asked for twice.
+is already there is checked first, so submitted work is not asked for twice. The same
+applies if the CLI exited while coord was stopped: starting coord relaunches the other
+agents' exited CLIs, but leaves this one to the review. If the whole terminal was lost,
+its new window has a session coord did not confirm, so `coord status` asks you to begin
+the review again with `coord restart-action`.
 
 Codex, Claude and Antigravity report session IDs. We have not measured when Codex first
 reports one after a restart; coord waits for the report rather than assume it.

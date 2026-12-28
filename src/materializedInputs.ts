@@ -191,6 +191,49 @@ const makeFilesReadOnly = (root: string): void => {
   for (const entry of readdirSync(root)) makeFilesReadOnly(join(root, entry));
 };
 
+/** Write a packet beside its final place, then move it there whole, so no reader finds half of one. */
+const publishPacket = async (paths: IssueRuntimePaths, directory: string, write: (staging: string) => Promise<void> | void): Promise<void> => {
+  const staging = containedPath(paths.issueInputsRoot, `.${randomUUID()}.tmp`);
+  assertNoSymlink(paths.coordRoot, directory);
+  mkdirSync(staging, { recursive: true, mode: 0o700 });
+  try {
+    await write(staging);
+    mkdirSync(dirname(directory), { recursive: true, mode: 0o700 });
+    renameSync(staging, directory);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+};
+
+/** Reuse this checkout unless it is stale, else export it again and make it read-only. A failure leaves nothing behind. */
+const prepareCheckout = async (input: {
+  mirror: MaterializationMirror;
+  localPath: string;
+  commitSha: string;
+  stale: () => boolean;
+  /** Runs on a new checkout before it becomes read-only. */
+  filter?: () => void;
+  verify?: () => void;
+}): Promise<void> => {
+  const { mirror, localPath } = input;
+  if (existsSync(localPath)) {
+    if (!input.stale()) return;
+    await mirror.removeWorktree(localPath);
+    rmSync(localPath, { recursive: true, force: true });
+  }
+  mkdirSync(dirname(localPath), { recursive: true, mode: 0o700 });
+  try {
+    await mirror.materializeWorktree(localPath, input.commitSha);
+    input.filter?.();
+    makeFilesReadOnly(localPath);
+    input.verify?.();
+  } catch (error) {
+    await mirror.removeWorktree(localPath);
+    rmSync(localPath, { recursive: true, force: true });
+    throw error;
+  }
+};
+
 export const materializeBoundInputs = async (input: {
   mirror: MaterializationMirror;
   paths: IssueRuntimePaths;
@@ -229,10 +272,8 @@ export const materializeBoundInputs = async (input: {
       entries = reused.entries;
       omitted.push(...reused.omitted);
     } else {
-      const staging = containedPath(input.paths.issueInputsRoot, `.${randomUUID()}.tmp`);
-      assertNoSymlink(input.paths.coordRoot, packetDir);
-      mkdirSync(staging, { recursive: true, mode: 0o700 });
-      try {
+      const directory = packetDir;
+      await publishPacket(input.paths, directory, async (staging) => {
         for (const bound of documents) {
           const blob = await input.mirror.readBlob(bound.commitSha, bound.path);
           if (blob === null) {
@@ -241,17 +282,13 @@ export const materializeBoundInputs = async (input: {
           }
           const relative = join(entryDirectory(bound), bound.path);
           writeReadOnlyFile(containedPath(staging, relative), blob);
-          entries.push({ ...bound, sha256: sha256(blob), localPath: containedPath(packetDir, relative) });
+          entries.push({ ...bound, sha256: sha256(blob), localPath: containedPath(directory, relative) });
         }
         writeReadOnlyFile(
           containedPath(staging, "manifest.json"),
           `${JSON.stringify({ inputSetHash, entries, omitted }, null, 2)}\n`
         );
-        mkdirSync(dirname(packetDir), { recursive: true, mode: 0o700 });
-        renameSync(staging, packetDir);
-      } finally {
-        rmSync(staging, { recursive: true, force: true });
-      }
+      });
     }
   }
 
@@ -262,27 +299,19 @@ export const materializeBoundInputs = async (input: {
     if (seen.has(bound.commitSha)) continue;
     seen.add(bound.commitSha);
     const localPath = inputWorktreePath(input.paths, bound.agent, bound.commitSha);
-    if (existsSync(localPath) && worktreeHead(localPath) !== bound.commitSha) {
+    assertNoSymlink(input.paths.coordRoot, localPath);
+    try {
       // `<agent>-<sha8>` is not a unique function of the pin: two pins for one
       // agent sharing eight hex characters resolve here. Reusing on the path
       // alone would let an action cite one commit while pointing every reader
       // at another's tree — wrong code, correct-looking SHA, no symptom.
-      await input.mirror.removeWorktree(localPath);
-      rmSync(localPath, { recursive: true, force: true });
-    }
-    if (!existsSync(localPath)) {
-      assertNoSymlink(input.paths.coordRoot, localPath);
-      mkdirSync(dirname(localPath), { recursive: true, mode: 0o700 });
-      try {
-        await input.mirror.materializeWorktree(localPath, bound.commitSha);
-      } catch (error) {
-        rmSync(localPath, { recursive: true, force: true });
-        omitted.push(
-          `${bound.kind} worktree from ${bound.agent} at ${bound.commitSha}: ${(error as Error).message}`
-        );
-        continue;
-      }
-      makeFilesReadOnly(localPath);
+      await prepareCheckout({ mirror: input.mirror, localPath, commitSha: bound.commitSha,
+        stale: () => worktreeHead(localPath) !== bound.commitSha });
+    } catch (error) {
+      omitted.push(
+        `${bound.kind} worktree from ${bound.agent} at ${bound.commitSha}: ${(error as Error).message}`
+      );
+      continue;
     }
     worktrees.push({ kind: bound.kind, agent: bound.agent, commitSha: bound.commitSha, localPath });
   }
@@ -346,39 +375,26 @@ export const materializeFinalReview = async (input: {
   assertNoSymlink(input.paths.coordRoot, issuePath);
   if (!existsSync(issuePath) || readFileSync(issuePath, "utf8") !== input.issueText) {
     rmSync(directory, { recursive: true, force: true });
-    const staging = containedPath(input.paths.issueInputsRoot, `.${randomUUID()}.tmp`);
-    try {
-      writeReadOnlyFile(containedPath(staging, "issue.md"), input.issueText);
-      renameSync(staging, directory);
-    } finally {
-      rmSync(staging, { recursive: true, force: true });
-    }
+    await publishPacket(input.paths, directory, (staging) => writeReadOnlyFile(containedPath(staging, "issue.md"), input.issueText));
   }
 
   const localPath = reviewWorktreePath(input.paths, target.commitSha);
   assertNoSymlink(input.paths.coordRoot, localPath);
-  if (existsSync(localPath) && reviewWorktreeProblem(localPath, input.issue, input.baselineSha, target.commitSha, input.unused) !== null) {
-    await input.mirror.removeWorktree(localPath);
-    rmSync(localPath, { recursive: true, force: true });
-  }
-  if (!existsSync(localPath)) {
-    mkdirSync(dirname(localPath), { recursive: true, mode: 0o700 });
-    try {
-      await input.mirror.materializeWorktree(localPath, target.commitSha);
+  const problem = (unused: boolean) => reviewWorktreeProblem(localPath, input.issue, input.baselineSha, target.commitSha, unused);
+  await prepareCheckout({ mirror: input.mirror, localPath, commitSha: target.commitSha,
+    stale: () => problem(input.unused) !== null,
+    filter: () => {
       for (const path of reviewOmissions(input.issue)) {
         const omitted = containedPath(localPath, path);
         assertNoSymlink(localPath, dirname(omitted));
         rmSync(omitted, { recursive: true, force: true });
       }
-      makeFilesReadOnly(localPath);
-      const problem = reviewWorktreeProblem(localPath, input.issue, input.baselineSha, target.commitSha, true);
-      if (problem !== null) throw new Error(`The final review checkout ${problem}.`);
-    } catch (error) {
-      await input.mirror.removeWorktree(localPath);
-      rmSync(localPath, { recursive: true, force: true });
-      throw error;
+    },
+    verify: () => {
+      const found = problem(true);
+      if (found !== null) throw new Error(`The final review checkout ${found}.`);
     }
-  }
+  });
   return { ...packet, omitted: [], review: { localPath, issuePath, baselineSha: input.baselineSha, targetSha: target.commitSha } };
 };
 

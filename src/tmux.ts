@@ -1187,17 +1187,52 @@ const commandString = (commands: readonly string[][]): string =>
 
 const PANE_IDENTITY_FORMAT = "#{pane_dead}:#{pane_pid}:#{window_id}:#{pane_id}:#{@coord-launch}:#{session_name}:#{window_name}.#{pane_index}";
 
+/**
+ * Claude's live status row, such as `✻ Reading (3s · esc to interrupt)`, above
+ * its input, or the same hint in its footer. The row starts no further right than
+ * the input. Answers and earlier prompts, which can quote it, are indented or
+ * start with their own marker.
+ */
+const claudeTurnChrome = (paneText: string): boolean => {
+  const lines = paneLines(paneText);
+  const at = inputRow(lines, "❯");
+  const above = at < 0 ? lines : lines.slice(0, at);
+  return above.slice(-16).some((line) => (at < 0 || startColumn(line) <= startColumn(lines[at]!)) && !/^[⏺●❯>]/.test(line.plain) &&
+    (/esc to interr/i.test(line.plain) || /^[^\p{L}\p{N}] .*(?:…|\.{3}|\(\d)/u.test(line.plain))) ||
+    (at >= 0 && lines.slice(at + 1).some((line) => /esc to interr/i.test(line.plain)));
+};
+
+/** Whole footer rows that Claude, and the older Antigravity layout, paint under an input that has no box. */
+const UNBOXED_FOOTER = {
+  claude: /^(?:-- (?:INSERT|NORMAL|VISUAL(?: LINE)?) --|\? for shortcuts|(?:-- INSERT -- )?(?:⏵⏵ |⏸ )?(?:auto mode|accept edits|bypass permissions|plan mode) on(?: \(shift\+tab to cycle\))?)$/,
+  antigravity: /^\? for shortcuts(?: (?:· )?accept-edits)?(?: · Gemini[\w .()-]*)?$/
+};
+
+/**
+ * Proof that nothing is typed, strict enough to end the process. A box shows
+ * where the input ends. Without one, any row below that is not a known footer can
+ * be a draft, even after a footer, and so can this row if an earlier one runs into it.
+ */
+const inputProvenEmpty = (paneText: string, marker: ">" | "❯", vendor: "antigravity" | "claude"): boolean => {
+  const box = ruledComposer(paneText, marker);
+  if (box !== null) return box.rows.length === 1 && composerLineEmpty(box.rows[0]!.raw, vendor);
+  const lines = paneLines(paneText);
+  const at = inputRow(lines, marker);
+  return at >= 0 && composerLineEmpty(lines[at]!.raw, vendor) &&
+    !lines.slice(0, at).some((line, index) => line.plain.startsWith(marker) && lines[at]!.row - line.row === at - index) &&
+    lines.slice(at + 1).every((line) => UNBOXED_FOOTER[vendor].test(line.plain));
+};
+
 /** An idle vendor screen with a visibly empty prompt. Anything unrecognized is a reason not to replace it. */
 const idleScreenProblem = (text: string, agentId: string): string | null => {
   if (stripAnsi(text).trim() === "") return "its screen cannot be read";
   const readiness = harnessPromptReadiness(text, agentId);
   if (!readiness.ready) return `its screen does not show an idle prompt (${readiness.reason})`;
-  // Claude's own readiness check does not read its status line, so look for its hint above or below the prompt.
-  if (paneHasBusyIndicator(text, agentId) || (agentId === "claude" && turnHintAbove(paneLines(text)))) return "its screen shows a running turn";
-  const rows = agentId === "antigravity" ? ruledComposer(text, ">")?.rows : undefined;
+  // Claude's own readiness check does not read its status line.
+  if (paneHasBusyIndicator(text, agentId) || (agentId === "claude" && claudeTurnChrome(text))) return "its screen shows a running turn";
   const empty = agentId === "codex" ? codexComposerEmpty(codexTail(text)?.composer)
-    : agentId === "claude" ? claudeInput(text).empty
-      : rows?.length === 1 && composerLineEmpty(rows[0]!.raw, "antigravity");
+    : agentId === "claude" ? inputProvenEmpty(text, "❯", "claude")
+      : agentId === "antigravity" && inputProvenEmpty(text, ">", "antigravity");
   return empty ? null : "its prompt box is not visibly empty";
 };
 

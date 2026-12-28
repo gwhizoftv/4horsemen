@@ -75,7 +75,8 @@ import {
   RESOURCE_WINDOW_LIMIT,
   type ResourceEvidence
 } from "./resourceEvidence.js";
-import { finalAuthority, finalReviewChain, finalReviewEnabled, finalReviewOutcome, nextFinalReview, selectFinalReviewer } from "./finalReview.js";
+import { finalAuthority, finalReviewChain, finalReviewEnabled, finalReviewInputs, finalReviewOutcome, inputFromSubmission, nextFinalReview, savedPlans,
+  selectFinalReviewer, withCheckProposals } from "./finalReview.js";
 import { decide, postConsensusStep } from "./machine.js";
 import {
   appendJournal,
@@ -308,13 +309,6 @@ export type RunLoopDependencies = {
   codexQuota?: CodexQuotaReader;
 };
 
-const inputFromSubmission = (submission: AcceptedSubmission, kind: string, usePin = false): BoundInput => ({
-  agent: submission.agent,
-  commitSha: usePin ? (submission.productPin ?? submission.submissionSha) : submission.submissionSha,
-  path: submission.path,
-  kind
-});
-
 const acceptedAt = (
   cursors: CursorsState,
   stepId: WorkflowStepId,
@@ -522,6 +516,18 @@ const responseCitation = (
   evidenceCommitSha: batch.commitSha,
   actionId: response.actionId
 });
+
+/**
+ * Whether the votes that still count elect the recorded plan and implementation.
+ * After a drop the reduced ballots are not published yet, which changes nothing by
+ * itself; a vote for the dropped agent no longer counts, and it cannot win.
+ */
+export const selectionsHold = (cursors: CursorsState, { planSelection, implementationSelection }: CursorsState["derived"]): boolean => {
+  const elected = (stepId: SelectionStep, source: WorkflowStepId): string | undefined =>
+    pluralityResult(cursors, stepId, acceptedAt(cursors, source).map((submission) => submission.agent))?.winner;
+  return elected("R3.plan-ballot", "R2.plan") === planSelection?.selectedAgents[0] &&
+    elected("R5.compare-ballot", "R4.implement") === implementationSelection?.winner;
+};
 
 const hasCompleteActiveDenominator = (
   cursors: CursorsState,
@@ -768,26 +774,7 @@ const deriveBoundInputsBase = (
   const chain = finalReviewEnabled(start) ? finalReviewChain(start, cursors) : null;
   const authority = finalAuthority(cursors);
   if (stepId === "R6.final-review" || stepId === "R6.final-fix") {
-    if (chain === null || authority === null || chain.inconsistent !== null) return [];
-    // Later evidence must not change an earlier order's inputs, so read only what preceded it.
-    const prior = chain.rounds.find((entry) => entry.round === (round ?? 1) - 1);
-    if (stepId === "R6.final-review") {
-      const target = prior === undefined ? authority.consensus.consensusPin : prior.fix?.productPin;
-      if (target === undefined || (prior === undefined && (round ?? 1) > 1)) return [];
-      return [
-        ...selectedPlanInputs(cursors),
-        { agent: authority.author, commitSha: target, path: ".", kind: REVIEW_TARGET_KIND },
-        ...(prior?.fix == null ? [] : [
-          inputFromSubmission(prior.review, "final-review"), inputFromSubmission(prior.fix, "final-fix")
-        ])
-      ];
-    }
-    const current = chain.rounds.find((entry) => entry.round === round);
-    return current === undefined ? [] : [
-      inputFromSubmission(current.review, "final-review"),
-      { agent: authority.author, commitSha: current.review.finalReview.reviewedSha,
-        path: prior?.fix?.path ?? authority.revision.path, kind: "prior-revision" }
-    ];
+    return chain === null || chain.inconsistent !== null ? [] : finalReviewInputs(cursors, chain.rounds, stepId, round ?? 1);
   }
   if (stepId === "R7.finalize") {
     // Accepted fixes move the authorized product; the voters' decision itself is unchanged.
@@ -819,26 +806,10 @@ const deriveBoundInputsBase = (
   return [];
 };
 
-/** Proposal evidence lives after the product pin; bind and export its own commit. */
 export const deriveBoundInputs = (start: StartState, cursors: CursorsState, stepId: WorkflowStepId, round: number | null): BoundInput[] => {
   const inputs = deriveBoundInputsBase(start, cursors, stepId, round);
-  const extra: BoundInput[] = [];
-  for (const input of inputs.filter((entry) => ["implementation", "revision", "prior-revision", "consensus", REVIEW_TARGET_KIND].includes(entry.kind))) {
-    const matches = cursors.accepted.filter((submission) => submission.productPin === input.commitSha && submission.agent === input.agent);
-    const target = matches.filter((submission) => submission.stepId === "R6.final-fix").at(-1) ?? matches[0];
-    if (!target) continue;
-    // Revision and final-fix rounds count separately; every fix follows the agreed revision.
-    const fixed = target.stepId === "R6.final-fix";
-    const revisionRound = fixed ? finalAuthority(cursors)?.consensus.round ?? 0 : target.round ?? 0;
-    const sources = target.stepId === "R4.implement" ? [target] : cursors.accepted.filter((submission) =>
-      submission.stepId === "R4.implement" ? submission.agent === (cursors.derived.implementationSelection?.winner ?? input.agent) :
-      submission.agent === input.agent && (submission.stepId === "R6.revise" ? (submission.round ?? 0) <= revisionRound
-        : fixed && submission.stepId === "R6.final-fix" && (submission.round ?? 0) <= (target.round ?? 0)));
-    for (const source of sources.filter((submission) => submission.checkProposal !== undefined)) {
-      if (!extra.some((entry) => entry.commitSha === source.submissionSha)) extra.push(inputFromSubmission(source, "check-proposal"));
-    }
-  }
-  return [...inputs, ...extra];
+  // Final reviews and fixes already carry the proposals that existed when they were ordered.
+  return stepId === "R6.final-review" || stepId === "R6.final-fix" ? inputs : withCheckProposals(cursors, inputs);
 };
 
 const selectedPlanAgents = (cursors: CursorsState): string[] => {
@@ -853,9 +824,7 @@ const selectedPlanAgents = (cursors: CursorsState): string[] => {
 const approvedPlanSubmissions = (cursors: CursorsState): AcceptedSubmission[] => {
   // Consensus saved what the verifying voters approved. A later drop breaks the
   // roster match below without withdrawing that approval.
-  const saved = finalAuthority(cursors)?.plans ?? [];
-  if (saved.length > 0) return saved.flatMap((plan) => cursors.accepted.filter((submission) => submission.agent === plan.agent &&
-    submission.submissionSha === plan.commitSha && submission.path === plan.path).slice(0, 1));
+  if ((finalAuthority(cursors)?.plans.length ?? 0) > 0) return savedPlans(cursors) ?? [];
   return selectedPlanAgents(cursors).flatMap((agent) => {
     const revision = acceptedAt(cursors, "R3.plan-revise").filter((item) => item.agent === agent)
       .sort((left, right) => (right.round ?? 0) - (left.round ?? 0))[0];
@@ -1408,7 +1377,13 @@ export class CoordinatorRunLoop {
       }
     };
     if (this.terminal !== null) {
-      await this.terminal.ensureSession(start.issue, agents, assertCurrent, (agentId) => agentRuntimePaths(this.paths, agentId).terminalLogs,
+      // A reviewer whose process ended is relaunched only by its review, which holds
+      // for the owner first and then proves the new session before sending anything.
+      const reviewer = snapshot.finalReview?.assignment?.agent;
+      const ended = reviewer !== undefined &&
+        (await this.terminal.identifyPane?.(this.terminal.target(start.issue, reviewer)))?.dead === true;
+      assertCurrent();
+      await this.terminal.ensureSession(start.issue, ended ? agents.filter((agent) => agent.id !== reviewer) : agents, assertCurrent, (agentId) => agentRuntimePaths(this.paths, agentId).terminalLogs,
         { paths: this.paths, prepare: async (agent) => {
           assertGrokLaunchReady({ paths: this.paths, agent, host: { env: process.env } });
           await checkGrokHost(agent.root, runArgv);
@@ -2283,7 +2258,21 @@ export class CoordinatorRunLoop {
     const runtime = agentRuntimePaths(this.paths, agent);
     const published = cursor.status !== "idle";
     // Submitted work outranks recovering the session that submitted it.
-    if (published && (assignment.sessionId !== null || readCompletion(runtime.complete).status !== "missing")) return cursors;
+    if (published && readCompletion(runtime.complete).status !== "missing") return cursors;
+    const { terminal } = this;
+    const evidence = (kind: string): string => `${actionId}:${kind}:${restart?.token ?? assignment.sessionId}`;
+    const exited = (state: CursorsState): CursorsState => this.hold(state, agent, "harness-gone", evidence("exit"), undefined,
+      { sessionId: null, lostSessionId: assignment.sessionId });
+    const again = issueCommand(`restart-action --agent ${agent}`, start.issue, start.coordRoot);
+    if (published && assignment.sessionId !== null) {
+      const pane = await terminal?.identifyPane?.(terminal.target(start.issue, agent));
+      this.authority(cursors);
+      if (pane?.dead) return exited(this.ensureActionSafety(cursors, agent, actionId));
+      // Nothing more can be sent to another session, for example after the whole terminal was lost.
+      const running = readAgentLifecycle(this.paths).agents[agent]?.sessionId ?? null;
+      return this.reviewWait(start, cursors, running === null || running === assignment.sessionId ? null
+        : `its CLI is no longer the session confirmed for this review; begin this review again with ${again}`);
+    }
     const publish = async (state: CursorsState, adopted: boolean): Promise<CursorsState> => {
       try {
         return await this.prepareAction(start, state, agent, "R6.final-review", assignment.round, { actionId, adopted });
@@ -2297,7 +2286,6 @@ export class CoordinatorRunLoop {
       return publish(cursors, true);
     }
 
-    const { terminal } = this;
     const config = start.agents.find((candidate) => candidate.id === agent);
     if (config === undefined || !terminal?.identifyPane || !terminal.restartPane) {
       return this.reviewWait(start, cursors, "coord has no terminal in which to start its new session");
@@ -2305,7 +2293,6 @@ export class CoordinatorRunLoop {
     cursors = this.ensureActionSafety(cursors, agent, actionId);
     const safety = cursors.actionSafety[agent]!;
     const lifecycle = (): AgentLifecycleEntry | undefined => readAgentLifecycle(this.paths).agents[agent];
-    const evidence = (kind: string): string => `${actionId}:${kind}:${restart?.token ?? assignment.sessionId}`;
     // Releasing a hold resets this clock; it is also the owner's permission for one more launch.
     const releasedSinceLaunch = restart === null || Date.parse(safety.activityAt) > Date.parse(restart.startedAt);
     const pane = await terminal.identifyPane(terminal.target(start.issue, agent));
@@ -2317,12 +2304,10 @@ export class CoordinatorRunLoop {
       return overdue ? this.hold(cursors, agent, "unobservable", evidence("pane")) : cursors;
     }
     if (restart !== null && (pane.paneId !== restart.paneId || pane.windowId !== restart.windowId)) {
-      return this.reviewWait(start, cursors, "its terminal window was replaced during the restart; begin this review again with " +
-        issueCommand(`restart-action --agent ${agent}`, start.issue, start.coordRoot));
+      return this.reviewWait(start, cursors, "its terminal window was replaced during the restart; begin this review again with " + again);
     }
     if (assignment.sessionId !== null) {
-      if (pane.dead) return this.hold(cursors, agent, "harness-gone", evidence("exit"), undefined,
-        { sessionId: null, lostSessionId: assignment.sessionId });
+      if (pane.dead) return exited(cursors);
       const blocked = this.reviewSendProblem(cursors, agent, actionId);
       return blocked === null ? publish(cursors, false) : this.reviewWait(start, cursors, blocked);
     }
@@ -2378,8 +2363,7 @@ export class CoordinatorRunLoop {
       return overdue ? this.hold(cursors, agent, "unobservable", evidence("session")) : cursors;
     }
     if (!sessionUnused(entry)) {
-      return this.reviewWait(start, cursors, "its new session was used before coord could give it the review; begin again with " +
-        issueCommand(`restart-action --agent ${agent}`, start.issue, start.coordRoot));
+      return this.reviewWait(start, cursors, "its new session was used before coord could give it the review; begin again with " + again);
     }
     cursors = this.mutate(cursors, (current) =>
       patchAssignment(current, { sessionId: entry.sessionId, lostSessionId: null, waiting: null }));

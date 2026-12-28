@@ -5,7 +5,7 @@ import { finalAuthority, finalReviewEnabled, nextFinalReview } from "./finalRevi
 import { clearAgentResponse } from "./ballotResponse.js";
 import { agentResponsePath, agentRuntimePaths, type IssueRuntimePaths } from "./paths.js";
 import { computeConsensusDerived, computeImplementationSelectionDerived, computePlanSelectionDerived,
-  derivedDecisionJournalDetails, selectedPlanInputs } from "./runLoop.js";
+  derivedDecisionJournalDetails, selectedPlanInputs, selectionsHold } from "./runLoop.js";
 import { appendJournal, cursorsStateSchema, dropAgent, enqueueOwnerGuidance, mutateCursorsState,
   readStartState, replaceCursor, resetOwnerGuidance, setPaused, releaseHold,
   type BallotBatch, type CursorsState } from "./state.js";
@@ -49,10 +49,11 @@ const rederiveAfterDrop = (
   if (next.finalReview !== undefined) next = { ...next, finalReview: { ...next.finalReview, assignment: null } };
   // A completed third revision is product authority, not a fresh plurality
   // election. Republish only the final denominator before deriving its successor.
-  // The same holds for any agreed revision once its author is the only agent left.
+  // The same holds for any agreed revision once its author is the only agent left,
+  // or while the remaining votes still elect the plan and implementation it came from.
   const agreed = authority?.consensus ?? priorConsensus;
   if (agreed !== null && (authority !== null
-    ? agreed.round === DEFAULT_MAX_REVISION_ROUNDS || next.activeRoster.length === 1
+    ? agreed.round === DEFAULT_MAX_REVISION_ROUNDS || next.activeRoster.length === 1 || selectionsHold(next, cursors.derived)
     : agreed.round === DEFAULT_MAX_REVISION_ROUNDS && ["R6.ballot", "R6.follow-up", "R7.finalize"].includes(cursors.issueCursor.stepId))) {
     const agents = { ...next.agents };
     for (const agent of next.activeRoster) {

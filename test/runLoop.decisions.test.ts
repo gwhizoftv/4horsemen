@@ -1138,7 +1138,7 @@ describe("third revision closeout", () => {
 describe("independent final review", () => {
   const pins = { implementation: gitShaFixture("implementation"), revision: gitShaFixture("revision"), fixed: gitShaFixture("fixed") };
   /** An agreed revision whose approved plan and file map have their full voting record. */
-  const agreedFixture = (roster: string[], round: number) => {
+  const agreedFixture = (roster: string[], round: number, planVotes: Record<string, string> = {}) => {
     const { paths } = fixture({ origin: "https://github.com/acme/app.git", prPolicy: "coord-merged", roster });
     const now = "2026-08-11T12:00:00.000Z";
     const saved = readStartState(paths);
@@ -1147,6 +1147,7 @@ describe("independent final review", () => {
     writeFileSync(paths.issueSnapshot, JSON.stringify({ repository: "acme/app", number: 1, title: "Issue", body: "Body", url: "https://github.com/acme/app/issues/1" }));
     const submission = (stepId: "R3.plan-revise" | "R4.implement" | "R6.revise", at: number | null, extra: object) => ({ stepId, agent: "codex", round: at,
       submissionSha: gitShaFixture(stepId), path: STEP_DEFINITIONS[stepId].requiredPath(1, "codex", at), acceptedAt: now, ...extra });
+    const drafts = roster.map((agent) => ({ stepId: "R2.plan", agent, round: null, submissionSha: gitShaFixture(`plan-${agent}`), path: ".plans/issue-1/plan.md", acceptedAt: now }));
     const plan = submission("R3.plan-revise", 1, { approvedPaths: ["src/a.ts"] });
     const implementation = submission("R4.implement", null, { productPin: pins.implementation });
     const batch = (kind: BallotBatch["kind"], at: number, voters = roster) =>
@@ -1160,13 +1161,15 @@ describe("independent final review", () => {
       requestedAt: now, outcome: "approved", evidenceSha: gitShaFixture("votes"), ballots: [], rationale: "Approved", decidedAt: now };
     writeCursorsState(paths, cursorsStateSchema.parse({ ...readCursorsState(paths), amendments: [amendment], amendmentSequence: 1,
       issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round },
-      accepted: [plan, implementation, submission("R6.revise", round, { productPin: pins.revision })],
+      accepted: [...drafts, plan, implementation, submission("R6.revise", round, { productPin: pins.revision })],
       derived: { consensus: null,
         planSelection: { ...decision("plan-selection", { kind: "plan", agent: "codex", submissionSha: gitShaFixture("plan"), path: ".plans/issue-1/plan.md" }), selectedAgents: ["codex"] },
         implementationSelection: { ...decision("implementation-selection", { kind: "implementation", agent: "codex", submissionSha: implementation.submissionSha,
           path: implementation.path, productPin: pins.implementation }), winner: "codex", reviser: "codex", implementationPin: pins.implementation } },
-      acceptedResponses: (["R3.plan-verify", "R6.ballot"] as const).flatMap((stepId) => roster.map((agent) =>
+      acceptedResponses: [...(["R3.plan-verify", "R6.ballot"] as const).flatMap((stepId) => roster.map((agent) =>
         acceptedResponseFixture({ stepId, agent, round: stepId === "R6.ballot" ? round : 1, disposition: "approve" }))),
+      ...roster.flatMap((agent) => [acceptedResponseFixture({ stepId: "R3.plan-ballot", agent, choice: planVotes[agent] ?? "codex" }),
+        acceptedResponseFixture({ stepId: "R5.compare-ballot", agent, choice: "codex" })])],
       ballotBatches: [batch("plan-verify-ballot-batch", 1), batch("consensus-ballot-batch", round)] }));
     const mirror = new BareMirror(paths.mirror, saved.origin, async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" }));
     const tick = () => new CoordinatorRunLoop(paths, { mirror, tmux: null, log: () => undefined }).runTick();
@@ -1177,12 +1180,29 @@ describe("independent final review", () => {
       cursorsStateSchema.parse({ ...current, finalReview: { ...current.finalReview, assignment: null },
         accepted: [...current.accepted, { stepId, agent, round: at, acceptedAt: now, submissionSha: gitShaFixture(`${stepId}-${at}`),
           path: STEP_DEFINITIONS[stepId].requiredPath(1, agent, at), ...extra }] }));
-    const common = { actionId: actionIdFor("r"), inputSetHash: "a".repeat(64) };
-    const block = (agent: string, at: number, reviewedSha: string) => evidence("R6.final-review", agent, at, { finalReview: { ...common, reviewedSha,
-      verdict: "Blocked.", findings: [{ id: "B1", severity: "blocking", path: "src/a.ts", line: 1, rule: "Rule.", failure: "Failure." }] } });
-    const answer = (at: number, parentSha: string, productPin: string) => evidence("R6.final-fix", "codex", at, { productPin, finalFix: { ...common,
-      parentSha, reviewSubmissionSha: gitShaFixture(`R6.final-review-${at}`), dispositions: [{ id: "B1", disposition: "fixed", explanation: "Fixed." }] } });
-    return { paths, mirror, tick, republish, block, answer, start: () => readStartState(paths) };
+    const start = () => readStartState(paths);
+    /** What the coordinator would have ordered this round to read. */
+    const common = (stepId: "R6.final-review" | "R6.final-fix", at: number) => ({ actionId: actionIdFor("r"),
+      inputSetHash: computeInputSetHash(deriveBoundInputs(start(), readCursorsState(paths), stepId, at)) });
+    const review = (agent: string, at: number, reviewedSha: string, findings: object[]) => evidence("R6.final-review", agent, at,
+      { finalReview: { ...common("R6.final-review", at), reviewedSha, verdict: "Reviewed.", findings } });
+    const block = (agent: string, at: number, reviewedSha: string) => review(agent, at, reviewedSha,
+      [{ id: "B1", severity: "blocking", path: "src/a.ts", line: 1, rule: "Rule.", failure: "Failure." }]);
+    const answer = (at: number, parentSha: string, productPin: string, extra: object = {}) => evidence("R6.final-fix", "codex", at, { productPin, ...extra,
+      finalFix: { ...common("R6.final-fix", at), parentSha, reviewSubmissionSha: gitShaFixture(`R6.final-review-${at}`),
+        dispositions: [{ id: "B1", disposition: productPin === parentSha ? "rejected" : "fixed", explanation: "Because." }] } });
+    /** Nothing may be authorized: no cleanup input, no further order and no merge. */
+    const expectStopped = async () => {
+      const orders = (state: CursorsState) => Object.values(state.agents).map((agent) => agent.actionId);
+      const before = orders(readCursorsState(paths));
+      const cursors = await tick();
+      expect(cursors.issueCursor.stepId).not.toBe("R7.finalize");
+      expect(cursors.finalReview?.assignment).toBeNull();
+      expect(orders(cursors)).toEqual(before);
+      expect(deriveBoundInputs(start(), cursors, "R7.finalize", null)).toEqual([]);
+      expect(finalReviewOutcome(start(), cursors).merges).toBe(false);
+    };
+    return { paths, mirror, tick, republish, review, block, answer, expectStopped, start };
   };
 
   it.each([false, true])("finalizes the agreed product, not the original implementation, after an early drop to one (fix accepted: %s)", async (fixed) => {
@@ -1204,26 +1224,79 @@ describe("independent final review", () => {
     expect(readJournal(run.paths).filter((event) => event.type === "final-review-skipped")).toHaveLength(1);
   });
 
-  it("keeps the approved plan, amendment and fix history when the third round's roster shrinks to two", async () => {
-    const run = agreedFixture(["claude", "codex", "antigravity"], 3);
+  it.each([[1, false], [1, true], [3, false]])("keeps the approved plan, amendment and review history when the roster shrinks to two (agreed in round %s, fix accepted: %s)", async (round, answered) => {
+    const run = agreedFixture(["claude", "codex", "antigravity"], round);
     await run.tick();
     run.block("claude", 1, pins.revision);
     const before = buildOrder(run.paths, run.start(), await run.tick(), "codex", "R6.final-fix", 1);
     expect(before.approvedPaths).toEqual(["src/a.ts", "test/a.test.ts"]);
+    if (answered) run.answer(1, pins.revision, pins.fixed);
+    const { accepted } = readCursorsState(run.paths);
     dropOwnerAgent(run.paths, "claude");
+    // Only the ballots of the remaining voters are published again; nothing is planned or built again.
+    expect(readCursorsState(run.paths)).toMatchObject({ accepted, issueCursor: { stepId: "R6.ballot", round } });
     run.republish(["codex", "antigravity"]);
     const after = await run.tick();
-    expect(after.issueCursor).toMatchObject({ stepId: "R6.final-fix", round: 1 });
+    expect(after.issueCursor).toMatchObject(answered ? { stepId: "R6.final-review", round: 2 } : { stepId: "R6.final-fix", round: 1 });
     expect(after.derived.consensus?.activeRoster).toEqual(["codex", "antigravity"]);
     expect(await resolveApprovedPaths(run.mirror, after, "R6.final-fix")).toEqual(before.approvedPaths);
     const again = buildOrder(run.paths, run.start(), after, "codex", "R6.final-fix", 1);
     expect({ inputs: again.inputs, scopeHash: again.scopeHash }).toEqual({ inputs: before.inputs, scopeHash: before.scopeHash });
     expect(again.inputs.filter((input) => input.kind === "prior-revision")).toMatchObject([{ commitSha: pins.revision }]);
     // The dropped reviewer's accepted round stands; one other agent takes the next.
-    run.answer(1, pins.revision, pins.fixed);
+    if (!answered) run.answer(1, pins.revision, pins.fixed);
+    if (!answered) await run.tick();
     const next = await run.tick();
+    expect(next.accepted.slice(0, accepted.length)).toEqual(accepted);
     expect(next.finalReview?.assignment).toMatchObject({ agent: "antigravity", round: 2, targetSha: pins.fixed });
     expect(deriveBoundInputs(run.start(), next, "R6.final-review", 2).map((input) => input.kind)).toEqual(["selected-plan", "review-target", "final-review", "final-fix"]);
+  });
+
+  it("withdraws the agreed revision and its reviews when the remaining votes elect another plan", async () => {
+    const run = agreedFixture(["claude", "codex", "antigravity"], 1, { codex: "antigravity", antigravity: "claude" });
+    await run.tick();
+    run.block("claude", 1, pins.revision);
+    dropOwnerAgent(run.paths, "claude");
+    const after = readCursorsState(run.paths);
+    expect(after.issueCursor.stepId).toBe("R3.plan-ballot");
+    expect(after.finalReview).toBeUndefined();
+    expect(after.accepted.every((entry) => entry.stepId === "R2.plan")).toBe(true);
+  });
+
+  it.each(["missing", "no longer an approval", "a different response", "from another batch"])("stops when a former voter's plan approval is %s", async (change) => {
+    const run = agreedFixture(["claude", "codex", "antigravity"], 3);
+    await run.tick();
+    run.block("claude", 1, pins.revision);
+    dropOwnerAgent(run.paths, "claude");
+    run.republish(["codex", "antigravity"]);
+    mutateCursorsState(run.paths, (current) => cursorsStateSchema.parse({ ...current,
+      ballotBatches: change !== "from another batch" ? current.ballotBatches
+        : current.ballotBatches.map((batch) => batch.kind === "plan-verify-ballot-batch" ? { ...batch, batchId: randomUUID() } : batch),
+      acceptedResponses: current.acceptedResponses.flatMap((vote) => vote.agent !== "claude" || vote.stepId !== "R3.plan-verify" || change === "from another batch" ? [vote]
+        : change === "missing" ? [] : [change === "a different response" ? { ...vote, responseSha256: "0".repeat(64) } : { ...vote, disposition: "revise" as const }]) }));
+    await run.expectStopped();
+    expect(await resolveApprovedPaths(run.mirror, readCursorsState(run.paths), "R6.final-fix")).toEqual([]);
+  });
+
+  it.each([null, "R6.final-review", "R6.final-fix"])("replays reviews and fixes only with the exact inputs of their round (corrupted: %s)", async (corrupted) => {
+    const run = agreedFixture(["claude", "codex"], 1);
+    await run.tick();
+    run.block("claude", 1, pins.revision);
+    // This answer keeps the commit and proposes a check, neither of which was there for review 1.
+    run.answer(1, pins.revision, pins.revision, { checkProposal: { implementationCommitSha: pins.revision, commands: [{ name: "extra", argv: ["true"] }],
+      entryPointPaths: ["package.json"], description: "Extra check" } });
+    run.block("claude", 2, pins.revision);
+    run.answer(2, pins.revision, pins.fixed);
+    run.review("claude", 3, pins.fixed, []);
+    mutateCursorsState(run.paths, (current) => cursorsStateSchema.parse({ ...current, accepted: current.accepted.map((entry) =>
+      entry.stepId !== corrupted || entry.round !== 1 ? entry : { ...entry,
+        ...(entry.finalReview === undefined ? {} : { finalReview: { ...entry.finalReview, inputSetHash: "0".repeat(64) } }),
+        ...(entry.finalFix === undefined ? {} : { finalFix: { ...entry.finalFix, inputSetHash: "0".repeat(64) } }) }) }));
+    if (corrupted !== null) return run.expectStopped();
+    const after = await run.tick();
+    expect(after.issueCursor.stepId).toBe("R7.finalize");
+    expect(deriveBoundInputs(run.start(), after, "R7.finalize", null)[0]).toMatchObject({ kind: "consensus", commitSha: pins.fixed });
+    expect(finalReviewOutcome(run.start(), after)).toMatchObject({ merges: true, warnings: [] });
   });
 
   /** A scripted terminal and hooks for the reviewer; every tick uses a new coordinator. */
@@ -1248,6 +1321,13 @@ describe("independent final review", () => {
       target: (issue: number, agent: string) => `coord-${issue}:${agent}`,
       inspectPane: async () => ({ alive: !pane.dead, foreground: "claude", ownerTyping: false, inputOff: false }),
       capturePane: async () => "", identifyPane: async () => ({ ...pane }),
+      // Like tmux, an ordinary restore relaunches the CLI in every dead pane it is given.
+      ensureSession: async (_issue: number, agents: { id: string }[]) => {
+        if (!pane.dead || !agents.some((agent) => agent.id === "claude")) return;
+        Object.assign(pane, { panePid: pane.panePid + 1, dead: false });
+        script.launches += 1;
+      },
+      openOwnerAgentClients: async () => ({ status: "already-open", count: 2 }),
       restartPane: async (_issue: number, _agent: unknown, _seen: unknown, token: string, begin: () => void) => {
         begin();
         if (script.crash === "before") throw new Error("coordinator stopped");
@@ -1268,7 +1348,9 @@ describe("independent final review", () => {
     const runtime = agentRuntimePaths(paths, "claude");
     const assignment = () => readCursorsState(paths).finalReview!.assignment!;
     const idle = () => { observe("stopped", "old"); recordAgentReady(paths, "claude", earlier, now()); };
-    return { ...run, tick, observe, idle, pane, script, runtime, assignment, now, advance: (ms: number) => { clock += ms; } };
+    return { ...run, tick, observe, idle, pane, script, runtime, assignment, now, advance: (ms: number) => { clock += ms; },
+      /** What starting coord does to the terminals. */
+      startup: () => loop().restoreTerminals() };
   };
 
   it("restarts the reviewer once and publishes only to a proven new and unused session, through every restart of coord", async () => {
@@ -1338,7 +1420,7 @@ describe("independent final review", () => {
   });
 
   it("resumes the same review in a new session after its CLI exits, corrects it and accepts it once", async () => {
-    const { paths, start, mirror, tick, observe, idle, pane, script, runtime, assignment, advance } = await reviewerFixture();
+    const { paths, start, mirror, tick, observe, idle, pane, script, runtime, assignment, advance, startup } = await reviewerFixture();
     await tick();
     await tick();
     idle();
@@ -1348,8 +1430,10 @@ describe("independent final review", () => {
     const { actionId, round } = assignment();
     observe("prompt-submitted", "new");
     pane.dead = true;
+    await startup(); // an exit while coord was stopped is left to the review as well
     const held = await tick();
     expect(held.holds).toMatchObject([{ agent: "claude", actionId, reason: "harness-gone" }]);
+    await startup();
     await tick();
     expect(script.launches).toBe(1); // nothing restarts without the owner's release
     advance(60_000);
@@ -1381,11 +1465,38 @@ describe("independent final review", () => {
     blob = review("no blockers");
     pane.dead = true; // submitted work counts even if its session has exited since
     writeFileSync(runtime.complete, "a".repeat(40));
+    await startup();
     const after = await tick();
     await tick();
     expect(after.accepted.filter((entry) => entry.stepId === "R6.final-review")).toMatchObject([{ round: 1, finalReview: { reviewedSha: pins.revision, findings: [] } }]);
     expect(after.issueCursor.stepId).toBe("R7.finalize");
     expect(script.launches).toBe(2);
     expect(readJournal(paths).filter((event) => event.type === "final-review-accepted")).toHaveLength(1);
+  });
+
+  it("holds a review whose CLI exited before its first send, and says how to go on after the whole terminal was lost", async () => {
+    const { paths, tick, observe, idle, pane, script, assignment, startup } = await reviewerFixture();
+    await tick();
+    await tick();
+    idle();
+    await tick();
+    observe("status", "new");
+    await tick();
+    const { actionId } = assignment();
+    // A new terminal server: another pane, without the launch mark, where another session reports.
+    Object.assign(pane, { panePid: 900, token: null });
+    observe("status", "other");
+    await tick();
+    expect(assignment()).toMatchObject({ actionId, sessionId: "new" });
+    expect(assignment().waiting).toContain("begin this review again with coord restart-action --agent claude");
+    expect(script.sends).toEqual([actionId]);
+
+    mutateCursorsState(paths, (current) => cursorsStateSchema.parse({ ...current,
+      actionSafety: { ...current.actionSafety, claude: { ...current.actionSafety.claude!, sends: 0, lastSendAt: null } } }));
+    pane.dead = true;
+    await startup();
+    expect((await tick()).holds).toMatchObject([{ agent: "claude", actionId, reason: "harness-gone" }]);
+    expect(assignment()).toMatchObject({ actionId, sessionId: null, lostSessionId: "new" });
+    expect(script.launches).toBe(1);
   });
 });

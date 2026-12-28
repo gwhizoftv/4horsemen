@@ -1323,9 +1323,10 @@ agent order. It takes the first active agent that did not write the final change
 and whose CLI reports its session: Codex, Claude or Antigravity. Grok (including
 an upgraded Cursor), OpenCode and Muse cannot show that a restart replaced their
 session. Status and the log name anyone passed over and why. A usage limit or
-hold delays the reviewer; it does not replace them. If a reviewer is dropped,
-their accepted reviews stand and the next eligible agent takes the next round.
-With nobody eligible, coord records a skip and finalizes.
+hold delays the reviewer; it does not replace them. If a reviewer is dropped and
+the agreement still stands (see **Drops** below), their accepted reviews stand
+too. The author first answers any open findings, then the next eligible agent takes
+the next round. With nobody eligible, coord records a skip and finalizes.
 
 **A new session.** Coord waits until the reviewer's last turn has finished, then
 restarts its CLI in the same terminal pane, so open Terminal and browser views
@@ -1365,9 +1366,21 @@ coord skip-final-review --issue N                   # go on without it
 A skip works only while a review is owed. It cannot drop blockers the author has
 not answered, and it leaves other holds and a manual pause in place.
 
-**Drops.** Once agents have agreed, that revision, its approved files and every
-accepted fix are kept if the roster shrinks to one agent, or at any size after the
-third revision. The remaining ballots are published again before the run continues.
+**Drops.** A drop after agents have agreed keeps that revision, its approved files and
+every accepted review and fix when any of these is true:
+
+- the remaining votes still elect the same plan and implementation
+- only one agent is left
+- the agreement came in the third revision
+
+Coord publishes the remaining ballots again and continues. Otherwise the votes now
+elect something else, so the agreed revision and its reviews are withdrawn and the
+plan ballot runs again. A vote for the dropped agent no longer counts.
+
+**Saved history.** Before each review, answer, cleanup and merge, coord checks that
+every accepted review and answer names the exact inputs of its round, and that the
+votes that approved the plan, including those of agents dropped since, are unchanged.
+If not, it neither finalizes nor merges.
 
 ## Recovery and finalization
 
