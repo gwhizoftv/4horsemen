@@ -418,6 +418,8 @@ const antigravityPrompt = (paneText: string): boolean => {
 };
 
 const GROK_FOOTER = /\[unified\]$|\bCtrl\+x:shortcuts\b/;
+/** The footer offers this only while the transcript, not the composer, has the keyboard. */
+const GROK_UNFOCUSED = /\bSpace:prompt\b/;
 
 /**
  * On terminals of 140 columns or more, Grok 2.0.25 opens a sidebar to the left
@@ -439,36 +441,44 @@ const withoutGrokSidebar = (paneText: string): string => {
  * by exactly its one-line footer. Sign-in, trust and permission screens replace
  * the box, and Enter would answer them, so any other tail fails closed.
  */
-const grokComposer = (paneText: string): { above: PaneLine[]; rows: PaneLine[] } | null => {
+const grokComposer = (paneText: string): { above: PaneLine[]; rows: PaneLine[]; focused: boolean } | null => {
   const lines = paneLines(withoutGrokSidebar(paneText));
   const start = lines.map((line) => /^│ ❯/.test(line.plain)).lastIndexOf(true);
   if (start < 1 || !/^╭─.*╮$/.test(lines[start - 1]!.plain)) return null;
   const end = lines.findIndex((line, index) => index > start && !/^│.*│$/.test(line.plain));
   if (!/│$/.test(lines[start]!.plain) || end < 0 || !/^╰─.*╯$/.test(lines[end]!.plain)) return null;
   return lines.length === end + 2 && GROK_FOOTER.test(lines[end + 1]!.plain)
-    ? { above: lines.slice(0, start - 1), rows: lines.slice(start, end) } : null;
+    ? { above: lines.slice(0, start - 1), rows: lines.slice(start, end), focused: !GROK_UNFOCUSED.test(lines[end + 1]!.plain) } : null;
 };
 
 /** The box stays visible during a turn; its status row above ends in `[stop]`. */
 const grokTurnChrome = (paneText: string): boolean =>
   (grokComposer(paneText)?.above ?? paneLines(paneText)).slice(-8).some((line) => /\[stop\]$/.test(line.plain));
 
-/** Empty, or holding only the measured one-line suggestion. */
+/** Idle and empty, but without the keyboard: Grok 2.0.25 then shows this hint in the box. */
+const grokAwaitsFocus = (paneText: string): boolean => {
+  const composer = grokComposer(paneText);
+  return composer?.focused === false && /^│ ❯ Build anything\s*│$/.test(composer.rows.map((line) => line.plain).join("\n")) &&
+    !grokTurnChrome(paneText);
+};
+
+/** Focused, and empty or holding only the measured one-line suggestion. */
 const grokComposerEmpty = (paneText: string): boolean => {
-  const rows = grokComposer(paneText)?.rows;
-  return rows?.length === 1 && composerLineEmpty(rows[0]!.raw.slice(0, rows[0]!.raw.lastIndexOf("│")), "grok");
+  const { rows, focused } = grokComposer(paneText) ?? {};
+  return focused === true && rows?.length === 1 && composerLineEmpty(rows[0]!.raw.slice(0, rows[0]!.raw.lastIndexOf("│")), "grok");
 };
 
 /**
- * The composer holds exactly one of these messages. Grok wraps between words
- * and inside paths, and a wrap may hide one space. Spaces elsewhere count, so
- * a draft naming a different path is never submitted. A blank row is an edit,
- * except the one Grok 2.0.25 adds for its cursor when the text exactly fills
- * the last line, which leaves one space before the border.
+ * The focused composer holds exactly one of these messages; without focus, Enter
+ * would act on the transcript. Grok wraps between words and inside paths, and a
+ * wrap may hide one space. Spaces elsewhere count, so a draft naming a different
+ * path is never submitted. A blank row is an edit, except the one Grok 2.0.25
+ * adds for its cursor when the text exactly fills the last line, which leaves
+ * one space before the border.
  */
 const grokComposerHolds = (paneText: string, messages: readonly string[]): boolean => {
-  const rows = grokComposer(paneText)?.rows;
-  if (rows === undefined || grokComposerEmpty(paneText)) return false;
+  const { rows, focused } = grokComposer(paneText) ?? {};
+  if (rows === undefined || !focused || grokComposerEmpty(paneText)) return false;
   return messages.some((message) => {
     let rest = message;
     for (const [index, row] of rows.entries()) {
@@ -2234,6 +2244,14 @@ export class TmuxController implements TerminalAdapter {
   private async deliverGrok(
     target: string, agent: AgentConfig, message: string, accepts: readonly string[], assertAuthority: () => void, onBegin: () => void
   ): Promise<NudgeOutcome> {
+    // Space only moves the keyboard to the box. The checks below still decide what is typed.
+    if (grokAwaitsFocus(await this.capturePane(target)) && (await this.injectionGate(target, agent, assertAuthority)).status === "ok") {
+      const focused = await this.runner(["send-keys", "-t", target, "Space"]);
+      assertAuthority();
+      if (focused.exitCode !== 0) throw new Error(`tmux send-keys failed: ${focused.stderr}`);
+      await this.sleep(NUDGE_AFTER_TEXT_MS);
+      assertAuthority();
+    }
     const submitOnly = grokComposerHolds(await this.capturePane(target), accepts);
     assertAuthority();
     let began = false;
