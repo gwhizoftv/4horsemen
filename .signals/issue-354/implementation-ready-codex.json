@@ -1,0 +1,16 @@
+{
+  "protocolVersion": 1,
+  "issue": 354,
+  "issueSessionId": "issue-354:44cfd87cc9f7c1ec2164f66a39e849e85877e75e",
+  "agent": "codex",
+  "inputSetHash": "89f1f099b88f908f3fcf8a1d6f9d51c94d854b00b491af7604386926b2652e77",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "7bd60daa30bae2575709e88df175e92337d6ef47",
+  "scopeHash": "f3083eac7ff4d0e68b5415045d85b1d75f711476491afa4a434a2e9c3114332c",
+  "approvedPaths": [
+    "src/runLoop.ts",
+    "src/verificationRunner.ts",
+    "test/prepareAgentBranch.test.ts",
+    "test/runLoop.verification.test.ts"
+  ]
+}
