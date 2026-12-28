@@ -1,0 +1,19 @@
+{
+  "actionId": "0f40ebd1-df6e-4be0-9150-dc88042c3f28",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "fb3728f00c5ce66a30acba96116c963db0c0533c9da5ca3dfcd07f90b33e9282",
+  "issue": 325,
+  "issueSessionId": "issue-325:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "protocolVersion": 2,
+  "rationale": "The revision addresses all three changes by checking both browser bars with the task title set before any link repair and again after repair, using four-second polls throughout while preserving session isolation.",
+  "requiredChanges": [],
+  "responseSha256": "57d5c2e8537d1b11486f9ec93a15496b32b9e447245939f7172d8b76bc065509",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "f12f908763d6bdaa03df2253959bfe7618ae6891",
+    "path": ".plans/issue-325/plan.md"
+  },
+  "round": 1
+}

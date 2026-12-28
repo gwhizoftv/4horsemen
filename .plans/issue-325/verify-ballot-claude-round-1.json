@@ -1,0 +1,19 @@
+{
+  "actionId": "d2a8d33b-21a0-42b3-8dc7-20d09bb4a1c7",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "fb3728f00c5ce66a30acba96116c963db0c0533c9da5ca3dfcd07f90b33e9282",
+  "issue": 325,
+  "issueSessionId": "issue-325:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "protocolVersion": 2,
+  "rationale": "The revision checks both rendered browser bars before any repair and again after it, gives every rendered-bar poll a 4000 ms timeout, and accounts for all three change IDs and every review finding without changing the minimal product design or file map.",
+  "requiredChanges": [],
+  "responseSha256": "38d685d0affc062d3990c567c24238ff9fc5ffc033ff4e57b7d5f30ec3425826",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "f12f908763d6bdaa03df2253959bfe7618ae6891",
+    "path": ".plans/issue-325/plan.md"
+  },
+  "round": 1
+}
