@@ -85,8 +85,8 @@ decline and install a separate Node 26 or newer, then set `COORD_NODE` as
 described below. An explicit override or a missing or broken Node selector
 prevents a Node offer. After installing Node, bootstrap runs discovery again.
 
-Bootstrap leaves GitHub sign-in, agent installation and authentication, and
-product-specific tools and dependencies to you.
+Bootstrap leaves GitHub sign-in, agent installation and authentication to you.
+After onboarding, an approved repository install prepares each agent clone.
 
 ### Checkout and runtime selection
 
@@ -1036,9 +1036,26 @@ coordinator/documentation check overrides shown in the preview; cancellation wri
 nothing. Reinstall preserves saved choices. Ordinary settings changes apply to
 new issues; active issues retain their original local and final check policy.
 
-Installation records commands without running them. Doctor checks executable
-availability. Prepare tools and dependencies for agent clones and fresh
-verification worktrees. A missing tool or failed command blocks its configured
+Onboarding detects a locked install from root files such as `pnpm-lock.yaml`,
+`package-lock.json`, `yarn.lock`, `uv.lock`, or a Flutter `pubspec.yaml`. Yarn
+Classic and modern Yarn are distinguished from `packageManager`, `.yarnrc.yml`,
+and lockfile markers; inconclusive evidence asks for a command or none. Approve
+the exact argv and folder once. The choice is saved as `dependencyInstall`
+(`null` means none) and reused when the same origin is onboarded again. Keep
+preserves it; Change can enable, replace, or revoke it. `--declare` may set
+`dependencyInstall` for noninteractive runs. A noninteractive run without a
+saved or declared answer installs nothing and says so.
+
+An approved install runs in each selected clone with the `.nvmrc` pin from the
+install folder, or the checkout root if the folder has none. Progress names the
+clone. Failure names the clone, shows the end of the output, and exits nonzero.
+Tracked files must stay unchanged. Re-onboarding and a fresh issue start skip a
+clone whose receipt still matches and whose recorded outputs remain. A lockfile
+change refreshes on the next start. The same command is prepended as the first
+final check unless an owner install is already declared. `coord uninstall`
+removes the private per-clone receipt and leaves dependency trees in place.
+
+Doctor checks executable availability. A missing tool or failed command blocks its configured
 gate with an actionable error. Empty gates explicitly report that checks were
 skipped. Passing a build-only list reports a build result, not a test result.
 

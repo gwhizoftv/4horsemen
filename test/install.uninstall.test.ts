@@ -17,6 +17,7 @@ import {
   type LocalProduct
 } from "./support/workspaceFixture.js";
 import { trackedProduct, installOnce, uninstallOnce } from "./support/installFixture.js";
+import { receiptPathFor } from "../src/dependencyInstall.js";
 
 const expectCoordinationDeletionRefused = (
   fixture: LocalProduct,
@@ -107,6 +108,35 @@ describe("coord uninstall", () => {
     expect(tryGit(clone, "config", "--local", "--get", "consensus.agentId").exitCode).not.toBe(0);
     expect(readFileSync(join(clone, ".git", "info", "exclude"), "utf8")).not.toContain("coordination managed block");
     expect(existsSync(result.configPath)).toBe(false);
+  });
+
+  it("removes a retained clone install receipt and managed excludes without deleting dependencies", () => {
+    const fixture = trackedProduct();
+    writeFileSync(join(fixture.productRoot, "setup"), "#!/bin/sh\nmkdir -p node_modules\nprintf 'kept\\n' > node_modules/stamp\n", { mode: 0o755 });
+    git(fixture.productRoot, "add", "setup");
+    git(fixture.productRoot, "commit", "-qm", "add setup");
+    git(fixture.productRoot, "update-ref", "refs/remotes/origin/main", "HEAD");
+    const declarePath = writeDeclaration(fixture.workspaceRoot, {
+      checks: declaredChecks, verify: passingVerify,
+      dependencyInstall: { argv: ["./setup"], cwd: "." }
+    }, "install-declare");
+    const installed = installOnce(fixture, { declarePath });
+    const clone = installed.clones[0] as string;
+    const receipt = receiptPathFor(clone);
+    expect(readConfig(installed.configPath).dependencyInstall).toEqual({ argv: ["./setup"], cwd: "." });
+    writeFileSync(join(clone, ".git", "coord-owner-note"), "keep\n");
+    expect(existsSync(receipt)).toBe(true);
+    expect(readFileSync(join(clone, "node_modules/stamp"), "utf8")).toBe("kept\n");
+    expect(readFileSync(join(clone, ".git", "info", "exclude"), "utf8")).toContain("/node_modules/");
+    uninstallOnce(fixture, { dryRun: true });
+    expect(existsSync(receipt)).toBe(true);
+    expect(readFileSync(join(clone, ".git", "info", "exclude"), "utf8")).toContain("/node_modules/");
+    uninstallOnce(fixture);
+    expect(existsSync(receipt)).toBe(false);
+    expect(existsSync(clone)).toBe(true);
+    expect(readFileSync(join(clone, "node_modules/stamp"), "utf8")).toBe("kept\n");
+    expect(readFileSync(join(clone, ".git", "coord-owner-note"), "utf8")).toBe("keep\n");
+    expect(readFileSync(join(clone, ".git", "info", "exclude"), "utf8")).not.toContain("coordination managed block");
   });
 
   it("installs the Claude status-line tee in the ignored clone layer and removes it on uninstall", () => {

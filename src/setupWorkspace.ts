@@ -36,8 +36,10 @@ import {
   isGrokSeat,
   type CheckCommand,
   type CoordinatorConfig,
+  type DependencyInstall,
   type WorkspaceDeclaration
 } from "./state.js";
+import { reconcileFinalChecks } from "./dependencyInstall.js";
 import { repositoryPathSchema } from "./protocol.js";
 import type { WorkspaceLocation } from "./workspace.js";
 
@@ -207,6 +209,8 @@ export type WorkspaceConfigInput = {
   /** Selected GitHub account name; absent or null for ambient credentials. */
   githubAccount?: string | null;
   githubProfile?: GitHubProfile;
+  dependencyInstall?: DependencyInstall;
+  originMatchesSaved?: boolean;
 };
 
 /**
@@ -216,7 +220,15 @@ export type WorkspaceConfigInput = {
  */
 export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: CoordinatorConfig["coordination"]): CoordinatorConfig => {
   const declared = { ...input.saved, ...input.declared };
-  const checks = declared.checks ?? input.proposal.checks ?? [];
+  const originMatches = input.originMatchesSaved ?? (input.saved == null || sameRemote(input.saved.origin, input.origin));
+  const dependencyInstall = input.dependencyInstall !== undefined
+    ? input.dependencyInstall
+    : originMatches ? input.saved?.dependencyInstall : undefined;
+  const mergedChecks: CheckCommand[] = [...(declared.checks ?? input.proposal.checks ?? [])];
+  const checks = reconcileFinalChecks(
+    originMatches ? mergedChecks : mergedChecks.filter((check) => check.installCwd === undefined),
+    dependencyInstall
+  ).checks;
   const verify = declared.verify ?? (input.saved ? undefined : input.proposal.verify ?? { precommit: [], prepush: [] });
   const toolchain = declared.toolchain ?? input.proposal.toolchain;
   const documentation = declared.documentation ?? input.proposal.documentation;
@@ -255,6 +267,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     digestPaths: declared.digestPaths ?? [],
     contextPaths: declared.contextPaths ?? [],
     checks,
+    ...(dependencyInstall === undefined ? {} : { dependencyInstall }),
     postComplete: declared.postComplete,
     ...(input.saved?.adoptedChecks === undefined ? {} : { adoptedChecks: input.saved.adoptedChecks }),
     pollIntervalMs: declared.pollIntervalMs ?? 1_000,
@@ -696,9 +709,9 @@ export const removeGitWrapper = (clone: string, options: EffectOptions): string 
   return null;
 };
 
-export const writeCloneExclude = (clone: string, options: EffectOptions): void => {
+export const writeCloneExclude = (clone: string, options: EffectOptions, extra: readonly string[] = []): void => {
   const excludePath = join(clone, ".git", "info", "exclude");
-  const outcome = writeManagedIgnoreFile(excludePath, DEFAULT_CLONE_IGNORES, { dryRun: options.dryRun });
+  const outcome = writeManagedIgnoreFile(excludePath, [...DEFAULT_CLONE_IGNORES, ...extra], { dryRun: options.dryRun });
   if (!outcome.changed) {
     options.log(`clone exclude already current at ${excludePath}\n`);
     return;

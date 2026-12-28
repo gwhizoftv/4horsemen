@@ -1,5 +1,7 @@
-import { discoverProjectChecks, chooseProjectChecks, parseCheckCommand, resolveProjectChecks, settingsForChecks } from "../src/projectChecks.js";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chooseDependencyInstall, chooseProjectChecks, composeFinalChecks, discoverProjectChecks, parseCheckCommand, proposeDependencyInstall, resolveProjectChecks, settingsForChecks } from "../src/projectChecks.js";
+import { observeInstallOutputs, reconcileFinalChecks } from "../src/dependencyInstall.js";
+import { finalCheckCommandSchema, startStateSchema, checkAmendmentSchema } from "../src/state.js";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, matchesGlob } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -738,7 +740,7 @@ it("keeps saved choices and explicitly changes commands with quoted arguments", 
   try {
     const kept = await chooseProjectChecks(root, null, saved, { choose: async () => "Keep these settings", ask: async () => { throw new Error("unexpected command question"); }, print: () => {} });
     expect(kept).toMatchObject({ checks: [], changed: false });
-    const answers = ["Change settings", "Enter another build or test command", "Both"];
+    const answers = ["Change settings", "Change build and test commands", "Enter another build or test command", "Both"];
     const commands = ['tool "two words"', ""];
     const changed = await chooseProjectChecks(root, null, saved, { choose: async () => answers.shift()!, ask: async () => commands.shift()!, print: () => {} });
     expect(changed).toMatchObject({ changed: true, checks: [{ name: "check-1", argv: ["tool", "two words"] }], verify: { precommit: [{ name: "check-1", argv: ["tool", "two words"] }], prepush: [] } });
@@ -770,5 +772,153 @@ describe("test Git isolation", () => {
       inner?.cleanup();
       outer.cleanup();
     }
+  });
+});
+
+describe("dependency install discovery and settings", () => {
+  const tree = (files: Record<string, string>) => {
+    const root = mkdtempSync(join(tmpdir(), "coord-install-detect-"));
+    for (const [path, contents] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), contents);
+    }
+    return root;
+  };
+  const prompts = (answers: string[]) => ({
+    choose: async () => answers.shift() ?? null,
+    ask: async () => answers.shift() ?? null,
+    print: () => undefined
+  });
+
+  it("proposes locked installs from root evidence and refuses to guess Yarn", () => {
+    const sentinel = mkdtempSync(join(tmpdir(), "coord-install-sentinel-"));
+    const marker = join(sentinel, "ran");
+    writeFileSync(join(sentinel, "pnpm"), `#!/bin/sh\n: > "${marker}"\n`, { mode: 0o755 });
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${sentinel}:${oldPath ?? ""}`;
+    const cases: Array<[Record<string, string>, ReturnType<typeof proposeDependencyInstall>]> = [
+      [{ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" }, { kind: "command", argv: ["pnpm", "install", "--frozen-lockfile"], cwd: ".", label: "pnpm install --frozen-lockfile" }],
+      [{ "package-lock.json": "{}\n" }, { kind: "command", argv: ["npm", "ci"], cwd: ".", label: "npm ci" }],
+      [{ "yarn.lock": "# yarn lockfile v1\n", "package.json": `${JSON.stringify({ packageManager: "yarn@1.22.22" })}\n` }, { kind: "command", argv: ["yarn", "install", "--frozen-lockfile"], cwd: ".", label: "yarn install --frozen-lockfile" }],
+      [{ "yarn.lock": "lock\n", ".yarnrc.yml": "nodeLinker: pnp\n" }, { kind: "command", argv: ["yarn", "install", "--immutable"], cwd: ".", label: "yarn install --immutable" }],
+      [{ "yarn.lock": "__metadata:\n  version: 6\n" }, { kind: "command", argv: ["yarn", "install", "--immutable"], cwd: ".", label: "yarn install --immutable" }],
+      [{ "yarn.lock": "# yarn lockfile v1\n__metadata:\n  version: 6\n" }, { kind: "manual" }],
+      [{ "yarn.lock": "mystery\n" }, { kind: "manual" }],
+      [{ "yarn.lock": "# yarn lockfile v1\n", "package.json": `${JSON.stringify({ packageManager: "yarn@4.0.0" })}\n` }, { kind: "manual" }],
+      [{ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n", "package-lock.json": "{}\n" }, { kind: "manual" }],
+      [{ "uv.lock": "version = 1\n" }, { kind: "command", argv: ["uv", "sync", "--locked"], cwd: ".", label: "uv sync --locked" }],
+      [{ "pubspec.yaml": 'dependencies: {flutter: {sdk: "flutter"}}\n' }, { kind: "command", argv: ["flutter", "pub", "get"], cwd: ".", label: "flutter pub get" }],
+      [{ "pubspec.yaml": "name: dart_only\n" }, { kind: "none" }],
+      [{ "Cargo.toml": "[package]\nname='x'\n" }, { kind: "none" }],
+      [{ "go.mod": "module example.com/x\n" }, { kind: "none" }],
+      [{ "pkg/pnpm-lock.yaml": "lockfileVersion: '9.0'\n" }, { kind: "none" }]
+    ];
+    try {
+      for (const [files, expected] of cases) {
+        const root = tree(files);
+        try { expect(proposeDependencyInstall(root)).toEqual(expected); }
+        finally { rmSync(root, { recursive: true, force: true }); }
+      }
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      if (oldPath === undefined) delete process.env.PATH;
+      else process.env.PATH = oldPath;
+      rmSync(sentinel, { recursive: true, force: true });
+    }
+  });
+
+  it("round-trips generated install checks and reconciles keep, replace, and revoke", () => {
+    const generated = { name: "install", argv: ["pnpm", "install", "--frozen-lockfile"], installCwd: "client" };
+    const rootGenerated = { name: "install", argv: ["pnpm", "install", "--frozen-lockfile"], installCwd: "." };
+    expect(finalCheckCommandSchema.parse(generated)).toEqual(generated);
+    expect(coordinatorConfigSchema.parse({ ...config(), checks: [generated, { name: "test", argv: ["go", "test"] }], dependencyInstall: { argv: generated.argv, cwd: "client" } }).checks[0]).toEqual(generated);
+    expect(startStateSchema.shape.checks.parse([rootGenerated, generated])).toEqual([rootGenerated, generated]);
+    expect(checkAmendmentSchema.shape.commands.parse([generated])).toEqual([generated]);
+    expect(() => coordinatorConfigSchema.parse({ ...config(), checks: [{ ...generated, cache: { inputs: "tree" } }] })).toThrow();
+    expect(() => coordinatorConfigSchema.parse({ ...config(), checks: [{ ...generated, name: "deps" }] })).toThrow();
+    expect(() => workspaceDeclarationSchema.parse({ checks: [generated] })).toThrow();
+    expect(() => coordinatorConfigSchema.parse({
+      ...config(),
+      checks: [generated, { name: "test", argv: ["go", "test"] }],
+      verification: { mode: "coordinator", coordinated: { precommit: [], prepush: [] }, candidate: { checks: [{ name: "install", argv: generated.argv }], covers: { prefixes: ["src/"] }, rules: [] } }
+    })).toThrow();
+    const saved = [{ name: "test", argv: ["go", "test", "./..."] }];
+    expect(composeFinalChecks(saved, { argv: generated.argv, cwd: "client" })[0]).toMatchObject({ name: "install", installCwd: "client" });
+    expect(composeFinalChecks(composeFinalChecks(saved, { argv: generated.argv, cwd: "." }), { argv: generated.argv, cwd: "." })).toEqual(composeFinalChecks(saved, { argv: generated.argv, cwd: "." }));
+    expect(composeFinalChecks([...composeFinalChecks(saved, { argv: generated.argv, cwd: "." }), { name: "install", argv: ["pnpm", "install"] }], { argv: generated.argv, cwd: "." }).filter((check) => check.installCwd).length).toBe(0);
+    expect(composeFinalChecks([{ name: "deps", argv: ["pnpm", "install", "--offline"] }, ...saved], { argv: generated.argv, cwd: "." }).some((check) => check.installCwd)).toBe(false);
+    expect(reconcileFinalChecks(composeFinalChecks(saved, { argv: generated.argv, cwd: "." }), null).checks).toEqual(saved);
+    expect(composeFinalChecks([], { argv: generated.argv, cwd: "." })).toEqual([]);
+    expect(composeFinalChecks(saved, undefined)).toEqual(saved);
+    const configured = buildWorkspaceConfig({
+      project: "fixture", origin: "https://example.com/fixture.git", baseBranch: "main",
+      agents: ["codex"], profile: "solo", cloneRoot: "/clones", workspaceDir: "/runtime", completesRoot: "/completes",
+      declared: workspaceDeclarationSchema.parse({ checks: saved, verify: { precommit: [{ name: "ok", argv: ["true"] }], prepush: [] } }),
+      proposal: { workflowCriticalPrefixes: [], workflowCriticalFiles: [] },
+      dependencyInstall: { argv: generated.argv, cwd: "." }
+    }, undefined);
+    expect(configured.checks[0]).toMatchObject({ name: "install", installCwd: "." });
+    expect(configured.verify?.precommit).toEqual([{ name: "ok", argv: ["true"] }]);
+    const mismatched = buildWorkspaceConfig({
+      project: "fixture", origin: "https://example.com/other.git", baseBranch: "main",
+      agents: ["codex"], profile: "solo", cloneRoot: "/clones", workspaceDir: "/runtime", completesRoot: "/completes",
+      declared: null, saved: config({ origin: "https://example.com/fixture.git", checks: configured.checks, dependencyInstall: configured.dependencyInstall }),
+      proposal: { workflowCriticalPrefixes: [], workflowCriticalFiles: [], checks: saved },
+      originMatchesSaved: false
+    }, undefined);
+    expect(mismatched.dependencyInstall).toBeUndefined();
+    expect(mismatched.checks.some((check) => check.installCwd !== undefined)).toBe(false);
+  });
+
+  it("keeps a saved install on Keep and re-prompts after Change", async () => {
+    const root = tree({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
+    const saved = config({
+      dependencyInstall: { argv: ["pnpm", "install", "--frozen-lockfile"], cwd: "." },
+      checks: [{ name: "test", argv: ["go", "test"] }],
+      pollIntervalMs: 2500,
+      documentation: { paths: ["README.md"], verify: { precommit: [], prepush: [] }, checks: [] }
+    });
+    try {
+      const kept = await chooseProjectChecks(root, null, saved, prompts(["Keep these settings"]), saved.dependencyInstall);
+      expect(kept.keepInstall).toBe(true);
+      expect(await chooseDependencyInstall(root, null, saved, true, prompts([]), true)).toEqual(saved.dependencyInstall);
+      const changed = await chooseProjectChecks(root, null, saved, prompts(["Change settings", "Keep build and test commands"]), saved.dependencyInstall);
+      expect(changed).toMatchObject({ changed: false, keepInstall: false, checks: saved.checks });
+      expect(await chooseDependencyInstall(root, null, saved, true, prompts(["Do not install product dependencies"]), false)).toBeNull();
+      expect(await chooseDependencyInstall(root, null, saved, true, prompts(["Install with pnpm install --frozen-lockfile", "Approve this install"]), false))
+        .toEqual({ argv: ["pnpm", "install", "--frozen-lockfile"], cwd: "." });
+      expect(await chooseDependencyInstall(root, { dependencyInstall: null }, saved, true, prompts([]), false)).toBeNull();
+      expect(await chooseDependencyInstall(root, null, saved, false, undefined, false)).toBeUndefined();
+      await expect(chooseDependencyInstall(root, null, null, true, prompts(["Enter another install command", "./setup", "../outside", "", "Approve this install"]), false)).rejects.toThrow();
+      await expect(chooseDependencyInstall(root, null, null, true, prompts(["Install with pnpm install --frozen-lockfile", "Cancel"]), false)).rejects.toThrow(/cancelled/);
+      const custom = await chooseDependencyInstall(root, null, null, true, prompts(["Enter another install command", "pnpm install --frozen-lockfile", "client", "vendor", "Approve this install"]), false);
+      expect(custom).toEqual({ argv: ["pnpm", "install", "--frozen-lockfile"], cwd: "client", outputPath: "vendor" });
+      expect(saved.pollIntervalMs).toBe(2500);
+      expect(saved.documentation?.paths).toEqual(["README.md"]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("records observed outputs and treats a missing recorded path as stale", () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-install-out-"));
+    try {
+      expect(observeInstallOutputs(root, { argv: ["pnpm", "install"], cwd: "." })).toEqual([]);
+      mkdirSync(join(root, "node_modules"));
+      expect(observeInstallOutputs(root, { argv: ["pnpm", "install"], cwd: "." })).toEqual([{ path: "node_modules", type: "directory", populated: false }]);
+      writeFileSync(join(root, "node_modules", "pkg"), "x");
+      writeFileSync(join(root, ".pnp.cjs"), "pnp\n");
+      writeFileSync(join(root, ".pnp.mjs"), "pnp\n");
+      mkdirSync(join(root, ".yarn"));
+      writeFileSync(join(root, ".yarn", "install-state.gz"), "state");
+      mkdirSync(join(root, ".venv"));
+      mkdirSync(join(root, ".dart_tool"));
+      writeFileSync(join(root, ".dart_tool", "package_config.json"), "{}\n");
+      mkdirSync(join(root, "vendor"));
+      const observed = observeInstallOutputs(root, { argv: ["yarn", "install", "--immutable"], cwd: ".", outputPath: "vendor" });
+      expect(observed.map((entry) => entry.path).sort()).toEqual([".dart_tool/package_config.json", ".pnp.cjs", ".pnp.mjs", ".venv", ".yarn/install-state.gz", "node_modules", "vendor"]);
+      expect(observed.find((entry) => entry.path === "node_modules")).toMatchObject({ populated: true });
+      rmSync(join(root, ".pnp.cjs"));
+      expect(existsSync(join(root, ".pnp.cjs"))).toBe(false);
+      expect(() => observeInstallOutputs(root, { argv: ["./setup"], cwd: ".", outputPath: "missing" })).toThrow(/missing/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

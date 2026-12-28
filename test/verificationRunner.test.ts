@@ -385,3 +385,77 @@ it("cannot reuse an earlier policy receipt after adding a check obligation", asy
   expect(reused.results[0]?.reused).toBe(true);
   expect(runs).toBe(2);
 });
+
+describe("generated install checks", () => {
+  it("runs a nested install with its own pin, then a root check", async () => {
+    const { seed, paths, input } = setup();
+    mkdirSync(join(seed, "client"), { recursive: true });
+    writeFileSync(join(seed, "client", ".nvmrc"), `${process.version}\n`);
+    writeFileSync(join(seed, "client", "package.json"), `${JSON.stringify({ name: "client" })}\n`);
+    writeFileSync(join(seed, "client", "setup"), `#!/bin/sh
+mkdir -p vendor
+printf '%s\\n' "$(node --version)" > vendor/node
+printf 'ready\\n' > vendor/stamp
+`, { mode: 0o755 });
+    git(seed, "add", ".");
+    git(seed, "commit", "-qm", "nested install");
+    const nestedPin = git(seed, "rev-parse", "HEAD");
+    git(paths.mirror, "fetch", "origin", nestedPin);
+    const older = join(seed, "..", "old-node");
+    mkdirSync(older, { recursive: true });
+    writeFileSync(join(older, "node"), "#!/bin/sh\necho v0.0.0\nexit 1\n", { mode: 0o700 });
+    const seen: Array<{ argv: string[]; cwd: string; node?: string }> = [];
+    vi.stubEnv("PATH", `${older}:${process.env.PATH}`);
+    try {
+      const result = await runVerification(input([
+        { name: "install", argv: ["./setup"], installCwd: "client" },
+        { name: "use", argv: ["test", "-f", "client/vendor/stamp"] }
+      ], async (argv, cwd, options) => {
+        const ran = await runArgv(argv, cwd, options);
+        seen.push({ argv: [...argv], cwd, node: existsSync(join(cwd, "vendor/node")) ? readFileSync(join(cwd, "vendor/node"), "utf8") : undefined });
+        return ran;
+      }, { pin: nestedPin, environment: undefined }));
+      expect(result.status).toBe("passed");
+      expect(seen[0]?.argv).toEqual(["./setup"]);
+      expect(seen[0]?.cwd.endsWith("/client")).toBe(true);
+      expect(seen[0]?.node).toBe(`${process.version}\n`);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("falls back to the root pin and never executes a redirected folder", async () => {
+    const { seed, paths, input } = setup();
+    writeFileSync(join(seed, ".nvmrc"), `${process.version}\n`);
+    mkdirSync(join(seed, "client"), { recursive: true });
+    writeFileSync(join(seed, "client", "setup"), "#!/bin/sh\nprintf 'ran\\n' > ran\n", { mode: 0o755 });
+    git(seed, "add", ".");
+    git(seed, "commit", "-qm", "root pin");
+    const rootPin = git(seed, "rev-parse", "HEAD");
+    git(paths.mirror, "fetch", "origin", rootPin);
+    const ran: string[] = [];
+    const fallback = await runVerification(input([
+      { name: "install", argv: ["./setup"], installCwd: "client" }
+    ], async (argv, cwd, options) => {
+      ran.push(cwd);
+      return runArgv(argv, cwd, options);
+    }, { pin: rootPin, environment: undefined }));
+    expect(fallback.status).toBe("passed");
+    expect(ran).toHaveLength(1);
+
+    rmSync(join(seed, "client"), { recursive: true, force: true });
+    mkdirSync(join(seed, "outside"));
+    symlinkSync(join(seed, "outside"), join(seed, "client"));
+    git(seed, "add", "-A");
+    git(seed, "commit", "-qm", "redirect client");
+    const redirected = git(seed, "rev-parse", "HEAD");
+    git(paths.mirror, "fetch", "origin", redirected);
+    const escaped: string[] = [];
+    await expect(runVerification(input([
+      { name: "install", argv: ["./setup"], installCwd: "client" }
+    ], async (argv, cwd, options) => {
+      escaped.push(cwd);
+      return runArgv(argv, cwd, options);
+    }, { pin: redirected, environment: undefined }))).rejects.toThrow();
+    expect(escaped).toEqual([]);
+    expect(existsSync(join(seed, "outside", "ran"))).toBe(false);
+  });
+});

@@ -1,5 +1,6 @@
 import { activateCheckAdditions, persistCheckAdditions } from "./checkAmendments.js";
-import { chooseProjectChecks, NO_CHECKS } from "./projectChecks.js";
+import { chooseDependencyInstall, chooseProjectChecks, NO_CHECKS, savedInstallForOrigin } from "./projectChecks.js";
+import { prepareCloneInstalls } from "./dependencyInstall.js";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -31,7 +32,7 @@ import {
   type GitHubAccess,
   type GitHubProfile
 } from "./githubAuth.js";
-import { agentLabel, cloneGitHubWiringProblem, postCompleteCwd, postCompleteProductRoot, runsGrokLauncher } from "./setupWorkspace.js";
+import { agentLabel, cloneGitHubWiringProblem, effectOptions, postCompleteCwd, postCompleteProductRoot, runsGrokLauncher, sameRemote } from "./setupWorkspace.js";
 import { sha256 } from "./hash.js";
 import { assertRequiredArtifact, renderHookScope, resolveHookBinding, resolveWorkspaceConfig, runVerifyPhase, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { inspectOutgoingChanges, inspectStagedChanges } from "./changeClassification.js";
@@ -1444,6 +1445,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       baseBranch: config.baseBranch,
       log: io.stdout
     });
+    prepareCloneInstalls(roster, config.dependencyInstall, effectOptions(io.stdout, false));
 
     const effective = activateCheckAdditions(roster[0]!.root, parsedBaseline.data, config);
     persistCheckAdditions(configPath, effective.active);
@@ -1673,9 +1675,15 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const checkDeclaration = parsed.flags.has("declare") ? readDeclaration(resolve(io.cwd, requireFlag(parsed, "declare"))) : null;
       const canSelectChecks = dependencies.ask !== undefined ||
         (process.env.VITEST === undefined && process.stdin.isTTY === true && process.stdout.isTTY === true);
-      const selection = await chooseProjectChecks(productRoot, checkDeclaration, savedChecks, canSelectChecks ? {
+      const origin = localConfigGet(productRoot, "remote.origin.url");
+      const originMatches = savedChecks == null || (origin !== null && sameRemote(savedChecks.origin, origin));
+      const prompts = canSelectChecks ? {
         choose, ask: dependencies.ask ?? defaultAsk, print: io.stdout
-      } : undefined);
+      } : undefined;
+      const selection = await chooseProjectChecks(productRoot, checkDeclaration, savedChecks, prompts, savedInstallForOrigin(savedChecks, originMatches));
+      const dependencyInstall = await chooseDependencyInstall(
+        productRoot, checkDeclaration, savedChecks, originMatches, prompts, selection.keepInstall
+      );
       const result = onboard({
         ownerUi,
         terminalProfiles: !flagIsSet(parsed, "no-terminal-profiles"),
@@ -1683,6 +1691,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         githubProfile,
         checkSettings: selection,
         replaceCheckSettings: selection.changed,
+        ...(dependencyInstall === undefined ? {} : { dependencyInstall }),
         baseBranch,
         ...(githubAccount === undefined ? {} : { githubAccount }),
         coordRoot: saved.coordRoot,

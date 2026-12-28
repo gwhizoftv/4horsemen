@@ -170,6 +170,15 @@ offers to keep or change those settings; reinstall preserves them. Noninteractiv
 runs use explicit declarations, then saved settings, then one fully resolved
 suggestion. Ambiguous native parameters require a declaration.
 
+Onboarding also proposes a locked dependency install from root lockfiles and asks
+once before running it. The approved command and folder are saved with the
+workspace, reused on later onboarding of the same origin, and run in each agent
+clone with the project Node pin. A later issue start refreshes a clone whose
+lockfile or recorded outputs changed. The same command is proposed as the first
+final check unless an install is already declared. Nothing installs without a
+saved, declared, or interactive approval. Use `--declare` with
+`"dependencyInstall"` to approve or decline noninteractively.
+
 A project with no configured checks can still proceed. Reports say
 `Automated checks skipped: none configured.` Build-only commands are reported as
 build results. Missing tools, invalid config and failing commands remain errors.

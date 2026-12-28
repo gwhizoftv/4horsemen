@@ -56,6 +56,26 @@ export const checkCommandSchema = z
   })
   .strict();
 
+const confinedInstallPath = (allowRoot: boolean) =>
+  z.string().min(1).max(1024).refine((path) => {
+    if (path === ".") return allowRoot;
+    if (path.startsWith("/") || /^[A-Za-z]:/.test(path) || path.includes("\\") || [...path].some((char) => {
+      const code = char.charCodeAt(0);
+      return code < 32 || code === 127;
+    })) return false;
+    return path.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part.toLowerCase() !== ".git");
+  }, allowRoot ? "expected a confined install folder" : "expected a confined install output path");
+
+/** Folder for a generated install; `.` is the checkout root. */
+export const installCwdSchema = confinedInstallPath(true);
+/** Optional custom output indicator, relative to the install folder. */
+export const installOutputPathSchema = confinedInstallPath(false);
+
+/** Final-check shape: ordinary checks plus an optional generated install folder. */
+export const installCheckCommandSchema = checkCommandSchema.extend({
+  installCwd: installCwdSchema.optional()
+}).strict();
+
 /** An additive check proposal is reviewed with the code it names. */
 export const checkProposalSchema = z.object({
   implementationCommitSha: gitShaSchema,

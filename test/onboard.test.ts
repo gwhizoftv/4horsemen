@@ -1,10 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCli, type CliRunLoop } from "../src/cli.js";
+import { receiptPathFor } from "../src/dependencyInstall.js";
+import { doctor } from "../src/doctor.js";
 import { hermeticGitEnv } from "../src/mirror.js";
 import { localConfigGet } from "../src/gitExec.js";
+import { runVerifyPhase } from "../src/hookPolicy.js";
 import { install, onboard, uninstall } from "../src/install.js";
 import { issueRuntimePaths } from "../src/paths.js";
 import { agentCloneDirectory, resolveRealGit } from "../src/setupWorkspace.js";
@@ -666,4 +669,210 @@ describe("coord onboard", () => {
       process.env.PATH = originalPath;
     }
   });
+
+  const installPath = (workspaceRoot: string, script: string) => {
+    const bin = join(workspaceRoot, "install-bin");
+    const older = join(workspaceRoot, "old-node");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(older, { recursive: true });
+    const log = join(workspaceRoot, "install.log");
+    writeFileSync(join(older, "node"), "#!/bin/sh\necho v0.0.0\nexit 1\n", { mode: 0o755 });
+    writeFileSync(join(bin, "pnpm"), script.replaceAll("LOG", log), { mode: 0o755 });
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${older}:${bin}:${oldPath ?? ""}`;
+    return {
+      log,
+      runs: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter((line) => line.startsWith("cwd=")).length : 0,
+      restore: () => { if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath; }
+    };
+  };
+
+  const publishLocalOrigin = (fixture: LocalProduct, clones: readonly string[] = []): string => {
+    const originPath = join(fixture.workspaceRoot, "fetch-origin.git");
+    if (!existsSync(originPath)) execFileSync("git", ["init", "-q", "--bare", originPath], { env: hermeticGitEnv() });
+    git(fixture.productRoot, "push", "-q", originPath, "HEAD:main");
+    git(fixture.productRoot, "update-ref", "refs/remotes/origin/main", "HEAD");
+    for (const clone of clones) git(clone, "remote", "set-url", "origin", originPath);
+    return originPath;
+  };
+
+  it("installs approved clones, skips current receipts, and refreshes stale starts", async () => {
+    const fixture = product("myserver", {
+      "package.json": `${JSON.stringify({ name: "fixture", scripts: { check: "true" } }, null, 2)}\n`,
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      ".nvmrc": `${process.version}\n`
+    });
+    const tools = installPath(fixture.workspaceRoot, `#!/bin/sh
+printf 'cwd=%s\\nargv=%s\\nnode=%s\\n' "$(pwd)" "$*" "$(node --version)" >> "LOG"
+mkdir -p node_modules
+printf 'installed\\n' > node_modules/stamp
+printf 'pnp\\n' > .pnp.cjs
+`);
+    const declare = writeDeclaration(fixture.workspaceRoot, {
+      checks: [{ name: "test", argv: ["node", "-e", "process.exit(0)"] }],
+      verify: { precommit: [{ name: "deps", argv: ["node", "-e", "require('fs').accessSync('node_modules/stamp')"] }], prepush: [] },
+      dependencyInstall: { argv: ["pnpm", "install", "--frozen-lockfile"], cwd: "." }
+    });
+    const output: string[] = [];
+    const options = { home: null, processRunner: runner, io: { stdout: (message: string) => output.push(message), stderr: (message: string) => output.push(message) } };
+    const argv = ["onboard", fixture.productRoot, "--agents", "claude,codex", "--profile", "reviewed",
+      "--base-branch", "main", "--coord-runtime", fixture.coordRoot, "--declare", declare];
+    try {
+      expect(await runCli(argv, options)).toBe(0);
+      const clones = ["claude", "codex"].map((agent) => agentCloneDirectory(fixture.workspaceRoot, "myserver", agent));
+      expect(tools.runs()).toBe(2);
+      for (const clone of clones) {
+        expect(readFileSync(join(clone, "node_modules/stamp"), "utf8")).toBe("installed\n");
+        expect(existsSync(receiptPathFor(clone))).toBe(true);
+        expect(git(clone, "status", "--porcelain")).toBe("");
+        expect(runVerifyPhase({ clone, config: readConfig(join(fixture.coordRoot, "config.json")), phase: "precommit", log: () => undefined }).ok).toBe(true);
+      }
+      expect(git(fixture.productRoot, "status", "--porcelain")).toBe("");
+      expect(readConfig(join(fixture.coordRoot, "config.json")).checks[0]).toMatchObject({ name: "install", installCwd: "." });
+      output.length = 0;
+      expect(await runCli(argv, options)).toBe(0);
+      expect(tools.runs()).toBe(2);
+      expect(output.join("")).toContain("skip install");
+      publishLocalOrigin(fixture, clones);
+
+      const start = async (issue: number, tip = git(fixture.productRoot, "rev-parse", "HEAD")) =>
+        runCli([String(issue), "--product", fixture.productRoot], {
+          processRunner: async (command) => command.includes("ls-remote")
+            ? { exitCode: 0, stdout: `${tip}\trefs/heads/main\n`, stderr: "" }
+            : runner(command),
+          makeRunLoop: fakeLoop,
+          io: { stdout: (message: string) => output.push(message), stderr: (message: string) => output.push(message) }
+        });
+      expect(await start(20)).toBe(0);
+      expect(tools.runs()).toBe(2);
+      expect(readStartState(issueRuntimePaths(fixture.coordRoot, 20)).checks[0]).toMatchObject({ name: "install", argv: ["pnpm", "install", "--frozen-lockfile"] });
+      writeFileSync(join(clones[0]!, "scratch.txt"), "wip\n");
+      expect(await start(21)).not.toBe(0);
+      expect(output.join("")).toContain("uncommitted changes");
+      rmSync(join(clones[0]!, "scratch.txt"));
+      rmSync(join(clones[0]!, "node_modules"), { recursive: true, force: true });
+      expect(await start(21)).toBe(0);
+      expect(tools.runs()).toBe(3);
+      expect(existsSync(join(clones[0]!, "node_modules/stamp"))).toBe(true);
+      writeFileSync(join(fixture.productRoot, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n# changed\n");
+      git(fixture.productRoot, "commit", "-qam", "change lock");
+      publishLocalOrigin(fixture, clones);
+      expect(await start(22)).toBe(0);
+      expect(tools.runs()).toBe(5);
+      const beforeResume = tools.runs();
+      expect(await runCli(["22"], {
+        processRunner: async () => { throw new Error("resume must not refetch"); },
+        makeRunLoop: fakeLoop,
+        io: { cwd: fixture.productRoot, stdout: () => undefined }
+      })).toBe(0);
+      expect(tools.runs()).toBe(beforeResume);
+    } finally { tools.restore(); }
+  }, 60_000);
+
+  it("recovers nested installs and refuses tracked or redirected mutations", async () => {
+    const fixture = product();
+    const setup = (body: string, clones: readonly string[] = []) => {
+      mkdirSync(join(fixture.productRoot, "client"), { recursive: true });
+      writeFileSync(join(fixture.productRoot, "client", ".nvmrc"), `${process.version}\n`);
+      writeFileSync(join(fixture.productRoot, "client", "setup"), body, { mode: 0o755 });
+      writeFileSync(join(fixture.productRoot, ".gitignore"), "client/vendor/\n");
+      git(fixture.productRoot, "add", "-f", "client/.nvmrc", "client/setup", ".gitignore");
+      git(fixture.productRoot, "commit", "-qm", "nested install");
+      publishLocalOrigin(fixture, clones);
+    };
+    setup(`#!/bin/sh
+mkdir -p vendor
+printf 'ok\\n' > vendor/stamp
+printf 'node=%s\\n' "$(node --version)" > vendor/node
+`);
+    const declare = writeDeclaration(fixture.workspaceRoot, {
+      checks: [], verify: { precommit: [], prepush: [] },
+      dependencyInstall: { argv: ["./setup"], cwd: "client", outputPath: "vendor" }
+    });
+    const output: string[] = [];
+    const options = { home: null, processRunner: runner, io: { stdout: (message: string) => output.push(message), stderr: (message: string) => output.push(message) } };
+    const argv = ["onboard", fixture.productRoot, "--agents", "claude", "--profile", "solo",
+      "--base-branch", "main", "--coord-runtime", fixture.coordRoot, "--declare", declare];
+    expect(await runCli(argv, options)).toBe(0);
+    const clone = agentCloneDirectory(fixture.workspaceRoot, "myserver", "claude");
+    expect(readFileSync(join(clone, "client/vendor/stamp"), "utf8")).toBe("ok\n");
+    expect(readFileSync(join(clone, "client/vendor/node"), "utf8")).toBe(`node=${process.version}\n`);
+    expect(doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home: null }).exitCode).toBe(0);
+    expect(localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).not.toBeNull();
+    output.length = 0;
+    expect(await runCli(argv, options)).toBe(0);
+    expect(output.join("")).toContain("skip install");
+    publishLocalOrigin(fixture, [clone]);
+    writeFileSync(join(fixture.productRoot, "client", ".nvmrc"), `${process.version}\n# bump\n`);
+    git(fixture.productRoot, "commit", "-qam", "change nested pin");
+    publishLocalOrigin(fixture, [clone]);
+    const start = async (issue: number) => runCli([String(issue), "--product", fixture.productRoot], {
+      processRunner: async (command) => command.includes("ls-remote")
+        ? { exitCode: 0, stdout: `${git(fixture.productRoot, "rev-parse", "HEAD")}\trefs/heads/main\n`, stderr: "" }
+        : runner(command),
+      makeRunLoop: fakeLoop,
+      io: { stdout: (message: string) => output.push(message), stderr: (message: string) => output.push(message) }
+    });
+    expect(await start(30)).toBe(0);
+    rmSync(join(clone, "client/vendor"), { recursive: true, force: true });
+    setup(`#!/bin/sh
+mkdir -p vendor
+printf 'partial\\n' > vendor/stamp
+i=0
+while [ "$i" -lt 30 ]; do echo "verbose $i"; i=$((i+1)); done
+echo 'final diagnostic'
+exit 1
+`, [clone]);
+    output.length = 0;
+    expect(await start(31)).not.toBe(0);
+    expect(output.join("")).toContain(clone);
+    expect(output.join("")).toContain("final diagnostic");
+    expect(existsSync(issueRuntimePaths(fixture.coordRoot, 31).issueRoot)).toBe(false);
+    expect(existsSync(receiptPathFor(clone))).toBe(false);
+    output.length = 0;
+    expect(await start(31)).not.toBe(0);
+    expect(output.join("")).toContain("run [\"./setup\"]");
+    expect(existsSync(receiptPathFor(clone))).toBe(false);
+    setup(`#!/bin/sh
+mkdir -p vendor
+printf 'ok\\n' > vendor/stamp
+`, [clone]);
+    expect(await start(32)).toBe(0);
+    expect(readFileSync(join(clone, "client/vendor/stamp"), "utf8")).toBe("ok\n");
+
+    const readme = readFileSync(join(clone, "README.md"), "utf8");
+    setup(`#!/bin/sh
+printf 'mutated\\n' > ../README.md
+mkdir -p vendor
+printf 'ok\\n' > vendor/stamp
+`, [clone]);
+    rmSync(join(clone, "client/vendor"), { recursive: true, force: true });
+    expect(await start(33)).not.toBe(0);
+    expect(readFileSync(join(clone, "README.md"), "utf8")).toBe(readme);
+    expect(git(clone, "status", "--porcelain")).toBe("");
+    setup(`#!/bin/sh
+printf 'mutated\\n' > ../README.md
+git add README.md
+mkdir -p vendor
+printf 'ok\\n' > vendor/stamp
+exit 1
+`, [clone]);
+    rmSync(join(clone, "client/vendor"), { recursive: true, force: true });
+    expect(await start(34)).not.toBe(0);
+    expect(readFileSync(join(clone, "README.md"), "utf8")).toBe(readme);
+    expect(git(clone, "diff", "--cached", "--name-only")).toBe("");
+    git(clone, "remote", "set-url", "origin", "https://github.com/acme/myserver.git");
+    writeFileSync(join(clone, "README.md"), "dirty\n");
+    output.length = 0;
+    expect(await runCli(argv, options)).not.toBe(0);
+    expect(readFileSync(join(clone, "README.md"), "utf8")).toBe("dirty\n");
+    writeFileSync(join(clone, "README.md"), readme);
+    publishLocalOrigin(fixture, [clone]);
+    const outside = join(fixture.workspaceRoot, "outside-client");
+    mkdirSync(outside);
+    rmSync(join(clone, "client"), { recursive: true, force: true });
+    symlinkSync(outside, join(clone, "client"));
+    expect(await start(35)).not.toBe(0);
+    expect(existsSync(join(outside, "vendor"))).toBe(false);
+  }, 60_000);
 });

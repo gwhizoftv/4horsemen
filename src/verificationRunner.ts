@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { verificationEnvironment } from "./verificationEnvironment.js";
+import { resolveInstallProject } from "./dependencyInstall.js";
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hermeticGitEnv } from "./mirror.js";
 import { assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
@@ -273,7 +274,12 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
         queueWaitMs = Math.max(0, Date.parse(input.now()) - queuedAt);
       }
 
-      const argv = command.argv.map((argument) => argument.replaceAll("{worktree}", target));
+      const generated = command.installCwd !== undefined;
+      const argv = generated ? [...command.argv] : command.argv.map((argument) => argument.replaceAll("{worktree}", target));
+      const install = generated ? resolveInstallProject(target, { argv: [...command.argv], cwd: command.installCwd ?? "." }, input.environment?.env ?? process.env) : null;
+      const commandCwd = install?.folder ?? target;
+      const commandEnv = install?.env ?? environment.env;
+      if (install) progress(`[WAIT] Running ${command.name} in ${install.folder}...`);
       const attempts = input.execution === "baseline" ? 1 : 1 + (command.retry ?? 0);
       let original: { result: ProcessResult; logPath: string; measurement: Pick<VerificationMeasurement, "durationMs" | "completedAt">; modified: boolean } | null = null;
       let retryNote: string | null = null;
@@ -301,7 +307,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
         };
         let result: ProcessResult;
         progress(`[WAIT] Running ${command.name}${attempt > 1 ? ` (diagnostic retry ${attempt - 1}; original failure remains)` : ""}...`);
-        try { result = await input.processRunner(argv, target, { env: environment.env }); }
+        try { result = await input.processRunner(argv, commandCwd, { env: commandEnv }); }
         catch (error) {
           const launch = error as NodeJS.ErrnoException & { path?: string };
           if (input.phase === "finalization" && launch?.code === "ENOENT" && launch.path === argv[0] && existsSync(target)) {

@@ -1,4 +1,5 @@
-import { resolveProjectChecks, NO_CHECKS, type CheckSettings } from "./projectChecks.js";
+import { resolveDependencyInstall, resolveProjectChecks, NO_CHECKS, type CheckSettings } from "./projectChecks.js";
+import { generatedExcludeLines, prepareCloneInstalls, removeInstallReceipt } from "./dependencyInstall.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -52,7 +53,7 @@ import {
   type EffectOptions,
   type Logger
 } from "./setupWorkspace.js";
-import { resolveOwnerUi, type OwnerUiKind } from "./state.js";
+import { resolveOwnerUi, type DependencyInstall, type OwnerUiKind } from "./state.js";
 import { xtermReport } from "./xtermOwnerUi.js";
 import { defaultTerminalProfileHost, syncTerminalProfiles, type TerminalProfileHost } from "./terminalProfiles.js";
 import {
@@ -109,6 +110,7 @@ export type InstallOptions = {
   declarePath?: string;
   checkSettings?: CheckSettings;
   replaceCheckSettings?: boolean;
+  dependencyInstall?: DependencyInstall;
   origin?: string;
   baseBranch?: string;
   writeProduct: boolean;
@@ -332,6 +334,7 @@ const logProjectPolicy = (
     `  local precommit (${source("verify")}): ${commands(config.verify?.precommit)}`,
     `  local prepush (${source("verify")}): ${commands(config.verify?.prepush)}`,
     `  finalization (${source("checks")}): ${commands(config.checks)}`,
+    `  dependency install: ${config.dependencyInstall === undefined ? "unanswered" : config.dependencyInstall === null ? "none" : `${JSON.stringify(config.dependencyInstall.argv)} in ${config.dependencyInstall.cwd}`}`,
     `  critical prefixes (${source("workflowCriticalPrefixes")}): ${JSON.stringify(config.workflowCriticalPrefixes)}`,
     `  critical files (${source("workflowCriticalFiles")}): ${JSON.stringify(config.workflowCriticalFiles)}`
   ];
@@ -348,9 +351,15 @@ const logProjectPolicy = (
       `    coordinated prepush (declared): ${commands(config.verification.coordinated?.prepush)}`,
       `    candidate checks (declared): ${commands(config.verification.candidate?.checks)}`);
   }
-  lines.push("  These commands are recorded, not run during installation; product dependencies are not installed.",
-    "  Make tools and dependencies available to agent clones and fresh finalization worktrees.",
-    "  Onboarding's doctor checks executable availability, not whether the product suite passes.");
+  if (config.dependencyInstall == null) {
+    lines.push("  These commands are recorded, not run during installation; product dependencies are not installed.",
+      "  Make tools and dependencies available to agent clones and fresh finalization worktrees.",
+      "  Onboarding's doctor checks executable availability, not whether the product suite passes.");
+  } else {
+    lines.push("  The approved dependency install runs in each selected clone after the workspace is saved.",
+      "  Fresh issues refresh stale clones, and the same command prepares a new verification worktree.",
+      "  Onboarding's doctor checks executable availability, not whether the product suite passes.");
+  }
   const effectiveCommands = [...(config.verify?.precommit ?? []), ...(config.verify?.prepush ?? []), ...config.checks];
   if (effectiveCommands.some((check) => check.argv[0] === "pytest")) {
     lines.push("  pytest must be on PATH (activate your prepared environment); no tests collected is a failure.");
@@ -483,6 +492,10 @@ export const install = (options: InstallOptions): InstallResult => {
   const proposal = proposeProjectPolicy(productRoot);
   const explicit = options.declarePath === undefined ? null : readDeclaration(options.declarePath);
   const checkSettings = options.checkSettings ?? resolveProjectChecks(productRoot, explicit, previous);
+  const originMatchesSaved = previous == null || sameRemote(previous.origin, origin);
+  const dependencyInstall = options.dependencyInstall !== undefined
+    ? options.dependencyInstall
+    : resolveDependencyInstall(explicit, previous, originMatchesSaved);
   const declared = { ...explicit, ...checkSettings };
   const mode: HookMode = options.vendor ? "vendor" : "shim";
   const sourceCommit = installSourceCommit(installRoot);
@@ -530,7 +543,9 @@ export const install = (options: InstallOptions): InstallResult => {
       proposal,
       completesRoot,
       githubAccount,
-      githubProfile
+      githubProfile,
+      dependencyInstall,
+      originMatchesSaved
     },
     stamp
   );
@@ -575,7 +590,7 @@ export const install = (options: InstallOptions): InstallResult => {
         "No other folder is trusted.\n");
     }
     writeGitWrapper({ installRoot, clone, options: effects });
-    writeCloneExclude(clone, effects);
+    writeCloneExclude(clone, effects, generatedExcludeLines(config.dependencyInstall ?? null));
     configureCloneIdentity(
       clone,
       {
@@ -674,6 +689,7 @@ export const install = (options: InstallOptions): InstallResult => {
     JSON.stringify({ ...previous.coordination, installedAt: "" }) === JSON.stringify({ ...stamp, installedAt: "" })
       ? previous.coordination : stamp;
   writeWorkspaceConfig(workspace, config, effects, { previous, replaceAdopted: options.replaceCheckSettings });
+  prepareCloneInstalls(seats.map((seat) => ({ id: seat.id, root: seat.clone })), config.dependencyInstall, effects);
   if (ui.kind === "terminal" && options.terminalProfiles !== false) {
     const { terminalProfileHost: host = defaultTerminalProfileHost() } = options;
     if (host) syncTerminalProfiles({ host, config, installRoot, options: effects });
@@ -850,6 +866,7 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     clearCloneIdentity(clone, effects);
     clearCloneGitHubCredential(clone, effects);
     clearCloneExclude(clone, effects);
+    if (!options.deleteClones) removeInstallReceipt(clone, effects);
     if (!options.deleteClones) {
       const profile = isGrokSeat(agent.id) ? removeGrokProfile(clone, effects) : null;
       if (profile) kept.push(`${profile} is tracked, edited or unverifiable and was left in place`);
@@ -1003,6 +1020,7 @@ export type OnboardOptions = {
   declarePath?: string;
   checkSettings?: CheckSettings;
   replaceCheckSettings?: boolean;
+  dependencyInstall?: DependencyInstall;
   agents?: readonly string[];
   profile?: string;
   log: Logger;
@@ -1058,6 +1076,7 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     ...(options.declarePath === undefined ? {} : { declarePath: resolve(options.declarePath) }),
     checkSettings: options.checkSettings,
     replaceCheckSettings: options.replaceCheckSettings,
+    ...(options.dependencyInstall === undefined ? {} : { dependencyInstall: options.dependencyInstall }),
     agents: options.agents ?? DEFAULT_AGENTS,
     profile: options.profile ?? "consensus",
     writeProduct: false,

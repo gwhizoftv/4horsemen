@@ -1,4 +1,5 @@
 import { NodePinError, verificationEnvironment } from "./verificationEnvironment.js";
+import { resolveInstallProject } from "./dependencyInstall.js";
 import { NO_CHECKS } from "./projectChecks.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
@@ -136,6 +137,16 @@ export const unresolvableCommands = (config: CoordinatorConfig, cwd: string): st
   }
   for (const command of commands) {
     const executable = command.argv[0] as string;
+    const installCwd = "installCwd" in command && typeof command.installCwd === "string" ? command.installCwd : undefined;
+    if (installCwd !== undefined) {
+      try {
+        const resolved = resolveInstallProject(cwd, { argv: [...command.argv], cwd: installCwd });
+        if (!resolvesExecutable(executable, resolved.folder, resolved.env)) missing.add(executable);
+      } catch (error) {
+        missing.add(error instanceof NodePinError ? error.requirement : executable);
+      }
+      continue;
+    }
     if (!resolvesExecutable(executable, cwd, env)) missing.add(executable);
   }
   return [...missing].sort();

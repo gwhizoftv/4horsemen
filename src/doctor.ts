@@ -529,7 +529,7 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
       ? checkDeclarations({ ...config, ...binding.policy, verify: binding.commands }, configPath, clone)
         .map((entry) => ({ ...entry, message: `Active issue ${binding.issue}: ${entry.message}` }))
       : [])
-    : checkDeclarations(config, configPath, dirname(configPath));
+    : checkDeclarations(config, configPath, bindings.map(({ clone }) => clone).find((clone) => existsSync(clone)) ?? dirname(configPath));
 
   // Check workspace hooks once per active issue, using the same cwd and PATH as the owner runner.
   const boundPolicies = new Map(bindings.flatMap(({ binding }) =>

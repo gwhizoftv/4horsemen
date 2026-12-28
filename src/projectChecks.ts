@@ -2,7 +2,8 @@ import { existsSync, readFileSync, readdirSync, lstatSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { load } from "js-yaml";
 import { checkCommandSchema } from "./protocol.js";
-import type { CheckCommand, CoordinatorConfig, WorkspaceDeclaration } from "./state.js";
+import { reconcileFinalChecks } from "./dependencyInstall.js";
+import { dependencyInstallDecisionSchema, type CheckCommand, type CoordinatorConfig, type DependencyInstall, type WorkspaceDeclaration } from "./state.js";
 import type { ProjectPolicyProposal } from "./setupWorkspace.js";
 
 const nodeScripts = (productRoot: string): Set<string> => {
@@ -25,7 +26,7 @@ const makeTargets = (productRoot: string): Set<string> => {
   }
 };
 
-const hasFlutterSdk = (productRoot: string): boolean => {
+export const hasFlutterSdk = (productRoot: string): boolean => {
   const mapping = (value: unknown): Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
   try {
@@ -344,19 +345,22 @@ export const settingsForChecks = (commands: CheckCommand[], timing: string): Che
 });
 
 export const chooseProjectChecks = async (root: string, declared: WorkspaceDeclaration | null, saved: CoordinatorConfig | null,
-  prompts?: CheckPrompts): Promise<CheckSettings & { changed: boolean }> => {
-  if (declared?.checks !== undefined && !saved) return { verify: declared.verify ?? { precommit: [], prepush: [] }, checks: declared.checks, changed: false };
-  if (declared?.verify !== undefined && declared.checks !== undefined) return { verify: declared.verify, checks: declared.checks, changed: false };
+  prompts?: CheckPrompts, savedInstall?: DependencyInstall): Promise<CheckSettings & { changed: boolean; keepInstall: boolean }> => {
+  if (declared?.checks !== undefined && !saved) return { verify: declared.verify ?? { precommit: [], prepush: [] }, checks: declared.checks, changed: false, keepInstall: false };
+  if (declared?.verify !== undefined && declared.checks !== undefined) return { verify: declared.verify, checks: declared.checks, changed: false, keepInstall: false };
   if (saved && (declared?.verify !== undefined || declared?.checks !== undefined)) {
-    return { verify: declared.verify ?? saved.verify, checks: declared.checks ?? saved.checks, changed: false };
+    return { verify: declared.verify ?? saved.verify, checks: declared.checks ?? saved.checks, changed: false, keepInstall: declared?.dependencyInstall === undefined };
   }
-  if (saved && !prompts) return { verify: saved.verify, checks: saved.checks, changed: false };
+  if (saved && !prompts) return { verify: saved.verify, checks: saved.checks, changed: false, keepInstall: true };
   if (saved && prompts) {
-    prompts.print(`Saved build and test commands:\n${JSON.stringify({ verify: saved.verify, checks: saved.checks, verification: saved.verification, documentation: saved.documentation, acceptedAdditions: saved.adoptedChecks?.map((entry) => ({ description: entry.proposal.description, commands: entry.proposal.commands, entryPoints: entry.proposal.entryPointPaths })) }, null, 2)}\n`);
-    prompts.print("Changing settings replaces these commands and accepted additions, and resets coordinator and documentation check overrides; keeping them preserves their timing and activation rules.\n");
+    prompts.print(`Saved build and test commands:\n${JSON.stringify({ verify: saved.verify, checks: saved.checks, verification: saved.verification, documentation: saved.documentation, dependencyInstall: savedInstall ?? saved.dependencyInstall, acceptedAdditions: saved.adoptedChecks?.map((entry) => ({ description: entry.proposal.description, commands: entry.proposal.commands, entryPoints: entry.proposal.entryPointPaths })) }, null, 2)}\n`);
+    prompts.print("Changing settings can replace the install decision and, if requested, these commands and accepted additions. Keeping them preserves their timing and activation rules.\n");
     const choice = await prompts.choose("Keep or change these settings?", ["Keep these settings", "Change settings"]);
     if (choice === null) throw new Error("Onboarding cancelled; settings were not changed.");
-    if (choice === "Keep these settings") return { verify: saved.verify, checks: saved.checks, changed: false };
+    if (choice === "Keep these settings") return { verify: saved.verify, checks: saved.checks, changed: false, keepInstall: true };
+    const build = await prompts.choose("Keep existing build and test commands?", ["Keep build and test commands", "Change build and test commands"]);
+    if (build === null) throw new Error("Onboarding cancelled; settings were not changed.");
+    if (build === "Keep build and test commands") return { verify: saved.verify, checks: saved.checks, changed: false, keepInstall: false };
   }
   const discovery = discoverProjectChecks(root);
   let commands: CheckCommand[] = [];
@@ -399,12 +403,127 @@ export const chooseProjectChecks = async (root: string, declared: WorkspaceDecla
   }
   commands.forEach((command) => checkCommandSchema.parse(command));
   const settings = settingsForChecks(commands, timing);
-  const result = { verify: declared?.verify ?? settings.verify, checks: declared?.checks ?? settings.checks, changed: saved !== null };
+  const result = { verify: declared?.verify ?? settings.verify, checks: declared?.checks ?? settings.checks, changed: saved !== null, keepInstall: false };
   prompts?.print(commands.length ? `Commands and timing (${timing}):\n${JSON.stringify(result, null, 2)}\n` : `${NO_CHECKS}\n`);
   return result;
 };
 
 /** Synchronous resolution for install and other noninteractive callers. */
+export type DependencyInstallProposal =
+  | { kind: "command"; argv: string[]; cwd: "."; label: string }
+  | { kind: "manual" }
+  | { kind: "none" };
+
+const yarnGeneration = (root: string): "classic" | "modern" | "unknown" => {
+  const signals = new Set<"classic" | "modern">();
+  try {
+    const pkg = jsonObject(root, "package.json");
+    const pin = typeof pkg.packageManager === "string" ? pkg.packageManager : "";
+    const match = /^yarn@(\d+)/.exec(pin);
+    if (match) signals.add(Number(match[1]) <= 1 ? "classic" : "modern");
+  } catch { /* absent or invalid package.json is not Yarn generation evidence */ }
+  if (existsSync(join(root, ".yarnrc.yml"))) signals.add("modern");
+  try {
+    const lock = readFileSync(join(root, "yarn.lock"), "utf8");
+    if (lock.includes("# yarn lockfile v1")) signals.add("classic");
+    if (/(^|\n)__metadata:/.test(lock)) signals.add("modern");
+  } catch { return "unknown"; }
+  if (signals.size !== 1) return "unknown";
+  return [...signals][0] as "classic" | "modern";
+};
+
+export const proposeDependencyInstall = (root: string): DependencyInstallProposal => {
+  const has = (name: string): boolean => existsSync(join(root, name));
+  const managers = [
+    has("pnpm-lock.yaml") ? "pnpm" : null,
+    has("package-lock.json") ? "npm" : null,
+    has("yarn.lock") ? "yarn" : null,
+    has("uv.lock") ? "uv" : null,
+    has("pubspec.yaml") && hasFlutterSdk(root) ? "flutter" : null
+  ].filter((value): value is string => value !== null);
+  if (managers.length !== 1) return managers.length === 0 ? { kind: "none" } : { kind: "manual" };
+  if (managers[0] === "pnpm") return { kind: "command", argv: ["pnpm", "install", "--frozen-lockfile"], cwd: ".", label: "pnpm install --frozen-lockfile" };
+  if (managers[0] === "npm") return { kind: "command", argv: ["npm", "ci"], cwd: ".", label: "npm ci" };
+  if (managers[0] === "yarn") {
+    const generation = yarnGeneration(root);
+    if (generation === "classic") return { kind: "command", argv: ["yarn", "install", "--frozen-lockfile"], cwd: ".", label: "yarn install --frozen-lockfile" };
+    if (generation === "modern") return { kind: "command", argv: ["yarn", "install", "--immutable"], cwd: ".", label: "yarn install --immutable" };
+    return { kind: "manual" };
+  }
+  if (managers[0] === "uv") return { kind: "command", argv: ["uv", "sync", "--locked"], cwd: ".", label: "uv sync --locked" };
+  return { kind: "command", argv: ["flutter", "pub", "get"], cwd: ".", label: "flutter pub get" };
+};
+
+export const savedInstallForOrigin = (
+  saved: CoordinatorConfig | null,
+  originMatches: boolean
+): DependencyInstall | undefined => {
+  if (!originMatches || saved?.dependencyInstall === undefined) return undefined;
+  return saved.dependencyInstall;
+};
+
+export const chooseDependencyInstall = async (
+  root: string,
+  declared: WorkspaceDeclaration | null,
+  saved: CoordinatorConfig | null,
+  originMatches: boolean,
+  prompts: CheckPrompts | undefined,
+  keepSaved: boolean
+): Promise<DependencyInstall | undefined> => {
+  if (declared?.dependencyInstall !== undefined) return declared.dependencyInstall;
+  const previous = savedInstallForOrigin(saved, originMatches);
+  if (keepSaved && previous !== undefined) return previous;
+  if (previous !== undefined && !prompts) return previous;
+  if (!prompts) return previous;
+  const proposal = proposeDependencyInstall(root);
+  const choices = [
+    ...(proposal.kind === "command" ? [`Install with ${proposal.label}`] : []),
+    "Enter another install command",
+    "Do not install product dependencies"
+  ];
+  if (previous !== undefined) {
+    prompts.print(`Saved dependency install:\n${JSON.stringify(previous, null, 2)}\n`);
+  } else if (proposal.kind === "command") {
+    prompts.print(`Proposed dependency install: ${proposal.label} in .\n`);
+  } else {
+    prompts.print("No unambiguous locked install was detected from repository files.\n");
+  }
+  prompts.print("Approving an install runs package scripts in every selected clone, on later refreshes, and in fresh verification worktrees.\n");
+  const choice = await prompts.choose("How should product dependencies be installed?", choices);
+  if (choice === null) throw new Error("Onboarding cancelled; settings were not changed.");
+  if (choice === "Do not install product dependencies") return null;
+  if (choice.startsWith("Install with ") && proposal.kind === "command") {
+    const approved = await prompts.choose(`Approve ${JSON.stringify({ argv: proposal.argv, cwd: proposal.cwd })}?`, ["Approve this install", "Cancel"]);
+    if (approved !== "Approve this install") throw new Error("Onboarding cancelled; settings were not changed.");
+    return dependencyInstallDecisionSchema.parse({ argv: proposal.argv, cwd: proposal.cwd });
+  }
+  const line = await prompts.ask("Install command:");
+  if (line === null) throw new Error("Onboarding cancelled; settings were not changed.");
+  const argv = parseCheckCommand(line);
+  const folder = (await prompts.ask("Install folder (blank for .):")) ?? "";
+  const output = (await prompts.ask("Optional output indicator relative to that folder (blank for none):")) ?? "";
+  const decision = dependencyInstallDecisionSchema.parse({
+    argv,
+    cwd: folder.trim() === "" ? "." : folder.trim(),
+    ...(output.trim() === "" ? {} : { outputPath: output.trim() })
+  });
+  const confirmed = await prompts.choose(`Approve ${JSON.stringify(decision)}?`, ["Approve this install", "Cancel"]);
+  if (confirmed !== "Approve this install") throw new Error("Onboarding cancelled; settings were not changed.");
+  return decision;
+};
+
+export const resolveDependencyInstall = (
+  declared: WorkspaceDeclaration | null,
+  saved: CoordinatorConfig | null,
+  originMatches: boolean
+): DependencyInstall | undefined => {
+  if (declared?.dependencyInstall !== undefined) return declared.dependencyInstall;
+  return savedInstallForOrigin(saved, originMatches);
+};
+
+export const composeFinalChecks = (checks: readonly CheckCommand[], decision: DependencyInstall | undefined): CheckCommand[] =>
+  reconcileFinalChecks(checks, decision).checks;
+
 export const resolveProjectChecks = (root: string, declared: WorkspaceDeclaration | null, saved: CoordinatorConfig | null): CheckSettings => {
   const checks = declared?.checks ?? saved?.checks, verify = declared?.verify ?? saved?.verify;
   if (checks !== undefined) return { checks, verify: saved ? verify : verify ?? { precommit: [], prepush: [] } };
