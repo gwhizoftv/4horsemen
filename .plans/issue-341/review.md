@@ -1,8 +1,9 @@
 # Plan Review — Issue 341
 
-Reviewed bound peer plans:
+Reviewed all bound plans:
 - Codex: `758a64d36dde52dfd00cf43491d10890b98e6a5e`
 - Claude: `1f7f35bd2e0657b5151204dae42792056e988557`
+- Antigravity: `0e4ea6c63e5d88f4730c329257966acdf39e437b`
 
 ## Findings
 
@@ -25,6 +26,22 @@ Reviewed bound peer plans:
 
 - **Scope, reuse, new files, and architecture**: Codex stays strictly within issue #341, correctly separates issue #340 (browser xterm.js selection) as out of scope, preserves `src/agentTrust.ts`'s 3-component depth guard, creates no new files, reuses `TmuxController`, `makeTempDirectory`, and existing fake-runner fixtures, and keeps all working mechanisms intact.
 
+### Antigravity plan (`0e4ea6c63e5d88f4730c329257966acdf39e437b`)
+
+1. **Missing the three tmux 3.4 test-harness corrections in `test/tmux.test.ts`'s real-drag test**
+   - **Plan claim / section**: `## Exact File List to be changed or deleted` and `## Tests` (item 2) — the plan extends `copies real drags from all seven agent windows and protects control across window switches` with a 3.4 `WheelUpPane` check but omits the three tmux 3.4 test-harness fixes needed inside that test.
+   - **Rule that must hold**: `copies real drags...` must pass end-to-end on tmux 3.4 without vacuous `assertNoClipboardWrite` checks.
+   - **Concrete failure if followed as written**: Same three tmux 3.4 failures cited above for Codex: `show-options -sv copy-command` escapes `${` as `\${` (`utf8.c:527-532`), `assume-paste-time` swallows `\x02l` at line 3126, and rapid consecutive drags across switched clients trigger `DoubleClick1Pane` within `KEYC_CLICK_TIMEOUT` (300 ms).
+   - **Smallest correction**: Apply the same three harness adjustments (`scopedCopyCommand(sink)`, `assume-paste-time 0`, and `>= 350` ms drag press spacing) in `test/tmux.test.ts`.
+
+2. **Wrong symbol name (`relaunchPane` instead of `restartPane`)**
+   - **Plan claim / section**: `## Exact File List to be changed or deleted` and `## Reuse and Scope` — cites `relaunchPane` in `src/tmux.ts`.
+   - **Rule that must hold**: Plan symbol citations must match the actual symbol names in `src/tmux.ts`.
+   - **Concrete failure if followed as written**: An implementer searching for `relaunchPane` in `src/tmux.ts` will not find it; the actual method containing the existing inline binary `#{&&:...}` fold at line 2117-2119 is `restartPane` (`src/tmux.ts:2097`).
+   - **Smallest correction**: Replace `relaunchPane` with `restartPane`.
+
+- **Scope, reuse, new files, and architecture**: Stays within issue #341, correctly separates issue #340, preserves `src/agentTrust.ts`'s 3-component depth guard, creates no new files, and includes a host-independent format-operator unit guard, but needs the real-drag harness fixes above (and touches `test/install.setup.test.ts` where Claude's plan shows the existing trust cases already fail before and pass after the fixture change under `/tmp`).
+
 ### Claude plan (`1f7f35bd2e0657b5151204dae42792056e988557`)
 
 - **No blocking findings.**
@@ -35,5 +52,6 @@ Reviewed bound peer plans:
 
 ## Conclusion
 
-- **Claude (`1f7f35bd2e0657b5151204dae42792056e988557`)**: Ready to approve as written. It correctly diagnoses both the tmux 3.4 format/binding bugs and the `/tmp` trust-fixture depth mismatch, rules out issue #340 cleanly, adds a host-independent format-operator unit guard, and uniquely accounts for the three secondary tmux 3.4 test-harness failures in `test/tmux.test.ts`'s real-drag case.
+- **Claude (`1f7f35bd2e0657b5151204dae42792056e988557`)**: Ready to approve as written. It correctly diagnoses both the tmux 3.4 format/binding bugs and the `/tmp` trust-fixture depth mismatch, rules out issue #340 cleanly, adds a host-independent format-operator unit guard, keeps the file map minimal (three files), and uniquely accounts for the three secondary tmux 3.4 test-harness failures in `test/tmux.test.ts`'s real-drag case.
 - **Codex (`758a64d36dde52dfd00cf43491d10890b98e6a5e`)**: Sound on `src/tmux.ts` and `test/support/workspaceFixture.ts`, but needs revision on `test/tmux.test.ts` to fix the three tmux 3.4 test-harness failures in `copies real drags...` and to add a host-independent format-operator check in the unit test.
+- **Antigravity (`0e4ea6c63e5d88f4730c329257966acdf39e437b`)**: Sound on `src/tmux.ts`, `test/support/workspaceFixture.ts`, and the host-independent format-operator unit guard, but needs the same three tmux 3.4 test-harness corrections in `test/tmux.test.ts` and the `restartPane` symbol-name correction.
