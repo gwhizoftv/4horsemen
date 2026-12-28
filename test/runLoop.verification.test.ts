@@ -69,16 +69,78 @@ describe("coordinator verification gates", () => {
     return { paths, seed, calls, loop, observe, implementationPin, consensusSha, finalSha, fail: (name: string | null) => { failing = name; } };
   };
 
-  it.each(["pass", "different", "generic", "details", "shared"] as const)("keeps the actionable final diagnostic and routes %s baseline evidence", async mode => {
+  it.each(["pass", "different", "generic", "details", "shared", "runner"] as const)("keeps the actionable final diagnostic and routes %s baseline evidence", async mode => {
     const { seed, paths, consensusSha, finalSha } = gateFixture("local");
     const start = { ...readStartState(paths), checks: [{ name: "compile", argv: ["compile"] }] };
     const cursors = readCursorsState(paths);
     const order = { ...buildOrder(paths, start, cursors, "codex", "R7.finalize", null),
       inputs: [{ agent: "codex", commitSha: consensusSha, path: "signal", kind: "consensus" }] };
     const progress = "progress 50%\n".repeat(500);
+    const logs: string[] = [];
+    const decoys = [
+      "[2/4] compiler error A",
+      "Missing executable: /tmp/coord-loop-123/project-tool (ENOENT)",
+      "ERR_PNPM_NO_SCRIPT Missing script: test:new",
+      "TypeError: decoy 4 failed",
+      "SyntaxError: decoy 5 failed",
+      "Permission denied: decoy 6 (EACCES)",
+      "Cannot find module decoy-7",
+      "panic: decoy 8 unexpected state",
+      "TS2304: Cannot find name decoy9"
+    ];
+    const timedOutPrimary = "test/prepareAgentBranch.test.ts > makeManualClonesBaseReady > refuses the whole batch on unpushed commits, dirt or a local base ahead, changing nothing";
+    const timedOutSibling = "test/prepareAgentBranch.test.ts > makeManualClonesBaseReady > returns clean, published clones to base and keeps branch refs and base instructions";
+    const failLine = (title: string) => `\x1b[41m\x1b[1m FAIL \x1b[22m\x1b[49m ${title}`;
+    const banner = (kind: "Suites" | "Tests", count: number) => `\x1b[31m⎯⎯⎯⎯⎯⎯ Failed ${kind} ${count} ⎯⎯⎯⎯⎯⎯⎯\x1b[39m`;
+    const ruler = (at: number, total: number) => `⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[${at}/${total}]⎯`;
+    const runnerStdout = [
+      progress,
+      ...decoys,
+      "⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯",
+      " FAIL  test/simulated-stdout.test.ts > simulated stdout failure",
+      "Error: Test timed out in 1ms.",
+      ruler(1, 1)
+    ].join("\n");
+    const runnerStderr = [
+      banner("Tests", 1),
+      failLine("test/simulated-stderr.test.ts > simulated stderr failure"),
+      "Error: Test timed out in 1ms.",
+      ruler(1, 1),
+      "ordinary stderr output between reports",
+      banner("Suites", 4),
+      ...[1, 2, 3, 4].flatMap((n) => [
+        failLine(`test/suite-${n}.test.ts [ test/suite-${n}.test.ts ]`),
+        `Error: suite ${n} failed to load`,
+        ...(n < 4 ? [ruler(n, 7)] : [])
+      ]),
+      banner("Tests", 3),
+      failLine("test/diff.test.ts > assertion with blank diff line"),
+      "AssertionError: expected text to match",
+      "- Expected",
+      "+ Received",
+      "-",
+      "FAIL  test/quoted-diff.test.ts > quoted in diff",
+      "Error: Test timed out in 10ms.",
+      "+ extra line",
+      ruler(5, 7),
+      failLine(timedOutPrimary),
+      failLine(timedOutSibling),
+      "\x1b[31mError: Test timed out in 15000ms.\x1b[39m",
+      ruler(6, 7),
+      "build failed",
+      banner("Tests", 1),
+      failLine("test/incomplete.test.ts > incomplete trailing title"),
+      ruler(1, 1)
+    ].join("\r\n");
     const loop = new CoordinatorRunLoop(paths, { tmux: null, mirror: new BareMirror(paths.mirror, seed),
+      log: (message) => { logs.push(message); },
       processRunner: async (_argv, cwd) => {
         const baseline = git(cwd, "rev-parse", "HEAD") === start.baselineSha;
+        if (mode === "runner") {
+          return baseline
+            ? { exitCode: 0, stdout: " ✓ test/prepareAgentBranch.test.ts (25 tests) 2100ms\n", stderr: "" }
+            : { exitCode: 1, stdout: runnerStdout, stderr: runnerStderr };
+        }
         const diagnostic = mode === "generic" ? "An unexpected error occurred"
           : mode === "details" ? `compiler error A\n  expected ${baseline ? "B" : "A"}`
           : mode === "shared" ? `TypeError: items is not iterable at ${baseline ? realpathSync(cwd) : cwd}/compile.js`
@@ -92,7 +154,17 @@ describe("coordinator verification gates", () => {
       submissionSha: "e".repeat(40), productPin: finalSha, status: "satisfied", outstanding: [] }, cursors);
     expect(result.status).toBe(mode === "shared" ? "retry" : "rejected");
     expect(result.outstanding[0]!.length).toBeLessThan(2500);
-    if (mode === "shared") expect(result.finalRetry?.candidateExcerpt).toContain("TypeError: items is not iterable at {worktree}/compile.js");
+    if (mode === "runner") {
+      const ownerSummary = logs.find((line) => line.startsWith("[ACTION]")) ?? "";
+      const reissuedTask = buildOrder(paths, start, cursors, "codex", "R7.finalize", null, order.actionId, result.outstanding).task;
+      const expectedTimeout = `[stderr] FAIL  ${timedOutPrimary}\n[stderr] FAIL  ${timedOutSibling}\n[stderr] Error: Test timed out in 15000ms.`;
+      const expectedSuite = "[stderr] FAIL  test/suite-1.test.ts [ test/suite-1.test.ts ]\n[stderr] Error: suite 1 failed to load";
+      for (const surface of [ownerSummary, result.outstanding[0]!, reissuedTask]) {
+        expect(surface).toContain(`${expectedTimeout}\n${expectedSuite}`);
+        for (const decoy of decoys) expect(surface).not.toContain(decoy);
+        expect(surface).not.toMatch(/simulated-stdout|simulated-stderr|quoted-diff|incomplete/);
+      }
+    } else if (mode === "shared") expect(result.finalRetry?.candidateExcerpt).toContain("TypeError: items is not iterable at {worktree}/compile.js");
     else if (mode !== "generic") expect(result.outstanding[0]).toContain("compiler error A");
     if (mode === "different") expect(result.outstanding[1]).toContain("compiler error B");
     const log = /\(log: (.*?)\)/.exec(result.outstanding[0]!)![1]!;
@@ -241,7 +313,7 @@ describe("coordinator verification gates", () => {
     const rejected = await gate.loop().verifyCandidateChecks(readStartState(gate.paths), order, observation, readCursorsState(gate.paths));
     expect(rejected.status).toBe("rejected");
     const logPath = /\(log: (.+?)\)/.exec(rejected.outstanding[0]!)?.[1];
-    expect(rejected.outstanding[0]).toContain("candidate check lint failed with exit 1");
+    expect(rejected.outstanding[0]).toContain("candidate check lint failed with exit 1: [stderr] lint broke");
     expect(readFileSync(logPath!, "utf8")).toContain("lint broke");
     expect(readJournal(gate.paths).filter((event) => event.type === "candidate-check").at(-1)?.details).toMatchObject({ outcome: "failed" });
     // No receipt exists for a failure: a restarted coordinator runs it again and fails again.
