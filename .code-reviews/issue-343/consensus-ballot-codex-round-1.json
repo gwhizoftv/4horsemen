@@ -1,0 +1,20 @@
+{
+  "actionId": "18482744-2f39-4c1a-b654-069be8fc7337",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "55e3b3c2a2b63fe21b5efb87714bf8656834ca0253c4f4108538ae94e6fa6732",
+  "issue": 343,
+  "issueSessionId": "issue-343:711d7625c4663401f2b875c85681c034e84ac921",
+  "protocolVersion": 2,
+  "rationale": "The revision resolves the original draft and replay reproductions and adds coverage for former voters, unchanged selections after a drop and dead reviewer recovery, but independent scripted checks at b62c3ce47de4343fc360ca11f876bce0734aaa2c still authorized destructive restarts over draft text, a dialog and incomplete pane observations, and a prelaunch identity failure waited indefinitely. No coordinator results were supplied and I did not run the implementation's tests.",
+  "requiredChanges": [
+    "src/tmux.ts:1233. Every line of a draft must block a destructive restart. codexTail at lines 228–242 accepts arbitrary text starting with a footer prefix. With an idle first capture and `codex ready\\n› \\n  Context 87% left in the source, add this to my report\\n\\n  ? for shortcuts\\n` on the second, restartPane issued respawn-pane -k. Require convincing evidence of the composer boundary and complete known footer rows for restart. Add cases with draft continuations beginning `Context 87% left` and `? for shortcuts` on either capture and keep the measured idle layouts working.",
+    "src/tmux.ts:1218. A visible dialog must veto a live restart even when the boxed input row is empty. The boxed path ignores box.below. In a scripted two-capture check, replacing Claude's idle footer on the second look with `Allow this command? (y/n)` or `Enter to confirm · Esc to cancel` still issued respawn-pane -k. Apply the dialog checks to the area below the Claude box before replacing it. Assert no begin callback or restart command on either capture and keep ordinary status rows eligible.",
+    "src/tmux.ts:2132. Unknown pane state must defer restart. inspectPane defaults missing mode and input flags to zero. A successful but truncated `0\\tclaude` inspection on both looks and an empty Claude prompt reached respawn-pane -k in my scripted check despite no proof copy mode and input-off were clear. Validate the inspection fields before treating them as live or dead, preserving legitimate tmux formats. Test truncated and malformed reports for restart and ensureSession, including that an incomplete dead report cannot trigger generic relaunch.",
+    "src/runLoop.ts:2300. Persistent failure to identify the pane or original session must reach a recoverable unobservable hold as required by the plan. With restart null, overdue stays false, line 2322 only waits for missing identity, and the idle reservation bypasses ordinary monitoring at line 3964. In a supervisor check with an unreadable pane two hours after reservation, the prelaunch case still only waited while the postlaunch case held. Bound identity waits from the reservation or last release, retain the same assignment, and test transient recovery, sustained absence, release and skip without killing a busy or uncertain process."
+  ],
+  "responseSha256": "a0881acc7514598db084812601e0c03fa796c3a9f4d19e92e2a9bd9581f4f2fe",
+  "revisionCommitSha": "b62c3ce47de4343fc360ca11f876bce0734aaa2c",
+  "round": 1
+}
