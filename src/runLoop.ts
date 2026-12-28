@@ -3585,9 +3585,9 @@ export class CoordinatorRunLoop {
     }
     const verified = verifyFinalization({ root: this.mirror.path, issue: start.issue, consensusSha, finalSha: proposed.productPin });
     if (!verified.ok) return replay(verified.details);
-    if (proposed.productPin === retry.submissionSha || !await this.mirror.isAncestor(retry.submissionSha, proposed.productPin)) {
-      return replay("The cleanup commit does not follow the paused submission.");
-    }
+    const newer = proposed.productPin !== retry.submissionSha && await this.mirror.isAncestor(retry.submissionSha, proposed.productPin);
+    this.authority(cursors);
+    if (!newer) return replay("The cleanup commit does not follow the paused submission.");
     return proposed;
   }
 

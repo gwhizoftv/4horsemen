@@ -78,27 +78,51 @@ describe("coordinator verification gates", () => {
   const entry = (name: string, message: string) => `${failLine(name)}\n${message}`;
   const assertion = (value: string) => report(entry("a", `AssertionError: expected ${value}`));
   const diff = (name: string, value: string) => entry(name, `AssertionError: values differ\n- Expected\n+ Received\n- first\n  common\n+ ${value}`);
-  const frame = (n: number, expression: string) => assertion(`true\n ❯ a.ts:${n}:5\n  ${n} | ${expression}\n    |     ^\n  ${n + 1} | next`);
+  const frame = (n: number, expression: string, mark = "^") => assertion(`true\n ❯ a.ts:${n}:5\n  ${n} | ${expression}\n    |     ${mark}\n  ${n + 1} | next`);
   const noDivider = (n: number) => `${banner("Tests", 1)}\n${entry("a", "Error: failure")}\n Tests  1 failed | ${n} passed\n Duration  ${n}s`;
+  const pnpmFooter = (label: string) => `${banner("Tests", 1)}\n${entry("a", "Error: failure")}\n${label} Command failed with exit code 1.`;
+  const multiline = (suffix: string, last = "wrong text") => {
+    const path = "/tmp/coord-runtime-issue345-session-";
+    return assertion(`'${path}${suffix[0]}…' to equal 'none'\n- Expected\n+ Received\n\n- none\n+ ${path}${suffix}/result\n+ ${last}`);
+  };
+  const snapshot = (ms: number) => report(entry("a", `Error: Snapshot 'a' mismatched\n- Expected\n+ Received\n- fast\n+ took ${ms}ms`));
   const logId = "ec27ed83-7ef2-44c1-9b9c-e18781c9c434";
   const otherLogId = "09b21116-169f-4e8b-a95e-5907e69d184b";
   const stamp = "2026-01-02T11-04-02-128Z", later = "2026-01-02T11-04-03-128Z";
   const a = diff("a", "x"), b = diff("b", "y");
   it.each([
     ["shifted frame", frame(3, "expect(a)"), frame(21, "expect(a)"), true],
+    ["multi-caret expressions", frame(10, "expect(alpha)", "^^^^^"), frame(20, "expect(bravo)", "^^^^^"), false],
     ["summary without divider", noDivider(8), noDivider(9), true],
+    ["pnpm footer without divider", pnpmFooter("[ELIFECYCLE]"), pnpmFooter("\u2009ELIFECYCLE\u2009"), true],
+    ["ELIFECYCLE in error text", assertion("text\nELIFECYCLE is not an allowed variable: a"),
+      assertion("text\nELIFECYCLE is not an allowed variable: b"), false],
     ["report order", report(a, b), report(b, a), true],
     ["shared message", report(`${failLine("a")}\n${b}`), report(diff("a", "y"), b), true],
     ["macOS temporary roots", assertion("/var/folders/x/user/T/app-nwyXgn/foo"), assertion("/private/var/folders/x/user/T/app-dN38fd/foo"), true],
     ["symlinked TMPDIR", assertion("/user/tmp/app-xyz12a/a"), assertion("/real/tmp/app-ddgYde/a"), true],
+    ["sentence-ending period", "Error: Failed to create /tmp/app-ygkNg7.", "Error: Failed to create /tmp/app-Zq81xB.", true],
+    ["backticks", assertion("`/tmp/app-ygkNg7`"), assertion("`/tmp/app-Zq81xB`"), true],
+    ["ellipsis", assertion("/tmp/app-ygkNg7…"), assertion("/tmp/app-Zq81xB…"), true],
+    ["file URL", assertion("file:///tmp/app-ygkNg7/a"), assertion("file:///tmp/app-Zq81xB/a"), true],
+    ["file extensions", assertion("/tmp/app-ygkNg7.log"), assertion("/tmp/app-Zq81xB.log"), false],
+    ["distinct temporary roots", "Missing executable: /tmp/app-123aBc/tool (ENOENT)", "Missing executable: /var/tmp/app-123aBc/tool (ENOENT)", false],
     ["log names", assertion(`logs/${logId}.log`), assertion(`logs/${otherLogId}.log`), true],
     ["terminal logs", assertion(`run-${stamp}.log`), assertion(`run-${later}-1.log`), true],
     ["log paths", assertion("log: /a/first.log"), assertion("log: /b/second.log"), true],
+    ["capitalized log paths", assertion("Log: /a/first.log"), assertion("Log: /b/second.log"), true],
     ["commit IDs", assertion(`baseline abc1133… revision ${"c".repeat(64)}`), assertion(`baseline abc4455… revision ${"e".repeat(64)}`), true],
+    ["labeled decimal commit ID", assertion("baseline 12345678…"), assertion("baseline 5a01745f…"), true],
+    ["truncated numeric values", assertion("12345678…"), assertion("87654321…"), false],
     ["expanded preview", assertion(`'ec27e…'\n- Expected\n+ Received\n+ "${logId}.log"`),
       assertion(`'09b21…'\n- Expected\n+ Received\n+ "${otherLogId}.log"`), true],
     ["separate received line", assertion(`'ec27e…'\n+ Received:\n"${logId}.log"`),
       assertion(`'09b21…'\n+ Received:\n"${otherLogId}.log"`), true],
+    ["single-quoted received value", assertion(`'read "ec27e…'\nReceived: 'read "${logId}.log"'`),
+      assertion(`'read "09b21…'\nReceived: 'read "${otherLogId}.log"'`), true],
+    ["unquoted multiline diff", multiline("ygkNg7"), multiline("Zq81xB"), true],
+    ["changed multiline continuation", multiline("ygkNg7"), multiline("Zq81xB", "another value"), false],
+    ["snapshot duration", snapshot(12), snapshot(19), false],
     ["timeout", report(entry("a", "Error: Test timed out in 100ms.")), report(entry("a", "Error: Test timed out in 500ms.")), true],
     ["compiler temp path", "Missing executable: /tmp/coord-ygkNg7/tool", "Missing executable: /tmp/coord-dk1w11/tool", true],
     ["swapped values", report(a, b), report(diff("a", "y"), diff("b", "x")), false],
@@ -120,8 +144,19 @@ describe("coordinator verification gates", () => {
   ] as const)("compares %s", (_name, left, right, same) => {
     const signature = (stderr: string) => failureDiagnostics({ exitCode: 1, stdout: "", stderr }, "/tree", "/canonical",
       ["/user/tmp/", "/real/tmp"]).signature;
-    expect(signature(left)).not.toBeNull();
-    expect(signature(left) === signature(right)).toBe(same);
+    const first = signature(left), second = signature(right);
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(first === second).toBe(same);
+  });
+
+  it("recognizes the unprefixed macOS path when TMPDIR starts with /private", () => {
+    const root = "/private/var/folders/x/user/T";
+    const signature = (path: string) => failureDiagnostics({ exitCode: 1, stdout: "", stderr: assertion(path) },
+      "/tree", "/canonical", [root]).signature;
+    const prefixed = signature(`${root}/app-ygkNg7/tool`);
+    expect(prefixed).not.toBeNull();
+    expect(prefixed).toEqual(signature("/var/folders/x/user/T/app-Zq81xB/tool"));
   });
 
   it.each(["pass", "different", "generic", "details", "shared", "runner"] as const)("keeps the actionable final diagnostic and routes %s baseline evidence", async mode => {

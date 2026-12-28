@@ -81,7 +81,9 @@ const FAILED_REPORT_RULER = /^(?:⎯+\[\d+\/\d+\]⎯*|⎯*\[\d+\/\d+\]⎯+)$/;
 const FAILED_TEST_TITLE = /^FAIL\s+\S/;
 const TEST_TIMEOUT_MESSAGE = /\btimed out in \d+\s*ms\b/i;
 const REPORT_TOTALS = /^(?:Test Files|Tests)\s+(?:no tests|\d+ (?:failed|passed|expected fail|skipped|todo)(?:\s*\|\s*\d+ (?:failed|passed|expected fail|skipped|todo))*(?:\s+\(\d+\))?)$/;
-const REPORT_FOOTER = /^(?:Errors\s+\d+ errors?|Start at\s+\d\d:\d\d:\d\d|Duration\s+[\d.]+\s*(?:ms|s)(?:\s+\(.*\))?|\[?ELIFECYCLE\b.*)$/;
+const REPORT_FOOTER = /^(?:Errors\s+\d+ errors?|Start at\s+\d\d:\d\d:\d\d|Duration\s+[\d.]+\s*(?:ms|s)(?:\s+\(.*\))?)$/;
+const PNPM_FAILURE = /^(?:\[ELIFECYCLE\]|ELIFECYCLE)\s+Command failed with exit code \d+\.?$/;
+const ASSERTION_LABEL = /^(?:[+-] )?(?:Expected|Received)(?::|$)/m;
 
 /** Extract the last usable Vitest failure report (at least one titled group with a message) from cleaned stream lines. */
 const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
@@ -113,7 +115,7 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
       continue;
     }
     if (phase === "outside") continue;
-    if (REPORT_TOTALS.test(line) || REPORT_FOOTER.test(line)) {
+    if (REPORT_TOTALS.test(line) || REPORT_FOOTER.test(line) || PNPM_FAILURE.test(line)) {
       phase = "outside";
       continue;
     }
@@ -150,7 +152,7 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
       source = undefined;
     } else if (group.afterStack && /^\d+\s*\|/.test(line)) {
       source = line.replace(/^\d+\s*\|\s*/, "");
-    } else if (group.afterStack && /^\|\s*\^/.test(line)) {
+    } else if (group.afterStack && /^\|\s*\^+$/.test(line)) {
       // The expression distinguishes two assertions with identical values.
       if (source) group.afterStack.push(source);
       source = undefined;
@@ -161,8 +163,7 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
   return kept;
 };
 
-const temporaryRoots = (env: NodeJS.ProcessEnv): string[] => {
-  const root = env.TMPDIR || env.TMP || env.TEMP || tmpdir();
+const temporaryRoots = (root: string): string[] => {
   try { return [root, realpathSync(root)]; }
   catch { return [root]; } // A missing temporary folder must not mask the check failure.
 };
@@ -170,12 +171,19 @@ const temporaryRoots = (env: NodeJS.ProcessEnv): string[] => {
 /** Ignore a shortened string only when Vitest also printed its value in the diff. */
 const withoutPreview = (message: string, details: string): string => {
   if (!message.includes("…")) return message;
-  const values = Array.from(details.matchAll(/^(?:[+-] )?(?:Expected|Received):\s*["'](.+)["']\s*$/gm), match => match[1]);
-  if (/^- Expected\n\+ Received$/m.test(details)) {
-    for (const match of details.matchAll(/^[+-] ["'](.+)["']\s*$/gm)) values.push(match[1]);
+  const values = Array.from(details.matchAll(/^(?:[+-] )?(?:Expected|Received):[ \t]*\n?[ \t]*(.+)$/gm), match => match[1]);
+  // Unified string diffs print unquoted lines. Only the start of each value
+  // can expand a preview, even if a later line contains the same text.
+  const block = /^- Expected\n\+ Received\n+((?:[ +-].*(?:\n|$))+)/m.exec(details)?.[1];
+  if (block) {
+    const lines = block.trimEnd().split("\n");
+    for (const sign of ["-", "+"]) {
+      values.push(lines.filter(line => line.startsWith(sign) || line.startsWith("  ")).map(line => line.slice(2)).join("\n"));
+    }
   }
-  return message.replace(/(["'])([^"'\n…]+)…\1/g, (match, _quote, prefix) =>
-    values.some(value => value.startsWith(prefix)) ? "{preview}" : match);
+  const printed = values.map(value => value.replace(/^(["'])(.*)\1$/s, "$2"));
+  return message.replace(/(["'])((?:\\.|(?!\1)[^\\\n…])+)…\1/g, (match, _quote, prefix: string) =>
+    printed.some(value => value.startsWith(prefix) || value.startsWith(prefix.replace(/\\n/g, "\n"))) ? "{preview}" : match);
 };
 
 /** Choose display lines before truncating. Compare the complete evidence, never the excerpt. */
@@ -223,16 +231,19 @@ export const failureDiagnostics = (result: ProcessResult, worktree: string, cano
   const reportStream: "stderr" | "stdout" | null = stderrGroups.length > 0 ? "stderr" : stdoutGroups.length > 0 ? "stdout" : null;
   // Replace only a generated directory suffix directly under a temporary root.
   // The prefix and the remaining path are still evidence about the failure.
-  const prefixes = [...new Set([...tempRoots, "/tmp", "/var/tmp"].map(path =>
-    path.replace(/^\/private\//, "/").replace(/\/+$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))];
-  const randomFolder = new RegExp(String.raw`(?<![\w./-])(?:/private)?(?:${prefixes.join("|")}|/var/folders/[^/\s]+/[^/\s]+/T)/([^/\s"'()]*[-_.])([a-zA-Z0-9]{6,})(?=/|[\s"'(),:;\]}]|$)`, "g");
+  const aliases = new Set(tempRoots.map(path => path.replace(/^\/private\//, "/").replace(/\/+$/, "")).filter(Boolean));
+  const prefixes = [...new Set([...aliases, "/tmp", "/var/tmp"])].map(path => path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const randomFolder = new RegExp(
+    String.raw`(?:(?<![\w./-])|(?<=\bfile://))(?:/private)?(${prefixes.join("|")}|/var/folders/[^/\s]+/[^/\s]+/T)/` +
+    /([^/\s"'`()]*[-_.])([a-zA-Z0-9]{6,})(?=\/|…|\.?(?:[\s"'`(),:;\]}]|$))/.source, "g");
   const stableText = (text: string): string => text
-    .replace(randomFolder, (match, prefix, suffix) => /[A-Z0-9]/.test(suffix) ? `{tmp}/${prefix}{random}` : match)
+    .replace(randomFolder, (match, root, prefix, suffix) =>
+      /[A-Z0-9]/.test(suffix) ? `${aliases.has(root) ? "{tmp}" : root}/${prefix}{random}` : match)
     .replace(/(\blog:\s*)[^\s"')]+\.log\b/gi, "$1{log}")
     .replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?=\.log\b)/gi, "{uuid}")
     .replace(/\brun-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z(?:-\d+)?(?=\.log\b)/g, "run-{timestamp}")
     .replace(/\b(commit|baseline|revision|approved|pin|sha|head|ref)(\s*[:=]\s*|\s+)[0-9a-f]{7,64}\b/gi, "$1$2{commit}")
-    .replace(/\b[0-9a-f]{40}\b|\b[0-9a-f]{7,64}(?=…)/gi, "{commit}");
+    .replace(/\b[0-9a-f]{40}\b|\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}(?=…)/gi, "{commit}");
 
   if (reportStream !== null) {
     const groups = reportStream === "stderr" ? stderrGroups : stdoutGroups;
@@ -251,7 +262,8 @@ export const failureDiagnostics = (result: ProcessResult, worktree: string, cano
     const failedTests = groups.flatMap(({ titles, message, details, afterStack }) => {
       const context = details.join("\n").replace(/\n+$/, "");
       let body = stableText(`${withoutPreview(message, context)}\n${context}`);
-      if (/^(?!AssertionError\b)\w*Error:/.test(message)) {
+      // Snapshot mismatches start with "Error:" but still assert the printed values.
+      if (/^(?!AssertionError\b)\w*Error:/.test(message) && !ASSERTION_LABEL.test(context)) {
         body = body.replace(/\b\d+(?:\.\d+)?\s*(?:ms|s)\b/g, "{duration}");
       }
       if (afterStack?.length) body += `\n${stableText(afterStack.join("\n"))}`;
@@ -518,8 +530,10 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
         progress(`[ACTION] Verification failed: ${failure} (log: ${first.logPath}).`);
         const notes = [first.result.exitCode !== 0 && first.modified ? "it also modified tracked files" : null, retryNote]
           .filter((entry): entry is string => entry !== null);
+        const env: NodeJS.ProcessEnv = install?.env ?? environment.env;
+        const tempRoot = env.TMPDIR || environment.env.TMPDIR || env.TMP || env.TEMP || tmpdir();
         return { status: "failed", results, failed, failure, stderr: first.result.stderr,
-          ...failureDiagnostics(first.result, target, canonicalWorktree, temporaryRoots(install?.env ?? environment.env)),
+          ...failureDiagnostics(first.result, target, canonicalWorktree, temporaryRoots(tempRoot)),
           modified: first.modified, environment: install ? { ...environment, env: install.env, node: install.node } : environment,
           note: notes.length === 0 ? null : notes.join("; ") };
       }
