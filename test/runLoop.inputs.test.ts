@@ -6,12 +6,63 @@ import { renderAction } from "../src/action.js";
 import { repoRoot } from "./support/workspaceFixture.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentResponsePath, agentRuntimePaths } from "../src/paths.js";
-import { materializeBoundInputs, pruneSupersededWorktrees, worktreeLabelsFor } from "../src/materializedInputs.js";
+import { materializeBoundInputs, materializeFinalReview, pruneSupersededWorktrees, worktreeLabelsFor } from "../src/materializedInputs.js";
 import { buildOrder, CoordinatorRunLoop, resolveChangeScope, CHANGE_SCOPE_PATH_LIMIT } from "../src/runLoop.js";
 import { cursorsStateSchema, mutateCursorsState, readCursorsState, readStartState } from "../src/state.js";
 import { writeAgentResponse } from "../src/ballotResponse.js";
 import { createHash } from "node:crypto";
 import { fixture } from "./support/runLoopFixture.js";
+
+it("accepts a final review checkout whose files git calls modified though nobody touched them", async () => {
+  const { paths, root } = fixture();
+  const work = join(root, "legacy-product");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "core.autocrlf=false",
+    "-c", "core.hooksPath=/dev/null", "-C", work, ...args], { encoding: "utf8" }).trim();
+  mkdirSync(join(work, ".plans/issue-1"), { recursive: true });
+  execFileSync("git", ["init", "-q", work]);
+  // Committed with CRLF before the repository asked for LF.
+  writeFileSync(join(work, "legacy.txt"), "one\r\ntwo\r\n");
+  writeFileSync(join(work, "a file.txt"), "plain\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const baselineSha = git("rev-parse", "HEAD");
+  writeFileSync(join(work, ".gitattributes"), "* text eol=lf\n");
+  writeFileSync(join(work, ".plans/issue-1/plan.md"), "# Plan\n");
+  git("add", ".gitattributes", ".plans");
+  git("commit", "-qm", "ask for LF");
+  const commitSha = git("rev-parse", "HEAD");
+  let checkouts = 0;
+  const mirror = {
+    readBlob: async () => "# Plan\n",
+    materializeWorktree: async (target: string, sha: string) => { checkouts += 1; git("worktree", "add", "-q", "--detach", target, sha); },
+    removeWorktree: async (target: string) => { if (existsSync(target)) git("worktree", "remove", "--force", target); }
+  };
+  const prepare = () => materializeFinalReview({ mirror, paths, issue: 1, baselineSha, issueText: "# Issue\n", unused: true, inputs: [
+    { kind: "selected-plan", agent: "codex", commitSha, path: ".plans/issue-1/plan.md" },
+    { kind: "review-target", agent: "codex", commitSha, path: "." }] });
+
+  const { localPath } = (await prepare()).review!;
+  const legacy = join(localPath, "legacy.txt");
+  expect(execFileSync("git", ["-C", localPath, "status", "--porcelain", "--", "legacy.txt"], { encoding: "utf8" })).toBe(" M legacy.txt\n");
+  expect(readFileSync(legacy, "utf8")).toBe("one\r\ntwo\r\n");
+  expect(existsSync(join(localPath, ".plans/issue-1"))).toBe(false);
+  await prepare();
+  expect(checkouts).toBe(1);
+
+  // A real change is still found, in such a file as in any other, and the checkout is made again.
+  const edits: (() => void)[] = [
+    () => { chmodSync(legacy, 0o600); writeFileSync(legacy, "one\r\nTWO\r\n"); },
+    () => { chmodSync(legacy, 0o700); },
+    () => { chmodSync(join(localPath, "a file.txt"), 0o600); writeFileSync(join(localPath, "a file.txt"), "edited\n"); },
+    () => { writeFileSync(join(localPath, "extra.txt"), "new\n"); }
+  ];
+  for (const [index, edit] of edits.entries()) {
+    edit();
+    await prepare();
+    expect(checkouts).toBe(index + 2);
+    expect(readFileSync(legacy, "utf8")).toBe("one\r\ntwo\r\n");
+  }
+});
 
 /**
  * The coordinator already holds every bound artifact in its mirror. Exporting

@@ -565,6 +565,9 @@ const deriveVerification = (journal: readonly JournalEvent[]): AnalyticsReport["
   };
 };
 
+/** Returning to one of these withdraws the agreed revision, and with it every review of that revision. */
+const WITHDRAWS_FINAL_REVIEWS: ReadonlySet<string> = new Set(["R3.plan-ballot", "R3.plan-revise", "R4.implement", "R5.compare-ballot", "R6.revise"]);
+
 export const deriveFinalReview = (
   issue: number, journal: readonly JournalEvent[], phases: readonly PhaseAnalytics[]
 ): FinalReviewAnalytics | null => {
@@ -572,8 +575,15 @@ export const deriveFinalReview = (
   // Replayed journal lines name the same submission, so key by it.
   const rounds = new Map<string, FinalReviewRoundAnalytics>();
   let skipped: string | null = null;
+  let withdrawnAt = "";
   for (const event of journal) {
     const details = object(event.details);
+    const moved = ownerPhaseTransition(event);
+    if (moved !== null && moved.to.stepId !== null && WITHDRAWS_FINAL_REVIEWS.has(moved.to.stepId)) {
+      rounds.clear();
+      skipped = null;
+      withdrawnAt = event.at;
+    }
     if (event.type === "final-review-skipped") skipped = string(details?.reason) ?? "reason not recorded";
     if (event.type === "final-review-accepted" && event.submissionSha !== undefined && !rounds.has(event.submissionSha)) {
       const findings = entries(details?.findings);
@@ -591,11 +601,12 @@ export const deriveFinalReview = (
       }
     }
   }
+  const current = phases.filter((phase) => phase.startedAt >= withdrawnAt);
   const elapsed = (name: string): number | null => {
-    const matching = phases.filter((phase) => phase.name === name);
+    const matching = current.filter((phase) => phase.name === name);
     return matching.some((phase) => phase.durationMs === null) ? null : matching.reduce((sum, phase) => sum + phase.durationMs!, 0);
   };
-  if (rounds.size === 0 && skipped === null && !phases.some((phase) => phase.name === "R6.final-review")) return null;
+  if (rounds.size === 0 && skipped === null && !current.some((phase) => phase.name === "R6.final-review")) return null;
   const last = [...rounds.values()].at(-1);
   const done = last !== undefined && (last.blocking === 0 || (last.round === FINAL_REVIEW_ROUNDS && last.unanswered.length === 0));
   return { issue, state: done ? "complete" : skipped !== null ? "skipped" : "incomplete", skipped, rounds: [...rounds.values()],
@@ -1015,7 +1026,10 @@ export const renderElections = (rows: readonly ElectionRow[]): string => {
 
 export const renderFinalReviews = (runs: readonly FinalReviewAnalytics[]): string => {
   const lines = ["Final reviews"];
-  const totals = { reviews: 0, blocking: 0, minor: 0, fixed: 0, rejected: 0, unanswered: 0 };
+  const none = () => ({ reviews: 0, blocking: 0, minor: 0, fixed: 0, rejected: 0, unanswered: 0 });
+  const counts = (value: ReturnType<typeof none>): string => Object.entries(value).map(([name, count]) => `${name}=${count}`).join(" ");
+  const totals = none();
+  const reviewers = new Map<string, ReturnType<typeof none>>();
   for (const run of runs) {
     lines.push(`- Issue ${run.issue}: ${run.state}; reviews=${run.rounds.length} review time=${formatDuration(run.reviewMs)} fix time=${formatDuration(run.fixMs)}` +
       (run.skipped === null ? "" : `; skipped: ${run.skipped}`));
@@ -1023,15 +1037,27 @@ export const renderFinalReviews = (runs: readonly FinalReviewAnalytics[]): strin
       const ids = (label: string, values: readonly string[]) => ` ${label}=${values.length}${values.length === 0 ? "" : ` (${values.join(",")})`}`;
       lines.push(`  - review ${round.round} by ${round.reviewer} at ${round.reviewedSha.slice(0, 12)}: blocking=${round.blocking} minor=${round.minor}` +
         ids("fixed", round.fixed) + ids("rejected", round.rejected) + ids("unanswered", round.unanswered));
-      totals.reviews += 1;
-      totals.blocking += round.blocking;
-      totals.minor += round.minor;
-      totals.fixed += round.fixed.length;
-      totals.rejected += round.rejected.length;
-      totals.unanswered += round.unanswered.length;
+      const reviewer = reviewers.get(round.reviewer) ?? none();
+      reviewers.set(round.reviewer, reviewer);
+      for (const sum of [totals, reviewer]) {
+        sum.reviews += 1;
+        sum.blocking += round.blocking;
+        sum.minor += round.minor;
+        sum.fixed += round.fixed.length;
+        sum.rejected += round.rejected.length;
+        sum.unanswered += round.unanswered.length;
+      }
     }
   }
-  if (runs.length > 1) lines.push(`Total ${Object.entries(totals).map(([name, count]) => `${name}=${count}`).join(" ")}`);
+  if (runs.length > 1) {
+    const time = (values: readonly (number | null)[]): string => {
+      const valid = values.filter((value) => value !== null);
+      return formatDuration(valid.reduce((sum, value) => sum + value, 0)) +
+        (valid.length === values.length ? "" : ` (${values.length - valid.length} invalid)`);
+    };
+    lines.push(`Total ${counts(totals)} review time=${time(runs.map((run) => run.reviewMs))} fix time=${time(runs.map((run) => run.fixMs))}`,
+      ...[...reviewers].sort(([left], [right]) => left.localeCompare(right)).map(([name, value]) => `- by ${name}: ${counts(value)}`));
+  }
   return lines.join("\n");
 };
 

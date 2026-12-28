@@ -47,7 +47,7 @@ export type PromptBlockedReason =
   | "pane-capture-unavailable";
 
 /** Why the pane gate refused. A closed union, like `PromptBlockedReason`. */
-export type GateReason = "ok" | "pane-dead" | "owner-typing" | "input-off" | "foreground-mismatch";
+export type GateReason = "ok" | "pane-dead" | "pane-unknown" | "owner-typing" | "input-off" | "foreground-mismatch";
 
 /**
  * The result of one delivery attempt.

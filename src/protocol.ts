@@ -173,6 +173,10 @@ const PRODUCT_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.@+$[\]()-]+$/;
 /** Top-level directories that hold coordination evidence rather than product files. */
 export const COORDINATION_ROOT_SEGMENTS: ReadonlySet<string> = new Set([".plans", ".signals", ".code-reviews"]);
 
+/** One issue's own coordination folders, which a final reviewer never sees: they name the winner and quote earlier voting. */
+export const issueCoordinationPaths = (issue: number): string[] =>
+  [...COORDINATION_ROOT_SEGMENTS].map((root) => `${root}/issue-${issue}`);
+
 /** True when every `[`/`(` closes with its own `]`/`)` around a non-empty body. */
 const hasBalancedNonEmptyDelimiters = (segment: string): boolean => {
   const open: { close: string; at: number }[] = [];

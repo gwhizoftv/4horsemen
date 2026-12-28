@@ -35,7 +35,7 @@ export const git = (cwd: string, ...args: readonly string[]): GitResult => {
   const context = `Cannot run git ${args.join(" ")} in ${cwd}`;
   const problem = workingDirectoryProblem(cwd);
   if (problem !== null) throw new Error(`${context}: ${problem}`);
-  const inventory = (args[0] === "ls-files" || args[0] === "ls-tree") && args.includes("-z");
+  const inventory = ["ls-files", "ls-tree", "status"].includes(args[0] ?? "") && args.includes("-z");
   const result = spawnSync("git", args, {
     cwd, encoding: "utf8", env: hermeticGitEnv(), ...(inventory ? { maxBuffer: 64 * 1024 * 1024 } : {})
   });

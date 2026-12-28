@@ -4,7 +4,7 @@ import { renderAgentsProtocolBlock } from "./agentsProtocol.js";
 import { coordCliEntry } from "./githubAuth.js";
 import { dirname, isAbsolute, relative } from "node:path";
 import { assertNoSymlink, containedPath, readyReceiptPath } from "./paths.js";
-import { actionIdSchema, gitShaSchema, repositoryPathSchema } from "./protocol.js";
+import { actionIdSchema, gitShaSchema, issueCoordinationPaths, repositoryPathSchema } from "./protocol.js";
 import { shellQuote } from "./agentHookSync.js";
 import { isProductWorkStep, type ChangeScopeEntry, type InternalOrder, type MaterializedInputs } from "./steps.js";
 
@@ -101,7 +101,7 @@ const changeScopeSection = (changeScope: readonly ChangeScopeEntry[] = []): stri
 /** The whole change, in a checkout that leaves out only this issue's coordination files. */
 const reviewCheckout = (review: MaterializedInputs["review"], issue: number): string => {
   if (review === undefined) return "";
-  const omitted = [".plans", ".signals", ".code-reviews"].map((root) => `${root}/issue-${issue}`);
+  const omitted = issueCoordinationPaths(issue);
   const command = ["git", "-C", shellQuote(review.localPath), "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv",
     "--no-renames", review.baselineSha, review.targetSha, "--", ".",
     ...omitted.map((path) => shellQuote(`:(top,exclude,literal)${path}`))].join(" ");

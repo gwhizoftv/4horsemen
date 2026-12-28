@@ -1,7 +1,7 @@
 import { amendedChecks, effectiveCheckDigest, persistCheckAdditions, recordCheckAddition } from "./checkAmendments.js";
 import { runPostComplete } from "./postComplete.js";
 import { NO_CHECKS } from "./projectChecks.js";
-import type { CheckProposal } from "./protocol.js";
+import { issueCoordinationPaths, type CheckProposal } from "./protocol.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync, unlinkSync } from "node:fs";
 import { lstat } from "node:fs/promises";
@@ -139,7 +139,7 @@ import { prepareAgentIssueBranches } from "./prepareAgentBranch.js";
 import { coordCliEntry, withGitHubAccount, type GitHubProfile } from "./githubAuth.js";
 import {
   defaultTerminalBackend, harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText,
-  issueTerminalWorkspace, type OwnerReminderOutcome, type TerminalAdapter
+  issueTerminalWorkspace, type OwnerReminderOutcome, type PaneIdentity, type TerminalAdapter
 } from "./terminal.js";
 import { sha256, sha256OfFile } from "./hash.js";
 
@@ -951,7 +951,7 @@ export const resolveChangeScope = async (
     if (cached === null) continue;
     // The final reviewer's checkout omits this issue's own coordination files.
     const paths = input.kind !== REVIEW_TARGET_KIND ? cached
-      : cached.filter((path) => ![".plans", ".signals", ".code-reviews"].some((root) => path.startsWith(`${root}/issue-${start.issue}/`)));
+      : cached.filter((path) => !issueCoordinationPaths(start.issue).some((root) => path.startsWith(`${root}/`)));
     scope.push({
       agent: input.agent,
       commitSha: input.commitSha,
@@ -1096,6 +1096,7 @@ const candidateResultsFor = (cursors: CursorsState, inputs: readonly BoundInput[
  */
 const DEFERRAL_RATIONALE: Readonly<Record<string, string>> = {
   "pane-dead": "the agent terminal is gone; restore it before retrying",
+  "pane-unknown": "coord could not read the state of the agent terminal, so it cannot tell whether its CLI is still running",
   "owner-typing": "the pane is scrolled back; scroll to the bottom to let coord send",
   "input-off": "the pane has input disabled",
   "foreground-mismatch": "the foreground process is not this agent's harness",
@@ -1154,6 +1155,12 @@ const REVIEW_SESSION_WAIT_MS = 300_000;
 const patchAssignment = (cursors: CursorsState, patch: Partial<FinalReviewAssignment>): CursorsState =>
   cursors.finalReview?.assignment == null ? cursors
     : { ...cursors, finalReview: { ...cursors.finalReview, assignment: { ...cursors.finalReview.assignment, ...patch } } };
+/** An exit loses the session; after the owner's release one new session may continue the review. */
+const lostReviewSession = (review: FinalReviewAssignment): Partial<FinalReviewAssignment> =>
+  ({ sessionId: null, lostSessionId: review.sessionId ?? review.lostSessionId });
+/** The window coord last launched the reviewer in is gone, or another one now has its name. */
+const reviewPaneReplaced = (pane: PaneIdentity, restart: FinalReviewAssignment["restart"]): boolean =>
+  restart !== null && (pane.paneId !== restart.paneId || pane.windowId !== restart.windowId || pane.token !== restart.token);
 type HoldEnrichment = { evidence: ResourceEvidence; resetsAt: string | null; retryOwner?: Hold["retryOwner"] };
 
 const pollSleep = (milliseconds: number, signal?: AbortSignal): Promise<void> => new Promise((resolve) => {
@@ -1248,6 +1255,9 @@ export class CoordinatorRunLoop {
           throw new StateConflictError("The reminder's assignment or submission changed during delivery.");
         }
       };
+      const review = this.reviewAssignment(readCursorsState(this.paths), agent, owed.actionId);
+      const unsafe = review === null ? null : await this.reviewTerminalProblem(start, review);
+      if (unsafe !== null) throw new StateConflictError(`The final review cannot be sent yet: ${unsafe}.`);
       assertOwnerAuthority();
       outcome = this.terminal === null ? { status: "failed", reason: "terminal-unavailable", stage: "gate" }
         : await this.terminal.remind(start.issue, config, owed.text, assertOwnerAuthority, () => {
@@ -1572,6 +1582,10 @@ export class CoordinatorRunLoop {
     const review = this.reviewAssignment(cursors, agent, actionId);
     if (review !== null) {
       if (review.sessionId === null) return cursors;
+      const unsafe = await this.reviewTerminalProblem(start, review);
+      this.authority(cursors);
+      // Supervision reports it, and times how long a terminal has been missing.
+      if (unsafe !== null) return cursors;
       const blocked = this.reviewSendProblem(cursors, agent, actionId);
       cursors = this.reviewWait(start, cursors, blocked);
       if (blocked !== null) return cursors;
@@ -1636,7 +1650,11 @@ export class CoordinatorRunLoop {
         } } };
       });
     }
-    if (result.status === "gone") return this.hold(cursors, agent, "harness-gone", this.observationEvidence(agent, actionId));
+    // Only a confirmed exit ends a final review's session; supervision times an unreadable terminal instead.
+    if (result.status === "gone" || (review === null && result.reason === "pane-unknown")) {
+      return this.hold(cursors, agent, "harness-gone", this.observationEvidence(agent, actionId), undefined,
+        review === null ? {} : lostReviewSession(review));
+    }
     if (result.status === "busy") {
       return this.journalDeferral(start, cursors, agent, actionId, actionDigest, "scrape", result.reason,
         deferralRationale(result.reason, result.detail), result.detail);
@@ -1730,9 +1748,8 @@ export class CoordinatorRunLoop {
     if (!pane.alive) {
       const review = this.reviewAssignment(cursors, agent, actionId);
       if (review === null) return this.hold(cursors, agent, "harness-gone", evidence);
-      // Only a confirmed exit may later let another session continue this review.
-      return pane.unknown ? cursors : this.hold(cursors, agent, "harness-gone", evidence, undefined,
-        { sessionId: null, lostSessionId: review.sessionId ?? review.lostSessionId });
+      // Only a confirmed exit may later let another session continue this review; supervision times a missing terminal.
+      return pane.unknown ? cursors : this.hold(cursors, agent, "harness-gone", evidence, undefined, lostReviewSession(review));
     }
     if (agent === "claude") {
       const text = await this.terminal.capturePane(target).catch((error) => {
@@ -2199,6 +2216,16 @@ export class CoordinatorRunLoop {
       : "its new session was used before coord sent the review; it may already be working on it";
   }
 
+  /**
+   * Why the reviewer's terminal is not the one its session was confirmed in, or
+   * null. A replacement can show here before its CLI reports a session of its own.
+   */
+  private async reviewTerminalProblem(start: StartState, review: FinalReviewAssignment): Promise<string | null> {
+    const pane = await this.terminal?.identifyPane?.(this.terminal.target(start.issue, review.agent));
+    return pane === undefined ? null : pane === null ? "its terminal cannot be identified" : pane.dead ? "its CLI has exited"
+      : reviewPaneReplaced(pane, review.restart) ? "its terminal window was replaced" : null;
+  }
+
   /** Save why the reviewer cannot have its order yet. Status shows the owner's options. */
   private reviewWait(start: StartState, cursors: CursorsState, reason: string | null, unidentifiedSince?: string): CursorsState {
     const assignment = cursors.finalReview?.assignment;
@@ -2261,14 +2288,28 @@ export class CoordinatorRunLoop {
     if (published && readCompletion(runtime.complete).status !== "missing") return cursors;
     const { terminal } = this;
     const evidence = (kind: string): string => `${actionId}:${kind}:${restart?.token ?? assignment.sessionId}`;
-    const exited = (state: CursorsState): CursorsState => this.hold(state, agent, "harness-gone", evidence("exit"), undefined,
-      { sessionId: null, lostSessionId: assignment.sessionId });
+    const exited = (state: CursorsState): CursorsState => this.hold(state, agent, "harness-gone", evidence("exit"), undefined, lostReviewSession(assignment));
     const again = issueCommand(`restart-action --agent ${agent}`, start.issue, start.coordRoot);
+    cursors = this.ensureActionSafety(cursors, agent, actionId);
+    const safety = cursors.actionSafety[agent]!;
+    // What coord cannot settle alone needs the owner if it lasts. `from` is when this gap began; a hold release restarts its clock.
+    const waitThenAsk = (state: CursorsState, kind: string, reason: string, from: string, since = from): CursorsState => {
+      state = this.reviewWait(start, state, reason, from);
+      const elapsed = Date.parse(this.now()) - Math.max(...[from, since, safety.activityAt].map(Date.parse));
+      return elapsed >= REVIEW_SESSION_WAIT_MS ? this.hold(state, agent, "unobservable", evidence(kind)) : state;
+    };
     if (published && assignment.sessionId !== null) {
       const pane = await terminal?.identifyPane?.(terminal.target(start.issue, agent));
       this.authority(cursors);
-      if (pane?.dead) return exited(this.ensureActionSafety(cursors, agent, actionId));
-      // Nothing more can be sent to another session, for example after the whole terminal was lost.
+      if (pane?.dead) return exited(cursors);
+      if (pane === null) {
+        return waitThenAsk(cursors, "pane", "its terminal cannot be identified, so coord cannot tell whether its CLI is still running",
+          assignment.unidentifiedSince ?? this.now());
+      }
+      // Nothing more can be sent to another window or session, for example after the whole terminal was lost.
+      if (pane !== undefined && reviewPaneReplaced(pane, restart)) {
+        return this.reviewWait(start, cursors, `its terminal window was replaced; begin this review again with ${again}`);
+      }
       const running = readAgentLifecycle(this.paths).agents[agent]?.sessionId ?? null;
       return this.reviewWait(start, cursors, running === null || running === assignment.sessionId ? null
         : `its CLI is no longer the session confirmed for this review; begin this review again with ${again}`);
@@ -2286,17 +2327,10 @@ export class CoordinatorRunLoop {
       return publish(cursors, true);
     }
 
-    cursors = this.ensureActionSafety(cursors, agent, actionId);
-    const safety = cursors.actionSafety[agent]!;
-    // What coord cannot identify it never replaces, so a lasting gap needs the owner. Only these waits
-    // are bounded: a reviewer still at work is seen, and one failed look after that starts a new gap.
-    const unidentified = (state: CursorsState, kind: string, reason: string): CursorsState => {
-      const now = this.now();
-      const from = assignment.unidentifiedSince ?? (assignment.waiting === null ? assignment.reservedAt : now);
-      const since = Math.max(...[from, restart?.startedAt ?? from, safety.activityAt].map(Date.parse));
-      state = this.reviewWait(start, state, reason, from);
-      return Date.parse(now) - since >= REVIEW_SESSION_WAIT_MS ? this.hold(state, agent, "unobservable", evidence(kind)) : state;
-    };
+    // What coord cannot identify it never replaces, so a lasting gap needs the owner. A reviewer
+    // still at work is seen, so its wait has no limit, and one failed look after that starts a new gap.
+    const unidentified = (state: CursorsState, kind: string, reason: string): CursorsState => waitThenAsk(state, kind, reason,
+      assignment.unidentifiedSince ?? (assignment.waiting === null ? assignment.reservedAt : this.now()), restart?.startedAt);
     const config = start.agents.find((candidate) => candidate.id === agent);
     if (config === undefined || !terminal?.identifyPane || !terminal.restartPane) {
       return unidentified(cursors, "terminal", "coord has no terminal in which to start its new session");
@@ -2321,6 +2355,9 @@ export class CoordinatorRunLoop {
     // Still the process seen before the launch, so the launch never happened.
     const original = restart !== null && pane.panePid === restart.panePid && pane.token !== restart.token;
     if (pane.dead && !original && !releasedSinceLaunch) return this.hold(cursors, agent, "harness-gone", evidence("exit"));
+    // The terminal refused the last launch. Each attempt is saved, so make at most one a minute.
+    if (original && assignment.unidentifiedSince !== undefined && !releasedSinceLaunch &&
+      Date.parse(this.now()) - Date.parse(restart.startedAt) < OBSERVATION_INTERVAL_MS) return cursors;
     // A review whose session exited replaces only a dead process, never the one that followed it.
     if (pane.dead || (assignment.lostSessionId === null && (restart === null || original))) {
       const replaced = lifecycle()?.sessionId ?? assignment.lostSessionId;
@@ -2331,7 +2368,9 @@ export class CoordinatorRunLoop {
         if (pane.dead) return null;
         const entry = lifecycle();
         if (entry?.sessionId !== replaced) return "its session changed while coord was checking it";
-        if (safety.lastSendAt !== null && Date.parse(entry.idleEvidence.turnEndedAt ?? "") <= Date.parse(safety.lastSendAt)) {
+        // No finished turn on record proves nothing either, even in a session that looks unused.
+        const { turnEndedAt } = entry.idleEvidence;
+        if (safety.lastSendAt !== null && (turnEndedAt === null || Date.parse(turnEndedAt) <= Date.parse(safety.lastSendAt))) {
           return "an earlier message to it was never confirmed";
         }
         return sessionReplacementProblem(entry, cursor.lastAcceptedActionId ?? null);
@@ -2344,6 +2383,7 @@ export class CoordinatorRunLoop {
       const blocked = problem();
       if (blocked !== null) return this.reviewWait(start, cursors, blocked);
       const token = randomUUID();
+      let attempted = false;
       const outcome = await terminal.restartPane(start.issue, config, pane, token, () => {
         this.authority(cursors);
         const raced = problem();
@@ -2354,10 +2394,13 @@ export class CoordinatorRunLoop {
           return patchAssignment(current, { restart: { token, sessionId: replaced, windowId: pane.windowId, paneId: pane.paneId,
             panePid: pane.panePid, startedAt: event.at } });
         });
+        attempted = true;
       }, runtime.terminalLogs);
       this.authority(cursors);
-      return outcome.status === "restarted"
-        ? this.reviewWait(start, cursors, "its CLI was restarted and has not reported its new session yet", this.now())
+      if (outcome.status === "restarted") {
+        return this.reviewWait(start, cursors, "its CLI was restarted and has not reported its new session yet", this.now());
+      }
+      return attempted ? waitThenAsk(cursors, "restart", outcome.reason, original ? assignment.unidentifiedSince ?? this.now() : this.now())
         : this.reviewWait(start, cursors, outcome.reason);
     }
 

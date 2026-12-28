@@ -42,7 +42,9 @@ Final reviews
 
 The state is `complete`, `skipped` with its reason, or `incomplete` when a review or
 answer is still owed. Minor findings in a review with no blockers need no answer, so
-they count as unanswered. `--issues` adds totals. Runs that never reached a final
+they count as unanswered. A drop that sends the run back before consensus withdraws
+its earlier reviews, so they and their time are left out. `--issues` adds totals,
+including review and fix time, and then one row of counts for each reviewer. Runs that never reached a final
 review, including all older ones, have no section, and votes are counted as before.
 
 ### Compare completed runs

@@ -898,7 +898,9 @@ describe("final review evidence", () => {
     const accepted = await reviewed(document(entry("B1", "blocking", "A replay loses the record:\n\n```ts\n## not a heading\n```") + entry("M1", "minor")));
     expect(accepted).toMatchObject({ status: "satisfied", finalReview: { reviewedSha: sha("2"),
       findings: [{ id: "B1", severity: "blocking", path: "src/product.ts", line: 12 }, { id: "M1", severity: "minor" }] } });
-    expect((await reviewed(document("None\n", "no blockers"))).finalReview?.findings).toEqual([]);
+    for (const outcome of ["no blockers", "`no blockers`", "`No blockers`."]) {
+      expect((await reviewed(document("None\n", outcome))).finalReview?.findings, outcome).toEqual([]);
+    }
     const long = "x".repeat(FINAL_REVIEW_TEXT_MAX_UTF16 + 1);
     for (const [body, problem] of [
       [document(entry("B1"), "blockers found", sha("3")), "Reviewed commit must be"],
