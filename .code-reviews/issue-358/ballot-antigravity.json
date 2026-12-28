@@ -1,0 +1,25 @@
+{
+  "actionId": "ebb5dfe3-e4fd-4925-932a-54ef5386baf0",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "1685a162774e30185b69ab52a7d31e82f902c17b",
+      "path": ".signals/issue-358/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "3a1d8ba18fd5e7669ed8c3d6083b188ff9ca9942",
+      "path": ".signals/issue-358/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "34c1f14907cf12a19f609993cbf57b19d261d6c051a1324e92f9fb95f702b04a",
+  "issue": 358,
+  "issueSessionId": "issue-358:c31a8e74c051682dba8ae6e416b31621f9e45805",
+  "protocolVersion": 2,
+  "rationale": "Codex's implementation (80–100 vs 73.75–93.75) produces identical pure decision outputs across all 18 cross-checked scenarios while sharing one concise stubFinalChecks helper that also validates forwarded commands and using cleaner Pick projections on StartState and InternalOrder. Coverage was marked unknown on both candidates equally because coordinator-owned untraced pnpm check parallel timings and published PR-body Git-process counts are only resolved at final verification and publication, and no code changes are needed.",
+  "requiredChanges": [],
+  "responseSha256": "e5f8418701b762996a871a6803fbcd8e603386a6172035c87440f6e9a3d09f8f"
+}

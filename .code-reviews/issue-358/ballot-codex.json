@@ -1,0 +1,25 @@
+{
+  "actionId": "106185a7-4647-4c57-9bf7-a2c7230e78ed",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "antigravity",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "1685a162774e30185b69ab52a7d31e82f902c17b",
+      "path": ".signals/issue-358/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "3a1d8ba18fd5e7669ed8c3d6083b188ff9ca9942",
+      "path": ".signals/issue-358/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "34c1f14907cf12a19f609993cbf57b19d261d6c051a1324e92f9fb95f702b04a",
+  "issue": 358,
+  "issueSessionId": "issue-358:c31a8e74c051682dba8ae6e416b31621f9e45805",
+  "protocolVersion": 2,
+  "rationale": "Neither score is complete. Both pins agreed on all 72 decision cases and keep real ancestry checks. Antigravity tests a shorter baseline with the same failure signature, which must trigger a correction when the baseline stops early. The Codex fixture reverses the counts, a sequence the command prefix cannot produce. That regression protection outweighs Antigravity's duplicated spy setup, which is a minor maintenance cost. Both report 130 Git processes versus 286. Full-run timings and PR wording remain unverified for both and did not distinguish them.",
+  "requiredChanges": [],
+  "responseSha256": "4e5f8abcba45a651d8df9f323891899622f0a9aed127776ed932dd0423e0aa36"
+}
