@@ -71,18 +71,63 @@ export type RunVerificationResult =
   /** Another live runner still holds this input's key: re-evaluate later rather than run unlocked. */
   | { status: "waiting"; results: CheckResult[]; waitingFor: string };
 
+/** Vitest can print several FAIL titles for one error. Keep the last report with a complete group. */
+const vitestExcerpt = (lines: readonly string[], stream: "stdout" | "stderr"): string => {
+  type Group = { titles: string[]; message: string; timeout: boolean };
+  let latest: Group[] = [];
+  let report: Group[] = [];
+  let section: string | undefined;
+  let afterRuler = false;
+  let titles: string[] = [];
+  for (const line of lines) {
+    const heading = /^⎯*\s*Failed (Suites|Tests) \d+\s*⎯*$/.exec(line)?.[1];
+    if (heading) {
+      // Adjacent suite and test sections belong to the same report.
+      if (section !== "Suites" || heading !== "Tests") report = [];
+      section = heading;
+      titles = [];
+      afterRuler = false;
+    } else if (!section) {
+      continue;
+    } else if (/^FAIL\s+/.test(line)) {
+      titles.push(line);
+      afterRuler = false;
+    } else if (afterRuler) {
+      section = undefined;
+    } else if (/^⎯+\[\d+\/\d+\]⎯+$/.test(line)) {
+      titles = [];
+      afterRuler = true;
+    } else if (titles.length) {
+      report.push({ titles, message: line, timeout: /\btimed out in \d+\s*ms\b/i.test(line) });
+      latest = report;
+      titles = [];
+    }
+  }
+
+  const excerpt: string[] = [];
+  for (const group of latest.sort((a, b) => Number(b.timeout) - Number(a.timeout))) {
+    const remaining = 8 - excerpt.length;
+    if (remaining < 2) break;
+    excerpt.push(...group.titles.slice(0, remaining - 1), group.message);
+  }
+  return excerpt.map(line => `[${stream}] ${line}`.slice(0, 255)).join("\n");
+};
+
 /** Choose display lines before truncating. Compare the complete evidence, never the excerpt. */
 const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWorktree: string) => {
   const roots = [...new Set([worktree, canonicalWorktree])].sort((a, b) => b.length - a.length);
   const specific: string[] = [];
   const diagnostics: string[][] = [];
   const fallback: string[] = [];
+  let reportExcerpt = "";
   for (const stream of ["stdout", "stderr"] as const) {
+    const lines: string[] = [];
     let current: string[] | undefined;
     for (const raw of stripVTControlCharacters(result[stream]).split(/[\r\n]+/)) {
       let line = raw.trim();
       for (const root of roots) line = line.replaceAll(root, "{worktree}");
       if (!line) continue;
+      lines.push(line);
       const tagged = `[${stream}] ${line}`;
       if (fallback.length < 8) fallback.push(tagged);
       // Strip presentation prefixes before classifying the remaining payload.
@@ -107,8 +152,10 @@ const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWo
         current = undefined;
       }
     }
+    // A usable stderr report takes precedence over any simulated output on stdout.
+    reportExcerpt = vitestExcerpt(lines, stream) || reportExcerpt;
   }
-  const excerpt = [...specific, ...fallback.filter(line => !specific.includes(line))].slice(0, 8)
+  const excerpt = reportExcerpt || [...specific, ...fallback.filter(line => !specific.includes(line))].slice(0, 8)
     .map(line => line.slice(0, 512)).join("\n").slice(0, 2048);
   const identity = [...new Set(diagnostics.map(lines => lines.join("\n")))].sort();
   return { excerpt, signature: identity.length ? JSON.stringify([result.exitCode, identity]) : null };
