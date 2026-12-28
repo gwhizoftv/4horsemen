@@ -1,0 +1,46 @@
+{
+  "actionId": "6f1a05a9-3c5b-40cc-a6a1-e46db69ce7b2",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "226e3332ed3a7b78ab20cdbd534639dbd3eff12fa5bc4b311ee087e061f9156e",
+  "issue": 343,
+  "issueSessionId": "issue-343:711d7625c4663401f2b875c85681c034e84ac921",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "3896dd8b40ea9604526cc5993dd6d4f8425a6f9f",
+      "path": ".plans/issue-343/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "3d45ffe1354a52efcdcc0d4258d016a4aab291d6",
+      "path": ".plans/issue-343/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex gives the stronger foundation for an independent review because it isolates the diff, reserves one assignment before restart, preserves the amendment process and reconciles the PR comment before merge.",
+  "requiredChanges": [
+    "Give the reviewer a separate, reusable copy of the full product source at the reviewed pin for context and small checks, alongside the complete baseline-to-pin diff. Keep current-issue coordination trees out of both, preserve other consumers’ worktrees, and verify unchanged imports and absence of comparison and ballot text in the canary.",
+    "Preserve the original accepted consensus revision and the latest authorized fix when a late drop leaves only the author. Cover a two-agent early unanimous decision with a revision different from R4, dropping the reviewer before review and after an accepted fix. Cleanup, checks and merge restrictions must follow the surviving chain even when the live derived consensus is cleared.",
+    "When the sealed third-round decision survives a drop, retain the verified plan citations, approved paths and amendments including former voters’ approvals for review and fixes. Test a three-to-two drop with an amended path where the active roster differs from the published plan verification batch.",
+    "During initial selection and fallback, pass over launchers that never report session IDs, including a Grok launcher on a legacy seat. Preserve roster order and author exclusion. Report why review was skipped if none qualify, and keep recoverable waits for late reports from capable reviewers. Document how the single-reviewer scope limits reselection after an accepted review.",
+    "Track unused replacement-session evidence through publication and first delivery. Intervening owner prompts, tool activity or Stop must invalidate it even when Antigravity still reports freshSession and no pending tool. Test status followed by invocation and Stop as well as repeated status alone. Preserve ordinary delivery behavior.",
+    "Specify recovery after a confirmed harness exit during an assigned review. Reconcile pending completion first, then allow hold recovery to bind a verified new, unused session in the same pane to the existing assignment and round. Fence stale sessions and receipts. Test recovery without duplicating a completed review or requiring skip.",
+    "Bound the single PR comment before posting. Reserve room for the marker, warnings, each finding ID, severity and disposition including minors, with links to immutable review and response commits for abbreviated text. Test a long early review followed by an unresolved final blocker.",
+    "Add docs/readiness-policy.md and test/issueReport.test.ts to the approved file map. Document review-specific restart and delivery authority including hold and owner sends. Check wait reasons, skips and effective merge status in the existing report tests, and include the changed test file in the focused commands."
+  ],
+  "responseSha256": "8d6d13e6fa05c1d9b9a217dc3f7c753f175d1f85377c91e5a37d4d67bc2836be",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "6c2d60a12488804cf5a6303004a4b6d6e182c9fb",
+      "path": ".plans/issue-343/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "197742bfcdfe1259a1b79e0903a79262105bca92",
+      "path": ".plans/issue-343/review.md"
+    }
+  ]
+}

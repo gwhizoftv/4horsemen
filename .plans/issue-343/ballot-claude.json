@@ -1,0 +1,48 @@
+{
+  "actionId": "58ca7918-0e5d-4935-8279-df3aa0635fa9",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "226e3332ed3a7b78ab20cdbd534639dbd3eff12fa5bc4b311ee087e061f9156e",
+  "issue": 343,
+  "issueSessionId": "issue-343:711d7625c4663401f2b875c85681c034e84ac921",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "3896dd8b40ea9604526cc5993dd6d4f8425a6f9f",
+      "path": ".plans/issue-343/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "3d45ffe1354a52efcdcc0d4258d016a4aab291d6",
+      "path": ".plans/issue-343/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Both plans share nearly the same design, but Codex's already handles the riskiest parts correctly: it requires a finished turn before a restart, reserves the action ID before publishing, keeps earlier comparisons away from the reviewer, supports file-map amendments during fixes and posts the comment before any merge, whereas my own plan gets each of those wrong, and Codex's remaining gaps can be closed by the listed additions.",
+  "requiredChanges": [
+    "Give the reviewer a worktree at the exact reviewed commit, not only a patch, with the current issue's coordination directories removed from that copy. The reviewer's own clone holds its own implementation, so without this it cannot read unchanged code at the reviewed commit or run small checks against it. Any full diff supplied must exclude the same directories. If a diff run inside that worktree is enough, drop the separate patch exporter.",
+    "When a drop leaves one agent, finalization must bind the last accepted product commit. Replace the instruction not to change how product authority is determined in that case. Today, dropping to one agent after a round-1 or round-2 consensus clears the consensus decision, and finalization can bind the original implementation. Add a test that drops the reviewer after an accepted final fix.",
+    "Keep the approved plan, its amendments and the file map available when a third-round decision survives a drop. Today the plan verification batch fails the smaller roster check, so the selected plan inputs become empty, and the reviewer and the fix step lose them. Test a drop from three agents to two with an amended path.",
+    "Define recovery when the reviewer's CLI dies during a published review. The relaunched pane has a new session ID, so fencing every send by the old confirmed identity would block the hold release. After the owner releases the hold, accept a new unused session in the same pane as the confirmed identity and resend the same action. Test this case.",
+    "Choose fallback reviewers only from agents whose CLI reports a session ID, in saved roster order. Pass over Grok, OpenCode and Muse, and state the reason in the status and pull request. A capable CLI that is merely slow to report still waits. Test Grok ahead of an available Claude.",
+    "If the reviewer leaves after the first accepted review, use the next eligible active agent for the remaining rounds, and skip only when there is none. The issue says to use the next active agent when the reviewer is not active. One reviewer at a time still satisfies the limit of a single final reviewer. Each round already starts fresh and receives the previous review and responses.",
+    "Treat the new session as used if any invocation, tool or Stop event arrives before the first review is sent. Today a status event followed by PreInvocation and Stop leaves freshSession true, so a review could be sent into a conversation the owner has already used. Limit this to the final review step, leaving ordinary sends unchanged. Test that sequence, and repeated status events alone.",
+    "Do not treat a failed pane inspection as a dead pane. inspectPane returns alive false when the tmux call fails, so using that result to skip the draft and busy checks could kill a live session. Wait when the state is unknown. Test a failed inspection followed by a live pane.",
+    "Limit the length of finding and response fields at validation, and keep the pull request comment below GitHub's 65,536-character limit. When shortening, keep the warning, marker and every finding ID, severity and disposition, and point to the full review by commit and path. Reporting an oversized comment as a failure would leave the pull request with no review record.",
+    "Add docs/readiness-policy.md and test/issueReport.test.ts to the file map. That document says a ready receipt, a first action, a fresh session or a hold release each authorizes a send, which will not be true for the first final review send. The new status text needs a test in the existing report test file."
+  ],
+  "responseSha256": "0297c63142f82dbc6d0aeee13738086040c633325632106fcd0fa85b8409884d",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "6c2d60a12488804cf5a6303004a4b6d6e182c9fb",
+      "path": ".plans/issue-343/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "197742bfcdfe1259a1b79e0903a79262105bca92",
+      "path": ".plans/issue-343/review.md"
+    }
+  ]
+}
