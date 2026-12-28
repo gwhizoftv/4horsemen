@@ -1034,11 +1034,15 @@ export const cursorsStateSchema = z
     /** Present once an enabled run concludes its consensus or records a skip. */
     finalReview: finalReviewStateSchema.optional(),
     postComplete: z.array(postCompleteRecordSchema).optional(),
+    finalFailure: z.object({
+      agent: agentIdSchema, actionId: actionIdSchema, finalSha: gitShaSchema, policyDigest: digestSchema, log: z.string()
+    }).strict().optional(),
     finalRetry: z.object({
       issueSessionId: z.string(), actionId: actionIdSchema, agent: agentIdSchema, submissionSha: gitShaSchema,
       consensusSha: gitShaSchema, finalSha: gitShaSchema, baselineSha: gitShaSchema, policyDigest: digestSchema,
-      command: z.string(), candidateExcerpt: z.string(), baselineExcerpt: z.string(),
-      candidateLog: z.string(), baselineLog: z.string()
+      command: z.string(), candidateExcerpt: z.string(), baselineExcerpt: z.string().optional(),
+      candidateLog: z.string(), baselineLog: z.string().optional(),
+      repeated: z.object({ previousLog: z.string(), baselineResult: z.string() }).strict().optional()
     }).strict().optional(),
     // Durable cleanup intent: never delete an old request before its transition is saved.
     amendmentRetirements: z.array(z.object({ agent: agentIdSchema, actionId: z.string().uuid() }).strict()).default([]),
@@ -1695,12 +1699,21 @@ export const acquireExclusiveLock = (lockPath: string): number => {
   throw new Error(`Timed out waiting for coordinator state lock ${lockPath}.`);
 };
 
+const activeFinalAction = (cursors: CursorsState, record: { agent: string; actionId: string }) => {
+  const cursor = cursors.agents[record.agent];
+  return !cursors.completed && !cursors.abandoned && cursors.issueCursor.stepId === "R7.finalize" &&
+    cursors.activeRoster.includes(record.agent) && cursor?.stepId === "R7.finalize" && cursor.actionId === record.actionId;
+};
+
+// A correction clears the submission marker but keeps the same action.
+const currentFinalFailure = (cursors: CursorsState) => {
+  const failure = cursors.finalFailure;
+  return failure && activeFinalAction(cursors, failure) ? failure : undefined;
+};
+
 export const currentFinalRetry = (cursors: CursorsState) => {
   const retry = cursors.finalRetry;
-  if (!retry || cursors.completed || cursors.abandoned || cursors.issueCursor.stepId !== "R7.finalize" ||
-      !cursors.activeRoster.includes(retry.agent)) return undefined;
-  const cursor = cursors.agents[retry.agent];
-  return cursor?.stepId === "R7.finalize" && cursor.actionId === retry.actionId && cursor.submissionSha === retry.submissionSha
+  return retry && activeFinalAction(cursors, retry) && cursors.agents[retry.agent]?.submissionSha === retry.submissionSha
     ? retry : undefined;
 };
 
@@ -1722,7 +1735,7 @@ export const mutateCursorsState = (
     }
     const candidate = mutation(current);
     const state = cursorsStateSchema.parse({
-      ...candidate, finalRetry: currentFinalRetry(candidate),
+      ...candidate, finalRetry: currentFinalRetry(candidate), finalFailure: currentFinalFailure(candidate),
       stateRevision: current.stateRevision + 1
     });
     writeCursorsState(paths, state);

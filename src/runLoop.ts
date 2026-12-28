@@ -152,6 +152,25 @@ export type ProcessOptions = {
 };
 export type ProcessRunner = (argv: readonly string[], cwd: string, options?: ProcessOptions) => Promise<ProcessResult>;
 
+type FinalCheckCorrection = { failure: NonNullable<CursorsState["finalFailure"]>; baselineFailed: boolean };
+type FinalCheckObservation = EvidenceObservation & { finalRetry?: CursorsState["finalRetry"]; correction?: FinalCheckCorrection };
+type FailedCheck = Extract<RunVerificationResult, { status: "failed" }>;
+
+const unmatchedFailures = (approved: FailedCheck, baseline: FailedCheck): string[] => {
+  const counts = new Map<string, number>();
+  for (const { identity } of baseline.failedTests) counts.set(identity, (counts.get(identity) ?? 0) + 1);
+  const extra = approved.failedTests.filter(({ identity }) => {
+    const remaining = counts.get(identity) ?? 0;
+    if (!remaining) return true;
+    counts.set(identity, remaining - 1);
+    return false;
+  });
+  if (!extra.length) return [];
+  const titles = extra.slice(0, 8).map(test => test.title.slice(0, 255));
+  if (extra.length > titles.length) titles.push(`and ${extra.length - titles.length} more`);
+  return [`Unmatched failures on the approved commit:\n${titles.join("\n")}`];
+};
+
 export const runArgv: ProcessRunner = (argv, cwd, options = {}) =>
   new Promise((resolvePromise, reject) => {
     const [command, ...args] = argv;
@@ -3028,11 +3047,14 @@ export class CoordinatorRunLoop {
     start: StartState,
     cursors: CursorsState,
     agent: string,
-    outstanding: readonly string[]
+    outstanding: readonly string[],
+    correction?: FinalCheckCorrection
   ): Promise<CursorsState> {
     const cursor = cursors.agents[agent];
     if (cursor === undefined || cursor.stepId === null || cursor.actionId === null) return cursors;
-    this.log(`[WAIT] ${agent}: submission needs correction; preparing its correction instructions (no owner action needed).`);
+    this.log(correction?.baselineFailed
+      ? `[WARN] ${agent}: the starting commit also failed verification. Compare both logs while the agent reviews the correction.`
+      : `[WAIT] ${agent}: submission needs correction; preparing its correction instructions (no owner action needed).`);
     const runtime = agentRuntimePaths(this.paths, agent);
     const actionId = cursor.actionId;
     const stepId = cursor.stepId;
@@ -3080,7 +3102,7 @@ export class CoordinatorRunLoop {
       writeAction(this.paths.coordRoot, runtime.action, order);
       const actionDigest = sha256OfFile(runtime.action);
       return replaceCursor(
-        current,
+        correction ? { ...current, finalFailure: correction.failure } : current,
         agent,
         {
           status: "ordered",
@@ -3539,12 +3561,42 @@ export class CoordinatorRunLoop {
     });
   }
 
+  /** A reachable signal may predate the pause. Validate a newer cleanup before
+   * changing the cursor, which would otherwise discard the pinned retry. */
+  private async replacementFinalization(
+    start: StartState, cursors: CursorsState, retry: NonNullable<CursorsState["finalRetry"]>
+  ): Promise<EvidenceObservation | undefined> {
+    const marker = readCompletion(agentRuntimePaths(this.paths, retry.agent).complete);
+    const replay = (reason: string) => {
+      this.log(`[WAIT] ${reason} Rechecking paused submission ${retry.submissionSha}.`);
+      return undefined;
+    };
+    if (marker.status !== "valid" || marker.kind !== "sha" || marker.sha === retry.submissionSha) {
+      return replay("No new finalization signal.");
+    }
+    const order = buildOrder(this.paths, start, cursors, retry.agent, "R7.finalize", null, retry.actionId,
+      cursors.agents[retry.agent]!.outstanding);
+    const proposed = await evaluateEvidence(order, marker.sha, this.mirror as EvidenceMirror, () => this.authority(cursors));
+    this.authority(cursors);
+    if (proposed.status !== "satisfied" || !proposed.productPin) return replay(proposed.outstanding.join(" "));
+    const consensusSha = order.inputs.find(input => input.kind === "consensus")?.commitSha;
+    if (consensusSha !== retry.consensusSha || retry.issueSessionId !== start.issueSessionId || retry.baselineSha !== start.baselineSha) {
+      return replay("The authorized finalization inputs changed.");
+    }
+    const verified = verifyFinalization({ root: this.mirror.path, issue: start.issue, consensusSha, finalSha: proposed.productPin });
+    if (!verified.ok) return replay(verified.details);
+    const newer = proposed.productPin !== retry.submissionSha && await this.mirror.isAncestor(retry.submissionSha, proposed.productPin);
+    this.authority(cursors);
+    if (!newer) return replay("The cleanup commit does not follow the paused submission.");
+    return proposed;
+  }
+
   async verifyFinalizationChecks(
     start: StartState,
     order: InternalOrder,
     observation: EvidenceObservation,
     cursors: CursorsState
-  ): Promise<EvidenceObservation & { finalRetry?: CursorsState["finalRetry"] }> {
+  ): Promise<FinalCheckObservation> {
     if (observation.status !== "satisfied" || order.stepId !== "R7.finalize" || observation.productPin === undefined) return observation;
     const consensusSha = order.inputs.find((input) => input.kind === "consensus")?.commitSha;
     if (consensusSha === undefined) return { ...observation, status: "rejected", outstanding: ["no consensus pin is bound to finalization"] };
@@ -3571,9 +3623,26 @@ export class CoordinatorRunLoop {
     if (checked.status === "failed") {
       const summary = `finalization check (tier: checks) ${checked.failure}: ${checked.excerpt} (log: ${checked.failed.logPath})` +
         (checked.note ? `; ${checked.note}` : "");
-      const rejection = (detail: string): EvidenceObservation => {
-        this.log(`[ACTION] ${summary}\n${detail}`);
-        return { ...observation, status: "rejected", outstanding: [summary, detail] };
+      const common = {
+        issueSessionId: start.issueSessionId, actionId: order.actionId, agent: order.agent, submissionSha: observation.submissionSha,
+        consensusSha, finalSha: observation.productPin, baselineSha: start.baselineSha, policyDigest, command: checked.failed.name,
+        candidateExcerpt: checked.excerpt, candidateLog: checked.failed.logPath!
+      };
+      const rejection = (baselineResult: string, baseline?: Exclude<RunVerificationResult, { status: "waiting" }>): FinalCheckObservation => {
+        const baselineExcerpt = baseline?.status === "failed" ? baseline.excerpt : undefined;
+        const baselineLog = baseline?.results.at(-1)?.logPath;
+        const previous = cursors.finalFailure;
+        if (previous && previous.agent === order.agent && previous.actionId === order.actionId &&
+            previous.finalSha === common.finalSha && previous.policyDigest === policyDigest) {
+          const finalRetry = { ...common, baselineLog, baselineExcerpt, repeated: { previousLog: previous.log, baselineResult } };
+          return { ...observation, status: "retry", outstanding: [summary], finalRetry };
+        }
+        const detail = baselineResult + (baselineExcerpt ? ` ${baselineExcerpt}` : "") + (baselineLog ? ` (log: ${baselineLog})` : "");
+        const outstanding = [summary, detail];
+        if (baseline?.status === "failed") outstanding.push(...unmatchedFailures(checked, baseline));
+        this.log(`[ACTION] ${outstanding.join("\n")}`);
+        const failure = { agent: order.agent, actionId: order.actionId, finalSha: common.finalSha, policyDigest, log: common.candidateLog };
+        return { ...observation, status: "rejected", outstanding, correction: { failure, baselineFailed: baseline?.status === "failed" } };
       };
       if (checked.modified) return rejection("The command or its probes modified tracked inputs.");
       if (checked.results.length > selected.commands.length) {
@@ -3582,18 +3651,13 @@ export class CoordinatorRunLoop {
       if (!await this.mirror.commitExists(start.baselineSha)) return rejection(`Frozen baseline ${start.baselineSha} is unavailable for comparison.`);
       const baseline = await this.runGateVerification(start, order, cursors, "finalization", start.baselineSha, selected,
         commands.slice(0, checked.results.length), policyDigest, { execution: "baseline", environment: checked.environment });
-      if (baseline.status === "passed") return rejection(`Frozen baseline ${start.baselineSha} passed (log: ${baseline.results.at(-1)?.logPath}).`);
+      if (baseline.status === "passed") return rejection(`Frozen baseline ${start.baselineSha} passed.`, baseline);
       if (baseline.status === "waiting") return waitingObservation(observation, baseline.waitingFor);
       if (baseline.modified || baseline.results.length !== checked.results.length || !checked.signature ||
           baseline.signature !== checked.signature) {
-        return rejection(`Frozen baseline ${start.baselineSha} did not establish the same failure: ${baseline.failure}. ${baseline.excerpt} (log: ${baseline.failed.logPath}).`);
+        return rejection(`Frozen baseline ${start.baselineSha} did not establish the same failure: ${baseline.failure}.`, baseline);
       }
-      const finalRetry = {
-        issueSessionId: start.issueSessionId, actionId: order.actionId, agent: order.agent, submissionSha: observation.submissionSha,
-        consensusSha, finalSha: observation.productPin, baselineSha: start.baselineSha, policyDigest, command: checked.failed.name,
-        candidateExcerpt: checked.excerpt, baselineExcerpt: baseline.excerpt,
-        candidateLog: checked.failed.logPath!, baselineLog: baseline.failed.logPath!
-      };
+      const finalRetry = { ...common, baselineExcerpt: baseline.excerpt, baselineLog: baseline.failed.logPath! };
       return { ...observation, status: "retry", outstanding: [summary], finalRetry };
     }
     return { ...observation, checkResults: checked.results, policyDigest };
@@ -4225,13 +4289,16 @@ export class CoordinatorRunLoop {
         continue;
       }
 
+      const replacement = retry?.repeated && retry.agent === agent && retry.actionId === cursor.actionId
+        ? await this.replacementFinalization(start, cursors, retry) : undefined;
+      const submissionSha = replacement?.submissionSha ?? completion.sha;
       cursors = this.mutate(cursors, (current) => {
         appendJournal(
           this.paths,
-          { type: "intent-seen", agent, actionId: cursor.actionId as string, submissionSha: completion.sha, details: {} },
+          { type: "intent-seen", agent, actionId: cursor.actionId as string, submissionSha, details: {} },
           this.now()
         );
-        return replaceCursor(current, agent, { status: "verifying", submissionSha: completion.sha }, this.now());
+        return replaceCursor(current, agent, { status: "verifying", submissionSha }, this.now());
       });
       const approvedPaths = await resolveApprovedPaths(this.mirror, cursors, cursor.stepId);
       this.authority(cursors);
@@ -4246,7 +4313,7 @@ export class CoordinatorRunLoop {
         cursor.outstanding,
         approvedPaths
       );
-      let observation = await evaluateEvidence(order, completion.sha, this.mirror as EvidenceMirror, () =>
+      let observation = replacement ?? await evaluateEvidence(order, submissionSha, this.mirror as EvidenceMirror, () =>
         this.authority(cursors)
       );
       this.authority(cursors);
@@ -4268,6 +4335,11 @@ export class CoordinatorRunLoop {
         });
         this.log(finalRetryMessage(start, pending, true));
         return paused;
+      }
+      if (final.correction) {
+        this.authority(cursors);
+        cursors = await this.reissue(start, cursors, agent, final.outstanding, final.correction);
+        continue;
       }
       observation = final;
       this.authority(cursors);

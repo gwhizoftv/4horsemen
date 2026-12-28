@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
+import { tmpdir } from "node:os";
 import { installContext, installFolder } from "./dependencyInstall.js";
 import { verificationEnvironment } from "./verificationEnvironment.js";
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -66,17 +67,49 @@ export type RunVerificationResult =
   | { status: "passed"; results: CheckResult[] }
   | {
       status: "failed"; results: CheckResult[]; failed: CheckResult; failure: string; stderr: string; note: string | null;
-      excerpt: string; signature: string | null; modified: boolean; environment: NonNullable<RunVerificationInput["environment"]>;
+      excerpt: string; signature: string | null; failedTests: FailedTest[];
+      modified: boolean; environment: NonNullable<RunVerificationInput["environment"]>;
     }
   /** Another live runner still holds this input's key: re-evaluate later rather than run unlocked. */
   | { status: "waiting"; results: CheckResult[]; waitingFor: string };
 
-type FailedTestGroup = { titles: string[]; message: string };
+type FailedTest = { title: string; identity: string };
+type FailedTestGroup = { titles: string[]; message: string; details: string[]; afterStack?: string[] };
 
 const FAILED_REPORT_HEADING = /^⎯+\s*Failed (Suites|Tests)\s+\d+\s*⎯+$/;
 const FAILED_REPORT_RULER = /^(?:⎯+\[\d+\/\d+\]⎯*|⎯*\[\d+\/\d+\]⎯+)$/;
 const FAILED_TEST_TITLE = /^FAIL\s+\S/;
 const TEST_TIMEOUT_MESSAGE = /\btimed out in \d+\s*ms\b/i;
+const REPORT_TOTALS = /^(?:Test Files|Tests)\s+(?:no tests|\d+ (?:failed|passed|expected fail|skipped|todo)(?:\s*\|\s*\d+ (?:failed|passed|expected fail|skipped|todo))*(?:\s+\(\d+\))?)$/;
+const REPORT_FOOTER = /^(?:Errors\s+\d+ errors?|Start at\s+\d\d:\d\d:\d\d|Duration\s+[\d.]+\s*(?:ms|s)(?:\s+\(.*\))?)$/;
+const PNPM_FAILURE = /^(?:\[ELIFECYCLE\]|ELIFECYCLE)\s+Command failed with exit code \d+\.?$/;
+const ASSERTION_LABEL = /^(?:[+-] )?(?:Expected|Received)(?::|$)/m;
+// Chai escapes single quotes in addition to the escapes used in JSON strings.
+const PRINTED_ESCAPE = /\\(?:['"\\/bfnrt]|u[\da-fA-F]{4})/g;
+
+// A quoted report ends with its own divider, then the enclosing failure's
+// divider without another FAIL title between them. A quoted summary only
+// needs the enclosing divider. Stop at a separate report in either case.
+const enclosingDivider = (lines: readonly string[], index: number, marker: "Suites" | "Tests" | "divider" | "summary"): number => {
+  let sawDivider = marker === "divider";
+  for (let i = index + 1; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    const heading = FAILED_REPORT_HEADING.exec(line);
+    if (heading) {
+      if (marker !== "Suites" || heading[1] !== "Tests") break;
+      marker = "Tests";
+    }
+    if (FAILED_TEST_TITLE.test(line)) {
+      if (marker === "divider") break;
+      sawDivider = false;
+    }
+    if (FAILED_REPORT_RULER.test(line)) {
+      if (sawDivider || marker === "summary") return i;
+      sawDivider = true;
+    }
+  }
+  return -1;
+};
 
 /** Extract the last usable Vitest failure report (at least one titled group with a message) from cleaned stream lines. */
 const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
@@ -85,11 +118,30 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
   let currentReport: FailedTestGroup[] = [];
   let pendingTitles: string[] = [];
   let phase: "outside" | "expect-entry" | "collecting-titles" | "in-body" = "outside";
+  let source: string | undefined;
+  let closingDivider = -1;
 
-  for (const line of lines) {
-    const heading = FAILED_REPORT_HEADING.exec(line);
-    if (heading) {
-      const kind = heading[1] as "Suites" | "Tests";
+  for (const [index, raw] of lines.entries()) {
+    const line = raw.trim();
+    if (!line) {
+      const group = currentReport.at(-1);
+      if (phase === "in-body" && group && !group.afterStack) group.details.push("");
+      continue;
+    }
+    const kind = FAILED_REPORT_HEADING.exec(line)?.[1] as "Suites" | "Tests" | undefined;
+    const divider = FAILED_REPORT_RULER.test(line);
+    if (index >= closingDivider && (phase === "in-body" || phase === "collecting-titles")) {
+      const summary = REPORT_TOTALS.test(line) || REPORT_FOOTER.test(line) || PNPM_FAILURE.test(line);
+      const marker = kind ?? (divider ? "divider" : summary ? "summary" : null);
+      if (marker) {
+        closingDivider = enclosingDivider(lines, index, marker);
+        if (summary && closingDivider === -1) {
+          phase = "outside";
+          continue;
+        }
+      }
+    }
+    if (kind && index > closingDivider) {
       pendingTitles = [];
       if (kind === "Tests" && reportKind === "Suites" && phase !== "outside") {
         reportKind = "Tests";
@@ -101,7 +153,7 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
       continue;
     }
     if (phase === "outside") continue;
-    if (FAILED_REPORT_RULER.test(line)) {
+    if (divider && index > closingDivider) {
       pendingTitles = [];
       phase = "expect-entry";
       continue;
@@ -120,18 +172,62 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
       if (FAILED_TEST_TITLE.test(line)) {
         pendingTitles.push(line);
       } else {
-        currentReport.push({ titles: pendingTitles, message: line });
+        currentReport.push({ titles: pendingTitles, message: line, details: [] });
         kept = currentReport;
         pendingTitles = [];
+        source = undefined;
         phase = "in-body";
       }
+      continue;
+    }
+    const group = currentReport.at(-1)!;
+    if (/^❯\s/.test(line)) {
+      group.afterStack ??= [];
+      source = undefined;
+    } else if (group.afterStack && /^\d+\s*\|/.test(line)) {
+      source = line.replace(/^\d+\s*\|\s*/, "");
+    } else if (group.afterStack && /^\|\s*\^+$/.test(line)) {
+      // The expression distinguishes two assertions with identical values.
+      if (source) group.afterStack.push(source);
+      source = undefined;
+    } else {
+      (group.afterStack ?? group.details).push(raw);
     }
   }
   return kept;
 };
 
+const temporaryRoots = (root: string): string[] => {
+  try { return [root, realpathSync(root)]; }
+  catch { return [root]; } // A missing temporary folder must not mask the check failure.
+};
+
+/** Ignore a shortened string only when Vitest also printed its value in the diff. */
+const withoutPreview = (message: string, details: string): string => {
+  if (!message.includes("…")) return message;
+  const values = Array.from(details.matchAll(/^(?:[+-] )?(?:Expected|Received):[ \t]*\n?[ \t]*(.+)$/gm), match => match[1]);
+  // Unified string diffs print unquoted lines. Only the start of each value
+  // can expand a preview, even if a later line contains the same text.
+  const block = /^- Expected\n\+ Received\n+((?:[ +-].*(?:\n|$))+)/m.exec(details)?.[1];
+  if (block) {
+    const lines = block.trimEnd().split("\n");
+    for (const sign of ["-", "+"]) {
+      values.push(lines.filter(line => line.startsWith(sign) || line.startsWith("  ")).map(line => line.slice(2)).join("\n"));
+    }
+  }
+  // Outer quotes can belong to the value itself in a raw string diff.
+  const printed = values.flatMap(value => {
+    const quoted = /^(["'])(.*)\1$/s.exec(value);
+    return quoted ? [value, quoted[2]] : [value];
+  });
+  return message.replace(/(["'])((?:\\.|(?!\1)[^\\\n…])+)…\1/g, (match, _quote, prefix: string) => {
+    const decoded = prefix.replace(PRINTED_ESCAPE, escape => escape === "\\'" ? "'" : JSON.parse(`"${escape}"`) as string);
+    return printed.some(value => value.startsWith(prefix) || value.startsWith(decoded)) ? "{preview}" : match;
+  });
+};
+
 /** Choose display lines before truncating. Compare the complete evidence, never the excerpt. */
-const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWorktree: string) => {
+export const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWorktree: string, tempRoots: readonly string[] = []) => {
   const roots = [...new Set([worktree, canonicalWorktree])].sort((a, b) => b.length - a.length);
   const specific: string[] = [];
   const diagnostics: string[][] = [];
@@ -139,11 +235,12 @@ const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWo
   const cleaned: Record<"stdout" | "stderr", string[]> = { stdout: [], stderr: [] };
   for (const stream of ["stdout", "stderr"] as const) {
     let current: string[] | undefined;
-    for (const raw of stripVTControlCharacters(result[stream]).split(/[\r\n]+/)) {
-      let line = raw.trim();
-      for (const root of roots) line = line.replaceAll(root, "{worktree}");
+    for (const raw of stripVTControlCharacters(result[stream]).split(/\r\n?|\n/)) {
+      let cleanedLine = raw;
+      for (const root of roots) cleanedLine = cleanedLine.replaceAll(root, "{worktree}");
+      const line = cleanedLine.trim();
+      cleaned[stream].push(cleanedLine);
       if (!line) continue;
-      cleaned[stream].push(line);
       const tagged = `[${stream}] ${line}`;
       if (fallback.length < 8) fallback.push(tagged);
       // Strip presentation prefixes before classifying the remaining payload.
@@ -172,7 +269,22 @@ const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWo
   const stderrGroups = failedTestGroups(cleaned.stderr);
   const stdoutGroups = stderrGroups.length > 0 ? [] : failedTestGroups(cleaned.stdout);
   const reportStream: "stderr" | "stdout" | null = stderrGroups.length > 0 ? "stderr" : stdoutGroups.length > 0 ? "stdout" : null;
-  let excerpt: string;
+  // Replace only a generated directory suffix directly under a temporary root.
+  // The prefix and the remaining path are still evidence about the failure.
+  const aliases = new Set(tempRoots.map(path => path.replace(/^\/private\//, "/").replace(/\/+$/, "")).filter(Boolean));
+  const prefixes = [...new Set([...aliases, "/tmp", "/var/tmp"])].map(path => path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const randomFolder = new RegExp(
+    String.raw`(?:(?<![\p{L}\p{N}_./}~-])|(?<=\bfile://|${PRINTED_ESCAPE.source}))(?:/private)?(${prefixes.join("|")}|/var/folders/[^/\s]+/[^/\s]+/T)/` +
+    /([^/\\\s"'`()]*[-_.])([a-zA-Z0-9]{6,})(?=\.?(?:[^\p{L}\p{N}_.-]|$))/u.source, "gu");
+  const stableText = (text: string): string => text
+    .replace(randomFolder, (match, root, prefix, suffix) =>
+      /[A-Z0-9]/.test(suffix) ? `${aliases.has(root) ? "{tmp}" : root}/${prefix}{random}` : match)
+    .replace(/(\blog:\s*)[^\s"')]+\.log\b/gi, "$1{log}")
+    .replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?=\.log\b)/gi, "{uuid}")
+    .replace(/\brun-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z(?:-\d+)?(?=\.log\b)/g, "run-{timestamp}")
+    .replace(/\b(commit|baseline|revision|approved|pin|sha|head|ref)(\s*[:=]\s*|\s+)[0-9a-f]{7,64}\b/gi, "$1$2{commit}")
+    .replace(/\b[0-9a-f]{40}\b|\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}(?=…)/gi, "{commit}");
+
   if (reportStream !== null) {
     const groups = reportStream === "stderr" ? stderrGroups : stdoutGroups;
     const ordered = [
@@ -186,13 +298,24 @@ const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWo
       for (const title of group.titles.slice(0, remaining - 1)) selected.push(`[${reportStream}] ${title}`);
       selected.push(`[${reportStream}] ${group.message}`);
     }
-    excerpt = selected.map((line) => line.slice(0, 255)).join("\n");
-  } else {
-    excerpt = [...specific, ...fallback.filter(line => !specific.includes(line))].slice(0, 8)
-      .map(line => line.slice(0, 512)).join("\n").slice(0, 2048);
+    const excerpt = selected.map((line) => line.slice(0, 255)).join("\n");
+    const failedTests = groups.flatMap(({ titles, message, details, afterStack }) => {
+      const context = details.join("\n").replace(/\n+$/, "");
+      let body = stableText(`${withoutPreview(message, context)}\n${context}`);
+      // Snapshot mismatches start with "Error:" but still assert the printed values.
+      if (/^(?!AssertionError\b)\w*Error:/.test(message) && !ASSERTION_LABEL.test(context)) {
+        body = body.replace(/\b\d+(?:\.\d+)?\s*(?:ms|s)\b/g, "{duration}");
+      }
+      if (afterStack?.length) body += `\n${stableText(afterStack.join("\n"))}`;
+      return titles.map(title => ({ title, identity: JSON.stringify([title, body]) }));
+    });
+    const signature = JSON.stringify([result.exitCode, "vitest", failedTests.map(test => test.identity).sort()]);
+    return { excerpt, signature, failedTests };
   }
-  const identity = [...new Set(diagnostics.map(lines => lines.join("\n")))].sort();
-  return { excerpt, signature: identity.length ? JSON.stringify([result.exitCode, identity]) : null };
+  const excerpt = [...specific, ...fallback.filter(line => !specific.includes(line))].slice(0, 8)
+    .map(line => line.slice(0, 512)).join("\n").slice(0, 2048);
+  const identity = [...new Set(diagnostics.map(lines => stableText(lines.join("\n"))))].sort();
+  return { excerpt, signature: identity.length ? JSON.stringify([result.exitCode, identity]) : null, failedTests: [] };
 };
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -328,7 +451,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
           { mode: 0o600 });
         const failed: CheckResult = { name: command.name, argv: [...command.argv], exitCode: 1, logPath };
         results.push(failed);
-        return { status: "failed", results, failed, failure: `probes for ${command.name} modified tracked files`, stderr: "", excerpt: "", signature: null, modified: true, environment, note: null };
+        return { status: "failed", results, failed, failure: `probes for ${command.name} modified tracked files`, stderr: "", excerpt: "", signature: null, failedTests: [], modified: true, environment, note: null };
       }
       const key = typeof material === "string" ? null : receiptKey(material);
       let cacheReason = typeof material === "string" ? material : "miss: no receipt";
@@ -447,7 +570,10 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
         progress(`[ACTION] Verification failed: ${failure} (log: ${first.logPath}).`);
         const notes = [first.result.exitCode !== 0 && first.modified ? "it also modified tracked files" : null, retryNote]
           .filter((entry): entry is string => entry !== null);
-        return { status: "failed", results, failed, failure, stderr: first.result.stderr, ...failureDiagnostics(first.result, target, canonicalWorktree),
+        const env: NodeJS.ProcessEnv = install?.env ?? environment.env;
+        const tempRoot = env.TMPDIR || environment.env.TMPDIR || env.TMP || env.TEMP || tmpdir();
+        return { status: "failed", results, failed, failure, stderr: first.result.stderr,
+          ...failureDiagnostics(first.result, target, canonicalWorktree, temporaryRoots(tempRoot)),
           modified: first.modified, environment: install ? { ...environment, env: install.env, node: install.node } : environment,
           note: notes.length === 0 ? null : notes.join("; ") };
       }
