@@ -1,0 +1,37 @@
+{
+  "actionId": "17e8354b-e000-456f-abf5-aceae92079fe",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "30fcecaae7b74077d9f55e88d73000d044f8c4f55551848edc7db1165a4e458b",
+  "issue": 358,
+  "issueSessionId": "issue-358:c31a8e74c051682dba8ae6e416b31621f9e45805",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "21f3f8f16cfcb7f6b5f409ff31b21af716ebf479",
+      "path": ".plans/issue-358/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "62a00fd7921a77c7a3a58bba8e0f32dce35bed2c",
+      "path": ".plans/issue-358/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Codex plan limits changes to the two intended files, tests the decision in memory and avoids nine verification worktrees while exercising real commit ancestry, resumed checks and publication.",
+  "requiredChanges": [],
+  "responseSha256": "6f4b67f08cd4a289065e57088610514ce918a94d885abfd6fb49edd9df4144f2",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "02a3e205f2e774ed0b76b173b99f3184ad1a99d2",
+      "path": ".plans/issue-358/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cf0f85501fca2b93e79c9fe3f22b4efddf01138c",
+      "path": ".plans/issue-358/review.md"
+    }
+  ]
+}
