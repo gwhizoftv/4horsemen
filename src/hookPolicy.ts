@@ -1,4 +1,5 @@
 import { NodePinError, verificationEnvironment } from "./verificationEnvironment.js";
+import { resolveProjectEnvironment } from "./dependencyInstall.js";
 import { NO_CHECKS } from "./projectChecks.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
@@ -115,7 +116,13 @@ export const resolvesExecutable = (command: string, cwd: string, env: NodeJS.Pro
  * Which declared `argv[0]` values cannot be resolved right now, checked against
  * the clone the hooks will run in.
  */
-export const unresolvableCommands = (config: CoordinatorConfig, cwd: string): string[] => {
+export const unresolvableCommands = (
+  config: CoordinatorConfig,
+  cwd: string,
+  inheritedEnv: NodeJS.ProcessEnv = process.env
+): string[] => {
+  const generatedChecks = config.checks.filter((command) => command.installCwd !== undefined);
+  const ordinaryChecks = config.checks.filter((command) => command.installCwd === undefined);
   const commands = [
     ...(config.verify?.precommit ?? []),
     ...(config.verify?.prepush ?? []),
@@ -125,18 +132,47 @@ export const unresolvableCommands = (config: CoordinatorConfig, cwd: string): st
     ...(config.verification?.coordinated?.precommit ?? []),
     ...(config.verification?.coordinated?.prepush ?? []),
     ...(config.verification?.candidate?.checks ?? []),
-    ...config.checks
+    ...ordinaryChecks
   ];
-  const missing = new Set<string>();
-  if (!commands.length) return [];
-  let env = process.env;
-  try { env = verificationEnvironment(cwd).env; }
-  catch (error) {
-    missing.add(error instanceof NodePinError ? error.requirement : "node (unreadable project toolchain)");
+  const installTargets: Array<{ argv: readonly string[]; cwd: string }> = generatedChecks.map((command) => ({
+    argv: command.argv,
+    cwd: command.installCwd ?? "."
+  }));
+  if (
+    config.dependencyInstall != null &&
+    !installTargets.some(
+      (entry) =>
+        entry.cwd === (config.dependencyInstall!.cwd ?? ".") &&
+        JSON.stringify(entry.argv) === JSON.stringify(config.dependencyInstall!.argv)
+    )
+  ) {
+    installTargets.push({ argv: config.dependencyInstall.argv, cwd: config.dependencyInstall.cwd ?? "." });
   }
-  for (const command of commands) {
-    const executable = command.argv[0] as string;
-    if (!resolvesExecutable(executable, cwd, env)) missing.add(executable);
+
+  const missing = new Set<string>();
+  if (commands.length > 0) {
+    let env = inheritedEnv;
+    try { env = verificationEnvironment(cwd, inheritedEnv).env; }
+    catch (error) {
+      missing.add(error instanceof NodePinError ? error.requirement : "node (unreadable project toolchain)");
+    }
+    for (const command of commands) {
+      const executable = command.argv[0] as string;
+      if (!resolvesExecutable(executable, cwd, env)) missing.add(executable);
+    }
+  }
+  for (const target of installTargets) {
+    const executable = target.argv[0] as string;
+    try {
+      const resolved = resolveProjectEnvironment(cwd, target.cwd, inheritedEnv);
+      if (!resolvesExecutable(executable, resolved.workDir, resolved.env)) missing.add(executable);
+    } catch (error) {
+      if (error instanceof NodePinError) {
+        missing.add(error.requirement);
+      } else {
+        missing.add(executable);
+      }
+    }
   }
   return [...missing].sort();
 };

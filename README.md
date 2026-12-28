@@ -71,7 +71,7 @@ security sandbox. Peer agreement and passing checks still need your judgment.
 - **GitHub CLI (`gh`)**, authenticated for your product's issue and PR operations.
 - **tmux** for agent sessions.
 - **Your chosen coding-agent harnesses**, installed and authenticated.
-- **Your product's tools**, such as Go, Cargo, pytest, or the Flutter SDK, with its dependencies prepared.
+- **Your product's tools**, such as Node, pnpm, uv, Go, Cargo, pytest, or the Flutter SDK. Onboarding can install approved repository dependencies into each agent clone.
 
 The driver uses Node and pnpm regardless of your product's language. Public
 bootstrap works without GitHub authentication.
@@ -164,17 +164,32 @@ another ordered command list, or continue without automated checks. Multiple
 build systems remain separate choices. Test source files provide context; they
 are not executable commands.
 
+Onboarding also detects a locked dependency install from root files
+(`pnpm-lock.yaml`, `package-lock.json`, `yarn.lock` for Classic or modern Yarn,
+`uv.lock`, or Flutter `pubspec.yaml`; Cargo and Go fetch when building). Because
+package installs can run scripts, onboarding shows the exact command and folder
+and asks once before running it across agent clones with the project's `.nvmrc`
+Node version. For unlocked or subfolder projects, enter a command and folder or
+choose none. Noninteractive runs use `--declare` or a saved same-origin choice;
+without one, nothing is installed. Re-onboarding keeps saved choices and skips
+up-to-date clones, while fresh issue starts refresh any clone whose lockfile or
+Node pin changed or whose installed output is missing. When approved and final
+checks are nonempty, the same command is added as the first final check unless
+an install check is already declared.
+
 For nonempty commands, choose before each agent commit, before opening a pull
 request, or both. Onboarding prints the saved runtime config path. Re-onboarding
-offers to keep or change those settings; reinstall preserves them. Noninteractive
+offers to keep or change those settings (including editing dependency installation
+without resetting build checks); reinstall preserves them. Noninteractive
 runs use explicit declarations, then saved settings, then one fully resolved
 suggestion. Ambiguous native parameters require a declaration.
 
 A project with no configured checks can still proceed. Reports say
 `Automated checks skipped: none configured.` Build-only commands are reported as
 build results. Missing tools, invalid config and failing commands remain errors.
-See [workspace setup](docs/setup-workspace.md#product-languages) for native
-commands, timing, and how reviewed checks become required during an issue.
+See [workspace setup](docs/setup-workspace.md#clone-dependency-installation) for
+dependency declaration examples, skip rules, native commands, timing, and how
+reviewed checks become required during an issue.
 
 ## Platforms
 

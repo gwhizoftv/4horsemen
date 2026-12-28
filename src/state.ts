@@ -18,6 +18,8 @@ import {
   actionIdSchema,
   requiredChangesSchema,
   checkCommandSchema,
+  finalCheckCommandBaseSchema,
+  dependencyInstallSchema,
   checkProposalSchema,
   artifactCitationSchema,
   planAmendmentRequestSchema,
@@ -102,7 +104,36 @@ const evidenceIdSchema = z.enum([
 const ballotStepIdSchema = z.enum(["R3.plan-ballot", "R3.plan-verify", "R5.compare-ballot", "R6.ballot", "R4.amend-ballot"]);
 const timestampSchema = z.string().datetime({ offset: true });
 
-export { checkCommandSchema, checkCacheSchema } from "./protocol.js";
+export {
+  checkCommandSchema,
+  checkCacheSchema,
+  confinedInstallDirSchema,
+  confinedOutputPathSchema,
+  dependencyInstallCommandSchema,
+  dependencyInstallSchema,
+  type DependencyInstallCommand,
+  type DependencyInstall
+} from "./protocol.js";
+
+/** Generated install prerequisites carry `installCwd` and stay uncached. */
+export const finalCheckCommandSchema = finalCheckCommandBaseSchema.superRefine((command, ctx) => {
+  if (command.installCwd !== undefined) {
+    if (command.name !== "install") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["name"],
+        message: "generated install command with installCwd must be named 'install'"
+      });
+    }
+    if (command.cache !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["cache"],
+        message: "generated install command must not be cached"
+      });
+    }
+  }
+});
 
 /**
  * Local verification the agent-clone hooks run, declared as argument vectors so
@@ -307,7 +338,7 @@ export const checkAmendmentSchema = z.object({
   id: digestSchema,
   authorizedPin: gitShaSchema,
   additions: z.array(adoptedCheckSchema),
-  commands: z.array(checkCommandSchema),
+  commands: z.array(finalCheckCommandSchema),
   policyDigest: digestSchema,
   recordedAt: timestampSchema
 }).strict();
@@ -357,7 +388,8 @@ export const coordinatorConfigSchema = z
           .refine((value) => !value.startsWith("/") && !value.split("/").includes(".."), "context path must be confined")
       )
       .default([]),
-    checks: z.array(checkCommandSchema),
+    checks: z.array(finalCheckCommandSchema),
+    dependencyInstall: dependencyInstallSchema.optional(),
     postComplete: postCompleteCommands.optional(),
     adoptedChecks: z.array(adoptedCheckSchema).optional(),
     pollIntervalMs: z.number().int().min(100).max(60_000).default(1_000),
@@ -411,7 +443,7 @@ export const coordinatorConfigSchema = z
  */
 function refineVerificationPolicy(
   verification: z.infer<typeof verificationPolicySchema> | undefined,
-  checks: readonly z.infer<typeof checkCommandSchema>[],
+  checks: readonly z.infer<typeof finalCheckCommandSchema>[],
   context: z.RefinementCtx
 ): void {
   if (verification === undefined) return;
@@ -430,7 +462,7 @@ function refineVerificationPolicy(
   if (new Set(candidateNames).size !== candidateNames.length) issue("candidate check names must be unique", ["candidate", "checks"]);
   for (const [index, check] of candidate.checks.entries()) {
     const same = checks.find((entry) => entry.name === check.name);
-    if (same !== undefined && JSON.stringify(same.argv) !== JSON.stringify(check.argv)) {
+    if (same !== undefined && (JSON.stringify(same.argv) !== JSON.stringify(check.argv) || (same.installCwd ?? ".") !== ".")) {
       issue(`candidate check ${check.name} names a different command than the final check of that name`, ["candidate", "checks", index]);
     }
   }
@@ -459,6 +491,7 @@ export const workspaceDeclarationSchema = z
     workflowCriticalPrefixes: z.array(pathTokenSchema).optional(),
     workflowCriticalFiles: z.array(pathTokenSchema).optional(),
     checks: z.array(checkCommandSchema).optional(),
+    dependencyInstall: dependencyInstallSchema.optional(),
     postComplete: postCompleteCommands.optional(),
     branch: z
       .string()
@@ -533,7 +566,7 @@ export const startStateSchema = z
     agents: z.array(agentConfigSchema).min(1),
     /** Observed after fresh-start updates, before launch; absent on older runs. */
     agentVersions: z.record(agentIdSchema, z.string().trim().min(1).nullable()).optional(),
-    checks: z.array(checkCommandSchema),
+    checks: z.array(finalCheckCommandSchema),
     verify: verifyConfigSchema.optional(),
     pendingChecks: z.array(z.string()).optional(),
     postComplete: postCompleteCommands.optional(),
@@ -1058,7 +1091,7 @@ export const journalEventSchema = z
 
 export type CoordinatorConfig = z.infer<typeof coordinatorConfigSchema>;
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
-export type CheckCommand = z.infer<typeof checkCommandSchema>;
+export type CheckCommand = z.infer<typeof finalCheckCommandSchema>;
 export type VerifyConfig = z.infer<typeof verifyConfigSchema>;
 export type VerifyPhase = z.infer<typeof verifyPhaseSchema>;
 export type VerificationPolicy = z.infer<typeof verificationPolicySchema>;

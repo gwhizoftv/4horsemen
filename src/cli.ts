@@ -1,5 +1,6 @@
 import { activateCheckAdditions, persistCheckAdditions } from "./checkAmendments.js";
-import { chooseProjectChecks, NO_CHECKS } from "./projectChecks.js";
+import { chooseOnboardingSettings, NO_CHECKS } from "./projectChecks.js";
+import { ensureClonesDependencies } from "./dependencyInstall.js";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -31,7 +32,7 @@ import {
   type GitHubAccess,
   type GitHubProfile
 } from "./githubAuth.js";
-import { agentLabel, cloneGitHubWiringProblem, postCompleteCwd, postCompleteProductRoot, runsGrokLauncher } from "./setupWorkspace.js";
+import { agentLabel, cloneGitHubWiringProblem, postCompleteCwd, postCompleteProductRoot, runsGrokLauncher, sameRemote } from "./setupWorkspace.js";
 import { sha256 } from "./hash.js";
 import { assertRequiredArtifact, renderHookScope, resolveHookBinding, resolveWorkspaceConfig, runVerifyPhase, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { inspectOutgoingChanges, inspectStagedChanges } from "./changeClassification.js";
@@ -1436,7 +1437,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     const trustedSourceCommit = gitShaSchema.safeParse(trustedSourceResult.stdout.trim());
     if (!trustedSourceCommit.success) throw new Error("Coordinator source checkout returned an invalid trusted commit SHA.");
 
-    prepareAgentIssueBranches({
+    const prepared = prepareAgentIssueBranches({
       agents: roster,
       issue,
       branchTemplate: config.branch,
@@ -1444,6 +1445,16 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       baseBranch: config.baseBranch,
       log: io.stdout
     });
+    if (config.dependencyInstall != null) {
+      ensureClonesDependencies({
+        clones: prepared
+          .filter((entry) => entry.action !== "skipped-missing")
+          .map(({ agent, clone }) => ({ agent, clone })),
+        install: config.dependencyInstall,
+        env: io.env,
+        log: io.stdout
+      });
+    }
 
     const effective = activateCheckAdditions(roster[0]!.root, parsedBaseline.data, config);
     persistCheckAdditions(configPath, effective.active);
@@ -1668,21 +1679,33 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const githubProfile = githubAccount === undefined ? undefined : await verifyInstallAccount(githubAccount, productRoot, undefined);
       const baseBranch = await resolveInstallBaseBranch(productRoot, undefined, githubAccount, parsed.flags.get("base-branch"));
       readPreviousConfig(resolve(saved.coordRoot, "config.json"));
-      const checkConfigPath = selectWorkspaceLocation(saved.coordRoot, basename(productRoot)).configPath;
+      const canonicalProduct = worktreeRoot(productRoot) ?? productRoot;
+      const checkConfigPath = selectWorkspaceLocation(saved.coordRoot, basename(canonicalProduct)).configPath;
       const savedChecks = readPreviousConfig(checkConfigPath);
+      const productOrigin = localConfigGet(canonicalProduct, "remote.origin.url");
+      const sameOrigin = savedChecks === null || (productOrigin !== null && sameRemote(savedChecks.origin, productOrigin));
       const checkDeclaration = parsed.flags.has("declare") ? readDeclaration(resolve(io.cwd, requireFlag(parsed, "declare"))) : null;
       const canSelectChecks = dependencies.ask !== undefined ||
         (process.env.VITEST === undefined && process.stdin.isTTY === true && process.stdout.isTTY === true);
-      const selection = await chooseProjectChecks(productRoot, checkDeclaration, savedChecks, canSelectChecks ? {
-        choose, ask: dependencies.ask ?? defaultAsk, print: io.stdout
-      } : undefined);
+      const selection = await chooseOnboardingSettings({
+        root: canonicalProduct,
+        declared: checkDeclaration,
+        saved: savedChecks,
+        sameOrigin,
+        prompts: canSelectChecks ? { choose, ask: dependencies.ask ?? defaultAsk, print: io.stdout } : undefined
+      });
       const result = onboard({
         ownerUi,
         terminalProfiles: !flagIsSet(parsed, "no-terminal-profiles"),
         terminalProfileHost: dependencies.terminalProfileHost,
         githubProfile,
-        checkSettings: selection,
+        checkSettings: { verify: selection.verify, checks: selection.checks },
         replaceCheckSettings: selection.changed,
+        ...(selection.dependencyInstall === undefined ? {} : { dependencyInstall: selection.dependencyInstall }),
+        dependencyInstallSource: selection.dependencyInstallSource,
+        reviewedPrevious: savedChecks,
+        ...(parsed.flags.has("declare") ? { reviewedDeclaration: checkDeclaration } : {}),
+        env: io.env,
         baseBranch,
         ...(githubAccount === undefined ? {} : { githubAccount }),
         coordRoot: saved.coordRoot,
@@ -1761,6 +1784,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         vendor: flagIsSet(parsed, "vendor"),
         bootstrap: flagIsSet(parsed, "bootstrap-coordination"),
         dryRun: flagIsSet(parsed, "dry-run"),
+        env: io.env,
         ...(dependencies.home === undefined ? {} : { home: dependencies.home }),
         log: io.stdout
       });
@@ -1780,6 +1804,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         deleteCoordination: flagIsSet(parsed, "delete-coordination"),
         force: flagIsSet(parsed, "force"),
         dryRun: flagIsSet(parsed, "dry-run"),
+        env: io.env,
         ...(dependencies.home === undefined ? {} : { home: dependencies.home }),
         log: io.stdout
       });

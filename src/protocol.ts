@@ -21,6 +21,36 @@ export const repositoryPathSchema = z
   .max(1024)
   .refine((path) => !path.startsWith("/") && !path.split("/").includes(".."), "expected a safe repository-relative path");
 
+const isConfinedRelativePath = (path: string, allowRootDot: boolean): boolean => {
+  if (path === ".") return allowRootDot;
+  if (path.startsWith("/") || path.endsWith("/") || path.includes("\\") || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(path)) return false;
+  if (/^[A-Za-z]:/.test(path)) return false;
+  const segments = path.split("/");
+  return segments.every((segment) => segment !== "" && segment !== "." && segment !== ".." && segment.toLowerCase() !== ".git");
+};
+
+export const confinedInstallDirSchema = repositoryPathSchema.refine(
+  (path) => isConfinedRelativePath(path, true),
+  "expected '.' or a confined repository-relative directory path"
+);
+
+export const confinedOutputPathSchema = repositoryPathSchema.refine(
+  (path) => isConfinedRelativePath(path, false),
+  "expected a confined relative file or directory path inside the install folder"
+);
+
+export const dependencyInstallCommandSchema = z
+  .object({
+    argv: z.array(z.string()).min(1).refine((args) => Boolean(args[0]?.trim()), "executable must not be blank"),
+    cwd: confinedInstallDirSchema.optional(),
+    outputPath: confinedOutputPathSchema.optional()
+  })
+  .strict();
+
+export const dependencyInstallSchema = dependencyInstallCommandSchema.nullable();
+export type DependencyInstallCommand = z.infer<typeof dependencyInstallCommandSchema>;
+export type DependencyInstall = z.infer<typeof dependencyInstallSchema>;
+
 /**
  * Which inputs a coordinator receipt may treat as equivalent. Absent means the
  * command is never cached; commands that read Git history, commit identity,
@@ -53,6 +83,13 @@ export const checkCommandSchema = z
     cache: checkCacheSchema.optional(),
     /** Diagnostic re-runs after a failure; the original failure stays the outcome. */
     retry: z.number().int().min(0).max(2).optional()
+  })
+  .strict();
+
+/** Final-check command shape permitting coordinator-generated install directory metadata. */
+export const finalCheckCommandBaseSchema = checkCommandSchema
+  .extend({
+    installCwd: confinedInstallDirSchema.optional()
   })
   .strict();
 

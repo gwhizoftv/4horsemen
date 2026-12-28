@@ -1,9 +1,10 @@
 import { existsSync, readFileSync, readdirSync, lstatSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { load } from "js-yaml";
-import { checkCommandSchema } from "./protocol.js";
-import type { CheckCommand, CoordinatorConfig, WorkspaceDeclaration } from "./state.js";
+import { checkCommandSchema, dependencyInstallCommandSchema, type DependencyInstall, type DependencyInstallCommand } from "./protocol.js";
+import { finalCheckCommandSchema, type CheckCommand, type CoordinatorConfig, type WorkspaceDeclaration } from "./state.js";
 import type { ProjectPolicyProposal } from "./setupWorkspace.js";
+import { normalizeInstallCwd, normalizeOutputPath, resolveProjectDirectory } from "./dependencyInstall.js";
 
 const nodeScripts = (productRoot: string): Set<string> => {
   try {
@@ -25,7 +26,7 @@ const makeTargets = (productRoot: string): Set<string> => {
   }
 };
 
-const hasFlutterSdk = (productRoot: string): boolean => {
+export const hasFlutterSdk = (productRoot: string): boolean => {
   const mapping = (value: unknown): Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
   try {
@@ -413,4 +414,359 @@ export const resolveProjectChecks = (root: string, declared: WorkspaceDeclaratio
     throw new Error(`Ambiguous build and test commands: ${discovery.plans.map((plan) => `${plan.label}: ${plan.source} ${plan.unresolved.join(", ")}`).join("; ")}. Run coord onboard in a terminal or pass --declare <file.json>, for example { "verify": { "precommit": [], "prepush": [] }, "checks": [] }.`);
   }
   return { checks: checks ?? discovery.plans[0]?.commands ?? [], verify: verify ?? { precommit: [], prepush: [] } };
+};
+
+export type DependencyInstallProposal = {
+  label: string;
+  source: string;
+  argv: string[];
+};
+
+export type DependencyInstallDiscovery = {
+  proposal: DependencyInstallProposal | null;
+  notes: string[];
+};
+
+const isOrdinaryRootFile = (root: string, name: string): boolean => {
+  const stat = lstatSync(join(root, name), { throwIfNoEntry: false });
+  return stat !== undefined && stat.isFile();
+};
+
+const readPackageManager = (root: string): string | null => {
+  if (!isOrdinaryRootFile(root, "package.json")) return null;
+  try {
+    const pkg = jsonObject(root, "package.json");
+    return typeof pkg.packageManager === "string" ? pkg.packageManager.trim() : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * File-only detection of a locked dependency install at the repository root.
+ * Never invokes a package manager and never guesses subfolders or unlocked projects.
+ */
+export const detectDependencyInstall = (root: string): DependencyInstallDiscovery => {
+  const notes: string[] = [];
+  const candidates: DependencyInstallProposal[] = [];
+  const packageManager = readPackageManager(root);
+  const declaredJsManager = packageManager?.match(/^(pnpm|npm|yarn|bun)@(\d+)(?:\.|\+|-|$)/i);
+  const declaredJsName = declaredJsManager?.[1]?.toLowerCase() ?? null;
+  const declaredJsMajor = declaredJsManager?.[2] ? Number(declaredJsManager[2]) : null;
+
+  if (isOrdinaryRootFile(root, "pnpm-lock.yaml")) {
+    if (declaredJsName !== null && declaredJsName !== "pnpm") {
+      notes.push(`Conflicting JS package manager metadata: pnpm-lock.yaml with packageManager '${packageManager}'.`);
+    } else {
+      candidates.push({ label: "pnpm", source: "pnpm-lock.yaml", argv: ["pnpm", "install", "--frozen-lockfile"] });
+    }
+  }
+
+  if (isOrdinaryRootFile(root, "package-lock.json")) {
+    if (declaredJsName !== null && declaredJsName !== "npm") {
+      notes.push(`Conflicting JS package manager metadata: package-lock.json with packageManager '${packageManager}'.`);
+    } else {
+      candidates.push({ label: "npm", source: "package-lock.json", argv: ["npm", "ci"] });
+    }
+  }
+
+  if (isOrdinaryRootFile(root, "yarn.lock")) {
+    const signals = new Set<"classic" | "modern">();
+    let conflict = false;
+    if (declaredJsName !== null) {
+      if (declaredJsName !== "yarn") conflict = true;
+      else if (declaredJsMajor === 1) signals.add("classic");
+      else if (declaredJsMajor !== null && declaredJsMajor >= 2) signals.add("modern");
+    }
+    if (isOrdinaryRootFile(root, ".yarnrc.yml")) signals.add("modern");
+    const lockText = readFileSync(join(root, "yarn.lock"), "utf8");
+    if (/^#\s*yarn lockfile v1\b/m.test(lockText)) signals.add("classic");
+    if (/^__metadata:\s*$/m.test(lockText)) signals.add("modern");
+
+    if (!conflict && signals.size === 1) {
+      const generation = [...signals][0]!;
+      candidates.push(
+        generation === "classic"
+          ? { label: "Yarn Classic", source: "yarn.lock", argv: ["yarn", "install", "--frozen-lockfile"] }
+          : { label: "Yarn", source: "yarn.lock", argv: ["yarn", "install", "--immutable"] }
+      );
+    } else {
+      notes.push(
+        conflict || signals.size > 1
+          ? "Conflicting Yarn generation metadata across packageManager, .yarnrc.yml, and yarn.lock; enter a command manually or choose none."
+          : "Found yarn.lock, but could not determine Yarn Classic vs modern Yarn from packageManager, .yarnrc.yml, or lockfile markers; enter a command manually or choose none."
+      );
+    }
+  }
+
+  if (isOrdinaryRootFile(root, "uv.lock")) {
+    candidates.push({ label: "uv", source: "uv.lock", argv: ["uv", "sync", "--locked"] });
+  }
+
+  if (isOrdinaryRootFile(root, "pubspec.yaml") && hasFlutterSdk(root)) {
+    candidates.push({ label: "Flutter", source: "pubspec.yaml", argv: ["flutter", "pub", "get"] });
+  }
+
+  if (isOrdinaryRootFile(root, "Cargo.toml")) {
+    notes.push("Found Cargo.toml: Cargo fetches dependencies when building; no separate install step is proposed.");
+  }
+  if (isOrdinaryRootFile(root, "go.mod")) {
+    notes.push("Found go.mod: Go fetches dependencies when building; no separate install step is proposed.");
+  }
+
+  if (candidates.length > 1) {
+    notes.push(
+      `Multiple root dependency managers detected (${candidates.map((entry) => entry.source).join(", ")}); enter a command manually or choose none.`
+    );
+    return { proposal: null, notes };
+  }
+
+  return { proposal: candidates[0] ?? null, notes };
+};
+
+const sameArgv = (left: readonly string[], right: readonly string[]): boolean =>
+  left.length === right.length && left.every((value, index) => value === right[index]);
+
+const baseExecutable = (executable: string): string => {
+  const slash = executable.lastIndexOf("/");
+  return (slash >= 0 ? executable.slice(slash + 1) : executable).toLowerCase();
+};
+
+const isRecognizedInstallInvocation = (argv: readonly string[]): boolean => {
+  const bin = baseExecutable(argv[0] ?? "");
+  const second = argv[1];
+  const third = argv[2];
+  if (bin === "pnpm") return second === "install" || second === "i";
+  if (bin === "npm") return second === "ci" || second === "install" || second === "i";
+  if (bin === "yarn") return second === undefined || second === "install" || second.startsWith("-");
+  if (bin === "uv") return second === "sync";
+  if (bin === "flutter") return second === "pub" && third === "get";
+  return false;
+};
+
+/** True when owner-authored final checks already declare a dependency install step. */
+export const hasOwnerInstallCheck = (
+  commands: readonly CheckCommand[],
+  install: DependencyInstallCommand
+): boolean =>
+  commands.some((command) => {
+    if (command.installCwd !== undefined) return false;
+    if (command.name.trim().toLowerCase() === "install") return true;
+    if (sameArgv(command.argv, install.argv)) return true;
+    return isRecognizedInstallInvocation(command.argv);
+  });
+
+/**
+ * Reconcile coordinator-generated `install` prerequisites (marked with
+ * `installCwd`) against the effective dependency install decision while leaving
+ * owner-authored checks, order, and explicit empty lists intact.
+ */
+export const reconcileFinalChecks = (
+  checks: readonly CheckCommand[],
+  dependencyInstall: DependencyInstall | null | undefined
+): { checks: CheckCommand[]; overriddenByOwner: boolean } => {
+  const remaining = checks.filter((command) => command.installCwd === undefined);
+  if (remaining.length === 0 || dependencyInstall == null) {
+    return { checks: remaining, overriddenByOwner: false };
+  }
+  if (hasOwnerInstallCheck(remaining, dependencyInstall)) {
+    return { checks: remaining, overriddenByOwner: true };
+  }
+  const generated = finalCheckCommandSchema.parse({
+    name: "install",
+    argv: [...dependencyInstall.argv],
+    installCwd: dependencyInstall.cwd ?? "."
+  });
+  return { checks: [generated, ...remaining], overriddenByOwner: false };
+};
+
+export type DependencyInstallSource = "declared" | "selected" | "saved" | "unanswered";
+
+export type OnboardingSelection = CheckSettings & {
+  changed: boolean;
+  dependencyInstall: DependencyInstall | undefined;
+  dependencyInstallSource: DependencyInstallSource;
+};
+
+const promptForDependencyInstall = async (
+  root: string,
+  prompts: CheckPrompts
+): Promise<DependencyInstall> => {
+  const detection = detectDependencyInstall(root);
+  prompts.print(
+    "Dependency installation can execute package scripts across all selected agent clones, future issue refreshes, and fresh verification worktrees.\n"
+  );
+  for (const note of detection.notes) prompts.print(`  ${note}\n`);
+
+  const customLabel = detection.proposal ? "Enter another install command and folder" : "Enter an install command and folder";
+  const noneLabel = "Do not install dependencies";
+
+  let approveLabel: string | null = null;
+  if (detection.proposal !== null) {
+    const preview = { argv: detection.proposal.argv, cwd: "." };
+    prompts.print(`Proposed dependency install (${detection.proposal.source}):\n${JSON.stringify(preview, null, 2)}\n`);
+    approveLabel = `Approve ${detection.proposal.argv.join(" ")} in .`;
+  } else if (detection.notes.length === 0) {
+    prompts.print("  No recognized root lockfile found; enter a command and folder or choose none.\n");
+  }
+
+  const options = [...(approveLabel ? [approveLabel] : []), customLabel, noneLabel];
+  const choice = await prompts.choose("How should agent clone dependencies be installed?", options);
+  if (choice === null) throw new Error("Onboarding cancelled; settings were not changed.");
+  if (approveLabel !== null && choice === approveLabel) {
+    return dependencyInstallCommandSchema.parse({ argv: [...detection.proposal!.argv], cwd: "." });
+  }
+  if (choice === noneLabel) return null;
+
+  const commandLine = await prompts.ask("Dependency install command:");
+  if (commandLine === null) throw new Error("Onboarding cancelled; settings were not changed.");
+  const argv = parseCheckCommand(commandLine);
+
+  const folderLine = await prompts.ask("Folder to run it in (relative to repository root, blank or '.' for root):");
+  if (folderLine === null) throw new Error("Onboarding cancelled; settings were not changed.");
+  const cwd = normalizeInstallCwd(folderLine);
+  resolveProjectDirectory(root, cwd);
+
+  const outputLine = await prompts.ask("Optional output file or directory to verify (relative to folder, blank for automatic):");
+  if (outputLine === null) throw new Error("Onboarding cancelled; settings were not changed.");
+  const outputPath = normalizeOutputPath(outputLine);
+
+  const candidate = dependencyInstallCommandSchema.parse({
+    argv,
+    cwd,
+    ...(outputPath === undefined ? {} : { outputPath })
+  });
+  prompts.print(`Confirm dependency install:\n${JSON.stringify(candidate, null, 2)}\n`);
+  const confirmed = await prompts.choose("Approve this dependency install command?", ["Approve", "Cancel"]);
+  if (confirmed !== "Approve") throw new Error("Onboarding cancelled; settings were not changed.");
+  return candidate;
+};
+
+/**
+ * Interactive and noninteractive selection of both dependency installation and
+ * build/test commands, enforcing repository-origin matching before inheriting
+ * saved approval and reconciling generated install prerequisites cleanly.
+ */
+export const chooseOnboardingSettings = async (input: {
+  root: string;
+  declared: WorkspaceDeclaration | null;
+  saved: CoordinatorConfig | null;
+  sameOrigin?: boolean;
+  prompts?: CheckPrompts;
+}): Promise<OnboardingSelection> => {
+  const { root, declared, saved, prompts } = input;
+  const sameOrigin = input.sameOrigin ?? true;
+  const savedInstall = sameOrigin ? saved?.dependencyInstall : undefined;
+  const effectiveSaved: CoordinatorConfig | null =
+    saved === null
+      ? null
+      : sameOrigin
+        ? saved
+        : {
+            ...saved,
+            checks: saved.checks.filter((command) => command.installCwd === undefined),
+            dependencyInstall: undefined
+          };
+
+  // Interactive re-onboarding with a saved workspace and no declared check overrides:
+  // show dependency install and build/test commands in one Keep/Change menu.
+  if (effectiveSaved !== null && prompts !== undefined && declared?.verify === undefined && declared?.checks === undefined) {
+    const summary = {
+      dependencyInstall: savedInstall === undefined ? "unanswered" : savedInstall,
+      verify: effectiveSaved.verify,
+      checks: effectiveSaved.checks,
+      verification: effectiveSaved.verification,
+      documentation: effectiveSaved.documentation,
+      acceptedAdditions: effectiveSaved.adoptedChecks?.map((entry) => ({
+        description: entry.proposal.description,
+        commands: entry.proposal.commands,
+        entryPoints: entry.proposal.entryPointPaths
+      }))
+    };
+    prompts.print(`Saved project settings:\n${JSON.stringify(summary, null, 2)}\n`);
+    prompts.print(
+      "Changing build and test commands replaces them and accepted additions, and resets coordinator and documentation check overrides; keeping them preserves their timing and activation rules.\n"
+    );
+    const choice = await prompts.choose("Keep or change these settings?", ["Keep these settings", "Change settings"]);
+    if (choice === null) throw new Error("Onboarding cancelled; settings were not changed.");
+
+    if (choice === "Keep these settings") {
+      let dependencyInstall: DependencyInstall | undefined;
+      let dependencyInstallSource: DependencyInstallSource;
+      if (declared?.dependencyInstall !== undefined) {
+        dependencyInstall = declared.dependencyInstall;
+        dependencyInstallSource = "declared";
+      } else if (savedInstall !== undefined) {
+        dependencyInstall = savedInstall;
+        dependencyInstallSource = "saved";
+      } else {
+        dependencyInstall = await promptForDependencyInstall(root, prompts);
+        dependencyInstallSource = "selected";
+      }
+      return {
+        verify: effectiveSaved.verify,
+        checks: effectiveSaved.checks,
+        changed: false,
+        dependencyInstall,
+        dependencyInstallSource
+      };
+    }
+
+    let dependencyInstall: DependencyInstall | undefined;
+    let dependencyInstallSource: DependencyInstallSource;
+    if (declared?.dependencyInstall !== undefined) {
+      dependencyInstall = declared.dependencyInstall;
+      dependencyInstallSource = "declared";
+    } else {
+      dependencyInstall = await promptForDependencyInstall(root, prompts);
+      dependencyInstallSource = "selected";
+    }
+    const buildChoice = await prompts.choose("Keep or change build and test commands?", [
+      "Keep build and test commands",
+      "Change build and test commands"
+    ]);
+    if (buildChoice === null) throw new Error("Onboarding cancelled; settings were not changed.");
+    if (buildChoice === "Keep build and test commands") {
+      return {
+        verify: effectiveSaved.verify,
+        checks: effectiveSaved.checks,
+        changed: false,
+        dependencyInstall,
+        dependencyInstallSource
+      };
+    }
+    const checkSelection = await chooseProjectChecks(root, declared, null, prompts);
+    return {
+      verify: checkSelection.verify,
+      checks: checkSelection.checks,
+      changed: true,
+      dependencyInstall,
+      dependencyInstallSource
+    };
+  }
+
+  let dependencyInstall: DependencyInstall | undefined;
+  let dependencyInstallSource: DependencyInstallSource;
+  if (declared?.dependencyInstall !== undefined) {
+    dependencyInstall = declared.dependencyInstall;
+    dependencyInstallSource = "declared";
+  } else if (savedInstall !== undefined) {
+    dependencyInstall = savedInstall;
+    dependencyInstallSource = "saved";
+  } else if (prompts !== undefined) {
+    dependencyInstall = await promptForDependencyInstall(root, prompts);
+    dependencyInstallSource = "selected";
+  } else {
+    dependencyInstall = undefined;
+    dependencyInstallSource = "unanswered";
+  }
+
+  const checkSelection = await chooseProjectChecks(root, declared, effectiveSaved, prompts);
+  return {
+    verify: checkSelection.verify,
+    checks: checkSelection.checks,
+    changed: checkSelection.changed,
+    dependencyInstall,
+    dependencyInstallSource
+  };
 };

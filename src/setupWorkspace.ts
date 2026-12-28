@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { proposeToolchainPolicy } from "./projectChecks.js";
+import { proposeToolchainPolicy, reconcileFinalChecks } from "./projectChecks.js";
 import {
   git,
   gitOrThrow,
@@ -36,6 +36,7 @@ import {
   isGrokSeat,
   type CheckCommand,
   type CoordinatorConfig,
+  type DependencyInstall,
   type WorkspaceDeclaration
 } from "./state.js";
 import { repositoryPathSchema } from "./protocol.js";
@@ -197,6 +198,7 @@ export type WorkspaceConfigInput = {
   workspaceDir: string;
   declared: WorkspaceDeclaration | null;
   saved?: CoordinatorConfig | null;
+  dependencyInstall?: DependencyInstall;
   proposal: ProjectPolicyProposal;
   /**
    * Resolved absolute completion mailbox root. Written into the config so
@@ -215,8 +217,21 @@ export type WorkspaceConfigInput = {
  * refuses.
  */
 export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: CoordinatorConfig["coordination"]): CoordinatorConfig => {
-  const declared = { ...input.saved, ...input.declared };
-  const checks = declared.checks ?? input.proposal.checks ?? [];
+  const sameOrigin = input.saved == null || sameRemote(input.saved.origin, input.origin);
+  const savedInstall = sameOrigin ? input.saved?.dependencyInstall : undefined;
+  const dependencyInstall =
+    input.dependencyInstall !== undefined
+      ? input.dependencyInstall
+      : input.declared?.dependencyInstall !== undefined
+        ? input.declared.dependencyInstall
+        : savedInstall;
+  const savedForChecks =
+    input.saved == null || sameOrigin
+      ? input.saved
+      : { ...input.saved, checks: input.saved.checks.filter((command) => command.installCwd === undefined) };
+  const declared = { ...savedForChecks, ...input.declared };
+  const rawChecks = declared.checks ?? input.proposal.checks ?? [];
+  const checks = reconcileFinalChecks(rawChecks, dependencyInstall).checks;
   const verify = declared.verify ?? (input.saved ? undefined : input.proposal.verify ?? { precommit: [], prepush: [] });
   const toolchain = declared.toolchain ?? input.proposal.toolchain;
   const documentation = declared.documentation ?? input.proposal.documentation;
@@ -255,6 +270,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     digestPaths: declared.digestPaths ?? [],
     contextPaths: declared.contextPaths ?? [],
     checks,
+    ...(dependencyInstall === undefined ? {} : { dependencyInstall }),
     postComplete: declared.postComplete,
     ...(input.saved?.adoptedChecks === undefined ? {} : { adoptedChecks: input.saved.adoptedChecks }),
     pollIntervalMs: declared.pollIntervalMs ?? 1_000,
@@ -696,9 +712,14 @@ export const removeGitWrapper = (clone: string, options: EffectOptions): string 
   return null;
 };
 
-export const writeCloneExclude = (clone: string, options: EffectOptions): void => {
+export const writeCloneExclude = (
+  clone: string,
+  options: EffectOptions,
+  extraIgnores: readonly string[] = []
+): void => {
   const excludePath = join(clone, ".git", "info", "exclude");
-  const outcome = writeManagedIgnoreFile(excludePath, DEFAULT_CLONE_IGNORES, { dryRun: options.dryRun });
+  const lines = extraIgnores.length === 0 ? DEFAULT_CLONE_IGNORES : [...new Set([...DEFAULT_CLONE_IGNORES, ...extraIgnores])];
+  const outcome = writeManagedIgnoreFile(excludePath, lines, { dryRun: options.dryRun });
   if (!outcome.changed) {
     options.log(`clone exclude already current at ${excludePath}\n`);
     return;

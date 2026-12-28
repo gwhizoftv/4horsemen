@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { assertInstallDeletionAllowed, install } from "../src/install.js";
+import { cloneDependencyReceiptPath } from "../src/dependencyInstall.js";
 import { workspaceTerminalGroup } from "../src/paths.js";
 import type { TerminalBackend } from "../src/terminal.js";
 import { readConfig } from "../src/state.js";
@@ -107,6 +108,48 @@ describe("coord uninstall", () => {
     expect(tryGit(clone, "config", "--local", "--get", "consensus.agentId").exitCode).not.toBe(0);
     expect(readFileSync(join(clone, ".git", "info", "exclude"), "utf8")).not.toContain("coordination managed block");
     expect(existsSync(result.configPath)).toBe(false);
+  });
+
+  it("removes coordinator-owned per-clone dependency receipts on uninstall while preserving dependencies and dry-run state", () => {
+    const fixture = trackedProduct("plain");
+    writeFileSync(join(fixture.productRoot, "package.json"), JSON.stringify({ name: "app" }));
+    writeFileSync(join(fixture.productRoot, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    writeFileSync(
+      join(fixture.productRoot, "install-deps.sh"),
+      "#!/bin/sh\nmkdir -p node_modules\necho ok > node_modules/pkg.txt\n",
+      { mode: 0o755 }
+    );
+    git(fixture.productRoot, "add", "package.json", "pnpm-lock.yaml", "install-deps.sh");
+    git(fixture.productRoot, "commit", "-qm", "add dependency install fixture");
+    git(fixture.productRoot, "update-ref", "refs/remotes/origin/main", "HEAD");
+    const declarePath = writeDeclaration(fixture.workspaceRoot, {
+      verify: passingVerify,
+      checks: declaredChecks,
+      dependencyInstall: { argv: ["./install-deps.sh"], cwd: "." }
+    }, "deps");
+
+    const installed = installOnce(fixture, { declarePath });
+    const clone = installed.clones[0]!;
+    const { gitDirectory, receiptPath } = cloneDependencyReceiptPath(clone);
+    const unrelatedGitMeta = join(gitDirectory, "owner-note.txt");
+    writeFileSync(unrelatedGitMeta, "keep me\n");
+
+    expect(existsSync(receiptPath)).toBe(true);
+    expect(readFileSync(join(clone, "node_modules/pkg.txt"), "utf8")).toBe("ok\n");
+    expect(readFileSync(join(clone, ".git/info/exclude"), "utf8")).toContain("/node_modules/");
+
+    // Dry-run leaves receipt and excludes intact.
+    uninstallOnce(fixture, { dryRun: true });
+    expect(existsSync(receiptPath)).toBe(true);
+    expect(readFileSync(join(clone, ".git/info/exclude"), "utf8")).toContain("/node_modules/");
+
+    // Real uninstall removes receipt and managed excludes, keeping clone, node_modules, and unrelated Git metadata.
+    uninstallOnce(fixture);
+    expect(existsSync(clone)).toBe(true);
+    expect(existsSync(receiptPath)).toBe(false);
+    expect(readFileSync(join(clone, "node_modules/pkg.txt"), "utf8")).toBe("ok\n");
+    expect(readFileSync(unrelatedGitMeta, "utf8")).toBe("keep me\n");
+    expect(readFileSync(join(clone, ".git/info/exclude"), "utf8")).not.toContain("coordination managed block");
   });
 
   it("installs the Claude status-line tee in the ignored clone layer and removes it on uninstall", () => {

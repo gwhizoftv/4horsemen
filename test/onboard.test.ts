@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCli, type CliRunLoop } from "../src/cli.js";
+import { cloneDependencyReceiptPath } from "../src/dependencyInstall.js";
+import { runVerifyPhase } from "../src/hookPolicy.js";
 import { hermeticGitEnv } from "../src/mirror.js";
 import { localConfigGet } from "../src/gitExec.js";
 import { install, onboard, uninstall } from "../src/install.js";
@@ -20,6 +22,7 @@ import {
   seedTrackingRef,
   repoRoot,
   silence,
+  tryGit,
   writeDeclaration,
   type LocalProduct,
   type TempDirectory
@@ -666,4 +669,480 @@ describe("coord onboard", () => {
       process.env.PATH = originalPath;
     }
   });
+
+  it("installs approved pnpm dependencies in every clone with .nvmrc, skips current clones, and refreshes on missing output or shared lockfile change", async () => {
+    ensureBuilt();
+    const fixture = makeProduct("plain", "pnpmapp");
+    products.push(fixture);
+    // Intentionally omit .gitignore for node_modules so clone-local excludes are exercised.
+    const files: Record<string, string> = {
+      ".nvmrc": `${process.version}\n`,
+      "package.json": `${JSON.stringify({ name: "pnpmapp", scripts: { check: "test -f node_modules/installed.txt" } }, null, 2)}\n`,
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n# v1\n"
+    };
+    for (const [path, contents] of Object.entries(files)) {
+      writeFileSync(join(fixture.productRoot, path), contents);
+    }
+    git(fixture.productRoot, "add", "-A");
+    git(fixture.productRoot, "commit", "-qm", "initial pnpm project");
+    git(fixture.productRoot, "push", "-q", "origin", "main");
+    const remoteUrl = "https://github.com/acme/pnpmapp.git";
+    git(fixture.productRoot, "remote", "set-url", "origin", remoteUrl);
+    git(fixture.productRoot, "update-ref", "refs/remotes/origin/main", "HEAD");
+
+    const binDir = join(fixture.workspaceRoot, "fake-bin");
+    const oldNodeDir = join(fixture.workspaceRoot, "old-node");
+    const logPath = join(fixture.workspaceRoot, "pnpm-calls.log");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(oldNodeDir, { recursive: true });
+    writeFileSync(join(oldNodeDir, "node"), "#!/bin/sh\necho v16.18.0\n", { mode: 0o755 });
+    writeFileSync(
+      join(binDir, "pnpm"),
+      `#!/bin/sh
+set -eu
+if [ "\${1:-}" = "install" ]; then
+  printf "%s|%s|%s\\n" "$PWD" "$*" "$(node --version)" >> ${JSON.stringify(logPath)}
+  mkdir -p node_modules
+  cp pnpm-lock.yaml node_modules/installed.txt
+  exit 0
+fi
+if [ "\${1:-}" = "run" ] && [ "\${2:-}" = "check" ]; then
+  test -f node_modules/installed.txt
+  exit 0
+fi
+exit 1
+`,
+      { mode: 0o755 }
+    );
+    const customEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: `${oldNodeDir}:${binDir}:${process.env.PATH ?? ""}`
+    };
+    const readCalls = (): string[] =>
+      existsSync(logPath) ? readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean) : [];
+    const currentTip = () => git(fixture.productRoot, "rev-parse", "HEAD");
+    const localRunner = async (argv: readonly string[]) => {
+      if (argv.includes("ls-remote")) return { exitCode: 0, stdout: `${currentTip()}\trefs/heads/main\n`, stderr: "" };
+      return runner(argv);
+    };
+
+    // 1. Noninteractive onboard without saved or declared approval installs nothing and says so.
+    const unapprovedOut: string[] = [];
+    expect(
+      await runCli(["onboard", fixture.productRoot, "--agents", "codex,claude", "--profile", "reviewed"], {
+        home: null,
+        processRunner: localRunner,
+        io: { env: customEnv, stdout: (s) => unapprovedOut.push(s), stderr: (s) => unapprovedOut.push(s) }
+      })
+    ).toBe(0);
+    expect(readCalls()).toEqual([]);
+    expect(unapprovedOut.join("")).toContain("product dependencies are not installed");
+
+    // 2. Dry-run install with declared approval previews without invoking pnpm or writing receipts.
+    const declareDry = writeDeclaration(fixture.workspaceRoot, {
+      dependencyInstall: { argv: ["pnpm", "install", "--frozen-lockfile"], cwd: "." }
+    }, "dry-deps");
+    const dryOut: string[] = [];
+    install({
+      installRoot: repoRoot,
+      productRoot: fixture.productRoot,
+      coordRoot: fixture.coordRoot,
+      agents: ["codex", "claude"],
+      profile: "reviewed",
+      declarePath: declareDry,
+      writeProduct: false,
+      vendor: false,
+      bootstrap: false,
+      dryRun: true,
+      home: null,
+      env: customEnv,
+      log: (s) => dryOut.push(s)
+    });
+    expect(readCalls()).toEqual([]);
+    expect(dryOut.join("")).toContain("would install dependencies");
+
+    // 3. Interactive onboard: approve proposed install once, select checks with Both timing.
+    const changeAnswers = [
+      "Change settings",
+      "Approve pnpm install --frozen-lockfile in .",
+      "Change build and test commands",
+      "pnpm checks — package.json",
+      "Both"
+    ];
+    const approvedOut: string[] = [];
+    expect(
+      await runCli(["onboard", fixture.productRoot, "--agents", "codex,claude", "--profile", "reviewed"], {
+        home: null,
+        processRunner: localRunner,
+        choose: async (question) => (question.includes("GitHub account") ? null : changeAnswers.shift() ?? null),
+        ask: async () => null,
+        io: { env: customEnv, stdout: (s) => approvedOut.push(s), stderr: (s) => approvedOut.push(s) }
+      }),
+      approvedOut.join("")
+    ).toBe(0);
+    expect(readCalls()).toHaveLength(2);
+    const codexClone = agentCloneDirectory(fixture.workspaceRoot, "pnpmapp", "codex");
+    const claudeClone = agentCloneDirectory(fixture.workspaceRoot, "pnpmapp", "claude");
+    for (const clone of [codexClone, claudeClone]) {
+      expect(readCalls()).toContain(`${realpathSync(clone)}|install --frozen-lockfile|${process.version}`);
+      expect(git(clone, "status", "--porcelain")).toBe("");
+      // Route clone fetches to the local bare origin for offline issue-start tests.
+      git(clone, "config", "--local", `url.${fixture.originPath}.insteadOf`, remoteUrl);
+    }
+    expect(git(fixture.productRoot, "status", "--porcelain")).toBe("");
+
+    const configPath = join(dirname(fixture.productRoot), "coord-runtime", "config.json");
+    const savedConfig = readConfig(configPath);
+    expect(savedConfig.dependencyInstall).toEqual({ argv: ["pnpm", "install", "--frozen-lockfile"], cwd: "." });
+    expect(savedConfig.checks[0]).toEqual({ name: "install", argv: ["pnpm", "install", "--frozen-lockfile"], installCwd: "." });
+
+    // Every agent clone passes its pre-commit check with no manual step.
+    const oldPath = process.env.PATH;
+    try {
+      process.env.PATH = customEnv.PATH;
+      for (const clone of [codexClone, claudeClone]) {
+        expect(runVerifyPhase({ clone, config: savedConfig, phase: "precommit", log: () => undefined })).toEqual({ ok: true });
+      }
+    } finally {
+      process.env.PATH = oldPath;
+    }
+
+    // 4. Re-onboarding keeps the saved choice and skips both up-to-date clones.
+    expect(
+      await runCli(["onboard", fixture.productRoot, "--agents", "codex,claude", "--profile", "reviewed"], {
+        home: null,
+        processRunner: localRunner,
+        io: { env: customEnv, stdout: () => undefined, stderr: () => undefined }
+      })
+    ).toBe(0);
+    expect(readCalls()).toHaveLength(2);
+
+    // 5. Fresh issue start succeeds with untracked node_modules (excluded locally), skips up-to-date clones,
+    //    while unrelated untracked work still blocks checkout; resume never reruns install.
+    writeFileSync(join(codexClone, "unrelated.txt"), "dirty\n");
+    const blockedErrors: string[] = [];
+    expect(
+      await runCli(["1", "--product", fixture.productRoot], {
+        home: null,
+        processRunner: localRunner,
+        makeRunLoop: fakeLoop,
+        io: { env: customEnv, stdout: () => undefined, stderr: (s) => blockedErrors.push(s) }
+      })
+    ).toBe(2);
+    expect(blockedErrors.join("")).toContain("unrelated.txt");
+    rmSync(join(codexClone, "unrelated.txt"));
+
+    expect(
+      await runCli(["1", "--product", fixture.productRoot], {
+        home: null,
+        processRunner: localRunner,
+        makeRunLoop: fakeLoop,
+        io: { env: customEnv, stdout: () => undefined, stderr: () => undefined }
+      })
+    ).toBe(0);
+    expect(readCalls()).toHaveLength(2);
+    const issue1Paths = issueRuntimePaths(dirname(configPath), 1);
+    expect(readStartState(issue1Paths).checks[0]).toEqual({
+      name: "install", argv: ["pnpm", "install", "--frozen-lockfile"], installCwd: "."
+    });
+    // Resume issue 1 never reruns dependency install.
+    expect(
+      await runCli(["1", "--product", fixture.productRoot], {
+        home: null,
+        processRunner: async () => { throw new Error("resume must not refetch"); },
+        makeRunLoop: fakeLoop,
+        io: { env: customEnv, stdout: () => undefined, stderr: () => undefined }
+      })
+    ).toBe(0);
+    expect(readCalls()).toHaveLength(2);
+
+    // 6. Delete node_modules in only one clone; next fresh issue refreshes only that clone.
+    rmSync(join(codexClone, "node_modules"), { recursive: true, force: true });
+    expect(
+      await runCli(["2", "--product", fixture.productRoot], {
+        home: null,
+        processRunner: localRunner,
+        makeRunLoop: fakeLoop,
+        io: { env: customEnv, stdout: () => undefined, stderr: () => undefined }
+      })
+    ).toBe(0);
+    expect(readCalls()).toHaveLength(3);
+    expect(readCalls().at(-1)).toContain(realpathSync(codexClone));
+
+    // 7. Push a lockfile change on the shared branch; next fresh issue refreshes both clones.
+    writeFileSync(join(fixture.productRoot, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n# v2\n");
+    git(fixture.productRoot, "add", "pnpm-lock.yaml");
+    git(fixture.productRoot, "commit", "-qm", "update lockfile");
+    git(fixture.productRoot, "push", "-q", fixture.originPath, "main");
+    expect(
+      await runCli(["3", "--product", fixture.productRoot], {
+        home: null,
+        processRunner: localRunner,
+        makeRunLoop: fakeLoop,
+        io: { env: customEnv, stdout: () => undefined, stderr: () => undefined }
+      })
+    ).toBe(0);
+    expect(readCalls()).toHaveLength(5);
+    for (const clone of [codexClone, claudeClone]) {
+      expect(readFileSync(join(clone, "node_modules/installed.txt"), "utf8")).toContain("# v2");
+    }
+  }, 45_000);
+
+  it("supports subfolder installs with nested .nvmrc, doctor registration, failure output tails, retry after partial output, and tracked-file recovery", async () => {
+    ensureBuilt();
+    const fixture = makeProduct("plain", "subapp");
+    products.push(fixture);
+    const nvmDir = join(fixture.workspaceRoot, "nvm");
+    const node95 = join(nvmDir, "versions/node/v95.1.0/bin");
+    const node94 = join(nvmDir, "versions/node/v94.1.0/bin");
+    for (const [dir, ver] of [[node95, "v95.1.0"], [node94, "v94.1.0"]] as const) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "node"), `#!/bin/sh\necho ${ver}\n`, { mode: 0o755 });
+    }
+    const modeFile = join(fixture.workspaceRoot, "mode.txt");
+    const runLog = join(fixture.workspaceRoot, "sub-runs.log");
+    writeFileSync(modeFile, "ok\n");
+    writeFileSync(join(fixture.productRoot, ".gitignore"), "client/vendor/\n");
+    mkdirSync(join(fixture.productRoot, "client"), { recursive: true });
+    writeFileSync(join(fixture.productRoot, "client/.nvmrc"), "95\n");
+    writeFileSync(join(fixture.productRoot, "client/tracked.txt"), "original\n");
+    writeFileSync(
+      join(fixture.productRoot, "client/setup.sh"),
+      `#!/bin/sh
+set -eu
+MODE=$(cat ${JSON.stringify(modeFile)})
+printf "%s|%s|%s\\n" "$PWD" "$(node --version)" "$MODE" >> ${JSON.stringify(runLog)}
+if [ "$MODE" = "fail-partial" ]; then
+  mkdir -p vendor
+  echo partial > vendor/partial.txt
+  i=1
+  while [ "$i" -le 40 ]; do
+    echo "verbose build line $i"
+    i=$((i + 1))
+  done
+  echo "FINAL DIAGNOSTIC: package fetch failed" >&2
+  exit 7
+fi
+if [ "$MODE" = "mutate-zero" ]; then
+  mkdir -p vendor
+  echo ok > vendor/ok.txt
+  echo tampered > tracked.txt
+  echo added > new-staged.txt
+  git add new-staged.txt
+  exit 0
+fi
+if [ "$MODE" = "mutate-nonzero" ]; then
+  echo tampered > tracked.txt
+  echo added > new-staged.txt
+  git add new-staged.txt
+  echo "MUTATING FAILURE" >&2
+  exit 3
+fi
+mkdir -p vendor
+echo "$(node --version)" > vendor/ok.txt
+`,
+      { mode: 0o755 }
+    );
+    git(fixture.productRoot, "add", "-A");
+    git(fixture.productRoot, "commit", "-qm", "add subfolder install project");
+    git(fixture.productRoot, "push", "-q", "origin", "main");
+    const remoteUrl = "https://github.com/acme/subapp.git";
+    git(fixture.productRoot, "remote", "set-url", "origin", remoteUrl);
+    git(fixture.productRoot, "update-ref", "refs/remotes/origin/main", "HEAD");
+
+    const declarePath = writeDeclaration(fixture.workspaceRoot, {
+      verify: { precommit: [], prepush: [] },
+      checks: [{ name: "check", argv: ["true"] }],
+      dependencyInstall: { argv: ["./setup.sh"], cwd: "client", outputPath: "vendor" }
+    }, "subapp-declare");
+    const env: NodeJS.ProcessEnv = { ...process.env, NVM_DIR: nvmDir };
+    const readRuns = () => existsSync(runLog) ? readFileSync(runLog, "utf8").trim().split("\n").filter(Boolean) : [];
+    const currentTip = () => git(fixture.productRoot, "rev-parse", "HEAD");
+    const localRunner = async (argv: readonly string[]) => {
+      if (argv.includes("ls-remote")) return { exitCode: 0, stdout: `${currentTip()}\trefs/heads/main\n`, stderr: "" };
+      return runner(argv);
+    };
+
+    // 1. Onboard with relative subfolder script + nested .nvmrc: doctor passes and owner locator is recorded.
+    expect(
+      await runCli(["onboard", fixture.productRoot, "--agents", "claude", "--profile", "solo", "--declare", declarePath], {
+        home: null,
+        processRunner: localRunner,
+        io: { env, stdout: () => undefined, stderr: () => undefined }
+      })
+    ).toBe(0);
+    const clone = agentCloneDirectory(fixture.workspaceRoot, "subapp", "claude");
+    const configPath = join(dirname(fixture.productRoot), "coord-runtime", "config.json");
+    expect(localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(realpathSync(configPath));
+    expect(readFileSync(join(clone, "client/vendor/ok.txt"), "utf8").trim()).toBe("v95.1.0");
+    expect(readRuns()).toHaveLength(1);
+    git(clone, "config", "--local", `url.${fixture.originPath}.insteadOf`, remoteUrl);
+
+    // 2. Repeat onboard skips; changing client/.nvmrc invalidates receipt and reinstalls with v94.1.0.
+    expect(
+      await runCli(["onboard", fixture.productRoot, "--agents", "claude", "--profile", "solo", "--declare", declarePath], {
+        home: null,
+        processRunner: localRunner,
+        io: { env, stdout: () => undefined, stderr: () => undefined }
+      })
+    ).toBe(0);
+    expect(readRuns()).toHaveLength(1);
+
+    writeFileSync(join(fixture.productRoot, "client/.nvmrc"), "94\n");
+    git(fixture.productRoot, "add", "client/.nvmrc");
+    git(fixture.productRoot, "commit", "-qm", "switch nested nvmrc");
+    git(fixture.productRoot, "push", "-q", fixture.originPath, "main");
+    expect(
+      await runCli(["1", "--product", fixture.productRoot], {
+        home: null,
+        processRunner: localRunner,
+        makeRunLoop: fakeLoop,
+        io: { env, stdout: () => undefined, stderr: () => undefined }
+      })
+    ).toBe(0);
+    expect(readRuns()).toHaveLength(2);
+    expect(readFileSync(join(clone, "client/vendor/ok.txt"), "utf8").trim()).toBe("v94.1.0");
+
+    // 3. Delete indicator, fail refresh with verbose output + partial output recreation:
+    //    must fail nonzero naming clone & tail, create no runtime, and retry cleanly when fixed.
+    rmSync(join(clone, "client/vendor"), { recursive: true, force: true });
+    writeFileSync(modeFile, "fail-partial\n");
+    const failErr: string[] = [];
+    expect(
+      await runCli(["2", "--product", fixture.productRoot], {
+        home: null,
+        processRunner: localRunner,
+        makeRunLoop: fakeLoop,
+        io: { env, stdout: () => undefined, stderr: (s) => failErr.push(s) }
+      })
+    ).not.toBe(0);
+    const failText = failErr.join("");
+    expect(failText).toContain(clone);
+    expect(failText).toContain("FINAL DIAGNOSTIC: package fetch failed");
+    expect(existsSync(issueRuntimePaths(dirname(configPath), 2).issueRoot)).toBe(false);
+    expect(existsSync(cloneDependencyReceiptPath(clone).receiptPath)).toBe(false);
+    // Partial output exists on disk, yet retrying must still execute because prior receipt was invalidated.
+    expect(existsSync(join(clone, "client/vendor/partial.txt"))).toBe(true);
+    writeFileSync(modeFile, "ok\n");
+    expect(
+      await runCli(["2", "--product", fixture.productRoot], {
+        home: null,
+        processRunner: localRunner,
+        makeRunLoop: fakeLoop,
+        io: { env, stdout: () => undefined, stderr: () => undefined }
+      })
+    ).toBe(0);
+    expect(readRuns()).toHaveLength(4);
+
+    // 4. Tracked mutation on BOTH exit 0 and nonzero exit restores tracked file, unstages new file, and fails.
+    for (const mode of ["mutate-zero", "mutate-nonzero"] as const) {
+      rmSync(join(clone, "client/vendor"), { recursive: true, force: true });
+      writeFileSync(modeFile, `${mode}\n`);
+      const err: string[] = [];
+      expect(
+        await runCli(["onboard", fixture.productRoot, "--agents", "claude", "--profile", "solo", "--declare", declarePath], {
+          home: null,
+          processRunner: localRunner,
+          io: { env, stdout: () => undefined, stderr: (s) => err.push(s) }
+        })
+      ).not.toBe(0);
+      expect(err.join("")).toContain(clone);
+      expect(err.join("")).toContain("modified tracked files");
+      expect(readFileSync(join(clone, "client/tracked.txt"), "utf8")).toBe("original\n");
+      expect(git(clone, "status", "--porcelain", "--untracked-files=no")).toBe("");
+      expect(existsSync(join(clone, "client/new-staged.txt"))).toBe(true);
+      expect(existsSync(cloneDependencyReceiptPath(clone).receiptPath)).toBe(false);
+      rmSync(join(clone, "client/new-staged.txt"));
+    }
+
+    // 5. Pending tracked edits refuse install without touching them.
+    writeFileSync(modeFile, "ok\n");
+    writeFileSync(join(clone, "client/tracked.txt"), "owner edit\n");
+    const dirtyErr: string[] = [];
+    expect(
+      await runCli(["onboard", fixture.productRoot, "--agents", "claude", "--profile", "solo", "--declare", declarePath], {
+        home: null,
+        processRunner: localRunner,
+        io: { env, stdout: () => undefined, stderr: (s) => dirtyErr.push(s) }
+      })
+    ).not.toBe(0);
+    expect(dirtyErr.join("")).toContain("pending tracked changes");
+    expect(readFileSync(join(clone, "client/tracked.txt"), "utf8")).toBe("owner edit\n");
+    git(clone, "checkout", "--", "client/tracked.txt");
+
+    // 6. Symlinked subfolder is refused without executing.
+    rmSync(join(clone, "client"), { recursive: true, force: true });
+    symlinkSync(fixture.workspaceRoot, join(clone, "client"));
+    const beforeSymlinkRuns = readRuns().length;
+    const symErr: string[] = [];
+    expect(
+      await runCli(["onboard", fixture.productRoot, "--agents", "claude", "--profile", "solo", "--declare", declarePath], {
+        home: null,
+        processRunner: localRunner,
+        io: { env, stdout: () => undefined, stderr: (s) => symErr.push(s) }
+      })
+    ).not.toBe(0);
+    expect(symErr.join("")).toMatch(/symlink/i);
+    expect(readRuns().length).toBe(beforeSymlinkRuns);
+    expect(tryGit(fixture.productRoot, "status", "--porcelain").stdout.trim()).toBe("");
+  }, 45_000);
+
+  it("covers Yarn PnP clone-local excludes and leaves repositories with no recognized lockfile unchanged", async () => {
+    ensureBuilt();
+    const pnp = makeProduct("plain", "pnpapp");
+    products.push(pnp);
+    writeFileSync(join(pnp.productRoot, "package.json"), JSON.stringify({ name: "pnpapp", packageManager: "yarn@4.2.0" }));
+    writeFileSync(join(pnp.productRoot, "yarn.lock"), "__metadata:\n  version: 8\n");
+    writeFileSync(
+      join(pnp.productRoot, "fake-yarn.sh"),
+      "#!/bin/sh\nmkdir -p .yarn\necho pnp > .pnp.cjs\necho state > .yarn/install-state.gz\n",
+      { mode: 0o755 }
+    );
+    git(pnp.productRoot, "add", "-A");
+    git(pnp.productRoot, "commit", "-qm", "yarn pnp fixture");
+    git(pnp.productRoot, "push", "-q", "origin", "main");
+    git(pnp.productRoot, "remote", "set-url", "origin", "https://github.com/acme/pnpapp.git");
+    git(pnp.productRoot, "update-ref", "refs/remotes/origin/main", "HEAD");
+    const declare = writeDeclaration(pnp.workspaceRoot, {
+      verify: { precommit: [], prepush: [] },
+      checks: [],
+      dependencyInstall: { argv: ["./fake-yarn.sh"], cwd: "." }
+    }, "pnp-declare");
+    const pnpTip = git(pnp.productRoot, "rev-parse", "HEAD");
+    const pnpRunner = async (argv: readonly string[]) =>
+      argv.includes("ls-remote") ? { exitCode: 0, stdout: `${pnpTip}\trefs/heads/main\n`, stderr: "" } : runner(argv);
+
+    expect(
+      await runCli(["onboard", pnp.productRoot, "--agents", "claude", "--profile", "solo", "--declare", declare], {
+        home: null,
+        processRunner: pnpRunner,
+        io: { stdout: () => undefined, stderr: () => undefined }
+      })
+    ).toBe(0);
+    const pnpClone = agentCloneDirectory(pnp.workspaceRoot, "pnpapp", "claude");
+    expect(existsSync(join(pnpClone, ".pnp.cjs"))).toBe(true);
+    expect(git(pnpClone, "status", "--porcelain")).toBe("");
+    // Issue checkout succeeds with untracked .pnp.cjs and .yarn/install-state.gz excluded locally.
+    expect(
+      await runCli(["1", "--product", pnp.productRoot], {
+        home: null,
+        processRunner: pnpRunner,
+        makeRunLoop: fakeLoop,
+        io: { stdout: () => undefined, stderr: () => undefined }
+      })
+    ).toBe(0);
+
+    // Repository with no recognized lockfile onboards cleanly as today.
+    const plain = product("plainrepo", { "README.md": "# plain\n" });
+    const out: string[] = [];
+    expect(
+      await runCli(["onboard", plain.productRoot, "--agents", "claude", "--profile", "solo"], {
+        home: null,
+        processRunner: runner,
+        io: { stdout: (s) => out.push(s), stderr: (s) => out.push(s) }
+      })
+    ).toBe(0);
+    expect(readConfig(join(dirname(plain.productRoot), "coord-runtime", "config.json")).dependencyInstall).toBeUndefined();
+    expect(out.join("")).toContain("product dependencies are not installed");
+  }, 30_000);
 });

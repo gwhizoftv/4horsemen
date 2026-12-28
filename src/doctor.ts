@@ -442,7 +442,12 @@ export const inspectStartupAgent = (start: StartState, agent: StartState["agents
   }
 };
 
-const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: string): DoctorFinding[] => {
+const checkDeclarations = (
+  config: CoordinatorConfig,
+  configPath: string,
+  cwd: string,
+  env?: NodeJS.ProcessEnv
+): DoctorFinding[] => {
   const findings: DoctorFinding[] = [];
   if (config.verify === undefined) {
     findings.push(
@@ -454,7 +459,7 @@ const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: s
       )
     );
   }
-  for (const executable of unresolvableCommands(config, cwd)) {
+  for (const executable of unresolvableCommands(config, cwd, env)) {
     findings.push(
       finding(
         "toolchain",
@@ -473,6 +478,7 @@ export type DoctorOptions = {
   terminalProfileHost?: TerminalProfileHost | null;
   /** Owner home for Claude's user settings layer; tests pass their own. */
   home?: string | null;
+  env?: NodeJS.ProcessEnv;
   productRoot?: string;
   project?: string;
 };
@@ -524,12 +530,13 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
     const clone = cloneOf(configPath, agent.root);
     return { clone, binding: resolveHookBinding({ clone, configPath, phase: "precommit" }) };
   });
+  const unboundCwd = bindings.map(({ clone }) => clone).find((clone) => existsSync(clone)) ?? dirname(configPath);
   const declarations = bindings.some(({ binding }) => binding.bound)
     ? bindings.flatMap(({ clone, binding }) => binding.bound
-      ? checkDeclarations({ ...config, ...binding.policy, verify: binding.commands }, configPath, clone)
+      ? checkDeclarations({ ...config, ...binding.policy, verify: binding.commands }, configPath, clone, options.env)
         .map((entry) => ({ ...entry, message: `Active issue ${binding.issue}: ${entry.message}` }))
       : [])
-    : checkDeclarations(config, configPath, dirname(configPath));
+    : checkDeclarations(config, configPath, unboundCwd, options.env);
 
   // Check workspace hooks once per active issue, using the same cwd and PATH as the owner runner.
   const boundPolicies = new Map(bindings.flatMap(({ binding }) =>

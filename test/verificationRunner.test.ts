@@ -385,3 +385,87 @@ it("cannot reuse an earlier policy receipt after adding a check obligation", asy
   expect(reused.results[0]?.reused).toBe(true);
   expect(runs).toBe(2);
 });
+
+it("runs a generated nested install with its subfolder Node pin and literal argv before a root check", async () => {
+  const { root, seed, paths, input } = setup();
+  const rootNvm = join(root, "nvm");
+  const subBin = join(rootNvm, "versions/node/v98.2.0/bin");
+  const rootBin = join(rootNvm, "versions/node/v96.1.0/bin");
+  for (const [dir, ver] of [[subBin, "v98.2.0"], [rootBin, "v96.1.0"]] as const) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "node"), `#!/bin/sh\necho ${ver}\n`, { mode: 0o755 });
+  }
+  writeFileSync(join(seed, ".nvmrc"), "96\n");
+  mkdirSync(join(seed, "client"), { recursive: true });
+  writeFileSync(join(seed, "client/.nvmrc"), "98\n");
+  writeFileSync(
+    join(seed, "client/install.sh"),
+    '#!/bin/sh\nmkdir -p deps\nprintf "%s|%s|%s\\n" "$PWD" "$1" "$(node --version)" > deps/stamp.txt\n',
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(seed, "verify.sh"),
+    '#!/bin/sh\ntest -f client/deps/stamp.txt || exit 2\nprintf "%s|%s\\n" "$(cat client/deps/stamp.txt)" "$(node --version)"\n',
+    { mode: 0o755 }
+  );
+  git(seed, "add", ".");
+  git(seed, "commit", "-qm", "add nested install and root check");
+  const pin = git(seed, "rev-parse", "HEAD");
+  git(paths.mirror, "fetch", "origin", pin);
+
+  const installCheck = { name: "install", argv: ["./install.sh", "{worktree}"], installCwd: "client" };
+  const rootCheck = { name: "verify", argv: ["./verify.sh"] };
+  const observed: Array<{ argv: readonly string[]; cwd: string; stdout: string }> = [];
+  const realRunner = async (argv: readonly string[], cwd: string, options?: { env?: NodeJS.ProcessEnv }) => {
+    const res = spawnSync(argv[0]!, argv.slice(1), { cwd, env: options?.env, encoding: "utf8" });
+    const out = { exitCode: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+    observed.push({ argv, cwd, stdout: out.stdout });
+    return out;
+  };
+
+  vi.stubEnv("NVM_DIR", rootNvm);
+  try {
+    const passed = await runVerification({
+      ...input([installCheck, rootCheck], realRunner),
+      pin,
+      environment: undefined
+    });
+    expect(passed.status).toBe("passed");
+    expect(observed[0]!.argv).toEqual(["./install.sh", "{worktree}"]);
+    expect(observed[0]!.cwd.endsWith("/client")).toBe(true);
+    expect(observed[1]!.stdout.trim()).toMatch(/\/client\|\{worktree\}\|v98\.2\.0\|v96\.1\.0$/);
+
+    // Root .nvmrc fallback when subfolder has no .nvmrc.
+    rmSync(join(seed, "client/.nvmrc"));
+    git(seed, "add", "-A");
+    git(seed, "commit", "-qm", "remove nested nvmrc");
+    const fallbackPin = git(seed, "rev-parse", "HEAD");
+    git(paths.mirror, "fetch", "origin", fallbackPin);
+    observed.length = 0;
+    const fallback = await runVerification({
+      ...input([installCheck, rootCheck], realRunner),
+      pin: fallbackPin,
+      environment: undefined
+    });
+    expect(fallback.status).toBe("passed");
+    expect(observed[1]!.stdout.trim()).toMatch(/\/client\|\{worktree\}\|v96\.1\.0\|v96\.1\.0$/);
+
+    // Redirected symlink directory fails cleanly without executing the command.
+    rmSync(join(seed, "client"), { recursive: true, force: true });
+    symlinkSync("src", join(seed, "client"));
+    git(seed, "add", "-A");
+    git(seed, "commit", "-qm", "replace client with symlink");
+    const symlinkPin = git(seed, "rev-parse", "HEAD");
+    git(paths.mirror, "fetch", "origin", symlinkPin);
+    let ranSymlink = false;
+    const blocked = await runVerification({
+      ...input([installCheck], async () => { ranSymlink = true; return ok(); }),
+      pin: symlinkPin,
+      environment: undefined
+    });
+    expect(blocked.status).toBe("failed");
+    expect(ranSymlink).toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

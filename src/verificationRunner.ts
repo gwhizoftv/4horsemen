@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { verificationEnvironment } from "./verificationEnvironment.js";
+import { resolveProjectEnvironment } from "./dependencyInstall.js";
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hermeticGitEnv } from "./mirror.js";
 import { assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
@@ -222,6 +223,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
     // later command, and any receipt it reuses or writes, always sees the pin.
     const canonicalWorktree = realpathSync(target);
     if (!trackedInputsClean(target)) throw new Error(`Verification worktree for ${input.pin} does not match its pin.`);
+    const inheritedEnv = input.environment?.env ?? process.env;
     if (input.execution !== "baseline" && (!input.environment || existsSync(containedPath(target, ".nvmrc")))) {
       environment = { ...environment, ...verificationEnvironment(target, environment.env) };
     }
@@ -273,7 +275,41 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
         queueWaitMs = Math.max(0, Date.parse(input.now()) - queuedAt);
       }
 
-      const argv = command.argv.map((argument) => argument.replaceAll("{worktree}", target));
+      const isGeneratedInstall = command.installCwd !== undefined;
+      let commandCwd = target;
+      let commandEnv = environment.env;
+      let commandDirLabel: string | null = null;
+      if (isGeneratedInstall) {
+        try {
+          const resolvedInstall = resolveProjectEnvironment(target, command.installCwd, inheritedEnv);
+          commandCwd = resolvedInstall.workDir;
+          commandEnv = resolvedInstall.env;
+          commandDirLabel = resolvedInstall.normalizedCwd;
+        } catch (error) {
+          if (slot !== null) release(slot);
+          const logPath = containedPath(logs, `${randomUUID()}.log`);
+          const message = error instanceof Error ? error.message : String(error);
+          writeFileSync(logPath, `coord: cannot prepare generated install '${command.name}' (cwd=${command.installCwd}): ${message}\n`, { mode: 0o600 });
+          const startedAt = input.now();
+          const completedAt = input.now();
+          const measurement = verificationMeasurement({ trigger: "coordinator", phase: input.phase,
+            inputIdentity: input.classification.inputIdentity, classification: input.classification.kind,
+            reason: input.classification.reason, command: { name: command.name, argv: [...command.argv] }, startedAt, completedAt,
+            exitCode: 1, skipReason: null, cacheReason, attempt: 1, logPath, error: message });
+          if (input.execution !== "baseline") journal("verification-run", measurement, completedAt);
+          if (input.phase === "finalization" && input.execution !== "baseline") {
+            journal("final-check", { tier: "checks", name: command.name, argv: [...command.argv], exitCode: 1,
+              durationMs: measurement.durationMs, logPath, attempt: 1, cacheReason }, completedAt);
+          }
+          const failed: CheckResult = { name: command.name, argv: [...command.argv], exitCode: 1, logPath, attempts: 1 };
+          results.push(failed);
+          progress(`[ACTION] Verification failed: ${command.name} failed (${message}) (log: ${logPath}).`);
+          return { status: "failed", results, failed, failure: `${command.name} failed: ${message}`, stderr: message,
+            excerpt: `[stderr] ${message}`.slice(0, 2048), signature: null, modified: false, environment, note: null };
+        }
+      }
+
+      const argv = isGeneratedInstall ? [...command.argv] : command.argv.map((argument) => argument.replaceAll("{worktree}", target));
       const attempts = input.execution === "baseline" ? 1 : 1 + (command.retry ?? 0);
       let original: { result: ProcessResult; logPath: string; measurement: Pick<VerificationMeasurement, "durationMs" | "completedAt">; modified: boolean } | null = null;
       let retryNote: string | null = null;
@@ -300,14 +336,16 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
           return measurement;
         };
         let result: ProcessResult;
-        progress(`[WAIT] Running ${command.name}${attempt > 1 ? ` (diagnostic retry ${attempt - 1}; original failure remains)` : ""}...`);
-        try { result = await input.processRunner(argv, target, { env: environment.env }); }
+        const dirSuffix = commandDirLabel === null ? "" : ` in ${commandDirLabel}`;
+        progress(`[WAIT] Running ${command.name}${dirSuffix}${attempt > 1 ? ` (diagnostic retry ${attempt - 1}; original failure remains)` : ""}...`);
+        const cmdHeader = commandDirLabel === null ? `$ ${argv.join(" ")}` : `$ (cd ${commandDirLabel}) ${argv.join(" ")}`;
+        try { result = await input.processRunner(argv, commandCwd, { env: commandEnv }); }
         catch (error) {
           const launch = error as NodeJS.ErrnoException & { path?: string };
-          if (input.phase === "finalization" && launch?.code === "ENOENT" && launch.path === argv[0] && existsSync(target)) {
+          if (input.phase === "finalization" && launch?.code === "ENOENT" && launch.path === argv[0] && existsSync(commandCwd)) {
             result = { exitCode: 127, stdout: "", stderr: `Missing executable: ${argv[0]} (ENOENT)` };
           } else {
-            writeFileSync(logPath, `$ ${argv.join(" ")}\n${String(error)}\n`, { mode: 0o600 });
+            writeFileSync(logPath, `${cmdHeader}\n${String(error)}\n`, { mode: 0o600 });
             record(1, String(error));
             progress(`[ACTION] ${command.name}: could not start/finish (log: ${logPath}).`);
             // A coordinator launch failure is not a rejected agent submission.
@@ -315,8 +353,8 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
           }
         }
         const modified = !trackedInputsClean(target);
-        progress(`${result.exitCode === 0 && !modified ? "[OK]" : "[ACTION]"} ${command.name}: ${result.exitCode === 0 && !modified ? "passed" : "failed"}${attempt > 1 ? "; diagnostic only, original failure remains" : ""} (log: ${logPath}).`);
-        writeFileSync(logPath, `$ ${argv.join(" ")}\n--- stdout ---\n${result.stdout}\n--- stderr ---\n${result.stderr}\nexit ${result.exitCode}\n` +
+        progress(`${result.exitCode === 0 && !modified ? "[OK]" : "[ACTION]"} ${command.name}${dirSuffix}: ${result.exitCode === 0 && !modified ? "passed" : "failed"}${attempt > 1 ? "; diagnostic only, original failure remains" : ""} (log: ${logPath}).`);
+        writeFileSync(logPath, `${cmdHeader}\n--- stdout ---\n${result.stdout}\n--- stderr ---\n${result.stderr}\nexit ${result.exitCode}\n` +
           (modified ? "coord: this command modified tracked files, so the pin's bytes are not what was checked.\n" : ""), { mode: 0o600 });
         const measurement = record(result.exitCode);
         if (input.phase === "finalization" && input.execution !== "baseline") {

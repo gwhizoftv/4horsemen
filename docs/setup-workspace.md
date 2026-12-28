@@ -796,9 +796,12 @@ Re-open Terminal views afterward with `coord N` (recreates tmux/agents and
 missing windows) or `coord attach N` while the coordinator is already running.
 
 By default uninstall clears the agent-clone hook wiring, the managed exclude block, the
-launchers, and the clone's coordination git config, restores any hook that was
-displaced at install time, and deletes the workspace **config file**. It removes
-the managed `.gitignore` block and the generated `AGENTS.md` from the product
+launchers, any coordinator-owned per-clone dependency install receipt
+(`coord-dependency-install.json` under the clone's Git directory), and the clone's
+coordination git config, restores any hook that was displaced at install time, and
+deletes the workspace **config file**. Installed dependency trees (such as
+`node_modules`, `.venv`, or `.dart_tool`) and unrelated Git metadata are left intact.
+It removes the managed `.gitignore` block and the generated `AGENTS.md` from the product
 **only if the install recorded writing them**, and it never touches unrelated
 ignore lines or a human-authored `AGENTS.md`. A hook file edited after
 installation is left in place and reported rather than deleted.
@@ -1030,17 +1033,117 @@ build systems or unresolved native parameters require interactive onboarding or
 with empty lists and the message `Automated checks skipped: none configured.`
 Malformed metadata/configuration is an error, not an empty result.
 
-Re-onboarding displays the saved lists and offers to keep or change them. A
-change replaces the saved commands and accepted additions, and resets advanced
-coordinator/documentation check overrides shown in the preview; cancellation writes
-nothing. Reinstall preserves saved choices. Ordinary settings changes apply to
-new issues; active issues retain their original local and final check policy.
+Re-onboarding displays the saved dependency install and check settings in one
+keep-or-change menu. Keeping them preserves all saved answers without asking
+again. Choosing to change lets you update, enable, or revoke dependency
+installation while optionally keeping build and test commands (preserving
+timing, accepted additions, and coordinator/documentation overrides); replacing
+build and test commands resets those overrides. Cancellation writes nothing.
+Reinstall preserves saved choices. Ordinary settings changes apply to new
+issues; active issues retain their original local and final check policy.
 
-Installation records commands without running them. Doctor checks executable
-availability. Prepare tools and dependencies for agent clones and fresh
-verification worktrees. A missing tool or failed command blocks its configured
+Build and test commands are recorded without running them during setup; when a
+dependency install command is approved or declared, onboarding runs it in each
+agent clone after saving the workspace config. Doctor checks executable
+availability (resolving generated install executables against an existing clone
+and approved folder). A missing tool or failed command blocks its configured
 gate with an actionable error. Empty gates explicitly report that checks were
 skipped. Passing a build-only list reports a build result, not a test result.
+
+### Clone dependency installation
+
+Onboarding detects a locked install from ordinary files at the repository root
+only (never invoking package managers during discovery and never guessing
+subfolders or unlocked repositories):
+
+| Root file | Proposed command |
+| --- | --- |
+| `pnpm-lock.yaml` | `pnpm install --frozen-lockfile` |
+| `package-lock.json` | `npm ci` |
+| `yarn.lock` (Yarn Classic via `packageManager` or `# yarn lockfile v1`) | `yarn install --frozen-lockfile` |
+| `yarn.lock` (modern Yarn via `packageManager`, `.yarnrc.yml`, or `__metadata:`) | `yarn install --immutable` |
+| `uv.lock` | `uv sync --locked` |
+| Flutter SDK in `pubspec.yaml` | `flutter pub get` |
+| `Cargo.toml`, `go.mod` | None (fetched automatically when building) |
+
+If there is no recognized root lockfile, conflicting metadata, or the project
+lives in a subfolder, onboarding does not guess; interactively you can enter an
+exact command, a confined repository-relative folder, and an optional relative
+output indicator (`outputPath`), or choose none.
+
+**Approval and declarations.** Package installs can run scripts with your
+privileges across all selected agent clones, future lockfile refreshes, and
+fresh verification worktrees. Interactive onboarding shows the exact argv and
+folder before asking for consent, saves the answer in `config.json` (using
+`null` for an explicit opt-out), and reuses saved approval only when the
+repository origin matches (`sameRemote`). Noninteractive runs without a saved or
+declared answer install nothing and say so. Set `dependencyInstall` via
+`--declare <file.json>` for noninteractive runs:
+
+```json
+{
+  "dependencyInstall": {
+    "argv": ["pnpm", "install", "--frozen-lockfile"],
+    "cwd": "."
+  }
+}
+```
+
+For a subfolder project with a custom output directory, or to explicitly decline
+or revoke installation:
+
+```json
+{
+  "dependencyInstall": {
+    "argv": ["./setup.sh"],
+    "cwd": "client",
+    "outputPath": "vendor"
+  }
+}
+```
+
+```json
+{
+  "dependencyInstall": null
+}
+```
+
+**Execution, freshness, and issue start.** Approved installs run sequentially in
+each agent clone using the `.nvmrc` Node version from the selected folder
+(falling back to the checkout root `.nvmrc`). Narrowly anchored clone-local
+excludes in `.git/info/exclude` cover known generated outputs (`node_modules/`,
+Yarn PnP loaders `.pnp.cjs`/`.pnp.mjs` and `.yarn/install-state.gz`, `.venv/`,
+`.dart_tool/`) in the approved folder so untracked outputs do not block issue
+checkouts while leaving product `.gitignore` untouched. After a clean exit 0,
+coord writes a private receipt (`coord-dependency-install.json`) inside the
+clone's Git directory recording the command, folder, Node pin, manifest/lockfile
+digests, and observed outputs (`presentPaths`). Clones with a matching receipt
+and intact outputs are skipped on re-onboarding and fresh issue start (including
+legitimate zero-dependency installs). When a fresh issue starts (`coord N` or
+`coord start N`), any clone on the selected roster whose lockfile or Node pin
+changed on the shared branch or whose recorded outputs are missing is
+reinstalled before agents launch; resuming an active issue never re-runs
+installs.
+
+**Failure handling and retry.** Before running a stale install, coord requires a
+clean tracked index and worktree (leaving pending edits untouched) and
+invalidates any prior receipt so a failed partial refresh cannot pass on retry.
+Combined output is captured via a temporary file; on failure, coord names the
+clone, prints a bounded output tail, and exits nonzero before owner registration
+or issue launch. If an install mutates tracked files or stages changes (even on
+exit 0), coord restores the affected tracked paths to `HEAD`, unstages new
+entries without deleting user files, and still fails. Fix the underlying issue
+(for example install the pinned Node version or update the command) and rerun
+`coord onboard` or `coord start`; clones that already succeeded are skipped.
+
+**Final checks.** When `dependencyInstall` is approved and product final
+`checks` is nonempty, coord prepends an uncached generated `install` check with
+the approved folder so fresh finalization worktrees install dependencies before
+running later checks. If you already declare an install check (by name
+`install`, matching `argv`, or a recognized package-manager install), coord
+keeps your command instead of adding a duplicate. Changing or revoking
+`dependencyInstall` updates or removes only the generated entry while leaving
+your declared checks and active frozen issues untouched.
 
 ### Checks introduced during an issue
 

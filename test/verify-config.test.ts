@@ -1,5 +1,15 @@
-import { discoverProjectChecks, chooseProjectChecks, parseCheckCommand, resolveProjectChecks, settingsForChecks } from "../src/projectChecks.js";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chooseOnboardingSettings,
+  chooseProjectChecks,
+  detectDependencyInstall,
+  discoverProjectChecks,
+  parseCheckCommand,
+  reconcileFinalChecks,
+  resolveProjectChecks,
+  settingsForChecks
+} from "../src/projectChecks.js";
+import { observeInstallOutputs, receiptOutputsIntact } from "../src/dependencyInstall.js";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, matchesGlob } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -22,7 +32,15 @@ import {
 } from "../src/changeClassification.js";
 import { renderAgentsProtocolBlock } from "../src/agentsProtocol.js";
 import { applyManagedBlock, ManagedBlockError, removeManagedBlock } from "../src/productIgnore.js";
-import { themeNames, resolveOwnerUi, coordinatorConfigSchema, workspaceDeclarationSchema, type CoordinatorConfig } from "../src/state.js";
+import {
+  themeNames,
+  resolveOwnerUi,
+  checkAmendmentSchema,
+  coordinatorConfigSchema,
+  startStateSchema,
+  workspaceDeclarationSchema,
+  type CoordinatorConfig
+} from "../src/state.js";
 import { git, makeGitRepo, makeLocalProduct, seedTrackingRef, repoRoot } from "./support/workspaceFixture.js";
 import fastConfig from "../vitest.config.js";
 import systemConfig from "../vitest.system.config.js";
@@ -743,6 +761,305 @@ it("keeps saved choices and explicitly changes commands with quoted arguments", 
     const changed = await chooseProjectChecks(root, null, saved, { choose: async () => answers.shift()!, ask: async () => commands.shift()!, print: () => {} });
     expect(changed).toMatchObject({ changed: true, checks: [{ name: "check-1", argv: ["tool", "two words"] }], verify: { precommit: [{ name: "check-1", argv: ["tool", "two words"] }], prepush: [] } });
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+describe("dependency installation discovery, approval, final-check composition, and receipt outputs", () => {
+  const withTree = (files: Record<string, string>, run: (root: string) => void | Promise<void>) => {
+    const root = mkdtempSync(join(tmpdir(), "coord-dep-detect-"));
+    try {
+      for (const [path, content] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), content);
+      }
+      return run(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  it.each([
+    ["pnpm root", { "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" }, ["pnpm", "install", "--frozen-lockfile"]],
+    ["npm root", { "package-lock.json": '{"lockfileVersion":3}\n' }, ["npm", "ci"]],
+    ["Yarn Classic header", { "yarn.lock": "# yarn lockfile v1\n" }, ["yarn", "install", "--frozen-lockfile"]],
+    ["Yarn Classic packageManager", { "package.json": '{"packageManager":"yarn@1.22.22"}', "yarn.lock": "" }, ["yarn", "install", "--frozen-lockfile"]],
+    ["modern Yarn __metadata", { "yarn.lock": "__metadata:\n  version: 8\n" }, ["yarn", "install", "--immutable"]],
+    ["modern Yarn packageManager", { "package.json": '{"packageManager":"yarn@4.2.0"}', "yarn.lock": "" }, ["yarn", "install", "--immutable"]],
+    ["modern Yarn .yarnrc.yml alone with lock", { ".yarnrc.yml": "nodeLinker: node-modules\n", "yarn.lock": "" }, ["yarn", "install", "--immutable"]],
+    ["uv root", { "uv.lock": "version = 1\n" }, ["uv", "sync", "--locked"]],
+    ["Flutter pubspec", { "pubspec.yaml": "dependencies:\n  flutter:\n    sdk: flutter\n" }, ["flutter", "pub", "get"]],
+    ["plain Dart pubspec", { "pubspec.yaml": "environment:\n  sdk: '^3.0.0'\n" }, null],
+    ["Cargo only", { "Cargo.toml": "[package]\nname = 'x'\n" }, null],
+    ["Go only", { "go.mod": "module example.com/x\n" }, null],
+    ["unlocked package.json", { "package.json": '{"name":"x"}' }, null],
+    ["nested-only lockfile", { "client/pnpm-lock.yaml": "lockfileVersion: '9.0'\n" }, null],
+    ["conflicting Yarn signals", { "package.json": '{"packageManager":"yarn@1.22.22"}', "yarn.lock": "__metadata:\n  version: 8\n" }, null],
+    ["inconclusive yarn.lock", { "yarn.lock": "# empty\n" }, null],
+    ["competing root lockfiles", { "pnpm-lock.yaml": "lockfileVersion: '9.0'\n", "uv.lock": "version = 1\n" }, null]
+  ])("detects root locked installs without running any executable (%s)", (_label, files, expected) => {
+    const sentinelDir = mkdtempSync(join(tmpdir(), "coord-sentinel-bin-"));
+    const marker = join(sentinelDir, "ran");
+    for (const bin of ["pnpm", "npm", "yarn", "uv", "flutter"]) {
+      writeFileSync(join(sentinelDir, bin), `#!/bin/sh\necho ran > ${JSON.stringify(marker)}\nexit 99\n`, { mode: 0o755 });
+    }
+    vi.stubEnv("PATH", `${sentinelDir}:${process.env.PATH ?? ""}`);
+    try {
+      withTree(files, (root) => {
+        const result = detectDependencyInstall(root);
+        expect(result.proposal?.argv ?? null).toEqual(expected);
+        expect(existsSync(marker)).toBe(false);
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(sentinelDir, { recursive: true, force: true });
+    }
+  });
+
+  it("handles interactive approval, custom subfolder entry, cancellation, keep/change, partial declarations, and origin mismatch", async () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-dep-menu-"));
+    try {
+      mkdirSync(join(root, "client"), { recursive: true });
+      writeFileSync(join(root, "package.json"), JSON.stringify({ name: "app", scripts: { test: "true" } }));
+      writeFileSync(join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+
+      // Noninteractive with no declaration or saved answer leaves dependencyInstall unanswered.
+      const noninteractive = await chooseOnboardingSettings({ root, declared: null, saved: null });
+      expect(noninteractive.dependencyInstall).toBeUndefined();
+      expect(noninteractive.dependencyInstallSource).toBe("unanswered");
+
+      // Interactive approval of proposed command.
+      const approveAnswers = ["Approve pnpm install --frozen-lockfile in .", "pnpm checks — package.json", "Both"];
+      const approved = await chooseOnboardingSettings({
+        root, declared: null, saved: null,
+        prompts: { choose: async () => approveAnswers.shift() ?? null, ask: async () => null, print: () => undefined }
+      });
+      expect(approved.dependencyInstall).toEqual({ argv: ["pnpm", "install", "--frozen-lockfile"], cwd: "." });
+      expect(approved.dependencyInstallSource).toBe("selected");
+
+      // Interactive custom quoted command, subfolder, and outputPath + confirmation.
+      const customChoices = ["Enter another install command and folder", "Approve", "Continue without automated checks for now"];
+      const customAsks = ['./setup "two words"', "client", "vendor"];
+      const custom = await chooseOnboardingSettings({
+        root, declared: null, saved: null,
+        prompts: {
+          choose: async () => customChoices.shift() ?? null,
+          ask: async () => customAsks.shift() ?? null,
+          print: () => undefined
+        }
+      });
+      expect(custom.dependencyInstall).toEqual({ argv: ["./setup", "two words"], cwd: "client", outputPath: "vendor" });
+
+      // Cancellation aborts cleanly before writes.
+      await expect(chooseOnboardingSettings({
+        root, declared: null, saved: null,
+        prompts: { choose: async () => null, ask: async () => null, print: () => undefined }
+      })).rejects.toThrow(/cancelled/);
+
+      // Saved Keep retains both approved command and explicit null without a second install prompt.
+      const savedApproved = config({
+        dependencyInstall: { argv: ["pnpm", "install", "--frozen-lockfile"], cwd: "." },
+        verify: { precommit: [{ name: "test", argv: ["pnpm", "run", "test"] }], prepush: [] },
+        checks: [{ name: "install", argv: ["pnpm", "install", "--frozen-lockfile"], installCwd: "." }, { name: "test", argv: ["pnpm", "run", "test"] }]
+      });
+      let keptPrompts = 0;
+      const kept = await chooseOnboardingSettings({
+        root, declared: null, saved: savedApproved, sameOrigin: true,
+        prompts: {
+          choose: async () => { keptPrompts += 1; return "Keep these settings"; },
+          ask: async () => { throw new Error("unexpected prompt"); },
+          print: () => undefined
+        }
+      });
+      expect(keptPrompts).toBe(1);
+      expect(kept).toMatchObject({ changed: false, dependencyInstall: savedApproved.dependencyInstall, dependencyInstallSource: "saved" });
+
+      const savedDeclined = config({ dependencyInstall: null, checks: [{ name: "test", argv: ["pnpm", "run", "test"] }] });
+      let keptNullPrompts = 0;
+      const keptNull = await chooseOnboardingSettings({
+        root, declared: null, saved: savedDeclined, sameOrigin: true,
+        prompts: {
+          choose: async () => { keptNullPrompts += 1; return "Keep these settings"; },
+          ask: async () => { throw new Error("unexpected prompt"); },
+          print: () => undefined
+        }
+      });
+      expect(keptNullPrompts).toBe(1);
+      expect(keptNull).toMatchObject({ changed: false, dependencyInstall: null, dependencyInstallSource: "saved" });
+
+      // Change from null -> enable -> keep build commands preserves changed: false (no verification/docs reset).
+      const enableChoices = ["Change settings", "Approve pnpm install --frozen-lockfile in .", "Keep build and test commands"];
+      const enabled = await chooseOnboardingSettings({
+        root, declared: null, saved: savedDeclined, sameOrigin: true,
+        prompts: { choose: async () => enableChoices.shift() ?? null, ask: async () => null, print: () => undefined }
+      });
+      expect(enabled).toMatchObject({
+        changed: false,
+        dependencyInstall: { argv: ["pnpm", "install", "--frozen-lockfile"], cwd: "." },
+        checks: savedDeclined.checks
+      });
+
+      // Change -> revoke to null -> keep build commands.
+      const revokeChoices = ["Change settings", "Do not install dependencies", "Keep build and test commands"];
+      const revoked = await chooseOnboardingSettings({
+        root, declared: null, saved: savedApproved, sameOrigin: true,
+        prompts: { choose: async () => revokeChoices.shift() ?? null, ask: async () => null, print: () => undefined }
+      });
+      expect(revoked).toMatchObject({ changed: false, dependencyInstall: null });
+
+      // Different origin with same project name never inherits saved approval and strips generated prerequisite.
+      const foreign = await chooseOnboardingSettings({ root, declared: null, saved: savedApproved, sameOrigin: false });
+      expect(foreign.dependencyInstall).toBeUndefined();
+      expect(foreign.checks).toEqual([{ name: "test", argv: ["pnpm", "run", "test"] }]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("validates generated installCwd across config, start state, amendments, and reconciles final checks cleanly", () => {
+    // Reject unsafe paths, cached/misnamed generated entries, and owner-supplied installCwd.
+    for (const badCwd of ["../escape", "/abs", "C:drive", "a//b", "a\\b", ".git", "client/.git", "client/."]) {
+      expect(workspaceDeclarationSchema.safeParse({ dependencyInstall: { argv: ["pnpm", "install"], cwd: badCwd } }).success).toBe(false);
+    }
+    expect(workspaceDeclarationSchema.safeParse({ dependencyInstall: { argv: ["pnpm", "install"], outputPath: "." } }).success).toBe(false);
+    expect(workspaceDeclarationSchema.safeParse({ checks: [{ name: "install", argv: ["pnpm", "install"], installCwd: "." }] }).success).toBe(false);
+    expect(() => config({ checks: [{ name: "setup", argv: ["pnpm", "install"], installCwd: "." }] })).toThrow(/named 'install'/);
+    expect(() => config({
+      checks: [{ name: "install", argv: ["pnpm", "install"], installCwd: ".", cache: { inputs: "tree" } }]
+    })).toThrow(/must not be cached/);
+    // Candidate vs final cwd conflict when same name is used.
+    expect(() => config({
+      checks: [{ name: "install", argv: ["pnpm", "install"], installCwd: "client" }],
+      verification: {
+        mode: "coordinator",
+        coordinated: { precommit: [], prepush: [] },
+        candidate: { checks: [{ name: "install", argv: ["pnpm", "install"] }], covers: { prefixes: ["src/"] }, rules: [] }
+      }
+    })).toThrow(/names a different command/);
+
+    // Round-trip generated root and nested entries through config, start state, and amendments.
+    const nestedInstall = { name: "install", argv: ["pnpm", "install", "--frozen-lockfile"], installCwd: "client" };
+    const parsedConfig = config({
+      dependencyInstall: { argv: ["pnpm", "install", "--frozen-lockfile"], cwd: "client" },
+      checks: [nestedInstall, { name: "test", argv: ["pnpm", "test"] }]
+    });
+    expect(parsedConfig.checks[0]).toEqual(nestedInstall);
+    const sha = "a".repeat(40);
+    const digest = "b".repeat(64);
+    expect(startStateSchema.parse({
+      formatVersion: 4, issue: 1, issueSessionId: `issue-1:${sha}`, baselineSha: sha, profile: "solo",
+      originalRoster: ["claude"], branchTemplate: "issue-{issue}/{agent}", baseBranch: "main",
+      maxRevisionRounds: 3, prPolicy: "coord-open-unmerged", automationDigest: digest,
+      automationDigestScheme: "sha256-length-prefixed-v1", automationDigestSources: [{ id: "s", sha256: digest }],
+      trustedSourceCommit: sha, origin: "https://github.com/acme/app.git", coordRoot: "/tmp/rt",
+      configPath: "/tmp/rt/config.json", agents: parsedConfig.agents, checks: parsedConfig.checks,
+      pollIntervalMs: 1000, createdAt: new Date().toISOString()
+    }).checks[0]).toEqual(nestedInstall);
+    expect(checkAmendmentSchema.parse({
+      id: digest, authorizedPin: sha, additions: [], commands: parsedConfig.checks,
+      policyDigest: digest, recordedAt: new Date().toISOString()
+    }).commands[0]).toEqual(nestedInstall);
+
+    // Reconciliation: first approval, keep, replacement, revocation to null, owner overrides, and empty lists.
+    const tests = [{ name: "test", argv: ["pnpm", "test"] }];
+    const pnpmInstall = { argv: ["pnpm", "install", "--frozen-lockfile"], cwd: "." };
+    const added = reconcileFinalChecks(tests, pnpmInstall);
+    expect(added).toEqual({
+      checks: [{ name: "install", argv: ["pnpm", "install", "--frozen-lockfile"], installCwd: "." }, ...tests],
+      overriddenByOwner: false
+    });
+    const replaced = reconcileFinalChecks(added.checks, { argv: ["npm", "ci"], cwd: "client" });
+    expect(replaced.checks).toEqual([{ name: "install", argv: ["npm", "ci"], installCwd: "client" }, ...tests]);
+    expect(reconcileFinalChecks(replaced.checks, null).checks).toEqual(tests);
+    expect(reconcileFinalChecks([], pnpmInstall).checks).toEqual([]);
+
+    // Owner overrides: by name, identical argv, or recognized manager with different flags.
+    for (const ownerCheck of [
+      { name: "Install", argv: ["./custom-deps.sh"] },
+      { name: "deps", argv: ["pnpm", "install", "--frozen-lockfile"] },
+      { name: "deps", argv: ["pnpm", "install", "--prefer-offline"] },
+      { name: "deps", argv: ["npm", "ci", "--offline"] },
+      { name: "deps", argv: ["yarn", "install", "--check-files"] },
+      { name: "deps", argv: ["uv", "sync", "--frozen"] },
+      { name: "deps", argv: ["flutter", "pub", "get", "--offline"] }
+    ]) {
+      const result = reconcileFinalChecks([ownerCheck, ...tests], pnpmInstall);
+      expect(result).toEqual({ checks: [ownerCheck, ...tests], overriddenByOwner: true });
+    }
+
+    // buildWorkspaceConfig reconciles on partial declaration setting dependencyInstall: null.
+    const savedWithGenerated = buildWorkspaceConfig({
+      project: "app", origin: "https://github.com/acme/app.git", baseBranch: "main",
+      agents: ["claude"], profile: "solo", cloneRoot: "/clones", workspaceDir: "/rt", completesRoot: "/c",
+      declared: workspaceDeclarationSchema.parse({ dependencyInstall: pnpmInstall, checks: tests }),
+      proposal: { workflowCriticalPrefixes: [], workflowCriticalFiles: [] }
+    }, undefined);
+    expect(savedWithGenerated.checks[0]).toEqual({ name: "install", argv: ["pnpm", "install", "--frozen-lockfile"], installCwd: "." });
+    const revokedConfig = buildWorkspaceConfig({
+      project: "app", origin: "https://github.com/acme/app.git", baseBranch: "main",
+      agents: ["claude"], profile: "solo", cloneRoot: "/clones", workspaceDir: "/rt", completesRoot: "/c",
+      declared: workspaceDeclarationSchema.parse({ dependencyInstall: null }),
+      saved: savedWithGenerated,
+      proposal: { workflowCriticalPrefixes: [], workflowCriticalFiles: [] }
+    }, undefined);
+    expect(revokedConfig.dependencyInstall).toBeNull();
+    expect(revokedConfig.checks).toEqual(tests);
+  });
+
+  it("verifies receipt output observations across zero-dep, empty, PnP, uv, Flutter, and custom layouts", () => {
+    const runCase = (
+      setupFiles: (dir: string) => void,
+      outputPath?: string,
+      mutateAfter?: (dir: string) => void,
+      expectedIntact = true
+    ) => {
+      const dir = mkdtempSync(join(tmpdir(), "coord-dep-out-"));
+      try {
+        setupFiles(dir);
+        const observed = observeInstallOutputs(dir, outputPath);
+        if (mutateAfter) mutateAfter(dir);
+        expect(receiptOutputsIntact(dir, observed, outputPath).intact).toBe(expectedIntact);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    // Zero-dependency install (no outputs created) stays intact.
+    runCase(() => undefined, undefined, undefined, true);
+    // Empty directory recorded as empty stays intact; populated directory emptied becomes stale.
+    runCase((dir) => mkdirSync(join(dir, "node_modules")), undefined, undefined, true);
+    runCase(
+      (dir) => { mkdirSync(join(dir, "node_modules")); writeFileSync(join(dir, "node_modules/a"), "1"); },
+      undefined,
+      (dir) => rmSync(join(dir, "node_modules/a")),
+      false
+    );
+    // Yarn PnP (.pnp.cjs, .pnp.mjs, .yarn/install-state.gz), uv (.venv), Flutter (.dart_tool/package_config.json).
+    for (const file of [".pnp.cjs", ".pnp.mjs", ".yarn/install-state.gz", ".dart_tool/package_config.json"]) {
+      runCase(
+        (dir) => { mkdirSync(dirname(join(dir, file)), { recursive: true }); writeFileSync(join(dir, file), "x"); },
+        undefined,
+        (dir) => rmSync(join(dir, file)),
+        false
+      );
+    }
+    runCase(
+      (dir) => { mkdirSync(join(dir, ".venv")); writeFileSync(join(dir, ".venv/pyvenv.cfg"), "x"); },
+      undefined,
+      (dir) => rmSync(join(dir, ".venv"), { recursive: true }),
+      false
+    );
+    // Custom outputPath: intact when present, stale when deleted, throws when absent at observe time.
+    runCase(
+      (dir) => { mkdirSync(join(dir, "vendor")); writeFileSync(join(dir, "vendor/ok"), "1"); },
+      "vendor",
+      (dir) => rmSync(join(dir, "vendor"), { recursive: true }),
+      false
+    );
+    const missingDir = mkdtempSync(join(tmpdir(), "coord-dep-missing-"));
+    try {
+      expect(() => observeInstallOutputs(missingDir, "vendor")).toThrow(/was not found/);
+    } finally {
+      rmSync(missingDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("test Git isolation", () => {
