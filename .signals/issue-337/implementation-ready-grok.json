@@ -1,0 +1,28 @@
+{
+  "protocolVersion": 1,
+  "issue": 337,
+  "issueSessionId": "issue-337:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "agent": "grok",
+  "inputSetHash": "e1f76d6afe4a75318d5769674d907fa96c9df4f7b0c2e4d0064aa12b18812ae4",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "da43cddaa883d42871237871770385930143ac57",
+  "scopeHash": "c1a938164963cc65efcee8c334e089b1025c7e53e719cdf1029e30433dddcf33",
+  "approvedPaths": [
+    "README.md",
+    "docs/setup-workspace.md",
+    "src/cli.ts",
+    "src/dependencyInstall.ts",
+    "src/doctor.ts",
+    "src/hookPolicy.ts",
+    "src/install.ts",
+    "src/projectChecks.ts",
+    "src/protocol.ts",
+    "src/setupWorkspace.ts",
+    "src/state.ts",
+    "src/verificationRunner.ts",
+    "test/install.uninstall.test.ts",
+    "test/onboard.test.ts",
+    "test/verificationRunner.test.ts",
+    "test/verify-config.test.ts"
+  ]
+}
