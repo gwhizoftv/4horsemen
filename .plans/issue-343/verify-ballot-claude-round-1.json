@@ -1,0 +1,19 @@
+{
+  "actionId": "f6891a73-f1bc-49cc-9d75-2403f89d43de",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "7a55dddccec4dcfae742a99ab0e7ba26f42d940a84f582d77cabd8cfd70b2d13",
+  "issue": 343,
+  "issueSessionId": "issue-343:711d7625c4663401f2b875c85681c034e84ac921",
+  "protocolVersion": 2,
+  "rationale": "All eighteen ballot changes and every review finding about the selected plan are carried into the design, file map and tests, not only the disposition table, and its one partial rejection is sound because the issue says an inactive reviewer is replaced by the next active non-author; I confirmed that the named helpers exist, that the needed source files are in the map, and that the filtered diff command works through the clone's Git guard.",
+  "requiredChanges": [],
+  "responseSha256": "b43e558678529b1042f0a5f0e5934f844211f0352537b341eec24c44efbbe6ee",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "c81460ffdfa7e9bc97f34e7542a46d6c1b9b00c1",
+    "path": ".plans/issue-343/plan.md"
+  },
+  "round": 1
+}

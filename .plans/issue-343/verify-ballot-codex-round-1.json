@@ -1,0 +1,19 @@
+{
+  "actionId": "3e950fa3-7df7-4c1a-a325-faa3b7177bd4",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "7a55dddccec4dcfae742a99ab0e7ba26f42d940a84f582d77cabd8cfd70b2d13",
+  "issue": 343,
+  "issueSessionId": "issue-343:711d7625c4663401f2b875c85681c034e84ac921",
+  "protocolVersion": 2,
+  "rationale": "The revised design, file map and focused tests address all 18 requests and both reviews, with one active reviewer replaced only on formal removal, preserved approval and fix history, guarded session recovery, isolated review inputs and bounded, retryable PR reporting.",
+  "requiredChanges": [],
+  "responseSha256": "3f42de8b51334fa421559c6a120d82a6a8069eed14e7a857b195fb8bf90c6649",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "c81460ffdfa7e9bc97f34e7542a46d6c1b9b00c1",
+    "path": ".plans/issue-343/plan.md"
+  },
+  "round": 1
+}
