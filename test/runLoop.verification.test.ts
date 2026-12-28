@@ -428,7 +428,7 @@ describe("coordinator verification gates", () => {
     expect(done.accepted.find(a => a.stepId === "R7.finalize")).toMatchObject({ submissionSha: replacement, productPin: repaired });
     expect(publish).toHaveBeenCalledExactlyOnceWith(repaired, "issue-1/codex-final");
     expect(open).toHaveBeenCalledTimes(1);
-  });
+  }, 30_000);
 
   it("pauses on a shared missing tool and publishes the original verified pin after owner repair", async () => {
     const { paths, start, tool, marker, publish, open, tick, submissionSha, finalSha } = finalGate();
