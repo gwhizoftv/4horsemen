@@ -1,0 +1,15 @@
+{
+  "actionId": "76017ee4-2b6c-48e7-b866-6a8f34c86759",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "4a79f1fdce971ae7fd1971d4a627a35e3de33859759da1866e342cb73aa60cba",
+  "issue": 343,
+  "issueSessionId": "issue-343:711d7625c4663401f2b875c85681c034e84ac921",
+  "protocolVersion": 2,
+  "rationale": "I approve my own revision because it addresses all four round 1 changes. One choice differs slightly from that ballot: a reviewer never seen since the reservation, restart or release is timed from there, but a gap that starts after coord has seen the reviewer gets its own five minutes, so one failed read does not stop the run. My probe of restartPane at cb5e1462 (not the test files) restarted ten idle Codex, Claude and Antigravity layouts and deferred seven unsafe screens or malformed reports on either look. The stricter proof also defers three harmless screens: a Codex footer cut off by a narrow pane, a Claude status line with up or down arrows, and Claude's background shell footer. Coord then waits without a time limit, shows the reason and lets the owner skip, so nothing is lost. No live vendor CLI has been run, and when Codex first reports a session after a restart is still unmeasured.",
+  "requiredChanges": [],
+  "responseSha256": "11bfe99aa9a8d4c952e9a017282502efae43f5208c932852251a8a7d389839d2",
+  "revisionCommitSha": "cb5e146215b24e612c517bf6b7a8940660bf579c",
+  "round": 2
+}
