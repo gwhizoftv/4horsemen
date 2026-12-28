@@ -764,7 +764,18 @@ describe("guided project checks", () => {
       const checks = [{ name: "deps", argv: ["yarn", ...args] }, test];
       expect(build(saved, { checks, dependencyInstall: yarn }).checks).toEqual(checks);
     }
-    for (const checks of [[test], [{ name: "version", argv: ["yarn", "--version"] }, test]]) {
+    for (const args of [
+      ["pnpm", "--dir", "client", "install", "--frozen-lockfile"], ["pnpm", "-C", "client", "install"],
+      ["pnpm", "-w", "install"], ["npm", "--prefix", "client", "ci"], ["npm", "--no-audit", "ci"],
+      ["yarn", "--cwd", "client", "install", "--immutable"], ["yarn", "--cwd", "client"],
+      ["uv", "--directory", "client", "sync", "--locked"], ["uv", "-v", "sync"], ["flutter", "-v", "pub", "get"]
+    ]) {
+      const checks = [{ name: "deps", argv: args }, test];
+      expect(build(saved, { checks, dependencyInstall: yarn }).checks).toEqual(checks);
+    }
+    for (const args of [["yarn", "--version"], ["yarn", "-v"], ["yarn", "--cwd", "client", "test"], ["npm", "--prefix", "ci", "test"],
+      ["pnpm", "-C", "client", "run", "install"], ["uv", "--directory", "client", "run", "sync"]]) {
+      const checks = [{ name: "other", argv: args }, test];
       expect(build(saved, { checks, dependencyInstall: yarn }).checks).toEqual([
         { name: "install", ...yarn, installCwd: "." }, ...checks
       ]);

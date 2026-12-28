@@ -278,6 +278,32 @@ describe("verification runner", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it("uses the failed candidate's Node for both install and test when comparing a differently pinned baseline", async () => {
+    const { root, seed, paths, input } = setup();
+    const older = join(root, "older");
+    mkdirSync(older);
+    writeFileSync(join(older, "node"), "#!/bin/sh\necho v18.1.0\n", { mode: 0o700 });
+    writeFileSync(join(seed, ".nvmrc"), "18.1.0");
+    git(seed, "add", ".nvmrc");
+    git(seed, "commit", "-qm", "old pin");
+    const baseline = git(seed, "rev-parse", "HEAD");
+    writeFileSync(join(seed, ".nvmrc"), process.version);
+    git(seed, "commit", "-qam", "new pin");
+    const pin = git(seed, "rev-parse", "HEAD");
+    git(paths.mirror, "fetch", "origin", pin);
+    const commands = [{ name: "install", argv: ["node", "--version"], installCwd: "." },
+      { name: "test", argv: ["sh", "-c", "node --version; exit 1"] }];
+    const env = { ...process.env, PATH: older + ":" + process.env.PATH };
+    const candidate = await runVerification(input(commands, runArgv, { pin, phase: "finalization", environment: { ...environment, env } }));
+    if (candidate.status !== "failed") throw new Error("Expected a failing candidate");
+    const compared = await runVerification(input(commands, runArgv, {
+      pin: baseline, phase: "finalization", execution: "baseline", environment: candidate.environment
+    }));
+    expect(compared.status).toBe("failed");
+    expect(compared.results).toHaveLength(2);
+    for (const result of compared.results) expect(readFileSync(result.logPath!, "utf8")).toContain(process.version);
+  });
+
   it("uses the pinned Node in pnpm scripts in hooks, candidate and final checks", async () => {
     const { root, seed, paths, input } = setup();
     const older = join(root, "old");

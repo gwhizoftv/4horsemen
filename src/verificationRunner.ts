@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
-import { installContext } from "./dependencyInstall.js";
+import { installContext, installFolder } from "./dependencyInstall.js";
 import { verificationEnvironment } from "./verificationEnvironment.js";
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hermeticGitEnv } from "./mirror.js";
@@ -280,10 +280,15 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
       }
 
       const argv = command.installCwd ? [...command.argv] : command.argv.map((argument) => argument.replaceAll("{worktree}", target));
-      let install: ReturnType<typeof installContext> | undefined;
+      let install: Pick<ReturnType<typeof installContext>, "cwd" | "env" | "node"> | undefined;
       let preparationError: string | undefined;
       if (command.installCwd) {
-        try { install = installContext(target, command.installCwd, inherited); }
+        try {
+          // Compare against the failing run's Node, even when the baseline pins another version.
+          install = input.execution === "baseline"
+            ? { cwd: installFolder(target, command.installCwd), env: hermeticGitEnv(environment.env), node: environment.node }
+            : installContext(target, command.installCwd, inherited);
+        }
         catch (error) {
           preparationError = `Cannot prepare ${command.name} in ${command.installCwd}: ${error instanceof Error ? error.message : error}`;
         }
@@ -361,7 +366,9 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
         progress(`[ACTION] Verification failed: ${failure} (log: ${first.logPath}).`);
         const notes = [first.result.exitCode !== 0 && first.modified ? "it also modified tracked files" : null, retryNote]
           .filter((entry): entry is string => entry !== null);
-        return { status: "failed", results, failed, failure, stderr: first.result.stderr, ...failureDiagnostics(first.result, target, canonicalWorktree), modified: first.modified, environment, note: notes.length === 0 ? null : notes.join("; ") };
+        return { status: "failed", results, failed, failure, stderr: first.result.stderr, ...failureDiagnostics(first.result, target, canonicalWorktree),
+          modified: first.modified, environment: install ? { ...environment, env: install.env, node: install.node } : environment,
+          note: notes.length === 0 ? null : notes.join("; ") };
       }
       // A receipt certifies the inputs the command actually ran against: the
       // declared dependencies must still be what the key recorded.

@@ -90,6 +90,36 @@ describe("coord onboard", () => {
     return runner(argv);
   };
 
+  it("reviews the root project from a subdirectory or alias and resets replaced verification before validation", async () => {
+    const f = product("canonical", { "client/pnpm-lock.yaml": "nested" });
+    const alias = join(f.workspaceRoot, "alias");
+    symlinkSync(f.productRoot, alias);
+    const verify = { precommit: [], prepush: [] };
+    const declaration = writeDeclaration(f.workspaceRoot, {
+      checks: [], verify,
+      verification: { mode: "coordinator", coordinated: verify,
+        candidate: { checks: [{ name: "install", argv: ["true"] }], covers: {} } }
+    });
+    const args = (path: string) => ["onboard", path, "--agents", "claude", "--profile", "solo"];
+    const { log } = silence();
+    const options = { home: null, processRunner: localRunner(f), io: { cwd: f.productRoot, stdout: log, stderr: log } };
+    expect(await runCli([...args(f.productRoot), "--declare", declaration], options)).toBe(0);
+    const answers = ["true", "", "true setup", "client", ""];
+    expect(await runCli(args("client"), { ...options, ask: async () => answers.shift() ?? null,
+      choose: async (question, choices) => {
+        if (question.includes("GitHub")) return null;
+        if (question.includes("prepare dependencies")) expect(choices).not.toContainEqual(expect.stringContaining("pnpm"));
+        return choices.find(choice => ["Change settings", "Enter another build or test command", "Before opening a pull request",
+          "Enter a command and folder", "Approve"].includes(choice)) ?? null;
+      } })).toBe(0);
+    expect(answers).toEqual([]);
+    expect(await runCli(args(alias), options)).toBe(0);
+    const saved = readConfig(join(f.workspaceRoot, "coord-runtime/config.json"));
+    expect(saved.verification).toBeUndefined();
+    expect(saved.checks).toEqual([{ name: "install", argv: ["true", "setup"], installCwd: "client" },
+      { name: "check-1", argv: ["true"] }]);
+  });
+
   it("prepares both clones on approval and refreshes only stale checkouts before a fresh start", async () => {
     const f = product("myserver", { "pnpm-lock.yaml": "first", "package.json": "{}", ".nvmrc": "18.1.0" });
     const clones = ["claude", "codex"].map((id) => agentCloneDirectory(f.workspaceRoot, "myserver", id));
@@ -144,6 +174,7 @@ touch node_modules/ready .pnp.cjs
       expect(calls()).toHaveLength(3);
       expect(calls()[2]).toBe(calls()[0]);
       const frozen = readStartState(issueRuntimePaths(dirname(configPath), 21));
+      expect(frozen.dependencyInstall).toEqual({ argv: ["pnpm", "install", "--frozen-lockfile"], cwd: "." });
       expect(frozen.checks).toEqual([{ name: "install", argv: ["pnpm", "install", "--frozen-lockfile"], installCwd: "." }, check]);
       rmSync(join(clones[1]!, ".pnp.cjs"));
       expect(await runCli(["21"], options)).toBe(0);
@@ -179,6 +210,7 @@ touch vendor/partial
 case "$INSTALL_TEST" in
   fail) node -e 'console.log("x".repeat(1100000))'; printf '\\033[31mlast-diagnostic\\033[0m\\n' >&2; exit 9 ;;
   mutate*) echo changed > ../README.md; echo new > generated.txt; git add ../README.md generated.txt
+    echo intent > intent.txt; git add -N intent.txt
     echo dirty >> .nvmrc; exit "\${INSTALL_TEST#mutate}" ;;
 esac
 `
@@ -236,9 +268,11 @@ esac
         expect(await runCli(["24"], options)).not.toBe(0);
         expect(readFileSync(readme)).toEqual(original);
         expect(readFileSync(join(clone, "client/.nvmrc"), "utf8")).toBe(process.version + "\n");
-        expect(git(clone, "status", "--porcelain")).toBe("?? client/generated.txt");
+        expect(git(clone, "status", "--porcelain")).toBe("?? client/generated.txt\n?? client/intent.txt");
         expect(readFileSync(join(clone, "client/generated.txt"), "utf8")).toBe("new\n");
+        expect(readFileSync(join(clone, "client/intent.txt"), "utf8")).toBe("intent\n");
         rmSync(join(clone, "client/generated.txt"));
+        rmSync(join(clone, "client/intent.txt"));
         expect(git(clone, "status", "--porcelain")).toBe("");
       }
       writeFileSync(readme, "work");

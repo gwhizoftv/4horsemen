@@ -424,7 +424,7 @@ const checkStartCompatibility = (config: CoordinatorConfig, configPath: string):
 export const inspectStartupAgent = (start: StartState, agent: StartState["agents"][number]): string[] => {
   try {
     const saved = readConfig(start.configPath);
-    const config = { ...saved, checks: start.checks ?? saved.checks,
+    const config = { ...saved, dependencyInstall: undefined, checks: start.checks ?? saved.checks,
       verify: start.verification?.mode === "coordinator" ? start.verification.coordinated : start.verify ?? saved.verify,
       verification: start.verification, documentation: start.documentation };
     const warnings: string[] = [];
@@ -526,7 +526,7 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
   });
   const declarations = bindings.some(({ binding }) => binding.bound)
     ? bindings.flatMap(({ clone, binding }) => binding.bound
-      ? checkDeclarations({ ...config, ...binding.policy, verify: binding.commands }, configPath, clone)
+      ? checkDeclarations({ ...config, ...binding.policy, dependencyInstall: undefined, verify: binding.commands }, configPath, clone)
         .map((entry) => ({ ...entry, message: `Active issue ${binding.issue}: ${entry.message}` }))
       : [])
     : checkDeclarations(config, configPath, bindings.find(({ clone }) => existsSync(clone))?.clone ?? dirname(configPath));

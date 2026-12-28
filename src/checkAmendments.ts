@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { git } from "./gitExec.js";
 import { sha256 } from "./hash.js";
+import { withInstallCheck } from "./projectChecks.js";
 import type { CheckProposal } from "./protocol.js";
 import { atomicWriteJson, readConfig, type AdoptedCheck, type CheckCommand, type CoordinatorConfig, type StartState } from "./state.js";
 import { withWorkspaceConfigLock } from "./setupWorkspace.js";
@@ -21,6 +22,21 @@ export const addCheckCommands = (base: readonly CheckCommand[], proposals: reado
     }
   }
   return result;
+};
+
+/** A generated prerequisite is conditional on the active list. Pending installs
+ * must not suppress it, and an active install must not collide with it. */
+const workspaceChecks = (config: CoordinatorConfig, additions: readonly AdoptedCheck[]) => {
+  const base = config.dependencyInstall ? config.checks.filter(command => !command.installCwd) : config.checks;
+  const checks = addCheckCommands(base, additions.map(entry => entry.proposal));
+  return config.dependencyInstall ? withInstallCheck(checks, config.dependencyInstall) : checks;
+};
+
+/** Once frozen, every selected command is required. Only an empty gate can
+ * acquire its first prerequisite through an amendment. */
+export const amendedChecks = (start: StartState, selected: readonly CheckCommand[], additions: readonly AdoptedCheck[] = []) => {
+  const checks = addCheckCommands(selected, additions.map(entry => entry.proposal));
+  return selected.length ? checks : withInstallCheck(checks, start.dependencyInstall);
 };
 
 export const effectiveCheckDigest = (start: Pick<StartState, "verification" | "documentation" | "verificationDigest">,
@@ -65,7 +81,7 @@ export const activateCheckAdditions = (root: string, baseline: string, config: C
     if (present && (ancestor || same)) active.push({ ...addition, activationPins: [...new Set([...addition.activationPins, baseline])] });
     else pending.push(`${addition.proposal.description}: starting code does not yet prove the new entry point; keep pending or change settings with coord onboard.`);
   }
-  return { checks: addCheckCommands(config.checks, active.map((addition) => addition.proposal)), active, pending };
+  return { checks: workspaceChecks(config, active), active, pending };
 };
 
 /** Short, serialized merge: never overwrite another owner change with a stale config. */
@@ -80,7 +96,7 @@ export const persistCheckAdditions = (configPath: string, additions: readonly Ad
       else merged[index] = { ...merged[index]!, activationPins: [...new Set([...merged[index]!.activationPins, ...addition.activationPins])] };
     }
     // Name conflicts are errors, including across concurrently accepted additions.
-    addCheckCommands(latest.checks, merged.map((entry) => entry.proposal));
+    workspaceChecks(latest, merged);
     atomicWriteJson(workspaceLocationFromConfig(configPath).coordRoot, configPath, { ...latest, adoptedChecks: merged });
   });
 };

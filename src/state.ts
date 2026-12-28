@@ -551,6 +551,8 @@ export const startStateSchema = z
     /** Observed after fresh-start updates, before launch; absent on older runs. */
     agentVersions: z.record(agentIdSchema, z.string().trim().min(1).nullable()).optional(),
     checks: z.array(finalCheckCommandSchema),
+    /** A later issue amendment may introduce the first product check. */
+    dependencyInstall: dependencyInstallSchema.optional(),
     verify: verifyConfigSchema.optional(),
     pendingChecks: z.array(z.string()).optional(),
     postComplete: postCompleteCommands.optional(),

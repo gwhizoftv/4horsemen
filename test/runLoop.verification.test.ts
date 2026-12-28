@@ -163,7 +163,8 @@ describe("coordinator verification gates", () => {
 
   it.each(["solo", "reviewed", "consensus"] as const)("adopts checks and retries saving before publication in %s", async (profile) => {
     const gate = gateFixture("local");
-    const start = { ...readStartState(gate.paths), profile, checks: [], origin: "https://github.com/example/project.git" };
+    const dependencyInstall = profile === "solo" ? { argv: ["setup"], cwd: "src" } : undefined;
+    const start = { ...readStartState(gate.paths), profile, checks: [], dependencyInstall, origin: "https://github.com/example/project.git" };
     writeFileSync(gate.paths.start, JSON.stringify(start));
     seedPendingPublication(gate.paths, gate.finalSha);
     let cursors = readCursorsState(gate.paths);
@@ -198,11 +199,14 @@ describe("coordinator verification gates", () => {
     const loop = gate.loop();
     cursors = await loop["prepareCheckAmendment"](start, order, observation, cursors);
     expect(cursors.checkAmendments).toHaveLength(1);
-    expect(cursors.checkAmendments![0]!.commands).toEqual(proposal.commands);
+    const commands = dependencyInstall
+      ? [{ name: "install", argv: ["setup"], installCwd: "src" }, ...proposal.commands] : proposal.commands;
+    expect(cursors.checkAmendments![0]!.commands).toEqual(commands);
     expect(readFileSync(gate.paths.start, "utf8")).toBe(frozenBytes);
     expect(await gate.loop()["prepareCheckAmendment"](start, order, observation, cursors)).toEqual(cursors);
     gate.fail("native");
     const failedCheck = await loop.verifyFinalizationChecks(start, order, observation, cursors);
+    expect(gate.calls).toEqual(commands.map(command => command.argv[0]));
     expect(failedCheck.status).toBe("rejected");
     expect(failedCheck.outstanding.join(" ")).toContain("Missing script: test:new");
     expect(readJournal(gate.paths).filter(event => event.type === "baseline-check")).toHaveLength(0);

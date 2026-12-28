@@ -198,6 +198,7 @@ export type WorkspaceConfigInput = {
   workspaceDir: string;
   declared: WorkspaceDeclaration | null;
   saved?: CoordinatorConfig | null;
+  replaceCheckSettings?: boolean;
   proposal: ProjectPolicyProposal;
   /**
    * Resolved absolute completion mailbox root. Written into the config so
@@ -222,7 +223,13 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
   const checks = withInstallCheck(declared.checks ?? input.proposal.checks ?? [], dependencyInstall);
   const verify = declared.verify ?? (input.saved ? undefined : input.proposal.verify ?? { precommit: [], prepush: [] });
   const toolchain = declared.toolchain ?? input.proposal.toolchain;
-  const documentation = declared.documentation ?? input.proposal.documentation;
+  let documentation = declared.documentation ?? input.proposal.documentation;
+  // Reset overrides before validating the new checks against candidate names and rules.
+  if (input.replaceCheckSettings) {
+    declared.verification = undefined;
+    declared.adoptedChecks = [];
+    if (documentation) documentation = { ...documentation, verify: { precommit: [], prepush: [] }, checks: [] };
+  }
 
   const appearance = { ...uiSettings(input.saved?.ownerUi), ...uiSettings(input.declared?.ownerUi) };
   const kind = input.ownerUi ?? appearance.kind;
@@ -260,7 +267,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     checks,
     ...(dependencyInstall !== undefined && { dependencyInstall }),
     postComplete: declared.postComplete,
-    ...(input.saved?.adoptedChecks === undefined ? {} : { adoptedChecks: input.saved.adoptedChecks }),
+    ...(declared.adoptedChecks === undefined ? {} : { adoptedChecks: declared.adoptedChecks }),
     pollIntervalMs: declared.pollIntervalMs ?? 1_000,
     ...(toolchain === undefined ? {} : { toolchain }),
     ...(verify === undefined ? {} : { verify }),

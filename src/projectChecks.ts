@@ -393,12 +393,31 @@ const askInstall = async (root: string, prompts: CheckPrompts, agents: readonly 
   return command;
 };
 
+// Options with a separate value must consume it before looking for the action.
+// In particular, -w selects a workspace in npm but is a switch in pnpm.
+const managerValueOptions: Record<string, string[]> = {
+  pnpm: ["-C", "--dir", "-F", "--filter", "--filter-prod", "--store-dir", "--reporter"],
+  npm: ["--prefix", "-w", "--workspace", "--cache", "--registry", "--userconfig", "--loglevel"],
+  yarn: ["--cwd", "--cache-folder", "--modules-folder", "--registry", "--mutex"],
+  uv: ["--directory", "--project", "--config-file", "--cache-dir", "--color"],
+  flutter: []
+};
+
 const installsDependencies = ([tool, ...args]: string[]): boolean => {
-  const [action, subcommand] = args;
-  if (tool === "yarn") {
-    // Yarn defaults to install with no subcommand, including e.g. yarn --immutable.
-    return action === "install" || args.every((arg) => arg.startsWith("-") && !["--version", "-v", "-V", "--help", "-h"].includes(arg));
+  if (!tool || !Object.hasOwn(managerValueOptions, tool)) return false;
+  let index = 0;
+  while (args[index]?.startsWith("-")) {
+    const option = args[index++]!;
+    if (["--", "--version", "-V", "--help", "-h"].includes(option)) return false;
+    if (option === "-v" && tool !== "uv" && tool !== "flutter") return false;
+    if (managerValueOptions[tool]!.includes(option)) {
+      if (index === args.length) return false;
+      index++;
+    }
   }
+  // Stop at the first action, so e.g. "pnpm run install" is a script.
+  const action = args[index], subcommand = args[index + 1];
+  if (tool === "yarn") return action === undefined || action === "install";
   if (tool === "pnpm" || tool === "npm") return action === "install" || action === "i" || (tool === "npm" && action === "ci");
   return (tool === "uv" && action === "sync") || (tool === "flutter" && action === "pub" && subcommand === "get");
 };
