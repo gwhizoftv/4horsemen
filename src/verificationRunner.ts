@@ -91,7 +91,7 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
     if (heading) {
       const kind = heading[1] as "Suites" | "Tests";
       pendingTitles = [];
-      if (kind === "Tests" && reportKind === "Suites" && phase === "expect-entry") {
+      if (kind === "Tests" && reportKind === "Suites" && phase !== "outside") {
         reportKind = "Tests";
       } else {
         currentReport = [];
