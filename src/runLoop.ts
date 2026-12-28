@@ -989,6 +989,68 @@ const waitingObservation = (observation: EvidenceObservation, command: string): 
   outstanding: [`waiting for another coordinator's verification of ${command} for this input; re-evaluating on a later tick`]
 });
 
+/** The same rule gates the baseline lookup and explains why it was skipped. */
+const skippedBaselineReason = (checked: FailedCheck, selectedCommandCount: number): string | undefined => {
+  if (checked.modified) return "The command or its probes modified tracked inputs.";
+  if (checked.results.length > selectedCommandCount) {
+    return `Check ${checked.failed.name} was added by this issue and does not apply to the frozen baseline.`;
+  }
+};
+
+/** Only a retry carrying finalRetry pauses the issue. A waiting check retries on the next tick. */
+export const decideFinalizationChecks = (input: {
+  start: Pick<StartState, "issueSessionId" | "baselineSha">;
+  order: Pick<InternalOrder, "agent" | "actionId">;
+  observation: EvidenceObservation & { productPin: string };
+  consensusSha: string;
+  policyDigest: string;
+  selectedCommandCount: number;
+  checked: RunVerificationResult;
+  baseline?: RunVerificationResult;
+  previous?: CursorsState["finalFailure"];
+}): FinalCheckObservation => {
+  const { observation, checked, policyDigest, previous } = input;
+  if (checked.status === "waiting") return waitingObservation(observation, checked.waitingFor);
+  if (checked.status === "passed") return { ...observation, checkResults: checked.results, policyDigest };
+
+  const skipped = skippedBaselineReason(checked, input.selectedCommandCount);
+  const baseline = skipped ? undefined : input.baseline;
+  if (baseline?.status === "waiting") return waitingObservation(observation, baseline.waitingFor);
+
+  const { agent, actionId } = input.order;
+  const { issueSessionId, baselineSha } = input.start;
+  const finalSha = observation.productPin;
+  const summary = `finalization check (tier: checks) ${checked.failure}: ${checked.excerpt} (log: ${checked.failed.logPath})` +
+    (checked.note ? `; ${checked.note}` : "");
+  const common = {
+    issueSessionId, actionId, agent, submissionSha: observation.submissionSha, consensusSha: input.consensusSha,
+    finalSha, baselineSha, policyDigest, command: checked.failed.name,
+    candidateExcerpt: checked.excerpt, candidateLog: checked.failed.logPath!
+  };
+  if (baseline?.status === "failed" && !baseline.modified && baseline.results.length === checked.results.length &&
+      checked.signature && baseline.signature === checked.signature) {
+    const finalRetry = { ...common, baselineExcerpt: baseline.excerpt, baselineLog: baseline.failed.logPath! };
+    return { ...observation, status: "retry", outstanding: [summary], finalRetry };
+  }
+
+  const baselineResult = skipped ?? (baseline === undefined ? `Frozen baseline ${baselineSha} is unavailable for comparison.`
+    : baseline.status === "passed" ? `Frozen baseline ${baselineSha} passed.`
+    : `Frozen baseline ${baselineSha} did not establish the same failure: ${baseline.failure}.`);
+  const baselineExcerpt = baseline?.status === "failed" ? baseline.excerpt : undefined;
+  const baselineLog = baseline?.results.at(-1)?.logPath;
+  // A new signal for the same approved commit still counts as a repeat.
+  if (previous && previous.agent === agent && previous.actionId === actionId &&
+      previous.finalSha === finalSha && previous.policyDigest === policyDigest) {
+    const finalRetry = { ...common, baselineLog, baselineExcerpt, repeated: { previousLog: previous.log, baselineResult } };
+    return { ...observation, status: "retry", outstanding: [summary], finalRetry };
+  }
+  const detail = baselineResult + (baselineExcerpt ? ` ${baselineExcerpt}` : "") + (baselineLog ? ` (log: ${baselineLog})` : "");
+  const outstanding = [summary, detail];
+  if (baseline?.status === "failed") outstanding.push(...unmatchedFailures(checked, baseline));
+  const failure = { agent, actionId, finalSha, policyDigest, log: common.candidateLog };
+  return { ...observation, status: "rejected", outstanding, correction: { failure, baselineFailed: baseline?.status === "failed" } };
+};
+
 export const buildOrder = (
   paths: IssueRuntimePaths,
   start: StartState,
@@ -3619,48 +3681,19 @@ export class CoordinatorRunLoop {
     }
     const checked = await this.runGateVerification(start, order, cursors, "finalization", observation.productPin, selected,
       commands, policyDigest, retry ? { execution: "fresh" } : {});
-    if (checked.status === "waiting") return waitingObservation(observation, checked.waitingFor);
-    if (checked.status === "failed") {
-      const summary = `finalization check (tier: checks) ${checked.failure}: ${checked.excerpt} (log: ${checked.failed.logPath})` +
-        (checked.note ? `; ${checked.note}` : "");
-      const common = {
-        issueSessionId: start.issueSessionId, actionId: order.actionId, agent: order.agent, submissionSha: observation.submissionSha,
-        consensusSha, finalSha: observation.productPin, baselineSha: start.baselineSha, policyDigest, command: checked.failed.name,
-        candidateExcerpt: checked.excerpt, candidateLog: checked.failed.logPath!
-      };
-      const rejection = (baselineResult: string, baseline?: Exclude<RunVerificationResult, { status: "waiting" }>): FinalCheckObservation => {
-        const baselineExcerpt = baseline?.status === "failed" ? baseline.excerpt : undefined;
-        const baselineLog = baseline?.results.at(-1)?.logPath;
-        const previous = cursors.finalFailure;
-        if (previous && previous.agent === order.agent && previous.actionId === order.actionId &&
-            previous.finalSha === common.finalSha && previous.policyDigest === policyDigest) {
-          const finalRetry = { ...common, baselineLog, baselineExcerpt, repeated: { previousLog: previous.log, baselineResult } };
-          return { ...observation, status: "retry", outstanding: [summary], finalRetry };
-        }
-        const detail = baselineResult + (baselineExcerpt ? ` ${baselineExcerpt}` : "") + (baselineLog ? ` (log: ${baselineLog})` : "");
-        const outstanding = [summary, detail];
-        if (baseline?.status === "failed") outstanding.push(...unmatchedFailures(checked, baseline));
-        this.log(`[ACTION] ${outstanding.join("\n")}`);
-        const failure = { agent: order.agent, actionId: order.actionId, finalSha: common.finalSha, policyDigest, log: common.candidateLog };
-        return { ...observation, status: "rejected", outstanding, correction: { failure, baselineFailed: baseline?.status === "failed" } };
-      };
-      if (checked.modified) return rejection("The command or its probes modified tracked inputs.");
-      if (checked.results.length > selected.commands.length) {
-        return rejection(`Check ${checked.failed.name} was added by this issue and does not apply to the frozen baseline.`);
-      }
-      if (!await this.mirror.commitExists(start.baselineSha)) return rejection(`Frozen baseline ${start.baselineSha} is unavailable for comparison.`);
-      const baseline = await this.runGateVerification(start, order, cursors, "finalization", start.baselineSha, selected,
+    const selectedCommandCount = selected.commands.length;
+    let baseline: RunVerificationResult | undefined;
+    if (checked.status === "failed" && !skippedBaselineReason(checked, selectedCommandCount) &&
+        await this.mirror.commitExists(start.baselineSha)) {
+      baseline = await this.runGateVerification(start, order, cursors, "finalization", start.baselineSha, selected,
         commands.slice(0, checked.results.length), policyDigest, { execution: "baseline", environment: checked.environment });
-      if (baseline.status === "passed") return rejection(`Frozen baseline ${start.baselineSha} passed.`, baseline);
-      if (baseline.status === "waiting") return waitingObservation(observation, baseline.waitingFor);
-      if (baseline.modified || baseline.results.length !== checked.results.length || !checked.signature ||
-          baseline.signature !== checked.signature) {
-        return rejection(`Frozen baseline ${start.baselineSha} did not establish the same failure: ${baseline.failure}.`, baseline);
-      }
-      const finalRetry = { ...common, baselineExcerpt: baseline.excerpt, baselineLog: baseline.failed.logPath! };
-      return { ...observation, status: "retry", outstanding: [summary], finalRetry };
     }
-    return { ...observation, checkResults: checked.results, policyDigest };
+    const result = decideFinalizationChecks({
+      start, order, observation: { ...observation, productPin: observation.productPin }, consensusSha, policyDigest,
+      selectedCommandCount, checked, baseline, previous: cursors.finalFailure
+    });
+    if (result.correction) this.log(`[ACTION] ${result.outstanding.join("\n")}`);
+    return result;
   }
 
   /**
