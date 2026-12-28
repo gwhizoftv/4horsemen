@@ -1,0 +1,35 @@
+{
+  "actionId": "1ab8f71c-8874-49ad-b74c-0cbb3e8bc501",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "40aa5260175a279f9a247e036787795e8169fee1",
+      "path": ".signals/issue-345/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "6b21bf4fc2248e9624f02c0f525c03be605343e2",
+      "path": ".signals/issue-345/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cd817f9e7707f4f84c8e169f378694d4fb292a6f",
+      "path": ".signals/issue-345/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "81b2605252d1d57e959a236b2894e9622296de44337064e428297b250100accc",
+  "issue": 345,
+  "issueSessionId": "issue-345:ad9a4c2ebca6632c8b9606621b7801b37295e246",
+  "protocolVersion": 2,
+  "rationale": "Codex has my highest complete score. It preserves meaningful whitespace in assertion diffs, counts duplicate failures and tests the exact commits rechecked after stale markers. It also reuses validated replacement evidence. All three handled the noisy two-test example in my independent parser checks. The remaining issues affect failure routing and can be repaired in the parser and its tests. No coordinator results were supplied, so my judgment of recovery rests on the bound code and test assertions.",
+  "requiredChanges": [
+    "src/verificationRunner.ts:171-178 — Match a shortened quoted preview against a full unquoted value in a Vitest Expected/Received multiline diff. Comparing '/tmp/coord-runtime-issue345-session-ygkNg7/result\\nwrong text' to 'none' currently produces a different signature when only ygkNg7 becomes Zq81xB. Add a regression pair in test/runLoop.verification.test.ts that matches these runs, still detects a changed second line and preserves previews without a corresponding full value.",
+    "src/verificationRunner.ts:84 — Recognize the complete pnpm ELIFECYCLE failure footer. Treating every line beginning with ELIFECYCLE as the end of the report drops real error details. Add a test that distinguishes 'ELIFECYCLE is not an allowed variable: a' from the same continuation ending in 'b', while retaining the missing-divider case for genuine pnpm summaries.",
+    "src/verificationRunner.ts:226-230 — Preserve distinct temporary roots when replacing a generated folder suffix. With TMPDIR and its resolved alias elsewhere, missing executables under /tmp/app-123aBc/tool and /var/tmp/app-123aBc/tool currently match. Add a fallback diagnostic test distinguishing those paths, and keep the positive cases for actual aliases and random suffix changes.",
+    "src/verificationRunner.ts:228 — Treat a sentence-ending period as punctuation after a generated directory. 'Error: Failed to create /tmp/app-ygkNg7.' and its Zq81xB counterpart currently differ. Add a pair that matches this case and a guard that leaves file names such as /tmp/app-ygkNg7.log distinct."
+  ],
+  "responseSha256": "a46a86264d8bdde61048d8c0e3b85b278bcaa726d024890d927d8ce1a95200fd"
+}

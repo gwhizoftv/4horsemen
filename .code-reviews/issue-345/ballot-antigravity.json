@@ -1,0 +1,34 @@
+{
+  "actionId": "78b2df3d-57ce-4834-b34d-2572f7bc5d3f",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "40aa5260175a279f9a247e036787795e8169fee1",
+      "path": ".signals/issue-345/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "6b21bf4fc2248e9624f02c0f525c03be605343e2",
+      "path": ".signals/issue-345/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cd817f9e7707f4f84c8e169f378694d4fb292a6f",
+      "path": ".signals/issue-345/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "81b2605252d1d57e959a236b2894e9622296de44337064e428297b250100accc",
+  "issue": 345,
+  "issueSessionId": "issue-345:ad9a4c2ebca6632c8b9606621b7801b37295e246",
+  "protocolVersion": 2,
+  "rationale": "Claude earned the highest score in my comparison (91.25 vs 85 for Antigravity and 82.5 for Codex) with the cleanest state/loop factoring, broad test coverage, and correct handling of unquoted Vitest string diffs and truncated decimal lookalikes, needing only three small regex/env fixes in src/verificationRunner.ts.",
+  "requiredChanges": [
+    "Update SOURCE_MARK in src/verificationRunner.ts:86 from /^\\|\\s*\\^$/ to /^\\|\\s*\\^+$/ so Vitest multi-caret spans (e.g. ^^^^^) still extract the marked source line instead of collapsing equal-width assertions, and add a comparison-table test row for it.",
+    "Fix ownTemp/sharedTemp normalization in src/verificationRunner.ts:165-167 by stripping any leading /private from own roots (or including unprefixed variants in ownTemp) so TMPDIR=/private/var/folders/.../T and unprefixed /var/folders/.../T normalize to the same root placeholder, and pass install?.env.TMPDIR ?? environment.env.TMPDIR to tempRoots at src/verificationRunner.ts:532.",
+    "Strip leading single quotes as well as double quotes in printedValue (src/verificationRunner.ts:156) and add the case-insensitive flag to the log: replacement (src/verificationRunner.ts:169) so single-quoted Received: previews and capitalized Log: annotations normalize consistently."
+  ],
+  "responseSha256": "6cde538c2c13c1c02e80dbc3fa0599eb4d3b957eb7804b910190b61556229550"
+}

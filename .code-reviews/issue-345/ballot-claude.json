@@ -1,0 +1,33 @@
+{
+  "actionId": "5c378248-4985-4512-8007-3d71ed642150",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "40aa5260175a279f9a247e036787795e8169fee1",
+      "path": ".signals/issue-345/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "6b21bf4fc2248e9624f02c0f525c03be605343e2",
+      "path": ".signals/issue-345/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cd817f9e7707f4f84c8e169f378694d4fb292a6f",
+      "path": ".signals/issue-345/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "81b2605252d1d57e959a236b2894e9622296de44337064e428297b250100accc",
+  "issue": 345,
+  "issueSessionId": "issue-345:ad9a4c2ebca6632c8b9606621b7801b37295e246",
+  "protocolVersion": 2,
+  "rationale": "Codex has the highest complete score in my published comparison (91.25, against 87.5 for my own implementation and 82.5 for Antigravity's), and no implementation has a critical failure. All three deliver the five requested behaviors, so the choice rests on the tests and the size of the repairs: Codex's tests cover the plan's explicit rules best, including error lines that look like run totals and blank lines, both of which my own version gets wrong, and its resume logic is compact and reuses the evidence it has already checked. Its two comparison errors are small: with both repairs in a scratch copy, my 37 real Vitest cases all gave the expected answer, up from 33. I did not run any implementation's own tests, and no coordinator check results are listed, so passing suites are unconfirmed for all three. A number of seven or more digits directly after a word such as pin still reads as a commit ID, which the plan's rule allows, so I am not asking for a change there.",
+  "requiredChanges": [
+    "src/verificationRunner.ts:254: keep durations as printed when the failure prints an Expected or Received value, not only when its message starts with AssertionError. Vitest reports a snapshot mismatch as \"Error: Snapshot ... mismatched\" with Expected and Received lines, so two snapshot failures that differ only in \"took 12ms\" and \"took 19ms\" now count as the same failure, although the issue says a changed assertion value is a different one. Add one table row with that output, expected to differ. Durations in other thrown errors, such as timeouts, must still be ignored.",
+    "src/verificationRunner.ts:228: recognize a random temporary folder ending when a full stop that ends a sentence, a backtick or an ellipsis follows it, and when the folder is in a file URL (file:///tmp/...). Today \"Cannot open /tmp/loop-ygkNg7.\" and the same error with another ending count as different failures, so a shared failure goes back to the agent. Add table rows for these forms, expected to match. Fixed folder names and nested paths such as /opt/tmp/app-AAbbcc must stay literal."
+  ],
+  "responseSha256": "74923e352558d67c1a296b7d9ae8c1f267ce25ccb4bb57f13084faea5e44e806"
+}
