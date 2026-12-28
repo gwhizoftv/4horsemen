@@ -86,21 +86,24 @@ it is left to the owner.
     the raw output a second time.
   - **Report.** A report starts at a Vitest `Failed Suites N` or `Failed Tests N`
     heading. A tests heading directly after a suites report continues it. Any
-    other heading starts a new report and discards the earlier one, so the last
-    report wins.
+    other heading starts a new report.
+  - **Which report counts.** Keep each stream's last usable report, meaning one with
+    at least one complete group. A new report replaces the kept one only when its
+    first complete group is found, never at its heading. An incomplete report at
+    the end therefore cannot erase a real timeout.
   - **End.** After a ruler such as `⎯⎯[5/7]⎯`, only a `FAIL` line or a heading may
     follow. Any other line ends the report, which covers footers, other banners and
     ordinary output. A ruler is made only of `⎯` and a bracketed count, so a bare
     `-` in an assertion diff does not count as one.
   - **Group.** Consecutive `FAIL` lines form one group with the first line after
     them that is neither a `FAIL` line nor a ruler. That line is the message they
-    share. Drop a group that has no message.
-  - **Choice.** Use the stderr report. Use the stdout report only when stderr has no
-    group. When neither has one, build the excerpt exactly as today.
+    share, and it makes the group complete. Drop a group that has no message.
+  - **Choice.** Use the report kept from stderr. Use the one from stdout only when
+    stderr has none. When neither has one, build the excerpt exactly as today.
   - **Order and limits.** Put groups whose message says "timed out in N ms" first,
-    then the rest in report order. Fill at most eight lines. Shorten a group's
-    titles, never its message, and stop when fewer than two lines remain.
-    Cut each tagged line to 255 characters, so eight lines always fit in the
+    then the rest in report order. Fill at most eight lines. When a group
+    does not fit, leave out its extra titles, never its message. Stop when fewer
+    than two lines remain. Cut each tagged line to 255 characters, so eight lines always fit in the
     existing 2,048 and a long title cannot push out the timeout.
   - Do not change the signature. It still compares the complete evidence.
 - `src/runLoop.ts`
@@ -150,15 +153,19 @@ Left out:
    - on stderr, another simulated report and a line of ordinary output, then one
      colored report shaped like Vitest's: four failed suites with different errors,
      an assertion failure whose diff has a bare `-` line, and two `FAIL` lines
-     sharing `Error: Test timed out in 15000ms.` One of the two is the #351 test.
+     sharing `Error: Test timed out in 15000ms.` One of the two is the #351 test;
+   - last on stderr, another line of ordinary output and an incomplete report: a
+     `Failed Tests` heading, one `FAIL` title and a ruler, with no message.
 
    Pass the loop's `log` option in this test and collect its messages, so simulated
    failures no longer reach other suites' output. Then expect:
    - both timed-out names and the timeout in the logged owner summary, in the first
      outstanding item, and in the `task` that `buildOrder` makes from those items;
-   - no decoy and no simulated test name in any of them.
+   - no decoy, simulated name or incomplete title in any of them.
 
-   This fails today because decoys fill the excerpt.
+   This fails today because decoys fill the excerpt. The incomplete report also
+   fails a rule that drops the earlier report at a heading, because the simulated
+   stdout report would then be shown.
 2. **Candidate check.** In the existing test that rejects a failing candidate, also
    expect `lint broke` in the first outstanding item. Its fixture already prints
    that. This fails today because the message has no excerpt.
@@ -183,8 +190,13 @@ load, but that is an expectation, not a result.
 
 **Prototype.** I ran the excerpt rule above in a scratch script:
 
-- On a real Vitest 4.1.12 run combining every case in test 1, it returned both
-  timed-out names and the timeout first, and no decoy or simulated name.
+- On a real Vitest 4.1.12 run combining the cases in test 1, with the incomplete
+  report added by hand at the end, it returned both timed-out names and the
+  timeout first, and no decoy, simulated name or incomplete title.
+- On the real #351 stderr followed by an incomplete report, with a simulated report
+  on stdout, it returned the #351 test and its timeout. The rule in the previous
+  revision returned the simulated failure here.
+- With only incomplete reports, it returned nothing, so the fallback applies.
 - With nine tests sharing one timeout and 400-character titles, it kept the
   timeout within eight lines and 2,048 characters.
 - On the 19 preserved logs, it returned exactly the failed test and its timeout
@@ -216,7 +228,9 @@ load, but that is an expectation, not a result.
 - **Copied clones share an origin.** In the refusal test nothing is pushed. In the
   other test only the second clone pushes, to its own branch, and the first is
   compared only with main. Each copy has its own refs, index and worktree. I
-  confirmed that a copy reports a clean status and the same origin.
+  confirmed that a copy reports a clean status and the same origin. In a scratch
+  script, copied clones gave the outcomes both tests assert, using the real
+  readiness function.
 - **The test could slow down again as suites grow.** One seeded clone still runs
   inside the test. The 10 s boundary makes a small margin visible, and the
   recorded cause points to load.
@@ -224,7 +238,7 @@ load, but that is an expectation, not a result.
   2.5 s under load. Its other work is the behavior under test. Report its duration
   from the final check too.
 - **A simulated report could still be shown.** This needs a check that fails without
-  a report of its own, after a passing test printed one. The excerpt would then name
+  a usable report of its own, after a passing test printed one. The excerpt would then name
   the simulated test. The message still gives the exit code and log path.
 - **Vitest could change its format.** The excerpt then falls back to today's
   behavior, as it does for other test runners.
@@ -248,6 +262,10 @@ Reviews:
 - Claude: `55d55de766a4f54581fd74387ebcf85360fac4fe`
 - Codex: `d6b4e9f56c138fbda640a458b6fbf513fa164fb4`
 
+Verification round 1 on the previous revision, all at
+`4395f9dfbb58543c9f93b9cd2113e861ec6d4aaf`: Antigravity and Claude approved, and
+Codex asked for one change. Claude's approval missed that fault.
+
 ### Findings about this plan
 
 | Finding | Disposition |
@@ -256,7 +274,7 @@ Reviews:
 | Codex 2: four suite failures can hide the only timeout | Incorporated under "Order and limits", and in test 1 |
 | Codex 4: label scheduling as inference and keep a diagnosis after cleanup. Raised about Antigravity's plan, but it applies here too | Incorporated in "Measured", "Inferred from the logs" and "Where this is recorded" |
 | Codex conclusion on this plan: correct the map and the timeout priority | Incorporated, as above |
-| Antigravity, Claude section 1: simulated reports, a section left open, and rulers taken as errors | Incorporated under "Report", "End", "Group" and "Choice", and in test 1 |
+| Antigravity, Claude section 1: simulated reports, a section left open, and rulers taken as errors | Incorporated under "Report", "Which report counts", "End", "Group" and "Choice", and in test 1 |
 | Antigravity, Claude section 2: one inline seeded clone leaves thin headroom, so build a template in `beforeAll` | Deferred. The template changes nearly all 25 tests and adds a hook that can fail the whole file. Boundary: above 10 s in coord's final check, the criterion is unmet and the template is the next step |
 | Claude, own plan: capture the loop log | Incorporated in test 1 |
 | Claude, own plan: the 8–10 s estimate is not a measurement | Incorporated. The figure is removed and "Timing" sets a boundary |
@@ -271,7 +289,7 @@ here: it puts the excerpt in candidate corrections and keeps grouped titles.
 | Change | Disposition |
 | --- | --- |
 | [ballot:antigravity#1] | Incorporated. Reference-only names are in plain words or in Reuse and Scope, and the extractor returns the four intended files |
-| [ballot:antigravity#2] | Incorporated under "Choice", "Group", "End" and "Report" |
+| [ballot:antigravity#2] | Incorporated under "Choice", "Group", "End", "Report" and "Which report counts" |
 | [ballot:antigravity#3] | Incorporated under "Order and limits" |
 | [ballot:antigravity#4] | Incorporated in test 1, including the captured log, shared titles, the bare `-` line and five failures ahead of the timeouts |
 | [ballot:claude#1] | Incorporated. Same as [ballot:antigravity#1] |
@@ -283,6 +301,7 @@ here: it puts the excerpt in candidate corrections and keeps grouped titles.
 | [ballot:claude#7] | Incorporated in "Cause of the slowdown" |
 | [ballot:claude#8] | Incorporated under "Timing" |
 | [ballot:codex#1] | Incorporated. Same as [ballot:antigravity#1] |
-| [ballot:codex#2] | Incorporated under "Report", "End", "Group" and "Choice". Without a usable report, the fallback is unchanged |
-| [ballot:codex#3] | Incorporated under "Order and limits" and "Group". Room for the message is reserved by shortening titles. Stream tags, path replacement, full logs and the signature stay as they are |
+| [ballot:codex#2] | Incorporated in this revision under "Which report counts", with "Report", "End", "Group" and "Choice". The previous revision fell short: it kept the last report even when incomplete. Without a usable report, the fallback is unchanged |
+| [ballot:codex#3] | Incorporated under "Order and limits" and "Group". Room for the message is reserved by leaving out extra titles. Stream tags, path replacement, full logs and the signature stay as they are |
 | [ballot:codex#4] | Incorporated in tests 1 and 2, using the existing fixtures |
+| [verification-1:codex#1] | Incorporated under "Which report counts" and in test 1, which now ends stderr with the incomplete report and keeps the owner summary and correction assertions. I reproduced the fault with the previous rule and confirmed the new one. The disposition of [ballot:codex#2] is updated |
