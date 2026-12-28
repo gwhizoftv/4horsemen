@@ -24,8 +24,14 @@ export const currentScrollbackWait = (cursors: CursorsState, agent: string, life
 export const issueCommand = (command: string, issue: number, coordRoot: string): string =>
   `coord ${command} --issue ${issue} --coord-runtime ${shellQuote(coordRoot)}`;
 
-export const finalRetryMessage = (start: StartState, retry: NonNullable<CursorsState["finalRetry"]>, manualPaused: boolean): string =>
-  `Check ${retry.command} failed on both the approved commit and frozen baseline.\n` +
+export const finalRetryMessage = (start: StartState, retry: NonNullable<CursorsState["finalRetry"]>, manualPaused: boolean): string => retry.repeated
+  ? `Check ${retry.command} failed again on the approved commit, and there is no new commit since ${retry.agent} was asked to correct it.\n` +
+    `Approved ${retry.finalSha}: ${retry.candidateExcerpt} (log: ${retry.candidateLog})\n` +
+    `Previous failure of this commit (log: ${retry.repeated.previousLog})\n` +
+    `${retry.repeated.baseline}\n` +
+    (manualPaused ? `Fix the cause, or have ${retry.agent} submit a new commit, then run ${issueCommand("resume", start.issue, start.coordRoot)} to verify again.`
+      : "Final verification of the approved commit is pending.")
+  : `Check ${retry.command} failed on both the approved commit and frozen baseline.\n` +
   `Approved ${retry.finalSha}: ${retry.candidateExcerpt} (log: ${retry.candidateLog})\n` +
   `Baseline ${retry.baselineSha}: ${retry.baselineExcerpt} (log: ${retry.baselineLog})\n` +
   (manualPaused ? `Repair the shared failure and run ${issueCommand("resume", start.issue, start.coordRoot)} to verify the approved commit again.`

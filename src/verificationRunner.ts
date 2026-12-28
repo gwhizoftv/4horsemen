@@ -66,17 +66,26 @@ export type RunVerificationResult =
   | { status: "passed"; results: CheckResult[] }
   | {
       status: "failed"; results: CheckResult[]; failed: CheckResult; failure: string; stderr: string; note: string | null;
-      excerpt: string; signature: string | null; modified: boolean; environment: NonNullable<RunVerificationInput["environment"]>;
+      excerpt: string; signature: string | null; failedTests: readonly FailedTest[]; modified: boolean;
+      environment: NonNullable<RunVerificationInput["environment"]>;
     }
   /** Another live runner still holds this input's key: re-evaluate later rather than run unlocked. */
   | { status: "waiting"; results: CheckResult[]; waitingFor: string };
 
-type FailedTestGroup = { titles: string[]; message: string };
+type FailedTestGroup = { titles: string[]; message: string; details: string[] };
+
+/** One failed test, and the text that must match for another run to have failed the same way. */
+export type FailedTest = { title: string; identity: string };
 
 const FAILED_REPORT_HEADING = /^⎯+\s*Failed (Suites|Tests)\s+\d+\s*⎯+$/;
 const FAILED_REPORT_RULER = /^(?:⎯+\[\d+\/\d+\]⎯*|⎯*\[\d+\/\d+\]⎯+)$/;
 const FAILED_TEST_TITLE = /^FAIL\s+\S/;
 const TEST_TIMEOUT_MESSAGE = /\btimed out in \d+\s*ms\b/i;
+const STACK_LINE = /^❯\s/;
+const SOURCE_LINE = /^\d+\|(.*)$/;
+const SOURCE_MARK = /^\|\s*\^$/;
+/** Whole lines of the totals Vitest and pnpm print after a report, so an error that starts with "Tests" is kept. */
+const RUN_SUMMARY = /^(?:(?:Snapshots|Test Files|Tests)\s+\d+ (?:failed|passed|skipped|todo|written|obsolete)\b|Errors\s+\d+ errors?$|Start at\s+\d\d:\d\d:\d\d$|Duration\s+[\d.]+m?s\b|\[?ELIFECYCLE\]?\s+Command failed\b)/;
 
 /** Extract the last usable Vitest failure report (at least one titled group with a message) from cleaned stream lines. */
 const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
@@ -85,6 +94,8 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
   let currentReport: FailedTestGroup[] = [];
   let pendingTitles: string[] = [];
   let phase: "outside" | "expect-entry" | "collecting-titles" | "in-body" = "outside";
+  let part: "message" | "stack" | "ended" = "message";
+  let source = "";
 
   for (const line of lines) {
     const heading = FAILED_REPORT_HEADING.exec(line);
@@ -120,18 +131,87 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
       if (FAILED_TEST_TITLE.test(line)) {
         pendingTitles.push(line);
       } else {
-        currentReport.push({ titles: pendingTitles, message: line });
+        currentReport.push({ titles: pendingTitles, message: line, details: [] });
         kept = currentReport;
         pendingTitles = [];
         phase = "in-body";
+        part = "message";
       }
+      continue;
     }
+    // Keep what the failure says. Of its stack and source, keep only the marked
+    // line, which tells apart two assertions that print the same values.
+    const details = currentReport.at(-1)!.details;
+    if (RUN_SUMMARY.test(line)) part = "ended";
+    if (part === "ended") continue;
+    if (STACK_LINE.test(line)) { part = "stack"; continue; }
+    const numbered = part === "stack" ? SOURCE_LINE.exec(line) : null;
+    if (numbered) source = numbered[1]!.trim();
+    else if (part === "stack" && SOURCE_MARK.test(line)) details.push(`at ${source}`);
+    else details.push(line);
   }
   return kept;
 };
 
-/** Choose display lines before truncating. Compare the complete evidence, never the excerpt. */
-const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWorktree: string) => {
+/** The value under "Expected" or "Received": beside the label, on the next line, or as the first changed line of a diff. */
+const printedValue = (details: readonly string[], side: "Expected" | "Received"): string | null => {
+  const label = new RegExp(`^(?:[-+] )?${side}(?::\\s*(.*))?$`);
+  const at = details.findIndex((line) => label.test(line));
+  if (at < 0) return null;
+  const beside = label.exec(details[at]!)![1];
+  const change = side === "Expected" ? "- " : "+ ";
+  const value = beside === undefined ? details.slice(at + 1).find((line) => line.startsWith(change))?.slice(change.length)
+    : beside === "" ? details[at + 1] : beside;
+  return value === undefined ? null : value.replace(/^\s*"/, "");
+};
+
+/** The run's temporary folder as set and as resolved: tests print either one. */
+const tempRoots = (folder: string | undefined): string[] => {
+  const root = folder?.replace(/\/+$/, "");
+  if (!root?.startsWith("/")) return [];
+  try { return [...new Set([root, realpathSync(root)])]; } catch { return [root]; }
+};
+
+/** Replace only what a rerun changes by itself. Every other value may be what a test asserts, so it stays as printed. */
+const stableText = (roots: readonly string[]): ((text: string) => string) => {
+  const pathStart = "(?<=^|[\\s'\"`(\\[{<>=:,;|&]|file://)(?:/private)?";
+  const randomEnding = "/((?:[^/\\s'\"`]*[-_.]))(?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{6,}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])";
+  const own = [...roots].sort((a, b) => b.length - a.length).map((root) => root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const ownTemp = own === "" ? null : new RegExp(`${pathStart}(?:${own})${randomEnding}`, "g");
+  const sharedTemp = new RegExp(`${pathStart}(/var/folders/[^/\\s]+/[^/\\s]+/T|/var/tmp|/tmp)${randomEnding}`, "g");
+  const mixedHex = "(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]";
+  const namedCommit = new RegExp(`\\b((?:commit|baseline|revision|sha|head|pin):?\\s+)${mixedHex}{7,64}\\b`, "gi");
+  const cutCommit = new RegExp(`\\b${mixedHex}{7,39}(?=…)`, "g");
+  return (text) => (ownTemp === null ? text : text.replace(ownTemp, "{temp}/$1{random}"))
+    .replace(sharedTemp, "$1/$2{random}")
+    .replace(/(\blog:\s*)[^\s'"`()]+\.log\b/g, "$1{log}")
+    .replace(/\b(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|run-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z(?:-\d+)?)\.log\b/g, "{log}")
+    .replace(/\b[0-9a-f]{40}\b/g, "{commit}")
+    .replace(namedCommit, "$1{commit}")
+    .replace(cutCommit, "{commit}");
+};
+
+/** One entry per failed test, in a stable order. Repeated entries stay, so an extra case with the same title counts. */
+const comparableTests = (groups: readonly FailedTestGroup[], stable: (text: string) => string): FailedTest[] =>
+  groups.flatMap(({ titles, message, details }) => {
+    const expected = printedValue(details, "Expected");
+    const received = printedValue(details, "Received");
+    // A value cut short with "…" can end inside a random name. Its full text is compared where it is printed.
+    const whole = message.replace(/'([^']+)…'/g, (cut, visible: string) =>
+      received?.startsWith(visible) ? "{received}" : expected?.startsWith(visible) ? "{expected}" : cut);
+    const asserts = message.startsWith("AssertionError") || expected !== null || received !== null;
+    const compared = [whole, ...details].map((line) =>
+      stable(asserts ? line : line.replace(/\b\d+(?:\.\d+)?\s?m?s\b/g, "{duration}")));
+    return titles.map((title) => ({ title: title.replace(/^FAIL\s+/, ""), identity: JSON.stringify([title, ...compared]) }));
+  }).sort((a, b) => a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0);
+
+/**
+ * Choose display lines before truncating. Compare the complete evidence, never the excerpt:
+ * the failed tests when Vitest reported them, because passing tests print errors too.
+ */
+export const failureDiagnostics = (
+  result: ProcessResult, worktree: string, canonicalWorktree: string, runTempRoots: readonly string[]
+): { excerpt: string; signature: string | null; failedTests: FailedTest[] } => {
   const roots = [...new Set([worktree, canonicalWorktree])].sort((a, b) => b.length - a.length);
   const specific: string[] = [];
   const diagnostics: string[][] = [];
@@ -172,9 +252,9 @@ const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWo
   const stderrGroups = failedTestGroups(cleaned.stderr);
   const stdoutGroups = stderrGroups.length > 0 ? [] : failedTestGroups(cleaned.stdout);
   const reportStream: "stderr" | "stdout" | null = stderrGroups.length > 0 ? "stderr" : stdoutGroups.length > 0 ? "stdout" : null;
+  const groups = reportStream === "stderr" ? stderrGroups : stdoutGroups;
   let excerpt: string;
   if (reportStream !== null) {
-    const groups = reportStream === "stderr" ? stderrGroups : stdoutGroups;
     const ordered = [
       ...groups.filter((group) => TEST_TIMEOUT_MESSAGE.test(group.message)),
       ...groups.filter((group) => !TEST_TIMEOUT_MESSAGE.test(group.message))
@@ -191,8 +271,11 @@ const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWo
     excerpt = [...specific, ...fallback.filter(line => !specific.includes(line))].slice(0, 8)
       .map(line => line.slice(0, 512)).join("\n").slice(0, 2048);
   }
-  const identity = [...new Set(diagnostics.map(lines => lines.join("\n")))].sort();
-  return { excerpt, signature: identity.length ? JSON.stringify([result.exitCode, identity]) : null };
+  const stable = stableText(runTempRoots);
+  const failedTests = comparableTests(groups, stable);
+  const identity = failedTests.length > 0 ? failedTests.map((test) => test.identity)
+    : [...new Set(diagnostics.map((lines) => lines.map(stable).join("\n")))].sort();
+  return { excerpt, signature: identity.length ? JSON.stringify([result.exitCode, identity]) : null, failedTests };
 };
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -328,7 +411,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
           { mode: 0o600 });
         const failed: CheckResult = { name: command.name, argv: [...command.argv], exitCode: 1, logPath };
         results.push(failed);
-        return { status: "failed", results, failed, failure: `probes for ${command.name} modified tracked files`, stderr: "", excerpt: "", signature: null, modified: true, environment, note: null };
+        return { status: "failed", results, failed, failure: `probes for ${command.name} modified tracked files`, stderr: "", excerpt: "", signature: null, failedTests: [], modified: true, environment, note: null };
       }
       const key = typeof material === "string" ? null : receiptKey(material);
       let cacheReason = typeof material === "string" ? material : "miss: no receipt";
@@ -447,7 +530,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
         progress(`[ACTION] Verification failed: ${failure} (log: ${first.logPath}).`);
         const notes = [first.result.exitCode !== 0 && first.modified ? "it also modified tracked files" : null, retryNote]
           .filter((entry): entry is string => entry !== null);
-        return { status: "failed", results, failed, failure, stderr: first.result.stderr, ...failureDiagnostics(first.result, target, canonicalWorktree),
+        return { status: "failed", results, failed, failure, stderr: first.result.stderr, ...failureDiagnostics(first.result, target, canonicalWorktree, tempRoots(environment.env.TMPDIR)),
           modified: first.modified, environment: install ? { ...environment, env: install.env, node: install.node } : environment,
           note: notes.length === 0 ? null : notes.join("; ") };
       }

@@ -8,6 +8,7 @@ import { buildOrder, CoordinatorRunLoop } from "../src/runLoop.js";
 import { cursorsStateSchema, readCursorsState, readJournal, readStartState, writeCursorsState } from "../src/state.js";
 import { renderIssueReport } from "../src/issueReport.js";
 import { setOwnerPause } from "../src/ownerControls.js";
+import { failureDiagnostics } from "../src/verificationRunner.js";
 import { randomUUID } from "node:crypto";
 import { hookVerificationRecorder, createVerificationIngestor, verificationMeasurement } from "../src/verificationLog.js";
 import * as stateModule from "../src/state.js";
@@ -69,6 +70,184 @@ describe("coordinator verification gates", () => {
     return { paths, seed, calls, loop, observe, implementationPin, consensusSha, finalSha, fail: (name: string | null) => { failing = name; } };
   };
 
+  const failLine = (title: string) => `\x1b[41m\x1b[1m FAIL \x1b[22m\x1b[49m ${title}`;
+  const banner = (kind: "Suites" | "Tests", count: number) => `\x1b[31m⎯⎯⎯⎯⎯⎯ Failed ${kind} ${count} ⎯⎯⎯⎯⎯⎯⎯\x1b[39m`;
+  const ruler = (at: number, total: number) => `⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[${at}/${total}]⎯`;
+  const failedTest = (title: string, message: string, line = 5, code = "expect(value).toBe(2);") =>
+    [failLine(`test/a.test.ts > ${title}`), message, ` ❯ test/a.test.ts:${line}:3`, `     ${line}|   ${code}`, "       |   ^"];
+  const failedReport = (...tests: string[][]) =>
+    [banner("Tests", tests.length), ...tests.flatMap((lines, at) => [...lines, ruler(at + 1, tests.length)])].join("\n");
+
+  /** A submitted finalization of the gate's commits, ready for the tick that runs its final check. */
+  const submittedFinalization = (gate: ReturnType<typeof gateFixture>, argv: string[]) => {
+    const { paths, seed, consensusSha } = gate;
+    const start = { ...readStartState(paths), profile: "solo" as const, origin: "https://github.com/example/project.git",
+      prPolicy: "coord-open-unmerged" as const, checks: [{ name: "compile", argv }] };
+    writeFileSync(paths.start, JSON.stringify(start));
+    const initial = readCursorsState(paths);
+    seedPendingPublication(paths, gate.finalSha);
+    const state = readCursorsState(paths);
+    const agent = "codex", actionId = actionIdFor(agent);
+    const path = ".signals/issue-1/finalization-ready-codex.json";
+    writeCursorsState(paths, cursorsStateSchema.parse({ ...state, activeRoster: [agent], publication: initial.publication,
+      derived: initial.derived, accepted: [{ stepId: "R4.implement", agent, submissionSha: consensusSha, productPin: consensusSha,
+        path: ".signals/issue-1/implementation-ready-codex.json", round: null, acceptedAt: state.updatedAt }],
+      agents: { ...state.agents, codex: { ...state.agents.codex, actionId, stepId: "R7.finalize",
+        evidenceId: "finalization-verified", status: "ordered", submissionMode: "git" } } }));
+    const runtime = agentRuntimePaths(paths, agent);
+    const submit = (finalSha: string) => {
+      mkdirSync(join(seed, ".signals/issue-1"), { recursive: true });
+      writeFileSync(join(seed, path), JSON.stringify({ protocolVersion: 1, issue: 1, issueSessionId: start.issueSessionId,
+        agent, artifact: "finalization", consensusSha, finalSha, checks: [] }));
+      git(seed, "add", path);
+      git(seed, "commit", "--allow-empty", "-qm", "publish finalization signal");
+      git(seed, "branch", "-f", "issue-1/codex");
+      const submissionSha = git(seed, "rev-parse", "HEAD");
+      writeFileSync(runtime.complete, submissionSha);
+      return submissionSha;
+    };
+    const cleanUp = () => {
+      git(seed, "rm", "-q", path);
+      git(seed, "commit", "-qm", "clean up the signal");
+      return git(seed, "rev-parse", "HEAD");
+    };
+    const mirror = new BareMirror(paths.mirror, seed);
+    const publish = vi.spyOn(mirror, "publishBranch").mockResolvedValue();
+    const open = vi.fn(async () => ({ url: "https://github.com/example/project/pull/1" }));
+    const logs: string[] = [];
+    /** Each tick is a new coordinator. `output` replaces the check: its text fails, and null passes. */
+    const tick = (output?: (baseline: boolean) => string | null) => new CoordinatorRunLoop(paths, { tmux: null, mirror, pullRequestOpener: open,
+      log: (message) => { logs.push(message); },
+      ...(output ? { processRunner: async (_argv: readonly string[], cwd: string) => {
+        const stderr = output(git(cwd, "rev-parse", "HEAD") === start.baselineSha);
+        return { exitCode: stderr === null ? 0 : 1, stdout: "", stderr: stderr ?? "" };
+      } } : {}) }).runTick();
+    const events = (type: string) => readJournal(paths).filter((event) => event.type === type);
+    return { start, runtime, submit, cleanUp, publish, open, logs, tick, events };
+  };
+
+  const one = (message: string, title = "one") => failedReport(failedTest(title, message));
+  const wrong = "AssertionError: expected 1 to be 2";
+  const other = "AssertionError: expected 3 to be 4";
+  const diff = (value: string) => `AssertionError: expected text to match\n\n- Expected\n+ Received\n\n- never\n+ ${value}`;
+  const cut = (shown: string, value: string) => `AssertionError: expected '${shown}…' to be 'none'\n\nExpected: "none"\nReceived: "${value}"`;
+  const unfinished = (duration: string, passed: number) => [banner("Tests", 1), ...failedTest("one", wrong),
+    " Test Files  1 failed (1)", `      Tests  1 failed | ${passed} passed (${passed + 1})`, "   Start at  10:00:00", `   Duration  ${duration}`].join("\n");
+  it.each<[expected: "same" | "different", name: string, approved: string, baseline: string]>([
+    ["same", "shifted lines", one(wrong), failedReport(failedTest("one", wrong, 32))],
+    ["same", "no last divider and other run totals", unfinished("1.20s", 3), unfinished("981ms", 4)],
+    ["same", "a temporary folder", one("AssertionError: /tmp/loop-ygkNg7/a is missing"), one("AssertionError: /tmp/loop-Zq81xB/a is missing")],
+    ["same", "a macOS temporary folder", one("AssertionError: /var/folders/h_/x1/T/loop-ygkNg7"), one("AssertionError: /private/var/folders/h_/x1/T/loop-Zq81xB")],
+    ["same", "a temporary folder as set and as resolved", one("AssertionError: /work/temp/loop-ygkNg7"), one("AssertionError: /mnt/scratch/loop-Zq81xB")],
+    ["same", "a check log name", one(`AssertionError: ${randomUUID()}.log`), one(`AssertionError: ${randomUUID()}.log`)],
+    ["same", "a terminal log name", one("AssertionError: run-2026-12-28T10-00-00-000Z.log"), one("AssertionError: run-2026-12-28T11-30-00-512Z.log")],
+    ["same", "a reported log path", one("AssertionError: failed (log: /a/first.log)"), one("AssertionError: failed (log: /b/second.log)")],
+    ["same", "a full commit ID", one(`AssertionError: ${"a1".repeat(20)}`), one(`AssertionError: ${"b2".repeat(20)}`)],
+    ["same", "a short commit ID after its label", one("AssertionError: baseline a1b2c3d4 failed"), one("AssertionError: baseline e5f60718 failed")],
+    ["same", "a commit ID cut short", one("AssertionError: expected 'a1b2c3d4e…' to be null"), one("AssertionError: expected 'e5f607182…' to be null")],
+    ["same", "a cut value printed in full", one(cut("see /tmp/loop-yg", "see /tmp/loop-ygkNg7")), one(cut("see /tmp/loop-Zq", "see /tmp/loop-Zq81xB"))],
+    ["same", "a thrown error's duration", one("Error: gave up after 12ms"), one("Error: gave up after 1.9s")],
+    ["same", "another test order", failedReport(failedTest("one", wrong), failedTest("two", other)), failedReport(failedTest("two", other), failedTest("one", wrong))],
+    ["same", "one message for two titles", failedReport(failedTest("one", wrong), failedTest("two", wrong)),
+      failedReport([failLine("test/a.test.ts > one"), ...failedTest("two", wrong)])],
+    ["same", "a temporary folder without a report", "TypeError: no /tmp/loop-ygkNg7", "TypeError: no /tmp/loop-Zq81xB"],
+    ["different", "two tests with swapped values", failedReport(failedTest("one", diff("a\n+ x")), failedTest("two", diff("b\n+ y"))),
+      failedReport(failedTest("one", diff("b\n+ y")), failedTest("two", diff("a\n+ x")))],
+    ["different", "a later line of the error", one("Error: git failed\nhook refused"), one("Error: git failed\nno identity")],
+    ["different", "one more case with the same title", failedReport(failedTest("one", wrong), failedTest("one", wrong)), one(wrong)],
+    ["different", "a duration in the title", one(wrong, "waits 100ms"), one(wrong, "waits 200ms")],
+    ["different", "a value only in the diff", one(diff("a")), one(diff("b"))],
+    ["different", "another assertion with the same values", one(wrong), failedReport(failedTest("one", wrong, 5, "expect(count).toBe(2);"))],
+    ["different", "a short hex value", one("AssertionError: expected 'a1b2c3d4'"), one("AssertionError: expected 'e5f60718'")],
+    ["different", "an asserted duration", one("AssertionError: expected '12ms'"), one("AssertionError: expected '19ms'")],
+    ["different", "an asserted timestamp", one("AssertionError: expected '2026-12-28T10:00:00Z'"), one("AssertionError: expected '2026-12-28T11:00:00Z'")],
+    ["different", "a fixed folder", one("AssertionError: /tmp/app-source"), one("AssertionError: /tmp/app-target")],
+    ["different", "a cut value found only in a later line", one("AssertionError: expected 'alpha…' to be an instance of Map\nCaused by: alpha1 beta1"),
+      one("AssertionError: expected 'beta…' to be an instance of Map\nCaused by: alpha1 beta1")],
+    ["different", "a duration without a report", "TypeError: gave up after 12ms", "TypeError: gave up after 19ms"]
+  ])("reads failures as the %s with %s", (expected, _name, approved, baseline) => {
+    const signature = (stderr: string) =>
+      failureDiagnostics({ exitCode: 1, stdout: "", stderr }, "/worktree", "/worktree", ["/work/temp", "/mnt/scratch"]).signature;
+    expect(signature(approved)).not.toBeNull();
+    expect(signature(approved) === signature(baseline) ? "same" : "different").toBe(expected);
+  });
+
+  it("pauses at once when the same two tests fail on the baseline with other run details", async () => {
+    const gate = gateFixture("local");
+    const { runtime, submit, tick, events, publish } = submittedFinalization(gate, ["compile"]);
+    submit(gate.finalSha);
+    const before = readCursorsState(gate.paths).agents.codex!;
+    const interrupt = "loop interrupt > stops a check that is still running";
+    const reminder = "loop reminder > names the log in its reminder";
+    const paused = await tick((baseline) => {
+      const [folder, commit, line] = baseline ? ["Zq81xB", "b2", 2781] : ["ygkNg7", "a1", 2808];
+      const tests = [
+        failedTest(interrupt, "Error: Test timed out in 15000ms.", line),
+        failedTest(reminder, `AssertionError: expected 'check of ${commit.repeat(20)} failed (log: /tmp/loop-${folder}/${randomUUID()}.log)' to be ''`, line + 40)
+      ];
+      return [`TypeError: printed by a passing test in /tmp/loop-${folder}`, ...(baseline ? ["fatal: printed only on the baseline"] : []),
+        failedReport(...(baseline ? tests.reverse() : tests))].join("\n");
+    });
+    expect(paused).toMatchObject({ paused: true, finalRetry: { finalSha: gate.finalSha } });
+    expect(paused.finalRetry!.repeated).toBeUndefined();
+    for (const excerpt of [paused.finalRetry!.candidateExcerpt, paused.finalRetry!.baselineExcerpt]) {
+      expect(excerpt).toContain(interrupt);
+      expect(excerpt).toContain(reminder);
+      expect(excerpt).not.toMatch(/printed by a passing test|printed only on the baseline/);
+    }
+    expect(events("verify-result")).toHaveLength(0);
+    expect(paused.agents.codex).toMatchObject({ actionId: before.actionId, attempt: before.attempt });
+    expect(existsSync(runtime.action)).toBe(false);
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("sends an unchanged failing commit back only once, then checks it or a newer one after resume", async () => {
+    const gate = gateFixture("local");
+    const { start, runtime, submit, cleanUp, tick, events, logs, publish, open } = submittedFinalization(gate, ["compile"]);
+    const older = submit(gate.finalSha);
+    const finalSha = cleanUp();
+    submit(finalSha);
+    const shared = [1, 2, 3, 4].map((n) => failedTest(`shared ${n}`, wrong));
+    const output = (baseline: boolean) =>
+      failedReport(...shared, ...(baseline ? [] : [failedTest("only here", other), failedTest("shared 1", wrong)]));
+
+    const sent = await tick(output);
+    expect(sent).toMatchObject({ paused: false, agents: { codex: { status: "ordered" } }, finalFailure: { finalSha } });
+    expect(readFileSync(runtime.action, "utf8"))
+      .toContain("Failed tests that the baseline does not match: test/a.test.ts > only here; test/a.test.ts > shared 1.");
+    expect(logs.join("\n")).toContain("The starting commit fails this check too");
+    expect(logs.join("\n")).not.toContain("no owner action needed");
+
+    const submissionSha = submit(finalSha);
+    const paused = await tick(output);
+    expect(paused).toMatchObject({ paused: true, finalRetry: { submissionSha, finalSha, repeated: { previousLog: sent.finalFailure!.log } } });
+    const { candidateLog, baselineLog } = paused.finalRetry!;
+    expect(new Set([candidateLog, baselineLog, sent.finalFailure!.log]).size).toBe(3);
+    const status = renderIssueReport(start, paused);
+    for (const log of [candidateLog, baselineLog!, sent.finalFailure!.log]) expect(status).toContain(log);
+    expect(status).toContain("failed again on the approved commit");
+
+    for (const [stale, reason] of [["0".repeat(40), "is not reachable"], [older, "is not newer than the paused submission"]] as const) {
+      const checks = events("final-check").length;
+      writeFileSync(runtime.complete, stale);
+      setOwnerPause(gate.paths, false);
+      expect(await tick(output)).toMatchObject({ paused: true, finalRetry: { submissionSha, repeated: {} }, finalFailure: sent.finalFailure });
+      expect(events("final-check")).toHaveLength(checks + 1);
+      expect(logs.find((line) => line.includes(`not using submission ${stale}`))).toContain(reason);
+    }
+    expect(events("verify-result")).toHaveLength(1);
+    expect(publish).not.toHaveBeenCalled();
+
+    const newer = cleanUp();
+    const accepted = submit(newer);
+    setOwnerPause(gate.paths, false);
+    const done = await tick(() => null);
+    expect(done.accepted.find((entry) => entry.stepId === "R7.finalize")).toMatchObject({ submissionSha: accepted, productPin: newer });
+    expect(done.finalRetry ?? done.finalFailure).toBeUndefined();
+    expect(publish).toHaveBeenCalledExactlyOnceWith(newer, "issue-1/codex-final");
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["pass", "different", "generic", "details", "shared", "runner"] as const)("keeps the actionable final diagnostic and routes %s baseline evidence", async mode => {
     const { seed, paths, consensusSha, finalSha } = gateFixture("local");
     const start = { ...readStartState(paths), checks: [{ name: "compile", argv: ["compile"] }] };
@@ -90,9 +269,6 @@ describe("coordinator verification gates", () => {
     ];
     const timedOutPrimary = "test/prepareAgentBranch.test.ts > makeManualClonesBaseReady > refuses the whole batch on unpushed commits, dirt or a local base ahead, changing nothing";
     const timedOutSibling = "test/prepareAgentBranch.test.ts > makeManualClonesBaseReady > returns clean, published clones to base and keeps branch refs and base instructions";
-    const failLine = (title: string) => `\x1b[41m\x1b[1m FAIL \x1b[22m\x1b[49m ${title}`;
-    const banner = (kind: "Suites" | "Tests", count: number) => `\x1b[31m⎯⎯⎯⎯⎯⎯ Failed ${kind} ${count} ⎯⎯⎯⎯⎯⎯⎯\x1b[39m`;
-    const ruler = (at: number, total: number) => `⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[${at}/${total}]⎯`;
     const runnerStdout = [
       progress,
       ...decoys,
@@ -174,34 +350,11 @@ describe("coordinator verification gates", () => {
   });
 
   it("pauses on a shared missing tool and publishes the original verified pin after owner repair", async () => {
-    const { paths, seed, consensusSha, finalSha } = gateFixture("local");
+    const gate = gateFixture("local");
+    const { paths, finalSha } = gate;
     const tool = join(paths.issueRoot, "project-tool");
-    const start = { ...readStartState(paths), profile: "solo" as const, origin: "https://github.com/example/project.git",
-      prPolicy: "coord-open-unmerged" as const, checks: [{ name: "compile", argv: [tool] }] };
-    writeFileSync(paths.start, JSON.stringify(start));
-    const initial = readCursorsState(paths);
-    seedPendingPublication(paths, finalSha);
-    const state = readCursorsState(paths);
-    const agent = "codex", actionId = actionIdFor(agent);
-    const path = ".signals/issue-1/finalization-ready-codex.json";
-    writeCursorsState(paths, cursorsStateSchema.parse({ ...state, activeRoster: [agent], publication: initial.publication,
-      derived: initial.derived, accepted: [{ stepId: "R4.implement", agent, submissionSha: consensusSha, productPin: consensusSha,
-        path: ".signals/issue-1/implementation-ready-codex.json", round: null, acceptedAt: state.updatedAt }],
-      agents: { ...state.agents, codex: { ...state.agents.codex, actionId, stepId: "R7.finalize",
-        evidenceId: "finalization-verified", status: "ordered", submissionMode: "git" } } }));
-    mkdirSync(join(seed, ".signals/issue-1"), { recursive: true });
-    writeFileSync(join(seed, path), JSON.stringify({ protocolVersion: 1, issue: 1, issueSessionId: start.issueSessionId,
-      agent, artifact: "finalization", consensusSha, finalSha, checks: [] }));
-    git(seed, "add", path);
-    git(seed, "commit", "-qm", "publish finalization signal");
-    git(seed, "branch", "issue-1/codex");
-    const submissionSha = git(seed, "rev-parse", "HEAD");
-    const marker = agentRuntimePaths(paths, agent).complete;
-    writeFileSync(marker, submissionSha);
-    const mirror = new BareMirror(paths.mirror, seed);
-    const publish = vi.spyOn(mirror, "publishBranch").mockResolvedValue();
-    const open = vi.fn(async () => ({ url: "https://github.com/example/project/pull/1" }));
-    const tick = () => new CoordinatorRunLoop(paths, { tmux: null, mirror, pullRequestOpener: open }).runTick();
+    const { start, runtime, submit, publish, open, tick } = submittedFinalization(gate, [tool]);
+    const submissionSha = submit(finalSha);
     const paused = await tick();
     expect(paused.finalRetry).toMatchObject({ finalSha, submissionSha, baselineSha: start.baselineSha });
     expect(paused.paused).toBe(true);
@@ -209,7 +362,7 @@ describe("coordinator verification gates", () => {
     expect(report).toContain(paused.finalRetry!.baselineLog);
     expect(report).toContain(paused.finalRetry!.candidateLog);
     expect(report).toContain("coord resume");
-    writeFileSync(marker, "0".repeat(40));
+    writeFileSync(runtime.complete, "0".repeat(40));
     await tick();
     expect(readJournal(paths).filter(e => e.type === "baseline-check")).toHaveLength(1);
     expect(publish).not.toHaveBeenCalled();

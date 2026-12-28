@@ -131,6 +131,14 @@ classification, then runs each declared final component. A component with a
 trusted receipt for equivalent inputs is skipped (`verification-reused`); every
 other component runs. With no receipts, the full declared gate runs.
 
+When a final check fails, coord runs it on the frozen baseline too. If the same
+tests fail there with the same assertions, coord pauses for the owner. Temporary
+folder names, log names, commit IDs, line numbers and passing tests' output do
+not count as differences. Any other failure goes back to the agent once, naming
+the tests the baseline does not match. If the same final commit then fails again,
+coord pauses and reports both logs. After `coord resume` it checks that commit
+again, or a valid newer one if the agent has submitted it.
+
 Receipts live in `<coord-runtime>/verification/receipts/<key>.json`, outside every
 clone. The key is a digest of the origin, the input identity (tree id, or a
 digest of the tree without coordination evidence), the declared argv, the

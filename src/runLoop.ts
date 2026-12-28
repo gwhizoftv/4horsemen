@@ -43,7 +43,7 @@ import {
 import { computeInputSetHash, evaluateEvidence, extractApprovedPaths, type EvidenceMirror } from "./evidence.js";
 import { verifyFinalization } from "./finalization.js";
 import { inspectRangeChanges, selectCandidateVerification, selectVerification } from "./changeClassification.js";
-import { runVerification, type RunVerificationInput, type RunVerificationResult } from "./verificationRunner.js";
+import { runVerification, type FailedTest, type RunVerificationInput, type RunVerificationResult } from "./verificationRunner.js";
 import { releaseLock, tryAcquireLock } from "./verificationReceipts.js";
 import { createVerificationIngestor, verificationMeasurement } from "./verificationLog.js";
 import { BareMirror, GitCommandError, hermeticGitEnv, isTransientGitFailure } from "./mirror.js";
@@ -969,6 +969,22 @@ const waitingObservation = (observation: EvidenceObservation, command: string): 
   status: "retry",
   outstanding: [`waiting for another coordinator's verification of ${command} for this input; re-evaluating on a later tick`]
 });
+
+/** A failed final check on its way back to the agent, and whether the baseline failed that check too. */
+type FinalFailure = { record: NonNullable<CursorsState["finalFailure"]>; baselineFailed: boolean };
+
+/** Name the failed tests that the baseline does not match, including those beyond the excerpt. */
+const unmatchedTests = (approved: readonly FailedTest[], baseline: readonly FailedTest[]): string => {
+  const known = baseline.map((test) => test.identity);
+  const extra = approved.filter(({ identity }) => {
+    const at = known.indexOf(identity);
+    if (at >= 0) known.splice(at, 1);
+    return at < 0;
+  });
+  if (extra.length === 0) return "";
+  const more = extra.length > 8 ? `; and ${extra.length - 8} more` : "";
+  return `\nFailed tests that the baseline does not match: ${extra.slice(0, 8).map((test) => test.title.slice(0, 255)).join("; ")}${more}.`;
+};
 
 export const buildOrder = (
   paths: IssueRuntimePaths,
@@ -3028,11 +3044,14 @@ export class CoordinatorRunLoop {
     start: StartState,
     cursors: CursorsState,
     agent: string,
-    outstanding: readonly string[]
+    outstanding: readonly string[],
+    finalFailure?: FinalFailure
   ): Promise<CursorsState> {
     const cursor = cursors.agents[agent];
     if (cursor === undefined || cursor.stepId === null || cursor.actionId === null) return cursors;
-    this.log(`[WAIT] ${agent}: submission needs correction; preparing its correction instructions (no owner action needed).`);
+    this.log(finalFailure?.baselineFailed
+      ? `[WARN] ${agent}: submission needs correction; preparing its correction instructions. The starting commit fails this check too, so compare the two logs above.`
+      : `[WAIT] ${agent}: submission needs correction; preparing its correction instructions (no owner action needed).`);
     const runtime = agentRuntimePaths(this.paths, agent);
     const actionId = cursor.actionId;
     const stepId = cursor.stepId;
@@ -3080,7 +3099,7 @@ export class CoordinatorRunLoop {
       writeAction(this.paths.coordRoot, runtime.action, order);
       const actionDigest = sha256OfFile(runtime.action);
       return replaceCursor(
-        current,
+        finalFailure ? { ...current, finalFailure: finalFailure.record } : current,
         agent,
         {
           status: "ordered",
@@ -3544,7 +3563,7 @@ export class CoordinatorRunLoop {
     order: InternalOrder,
     observation: EvidenceObservation,
     cursors: CursorsState
-  ): Promise<EvidenceObservation & { finalRetry?: CursorsState["finalRetry"] }> {
+  ): Promise<EvidenceObservation & { finalRetry?: CursorsState["finalRetry"]; finalFailure?: FinalFailure }> {
     if (observation.status !== "satisfied" || order.stepId !== "R7.finalize" || observation.productPin === undefined) return observation;
     const consensusSha = order.inputs.find((input) => input.kind === "consensus")?.commitSha;
     if (consensusSha === undefined) return { ...observation, status: "rejected", outstanding: ["no consensus pin is bound to finalization"] };
@@ -3571,9 +3590,22 @@ export class CoordinatorRunLoop {
     if (checked.status === "failed") {
       const summary = `finalization check (tier: checks) ${checked.failure}: ${checked.excerpt} (log: ${checked.failed.logPath})` +
         (checked.note ? `; ${checked.note}` : "");
-      const rejection = (detail: string): EvidenceObservation => {
+      const retryRecord = {
+        issueSessionId: start.issueSessionId, actionId: order.actionId, agent: order.agent, submissionSha: observation.submissionSha,
+        consensusSha, finalSha: observation.productPin, baselineSha: start.baselineSha, policyDigest, command: checked.failed.name,
+        candidateExcerpt: checked.excerpt, candidateLog: checked.failed.logPath!
+      };
+      const record = { agent: order.agent, actionId: order.actionId, finalSha: observation.productPin, policyDigest, log: checked.failed.logPath! };
+      const rejection = (detail: string, baselineFailure?: { baselineExcerpt: string; baselineLog: string }) => {
+        const sent = cursors.finalFailure;
+        if (sent && sent.agent === record.agent && sent.actionId === record.actionId &&
+            sent.finalSha === record.finalSha && sent.policyDigest === record.policyDigest) {
+          return { ...observation, status: "retry" as const, outstanding: [summary, detail],
+            finalRetry: { ...retryRecord, ...baselineFailure, repeated: { previousLog: sent.log, baseline: detail } } };
+        }
         this.log(`[ACTION] ${summary}\n${detail}`);
-        return { ...observation, status: "rejected", outstanding: [summary, detail] };
+        return { ...observation, status: "rejected" as const, outstanding: [summary, detail],
+          finalFailure: { record, baselineFailed: baselineFailure !== undefined } };
       };
       if (checked.modified) return rejection("The command or its probes modified tracked inputs.");
       if (checked.results.length > selected.commands.length) {
@@ -3584,19 +3616,38 @@ export class CoordinatorRunLoop {
         commands.slice(0, checked.results.length), policyDigest, { execution: "baseline", environment: checked.environment });
       if (baseline.status === "passed") return rejection(`Frozen baseline ${start.baselineSha} passed (log: ${baseline.results.at(-1)?.logPath}).`);
       if (baseline.status === "waiting") return waitingObservation(observation, baseline.waitingFor);
-      if (baseline.modified || baseline.results.length !== checked.results.length || !checked.signature ||
-          baseline.signature !== checked.signature) {
-        return rejection(`Frozen baseline ${start.baselineSha} did not establish the same failure: ${baseline.failure}. ${baseline.excerpt} (log: ${baseline.failed.logPath}).`);
+      const baselineFailure = { baselineExcerpt: baseline.excerpt, baselineLog: baseline.failed.logPath! };
+      const sameCheck = !baseline.modified && baseline.results.length === checked.results.length;
+      if (!sameCheck || !checked.signature || baseline.signature !== checked.signature) {
+        return rejection(`Frozen baseline ${start.baselineSha} did not establish the same failure: ${baseline.failure}. ${baseline.excerpt} (log: ${baseline.failed.logPath}).` +
+          (sameCheck ? unmatchedTests(checked.failedTests, baseline.failedTests) : ""), baselineFailure);
       }
-      const finalRetry = {
-        issueSessionId: start.issueSessionId, actionId: order.actionId, agent: order.agent, submissionSha: observation.submissionSha,
-        consensusSha, finalSha: observation.productPin, baselineSha: start.baselineSha, policyDigest, command: checked.failed.name,
-        candidateExcerpt: checked.excerpt, baselineExcerpt: baseline.excerpt,
-        candidateLog: checked.failed.logPath!, baselineLog: baseline.failed.logPath!
-      };
-      return { ...observation, status: "retry", outstanding: [summary], finalRetry };
+      return { ...observation, status: "retry", outstanding: [summary], finalRetry: { ...retryRecord, ...baselineFailure } };
     }
     return { ...observation, checkResults: checked.results, policyDigest };
+  }
+
+  /**
+   * After a repeated failure the paused submission is checked again, unless the
+   * agent has submitted a valid cleanup built on it. Older signals can also be
+   * reachable and valid, so descent is what shows that a submission is new.
+   */
+  private async newerFinalization(
+    start: StartState, cursors: CursorsState, retry: NonNullable<CursorsState["finalRetry"]>
+  ): Promise<string | null> {
+    const marker = readCompletion(agentRuntimePaths(this.paths, retry.agent).complete);
+    if (marker.status !== "valid" || marker.kind !== "sha" || marker.sha === retry.submissionSha) return null;
+    const order = buildOrder(this.paths, start, cursors, retry.agent, "R7.finalize", null, retry.actionId);
+    const observation = await evaluateEvidence(order, marker.sha, this.mirror as EvidenceMirror, () => this.authority(cursors));
+    let problem = observation.outstanding.join("; ");
+    if (observation.status === "satisfied" && observation.productPin !== undefined) {
+      const verified = verifyFinalization({ root: this.mirror.path, issue: start.issue, consensusSha: retry.consensusSha, finalSha: observation.productPin });
+      if (!verified.ok) problem = verified.details;
+      else if (await this.mirror.isAncestor(retry.submissionSha, observation.productPin)) return marker.sha;
+      else problem = `its final commit ${observation.productPin} is not newer than the paused submission`;
+    }
+    this.log(`[WARN] ${retry.agent}: not using submission ${marker.sha}: ${problem}. Checking the paused submission ${retry.submissionSha} again.`);
+    return null;
   }
 
   /**
@@ -4095,7 +4146,8 @@ export class CoordinatorRunLoop {
       const runtime = agentRuntimePaths(this.paths, agent);
       const retry = cursors.finalRetry;
       const completion = retry && retry.agent === agent && retry.actionId === cursor.actionId
-        ? { status: "valid" as const, kind: "sha" as const, sha: retry.submissionSha }
+        ? { status: "valid" as const, kind: "sha" as const,
+          sha: (retry.repeated ? await this.newerFinalization(start, cursors, retry) : null) ?? retry.submissionSha }
         : readCompletion(runtime.complete);
       if (cursors.actionSafety[agent]?.scrollbackWait !== undefined &&
           (completion.status !== "missing" || currentScrollbackWait(cursors, agent, readAgentLifecycle(this.paths)) === undefined)) {
@@ -4268,6 +4320,11 @@ export class CoordinatorRunLoop {
         });
         this.log(finalRetryMessage(start, pending, true));
         return paused;
+      }
+      if (final.finalFailure) {
+        this.authority(cursors);
+        cursors = await this.reissue(start, cursors, agent, final.outstanding, final.finalFailure);
+        continue;
       }
       observation = final;
       this.authority(cursors);
