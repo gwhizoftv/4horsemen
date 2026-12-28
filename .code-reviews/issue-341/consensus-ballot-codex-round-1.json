@@ -1,0 +1,15 @@
+{
+  "actionId": "811e25e4-3924-446e-a1a9-d0f1a496e8e0",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "b05c3eca84fa026ac4f95e28413a2014006c8fc63861d7f72cf53b5dea607749",
+  "issue": 341,
+  "issueSessionId": "issue-341:b3a87072df9f7937c224c5a9cd4f5b7f3b1a60a1",
+  "protocolVersion": 2,
+  "rationale": "The unchanged revision preserves clipboard restrictions and native wheel fallbacks with tmux 3.4-compatible conditions, fixes the /tmp fixture depth without weakening trust policy, and passed all 411 targeted cases on Ubuntu arm64 and macOS during implementation.",
+  "requiredChanges": [],
+  "responseSha256": "a1e13b578076f6643e9c4895fa9d052f5728ff13d326c7d9d28b4b16c95cd476",
+  "revisionCommitSha": "55d3a53b3ec3b874ed9ecf964c0190d267869bff",
+  "round": 1
+}
