@@ -131,6 +131,20 @@ classification, then runs each declared final component. A component with a
 trusted receipt for equivalent inputs is skipped (`verification-reused`); every
 other component runs. With no receipts, the full declared gate runs.
 
+When a final check fails, coord reruns it against the frozen issue baseline.
+For Vitest output, both the excerpt and the comparison signature come from the
+final failure report rather than passing tests' output: two runs count as the
+same failure when they fail the same tests with the same assertion messages,
+diff values and caret-marked expressions (ignoring shifted line numbers, random
+temporary-folder suffixes, log names, commit IDs and non-assertion durations).
+Matching failures pause for the owner with both logs; differing or additional
+failures go back to the agent once, naming approved-only failing tests (and
+warning when the baseline failed too). If the agent resubmits the same final
+commit and it fails again, coord pauses for the owner with the current,
+previous and baseline logs instead of repeating the correction, and on resume
+either re-verifies the paused submission or accepts a newer verified cleanup
+commit descending from it.
+
 Receipts live in `<coord-runtime>/verification/receipts/<key>.json`, outside every
 clone. The key is a digest of the origin, the input identity (tree id, or a
 digest of the tree without coordination evidence), the declared argv, the

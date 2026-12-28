@@ -62,21 +62,33 @@ export type RunVerificationInput = {
   joinWaitMs?: number;
 };
 
+export type FailedTestEntry = { title: string; identity: string };
+
 export type RunVerificationResult =
   | { status: "passed"; results: CheckResult[] }
   | {
       status: "failed"; results: CheckResult[]; failed: CheckResult; failure: string; stderr: string; note: string | null;
-      excerpt: string; signature: string | null; modified: boolean; environment: NonNullable<RunVerificationInput["environment"]>;
+      excerpt: string; signature: string | null; failedTests: FailedTestEntry[]; modified: boolean;
+      environment: NonNullable<RunVerificationInput["environment"]>;
     }
   /** Another live runner still holds this input's key: re-evaluate later rather than run unlocked. */
   | { status: "waiting"; results: CheckResult[]; waitingFor: string };
 
-type FailedTestGroup = { titles: string[]; message: string };
+type FailedTestGroup = { titles: string[]; message: string; details: string[] };
 
 const FAILED_REPORT_HEADING = /^⎯+\s*Failed (Suites|Tests)\s+\d+\s*⎯+$/;
 const FAILED_REPORT_RULER = /^(?:⎯+\[\d+\/\d+\]⎯*|⎯*\[\d+\/\d+\]⎯+)$/;
 const FAILED_TEST_TITLE = /^FAIL\s+\S/;
 const TEST_TIMEOUT_MESSAGE = /\btimed out in \d+\s*ms\b/i;
+const FAILED_REPORT_FOOTER = new RegExp(
+  [
+    String.raw`^(?:Test Files|Tests)\s+\d+\s+(?:failed|passed|skipped|todo)(?:\s*\|\s*\d+\s+(?:failed|passed|skipped|todo))*\s*\(\d+\)$`,
+    String.raw`^Errors\s+\d+\s+errors?$`,
+    String.raw`^Start at\s+\d{2}:\d{2}:\d{2}$`,
+    String.raw`^Duration\s+\d+(?:\.\d+)?(?:ms|s)\b(?:\s*\(.*\))?$`,
+    String.raw`^(?:\u2009?ELIFECYCLE\u2009?\s+Command failed with exit code \d+\.?|npm\s+(?:ERR!|error)\s+.*)$`
+  ].join("|")
+);
 
 /** Extract the last usable Vitest failure report (at least one titled group with a message) from cleaned stream lines. */
 const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
@@ -85,12 +97,16 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
   let currentReport: FailedTestGroup[] = [];
   let pendingTitles: string[] = [];
   let phase: "outside" | "expect-entry" | "collecting-titles" | "in-body" = "outside";
+  let inStack = false;
+  let lastSourceLine: string | null = null;
 
   for (const line of lines) {
     const heading = FAILED_REPORT_HEADING.exec(line);
     if (heading) {
       const kind = heading[1] as "Suites" | "Tests";
       pendingTitles = [];
+      inStack = false;
+      lastSourceLine = null;
       if (kind === "Tests" && reportKind === "Suites" && phase !== "outside") {
         reportKind = "Tests";
       } else {
@@ -103,6 +119,8 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
     if (phase === "outside") continue;
     if (FAILED_REPORT_RULER.test(line)) {
       pendingTitles = [];
+      inStack = false;
+      lastSourceLine = null;
       phase = "expect-entry";
       continue;
     }
@@ -120,18 +138,187 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
       if (FAILED_TEST_TITLE.test(line)) {
         pendingTitles.push(line);
       } else {
-        currentReport.push({ titles: pendingTitles, message: line });
+        currentReport.push({ titles: pendingTitles, message: line, details: [] });
         kept = currentReport;
         pendingTitles = [];
+        inStack = false;
+        lastSourceLine = null;
         phase = "in-body";
       }
+      continue;
+    }
+    if (FAILED_REPORT_FOOTER.test(line)) {
+      reportKind = null;
+      inStack = false;
+      lastSourceLine = null;
+      phase = "outside";
+      continue;
+    }
+    const group = currentReport.at(-1)!;
+    if (/^❯(?:\s|$)/.test(line)) {
+      inStack = true;
+      lastSourceLine = null;
+      continue;
+    }
+    if (inStack) {
+      const numbered = /^\d+\s*\|(.*)$/.exec(line);
+      if (numbered) {
+        lastSourceLine = numbered[1]!.trim();
+        continue;
+      }
+      if (/^\|\s*\^+$/.test(line)) {
+        if (lastSourceLine !== null) {
+          group.details.push(`^ ${lastSourceLine}`);
+          lastSourceLine = null;
+        }
+        continue;
+      }
+      if (/^\|$/.test(line)) continue;
+      lastSourceLine = null;
+      if (/^Caused by:/i.test(line)) inStack = false;
+      group.details.push(line);
+    } else {
+      group.details.push(line);
     }
   }
   return kept;
 };
 
+const escapeRegex = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const envTempRoots = (env: NodeJS.ProcessEnv): string[] => {
+  const raw = env.TMPDIR?.trim().replace(/\/+$/, "");
+  if (!raw) return [];
+  const roots = [raw];
+  try {
+    const resolved = realpathSync(raw).replace(/\/+$/, "");
+    if (resolved && resolved !== raw) roots.push(resolved);
+  } catch {
+    // Synthetic environments may name a TMPDIR that does not exist locally.
+  }
+  return roots;
+};
+
+const PATH_BOUNDARY = String.raw`(^|[\s'"` + "`" + String.raw`()\[\]{},;:=])`;
+const RANDOM_DIR_SEGMENT = String.raw`([^/\s'"` + "`" + String.raw`()\[\]{},;:]*[-_.])([A-Za-z0-9]{6,})(?=[/\s'"` + "`" + String.raw`()\[\]{},;:]|…|$)`;
+
+const replaceTempRootRandomEnding = (text: string, rootPattern: string, canonicalRoot: string): string => {
+  const pattern = new RegExp(`${PATH_BOUNDARY}(?:${rootPattern})/${RANDOM_DIR_SEGMENT}`, "g");
+  return text.replace(pattern, (match, boundary: string, prefix: string, ending: string) =>
+    /[A-Z0-9]/.test(ending) ? `${boundary}${canonicalRoot}/${prefix}{rand}` : match
+  );
+};
+
+const stableText = (text: string, tempRoots: readonly string[], options: { replaceDurations: boolean }): string => {
+  let out = text;
+  // Normalize log paths following "log:" before root/UUID replacements.
+  out = out.replace(/(?<=\blog:\s*)[^\s'"`()[\]{},;]+\.log\b/gi, "{log}");
+  const explicitRoots = [...new Set(
+    tempRoots
+      .map((root) => root.trim().replace(/\/+$/, ""))
+      .filter(Boolean)
+      .flatMap((root) => (root.startsWith("/private/") ? [root, root.slice("/private".length)] : [root, `/private${root}`]))
+  )].sort((a, b) => b.length - a.length);
+  if (explicitRoots.length > 0) {
+    out = replaceTempRootRandomEnding(out, explicitRoots.map(escapeRegex).join("|"), "{tmpdir}");
+  }
+  out = replaceTempRootRandomEnding(
+    out,
+    String.raw`(?:/private)?/var/folders/[^/\s'"` + "`" + String.raw`()\[\]{},;:]+/[^/\s'"` + "`" + String.raw`()\[\]{},;:]+/T`,
+    "{tmpdir}"
+  );
+  out = replaceTempRootRandomEnding(out, String.raw`(?:/private)?/tmp`, "/tmp");
+  out = replaceTempRootRandomEnding(out, String.raw`(?:/private)?/var/tmp`, "/var/tmp");
+  // UUIDs and coord terminal timestamps only when they name a .log file.
+  out = out.replace(
+    /(?<=^|[/\s'"`()[\]{},;:=_-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=\.log\b)/gi,
+    "{uuid}"
+  );
+  out = out.replace(/\brun-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z(?:-\d+)?(?=\.log\b)/g, "run-{timestamp}");
+  // Full 40-char Git SHAs; shorter or longer hex IDs only after a commit word or cut short by "…".
+  out = out.replace(/(?<=\b(?:commit|baseline|revision|approved|pin|sha|head|ref)\s+)[0-9a-f]{7,64}\b/gi, "{sha}");
+  out = out.replace(/\b[0-9a-f]{40}\b/gi, "{sha}");
+  out = out.replace(/\b[0-9a-f]{7,39}(?=…)/gi, "{sha}");
+  if (options.replaceDurations) {
+    out = out.replace(/\b\d+(?:\.\d+)?\s*(?:ms|s)\b/g, "{duration}");
+  }
+  return out;
+};
+
+const unquoteLiteral = (value: string): string => {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2 && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))) {
+    return trimmed.slice(1, -1).replace(/\\(['"\\])/g, "$1");
+  }
+  return trimmed;
+};
+
+const extractExpectedReceivedValues = (details: readonly string[]): string[] => {
+  const values: string[] = [];
+  let inDiff = false;
+  let currentSign: "-" | "+" | null = null;
+  let currentBlock: string[] = [];
+  const flushBlock = () => {
+    if (currentBlock.length > 0) {
+      const joined = currentBlock.join("\n");
+      values.push(joined, unquoteLiteral(joined));
+      currentBlock = [];
+    }
+    currentSign = null;
+  };
+  for (const line of details) {
+    const inline = /^(?:Expected|Received|Actual):\s*(.+)$/i.exec(line);
+    if (inline) {
+      flushBlock();
+      const raw = inline[1]!.trim();
+      values.push(raw, unquoteLiteral(raw));
+      continue;
+    }
+    if (/^[-+]\s*(?:Expected|Received)\b/.test(line)) {
+      flushBlock();
+      inDiff = true;
+      continue;
+    }
+    if (inDiff) {
+      const diffLine = /^([-+])\s*(.+)$/.exec(line);
+      if (diffLine) {
+        const sign = diffLine[1] as "-" | "+";
+        const raw = diffLine[2]!.trim();
+        values.push(raw, unquoteLiteral(raw));
+        if (currentSign !== sign) flushBlock();
+        currentSign = sign;
+        currentBlock.push(raw);
+      } else {
+        flushBlock();
+        if (/^\^\s/.test(line) || /^Caused by:/i.test(line)) inDiff = false;
+      }
+    }
+  }
+  flushBlock();
+  return values;
+};
+
+const elideExpandedTruncatedQuotes = (message: string, details: readonly string[]): string => {
+  if (!message.includes("…")) return message;
+  const fullValues = extractExpectedReceivedValues(details);
+  if (fullValues.length === 0) return message;
+  const replaceQuoted = (quote: "'" | '"', input: string): string => {
+    const pattern = quote === "'" ? /'((?:\\.|[^'\\\n])+)…'/g : /"((?:\\.|[^"\\\n])+)…"/g;
+    return input.replace(pattern, (match, visible: string) => {
+      const unescaped = visible.replace(/\\n/g, "\n").replace(/\\(['"\\])/g, "$1");
+      return fullValues.some((value) => value.startsWith(unescaped)) ? `${quote}{truncated}${quote}` : match;
+    });
+  };
+  return replaceQuoted('"', replaceQuoted("'", message));
+};
+
 /** Choose display lines before truncating. Compare the complete evidence, never the excerpt. */
-const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWorktree: string) => {
+export const failureDiagnostics = (
+  result: ProcessResult,
+  worktree: string,
+  canonicalWorktree: string,
+  tempRoots: readonly string[] = []
+) => {
   const roots = [...new Set([worktree, canonicalWorktree])].sort((a, b) => b.length - a.length);
   const specific: string[] = [];
   const diagnostics: string[][] = [];
@@ -173,6 +360,8 @@ const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWo
   const stdoutGroups = stderrGroups.length > 0 ? [] : failedTestGroups(cleaned.stdout);
   const reportStream: "stderr" | "stdout" | null = stderrGroups.length > 0 ? "stderr" : stdoutGroups.length > 0 ? "stdout" : null;
   let excerpt: string;
+  let signature: string | null;
+  const failedTests: FailedTestEntry[] = [];
   if (reportStream !== null) {
     const groups = reportStream === "stderr" ? stderrGroups : stdoutGroups;
     const ordered = [
@@ -187,12 +376,29 @@ const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWo
       selected.push(`[${reportStream}] ${group.message}`);
     }
     excerpt = selected.map((line) => line.slice(0, 255)).join("\n");
+    for (const group of groups) {
+      const replaceDurations = !/^AssertionError\b/i.test(group.message);
+      const message = stableText(elideExpandedTruncatedQuotes(group.message, group.details), tempRoots, { replaceDurations });
+      const details = group.details.map((detail) => stableText(detail, tempRoots, { replaceDurations }));
+      for (const title of group.titles) {
+        failedTests.push({ title, identity: JSON.stringify([title, message, ...details]) });
+      }
+    }
+    const sorted = failedTests.map((entry) => entry.identity).sort();
+    signature = sorted.length > 0 ? JSON.stringify([result.exitCode, sorted]) : null;
   } else {
     excerpt = [...specific, ...fallback.filter(line => !specific.includes(line))].slice(0, 8)
       .map(line => line.slice(0, 512)).join("\n").slice(0, 2048);
+    const identity = [
+      ...new Set(
+        diagnostics.map((lines) =>
+          lines.map((line) => stableText(line, tempRoots, { replaceDurations: false })).join("\n")
+        )
+      )
+    ].sort();
+    signature = identity.length ? JSON.stringify([result.exitCode, identity]) : null;
   }
-  const identity = [...new Set(diagnostics.map(lines => lines.join("\n")))].sort();
-  return { excerpt, signature: identity.length ? JSON.stringify([result.exitCode, identity]) : null };
+  return { excerpt, signature, failedTests };
 };
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -328,7 +534,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
           { mode: 0o600 });
         const failed: CheckResult = { name: command.name, argv: [...command.argv], exitCode: 1, logPath };
         results.push(failed);
-        return { status: "failed", results, failed, failure: `probes for ${command.name} modified tracked files`, stderr: "", excerpt: "", signature: null, modified: true, environment, note: null };
+        return { status: "failed", results, failed, failure: `probes for ${command.name} modified tracked files`, stderr: "", excerpt: "", signature: null, failedTests: [], modified: true, environment, note: null };
       }
       const key = typeof material === "string" ? null : receiptKey(material);
       let cacheReason = typeof material === "string" ? material : "miss: no receipt";
@@ -447,8 +653,10 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
         progress(`[ACTION] Verification failed: ${failure} (log: ${first.logPath}).`);
         const notes = [first.result.exitCode !== 0 && first.modified ? "it also modified tracked files" : null, retryNote]
           .filter((entry): entry is string => entry !== null);
-        return { status: "failed", results, failed, failure, stderr: first.result.stderr, ...failureDiagnostics(first.result, target, canonicalWorktree),
-          modified: first.modified, environment: install ? { ...environment, env: install.env, node: install.node } : environment,
+        const runEnv = install ? { ...environment, env: install.env, node: install.node } : environment;
+        return { status: "failed", results, failed, failure, stderr: first.result.stderr,
+          ...failureDiagnostics(first.result, target, canonicalWorktree, envTempRoots(runEnv.env)),
+          modified: first.modified, environment: runEnv,
           note: notes.length === 0 ? null : notes.join("; ") };
       }
       // A receipt certifies the inputs the command actually ran against: the

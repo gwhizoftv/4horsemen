@@ -8,6 +8,8 @@ import { buildOrder, CoordinatorRunLoop } from "../src/runLoop.js";
 import { cursorsStateSchema, readCursorsState, readJournal, readStartState, writeCursorsState } from "../src/state.js";
 import { renderIssueReport } from "../src/issueReport.js";
 import { setOwnerPause } from "../src/ownerControls.js";
+import { failureDiagnostics } from "../src/verificationRunner.js";
+import { readAction } from "../src/action.js";
 import { randomUUID } from "node:crypto";
 import { hookVerificationRecorder, createVerificationIngestor, verificationMeasurement } from "../src/verificationLog.js";
 import * as stateModule from "../src/state.js";
@@ -173,43 +175,54 @@ describe("coordinator verification gates", () => {
     expect(readJournal(paths).filter(e => e.type === "baseline-check")).toHaveLength(1);
   });
 
-  it("pauses on a shared missing tool and publishes the original verified pin after owner repair", async () => {
+  const finalizationTickFixture = (checks: Array<{ name: string; argv: string[] }>) => {
     const { paths, seed, consensusSha, finalSha } = gateFixture("local");
-    const tool = join(paths.issueRoot, "project-tool");
     const start = { ...readStartState(paths), profile: "solo" as const, origin: "https://github.com/example/project.git",
-      prPolicy: "coord-open-unmerged" as const, checks: [{ name: "compile", argv: [tool] }] };
+      prPolicy: "coord-open-unmerged" as const, checks };
     writeFileSync(paths.start, JSON.stringify(start));
     const initial = readCursorsState(paths);
     seedPendingPublication(paths, finalSha);
     const state = readCursorsState(paths);
     const agent = "codex", actionId = actionIdFor(agent);
-    const path = ".signals/issue-1/finalization-ready-codex.json";
+    const signalPath = ".signals/issue-1/finalization-ready-codex.json";
     writeCursorsState(paths, cursorsStateSchema.parse({ ...state, activeRoster: [agent], publication: initial.publication,
       derived: initial.derived, accepted: [{ stepId: "R4.implement", agent, submissionSha: consensusSha, productPin: consensusSha,
         path: ".signals/issue-1/implementation-ready-codex.json", round: null, acceptedAt: state.updatedAt }],
       agents: { ...state.agents, codex: { ...state.agents.codex, actionId, stepId: "R7.finalize",
         evidenceId: "finalization-verified", status: "ordered", submissionMode: "git" } } }));
-    mkdirSync(join(seed, ".signals/issue-1"), { recursive: true });
-    writeFileSync(join(seed, path), JSON.stringify({ protocolVersion: 1, issue: 1, issueSessionId: start.issueSessionId,
-      agent, artifact: "finalization", consensusSha, finalSha, checks: [] }));
-    git(seed, "add", path);
-    git(seed, "commit", "-qm", "publish finalization signal");
-    git(seed, "branch", "issue-1/codex");
-    const submissionSha = git(seed, "rev-parse", "HEAD");
-    const marker = agentRuntimePaths(paths, agent).complete;
-    writeFileSync(marker, submissionSha);
+    const writeSignal = (pin: string, pretty = false) => {
+      mkdirSync(join(seed, ".signals/issue-1"), { recursive: true });
+      const payload = { protocolVersion: 1, issue: 1, issueSessionId: start.issueSessionId,
+        agent, artifact: "finalization", consensusSha, finalSha: pin, checks: [] };
+      writeFileSync(join(seed, signalPath), pretty ? `${JSON.stringify(payload, null, 2)}\n` : JSON.stringify(payload));
+      git(seed, "add", signalPath);
+      git(seed, "commit", "-qm", `publish finalization signal for ${pin.slice(0, 8)}`);
+      return git(seed, "rev-parse", "HEAD");
+    };
+    const submissionSha = writeSignal(finalSha);
+    git(seed, "branch", "-f", "issue-1/codex");
+    const runtime = agentRuntimePaths(paths, agent);
+    writeFileSync(runtime.complete, submissionSha);
     const mirror = new BareMirror(paths.mirror, seed);
     const publish = vi.spyOn(mirror, "publishBranch").mockResolvedValue();
     const open = vi.fn(async () => ({ url: "https://github.com/example/project/pull/1" }));
+    return { paths, seed, start, agent, actionId, consensusSha, finalSha, submissionSha, runtime, mirror, publish, open, writeSignal };
+  };
+
+  it("pauses on a shared missing tool and publishes the original verified pin after owner repair", async () => {
+    const { paths, start, finalSha, submissionSha, runtime, mirror, publish, open } = finalizationTickFixture([]);
+    const tool = join(paths.issueRoot, "project-tool");
+    const updatedStart = { ...start, checks: [{ name: "compile", argv: [tool] }] };
+    writeFileSync(paths.start, JSON.stringify(updatedStart));
     const tick = () => new CoordinatorRunLoop(paths, { tmux: null, mirror, pullRequestOpener: open }).runTick();
     const paused = await tick();
-    expect(paused.finalRetry).toMatchObject({ finalSha, submissionSha, baselineSha: start.baselineSha });
+    expect(paused.finalRetry).toMatchObject({ finalSha, submissionSha, baselineSha: updatedStart.baselineSha });
     expect(paused.paused).toBe(true);
-    const report = renderIssueReport(start, paused);
+    const report = renderIssueReport(updatedStart, paused);
     expect(report).toContain(paused.finalRetry!.baselineLog);
     expect(report).toContain(paused.finalRetry!.candidateLog);
     expect(report).toContain("coord resume");
-    writeFileSync(marker, "0".repeat(40));
+    writeFileSync(runtime.complete, "0".repeat(40));
     await tick();
     expect(readJournal(paths).filter(e => e.type === "baseline-check")).toHaveLength(1);
     expect(publish).not.toHaveBeenCalled();
@@ -217,19 +230,444 @@ describe("coordinator verification gates", () => {
     writeFileSync(tool, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     setOwnerPause(paths, false);
     const resumed = readCursorsState(paths);
-    const pending = renderIssueReport(start, resumed);
+    const pending = renderIssueReport(updatedStart, resumed);
     expect(pending).toContain(paused.finalRetry!.candidateLog);
     expect(pending).toContain(paused.finalRetry!.baselineLog);
     expect(pending).toContain(finalSha);
     expect(pending).toContain("verification of the approved commit is pending");
     expect(pending).not.toContain("Repair the shared failure");
-    expect(renderIssueReport(start, { ...resumed, finalRetry: { ...paused.finalRetry!, actionId: actionIdFor("retired") } }))
+    expect(renderIssueReport(updatedStart, { ...resumed, finalRetry: { ...paused.finalRetry!, actionId: actionIdFor("retired") } }))
       .not.toContain(paused.finalRetry!.candidateLog);
     const done = await tick();
     expect(done.finalRetry).toBeUndefined();
     expect(done.accepted.find(a => a.stepId === "R7.finalize")).toMatchObject({ submissionSha, productPin: finalSha });
     expect(readJournal(paths).filter(e => e.type === "final-check").map(e => e.details.exitCode)).toEqual([127, 0]);
     expect(publish).toHaveBeenCalledExactlyOnceWith(finalSha, "issue-1/codex-final");
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  describe("Vitest failure comparison rules", () => {
+    const vitestReport = (entries: Array<{ titles: string[]; body: string[] }>, footer = "", omitLastRuler = false): string => {
+      const lines = [`⎯⎯⎯⎯⎯⎯ Failed Tests ${entries.reduce((n, e) => n + e.titles.length, 0)} ⎯⎯⎯⎯⎯⎯⎯`];
+      entries.forEach((entry, index) => {
+        for (const title of entry.titles) lines.push(` FAIL  ${title}`);
+        lines.push(...entry.body);
+        if (!omitLastRuler || index < entries.length - 1) {
+          lines.push(`⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[${index + 1}/${entries.length}]⎯`);
+        }
+      });
+      if (footer) lines.push(footer);
+      return lines.join("\n");
+    };
+
+    const sample = (stderr: string, stdout = "", tempRoots: readonly string[] = []) =>
+      failureDiagnostics({ exitCode: 1, stdout, stderr }, "/wt-a", "/wt-a", tempRoots);
+
+    it.each([
+      // Fails today, should be the same:
+      {
+        name: "lines shifted in stack and code frame",
+        same: true,
+        a: vitestReport([{
+          titles: ["test/tmux.test.ts > protects control"],
+          body: [
+            "AssertionError: expected 1 to be 0",
+            " ❯ test/tmux.test.ts:2781:24",
+            "  2780|   const res = run();",
+            "  2781|   expect(res.code).toBe(0);",
+            "      |                    ^",
+            "  2782| });"
+          ]
+        }]),
+        b: vitestReport([{
+          titles: ["test/tmux.test.ts > protects control"],
+          body: [
+            "AssertionError: expected 1 to be 0",
+            " ❯ test/tmux.test.ts:2808:24",
+            "  2807|   const other = setup();",
+            "  2808|   expect(res.code).toBe(0);",
+            "      |                    ^",
+            "  2809| });"
+          ]
+        }])
+      },
+      {
+        name: "last divider missing with different Vitest footer totals and durations",
+        same: true,
+        a: vitestReport(
+          [{ titles: ["test/a.test.ts > case"], body: ["AssertionError: expected 1 to be 0"] }],
+          " Test Files  1 failed | 10 passed (11)\n Tests  1 failed | 90 passed (91)\n Start at  11:30:12\n Duration  12.34s (tests 9.1s)\n ELIFECYCLE  Command failed with exit code 1.",
+          true
+        ),
+        b: vitestReport(
+          [{ titles: ["test/a.test.ts > case"], body: ["AssertionError: expected 1 to be 0"] }],
+          " Test Files  1 failed | 12 passed (13)\n Tests  1 failed | 99 passed (100)\n Start at  11:45:01\n Duration  18.90s (tests 14.2s)\n ELIFECYCLE  Command failed with exit code 1.",
+          true
+        )
+      },
+      {
+        name: "temporary folder under /tmp with changing random ending",
+        same: true,
+        a: vitestReport([{ titles: ["test/a.test.ts > tmp"], body: ["AssertionError: Missing /tmp/coord-loop-ygkNg7/repo/file"] }]),
+        b: vitestReport([{ titles: ["test/a.test.ts > tmp"], body: ["AssertionError: Missing /tmp/coord-loop-Ab1234/repo/file"] }])
+      },
+      {
+        name: "macOS per-user temporary folder with and without /private",
+        same: true,
+        a: vitestReport([{ titles: ["test/a.test.ts > mac"], body: ["AssertionError: Missing /var/folders/ab/cd1234/T/coord-loop-ygkNg7/repo"] }]),
+        b: vitestReport([{ titles: ["test/a.test.ts > mac"], body: ["AssertionError: Missing /private/var/folders/xy/zz9876/T/coord-loop-Ab1234/repo"] }])
+      },
+      {
+        name: "symlinked temporary folder printed as set vs resolved",
+        same: true,
+        tempRoots: ["/work/temp", "/mnt/scratch"],
+        a: vitestReport([{ titles: ["test/a.test.ts > link"], body: ["AssertionError: Missing /work/temp/coord-loop-ygkNg7/repo"] }]),
+        b: vitestReport([{ titles: ["test/a.test.ts > link"], body: ["AssertionError: Missing /mnt/scratch/coord-loop-Ab1234/repo"] }])
+      },
+      {
+        name: "UUID log name, terminal timestamp log name, and log: path",
+        same: true,
+        a: vitestReport([{
+          titles: ["test/a.test.ts > logs"],
+          body: [
+            "AssertionError: failed verification-logs/550e8400-e29b-41d4-a716-446655440000.log and run-2026-12-28T19-52-04-681Z.log (log: /tmp/coord-loop-ygkNg7/a.log)"
+          ]
+        }]),
+        b: vitestReport([{
+          titles: ["test/a.test.ts > logs"],
+          body: [
+            "AssertionError: failed verification-logs/660e8400-e29b-41d4-a716-446655440001.log and run-2026-12-28T20-01-11-123Z-2.log (log: /tmp/coord-loop-Ab1234/b.log)"
+          ]
+        }])
+      },
+      {
+        name: "full 40-char commit ID, contextual short ID, and truncated ID",
+        same: true,
+        a: vitestReport([{
+          titles: ["test/a.test.ts > sha"],
+          body: [`AssertionError: commit ${"a".repeat(40)} baseline 52e4516d and 52e4516d9a1b… failed`]
+        }]),
+        b: vitestReport([{
+          titles: ["test/a.test.ts > sha"],
+          body: [`AssertionError: commit ${"b".repeat(40)} baseline 9f8e7d6c and 9f8e7d6c1234… failed`]
+        }])
+      },
+      {
+        name: "cut-off quoted value whose full value is printed under Expected/Received",
+        same: true,
+        a: vitestReport([{
+          titles: ["test/a.test.ts > trunc"],
+          body: [
+            "AssertionError: expected '/tmp/coord-loop-ygk…' to be 'ok'",
+            "- Expected",
+            "+ Received",
+            "- ok",
+            "+ /tmp/coord-loop-ygkNg7/verification-logs/550e8400-e29b-41d4-a716-446655440000.log"
+          ]
+        }]),
+        b: vitestReport([{
+          titles: ["test/a.test.ts > trunc"],
+          body: [
+            "AssertionError: expected '/tmp/coord-loop-Ab1…' to be 'ok'",
+            "- Expected",
+            "+ Received",
+            "- ok",
+            "+ /tmp/coord-loop-Ab1234/verification-logs/660e8400-e29b-41d4-a716-446655440001.log"
+          ]
+        }])
+      },
+      {
+        name: "duration in thrown non-assertion error",
+        same: true,
+        a: vitestReport([{ titles: ["test/a.test.ts > slow"], body: ["Error: Test timed out in 15000ms."] }]),
+        b: vitestReport([{ titles: ["test/a.test.ts > slow"], body: ["Error: Test timed out in 30000ms."] }])
+      },
+      // Fails today, should be different:
+      {
+        name: "two tests swapping multi-line received values",
+        same: false,
+        a: vitestReport([
+          { titles: ["test/a.test.ts > first"], body: ["AssertionError: expected text to match", "- Expected", "+ Received", "- ok", "+ alpha"] },
+          { titles: ["test/a.test.ts > second"], body: ["AssertionError: expected text to match", "- Expected", "+ Received", "- ok", "+ beta"] }
+        ]),
+        b: vitestReport([
+          { titles: ["test/a.test.ts > first"], body: ["AssertionError: expected text to match", "- Expected", "+ Received", "- ok", "+ beta"] },
+          { titles: ["test/a.test.ts > second"], body: ["AssertionError: expected text to match", "- Expected", "+ Received", "- ok", "+ alpha"] }
+        ])
+      },
+      {
+        name: "changed later line of a multi-line error",
+        same: false,
+        a: vitestReport([{ titles: ["test/a.test.ts > multi"], body: ["Error: command failed", "detail: hook denied push"] }]),
+        b: vitestReport([{ titles: ["test/a.test.ts > multi"], body: ["Error: command failed", "detail: permission error"] }])
+      },
+      {
+        name: "one more parameterized case with the same title and assertion",
+        same: false,
+        a: vitestReport([{ titles: ["test/a.test.ts > case"], body: ["AssertionError: expected 1 to be 0"] }]),
+        b: vitestReport([
+          { titles: ["test/a.test.ts > case"], body: ["AssertionError: expected 1 to be 0"] },
+          { titles: ["test/a.test.ts > case"], body: ["AssertionError: expected 1 to be 0"] }
+        ])
+      },
+      {
+        name: "two test titles differing only in a duration",
+        same: false,
+        a: vitestReport([{ titles: ["test/a.test.ts > waits 100ms"], body: ["Error: failed"] }]),
+        b: vitestReport([{ titles: ["test/a.test.ts > waits 200ms"], body: ["Error: failed"] }])
+      },
+      // Guards (already pass today):
+      {
+        name: "failing tests in another order",
+        same: true,
+        a: vitestReport([
+          { titles: ["test/a.test.ts > one"], body: ["AssertionError: expected 1 to be 0"] },
+          { titles: ["test/b.test.ts > two"], body: ["AssertionError: expected 'a' to be 'b'"] }
+        ]),
+        b: vitestReport([
+          { titles: ["test/b.test.ts > two"], body: ["AssertionError: expected 'a' to be 'b'"] },
+          { titles: ["test/a.test.ts > one"], body: ["AssertionError: expected 1 to be 0"] }
+        ])
+      },
+      {
+        name: "one shared message across two titles vs printed twice",
+        same: true,
+        a: vitestReport([{ titles: ["test/a.test.ts > one", "test/a.test.ts > two"], body: ["Error: boom"] }]),
+        b: vitestReport([
+          { titles: ["test/a.test.ts > one"], body: ["Error: boom"] },
+          { titles: ["test/a.test.ts > two"], body: ["Error: boom"] }
+        ])
+      },
+      {
+        name: "value changing only in the diff",
+        same: false,
+        a: vitestReport([{ titles: ["test/a.test.ts > diff"], body: ["AssertionError: expected text to match", "- Expected", "+ Received", "- foo", "+ bar"] }]),
+        b: vitestReport([{ titles: ["test/a.test.ts > diff"], body: ["AssertionError: expected text to match", "- Expected", "+ Received", "- foo", "+ baz"] }])
+      },
+      {
+        name: "another caret-marked source line with the same values",
+        same: false,
+        a: vitestReport([{
+          titles: ["test/a.test.ts > two assertions"],
+          body: [
+            "AssertionError: expected 1 to be 0",
+            " ❯ test/a.test.ts:10:5",
+            "   10|   expect(first.status).toBe(0);",
+            "     |                        ^"
+          ]
+        }]),
+        b: vitestReport([{
+          titles: ["test/a.test.ts > two assertions"],
+          body: [
+            "AssertionError: expected 1 to be 0",
+            " ❯ test/a.test.ts:20:5",
+            "   20|   expect(second.status).toBe(0);",
+            "     |                         ^"
+          ]
+        }])
+      },
+      {
+        name: "look-alike short hex values in assertion",
+        same: false,
+        a: vitestReport([{ titles: ["test/a.test.ts > hex"], body: ["AssertionError: expected 'abc1234' to be '0000000'"] }]),
+        b: vitestReport([{ titles: ["test/a.test.ts > hex"], body: ["AssertionError: expected 'def5678' to be '0000000'"] }])
+      },
+      {
+        name: "look-alike asserted duration",
+        same: false,
+        a: vitestReport([{ titles: ["test/a.test.ts > dur"], body: ["AssertionError: expected 'Timed out after 15000ms.' to match /50ms/"] }]),
+        b: vitestReport([{ titles: ["test/a.test.ts > dur"], body: ["AssertionError: expected 'Timed out after 30000ms.' to match /50ms/"] }])
+      },
+      {
+        name: "look-alike asserted timestamp",
+        same: false,
+        a: vitestReport([{ titles: ["test/a.test.ts > ts"], body: ["AssertionError: expected '2026-12-28T10:00:00.000Z' to be 'now'"] }]),
+        b: vitestReport([{ titles: ["test/a.test.ts > ts"], body: ["AssertionError: expected '2026-12-28T11:00:00.000Z' to be 'now'"] }])
+      },
+      {
+        name: "look-alike fixed folder names /tmp/app-source vs /tmp/app-target",
+        same: false,
+        a: vitestReport([{ titles: ["test/a.test.ts > fixed"], body: ["AssertionError: expected '/tmp/app-source/x' to equal '/tmp/out'"] }]),
+        b: vitestReport([{ titles: ["test/a.test.ts > fixed"], body: ["AssertionError: expected '/tmp/app-target/x' to equal '/tmp/out'"] }])
+      },
+      {
+        name: "cut-off quoted value with no Expected/Received full value even when later line lists both",
+        same: false,
+        a: vitestReport([{ titles: ["test/a.test.ts > nofull"], body: ["AssertionError: expected 'alpha…' not to be 'ok'", "context: valid values are alpha and beta"] }]),
+        b: vitestReport([{ titles: ["test/a.test.ts > nofull"], body: ["AssertionError: expected 'beta…' not to be 'ok'", "context: valid values are alpha and beta"] }])
+      }
+    ])("$name (same=$same)", ({ same, a, b, tempRoots }) => {
+      const left = sample(a, "", tempRoots);
+      const right = sample(b, "", tempRoots);
+      expect(left.signature).not.toBeNull();
+      expect(right.signature).not.toBeNull();
+      expect(left.signature === right.signature).toBe(same);
+    });
+  });
+
+  it("pauses on the first tick when the same two Vitest tests fail with changing values and passing-test noise", async () => {
+    const { paths, start, finalSha, submissionSha, runtime, mirror, publish, open } =
+      finalizationTickFixture([{ name: "check", argv: ["pnpm", "run", "check"] }]);
+    writeFileSync(runtime.action, "original action\n");
+    const vendorTitle = "test/vendor.test.ts > leaves a human clone able to commit even with the committed hooks switched on";
+    const tmuxTitle = "test/tmux.test.ts > copies real drags from all seven agent windows and protects control across window switches";
+    const processRunner = async (_argv: readonly string[], cwd: string) => {
+      const isBaseline = git(cwd, "rev-parse", "HEAD") === start.baselineSha;
+      const tmp = isBaseline ? "/tmp/coord-loop-ygkNg7" : "/tmp/coord-loop-Ab1234";
+      const sha = isBaseline ? "52e4516d".repeat(5) : "9f8e7d6c".repeat(5);
+      const logUuid = isBaseline ? "550e8400-e29b-41d4-a716-446655440000" : "660e8400-e29b-41d4-a716-446655440001";
+      const stdout = [
+        ` ✓ test/runLoop.verification.test.ts (12 tests) ${isBaseline ? "410ms" : "530ms"}`,
+        `Frozen baseline ${sha.slice(0, 8)}… did not establish the same failure: compile failed with exit 1.`,
+        `Missing executable: ${tmp}/coord-runtime/issue-1/project-tool (ENOENT)`
+      ].join("\n");
+      const vendorEntry = [
+        ` FAIL  ${vendorTitle}`,
+        `AssertionError: expected commit ${sha} in ${tmp}/clone (log: ${tmp}/verification-logs/${logUuid}.log) to succeed`,
+        "- Expected",
+        "+ Received",
+        "- 0",
+        "+ 1",
+        ` ❯ test/vendor.test.ts:${isBaseline ? 120 : 128}:24`,
+        `  ${isBaseline ? 120 : 128}|   expect(res.status).toBe(0);`,
+        "     |                      ^"
+      ];
+      const tmuxEntry = [
+        ` FAIL  ${tmuxTitle}`,
+        "AssertionError: expected 'wrong' to be 'ok'",
+        ` ❯ test/tmux.test.ts:${isBaseline ? 2781 : 2808}:18`,
+        `  ${isBaseline ? 2781 : 2808}|   expect(drag).toBe('ok');`,
+        "     |                ^"
+      ];
+      const entries = isBaseline ? [tmuxEntry, vendorEntry] : [vendorEntry, tmuxEntry];
+      const stderr = [
+        "⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯",
+        ...entries[0]!,
+        "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯",
+        ...entries[1]!,
+        "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯"
+      ].join("\n");
+      return { exitCode: 1, stdout, stderr };
+    };
+    const paused = await new CoordinatorRunLoop(paths, { tmux: null, mirror, processRunner, pullRequestOpener: open }).runTick();
+    expect(paused.paused).toBe(true);
+    expect(paused.finalRetry).toMatchObject({ finalSha, submissionSha, baselineSha: start.baselineSha });
+    expect(paused.finalRetry?.repeated).toBeUndefined();
+    expect(readJournal(paths).filter((event) => event.type === "verify-result")).toHaveLength(0);
+    expect(readFileSync(runtime.action, "utf8")).toBe("original action\n");
+    expect(publish).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    for (const excerpt of [paused.finalRetry!.candidateExcerpt, paused.finalRetry!.baselineExcerpt!]) {
+      expect(excerpt).toContain(vendorTitle);
+      expect(excerpt).toContain(tmuxTitle);
+      expect(excerpt).not.toContain("Missing executable");
+      expect(excerpt).not.toContain("Frozen baseline");
+    }
+  });
+
+  it("sends an extra failing test back once without misleading reassurance, pauses on unchanged repeat, and accepts a newer cleanup on resume", async () => {
+    const { paths, seed, start, consensusSha, runtime, mirror, publish, open, writeSignal } =
+      finalizationTickFixture([{ name: "check", argv: ["pnpm", "run", "check"] }]);
+    // Build a linear branch containing an older valid cleanup/signal, the current cleanup/signal,
+    // a re-signaled commit for the same final commit, and a genuine newer cleanup/signal.
+    git(seed, "checkout", "-q", consensusSha);
+    rmSync(join(seed, ".signals/issue-1/implementation-ready-codex.json"));
+    git(seed, "add", "-u");
+    git(seed, "commit", "-qm", "older partial cleanup");
+    const olderFinalSha = git(seed, "rev-parse", "HEAD");
+    const olderSubmissionSha = writeSignal(olderFinalSha);
+    rmSync(join(seed, ".signals"), { recursive: true });
+    git(seed, "add", "-u");
+    git(seed, "commit", "-qm", "current cleanup");
+    const currentFinalSha = git(seed, "rev-parse", "HEAD");
+    const firstSubmissionSha = writeSignal(currentFinalSha);
+    const secondSubmissionSha = writeSignal(currentFinalSha, true);
+    rmSync(join(seed, ".signals"), { recursive: true });
+    git(seed, "add", "-u");
+    git(seed, "commit", "-qm", "newer cleanup");
+    const newerFinalSha = git(seed, "rev-parse", "HEAD");
+    const newerSubmissionSha = writeSignal(newerFinalSha);
+    git(seed, "branch", "-f", "issue-1/codex", newerSubmissionSha);
+    writeFileSync(runtime.complete, firstSubmissionSha);
+
+    const makeReport = (titles: string[]) => [
+      `⎯⎯⎯⎯⎯⎯ Failed Tests ${titles.length} ⎯⎯⎯⎯⎯⎯⎯`,
+      ...titles.flatMap((title, index) => [
+        ` FAIL  ${title}`,
+        "AssertionError: expected 1 to be 0",
+        `⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[${index + 1}/${titles.length}]⎯`
+      ])
+    ].join("\n");
+    const baselineTitles = [
+      "test/base-1.test.ts > shared 1",
+      "test/base-2.test.ts > shared 2",
+      "test/base-3.test.ts > shared 3",
+      "test/base-4.test.ts > shared 4"
+    ];
+    const extraTitle = "test/extra-5.test.ts > approved regression";
+    const duplicateTitle = "test/base-1.test.ts > shared 1";
+    const logs: string[] = [];
+    const processRunner = async (_argv: readonly string[], cwd: string) => {
+      const head = git(cwd, "rev-parse", "HEAD");
+      if (head === newerFinalSha) return { exitCode: 0, stdout: "ok\n", stderr: "" };
+      if (head === start.baselineSha) return { exitCode: 1, stdout: "", stderr: makeReport(baselineTitles) };
+      return { exitCode: 1, stdout: "", stderr: makeReport([...baselineTitles, extraTitle, duplicateTitle]) };
+    };
+    const tick = () => new CoordinatorRunLoop(paths, {
+      tmux: null, mirror, processRunner, pullRequestOpener: open, log: (message) => { logs.push(message); }
+    }).runTick();
+
+    // First tick: approved fails 2 more cases beyond the 8-line excerpt; reissues once without "no owner action needed".
+    const first = await tick();
+    expect(first.paused).toBe(false);
+    expect(first.finalFailure).toMatchObject({ agent: "codex", finalSha: currentFinalSha });
+    expect(readJournal(paths).filter((event) => event.type === "verify-result")).toHaveLength(1);
+    const reissuedBody = readAction(runtime.action).body;
+    expect(reissuedBody).toContain(extraTitle);
+    expect(reissuedBody).toContain(duplicateTitle);
+    expect(logs.join("\n")).not.toContain("no owner action needed");
+    expect(logs.join("\n")).toContain("starting commit fails this check too");
+    const previousLog = first.finalFailure!.log;
+
+    // Second tick on a new loop instance with a fresh signal commit for the SAME finalSha: pauses with all three logs.
+    writeFileSync(runtime.complete, secondSubmissionSha);
+    const paused = await tick();
+    expect(paused.paused).toBe(true);
+    expect(paused.finalRetry).toMatchObject({
+      finalSha: currentFinalSha,
+      submissionSha: secondSubmissionSha,
+      repeated: { previousLog }
+    });
+    expect(readJournal(paths).filter((event) => event.type === "verify-result")).toHaveLength(1);
+    const report = renderIssueReport(start, paused);
+    expect(report).toContain(paused.finalRetry!.candidateLog);
+    expect(report).toContain(previousLog);
+    expect(report).toContain(paused.finalRetry!.baselineLog!);
+
+    // Resume with forty zeroes, then with an older reachable valid signal: each keeps the pause record and rechecks paused pin.
+    for (const staleMarker of ["0".repeat(40), olderSubmissionSha]) {
+      writeFileSync(runtime.complete, staleMarker);
+      setOwnerPause(paths, false);
+      const stillPaused = await tick();
+      expect(stillPaused.paused).toBe(true);
+      expect(stillPaused.finalRetry?.submissionSha).toBe(secondSubmissionSha);
+      expect(stillPaused.finalRetry?.repeated?.previousLog).toBe(previousLog);
+      expect(readJournal(paths).filter((event) => event.type === "verify-result")).toHaveLength(1);
+      expect(publish).not.toHaveBeenCalled();
+    }
+
+    // Resume with a genuinely newer cleanup commit descending from the paused submission that passes: accepted and published once.
+    writeFileSync(runtime.complete, newerSubmissionSha);
+    setOwnerPause(paths, false);
+    const done = await tick();
+    expect(done.paused).toBe(false);
+    expect(done.finalRetry).toBeUndefined();
+    expect(done.finalFailure).toBeUndefined();
+    expect(done.accepted.find((entry) => entry.stepId === "R7.finalize")).toMatchObject({
+      submissionSha: newerSubmissionSha,
+      productPin: newerFinalSha
+    });
+    expect(publish).toHaveBeenCalledExactlyOnceWith(newerFinalSha, "issue-1/codex-final");
     expect(open).toHaveBeenCalledTimes(1);
   });
 

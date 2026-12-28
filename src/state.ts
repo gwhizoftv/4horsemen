@@ -1037,8 +1037,12 @@ export const cursorsStateSchema = z
     finalRetry: z.object({
       issueSessionId: z.string(), actionId: actionIdSchema, agent: agentIdSchema, submissionSha: gitShaSchema,
       consensusSha: gitShaSchema, finalSha: gitShaSchema, baselineSha: gitShaSchema, policyDigest: digestSchema,
-      command: z.string(), candidateExcerpt: z.string(), baselineExcerpt: z.string(),
-      candidateLog: z.string(), baselineLog: z.string()
+      command: z.string(), candidateExcerpt: z.string(), baselineExcerpt: z.string().optional(),
+      candidateLog: z.string(), baselineLog: z.string().optional(),
+      repeated: z.object({ previousLog: z.string(), detail: z.string() }).strict().optional()
+    }).strict().optional(),
+    finalFailure: z.object({
+      agent: agentIdSchema, actionId: actionIdSchema, finalSha: gitShaSchema, policyDigest: digestSchema, log: z.string()
     }).strict().optional(),
     // Durable cleanup intent: never delete an old request before its transition is saved.
     amendmentRetirements: z.array(z.object({ agent: agentIdSchema, actionId: z.string().uuid() }).strict()).default([]),
@@ -1704,6 +1708,15 @@ export const currentFinalRetry = (cursors: CursorsState) => {
     ? retry : undefined;
 };
 
+export const currentFinalFailure = (cursors: CursorsState) => {
+  const failure = cursors.finalFailure;
+  if (!failure || cursors.completed || cursors.abandoned || cursors.issueCursor.stepId !== "R7.finalize" ||
+      !cursors.activeRoster.includes(failure.agent)) return undefined;
+  const cursor = cursors.agents[failure.agent];
+  return cursor?.stepId === "R7.finalize" && cursor.actionId === failure.actionId
+    ? failure : undefined;
+};
+
 /**
  * Apply one short local state transition under an exclusive lock. Slow Git,
  * tmux, check, and publication effects must happen outside this callback and
@@ -1722,7 +1735,7 @@ export const mutateCursorsState = (
     }
     const candidate = mutation(current);
     const state = cursorsStateSchema.parse({
-      ...candidate, finalRetry: currentFinalRetry(candidate),
+      ...candidate, finalRetry: currentFinalRetry(candidate), finalFailure: currentFinalFailure(candidate),
       stateRevision: current.stateRevision + 1
     });
     writeCursorsState(paths, state);

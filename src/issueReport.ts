@@ -25,11 +25,19 @@ export const issueCommand = (command: string, issue: number, coordRoot: string):
   `coord ${command} --issue ${issue} --coord-runtime ${shellQuote(coordRoot)}`;
 
 export const finalRetryMessage = (start: StartState, retry: NonNullable<CursorsState["finalRetry"]>, manualPaused: boolean): string =>
-  `Check ${retry.command} failed on both the approved commit and frozen baseline.\n` +
-  `Approved ${retry.finalSha}: ${retry.candidateExcerpt} (log: ${retry.candidateLog})\n` +
-  `Baseline ${retry.baselineSha}: ${retry.baselineExcerpt} (log: ${retry.baselineLog})\n` +
-  (manualPaused ? `Repair the shared failure and run ${issueCommand("resume", start.issue, start.coordRoot)} to verify the approved commit again.`
-    : "Final verification of the approved commit is pending.");
+  retry.repeated !== undefined
+    ? `Check ${retry.command} failed again on ${retry.finalSha} with no new commit.\n` +
+      `Approved ${retry.finalSha}: ${retry.candidateExcerpt} (log: ${retry.candidateLog})\n` +
+      `Previous attempt log: ${retry.repeated.previousLog}\n` +
+      `${retry.repeated.detail}\n` +
+      (manualPaused
+        ? `Fix the cause, or have ${retry.agent} submit a new commit, then run ${issueCommand("resume", start.issue, start.coordRoot)} to verify again.`
+        : "Final verification of the approved commit is pending.")
+    : `Check ${retry.command} failed on both the approved commit and frozen baseline.\n` +
+      `Approved ${retry.finalSha}: ${retry.candidateExcerpt} (log: ${retry.candidateLog})\n` +
+      `Baseline ${retry.baselineSha}: ${retry.baselineExcerpt ?? ""} (log: ${retry.baselineLog ?? ""})\n` +
+      (manualPaused ? `Repair the shared failure and run ${issueCommand("resume", start.issue, start.coordRoot)} to verify the approved commit again.`
+        : "Final verification of the approved commit is pending.");
 
 const stageNames: Record<WorkflowStepId, string> = {
   "R1.join": "checking agent readiness", "R2.plan": "writing plans", "R3.review": "reviewing plans",
