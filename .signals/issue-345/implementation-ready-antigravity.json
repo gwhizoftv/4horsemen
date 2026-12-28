@@ -1,0 +1,18 @@
+{
+  "protocolVersion": 1,
+  "issue": 345,
+  "issueSessionId": "issue-345:ad9a4c2ebca6632c8b9606621b7801b37295e246",
+  "agent": "antigravity",
+  "inputSetHash": "0a00c55ee4da7d859d18c79dc734c60dbdd16f97139d3dd31670a2a1131a0501",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "40aa5260175a279f9a247e036787795e8169fee1",
+  "scopeHash": "cbf300c662ba625ae2e1a4148c4eafc41f8a1c5bb116c63d15b4feb768c55d0a",
+  "approvedPaths": [
+    "docs/coord-driver.md",
+    "src/issueReport.ts",
+    "src/runLoop.ts",
+    "src/state.ts",
+    "src/verificationRunner.ts",
+    "test/runLoop.verification.test.ts"
+  ]
+}
