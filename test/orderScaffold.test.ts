@@ -293,7 +293,7 @@ describe("orderScaffold", () => {
       Object.values(STEP_DEFINITIONS)
         .filter((definition) => definition.task.includes(BUILD_DISCIPLINE_NOTE))
         .map((definition) => definition.id)
-    ).toEqual(["R2.plan", "R3.plan-revise", "R4.implement", "R6.revise"]);
+    ).toEqual(["R2.plan", "R3.plan-revise", "R4.implement", "R6.revise", "R6.final-fix"]);
   });
 });
 

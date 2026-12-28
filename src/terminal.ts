@@ -22,6 +22,8 @@ export type PaneState = {
   foreground: string;
   ownerTyping: boolean;
   inputOff: boolean;
+  /** The inspection failed or was unreadable, so `alive: false` is not proof of an exit. */
+  unknown?: true;
 };
 
 /** Why a pane refused a paste. A closed union so journal consumers can match it. */
@@ -88,6 +90,14 @@ export type GrokLaunch = {
   prepare?: (agent: AgentConfig) => Promise<void>;
 };
 
+/** One exact pane and process. `token` names the final-review launch that started it, if any. */
+export type PaneIdentity = { windowId: string; paneId: string; panePid: number; dead: boolean; token: string | null };
+
+export type PaneRestartOutcome =
+  | { status: "restarted" }
+  /** Nothing was replaced: the pane is not provably idle, or is no longer the same process. */
+  | { status: "deferred"; reason: string };
+
 /** Session names must be stable across commands. Only the issuing adapter interprets a pane target. */
 export interface TerminalAdapter {
   sessionName(key: SessionKey): string;
@@ -106,6 +116,21 @@ export interface TerminalAdapter {
 
   target(key: SessionKey, agent: string): string;
   inspectPane(target: string): Promise<PaneState>;
+  /**
+   * Final review only. Null when the exact pane cannot be identified, which is
+   * never evidence that its process exited.
+   */
+  identifyPane?(target: string): Promise<PaneIdentity | null>;
+  /**
+   * Final review only: start a new process for this agent in the same pane.
+   * A live process must be the vendor's own, idle, with an empty composer in two
+   * captures; no send-time exception applies to replacing it. `begin` runs
+   * last, saves the attempt and may throw to stop it. The replacement itself is
+   * conditional, inside the terminal, on the process identified before.
+   */
+  restartPane?(
+    issue: number, agent: AgentConfig, pane: PaneIdentity, token: string, begin: () => void, logDir?: string
+  ): Promise<PaneRestartOutcome>;
   /** Recent screen with styling intact for composer checks. Empty means unavailable. */
   capturePane(target: string): Promise<string>;
 

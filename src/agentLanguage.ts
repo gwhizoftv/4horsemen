@@ -34,6 +34,8 @@ const EVIDENCE_IDS: readonly EvidenceId[] = [
   "revision-pinned",
   "consensus-response-accepted",
   "follow-up-published",
+  "final-review-published",
+  "final-fix-pinned",
   "finalization-verified"
 ];
 
@@ -132,6 +134,8 @@ const AGENT_FACING_SUBJECT: Readonly<Record<EvidenceId, string>> = {
   "revision-pinned": "the revision signal",
   "consensus-response-accepted": "the consensus ballot",
   "follow-up-published": "the follow-up filing receipt",
+  "final-review-published": "the final review",
+  "final-fix-pinned": "the final fix signal",
   "finalization-verified": "the finalization signal"
 };
 

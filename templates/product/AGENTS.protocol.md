@@ -179,6 +179,22 @@ Keep your choice out of the comparison. Explain in the private ballot any
 departure from your highest complete score or uncertainty that affected your
 choice. Scores do not elect a winner or waive verification or approval.
 
+A **final review** (`.code-reviews/issue-<n>/final-review-<agent>-round-<k>.md`)
+covers the entire product change as an independent reviewer, not only its latest
+edits. Read the code in the separate checkout the action names, and use its exact
+command for the full change. Judge the code yourself: do not look up earlier
+comparisons or ballots. Start with the four labeled lines the action supplies. Under
+`## Findings`, write `None` or one `### <ID>` entry per finding with `Severity`
+(`blocking` or `minor`), `Location` (`path:line`), `Rule` and `Failure`, in that
+order. `## Verdict` starts with the outcome, then a short explanation. Any blocking
+finding means blockers were found. Add no other headings.
+
+An **answer to a final review** (`.signals/issue-<n>/final-fix-ready-<agent>-round-<k>.json`)
+gives every finding exactly one disposition: `fixed`, with a real product change, or
+`rejected`, with your technical reason. Push product work first, within the approved
+files, then publish the signal. If you reject every finding, pin the reviewed commit
+unchanged.
+
 ## Implementation discipline
 
 Preserve existing working mechanisms (concurrency models, worker/queue topologies, lock hierarchies, scheduling order, and public lifecycles) unless an explicit requirement or a concrete baseline failure proves the existing mechanism cannot work; do not replace working architecture to defend against speculative edge cases not required by the issue.
@@ -221,7 +237,7 @@ full, in your own clone. Do not run the full suite yourself, even if the hooks
 run no checks. Installed hooks still run whatever the workspace configures, and
 the coordinator runs any configured final checks before finalizing.
 
-When comparing implementations or voting on them, do not run the
+When comparing implementations, voting on them or doing a final review, do not run the
 implementations' test files or suites, including your own, even if no results
 are recorded. Judge them by reading the code and tests. You may write, run and
 cite small checks of your own, with the test runner if useful, including the

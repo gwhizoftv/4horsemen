@@ -20,8 +20,9 @@ that owes work (an ordered action whose `complete` is missing) is resent its
 current action with the resend prefix below. An agent that owes nothing is sent
 nothing; the run loop logs that and journals `nudge-deferred` with
 `code: "no-owed-action"`. Owner sends bypass automatic prompt, composer,
-foreground, spacing, budget and reservation gates. Copy mode is cancelled before
-typing; capture is optional and used only to choose vim keys. Configured
+foreground, spacing, budget and reservation gates. The one
+exception is a final review, which goes only to its [confirmed
+session](#final-review-sessions). Copy mode is cancelled before typing; capture is optional and used only to choose vim keys. Configured
 pull-only delivery does not prevent an explicit owner send.
 
 Every selection has a unique request ID and a journal outcome: `nudged` for
@@ -32,6 +33,40 @@ submit succeeds does not undo terminal delivery. Owner sends do not spend or
 reset automatic send credit, clear reservations, release holds or remove
 submitted files, and automatic delivery adds no send to the same agent in that
 poll.
+
+## Final review sessions
+
+A [final review](coord-driver.md#final-review) goes only to a session coord has seen
+replace the reviewer's earlier one. A ready file, a hold release or an owner reminder
+cannot stand in for that. Coord saves the review's action ID first and creates no
+`action.md`, so rereading, `coord next` and `n` find nothing to deliver.
+
+**Before the restart**, a session that has done any work must have a finished turn, no
+running tool, and a ready file for its last accepted action. Work that coord withdrew
+gets no ready file, so its finished turn is enough. A session that has done nothing
+needs neither. The pane must run the vendor's CLI outside copy mode and show an empty
+prompt box in two captures. Changed-screen exceptions do not apply here. A failed
+inspection only delays the restart: it never counts as an exited CLI. Coord saves the
+attempt, and tmux then replaces the process only if the pane, window and process are
+still the ones it saw.
+
+**After it**, coord waits for a different session ID, with the earlier one retired.
+Another report from the earlier session proves nothing. The new session must still be
+unused: if someone typed in it first, coord asks for another restart instead. The first
+send checks this again before any key. Corrections go to the same session under the
+ordinary rules. After five minutes with no new session, coord raises an
+`unobservable` hold.
+
+**After a stop**, coord compares the saved attempt with the pane, so it neither repeats
+a restart that happened nor assumes one that did not.
+
+**If the new session exits** with the review still owed, coord raises `harness-gone`.
+Releasing that hold allows one more restart, and the same action and round go to the
+next proven session. Events from the lost session are ignored. A `complete` file that
+is already there is checked first, so submitted work is not asked for twice.
+
+Codex, Claude and Antigravity report session IDs. We have not measured when Codex first
+reports one after a restart; coord waits for the report rather than assume it.
 
 ## Sending on ready
 

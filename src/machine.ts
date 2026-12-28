@@ -1,8 +1,10 @@
 import { ballotBatchKindForStep } from "./ballotPublication.js";
+import { finalAuthority, nextFinalReview } from "./finalReview.js";
 import type { CursorsState, StartState } from "./state.js";
 import {
   STEP_DEFINITIONS,
   isBallotStep,
+  isProductWorkStep,
   roundForStep,
   participantsForStep,
   stepsForProfile,
@@ -31,12 +33,13 @@ const globalOrder: readonly WorkflowStepId[] = [
   "R6.revise",
   "R6.ballot",
   "R6.follow-up",
+  "R6.final-review",
+  "R6.final-fix",
   "R7.finalize"
 ];
 
-
 const effectiveProfile = (start: StartState, cursors: CursorsState): WorkflowProfile =>
-  cursors.derived.consensus?.round === start.maxRevisionRounds
+  cursors.derived.consensus?.round === start.maxRevisionRounds || finalAuthority(cursors) !== null
     ? "consensus" : cursors.activeRoster.length === 1 ? "solo" : start.profile;
 
 const normalizeCurrentStep = (
@@ -109,6 +112,34 @@ const needsConsensusDerive = (cursors: CursorsState, round: number): boolean =>
   cursors.derived.consensus.round !== round ||
   !sameRoster(cursors.derived.consensus.activeRoster, cursors.activeRoster);
 
+/** Objectors of a capped third revision who have not filed their follow-up issue. */
+const pendingFollowUps = (cursors: CursorsState): string[] => {
+  const conclusion = cursors.derived.consensus;
+  return (conclusion?.objectors ?? []).filter((agent) => !cursors.accepted.some((submission) =>
+    submission.stepId === "R6.follow-up" && submission.round === conclusion!.round && submission.agent === agent &&
+    submission.followUp?.revisionCommitSha === conclusion!.consensusPin));
+};
+
+/**
+ * The step owed after consensus and its follow-up filings. The run loop uses
+ * the same answer when it persists a decision, so recovery at that boundary
+ * cannot take a different route. Null means the review history is unusable.
+ */
+export const postConsensusStep = (
+  start: StartState, cursors: CursorsState
+): { stepId: WorkflowStepId; round: number | null } | null => {
+  const next = nextFinalReview(start, cursors);
+  if (next === null || next.type === "finalize") return { stepId: "R7.finalize", round: null };
+  if (next.type === "wait") return null;
+  return { stepId: next.type === "review" ? "R6.final-review" : "R6.final-fix", round: next.round };
+};
+
+const enterPostConsensus = (start: StartState, cursors: CursorsState): readonly MachineDecision[] => {
+  const next = postConsensusStep(start, cursors);
+  return next === null ? [{ type: "wait", reason: "the final review history is inconsistent" }]
+    : [{ type: "advance-step", from: cursors.issueCursor.stepId, to: next.stepId, round: next.round }];
+};
+
 export const decide = (input: MachineInput): readonly MachineDecision[] => {
   const { start, cursors } = input;
   if (cursors.abandoned) return [{ type: "wait", reason: "workflow was abandoned" }];
@@ -117,7 +148,7 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
 
   // A request is not a ready signal. Serialize competing requests before any
   // source-step advancement, independent of observation arrival order.
-  if (cursors.pendingAmendment == null && ["R4.implement", "R6.revise"].includes(cursors.issueCursor.stepId)) {
+  if (cursors.pendingAmendment == null && isProductWorkStep(cursors.issueCursor.stepId)) {
     for (const agent of cursors.activeRoster) {
       const proposal = input.observations?.find((item) => item.agent === agent && item.status === "satisfied" &&
         item.amendmentRequest !== undefined && item.actionId === cursors.agents[agent]?.actionId &&
@@ -159,7 +190,9 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
         ...(observation.checkProposal === undefined ? {} : { checkProposal: observation.checkProposal }),
         ...(observation.policyDigest === undefined ? {} : { policyDigest: observation.policyDigest }),
         ...(observation.checkResults === undefined ? {} : { checkResults: observation.checkResults }),
-        ...(observation.followUp === undefined ? {} : { followUp: observation.followUp })
+        ...(observation.followUp === undefined ? {} : { followUp: observation.followUp }),
+        ...(observation.finalReview === undefined ? {} : { finalReview: observation.finalReview }),
+        ...(observation.finalFix === undefined ? {} : { finalFix: observation.finalFix })
       });
     }
   }
@@ -215,14 +248,32 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
       !sameRoster(conclusion.activeRoster, cursors.activeRoster) || !hasPublishedBatch(cursors, "R6.ballot", conclusion.round)) {
       return [{ type: "wait", reason: "published final revision decision is missing or stale" }];
     }
-    const pending = (conclusion.objectors ?? []).filter((agent) => !cursors.accepted.some((submission) =>
-      submission.stepId === "R6.follow-up" && submission.round === conclusion.round && submission.agent === agent &&
-      submission.followUp?.revisionCommitSha === conclusion.consensusPin));
-    if (pending.length === 0) return [{ type: "advance-step", from: "R6.follow-up", to: "R7.finalize", round: null }];
+    const pending = pendingFollowUps(cursors);
+    if (pending.length === 0) return enterPostConsensus(start, cursors);
     const orders: MachineDecision[] = pending.filter((agent) => cursors.agents[agent]?.actionId == null ||
       cursors.agents[agent]?.stepId !== "R6.follow-up").map((agent) =>
       ({ type: "prepare-action", agent, stepId: "R6.follow-up", round: conclusion.round }));
     return orders.length > 0 ? orders : [{ type: "wait", reason: "waiting for objectors to file follow-up issues" }];
+  }
+
+  // Decided before the profile below: one surviving agent must not skip a
+  // review or answer that the agreed change still owes.
+  if (cursors.issueCursor.stepId === "R6.final-review" || cursors.issueCursor.stepId === "R6.final-fix") {
+    const { stepId, round } = cursors.issueCursor;
+    const conclusion = cursors.derived.consensus;
+    if (conclusion === null || !sameRoster(conclusion.activeRoster, cursors.activeRoster) ||
+      !hasPublishedBatch(cursors, "R6.ballot", conclusion.round) || pendingFollowUps(cursors).length > 0) {
+      return [{ type: "wait", reason: "published consensus or its follow-up filings are missing or stale" }];
+    }
+    const owed = nextFinalReview(start, cursors);
+    const next = postConsensusStep(start, cursors);
+    if (next?.stepId !== stepId || next.round !== round || owed === null || owed.type === "finalize" || owed.type === "wait") {
+      return enterPostConsensus(start, cursors);
+    }
+    const cursor = cursors.agents[owed.agent];
+    return cursor?.actionId == null || cursor.stepId !== stepId
+      ? [{ type: "prepare-action", agent: owed.agent, stepId, round }]
+      : [{ type: "wait", reason: `waiting for ${owed.agent}` }];
   }
 
   const profile = effectiveProfile(start, cursors);
@@ -238,7 +289,7 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
     return [{ type: "wait", reason: "canonical plan selection is missing or stale" }];
   }
   if ((current === "R6.revise" || current === "R6.ballot") && needsImplementationSelectionDerive(cursors) &&
-    !(current === "R6.ballot" && cursors.derived.consensus?.round === start.maxRevisionRounds)) {
+    !(current === "R6.ballot" && (cursors.derived.consensus?.round === start.maxRevisionRounds || finalAuthority(cursors) !== null))) {
     return [{ type: "wait", reason: "canonical implementation selection is missing or stale" }];
   }
   if (
@@ -266,7 +317,7 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
         ? cursors.derived.implementationSelection?.reviser
         : current === "R7.finalize"
           ? profile === "consensus"
-            ? cursors.derived.implementationSelection?.reviser
+            ? finalAuthority(cursors)?.author ?? cursors.derived.implementationSelection?.reviser
             : profile === "reviewed"
               ? cursors.derived.planSelection?.selectedAgents[0]
               : cursors.activeRoster[0]
@@ -332,9 +383,9 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
       );
       if ((round ?? 1) === start.maxRevisionRounds) {
         if (needsConsensusDerive(cursors, round!)) return [{ type: "derive-consensus", round: round! }];
-        return [{ type: "advance-step", from: current,
-          to: cursors.derived.consensus?.algorithm === "revision-limit-active-roster-v1" ? "R6.follow-up" : "R7.finalize",
-          round: cursors.derived.consensus?.algorithm === "revision-limit-active-roster-v1" ? round : null }];
+        return cursors.derived.consensus?.algorithm === "revision-limit-active-roster-v1"
+          ? [{ type: "advance-step", from: current, to: "R6.follow-up", round }]
+          : enterPostConsensus(start, cursors);
       }
       if (ballots.some((ballot) => ballot.disposition === "escalate")) {
         const currentRound = round ?? 1;
@@ -355,7 +406,7 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
       if (needsConsensusDerive(cursors, round ?? 1)) {
         return [{ type: "derive-consensus", round: round ?? 1 }];
       }
-      return [{ type: "advance-step", from: current, to: "R7.finalize", round: null }];
+      return enterPostConsensus(start, cursors);
     }
 
     if (current === "R3.plan-ballot" && needsPlanSelectionDerive(cursors, profile)) {

@@ -1,5 +1,6 @@
 import { ownerPhaseTransition, type JournalEvent, type StartState } from "./state.js";
 import { stages, summarizeStage, type ElectionRow } from "./electionAnalytics.js";
+import { FINAL_REVIEW_ROUNDS } from "./protocol.js";
 import { readCursorHookUsage } from "./cursorHookUsage.js";
 import { verificationMeasurementSchema } from "./verificationLog.js";
 import {
@@ -73,8 +74,33 @@ export type AgentUsageAnalytics = {
   };
 };
 
+/** One accepted final review, with the author's matching answer. Null counts mean no answer was accepted. */
+export type FinalReviewRoundAnalytics = {
+  round: number;
+  reviewer: string;
+  reviewedSha: string;
+  blocking: number;
+  minor: number;
+  fixed: string[];
+  rejected: string[];
+  unanswered: string[];
+};
+
+export type FinalReviewAnalytics = {
+  issue: number;
+  /** `incomplete`: a review or answer is still owed, or the run ended first. */
+  state: "complete" | "skipped" | "incomplete";
+  skipped: string | null;
+  rounds: FinalReviewRoundAnalytics[];
+  /** Whole workflow intervals, so waits and CLI restarts count. */
+  reviewMs: number | null;
+  fixMs: number | null;
+};
+
 export type AnalyticsReport = {
   issue: number;
+  /** Null on runs that never reached a final review, including every older run. */
+  finalReview: FinalReviewAnalytics | null;
   elections?: ElectionRow[];
   source: {
     formatVersion: number;
@@ -539,6 +565,47 @@ const deriveVerification = (journal: readonly JournalEvent[]): AnalyticsReport["
   };
 };
 
+export const deriveFinalReview = (
+  issue: number, journal: readonly JournalEvent[], phases: readonly PhaseAnalytics[]
+): FinalReviewAnalytics | null => {
+  const entries = (value: unknown): JsonObject[] => Array.isArray(value) ? value.map(object).filter((entry): entry is JsonObject => entry !== null) : [];
+  // Replayed journal lines name the same submission, so key by it.
+  const rounds = new Map<string, FinalReviewRoundAnalytics>();
+  let skipped: string | null = null;
+  for (const event of journal) {
+    const details = object(event.details);
+    if (event.type === "final-review-skipped") skipped = string(details?.reason) ?? "reason not recorded";
+    if (event.type === "final-review-accepted" && event.submissionSha !== undefined && !rounds.has(event.submissionSha)) {
+      const findings = entries(details?.findings);
+      const count = (severity: string) => findings.filter((entry) => entry.severity === severity).length;
+      rounds.set(event.submissionSha, { round: integer(details?.round) ?? 0, reviewer: event.agent ?? "unknown",
+        reviewedSha: string(details?.reviewedSha) ?? "unknown", blocking: count("blocking"), minor: count("minor"),
+        fixed: [], rejected: [], unanswered: findings.map((entry) => string(entry.id) ?? "unknown") });
+    }
+    if (event.type === "final-fix-accepted") {
+      const review = rounds.get(string(details?.reviewSubmissionSha) ?? "");
+      for (const { id, disposition } of review === undefined ? [] : entries(details?.dispositions)) {
+        const index = review!.unanswered.indexOf(string(id) ?? "");
+        if (index < 0 || (disposition !== "fixed" && disposition !== "rejected")) continue;
+        review![disposition].push(...review!.unanswered.splice(index, 1));
+      }
+    }
+  }
+  const elapsed = (name: string): number | null => {
+    const matching = phases.filter((phase) => phase.name === name);
+    return matching.some((phase) => phase.durationMs === null) ? null : matching.reduce((sum, phase) => sum + phase.durationMs!, 0);
+  };
+  if (rounds.size === 0 && skipped === null && !phases.some((phase) => phase.name === "R6.final-review")) return null;
+  const last = [...rounds.values()].at(-1);
+  const done = last !== undefined && (last.blocking === 0 || (last.round === FINAL_REVIEW_ROUNDS && last.unanswered.length === 0));
+  return { issue, state: done ? "complete" : skipped !== null ? "skipped" : "incomplete", skipped, rounds: [...rounds.values()],
+    reviewMs: elapsed("R6.final-review"), fixMs: elapsed("R6.final-fix") };
+};
+
+/** The same summary for a completed run read outside its own report. */
+export const finalReviewForRun = (start: AnalyticsStart, journal: readonly JournalEvent[]): FinalReviewAnalytics | null =>
+  deriveFinalReview(start.issue, journal, derivePhases(start, journal, journal.at(-1)?.at ?? start.createdAt));
+
 const usageVendorForAgent = (agent: string, journal: readonly JournalEvent[]): UsageVendor | null => {
   if (agent === "cursor") return "cursor";
   for (const event of [...journal].reverse()) {
@@ -853,6 +920,7 @@ export const buildAnalytics = (input: BuildAnalyticsInput): AnalyticsReport => {
 
   return {
     issue: input.start.issue,
+    finalReview: deriveFinalReview(input.start.issue, input.journal, phases),
     elections: input.elections,
     source: input.source ?? {
       formatVersion: input.journal[0]?.formatVersion ?? 4,
@@ -942,6 +1010,28 @@ export const renderElections = (rows: readonly ElectionRow[]): string => {
       }).join(" "));
     }
   }
+  return lines.join("\n");
+};
+
+export const renderFinalReviews = (runs: readonly FinalReviewAnalytics[]): string => {
+  const lines = ["Final reviews"];
+  const totals = { reviews: 0, blocking: 0, minor: 0, fixed: 0, rejected: 0, unanswered: 0 };
+  for (const run of runs) {
+    lines.push(`- Issue ${run.issue}: ${run.state}; reviews=${run.rounds.length} review time=${formatDuration(run.reviewMs)} fix time=${formatDuration(run.fixMs)}` +
+      (run.skipped === null ? "" : `; skipped: ${run.skipped}`));
+    for (const round of run.rounds) {
+      const ids = (label: string, values: readonly string[]) => ` ${label}=${values.length}${values.length === 0 ? "" : ` (${values.join(",")})`}`;
+      lines.push(`  - review ${round.round} by ${round.reviewer} at ${round.reviewedSha.slice(0, 12)}: blocking=${round.blocking} minor=${round.minor}` +
+        ids("fixed", round.fixed) + ids("rejected", round.rejected) + ids("unanswered", round.unanswered));
+      totals.reviews += 1;
+      totals.blocking += round.blocking;
+      totals.minor += round.minor;
+      totals.fixed += round.fixed.length;
+      totals.rejected += round.rejected.length;
+      totals.unanswered += round.unanswered.length;
+    }
+  }
+  if (runs.length > 1) lines.push(`Total ${Object.entries(totals).map(([name, count]) => `${name}=${count}`).join(" ")}`);
   return lines.join("\n");
 };
 
@@ -1041,6 +1131,7 @@ export const renderAnalytics = (report: AnalyticsReport): string => {
     }
     lines.push("Cross-roster tool total: intentionally not reported");
   }
+  if (report.finalReview !== null) lines.push("", renderFinalReviews([report.finalReview]));
   if (report.elections) lines.push("", renderElections(report.elections));
   return `${lines.join("\n")}\n`;
 };

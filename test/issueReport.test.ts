@@ -304,6 +304,42 @@ it("reports pending/filed follow-ups and authorized-reviser recovery without exp
   expect(report).not.toContain("Follow-up pending");
 });
 
+it("reports a final review's reviewer, wait, recovery commands and effect on merging", () => {
+  const run = { ...start("coord-merged"), originalRoster: ["cursor", "antigravity", "claude"], finalReviewer: "antigravity" };
+  const base = complete();
+  const consensus = { kind: "consensus" as const, algorithm: "unanimous-active-roster-v1" as const, inputSetHash: "b".repeat(64), activeRoster: ["cursor", "claude"],
+    inputs: base.derived.implementationSelection!.inputs, decisionId: `consensus:${"b".repeat(64)}:r1`, supersedes: null, decidedAt: base.updatedAt, round: 1, consensusPin: impl };
+  const review = { authority: { consensus, author: "cursor", plans: [], verification: null,
+    revision: { agent: "cursor", commitSha: "c".repeat(40), path: ".signals/issue-1/revision-ready-cursor-round-1.json" } }, skipped: null,
+  assignment: { actionId: "10000000-0000-4000-8000-000000000001", agent: "claude", round: 1, targetSha: impl, reservedAt: base.updatedAt,
+    restart: null, sessionId: null, lostSessionId: null, waiting: "its last turn has not finished" } };
+  const waiting = { ...base, completed: false, activeRoster: ["cursor", "claude"], accepted: [], finalReview: review,
+    issueCursor: { stepId: "R6.final-review" as const, gateId: "gate-6-consensus" as const, round: 1 } };
+  let report = renderIssueReport(run, waiting);
+  expect(report).toContain("Not the final reviewer: antigravity, which was dropped.");
+  expect(report).toContain("[WAIT] Final review 1 by claude: its last turn has not finished.");
+  expect(report).toContain("coord skip-final-review --issue 1");
+  expect(report).toContain("coord restart-action --agent claude --issue 1");
+
+  const blocked = { stepId: "R6.final-review" as const, agent: "claude", round: 1, submissionSha: "9".repeat(40), acceptedAt: base.updatedAt,
+    path: ".code-reviews/issue-1/final-review-claude-round-1.md", finalReview: { actionId: review.assignment.actionId, inputSetHash: "a".repeat(64),
+      reviewedSha: impl, verdict: "One blocker.", findings: [{ id: "B1", severity: "blocking" as const, path: "src/a.ts", line: 1, rule: "Rule.", failure: "Failure." }] } };
+  const fixed = { stepId: "R6.final-fix" as const, agent: "cursor", round: 1, submissionSha: "8".repeat(40), productPin: "7".repeat(40), acceptedAt: base.updatedAt,
+    path: ".signals/issue-1/final-fix-ready-cursor-round-1.json", finalFix: { actionId: review.assignment.actionId, inputSetHash: "a".repeat(64),
+      reviewSubmissionSha: blocked.submissionSha, parentSha: impl, dispositions: [{ id: "B1", disposition: "fixed" as const, explanation: "Fixed." }] } };
+  const skipped = { by: "owner" as const, reason: "the owner skipped it", at: base.updatedAt };
+  report = renderIssueReport(run, { ...base, accepted: [...base.accepted, blocked, fixed], finalReview: { ...review, assignment: null, skipped,
+    comment: { finalSha: pin, id: null, warning: "HTTP 502" } } });
+  expect(report).toContain("Final review 1 by claude: 1 blocking, 0 minor; the author fixed 1 and rejected 0.");
+  expect(report).toContain("Final review skipped: the owner skipped it.");
+  expect(report).toMatch(/after the last review and have not been reviewed\. You must review it before merging\./);
+  expect(report).toContain("The final review record is not on the pull request: HTTP 502. Run coord 1 again to retry it.");
+  expect(report).not.toContain("coordinator merged this PR");
+  // A skip before any review leaves the configured policy in force.
+  report = renderIssueReport(run, { ...base, finalReview: { ...review, assignment: null, skipped } });
+  expect(report).toContain("coordinator merged this PR");
+});
+
 it("reports empty checks and pending future entry points without fabricating a passed test", () => {
   const report = renderIssueReport({ ...start("owner-only"), checks: [], pendingChecks: ["Native suite has not merged"] }, complete());
   expect(report).toContain("Automated checks skipped: none configured.");

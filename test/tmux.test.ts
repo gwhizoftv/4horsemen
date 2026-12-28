@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { issueRuntimePaths } from "../src/paths.js";
 import type { ProcessRunner } from "../src/runLoop.js";
@@ -2364,6 +2365,87 @@ it.each(["start", "manual", "dead-pane"])("passes OpenCode model arguments liter
     expect(readFileSync(capture, "utf8")).toBe(model === undefined ? "" : `--model\0${model}\0`);
     expect(existsSync(join(root, "injected"))).toBe(false);
   }
+});
+
+describe("restarting a final reviewer in place", () => {
+  const idle = promptFor("claude");
+  const seen = { windowId: "@1", paneId: "%1", panePid: 100, dead: false, token: null };
+  const reviewer = (harnessProcess = "claude", script = "#!/bin/sh\n") => {
+    const root = mkdtempSync(join(tmpdir(), "coord-tmux-review-"));
+    roots.push(root);
+    writeFileSync(join(root, "start-claude.sh"), script, { mode: 0o700 });
+    return { id: "claude", root, launcher: "start-claude.sh", delivery: "both" as const, harnessProcess };
+  };
+
+  it.each([
+    ["an owner prompt between captures", { screens: [idle, "❯ wait, one question\nauto mode on\n"] }],
+    ["a multiline draft", { screens: ["❯ first line\n  second line\nauto mode on\n"] }],
+    ["a running turn", { screens: ["✻ Thinking… (3s · esc to interrupt)\n❯ \nauto mode on\n"] }],
+    ["an unreadable screen", { screens: [""] }],
+    ["copy mode", { display: ok("0\tclaude\t1\t0\n") }],
+    ["another foreground program", { display: ok("0\tvim\t0\t0\n") }],
+    ["a failed inspection", { display: { exitCode: 1, stdout: "", stderr: "no server" } }]
+  ] as [string, { screens?: string[]; display?: TmuxResult }][])("does not touch the process during %s", async (_name, { screens = [idle], display = ok("0\tclaude\t0\t0\n") }) => {
+    const calls: string[][] = [];
+    const captures = [...screens];
+    const controller = new TmuxController(async (args) => {
+      calls.push([...args]);
+      if (args[0] === "display-message") return display;
+      return ok(args[0] === "capture-pane" ? captures.length > 1 ? captures.shift() : captures[0] : "");
+    }, null, null, null, noopSleep);
+    const begin = vi.fn();
+    expect(await controller.restartPane(1, reviewer(), seen, randomUUID(), begin)).toMatchObject({ status: "deferred" });
+    expect(begin).not.toHaveBeenCalled();
+    expect(calls.map((args) => args[0]).filter((name) => name !== "display-message" && name !== "capture-pane")).toEqual([]);
+  });
+
+  it("leaves a pane alone when an inspection fails and the next one finds it alive", async () => {
+    const calls: string[][] = [];
+    let failed = false;
+    const controller = new TmuxController(async (args) => {
+      calls.push([...args]);
+      if (args[0] === "list-windows") return ok("claude\n");
+      if (args[0] !== "display-message") return ok();
+      if (failed) return ok("0\tclaude\t0\t0\n");
+      failed = true;
+      return { exitCode: 1, stdout: "", stderr: "lost server" };
+    }, null, null, null, noopSleep);
+    await controller.ensureSession(1, [reviewer()]);
+    expect(calls.flat()).not.toContain("respawn-pane");
+  });
+
+  it.skipIf(!tmuxInstalled)("replaces exactly the process it saw, live or dead, in the same pane with a new log", async () => {
+    const agent = reviewer("sleep", "#!/bin/sh\nprintf '❯ \\nauto mode on\\n'\nexec sleep 60\n");
+    const socket = `coord-review-${process.pid}-${Date.now()}`;
+    const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input);
+    const controller = new TmuxController(runner, null, null, null, undefined, "grp", null);
+    const logs = join(agent.root, "logs");
+    const target = controller.target(3, agent.id);
+    const pane = async () => (await controller.identifyPane(target))!;
+    const shown = () => expect.poll(async () => (await controller.capturePane(target)).includes("auto mode on") &&
+      (await controller.inspectPane(target)).foreground === "sleep", { timeout: 5000 }).toBe(true);
+    const restart = (from: Awaited<ReturnType<typeof pane>>, token: string) => controller.restartPane(3, agent, from, token, () => undefined, logs);
+    try {
+      await controller.startSession(3, [agent], () => logs);
+      await shown();
+      const first = await pane();
+      const token = randomUUID();
+      expect(await restart(first, token)).toEqual({ status: "restarted" });
+      const second = await pane();
+      expect(second).toMatchObject({ windowId: first.windowId, paneId: first.paneId, dead: false, token });
+      expect(second.panePid).not.toBe(first.panePid);
+      await shown();
+      // What was seen before is gone, so the same request changes nothing.
+      expect(await restart(first, randomUUID())).toMatchObject({ status: "deferred", reason: "its terminal process changed during the restart" });
+      expect(await pane()).toEqual(second);
+      process.kill(second.panePid, "SIGKILL");
+      await expect.poll(async () => (await pane()).dead, { timeout: 5000 }).toBe(true);
+      expect(await restart(await pane(), randomUUID())).toEqual({ status: "restarted" });
+      expect(await pane()).toMatchObject({ windowId: first.windowId, paneId: first.paneId, dead: false });
+      expect(readdirSync(logs).filter((name) => name.endsWith(".log"))).toHaveLength(3);
+      expect(await controller.identifyPane(controller.target(3, "missing"))).toBeNull();
+    } finally { await runner(["kill-server"]); }
+  });
 });
 
 it("flushes partial terminal chunks and keeps bytes ordered between timestamp prefixes", async () => {

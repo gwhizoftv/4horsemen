@@ -5,9 +5,11 @@ import {
   COMPARISON_SEPARATOR,
   comparisonRow,
   computeInputSetHash,
+  FINAL_REVIEW_OUTCOMES,
   revisionProductInputs
 } from "./evidence.js";
-import { isBallotStep, PRESERVATION_NOTE, type BoundInput, type WorkflowStepId } from "./steps.js";
+import { FINAL_REVIEW_MAX_FINDINGS, FINAL_REVIEW_TEXT_MAX_UTF16, type FinalReviewFinding } from "./protocol.js";
+import { isBallotStep, isProductWorkStep, PRESERVATION_NOTE, type BoundInput, type WorkflowStepId } from "./steps.js";
 
 export type ArtifactScaffoldContext = {
   stepId: WorkflowStepId;
@@ -24,6 +26,7 @@ export type ArtifactScaffoldContext = {
   actionId?: string;
   scopeHash?: string;
   followUp?: { repository: string; parentUrl: string; key: string };
+  reviewFindings?: readonly FinalReviewFinding[];
   revisionLimit?: boolean;
 };
 
@@ -79,6 +82,20 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
         ...(ctx.scopeHash === undefined ? {} : { scopeHash: ctx.scopeHash }),
         basedOn: revisionProductInputs(ctx.inputs).map((input) => input.commitSha)
       };
+    case "R6.final-fix":
+      return {
+        ...withHash(ctx),
+        artifact: "final-fix-ready",
+        actionId: ctx.actionId ?? "<action-uuid>",
+        round: ctx.round ?? 1,
+        revisedBranchHead: PLACEHOLDER_SHA,
+        ...(ctx.scopeHash === undefined ? {} : { scopeHash: ctx.scopeHash }),
+        basedOn: revisionProductInputs(ctx.inputs).map((input) => input.commitSha),
+        reviewSubmissionSha: ctx.inputs.find((input) => input.kind === "final-review")?.commitSha ?? PLACEHOLDER_SHA,
+        dispositions: (ctx.reviewFindings ?? []).map((finding) => ({
+          id: finding.id, disposition: "<fixed or rejected>", explanation: "<what changed, or why this is not a problem>"
+        }))
+      };
     case "R3.plan-verify":
     case "R4.amend-ballot":
     case "R6.ballot":
@@ -99,7 +116,7 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
       return {
         ...common(ctx),
         artifact: "finalization",
-        consensusSha: ctx.inputs[0]?.commitSha ?? PLACEHOLDER_SHA,
+        consensusSha: ctx.inputs.find((input) => input.kind === "consensus")?.commitSha ?? PLACEHOLDER_SHA,
         finalSha: PLACEHOLDER_SHA,
         // The coordinator runs the final profile independently at finalSha.
         // Do not prompt an agent to fabricate a successful coordinator result.
@@ -159,8 +176,39 @@ const comparisonRubric = (ctx: ArtifactScaffoldContext): string => {
   );
 };
 
+const finalReviewScaffold = (ctx: ArtifactScaffoldContext): string =>
+  "\n\nReview the whole change from the issue baseline to the bound review target. Read the frozen issue, the approved plan and the " +
+  "listed amendments first, then the complete diff and as much unchanged code as you need. " +
+  ((ctx.round ?? 1) > 1
+    ? "The previous final review and the author's answers are bound too. Check that each claimed fix works, reconsider each rejection on its merits, " +
+      "and review the whole change again rather than only what moved. "
+    : "") +
+  "Judge the code on its own evidence. Do not look up earlier comparisons, ballots or competing implementations in Git history or on peer branches.\n\n" +
+  "Block only on a demonstrable bug, a broken or missing requirement, or a regression. Everything else is minor. " +
+  "Write exactly this structure at the required path, with one `###` entry per finding, or the single word None under Findings:\n\n" +
+  "```markdown\n" +
+  `Action: ${ctx.actionId ?? "<action-uuid>"}\n` +
+  `Round: ${ctx.round ?? 1}\n` +
+  `Input set hash: ${computeInputSetHash(ctx.inputs)}\n` +
+  `Reviewed commit: ${ctx.inputs.find((input) => input.kind === "review-target")?.commitSha ?? PLACEHOLDER_SHA}\n\n` +
+  "## Findings\n\n" +
+  "### <short-unique-id>\n" +
+  "Severity: <blocking or minor>\n" +
+  "Location: <repository-path>:<line>\n" +
+  "Rule: <the rule that must hold>\n" +
+  "Failure: <the concrete failure that follows from breaking it; optionally the smallest test that shows it>\n\n" +
+  "## Verdict\n\n" +
+  `Outcome: <${FINAL_REVIEW_OUTCOMES.blocked} or ${FINAL_REVIEW_OUTCOMES.clear}>\n` +
+  "<short explanation>\n" +
+  "```\n\n" +
+  `Use at most ${FINAL_REVIEW_MAX_FINDINGS} findings. IDs are 1-32 letters, digits, underscores or hyphens. ` +
+  `Keep each rule, failure and verdict within ${FINAL_REVIEW_TEXT_MAX_UTF16.toLocaleString("en-US")} UTF-16 units. ` +
+  "Any blocking finding makes the outcome \"" + FINAL_REVIEW_OUTCOMES.blocked + "\". Add no other headings or text.";
+
 const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
   switch (ctx.stepId) {
+    case "R6.final-review":
+      return finalReviewScaffold(ctx);
     case "R2.plan":
     case "R3.plan-revise":
       return (
@@ -250,7 +298,7 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
   const preamble = isResponse
     ? `\n\nWrite this JSON to the response path (replace any \`<...>\` placeholders):\n\n`
     : `\n\nWrite this JSON to the required path (replace any \`<...>\` placeholders; keep bound citations and digests exact):\n\n`;
-  const request = ctx.scopeHash !== undefined && (ctx.stepId === "R4.implement" || ctx.stepId === "R6.revise")
+  const request = ctx.scopeHash !== undefined && isProductWorkStep(ctx.stepId)
     ? "\n\nIf the selected plan overlooked a necessary file, do not claim readiness or change the approved map yourself. " +
       "Instead, write the following alternative JSON at the same required path, commit and push ONLY that request artifact " +
       "(leave unfinished product edits unstaged), and submit its commit SHA using the same completion instructions. " +
@@ -274,9 +322,14 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
     ? "\n\nThis revision concluded at the three-revision limit with objections recorded in linked follow-up issues. " +
       "It was not unanimously approved. The legacy consensusSha field names the exact authorized final revision; only the usual current-issue cleanup is permitted."
     : "";
-  const checks = ["R4.implement", "R6.revise"].includes(ctx.stepId)
+  const checks = isProductWorkStep(ctx.stepId)
     ? '\n\nWhen adding a new build/test entry point, optionally add "checkProposal" to this signal: { "implementationCommitSha": "<the product pin in this signal>", "commands": [{ "name": "<new check name>", "argv": ["<executable>", "<argument>"] }], "entryPointPaths": ["<tracked script or metadata path>"], "description": "<what these ordered commands check>" }. Use commands only to add requirements; do not remove or replace required checks. Existing commands automatically pick up new test cases. Review the bound proposal signals along with their code. Pending proposals carry through revisions when omitted; an explicit proposal for the same entry-point paths corrects that pending proposal before adoption. Coordination runs accepted additions before publication and saves them for eligible future issues; agents must not edit runtime settings.\n'
     : '';
   const reviewChecks = ctx.inputs.some((input) => input.kind === "check-proposal") ? "\n\nReview each bound check-proposal signal with its product code. The normal review decision authorizes these additional commands for final verification and eligible future issues.\n" : "";
-  return reviewChecks + checks + filing + conclusion + changes + exceptions + preamble + "```json\n" + `${json}\n` + "```" + request;
+  const answers = ctx.stepId === "R6.final-fix"
+    ? "\n\nGive every finding, including the minor ones, exactly one disposition: `fixed` when the product change resolves it, or `rejected` with your technical reason. " +
+      `Keep each explanation within ${FINAL_REVIEW_TEXT_MAX_UTF16.toLocaleString("en-US")} UTF-16 units. ` +
+      "Any `fixed` finding needs a real product change. If you reject every finding, set revisedBranchHead to the bound prior revision unchanged."
+    : "";
+  return reviewChecks + checks + answers + filing + conclusion + changes + exceptions + preamble + "```json\n" + `${json}\n` + "```" + request;
 };

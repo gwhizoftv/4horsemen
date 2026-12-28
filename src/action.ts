@@ -5,7 +5,8 @@ import { coordCliEntry } from "./githubAuth.js";
 import { dirname, isAbsolute, relative } from "node:path";
 import { assertNoSymlink, containedPath, readyReceiptPath } from "./paths.js";
 import { actionIdSchema, gitShaSchema, repositoryPathSchema } from "./protocol.js";
-import type { ChangeScopeEntry, InternalOrder, MaterializedInputs } from "./steps.js";
+import { shellQuote } from "./agentHookSync.js";
+import { isProductWorkStep, type ChangeScopeEntry, type InternalOrder, type MaterializedInputs } from "./steps.js";
 
 export type PublicGitAction = {
   actionId: string;
@@ -97,6 +98,23 @@ const changeScopeSection = (changeScope: readonly ChangeScopeEntry[] = []): stri
   );
 };
 
+/** The whole change, in a checkout that leaves out only this issue's coordination files. */
+const reviewCheckout = (review: MaterializedInputs["review"], issue: number): string => {
+  if (review === undefined) return "";
+  const omitted = [".plans", ".signals", ".code-reviews"].map((root) => `${root}/issue-${issue}`);
+  const command = ["git", "-C", shellQuote(review.localPath), "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv",
+    "--no-renames", review.baselineSha, review.targetSha, "--", ".",
+    ...omitted.map((path) => shellQuote(`:(top,exclude,literal)${path}`))].join(" ");
+  return (
+    `\n\n## Code under review\n\n` +
+    `Separate checkout at \`${review.targetSha}\`: ${encodePath(review.localPath)}\n\n` +
+    `It holds every product file at that commit. Only ${omitted.map((path) => `\`${path}\``).join(", ")} are left out, ` +
+    `so treat their absence as intended. This command prints the entire product change since the issue baseline:\n\n` +
+    `\`\`\`sh\n${command}\n\`\`\`\n\n` +
+    `Run it exactly as written. It reads that checkout, not your clone.`
+  );
+};
+
 /**
  * Where the coordinator put the artifacts this action binds.
  *
@@ -105,9 +123,10 @@ const changeScopeSection = (changeScope: readonly ChangeScopeEntry[] = []): stri
  * files. The pins above remain the authority: this section says where the bytes
  * are, not what is binding.
  */
-const boundInputFilesSection = (materialized: MaterializedInputs | undefined): string => {
+const boundInputFilesSection = (materialized: MaterializedInputs | undefined, issue: number): string => {
   if (materialized === undefined) return "";
   const lines: string[] = [];
+  if (materialized.review !== undefined) lines.push(`- frozen issue #${issue}: ${encodePath(materialized.review.issuePath)}`);
   for (const entry of materialized.entries) {
     lines.push(`- ${entry.kind} from ${entry.agent} (\`${entry.commitSha}\`): ${encodePath(entry.localPath)}`);
   }
@@ -130,9 +149,9 @@ const boundInputFilesSection = (materialized: MaterializedInputs | undefined): s
   return (
     `\n\n## Bound input files\n\n` +
     `Read these paths directly instead of fetching peer commits. Each file is an ` +
-    `exact copy of the cited pin, and each worktree is a complete checkout at it. ` +
+    `exact copy of the cited pin${materialized.review !== undefined ? ". " : ", and each worktree is a complete checkout at it. "}` +
     `${PATH_ENCODING_NOTE.replace("relative to the repository root", "absolute")}${manifest}${partial}\n\n` +
-    lines.join("\n")
+    lines.join("\n") + reviewCheckout(materialized.review, issue)
   );
 };
 
@@ -148,15 +167,12 @@ const scopeInputText = (order: InternalOrder): string =>
     "\n\n## Approved file-map amendments\n\nThese bound documents authorize the additional exact paths; they are not product parents.\n\n" +
     order.scopeInputs!.map((input) => `- ${input.kind} from ${input.agent}: \`${input.commitSha}\` at ${encodePath(input.path)}`).join("\n");
 
-const isImplementation = (stepId: InternalOrder["stepId"]): boolean =>
-  stepId === "R4.implement" || stepId === "R6.revise";
-
 const isImplementationReview = (stepId: InternalOrder["stepId"]): boolean =>
-  stepId === "R5.compare" || stepId === "R5.compare-ballot" || stepId === "R6.ballot";
+  stepId === "R5.compare" || stepId === "R5.compare-ballot" || stepId === "R6.ballot" || stepId === "R6.final-review";
 
 const coordinatorVerificationNote = (order: InternalOrder): string =>
   order.verificationMode !== "coordinator" ? ""
-    : isImplementation(order.stepId)
+    : isProductWorkStep(order.stepId)
       ? "\n\nThis issue runs in coordinator verification mode: coord runs the declared candidate checks on your submitted product pin " +
         "and returns any failure with its command and log. The commit hooks run only the coordinated cheap checks."
       : "\n\nThis issue runs in coordinator verification mode: cite coord's recorded check results for the bound pins instead of re-running those suites.";
@@ -195,7 +211,7 @@ const REVIEW_TESTS_RULE =
 const verificationSection = (order: InternalOrder): string => {
   let responsibility: string;
   let reviewer = "";
-  if (isImplementation(order.stepId)) {
+  if (isProductWorkStep(order.stepId)) {
     responsibility = ISSUE_TESTS_RULE;
   } else if (order.stepId === "R7.finalize") {
     responsibility = FINALIZE_TESTS_RULE;
@@ -262,7 +278,7 @@ Publish the required artifact at:
 
 Use these exact inputs (dropped agents are intentionally omitted):
 
-${inputText(order)}${scopeInputText(order)}${boundInputFilesSection(order.materialized)}${repoContextSection(order.contextPaths)}${changeScopeSection(order.changeScope)}${verificationSection(order)}${ownerGuidanceSection(order.ownerGuidance)}
+${inputText(order)}${scopeInputText(order)}${boundInputFilesSection(order.materialized, order.issue)}${repoContextSection(order.contextPaths)}${changeScopeSection(order.changeScope)}${verificationSection(order)}${ownerGuidanceSection(order.ownerGuidance)}
 
 Commit the required artifact at \`${order.requiredPath}\`; the submitted commit's
 tree must contain that path. An untracked, staged-only, or modified artifact is
@@ -316,7 +332,7 @@ inputs from the files listed below.
 
 Use these exact inputs (dropped agents are intentionally omitted):
 
-${inputText(order)}${eligible}${boundInputFilesSection(order.materialized)}${repoContextSection(order.contextPaths)}${changeScopeSection(order.changeScope)}${verificationSection(order)}${ownerGuidanceSection(order.ownerGuidance)}
+${inputText(order)}${eligible}${boundInputFilesSection(order.materialized, order.issue)}${repoContextSection(order.contextPaths)}${changeScopeSection(order.changeScope)}${verificationSection(order)}${ownerGuidanceSection(order.ownerGuidance)}
 
 After writing the marker, keep this file. Before waiting for more input, re-read
 it. If \`actionId\` in the front matter has changed, execute the new instructions

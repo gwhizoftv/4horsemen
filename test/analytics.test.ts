@@ -473,6 +473,35 @@ describe("analytics aggregation", () => {
     expect(reset.phases.at(-1)).toMatchObject({ name: "R3.plan-revise", round: 1 });
   });
 
+  it("measures final reviews by reviewer and round without counting replayed evidence twice", () => {
+    const sha = (value: string) => value.repeat(40);
+    const event = (second: number, type: string, details: object, extra: object = {}) =>
+      ({ at: `2026-08-21T00:00:${String(second).padStart(2, "0")}.000Z`, type, details, ...extra });
+    const move = (second: number, from: string, to: string | null, round: number | null) => event(second, "gate-advanced", { from, to, round });
+    const review = (second: number, agent: string, round: number, submission: string, findings: object[]) => event(second, "final-review-accepted",
+      { round, reviewedSha: sha("1"), findings, eventId: submission }, { agent, submissionSha: sha(submission) });
+    const fix = event(14, "final-fix-accepted", { round: 1, productPin: sha("2"), reviewSubmissionSha: sha("a"),
+      dispositions: [{ id: "B1", disposition: "fixed" }, { id: "M1", disposition: "rejected" }], eventId: "fix" }, { agent: "claude", submissionSha: sha("b") });
+    const first = review(8, "antigravity", 1, "a", [{ id: "B1", severity: "blocking" }, { id: "M1", severity: "minor" }]);
+    const report = (events: object[], now = "2026-08-21T00:00:30.000Z") => buildAnalytics({ start, now, transcriptRoots: transcriptRoots(),
+      journal: events.map((entry, sequence) => journalEventSchema.parse({ formatVersion: 4, sequence, ...entry })) });
+    const opening = [event(0, "started", { issue: 89 }), move(2, "R6.ballot", "R6.final-review", 1), first];
+    // The first reviewer is dropped after its review; the next one finishes.
+    const all = [...opening, first, move(9, "R6.final-review", "R6.final-fix", 1), fix, fix, move(15, "R6.final-fix", "R6.final-review", 2),
+      event(16, "agent-dropped", {}, { agent: "antigravity" }), review(25, "codex", 2, "c", []), move(26, "R6.final-review", "R7.finalize", null)];
+    const complete = report(all);
+    expect(complete.finalReview).toMatchObject({ state: "complete", reviewMs: 18_000, fixMs: 6_000, rounds: [
+      { reviewer: "antigravity", round: 1, blocking: 1, minor: 1, fixed: ["B1"], rejected: ["M1"], unanswered: [] },
+      { reviewer: "codex", round: 2, blocking: 0, minor: 0, fixed: [], rejected: [], unanswered: [] }] });
+    expect(renderAnalytics(complete)).toContain("review 1 by antigravity at 111111111111: blocking=1 minor=1 fixed=1 (B1) rejected=1 (M1) unanswered=0");
+    expect(report(opening).finalReview).toMatchObject({ state: "incomplete", rounds: [{ unanswered: ["B1", "M1"] }] });
+    expect(report([event(0, "started", { issue: 89 }), move(2, "R6.ballot", "R6.final-review", 1), event(5, "final-review-skipped", { reason: "the owner skipped it" })])
+      .finalReview).toMatchObject({ state: "skipped", skipped: "the owner skipped it", rounds: [] });
+    const older = report([event(0, "started", { issue: 89 }), move(2, "R6.ballot", "R7.finalize", null)]);
+    expect(older.finalReview).toBeNull();
+    expect(renderAnalytics(older)).not.toContain("Final reviews");
+  });
+
   it("retains entry rounds on repeated R6 phases and labels usage rows", () => {
     const actionId = "55555555-5555-4555-8555-555555555555";
     const raw = [

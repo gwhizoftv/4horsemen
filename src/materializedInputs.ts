@@ -29,8 +29,12 @@ import type { BoundInput, MaterializedInputEntry, MaterializedInputs, Materializ
  */
 export const MATERIALIZED_MARKDOWN_KINDS: ReadonlySet<string> = new Set([
   "plan", "review", "selected-plan", "amendment-request", "approved-amendment-request", "amendment-approval",
-  "plan-ballot", "plan-verify-ballot", "plan-revision", "consensus-ballot", "check-proposal"
+  "plan-ballot", "plan-verify-ballot", "plan-revision", "consensus-ballot", "check-proposal",
+  "final-review", "final-fix"
 ]);
+
+/** The exact product an independent reviewer reads, exported by `materializeFinalReview` alone. */
+export const REVIEW_TARGET_KIND = "review-target";
 
 /**
  * Bound inputs whose `commitSha` is a product pin. These are exported as
@@ -286,13 +290,103 @@ export const materializeBoundInputs = async (input: {
   return { inputSetHash, packetDir, manifestPath, entries, worktrees, omitted };
 };
 
+const reviewWorktreePath = (paths: IssueRuntimePaths, targetSha: string): string =>
+  containedPath(paths.issueWorktreesRoot, `final-review-${targetSha}`);
+
+/** Current-issue coordination files, which name the winner and quote earlier voting. */
+const reviewOmissions = (issue: number): string[] =>
+  [".plans", ".signals", ".code-reviews"].map((root) => `${root}/issue-${issue}`);
+
+/** Null when the filtered checkout is exactly the target product; otherwise what is wrong. */
+const reviewWorktreeProblem = (root: string, issue: number, baselineSha: string, targetSha: string, unused: boolean): string | null => {
+  if (worktreeHead(root) !== targetSha) return `does not hold ${targetSha}`;
+  if (git(root, "cat-file", "-e", `${baselineSha}^{commit}`).exitCode !== 0) return `cannot read the issue baseline ${baselineSha}`;
+  for (const path of reviewOmissions(issue)) {
+    const target = containedPath(root, path);
+    assertNoSymlink(root, dirname(target));
+    if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) return `still contains ${path}`;
+  }
+  const status = git(root, "status", "--porcelain=v1", `--untracked-files=${unused ? "all" : "no"}`, "--", ".",
+    ...reviewOmissions(issue).map((path) => `:(top,exclude,literal)${path}`));
+  if (status.exitCode !== 0) return `cannot be inspected: ${status.stderr.trim()}`;
+  return status.stdout.trim() === "" ? null : "has modified product files";
+};
+
+/**
+ * Everything one final review reads: the approved documents, the frozen issue,
+ * and a separate checkout of the whole product without this issue's own
+ * coordination files. Unlike ordinary inputs nothing here is optional, so any
+ * missing piece throws and the caller retries instead of sending a partial review.
+ *
+ * `unused` also rejects leftovers from an earlier review; a refresh of an order
+ * already in use must not rebuild a checkout under its reader for those.
+ */
+export const materializeFinalReview = async (input: {
+  mirror: MaterializationMirror;
+  paths: IssueRuntimePaths;
+  inputs: readonly BoundInput[];
+  issue: number;
+  baselineSha: string;
+  issueText: string;
+  unused: boolean;
+}): Promise<MaterializedInputs> => {
+  const targets = input.inputs.filter((bound) => bound.kind === REVIEW_TARGET_KIND);
+  const target = targets[0];
+  if (target === undefined || targets.length !== 1) throw new Error("A final review needs exactly one product target.");
+  const documents = input.inputs.filter((bound) => MATERIALIZED_MARKDOWN_KINDS.has(bound.kind));
+  if (!documents.some((bound) => bound.kind === "selected-plan")) throw new Error("The approved plan for the final review is unavailable.");
+  const packet = await materializeBoundInputs({ mirror: input.mirror, paths: input.paths, inputs: documents });
+  if (packet.entries.length !== documents.length) {
+    throw new Error(`Final review documents are unavailable: ${packet.omitted.join("; ")}`);
+  }
+
+  const identity = sha256(JSON.stringify(["final-review-v1", input.baselineSha, target.commitSha, sha256(input.issueText), packet.inputSetHash]));
+  const directory = inputPacketPath(input.paths, identity);
+  const issuePath = containedPath(directory, "issue.md");
+  assertNoSymlink(input.paths.coordRoot, issuePath);
+  if (!existsSync(issuePath) || readFileSync(issuePath, "utf8") !== input.issueText) {
+    rmSync(directory, { recursive: true, force: true });
+    const staging = containedPath(input.paths.issueInputsRoot, `.${randomUUID()}.tmp`);
+    try {
+      writeReadOnlyFile(containedPath(staging, "issue.md"), input.issueText);
+      renameSync(staging, directory);
+    } finally {
+      rmSync(staging, { recursive: true, force: true });
+    }
+  }
+
+  const localPath = reviewWorktreePath(input.paths, target.commitSha);
+  assertNoSymlink(input.paths.coordRoot, localPath);
+  if (existsSync(localPath) && reviewWorktreeProblem(localPath, input.issue, input.baselineSha, target.commitSha, input.unused) !== null) {
+    await input.mirror.removeWorktree(localPath);
+    rmSync(localPath, { recursive: true, force: true });
+  }
+  if (!existsSync(localPath)) {
+    mkdirSync(dirname(localPath), { recursive: true, mode: 0o700 });
+    try {
+      await input.mirror.materializeWorktree(localPath, target.commitSha);
+      for (const path of reviewOmissions(input.issue)) {
+        const omitted = containedPath(localPath, path);
+        assertNoSymlink(localPath, dirname(omitted));
+        rmSync(omitted, { recursive: true, force: true });
+      }
+      makeFilesReadOnly(localPath);
+      const problem = reviewWorktreeProblem(localPath, input.issue, input.baselineSha, target.commitSha, true);
+      if (problem !== null) throw new Error(`The final review checkout ${problem}.`);
+    } catch (error) {
+      await input.mirror.removeWorktree(localPath);
+      rmSync(localPath, { recursive: true, force: true });
+      throw error;
+    }
+  }
+  return { ...packet, omitted: [], review: { localPath, issuePath, baselineSha: input.baselineSha, targetSha: target.commitSha } };
+};
+
 /** Directory labels the given inputs require; anything else is superseded. */
 export const worktreeLabelsFor = (paths: IssueRuntimePaths, inputs: readonly BoundInput[]): Set<string> =>
-  new Set(
-    inputs
-      .filter((bound) => MATERIALIZED_PIN_KINDS.has(bound.kind))
-      .map((bound) => basename(inputWorktreePath(paths, bound.agent, bound.commitSha)))
-  );
+  new Set(inputs.flatMap((bound) =>
+    MATERIALIZED_PIN_KINDS.has(bound.kind) ? [basename(inputWorktreePath(paths, bound.agent, bound.commitSha))]
+      : bound.kind === REVIEW_TARGET_KIND ? [basename(reviewWorktreePath(paths, bound.commitSha))] : []));
 
 /**
  * Drop worktrees no longer bound by any current action.

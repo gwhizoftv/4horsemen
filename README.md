@@ -34,14 +34,18 @@ The artwork is an overview; the default **consensus** profile works as follows:
 4. **Revise toward agreement.** One selected reviser addresses the feedback;
    peers ballot on the revision, for up to three rounds. Earlier escalations
    require an owner decision. The third revision concludes after its ballots
-   are published: objecting agents file linked follow-up issues, then final
-   checks and the configured pull request policy run on that exact revision.
-5. **Verify the result.** Finalization removes current-issue coordination
+   are published: objecting agents file linked follow-up issues, then that exact
+   revision goes on.
+5. **Review it with fresh eyes.** An agent that did not write the final change,
+   Antigravity by default, restarts its CLI and reviews the whole change in a
+   new session. The author fixes or answers every finding, for up to three reviews.
+6. **Verify the result.** Finalization removes current-issue coordination
    artifacts and runs every configured check on a clean detached worktree at
    the exact cleanup commit. A failed check blocks PR publication.
-6. **Publish a pull request.** The default `coord-open-unmerged` policy opens
+7. **Publish a pull request.** The default `coord-open-unmerged` policy opens
    an unmerged draft for owner review. The explicit `coord-merged` policy can
-   mark it ready and merge it.
+   mark it ready and merge it, unless a review point is still disputed or the
+   last fix was not reviewed. A comment records every review and answer.
 
 Use **solo** for one agent, **reviewed** for peer plan selection followed by one
 implementer, or **consensus** for the full review loop. See

@@ -1408,6 +1408,55 @@ describe("CLI", () => {
     expect(output.join("")).toContain("Pull request handling: coordinator opens a draft; you review and merge");
   });
 
+  it("freezes the final reviewer preference at start and skips only an owed review, leaving other pauses alone", async () => {
+    const fixture = setup();
+    const io = { stdout: (line: string) => output.push(line), stderr: (line: string) => errors.push(line) };
+    const output: string[] = [];
+    const errors: string[] = [];
+    const deps = { processRunner: successfulStartGit, makeRunLoop: fakeLoop, io };
+    const begin = (issue: string, ...extra: string[]) =>
+      runCli(["start", issue, ...extra, "--config", fixture.configPath, "--coord-runtime", fixture.runtime], deps);
+    const saved = (issue: number) => readStartState(issueRuntimePaths(fixture.runtime, issue)).finalReviewer;
+    expect(await begin("1")).toBe(0);
+    expect(await begin("2", "--profile", "solo")).toBe(0);
+    writeFileSync(fixture.configPath, JSON.stringify({ ...JSON.parse(readFileSync(fixture.configPath, "utf8")), finalReviewer: "codex" }));
+    expect(await begin("3")).toBe(0);
+    expect([saved(1), saved(2), saved(3)]).toEqual(["antigravity", undefined, "codex"]);
+
+    const skip = (issue: string) => runCli(["skip-final-review", "--issue", issue, "--coord-runtime", fixture.runtime], deps);
+    expect(await skip("2")).toBe(2);
+    expect(errors.at(-1)).toContain("This issue has no final review");
+    expect(await skip("1")).toBe(2);
+    expect(errors.at(-1)).toContain("nothing to skip");
+
+    // Antigravity is not in this workspace, so the review falls to codex, which is held on a usage limit.
+    const paths = issueRuntimePaths(fixture.runtime, 1);
+    const state = readCursorsState(paths);
+    const [actionId, now, pin] = [actionIdFor("codex"), state.updatedAt, gitSha("agreed")];
+    const consensus = { kind: "consensus", algorithm: "unanimous-active-roster-v1", inputSetHash: "a".repeat(64), activeRoster: state.activeRoster,
+      inputs: [{ kind: "revision", agent: "claude", submissionSha: gitSha("revision"), path: ".signals/issue-1/revision-ready-claude-round-1.json", productPin: pin }],
+      decisionId: `consensus:${"a".repeat(64)}:r1`, supersedes: null, decidedAt: now, round: 1, consensusPin: pin };
+    const hold = (id: string, agent: string, action: string) => ({ id, agent, actionId: action, sessionId: null, reason: "vendor-wait", evidenceId: agent,
+      observedAt: now, resetsAt: null, confidence: "unknown", retryOwner: "owner" });
+    writeCursorsState(paths, cursorsStateSchema.parse({ ...state, manualPaused: true, paused: true,
+      issueCursor: { stepId: "R6.final-review", gateId: "gate-6-consensus", round: 1 },
+      agents: { ...state.agents, codex: { ...state.agents.codex, stepId: "R6.final-review", actionId, status: "ordered" } },
+      actionSafety: { codex: { actionId, sends: 1, lastSendAt: now, activityAt: now } },
+      holds: [hold("20000000-0000-4000-8000-000000000001", "codex", actionId), hold("20000000-0000-4000-8000-000000000002", "claude", actionIdFor("claude"))],
+      finalReview: { skipped: null, authority: { consensus, author: "claude", plans: [], verification: null,
+        revision: { agent: "claude", commitSha: gitSha("revision"), path: ".signals/issue-1/revision-ready-claude-round-1.json" } },
+      assignment: { actionId, agent: "codex", round: 1, targetSha: pin, reservedAt: now, restart: null, sessionId: "new", lostSessionId: null, waiting: null } } }));
+    const runtime = agentRuntimePaths(paths, "codex");
+    writeFileSync(runtime.action, "the withdrawn review");
+    expect(await skip("1")).toBe(0);
+    expect(output.at(-1)).toContain("Final review skipped");
+    expect(readCursorsState(paths)).toMatchObject({ manualPaused: true, paused: true, holds: [{ agent: "claude" }],
+      agents: { codex: { actionId: null, status: "idle" } }, finalReview: { assignment: null, skipped: { by: "owner" } } });
+    expect(existsSync(runtime.action)).toBe(false);
+    expect(readJournal(paths).filter((event) => ["final-review-skipped", "hold-released", "resumed"].includes(event.type)).map((event) => event.type))
+      .toEqual(["hold-released", "final-review-skipped"]);
+  });
+
   it("resumes only the selected hold, audits budget resets, and reports remaining pauses", async () => {
     const fixture = setup();
     expect(await runCli(["start", "1", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime],

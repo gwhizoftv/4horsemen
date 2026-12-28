@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { spawn as spawnProcess } from "node:child_process";
 import { readFileSync, writeFileSync, mkdtempSync, rmSync, mkdirSync, statSync, existsSync } from "node:fs";
@@ -481,11 +482,26 @@ it.for(scenarios)("preserves the original panes and gates real PTY input (%s)", 
     expect(nextId).not.toBe(feedId);
     await once(connect(path + feedId + "/term/codex"), "error");
     const reattached = await terminal("codex", nextId);
+    // Restarting a reviewer keeps its window and pane, so this same view reaches the new process.
+    writeFileSync(join(root, "start-codex.sh"), "#!/bin/sh\nexec cat\n", { mode: 0o700 });
+    const view = tmux.target(key, "codex");
+    writeFileSync((await runner(["display-message", "-p", "-t", view, "#{pane_tty}"])).stdout.trim(),
+      "\u001b[2J\u001b[Hcodex ready\r\n› \r\n? for shortcuts\r\n");
+    const original = (await tmux.identifyPane(view))!;
+    expect(await tmux.restartPane(key as unknown as number, { id: "codex", root, launcher: "start-codex.sh", delivery: "both", harnessProcess: "cat" },
+      original, randomUUID(), () => undefined)).toEqual({ status: "restarted" });
+    const restarted = (await tmux.identifyPane(view))!;
+    expect(restarted).toMatchObject({ windowId: original.windowId, paneId: original.paneId });
+    expect(restarted.panePid).not.toBe(original.panePid);
+    reattached.socket.send(Buffer.from("second-session\r"));
+    await expect.poll(() => capture("codex")).toContain("second-session");
+    expect(reattached.verified).toEqual([true]);
+    const afterRestart = await panes();
     const detached = once(reattached.socket, "close");
     await control("close", { titles: tmux.ownerTerminalTitles("manual", ["codex"]) });
     expect((await detached)[0]).toBe(4001);
     await expect.poll(() => tmux.listIssueSessions("manual")).toEqual([target]);
-    expect(await panes()).toBe(before);
+    expect(await panes()).toBe(afterRestart);
   } finally { stop(); await wait(20); await runner(["kill-server"]); }
 });
 
