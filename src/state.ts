@@ -982,7 +982,9 @@ const finalReviewAssignmentSchema = z.object({
   sessionId: z.string().min(1).nullable(),
   /** Set when that session's process exited with the review still owed. */
   lostSessionId: z.string().min(1).nullable(),
-  waiting: z.string().min(1).nullable()
+  waiting: z.string().min(1).nullable(),
+  /** Set while coord cannot identify the reviewer's terminal or session; cleared as soon as it can. */
+  unidentifiedSince: timestampSchema.optional()
 }).strict();
 
 const finalReviewStateSchema = z.object({

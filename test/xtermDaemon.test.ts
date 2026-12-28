@@ -486,7 +486,7 @@ it.for(scenarios)("preserves the original panes and gates real PTY input (%s)", 
     writeFileSync(join(root, "start-codex.sh"), "#!/bin/sh\nexec cat\n", { mode: 0o700 });
     const view = tmux.target(key, "codex");
     writeFileSync((await runner(["display-message", "-p", "-t", view, "#{pane_tty}"])).stdout.trim(),
-      "\u001b[2J\u001b[Hcodex ready\r\n› \r\n? for shortcuts\r\n");
+      "\u001b[2J\u001b[Hcodex ready\r\n› \u001b[2mAsk Codex to do anything\u001b[0m\r\n\r\n  ? for shortcuts\r\n");
     const original = (await tmux.identifyPane(view))!;
     expect(await tmux.restartPane(key as unknown as number, { id: "codex", root, launcher: "start-codex.sh", delivery: "both", harnessProcess: "cat" },
       original, randomUUID(), () => undefined)).toEqual({ status: "restarted" });

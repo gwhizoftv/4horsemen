@@ -22,7 +22,7 @@ export type PaneState = {
   foreground: string;
   ownerTyping: boolean;
   inputOff: boolean;
-  /** The inspection failed or was unreadable, so `alive: false` is not proof of an exit. */
+  /** The inspection failed or was incomplete, so nothing here is proof of an exit or of an idle terminal. */
   unknown?: true;
 };
 

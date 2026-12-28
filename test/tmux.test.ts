@@ -113,6 +113,10 @@ const boxedCodexPane = (input = `${esc}[2mAsk Codex to do anything${esc}[0m`) =>
       `${esc}[38;2;196;167;103m1 warning${esc}[39m · ${esc}[1mf2${esc}[0m to view`
   ].join("\n");
 };
+/** The live capture from issue 181: an unboxed prompt, whose dim placeholder shows only while it is empty, and two footer rows. */
+const unboxedCodexPane = (input = `${esc}[2mAsk Codex to do anything${esc}[0m`,
+  footer = "  Context 71% left · weekly 96% left · 258K window · 84.6K used · Vim: Insert\n  ← for agents · ? for shortcuts                       ⚠ 1 warning · f2 to view") =>
+  `• Explored\n\n${esc}[1m›${esc}[0m ${input}\n\n${footer}`;
 /** The idle pane from issue 290; only the input, footer and transcript vary. */
 const agyPane = (input = ">", below = "coord lifecycle", above = "  Checks run: isolated tmux 3.7b probes reproducing each finding and\n" +
   "  confirming the fixes, plus JSON schema/size validation via node -e.") => `${above}\n\n${promptRule}\n${input}\n${promptRule}\n${below}`;
@@ -755,7 +759,7 @@ describe("tmux boundary", () => {
       if (args[0] === "list-windows") return ok(windows);
       // The second session only shares an agent's link name, so repair must skip it.
       if (args[0] === "list-sessions") return ok("coord-3:$0:coord-3:0\ncoord-3-claude:$1:coord-3:1\ncoord-3-codex:$2:other:1\n");
-      if (args[0] === "display-message") return ok(`${paneDead}\tclaude\t0\n`);
+      if (args[0] === "display-message") return ok(`${paneDead}\tclaude\t0\t0\n`);
       if (args[0] === "new-window") {
         windows = "claude";
         return ok();
@@ -2405,7 +2409,7 @@ describe("restarting a final reviewer in place", () => {
     ["antigravity", "a boxed prompt", agyPane()],
     ["antigravity", "the older prompt without a box", promptFor("antigravity")],
     ["codex", "a boxed prompt", boxedCodexPane()],
-    ["codex", "a prompt without a box", promptFor("codex")]
+    ["codex", "a prompt without a box", unboxedCodexPane()]
   ] as [Vendor, string, string][])("replaces an idle %s showing %s", async (id, _name, screen) => {
     expect(await over(id, [screen])).toEqual({ status: "restarted", replaced: true, begun: 1 });
   });
@@ -2430,8 +2434,19 @@ describe("restarting a final reviewer in place", () => {
     ["antigravity", "a dialog in the older layout", olderAgy("> \n? for shortcuts · Gemini\nAllow this command? (y/n)\n")],
     ["antigravity", "a running turn in the older layout", "⣷ Reading file...\n> \n? for shortcuts · Gemini\n"],
     ["codex", "a draft in its box", boxedCodexPane("my draft")],
-    ["codex", "a draft under a blank row", "codex ready\n› \nmy draft\n? for shortcuts\n"],
-    ["codex", "a draft after its footer", "codex ready\n› \n? for shortcuts\nmy draft\n"],
+    ["claude", "a question below its box", claudePane("", "Allow this command? (y/n)")],
+    ["claude", "a choice below its box", claudePane("", "Enter to confirm · Esc to cancel")],
+    ["claude", "a draft that equals a footer", "❯ \n-- INSERT --\n-- INSERT --\n"],
+    ["antigravity", "a draft that equals the older footer", olderAgy("> \n? for shortcuts · Gemini\n? for shortcuts · Gemini\n")],
+    ["antigravity", "a draft that starts like the older footer", olderAgy("> \n? for shortcuts · Gemini should be faster\n? for shortcuts · Gemini\n")],
+    ["codex", "a draft under a blank row", unboxedCodexPane("\nmy draft")],
+    ["codex", "a draft that starts like a footer", unboxedCodexPane("\n  Context 87% left in the source, add this to my report")],
+    ["codex", "a draft that starts like the other footer", unboxedCodexPane("\n  ? for shortcuts should be documented")],
+    ["codex", "a draft that equals a footer", unboxedCodexPane("\n  ? for shortcuts")],
+    ["codex", "a boxed draft that starts like a footer", boxedCodexPane("\n  Context 87% left in the source")],
+    ["codex", "text after its footer", `${unboxedCodexPane()}\nmy draft`],
+    ["codex", "a longer sentence in place of its footer", unboxedCodexPane(undefined, "  Context 87% left in the source")],
+    ["codex", "a dialog below its box", `${boxedCodexPane()}\n  Allow this command? (y/n)`],
     ["codex", "a running turn", `• Working (2s • esc to interrupt)\n${boxedCodexPane()}`]
   ] as [Vendor, string, string][])("keeps a %s process showing %s, on either look", async (id, _name, screen) => {
     const empty = { claude: claudePane(), antigravity: agyPane(), codex: boxedCodexPane() }[id];
@@ -2444,6 +2459,10 @@ describe("restarting a final reviewer in place", () => {
     ["a running turn", { screens: ["✻ Thinking… (3s · esc to interrupt)\n❯ \nauto mode on\n"] }],
     ["an unreadable screen", { screens: [""] }],
     ["copy mode", { display: ok("0\tclaude\t1\t0\n") }],
+    ["copy mode under another mode", { display: ok("0\tclaude\t2\t0\n") }],
+    ["a truncated inspection", { display: ok("0\tclaude") }],
+    ["an inspection without its last field", { display: ok("0\tclaude\t0\n") }],
+    ["a malformed inspection", { display: ok("0\tclaude\t\t0\n") }],
     ["another foreground program", { display: ok("0\tvim\t0\t0\n") }],
     ["a failed inspection", { display: { exitCode: 1, stdout: "", stderr: "no server" } }]
   ] as [string, { screens?: string[]; display?: TmuxResult }][])("does not touch the process during %s", async (_name, { screens = [idle], display = ok("0\tclaude\t0\t0\n") }) => {
@@ -2460,7 +2479,9 @@ describe("restarting a final reviewer in place", () => {
     expect(calls.map((args) => args[0]).filter((name) => name !== "display-message" && name !== "capture-pane")).toEqual([]);
   });
 
-  it("leaves a pane alone when an inspection fails and the next one finds it alive", async () => {
+  it.each([
+    ["fails", { exitCode: 1, stdout: "", stderr: "lost server" }], ["reports an incomplete exit", ok("1\tclaude")], ["reports only an exit", ok("1\n")]
+  ])("leaves a pane alone when an inspection %s and the next one finds it alive", async (_name, first) => {
     const calls: string[][] = [];
     let failed = false;
     const controller = new TmuxController(async (args) => {
@@ -2469,7 +2490,7 @@ describe("restarting a final reviewer in place", () => {
       if (args[0] !== "display-message") return ok();
       if (failed) return ok("0\tclaude\t0\t0\n");
       failed = true;
-      return { exitCode: 1, stdout: "", stderr: "lost server" };
+      return first;
     }, null, null, null, noopSleep);
     await controller.ensureSession(1, [reviewer()]);
     expect(calls.flat()).not.toContain("respawn-pane");

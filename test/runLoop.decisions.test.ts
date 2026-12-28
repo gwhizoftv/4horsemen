@@ -1300,7 +1300,7 @@ describe("independent final review", () => {
   });
 
   /** A scripted terminal and hooks for the reviewer; every tick uses a new coordinator. */
-  const reviewerFixture = async () => {
+  const reviewerFixture = async (reported = true) => {
     const run = agreedFixture(["claude", "codex"], 1);
     const { paths, mirror } = run;
     let clock = Date.parse("2026-08-11T13:00:00.000Z");
@@ -1312,15 +1312,15 @@ describe("independent final review", () => {
       clock += 1000;
       observeAgentLifecycle(paths, "claude", { kind, eventName: kind, sessionId, turnId: "turn" }, now());
     };
-    observe("session-start", "old");
+    if (reported) observe("session-start", "old");
     orderAgentAction(paths, "claude", earlier, "d".repeat(64), now());
-    observe("prompt-submitted", "old");
+    if (reported) observe("prompt-submitted", "old");
     const pane = { windowId: "@1", paneId: "%1", panePid: 100, dead: false, token: null as string | null };
-    const script = { crash: null as "before" | "after" | null, launches: 0, sends: [] as string[] };
+    const script = { crash: null as "before" | "after" | null, launches: 0, sends: [] as string[], unseen: false };
     const terminal = {
       target: (issue: number, agent: string) => `coord-${issue}:${agent}`,
       inspectPane: async () => ({ alive: !pane.dead, foreground: "claude", ownerTyping: false, inputOff: false }),
-      capturePane: async () => "", identifyPane: async () => ({ ...pane }),
+      capturePane: async () => "", identifyPane: async () => script.unseen ? null : { ...pane },
       // Like tmux, an ordinary restore relaunches the CLI in every dead pane it is given.
       ensureSession: async (_issue: number, agents: { id: string }[]) => {
         if (!pane.dead || !agents.some((agent) => agent.id === "claude")) return;
@@ -1396,6 +1396,50 @@ describe("independent final review", () => {
     expect(readCursorsState(paths).agents.claude).toMatchObject({ actionId, status: "ordered", actionDigest });
     expect(script).toMatchObject({ launches: 1, sends: [actionId] });
     expect(readJournal(paths).filter((event) => event.type === "final-review-assigned")).toHaveLength(1);
+  });
+
+  it.each(["session", "terminal", "terminal after a while"])("asks the owner when it cannot identify the reviewer's %s before a restart, and keeps the review", async (missing) => {
+    const { paths, tick, observe, idle, script, assignment, now, advance } = await reviewerFixture(missing !== "session");
+    script.unseen = missing === "terminal";
+    await tick();
+    await tick();
+    const { actionId } = assignment();
+    if (missing === "terminal after a while") {
+      // A reviewer still at work is seen, so no time limit applies to it, and a short gap needs nobody.
+      advance(7_200_000);
+      for (const unseen of [false, true, false, true]) {
+        script.unseen = unseen;
+        expect((await tick()).holds).toEqual([]);
+        // Each gap starts its own wait.
+        expect(assignment()).toMatchObject(unseen ? { unidentifiedSince: now() } : { waiting: "its last turn has not finished" });
+        advance(200_000);
+      }
+      expect((await tick()).holds).toEqual([]);
+    }
+    advance(300_000);
+    const held = await tick();
+    expect(held.holds).toMatchObject([{ agent: "claude", actionId, reason: "unobservable" }]);
+    // A release allows another full wait, then coord asks again.
+    setOwnerPause(paths, false, { hold: held.holds[0]!.id }, now());
+    expect((await tick()).holds).toEqual([]);
+    advance(300_000);
+    const again = await tick();
+    expect(again.holds).toMatchObject([{ actionId, reason: "unobservable" }]);
+    expect(script).toMatchObject({ launches: 0, sends: [] });
+    if (missing === "session") {
+      skipFinalReview(paths);
+      expect(readCursorsState(paths)).toMatchObject({ holds: [], paused: false, finalReview: { assignment: null, skipped: { by: "owner" } } });
+      return;
+    }
+    // Once it is seen again the same review goes on.
+    setOwnerPause(paths, false, { hold: again.holds[0]!.id }, now());
+    script.unseen = false;
+    idle();
+    await tick();
+    observe("status", "new");
+    await tick();
+    expect(assignment()).toMatchObject({ actionId, sessionId: "new" });
+    expect(script).toMatchObject({ launches: 1, sends: [actionId] });
   });
 
   it("does not hand the review to a new session that was already used", async () => {

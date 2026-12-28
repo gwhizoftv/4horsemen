@@ -45,9 +45,11 @@ cannot stand in for that. Coord saves the review's action ID first and creates n
 running tool, and a ready file for its last accepted action. Work that coord withdrew
 gets no ready file, so its finished turn is enough. A session that has done nothing
 needs neither. The pane must run the vendor's CLI outside copy mode and show an empty
-prompt in two captures. In a layout without a box around the prompt, every row below it
-must be a footer coord knows, because any other row could be an unsent draft.
-Changed-screen exceptions do not apply here. A failed
+prompt with no dialog below it in two captures. In a layout without a box around the
+prompt, any extra row below it could be an unsent draft, even one worded like a footer.
+Claude and Antigravity may therefore show only their one known footer row there, and
+Codex must show its dim placeholder, which disappears once anything is typed.
+Changed-screen exceptions do not apply here. A failed or incomplete
 inspection only delays the restart: it never counts as an exited CLI. Coord saves the
 attempt, and tmux then replaces the process only if the pane, window and process are
 still the ones it saw.
@@ -56,8 +58,13 @@ still the ones it saw.
 Another report from the earlier session proves nothing. The new session must still be
 unused: if someone typed in it first, coord asks for another restart instead. The first
 send checks this again before any key. Corrections go to the same session under the
-ordinary rules. After five minutes with no new session, coord raises an
-`unobservable` hold.
+ordinary rules.
+
+**If coord cannot identify** the reviewer's terminal or session for five minutes, before
+or after the restart, it raises an `unobservable` hold and replaces nothing. The review
+keeps its action and round. Releasing the hold allows another five minutes, and
+`coord skip-final-review` goes on without the review. A reviewer that is visibly still
+working has no such limit.
 
 **After a stop**, coord compares the saved attempt with the pane, so it neither repeats
 a restart that happened nor assumes one that did not.

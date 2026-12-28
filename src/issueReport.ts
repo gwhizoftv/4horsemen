@@ -46,7 +46,7 @@ export const holdDescription = (reason: CursorsState["holds"][number]["reason"])
   "harness-gone": "the agent terminal is unavailable; restore it before releasing this hold",
   "vendor-wait": "the agent application is waiting for its own retry",
   "vendor-failure": "the agent application reported a failure; inspect its terminal",
-  unobservable: "the terminal cannot be inspected; restore terminal access before releasing this hold"
+  unobservable: "the terminal or its session cannot be identified; restore terminal access and session reports before releasing this hold"
 })[reason];
 
 const finalization = (cursors: CursorsState) =>

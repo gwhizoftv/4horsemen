@@ -1148,7 +1148,7 @@ const RESOURCE_RETRY_DELAYS_MS = [300_000, 600_000];
 const RESOURCE_MAX_STARTS = 6;
 
 type Hold = CursorsState["holds"][number];
-/** How long a restarted reviewer may take to report its new session before the owner is asked to look. */
+/** How long coord may be unable to identify a reviewer's terminal or session before the owner is asked to look. */
 const REVIEW_SESSION_WAIT_MS = 300_000;
 
 const patchAssignment = (cursors: CursorsState, patch: Partial<FinalReviewAssignment>): CursorsState =>
@@ -2200,11 +2200,11 @@ export class CoordinatorRunLoop {
   }
 
   /** Save why the reviewer cannot have its order yet. Status shows the owner's options. */
-  private reviewWait(start: StartState, cursors: CursorsState, reason: string | null): CursorsState {
+  private reviewWait(start: StartState, cursors: CursorsState, reason: string | null, unidentifiedSince?: string): CursorsState {
     const assignment = cursors.finalReview?.assignment;
-    if (assignment == null || assignment.waiting === reason) return cursors;
-    const next = this.mutate(cursors, (current) => patchAssignment(current, { waiting: reason }));
-    if (reason !== null) this.log(`[WAIT] Issue ${start.issue}: the final review by ${assignment.agent} is waiting: ${reason}. ` +
+    if (assignment == null || (assignment.waiting === reason && assignment.unidentifiedSince === unidentifiedSince)) return cursors;
+    const next = this.mutate(cursors, (current) => patchAssignment(current, { waiting: reason, unidentifiedSince }));
+    if (reason !== null && reason !== assignment.waiting) this.log(`[WAIT] Issue ${start.issue}: the final review by ${assignment.agent} is waiting: ${reason}. ` +
       `To stop waiting: ${issueCommand("skip-final-review", start.issue, start.coordRoot)}`);
     return next;
   }
@@ -2286,22 +2286,28 @@ export class CoordinatorRunLoop {
       return publish(cursors, true);
     }
 
-    const config = start.agents.find((candidate) => candidate.id === agent);
-    if (config === undefined || !terminal?.identifyPane || !terminal.restartPane) {
-      return this.reviewWait(start, cursors, "coord has no terminal in which to start its new session");
-    }
     cursors = this.ensureActionSafety(cursors, agent, actionId);
     const safety = cursors.actionSafety[agent]!;
+    // What coord cannot identify it never replaces, so a lasting gap needs the owner. Only these waits
+    // are bounded: a reviewer still at work is seen, and one failed look after that starts a new gap.
+    const unidentified = (state: CursorsState, kind: string, reason: string): CursorsState => {
+      const now = this.now();
+      const from = assignment.unidentifiedSince ?? (assignment.waiting === null ? assignment.reservedAt : now);
+      const since = Math.max(...[from, restart?.startedAt ?? from, safety.activityAt].map(Date.parse));
+      state = this.reviewWait(start, state, reason, from);
+      return Date.parse(now) - since >= REVIEW_SESSION_WAIT_MS ? this.hold(state, agent, "unobservable", evidence(kind)) : state;
+    };
+    const config = start.agents.find((candidate) => candidate.id === agent);
+    if (config === undefined || !terminal?.identifyPane || !terminal.restartPane) {
+      return unidentified(cursors, "terminal", "coord has no terminal in which to start its new session");
+    }
     const lifecycle = (): AgentLifecycleEntry | undefined => readAgentLifecycle(this.paths).agents[agent];
     // Releasing a hold resets this clock; it is also the owner's permission for one more launch.
     const releasedSinceLaunch = restart === null || Date.parse(safety.activityAt) > Date.parse(restart.startedAt);
     const pane = await terminal.identifyPane(terminal.target(start.issue, agent));
     this.authority(cursors);
-    const overdue = restart !== null &&
-      Date.parse(this.now()) - Math.max(Date.parse(restart.startedAt), Date.parse(safety.activityAt)) >= REVIEW_SESSION_WAIT_MS;
     if (pane === null) {
-      cursors = this.reviewWait(start, cursors, "its terminal cannot be identified, and coord will not replace a process it cannot see");
-      return overdue ? this.hold(cursors, agent, "unobservable", evidence("pane")) : cursors;
+      return unidentified(cursors, "pane", "its terminal cannot be identified, and coord will not replace a process it cannot see");
     }
     if (restart !== null && (pane.paneId !== restart.paneId || pane.windowId !== restart.windowId)) {
       return this.reviewWait(start, cursors, "its terminal window was replaced during the restart; begin this review again with " + again);
@@ -2319,7 +2325,7 @@ export class CoordinatorRunLoop {
     if (pane.dead || (assignment.lostSessionId === null && (restart === null || original))) {
       const replaced = lifecycle()?.sessionId ?? assignment.lostSessionId;
       if (replaced === null) {
-        return this.reviewWait(start, cursors, "its CLI has not reported which session is running; check its hook setup");
+        return unidentified(cursors, "session", "its CLI has not reported which session is running; check its hook setup");
       }
       const problem = (): string | null => {
         if (pane.dead) return null;
@@ -2350,8 +2356,9 @@ export class CoordinatorRunLoop {
         });
       }, runtime.terminalLogs);
       this.authority(cursors);
-      return this.reviewWait(start, cursors, outcome.status === "restarted"
-        ? "its CLI was restarted and has not reported its new session yet" : outcome.reason);
+      return outcome.status === "restarted"
+        ? this.reviewWait(start, cursors, "its CLI was restarted and has not reported its new session yet", this.now())
+        : this.reviewWait(start, cursors, outcome.reason);
     }
 
     const entry = lifecycle();
@@ -2359,14 +2366,13 @@ export class CoordinatorRunLoop {
     const changed = entry !== undefined && entry.sessionId !== null && !previous.includes(entry.sessionId) &&
       previous.every((id) => entry.retiredSessionIds.includes(id));
     if (!changed) {
-      cursors = this.reviewWait(start, cursors, "its CLI was restarted and has not reported its new session yet");
-      return overdue ? this.hold(cursors, agent, "unobservable", evidence("session")) : cursors;
+      return unidentified(cursors, "session", "its CLI was restarted and has not reported its new session yet");
     }
     if (!sessionUnused(entry)) {
       return this.reviewWait(start, cursors, "its new session was used before coord could give it the review; begin again with " + again);
     }
     cursors = this.mutate(cursors, (current) =>
-      patchAssignment(current, { sessionId: entry.sessionId, lostSessionId: null, waiting: null }));
+      patchAssignment(current, { sessionId: entry.sessionId, lostSessionId: null, waiting: null, unidentifiedSince: undefined }));
     return published ? cursors : publish(cursors, false);
   }
 

@@ -1205,22 +1205,31 @@ const claudeTurnChrome = (paneText: string): boolean => {
 /** Whole footer rows that Claude, and the older Antigravity layout, paint under an input that has no box. */
 const UNBOXED_FOOTER = {
   claude: /^(?:-- (?:INSERT|NORMAL|VISUAL(?: LINE)?) --|\? for shortcuts|(?:-- INSERT -- )?(?:⏵⏵ |⏸ )?(?:auto mode|accept edits|bypass permissions|plan mode) on(?: \(shift\+tab to cycle\))?)$/,
-  antigravity: /^\? for shortcuts(?: (?:· )?accept-edits)?(?: · Gemini[\w .()-]*)?$/
+  antigravity: /^\? for shortcuts(?: (?:· )?accept-edits)?(?: · Gemini(?: \d[\d.]*)?(?: (?:Pro|Flash|Ultra|Lite))*(?: \((?:High|Medium|Low)\))?)?$/
+};
+
+/** A Codex footer row whose first item is complete. A draft can start with the same words, but then its sentence goes on. */
+const CODEX_FOOTER_ROW = /^(?:(?:←\s+for agents\s+·\s+)?\?\s+for shortcuts|Context \d+% left|\d+% context left)(?=\s+·\s|\s{2,}|$)/;
+
+/** Nothing typed, shown by the closed box or by the placeholder that only an empty prompt has, with known footer rows below. */
+const codexProvenEmpty = (paneText: string): boolean => {
+  const input = codexInput(paneText);
+  return input !== null && input.empty && !dialogBelow(input.below) && input.below.every((line) => CODEX_FOOTER_ROW.test(line.plain));
 };
 
 /**
  * Proof that nothing is typed, strict enough to end the process. A box shows
- * where the input ends. Without one, any row below that is not a known footer can
- * be a draft, even after a footer, and so can this row if an earlier one runs into it.
+ * where the input ends, and no dialog may be open below it. Without one, these
+ * layouts paint a single footer row, so any other row below can be a draft, even
+ * one worded like a footer, and so can this row if an earlier one runs into it.
  */
 const inputProvenEmpty = (paneText: string, marker: ">" | "❯", vendor: "antigravity" | "claude"): boolean => {
   const box = ruledComposer(paneText, marker);
-  if (box !== null) return box.rows.length === 1 && composerLineEmpty(box.rows[0]!.raw, vendor);
+  if (box !== null) return box.rows.length === 1 && composerLineEmpty(box.rows[0]!.raw, vendor) && !dialogBelow(box.below);
   const lines = paneLines(paneText);
   const at = inputRow(lines, marker);
-  return at >= 0 && composerLineEmpty(lines[at]!.raw, vendor) &&
-    !lines.slice(0, at).some((line, index) => line.plain.startsWith(marker) && lines[at]!.row - line.row === at - index) &&
-    lines.slice(at + 1).every((line) => UNBOXED_FOOTER[vendor].test(line.plain));
+  return at >= 0 && lines.length === at + 2 && UNBOXED_FOOTER[vendor].test(lines[at + 1]!.plain) && composerLineEmpty(lines[at]!.raw, vendor) &&
+    !lines.slice(0, at).some((line, index) => line.plain.startsWith(marker) && lines[at]!.row - line.row === at - index);
 };
 
 /** An idle vendor screen with a visibly empty prompt. Anything unrecognized is a reason not to replace it. */
@@ -1230,10 +1239,10 @@ const idleScreenProblem = (text: string, agentId: string): string | null => {
   if (!readiness.ready) return `its screen does not show an idle prompt (${readiness.reason})`;
   // Claude's own readiness check does not read its status line.
   if (paneHasBusyIndicator(text, agentId) || (agentId === "claude" && claudeTurnChrome(text))) return "its screen shows a running turn";
-  const empty = agentId === "codex" ? codexComposerEmpty(codexTail(text)?.composer)
+  const empty = agentId === "codex" ? codexProvenEmpty(text)
     : agentId === "claude" ? inputProvenEmpty(text, "❯", "claude")
       : agentId === "antigravity" && inputProvenEmpty(text, ">", "antigravity");
-  return empty ? null : "its prompt box is not visibly empty";
+  return empty ? null : "its prompt is not provably empty, or a dialog is open";
 };
 
 const joinCommands = (commands: readonly string[][]): string[] =>
@@ -2077,7 +2086,7 @@ export class TmuxController implements TerminalAdapter {
     const inspected = await this.runner(["display-message", "-p", "-t", target, PANE_IDENTITY_FORMAT])
       .catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
     const row = inspected.exitCode !== 0 ? null
-      : /^([01]?):(\d+):(@\d+):(%\d+):([0-9a-f-]*):([^:]+:.+)$/.exec(inspected.stdout.trim());
+      : /^([01]):(\d+):(@\d+):(%\d+):([0-9a-f-]*):([^:]+:.+)$/.exec(inspected.stdout.trim());
     // tmux answers for some other window when this one is gone, so match the name too.
     if (row === null || row[6] !== target) return null;
     return { dead: row[1] === "1", panePid: Number(row[2]), windowId: row[3]!, paneId: row[4]!, token: row[5] === "" ? null : row[5]! };
@@ -2092,12 +2101,11 @@ export class TmuxController implements TerminalAdapter {
     else {
       for (let capture = 0; capture < 2; capture += 1) {
         if (capture > 0) await this.sleep(NUDGE_BEFORE_ANTIGRAVITY_MS);
-        const gate = await this.injectionGate(target, agent, () => undefined);
-        if (gate.status !== "ok") return { status: "deferred", reason: `its terminal is not available (${gate.reason})` };
-        if (!harnessLooksReady(gate.detail ?? "", agent.harnessProcess || agentHarnessProcess(agent.id))) {
-          return { status: "deferred", reason: "its own CLI is not the foreground process" };
-        }
-        const problem = idleScreenProblem(await this.capturePane(target), agent.id);
+        const state = await this.inspectPane(target);
+        const problem = state.unknown || !state.alive ? "its terminal state cannot be read"
+          : state.ownerTyping || state.inputOff ? "its terminal is in copy mode or its input is off"
+            : !harnessLooksReady(state.foreground, agent.harnessProcess || agentHarnessProcess(agent.id)) ? "its own CLI is not the foreground process"
+              : idleScreenProblem(await this.capturePane(target), agent.id);
         if (problem !== null) return { status: "deferred", reason: problem };
       }
     }
@@ -2133,8 +2141,11 @@ export class TmuxController implements TerminalAdapter {
     return {
       alive: dead !== "1",
       foreground,
-      ownerTyping: inMode === "1",
-      inputOff: inputOff === "1"
+      // tmux counts open modes, so copy mode under another one reads 2.
+      ownerTyping: Number(inMode) > 0,
+      inputOff: inputOff === "1",
+      // Delivery tolerates a short row; ending or relaunching a process does not.
+      ...(/^[01]\t[^\t]*\t\d+\t[01]$/.test(inspected.stdout.trimEnd()) ? {} : { unknown: true as const })
     };
   }
 
