@@ -79,7 +79,11 @@ export const makeTempDirectory = (prefix = "coord-test-"): TempDirectory => {
   const root = mkdtempSync(join(tmpdir(), prefix));
   const cleanup = () => rmSync(root, { recursive: true, force: true });
   try {
-    return { workspaceRoot: realpathSync(root), cleanup };
+    // One child folder keeps workspaceRoot at least three components deep even
+    // under Linux's /tmp, matching src/agentTrust.ts's shared-parent guard.
+    const workspace = join(root, "workspace");
+    mkdirSync(workspace);
+    return { workspaceRoot: realpathSync(workspace), cleanup };
   } catch (error) {
     cleanup();
     throw error;

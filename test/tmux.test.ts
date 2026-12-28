@@ -902,6 +902,92 @@ describe("tmux boundary", () => {
     expect(lostAuthorityCalls.some((args) => args[0] === "set-option" && args.includes("copy-command"))).toBe(false);
   });
 
+  it.each([
+    ["tmux 3.4", 'if-shell -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }'],
+    ["tmux 3.6+", 'if-shell -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }']
+  ])("keeps generated clipboard and Antigravity wheel formats pre-3.6 compatible for %s", async (_label, stockUp) => {
+    const assertPre36Formats = (text: string) => {
+      expect(text).not.toContain("#{!");
+      for (let i = 0; i < text.length; i++) {
+        if (text[i] !== "#" || text[i + 1] !== "{") continue;
+        let depth = 1;
+        let end = i + 2;
+        while (end < text.length && depth > 0) {
+          if (text[end] === "{") depth++;
+          else if (text[end] === "}") depth--;
+          end++;
+        }
+        expect(depth, `unterminated format in ${text}`).toBe(0);
+        const body = text.slice(i + 2, end - 1);
+        if (body.startsWith("&&:") || body.startsWith("||:")) {
+          const rest = body.slice(3);
+          let nested = 0;
+          let operands = 1;
+          for (let j = 0; j < rest.length; j++) {
+            if (rest[j] === "{") nested++;
+            else if (rest[j] === "}") nested--;
+            else if (rest[j] === "," && nested === 0) operands++;
+          }
+          expect(operands, `operator in #{${body}} must take 2 operands`).toBe(2);
+        }
+      }
+    };
+
+    const root = mkdtempSync(join(tmpdir(), "coord-tmux34-fmt-"));
+    roots.push(root);
+    writeFileSync(join(root, "start-antigravity.sh"), "#!/bin/sh\n", { mode: 0o700 });
+    const agent = { id: "antigravity", root, launcher: "start-antigravity.sh", delivery: "both" as const };
+    const calls: string[][] = [];
+    let sourced = "";
+    const controller = new TmuxController(async (args, input) => {
+      calls.push([...args]);
+      if (args[0] === "has-session") return { exitCode: 1, stdout: "", stderr: "missing" };
+      if (args[0] === "show-options" && args.includes("copy-command")) return ok("\n");
+      if (args[0] === "list-keys" && args[1] === "-T" && args[2] === "root") {
+        return ok([
+          'bind-key -T root MouseDrag1Pane if-shell -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -M }',
+          `bind-key -T root WheelUpPane ${stockUp}`,
+          "bind-key -T root F2 display-message owner"
+        ].join("\n") + "\n");
+      }
+      if (args[0] === "source-file" && args[1] === "-") {
+        sourced = input ?? "";
+        return ok();
+      }
+      return ok();
+    }, null, null, null, noopSleep, null, null, "/usr/bin/pbcopy");
+
+    await controller.startSession(3, [agent]);
+    const flattened = calls.flatMap(commandsIn);
+
+    const hooks = flattened.filter((cmd) => cmd[0] === "set-hook" && cmd[2] === "=coord-3:");
+    expect(hooks).toHaveLength(4);
+    const syncs = flattened.filter((cmd) =>
+      cmd[0] === "if-shell" && cmd[1] === "-F" && cmd[2] === "-t" && cmd[3] === "=coord-3:");
+    expect(syncs).toHaveLength(1);
+    for (const cmd of [...hooks, ...syncs]) assertPre36Formats(cmd.join(" "));
+
+    const tableSet = flattened.find((cmd) =>
+      cmd[0] === "set-option" && cmd[1] === "-w" && cmd[3] === "=coord-3:=antigravity" && cmd[4] === "@coord-wheel-table");
+    expect(tableSet?.[5]).toMatch(/^coord-wheel-[0-9a-f]{16}$/);
+    const table = tableSet![5]!;
+    const lines = sourced.trimEnd().split("\n");
+    expect(lines).toContain(`bind-key -T ${table} F2 display-message owner`);
+    const upLine = lines.find((line) => line.startsWith(`bind-key -T ${table} WheelUpPane `));
+    const downLine = lines.find((line) => line.startsWith(`bind-key -T ${table} WheelDownPane `));
+    const upMatch = upLine?.match(new RegExp(
+      `^bind-key -T ${table} WheelUpPane if-shell -F -t = "([^"]+)" \\{ send-keys -t = Up \\} \\{ (.+) \\}$`
+    ));
+    const downMatch = downLine?.match(new RegExp(
+      `^bind-key -T ${table} WheelDownPane if-shell -F -t = "([^"]+)" \\{ send-keys -t = Down \\} \\{ send-keys -M \\}$`
+    ));
+    expect(upMatch, upLine).toBeTruthy();
+    expect(downMatch, downLine).toBeTruthy();
+    assertPre36Formats(upMatch![1]!);
+    assertPre36Formats(downMatch![1]!);
+    expect(upMatch![2]).toBe(stockUp);
+  });
+
   it("ignores unavailable scrollbars but fails required scrolling options", async () => {
     const root = mkdtempSync(join(tmpdir(), "coord-scroll-"));
     roots.push(root);
@@ -3022,6 +3108,7 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     const display = async (target: string, format: string) =>
       (await run(runner, "display-message", "-p", "-t", target, format)).trim();
     const input = (bytes: string) => run(terminal, "send-keys", "-t", "=muse-1:", "-l", "--", bytes);
+    let lastDragAt = 0;
     const drag = async (text: string, suffix = "") => {
       let x = 0;
       let y = 0;
@@ -3031,8 +3118,12 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
         x = y ? lines[y - 1].indexOf(text) + 1 : 0;
         return y;
       }, { timeout: 4000 }).toBeGreaterThan(0);
+      // tmux < 3.7 counts rapid presses within 300 ms across panes as a double click.
+      const waitMs = 350 - (Date.now() - lastDragAt);
+      if (waitMs > 0) await pause(waitMs);
       const end = x + text.length; // emacs mode excludes the last column
       await input(`\x1b[<0;${x};${y}M\x1b[<32;${x + 1};${y}M\x1b[<32;${end};${y}M\x1b[<0;${end};${y}m${suffix}`);
+      lastDragAt = Date.now();
     };
     const expectDrag = async (session: string, text: string) => {
       writeFileSync(clipFile, "before-copy");
@@ -3050,6 +3141,8 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     const copyLine = (target: string) => run(runner, ...selectLine(target), ";", ...release(target));
     try {
       await run(runner, "new-session", "-d", "-s", "hook-holder", "printf 'unrelated-session-text\\n'; exec sleep 60");
+      // tmux < 3.7 treats fast synthetic drag + C-b l bursts as pasted text.
+      await run(runner, "set-option", "-g", "assume-paste-time", "0");
       await run(runner, "bind-key", "-T", "root", "F2", "set-option -t coord-9-antigravity @owner-shortcut ran");
       const originalKeys = () => run(runner, "list-keys", "-T", "root", ";", "list-keys", "-T", "prefix",
         ";", "list-keys", "-T", "copy-mode", ";", "list-keys", "-T", "copy-mode-vi");
@@ -3086,7 +3179,8 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
         .toBe("COORD_COPY_TO_CLIPBOARD=1");
 
       // Wait for each delayed copy job, even when it should only drain stdin.
-      const installedCopy = (await run(runner, "show-options", "-sv", "copy-command")).trim();
+      // tmux 3.4 escapes `$` in `show-options -v`, so reuse the unescaped command directly.
+      const installedCopy = scopedCopyCommand(sink);
       const assertNoClipboardWrite = async (name: string, expected: string, copy: () => Promise<unknown>) => {
         const doneFile = join(root, name);
         await run(runner, "set-option", "-s", "copy-command",
