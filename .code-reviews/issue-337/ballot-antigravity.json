@@ -1,0 +1,36 @@
+{
+  "actionId": "5a6bd2b9-1f40-485e-bbb2-19255ee9b81b",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "3136c7e4e3a6ccabe8be4c1301733ffe108a5f3a",
+      "path": ".signals/issue-337/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1860de154f42ccd240aa3ec22300247a9cd2bb68",
+      "path": ".signals/issue-337/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "da43cddaa883d42871237871770385930143ac57",
+      "path": ".signals/issue-337/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "14b517cdf0d7184d2b2411e509d0bb16e7a34ee51be4d625919d9132b756ba73",
+  "issue": 337,
+  "issueSessionId": "issue-337:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "protocolVersion": 2,
+  "rationale": "Codex matches my highest complete comparison score (82.5, with no critical failures), passed every safety, origin-isolation, schema-default, frozen-policy, dry-run, and tracked-file recovery probe identically run across all three worktrees, and delivers the cleanest and smallest design (195-line src/dependencyInstall.ts) with strong large-output and worktree tests; no coordinator-recorded full-suite results were supplied for any pin, so full-suite execution remains unverified here, and the five items in requiredChanges capture the only remaining minor edge-case and test gaps.",
+  "requiredChanges": [
+    "In src/dependencyInstall.ts:129, apply stripVTControlCharacters before stripping remaining control characters so ANSI-colored installer failures do not leave CSI remnants such as [31m in the bounded output tail, and cover ANSI output in a focused test.",
+    "In src/projectChecks.ts:378-382 (askInstall), verify that a custom interactive cwd exists as a confined, non-symlinked directory inside root before confirming so a folder typo rejects before writing config.json or wiring clones, and test that rejection in test/verify-config.test.ts.",
+    "In src/projectChecks.ts:389 (withInstallCheck), also recognize bare yarn and flag-only yarn invocations (such as [\"yarn\", \"--immutable\"]) as existing owner install checks so a duplicate generated install step is not prepended, and add a case in test/verify-config.test.ts.",
+    "In src/dependencyInstall.ts:64-73, 175-178 and src/install.ts:880, record planned dependency preparation in effects.changes during dryRun and return unverifiable or unrecognized receipt paths from removeDependencyReceipt so uninstall includes them in UninstallResult.kept, with assertions in test/install.uninstall.test.ts.",
+    "In test/verify-config.test.ts:698-714 and test/onboard.test.ts:155, test that emptying a previously populated dependency directory invalidates outputsIntact and that an installer staging a newly created untracked file is unstaged while leaving the file on disk."
+  ],
+  "responseSha256": "882356ca4cabe597ae60ce98efa6e375ba34296d466a6418f093faa5bcb2715e"
+}

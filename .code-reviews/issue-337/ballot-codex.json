@@ -1,0 +1,35 @@
+{
+  "actionId": "707410b9-aeb8-4387-80b1-a7919dfdc393",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "3136c7e4e3a6ccabe8be4c1301733ffe108a5f3a",
+      "path": ".signals/issue-337/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1860de154f42ccd240aa3ec22300247a9cd2bb68",
+      "path": ".signals/issue-337/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "da43cddaa883d42871237871770385930143ac57",
+      "path": ".signals/issue-337/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "14b517cdf0d7184d2b2411e509d0bb16e7a34ee51be4d625919d9132b756ba73",
+  "issue": 337,
+  "issueSessionId": "issue-337:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "protocolVersion": 2,
+  "rationale": "Codex has the highest complete score in my comparison and the strongest evidence for safe recovery. It rechecks the reviewed origin and settings, rejected the redirected output before launch, and restored the tracked file and index in both mutation probes. Grok left a tracked rename unrepaired and deleted unrelated metadata. Antigravity wrote through the redirected output before detecting it. Those demonstrated failures outweigh the other implementations’ strengths. The action supplied no coordinator suite results, so I relied on the pinned code, tests and focused probes. The revocation probe exposed untracked dependencies in all three implementations. The resulting checkout risk still needs an end-to-end test.",
+  "requiredChanges": [
+    "src/projectChecks.ts:399 must recognize bare yarn as an owner install. Match argv tokens so yarn and yarn install with flags suppress the generated prerequisite, while yarn --version and yarn test still receive it. In test/verify-config.test.ts assert exact final order and a single install for these cases.",
+    "src/setupWorkspace.ts:710 must keep retained, previously generated dependency outputs from blocking checkout after approval is revoked or the approved folder changes. Preserve only narrow clone-local rules for those known paths. Leave unrelated work visible, custom paths and product ignore rules untouched, and remove managed rules on uninstall. Exercise approval then revocation without a product ignore rule in test/onboard.test.ts. Verify fresh start succeeds without installing, no generated prerequisite remains, and unrelated untracked work still blocks checkout.",
+    "src/verificationRunner.ts:278 must turn generated install directory and Node resolution errors into a failed verification result with command, folder, diagnostic and log path through the existing failure reporting mechanism. Stop before any command runs. Update test/verificationRunner.test.ts to assert a reported failure and zero invocations for a redirected or missing folder instead of expecting promise rejection.",
+    "test/onboard.test.ts:162 must distinguish the nested Node pin from the ambient version. Put a different stub Node first on PATH for the nested clone case and assert the relative installer records the pinned version. Keep the checks for a matching receipt and refresh after a pin change."
+  ],
+  "responseSha256": "4f8b19f75a4d409b4370571d797ffd4edcef3a9db24d1efc3dd71149acd4e339"
+}

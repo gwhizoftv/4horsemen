@@ -1,0 +1,30 @@
+{
+  "actionId": "6b91299d-ea85-4ead-8582-d9d54ab84ffc",
+  "agent": "grok",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "3136c7e4e3a6ccabe8be4c1301733ffe108a5f3a",
+      "path": ".signals/issue-337/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1860de154f42ccd240aa3ec22300247a9cd2bb68",
+      "path": ".signals/issue-337/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "da43cddaa883d42871237871770385930143ac57",
+      "path": ".signals/issue-337/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "14b517cdf0d7184d2b2411e509d0bb16e7a34ee51be4d625919d9132b756ba73",
+  "issue": 337,
+  "issueSessionId": "issue-337:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "protocolVersion": 2,
+  "rationale": "I choose Codex pin 1860de154f42ccd240aa3ec22300247a9cd2bb68. My published comparison scored Codex 100, Antigravity 97.5, and Grok 78.75, with no critical failures, so this vote follows the highest complete score. Codex restores tracked files with literal pathspecs, treats failed Git inspections as errors, re-reads reviewed origin, declaration, and saved settings before effects, and continues remaining clones after a failure. Antigravity is close, but a failed clone stops the remaining roster and the install module is larger than needed. Grok omits literal pathspecs, ignores Git inspection exit codes, does not re-read reviewed inputs, and stops later clones after the first failure. Coordinator recorded-check results were not listed and I did not run the implementation suites; that missing evidence did not change the choice because the bound Codex code meets the selected plan without a required repair.",
+  "requiredChanges": [],
+  "responseSha256": "e3af9c1ef6b36e34e462324569eb5d1803f8fb9b2220d6d57fb1d5be4a60c20a"
+}
