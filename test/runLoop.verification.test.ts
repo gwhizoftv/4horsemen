@@ -95,6 +95,7 @@ describe("coordinator verification gates", () => {
     ["multi-caret expressions", frame(10, "expect(alpha)", "^^^^^"), frame(20, "expect(bravo)", "^^^^^"), false],
     ["summary without divider", noDivider(8), noDivider(9), true],
     ["pnpm footer without divider", pnpmFooter("[ELIFECYCLE]"), pnpmFooter("\u2009ELIFECYCLE\u2009"), true],
+    ["diff after a quoted total", assertion("text\n  Tests  1 failed (1)\n+ one"), assertion("text\n  Tests  1 failed (1)\n+ two"), false],
     ["ELIFECYCLE in error text", assertion("text\nELIFECYCLE is not an allowed variable: a"),
       assertion("text\nELIFECYCLE is not an allowed variable: b"), false],
     ["report order", report(a, b), report(b, a), true],
@@ -103,6 +104,7 @@ describe("coordinator verification gates", () => {
     ["symlinked TMPDIR", assertion("/user/tmp/app-xyz12a/a"), assertion("/real/tmp/app-ddgYde/a"), true],
     ["sentence-ending period", "Error: Failed to create /tmp/app-ygkNg7.", "Error: Failed to create /tmp/app-Zq81xB.", true],
     ["backticks", assertion("`/tmp/app-ygkNg7`"), assertion("`/tmp/app-Zq81xB`"), true],
+    ["escaped newline", assertion("'/tmp/app-ygkNg7\\n'"), assertion("'/tmp/app-Zq81xB\\n'"), true],
     ["ellipsis", assertion("/tmp/app-ygkNg7…"), assertion("/tmp/app-Zq81xB…"), true],
     ["file URL", assertion("file:///tmp/app-ygkNg7/a"), assertion("file:///tmp/app-Zq81xB/a"), true],
     ["file extensions", assertion("/tmp/app-ygkNg7.log"), assertion("/tmp/app-Zq81xB.log"), false],
@@ -140,6 +142,7 @@ describe("coordinator verification gates", () => {
     ["asserted UUID", assertion(logId), assertion(otherLogId), false],
     ["fixed paths", assertion("/tmp/app-source"), assertion("/tmp/app-target"), false],
     ["nested paths", assertion("/opt/tmp/app-AAbbcc"), assertion("/opt/tmp/app-DDeeff"), false],
+    ["worktree paths", assertion("/tree/tmp/report-Alpha1/x"), assertion("/canonical/tmp/report-Bravo2/x"), false],
     ["preview without expansion", assertion("'alp…'\nchoices:\n+ 'alpha'\n+ 'beta'"), assertion("'bet…'\nchoices:\n+ 'alpha'\n+ 'beta'"), false]
   ] as const)("compares %s", (_name, left, right, same) => {
     const signature = (stderr: string) => failureDiagnostics({ exitCode: 1, stdout: "", stderr }, "/tree", "/canonical",
@@ -148,6 +151,22 @@ describe("coordinator verification gates", () => {
     expect(first).not.toBeNull();
     expect(second).not.toBeNull();
     expect(first === second).toBe(same);
+  });
+
+  it("keeps suites and later tests when a failure includes another command's footer", () => {
+    const diagnose = (withExtra: boolean) => {
+      const total = withExtra ? 3 : 2;
+      const stderr = [
+        banner("Suites", 1), entry("suite", "Error: child failed\n Duration  1s"), ruler(1, total),
+        banner("Tests", total - 1), entry("a", "Error: child failed\n ELIFECYCLE  Command failed with exit code 1."), ruler(2, total),
+        ...(withExtra ? [b, ruler(3, total)] : [])
+      ].join("\n");
+      return failureDiagnostics({ exitCode: 1, stdout: "", stderr }, "/tree", "/canonical");
+    };
+    const extra = diagnose(true);
+    expect(extra.signature).not.toEqual(diagnose(false).signature);
+    expect(extra.failedTests.map(test => test.title)).toEqual(["FAIL  suite", "FAIL  a", "FAIL  b"]);
+    expect(extra.excerpt).toContain("FAIL  b");
   });
 
   it("recognizes the unprefixed macOS path when TMPDIR starts with /private", () => {

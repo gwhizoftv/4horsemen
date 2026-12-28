@@ -93,8 +93,9 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
   let pendingTitles: string[] = [];
   let phase: "outside" | "expect-entry" | "collecting-titles" | "in-body" = "outside";
   let source: string | undefined;
+  let closingDivider = -1;
 
-  for (const raw of lines) {
+  for (const [index, raw] of lines.entries()) {
     const line = raw.trim();
     if (!line) {
       const group = currentReport.at(-1);
@@ -115,10 +116,6 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
       continue;
     }
     if (phase === "outside") continue;
-    if (REPORT_TOTALS.test(line) || REPORT_FOOTER.test(line) || PNPM_FAILURE.test(line)) {
-      phase = "outside";
-      continue;
-    }
     if (FAILED_REPORT_RULER.test(line)) {
       pendingTitles = [];
       phase = "expect-entry";
@@ -133,6 +130,22 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
         phase = "outside";
       }
       continue;
+    }
+    // A diff or child command can quote an entire summary. Use it as a
+    // boundary only when the failure has no closing divider in this section.
+    if (index > closingDivider && (REPORT_TOTALS.test(line) || REPORT_FOOTER.test(line) || PNPM_FAILURE.test(line))) {
+      for (let i = index + 1; i < lines.length; i++) {
+        const next = lines[i]!.trim();
+        if (FAILED_REPORT_HEADING.test(next)) break;
+        if (FAILED_REPORT_RULER.test(next)) {
+          closingDivider = i;
+          break;
+        }
+      }
+      if (index > closingDivider) {
+        phase = "outside";
+        continue;
+      }
     }
     if (phase === "collecting-titles") {
       if (FAILED_TEST_TITLE.test(line)) {
@@ -234,8 +247,8 @@ export const failureDiagnostics = (result: ProcessResult, worktree: string, cano
   const aliases = new Set(tempRoots.map(path => path.replace(/^\/private\//, "/").replace(/\/+$/, "")).filter(Boolean));
   const prefixes = [...new Set([...aliases, "/tmp", "/var/tmp"])].map(path => path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const randomFolder = new RegExp(
-    String.raw`(?:(?<![\w./-])|(?<=\bfile://))(?:/private)?(${prefixes.join("|")}|/var/folders/[^/\s]+/[^/\s]+/T)/` +
-    /([^/\s"'`()]*[-_.])([a-zA-Z0-9]{6,})(?=\/|…|\.?(?:[\s"'`(),:;\]}]|$))/.source, "g");
+    String.raw`(?:(?<![\w./}-])|(?<=\bfile://))(?:/private)?(${prefixes.join("|")}|/var/folders/[^/\s]+/[^/\s]+/T)/` +
+    /([^/\s"'`()]*[-_.])([a-zA-Z0-9]{6,})(?=\/|…|\.?(?:\\[nrt]|[\s"'`(),:;\]}]|$))/.source, "g");
   const stableText = (text: string): string => text
     .replace(randomFolder, (match, root, prefix, suffix) =>
       /[A-Z0-9]/.test(suffix) ? `${aliases.has(root) ? "{tmp}" : root}/${prefix}{random}` : match)
