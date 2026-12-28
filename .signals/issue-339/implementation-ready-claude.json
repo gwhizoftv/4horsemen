@@ -1,0 +1,18 @@
+{
+  "protocolVersion": 1,
+  "issue": 339,
+  "issueSessionId": "issue-339:c31a8e74c051682dba8ae6e416b31621f9e45805",
+  "agent": "claude",
+  "inputSetHash": "fe41f4dee4a43e5cc00970d26d0a103504fe8123de2124914dfa7a293ea26b65",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "5f57c2ed47be6a51405841aa508811d0bede56e2",
+  "scopeHash": "398bab39c1a4daac4aacdc96b404973d46884c5cee7e762c3599d73320788e18",
+  "approvedPaths": [
+    "23-dashboard.md",
+    "action.md",
+    "config.toml",
+    "docs/readiness-policy.md",
+    "src/tmux.ts",
+    "test/tmux.test.ts"
+  ]
+}
