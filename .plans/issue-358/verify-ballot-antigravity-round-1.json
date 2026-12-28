@@ -1,0 +1,19 @@
+{
+  "actionId": "291a7cbb-c2c4-4443-ab30-62d2a67cd26a",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "fe96794a9e12e086dfc7aa00a6d413cc13dc0076f79e2d93c9b407ac4e78a4fe",
+  "issue": 358,
+  "issueSessionId": "issue-358:c31a8e74c051682dba8ae6e416b31621f9e45805",
+  "protocolVersion": 2,
+  "rationale": "The revised plan authorizes only src/runLoop.ts and test/runLoop.verification.test.ts, cites and dispositions all bound reviews and ballots, and cleanly covers every pure decision case and real-commit ancestry/publication path within the target bounds.",
+  "requiredChanges": [],
+  "responseSha256": "d58b39db7155c393fd17543f17bcf504d86bb89b21fca1f1c04cb53223b2a330",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "3d6bcb7806c82363318be6a1dc76c97d7096b496",
+    "path": ".plans/issue-358/plan.md"
+  },
+  "round": 1
+}
