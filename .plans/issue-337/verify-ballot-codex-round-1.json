@@ -1,0 +1,19 @@
+{
+  "actionId": "9911ee97-8340-4ad2-93ef-ab64a09e3a10",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "0c929d2bdc38170b133cfe7ce60a0b448f6f7f84b7b5e70f88a5bf8b70cf4eb5",
+  "issue": 337,
+  "issueSessionId": "issue-337:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "protocolVersion": 2,
+  "rationale": "The revision addresses all 25 requests and the findings from all three reviews with scoped file changes and tests for repository-specific approval, frozen install folders, Node and Yarn selection, clone refresh, failure recovery and uninstall cleanup.",
+  "requiredChanges": [],
+  "responseSha256": "7b8b9a325e28611c407cc0cc63b6ff085e470b6bb750f8665f1bf540d5f367e4",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "847c032e2748af804edf56b0af44cbaf78cd3515",
+    "path": ".plans/issue-337/plan.md"
+  },
+  "round": 1
+}

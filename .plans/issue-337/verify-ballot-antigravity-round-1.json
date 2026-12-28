@@ -1,0 +1,19 @@
+{
+  "actionId": "75e9d378-b4f6-4ab6-8518-8349c32c102b",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "0c929d2bdc38170b133cfe7ce60a0b448f6f7f84b7b5e70f88a5bf8b70cf4eb5",
+  "issue": 337,
+  "issueSessionId": "issue-337:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "protocolVersion": 2,
+  "rationale": "Codex's revised plan 847c032e2748af804edf56b0af44cbaf78cd3515 incorporates all 25 required changes across its clean 16-file map, design, and tests—fixing strict installCwd parsing, unbound clone doctor lookup, interactive keep/change re-onboarding, sameRemote origin checks, generated-check reconciliation, subfolder .nvmrc and .yarnrc.yml handling, observed presentPaths and custom outputPath skipping, PnP clone excludes, pre-spawn receipt invalidation, tracked-file rollback, and uninstall cleanup.",
+  "requiredChanges": [],
+  "responseSha256": "eabd333b445740cf17a4cc0a0d80e11f448780e40e05dc98c27c097d18213d20",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "847c032e2748af804edf56b0af44cbaf78cd3515",
+    "path": ".plans/issue-337/plan.md"
+  },
+  "round": 1
+}

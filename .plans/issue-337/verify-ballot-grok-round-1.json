@@ -1,0 +1,19 @@
+{
+  "actionId": "72b1996a-d06e-4ddc-aee4-e26834f73766",
+  "agent": "grok",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "0c929d2bdc38170b133cfe7ce60a0b448f6f7f84b7b5e70f88a5bf8b70cf4eb5",
+  "issue": 337,
+  "issueSessionId": "issue-337:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "protocolVersion": 2,
+  "rationale": "Codex revision 847c032e2748af804edf56b0af44cbaf78cd3515 incorporates every bound ballot change and the selected-plan review findings in the design, file map, tests, and dispositions, including the strict installCwd schema, unbound doctor clone lookup, generated-check reconciliation, receipt invalidation, and re-onboard keep-or-change flow.",
+  "requiredChanges": [],
+  "responseSha256": "def6c5543ef8706be573aa79af1071c30457953776dce01d6c1b75680a71a665",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "847c032e2748af804edf56b0af44cbaf78cd3515",
+    "path": ".plans/issue-337/plan.md"
+  },
+  "round": 1
+}
