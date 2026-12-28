@@ -1,4 +1,5 @@
 import { activateCheckAdditions, persistCheckAdditions } from "./checkAmendments.js";
+import { prepareDependencies } from "./dependencyInstall.js";
 import { chooseProjectChecks, NO_CHECKS } from "./projectChecks.js";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
@@ -31,7 +32,7 @@ import {
   type GitHubAccess,
   type GitHubProfile
 } from "./githubAuth.js";
-import { agentLabel, cloneGitHubWiringProblem, postCompleteCwd, postCompleteProductRoot, runsGrokLauncher } from "./setupWorkspace.js";
+import { agentLabel, cloneGitHubWiringProblem, postCompleteCwd, postCompleteProductRoot, runsGrokLauncher, effectOptions, settingsForOrigin } from "./setupWorkspace.js";
 import { sha256 } from "./hash.js";
 import { assertRequiredArtifact, renderHookScope, resolveHookBinding, resolveWorkspaceConfig, runVerifyPhase, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { inspectOutgoingChanges, inspectStagedChanges } from "./changeClassification.js";
@@ -95,7 +96,6 @@ import {
 import {
   listIssueNumbersInWorkspace,
   OWNER_WORKSPACE_CONFIG_KEY, flatConfigPath, resolveWorkspaceLocation,
-  selectWorkspaceLocation,
   resolveWorkspaceFromProduct,
   resolveWorkspaceFromWorktree,
   workspaceLocationFromConfig,
@@ -1436,7 +1436,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     const trustedSourceCommit = gitShaSchema.safeParse(trustedSourceResult.stdout.trim());
     if (!trustedSourceCommit.success) throw new Error("Coordinator source checkout returned an invalid trusted commit SHA.");
 
-    prepareAgentIssueBranches({
+    const prepared = prepareAgentIssueBranches({
       agents: roster,
       issue,
       branchTemplate: config.branch,
@@ -1445,6 +1445,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       log: io.stdout
     });
 
+    prepareDependencies(config.dependencyInstall, prepared.filter((entry) => entry.action !== "skipped-missing"), effectOptions(io.stdout, false));
     const effective = activateCheckAdditions(roster[0]!.root, parsedBaseline.data, config);
     persistCheckAdditions(configPath, effective.active);
     if (effective.active.length) digest = automationDigestMaterial(configPath, config, issue, snapshotBytes);
@@ -1480,6 +1481,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         agents: roster,
         agentVersions,
         checks: effective.checks,
+        ...(config.dependencyInstall && { dependencyInstall: config.dependencyInstall }),
         ...(postComplete.length ? { postComplete, project: config.project, productRoot } : {}),
         verify: config.verify,
         pendingChecks: effective.pending,
@@ -1660,28 +1662,27 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         .filter((agent) => agent !== "");
       if (agents.length === 0) throw new Error("--agents requires at least one agent id.");
       const profile = workflowProfile(parsed.flags.get("profile") ?? "consensus");
-      const productRoot = resolve(io.cwd, parsed.positionals[0] as string);
       // Explicit, then saved (install carries it forward), then asked: verified before any effect.
-      const saved = savedGitHubAccount(productRoot,
+      const saved = savedGitHubAccount(resolve(io.cwd, parsed.positionals[0] as string),
         parsed.flags.has("coord-runtime") ? resolve(io.cwd, requireFlag(parsed, "coord-runtime")) : undefined);
+      const { productRoot, config: savedChecks } = saved;
       const githubAccount = parsed.flags.get("github-account") ?? saved.account ?? await chooseOnboardAccount();
       const githubProfile = githubAccount === undefined ? undefined : await verifyInstallAccount(githubAccount, productRoot, undefined);
       const baseBranch = await resolveInstallBaseBranch(productRoot, undefined, githubAccount, parsed.flags.get("base-branch"));
       readPreviousConfig(resolve(saved.coordRoot, "config.json"));
-      const checkConfigPath = selectWorkspaceLocation(saved.coordRoot, basename(productRoot)).configPath;
-      const savedChecks = readPreviousConfig(checkConfigPath);
       const checkDeclaration = parsed.flags.has("declare") ? readDeclaration(resolve(io.cwd, requireFlag(parsed, "declare"))) : null;
       const canSelectChecks = dependencies.ask !== undefined ||
         (process.env.VITEST === undefined && process.stdin.isTTY === true && process.stdout.isTTY === true);
-      const selection = await chooseProjectChecks(productRoot, checkDeclaration, savedChecks, canSelectChecks ? {
-        choose, ask: dependencies.ask ?? defaultAsk, print: io.stdout
-      } : undefined);
+      const origin = localConfigGet(productRoot, "remote.origin.url");
+      const selection = await chooseProjectChecks(productRoot, checkDeclaration, settingsForOrigin(savedChecks, origin),
+        canSelectChecks ? { choose, ask: dependencies.ask ?? defaultAsk, print: io.stdout } : undefined, agents);
       const result = onboard({
         ownerUi,
         terminalProfiles: !flagIsSet(parsed, "no-terminal-profiles"),
         terminalProfileHost: dependencies.terminalProfileHost,
         githubProfile,
         checkSettings: selection,
+        reviewedInstall: { origin, saved: savedChecks, declared: checkDeclaration, decision: selection.decision },
         replaceCheckSettings: selection.changed,
         baseBranch,
         ...(githubAccount === undefined ? {} : { githubAccount }),

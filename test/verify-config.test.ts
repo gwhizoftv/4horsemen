@@ -1,4 +1,5 @@
-import { discoverProjectChecks, chooseProjectChecks, parseCheckCommand, resolveProjectChecks, settingsForChecks } from "../src/projectChecks.js";
+import { dependencyOutputs, outputsIntact } from "../src/dependencyInstall.js";
+import { proposeDependencyInstall, discoverProjectChecks, chooseProjectChecks, parseCheckCommand, resolveProjectChecks, settingsForChecks } from "../src/projectChecks.js";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, matchesGlob } from "node:path";
@@ -10,7 +11,7 @@ import {
   unresolvableCommands,
   verifyCommands
 } from "../src/hookPolicy.js";
-import { buildWorkspaceConfig, proposeProjectPolicy } from "../src/setupWorkspace.js";
+import { buildWorkspaceConfig, effectOptions, proposeProjectPolicy, writeCloneExclude } from "../src/setupWorkspace.js";
 import {
   classifyChanges,
   inspectOutgoingChanges,
@@ -22,7 +23,7 @@ import {
 } from "../src/changeClassification.js";
 import { renderAgentsProtocolBlock } from "../src/agentsProtocol.js";
 import { applyManagedBlock, ManagedBlockError, removeManagedBlock } from "../src/productIgnore.js";
-import { themeNames, resolveOwnerUi, coordinatorConfigSchema, workspaceDeclarationSchema, type CoordinatorConfig } from "../src/state.js";
+import { startStateSchema, checkAmendmentSchema, themeNames, resolveOwnerUi, coordinatorConfigSchema, workspaceDeclarationSchema, type CoordinatorConfig } from "../src/state.js";
 import { git, makeGitRepo, makeLocalProduct, seedTrackingRef, repoRoot } from "./support/workspaceFixture.js";
 import fastConfig from "../vitest.config.js";
 import systemConfig from "../vitest.system.config.js";
@@ -668,6 +669,157 @@ describe("guided project checks", () => {
       run(root);
     } finally { rmSync(root, { recursive: true, force: true }); }
   };
+  it("offers locked root installs without running a package manager", () => {
+    const yarn = { "yarn.lock": "" }, classic = { "package.json": '{"packageManager":"yarn@1.22.22"}' };
+    const cases: [Record<string, string>, string | null][] = [
+      [{ "pnpm-lock.yaml": "" }, "pnpm install --frozen-lockfile"], [{ "package-lock.json": "" }, "npm ci"],
+      [{ ...yarn, ...classic }, "yarn install --frozen-lockfile"], [{ "yarn.lock": "# yarn lockfile v1" }, "yarn install --frozen-lockfile"],
+      [{ ...yarn, ".yarnrc.yml": "" }, "yarn install --immutable"], [{ "yarn.lock": "__metadata:" }, "yarn install --immutable"],
+      [{ ...yarn, ...classic, ".yarnrc.yml": "" }, null], [yarn, null], [{ ...yarn, "pnpm-lock.yaml": "" }, null],
+      [{ ...classic, "package-lock.json": "" }, null],
+      [{ "uv.lock": "" }, "uv sync --locked"], [{ "pubspec.yaml": "dependencies:\n  flutter:\n    sdk: flutter" }, "flutter pub get"],
+      [{ "pubspec.yaml": "name: dart", "Cargo.toml": "", "go.mod": "", "client/yarn.lock": "", "package.json": "{}" }, null]
+    ];
+    tree({ yarn: '#!/bin/sh\ntouch "$0.called"\n' }, (bin) => {
+      chmodSync(join(bin, "yarn"), 0o700);
+      vi.stubEnv("PATH", bin + ":" + process.env.PATH);
+      try {
+        for (const [files, command] of cases) tree(files, (root) =>
+          expect(proposeDependencyInstall(root)).toEqual(command && { cwd: ".", argv: command.split(" ") }));
+        expect(readdirSync(bin)).toEqual(["yarn"]);
+      } finally { vi.unstubAllEnvs(); }
+    });
+  });
+
+  it("checks observed outputs including empty installs and custom indicators", () => {
+    tree({}, (root) => {
+      const observe = () => dependencyOutputs(root, "vendor");
+      expect(outputsIntact(observe(), observe())).toBe(true);
+      for (const path of ["node_modules", ".venv", "vendor", ".pnp.cjs", ".pnp.mjs", ".yarn/install-state.gz", ".dart_tool/package_config.json"]) {
+        const file = join(root, path);
+        mkdirSync(dirname(file), { recursive: true });
+        if (["node_modules", ".venv", "vendor"].includes(path)) mkdirSync(file);
+        else writeFileSync(file, "ok");
+        const before = observe();
+        expect(outputsIntact(before, observe())).toBe(true);
+        if (path === "node_modules") {
+          writeFileSync(join(file, "pkg"), "installed");
+          const populated = observe();
+          expect(outputsIntact(before, populated)).toBe(true);
+          rmSync(join(file, "pkg"));
+          expect(outputsIntact(populated, observe())).toBe(false);
+        }
+        rmSync(file, { recursive: true });
+        expect(outputsIntact(before, observe())).toBe(false);
+      }
+    });
+  });
+
+  it("retains only existing generated paths when the install folder changes", () => {
+    tree({ "old[1]/node_modules/pkg": "ok", "old[1]/vendor/pkg": "custom", ".git/info/exclude": "owner\n" }, (clone) => {
+      const effects = effectOptions(() => {}, false);
+      const rules = () => readFileSync(join(clone, ".git/info/exclude"), "utf8").split("\n");
+      writeCloneExclude(clone, effects, "old[1]");
+      writeCloneExclude(clone, effects, "new");
+      const retained = "/old\\[1\\]/node_modules/";
+      expect(rules().filter((rule) => rule.startsWith("/old"))).toEqual([retained]);
+      expect(rules()).toContain("/new/node_modules/");
+      writeCloneExclude(clone, effects);
+      expect(rules()).toContain(retained);
+      expect(rules()).not.toContain("/new/node_modules/");
+      rmSync(join(clone, "old[1]/node_modules"), { recursive: true });
+      writeCloneExclude(clone, effects);
+      expect(rules()).not.toContain(retained);
+      expect(rules()).toContain("owner");
+    });
+  });
+
+  it("reconciles generated installs and freezes their directory in all final lists", () => {
+    const saved = config({ verification: { mode: "local" }, verify: { precommit: [], prepush: [] } });
+    const build = (previous: CoordinatorConfig, declaration: unknown, origin = saved.origin) => buildWorkspaceConfig({
+      project: saved.project, origin, baseBranch: "main", agents: ["claude"], profile: "solo",
+      cloneRoot: "/clones", workspaceDir: "/runtime", completesRoot: "/completes",
+      saved: previous, declared: workspaceDeclarationSchema.parse(declaration), proposal: { workflowCriticalFiles: [], workflowCriticalPrefixes: [] }
+    }, undefined);
+    const argv = ["./setup"];
+    const first = build(saved, { dependencyInstall: { argv } });
+    const current = build(first, { dependencyInstall: { argv, cwd: "client" } });
+    const check = { name: "install", argv, installCwd: "client" };
+    const frozen = startStateSchema.shape.checks.parse(JSON.parse(JSON.stringify(current.checks)));
+    expect(checkAmendmentSchema.shape.commands.parse(first.checks)[0]).toEqual({ ...check, installCwd: "." });
+    expect(checkAmendmentSchema.shape.commands.parse(frozen)).toEqual([check, ...saved.checks]);
+    expect(build(current, {}).checks).toEqual(frozen);
+    expect(build(current, { dependencyInstall: null })).toMatchObject({
+      dependencyInstall: null, checks: saved.checks, verify: saved.verify, verification: saved.verification
+    });
+    const unrelated = build(current, {}, "https://github.com/other/myserver.git");
+    expect(unrelated.dependencyInstall).toBeUndefined();
+    expect(unrelated.checks).toEqual(saved.checks);
+    expect(frozen[0]).toEqual(check);
+    for (const owner of [[], [{ name: "Install", argv: ["other"] }], [{ name: "bootstrap", argv }],
+      [{ name: "deps", argv: ["pnpm", "install", "--prefer-offline"] }]]) expect(build(current, { checks: owner }).checks).toEqual(owner);
+    const yarn = { argv: ["yarn", "install", "--immutable"] };
+    const test = { name: "test", argv: ["yarn", "test"] };
+    for (const args of [[], ["--immutable"], ["install", "--frozen-lockfile"]]) {
+      const checks = [{ name: "deps", argv: ["yarn", ...args] }, test];
+      expect(build(saved, { checks, dependencyInstall: yarn }).checks).toEqual(checks);
+    }
+    for (const args of [
+      ["pnpm", "--dir", "client", "install", "--frozen-lockfile"], ["pnpm", "-C", "client", "install"],
+      ["pnpm", "-w", "install"], ["npm", "--prefix", "client", "ci"], ["npm", "--no-audit", "ci"],
+      ["yarn", "--cwd", "client", "install", "--immutable"], ["yarn", "--cwd", "client"],
+      ["uv", "--directory", "client", "sync", "--locked"], ["uv", "-v", "sync"], ["flutter", "-v", "pub", "get"]
+    ]) {
+      const checks = [{ name: "deps", argv: args }, test];
+      expect(build(saved, { checks, dependencyInstall: yarn }).checks).toEqual(checks);
+    }
+    for (const args of [["yarn", "--version"], ["yarn", "-v"], ["yarn", "--cwd", "client", "test"], ["npm", "--prefix", "ci", "test"],
+      ["pnpm", "-C", "client", "run", "install"], ["uv", "--directory", "client", "run", "sync"]]) {
+      const checks = [{ name: "other", argv: args }, test];
+      expect(build(saved, { checks, dependencyInstall: yarn }).checks).toEqual([
+        { name: "install", ...yarn, installCwd: "." }, ...checks
+      ]);
+    }
+    for (const cwd of ["../outside", "a//b", "C:/bad", "/tmp", ".git", "a\\b"]) {
+      expect(workspaceDeclarationSchema.safeParse({ dependencyInstall: { argv, cwd } }).success).toBe(false);
+      expect(workspaceDeclarationSchema.safeParse({ dependencyInstall: { argv, outputPath: cwd } }).success).toBe(false);
+      expect(() => config({ checks: [{ ...check, installCwd: cwd }] })).toThrow();
+    }
+    expect(workspaceDeclarationSchema.safeParse({ checks: [check] }).success).toBe(false);
+    expect(() => config({ verify: { precommit: [check], prepush: [] } })).toThrow();
+    expect(() => config({ checks: [{ ...check, name: "test" }] })).toThrow();
+    expect(() => config({ checks: [{ ...check, cache: { inputs: "tree" } }] })).toThrow();
+    expect(() => config({ checks: [check], verification: { candidate: {
+      checks: [{ name: "install", argv }], covers: {}
+    } } })).toThrow(/different command/);
+  });
+
+  it("edits a saved decline without replacing tests and confirms literal custom argv", async () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-install-choice-"));
+    try {
+      mkdirSync(join(root, "client"));
+      symlinkSync("client", join(root, "redirect"));
+      const saved = config({ dependencyInstall: null });
+      const answers = ["Change settings", "Keep saved build and test commands", "Enter a command and folder", "Approve"];
+      const commands = ['./setup "two words"', "client", "vendor"];
+      const prompts = { choose: async () => answers.shift() ?? null, ask: async () => commands.shift() ?? null, print: () => {} };
+      const selected = await chooseProjectChecks(root, null, saved, prompts);
+      expect(selected).toMatchObject({ changed: false, checks: saved.checks,
+        decision: { argv: ["./setup", "two words"], cwd: "client", outputPath: "vendor" } });
+      const enabled = config({ dependencyInstall: selected.decision });
+      answers.push("Change settings", "Keep saved build and test commands", "Do not install dependencies");
+      expect((await chooseProjectChecks(root, null, enabled, prompts)).decision).toBeNull();
+      answers.push("Change settings", "Keep saved build and test commands", "Enter a command and folder");
+      await expect(chooseProjectChecks(root, null, enabled, prompts)).rejects.toThrow(/cancelled/);
+      for (const folder of ["missing", "redirect"]) {
+        answers.push("Change settings", "Keep saved build and test commands", "Enter a command and folder", "Approve");
+        commands.push("./setup", folder, "");
+        await expect(chooseProjectChecks(root, null, enabled, prompts)).rejects.toThrow(/Missing install folder|symlink/);
+        expect(answers.splice(0)).toEqual(["Approve"]);
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it("labels native evidence, resolves preset inheritance, and requires a choice among plans without execution", () => {
     tree({
       "scripts/check.sh": "#!/bin/sh\ntouch SHOULD-NOT-EXIST\n",
@@ -725,7 +877,7 @@ describe("guided project checks", () => {
     const root = mkdtempSync(join(tmpdir(), "coord-check-menu-"));
     try {
       let questions = 0;
-      const result = await chooseProjectChecks(root, null, null, { choose: async () => { questions++; return "Continue without automated checks for now"; }, ask: async () => null, print: () => {} });
+      const result = await chooseProjectChecks(root, { dependencyInstall: null }, null, { choose: async () => { questions++; return "Continue without automated checks for now"; }, ask: async () => null, print: () => {} });
       expect(questions).toBe(1); expect(result.checks).toEqual([]);
       await expect(chooseProjectChecks(root, null, config(), { choose: async () => null, ask: async () => null, print: () => {} })).rejects.toThrow(/cancelled/);
     } finally { rmSync(root, { recursive: true, force: true }); }
@@ -734,11 +886,11 @@ describe("guided project checks", () => {
 
 it("keeps saved choices and explicitly changes commands with quoted arguments", async () => {
   const root = mkdtempSync(join(tmpdir(), "coord-check-edit-"));
-  const saved = config({ checks: [], verify: { precommit: [], prepush: [] } });
+  const saved = config({ checks: [], verify: { precommit: [], prepush: [] }, dependencyInstall: null });
   try {
     const kept = await chooseProjectChecks(root, null, saved, { choose: async () => "Keep these settings", ask: async () => { throw new Error("unexpected command question"); }, print: () => {} });
     expect(kept).toMatchObject({ checks: [], changed: false });
-    const answers = ["Change settings", "Enter another build or test command", "Both"];
+    const answers = ["Change settings", "Enter another build or test command", "Both", "Do not install dependencies"];
     const commands = ['tool "two words"', ""];
     const changed = await chooseProjectChecks(root, null, saved, { choose: async () => answers.shift()!, ask: async () => commands.shift()!, print: () => {} });
     expect(changed).toMatchObject({ changed: true, checks: [{ name: "check-1", argv: ["tool", "two words"] }], verify: { precommit: [{ name: "check-1", argv: ["tool", "two words"] }], prepush: [] } });

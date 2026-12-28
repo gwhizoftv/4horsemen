@@ -1,4 +1,4 @@
-import { existsSync, linkSync, statSync, chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, statSync, chmodSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { repairHelper } from "../src/xtermOwnerUi.js";
@@ -100,6 +100,26 @@ describe("coord doctor", () => {
     expect(check(() => new Set(["Claude 1"]))).toMatchObject({ warnings: [], exitCode: 0 });
   });
 
+  it("checks the approved clone installer independently of the final commands while idle", () => {
+    const { fixture, clone, configPath } = installed();
+    const check = (cwd: string) => {
+      editConfig(configPath, saved => {
+        saved.checks = [{ name: "install", argv: ["true"] }];
+        saved.dependencyInstall = { argv: ["./setup"], cwd };
+      });
+      return report(fixture).findings.filter(entry => entry.class === "toolchain").map(entry => entry.subject);
+    };
+    expect(check("client")).toEqual([expect.stringContaining("Missing install folder")]);
+    mkdirSync(join(clone, "client"));
+    symlinkSync("client", join(clone, "alias"));
+    expect(check("alias")).toEqual([expect.stringContaining("symlink")]);
+    expect(check("client")).toEqual(["./setup"]);
+    writeFileSync(join(clone, "client/setup"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    expect(check("client")).toEqual([]);
+    writeFileSync(join(clone, "client/.nvmrc"), "99.99.99");
+    expect(check("client")).toEqual(["node (99.99.99 required by .nvmrc)"]);
+  });
+
   it.each(["local", "coordinator"] as const)("inspects the active %s policy after saved settings change", (mode) => {
     const { fixture, clone, configPath } = installed();
     const config = readConfig(configPath);
@@ -122,6 +142,7 @@ describe("coord doctor", () => {
     git(clone, "checkout", "-qb", "issue-161/claude");
     editConfig(configPath, (saved) => {
       saved.checks = [];
+      saved.dependencyInstall = { argv: ["missing-future-installer"] };
       saved.verify = { precommit: [{ name: "future", argv: ["missing-future-check-261"] }], prepush: [] };
     });
     const active = report(fixture).findings.filter((entry) => entry.class === "toolchain");
@@ -134,7 +155,7 @@ describe("coord doctor", () => {
     expect(startup).not.toMatch(/missing-future|unused-local|owner-audit/);
     writeCursorsState(paths, { ...cursors, completed: true });
     expect(report(fixture).findings.filter((entry) => entry.class === "toolchain").map((entry) => entry.subject))
-      .toEqual(["missing-future-check-261"]);
+      .toEqual(["missing-future-check-261", "missing-future-installer"]);
   });
 
   it("reuses installation checks for startup without claiming runtime trust", () => {

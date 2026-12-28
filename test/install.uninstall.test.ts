@@ -94,11 +94,31 @@ describe("coord uninstall", () => {
 
   it("clears the wiring and the workspace entry, and keeps the clone", () => {
     const fixture = trackedProduct();
-    const result = installOnce(fixture);
+    const declarePath = writeDeclaration(fixture.workspaceRoot, {
+      checks: declaredChecks, verify: passingVerify, dependencyInstall: { argv: ["mkdir", "node_modules"] }
+    }, "dependencies");
+    const options = { declarePath, agents: ["claude", "codex"], profile: "reviewed" as const };
+    const preview = installOnce(fixture, { ...options, dryRun: true });
+    for (const clone of preview.clones) {
+      expect(preview.changes).toContain(`install dependencies in ${clone} if missing or stale`);
+      expect(existsSync(clone)).toBe(false);
+    }
+    const result = installOnce(fixture, options);
     const clone = result.clones[0] as string;
+    const receipt = join(clone, ".git/coord-dependency-install.json");
+    const foreign = join(result.clones[1]!, ".git/coord-dependency-install.json");
+    writeFileSync(foreign, '{"version":1,"unrelated":true}');
+    const unrelated = join(clone, ".git/owner-note");
+    writeFileSync(unrelated, "keep");
+    expect(uninstallOnce(fixture, { dryRun: true }).kept).toContainEqual(expect.stringContaining(foreign));
+    expect(existsSync(receipt)).toBe(true);
 
-    uninstallOnce(fixture);
+    expect(uninstallOnce(fixture).kept).toContainEqual(expect.stringContaining(foreign));
 
+    expect(existsSync(receipt)).toBe(false);
+    expect(readFileSync(foreign, "utf8")).toBe('{"version":1,"unrelated":true}');
+    expect(readFileSync(unrelated, "utf8")).toBe("keep");
+    expect(existsSync(join(clone, "node_modules"))).toBe(true);
     expect(existsSync(clone)).toBe(true);
     expect(existsSync(join(clone, ".coord"))).toBe(false);
     expect(existsSync(join(clone, ".git", "hooks", "pre-commit"))).toBe(false);

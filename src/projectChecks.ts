@@ -1,8 +1,9 @@
 import { existsSync, readFileSync, readdirSync, lstatSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { load } from "js-yaml";
+import { installFolder } from "./dependencyInstall.js";
 import { checkCommandSchema } from "./protocol.js";
-import type { CheckCommand, CoordinatorConfig, WorkspaceDeclaration } from "./state.js";
+import { dependencyInstallSchema, finalCheckCommandSchema, type CheckCommand, type CoordinatorConfig, type DependencyInstall, type WorkspaceDeclaration } from "./state.js";
 import type { ProjectPolicyProposal } from "./setupWorkspace.js";
 
 const nodeScripts = (productRoot: string): Set<string> => {
@@ -343,21 +344,120 @@ export const settingsForChecks = (commands: CheckCommand[], timing: string): Che
   checks: timing === "Before opening a pull request" || timing === "Both" ? commands : []
 });
 
+/** Root files are evidence for a suggestion only. Never invoke a manager here. */
+export const proposeDependencyInstall = (root: string): DependencyInstall | null => {
+  const has = (file: string) => lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile();
+  const choices: string[][] = [];
+  const pin = has("package.json") ? jsonObject(root, "package.json").packageManager : undefined;
+  if (has("pnpm-lock.yaml")) choices.push(["pnpm", "install", "--frozen-lockfile"]);
+  if (has("package-lock.json")) choices.push(["npm", "ci"]);
+  if (has("uv.lock")) choices.push(["uv", "sync", "--locked"]);
+  if (has("pubspec.yaml") && hasFlutterSdk(root)) choices.push(["flutter", "pub", "get"]);
+  if (has("yarn.lock")) {
+    const lock = readFileSync(join(root, "yarn.lock"), "utf8");
+    const major = typeof pin === "string" ? /^yarn@(\d+)(?:\.|$)/.exec(pin)?.[1] : undefined;
+    if (pin !== undefined && !Number(major)) return null;
+    const classic = Number(major) === 1 || /^# yarn lockfile v1\s*$/m.test(lock);
+    const modern = Number(major) >= 2 || !!has(".yarnrc.yml") || /^__metadata:/m.test(lock);
+    if (classic === modern) return null;
+    choices.push(["yarn", "install", classic ? "--frozen-lockfile" : "--immutable"]);
+  }
+  const [argv] = choices;
+  if (choices.length !== 1 || !argv) return null;
+  if (typeof pin === "string" && ["pnpm", "npm"].includes(argv[0]!) && !pin.startsWith(argv[0] + "@")) return null;
+  return { argv, cwd: "." };
+};
+
+const askInstall = async (root: string, prompts: CheckPrompts, agents: readonly string[]): Promise<DependencyInstall | null> => {
+  const suggestion = proposeDependencyInstall(root);
+  const approve = `Approve ${JSON.stringify(suggestion)}`;
+  const custom = "Enter a command and folder", none = "Do not install dependencies";
+  prompts.print(`Package scripts can run with your privileges in ${agents.join(", ") || "all selected agent clones"} during onboarding, on future refreshes and in fresh verification worktrees.\n`);
+  const choice = await prompts.choose("How should coord prepare dependencies?", [...(suggestion ? [approve] : []), custom, none]);
+  if (choice === none) return null;
+  if (choice === approve && suggestion) return suggestion;
+  if (choice !== custom) throw new Error("Onboarding cancelled. Settings were not changed.");
+  const ask = async (question: string) => {
+    const answer = await prompts.ask(question);
+    if (answer === null) throw new Error("Onboarding cancelled. Settings were not changed.");
+    return answer.trim();
+  };
+  const argv = parseCheckCommand(await ask("Dependency install command"));
+  const cwd = await ask("Project folder relative to the repository (blank for root)") || ".";
+  const outputPath = await ask("Output file or directory relative to that folder (blank for automatic detection)");
+  const command = dependencyInstallSchema.parse({ argv, cwd, ...(outputPath && { outputPath }) });
+  installFolder(root, command.cwd);
+  if (await prompts.choose(`Approve ${JSON.stringify(command)}?`, ["Approve", "Cancel"]) !== "Approve") {
+    throw new Error("Onboarding cancelled. Settings were not changed.");
+  }
+  return command;
+};
+
+// Options with a separate value must consume it before looking for the action.
+// In particular, -w selects a workspace in npm but is a switch in pnpm.
+const managerValueOptions: Record<string, string[]> = {
+  pnpm: ["-C", "--dir", "-F", "--filter", "--filter-prod", "--store-dir", "--reporter"],
+  npm: ["--prefix", "-w", "--workspace", "--cache", "--registry", "--userconfig", "--loglevel"],
+  yarn: ["--cwd", "--cache-folder", "--modules-folder", "--registry", "--mutex"],
+  uv: ["--directory", "--project", "--config-file", "--cache-dir", "--color"],
+  flutter: []
+};
+
+const installsDependencies = ([tool, ...args]: string[]): boolean => {
+  if (!tool || !Object.hasOwn(managerValueOptions, tool)) return false;
+  let index = 0;
+  while (args[index]?.startsWith("-")) {
+    const option = args[index++]!;
+    if (["--", "--version", "-V", "--help", "-h"].includes(option)) return false;
+    if (option === "-v" && tool !== "uv" && tool !== "flutter") return false;
+    if (managerValueOptions[tool]!.includes(option)) {
+      if (index === args.length) return false;
+      index++;
+    }
+  }
+  // Stop at the first action, so e.g. "pnpm run install" is a script.
+  const action = args[index], subcommand = args[index + 1];
+  if (tool === "yarn") return action === undefined || action === "install";
+  if (tool === "pnpm" || tool === "npm") return action === "install" || action === "i" || (tool === "npm" && action === "ci");
+  return (tool === "uv" && action === "sync") || (tool === "flutter" && action === "pub" && subcommand === "get");
+};
+
+/** An installCwd (even ".") distinguishes our generated prerequisite from the owner's commands. */
+export const withInstallCheck = (checks: CheckCommand[], decision: CoordinatorConfig["dependencyInstall"]): CheckCommand[] => {
+  const owner = checks.filter((entry) => entry.installCwd === undefined);
+  if (!decision || !owner.length) return owner;
+  if (owner.some(({ name, argv }) => name.toLowerCase() === "install" || JSON.stringify(argv) === JSON.stringify(decision.argv) ||
+    installsDependencies(argv))) return owner;
+  return [finalCheckCommandSchema.parse({ name: "install", argv: decision.argv, installCwd: decision.cwd }), ...owner];
+};
+
 export const chooseProjectChecks = async (root: string, declared: WorkspaceDeclaration | null, saved: CoordinatorConfig | null,
-  prompts?: CheckPrompts): Promise<CheckSettings & { changed: boolean }> => {
-  if (declared?.checks !== undefined && !saved) return { verify: declared.verify ?? { precommit: [], prepush: [] }, checks: declared.checks, changed: false };
-  if (declared?.verify !== undefined && declared.checks !== undefined) return { verify: declared.verify, checks: declared.checks, changed: false };
-  if (saved && (declared?.verify !== undefined || declared?.checks !== undefined)) {
-    return { verify: declared.verify ?? saved.verify, checks: declared.checks ?? saved.checks, changed: false };
-  }
-  if (saved && !prompts) return { verify: saved.verify, checks: saved.checks, changed: false };
-  if (saved && prompts) {
-    prompts.print(`Saved build and test commands:\n${JSON.stringify({ verify: saved.verify, checks: saved.checks, verification: saved.verification, documentation: saved.documentation, acceptedAdditions: saved.adoptedChecks?.map((entry) => ({ description: entry.proposal.description, commands: entry.proposal.commands, entryPoints: entry.proposal.entryPointPaths })) }, null, 2)}\n`);
-    prompts.print("Changing settings replaces these commands and accepted additions, and resets coordinator and documentation check overrides; keeping them preserves their timing and activation rules.\n");
+  prompts?: CheckPrompts, agents: readonly string[] = []) => {
+  let change = false;
+  const declaredBuild = declared?.checks !== undefined || declared?.verify !== undefined;
+  if (saved && prompts && (!declaredBuild || declared?.dependencyInstall === undefined)) {
+    prompts.print(`Saved project settings\n${JSON.stringify({
+      dependencyInstall: saved.dependencyInstall === undefined ? "unanswered" : saved.dependencyInstall,
+      verify: saved.verify, checks: saved.checks, verification: saved.verification, documentation: saved.documentation,
+      acceptedAdditions: saved.adoptedChecks?.map(({ proposal }) => proposal)
+    }, null, 2)}\n`);
+    prompts.print("Replacing build commands resets accepted additions and coordinator and documentation check overrides. Editing only the install preserves them.\n");
     const choice = await prompts.choose("Keep or change these settings?", ["Keep these settings", "Change settings"]);
-    if (choice === null) throw new Error("Onboarding cancelled; settings were not changed.");
-    if (choice === "Keep these settings") return { verify: saved.verify, checks: saved.checks, changed: false };
+    if (choice === null) throw new Error("Onboarding cancelled. Settings were not changed.");
+    change = choice === "Change settings";
   }
+  const settings = await chooseBuildChecks(root, declared, saved, saved && !change ? undefined : prompts);
+  const ask = prompts && declared?.dependencyInstall === undefined && (change || saved?.dependencyInstall === undefined);
+  const decision = ask ? await askInstall(root, prompts, agents) : undefined;
+  return { ...settings, decision };
+};
+
+const chooseBuildChecks = async (root: string, declared: WorkspaceDeclaration | null, saved: CoordinatorConfig | null,
+  prompts?: CheckPrompts): Promise<CheckSettings & { changed: boolean }> => {
+  if (saved && (!prompts || declared?.verify !== undefined || declared?.checks !== undefined)) {
+    return { verify: declared?.verify ?? saved.verify, checks: declared?.checks ?? saved.checks, changed: false };
+  }
+  if (declared?.checks !== undefined) return { verify: declared.verify ?? { precommit: [], prepush: [] }, checks: declared.checks, changed: false };
   const discovery = discoverProjectChecks(root);
   let commands: CheckCommand[] = [];
   let timing = "Before opening a pull request";
@@ -370,7 +470,9 @@ export const chooseProjectChecks = async (root: string, declared: WorkspaceDecla
     prompts.print(`Found:\n${discovery.evidence.map((entry) => `  ${entry}`).join("\n") || "  No recognized build or test command."}\n`);
     const labels = discovery.plans.map((plan) => `${plan.label} — ${plan.source}`);
     const custom = "Enter another build or test command", none = "Continue without automated checks for now";
-    const choice = await prompts.choose("How do you check that changes to this project are ready?", [...labels, custom, none]);
+    const keep = "Keep saved build and test commands";
+    const choice = await prompts.choose("How do you check that changes to this project are ready?", [...(saved ? [keep] : []), ...labels, custom, none]);
+    if (saved && choice === keep) return { verify: saved.verify, checks: saved.checks, changed: false };
     if (choice === null) throw new Error("Onboarding cancelled; settings were not changed.");
     if (choice === custom) {
       for (;;) {
