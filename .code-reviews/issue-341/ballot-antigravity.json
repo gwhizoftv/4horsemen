@@ -1,0 +1,30 @@
+{
+  "actionId": "b8f7afb1-7746-49ac-87a2-434a9576d043",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b496e537c92e4d97aee42502eb232b2e6c2b866c",
+      "path": ".signals/issue-341/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8857d3feac6ec0d6f038bae0fd7a5e350877bbdd",
+      "path": ".signals/issue-341/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "55d3a53b3ec3b874ed9ecf964c0190d267869bff",
+      "path": ".signals/issue-341/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "abbe33df8307cf6cf9a419eb6f7b7aca2436cd58f5083274e81838d772b01b6e",
+  "issue": 341,
+  "issueSessionId": "issue-341:b3a87072df9f7937c224c5a9cd4f5b7f3b1a60a1",
+  "protocolVersion": 2,
+  "rationale": "Codex (55d3a53b) delivers the exact planned product and fixture fixes in the smallest diff (+65/-9), pairs them with the cleanest bounded non-vacuous format guard and monotonic post-input drag spacing in test/tmux.test.ts, and records both macOS (tmux 3.7b) and Ubuntu 24.04 (tmux 3.4, TMPDIR=/tmp) runs; coordinator-recorded check results are absent for all three pins equally.",
+  "requiredChanges": [],
+  "responseSha256": "7fe7020794df325af1ec9a55bd1e9cbbbc5361d9f95dac4aa91210005962739d"
+}

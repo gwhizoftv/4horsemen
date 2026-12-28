@@ -1,0 +1,30 @@
+{
+  "actionId": "98009505-ec1d-4b78-9300-0d9ad3c7b4e3",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b496e537c92e4d97aee42502eb232b2e6c2b866c",
+      "path": ".signals/issue-341/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8857d3feac6ec0d6f038bae0fd7a5e350877bbdd",
+      "path": ".signals/issue-341/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "55d3a53b3ec3b874ed9ecf964c0190d267869bff",
+      "path": ".signals/issue-341/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "abbe33df8307cf6cf9a419eb6f7b7aca2436cd58f5083274e81838d772b01b6e",
+  "issue": 341,
+  "issueSessionId": "issue-341:b3a87072df9f7937c224c5a9cd4f5b7f3b1a60a1",
+  "protocolVersion": 2,
+  "rationale": "Codex earned my highest complete score. All three pins emitted identical clipboard commands and wheel bindings in my focused checks and kept the production trust guard intact. Codex verifies five actual grants and both stock fallbacks with a compact operand check that stops on malformed formats. Antigravity also checks the selected table, but its hook counts can pass with a revoke-only body. The Codex unit case omits table selection, a minor gap covered by real recovery and drag cases that I ran successfully on both Ubuntu arm64 with tmux 3.4 and macOS with tmux 3.7b. Claude's platform results remain unknown for this pin, and its operand scan can hang on an unmatched brace. I found no critical failure or required repair.",
+  "requiredChanges": [],
+  "responseSha256": "091caa519d90759197127d397717521bce1f277f18a275ad984c6b113661beab"
+}
