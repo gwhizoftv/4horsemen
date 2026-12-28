@@ -758,6 +758,9 @@ export const nudgePreludeKeys = (agentId: string): readonly string[] => agentNud
 const COORD_COPY_TO_CLIPBOARD_ENV = "COORD_COPY_TO_CLIPBOARD";
 const COORD_COPY_WINDOW_OPTION = "@coord-copy-to-clipboard";
 
+// Before tmux 3.6, && and || take exactly two operands and ! is unavailable.
+const allOf = (...tests: string[]): string => tests.reduce((all, test) => `#{&&:${all},${test}}`);
+
 /** System clipboard sink for tmux copy-mode on macOS, where Terminal.app ignores OSC 52. */
 export const defaultClipboardCommand = (osPlatform: NodeJS.Platform = platform()): string | null =>
   osPlatform === "darwin" ? "/usr/bin/pbcopy" : null;
@@ -812,7 +815,7 @@ const sessionClipboardSyncOptions = (session: string, primary = session): string
   const pending = unmarked(selection);
   const history = unmarked("#{==:#{pane_mode},copy-mode}");
   const eligible = `#{||:${selection},#{==:${history},}}`;
-  const condition = `#{&&:#{window_active},${agent},#{==:${pending},},${eligible}}`;
+  const condition = allOf("#{window_active}", agent, `#{==:${pending},}`, eligible);
   const allow = `set-environment -t =${session} ${COORD_COPY_TO_CLIPBOARD_ENV} 1`;
   const revoke = (id: string) => `set-environment -r -t ${id} ${COORD_COPY_TO_CLIPBOARD_ENV}`;
   const deny = revoke(`=${session}`);
@@ -1778,20 +1781,23 @@ export class TmuxController implements TerminalAdapter {
     // and only translate the stock wheel pair, never editing root itself.
     const lines = keys.stdout.trimEnd().split("\n");
     const binding = /^(bind-key\s+(?:-r\s+)?-T )root /;
-    const stockUp = 'if-shell -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }';
     const target = `=${session}:=antigravity`;
     const selectTable = (table: string) => this.configureSessionOptions(session, [
       ["set-option", "-w", "-t", target, COORD_WHEEL_TABLE, table]
     ]);
     const wheelUp = /^bind-key\s+-T root WheelUpPane\s+/;
+    // Stock tmux added alternate_on in 3.6. Keep the server's own fallback.
+    const stockUp = lines.find((line) => wheelUp.test(line))?.replace(wheelUp, "");
     if (!lines.every((line) => binding.test(line)) ||
-        lines.find((line) => wheelUp.test(line))?.replace(wheelUp, "") !== stockUp ||
+        (stockUp !== 'if-shell -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }' &&
+         stockUp !== 'if-shell -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -e }') ||
         lines.some((line) => /^bind-key\s+(?:-r\s+)?-T root WheelDownPane\s/.test(line))) return selectTable("root");
 
     // Identical configurations share one table. Removed owner bindings
     // must not linger on the next repair or affect another active session.
     const table = `coord-wheel-${sha256(keys.stdout).slice(0, 16)}`;
-    const translate = `#{&&:#{==:#{${COORD_WHEEL_TABLE}},${table}},#{alternate_on},#{!:#{||:#{pane_in_mode},#{mouse_any_flag}}}}`;
+    const translate = allOf(`#{==:#{${COORD_WHEEL_TABLE}},${table}}`, "#{alternate_on}",
+      "#{?#{||:#{pane_in_mode},#{mouse_any_flag}},,1}");
     const source = [
       ...lines.filter((line) => !wheelUp.test(line)).map((line) => line.replace(binding, `$1${table} `)),
       `bind-key -T ${table} WheelUpPane if-shell -F -t = "${translate}" { send-keys -t = Up } { ${stockUp} }`,
@@ -2114,9 +2120,8 @@ export class TmuxController implements TerminalAdapter {
     }
     begin();
     // One tmux command queue: the process is compared and replaced with nothing in between.
-    const same = [`#{==:#{pane_id},${pane.paneId}}`, `#{==:#{window_id},${pane.windowId}}`,
-      `#{==:#{pane_pid},${pane.panePid}}`, `#{==:#{pane_dead},${pane.dead ? 1 : 0}}`]
-      .reduce((all, test) => `#{&&:${all},${test}}`);
+    const same = allOf(`#{==:#{pane_id},${pane.paneId}}`, `#{==:#{window_id},${pane.windowId}}`,
+      `#{==:#{pane_pid},${pane.panePid}}`, `#{==:#{pane_dead},${pane.dead ? 1 : 0}}`);
     const replaced = await this.runner(["if-shell", "-F", "-t", target, same, commandString([
       // tmux refuses to pipe a dead pane, so hold it on the placeholder first.
       ...(pane.dead ? [["respawn-pane", "-k", "-t", target, "-c", resolve(agent.root), LAUNCH_PLACEHOLDER]] : []),
