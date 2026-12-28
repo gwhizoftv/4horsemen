@@ -453,8 +453,9 @@ lasts for that invocation. Older issues use available workspace settings.
 See [setup](setup-workspace.md#browser-terminals) for themes and prerequisites.
 
 Browser mode opens a single local page. Select a tab to type or paste into
-its tmux client. The first connected page keeps control if you open a second
-copy. To switch copies, close the first page and reload the second.
+its tmux client. The status bar shows only the machine name, time and date
+on the left. The first connected page keeps control if you open a second copy.
+To switch copies, close the first page and reload the second.
 When tmux or an application uses the mouse, hold **Option**
 on macOS or **Shift** on Linux while dragging to select text. Choose
 **Copy selection** to copy it to the clipboard.
