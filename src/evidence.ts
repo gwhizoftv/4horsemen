@@ -1,12 +1,16 @@
 import { addCheckCommands } from "./checkAmendments.js";
 import { isCoordinationEvidencePath } from "./changeClassification.js";
-import type { CheckProposal } from "./protocol.js";
+import type { CheckProposal, FinalReviewRecord } from "./protocol.js";
 import { agentFacingSubject } from "./agentLanguage.js";
 import { sha256 } from "./hash.js";
 import type { FetchResult } from "./mirror.js";
 import {
   BASE_PATH_SEGMENT_PATTERN,
   COORDINATION_ROOT_SEGMENTS,
+  FINAL_REVIEW_MAX_FINDINGS,
+  finalFixReadyArtifactSchema,
+  finalReviewFindingSchema,
+  finalReviewRecordSchema,
   finalizationArtifactSchema,
   followUpIssueArtifactSchema,
   implementationReadyArtifactSchema,
@@ -17,7 +21,7 @@ import {
   revisionReadyArtifactSchema,
   validateCommonArtifactFields
 } from "./protocol.js";
-import type { BoundInput, EvidenceObservation, InternalOrder } from "./steps.js";
+import { isProductWorkStep, type BoundInput, type EvidenceObservation, type InternalOrder } from "./steps.js";
 import type { PinValidationResult } from "./pinValidation.js";
 
 export type EvidenceMirror = {
@@ -445,6 +449,128 @@ const checkComparison = (raw: string, order: InternalOrder): string[] => {
   return errors;
 };
 
+export const FINAL_REVIEW_OUTCOMES = { blocked: "blockers found", clear: "no blockers" } as const;
+const REVIEW_HEADER_LABELS = ["Action", "Round", "Input set hash", "Reviewed commit"] as const;
+const FINDING_LABELS = ["Severity", "Location", "Rule", "Failure"] as const;
+
+/** `Label: value`, optionally as a list item, for one of the expected labels. */
+const labeledLine = (line: string, labels: readonly string[]): { label: string; value: string } | null => {
+  const matched = /^ {0,3}(?:[-*][ \t]+)?([A-Za-z][A-Za-z ]*):(?:[ \t]+(.*))?$/.exec(line);
+  const label = labels.find((name) => name.toLowerCase() === matched?.[1]?.trim().toLowerCase());
+  return label === undefined ? null : { label, value: (matched?.[2] ?? "").trim() };
+};
+
+/**
+ * Parse one final review completely. The author answers findings by ID and coord
+ * republishes them, so text this cannot place is an error rather than ignored.
+ */
+export const parseFinalReview = (
+  raw: string, order: Pick<InternalOrder, "actionId" | "round" | "inputs">
+): { record: FinalReviewRecord | null; errors: string[] } => {
+  const errors: string[] = [];
+  const header = new Map<string, string>();
+  const entries: { id: string; fields: Map<string, string[]>; labels: string[] }[] = [];
+  const verdict: string[] = [];
+  const headings: string[] = [];
+  let section: "header" | "findings" | "verdict" | "other" = "header";
+  let explicitNone = false;
+  let titled = false;
+  let field: string[] | null = null;
+  for (const { line, fenced } of scanFences(raw)) {
+    const heading = fenced ? null : /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/.exec(line);
+    const depth = heading?.[1]?.length ?? 0;
+    const title = heading?.[2]?.trim() ?? "";
+    if (depth === 1 && section === "header" && !titled && header.size === 0) { titled = true; continue; }
+    if (depth === 1 || depth === 2) {
+      field = null;
+      headings.push(title);
+      section = title === "Findings" ? "findings" : title === "Verdict" ? "verdict" : "other";
+      if (section === "other") errors.push(`unexpected heading ${title}; use only ## Findings and ## Verdict`);
+      continue;
+    }
+    if (section === "verdict") { verdict.push(line); continue; }
+    if (section === "other") continue;
+    if (section === "header") {
+      if (line.trim() === "") continue;
+      const labeled = fenced ? null : labeledLine(line, REVIEW_HEADER_LABELS);
+      if (labeled === null) errors.push(`unrecognized text before ## Findings: ${line.trim().slice(0, 80)}`);
+      else if (header.has(labeled.label)) errors.push(`${labeled.label} appears more than once`);
+      else header.set(labeled.label, unquote(labeled.value));
+      continue;
+    }
+    if (depth === 3) {
+      entries.push({ id: unquote(title), fields: new Map(), labels: [] });
+      field = null;
+      continue;
+    }
+    const entry = entries.at(-1);
+    const labeled = fenced || entry === undefined ? null : labeledLine(line, FINDING_LABELS);
+    if (labeled !== null && entry !== undefined) {
+      entry.labels.push(labeled.label);
+      field = [labeled.value];
+      entry.fields.set(labeled.label, field);
+    } else if (field !== null) field.push(line);
+    else if (line.trim() === "") continue;
+    else if (entry === undefined && !fenced && !explicitNone && /^none\.?$/i.test(line.trim())) explicitNone = true;
+    else errors.push(`unrecognized text in ## Findings: ${line.trim().slice(0, 80)}`);
+  }
+  if (headings.join("\0") !== "Findings\0Verdict") errors.push("the review needs exactly one ## Findings and then one ## Verdict section");
+
+  const target = order.inputs.find((input) => input.kind === "review-target")?.commitSha ?? "";
+  const expected: Record<(typeof REVIEW_HEADER_LABELS)[number], string> = {
+    Action: order.actionId, Round: String(order.round ?? 1),
+    "Input set hash": computeInputSetHash(order.inputs), "Reviewed commit": target
+  };
+  for (const label of REVIEW_HEADER_LABELS) {
+    if (header.get(label) !== expected[label]) errors.push(`${label} must be ${expected[label]}`);
+  }
+
+  if (explicitNone && entries.length > 0) errors.push("## Findings says None but also lists findings");
+  if (!explicitNone && entries.length === 0) errors.push("## Findings must list each finding or say None");
+  if (entries.length > FINAL_REVIEW_MAX_FINDINGS) errors.push(`list at most ${FINAL_REVIEW_MAX_FINDINGS} findings`);
+  const findings = entries.flatMap(({ id, fields, labels }) => {
+    if (labels.join("\0") !== FINDING_LABELS.join("\0")) {
+      errors.push(`finding ${id}: give ${FINDING_LABELS.join(", ")} once each, in that order`);
+      return [];
+    }
+    const text = (label: (typeof FINDING_LABELS)[number]): string => fields.get(label)!.join("\n").trim();
+    for (const label of ["Rule", "Failure"] as const) {
+      if (!isFilled(text(label))) errors.push(`finding ${id}: ${label} needs a concrete explanation`);
+    }
+    const location = /^(.+):([1-9]\d*)$/.exec(unquote(text("Location")));
+    const parsed = finalReviewFindingSchema.safeParse({
+      id, severity: unquote(text("Severity")).toLowerCase(), path: location?.[1] ?? "", line: Number(location?.[2] ?? 0),
+      rule: text("Rule"), failure: text("Failure")
+    });
+    if (parsed.success) return [parsed.data];
+    errors.push(...parsed.error.issues.map((issue) => {
+      const name = String(issue.path[0] ?? "");
+      return `finding ${id}: ${name === "path" || name === "line" ? "Location must be <repository-path>:<line>"
+        : name === "severity" ? "Severity must be blocking or minor" : `${name} ${issue.message}`}`;
+    }));
+    return [];
+  });
+
+  const first = verdict.findIndex((line) => line.trim() !== "");
+  const labeledOutcome = first < 0 ? null : labeledLine(verdict[first]!, ["Outcome"]);
+  const outcome = labeledOutcome === null ? null : unquote(labeledOutcome.value.replace(/\.$/, "")).toLowerCase();
+  const reason = verdict.slice(first + 1).join("\n").trim();
+  const blocked = findings.some((finding) => finding.severity === "blocking");
+  if (outcome !== FINAL_REVIEW_OUTCOMES.blocked && outcome !== FINAL_REVIEW_OUTCOMES.clear) {
+    errors.push(`## Verdict must start with "Outcome: ${FINAL_REVIEW_OUTCOMES.blocked}" or "Outcome: ${FINAL_REVIEW_OUTCOMES.clear}"`);
+  } else if (errors.length === 0 && (outcome === FINAL_REVIEW_OUTCOMES.blocked) !== blocked) {
+    errors.push("the verdict contradicts the findings: any blocking finding means blockers were found");
+  }
+  if (!isFilled(reason)) errors.push("## Verdict needs a short explanation after its outcome");
+  const record = finalReviewRecordSchema.safeParse({
+    actionId: order.actionId, inputSetHash: expected["Input set hash"], reviewedSha: target, verdict: reason, findings
+  });
+  if (!record.success) {
+    for (const issue of record.error.issues) errors.push(`review ${issue.path.join(".")}: ${issue.message}`);
+  }
+  return errors.length > 0 || !record.success ? { record: null, errors: [...new Set(errors)] } : { record: record.data, errors: [] };
+};
+
 const approvedTreeRoot = (pattern: string): string => {
   if (pattern.endsWith("/**")) return pattern.slice(0, -3).replace(/\/+$/, "");
   if (pattern.endsWith("/")) return pattern.slice(0, -1);
@@ -477,7 +603,7 @@ const satisfied = (
   sha: string,
   extra: Pick<
     EvidenceObservation,
-    "productPin" | "disposition" | "approvedPaths" | "choice" | "checkResults" | "checkProposal"
+    "productPin" | "disposition" | "approvedPaths" | "choice" | "checkResults" | "checkProposal" | "finalReview" | "finalFix"
   > = {}
 ): EvidenceObservation => ({
   agent: order.agent,
@@ -567,11 +693,12 @@ export const evaluateEvidence = async (
   if (!reachable) {
     return rejected(order, submissionSha, [`submission ${submissionSha} is not reachable from origin/${order.branch}`]);
   }
-  const blob = await mirror.readBlob(submissionSha, requiredPath);
+  const blob = order.stepId === "R6.final-review" || order.stepId === "R6.final-fix"
+    ? await mirror.readBlob(submissionSha, requiredPath, { regularFileOnly: true }) : await mirror.readBlob(submissionSha, requiredPath);
   assertAuthority();
   if (blob === null) return rejected(order, submissionSha, [`required artifact ${requiredPath} is missing`]);
 
-  if (order.stepId === "R4.implement" || order.stepId === "R6.revise") {
+  if (isProductWorkStep(order.stepId)) {
     let isRequest = false;
     try { isRequest = (JSON.parse(blob) as { artifact?: unknown })?.artifact === "plan-amendment-request"; } catch { /* ready-signal parsing reports malformed JSON */ }
     if (isRequest) {
@@ -622,6 +749,10 @@ export const evaluateEvidence = async (
     }
     return errors.length === 0 ? satisfied(order, submissionSha) : rejected(order, submissionSha, errors);
   }
+  if (order.evidenceId === "final-review-published") {
+    const { record, errors } = parseFinalReview(blob, order);
+    return record === null ? rejected(order, submissionSha, errors) : satisfied(order, submissionSha, { finalReview: record });
+  }
   if (order.evidenceId === "comparison-published") {
     const errors = checkComparison(blob, order);
     return errors.length === 0 ? satisfied(order, submissionSha) : rejected(order, submissionSha, errors);
@@ -663,8 +794,13 @@ export const evaluateEvidence = async (
       : rejected(order, submissionSha, errors);
   }
 
-  if (order.evidenceId === "revision-pinned") {
-    const parsed = parseJsonWithSchema(blob, revisionReadyArtifactSchema);
+  if (order.evidenceId === "revision-pinned" || order.evidenceId === "final-fix-pinned") {
+    // One product line from one authorized parent: a final fix is a revision
+    // that also answers every finding of the review it is bound to.
+    const fix = order.evidenceId === "final-fix-pinned" ? parseJsonWithSchema(blob, finalFixReadyArtifactSchema) : null;
+    if (fix?.ok === false) return rejected(order, submissionSha, [`invalid final-fix-ready artifact: ${fix.error}`]);
+    const answer = fix?.ok === true ? fix.value : null;
+    const parsed = answer !== null ? { ok: true as const, value: answer } : parseJsonWithSchema(blob, revisionReadyArtifactSchema);
     if (!parsed.ok) return rejected(order, submissionSha, [`invalid revision-ready artifact: ${parsed.error}`]);
     const errors = [
       ...commonErrors(parsed.value, order),
@@ -688,9 +824,33 @@ export const evaluateEvidence = async (
         (path) => !isCurrentIssueCoordinationPath(path, order.issue) && !matchesApprovedPath(path, order.approvedPaths, order.exactApprovedPaths)
       );
       if (disallowed.length > 0) errors.push(`revision changes paths outside the approved file map: ${disallowed.join(", ")}`);
+      if (answer !== null) {
+        const productChanged = changed.some((path) => !isCurrentIssueCoordinationPath(path, order.issue));
+        const claimsFix = answer.dispositions.some((entry) => entry.disposition === "fixed");
+        if (claimsFix && !productChanged) errors.push("a finding is marked fixed but the product has not changed since the reviewed commit");
+        if (!claimsFix && answer.revisedBranchHead !== inputPin) {
+          errors.push(`every finding is rejected, so revisedBranchHead must stay at the reviewed commit ${inputPin}`);
+        }
+      }
+    }
+    if (answer !== null) {
+      const review = order.inputs.filter((input) => input.kind === "final-review");
+      if (answer.actionId !== order.actionId) errors.push("final fix actionId does not match the current action");
+      if (review.length !== 1 || answer.reviewSubmissionSha !== review[0]?.commitSha) errors.push("final fix must cite the bound review's submission commit");
+      const expectedIds = new Set((order.reviewFindings ?? []).map((finding) => finding.id));
+      const answered = new Set(answer.dispositions.map((entry) => entry.id));
+      const missing = [...expectedIds].filter((id) => !answered.has(id));
+      const extra = [...answered].filter((id) => !expectedIds.has(id));
+      if (missing.length > 0) errors.push(`answer every finding; missing: ${missing.join(", ")}`);
+      if (extra.length > 0) errors.push(`the bound review has no finding named: ${extra.join(", ")}`);
+      for (const entry of answer.dispositions) {
+        if (!isFilled(entry.explanation)) errors.push(`finding ${entry.id} needs a concrete explanation`);
+      }
     }
     return errors.length === 0
-      ? satisfied(order, submissionSha, { productPin: parsed.value.revisedBranchHead, checkProposal: parsed.value.checkProposal })
+      ? satisfied(order, submissionSha, { productPin: parsed.value.revisedBranchHead, checkProposal: parsed.value.checkProposal,
+        ...(answer === null ? {} : { finalFix: { actionId: answer.actionId, inputSetHash: answer.inputSetHash,
+          reviewSubmissionSha: answer.reviewSubmissionSha, parentSha: inputPin!, dispositions: answer.dispositions } }) })
       : rejected(order, submissionSha, errors);
   }
 
@@ -724,7 +884,7 @@ export const evaluateEvidence = async (
     ref: order.branch
   });
   if (!phase.ok) errors.push(phase.details);
-  if (!order.inputs.some((input) => input.commitSha === parsed.value.consensusSha)) errors.push("finalization consensusSha is not the bound consensus pin");
+  if (order.inputs.find((input) => input.kind === "consensus")?.commitSha !== parsed.value.consensusSha) errors.push("finalization consensusSha is not the bound consensus pin");
   if (parsed.value.checks.some((check) => check.exitCode !== 0)) errors.push("finalization artifact contains a failed check");
   return errors.length === 0 ? satisfied(order, submissionSha, { productPin: parsed.value.finalSha }) : rejected(order, submissionSha, errors);
 };

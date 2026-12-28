@@ -10,7 +10,7 @@ import { sha256 } from "./hash.js";
 import type { ProcessRunner } from "./runLoop.js";
 import type {
   GateReason, GrokLaunch, NudgeOutcome, OpenOwnerAgentClientsResult, OwnerReminderOutcome,
-  OwnerTerminalCloser, PaneState, PromptBlockedReason, SessionKey, TerminalLogDir, TerminalAdapter
+  OwnerTerminalCloser, PaneIdentity, PaneRestartOutcome, PaneState, PromptBlockedReason, SessionKey, TerminalLogDir, TerminalAdapter
 } from "./terminal.js";
 
 export type {
@@ -1184,6 +1184,70 @@ const parseClients = (stdout: string): TmuxClient[] => outputRows(stdout, /^([^:
 const sessionIs = (id: string, attached: boolean): string =>
   `#{&&:#{==:#{session_id},${id}},#{${attached ? "!=" : "=="}:#{session_attached},0}}`;
 
+/** Quote one word for tmux's own command parser, which joins adjacent quoted parts as a shell does. */
+const commandString = (commands: readonly string[][]): string =>
+  commands.map((args) => args.map(shellQuote).join(" ")).join(" ; ");
+
+const PANE_IDENTITY_FORMAT = "#{pane_dead}:#{pane_pid}:#{window_id}:#{pane_id}:#{@coord-launch}:#{session_name}:#{window_name}.#{pane_index}";
+
+/**
+ * Claude's live status row, such as `✻ Reading (3s · esc to interrupt)`, above
+ * its input, or the same hint in its footer. The row starts no further right than
+ * the input. Answers and earlier prompts, which can quote it, are indented or
+ * start with their own marker.
+ */
+const claudeTurnChrome = (paneText: string): boolean => {
+  const lines = paneLines(paneText);
+  const at = inputRow(lines, "❯");
+  const above = at < 0 ? lines : lines.slice(0, at);
+  return above.slice(-16).some((line) => (at < 0 || startColumn(line) <= startColumn(lines[at]!)) && !/^[⏺●❯>]/.test(line.plain) &&
+    (/esc to interr/i.test(line.plain) || /^[^\p{L}\p{N}] .*(?:…|\.{3}|\(\d)/u.test(line.plain))) ||
+    (at >= 0 && lines.slice(at + 1).some((line) => /esc to interr/i.test(line.plain)));
+};
+
+/** Whole footer rows that Claude, and the older Antigravity layout, paint under an input that has no box. */
+const UNBOXED_FOOTER = {
+  claude: /^(?:-- (?:INSERT|NORMAL|VISUAL(?: LINE)?) --|\? for shortcuts|(?:-- INSERT -- )?(?:⏵⏵ |⏸ )?(?:auto mode|accept edits|bypass permissions|plan mode) on(?: \(shift\+tab to cycle\))?)$/,
+  antigravity: /^\? for shortcuts(?: (?:· )?accept-edits)?(?: · Gemini(?: \d[\d.]*)?(?: (?:Pro|Flash|Ultra|Lite))*(?: \((?:High|Medium|Low)\))?)?$/
+};
+
+/** A Codex footer row whose first item is complete. A draft can start with the same words, but then its sentence goes on. */
+const CODEX_FOOTER_ROW = /^(?:(?:←\s+for agents\s+·\s+)?\?\s+for shortcuts|Context \d+% left|\d+% context left)(?=\s+·\s|\s{2,}|$)/;
+
+/** Nothing typed, shown by the closed box or by the placeholder that only an empty prompt has, with known footer rows below. */
+const codexProvenEmpty = (paneText: string): boolean => {
+  const input = codexInput(paneText);
+  return input !== null && input.empty && !dialogBelow(input.below) && input.below.every((line) => CODEX_FOOTER_ROW.test(line.plain));
+};
+
+/**
+ * Proof that nothing is typed, strict enough to end the process. A box shows
+ * where the input ends, and no dialog may be open below it. Without one, these
+ * layouts paint a single footer row, so any other row below can be a draft, even
+ * one worded like a footer, and so can this row if an earlier one runs into it.
+ */
+const inputProvenEmpty = (paneText: string, marker: ">" | "❯", vendor: "antigravity" | "claude"): boolean => {
+  const box = ruledComposer(paneText, marker);
+  if (box !== null) return box.rows.length === 1 && composerLineEmpty(box.rows[0]!.raw, vendor) && !dialogBelow(box.below);
+  const lines = paneLines(paneText);
+  const at = inputRow(lines, marker);
+  return at >= 0 && lines.length === at + 2 && UNBOXED_FOOTER[vendor].test(lines[at + 1]!.plain) && composerLineEmpty(lines[at]!.raw, vendor) &&
+    !lines.slice(0, at).some((line, index) => line.plain.startsWith(marker) && lines[at]!.row - line.row === at - index);
+};
+
+/** An idle vendor screen with a visibly empty prompt. Anything unrecognized is a reason not to replace it. */
+const idleScreenProblem = (text: string, agentId: string): string | null => {
+  if (stripAnsi(text).trim() === "") return "its screen cannot be read";
+  const readiness = harnessPromptReadiness(text, agentId);
+  if (!readiness.ready) return `its screen does not show an idle prompt (${readiness.reason})`;
+  // Claude's own readiness check does not read its status line.
+  if (paneHasBusyIndicator(text, agentId) || (agentId === "claude" && claudeTurnChrome(text))) return "its screen shows a running turn";
+  const empty = agentId === "codex" ? codexProvenEmpty(text)
+    : agentId === "claude" ? inputProvenEmpty(text, "❯", "claude")
+      : agentId === "antigravity" && inputProvenEmpty(text, ">", "antigravity");
+  return empty ? null : "its prompt is not provably empty, or a dialog is open";
+};
+
 const joinCommands = (commands: readonly string[][]): string[] =>
   commands.flatMap((args, index) => index === 0 ? args : [";", ...args]);
 
@@ -1926,6 +1990,8 @@ export class TmuxController implements TerminalAdapter {
       if (windowNames.includes(safeName(agent.id))) {
         const pane = await this.inspectPane(target);
         assertAuthority();
+        // A failed inspection is not an exit; replacing the pane could kill a running agent.
+        if (pane.unknown) continue;
         if (pane.alive) {
           for (const command of windowScrollOptions(session, agent.id)) {
             const configured = await this.runner(command);
@@ -1993,6 +2059,12 @@ export class TmuxController implements TerminalAdapter {
   private async launchAgent(
     target: string, agent: AgentConfig, launcher: string, logDir: string | undefined, grok?: GrokLaunch
   ): Promise<TmuxResult> {
+    return this.runner(joinCommands(this.launchCommands(target, agent, launcher, logDir, grok)));
+  }
+
+  private launchCommands(
+    target: string, agent: AgentConfig, launcher: string, logDir: string | undefined, grok?: GrokLaunch
+  ): string[][] {
     const log = logDir === undefined ? null : newTerminalLog(logDir);
     const session = target.slice(0, target.indexOf(":"));
     // Only this pane receives the saved locations; the launcher unsets them again.
@@ -2002,15 +2074,60 @@ export class TmuxController implements TerminalAdapter {
     const command = agent.id === "opencode" || isGrokSeat(agent.id)
       ? [...context, launcher, ...(agent.model === undefined ? [] : ["--model", agent.model])].map(shellQuote).join(" ")
       : launcher;
-    return this.runner([
-      "set-option", "-w", "-t", target, "remain-on-exit", "on",
-      ...windowScrollOptions(session, agent.id).flatMap((args) => [";", ...args]),
+    return [
+      ["set-option", "-w", "-t", target, "remain-on-exit", "on"],
+      ...windowScrollOptions(session, agent.id),
       ...(log === null ? [] : [
-        ";", "set-option", "-w", "-t", target, "@coord-log", log,
-        ";", "pipe-pane", "-t", target, pipeToLog(log)
+        ["set-option", "-w", "-t", target, "@coord-log", log],
+        ["pipe-pane", "-t", target, pipeToLog(log)]
       ]),
-      ";", "respawn-pane", "-k", "-t", target, "-c", resolve(agent.root), command
-    ]);
+      ["respawn-pane", "-k", "-t", target, "-c", resolve(agent.root), command]
+    ];
+  }
+
+  async identifyPane(target: string): Promise<PaneIdentity | null> {
+    const inspected = await this.runner(["display-message", "-p", "-t", target, PANE_IDENTITY_FORMAT])
+      .catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+    const row = inspected.exitCode !== 0 ? null
+      : /^([01]):(\d+):(@\d+):(%\d+):([0-9a-f-]*):([^:]+:.+)$/.exec(inspected.stdout.trim());
+    // tmux answers for some other window when this one is gone, so match the name too.
+    if (row === null || row[6] !== target) return null;
+    return { dead: row[1] === "1", panePid: Number(row[2]), windowId: row[3]!, paneId: row[4]!, token: row[5] === "" ? null : row[5]! };
+  }
+
+  async restartPane(
+    issue: number, agent: AgentConfig, pane: PaneIdentity, token: string, begin: () => void, logDir?: string
+  ): Promise<PaneRestartOutcome> {
+    const target = this.target(issue, agent.id);
+    const launcher = resolveAgentLauncher(agent);
+    if (pane.dead) await this.recordPaneExits(["-t", target]);
+    else {
+      for (let capture = 0; capture < 2; capture += 1) {
+        if (capture > 0) await this.sleep(NUDGE_BEFORE_ANTIGRAVITY_MS);
+        const state = await this.inspectPane(target);
+        const problem = state.unknown || !state.alive ? "its terminal state cannot be read"
+          : state.ownerTyping || state.inputOff ? "its terminal is in copy mode or its input is off"
+            : !harnessLooksReady(state.foreground, agent.harnessProcess || agentHarnessProcess(agent.id)) ? "its own CLI is not the foreground process"
+              : idleScreenProblem(await this.capturePane(target), agent.id);
+        if (problem !== null) return { status: "deferred", reason: problem };
+      }
+    }
+    begin();
+    // One tmux command queue: the process is compared and replaced with nothing in between.
+    const same = [`#{==:#{pane_id},${pane.paneId}}`, `#{==:#{window_id},${pane.windowId}}`,
+      `#{==:#{pane_pid},${pane.panePid}}`, `#{==:#{pane_dead},${pane.dead ? 1 : 0}}`]
+      .reduce((all, test) => `#{&&:${all},${test}}`);
+    const replaced = await this.runner(["if-shell", "-F", "-t", target, same, commandString([
+      // tmux refuses to pipe a dead pane, so hold it on the placeholder first.
+      ...(pane.dead ? [["respawn-pane", "-k", "-t", target, "-c", resolve(agent.root), LAUNCH_PLACEHOLDER]] : []),
+      ...this.launchCommands(target, agent, launcher, logDir),
+      // tmux drops the rest of the queue at the first failure, so this mark proves the launch above it happened.
+      ["set-option", "-w", "-t", target, "@coord-launch", token],
+      ["display-message", "-p", "-t", target, "coord-restarted"]
+    ]), commandString([["display-message", "-p", "-t", target, "coord-unchanged"]])]);
+    return replaced.exitCode === 0 && replaced.stdout.includes("coord-restarted") ? { status: "restarted" }
+      : { status: "deferred", reason: replaced.exitCode === 0 ? "its terminal process changed during the restart"
+        : `its terminal refused the restart: ${replaced.stderr}` };
   }
 
   async inspectPane(target: string): Promise<PaneState> {
@@ -2021,15 +2138,18 @@ export class TmuxController implements TerminalAdapter {
       target,
       "#{pane_dead}\t#{pane_current_command}\t#{pane_in_mode}\t#{pane_input_off}"
     ]);
-    if (inspected.exitCode !== 0) {
-      return { alive: false, foreground: "", ownerTyping: false, inputOff: false };
+    if (inspected.exitCode !== 0 || inspected.stdout.trim() === "") {
+      return { alive: false, foreground: "", ownerTyping: false, inputOff: false, unknown: true };
     }
     const [dead = "1", foreground = "", inMode = "0", inputOff = "0"] = inspected.stdout.trim().split("\t");
     return {
       alive: dead !== "1",
       foreground,
-      ownerTyping: inMode === "1",
-      inputOff: inputOff === "1"
+      // tmux counts open modes, so copy mode under another one reads 2.
+      ownerTyping: Number(inMode) > 0,
+      inputOff: inputOff === "1",
+      // Delivery tolerates a short row; ending or relaunching a process does not.
+      ...(/^[01]\t[^\t]*\t\d+\t[01]$/.test(inspected.stdout.trimEnd()) ? {} : { unknown: true as const })
     };
   }
 
@@ -2045,7 +2165,7 @@ export class TmuxController implements TerminalAdapter {
   ): Promise<GateOutcome> {
     const pane = await this.inspectPane(target);
     assertAuthority();
-    if (!pane.alive) return { status: "gone", reason: "pane-dead" };
+    if (!pane.alive) return pane.unknown ? { status: "busy", reason: "pane-unknown" } : { status: "gone", reason: "pane-dead" };
     if (pane.ownerTyping) return { status: "busy", reason: "owner-typing" };
     if (pane.inputOff) return { status: "busy", reason: "input-off" };
     // An upgraded config can still name the old Cursor process.

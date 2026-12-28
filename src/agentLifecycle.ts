@@ -116,6 +116,12 @@ export const agentLifecycleEntrySchema = z
     retiredSessionIds: z.array(z.string().min(1)).max(16).default([]),
     /** A new session was established and no prompt has been submitted since: it may be sent its action. */
     freshSession: z.boolean().default(false),
+    /**
+     * Whether this session has seen any prompt, tool, turn or exit since it was
+     * first reported. Absent means it was never observed from its start. Only the
+     * final review reads it; ordinary delivery keeps using `freshSession`.
+     */
+    sessionUsed: z.boolean().optional(),
     /** A consumed ready receipt: the agent is idle after this action and may be sent the next one. */
     ready: z.object({ actionId: z.string().uuid(), at: timestampSchema }).strict().nullable().default(null),
     /** Signals seen since the last send that this session is idle: its ready receipt and its turn's Stop. */
@@ -575,7 +581,7 @@ export const applyLifecycleObservation = (
   // Tool hooks are watchdog activity only: they never touch delivery or health.
   if (observation.kind === "tool-start" || observation.kind === "tool-activity") {
     const { sequence, pending } = entry.toolActivity;
-    return agentLifecycleEntrySchema.parse({ ...entry, idleEvidence: { ...entry.idleEvidence, turnEndedAt: null }, toolActivity: {
+    return agentLifecycleEntrySchema.parse({ ...entry, sessionUsed: true, idleEvidence: { ...entry.idleEvidence, turnEndedAt: null }, toolActivity: {
       sequence: sequence + 1,
       pending: observation.kind === "tool-start" ? pending + 1 : Math.max(0, pending - 1),
       at: now
@@ -584,6 +590,7 @@ export const applyLifecycleObservation = (
 
   const newSession = sessionChanged || (entry.sessionId === null && incomingSession !== null);
   const sessionId = incomingSession ?? entry.sessionId;
+  const sessionUsed = !beginsSession ? true : newSession ? false : entry.sessionUsed;
   const retiredSessionIds = sessionChanged
     ? [...new Set([...entry.retiredSessionIds, entry.sessionId as string])].slice(-16)
     : entry.retiredSessionIds;
@@ -630,6 +637,7 @@ export const applyLifecycleObservation = (
     sessionId,
     retiredSessionIds,
     freshSession,
+    ...(sessionUsed === undefined ? {} : { sessionUsed }),
     idleEvidence,
     toolActivity,
     health: "healthy",
@@ -656,6 +664,28 @@ export const hookIdleSince = (
     action.delivery !== "ordered" || action.workflowCompleteAt !== null ||
     (entry.ready.actionId !== cursor.actionId && entry.ready.actionId !== cursor.lastAcceptedActionId)) return null;
   return Date.parse(readyAt) > Date.parse(turnEndedAt) ? readyAt : turnEndedAt;
+};
+
+/** This exact session is running and nothing has been asked of it yet. */
+export const sessionUnused = (entry: AgentLifecycleEntry | undefined): boolean =>
+  entry !== undefined && entry.sessionId !== null && entry.freshSession && entry.sessionUsed === false &&
+  entry.toolActivity.pending === 0;
+
+/**
+ * Why the running session may not be replaced yet, or null. The answer comes
+ * from the session's own hooks and ready receipt; the screen is checked apart.
+ */
+export const sessionReplacementProblem = (
+  entry: AgentLifecycleEntry | undefined, lastAcceptedActionId: string | null
+): string | null => {
+  if (entry === undefined || entry.sessionId === null) return "its CLI has not reported which session is running; check its hook setup";
+  if (sessionUnused(entry)) return null;
+  if (entry.toolActivity.pending > 0) return "it still has a tool running";
+  if (entry.idleEvidence.turnEndedAt === null) return "its last turn has not finished";
+  // Work the coordinator withdrew gets no receipt; its finished turn is the evidence.
+  const withdrawn = entry.action !== null && entry.action.actionId !== lastAcceptedActionId;
+  return withdrawn || lastAcceptedActionId === null || entry.ready?.actionId === lastAcceptedActionId ? null
+    : "it has not written ready for its last action";
 };
 
 const semanticallyEqual = (left: AgentLifecycleEntry, right: AgentLifecycleEntry): boolean => {

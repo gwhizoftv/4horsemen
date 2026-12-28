@@ -1,4 +1,6 @@
-import type { CheckProposal, FollowUpEvidence, FollowUpIssueArtifact, PlanAmendmentRequest } from "./protocol.js";
+import type {
+  CheckProposal, FinalFixRecord, FinalReviewFinding, FinalReviewRecord, FollowUpEvidence, FollowUpIssueArtifact, PlanAmendmentRequest
+} from "./protocol.js";
 
 export const DEFAULT_MAX_REVISION_ROUNDS = 3;
 
@@ -23,6 +25,8 @@ export type EvidenceId =
   | "revision-pinned"
   | "follow-up-published"
   | "consensus-response-accepted"
+  | "final-review-published"
+  | "final-fix-pinned"
   | "finalization-verified";
 
 export type WorkflowStepId =
@@ -39,6 +43,8 @@ export type WorkflowStepId =
   | "R6.revise"
   | "R6.follow-up"
   | "R6.ballot"
+  | "R6.final-review"
+  | "R6.final-fix"
   | "R7.finalize";
 
 export type GateId =
@@ -66,7 +72,8 @@ export type StepDefinition = {
   id: WorkflowStepId;
   gateId: GateId;
   evidenceId: EvidenceId;
-  participants: "all" | "implementer" | "reviser";
+  /** `single` has one participant that the machine must name; there is no default. */
+  participants: "all" | "implementer" | "reviser" | "single";
   submissionMode: "git" | "response";
   /**
    * Git steps: repository-relative artifact path the agent must publish.
@@ -206,6 +213,24 @@ export const STEP_DEFINITIONS: Readonly<Record<WorkflowStepId, StepDefinition>> 
     requiredPath: (issue, agent) => `.signals/issue-${issue}/follow-up-ready-${agent}-round-3.json`,
     task: "File a linked GitHub issue for your remaining objections to the final revision, then publish only the filing receipt. Do not change product files."
   },
+  "R6.final-review": {
+    id: "R6.final-review",
+    gateId: "gate-6-consensus",
+    evidenceId: "final-review-published",
+    participants: "single",
+    submissionMode: "git",
+    requiredPath: (issue, agent, round) => `.code-reviews/issue-${issue}/final-review-${agent}-round-${round ?? 1}.md`,
+    task: "Review the entire product change for this issue as an independent reviewer. Look for bugs anywhere in the change, not only in its latest edits, and publish your findings. Do not change product files."
+  },
+  "R6.final-fix": {
+    id: "R6.final-fix",
+    gateId: "gate-6-consensus",
+    evidenceId: "final-fix-pinned",
+    participants: "single",
+    submissionMode: "git",
+    requiredPath: (issue, agent, round) => `.signals/issue-${issue}/final-fix-ready-${agent}-round-${round ?? 1}.json`,
+    task: `Answer every finding in the bound review: fix it, or reject it with your reason. Commit and push any product fixes first, then publish a signal pinning the resulting product commit. If you reject every finding, pin the reviewed commit unchanged.${BUILD_DISCIPLINE_NOTE}`
+  },
   "R7.finalize": {
     id: "R7.finalize",
     gateId: "gate-7-finalized",
@@ -231,6 +256,11 @@ export type BallotStepId = "R3.plan-ballot" | "R3.plan-verify" | "R5.compare-bal
 export const isBallotStep = (stepId: WorkflowStepId): stepId is BallotStepId =>
   ["R3.plan-ballot", "R3.plan-verify", "R5.compare-ballot", "R6.ballot", "R4.amend-ballot"].includes(stepId);
 
+/** Product work after an implementation: bound to the approved file map and to one parent commit. */
+export const isRevisionStep = (stepId: WorkflowStepId | null): boolean => stepId === "R6.revise" || stepId === "R6.final-fix";
+/** Steps whose submission pins product work inside the approved file map. */
+export const isProductWorkStep = (stepId: WorkflowStepId | null): boolean => stepId === "R4.implement" || isRevisionStep(stepId);
+
 const consensusSteps: readonly WorkflowStepId[] = [
   "R1.join",
   "R2.plan",
@@ -244,6 +274,8 @@ const consensusSteps: readonly WorkflowStepId[] = [
   "R6.revise",
   "R6.ballot",
   "R6.follow-up",
+  "R6.final-review",
+  "R6.final-fix",
   "R7.finalize"
 ];
 
@@ -275,6 +307,7 @@ export const participantsForStep = (
   const step = STEP_DEFINITIONS[stepId];
   if (activeRoster.length === 0) return [];
   if (step.participants === "all") return activeRoster;
+  if (step.participants === "single") return reviser !== undefined && activeRoster.includes(reviser) ? [reviser] : [];
   const designated = reviser !== undefined && activeRoster.includes(reviser) ? reviser : activeRoster[0] as string;
   if (step.participants === "reviser") return [designated];
   return profile === "consensus" ? activeRoster : [designated];
@@ -341,6 +374,13 @@ export type MaterializedInputs = {
    * pins it already has cover everything else.
    */
   omitted: readonly string[];
+  /** Final review only: the filtered checkout and frozen issue the reviewer reads. */
+  review?: {
+    localPath: string;
+    issuePath: string;
+    baselineSha: string;
+    targetSha: string;
+  };
 };
 
 export type InternalOrder = {
@@ -386,6 +426,8 @@ export type InternalOrder = {
   materialized?: MaterializedInputs;
   activeRoster: readonly string[];
   eligibleChoices: readonly string[];
+  /** The bound final review's findings, each of which the author must answer. */
+  reviewFindings?: readonly FinalReviewFinding[];
   /** Optional: orders built before coordinator verification render as local mode. */
   verificationMode?: "local" | "coordinator";
   candidateResults?: readonly CandidateResults[];
@@ -427,6 +469,8 @@ export type EvidenceObservation = {
   amendmentRequest?: PlanAmendmentRequest;
   followUpRequest?: FollowUpIssueArtifact;
   followUp?: FollowUpEvidence;
+  finalReview?: FinalReviewRecord;
+  finalFix?: FinalFixRecord;
 };
 
 export type MachineDecision =
@@ -445,6 +489,8 @@ export type MachineDecision =
   policyDigest?: string;
   checkResults?: readonly CheckResult[];
       followUp?: FollowUpEvidence;
+      finalReview?: FinalReviewRecord;
+      finalFix?: FinalFixRecord;
     }
   | {
       type: "accept-response";

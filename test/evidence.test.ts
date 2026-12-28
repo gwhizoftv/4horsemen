@@ -10,6 +10,7 @@ import {
   isFileMapPath,
   type EvidenceMirror
 } from "../src/evidence.js";
+import { FINAL_REVIEW_TEXT_MAX_UTF16 } from "../src/protocol.js";
 import type { EvidenceId, InternalOrder, WorkflowStepId } from "../src/steps.js";
 
 const sha = (character: string): string => character.repeat(40);
@@ -881,6 +882,85 @@ Implement it.
   });
 });
 
+
+describe("final review evidence", () => {
+  const reviewOrder = order({ stepId: "R6.final-review", evidenceId: "final-review-published", round: 1,
+    requiredPath: ".code-reviews/issue-1/final-review-codex-round-1.md",
+    inputs: [{ kind: "review-target", agent: "claude", commitSha: sha("2"), path: "." }] });
+  const entry = (id: string, severity = "blocking", failure = "A replay loses the record.") =>
+    `### ${id}\n\nSeverity: ${severity}\nLocation: src/product.ts:12\nRule: Every record survives a replay.\nFailure: ${failure}\n\n`;
+  const document = (findings: string, outcome = "blockers found", reviewed = sha("2")) =>
+    `Action: ${reviewOrder.actionId}\nRound: 1\nInput set hash: ${computeInputSetHash(reviewOrder.inputs)}\nReviewed commit: ${reviewed}\n\n` +
+    `## Findings\n\n${findings}\n## Verdict\n\nOutcome: ${outcome}\nThe replay path needs work.\n`;
+  const reviewed = (body: string) => evaluateEvidence(reviewOrder, sha("e"), mirror(body));
+
+  it("accepts a complete review of the exact commit and rejects anything it cannot place", async () => {
+    const accepted = await reviewed(document(entry("B1", "blocking", "A replay loses the record:\n\n```ts\n## not a heading\n```") + entry("M1", "minor")));
+    expect(accepted).toMatchObject({ status: "satisfied", finalReview: { reviewedSha: sha("2"),
+      findings: [{ id: "B1", severity: "blocking", path: "src/product.ts", line: 12 }, { id: "M1", severity: "minor" }] } });
+    for (const outcome of ["no blockers", "`no blockers`", "`No blockers`."]) {
+      expect((await reviewed(document("None\n", outcome))).finalReview?.findings, outcome).toEqual([]);
+    }
+    const long = "x".repeat(FINAL_REVIEW_TEXT_MAX_UTF16 + 1);
+    for (const [body, problem] of [
+      [document(entry("B1"), "blockers found", sha("3")), "Reviewed commit must be"],
+      [document(entry("B1"), "no blockers"), "contradicts"],
+      [document("None\n"), "contradicts"],
+      [document(""), "must list each finding or say None"],
+      [document(`None\n\n${entry("B1")}`), "says None but also lists"],
+      [document(entry("B1") + entry("B1", "minor")), "unique"],
+      [document(entry("B1", "major")), "Severity must be"],
+      [document(entry("B1", "blocking", "TBD")), "concrete explanation"],
+      [document(entry("B1", "blocking", long)), "finding B1: failure"],
+      [document(entry("B1").replace("src/product.ts:12", "src/product.ts")), "Location must be"],
+      [document(entry("B1").replace(/^Rule:.*\n/m, "")), "once each, in that order"],
+      [document(`Also check this.\n\n${entry("B1")}`), "unrecognized text"],
+      [document(Array.from({ length: 51 }, (_, index) => entry(`B${index}`)).join("")), "at most 50"]
+    ] as const) {
+      const result = await reviewed(body);
+      expect(result.status, problem).toBe("rejected");
+      expect(result.outstanding.join("\n")).toContain(problem);
+    }
+  });
+
+  it("accepts one product line that answers every finding, and rejects false, missing or stale answers", async () => {
+    const finding = (id: string, severity: "blocking" | "minor") => ({ id, severity, path: "src/product.ts", line: 12, rule: "Rule.", failure: "Failure." });
+    const action = order({ stepId: "R6.final-fix", evidenceId: "final-fix-pinned", round: 1, requiredPath: ".signals/issue-1/final-fix-ready-codex-round-1.json",
+      inputs: [{ kind: "final-review", agent: "claude", commitSha: sha("3"), path: ".code-reviews/issue-1/final-review-claude-round-1.md" },
+        { kind: "prior-revision", agent: "codex", commitSha: sha("2"), path: ".signals/issue-1/revision-ready-codex-round-1.json" }],
+      approvedPaths: ["src/product.ts"], scopeHash: "a".repeat(64), reviewFindings: [finding("B1", "blocking"), finding("M1", "minor")] });
+    const answers = (b1: string, m1: string) => [{ id: "B1", disposition: b1, explanation: "Records are kept now." },
+      { id: "M1", disposition: m1, explanation: "The name is the public API." }];
+    const signal = { protocolVersion: 1, issue: 1, issueSessionId: action.issueSessionId, agent: "codex", artifact: "final-fix-ready",
+      actionId: action.actionId, inputSetHash: computeInputSetHash(action.inputs), scopeHash: action.scopeHash, round: 1,
+      revisedBranchHead: sha("d"), basedOn: [sha("2")], reviewSubmissionSha: sha("3"), dispositions: answers("fixed", "rejected") };
+    const check = (patch: object = {}, overrides: Partial<EvidenceMirror> = {}) =>
+      evaluateEvidence(action, sha("e"), mirror(JSON.stringify({ ...signal, ...patch }), overrides));
+    expect(await check()).toMatchObject({ status: "satisfied", productPin: sha("d"),
+      finalFix: { parentSha: sha("2"), reviewSubmissionSha: sha("3"), dispositions: signal.dispositions } });
+    const none = { changedPaths: async () => [".signals/issue-1/revision-ready-codex-round-1.json"] };
+    expect((await check({ revisedBranchHead: sha("2"), dispositions: answers("rejected", "rejected") }, none)).status).toBe("satisfied");
+    for (const [patch, problem, overrides] of [
+      [{ dispositions: signal.dispositions.slice(0, 1) }, "missing: M1"],
+      [{ dispositions: [...signal.dispositions, { id: "B9", disposition: "fixed", explanation: "Done." }] }, "no finding named: B9"],
+      [{ dispositions: [signal.dispositions[0], signal.dispositions[0]] }, "unique"],
+      [{ dispositions: [{ ...signal.dispositions[0], explanation: " " }, signal.dispositions[1]] }, "explanation"],
+      [{}, "marked fixed but the product has not changed", none],
+      [{ dispositions: answers("rejected", "rejected") }, "must stay at the reviewed commit"],
+      [{ reviewSubmissionSha: sha("4") }, "must cite the bound review"],
+      [{ actionId: "10000000-0000-4000-8000-000000000001" }, "does not match the current action"],
+      [{ round: 2 }, "round must be 1"],
+      [{ basedOn: [sha("9")] }, "basedOn"],
+      [{ scopeHash: "b".repeat(64) }, "scopeHash"],
+      [{}, "does not descend", { isAncestor: async (base: string) => base !== sha("2") }],
+      [{}, "outside the approved file map: src/other.ts", { changedPaths: async () => ["src/other.ts"] }]
+    ] as [object, string, Partial<EvidenceMirror>?][]) {
+      const result = await check(patch, overrides);
+      expect(result.status, problem).toBe("rejected");
+      expect(result.outstanding.join("\n")).toContain(problem);
+    }
+  });
+});
 
 describe("follow-up filing receipts", () => {
   it("binds a receipt to this action, published ballot set and exact revision", async () => {

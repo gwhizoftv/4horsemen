@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { computeInputSetHash } from "../src/evidence.js";
+import { finalReviewChain, finalReviewInputs, finalReviewOutcome, selectFinalReviewer } from "../src/finalReview.js";
 import { decide } from "../src/machine.js";
 import { planAmendmentRequestSchema } from "../src/protocol.js";
 import {
@@ -8,8 +10,10 @@ import {
   startStateSchema,
   type AcceptedResponse,
   type AcceptedSubmission,
-  type BallotBatch
+  type BallotBatch,
+  type CursorsState
 } from "../src/state.js";
+import { STEP_DEFINITIONS } from "../src/steps.js";
 
 const now = "2026-08-11T12:00:00.000Z";
 const roster = ["claude", "codex", "cursor", "antigravity"];
@@ -162,6 +166,106 @@ const implementationDerived = {
   implementationPin: "d".repeat(40),
   reviser: "codex"
 };
+
+/** Give each final review and fix the hash of the inputs its order had. */
+const withInputHashes = (run: Parameters<typeof finalReviewChain>[0], cursors: CursorsState): CursorsState => {
+  const final = (entry: CursorsState["accepted"][number]) => entry.finalReview !== undefined || entry.finalFix !== undefined;
+  return cursors.accepted.filter(final).reduce<CursorsState>((state, entry) => {
+    const inputSetHash = computeInputSetHash(finalReviewInputs(state, finalReviewChain(run, state)!.rounds, entry.stepId as "R6.final-review" | "R6.final-fix", entry.round!));
+    return { ...state, accepted: [...state.accepted, { ...entry, ...(entry.finalReview && { finalReview: { ...entry.finalReview, inputSetHash } }),
+      ...(entry.finalFix && { finalFix: { ...entry.finalFix, inputSetHash } }) }] };
+  }, { ...cursors, accepted: cursors.accepted.filter((entry) => !final(entry)) });
+};
+
+describe("independent final review", () => {
+  const agreed = gitSha("agreed");
+  const consensus = { kind: "consensus", algorithm: "unanimous-active-roster-v1", inputSetHash: "f".repeat(64), activeRoster: roster,
+    inputs: implementationDerived.inputs, decisionId: `consensus:${"f".repeat(64)}:r1`, supersedes: null, decidedAt: now, round: 1, consensusPin: agreed };
+  /** The state after an owner drop, once the remaining agents' ballots are published again. */
+  const republished = (activeRoster: string[]) => ({ activeRoster,
+    derived: { planSelection: null, implementationSelection: implementationDerived, consensus: { ...consensus, activeRoster } },
+    ballotBatches: [publishedBallotBatchFixture({ kind: "consensus-ballot-batch", activeRoster, round: 1 })] });
+  const enabled = (patch: object = {}) => startStateSchema.parse({ ...start, finalReviewer: "antigravity", ...patch });
+  const finding = (id: string, severity = "blocking") => ({ id, severity, path: "src/a.ts", line: 1, rule: "It must hold.", failure: "It fails." });
+  const submission = (stepId: "R6.final-review" | "R6.final-fix", agent: string, round: number) => ({ stepId, agent, round,
+    submissionSha: gitSha(`${stepId}-${round}`), path: STEP_DEFINITIONS[stepId].requiredPath(1, agent, round), acceptedAt: now });
+  const review = (round: number, reviewedSha: string, findings: object[], agent = "antigravity") => ({
+    ...submission("R6.final-review", agent, round),
+    finalReview: { actionId: actionIdFor(agent), inputSetHash: "a".repeat(64), reviewedSha, verdict: "Reviewed.", findings } });
+  const fix = (round: number, parentSha: string, productPin: string, id: string, disposition = "fixed") => ({
+    ...submission("R6.final-fix", "codex", round), productPin,
+    finalFix: { actionId: actionIdFor("codex"), inputSetHash: "a".repeat(64), reviewSubmissionSha: gitSha(`R6.final-review-${round}`),
+      parentSha, dispositions: [{ id, disposition, explanation: "Because." }] } });
+  const state = (accepted: object[] = [], patch: object = {}) => {
+    const base = initialCursors(start, now);
+    return withInputHashes(start, cursorsStateSchema.parse({ ...base, issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round: 1 },
+      derived: { ...base.derived, implementationSelection: implementationDerived, consensus }, accepted,
+      acceptedResponses: consensusResponses(1, null), ballotBatches: [consensusBatch(1)],
+      finalReview: { authority: { consensus, author: "codex", plans: [], verification: null,
+        revision: { agent: "codex", commitSha: gitSha("revision"), path: ".signals/issue-1/revision-ready-codex-round-1.json" } },
+      assignment: null, skipped: null }, ...patch }));
+  };
+  const next = (accepted: object[], patch: object = {}, run = enabled()) => decide({ start: run, cursors: state(accepted, patch) });
+
+  it("enters from the last ballot and from the last follow-up, and leaves older runs and other profiles unchanged", () => {
+    const owed = [{ type: "advance-step", from: "R6.ballot", to: "R6.final-review", round: 1 }];
+    expect(next([])).toEqual(owed);
+    const concluded = { ...consensus, algorithm: "revision-limit-active-roster-v1", objectors: ["claude"], round: 3, decisionId: `consensus:${"f".repeat(64)}:r3` };
+    const filed = { ...accepted("R6.follow-up", "claude", 3), followUp: { number: 2, url: "https://github.com/acme/app/issues/2", revisionCommitSha: agreed } };
+    const base = state([filed]);
+    expect(next([filed], { issueCursor: { stepId: "R6.follow-up", gateId: "gate-6-consensus", round: 3 },
+      derived: { ...base.derived, consensus: concluded }, acceptedResponses: consensusResponses(3, "claude"), ballotBatches: [consensusBatch(3)],
+      finalReview: { ...base.finalReview, authority: { ...base.finalReview!.authority, consensus: concluded } } }))
+      .toEqual([{ ...owed[0], from: "R6.follow-up" }]);
+    const finalize = [{ type: "advance-step", from: "R6.ballot", to: "R7.finalize", round: null }];
+    expect(next([], {}, start)).toEqual(finalize);
+    expect(next([], {}, enabled({ profile: "reviewed" }))[0]).not.toMatchObject({ to: "R6.final-review" });
+  });
+
+  it("chooses the first eligible reviewer in roster order and says why it passed over the others", () => {
+    const select = (activeRoster: string[], author: string, run = enabled()) => selectFinalReviewer(run, { activeRoster }, author);
+    expect(select(roster, "codex")).toEqual({ agent: "antigravity", passedOver: [] });
+    expect(select(roster, "antigravity")).toMatchObject({ agent: "claude", passedOver: [{ agent: "antigravity", reason: "wrote the final change" }] });
+    // An upgraded Cursor seat runs Grok, which cannot show that a restart replaced its session.
+    const grokFirst = enabled({ originalRoster: ["antigravity", "cursor", "codex", "claude"] });
+    expect(select(["cursor", "codex", "claude"], "codex", grokFirst)).toEqual({ agent: "claude", passedOver: [
+      { agent: "antigravity", reason: "was dropped" }, { agent: "cursor", reason: "cannot report which session is running" },
+      { agent: "codex", reason: "wrote the final change" }] });
+    expect(select(roster, "codex", enabled({ finalReviewer: "muse" }))).toMatchObject({ agent: "claude",
+      passedOver: [{ agent: "muse", reason: "is not part of this issue" }] });
+    expect(select(["codex", "cursor"], "codex").agent).toBeNull();
+    // With nobody able to review, the run finishes instead of waiting for ever.
+    expect(next([], republished(["codex", "cursor"]))).toMatchObject([{ type: "advance-step", to: "R7.finalize" }]);
+  });
+
+  it("asks the author to answer blockers, reviews the answer again and stops after three reviews", () => {
+    const at = (stepId: string, round: number) => ({ issueCursor: { stepId, gateId: "gate-6-consensus", round } });
+    const [one, two, three] = ["one", "two", "three"].map(gitSha) as [string, string, string];
+    expect(next([review(1, agreed, [finding("M1", "minor")])], at("R6.final-review", 1))).toMatchObject([{ to: "R7.finalize" }]);
+    const history: object[] = [review(1, agreed, [finding("B1")])];
+    expect(next(history, at("R6.final-review", 1))).toMatchObject([{ to: "R6.final-fix", round: 1 }]);
+    // A rejection alone also goes back to a reviewer, on the unchanged commit.
+    history.push(fix(1, agreed, agreed, "B1", "rejected"));
+    expect(next(history, at("R6.final-fix", 1))).toMatchObject([{ to: "R6.final-review", round: 2 }]);
+    // A dropped first reviewer is replaced once, with the earlier rounds kept.
+    expect(next(history, { ...at("R6.final-review", 2), ...republished(["claude", "codex", "cursor"]) }))
+      .toEqual([{ type: "prepare-action", agent: "claude", stepId: "R6.final-review", round: 2 }]);
+    // A quota hold is not a drop: the same reviewer keeps the review.
+    const hold = { id: actionIdFor("h"), agent: "antigravity", actionId: actionIdFor("antigravity"), sessionId: null, reason: "vendor-wait", evidenceId: "quota",
+      observedAt: now, resetsAt: null, confidence: "unknown", retryOwner: "owner" };
+    expect(selectFinalReviewer(enabled(), state(history, { holds: [hold], paused: true }), "codex").agent).toBe("antigravity");
+    history.push(review(2, agreed, [finding("B2")], "claude"), fix(2, agreed, two, "B2"), review(3, two, [finding("B3")]), fix(3, two, three, "B3", "rejected"));
+    const last = state(history, at("R6.final-fix", 3));
+    expect(decide({ start: enabled(), cursors: last })).toMatchObject([{ to: "R7.finalize" }]);
+    const outcome = finalReviewOutcome(enabled({ prPolicy: "coord-merged" }), last);
+    expect(outcome).toMatchObject({ merges: false, unreviewed: { from: two, to: three }, disputed: [{ round: 3, finding: { id: "B3" } }] });
+    // A later clean review of the whole change clears the earlier objection.
+    const cleared = [review(1, agreed, [finding("B1")]), fix(1, agreed, one, "B1"), review(2, one, [])];
+    expect(finalReviewOutcome(enabled({ prPolicy: "coord-merged" }), state(cleared))).toMatchObject({ merges: true, warnings: [], chain: { pin: one } });
+    // A record that does not extend the agreed product authorizes nothing.
+    expect(next([review(1, one, [])], at("R6.final-review", 1))[0]?.type).toBe("wait");
+  });
+});
 
 describe("pure workflow machine", () => {
   it.each(["reviewed", "consensus"] as const)("requires a published unanimous plan verification under %s", (profile) => {

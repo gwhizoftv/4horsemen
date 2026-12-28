@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { issueRuntimePaths } from "../src/paths.js";
 import type { ProcessRunner } from "../src/runLoop.js";
@@ -98,6 +99,29 @@ const fakeOwnerServer = (primary: string, windows: readonly string[]) => {
   return { runner, calls, clients, state, link, names, attach, find };
 };
 const harnessPromptReady = (paneText: string, agentId: string): boolean => harnessPromptReadiness(paneText, agentId).ready;
+const esc = "\u001b";
+const promptRule = "─".repeat(80);
+const boxedCodexPane = (input = `${esc}[2mAsk Codex to do anything${esc}[0m`) => {
+  const rule = `${esc}[38;2;128;128;128m${"─".repeat(80)}`;
+  return [
+    rule,
+    `${esc}[1m${esc}[39m›${esc}[0m ${input}`,
+    rule,
+    `${esc}[39m  ${esc}[38;2;242;181;144mContext 87% left${esc}[39m · ${esc}[38;2;233;144;169mweekly 91% left` +
+      `${esc}[39m · ${esc}[38;2;242;181;144m258K window${esc}[39m · ${esc}[38;2;242;181;144m37.5K used${esc}[39m · ${esc}[38;2;246;226;183mGPT-6.2-Astra…`,
+    `${esc}[39m  ${esc}[1m←${esc}[0m for agents · ${esc}[1m?${esc}[0m for shortcuts                       ⚠ ` +
+      `${esc}[38;2;196;167;103m1 warning${esc}[39m · ${esc}[1mf2${esc}[0m to view`
+  ].join("\n");
+};
+/** The live capture from issue 181: an unboxed prompt, whose dim placeholder shows only while it is empty, and two footer rows. */
+const unboxedCodexPane = (input = `${esc}[2mAsk Codex to do anything${esc}[0m`,
+  footer = "  Context 71% left · weekly 96% left · 258K window · 84.6K used · Vim: Insert\n  ← for agents · ? for shortcuts                       ⚠ 1 warning · f2 to view") =>
+  `• Explored\n\n${esc}[1m›${esc}[0m ${input}\n\n${footer}`;
+/** The idle pane from issue 290; only the input, footer and transcript vary. */
+const agyPane = (input = ">", below = "coord lifecycle", above = "  Checks run: isolated tmux 3.7b probes reproducing each finding and\n" +
+  "  confirming the fixes, plus JSON schema/size validation via node -e.") => `${above}\n\n${promptRule}\n${input}\n${promptRule}\n${below}`;
+const claudePane = (input = "", status = "Opus", above = "done") =>
+  `${above}\n${promptRule}\n❯\u00a0${input}\n${promptRule}\n  ${status}\n  ⏵⏵ auto mode on (shift+tab to cycle)`;
 /** Measured Muse Code 1.4.10 tail: transcript, voice-input rule, composer, rule and status footer. */
 const musePane = (above: string, composer = ""): string =>
   `  Muse Code 1.4.10\n${above}── Voice input (alt(option)+v to start) ──────────\n❯${composer === "" ? "" : ` ${composer}`}\n` +
@@ -735,7 +759,7 @@ describe("tmux boundary", () => {
       if (args[0] === "list-windows") return ok(windows);
       // The second session only shares an agent's link name, so repair must skip it.
       if (args[0] === "list-sessions") return ok("coord-3:$0:coord-3:0\ncoord-3-claude:$1:coord-3:1\ncoord-3-codex:$2:other:1\n");
-      if (args[0] === "display-message") return ok(`${paneDead}\tclaude\t0\n`);
+      if (args[0] === "display-message") return ok(`${paneDead}\tclaude\t0\t0\n`);
       if (args[0] === "new-window") {
         windows = "claude";
         return ok();
@@ -1245,7 +1269,6 @@ describe("tmux boundary", () => {
   });
 
   // Modelled on the live Codex capture in issue 181: dim placeholder composer, two footer lines.
-  const esc = String.fromCharCode(0x1b);
   const codexComposer = (draft: string) =>
     `${esc}[1m›${esc}[0m${esc}[48;2;30;158;159m ${draft === "" ? `${esc}[2mAsk Codex to do anything${esc}[0m` : draft}`;
   const codexFooter =
@@ -1256,18 +1279,6 @@ describe("tmux boundary", () => {
     `• Explored\n  └ Read action.md\n\n${body}\n\n${codexComposer(draft)}\n\n${codexFooter.replace("Vim: Insert", `Vim: ${vim}`)}`;
 
   // Codex 0.174.0 capture from issue 283. Only the editable text varies.
-  const boxedCodexPane = (input = `${esc}[2mAsk Codex to do anything${esc}[0m`) => {
-    const rule = `${esc}[38;2;128;128;128m${"─".repeat(80)}`;
-    return [
-      rule,
-      `${esc}[1m${esc}[39m›${esc}[0m ${input}`,
-      rule,
-      `${esc}[39m  ${esc}[38;2;242;181;144mContext 87% left${esc}[39m · ${esc}[38;2;233;144;169mweekly 91% left` +
-        `${esc}[39m · ${esc}[38;2;242;181;144m258K window${esc}[39m · ${esc}[38;2;242;181;144m37.5K used${esc}[39m · ${esc}[38;2;246;226;183mGPT-6.2-Astra…`,
-      `${esc}[39m  ${esc}[1m←${esc}[0m for agents · ${esc}[1m?${esc}[0m for shortcuts                       ⚠ ` +
-        `${esc}[38;2;196;167;103m1 warning${esc}[39m · ${esc}[1mf2${esc}[0m to view`
-    ].join("\n");
-  };
 
   it("sends once for an empty boxed Codex composer and submits a wrapped pending prompt with Enter alone", async () => {
     const action = "11111111-2222-3333-4444-555555555555";
@@ -1637,10 +1648,6 @@ describe("tmux boundary", () => {
     const dim = (text: string) => `${esc}[2m${text}${esc}[0m`;
     const wrapped = (text: string) => `${text.slice(0, 70)}\n  ${text.slice(70, 140)}\n  ${text.slice(140)}`;
     const own = wrapped(renderNudgeText(path, action, digest));
-    /** The idle pane from issue 290; only the input, footer and transcript vary. */
-    const agyPane = (input = ">", below = "coord lifecycle", above = "  Checks run: isolated tmux 3.7b probes reproducing each finding and\n" +
-      "  confirming the fixes, plus JSON schema/size validation via node -e.") => `${above}\n\n${rule}\n${input}\n${rule}\n${below}`;
-    const claudePane = (input = "", status = "Opus") => `done\n${rule}\n❯\u00a0${input}\n${rule}\n  ${status}\n  ⏵⏵ auto mode on (shift+tab to cycle)`;
     const suggestion = dim('Try "how do I log an error?"');
     const hint = "Accept-edits mode: file edits auto-approved (shift+tab to cycle)";
     const startupHint = `${esc}[38;5;111m>${esc}[39m ${esc}[38;5;103m${hint}${esc}[39m`;
@@ -2005,6 +2012,8 @@ describe("tmux boundary", () => {
     expect(await gate("0\tcodex\t0\t1\n")).toMatchObject({ status: "busy", reason: "input-off" });
     expect(await gate("0\tcodex\t1\t0\n")).toMatchObject({ status: "busy", reason: "owner-typing" });
     expect(await gate("1\tcodex\t0\t0\n")).toMatchObject({ status: "gone", reason: "pane-dead" });
+    // A failed or cut-off answer is not evidence of an exit.
+    for (const fields of ["", "1\n", "1\tcodex"]) expect(await gate(fields)).toMatchObject({ status: "busy", reason: "pane-unknown", stage: "gate" });
   });
 
   it("defers nudge until the TUI shows an idle prompt", () => {
@@ -2201,7 +2210,7 @@ describe("tmux boundary", () => {
     expect(calls.map((call) => call.args[0])).toEqual(["display-message", "capture-pane"]);
   });
 
-  it("does not insert while the owner is in pane mode or the harness is gone", async () => {
+  it("does not insert while the owner is in pane mode or the pane cannot be read", async () => {
     const busy = new TmuxController(async () => ok("0\tclaude\t1\n"), null, null, null, noopSleep);
     expect(
       await busy.nudge(
@@ -2210,10 +2219,10 @@ describe("tmux boundary", () => {
         "/a"
       )
     ).toMatchObject({ status: "busy" });
-    const gone = new TmuxController(async () => ({ exitCode: 1, stdout: "", stderr: "missing" }), null, null, null, noopSleep);
+    const missing = new TmuxController(async () => ({ exitCode: 1, stdout: "", stderr: "missing" }), null, null, null, noopSleep);
     expect(
-      await gone.nudge(1, { id: "claude", root: "/clone", launcher: "start-claude.sh", delivery: "nudge" }, "/a")
-    ).toMatchObject({ status: "gone" });
+      await missing.nudge(1, { id: "claude", root: "/clone", launcher: "start-claude.sh", delivery: "nudge" }, "/a")
+    ).toMatchObject({ status: "busy", reason: "pane-unknown" });
   });
 
   it("does not inject when pane_input_off is set", async () => {
@@ -2364,6 +2373,177 @@ it.each(["start", "manual", "dead-pane"])("passes OpenCode model arguments liter
     expect(readFileSync(capture, "utf8")).toBe(model === undefined ? "" : `--model\0${model}\0`);
     expect(existsSync(join(root, "injected"))).toBe(false);
   }
+});
+
+describe("restarting a final reviewer in place", () => {
+  const idle = promptFor("claude");
+  const seen = { windowId: "@1", paneId: "%1", panePid: 100, dead: false, token: null };
+  const reviewer = (harnessProcess = "claude", script = "#!/bin/sh\n", id = "claude") => {
+    const root = mkdtempSync(join(tmpdir(), "coord-tmux-review-"));
+    roots.push(root);
+    writeFileSync(join(root, "start-claude.sh"), script, { mode: 0o700 });
+    return { id, root, launcher: "start-claude.sh", delivery: "both" as const, harnessProcess };
+  };
+  const PROCESS = { claude: "claude", antigravity: "agy", codex: "codex" };
+  type Vendor = keyof typeof PROCESS;
+  /** Restart over scripted captures; `replaced` is true only if the process would have been killed. */
+  const over = async (id: Vendor, screens: string[]) => {
+    const captures = [...screens];
+    let replaced = false;
+    const controller = new TmuxController(async (args) => {
+      if (args[0] === "display-message") return ok(`0\t${PROCESS[id]}\t0\t0\n`);
+      if (args[0] === "capture-pane") return ok(captures.length > 1 ? captures.shift() : captures[0]);
+      if (args.join(" ").includes("respawn-pane")) replaced = true;
+      return ok("coord-restarted\n");
+    }, null, null, null, noopSleep);
+    const begin = vi.fn();
+    const { status } = await controller.restartPane(1, reviewer(PROCESS[id], undefined, id), seen, randomUUID(), begin);
+    return { status, replaced, begun: begin.mock.calls.length };
+  };
+  const olderAgy = (rows: string) => `Antigravity CLI\n${rows}`;
+  const quoted = "⏺ Its status row reads `✻ Thinking… (3s · esc to interrupt)`:\n  ✻ Thinking… (3s · esc to interrupt)\n  Press esc to interrupt a turn.\n\n✻ Baked for 41s\n";
+
+  it.each([
+    ["claude", "a boxed prompt", claudePane()],
+    ["claude", "a boxed prompt under an answer that quotes its status row", claudePane("", "Opus", quoted)],
+    ["claude", "a prompt without a box", "❯ \n-- INSERT --\n"],
+    ["claude", "a prompt without a box under a quoted status row", `${quoted}\n${idle}`],
+    ["antigravity", "a boxed prompt", agyPane()],
+    ["antigravity", "the older prompt without a box", promptFor("antigravity")],
+    ["codex", "a boxed prompt", boxedCodexPane()],
+    ["codex", "a prompt without a box", unboxedCodexPane()]
+  ] as [Vendor, string, string][])("replaces an idle %s showing %s", async (id, _name, screen) => {
+    expect(await over(id, [screen])).toEqual({ status: "restarted", replaced: true, begun: 1 });
+  });
+
+  it.each([
+    ["claude", "a draft in its box", claudePane("my draft")],
+    ["claude", "a draft under a blank row in its box", claudePane("\nmy draft")],
+    ["claude", "a draft under a blank row without a box", "❯ \nmy draft\n"],
+    ["claude", "that draft above a footer", "❯ \nmy draft\n-- INSERT --\n"],
+    ["claude", "a draft that continues after a footer", "❯ \n-- INSERT --\nmy draft\n"],
+    ["claude", "a draft ending in a lone marker", "❯ \nmy draft\n❯ \n-- INSERT --\n"],
+    ["claude", "a running turn above its box", claudePane("", "Opus", "✻ Thinking… (3s · esc to interrupt)\n  ⎿ Tip: use /clear")],
+    ["claude", "a running turn in its footer", claudePane("", "Opus · esc to interrupt")],
+    ["claude", "a running turn that shows only its timer", "✽ Reading files (12s · 1.2k tokens)\n\n❯ \n-- INSERT --\n"],
+    ["antigravity", "a draft in its box", agyPane("> my draft")],
+    ["antigravity", "a draft under a blank row in its box", agyPane(">\nmy draft")],
+    ["antigravity", "a running turn", agyPane(">", undefined, "⣷ Reading file...")],
+    ["antigravity", "a dialog", agyPane(">", "Allow this command? (y/n)")],
+    ["antigravity", "a draft in the older layout", olderAgy("> my draft\n? for shortcuts · Gemini\n")],
+    ["antigravity", "a draft under a blank row in the older layout", olderAgy("> \nmy draft\n? for shortcuts · Gemini\n")],
+    ["antigravity", "a draft after the older footer", olderAgy("> \n? for shortcuts · Gemini\nmy draft\n")],
+    ["antigravity", "a dialog in the older layout", olderAgy("> \n? for shortcuts · Gemini\nAllow this command? (y/n)\n")],
+    ["antigravity", "a running turn in the older layout", "⣷ Reading file...\n> \n? for shortcuts · Gemini\n"],
+    ["codex", "a draft in its box", boxedCodexPane("my draft")],
+    ["claude", "a question below its box", claudePane("", "Allow this command? (y/n)")],
+    ["claude", "a choice below its box", claudePane("", "Enter to confirm · Esc to cancel")],
+    ["claude", "a draft that equals a footer", "❯ \n-- INSERT --\n-- INSERT --\n"],
+    ["antigravity", "a draft that equals the older footer", olderAgy("> \n? for shortcuts · Gemini\n? for shortcuts · Gemini\n")],
+    ["antigravity", "a draft that starts like the older footer", olderAgy("> \n? for shortcuts · Gemini should be faster\n? for shortcuts · Gemini\n")],
+    ["codex", "a draft under a blank row", unboxedCodexPane("\nmy draft")],
+    ["codex", "a draft that starts like a footer", unboxedCodexPane("\n  Context 87% left in the source, add this to my report")],
+    ["codex", "a draft that starts like the other footer", unboxedCodexPane("\n  ? for shortcuts should be documented")],
+    ["codex", "a draft that equals a footer", unboxedCodexPane("\n  ? for shortcuts")],
+    ["codex", "a boxed draft that starts like a footer", boxedCodexPane("\n  Context 87% left in the source")],
+    ["codex", "text after its footer", `${unboxedCodexPane()}\nmy draft`],
+    ["codex", "a longer sentence in place of its footer", unboxedCodexPane(undefined, "  Context 87% left in the source")],
+    ["codex", "a dialog below its box", `${boxedCodexPane()}\n  Allow this command? (y/n)`],
+    ["codex", "a running turn", `• Working (2s • esc to interrupt)\n${boxedCodexPane()}`]
+  ] as [Vendor, string, string][])("keeps a %s process showing %s, on either look", async (id, _name, screen) => {
+    const empty = { claude: claudePane(), antigravity: agyPane(), codex: boxedCodexPane() }[id];
+    for (const screens of [[screen], [empty, screen]]) expect(await over(id, screens)).toEqual({ status: "deferred", replaced: false, begun: 0 });
+  });
+
+  it.each([
+    ["an owner prompt between captures", { screens: [idle, "❯ wait, one question\nauto mode on\n"] }],
+    ["a multiline draft", { screens: ["❯ first line\n  second line\nauto mode on\n"] }],
+    ["a running turn", { screens: ["✻ Thinking… (3s · esc to interrupt)\n❯ \nauto mode on\n"] }],
+    ["an unreadable screen", { screens: [""] }],
+    ["copy mode", { display: ok("0\tclaude\t1\t0\n") }],
+    ["copy mode under another mode", { display: ok("0\tclaude\t2\t0\n") }],
+    ["a truncated inspection", { display: ok("0\tclaude") }],
+    ["an inspection without its last field", { display: ok("0\tclaude\t0\n") }],
+    ["a malformed inspection", { display: ok("0\tclaude\t\t0\n") }],
+    ["another foreground program", { display: ok("0\tvim\t0\t0\n") }],
+    ["a failed inspection", { display: { exitCode: 1, stdout: "", stderr: "no server" } }]
+  ] as [string, { screens?: string[]; display?: TmuxResult }][])("does not touch the process during %s", async (_name, { screens = [idle], display = ok("0\tclaude\t0\t0\n") }) => {
+    const calls: string[][] = [];
+    const captures = [...screens];
+    const controller = new TmuxController(async (args) => {
+      calls.push([...args]);
+      if (args[0] === "display-message") return display;
+      return ok(args[0] === "capture-pane" ? captures.length > 1 ? captures.shift() : captures[0] : "");
+    }, null, null, null, noopSleep);
+    const begin = vi.fn();
+    expect(await controller.restartPane(1, reviewer(), seen, randomUUID(), begin)).toMatchObject({ status: "deferred" });
+    expect(begin).not.toHaveBeenCalled();
+    expect(calls.map((args) => args[0]).filter((name) => name !== "display-message" && name !== "capture-pane")).toEqual([]);
+  });
+
+  it.each([
+    ["fails", { exitCode: 1, stdout: "", stderr: "lost server" }], ["reports an incomplete exit", ok("1\tclaude")], ["reports only an exit", ok("1\n")]
+  ])("leaves a pane alone when an inspection %s and the next one finds it alive", async (_name, first) => {
+    const calls: string[][] = [];
+    let failed = false;
+    const controller = new TmuxController(async (args) => {
+      calls.push([...args]);
+      if (args[0] === "list-windows") return ok("claude\n");
+      if (args[0] !== "display-message") return ok();
+      if (failed) return ok("0\tclaude\t0\t0\n");
+      failed = true;
+      return first;
+    }, null, null, null, noopSleep);
+    await controller.ensureSession(1, [reviewer()]);
+    expect(calls.flat()).not.toContain("respawn-pane");
+  });
+
+  it.skipIf(!tmuxInstalled)("replaces exactly the process it saw, live or dead, in the same pane with a new log", async () => {
+    const agent = reviewer("sleep", "#!/bin/sh\nprintf '❯ \\nauto mode on\\n'\nexec sleep 60\n");
+    const socket = `coord-review-${process.pid}-${Date.now()}`;
+    let failLaunch = false;
+    const runner: TmuxRunner = (args, input) => {
+      const sent = failLaunch && args[0] === "if-shell" ? args.map((arg) => {
+        // Only the final respawn names a missing window; tmux has already run what precedes it.
+        const at = arg.lastIndexOf("respawn-pane");
+        return at < 0 ? arg : arg.slice(0, at) + arg.slice(at).replace(target, `${target}-missing`);
+      }) : args;
+      return runTmux(["-L", socket, "-f", "/dev/null", ...sent], input);
+    };
+    const controller = new TmuxController(runner, null, null, null, undefined, "grp", null);
+    const logs = join(agent.root, "logs");
+    const target = controller.target(3, agent.id);
+    const pane = async () => (await controller.identifyPane(target))!;
+    const shown = () => expect.poll(async () => (await controller.capturePane(target)).includes("auto mode on") &&
+      (await controller.inspectPane(target)).foreground === "sleep", { timeout: 5000 }).toBe(true);
+    const restart = (from: Awaited<ReturnType<typeof pane>>, token: string) => controller.restartPane(3, agent, from, token, () => undefined, logs);
+    try {
+      await controller.startSession(3, [agent], () => logs);
+      await shown();
+      const first = await pane();
+      // A launch that fails part-way leaves no mark, so recovery can tell that nothing was replaced.
+      failLaunch = true;
+      expect(await restart(first, randomUUID())).toMatchObject({ status: "deferred", reason: expect.stringContaining("refused the restart") });
+      failLaunch = false;
+      expect(await pane()).toEqual(first);
+      const token = randomUUID();
+      expect(await restart(first, token)).toEqual({ status: "restarted" });
+      const second = await pane();
+      expect(second).toMatchObject({ windowId: first.windowId, paneId: first.paneId, dead: false, token });
+      expect(second.panePid).not.toBe(first.panePid);
+      await shown();
+      // What was seen before is gone, so the same request changes nothing.
+      expect(await restart(first, randomUUID())).toMatchObject({ status: "deferred", reason: "its terminal process changed during the restart" });
+      expect(await pane()).toEqual(second);
+      process.kill(second.panePid, "SIGKILL");
+      await expect.poll(async () => (await pane()).dead, { timeout: 5000 }).toBe(true);
+      expect(await restart(await pane(), randomUUID())).toEqual({ status: "restarted" });
+      expect(await pane()).toMatchObject({ windowId: first.windowId, paneId: first.paneId, dead: false });
+      // Three launches, and the failed one, which had already opened its log.
+      expect(readdirSync(logs).filter((name) => name.endsWith(".log"))).toHaveLength(4);
+      expect(await controller.identifyPane(controller.target(3, "missing"))).toBeNull();
+    } finally { await runner(["kill-server"]); }
+  });
 });
 
 it("flushes partial terminal chunks and keeps bytes ordered between timestamp prefixes", async () => {

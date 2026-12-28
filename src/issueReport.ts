@@ -1,4 +1,5 @@
 import { NO_CHECKS } from "./projectChecks.js";
+import { finalAuthority, finalReviewEnabled, finalReviewOutcome, selectFinalReviewer } from "./finalReview.js";
 import { currentFinalRetry, isGrokSeat, type BallotBatch, type CursorsState, type StartState } from "./state.js";
 import { coordMergesPullRequest, describeWorkflowStep, type WorkflowStepId } from "./steps.js";
 import { containmentCoverage } from "./agentLifecycle.js";
@@ -35,7 +36,8 @@ const stageNames: Record<WorkflowStepId, string> = {
   "R3.plan-ballot": "choosing a plan", "R3.plan-revise": "revising the plan",
   "R3.plan-verify": "verifying the plan", "R4.implement": "implementing", "R4.amend-ballot": "reviewing scope changes",
   "R5.compare": "reviewing implementations", "R5.compare-ballot": "choosing an implementation",
-  "R6.revise": "revising", "R6.ballot": "reviewing the revision", "R6.follow-up": "filing follow-up issues", "R7.finalize": "finalizing"
+  "R6.revise": "revising", "R6.ballot": "reviewing the revision", "R6.follow-up": "filing follow-up issues",
+  "R6.final-review": "reviewing the final change", "R6.final-fix": "answering the final review", "R7.finalize": "finalizing"
 };
 
 export const holdDescription = (reason: CursorsState["holds"][number]["reason"]): string => ({
@@ -44,7 +46,7 @@ export const holdDescription = (reason: CursorsState["holds"][number]["reason"])
   "harness-gone": "the agent terminal is unavailable; restore it before releasing this hold",
   "vendor-wait": "the agent application is waiting for its own retry",
   "vendor-failure": "the agent application reported a failure; inspect its terminal",
-  unobservable: "the terminal cannot be inspected; restore terminal access before releasing this hold"
+  unobservable: "the terminal or its session cannot be identified; restore terminal access and session reports before releasing this hold"
 })[reason];
 
 const finalization = (cursors: CursorsState) =>
@@ -62,6 +64,43 @@ export const holdRecoveryCommand = (issue: number, cursors: CursorsState, hold: 
   return `coord resume --issue ${issue} ` +
     (uniqueAgent ? `--agent ${hold.agent}` : `--hold ${hold.id}`) +
     (hold.reason === "nudge-loop" ? " --reset-nudge-budget" : "") + ` --coord-runtime ${shellQuote(coordRoot)}`;
+};
+
+/** Reviewer, waits, results and what is left for the owner; empty on runs without a final review. */
+const finalReviewLines = (start: StartState, cursors: CursorsState): string[] => {
+  if (!finalReviewEnabled(start)) return [];
+  const outcome = finalReviewOutcome(start, cursors);
+  const lines: string[] = [];
+  const author = finalAuthority(cursors)?.author;
+  // A skip while manually paused leaves the step here until the run resumes.
+  const active = !cursors.completed && !cursors.abandoned && cursors.issueCursor.stepId === "R6.final-review" && outcome.skipped === null;
+  if (author !== undefined) {
+    for (const { round, review, fix } of outcome.chain?.rounds ?? []) {
+      const count = (severity: string) => review.finalReview.findings.filter((finding) => finding.severity === severity).length;
+      const answered = (disposition: string) => fix?.finalFix.dispositions.filter((entry) => entry.disposition === disposition).length;
+      lines.push(`Final review ${round} by ${review.agent}: ${count("blocking")} blocking, ${count("minor")} minor; ${
+        fix === null ? "no response from the author" : `the author fixed ${answered("fixed")} and rejected ${answered("rejected")}`}.`);
+    }
+    if (active) {
+      const { agent, passedOver } = selectFinalReviewer(start, cursors, author);
+      for (const entry of passedOver) lines.push(`Not the final reviewer: ${entry.agent}, which ${entry.reason}.`);
+      const assignment = cursors.finalReview?.assignment;
+      lines.push(assignment == null ? `Final reviewer: ${agent ?? "(none eligible)"}.`
+        : assignment.waiting !== null ? `[WAIT] Final review ${assignment.round} by ${assignment.agent}: ${assignment.waiting}.`
+          : `Final review ${assignment.round} by ${assignment.agent}: ${assignment.sessionId === null ? "starting a new session" : "under way in a new session"}.`,
+      `Begin this review again: ${issueCommand(`restart-action --agent ${assignment?.agent ?? agent ?? "<agent>"}`, start.issue, start.coordRoot)}`,
+      `Continue without it: ${issueCommand("skip-final-review", start.issue, start.coordRoot)}`);
+    }
+  }
+  if (outcome.skipped !== null) lines.push(`[WARN] Final review skipped: ${outcome.skipped}.`);
+  if (cursors.completed || cursors.issueCursor.stepId === "R7.finalize") {
+    for (const warning of outcome.warnings) lines.push(`[WARN] ${warning} You must review it before merging.`);
+  }
+  const comment = cursors.finalReview?.comment;
+  if (comment != null && comment.warning !== null) {
+    lines.push(`[WARN] The final review record is not on the pull request: ${comment.warning}. Run coord ${start.issue} again to retry it.`);
+  }
+  return lines;
 };
 
 /**
@@ -99,6 +138,9 @@ export const renderIssueReport = (
       : cursors.completed
         ? "complete"
         : (stageNames[cursors.issueCursor.stepId] ?? "running");
+  // Until finalization the configured policy stands: a later review can still clear an objection.
+  const merges = cursors.completed || cursors.issueCursor.stepId === "R7.finalize"
+    ? finalReviewOutcome(start, cursors).merges : coordMergesPullRequest(start.prPolicy);
   const needsAction = cursors.paused || cursors.holds.length > 0 || cursors.ownerQuestion != null || cursors.publication.status === "failed";
   // A finished issue has no live containment risk; post-run agent state must not downgrade it.
   const uncertain = !cursors.completed && lifecycle !== undefined && cursors.activeRoster.some((id) => {
@@ -113,7 +155,7 @@ export const renderIssueReport = (
   const lines = [
     `==== coord status: issue ${start.issue} ====`,
     `${cue} Issue ${start.issue}: ${phase}`,
-    `Pull request handling: ${cursors.completed && cursors.publication.status === "not-required" ? "you open and merge it (legacy owner-only)" : coordMergesPullRequest(start.prPolicy) ? "coordinator opens and merges it" : "coordinator opens a draft; you review and merge"}.`,
+    `Pull request handling: ${cursors.completed && cursors.publication.status === "not-required" ? "you open and merge it (legacy owner-only)" : merges ? "coordinator opens and merges it" : "coordinator opens a draft; you review and merge"}.`,
     `Chosen agent: ${chosen ?? "(not selected yet)"}`,
     `Implementation commit: ${implementationPin ?? "(none)"}`,
     `Final commit (PR head): ${pin ?? "(none)"}`,
@@ -152,6 +194,7 @@ export const renderIssueReport = (
     }
     if (cursors.droppedAgents.length > 0) lines.push(`Dropped agents: ${cursors.droppedAgents.join(", ")}; historical objections are not approvals or filing receipts.`);
   }
+  lines.push(...finalReviewLines(start, cursors));
   if (cursors.manualPaused) lines.push(`Manual pause: active (${issueCommand("resume", start.issue, start.coordRoot)} clears only this pause).`);
   for (const agent of cursors.activeRoster) {
     const wait = currentScrollbackWait(cursors, agent, lifecycle);
@@ -205,11 +248,11 @@ export const renderIssueReport = (
   }
   if (cursors.publication.status === "completed" && url !== null) {
     lines.push(
-      coordMergesPullRequest(start.prPolicy)
+      merges
         ? "Merge: coordinator merged this PR."
         : "Merge: owner merges this PR (draft until you mark it ready)."
     );
-  } else if (cursors.publication.status === "failed" && url !== null && coordMergesPullRequest(start.prPolicy)) {
+  } else if (cursors.publication.status === "failed" && url !== null && merges) {
     lines.push(`Merge: coordinator merge failed (${cursors.publication.error}). Merge at the URL above.`);
   }
   if (cursors.publication.error !== null && cursors.publication.status === "failed") {

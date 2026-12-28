@@ -2,9 +2,11 @@ import { existsSync, writeFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { readAction, writeAction } from "../src/action.js";
 import { computeInputSetHash } from "../src/evidence.js";
+import { finalReviewOutcome } from "../src/finalReview.js";
 import { electionRows } from "../src/electionAnalytics.js";
 import * as hash from "../src/hash.js";
-import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
+import { observeAgentLifecycle, orderAgentAction, readAgentLifecycle, recordAgentReady } from "../src/agentLifecycle.js";
+import type { materializeFinalReview } from "../src/materializedInputs.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentResponsePath, agentRuntimePaths, issueRuntimePaths } from "../src/paths.js";
 import {
@@ -25,21 +27,32 @@ import {
   initialCursors,
   mutateCursorsState,
   readAnalyticsRuntime,
+  emptyResourceObservation,
   readCursorsState,
   readJournal,
   readStartState,
   setPaused,
   writeCursorsState
 } from "../src/state.js";
+import { STEP_DEFINITIONS } from "../src/steps.js";
+import type { TerminalAdapter } from "../src/terminal.js";
 import { TmuxController } from "../src/tmux.js";
 import { writeAgentResponse } from "../src/ballotResponse.js";
 import { canonicalBallotPath } from "../src/ballotPublication.js";
-import { applyOwnerAnswer, dropOwnerAgent } from "../src/ownerControls.js";
+import { applyOwnerAnswer, dropOwnerAgent, setOwnerPause, skipFinalReview } from "../src/ownerControls.js";
 import type { AcceptedResponse, BallotBatch, CursorsState } from "../src/state.js";
 import { decide } from "../src/machine.js";
 import { followUpKey } from "../src/githubIssue.js";
 import { createHash, randomUUID } from "node:crypto";
 import { actionIdFor, fixture } from "./support/runLoopFixture.js";
+
+// These tests decide when a final review may appear; the canary builds its real checkout.
+vi.mock("../src/materializedInputs.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../src/materializedInputs.js")>(),
+  materializeFinalReview: async (input: { baselineSha: string }): ReturnType<typeof materializeFinalReview> => ({ inputSetHash: "c".repeat(64), packetDir: "/packet",
+    manifestPath: "/packet/manifest.json", entries: [], worktrees: [], omitted: [],
+    review: { localPath: "/checkout", issuePath: "/packet/issue.md", baselineSha: input.baselineSha, targetSha: gitShaFixture("revision") } })
+}));
 
 const responseDigestFixture = (seed: string): string =>
   createHash("sha256").update(seed, "utf8").digest("hex");
@@ -1121,4 +1134,555 @@ describe("third revision closeout", () => {
       expect(recovered.agents.codex?.actionId).toBeNull();
     }
   );
+});
+
+describe("independent final review", () => {
+  const pins = { implementation: gitShaFixture("implementation"), revision: gitShaFixture("revision"), fixed: gitShaFixture("fixed") };
+  /** An agreed revision whose approved plan and file map have their full voting record. */
+  const agreedFixture = (roster: string[], round: number, planVotes: Record<string, string> = {}) => {
+    const { paths } = fixture({ origin: "https://github.com/acme/app.git", prPolicy: "coord-merged", roster });
+    const now = "2026-08-11T12:00:00.000Z";
+    const saved = readStartState(paths);
+    writeFileSync(paths.start, JSON.stringify({ ...saved, finalReviewer: "claude",
+      agents: saved.agents.map((agent) => ({ ...agent, delivery: "both", harnessProcess: agent.id })) }));
+    writeFileSync(paths.issueSnapshot, JSON.stringify({ repository: "acme/app", number: 1, title: "Issue", body: "Body", url: "https://github.com/acme/app/issues/1" }));
+    const submission = (stepId: "R3.plan-revise" | "R4.implement" | "R6.revise", at: number | null, extra: object) => ({ stepId, agent: "codex", round: at,
+      submissionSha: gitShaFixture(stepId), path: STEP_DEFINITIONS[stepId].requiredPath(1, "codex", at), acceptedAt: now, ...extra });
+    const drafts = roster.map((agent) => ({ stepId: "R2.plan", agent, round: null, submissionSha: gitShaFixture(`plan-${agent}`), path: ".plans/issue-1/plan.md", acceptedAt: now }));
+    const plan = submission("R3.plan-revise", 1, { approvedPaths: ["src/a.ts"] });
+    const implementation = submission("R4.implement", null, { productPin: pins.implementation });
+    const batch = (kind: BallotBatch["kind"], at: number, voters = roster) =>
+      publishedBallotBatchFixture({ kind, activeRoster: voters, round: at, batchId: randomUUID(), commitSha: gitShaFixture(randomUUID()) });
+    const decision = (kind: string, input: object) => ({ kind, algorithm: "plurality-active-roster-v1", inputSetHash: "b".repeat(64), activeRoster: roster,
+      inputs: [input], decisionId: `${kind}:${"b".repeat(64)}`, supersedes: null, decidedAt: now });
+    const amendment = { sequence: 1, request: { agent: "codex", commitSha: gitShaFixture("request"), path: ".signals/issue-1/request.json" },
+      proposal: { protocolVersion: 1, artifact: "plan-amendment-request", issue: 1, issueSessionId: saved.issueSessionId, agent: "codex", actionId: actionIdFor("codex"),
+        inputSetHash: "e".repeat(64), scopeHash: "f".repeat(64), explanation: "Regression", additionalPaths: [{ path: "test/a.test.ts", reason: "Regression" }] },
+      plans: [{ agent: "codex", commitSha: plan.submissionSha, path: plan.path }], activeRoster: roster, resume: { stepId: "R4.implement", round: null },
+      requestedAt: now, outcome: "approved", evidenceSha: gitShaFixture("votes"), ballots: [], rationale: "Approved", decidedAt: now };
+    writeCursorsState(paths, cursorsStateSchema.parse({ ...readCursorsState(paths), amendments: [amendment], amendmentSequence: 1,
+      issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round },
+      accepted: [...drafts, plan, implementation, submission("R6.revise", round, { productPin: pins.revision })],
+      derived: { consensus: null,
+        planSelection: { ...decision("plan-selection", { kind: "plan", agent: "codex", submissionSha: gitShaFixture("plan"), path: ".plans/issue-1/plan.md" }), selectedAgents: ["codex"] },
+        implementationSelection: { ...decision("implementation-selection", { kind: "implementation", agent: "codex", submissionSha: implementation.submissionSha,
+          path: implementation.path, productPin: pins.implementation }), winner: "codex", reviser: "codex", implementationPin: pins.implementation } },
+      acceptedResponses: [...(["R3.plan-verify", "R6.ballot"] as const).flatMap((stepId) => roster.map((agent) =>
+        acceptedResponseFixture({ stepId, agent, round: stepId === "R6.ballot" ? round : 1, disposition: "approve" }))),
+      ...roster.flatMap((agent) => [acceptedResponseFixture({ stepId: "R3.plan-ballot", agent, choice: planVotes[agent] ?? "codex" }),
+        acceptedResponseFixture({ stepId: "R5.compare-ballot", agent, choice: "codex" })])],
+      ballotBatches: [batch("plan-verify-ballot-batch", 1), batch("consensus-ballot-batch", round)] }));
+    const mirror = new BareMirror(paths.mirror, saved.origin, async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" }));
+    const tick = () => new CoordinatorRunLoop(paths, { mirror, tmux: null, log: () => undefined }).runTick();
+    /** Publish the remaining voters' ballots, as the coordinator does after a drop. */
+    const republish = (voters: string[]) => mutateCursorsState(paths, (current) => cursorsStateSchema.parse({ ...current,
+      ballotBatches: [...current.ballotBatches, batch("consensus-ballot-batch", round, voters)] }));
+    const evidence = (stepId: "R6.final-review" | "R6.final-fix", agent: string, at: number, extra: object) => mutateCursorsState(paths, (current) =>
+      cursorsStateSchema.parse({ ...current, finalReview: { ...current.finalReview, assignment: null },
+        accepted: [...current.accepted, { stepId, agent, round: at, acceptedAt: now, submissionSha: gitShaFixture(`${stepId}-${at}`),
+          path: STEP_DEFINITIONS[stepId].requiredPath(1, agent, at), ...extra }] }));
+    const start = () => readStartState(paths);
+    /** What the coordinator would have ordered this round to read. */
+    const common = (stepId: "R6.final-review" | "R6.final-fix", at: number) => ({ actionId: actionIdFor("r"),
+      inputSetHash: computeInputSetHash(deriveBoundInputs(start(), readCursorsState(paths), stepId, at)) });
+    const review = (agent: string, at: number, reviewedSha: string, findings: object[]) => evidence("R6.final-review", agent, at,
+      { finalReview: { ...common("R6.final-review", at), reviewedSha, verdict: "Reviewed.", findings } });
+    const block = (agent: string, at: number, reviewedSha: string) => review(agent, at, reviewedSha,
+      [{ id: "B1", severity: "blocking", path: "src/a.ts", line: 1, rule: "Rule.", failure: "Failure." }]);
+    const answer = (at: number, parentSha: string, productPin: string, extra: object = {}) => evidence("R6.final-fix", "codex", at, { productPin, ...extra,
+      finalFix: { ...common("R6.final-fix", at), parentSha, reviewSubmissionSha: gitShaFixture(`R6.final-review-${at}`),
+        dispositions: [{ id: "B1", disposition: productPin === parentSha ? "rejected" : "fixed", explanation: "Because." }] } });
+    /** Nothing may be authorized: no cleanup input, no further order and no merge. */
+    const expectStopped = async () => {
+      const orders = (state: CursorsState) => Object.values(state.agents).map((agent) => agent.actionId);
+      const before = orders(readCursorsState(paths));
+      const cursors = await tick();
+      expect(cursors.issueCursor.stepId).not.toBe("R7.finalize");
+      expect(cursors.finalReview?.assignment).toBeNull();
+      expect(orders(cursors)).toEqual(before);
+      expect(deriveBoundInputs(start(), cursors, "R7.finalize", null)).toEqual([]);
+      expect(finalReviewOutcome(start(), cursors).merges).toBe(false);
+    };
+    return { paths, mirror, tick, republish, review, block, answer, expectStopped, start };
+  };
+
+  it.each([false, true])("finalizes the agreed product, not the original implementation, after an early drop to one (fix accepted: %s)", async (fixed) => {
+    const run = agreedFixture(["claude", "codex"], 1);
+    expect((await run.tick()).issueCursor).toMatchObject({ stepId: "R6.final-review", round: 1 });
+    if (fixed) {
+      run.block("claude", 1, pins.revision);
+      run.answer(1, pins.revision, pins.fixed);
+    }
+    dropOwnerAgent(run.paths, "claude");
+    run.republish(["codex"]);
+    const after = await run.tick();
+    expect(after.issueCursor.stepId).toBe("R7.finalize");
+    expect(deriveBoundInputs(run.start(), after, "R7.finalize", null)).toMatchObject([{ kind: "consensus", commitSha: fixed ? pins.fixed : pins.revision }]);
+    const outcome = finalReviewOutcome(run.start(), after);
+    expect(outcome.skipped).toContain("no eligible reviewer: claude was dropped");
+    expect(outcome.merges).toBe(!fixed);
+    expect(outcome.unreviewed).toEqual(fixed ? { from: pins.revision, to: pins.fixed } : null);
+    expect(readJournal(run.paths).filter((event) => event.type === "final-review-skipped")).toHaveLength(1);
+  });
+
+  it.each([[1, false], [1, true], [3, false]])("keeps the approved plan, amendment and review history when the roster shrinks to two (agreed in round %s, fix accepted: %s)", async (round, answered) => {
+    const run = agreedFixture(["claude", "codex", "antigravity"], round);
+    await run.tick();
+    run.block("claude", 1, pins.revision);
+    const before = buildOrder(run.paths, run.start(), await run.tick(), "codex", "R6.final-fix", 1);
+    expect(before.approvedPaths).toEqual(["src/a.ts", "test/a.test.ts"]);
+    if (answered) run.answer(1, pins.revision, pins.fixed);
+    const { accepted } = readCursorsState(run.paths);
+    dropOwnerAgent(run.paths, "claude");
+    // Only the ballots of the remaining voters are published again; nothing is planned or built again.
+    expect(readCursorsState(run.paths)).toMatchObject({ accepted, issueCursor: { stepId: "R6.ballot", round } });
+    run.republish(["codex", "antigravity"]);
+    const after = await run.tick();
+    expect(after.issueCursor).toMatchObject(answered ? { stepId: "R6.final-review", round: 2 } : { stepId: "R6.final-fix", round: 1 });
+    expect(after.derived.consensus?.activeRoster).toEqual(["codex", "antigravity"]);
+    expect(await resolveApprovedPaths(run.mirror, after, "R6.final-fix")).toEqual(before.approvedPaths);
+    const again = buildOrder(run.paths, run.start(), after, "codex", "R6.final-fix", 1);
+    expect({ inputs: again.inputs, scopeHash: again.scopeHash }).toEqual({ inputs: before.inputs, scopeHash: before.scopeHash });
+    expect(again.inputs.filter((input) => input.kind === "prior-revision")).toMatchObject([{ commitSha: pins.revision }]);
+    // The dropped reviewer's accepted round stands; one other agent takes the next.
+    if (!answered) run.answer(1, pins.revision, pins.fixed);
+    if (!answered) await run.tick();
+    const next = await run.tick();
+    expect(next.accepted.slice(0, accepted.length)).toEqual(accepted);
+    expect(next.finalReview?.assignment).toMatchObject({ agent: "antigravity", round: 2, targetSha: pins.fixed });
+    expect(deriveBoundInputs(run.start(), next, "R6.final-review", 2).map((input) => input.kind)).toEqual(["selected-plan", "review-target", "final-review", "final-fix"]);
+  });
+
+  it("withdraws the agreed revision and its reviews when the remaining votes elect another plan", async () => {
+    const run = agreedFixture(["claude", "codex", "antigravity"], 1, { codex: "antigravity", antigravity: "claude" });
+    await run.tick();
+    run.block("claude", 1, pins.revision);
+    dropOwnerAgent(run.paths, "claude");
+    const after = readCursorsState(run.paths);
+    expect(after.issueCursor.stepId).toBe("R3.plan-ballot");
+    expect(after.finalReview).toBeUndefined();
+    expect(after.accepted.every((entry) => entry.stepId === "R2.plan")).toBe(true);
+  });
+
+  it.each(["missing", "no longer an approval", "a different response", "from another batch"])("stops when a former voter's plan approval is %s", async (change) => {
+    const run = agreedFixture(["claude", "codex", "antigravity"], 3);
+    await run.tick();
+    run.block("claude", 1, pins.revision);
+    dropOwnerAgent(run.paths, "claude");
+    run.republish(["codex", "antigravity"]);
+    mutateCursorsState(run.paths, (current) => cursorsStateSchema.parse({ ...current,
+      ballotBatches: change !== "from another batch" ? current.ballotBatches
+        : current.ballotBatches.map((batch) => batch.kind === "plan-verify-ballot-batch" ? { ...batch, batchId: randomUUID() } : batch),
+      acceptedResponses: current.acceptedResponses.flatMap((vote) => vote.agent !== "claude" || vote.stepId !== "R3.plan-verify" || change === "from another batch" ? [vote]
+        : change === "missing" ? [] : [change === "a different response" ? { ...vote, responseSha256: "0".repeat(64) } : { ...vote, disposition: "revise" as const }]) }));
+    await run.expectStopped();
+    expect(await resolveApprovedPaths(run.mirror, readCursorsState(run.paths), "R6.final-fix")).toEqual([]);
+  });
+
+  it.each([null, "R6.final-review", "R6.final-fix"])("replays reviews and fixes only with the exact inputs of their round (corrupted: %s)", async (corrupted) => {
+    const run = agreedFixture(["claude", "codex"], 1);
+    await run.tick();
+    run.block("claude", 1, pins.revision);
+    // This answer keeps the commit and proposes a check, neither of which was there for review 1.
+    run.answer(1, pins.revision, pins.revision, { checkProposal: { implementationCommitSha: pins.revision, commands: [{ name: "extra", argv: ["true"] }],
+      entryPointPaths: ["package.json"], description: "Extra check" } });
+    run.block("claude", 2, pins.revision);
+    run.answer(2, pins.revision, pins.fixed);
+    run.review("claude", 3, pins.fixed, []);
+    mutateCursorsState(run.paths, (current) => cursorsStateSchema.parse({ ...current, accepted: current.accepted.map((entry) =>
+      entry.stepId !== corrupted || entry.round !== 1 ? entry : { ...entry,
+        ...(entry.finalReview === undefined ? {} : { finalReview: { ...entry.finalReview, inputSetHash: "0".repeat(64) } }),
+        ...(entry.finalFix === undefined ? {} : { finalFix: { ...entry.finalFix, inputSetHash: "0".repeat(64) } }) }) }));
+    if (corrupted !== null) return run.expectStopped();
+    const after = await run.tick();
+    expect(after.issueCursor.stepId).toBe("R7.finalize");
+    expect(deriveBoundInputs(run.start(), after, "R7.finalize", null)[0]).toMatchObject({ kind: "consensus", commitSha: pins.fixed });
+    expect(finalReviewOutcome(run.start(), after)).toMatchObject({ merges: true, warnings: [] });
+  });
+
+  /** A scripted terminal and hooks for the reviewer; every tick uses a new coordinator. */
+  const reviewerFixture = async (reported = true) => {
+    const run = agreedFixture(["claude", "codex"], 1);
+    const { paths, mirror } = run;
+    let clock = Date.parse("2026-08-11T13:00:00.000Z");
+    const now = () => new Date(clock).toISOString();
+    const earlier = actionIdFor("claude", 7);
+    mutateCursorsState(paths, (current) => cursorsStateSchema.parse({ ...current,
+      agents: { ...current.agents, claude: { ...current.agents.claude, lastAcceptedActionId: earlier } } }));
+    const observe = (kind: Parameters<typeof observeAgentLifecycle>[2]["kind"], sessionId: string) => {
+      clock += 1000;
+      observeAgentLifecycle(paths, "claude", { kind, eventName: kind, sessionId, turnId: "turn" }, now());
+    };
+    if (reported) observe("session-start", "old");
+    orderAgentAction(paths, "claude", earlier, "d".repeat(64), now());
+    if (reported) observe("prompt-submitted", "old");
+    const pane = { windowId: "@1", paneId: "%1", panePid: 100, dead: false, token: null as string | null };
+    const script = { crash: null as "before" | "after" | null, launches: 0, sends: [] as string[], unseen: false, reminders: 0,
+      /** Restart attempts that were saved, and whether tmux refuses to carry them out. */
+      attempts: 0, refuse: false, screen: "", nudge: null as (() => object) | null };
+    const terminal = {
+      target: (issue: number, agent: string) => `coord-${issue}:${agent}`,
+      inspectPane: async () => script.unseen ? { alive: false, foreground: "", ownerTyping: false, inputOff: false, unknown: true }
+        : { alive: !pane.dead, foreground: "claude", ownerTyping: false, inputOff: false },
+      capturePane: async () => script.screen, identifyPane: async () => script.unseen ? null : { ...pane },
+      // Like tmux, an ordinary restore relaunches the CLI in every dead pane it is given.
+      ensureSession: async (_issue: number, agents: { id: string }[]) => {
+        if (!pane.dead || !agents.some((agent) => agent.id === "claude")) return;
+        Object.assign(pane, { panePid: pane.panePid + 1, dead: false });
+        script.launches += 1;
+      },
+      openOwnerAgentClients: async () => ({ status: "already-open", count: 2 }),
+      restartPane: async (_issue: number, _agent: unknown, _seen: unknown, token: string, begin: () => void) => {
+        begin();
+        script.attempts += 1;
+        if (script.crash === "before") throw new Error("coordinator stopped");
+        if (script.refuse) return { status: "deferred", reason: "its terminal refused the restart: bad command" };
+        Object.assign(pane, { panePid: pane.panePid + 1, dead: false, token });
+        script.launches += 1;
+        if (script.crash === "after") throw new Error("coordinator stopped");
+        return { status: "restarted" };
+      },
+      remind: async () => { script.reminders += 1; return { status: "sent", reason: "sent", stage: "complete" }; },
+      nudge: async (_issue: number, agent: { id: string }, _path: string, _assert: () => void, actionId: string, _digest: string, reserve: () => void) => {
+        if (agent.id === "claude" && script.nudge !== null) return script.nudge();
+        reserve();
+        if (agent.id === "claude") script.sends.push(actionId);
+        return { status: "sent", reason: "sent", stage: "complete" };
+      }
+    } as unknown as TerminalAdapter;
+    const loop = () => new CoordinatorRunLoop(paths, { mirror, terminal, now, log: () => undefined, sleep: async () => undefined,
+      transcriptRoots: { claude: null, codex: null } });
+    const tick = () => { clock += 1000; return loop().runTick(); };
+    const runtime = agentRuntimePaths(paths, "claude");
+    const assignment = () => readCursorsState(paths).finalReview!.assignment!;
+    const idle = () => { observe("stopped", "old"); recordAgentReady(paths, "claude", earlier, now()); };
+    return { ...run, tick, observe, idle, pane, script, runtime, assignment, now, advance: (ms: number) => { clock += ms; },
+      /** The owner presses `n` for the reviewer, which the next poll handles first. */
+      remind: () => {
+        const coordinator = loop();
+        coordinator.reminders().find((entry) => entry.label === "claude")!.request();
+        clock += 1000;
+        return coordinator.runTick();
+      },
+      /** What starting coord does to the terminals. */
+      startup: () => loop().restoreTerminals() };
+  };
+
+  it("restarts the reviewer once and publishes only to a proven new and unused session, through every restart of coord", async () => {
+    const { paths, tick, observe, idle, pane, script, runtime, assignment, now, advance } = await reviewerFixture();
+    const untouched = () => { expect(existsSync(runtime.action)).toBe(false); expect(script.sends).toEqual([]); };
+    await tick(); // consensus
+    await tick();
+    const { actionId } = assignment();
+    // The reviewer's last turn is still running, so its process stays, even with a receipt already written.
+    writeFileSync(runtime.ready, `ready ${actionIdFor("claude", 7)}\n`);
+    await tick();
+    expect(assignment()).toMatchObject({ actionId, restart: null, waiting: "its last turn has not finished" });
+    idle();
+    script.crash = "before"; // saved, but the process was never replaced
+    await expect(tick()).rejects.toThrow("coordinator stopped");
+    expect(script.launches).toBe(0);
+    script.crash = "after"; // replaced, but coord stopped before hearing so
+    await expect(tick()).rejects.toThrow("coordinator stopped");
+    script.crash = null;
+    await tick();
+    observe("status", "old"); // the exiting session's last report proves nothing
+    await tick();
+    expect(script.launches).toBe(1);
+    expect(pane.token).toBe(assignment().restart!.token);
+    // Time alone proves nothing either: coord asks the owner, and a release does not restart it again.
+    advance(300_000);
+    const held = await tick();
+    expect(held.holds).toMatchObject([{ agent: "claude", actionId, reason: "unobservable" }]);
+    setOwnerPause(paths, false, { hold: held.holds[0]!.id }, now());
+    await tick();
+    expect(script.launches).toBe(1);
+    untouched();
+    observe("status", "new");
+    await tick();
+    expect(readAction(runtime.action).actionId).toBe(actionId);
+    expect(assignment()).toMatchObject({ actionId, sessionId: "new", waiting: null });
+    expect(script.sends).toEqual([actionId]);
+
+    // Stopping between the file write and the cursor save adopts the published file.
+    const { actionDigest } = readCursorsState(paths).agents.claude!;
+    mutateCursorsState(paths, (current) => ({ ...current, agents: { ...current.agents, claude: { ...current.agents.claude!, status: "idle", actionDigest: null } } }));
+    await tick();
+    expect(readCursorsState(paths).agents.claude).toMatchObject({ actionId, status: "ordered", actionDigest });
+    expect(script).toMatchObject({ launches: 1, sends: [actionId] });
+    expect(readJournal(paths).filter((event) => event.type === "final-review-assigned")).toHaveLength(1);
+  });
+
+  it.each(["session", "terminal", "terminal after a while"])("asks the owner when it cannot identify the reviewer's %s before a restart, and keeps the review", async (missing) => {
+    const { paths, tick, observe, idle, script, assignment, now, advance } = await reviewerFixture(missing !== "session");
+    script.unseen = missing === "terminal";
+    await tick();
+    await tick();
+    const { actionId } = assignment();
+    if (missing === "terminal after a while") {
+      // A reviewer still at work is seen, so no time limit applies to it, and a short gap needs nobody.
+      advance(7_200_000);
+      for (const unseen of [false, true, false, true]) {
+        script.unseen = unseen;
+        expect((await tick()).holds).toEqual([]);
+        // Each gap starts its own wait.
+        expect(assignment()).toMatchObject(unseen ? { unidentifiedSince: now() } : { waiting: "its last turn has not finished" });
+        advance(200_000);
+      }
+      expect((await tick()).holds).toEqual([]);
+    }
+    advance(300_000);
+    const held = await tick();
+    expect(held.holds).toMatchObject([{ agent: "claude", actionId, reason: "unobservable" }]);
+    // A release allows another full wait, then coord asks again.
+    setOwnerPause(paths, false, { hold: held.holds[0]!.id }, now());
+    expect((await tick()).holds).toEqual([]);
+    advance(300_000);
+    const again = await tick();
+    expect(again.holds).toMatchObject([{ actionId, reason: "unobservable" }]);
+    expect(script).toMatchObject({ launches: 0, sends: [] });
+    if (missing === "session") {
+      skipFinalReview(paths);
+      expect(readCursorsState(paths)).toMatchObject({ holds: [], paused: false, finalReview: { assignment: null, skipped: { by: "owner" } } });
+      return;
+    }
+    // Once it is seen again the same review goes on.
+    setOwnerPause(paths, false, { hold: again.holds[0]!.id }, now());
+    script.unseen = false;
+    idle();
+    await tick();
+    observe("status", "new");
+    await tick();
+    expect(assignment()).toMatchObject({ actionId, sessionId: "new" });
+    expect(script).toMatchObject({ launches: 1, sends: [actionId] });
+  });
+
+  /** Up to the first send: a reviewer restarted once, with its review published to session "new". */
+  const publishedFixture = async () => {
+    const run = await reviewerFixture();
+    await run.tick();
+    await run.tick();
+    run.idle();
+    await run.tick();
+    run.observe("status", "new");
+    return { ...run, publish: run.tick, release: (hold: { id: string }) => setOwnerPause(run.paths, false, { hold: hold.id }, run.now()) };
+  };
+
+  it("keeps a reviewer whose earlier message was never confirmed, even in a session that looks unused", async () => {
+    const { paths, tick, observe, script, assignment, now } = await reviewerFixture(false);
+    observe("session-start", "old");
+    const sentAt = now();
+    mutateCursorsState(paths, (current) => cursorsStateSchema.parse({ ...current, actionSafety: { ...current.actionSafety, claude: {
+      actionId: actionIdFor("claude", 7), sends: 1, lastSendAt: sentAt, reserved: true, deferrals: [], holdGeneration: 0, observationChecks: 0,
+      nextObservationAt: null, activityAt: sentAt, resource: emptyResourceObservation() } } }));
+    await tick();
+    await tick();
+    expect(readAgentLifecycle(paths).agents.claude).toMatchObject({ freshSession: true, sessionUsed: false, idleEvidence: { turnEndedAt: null } });
+    expect(assignment()).toMatchObject({ restart: null, waiting: "an earlier message to it was never confirmed" });
+    expect(script.attempts).toBe(0);
+    // A turn that finishes after that message settles it.
+    observe("prompt-submitted", "old");
+    await tick();
+    expect(script.attempts).toBe(0);
+    observe("stopped", "old");
+    recordAgentReady(paths, "claude", actionIdFor("claude", 7), now());
+    await tick();
+    expect(script).toMatchObject({ attempts: 1, launches: 1 });
+  });
+
+  it("retries a refused restart at most once a minute, then asks the owner", async () => {
+    const { paths, tick, idle, script, assignment, advance, now } = await reviewerFixture();
+    await tick();
+    await tick();
+    idle();
+    script.refuse = true;
+    for (let poll = 0; poll < 10; poll += 1) expect((await tick()).holds).toEqual([]);
+    expect(script.attempts).toBe(1);
+    expect(assignment().waiting).toBe("its terminal refused the restart: bad command");
+    let holds = readCursorsState(paths).holds;
+    for (let minute = 0; minute < 10 && holds.length === 0; minute += 1) {
+      advance(60_000);
+      holds = (await tick()).holds;
+    }
+    expect(holds).toMatchObject([{ agent: "claude", reason: "unobservable" }]);
+    expect(script).toMatchObject({ attempts: 6, launches: 0 });
+    expect(readJournal(paths).filter((event) => event.type === "final-review-restarted")).toHaveLength(6);
+    // A release tries again at once.
+    script.refuse = false;
+    advance(1000);
+    setOwnerPause(paths, false, { hold: holds[0]!.id }, now());
+    await tick();
+    expect(script).toMatchObject({ attempts: 7, launches: 1 });
+  });
+
+  it("asks the owner when the terminal of a review under way stays missing, and goes on once it is back", async () => {
+    const { publish, tick, release, script, assignment, advance, now } = await publishedFixture();
+    await publish();
+    const { actionId } = assignment();
+    advance(7_200_000); // a long review is normal
+    for (const unseen of [true, false, true]) {
+      script.unseen = unseen;
+      expect((await tick()).holds).toEqual([]);
+      expect(assignment()).toMatchObject(unseen ? { unidentifiedSince: now(), waiting: expect.stringContaining("cannot be identified") } : { waiting: null });
+      if (unseen) advance(200_000);
+    }
+    expect((await tick()).holds).toEqual([]);
+    advance(100_000);
+    const held = await tick();
+    expect(held.holds).toMatchObject([{ agent: "claude", actionId, reason: "unobservable" }]);
+    release(held.holds[0]!);
+    script.unseen = false;
+    expect((await tick()).holds).toEqual([]);
+    expect(assignment()).toMatchObject({ actionId, sessionId: "new", lostSessionId: null, waiting: null });
+    expect(script.launches).toBe(1);
+  });
+
+  it("sends nothing to a replacement window before its CLI has reported a session", async () => {
+    const { publish, tick, remind, pane, script, assignment, advance } = await publishedFixture();
+    script.screen = "❯ \n-- INSERT --\n";
+    await publish();
+    const { actionId } = assignment();
+    expect(script.sends).toEqual([actionId]);
+    Object.assign(pane, { windowId: "@9", paneId: "%9", panePid: 900, token: null });
+    // Long enough for the ordinary single resend to a quiet agent.
+    for (let minute = 0; minute < 8; minute += 1) {
+      advance(60_000);
+      expect((await tick()).holds).toEqual([]);
+    }
+    await remind();
+    expect(script).toMatchObject({ sends: [actionId], reminders: 0 });
+    expect(assignment()).toMatchObject({ actionId, sessionId: "new" });
+    expect(assignment().waiting).toContain("its terminal window was replaced; begin this review again with coord restart-action --agent claude");
+    // In the window coord launched, both would have been sent.
+    Object.assign(pane, { windowId: "@1", paneId: "%1", token: assignment().restart!.token });
+    await remind();
+    expect(script.reminders).toBe(1);
+    for (let minute = 0; minute < 8; minute += 1) { advance(60_000); await tick(); }
+    expect(script.sends).toEqual([actionId, actionId]);
+  });
+
+  it("restarts the reviewer after one release when its CLI exits just before the first send", async () => {
+    const { publish, tick, release, pane, script, assignment } = await publishedFixture();
+    script.nudge = () => { pane.dead = true; return { status: "gone", reason: "pane-dead", stage: "gate" }; };
+    const held = await publish();
+    const { actionId } = assignment();
+    expect(held.holds).toMatchObject([{ agent: "claude", actionId, reason: "harness-gone" }]);
+    expect(assignment()).toMatchObject({ sessionId: null, lostSessionId: "new" });
+    script.nudge = null;
+    release(held.holds[0]!);
+    expect((await tick()).holds).toEqual([]);
+    expect(script.launches).toBe(2);
+  });
+
+  it("does not take an unreadable terminal for an exit at the first send", async () => {
+    const { publish, tick, script, assignment } = await publishedFixture();
+    script.nudge = () => ({ status: "busy", reason: "pane-unknown", stage: "gate" });
+    expect((await publish()).holds).toEqual([]);
+    expect(assignment()).toMatchObject({ sessionId: "new", lostSessionId: null });
+    script.nudge = null;
+    await tick();
+    expect(script).toMatchObject({ launches: 1, sends: [assignment().actionId] });
+  });
+
+  it("does not hand the review to a new session that was already used", async () => {
+    const { tick, observe, idle, script, runtime, assignment, paths } = await reviewerFixture();
+    await tick();
+    await tick();
+    idle();
+    await tick();
+    observe("status", "new");
+    observe("prompt-submitted", "new"); // the owner typed first
+    observe("stopped", "new");
+    await tick();
+    expect(assignment().waiting).toContain("used before coord could give it the review");
+    expect(existsSync(runtime.action)).toBe(false);
+    expect(script.sends).toEqual([]);
+    // Skipping is the way out; the agreed product goes on unchanged.
+    skipFinalReview(paths);
+    expect(() => skipFinalReview(paths)).toThrow("nothing to skip");
+    const after = await tick();
+    expect(after.issueCursor.stepId).toBe("R7.finalize");
+    expect(finalReviewOutcome(readStartState(paths), after)).toMatchObject({ skipped: "the owner skipped it", merges: true, chain: { pin: pins.revision } });
+  });
+
+  it("resumes the same review in a new session after its CLI exits, corrects it and accepts it once", async () => {
+    const { paths, start, mirror, tick, observe, idle, pane, script, runtime, assignment, advance, startup } = await reviewerFixture();
+    await tick();
+    await tick();
+    idle();
+    await tick();
+    observe("status", "new");
+    await tick();
+    const { actionId, round } = assignment();
+    observe("prompt-submitted", "new");
+    pane.dead = true;
+    await startup(); // an exit while coord was stopped is left to the review as well
+    const held = await tick();
+    expect(held.holds).toMatchObject([{ agent: "claude", actionId, reason: "harness-gone" }]);
+    await startup();
+    await tick();
+    expect(script.launches).toBe(1); // nothing restarts without the owner's release
+    advance(60_000);
+    setOwnerPause(paths, false, { hold: held.holds[0]!.id }, new Date(Date.parse(held.updatedAt) + 60_000).toISOString());
+    await tick();
+    expect(script.launches).toBe(2);
+    expect(script.sends).toEqual([actionId]);
+    observe("status", "newer");
+    advance(300_000); // the ordinary wait before repeating a message
+    await tick();
+    await tick();
+    expect(assignment()).toMatchObject({ actionId, round, sessionId: "newer", lostSessionId: null });
+    expect(script.sends).toEqual([actionId, actionId]);
+    observe("stopped", "new"); // late evidence from the lost session is refused
+    expect(readAgentLifecycle(paths).agents.claude).toMatchObject({ sessionId: "newer", idleEvidence: { turnEndedAt: null } });
+
+    observe("prompt-submitted", "newer");
+    const order = buildOrder(paths, start(), readCursorsState(paths), "claude", "R6.final-review", round, actionId);
+    const review = (outcome: string) => `Action: ${actionId}\nRound: 1\nInput set hash: ${computeInputSetHash(order.inputs)}\nReviewed commit: ${pins.revision}\n\n` +
+      `## Findings\n\nNone\n\n## Verdict\n\nOutcome: ${outcome}\nThe whole change was read.\n`;
+    let blob = review("blockers found");
+    vi.spyOn(mirror, "fetchBranch").mockResolvedValue({ ok: true, ref: "refs/remotes/origin/issue-1/claude", tip: "a".repeat(40) });
+    vi.spyOn(mirror, "isReachable").mockResolvedValue(true);
+    vi.spyOn(mirror, "readBlob").mockImplementation(async (_sha, path) => path === order.requiredPath ? blob : null);
+    writeFileSync(runtime.complete, "a".repeat(40));
+    await tick();
+    expect(readAction(runtime.action)).toMatchObject({ actionId });
+    expect(readAction(runtime.action).body).toContain("the verdict contradicts the findings");
+    blob = review("no blockers");
+    pane.dead = true; // submitted work counts even if its session has exited since
+    writeFileSync(runtime.complete, "a".repeat(40));
+    await startup();
+    const after = await tick();
+    await tick();
+    expect(after.accepted.filter((entry) => entry.stepId === "R6.final-review")).toMatchObject([{ round: 1, finalReview: { reviewedSha: pins.revision, findings: [] } }]);
+    expect(after.issueCursor.stepId).toBe("R7.finalize");
+    expect(script.launches).toBe(2);
+    expect(readJournal(paths).filter((event) => event.type === "final-review-accepted")).toHaveLength(1);
+  });
+
+  it("holds a review whose CLI exited before its first send, and says how to go on after the whole terminal was lost", async () => {
+    const { paths, tick, observe, idle, pane, script, assignment, startup } = await reviewerFixture();
+    await tick();
+    await tick();
+    idle();
+    await tick();
+    observe("status", "new");
+    await tick();
+    const { actionId } = assignment();
+    // A new terminal server: another pane, without the launch mark, where another session reports.
+    Object.assign(pane, { panePid: 900, token: null });
+    observe("status", "other");
+    await tick();
+    expect(assignment()).toMatchObject({ actionId, sessionId: "new" });
+    expect(assignment().waiting).toContain("begin this review again with coord restart-action --agent claude");
+    expect(script.sends).toEqual([actionId]);
+
+    mutateCursorsState(paths, (current) => cursorsStateSchema.parse({ ...current,
+      actionSafety: { ...current.actionSafety, claude: { ...current.actionSafety.claude!, sends: 0, lastSendAt: null } } }));
+    pane.dead = true;
+    await startup();
+    expect((await tick()).holds).toMatchObject([{ agent: "claude", actionId, reason: "harness-gone" }]);
+    expect(assignment()).toMatchObject({ actionId, sessionId: null, lostSessionId: "new" });
+    expect(script.launches).toBe(1);
+  });
 });

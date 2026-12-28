@@ -12,7 +12,7 @@ import { guardVendorSchema, handleAgentEvent, lifecycleVendorSchema } from "./ag
 import type { GrokHost } from "./agentTrust.js";
 import { assertGrokLaunchReady, checkGrokHost, prepareGrokProfile } from "./grokSandbox.js";
 import { guardShellRequest, recordContainmentProbe, shellGuardResponse } from "./shellGuard.js";
-import { buildAnalytics, renderAnalytics, renderElections } from "./analytics.js";
+import { buildAnalytics, finalReviewForRun, renderAnalytics, renderElections, renderFinalReviews, type FinalReviewAnalytics } from "./analytics.js";
 import { electionRows, type ElectionRow } from "./electionAnalytics.js";
 import { initializeAgentLifecycle, readAgentLifecycle } from "./agentLifecycle.js";
 import { doctor, renderDoctorReport } from "./doctor.js";
@@ -84,7 +84,7 @@ import {
 } from "./state.js";
 import { type WorkflowProfile } from "./steps.js";
 import { applyOwnerAnswer, clearAgentLocalWork, dropOwnerAgent, invalidateUnpublishedBatches,
-  queueOwnerGuidance, setOwnerPause } from "./ownerControls.js";
+  queueOwnerGuidance, setOwnerPause, skipFinalReview } from "./ownerControls.js";
 import { startInteractiveSession, type InteractiveSession, type TerminalInput, type TerminalOutput } from "./interactive.js";
 import {
   defaultTerminalBackend,
@@ -375,6 +375,7 @@ Usage:
   coord next --issue <issue> [--product <path> | --coord-runtime <path>] [--agent <agent>]
   coord answer <question-id> <retry|revise|abandon> --issue <issue> [--product <path> | --coord-runtime <path>]
   coord drop <agent> --issue <issue> [--product <path> | --coord-runtime <path>]
+  coord skip-final-review --issue <issue> [--product <path> | --coord-runtime <path>]
   coord pause|resume|restart-action|abandon --issue <issue> [--product <path> | --coord-runtime <path>]
   coord resume --issue <issue> [--agent <agent> | --hold <id>] [--reset-nudge-budget] [--run]
                [--product <path> | --coord-runtime <path>]
@@ -487,6 +488,7 @@ const commandDescriptions: Record<string, string> = {
   "restart-action": "Discard the selected pending action/response and issue a new assignment; use interactive n for a nondestructive reminder instead. Example: coord restart-action --issue 161 --agent codex.",
   answer: "Answer the exact pending owner question; only its permitted choices are accepted. Example: coord answer QUESTION retry --issue 161.",
   drop: "Remove an active agent and rederive decisions; this can invalidate pending work. Example: coord drop cursor --issue 161.",
+  "skip-final-review": "Stop waiting for the independent final review and continue to finalization; unanswered objections cannot be skipped. Example: coord skip-final-review --issue 161.",
   abandon: "End an issue without accepting further work. Example: coord abandon --issue 161.",
   attach: "Reopen missing terminal windows for a running issue without starting a runner. Example: coord attach 161.",
   detach: "Close agent terminal/tmux sessions but retain issue runtime and branches; detach manual also returns clean, pushed clones to base. Example: coord detach 161 --dry-run.",
@@ -879,6 +881,7 @@ const analyticsSummary = (parsed: ParsedArgs, io: CliIo, roots: string[]): strin
   }));
   const lookup = summaryLookup(parsed, io, roots);
   const rows: ElectionRow[] = [];
+  const reviews: FinalReviewAnalytics[] = [];
   const excluded: string[] = [];
   for (const issue of [...issues].sort((a, b) => a - b)) {
     const exclude = (reason: string) => excluded.push(`- Issue ${issue} excluded (${reason})`);
@@ -901,10 +904,15 @@ const analyticsSummary = (parsed: ParsedArgs, io: CliIo, roots: string[]): strin
     else if (run.abandoned) exclude("abandoned");
     else if (!run.completed) exclude("unfinished");
     else if (!run.journal.some((event) => event.type === "started")) exclude("unreadable");
-    else rows.push(...electionRows(run));
+    else {
+      rows.push(...electionRows(run));
+      const review = finalReviewForRun(run.start, run.journal);
+      if (review !== null) reviews.push(review);
+    }
   }
   return [`Runs requested=${issues.size} completed=${issues.size - excluded.length} excluded=${excluded.length}`,
-    ...excluded, "", rows.length ? renderElections(rows) : "No completed runs to summarize.", ""].join("\n");
+    ...excluded, "", rows.length ? renderElections(rows) : "No completed runs to summarize.",
+    ...(reviews.length ? ["", renderFinalReviews(reviews)] : []), ""].join("\n");
 };
 
 /**
@@ -1469,6 +1477,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         branchTemplate: config.branch,
         baseBranch: config.baseBranch,
         maxRevisionRounds: config.maxRevisionRounds,
+        // Only runs started with a frozen preference have a final review.
+        ...(profile === "consensus" ? { finalReviewer: config.finalReviewer ?? "antigravity" } : {}),
         prPolicy: config.prPolicy,
         automationDigest: digest.digest,
         automationDigestScheme: "sha256-length-prefixed-v1",
@@ -2180,6 +2190,16 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       return 0;
     }
 
+    if (command === "skip-final-review") {
+      allowedFlags(parsed, ["issue", "coord-runtime", "product"]);
+      if (parsed.positionals.length !== 0) throw new Error("skip-final-review takes no positional arguments.");
+      const paths = existingContext(parsed, io);
+      skipFinalReview(paths);
+      await makeRunLoop(paths).runTick();
+      io.stdout("Final review skipped; the latest agreed or fixed commit goes to finalization.\n");
+      return 0;
+    }
+
     if (command === "pause" || command === "resume") {
       allowedFlags(parsed, ["issue", "coord-runtime", "product", ...(command === "resume" ? ["agent", "hold", "reset-nudge-budget", "run"] : [])]);
       if (parsed.positionals.length !== 0) throw new Error(`${command} takes no positional arguments.`);
@@ -2225,6 +2245,9 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
             now,
             "invalidated by restart-action"
           ),
+          // A restarted final review is a new assignment: its reviewer's CLI restarts again.
+          ...(current.finalReview?.assignment != null && agents.includes(current.finalReview.assignment.agent)
+            ? { finalReview: { ...current.finalReview, assignment: null } } : {}),
           updatedAt: now
         });
         for (const agent of agents) {

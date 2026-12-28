@@ -27,6 +27,9 @@ import {
   agentIdSchema,
   citationDigestSchema,
   digestSchema,
+  finalFixRecordSchema,
+  finalReviewRecordSchema,
+  FINAL_REVIEW_ROUNDS,
   gitShaSchema,
   followUpEvidenceSchema,
   issueSchema,
@@ -41,6 +44,7 @@ import { resourceEvidenceSchema } from "./resourceEvidence.js";
 import {
   DEFAULT_MAX_REVISION_ROUNDS,
   DEFAULT_PR_POLICY,
+  STEP_DEFINITIONS,
   type EvidenceId,
   type GateId,
   type PrPolicy,
@@ -75,6 +79,8 @@ const stepIdSchema = z.enum([
   "R6.revise",
   "R6.ballot",
   "R6.follow-up",
+  "R6.final-review",
+  "R6.final-fix",
   "R7.finalize"
 ]);
 const gateIdSchema = z.enum([
@@ -100,6 +106,8 @@ const evidenceIdSchema = z.enum([
   "revision-pinned",
   "consensus-response-accepted",
   "follow-up-published",
+  "final-review-published",
+  "final-fix-pinned",
   "finalization-verified"
 ]);
 const ballotStepIdSchema = z.enum(["R3.plan-ballot", "R3.plan-verify", "R5.compare-ballot", "R6.ballot", "R4.amend-ballot"]);
@@ -356,6 +364,8 @@ export const coordinatorConfigSchema = z
     profile: workflowProfileSchema.default("consensus"),
     maxRevisionRounds: z.literal(DEFAULT_MAX_REVISION_ROUNDS).default(DEFAULT_MAX_REVISION_ROUNDS),
     prPolicy: prPolicySchema.default(DEFAULT_PR_POLICY),
+    /** Preferred independent reviewer of the final change; coord falls back in roster order. */
+    finalReviewer: agentIdSchema.optional(),
     digestPaths: z
       .array(
         z
@@ -482,6 +492,7 @@ export const workspaceDeclarationSchema = z
       .refine((value) => value.includes("{issue}") && value.includes("{agent}"))
       .optional(),
     prPolicy: prPolicySchema.optional(),
+    finalReviewer: agentIdSchema.optional(),
     digestPaths: z
       .array(
         z
@@ -515,6 +526,12 @@ export const startStateSchema = z
     baseBranch: z.string().min(1),
     maxRevisionRounds: z.literal(DEFAULT_MAX_REVISION_ROUNDS),
     prPolicy: prPolicySchema,
+    /**
+     * Frozen reviewer preference for a new consensus run. Deliberately has no
+     * read-time default: absent means the issue predates the final review and
+     * keeps the earlier sequence through every recovery.
+     */
+    finalReviewer: agentIdSchema.optional(),
     automationDigest: digestSchema,
     automationDigestScheme: z.literal("sha256-length-prefixed-v1"),
     automationDigestSources: z
@@ -761,6 +778,8 @@ export const acceptedSubmissionSchema = z
     checkProposal: checkProposalSchema.optional(),
     policyDigest: digestSchema.optional(),
     followUp: followUpEvidenceSchema.optional(),
+    finalReview: finalReviewRecordSchema.optional(),
+    finalFix: finalFixRecordSchema.optional(),
     disposition: z.enum(["approve", "revise", "escalate"]).optional(),
     approvedPaths: z.array(z.string().min(1)).optional(),
     choice: agentIdSchema.optional(),
@@ -886,7 +905,7 @@ export const pendingAmendmentSchema = z.object({
   proposal: planAmendmentRequestSchema,
   plans: z.array(artifactCitationSchema).min(1),
   activeRoster: z.array(agentIdSchema).min(1),
-  resume: z.object({ stepId: z.enum(["R4.implement", "R6.revise"]), round: z.number().int().positive().nullable() }).strict(),
+  resume: z.object({ stepId: z.enum(["R4.implement", "R6.revise", "R6.final-fix"]), round: z.number().int().positive().nullable() }).strict(),
   requestedAt: timestampSchema
 }).strict();
 
@@ -926,6 +945,63 @@ const emptyOwnerGuidance = (): z.infer<typeof ownerGuidanceSchema> => ({
   pending: [], generation: 0, bound: null, suspended: null
 });
 
+/**
+ * What the voters agreed, saved with the decision itself. A later drop clears
+ * the live decision and its roster no longer matches the verifying ballots, so
+ * the review, the fixes and cleanup all resolve their product and scope here.
+ */
+const finalAuthoritySchema = z.object({
+  consensus: consensusDerivedSchema,
+  author: agentIdSchema,
+  revision: artifactCitationSchema,
+  plans: z.array(artifactCitationSchema),
+  verification: z.object({
+    batchId: z.string().uuid(),
+    commitSha: gitShaSchema,
+    voters: z.array(z.object({ agent: agentIdSchema, responseSha256: digestSchema }).strict()).min(1)
+  }).strict().nullable()
+}).strict();
+
+/** One review order, reserved before its reviewer's CLI is restarted. */
+const finalReviewAssignmentSchema = z.object({
+  actionId: actionIdSchema,
+  agent: agentIdSchema,
+  round: z.number().int().min(1).max(FINAL_REVIEW_ROUNDS),
+  targetSha: gitShaSchema,
+  reservedAt: timestampSchema,
+  /** The session being replaced, and exactly where; saved before the restart. */
+  restart: z.object({
+    token: z.string().uuid(),
+    sessionId: z.string().min(1).nullable(),
+    windowId: z.string().min(1),
+    paneId: z.string().min(1),
+    panePid: z.number().int().positive(),
+    startedAt: timestampSchema
+  }).strict().nullable(),
+  /** The replacement session proven different and unused; only it may receive the order. */
+  sessionId: z.string().min(1).nullable(),
+  /** Set when that session's process exited with the review still owed. */
+  lostSessionId: z.string().min(1).nullable(),
+  waiting: z.string().min(1).nullable(),
+  /** Set while coord cannot identify the reviewer's terminal or session; cleared as soon as it can. */
+  unidentifiedSince: timestampSchema.optional()
+}).strict();
+
+const finalReviewStateSchema = z.object({
+  authority: finalAuthoritySchema.nullable(),
+  assignment: finalReviewAssignmentSchema.nullable(),
+  skipped: z.object({
+    by: z.enum(["owner", "coordinator"]),
+    reason: z.string().min(1),
+    at: timestampSchema
+  }).strict().nullable(),
+  comment: z.object({
+    finalSha: gitShaSchema,
+    id: z.number().int().positive().nullable(),
+    warning: z.string().min(1).nullable()
+  }).strict().optional()
+}).strict();
+
 export const cursorsStateSchema = z
   .object({
     formatVersion: z.literal(RUNTIME_FORMAT_VERSION),
@@ -951,6 +1027,8 @@ export const cursorsStateSchema = z
     pendingAmendment: pendingAmendmentSchema.nullable().default(null),
     amendments: z.array(amendmentDecisionSchema).default([]),
     checkAmendments: z.array(checkAmendmentSchema).optional(),
+    /** Present once an enabled run concludes its consensus or records a skip. */
+    finalReview: finalReviewStateSchema.optional(),
     postComplete: z.array(postCompleteRecordSchema).optional(),
     finalRetry: z.object({
       issueSessionId: z.string(), actionId: actionIdSchema, agent: agentIdSchema, submissionSha: gitShaSchema,
@@ -1056,7 +1134,13 @@ const journalEventTypeSchema = z.enum([
   "ballot-batch-invalidated",
   "clone-readiness-refused",
   "amendment-requested",
-  "amendment-decided"
+  "amendment-decided",
+  "final-review-assigned",
+  "final-review-restarted",
+  "final-review-accepted",
+  "final-fix-accepted",
+  "final-review-skipped",
+  "final-review-comment"
 ]);
 
 export const journalEventSchema = z
@@ -1095,6 +1179,9 @@ export type PlanSelectionDerived = z.infer<typeof planSelectionDerivedSchema>;
 export type ImplementationSelectionDerived = z.infer<typeof implementationSelectionDerivedSchema>;
 export type ConsensusDerived = z.infer<typeof consensusDerivedSchema>;
 export type DerivedState = z.infer<typeof derivedStateSchema>;
+export type FinalAuthority = z.infer<typeof finalAuthoritySchema>;
+export type FinalReviewAssignment = z.infer<typeof finalReviewAssignmentSchema>;
+export type FinalReviewState = z.infer<typeof finalReviewStateSchema>;
 // Preserve source compatibility for clients constructing pre-amendment state;
 // durable reads still validate and fill the new defaults with the schema.
 type AmendmentStateKeys = "amendmentSequence" | "pendingAmendment" | "amendments" | "amendmentRetirements" | "ownerGuidance";
@@ -1743,7 +1830,7 @@ export const dropAgent = (cursors: CursorsState, agent: string, now = new Date()
       const cursor = agents[id];
       if (cursor !== undefined) agents[id] = { ...cursor,
         stepId: pending.resume.stepId,
-        evidenceId: pending.resume.stepId === "R4.implement" ? "implementation-pinned" : "revision-pinned",
+        evidenceId: STEP_DEFINITIONS[pending.resume.stepId].evidenceId,
         actionId: null, actionDigest: null, submissionMode: null, submissionSha: null,
         status: "idle", outstanding: [], updatedAt: now };
     }
@@ -1752,7 +1839,7 @@ export const dropAgent = (cursors: CursorsState, agent: string, now = new Date()
     ...cursors,
     ...(pending === null ? {} : {
       issueCursor: { stepId: pending.resume.stepId,
-        gateId: pending.resume.stepId === "R4.implement" ? "gate-4-implementations" : "gate-6-consensus",
+        gateId: STEP_DEFINITIONS[pending.resume.stepId].gateId,
         round: pending.resume.round },
       pendingAmendment: null,
       amendments: [...(cursors.amendments ?? []), { ...pending, outcome: "cancelled", evidenceSha: null, ballots: [],
@@ -1774,8 +1861,11 @@ export const dropAgent = (cursors: CursorsState, agent: string, now = new Date()
         updatedAt: now
       }
     },
+    // A completed final review stays attributed to its author; only an
+    // unfilled round passes to the next reviewer.
     accepted: cursors.accepted.filter(
-      (submission) => submission.agent !== agent || submission.stepId !== cursors.issueCursor.stepId
+      (submission) => submission.agent !== agent || submission.stepId !== cursors.issueCursor.stepId ||
+        submission.finalReview !== undefined
     ),
     acceptedResponses: cursors.acceptedResponses.filter(
       (response) => response.agent !== agent || response.stepId !== cursors.issueCursor.stepId

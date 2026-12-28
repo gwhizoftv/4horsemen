@@ -20,8 +20,9 @@ that owes work (an ordered action whose `complete` is missing) is resent its
 current action with the resend prefix below. An agent that owes nothing is sent
 nothing; the run loop logs that and journals `nudge-deferred` with
 `code: "no-owed-action"`. Owner sends bypass automatic prompt, composer,
-foreground, spacing, budget and reservation gates. Copy mode is cancelled before
-typing; capture is optional and used only to choose vim keys. Configured
+foreground, spacing, budget and reservation gates. The one
+exception is a final review, which goes only to its [confirmed
+session](#final-review-sessions). Copy mode is cancelled before typing; capture is optional and used only to choose vim keys. Configured
 pull-only delivery does not prevent an explicit owner send.
 
 Every selection has a unique request ID and a journal outcome: `nudged` for
@@ -32,6 +33,58 @@ submit succeeds does not undo terminal delivery. Owner sends do not spend or
 reset automatic send credit, clear reservations, release holds or remove
 submitted files, and automatic delivery adds no send to the same agent in that
 poll.
+
+## Final review sessions
+
+A [final review](coord-driver.md#final-review) goes only to a session coord has seen
+replace the reviewer's earlier one. A ready file, a hold release or an owner reminder
+cannot stand in for that. Coord saves the review's action ID first and creates no
+`action.md`, so rereading, `coord next` and `n` find nothing to deliver.
+
+**Before the restart**, a session that has done any work must have a finished turn, no
+running tool, and a ready file for its last accepted action. Work that coord withdrew
+gets no ready file, so its finished turn is enough. A session that has done nothing
+needs neither. If an earlier message to the reviewer was never confirmed, coord waits
+for a turn that finishes after it, however unused the session looks. The pane must run the vendor's CLI outside copy mode and show an empty
+prompt with no dialog below it in two captures. In a layout without a box around the
+prompt, any extra row below it could be an unsent draft, even one worded like a footer.
+Claude and Antigravity may therefore show only their one known footer row there, and
+Codex must show its dim placeholder, which disappears once anything is typed.
+Changed-screen exceptions do not apply here. A failed or incomplete
+inspection only delays the restart: it never counts as an exited CLI. Coord saves the
+attempt, and tmux then replaces the process only if the pane, window and process are
+still the ones it saw. The window is marked with that attempt only once the process has
+been replaced. If tmux refuses, coord tries again at most once a minute and, after five
+minutes, raises an `unobservable` hold.
+
+**After it**, coord waits for a different session ID, with the earlier one retired.
+Another report from the earlier session proves nothing. The new session must still be
+unused: if someone typed in it first, coord asks for another restart instead. The first
+send checks this again before any key. Corrections go to the same session under the
+ordinary rules.
+
+**If coord cannot identify** the reviewer's terminal or session for five minutes, before
+or after the restart, or its terminal while the review is under way, it raises an
+`unobservable` hold and replaces nothing. The review
+keeps its action and round. Releasing the hold allows another five minutes, and
+`coord skip-final-review` goes on without the review. A reviewer that is visibly still
+working has no such limit.
+
+**After a stop**, coord compares the saved attempt with the pane, so it neither repeats
+a restart that happened nor assumes one that did not.
+
+**If the new session exits** with the review still owed, coord raises `harness-gone`.
+Releasing that hold allows one more restart, and the same action and round go to the
+next proven session. Events from the lost session are ignored. A `complete` file that
+is already there is checked first, so submitted work is not asked for twice. The same
+applies if the CLI exited while coord was stopped: starting coord relaunches the other
+agents' exited CLIs, but leaves this one to the review. If the whole terminal was lost,
+its new window has a session coord did not confirm, so `coord status` asks you to begin
+the review again with `coord restart-action`. Until then coord sends nothing to that
+window, not even an owner reminder, whether or not its CLI has reported a session.
+
+Codex, Claude and Antigravity report session IDs. We have not measured when Codex first
+reports one after a restart; coord waits for the report rather than assume it.
 
 ## Sending on ready
 
@@ -227,6 +280,7 @@ Pane gate (`GateReason`):
 | Code | What was observed |
 | --- | --- |
 | `pane-dead` | the pane is gone |
+| `pane-unknown` | coord could not read the pane's state; ordinary work is held as `harness-gone`, a final review waits until its terminal is identified again |
 | `owner-typing` | the pane is in copy mode, or the owner is typing |
 | `input-off` | the pane has input disabled |
 | `foreground-mismatch` | the foreground process is not the agent's harness (`detail` names it) |

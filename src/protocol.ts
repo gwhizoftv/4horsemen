@@ -173,6 +173,10 @@ const PRODUCT_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.@+$[\]()-]+$/;
 /** Top-level directories that hold coordination evidence rather than product files. */
 export const COORDINATION_ROOT_SEGMENTS: ReadonlySet<string> = new Set([".plans", ".signals", ".code-reviews"]);
 
+/** One issue's own coordination folders, which a final reviewer never sees: they name the winner and quote earlier voting. */
+export const issueCoordinationPaths = (issue: number): string[] =>
+  [...COORDINATION_ROOT_SEGMENTS].map((root) => `${root}/issue-${issue}`);
+
 /** True when every `[`/`(` closes with its own `]`/`)` around a non-empty body. */
 const hasBalancedNonEmptyDelimiters = (segment: string): boolean => {
   const open: { close: string; at: number }[] = [];
@@ -280,6 +284,64 @@ export const revisionReadyArtifactSchema = z
   })
   .strict();
 
+export const FINAL_REVIEW_ROUNDS = 3;
+export const FINAL_REVIEW_MAX_FINDINGS = 50;
+export const FINAL_REVIEW_TEXT_MAX_UTF16 = 2000;
+export const FINDING_ID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+
+const finalReviewTextSchema = z.string().max(FINAL_REVIEW_TEXT_MAX_UTF16,
+  `text must be at most ${FINAL_REVIEW_TEXT_MAX_UTF16} UTF-16 code units`)
+  .refine((value) => value.trim().length > 0, "text must not be blank");
+const findingIdSchema = z.string().regex(FINDING_ID_PATTERN, "expected a finding ID of 1-32 letters, digits, underscores or hyphens");
+
+export const finalReviewFindingSchema = z.object({
+  id: findingIdSchema,
+  severity: z.enum(["blocking", "minor"]),
+  path: repositoryPathSchema,
+  line: z.number().int().positive().refine(Number.isSafeInteger, "expected a safe integer line"),
+  rule: finalReviewTextSchema,
+  failure: finalReviewTextSchema
+}).strict();
+
+const uniqueIds = (items: readonly { id: string }[]): boolean => new Set(items.map((item) => item.id)).size === items.length;
+
+/** A validated final review, kept with its accepted submission. */
+export const finalReviewRecordSchema = z.object({
+  actionId: actionIdSchema,
+  inputSetHash: digestSchema,
+  reviewedSha: gitShaSchema,
+  verdict: finalReviewTextSchema,
+  findings: z.array(finalReviewFindingSchema).max(FINAL_REVIEW_MAX_FINDINGS).refine(uniqueIds, "finding IDs must be unique")
+}).strict();
+
+const findingDispositionsSchema = z.array(z.object({
+  id: findingIdSchema,
+  disposition: z.enum(["fixed", "rejected"]),
+  explanation: finalReviewTextSchema
+}).strict()).min(1).max(FINAL_REVIEW_MAX_FINDINGS).refine(uniqueIds, "finding IDs must be unique");
+
+export const finalFixReadyArtifactSchema = revisionReadyArtifactSchema.extend({
+  artifact: z.literal("final-fix-ready"),
+  actionId: actionIdSchema,
+  round: z.number().int().min(1).max(FINAL_REVIEW_ROUNDS),
+  reviewSubmissionSha: gitShaSchema,
+  dispositions: findingDispositionsSchema
+}).strict();
+
+/** The author's validated answer to one final review. */
+export const finalFixRecordSchema = z.object({
+  actionId: actionIdSchema,
+  inputSetHash: digestSchema,
+  reviewSubmissionSha: gitShaSchema,
+  parentSha: gitShaSchema,
+  dispositions: findingDispositionsSchema
+}).strict();
+
+export type FinalReviewFinding = z.infer<typeof finalReviewFindingSchema>;
+export type FinalReviewRecord = z.infer<typeof finalReviewRecordSchema>;
+export type FinalFixRecord = z.infer<typeof finalFixRecordSchema>;
+export type FinalFixReadyArtifact = z.infer<typeof finalFixReadyArtifactSchema>;
+
 /** Coordinator-published canonical consensus ballot (protocol version 2). */
 export const consensusBallotArtifactSchema = z
   .object({
@@ -346,6 +408,7 @@ export const publishedArtifactSchema = z.discriminatedUnion("artifact", [
   implementationReadyArtifactSchema,
   comparisonBallotArtifactSchema,
   revisionReadyArtifactSchema,
+  finalFixReadyArtifactSchema,
   consensusBallotArtifactSchema,
   finalizationArtifactSchema,
   followUpIssueArtifactSchema,

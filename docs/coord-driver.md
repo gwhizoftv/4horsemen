@@ -91,6 +91,9 @@ Start from `config.example.json`:
 - `profile`: persisted default (`solo`, `reviewed`, or `consensus`) used by
   product-resolved start and `coord N`
 - `maxRevisionRounds`: fixed at 3 or less; no round 4 is possible
+- `finalReviewer`: optional agent preferred for the independent final review in
+  the `consensus` profile; defaults to `antigravity`. A saved workspace
+  declaration accepts it too. Each issue keeps the value it started with
 - `prPolicy`: `coord-open-unmerged` (default; draft PR, owner merges),
   `coord-merged` (coord merges), or legacy `owner-only` (same as open-unmerged)
 - `digestPaths`: optional additional config-relative, confined source
@@ -751,7 +754,8 @@ COORD_AGENT=codex coord next --issue 42 --coord-runtime /path/to/runtime
 - `reviewed`: all configured reviewers participate in plan selection, one
   designated implementer continues with solo final checks.
 - `consensus`: every active agent joins, plans, reviews, implements, compares,
-  and ballots; one reviser prepares up to three rounds.
+  and ballots; one reviser prepares up to three rounds. An independent
+  [final review](#final-review) follows.
 
 In reviewed and consensus runs, the selected author revises the plan before
 implementation, even when ballots request no changes. The author and all
@@ -991,9 +995,10 @@ and required backlink/revision/key, then retains its verified number and URL.
 Transient lookup failures retain the receipt for another verification attempt,
 not another issue creation. Missing or incorrectly linked issues need correction.
 
-After active objectors have filed, the authorized reviser performs the usual
-current-issue cleanup. Ancestry checks and the final suite still apply to the
-exact revision, classified from the frozen baseline. The PR describes the
+After active objectors have filed, the [final review](#final-review) runs and the
+authorized reviser performs the usual current-issue cleanup. Ancestry checks and
+the final suite still apply to the exact revision plus any accepted final fixes,
+classified from the frozen baseline. The PR describes the
 capped conclusion and links the follow-ups. The configured PR policy, including
 whether the coordinator merges, is unchanged. Failed checks cannot be deferred
 as objections. Status names outstanding filers; inspect access or a harness
@@ -1308,6 +1313,78 @@ Manual pause, other holds, the nudge budget, roster, reviews and pins are never
 changed by resource recovery. Whenever evidence is missing, the report says
 `owner release required`.
 
+## Final review
+
+New `consensus` issues get up to three independent reviews after the agents agree
+and any follow-up issues are filed, and before cleanup. Issues already started
+without it, `solo` and `reviewed` runs keep their previous sequence.
+
+**Who reviews.** Coord starts at `finalReviewer` and follows the issue's saved
+agent order. It takes the first active agent that did not write the final change
+and whose CLI reports its session: Codex, Claude or Antigravity. Grok (including
+an upgraded Cursor), OpenCode and Muse cannot show that a restart replaced their
+session. Status and the log name anyone passed over and why. A usage limit or
+hold delays the reviewer; it does not replace them. If a reviewer is dropped and
+the agreement still stands (see **Drops** below), their accepted reviews stand
+too. The author first answers any open findings, then the next eligible agent takes
+the next round. With nobody eligible, coord records a skip and finalizes.
+
+**A new session.** Coord waits until the reviewer's last turn has finished, then
+restarts its CLI in the same terminal pane, so open Terminal and browser views
+keep working. No `action.md` exists until the new session reports a different ID.
+[Readiness policy](readiness-policy.md#final-review-sessions) has the exact rules.
+
+**What the reviewer gets.** The frozen issue, the approved plan and its approved
+extra files, and a separate checkout of the whole product at the reviewed commit.
+That checkout omits this issue's own `.plans`, `.signals` and `.code-reviews`
+folders. Coord checks that it holds exactly what Git checks out for that commit, so
+files Git always calls modified, such as old CRLF files under `* text eol=lf`, are
+accepted and real edits are not. The order gives a command that prints the full change since the issue
+baseline, and asks the reviewer not to look up earlier comparisons or votes.
+Later rounds add the previous review and its answers. If any of this is missing,
+coord retries instead of sending a partial review.
+
+**Findings and answers.** Each finding is `blocking` or `minor`. With no blockers
+the run goes on, and minor findings are recorded. Otherwise the author gives every
+finding one answer: `fixed`, with a product change, or `rejected`, with a reason.
+A fix is ordinary revision work: one product parent, the approved files, the usual
+amendment vote for extra ones, and the configured candidate checks. A new session
+then reviews the whole change again, even if every finding was rejected. After the
+third review the author's answer is final and nobody reviews it.
+
+**What still needs you.** Coord does not merge, even under `coord-merged`, while the
+last review has a rejected or unanswered blocker or a product change came after it.
+It opens a draft whose first lines name each one. A later clean review of the whole
+change clears earlier objections. Coord posts one comment with every review and
+answer, linked to the full documents, before any merge. If GitHub refuses it, the
+pull request stands; run `coord N` again to retry only the comment.
+
+**When it is stuck.** `coord status` shows what the review is waiting for.
+
+```bash
+coord restart-action --agent <reviewer> --issue N   # begin this review again in another session
+coord skip-final-review --issue N                   # go on without it
+```
+
+A skip works only while a review is owed. It cannot drop blockers the author has
+not answered, and it leaves other holds and a manual pause in place.
+
+**Drops.** A drop after agents have agreed keeps that revision, its approved files and
+every accepted review and fix when any of these is true:
+
+- the remaining votes still elect the same plan and implementation
+- only one agent is left
+- the agreement came in the third revision
+
+Coord publishes the remaining ballots again and continues. Otherwise the votes now
+elect something else, so the agreed revision and its reviews are withdrawn and the
+plan ballot runs again. A vote for the dropped agent no longer counts.
+
+**Saved history.** Before each review, answer, cleanup and merge, coord checks that
+every accepted review and answer names the exact inputs of its round, and that the
+votes that approved the plan, including those of agents dropped since, are unchanged.
+If not, it neither finalizes nor merges.
+
 ## Recovery and finalization
 
 On restart, pending completion SHAs are reverified, current actions are reused,
@@ -1315,8 +1392,8 @@ and satisfied origin evidence prevents duplicate advancement. Runtime format
 mismatches fail closed (formats 2 and 3 require `coord wipe-issue` and a fresh
 start under format 4).
 
-Finalization binds the accepted consensus/product pin to a separate cleanup
-pin. From consensus to cleanup, only deletion of the current issue's
+Finalization binds the accepted product pin (the agreed revision, or the last
+accepted [final fix](#final-review)) to a separate cleanup pin. From consensus to cleanup, only deletion of the current issue's
 `.plans/**`, `.signals/**`, and `.code-reviews/**` files is allowed. The driver
 then materializes a clean detached worktree at the cleanup pin and runs every
 configured argv check. Any verifier or check failure blocks PR creation. After

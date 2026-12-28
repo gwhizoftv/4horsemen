@@ -27,6 +27,26 @@ Endorsements by voter -> candidate (votes/opportunities)
 - b -> a=0/1 b=1/1
 ```
 
+### Final reviews
+
+A run that reached its [final review](coord-driver.md#final-review) adds a section
+with one row per accepted review. The times cover whole intervals, including waits
+and CLI restarts. Finding IDs are listed under the author's answer.
+
+```text
+Final reviews
+- Issue 1: complete; reviews=2 review time=41.50 min fix time=12.25 min
+  - review 1 by antigravity at 111111111111: blocking=1 minor=1 fixed=1 (B1) rejected=1 (M1) unanswered=0
+  - review 2 by codex at 222222222222: blocking=0 minor=0 fixed=0 rejected=0 unanswered=0
+```
+
+The state is `complete`, `skipped` with its reason, or `incomplete` when a review or
+answer is still owed. Minor findings in a review with no blockers need no answer, so
+they count as unanswered. A drop that sends the run back before consensus withdraws
+its earlier reviews, so they and their time are left out. `--issues` adds totals,
+including review and fix time, and then one row of counts for each reviewer. Runs that never reached a final
+review, including all older ones, have no section, and votes are counted as before.
+
 ### Compare completed runs
 
 Use `coord analytics --issues 1,2,3` to pool explicitly selected issues.

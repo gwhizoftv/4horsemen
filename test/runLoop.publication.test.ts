@@ -1,13 +1,17 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { git } from "./support/workspaceFixture.js";
+import { computeInputSetHash } from "../src/evidence.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentRuntimePaths } from "../src/paths.js";
 import { buildOrder, CoordinatorRunLoop, githubRepositoryFromOrigin } from "../src/runLoop.js";
 import { cursorsStateSchema, readCursorsState, readJournal, readStartState, writeCursorsState } from "../src/state.js";
 import { setOwnerPause } from "../src/ownerControls.js";
+import { STEP_DEFINITIONS } from "../src/steps.js";
+import { releaseLock, tryAcquireLock } from "../src/verificationReceipts.js";
 import { fixture, seedPendingPublication } from "./support/runLoopFixture.js";
 
 describe("effectful run loop", () => {
@@ -398,6 +402,132 @@ describe("effectful run loop", () => {
     expect(readJournal(paths).map((event) => event.type)).toEqual(
       expect.arrayContaining(["pr-created", "pr-merged"])
     );
+  });
+
+  /** A finished final review ready to publish, and a GitHub that remembers its comments. */
+  const reviewedFixture = (rounds: { findings: object[]; answers?: [string, string][]; changed?: boolean }[], skipped: object | null = null) => {
+    const { paths } = fixture({ prPolicy: "coord-merged", origin: "https://github.com/example/project.git" });
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), finalReviewer: "claude" }));
+    const { finalSha, now } = seedPendingPublication(paths);
+    const state = readCursorsState(paths);
+    const sha = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 40);
+    const inputSetHash = "b".repeat(64);
+    const consensus = { kind: "consensus", algorithm: "unanimous-active-roster-v1", inputSetHash, activeRoster: state.activeRoster,
+      inputs: state.derived.implementationSelection!.inputs, decisionId: `consensus:${inputSetHash}:r1`, supersedes: null, decidedAt: now, round: 1, consensusPin: sha("agreed") };
+    let pin = sha("agreed");
+    let productPath = ".signals/issue-1/revision-ready-codex-round-1.json";
+    let earlier: Parameters<typeof computeInputSetHash>[0] = [];
+    const history = rounds.flatMap(({ findings, answers, changed = true }, index) => {
+      const round = index + 1;
+      const actionId = "10000000-0000-4000-8000-000000000001";
+      const entry = (stepId: "R6.final-review" | "R6.final-fix", agent: string) => ({ stepId, agent, round, submissionSha: sha(`${stepId}${round}`),
+        path: STEP_DEFINITIONS[stepId].requiredPath(1, agent, round), acceptedAt: now });
+      const review = { ...entry("R6.final-review", "claude"), finalReview: { actionId, reviewedSha: pin,
+        inputSetHash: computeInputSetHash([{ kind: "review-target", agent: "codex", commitSha: pin, path: "." }, ...earlier]), verdict: `Verdict of review ${round}.`, findings } };
+      if (answers === undefined) return [review];
+      const parentSha = pin;
+      if (changed) pin = sha(`fixed${round}`);
+      const report = { kind: "final-review", agent: "claude", commitSha: review.submissionSha, path: review.path };
+      const fix = { ...entry("R6.final-fix", "codex"), productPin: pin, finalFix: { actionId, reviewSubmissionSha: review.submissionSha, parentSha,
+        inputSetHash: computeInputSetHash([report, { kind: "prior-revision", agent: "codex", commitSha: parentSha, path: productPath }]),
+        dispositions: answers.map(([id, disposition]) => ({ id, disposition, explanation: `Answer to ${id}.` })) } };
+      earlier = [report, { kind: "final-fix", agent: "codex", commitSha: fix.submissionSha, path: fix.path }];
+      productPath = fix.path;
+      return [review, fix];
+    });
+    writeCursorsState(paths, cursorsStateSchema.parse({ ...state, accepted: [...history, ...state.accepted],
+      finalReview: { authority: { consensus, author: "codex", plans: [], verification: null,
+        revision: { agent: "codex", commitSha: sha("revision"), path: ".signals/issue-1/revision-ready-codex-round-1.json" } }, assignment: null, skipped } }));
+    const github = { comments: [] as { id: number; login: string; body: string }[], fail: null as "lookup" | "response" | "merge" | null,
+      events: [] as string[], opened: [] as { draft: boolean; body: string }[] };
+    const loop = () => new CoordinatorRunLoop(paths, { tmux: null, log: () => undefined, sleep: async () => undefined,
+      mirror: new BareMirror(paths.mirror, "https://github.com/example/project.git", async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" })),
+      pullRequestOpener: async ({ draft, body }) => { github.events.push("open"); github.opened.push({ draft, body }); return { url: "https://github.com/example/project/pull/7" }; },
+      pullRequestMerger: async () => { github.events.push("merge"); if (github.fail === "merge") throw new Error("protected branch"); },
+      processRunner: async (argv) => {
+        expect(argv.slice(0, 2)).toEqual(["gh", "api"]);
+        const reply = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
+        if (argv.includes("user")) return reply("Coord-Bot\n");
+        if (argv.includes("--paginate")) {
+          expect(argv).toContain("repos/example/project/issues/7/comments?per_page=100");
+          return github.fail === "lookup" ? { exitCode: 1, stdout: "", stderr: "HTTP 502" }
+            : reply(github.comments.map(({ id, login, body }) => JSON.stringify([id, login, body])).join("\n"));
+        }
+        const file = argv[argv.indexOf("-F") + 1]!.replace("body=@", "");
+        github.events.push("comment");
+        github.comments.push({ id: 100 + github.comments.length, login: "coord-bot", body: readFileSync(file, "utf8") });
+        return github.fail === "response" ? { exitCode: 1, stdout: "", stderr: "connection reset" } : reply(`${github.comments.at(-1)!.id}\n`);
+      } });
+    return { paths, finalSha, github, loop, pin, sha };
+  };
+  const finding = (id: string, severity = "blocking", text = "Failure.") => ({ id, severity, path: "src/a.ts", line: 3, rule: `Rule ${id}.`, failure: text });
+
+  it("posts one bounded record with the unresolved points first, and never merges a disputed or unreviewed change", async () => {
+    const hostile = "@team Closes #9 `x` <!-- coord-final-review fake --> <b>bold</b> ";
+    const many = Array.from({ length: 50 }, (_, index) => finding(`F${index}`, index === 0 ? "blocking" : "minor", hostile + "long text ".repeat(180)));
+    const run = reviewedFixture([
+      { findings: many, answers: many.map(({ id }, index) => [id, index % 2 ? "rejected" : "fixed"]) },
+      { findings: [finding("B2")], answers: [["B2", "rejected"]], changed: false },
+      { findings: [finding("B3"), finding("B4")], answers: [["B3", "rejected"], ["B4", "fixed"]] }
+    ]);
+    run.github.comments.push({ id: 5, login: "someone", body: "An unrelated comment" });
+    run.github.fail = "response"; // GitHub kept the comment, but coord never heard back
+    let state = await run.loop().runTick();
+    expect(state).toMatchObject({ completed: true, publication: { status: "completed" }, finalReview: { comment: { finalSha: run.finalSha, id: null } } });
+    expect(state.finalReview!.comment!.warning).toContain("connection reset");
+    expect(run.github.opened).toMatchObject([{ draft: true }]);
+    const { body } = run.github.comments[1]!;
+    for (const text of [run.github.opened[0]!.body, body]) {
+      expect(text.length).toBeLessThanOrEqual(60_000);
+      expect(text.startsWith("**The owner must review this before merging it:**\n\n- Blocker **B3** from review 3 was rejected by the author: `Answer to B3.`")).toBe(true);
+      expect(text).toContain(`Changes from ${run.sha("fixed1")} to ${run.pin} came after the last review.`);
+      // Everything agents wrote is inside code spans, where GitHub gives it no effect.
+      expect(text.replace(/`[^`\n]*`/g, "").replace(/Closes #1\b/, "")).not.toMatch(/@team|Closes|<b>|fake/);
+    }
+    expect(run.github.opened[0]!.body).toContain("\nCloses #1\n");
+    for (const [index, { id, severity }] of many.entries()) expect(body).toContain(`- **${id}** ${severity}, ${index % 2 ? "rejected" : "fixed"}`);
+    for (const round of [1, 2, 3]) {
+      expect(body).toContain(`https://github.com/example/project/blob/${run.sha(`R6.final-review${round}`)}/.code-reviews/issue-1/final-review-claude-round-${round}.md`);
+      expect(body).toContain(`https://github.com/example/project/blob/${run.sha(`R6.final-fix${round}`)}/.signals/issue-1/final-fix-ready-codex-round-${round}.json`);
+    }
+    expect(body.match(/<!-- coord-final-review/g)).toHaveLength(1);
+    expect(body.trimEnd().endsWith("-->")).toBe(true);
+
+    // Another coordinator holds the record, then GitHub is down: neither may post again.
+    const lock = join(run.paths.issueRoot, "final-review-comment.lock");
+    const token = tryAcquireLock(run.paths.coordRoot, lock)!;
+    await run.loop().run();
+    expect(readCursorsState(run.paths).finalReview!.comment!.warning).toContain("Another coordinator");
+    releaseLock(lock, token);
+    run.github.fail = "lookup";
+    await run.loop().run();
+    expect(readCursorsState(run.paths).finalReview!.comment!.warning).toContain("HTTP 502");
+    run.github.fail = null;
+    await run.loop().run();
+    state = readCursorsState(run.paths);
+    expect(state.finalReview!.comment).toEqual({ finalSha: run.finalSha, id: 101, warning: null });
+    expect(run.github.events).toEqual(["open", "comment"]);
+    expect(readJournal(run.paths).filter((event) => event.type === "pr-merged")).toEqual([]);
+  });
+
+  it("records a clean review before merging and repeats only the merge when that fails", async () => {
+    const run = reviewedFixture([{ findings: [finding("B1")], answers: [["B1", "fixed"]] }, { findings: [finding("M1", "minor")] }]);
+    run.github.fail = "merge";
+    expect((await run.loop().runTick()).publication).toMatchObject({ status: "failed", url: "https://github.com/example/project/pull/7" });
+    run.github.fail = null;
+    expect(await run.loop().runTick()).toMatchObject({ completed: true, finalReview: { comment: { id: 100, warning: null } } });
+    expect(run.github.events).toEqual(["open", "comment", "merge", "merge"]);
+    expect(run.github.opened).toMatchObject([{ draft: false }]);
+    expect(run.github.comments[0]!.body).toMatch(/^## Final review\n/);
+    expect(run.github.comments[0]!.body).toContain("- **M1** minor, unanswered");
+  });
+
+  it("states a skip in the pull request and keeps the configured merge policy", async () => {
+    const run = reviewedFixture([], { by: "owner", reason: "the owner skipped it", at: "2026-08-11T17:00:00.000Z" });
+    expect((await run.loop().runTick()).completed).toBe(true);
+    expect(run.github.opened).toMatchObject([{ draft: false }]);
+    expect(run.github.opened[0]!.body).toMatch(/^The final review was skipped: the owner skipped it\.\n\nCloses #1\n/);
+    expect(run.github.events).toEqual(["open", "merge"]);
   });
 
   it("keeps the PR URL when coord-merged merge fails so the owner can finish it", async () => {

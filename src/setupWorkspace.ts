@@ -262,6 +262,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     profile: input.profile,
     maxRevisionRounds: 3,
     prPolicy: declared.prPolicy ?? "coord-open-unmerged",
+    ...(declared.finalReviewer === undefined ? {} : { finalReviewer: declared.finalReviewer }),
     digestPaths: declared.digestPaths ?? [],
     contextPaths: declared.contextPaths ?? [],
     checks,

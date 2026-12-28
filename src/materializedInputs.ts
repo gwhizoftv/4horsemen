@@ -3,13 +3,16 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   renameSync,
   rmSync,
   writeFileSync
 } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { git } from "./gitExec.js";
 import { sha256 } from "./hash.js";
@@ -21,6 +24,7 @@ import {
   inputWorktreePath,
   type IssueRuntimePaths
 } from "./paths.js";
+import { issueCoordinationPaths } from "./protocol.js";
 import type { BoundInput, MaterializedInputEntry, MaterializedInputs, MaterializedWorktree } from "./steps.js";
 
 /**
@@ -29,8 +33,12 @@ import type { BoundInput, MaterializedInputEntry, MaterializedInputs, Materializ
  */
 export const MATERIALIZED_MARKDOWN_KINDS: ReadonlySet<string> = new Set([
   "plan", "review", "selected-plan", "amendment-request", "approved-amendment-request", "amendment-approval",
-  "plan-ballot", "plan-verify-ballot", "plan-revision", "consensus-ballot", "check-proposal"
+  "plan-ballot", "plan-verify-ballot", "plan-revision", "consensus-ballot", "check-proposal",
+  "final-review", "final-fix"
 ]);
+
+/** The exact product an independent reviewer reads, exported by `materializeFinalReview` alone. */
+export const REVIEW_TARGET_KIND = "review-target";
 
 /**
  * Bound inputs whose `commitSha` is a product pin. These are exported as
@@ -187,6 +195,49 @@ const makeFilesReadOnly = (root: string): void => {
   for (const entry of readdirSync(root)) makeFilesReadOnly(join(root, entry));
 };
 
+/** Write a packet beside its final place, then move it there whole, so no reader finds half of one. */
+const publishPacket = async (paths: IssueRuntimePaths, directory: string, write: (staging: string) => Promise<void> | void): Promise<void> => {
+  const staging = containedPath(paths.issueInputsRoot, `.${randomUUID()}.tmp`);
+  assertNoSymlink(paths.coordRoot, directory);
+  mkdirSync(staging, { recursive: true, mode: 0o700 });
+  try {
+    await write(staging);
+    mkdirSync(dirname(directory), { recursive: true, mode: 0o700 });
+    renameSync(staging, directory);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+};
+
+/** Reuse this checkout unless it is stale, else export it again and make it read-only. A failure leaves nothing behind. */
+const prepareCheckout = async (input: {
+  mirror: MaterializationMirror;
+  localPath: string;
+  commitSha: string;
+  stale: () => boolean;
+  /** Runs on a new checkout before it becomes read-only. */
+  filter?: () => void;
+  verify?: () => void;
+}): Promise<void> => {
+  const { mirror, localPath } = input;
+  if (existsSync(localPath)) {
+    if (!input.stale()) return;
+    await mirror.removeWorktree(localPath);
+    rmSync(localPath, { recursive: true, force: true });
+  }
+  mkdirSync(dirname(localPath), { recursive: true, mode: 0o700 });
+  try {
+    await mirror.materializeWorktree(localPath, input.commitSha);
+    input.filter?.();
+    makeFilesReadOnly(localPath);
+    input.verify?.();
+  } catch (error) {
+    await mirror.removeWorktree(localPath);
+    rmSync(localPath, { recursive: true, force: true });
+    throw error;
+  }
+};
+
 export const materializeBoundInputs = async (input: {
   mirror: MaterializationMirror;
   paths: IssueRuntimePaths;
@@ -225,10 +276,8 @@ export const materializeBoundInputs = async (input: {
       entries = reused.entries;
       omitted.push(...reused.omitted);
     } else {
-      const staging = containedPath(input.paths.issueInputsRoot, `.${randomUUID()}.tmp`);
-      assertNoSymlink(input.paths.coordRoot, packetDir);
-      mkdirSync(staging, { recursive: true, mode: 0o700 });
-      try {
+      const directory = packetDir;
+      await publishPacket(input.paths, directory, async (staging) => {
         for (const bound of documents) {
           const blob = await input.mirror.readBlob(bound.commitSha, bound.path);
           if (blob === null) {
@@ -237,17 +286,13 @@ export const materializeBoundInputs = async (input: {
           }
           const relative = join(entryDirectory(bound), bound.path);
           writeReadOnlyFile(containedPath(staging, relative), blob);
-          entries.push({ ...bound, sha256: sha256(blob), localPath: containedPath(packetDir, relative) });
+          entries.push({ ...bound, sha256: sha256(blob), localPath: containedPath(directory, relative) });
         }
         writeReadOnlyFile(
           containedPath(staging, "manifest.json"),
           `${JSON.stringify({ inputSetHash, entries, omitted }, null, 2)}\n`
         );
-        mkdirSync(dirname(packetDir), { recursive: true, mode: 0o700 });
-        renameSync(staging, packetDir);
-      } finally {
-        rmSync(staging, { recursive: true, force: true });
-      }
+      });
     }
   }
 
@@ -258,27 +303,19 @@ export const materializeBoundInputs = async (input: {
     if (seen.has(bound.commitSha)) continue;
     seen.add(bound.commitSha);
     const localPath = inputWorktreePath(input.paths, bound.agent, bound.commitSha);
-    if (existsSync(localPath) && worktreeHead(localPath) !== bound.commitSha) {
+    assertNoSymlink(input.paths.coordRoot, localPath);
+    try {
       // `<agent>-<sha8>` is not a unique function of the pin: two pins for one
       // agent sharing eight hex characters resolve here. Reusing on the path
       // alone would let an action cite one commit while pointing every reader
       // at another's tree — wrong code, correct-looking SHA, no symptom.
-      await input.mirror.removeWorktree(localPath);
-      rmSync(localPath, { recursive: true, force: true });
-    }
-    if (!existsSync(localPath)) {
-      assertNoSymlink(input.paths.coordRoot, localPath);
-      mkdirSync(dirname(localPath), { recursive: true, mode: 0o700 });
-      try {
-        await input.mirror.materializeWorktree(localPath, bound.commitSha);
-      } catch (error) {
-        rmSync(localPath, { recursive: true, force: true });
-        omitted.push(
-          `${bound.kind} worktree from ${bound.agent} at ${bound.commitSha}: ${(error as Error).message}`
-        );
-        continue;
-      }
-      makeFilesReadOnly(localPath);
+      await prepareCheckout({ mirror: input.mirror, localPath, commitSha: bound.commitSha,
+        stale: () => worktreeHead(localPath) !== bound.commitSha });
+    } catch (error) {
+      omitted.push(
+        `${bound.kind} worktree from ${bound.agent} at ${bound.commitSha}: ${(error as Error).message}`
+      );
+      continue;
     }
     worktrees.push({ kind: bound.kind, agent: bound.agent, commitSha: bound.commitSha, localPath });
   }
@@ -286,13 +323,120 @@ export const materializeBoundInputs = async (input: {
   return { inputSetHash, packetDir, manifestPath, entries, worktrees, omitted };
 };
 
+const reviewWorktreePath = (paths: IssueRuntimePaths, targetSha: string): string =>
+  containedPath(paths.issueWorktreesRoot, `final-review-${targetSha}`);
+
+/** Same type, content and executable bit; the read-only bits coord sets do not count. */
+const sameFile = (left: string, right: string): boolean => {
+  const [a, b] = [left, right].map((path) => lstatSync(path, { throwIfNoEntry: false }));
+  if (a === undefined || b === undefined) return false;
+  if (a.isSymbolicLink() && b.isSymbolicLink()) return readlinkSync(left) === readlinkSync(right);
+  return a.isFile() && b.isFile() && (a.mode & 0o100) === (b.mode & 0o100) && a.size === b.size &&
+    readFileSync(left).equals(readFileSync(right));
+};
+
+/** Files checked out by one git command, well inside the system's argument limit. */
+const CHECKOUT_BATCH = 500;
+
+/**
+ * True when every path holds exactly what checking it out writes. Git calls an
+ * untouched file modified when adding it again would not reproduce its blob, as
+ * with one committed with CRLF line endings under `* text eol=lf`. So check those
+ * files out again elsewhere, through the same filters, and compare.
+ */
+const matchesFreshCheckout = (root: string, paths: readonly string[]): boolean => {
+  if (paths.length === 0) return true;
+  const fresh = mkdtempSync(join(tmpdir(), "coord-review-"));
+  try {
+    for (let at = 0; at < paths.length; at += CHECKOUT_BATCH) {
+      if (git(root, "checkout-index", "--force", `--prefix=${fresh}/`, "--", ...paths.slice(at, at + CHECKOUT_BATCH)).exitCode !== 0) return false;
+    }
+    return paths.every((path) => sameFile(join(fresh, path), join(root, path)));
+  } finally {
+    rmSync(fresh, { recursive: true, force: true });
+  }
+};
+
+/** Null when the filtered checkout is exactly the target product; otherwise what is wrong. */
+const reviewWorktreeProblem = (root: string, issue: number, baselineSha: string, targetSha: string, unused: boolean): string | null => {
+  if (worktreeHead(root) !== targetSha) return `does not hold ${targetSha}`;
+  if (git(root, "cat-file", "-e", `${baselineSha}^{commit}`).exitCode !== 0) return `cannot read the issue baseline ${baselineSha}`;
+  for (const path of issueCoordinationPaths(issue)) {
+    const target = containedPath(root, path);
+    assertNoSymlink(root, dirname(target));
+    if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) return `still contains ${path}`;
+  }
+  const status = git(root, "status", "--porcelain=v1", "-z", `--untracked-files=${unused ? "all" : "no"}`, "--", ".",
+    ...issueCoordinationPaths(issue).map((path) => `:(top,exclude,literal)${path}`));
+  if (status.exitCode !== 0) return `cannot be inspected: ${status.stderr.trim()}`;
+  const entries = status.stdout.split("\0").filter((entry) => entry !== "");
+  // " M" is the only state an untouched file can show; anything staged, added, deleted or retyped is a real change.
+  return entries.every((entry) => entry.startsWith(" M ")) && matchesFreshCheckout(root, entries.map((entry) => entry.slice(3)))
+    ? null : "has modified product files";
+};
+
+/**
+ * Everything one final review reads: the approved documents, the frozen issue,
+ * and a separate checkout of the whole product without this issue's own
+ * coordination files. Unlike ordinary inputs nothing here is optional, so any
+ * missing piece throws and the caller retries instead of sending a partial review.
+ *
+ * `unused` also rejects leftovers from an earlier review; a refresh of an order
+ * already in use must not rebuild a checkout under its reader for those.
+ */
+export const materializeFinalReview = async (input: {
+  mirror: MaterializationMirror;
+  paths: IssueRuntimePaths;
+  inputs: readonly BoundInput[];
+  issue: number;
+  baselineSha: string;
+  issueText: string;
+  unused: boolean;
+}): Promise<MaterializedInputs> => {
+  const targets = input.inputs.filter((bound) => bound.kind === REVIEW_TARGET_KIND);
+  const target = targets[0];
+  if (target === undefined || targets.length !== 1) throw new Error("A final review needs exactly one product target.");
+  const documents = input.inputs.filter((bound) => MATERIALIZED_MARKDOWN_KINDS.has(bound.kind));
+  if (!documents.some((bound) => bound.kind === "selected-plan")) throw new Error("The approved plan for the final review is unavailable.");
+  const packet = await materializeBoundInputs({ mirror: input.mirror, paths: input.paths, inputs: documents });
+  if (packet.entries.length !== documents.length) {
+    throw new Error(`Final review documents are unavailable: ${packet.omitted.join("; ")}`);
+  }
+
+  const identity = sha256(JSON.stringify(["final-review-v1", input.baselineSha, target.commitSha, sha256(input.issueText), packet.inputSetHash]));
+  const directory = inputPacketPath(input.paths, identity);
+  const issuePath = containedPath(directory, "issue.md");
+  assertNoSymlink(input.paths.coordRoot, issuePath);
+  if (!existsSync(issuePath) || readFileSync(issuePath, "utf8") !== input.issueText) {
+    rmSync(directory, { recursive: true, force: true });
+    await publishPacket(input.paths, directory, (staging) => writeReadOnlyFile(containedPath(staging, "issue.md"), input.issueText));
+  }
+
+  const localPath = reviewWorktreePath(input.paths, target.commitSha);
+  assertNoSymlink(input.paths.coordRoot, localPath);
+  const problem = (unused: boolean) => reviewWorktreeProblem(localPath, input.issue, input.baselineSha, target.commitSha, unused);
+  await prepareCheckout({ mirror: input.mirror, localPath, commitSha: target.commitSha,
+    stale: () => problem(input.unused) !== null,
+    filter: () => {
+      for (const path of issueCoordinationPaths(input.issue)) {
+        const omitted = containedPath(localPath, path);
+        assertNoSymlink(localPath, dirname(omitted));
+        rmSync(omitted, { recursive: true, force: true });
+      }
+    },
+    verify: () => {
+      const found = problem(true);
+      if (found !== null) throw new Error(`The final review checkout ${found}.`);
+    }
+  });
+  return { ...packet, omitted: [], review: { localPath, issuePath, baselineSha: input.baselineSha, targetSha: target.commitSha } };
+};
+
 /** Directory labels the given inputs require; anything else is superseded. */
 export const worktreeLabelsFor = (paths: IssueRuntimePaths, inputs: readonly BoundInput[]): Set<string> =>
-  new Set(
-    inputs
-      .filter((bound) => MATERIALIZED_PIN_KINDS.has(bound.kind))
-      .map((bound) => basename(inputWorktreePath(paths, bound.agent, bound.commitSha)))
-  );
+  new Set(inputs.flatMap((bound) =>
+    MATERIALIZED_PIN_KINDS.has(bound.kind) ? [basename(inputWorktreePath(paths, bound.agent, bound.commitSha))]
+      : bound.kind === REVIEW_TARGET_KIND ? [basename(reviewWorktreePath(paths, bound.commitSha))] : []));
 
 /**
  * Drop worktrees no longer bound by any current action.

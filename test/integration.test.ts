@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -22,6 +22,7 @@ import {
   writeCursorsState
 } from "../src/state.js";
 import { roundForStep, type InternalOrder, type WorkflowStepId } from "../src/steps.js";
+import type { TerminalAdapter } from "../src/terminal.js";
 import { TmuxController } from "../src/tmux.js";
 
 const agents = ["claude", "codex", "cursor", "antigravity"] as const;
@@ -84,6 +85,7 @@ describe("four-agent coordinator canary", () => {
         baseBranch: "main",
         maxRevisionRounds: 3,
         prPolicy: "owner-only",
+        finalReviewer: "antigravity",
         automationDigest: "b".repeat(64),
         automationDigestScheme: "sha256-length-prefixed-v1",
         automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }],
@@ -112,7 +114,21 @@ describe("four-agent coordinator canary", () => {
       );
 
       const checkArgv: string[][] = [];
+      let reviewRecord = "";
       const mirror = new BareMirror(paths.mirror, origin);
+      // The reviewer's pane; a restart is what a real CLI's session hook then reports.
+      const pane = { windowId: "@1", paneId: "%1", panePid: 100, dead: false, token: null as string | null };
+      const terminal = {
+        target: (issue: number, agent: string) => `coord-${issue}:${agent}`,
+        inspectPane: async () => ({ alive: true, foreground: "claude", ownerTyping: false, inputOff: false }),
+        capturePane: async () => "", identifyPane: async () => ({ ...pane }),
+        restartPane: async (_issue: number, agent: { id: string }, _seen: unknown, token: string, begin: () => void) => {
+          expect(agent.id).toBe("claude");
+          begin();
+          Object.assign(pane, { panePid: pane.panePid + 1, token });
+          return { status: "restarted" };
+        }
+      } as unknown as TerminalAdapter;
       const dependencies: RunLoopDependencies = {
         tmux: null,
         mirror,
@@ -124,6 +140,11 @@ describe("four-agent coordinator canary", () => {
           return { url: "https://github.com/example/fixture/pull/1" };
         },
         processRunner: async (argv) => {
+          if (argv[0] === "gh") {
+            const body = argv[argv.indexOf("-F") + 1]!;
+            if (argv.includes("POST")) reviewRecord = readFileSync(body.replace("body=@", ""), "utf8");
+            return { exitCode: 0, stdout: argv.includes("user") ? "owner" : argv.includes("POST") ? "11" : "", stderr: "" };
+          }
           checkArgv.push([...argv]);
           return { exitCode: 0, stdout: "", stderr: "" };
         }
@@ -571,7 +592,89 @@ Implement the selected product files.
       }
       await loop.runTick();
 
+      // Antigravity was dropped, so the first other eligible agent reviews in a new session.
+      let session = 0;
+      loop = new CoordinatorRunLoop(paths, { ...dependencies, terminal });
+      const beginReview = async (round: number): Promise<{ action: string; checkout: string; diff: string }> => {
+        expectStep("R6.final-review");
+        expect(readCursorsState(paths).finalReview?.assignment).toMatchObject({ agent: "claude", round, sessionId: null });
+        const runtime = agentRuntimePaths(paths, "claude");
+        if (session === 0) observeAgentLifecycle(paths, "claude", { kind: "session-start", eventName: "SessionStart", sessionId: "session-0" });
+        else {
+          const { lastAcceptedActionId } = readCursorsState(paths).agents.claude!;
+          observeAgentLifecycle(paths, "claude", { kind: "stopped", eventName: "Stop", sessionId: `session-${session}`, turnId: "review" });
+          writeFileSync(runtime.ready, `ready ${lastAcceptedActionId}\n`);
+        }
+        await loop.runTick();
+        expect(existsSync(runtime.action)).toBe(false);
+        session += 1;
+        observeAgentLifecycle(paths, "claude", { kind: "session-start", eventName: "SessionStart", sessionId: `session-${session}` });
+        loop = new CoordinatorRunLoop(paths, { ...dependencies, terminal });
+        await loop.runTick();
+        observeAgentLifecycle(paths, "claude", { kind: "prompt-submitted", eventName: "UserPromptSubmit", sessionId: `session-${session}`, turnId: "review" });
+        const action = readFileSync(runtime.action, "utf8");
+        const checkout = JSON.parse(action.match(/^Separate checkout at .*?: (".*")$/m)![1]!) as string;
+        const command = action.match(/```sh\n(git .*)\n```/)![1]!;
+        return { action, checkout, diff: execFileSync("/bin/sh", ["-c", command], { encoding: "utf8" }) };
+      };
+      const review = (round: number, findings: string, outcome: string): string => {
+        const order = currentOrder("claude");
+        return submit("claude", `Action: ${order.actionId}\nRound: ${round}\nInput set hash: ${computeInputSetHash(order.inputs)}\n` +
+          `Reviewed commit: ${order.inputs.find((input) => input.kind === "review-target")!.commitSha}\n\n` +
+          `## Findings\n\n${findings}\n\n## Verdict\n\nOutcome: ${outcome}\nThe whole change was read.\n`);
+      };
+      const ordinary = readdirSync(paths.issueWorktreesRoot);
+      const opening = await beginReview(1);
+      expect(git(opening.checkout, "rev-parse", "HEAD")).toBe(revisionPin);
+      expect(readFileSync(join(opening.checkout, "README.md"), "utf8")).toBe("fixture\n"); // unchanged by this issue
+      const changedFiles = [...opening.diff.matchAll(/^diff --git a\/(\S+)/gm)].map((match) => match[1]);
+      expect(changedFiles).toEqual(["src/product-cursor.txt", "src/revision.txt", "test/product.test.ts", "test/revision.test.ts"]);
+      for (const directory of [".plans/issue-1", ".signals/issue-1", ".code-reviews/issue-1"]) expect(existsSync(join(opening.checkout, directory))).toBe(false);
+      const packetPaths = [...opening.action.matchAll(/^- [^\n]*: (".*")$/gm)].map((match) => JSON.parse(match[1]!) as string);
+      const materials = packetPaths.map((path) => readFileSync(path, "utf8"));
+      expect(materials.some((text) => text.includes("Drive consensus through finalization."))).toBe(true);
+      expect(materials.filter((text) => text.includes("plan-amendment-request"))).toHaveLength(2);
+      for (const text of [opening.diff, opening.action, ...materials]) {
+        for (const earlier of [vote.rationale, "The revision satisfies the plan.", ...comparisons.values()]) expect(text).not.toContain(earlier);
+      }
+      expect(readdirSync(paths.issueWorktreesRoot)).toEqual(expect.arrayContaining([`final-review-${revisionPin}`]));
+      expect(ordinary).not.toContain(`final-review-${revisionPin}`);
+      const finding = (id: string, severity: string) => `### ${id}\n\nSeverity: ${severity}\nLocation: src/revision.txt:1\nRule: The revision names its round.\nFailure: The round is ambiguous.\n`;
+      const reviewSha = review(1, `${finding("B1", "blocking")}\n${finding("M1", "minor")}`, "blockers found");
+      await loop.runTick();
+
+      expectStep("R6.final-fix");
+      const beforeRequest = currentOrder("cursor");
+      expect(beforeRequest.inputs).toMatchObject([{ kind: "final-review", commitSha: reviewSha }, { kind: "prior-revision", commitSha: revisionPin }]);
+      request("cursor", "test/final.test.ts");
+      await loop.runTick();
+      expectStep("R4.amend-ballot");
+      for (const agent of activeAfterDrop) respond(agent, { disposition: "approve", rationale: "The fix needs a regression." });
+      await loop.runTick();
+      expectStep("R6.final-fix");
+      const fixOrder = currentOrder("cursor");
+      expect({ round: fixOrder.round, inputs: fixOrder.inputs }).toEqual({ round: 1, inputs: beforeRequest.inputs });
+      expect(fixOrder.approvedPaths).toContain("test/final.test.ts");
+      commitAndPush("cursor", "test/final.test.ts", "final regression\n", "final regression");
+      const fixPin = commitAndPush("cursor", "src/revision.txt", "revision one, reviewed\n", "final fix");
+      submit("cursor", JSON.stringify({ ...commonArtifact(fixOrder, "final-fix-ready"), actionId: fixOrder.actionId, round: 1,
+        inputSetHash: computeInputSetHash(fixOrder.inputs), scopeHash: fixOrder.scopeHash, revisedBranchHead: fixPin, basedOn: [revisionPin],
+        reviewSubmissionSha: reviewSha, dispositions: [{ id: "B1", disposition: "fixed", explanation: "The round is named." },
+          { id: "M1", disposition: "rejected", explanation: "The short name matches the plan." }] }));
+      await loop.runTick();
+
+      const repeat = await beginReview(2);
+      expect(repeat.checkout).not.toBe(opening.checkout);
+      expect(git(repeat.checkout, "rev-parse", "HEAD")).toBe(fixPin);
+      expect(repeat.diff).toContain("+revision one, reviewed");
+      expect(repeat.diff).toContain("+cursor product"); // the whole change, not only the fix
+      expect(currentOrder("claude").inputs.map((input) => input.kind)).toEqual(["selected-plan", "review-target", "final-review", "final-fix"]);
+      expect(repeat.action).toContain("final-fix from cursor");
+      review(2, "None", "no blockers");
+      await loop.runTick();
+
       expectStep("R7.finalize");
+      expect(currentOrder("cursor").inputs).toMatchObject([{ kind: "consensus", commitSha: fixPin }]);
       expect(readCursorsState(paths).derived.consensus).toMatchObject({
         round: 1,
         consensusPin: revisionPin
@@ -603,7 +706,7 @@ Implement the selected product files.
           "cursor",
           JSON.stringify({
             ...commonArtifact(order, "finalization"),
-            consensusSha: revisionPin,
+            consensusSha: fixPin,
             finalSha,
             checks: [{ argv: ["node", "-e", "process.exit(0)"], exitCode: 0 }]
           })
@@ -619,6 +722,9 @@ Implement the selected product files.
       });
       expect(checkArgv).toEqual([["node", "-e", "process.exit(0)"]]);
       expect(final.accepted.find((submission) => submission.stepId === "R7.finalize")?.productPin).toBe(finalSha);
+      expect(git(cursorClone, "show", `${finalSha}:src/revision.txt`)).toBe("revision one, reviewed");
+      expect(final.finalReview?.comment).toEqual({ finalSha, id: 11, warning: null });
+      expect(reviewRecord).toMatch(/B1\*\* blocking, fixed[^]*M1\*\* minor, rejected[^]*### Review 2 by claude[^]*No findings\./);
     },
     120_000
   );

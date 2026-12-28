@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { sha256 } from "./hash.js";
+import type { FinalReviewOutcome } from "./finalReview.js";
 import type { FollowUpEvidence } from "./protocol.js";
 
 export type CommandResult = { exitCode: number; stdout: string; stderr: string };
@@ -53,6 +54,116 @@ export const readGitHubIssueSnapshot = (path: string): GitHubIssueSnapshot => {
   return parsed.data;
 };
 
+/** Kept below GitHub's 65,536-character limit for comments and pull request bodies. */
+export const REVIEW_TEXT_MAX_UTF16 = 60_000;
+
+type Quote = (text: string) => string;
+
+/** At most `limit` UTF-16 units, cut between words where possible and never inside a character. */
+const shorten = (text: string, limit: number): string => {
+  if (text.length <= limit) return text;
+  if (limit < 2) return "";
+  const cut = text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "");
+  const space = cut.lastIndexOf(" ");
+  return `${space > limit / 2 ? cut.slice(0, space) : cut}…`;
+};
+
+/**
+ * Agent-written text goes into code spans, so it cannot mention anyone, close
+ * an issue, add markup or imitate coord's own marker. When the whole text is too
+ * long, every quotation is shortened to the largest shared length that fits;
+ * identities, outcomes and links are never cut.
+ */
+const fitQuotes = (render: (quote: Quote) => string): string => {
+  const at = (limit: number): string => render((text) => {
+    const prose = shorten(text.replace(/\s+/g, " ").trim().replaceAll("`", "'").replaceAll("<!--", "<!\u200b--"), limit);
+    return prose === "" ? "" : `\`${prose}\``;
+  });
+  const whole = at(Number.MAX_SAFE_INTEGER);
+  if (whole.length <= REVIEW_TEXT_MAX_UTF16) return whole;
+  let low = 0, high = REVIEW_TEXT_MAX_UTF16;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (at(middle).length <= REVIEW_TEXT_MAX_UTF16) low = middle;
+    else high = middle - 1;
+  }
+  return at(low);
+};
+
+/** What the owner must settle before merging; empty when the last review cleared the whole change. */
+const reviewWarningLines = (outcome: FinalReviewOutcome, quote: Quote): string[] => {
+  const lines = [
+    ...(outcome.chain?.inconsistent == null ? [] : [`- The final review history is inconsistent: ${outcome.chain.inconsistent}.`]),
+    ...outcome.disputed.map(({ round, finding, explanation }) => {
+      if (explanation === null) return `- Blocker **${finding.id}** from review ${round} has no answer.`;
+      const reason = quote(explanation);
+      return `- Blocker **${finding.id}** from review ${round} was rejected by the author${reason === "" ? "; see the linked response" : `: ${reason}`}`;
+    }),
+    ...(outcome.unreviewed === null ? []
+      : [`- Changes from ${outcome.unreviewed.from} to ${outcome.unreviewed.to} came after the last review. Nobody has reviewed them.`])
+  ];
+  return lines.length === 0 ? [] : ["**The owner must review this before merging it:**", "", ...lines, ""];
+};
+
+export const finalReviewMarker = (issueSessionId: string, finalSha: string): string =>
+  `<!-- coord-final-review ${sha256(`${issueSessionId}:${finalSha}`)} -->`;
+
+/** Every review and answer in order, in one comment, with warnings first. */
+export const renderFinalReviewComment = (input: {
+  repository: string; finalSha: string; marker: string; outcome: FinalReviewOutcome;
+}): string => fitQuotes((quote) => {
+  const { outcome, repository } = input;
+  const link = (label: string, entry: { submissionSha: string; path: string }): string =>
+    `[${label}](https://github.com/${repository}/blob/${entry.submissionSha}/${entry.path})`;
+  const lines = [...reviewWarningLines(outcome, quote), "## Final review", "", `Final commit: ${input.finalSha}`];
+  if (outcome.skipped !== null) lines.push("", `No further review was run: ${outcome.skipped}.`);
+  for (const { round, review, fix } of outcome.chain?.rounds ?? []) {
+    lines.push("", `### Review ${round} by ${review.agent}`, "", `Reviewed commit: ${review.finalReview.reviewedSha}`,
+      ...(fix === null ? [] : [`Commit after the response: ${fix.productPin}`]),
+      [link("Full review", review), ...(fix === null ? [] : [link("Full response", fix)])].join(" · "));
+    const verdict = quote(review.finalReview.verdict);
+    if (verdict !== "") lines.push("", `Verdict: ${verdict}`);
+    lines.push("");
+    if (review.finalReview.findings.length === 0) lines.push("No findings.");
+    for (const finding of review.finalReview.findings) {
+      const answer = fix?.finalFix.dispositions.find((entry) => entry.id === finding.id);
+      const details = ([["at", `${finding.path}:${finding.line}`], ["rule", finding.rule], ["failure", finding.failure],
+        ["response", answer?.explanation ?? ""]] as const).map(([label, text]) => [label, quote(text)] as const)
+        .filter(([, text]) => text !== "").map(([label, text]) => `; ${label} ${text}`).join("");
+      lines.push(`- **${finding.id}** ${finding.severity}, ${answer?.disposition ?? "unanswered"}${details}`);
+    }
+  }
+  return [...lines, "", input.marker].join("\n");
+});
+
+/**
+ * Post the review comment once, or find the copy an earlier attempt posted. It
+ * looks for the marker from this same account on every page first, and throws
+ * instead of posting when that lookup fails.
+ */
+export const publishFinalReviewComment = async (input: {
+  repository: string; pull: number; marker: string; body: string; bodyPath: string; cwd: string; runner: CommandRunner;
+}): Promise<number> => {
+  const gh = async (what: string, ...args: string[]): Promise<string> => {
+    const result = await input.runner(["gh", "api", ...args], input.cwd);
+    if (result.exitCode !== 0) throw new Error(`${what} failed: ${result.stderr.trim() || result.stdout.trim() || `gh exited ${result.exitCode}`}`);
+    return result.stdout.trim();
+  };
+  const login = (await gh("Reading the GitHub account", "user", "--jq", ".login")).toLowerCase();
+  if (login === "") throw new Error("Reading the GitHub account returned no login.");
+  const comments = `repos/${input.repository}/issues/${input.pull}/comments`;
+  const listed = await gh("Looking for an earlier review comment", "--paginate", `${comments}?per_page=100`, "--jq", ".[] | [.id, .user.login, .body] | @json");
+  for (const line of listed.split("\n").filter((entry) => entry !== "")) {
+    const [id, author, body] = z.tuple([z.number().int().positive(), z.string().nullable(), z.string().nullable()]).parse(JSON.parse(line));
+    if (author?.toLowerCase() === login && body?.includes(input.marker)) return id;
+  }
+  // A file, because one argument cannot hold a comment of this size on every platform.
+  writeFileSync(input.bodyPath, input.body, { mode: 0o600 });
+  const id = Number(await gh("Posting the review comment", "--method", "POST", comments, "-F", `body=@${input.bodyPath}`, "--jq", ".id"));
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error("Posting the review comment returned no comment ID.");
+  return id;
+};
+
 /**
  * Title and body for the coordinator-opened finalization PR.
  * `Closes #N` must appear in the body so GitHub auto-closes the issue on merge.
@@ -68,9 +179,13 @@ export const formatFinalizationPullRequest = (input: {
   evidenceTip?: string | null;
   closeout?: { round: number; followUps: readonly { agent: string; url: string }[]; droppedAgents: readonly string[];
     unanimousAfterDrop?: boolean };
+  /** Set on runs with a final review; its warnings come before everything else. */
+  review?: FinalReviewOutcome;
 }): { title: string; body: string } => {
   const issueTitle = input.title.trim() === "" ? "coordinated implementation" : input.title.trim();
+  const { review } = input;
   const lines = [
+    ...(review?.skipped == null ? [] : [`${review.chain?.rounds.length ? "Further final reviews were" : "The final review was"} skipped: ${review.skipped}.`, ""]),
     `Closes #${input.issue}`,
     "",
     input.draft
@@ -97,7 +212,7 @@ export const formatFinalizationPullRequest = (input: {
   }
   return {
     title: `Issue ${input.issue}: ${issueTitle}`,
-    body: lines.join("\n")
+    body: review === undefined ? lines.join("\n") : fitQuotes((quote) => [...reviewWarningLines(review, quote), ...lines].join("\n"))
   };
 };
 
