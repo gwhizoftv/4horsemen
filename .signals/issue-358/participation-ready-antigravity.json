@@ -1,0 +1,9 @@
+{
+  "protocolVersion": 1,
+  "issue": 358,
+  "issueSessionId": "issue-358:c31a8e74c051682dba8ae6e416b31621f9e45805",
+  "agent": "antigravity",
+  "artifact": "participation-ready",
+  "baselineSha": "c31a8e74c051682dba8ae6e416b31621f9e45805",
+  "automationDigest": "927ae29e04b8550e64b5e7c617b780a90b3918486c7efa5355377939ddd595d0"
+}
