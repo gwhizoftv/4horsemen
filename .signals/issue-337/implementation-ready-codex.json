@@ -1,0 +1,28 @@
+{
+  "protocolVersion": 1,
+  "issue": 337,
+  "issueSessionId": "issue-337:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "agent": "codex",
+  "artifact": "implementation-ready",
+  "inputSetHash": "e1f76d6afe4a75318d5769674d907fa96c9df4f7b0c2e4d0064aa12b18812ae4",
+  "implementationCommitSha": "1860de154f42ccd240aa3ec22300247a9cd2bb68",
+  "scopeHash": "c1a938164963cc65efcee8c334e089b1025c7e53e719cdf1029e30433dddcf33",
+  "approvedPaths": [
+    "README.md",
+    "docs/setup-workspace.md",
+    "src/cli.ts",
+    "src/dependencyInstall.ts",
+    "src/doctor.ts",
+    "src/hookPolicy.ts",
+    "src/install.ts",
+    "src/projectChecks.ts",
+    "src/protocol.ts",
+    "src/setupWorkspace.ts",
+    "src/state.ts",
+    "src/verificationRunner.ts",
+    "test/install.uninstall.test.ts",
+    "test/onboard.test.ts",
+    "test/verificationRunner.test.ts",
+    "test/verify-config.test.ts"
+  ]
+}
