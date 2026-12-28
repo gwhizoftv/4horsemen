@@ -2519,7 +2519,7 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
   });
 
   it("keeps Terminal and browser selections independent, even across primary repair", async () => {
-    const { runner, agents, tabs, clients, stop } = realOwnerViews("xterm");
+    const { runner, terminal: screen, agents, tabs, clients, stop } = realOwnerViews("xterm");
     const terminal = new TmuxController(runner, null, launch => tabs.open(launch, true), null, pause, "grp", null, null);
     const browser = new TmuxController(runner, null, launch => tabs.open(launch, true), null, pause, "grp", null, null, "xterm");
     try {
@@ -2527,12 +2527,25 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       expect((await terminal.openOwnerAgentClients(9, agents)).status).toBe("opened");
       await runner(["select-window", "-t", "=coord-9-claude:=antigravity"]);
       await browser.ensureSession(9, agents);
+      expect((await runner(["select-pane", "-t", "=coord-9:=claude", "-T", "Task title"])).exitCode).toBe(0);
       expect((await browser.openOwnerAgentClients(9, agents)).status).toBe("opened");
+
+      const host = (await runner(["display-message", "-p", "#{host_short}"])).stdout.trim();
+      const bar = async (tab: string) =>
+        (await screen(["capture-pane", "-p", "-t", `=${tab}:`])).stdout.trimEnd().split("\n").at(-1);
+      const expectBrowserBars = async () => {
+        // slowShellTabs numbers the two Terminal tabs first, then the browser tabs.
+        for (const tab of ["claude-3", "antigravity-4"]) {
+          await expect.poll(async () => (await bar(tab))?.match(/^(\S+) \d{2}:\d{2} \d{2}-\S+-\d{2}$/)?.[1],
+            { timeout: 4000 }).toBe(host);
+        }
+      };
+      await expectBrowserBars();
       await terminal.ensureSession(9, agents);
       expect(await clients()).toEqual(expect.arrayContaining([expect.stringContaining("coord-9-claude antigravity"),
         expect.stringContaining("coord-9-_xterm-claude claude")]));
       const { socket } = await browser.primaryIdentity(9);
-      await tabs.paste(agentClientManualCommand("coord-9", "claude", "xterm", socket));
+      const fallback = await tabs.paste(agentClientManualCommand("coord-9", "claude", "xterm", socket));
       await expect.poll(clients).toEqual(expect.arrayContaining([expect.stringContaining("coord-9-_fallback-claude claude")]));
       const hooks = async (link: string) => (await runner(["show-hooks", "-t", "=" + link + ":"])).stdout;
       expect(await hooks("coord-9-_fallback-claude")).not.toContain("after-select-window[275]");
@@ -2540,6 +2553,20 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       expect(await hooks("coord-9-_xterm-claude")).not.toContain("after-select-window[275]");
       expect((await runner(["show-environment", "-t", "=coord-9-_xterm-claude", "COORD_COPY_TO_CLIPBOARD"])).stdout.trim())
         .toBe("-COORD_COPY_TO_CLIPBOARD");
+
+      // Simulate an attached browser link created before the upgrade.
+      expect((await runner(["set-option", "-u", "-t", "=coord-9-_xterm-claude:", "status-format"])).exitCode).toBe(0);
+      await expect.poll(() => bar("claude-3"), { timeout: 4000 }).toContain("Task title");
+      await browser.ensureSession(9, agents);
+      await expectBrowserBars();
+      for (const tab of ["claude-1", fallback]) {
+        await expect.poll(() => bar(tab), { timeout: 4000 }).toMatch(/^\[coord-9.*0:control/);
+      }
+      for (const link of ["coord-9", "coord-9-claude", "coord-9-_fallback-claude"]) {
+        const options = await runner(["show-options", "-t", `=${link}:`]);
+        expect(options.exitCode).toBe(0);
+        expect(options.stdout).not.toContain("status-format");
+      }
     } finally { await stop(); }
   });
   it.each([["issue", 9, "coord-9"], ["manual", "manual", "coord-manual-grp"]] as const)(

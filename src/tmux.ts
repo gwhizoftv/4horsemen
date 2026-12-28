@@ -851,10 +851,13 @@ const noClipboard = (session: string): string[][] => [
     ["set-hook", "-u", "-t", `=${session}:`, `${hook}[275]`])
 ];
 
+const BROWSER_STATUS_FORMAT = "#{host_short} %H:%M %d-%b-%y";
+
 /** Settings every linked session needs, on first launch and on repair. */
 const linkedSessionOptions = (link: string, primary: string, agentId: string, kind: OwnerUiKind, ui = kind): string[][] => [
   ...sessionScrollOptions(link), ...clientWheelOptions(link, agentId), ...manualSelection(link, ui),
-  ...(kind === "terminal" ? sessionClipboardSyncOptions(link, primary) : noClipboard(link))
+  ...(kind === "terminal" ? sessionClipboardSyncOptions(link, primary) : noClipboard(link)),
+  ...(kind === "xterm" ? [["set-option", "-t", `=${link}:`, "status-format[0]", BROWSER_STATUS_FORMAT]] : [])
 ];
 
 /**
