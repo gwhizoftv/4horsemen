@@ -1,52 +1,60 @@
 # Issue 354: stop the clone-preparation test timing out, and name the test that failed
 
 Two small changes: share one seeded origin between the clones in the slow test,
-and let the failure excerpt use the test runner's own list of failed tests.
+and build the failure excerpt from the test runner's own list of failed tests.
 
 ## Cause of the slowdown
 
 The test did not gain work. It now runs while the machine is busiest.
 
-Its work is almost all synchronous Git and file operations. `seedClone()` runs
-15 Git commands, and the test calls it four times. That work takes 7 to 8 times
-longer beside the run-loop suites than on an idle machine.
+### Measured
 
-I read the 19 preserved full-check logs. "Starts at" is the sum of the earlier
-tests in the same file. "Files at once" is Vitest's summed test time divided by
-wall time for the fast suite.
+With no code change, I timed the work alone and beside eight files that overlap
+this test in a full check: six run-loop files, the verification runner tests and
+the doctor tests.
 
-| Checks | Files at once | Test starts at | Test takes | What changed |
-| --- | --- | --- | --- | --- |
-| #309 | 2.7 | 17 s | 3.2 s | One large `runLoop` file, few neighbours |
-| #312, #307, #317 | 7.3–7.4 | 53–54 s | 5.5–5.8 s | `e32af6e8` split the suites, so many more files run together. The test started after several had finished |
-| #313, #294, #329, #337 | 7.5 | 30–38 s | 14.0–14.2 s | With `085a8dd0`, earlier tests in this file take less time, so this one starts 15–24 s sooner, in the busy period |
-| #343, #341, #351 | 7.6–8.1 | 36–38 s | 17.2–18.3 s | `runLoop.decisions` grew from 31 s (38 tests) to 66–90 s (58–74 tests). It used to finish before this test started and now runs beside it |
-
-The per-test times in #307 and #313 show the same thing. Ten of the
-eleven earlier tests got faster, while this one went from 5.5 s to 14.0 s.
-
-I reproduced it on this machine with no code change, running eight files that
-overlap this test (six `runLoop` files, `verificationRunner` and `doctor`):
-
-| Measurement | Idle | Beside those files |
+| Measurement | Alone | Beside those files |
 | --- | --- | --- |
-| Four `seedClone()` setups, as now | 1.5 s | 10.8 s and 12.2 s |
-| One setup plus three copied clones, as proposed | 0.4 s | 4.3 s and 4.0 s |
 | The real test, unchanged | 2.6 s | 14.3 s |
+| Four seeded clones, as now | 1.5 s | 10.8 s and 12.2 s |
+| One seeded clone plus three copies, as proposed | 0.4 s | 4.3 s and 4.0 s |
 
-Limits of this evidence:
+Nearly all of this work is synchronous Git and file operations. One seeded clone
+takes 15 Git commands, and the test makes four.
 
-- I did not identify which operating-system resource is contended. Launching a
-  trivial process is only 1.75 times slower with 11 workers. Turning off Git's
-  disk flush made no difference with 11 workers (845 ms against 804 ms).
-- The clone guard blocks `git show`, so I did not read the two commits. Their
-  effect is inferred from the logs, their dates and the issue text.
-- My shell uses coord's Git wrapper, which adds a little to every Git command.
+### Inferred from the logs
 
-The implementer should repeat the first paragraph and first table in the
-implementation commit message, because this plan is removed before the pull
-request. The first acceptance criterion also asks for the cause on issue #354.
-No action authorizes agents to comment there, so posting it is left to the owner.
+I read the 19 preserved full-check logs. They show durations and the order in
+which files finished, not start times, so the last column is an inference.
+"Starts at" is the sum of the earlier tests in the same file. "Files at once" is
+Vitest's summed test time divided by wall time for the fast suite.
+
+| Checks | Files at once | Test starts at | Test takes | Likely reason |
+| --- | --- | --- | --- | --- |
+| #309 | 2.7 | 17 s | 3.2 s | One large run-loop file, few neighbours |
+| #312, #307, #317 | 7.3–7.4 | 53–54 s | 5.5–5.8 s | `e32af6e8` split the suites, so many more files run together. This test started after several had finished |
+| #313, #294, #329, #337 | 7.5 | 30–38 s | 14.0–14.2 s | With `085a8dd0`, earlier tests in this file take less time, so this one starts 15–24 s sooner, in the busy period |
+| #343, #341, #351 | 7.6–8.1 | 36–38 s | 17.2–18.3 s | The run-loop decisions file grew from 31 s (38 tests) to 66–90 s (58–74 tests). It used to finish before this test started and now appears to run beside it |
+
+Vitest can check the limit only after a synchronous test returns, so a run past
+15 s is reported late instead of being stopped. Reported durations include
+cleanup, which explains passes at 17–18 s.
+
+### Not established
+
+- Which operating-system resource is contended. Launching a trivial process is
+  only 1.75 times slower with 11 workers, and turning off Git's disk flush made no
+  difference with 11 workers.
+- What the two commits changed line by line. The clone guard blocks `git show`, so
+  their effect is inferred from the logs, their dates and the issue text.
+
+### Where this is recorded
+
+This plan is removed before the pull request. The implementer therefore puts the
+first paragraph, the measured table and the inferred table, labelled as such, in
+the implementation commit message. The first acceptance criterion also asks for
+the cause on issue #354. No action authorizes agents to comment there, so posting
+it is left to the owner.
 
 ## Exact File List to be changed or deleted
 
@@ -64,29 +72,42 @@ No action authorizes agents to comment there, so posting it is left to the owner
     ```
 
   - In "refuses the whole batch on unpushed commits, dirt or a local base ahead,
-    changing nothing", seed `clean` and make `unpushed`, `dirty` and `ahead` with
-    `copyClone`, before any of them is modified. Change nothing else in the test.
+    changing nothing", seed the clean clone and make the other three with
+    `copyClone`, before any clone is modified. Change nothing else in the test.
   - In "returns clean, published clones to base and keeps branch refs and base
-    instructions", make `b` a copy of `a`. This test took 12.6–13.8 s in every
-    check from #294 on, so it is the next one to reach the same limit.
-- `src/verificationRunner.ts`, in `failureDiagnostics` only
-  - While scanning each stream, recognize Vitest's `Failed Tests N` and
-    `Failed Suites N` headings after color codes are stripped. Inside a section,
-    collect each `FAIL …` line and the first nonblank line after it that is not
-    another `FAIL` line, which is the error message. Tests that share an error are
-    listed together above one message.
-  - Keep the section open to the end of that stream. Do not close it at a ruler
-    such as `⎯⎯[1/4]⎯`: when tests share an error, the last ruler of four failures
-    reads `[3/4]`.
-  - If anything was collected, build the excerpt from those lines alone.
-    Otherwise build it exactly as now. Keep the stream tag, worktree replacement,
-    eight-line, 512-character and 2,048-character limits.
-  - Do not change `signature`. It must still compare the complete evidence.
-- `src/runLoop.ts`, in `verifyCandidateChecks` only
-  - Add `verified.excerpt` to the rejected item when it is not empty, in the
-    same form the final check uses: `candidate check <failure>: <excerpt> (log: …)`.
-    Today this message names only the command and log, so an agent corrected at
-    this gate would not see the failed test.
+    instructions", make the second clone a copy of the first. This test took
+    12.6–13.8 s in every check from #294 on, so it is next to reach the limit.
+- `src/verificationRunner.ts`
+  - Change only `failureDiagnostics`, plus one private function beside it that
+    reads failed-test groups from one stream. It is separate because the rule
+    needs whole streams, while the existing loop classifies one line at a time.
+  - Collect the lines that the existing loop has already cleaned, meaning color
+    codes stripped, worktree paths replaced and blank lines skipped. Do not scan
+    the raw output a second time.
+  - **Report.** A report starts at a Vitest `Failed Suites N` or `Failed Tests N`
+    heading. A tests heading directly after a suites report continues it. Any
+    other heading starts a new report and discards the earlier one, so the last
+    report wins.
+  - **End.** After a ruler such as `⎯⎯[5/7]⎯`, only a `FAIL` line or a heading may
+    follow. Any other line ends the report, which covers footers, other banners and
+    ordinary output. A ruler is made only of `⎯` and a bracketed count, so a bare
+    `-` in an assertion diff does not count as one.
+  - **Group.** Consecutive `FAIL` lines form one group with the first line after
+    them that is neither a `FAIL` line nor a ruler. That line is the message they
+    share. Drop a group that has no message.
+  - **Choice.** Use the stderr report. Use the stdout report only when stderr has no
+    group. When neither has one, build the excerpt exactly as today.
+  - **Order and limits.** Put groups whose message says "timed out in N ms" first,
+    then the rest in report order. Fill at most eight lines. Shorten a group's
+    titles, never its message, and stop when fewer than two lines remain.
+    Cut each tagged line to 255 characters, so eight lines always fit in the
+    existing 2,048 and a long title cannot push out the timeout.
+  - Do not change the signature. It still compares the complete evidence.
+- `src/runLoop.ts`
+  - In `verifyCandidateChecks` only, add the excerpt to the rejected item when it
+    is not empty, in the form the final check uses: the failure, a colon, the
+    excerpt, then the log path. Today this message names only the command and
+    log, so the agent would not see the failed test.
 - `test/runLoop.verification.test.ts`
   - Extend two existing tests, as described under Tests.
 
@@ -103,14 +124,16 @@ Reused as they are:
 - `seedClone()`, `workspaceRoot()` and the `afterEach` cleanup. Copies sit inside
   the seeded workspace, so existing cleanup removes them.
 - `cpSync`, already used for fixtures in `test/hookSync.test.ts`.
-- `failureDiagnostics` and its stream loop, color stripping and limits.
-- The path from `excerpt` to the owner's summary and to "Correct these
-  outstanding items" in the agent's action. `verifyFinalizationChecks` already
-  puts the excerpt in `outstanding`, so correcting the excerpt corrects both.
-- `gateFixture` and the existing table of baseline modes in
-  `test/runLoop.verification.test.ts`.
+- `failureDiagnostics` and its line cleaning, stream tags and fallback excerpt.
+- `RunVerificationResult.excerpt`. `verifyFinalizationChecks` already puts it in
+  `outstanding`, which feeds the owner's log and "Correct these outstanding items"
+  in the agent's action. `verifyCandidateChecks` will use the same
+  `verified.excerpt`.
+- `gateFixture`, `buildOrder`, the loop's existing `log` option and the table of
+  baseline modes in `test/runLoop.verification.test.ts`.
+- `test/verificationRunner.test.ts`, which is run but not edited.
 
-No new file, dependency, configuration or abstraction is needed.
+No new file, dependency or configuration is needed.
 
 Left out:
 
@@ -120,29 +143,31 @@ Left out:
 
 ## Tests
 
-1. **Excerpt and correction.** Add a `runner` mode to "keeps the actionable final
-   diagnostic and routes %s baseline evidence" in
-   `test/runLoop.verification.test.ts`. The candidate prints nine distinct
-   error-like lines on stdout. Its stderr holds a colored Vitest section shaped
-   like the real #351 log: one test with `Error: Test timed out in 15000ms.`, a
-   ruler, then a second test with an assertion error. The baseline passes, as it
-   did in #351.
-   - `outstanding[0]` contains both test names, the timeout and the assertion
-     message, and none of the nine other lines.
-   - The `task` built by `buildOrder` with that `outstanding` contains the timed-out
-     test's name and the timeout too.
+1. **Excerpt and correction.** Add one `runner` row to "keeps the actionable final
+   diagnostic and routes %s baseline evidence" in the existing run-loop
+   verification tests. The baseline passes, as it did in #351. The candidate prints:
+   - on stdout, nine distinct error-like decoys and a simulated failed-test report;
+   - on stderr, another simulated report and a line of ordinary output, then one
+     colored report shaped like Vitest's: four failed suites with different errors,
+     an assertion failure whose diff has a bare `-` line, and two `FAIL` lines
+     sharing `Error: Test timed out in 15000ms.` One of the two is the #351 test.
 
-   This fails today because the nine lines fill the excerpt.
-2. **Candidate check.** In the existing test that asserts
-   `candidate check lint failed with exit 1`, also expect `lint broke`, which its
-   fixture already prints. This fails today because the message has no excerpt.
+   Pass the loop's `log` option in this test and collect its messages, so simulated
+   failures no longer reach other suites' output. Then expect:
+   - both timed-out names and the timeout in the logged owner summary, in the first
+     outstanding item, and in the `task` that `buildOrder` makes from those items;
+   - no decoy and no simulated test name in any of them.
+
+   This fails today because decoys fill the excerpt.
+2. **Candidate check.** In the existing test that rejects a failing candidate, also
+   expect `lint broke` in the first outstanding item. Its fixture already prints
+   that. This fails today because the message has no excerpt.
 3. **Clone states.** The two changed tests keep every assertion, so clean,
    unpushed, uncommitted and local-base-ahead clones are all still covered. They
    pass before and after. I propose no timing assertion, because it would be
    flaky for the same reason as the timeout.
 
-The other modes in test 1 (`pass`, `different`, `generic`, `details`, `shared`)
-already protect the unchanged excerpt and signature behavior.
+The other rows of test 1 already protect the fallback excerpt and the signature.
 
 The implementer runs these files in full, and not the full suite:
 
@@ -150,65 +175,114 @@ The implementer runs these files in full, and not the full suite:
 pnpm exec vitest run --config vitest.config.ts test/prepareAgentBranch.test.ts test/runLoop.verification.test.ts test/verificationRunner.test.ts
 ```
 
-`test/verificationRunner.test.ts` is included because it covers the changed
-source file, although it is not edited.
+**Timing.** The implementer cannot establish the time inside a full `pnpm check`.
+Only coord's final check can. Whoever reports that check gives this test's duration
+and log path. Above 10 s, the second acceptance criterion is not met, and that is
+reported to the owner. The measurements above suggest about 7 s less work under
+load, but that is an expectation, not a result.
 
-The time inside a full `pnpm check` can come only from coord's final check. My
-estimate is 8–10 s, down from 17–18 s: under load the new setup saved about 7 s
-of a 14.3 s run. Read this test's line in that log before treating the second
-acceptance criterion as met.
+**Prototype.** I ran the excerpt rule above in a scratch script:
 
-I tried the proposed section rule on all 19 preserved full-check logs. It returned exactly
-the failed test and its timeout for the #351 failure, and nothing for the 18
-passing checks. On a scratch Vitest run with four failures, two sharing an error,
-it returned all four names and all three messages.
+- On a real Vitest 4.1.12 run combining every case in test 1, it returned both
+  timed-out names and the timeout first, and no decoy or simulated name.
+- With nine tests sharing one timeout and 400-character titles, it kept the
+  timeout within eight lines and 2,048 characters.
+- On the 19 preserved logs, it returned exactly the failed test and its timeout
+  for #351, and nothing for the 18 passing checks.
 
 ## Alternatives Rejected
 
-- **Only a longer timeout.** It hides the slowdown, and the time has already
-  risen three times with the suites around it.
-- **Move the file to the system tier.** That tier also runs about 5–6 files at
-  once, and the move changes what `test:fast` covers.
-- **Fewer Vitest workers, or running this file alone.** Either slows every check
-  to help two tests, and replaces a working setup.
+- **Only a longer timeout.** It hides the slowdown, and the time has already risen
+  three times with the suites around it.
+- **A file-wide template built in `beforeAll`.** It would save about 4 s more under
+  load, but it changes the starting state of nearly all 25 tests, and one failed
+  or slow setup hook would fail the whole file. It is the next step if the final
+  check shows more than 10 s.
+- **Move the file to the system tier.** That tier also runs about 5–6 files at once,
+  and the move changes what the fast tier covers.
+- **Fewer Vitest workers, or running this file alone.** Either slows every check to
+  help two tests, and replaces a working setup.
 - **Turn off Git's disk flush in tests.** It made no difference under load.
-- **One cached template for every `seedClone()` caller.** It would save more, but
-  tests that push would need their own origin, so it touches many tests that are
-  not near the limit.
-- **Drop one of the four clone states, or split the test.** The test exists to
-  show that one bad clone blocks the whole batch.
-- **Raise the eight-line limit.** More lines from passing tests can still hide
-  the failure.
-- **Use Vitest's JSON reporter.** Coord runs whatever command a project declares
-  and should not depend on extra reporter files.
+- **Drop a clone state, or split the test.** The test exists to show that one bad
+  clone blocks the whole batch.
+- **Raise the eight-line limit.** More lines from passing tests can still hide the
+  failure.
+- **Vitest's JSON reporter.** Coord runs whatever command a project declares and
+  should not depend on extra reporter files.
 - **Wait for #345.** It has a wider scope, and this part stands alone.
 
 ## Risks and Mitigations
 
-- **Copied clones share an origin.** In the refusal test nothing is pushed. In
-  the other test only `b` pushes, to its own branch, and `a` is compared only with
-  `main`. Each copy has its own refs, index and worktree. I confirmed that a copy
-  reports a clean status and the same origin.
-- **The test could still slow down as suites grow.** The estimate leaves 5–7 s
-  of margin. The cause is recorded so a later rise is recognized as load.
-- **The second test keeps less margin.** Copying saves it one setup, about
-  2.5 s under load, which leaves it near 11 s. Its other work is the behavior
-  under test.
-- **Vitest could change its headings.** The excerpt then falls back to today's
-  behavior. Other test runners also keep today's behavior.
-- **A passing test could print such a section itself.** The new test's mocked
-  output is not printed, and coord's own summary leaves the heading out, so it
-  cannot be mistaken for one.
-- **More than four failures.** Eight lines hold four separate failures with messages. The
-  summary still gives the log path for the rest.
-- **Candidate corrections get longer.** They use the existing 2,048-character
-  limit.
+- **Copied clones share an origin.** In the refusal test nothing is pushed. In the
+  other test only the second clone pushes, to its own branch, and the first is
+  compared only with main. Each copy has its own refs, index and worktree. I
+  confirmed that a copy reports a clean status and the same origin.
+- **The test could slow down again as suites grow.** One seeded clone still runs
+  inside the test. The 10 s boundary makes a small margin visible, and the
+  recorded cause points to load.
+- **The second test keeps less margin.** Copying saves it one seeded clone, about
+  2.5 s under load. Its other work is the behavior under test. Report its duration
+  from the final check too.
+- **A simulated report could still be shown.** This needs a check that fails without
+  a report of its own, after a passing test printed one. The excerpt would then name
+  the simulated test. The message still gives the exit code and log path.
+- **Vitest could change its format.** The excerpt then falls back to today's
+  behavior, as it does for other test runners.
+- **More failures than fit.** Timeouts come first, and the log path covers the rest.
+- **Candidate corrections get longer.** They stay within the existing
+  2,048-character limit.
 
 ## Conclusion
 
 The slowdown comes from running beside more and longer suites, not from the test
-or the code it covers. Replacing three of its four setups with copies removes
-about half its time under load and keeps all four clone states. Reading the
-runner's own failed-test section puts the test name and timeout in the owner's
-summary and the agent's correction. The change touches two source files and two
-existing test files.
+or the code it covers. Copying three of its four clones removes about half its time
+under load and keeps all four clone states. The excerpt will name the failed test,
+timeouts first, in the owner's summary and in both kinds of agent correction. The
+change touches two source files and two existing test files.
+
+## Review Dispositions
+
+Reviews:
+
+- Antigravity: `ad09ebfff0b4cc23fd26ea076cbaac70f13ea153`
+- Claude: `55d55de766a4f54581fd74387ebcf85360fac4fe`
+- Codex: `d6b4e9f56c138fbda640a458b6fbf513fa164fb4`
+
+### Findings about this plan
+
+| Finding | Disposition |
+| --- | --- |
+| Codex 1: the file map grants more than it declares | Incorporated in both file lists. I ran `extractApprovedPaths` on this revision and it returns exactly the four intended files |
+| Codex 2: four suite failures can hide the only timeout | Incorporated under "Order and limits", and in test 1 |
+| Codex 4: label scheduling as inference and keep a diagnosis after cleanup. Raised about Antigravity's plan, but it applies here too | Incorporated in "Measured", "Inferred from the logs" and "Where this is recorded" |
+| Codex conclusion on this plan: correct the map and the timeout priority | Incorporated, as above |
+| Antigravity, Claude section 1: simulated reports, a section left open, and rulers taken as errors | Incorporated under "Report", "End", "Group" and "Choice", and in test 1 |
+| Antigravity, Claude section 2: one inline seeded clone leaves thin headroom, so build a template in `beforeAll` | Deferred. The template changes nearly all 25 tests and adds a hook that can fail the whole file. Boundary: above 10 s in coord's final check, the criterion is unmet and the template is the next step |
+| Claude, own plan: capture the loop log | Incorporated in test 1 |
+| Claude, own plan: the 8–10 s estimate is not a measurement | Incorporated. The figure is removed and "Timing" sets a boundary |
+| Claude, own plan: the neighbouring test is also near the limit | Already covered by the second fixture change. Its duration is now reported too |
+
+The remaining findings in the three reviews concern only the Codex and Antigravity
+plans, which were not selected. This plan already covers the two that also matter
+here: it puts the excerpt in candidate corrections and keeps grouped titles.
+
+### Required changes
+
+| Change | Disposition |
+| --- | --- |
+| [ballot:antigravity#1] | Incorporated. Reference-only names are in plain words or in Reuse and Scope, and the extractor returns the four intended files |
+| [ballot:antigravity#2] | Incorporated under "Choice", "Group", "End" and "Report" |
+| [ballot:antigravity#3] | Incorporated under "Order and limits" |
+| [ballot:antigravity#4] | Incorporated in test 1, including the captured log, shared titles, the bare `-` line and five failures ahead of the timeouts |
+| [ballot:claude#1] | Incorporated. Same as [ballot:antigravity#1] |
+| [ballot:claude#2] | Incorporated under "Order and limits" |
+| [ballot:claude#3] | Incorporated under "Choice" and "Group" |
+| [ballot:claude#4] | Incorporated under "Group" and "End". The signature, retry and baseline decisions do not change |
+| [ballot:claude#5] | Incorporated in test 1 as one row |
+| [ballot:claude#6] | Incorporated in test 1 |
+| [ballot:claude#7] | Incorporated in "Cause of the slowdown" |
+| [ballot:claude#8] | Incorporated under "Timing" |
+| [ballot:codex#1] | Incorporated. Same as [ballot:antigravity#1] |
+| [ballot:codex#2] | Incorporated under "Report", "End", "Group" and "Choice". Without a usable report, the fallback is unchanged |
+| [ballot:codex#3] | Incorporated under "Order and limits" and "Group". Room for the message is reserved by shortening titles. Stream tags, path replacement, full logs and the signature stay as they are |
+| [ballot:codex#4] | Incorporated in tests 1 and 2, using the existing fixtures |
