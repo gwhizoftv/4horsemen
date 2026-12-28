@@ -1,0 +1,19 @@
+{
+  "actionId": "7a376127-a6f6-4970-8aad-e786a57152fd",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "d951c16c968e9ec81c9ea6a61b8d5f47d2bf1dacce7f173dfaf4a7fbe3590f91",
+  "issue": 345,
+  "issueSessionId": "issue-345:ad9a4c2ebca6632c8b9606621b7801b37295e246",
+  "protocolVersion": 2,
+  "rationale": "The six-file revision resolves all 27 change requests and relevant findings with focused tests for canonical temporary roots, truncated values backed by assertion data, duplicate failures and stale signals, while requiring a verified newer cleanup before replacing a paused submission.",
+  "requiredChanges": [],
+  "responseSha256": "709355d8e3f65115f28e9e0b7319ad85571487202b98f7a2497304aba16a12e6",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "306eb2bf700ac17e30efbdc093dbda6ca2ecb51e",
+    "path": ".plans/issue-345/plan.md"
+  },
+  "round": 2
+}

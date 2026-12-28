@@ -1,0 +1,19 @@
+{
+  "actionId": "097e9d4d-f05f-43fe-b18e-22bf7822b728",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "d951c16c968e9ec81c9ea6a61b8d5f47d2bf1dacce7f173dfaf4a7fbe3590f91",
+  "issue": 345,
+  "issueSessionId": "issue-345:ad9a4c2ebca6632c8b9606621b7801b37295e246",
+  "protocolVersion": 2,
+  "rationale": "All 27 ballot and verification-1 required changes and every review finding are cleanly incorporated—including resolved symlinked temp-root aliasing, Expected/Received-scoped truncation omission, strict ancestry check from the paused submission before replacing a repeated retry, accurate fails-today vs guard test labels, and exact six-file path extraction.",
+  "requiredChanges": [],
+  "responseSha256": "e289e2efaaa73ce3c56c88ccfa045ded34419e4de45a228c0836f897d3e1316e",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "306eb2bf700ac17e30efbdc093dbda6ca2ecb51e",
+    "path": ".plans/issue-345/plan.md"
+  },
+  "round": 2
+}
