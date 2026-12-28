@@ -1,0 +1,19 @@
+{
+  "actionId": "aed9a012-4f2d-4e60-be8c-572ad2bcbc0b",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "20a75d5a0f195ed6d30dab7d2c153feb1d3db0eb5c18c86a6e04830b33e651ef",
+  "issue": 345,
+  "issueSessionId": "issue-345:ad9a4c2ebca6632c8b9606621b7801b37295e246",
+  "protocolVersion": 2,
+  "rationale": "The revised plan cleanly incorporates all 22 required changes and review findings—including exact six-file path extraction, narrow run-metadata normalization that preserves assertion values and lookalikes, multiplicity-preserving failure comparison with caret-marked source lines and footer boundaries, policy-scoped pruned finalFailure, and pre-mutation validation before overriding a repeated-pause marker.",
+  "requiredChanges": [],
+  "responseSha256": "06d1080f6bcc333e97f69ff4dfafa6f87d0bf6b75d3a974dd25d8047ad61164e",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "a07081544a1c9dc299fe795c0e4b81472c120a21",
+    "path": ".plans/issue-345/plan.md"
+  },
+  "round": 1
+}

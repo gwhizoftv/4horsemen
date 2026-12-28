@@ -1,0 +1,23 @@
+{
+  "actionId": "6826c23a-7759-4d19-8cbf-6e9b5ad1aa2d",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "20a75d5a0f195ed6d30dab7d2c153feb1d3db0eb5c18c86a6e04830b33e651ef",
+  "issue": 345,
+  "issueSessionId": "issue-345:ad9a4c2ebca6632c8b9606621b7801b37295e246",
+  "protocolVersion": 2,
+  "rationale": "The six-file scope and repeat accounting are sound, but an earlier valid signal can still displace the paused submission, and the comparison rules miss canonical temp roots and can discard distinguishing assertion text.",
+  "requiredChanges": [
+    "[ballot:claude#7] [ballot:claude#10] [ballot:codex#5] Lines 82–86 still allow an older reachable signal for a different valid cleanup of the same consensus to replace the paused one. evaluateEvidence checks reachability and verifyFinalization checks cleanup from consensus. Neither establishes freshness relative to the paused submission. Reject a stale ancestor before retiring the retry, retain fresh replay of the saved submission, and cover an older reachable valid signal alongside the zero marker and genuine new cleanup in test 3.",
+    "[ballot:antigravity#2] [ballot:codex#1] Line 45 lists TMPDIR and /private variants but omits the resolved target of a custom symlinked temp root. An error containing /mnt/scratch/coord-loop-AbC123 when TMPDIR points there through /work/temp still varies between runs. Recognize the resolved root when available, treating its alias equivalently without broadening normalization to fixed paths. Add a comparison row for this boundary or explicitly justify the omission.",
+    "[ballot:claude#3] [ballot:antigravity#1] [ballot:codex#1] Line 48 treats a visible prefix appearing anywhere on a later line as proof the full value is compared. A truncated alpha… versus beta… with the same later context listing both alpha and beta then collapses two different assertions. Limit omission to recognizable volatile fragments or a corresponding expanded value, and cover a repeated prefix in unrelated context."
+  ],
+  "responseSha256": "bb7dea75b1c1938cd7b40715cdb6351ae44924aa90adc187187ef022a94f5605",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "a07081544a1c9dc299fe795c0e4b81472c120a21",
+    "path": ".plans/issue-345/plan.md"
+  },
+  "round": 1
+}

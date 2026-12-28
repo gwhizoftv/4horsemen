@@ -1,0 +1,22 @@
+{
+  "actionId": "f1a1d413-68dc-4d5f-bf47-059692f0c6cc",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "20a75d5a0f195ed6d30dab7d2c153feb1d3db0eb5c18c86a6e04830b33e651ef",
+  "issue": 345,
+  "issueSessionId": "issue-345:ad9a4c2ebca6632c8b9606621b7801b37295e246",
+  "protocolVersion": 2,
+  "rationale": "I checked all 22 required changes and every finding about this plan, and the design, six-file scope and tests cover them except for the resolved temporary folder that two ballots asked for, which the plan wrongly marks as incorporated, and an inaccurate statement of which comparison rows fail today.",
+  "requiredChanges": [
+    "Resolved temporary folders ([ballot:antigravity#2], [ballot:codex#1]): both ballots ask for the canonical temporary folder, but the plan's roots add only the macOS /private form while marking the item incorporated. With TMPDIR set to a symbolic link, a prototype of the plan's rule treats two runs that print the resolved path as different. Add the resolved path of the run's temporary folder to the list of roots, add one 'same' row for it to test 1, and correct both dispositions.",
+    "Test 1 'fails today' claims: run against the current failureDiagnostics, the rows for tests in another order and for a message shared by two titles or printed twice already match, so they are guards. The row for one more case with the same title and assertion wrongly matches today, so it is a failing-before case. State which rows fail before the change and which are guards."
+  ],
+  "responseSha256": "c6e11653fc8f002ebfb446f1d8215806443d6ff496027273aae776856b06c079",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "a07081544a1c9dc299fe795c0e4b81472c120a21",
+    "path": ".plans/issue-345/plan.md"
+  },
+  "round": 1
+}
