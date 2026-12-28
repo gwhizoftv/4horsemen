@@ -1,0 +1,54 @@
+{
+  "actionId": "6820feea-e208-4bba-ad96-c8cdb8957054",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "0ba4e843b5436c0657e22ee954a880230e59a46984bbd700945a002fcbbbd5e0",
+  "issue": 345,
+  "issueSessionId": "issue-345:ad9a4c2ebca6632c8b9606621b7801b37295e246",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "56bc82791dcf813817247084a78b4add6f750ef7",
+      "path": ".plans/issue-345/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "40e1348d201c4b0ad24ade2b9a693bc3750f7445",
+      "path": ".plans/issue-345/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6ca1e1faed5a247e2f6655a4fc5f6b5949591bca",
+      "path": ".plans/issue-345/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the cleanest base—smallest file footprint, atomic save inside reissue, finalSha-keyed repeat detection, baselineFailed-only warning, and caret-marked source lines that survive line shifts like #325—requiring only targeted tightening of stableText, body/footer parsing, state pruning, resume marker guarding, and approved path extraction.",
+  "requiredChanges": [
+    "Narrow stableText commit-ID and truncation matching so only full 40-char (and 64-char) hex SHAs are replaced unconditionally and shorter 7-39 char hex tokens are replaced only in explicit commit or truncation contexts (never arbitrary 7-40 mixed-hex strings or arbitrary words ending in '…', which collapse distinct assertion values like 'abc1234' vs 'def5678' or truncated toContain/toMatch messages).",
+    "Fix stableText temp-path and log-name normalization: require a random-looking suffix (e.g. containing a digit or uppercase letter) so fixed names like '/tmp/app-source' vs '/tmp/app-target' stay distinct, match canonicalized macOS '/private/var/folders/.../T/...' and '/var/folders/.../T/...' alongside realpathSync(tmpdir), and normalize timestamped log filenames (such as 'run-<stamp>.log' from src/tmux.ts) and 'log:' path annotations without scrubbing arbitrary timestamps inside assertions.",
+    "In failedTestGroups, collect all body lines up to the first stack frame ('❯'), report divider/heading, or explicit Vitest summary footer ('Test Files', 'Tests', 'Errors', 'Start at', 'Duration', 'ELIFECYCLE'), and append the caret-marked source line (paired from the '^\\d+\\|' line immediately preceding '^\\|\\s*\\^' with its line number stripped) so multi-line error reasons and non-diff context lines are preserved while ruler-less footers cannot leak into the last group.",
+    "Bind finalFailure in src/state.ts to agent and policyDigest in addition to actionId and finalSha, and prune it in mutateCursorsState via a currentFinalFailure helper analogous to currentFinalRetry.",
+    "Guard the repeated-pause completion override in src/runLoop.ts so an unreachable or bogus marker SHA on disk (such as forty zeroes) cannot clear finalRetry before reachability/evidence verification, while still allowing a genuinely new pushed commit to be checked on resume.",
+    "Remove or relocate backticked path references outside Reuse and Scope so extractApprovedPaths matches only the intended six files (without authorizing test/runLoop.workflow.test.ts or dotted expressions), and include test cases for a lookalike literal hex assertion value and swapped multiline received values."
+  ],
+  "responseSha256": "44ef16d50f30904e64fbd2ad62afadc659f0ed2485a7b0ad012815c69e60dd03",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "4504ae92019638d5df7d30168a7bf79b975a7f78",
+      "path": ".plans/issue-345/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "3c90beb632413b3172f179dadf4422e1c650842d",
+      "path": ".plans/issue-345/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "5c4dacd885acc5582524c29bca176d537c24514f",
+      "path": ".plans/issue-345/review.md"
+    }
+  ]
+}

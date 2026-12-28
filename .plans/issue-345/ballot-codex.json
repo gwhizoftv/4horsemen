@@ -1,0 +1,54 @@
+{
+  "actionId": "649c6b98-6820-4dde-84ac-72c285d49a2d",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "0ba4e843b5436c0657e22ee954a880230e59a46984bbd700945a002fcbbbd5e0",
+  "issue": 345,
+  "issueSessionId": "issue-345:ad9a4c2ebca6632c8b9606621b7801b37295e246",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "56bc82791dcf813817247084a78b4add6f750ef7",
+      "path": ".plans/issue-345/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "40e1348d201c4b0ad24ade2b9a693bc3750f7445",
+      "path": ".plans/issue-345/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6ca1e1faed5a247e2f6655a4fc5f6b5949591bca",
+      "path": ".plans/issue-345/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude captures the marked assertion, detects repeats by the checked commit and records the first rejection in the reissue transition while keeping the existing verification fixtures and limiting the source changes to four modules.",
+  "requiredChanges": [
+    "Limit normalization to identifiable run metadata, including generated temporary directories and their canonical aliases, timestamped or UUID log names, contextual commit IDs and runner timing inside error text. Preserve literal test names and assertion data. Do not collapse arbitrary mixed hex, truncated words, fixed paths, asserted durations or timestamps. Include lookalikes and a changed diff-only value in the existing table.",
+    "Capture multiline error reasons and structured diff context through the stack or a real report boundary, including a Vitest footer without a final ruler. Keep the caret-marked expression separately without source line numbers. Verify a changed continuation differs while shifted lines and varying footers match.",
+    "Preserve multiplicity when comparing sorted per-title failures and finding approved-only entries. An extra parameterized case with the same displayed title and assertion must still count as an additional failure and be named in the bounded correction.",
+    "Scope the first rejection to the active agent, action, checked final SHA and effective policy. Save it with reissue, prune on retirement or acceptance, and verify that a restarted loop pauses on a fresh signal for the same checked pin.",
+    "Preserve authorized fresh retry on resume. A different SHA-shaped marker alone must never retire the pending retry before reachability, evidence and finalization checks validate a genuine replacement. Keep shared pauses pinned and test that an unreachable marker during a repeated pause cannot discard the saved submission or cause another reissue.",
+    "Make extractApprovedPaths return exactly the intended six files. Move read-only references into Reuse and Scope or reformat accidental path tokens elsewhere, including the workflow test and dotted identifiers."
+  ],
+  "responseSha256": "55bea75f8d1189c22416cc4d6e67cd415de0af1b878bc8010029c564410f756c",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "4504ae92019638d5df7d30168a7bf79b975a7f78",
+      "path": ".plans/issue-345/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "3c90beb632413b3172f179dadf4422e1c650842d",
+      "path": ".plans/issue-345/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "5c4dacd885acc5582524c29bca176d537c24514f",
+      "path": ".plans/issue-345/review.md"
+    }
+  ]
+}

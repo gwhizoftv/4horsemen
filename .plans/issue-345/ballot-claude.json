@@ -1,0 +1,58 @@
+{
+  "actionId": "2f90d0ed-94f2-49c7-8603-8c78c850cc08",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "0ba4e843b5436c0657e22ee954a880230e59a46984bbd700945a002fcbbbd5e0",
+  "issue": 345,
+  "issueSessionId": "issue-345:ad9a4c2ebca6632c8b9606621b7801b37295e246",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "56bc82791dcf813817247084a78b4add6f750ef7",
+      "path": ".plans/issue-345/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "40e1348d201c4b0ad24ade2b9a693bc3750f7445",
+      "path": ".plans/issue-345/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6ca1e1faed5a247e2f6655a4fc5f6b5949591bca",
+      "path": ".plans/issue-345/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "I chose my own plan because it needs the smallest corrections: it already identifies the failing assertion without line numbers, recognizes a repeat by the final commit, saves that record in the same step as the reissue and lets a new commit be checked after a pause, while Codex's plan misses temporary paths inside assertions and merges different assertions with equal values, and Antigravity's breaks when lines shift, as they did in #325, and hides changed durations and timestamps.",
+  "requiredChanges": [
+    "Commit IDs: inside the failure report, replace only full 40-character commit IDs and a commit ID that Vitest cut short with an ellipsis. Leave shorter hex values such as abc1234 or a1b2c3d4 literal, because changing only an asserted value must count as a different failure.",
+    "Temporary folders: replace only the random ending of a folder under a temporary root, and only when that ending contains a digit or a capital letter, so /tmp/app-source and /tmp/app-target stay different. Match the root wherever it appears in a path, so that /private/var/folders/.../T/ on macOS is covered as well as TMPDIR, /tmp and /var/tmp.",
+    "Cut-off words: do not replace every word that ends in an ellipsis. Matchers such as toBeInstanceOf and not.toBe print only the shortened value, so this could hide a changed value. Limit it to a cut-off temporary folder ending or a cut-off commit ID.",
+    "Log names: besides UUIDs, replace the timestamp in coord's terminal log file names, which newTerminalLog in src/tmux.ts writes as run-<timestamp>.log. Leave timestamps anywhere else literal.",
+    "Test titles and durations: keep test titles literal, so parameterized tests such as 'waits 100ms' and 'waits 200ms' stay different. Replace durations only in the text of thrown errors that are not assertions.",
+    "Collected lines: state that every line of a failure is kept, including later lines of a multi-line error and unchanged lines in a diff. Leave out only stack lines and source lines not marked with a caret. Keep the marked source line without its number. Also stop at Vitest's run summary lines, in case the last divider is missing.",
+    "Resuming after a repeated failure: check a different commit from the completion marker only if it is a real commit reachable on the agent's branch. With a missing, stale, malformed or unreachable marker, such as forty zeroes, check the paused submission again and keep the pause record. The pause for a shared failure keeps its current replay behavior.",
+    "Saved failure record: add the effective check policy digest to finalFailure and require it to match. Clear the record in mutateCursorsState when its action is accepted, replaced or leaves finalization, following the currentFinalRetry pattern. Keep saving it in the same mutation that reissues the action.",
+    "File scope: the plan's inline code currently extracts to 15 paths for 6 edited files, including test/runLoop.workflow.test.ts, which must not change. Move read-only references into Reuse and Scope, or remove their code formatting, until extractApprovedPaths returns exactly the six files to be edited.",
+    "Tests: in the shared-failure case, put a temporary folder, a log name and a full commit ID inside an assertion, and shift the line numbers. In the changed-value cases, include look-alike values (short hex, a duration, a fixed folder name) and two assertions that swap received values. For repeats, cover a new signal commit for the same final commit, which must pause, and resuming with a stale marker and with a new final commit."
+  ],
+  "responseSha256": "2668a911f64a7eb6df379fe8e12ab4000fcf5014dead2a9f559f3fdd8f78fb48",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "4504ae92019638d5df7d30168a7bf79b975a7f78",
+      "path": ".plans/issue-345/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "3c90beb632413b3172f179dadf4422e1c650842d",
+      "path": ".plans/issue-345/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "5c4dacd885acc5582524c29bca176d537c24514f",
+      "path": ".plans/issue-345/review.md"
+    }
+  ]
+}
