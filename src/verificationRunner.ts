@@ -71,18 +71,62 @@ export type RunVerificationResult =
   /** Another live runner still holds this input's key: re-evaluate later rather than run unlocked. */
   | { status: "waiting"; results: CheckResult[]; waitingFor: string };
 
+type FailedTests = { titles: string[]; message: string };
+
+/**
+ * Failed tests as Vitest reports them, from one stream's cleaned lines. Tests
+ * that share an error are listed together above one message. Passing tests can
+ * print reports of their own, so the last one with a complete group counts: a
+ * heading alone never discards the report before it.
+ */
+const failedTests = (lines: readonly string[]): FailedTests[] => {
+  let kept: FailedTests[] = [];
+  let group: FailedTests | undefined;
+  let lastKind: string | undefined;
+  let [open, afterRuler, replace] = [false, false, true];
+  for (const line of lines) {
+    const kind = /^⎯+ Failed (Suites|Tests) \d+ ⎯+$/.exec(line)?.[1];
+    if (kind !== undefined) {
+      // Vitest prints suites, then tests, as one report.
+      if (!open || lastKind !== "Suites" || kind !== "Tests") replace = true;
+      lastKind = kind;
+      open = afterRuler = true;
+      group = undefined;
+    } else if (!open) {
+      continue;
+    } else if (/^⎯+\[\d+\/\d+\]⎯+$/.test(line)) {
+      afterRuler = true;
+      group = undefined;
+    } else if (/^FAIL\s/.test(line)) {
+      if (group === undefined || group.message !== "") group = { titles: [], message: "" };
+      group.titles.push(line);
+      afterRuler = false;
+    } else if (afterRuler) {
+      open = false;
+    } else if (group?.message === "") {
+      group.message = line;
+      if (replace) kept = [];
+      replace = false;
+      kept.push(group);
+    }
+  }
+  return kept;
+};
+
 /** Choose display lines before truncating. Compare the complete evidence, never the excerpt. */
 const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWorktree: string) => {
   const roots = [...new Set([worktree, canonicalWorktree])].sort((a, b) => b.length - a.length);
   const specific: string[] = [];
   const diagnostics: string[][] = [];
   const fallback: string[] = [];
+  const cleaned: Record<"stdout" | "stderr", string[]> = { stdout: [], stderr: [] };
   for (const stream of ["stdout", "stderr"] as const) {
     let current: string[] | undefined;
     for (const raw of stripVTControlCharacters(result[stream]).split(/[\r\n]+/)) {
       let line = raw.trim();
       for (const root of roots) line = line.replaceAll(root, "{worktree}");
       if (!line) continue;
+      cleaned[stream].push(line);
       const tagged = `[${stream}] ${line}`;
       if (fallback.length < 8) fallback.push(tagged);
       // Strip presentation prefixes before classifying the remaining payload.
@@ -108,8 +152,21 @@ const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWo
       }
     }
   }
-  const excerpt = [...specific, ...fallback.filter(line => !specific.includes(line))].slice(0, 8)
-    .map(line => line.slice(0, 512)).join("\n").slice(0, 2048);
+  // Prefer the test runner's own report, timeouts first. Leave out extra titles
+  // before a message; eight lines of 255 characters always fit in 2,048.
+  const reported: string[] = [];
+  for (const stream of ["stderr", "stdout"] as const) {
+    if (reported.length > 0) break;
+    const groups = failedTests(cleaned[stream]);
+    const timedOut = ({ message }: FailedTests) => /\btimed out in \d+ ?ms\b/i.test(message);
+    for (const { titles, message } of [...groups.filter(timedOut), ...groups.filter(group => !timedOut(group))]) {
+      if (reported.length > 6) break;
+      reported.push(...[...titles.slice(0, 7 - reported.length), message].map(line => `[${stream}] ${line}`.slice(0, 255)));
+    }
+  }
+  const excerpt = reported.length > 0 ? reported.join("\n")
+    : [...specific, ...fallback.filter(line => !specific.includes(line))].slice(0, 8)
+      .map(line => line.slice(0, 512)).join("\n").slice(0, 2048);
   const identity = [...new Set(diagnostics.map(lines => lines.join("\n")))].sort();
   return { excerpt, signature: identity.length ? JSON.stringify([result.exitCode, identity]) : null };
 };

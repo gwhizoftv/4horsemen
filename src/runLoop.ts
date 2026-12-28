@@ -3631,7 +3631,7 @@ export class CoordinatorRunLoop {
         ...observation,
         status: "rejected",
         outstanding: [
-          `candidate check ${verified.failure} (log: ${verified.failed.logPath})` +
+          `candidate check ${verified.failure}${verified.excerpt ? `: ${verified.excerpt}` : ""} (log: ${verified.failed.logPath})` +
             `${verified.note === null ? "" : `; ${verified.note}`}`
         ]
       };

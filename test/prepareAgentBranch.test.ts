@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -68,6 +68,13 @@ const seedClone = (mode: "online" | "offline" = "online") => {
   git(clone, "config", "user.email", "fixture@example.com");
   checkoutEarlier(clone, history.earlier);
   return { clone, ...history };
+};
+
+/** Another independent clone of the same origin. Copying avoids 15 Git commands, which are slow beside other suites (#354). */
+const copyClone = (source: ReturnType<typeof seedClone>, name: string) => {
+  const clone = join(source.clone, "..", name);
+  cpSync(source.clone, clone, { recursive: true });
+  return { ...source, clone };
 };
 
 describe("prepareAgentIssueBranches", () => {
@@ -254,7 +261,7 @@ describe("makeManualClonesBaseReady", () => {
     makeManualClonesBaseReady({ agents, baseBranch: "main", ...(phase ? { phase } : {}) });
 
   it("returns clean, published clones to base and keeps branch refs and base instructions", () => {
-    const a = seedClone(), b = seedClone();
+    const a = seedClone(), b = copyClone(a, "app-codex");
     scratch(a.clone, "claude/merged");
     const pushed = scratch(b.clone, "codex/pushed", true);
     git(b.clone, "push", "-q", "-u", "origin", "codex/pushed");
@@ -276,7 +283,8 @@ describe("makeManualClonesBaseReady", () => {
   });
 
   it("refuses the whole batch on unpushed commits, dirt or a local base ahead, changing nothing", () => {
-    const clean = seedClone(), unpushed = seedClone(), dirty = seedClone(), ahead = seedClone();
+    const clean = seedClone();
+    const [unpushed, dirty, ahead] = [copyClone(clean, "app-codex"), copyClone(clean, "app-cursor"), copyClone(clean, "app-antigravity")];
     scratch(clean.clone, "claude/clean");
     const tip = scratch(unpushed.clone, "codex/unpushed", true);
     scratch(dirty.clone, "cursor/dirty");

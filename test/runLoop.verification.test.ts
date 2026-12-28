@@ -69,16 +69,33 @@ describe("coordinator verification gates", () => {
     return { paths, seed, calls, loop, observe, implementationPin, consensusSha, finalSha, fail: (name: string | null) => { failing = name; } };
   };
 
-  it.each(["pass", "different", "generic", "details", "shared"] as const)("keeps the actionable final diagnostic and routes %s baseline evidence", async mode => {
+  it.each(["pass", "different", "generic", "details", "shared", "runner"] as const)("keeps the actionable final diagnostic and routes %s baseline evidence", async mode => {
     const { seed, paths, consensusSha, finalSha } = gateFixture("local");
     const start = { ...readStartState(paths), checks: [{ name: "compile", argv: ["compile"] }] };
     const cursors = readCursorsState(paths);
     const order = { ...buildOrder(paths, start, cursors, "codex", "R7.finalize", null),
       inputs: [{ agent: "codex", commitSha: consensusSha, path: "signal", kind: "consensus" }] };
     const progress = "progress 50%\n".repeat(500);
+    const slow = ["test/prepareAgentBranch.test.ts > makeManualClonesBaseReady > refuses the whole batch on unpushed commits, dirt or a local base ahead, changing nothing",
+      "test/slow.test.ts > waits for a reply"];
+    const heading = (kind: string, count: number) => `\n\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\u001b[1m\u001b[41m Failed ${kind} ${count} \u001b[49m\u001b[22m\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\n\n`;
+    const failed = (name: string) => `\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m ${name}\n`;
+    const ruler = (at: number, count: number) => `\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯[${at}/${count}]⎯\u001b[22m\u001b[39m\n\n`;
+    const simulated = `${heading("Tests", 1)}${failed("test/simulated.test.ts > simulated")}Error: Test timed out in 1ms.\n${ruler(1, 1)}`;
+    const runner = {
+      stdout: `${progress}${Array.from({ length: 9 }, (_, index) => `compiler error decoy ${index}\n`).join("")}${simulated}`,
+      stderr: `build failed\n${simulated}ordinary output\n${heading("Suites", 4)}` +
+        [1, 2, 3, 4].map((suite) => `${failed(`test/suite${suite}.test.ts`)}Error: suite ${suite} cannot load\n${ruler(suite, 7)}`).join("") +
+        `${heading("Tests", 3)}${failed("test/text.test.ts > compares text")}AssertionError: expected 'a' to be 'b'\n\n- Expected\n+ Received\n\n  a\n-\n- b\n+ c\n${ruler(5, 7)}` +
+        `${slow.map(failed).join("")}Error: Test timed out in 15000ms.\n ❯ test/slow.test.ts:2:3\n${ruler(6, 7)}` +
+        `ordinary output\n${heading("Tests", 1)}${failed("test/incomplete.test.ts > incomplete")}${ruler(1, 1)}`
+    };
+    const messages: string[] = [];
     const loop = new CoordinatorRunLoop(paths, { tmux: null, mirror: new BareMirror(paths.mirror, seed),
+      log: (message) => messages.push(message),
       processRunner: async (_argv, cwd) => {
         const baseline = git(cwd, "rev-parse", "HEAD") === start.baselineSha;
+        if (mode === "runner") return baseline ? { exitCode: 0, stdout: "", stderr: "" } : { exitCode: 1, ...runner };
         const diagnostic = mode === "generic" ? "An unexpected error occurred"
           : mode === "details" ? `compiler error A\n  expected ${baseline ? "B" : "A"}`
           : mode === "shared" ? `TypeError: items is not iterable at ${baseline ? realpathSync(cwd) : cwd}/compile.js`
@@ -93,7 +110,14 @@ describe("coordinator verification gates", () => {
     expect(result.status).toBe(mode === "shared" ? "retry" : "rejected");
     expect(result.outstanding[0]!.length).toBeLessThan(2500);
     if (mode === "shared") expect(result.finalRetry?.candidateExcerpt).toContain("TypeError: items is not iterable at {worktree}/compile.js");
-    else if (mode !== "generic") expect(result.outstanding[0]).toContain("compiler error A");
+    else if (mode === "runner") {
+      const correction = buildOrder(paths, start, cursors, "codex", "R7.finalize", null, order.actionId, result.outstanding).task;
+      for (const text of [messages.join("\n"), result.outstanding[0], correction]) {
+        for (const name of slow) expect(text).toContain(`FAIL  ${name}`);
+        expect(text).toContain("Error: Test timed out in 15000ms.");
+        expect(text).not.toMatch(/decoy|simulated|incomplete/);
+      }
+    } else if (mode !== "generic") expect(result.outstanding[0]).toContain("compiler error A");
     if (mode === "different") expect(result.outstanding[1]).toContain("compiler error B");
     const log = /\(log: (.*?)\)/.exec(result.outstanding[0]!)![1]!;
     expect(readFileSync(log, "utf8")).toContain(progress);
@@ -241,7 +265,7 @@ describe("coordinator verification gates", () => {
     const rejected = await gate.loop().verifyCandidateChecks(readStartState(gate.paths), order, observation, readCursorsState(gate.paths));
     expect(rejected.status).toBe("rejected");
     const logPath = /\(log: (.+?)\)/.exec(rejected.outstanding[0]!)?.[1];
-    expect(rejected.outstanding[0]).toContain("candidate check lint failed with exit 1");
+    expect(rejected.outstanding[0]).toContain("candidate check lint failed with exit 1: [stderr] lint broke");
     expect(readFileSync(logPath!, "utf8")).toContain("lint broke");
     expect(readJournal(gate.paths).filter((event) => event.type === "candidate-check").at(-1)?.details).toMatchObject({ outcome: "failed" });
     // No receipt exists for a failure: a restarted coordinator runs it again and fails again.
