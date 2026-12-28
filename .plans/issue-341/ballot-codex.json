@@ -1,0 +1,51 @@
+{
+  "actionId": "ab571fbc-26f3-4c2a-aea8-a1c63e4fdbfa",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "c2654273f899a4d3a1d9be15e6cb79172205fbf3a181653ee20a4e0b6530a953",
+  "issue": 341,
+  "issueSessionId": "issue-341:b3a87072df9f7937c224c5a9cd4f5b7f3b1a60a1",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "0e4ea6c63e5d88f4730c329257966acdf39e437b",
+      "path": ".plans/issue-341/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "1f7f35bd2e0657b5151204dae42792056e988557",
+      "path": ".plans/issue-341/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "758a64d36dde52dfd00cf43491d10890b98e6a5e",
+      "path": ".plans/issue-341/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude’s plan addresses all seven failures, includes the three drag-test corrections supported by the Ubuntu prototype and preserves the production trust rule and owner bindings.",
+  "requiredChanges": [
+    "Limit the extracted file map to src/tmux.ts, test/support/workspaceFixture.ts and test/tmux.test.ts. Move reference-only paths to Reuse and Scope or use plain text for them elsewhere, then verify the revised plan with extractApprovedPaths.",
+    "Specify that the fake runner checks binary && and || and the absence of unary ! in coord's generated clipboard and wheel predicates. Check the copied WheelUpPane fallback separately for exact preservation on both versions, since the modern stock command itself contains a three-operand ||.",
+    "Require full runs of the three affected test files on Ubuntu 24.04 arm64 with tmux 3.4 and TMPDIR=/tmp. Confirm the real-server cases ran and report any missing or skipped coverage as an open verification gap."
+  ],
+  "responseSha256": "0eafe288f827b24fcdb19038b05c5a64eb0e32e47b77977e495f41aa98895720",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "60e2e6bfe5dec281f706263df90ccb1646e27a4d",
+      "path": ".plans/issue-341/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "92775acee30a579964813136cd6b6b860397f746",
+      "path": ".plans/issue-341/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7417782726a6e20d1f83abb54c7fb0fa515c6ba5",
+      "path": ".plans/issue-341/review.md"
+    }
+  ]
+}

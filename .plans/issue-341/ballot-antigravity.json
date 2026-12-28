@@ -1,0 +1,51 @@
+{
+  "actionId": "0e15256b-a91b-47c7-8470-40f2167b8a19",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "c2654273f899a4d3a1d9be15e6cb79172205fbf3a181653ee20a4e0b6530a953",
+  "issue": 341,
+  "issueSessionId": "issue-341:b3a87072df9f7937c224c5a9cd4f5b7f3b1a60a1",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "0e4ea6c63e5d88f4730c329257966acdf39e437b",
+      "path": ".plans/issue-341/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "1f7f35bd2e0657b5151204dae42792056e988557",
+      "path": ".plans/issue-341/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "758a64d36dde52dfd00cf43491d10890b98e6a5e",
+      "path": ".plans/issue-341/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the only bound plan that accounts for both the tmux 3.4 product/unit fixes and the three secondary tmux 3.4 harness failures in test/tmux.test.ts, needing only a narrowed extracted file map, an explicit fallback exception in the format-arity check, and a required Ubuntu verification run.",
+  "requiredChanges": [
+    "Narrow the plan's coordinator-extracted file map to only the intended editable files (src/tmux.ts, test/support/workspaceFixture.ts, and test/tmux.test.ts) by removing backticked reference-only paths (test/cli.test.ts, test/hookSync.test.ts, test/verify-config.test.ts, test/install.setup.test.ts, and test/onboard.test.ts) from sections outside Reuse and Scope.",
+    "In Tests item 1, explicitly separate the two-operand &&/|| assertion on coord-authored grant and wheel-translation predicates from the verbatim stock WheelUpPane fallback (which preserves tmux 3.6+'s three-operand ||) and assert that each matched fallback is preserved.",
+    "Make running test/tmux.test.ts, test/install.setup.test.ts, and test/onboard.test.ts on Ubuntu 24.04 with tmux 3.4 and TMPDIR=/tmp a required implementation check (recording any unavailable environment as an explicit gap rather than optional)."
+  ],
+  "responseSha256": "0699c2c27c6915acafac05f3e9531f6b4fb26f1e744e337c74dca8e7853ffd77",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "60e2e6bfe5dec281f706263df90ccb1646e27a4d",
+      "path": ".plans/issue-341/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "92775acee30a579964813136cd6b6b860397f746",
+      "path": ".plans/issue-341/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7417782726a6e20d1f83abb54c7fb0fa515c6ba5",
+      "path": ".plans/issue-341/review.md"
+    }
+  ]
+}

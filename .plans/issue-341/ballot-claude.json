@@ -1,0 +1,51 @@
+{
+  "actionId": "157fa413-4d78-4797-8e66-d23a85d8973a",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "c2654273f899a4d3a1d9be15e6cb79172205fbf3a181653ee20a4e0b6530a953",
+  "issue": 341,
+  "issueSessionId": "issue-341:b3a87072df9f7937c224c5a9cd4f5b7f3b1a60a1",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "0e4ea6c63e5d88f4730c329257966acdf39e437b",
+      "path": ".plans/issue-341/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "1f7f35bd2e0657b5151204dae42792056e988557",
+      "path": ".plans/issue-341/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "758a64d36dde52dfd00cf43491d10890b98e6a5e",
+      "path": ".plans/issue-341/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "All three plans share a sound product fix, but only this one already corrects the three later drag-test failures that both peer reviews confirm on tmux 3.4 and also guards the two-operand rule on newer tmux, so it needs only a narrower file map, a mandatory Ubuntu run and a clearer unit check; I note that it is my own plan.",
+  "requiredChanges": [
+    "Narrow the approved file map to exactly src/tmux.ts, test/support/workspaceFixture.ts and test/tmux.test.ts. The coordinator's extractApprovedPaths currently also returns test/cli.test.ts, test/hookSync.test.ts, test/install.setup.test.ts, test/onboard.test.ts and test/verify-config.test.ts, because the Findings and Tests sections put them in backticks. Name those files in plain text or only in Reuse and Scope, then confirm the extracted list has three entries.",
+    "Make the Ubuntu run mandatory instead of 'where Docker is available': run test/tmux.test.ts, test/install.setup.test.ts and test/onboard.test.ts on Ubuntu 24.04 with tmux 3.4 and TMPDIR=/tmp, and the same files on macOS with its normal temp folder. Report a missing run as an open gap, not as a pass.",
+    "State precisely what the new unit case's operand check covers. Check only conditions that coord writes: the clipboard grant and the wheel translation must use two-operand && and || and no #{!:. Exclude the stock binding copied from the server, because tmux 3.7's own WheelUpPane text has a three-operand ||. Assert separately that this matched stock command is kept unchanged as the fallback for both stock inputs."
+  ],
+  "responseSha256": "3a1a608f8d3c9e8ae4dbab90d0a5ebf078ffe274002299a07550c7cc812eeed4",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "60e2e6bfe5dec281f706263df90ccb1646e27a4d",
+      "path": ".plans/issue-341/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "92775acee30a579964813136cd6b6b860397f746",
+      "path": ".plans/issue-341/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7417782726a6e20d1f83abb54c7fb0fa515c6ba5",
+      "path": ".plans/issue-341/review.md"
+    }
+  ]
+}
