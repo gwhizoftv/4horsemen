@@ -1899,7 +1899,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
           ...(parsed.flags.has("agent") ? { agent: requireFlag(parsed, "agent") } : {}),
           ...(parsed.flags.has("issue") ? { issue: parseIssue(requireFlag(parsed, "issue")) } : {}),
           ...(explicitEvent === undefined ? {} : { explicitEvent }),
-          environmentIssue: io.env.COORD_ISSUE
+          environmentIssue: io.env.COORD_ISSUE,
+          reviewLaunch: io.env.COORD_REVIEW_LAUNCH
         });
       } catch (error) {
         if (!displayOnly) io.stderr(`coord agent-event: ${error instanceof Error ? error.message : String(error)}\n`);

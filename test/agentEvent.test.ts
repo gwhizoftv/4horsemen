@@ -13,7 +13,8 @@ import {
   readAgentLifecycle
 } from "../src/agentLifecycle.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
-import { initializeOperationalState, readJournal } from "../src/state.js";
+import { initializeOperationalState, mutateCursorsState, readJournal } from "../src/state.js";
+import { runCli } from "../src/cli.js";
 import { classifyClaudeFailure, classifyCursorStatus, parseClaudeRateLimits } from "../src/resourceEvidence.js";
 
 const actionId = "11111111-1111-4111-8111-111111111111";
@@ -427,6 +428,62 @@ describe("vendor lifecycle event normalization", () => {
     });
     expect(result.observed).toBe(true);
     expect(readAgentLifecycle(paths).agents.antigravity).toMatchObject({ sessionId: "agy-1", freshSession: true });
+  });
+
+  it("accepts only callbacks inherited from the current Antigravity review launch, even between polls", async () => {
+    const { clone, paths } = runtimeFixture("antigravity");
+    const token = "22222222-2222-4222-8222-222222222222";
+    const event = async (launch: string | undefined, id: string, name = "status-line", issue = "86", activity = "idle") => {
+      const output: string[] = [];
+      await runCli(["agent-event", "--vendor", "antigravity", "--event", name], { io: {
+        env: { COORD_ISSUE: issue, COORD_REVIEW_LAUNCH: launch },
+        stdin: () => JSON.stringify({ cwd: clone, conversation_id: id, agent_state: activity, COORD_REVIEW_LAUNCH: token }),
+        stdout: (s) => output.push(s), stderr: (s) => output.push(s)
+      } });
+      expect(output).toEqual([name === "Stop" ? '{"decision":"allow"}\n' : "{}\n"]);
+    };
+    await event(undefined, "ballot");
+    const at = new Date().toISOString();
+    mutateCursorsState(paths, (state) => ({ ...state, paused: true, manualPaused: true,
+      agents: { antigravity: { ...state.agents.antigravity!, stepId: "R6.final-review", actionId } },
+      finalReview: { authority: null, skipped: null, assignment: {
+        actionId, agent: "antigravity", round: 1, targetSha: "d".repeat(40), reservedAt: at,
+        restart: { token, windowId: "@1", paneId: "%1", panePid: 4, startedAt: at, sessionId: "ballot" },
+        sessionId: null, lostSessionId: null, waiting: null
+      } }
+    }));
+    const snapshot = () => [readFileSync(paths.agentLifecycle, "utf8"), readJournal(paths)];
+    const foreign = async () => {
+      const before = snapshot();
+      await event(undefined, "other");
+      await event(actionId, "other");
+      await event(token, "ballot");
+      await event(token, "other", "status-line", "");
+      await event(actionId, "", "PreInvocation");
+      await event(undefined, "other", "Stop");
+      await event(token, "", "status-line", "86", "initializing");
+      expect(snapshot()).toEqual(before);
+    };
+    await foreign();
+    await event(token, "");
+    expect(readAgentLifecycle(paths).agents.antigravity?.reviewLaunch).toMatchObject({ started: true, sessionId: null });
+    orderAgentAction(paths, "antigravity", actionId, digest);
+    mutateCursorsState(paths, (state) => {
+      state.finalReview!.assignment!.restart!.firstSend = { digest, at };
+      return state;
+    });
+    markActionInjected(paths, "antigravity", actionId, digest, at, { holdGeneration: 2 });
+    await foreign();
+    await event(token, "real", "PreInvocation");
+    await event(token, "real");
+    const bound = snapshot();
+    await event(token, "other");
+    await foreign();
+    expect(snapshot()).toEqual(bound);
+    expect(readAgentLifecycle(paths).agents.antigravity).toMatchObject({
+      sessionId: "real", retiredSessionIds: ["ballot"], sessionUsed: true, freshSession: false,
+      action: { actionId, actionDigest: digest, injectedAt: at, delivery: "injected", acceptedAt: null, sentHoldGeneration: 2 }
+    });
   });
 
   it("ignores Cursor callbacks once the clone launches Grok", () => {

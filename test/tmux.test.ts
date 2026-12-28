@@ -2538,6 +2538,56 @@ describe("restarting a final reviewer in place", () => {
     expect(calls.flat()).not.toContain("respawn-pane");
   });
 
+  it.each(["owner draft", "different process", "changed input", "complete"])("checks Antigravity's launch and prompt at each review key (%s)", async (change) => {
+    const token = randomUUID();
+    const action = randomUUID();
+    const digest = "d".repeat(64);
+    const message = renderNudgeText("/action", action, digest);
+    const keys: string[] = [];
+    const controller = new TmuxController(async (args) => {
+      if (args[0] === "display-message") {
+        const pid = keys.length && change === "different process" ? 102 : 101;
+        return ok(args.includes("-p") && args.at(-1)?.includes("@coord-launch")
+          ? `0:${pid}:@1:%1:${token}.101:${args[args.indexOf("-t") + 1]}\n` : "0\tagy\t0\t0\n");
+      }
+      if (args[0] === "capture-pane") return ok(agyPane(keys.length
+        ? `> ${message}${change === "changed input" ? " extra" : ""}` : change === "owner draft" ? "> draft" : ">"));
+      if (args[0] === "if-shell") {
+        expect(args[4]).toContain(token);
+        keys.push(args.at(-1)!.includes(message) ? "text" : "Enter");
+        return ok("coord-sent");
+      }
+      throw new Error("unguarded send");
+    }, null, null, null, noopSleep);
+    const reserve = vi.fn();
+    const result = await controller.nudge(1, reviewer("agy", undefined, "antigravity"), "/action", undefined,
+      action, digest, reserve, { review: { ...seen, token } });
+    expect(keys).toEqual(change === "complete" ? ["text", "Enter"] : change === "owner draft" ? [] : ["text"]);
+    expect(result.stage).toBe(change === "complete" ? "complete" : change === "owner draft" ? "prompt" : "mid-send");
+    expect(reserve).toHaveBeenCalledTimes(Math.min(keys.length, 1));
+  });
+
+  it.skipIf(!tmuxInstalled)("scopes Antigravity's review token to the respawned process, even in the same pane", async () => {
+    const agent = reviewer("sleep", "#!/bin/sh\nprintf 'Antigravity CLI\\n> \\n? for shortcuts\\n'\nprintf '%s' \"$COORD_REVIEW_LAUNCH\" > launch\nexec sleep 60\n", "antigravity");
+    const socket = `coord-agy-${process.pid}-${Date.now()}`;
+    const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input);
+    const controller = new TmuxController(runner, null, null, null, noopSleep, "grp", null);
+    const target = controller.target(3, agent.id);
+    const launch = join(agent.root, "launch");
+    const token = randomUUID();
+    try {
+      await controller.startSession(3, [agent]);
+      await expect.poll(() => existsSync(launch) && readFileSync(launch, "utf8")).toBe("");
+      const first = (await controller.identifyPane(target))!;
+      expect(await controller.restartPane(3, agent, first, token, () => undefined)).toEqual({ status: "restarted" });
+      await expect.poll(() => readFileSync(launch, "utf8")).toBe(token);
+      expect(await controller.identifyPane(target)).toMatchObject({ token });
+      expect((await runner(["respawn-pane", "-k", "-t", target, join(agent.root, agent.launcher)])).exitCode).toBe(0);
+      await expect.poll(() => readFileSync(launch, "utf8")).toBe("");
+      expect(await controller.identifyPane(target)).toMatchObject({ token: null });
+    } finally { await runner(["kill-server"]); }
+  });
+
   it.skipIf(!tmuxInstalled)("replaces exactly the process it saw, live or dead, in the same pane with a new log", async () => {
     const agent = reviewer("sleep", "#!/bin/sh\nprintf '❯ \\nauto mode on\\n'\nexec sleep 60\n");
     const socket = `coord-review-${process.pid}-${Date.now()}`;
