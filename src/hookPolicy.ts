@@ -128,10 +128,15 @@ export const unresolvableCommands = (config: CoordinatorConfig, cwd: string): st
     ...(config.verification?.candidate?.checks ?? []),
     ...config.checks
   ];
+  const install = config.dependencyInstall;
+  if (install && !config.checks.some(check => check.installCwd === install.cwd &&
+      JSON.stringify(check.argv) === JSON.stringify(install.argv))) {
+    commands.push({ name: "install", argv: install.argv, installCwd: install.cwd });
+  }
   const missing = new Set<string>();
   if (!commands.length) return [];
   let env = process.env;
-  try { env = verificationEnvironment(cwd).env; }
+  try { if (commands.some(command => !command.installCwd)) env = verificationEnvironment(cwd).env; }
   catch (error) {
     missing.add(error instanceof NodePinError ? error.requirement : "node (unreadable project toolchain)");
   }

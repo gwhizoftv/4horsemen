@@ -547,6 +547,7 @@ export const install = (options: InstallOptions): InstallResult => {
       workspaceDir: workspace.workspaceRoot,
       declared,
       saved: previous,
+      replaceCheckSettings: options.replaceCheckSettings,
       ownerUi: options.ownerUi,
       proposal,
       completesRoot,
@@ -559,11 +560,6 @@ export const install = (options: InstallOptions): InstallResult => {
   const ui = resolveOwnerUi(config.ownerUi, config.ownerUi === undefined && options.terminalProfileHost ? "terminal" : undefined);
   effects.log(`Owner UI: ${ui.kind}\n`);
   if (ui.kind === "xterm") effects.log(xtermReport(workspace.workspaceRoot, !options.dryRun) + "\n");
-  if (options.replaceCheckSettings) {
-    config.adoptedChecks = [];
-    delete config.verification;
-    if (config.documentation) config.documentation = { ...config.documentation, verify: { precommit: [], prepush: [] }, checks: [] };
-  }
   logProjectPolicy(config, explicit, effects, reviewed?.decision !== undefined);
   effects.log(`Build and test settings (${options.checkSettings ? "selected" : explicit ? "declared" : previous ? "saved" : "detected"}): ${configPath}\n`);
   if (config.checks.length === 0 && (config.verify?.precommit.length ?? 0) === 0 && (config.verify?.prepush.length ?? 0) === 0) effects.log(`${NO_CHECKS}\n`);
@@ -1058,12 +1054,15 @@ const registeredCoordRoot = (productRoot: string): string | null => {
  * Install carries that account forward, so callers verify it before any
  * effect; onboard callers pass the root back to avoid resolving it twice.
  */
-export const savedGitHubAccount = (productRoot: string, coordRoot?: string): { coordRoot: string; account: string | null } => {
+export const savedGitHubAccount = (productRoot: string, coordRoot?: string) => {
   const product = requireWorktree(resolve(productRoot), "The product");
   const root = resolve(coordRoot ?? registeredCoordRoot(product) ?? join(dirname(product), "coord-runtime"));
+  const config = readPreviousConfig(selectWorkspaceLocation(root, productName(product)).configPath);
   return {
+    productRoot: product,
     coordRoot: root,
-    account: readPreviousConfig(selectWorkspaceLocation(root, productName(product)).configPath)?.github?.account ?? null
+    config,
+    account: config?.github?.account ?? null
   };
 };
 

@@ -1,4 +1,4 @@
-import { addCheckCommands, effectiveCheckDigest, persistCheckAdditions, recordCheckAddition } from "./checkAmendments.js";
+import { amendedChecks, effectiveCheckDigest, persistCheckAdditions, recordCheckAddition } from "./checkAmendments.js";
 import { runPostComplete } from "./postComplete.js";
 import { NO_CHECKS } from "./projectChecks.js";
 import type { CheckProposal } from "./protocol.js";
@@ -3056,7 +3056,7 @@ export class CoordinatorRunLoop {
       if (!additions.some((entry) => entry.id === addition.id)) additions.push(addition);
     }
     const selected = selectVerification(inspectRangeChanges(this.mirror.path, start.baselineSha, observation.productPin), start, "finalization", start.checks);
-    const commands = addCheckCommands(selected.commands, additions.map((entry) => entry.proposal));
+    const commands = amendedChecks(start, selected.commands, additions);
     const policyDigest = effectiveCheckDigest(start, commands, additions);
     const amendment = { id: policyDigest, authorizedPin, additions, commands, policyDigest, recordedAt: this.now() };
     return this.mutate(cursors, (current) => {
@@ -3082,7 +3082,7 @@ export class CoordinatorRunLoop {
     const selected = selectVerification(inspectRangeChanges(this.mirror.path, start.baselineSha, observation.productPin),
       start, "finalization", start.checks);
     const amendment = cursors.checkAmendments?.find((entry) => entry.authorizedPin === consensusSha);
-    const commands = addCheckCommands(selected.commands, amendment?.additions.map((entry) => entry.proposal) ?? []);
+    const commands = amendedChecks(start, selected.commands, amendment?.additions);
     const policyDigest = effectiveCheckDigest(start, commands, amendment?.additions);
     const retry = cursors.finalRetry;
     if (retry && (retry.issueSessionId !== start.issueSessionId || retry.agent !== order.agent ||
@@ -3208,7 +3208,7 @@ export class CoordinatorRunLoop {
         .find((input) => input.kind === "consensus")?.commitSha;
       const amendment = cursors.checkAmendments?.find((entry) => entry.authorizedPin === authorizedPin);
       const selected = selectVerification(inspectRangeChanges(this.mirror.path, start.baselineSha, finalSha), start, "finalization", start.checks);
-      const commands = addCheckCommands(selected.commands, amendment?.additions.map((entry) => entry.proposal) ?? []);
+      const commands = amendedChecks(start, selected.commands, amendment?.additions);
       if ((accepted?.policyDigest !== undefined || amendment !== undefined) &&
           accepted?.policyDigest !== effectiveCheckDigest(start, commands, amendment?.additions)) {
         throw new Error("Final verification belongs to an old check policy; verify the effective commands before publication.");

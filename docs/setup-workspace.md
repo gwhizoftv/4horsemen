@@ -1045,7 +1045,9 @@ worktrees. Approval persists across future changes to the lockfile. Choose
 **Do not install dependencies** to manage them yourself. Use **Change settings**
 to enable, replace or revoke an earlier choice.
 
-Coord reads files at the repository root without starting a package manager.
+Coord reads files at the Git worktree root without starting a package manager.
+Even when you pass a subdirectory or a symlink to the checkout, the install
+folder is relative to that root.
 
 | Project evidence | Suggested command |
 | --- | --- |
@@ -1093,13 +1095,18 @@ coord cannot detect the loss of a custom dependency tree.
 
 A fresh verification worktree runs the approved install before other product
 final checks unless the list is empty or already declares an install.
-Local hooks keep their existing commands. If an install fails, read the
-clone name and output tail, resolve the cause and repeat onboarding or
-the failed start. Save pending tracked edits first. Installers that change
-tracked files fail even if the command exits successfully. Inspect any
-reported recovery problem before retrying. Uninstall removes the private
-receipt and managed excludes from retained clones and leaves dependencies
-in place.
+This includes checks activated from earlier issues. If an amendment adds
+the first check during an issue, coord uses the install approved at issue
+start. Local hooks keep their existing commands.
+
+When the workspace is idle, `coord doctor` checks the approved install
+folder, executable and Node version even if there are no final checks.
+If an install fails, read the clone name and output tail, resolve the cause
+and repeat onboarding or the failed start. Save pending tracked edits first.
+Installers that change tracked files fail even if the command exits
+successfully. Inspect any reported recovery problem before retrying.
+Uninstall removes the private receipt and managed excludes from retained
+clones and leaves dependencies in place.
 
 ### Checks introduced during an issue
 

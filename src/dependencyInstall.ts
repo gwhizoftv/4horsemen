@@ -131,7 +131,8 @@ const checkTracked = (clone: string, head: string): void => {
   if (!changes.length) return;
   for (const entry of changes) {
     const args = ["--literal-pathspecs", "restore", `--source=${head}`, "--staged"];
-    if (entry[0] !== "A") args.push("--worktree");
+    // A staged addition is "A ", while intent-to-add is " A".
+    if (entry[0] !== "A" && entry[1] !== "A") args.push("--worktree");
     gitOrThrow(clone, ...args, "--", entry.slice(3));
   }
   if (trackedChanges(clone).length) throw new Error("Installer changed tracked files and recovery was incomplete.");
