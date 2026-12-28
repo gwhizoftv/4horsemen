@@ -1,0 +1,10 @@
+{
+  "protocolVersion": 1,
+  "issue": 354,
+  "issueSessionId": "issue-354:44cfd87cc9f7c1ec2164f66a39e849e85877e75e",
+  "agent": "antigravity",
+  "artifact": "finalization",
+  "consensusSha": "1e6a5da0cdede32964a738ca936fc253abef3114",
+  "finalSha": "1f62a5bc6a1dc0fb18caa3bedfa0eb7a23aa78a4",
+  "checks": []
+}
