@@ -1,0 +1,15 @@
+{
+  "actionId": "3d1618ad-5528-4267-9e2c-27df257cc0b0",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f553937028045a0551ae92e2e59fab5a12ade894e4f68bbc46fa3e9981c7dad0",
+  "issue": 358,
+  "issueSessionId": "issue-358:c31a8e74c051682dba8ae6e416b31621f9e45805",
+  "protocolVersion": 2,
+  "rationale": "The revised test now rejects a matching signature when the baseline fails one command earlier, and the real histories still verify fresh retries and one publication after cleanup. Both product paths are approved. The isolated story used 130 Git processes versus 286 originally. Full-suite timings and PR reporting remain unverified.",
+  "requiredChanges": [],
+  "responseSha256": "f10723a917252def0283866197cc1fbacc36d72275caa3b7f75ed74f5bdab57b",
+  "revisionCommitSha": "8606d896276b1a2e4bbc6cdb3e34a8381532b050",
+  "round": 1
+}
