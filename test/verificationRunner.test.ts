@@ -241,7 +241,7 @@ describe("verification runner", () => {
   });
 
   it("runs a literal nested install with its own pin before a root check and refuses redirects", async () => {
-    const { root, seed, paths, input } = setup();
+    const { root, seed, paths, input, journal } = setup();
     const older = join(root, "older");
     mkdirSync(older);
     writeFileSync(join(older, "node"), "#!/bin/sh\necho v18.1.0\n", { mode: 0o700 });
@@ -249,6 +249,8 @@ describe("verification runner", () => {
     const env = { ...process.env, PATH: older + ":" + process.env.PATH };
     expect(installContext(seed, "src", env).node).toBe("v18.1.0");
     writeFileSync(join(seed, "src/.nvmrc"), process.version);
+    mkdirSync(join(seed, "unavailable"));
+    writeFileSync(join(seed, "unavailable/.nvmrc"), "99.99.99");
     writeFileSync(join(seed, "src/setup"), '#!/bin/sh\ntest "$1" = "{worktree}" && node --version > installed\n', { mode: 0o700 });
     symlinkSync("src", join(seed, "redirect"));
     git(seed, "add", ".");
@@ -262,7 +264,17 @@ describe("verification runner", () => {
     expect(result.status).toBe("passed");
     expect(result.results[0]?.receiptId).toBeUndefined();
     const run = vi.fn(ok);
-    await expect(runVerification(input([{ ...install, installCwd: "redirect" }], run, options))).rejects.toThrow(/symlink/);
+    for (const [folder, reason] of [["redirect", /symlink/], ["missing", /Missing install folder/],
+      ["unavailable", /99\.99\.99/]] as const) {
+      const failed = await runVerification(input([{ ...install, installCwd: folder }, check], run, options));
+      expect(failed.status).toBe("failed");
+      if (failed.status !== "failed") throw new Error("Expected an install failure");
+      expect(failed.failed).toMatchObject({ name: "install", argv: install.argv, exitCode: 1 });
+      expect(failed.failure).toContain(folder);
+      expect(failed.stderr).toMatch(reason);
+      expect(readFileSync(failed.failed.logPath!, "utf8")).toContain(failed.stderr);
+      expect(journal.at(-1)).toMatchObject({ type: "final-check", details: { name: "install", exitCode: 1 } });
+    }
     expect(run).not.toHaveBeenCalled();
   });
 

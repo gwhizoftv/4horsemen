@@ -153,6 +153,17 @@ touch node_modules/ready .pnp.cjs
       git(f.productRoot, "commit", "-qam", "update shared lock");
       expect(await runCli(["start", "22", "--product", f.productRoot], options)).toBe(0);
       expect(calls().slice(3)).toEqual(calls().slice(0, 2));
+      writeDeclaration(f.workspaceRoot, { dependencyInstall: null });
+      expect(await runCli(args, options)).toBe(0);
+      expect(readConfig(configPath)).toMatchObject({ dependencyInstall: null, checks: [check] });
+      writeFileSync(note, "unrelated");
+      expect(await runCli(["25"], options)).not.toBe(0);
+      expect(readFileSync(note, "utf8")).toBe("unrelated");
+      rmSync(note);
+      expect(await runCli(["25"], options)).toBe(0);
+      expect(readStartState(issueRuntimePaths(dirname(configPath), 25)).checks).toEqual([check]);
+      expect(calls()).toHaveLength(5);
+      for (const clone of clones) expect(existsSync(join(clone, "node_modules/ready"))).toBe(true);
       expect(git(f.productRoot, "status", "--porcelain")).toBe("");
     } finally { vi.unstubAllEnvs(); }
   }, 60_000);
@@ -166,8 +177,9 @@ node --version >> ../../calls
 mkdir -p vendor
 touch vendor/partial
 case "$INSTALL_TEST" in
-  fail) node -e 'console.log("x".repeat(1100000))'; echo last-diagnostic >&2; exit 9 ;;
-  mutate*) echo changed > ../README.md; git add ../README.md; echo dirty >> .nvmrc; exit "\${INSTALL_TEST#mutate}" ;;
+  fail) node -e 'console.log("x".repeat(1100000))'; printf '\\033[31mlast-diagnostic\\033[0m\\n' >&2; exit 9 ;;
+  mutate*) echo changed > ../README.md; echo new > generated.txt; git add ../README.md generated.txt
+    echo dirty >> .nvmrc; exit "\${INSTALL_TEST#mutate}" ;;
 esac
 `
     });
@@ -188,6 +200,10 @@ esac
     const onboardArgs = ["onboard", f.productRoot, "--agents", "claude", "--profile", "solo", "--declare", declarePath];
     const calls = () => readFileSync(join(f.workspaceRoot, "calls"), "utf8").trim().split("\n");
     const vendor = join(clone, "client/vendor");
+    const ambient = join(f.workspaceRoot, "ambient");
+    mkdirSync(ambient);
+    writeFileSync(join(ambient, "node"), "#!/bin/sh\necho v14.0.0\n", { mode: 0o755 });
+    vi.stubEnv("PATH", ambient + ":" + process.env.PATH);
     try {
       expect(await runCli(onboardArgs, options), log.join("")).toBe(0);
       expect(localConfigGet(f.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(configPath);
@@ -205,6 +221,7 @@ esac
       expect(await runCli(["23"], options)).not.toBe(0);
       expect(log.join("")).toContain(clone);
       expect(log.join("")).toContain("last-diagnostic");
+      expect(log.join("")).not.toMatch(/\[(31|0)m/);
       expect(log.join("").length).toBeLessThan(16000);
       expect(existsSync(paths.issueRoot)).toBe(false);
       expect(existsSync(join(vendor, "partial"))).toBe(true);
@@ -219,6 +236,9 @@ esac
         expect(await runCli(["24"], options)).not.toBe(0);
         expect(readFileSync(readme)).toEqual(original);
         expect(readFileSync(join(clone, "client/.nvmrc"), "utf8")).toBe(process.version + "\n");
+        expect(git(clone, "status", "--porcelain")).toBe("?? client/generated.txt");
+        expect(readFileSync(join(clone, "client/generated.txt"), "utf8")).toBe("new\n");
+        rmSync(join(clone, "client/generated.txt"));
         expect(git(clone, "status", "--porcelain")).toBe("");
       }
       writeFileSync(readme, "work");

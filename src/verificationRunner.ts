@@ -224,15 +224,19 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
     // later command, and any receipt it reuses or writes, always sees the pin.
     const canonicalWorktree = realpathSync(target);
     if (!trackedInputsClean(target)) throw new Error(`Verification worktree for ${input.pin} does not match its pin.`);
-    if (input.execution !== "baseline" && (!input.environment || existsSync(containedPath(target, ".nvmrc")))) {
-      environment = { ...environment, ...verificationEnvironment(target, environment.env) };
-    }
+    // A generated install resolves its own pin (including root fallback). Resolve
+    // the ordinary environment once, before the first ordinary check or probe.
+    let needRootEnv = input.execution !== "baseline" && (!input.environment || existsSync(containedPath(target, ".nvmrc")));
     const logs = containedPath(paths.issueRoot, "verification-logs");
     mkdirSync(logs, { recursive: true, mode: 0o700 });
     assertNoSymlink(paths.issueRoot, logs);
 
     for (const command of input.commands) {
       checkpoint();
+      if (needRootEnv && !command.installCwd) {
+        environment = { ...environment, ...verificationEnvironment(target, inherited) };
+        needRootEnv = false;
+      }
       const material = await keyFor(command);
       // Every command already left tracked files as the pin has them, so a
       // change here came from this command's probes: never reuse or run on it.
@@ -275,10 +279,17 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
         queueWaitMs = Math.max(0, Date.parse(input.now()) - queuedAt);
       }
 
-      const install = command.installCwd ? installContext(target, command.installCwd, inherited) : undefined;
-      const argv = install ? [...command.argv] : command.argv.map((argument) => argument.replaceAll("{worktree}", target));
+      const argv = command.installCwd ? [...command.argv] : command.argv.map((argument) => argument.replaceAll("{worktree}", target));
+      let install: ReturnType<typeof installContext> | undefined;
+      let preparationError: string | undefined;
+      if (command.installCwd) {
+        try { install = installContext(target, command.installCwd, inherited); }
+        catch (error) {
+          preparationError = `Cannot prepare ${command.name} in ${command.installCwd}: ${error instanceof Error ? error.message : error}`;
+        }
+      }
       if (install) progress(`[WAIT] Installing dependencies in ${install.cwd} (Node ${install.node})...`);
-      const attempts = input.execution === "baseline" ? 1 : 1 + (command.retry ?? 0);
+      const attempts = preparationError || input.execution === "baseline" ? 1 : 1 + (command.retry ?? 0);
       let original: { result: ProcessResult; logPath: string; measurement: Pick<VerificationMeasurement, "durationMs" | "completedAt">; modified: boolean } | null = null;
       let retryNote: string | null = null;
       let ran = 0;
@@ -304,9 +315,12 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
           return measurement;
         };
         let result: ProcessResult;
-        progress(`[WAIT] Running ${command.name}${attempt > 1 ? ` (diagnostic retry ${attempt - 1}; original failure remains)` : ""}...`);
-        try { result = await input.processRunner(argv, install?.cwd ?? target, { env: install?.env ?? environment.env }); }
-        catch (error) {
+        if (!preparationError) progress(`[WAIT] Running ${command.name}${attempt > 1 ? ` (diagnostic retry ${attempt - 1}; original failure remains)` : ""}...`);
+        try {
+          result = preparationError
+            ? { exitCode: 1, stdout: "", stderr: preparationError }
+            : await input.processRunner(argv, install?.cwd ?? target, { env: install?.env ?? environment.env });
+        } catch (error) {
           const launch = error as NodeJS.ErrnoException & { path?: string };
           if (input.phase === "finalization" && launch?.code === "ENOENT" && launch.path === argv[0] && existsSync(target)) {
             result = { exitCode: 127, stdout: "", stderr: `Missing executable: ${argv[0]} (ENOENT)` };
@@ -322,7 +336,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
         progress(`${result.exitCode === 0 && !modified ? "[OK]" : "[ACTION]"} ${command.name}: ${result.exitCode === 0 && !modified ? "passed" : "failed"}${attempt > 1 ? "; diagnostic only, original failure remains" : ""} (log: ${logPath}).`);
         writeFileSync(logPath, `$ ${argv.join(" ")}\n--- stdout ---\n${result.stdout}\n--- stderr ---\n${result.stderr}\nexit ${result.exitCode}\n` +
           (modified ? "coord: this command modified tracked files, so the pin's bytes are not what was checked.\n" : ""), { mode: 0o600 });
-        const measurement = record(result.exitCode);
+        const measurement = record(result.exitCode, preparationError);
         if (input.phase === "finalization" && input.execution !== "baseline") {
           journal("final-check", { tier: "checks", name: command.name, argv, exitCode: result.exitCode,
             durationMs: measurement.durationMs, logPath, attempt, cacheReason, ...(key === null ? {} : { receiptId: key }) },
@@ -342,8 +356,8 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
       if (first.result.exitCode !== 0 || first.modified) {
         const failed: CheckResult = { name: command.name, argv, exitCode: first.result.exitCode, logPath: first.logPath, attempts: ran };
         results.push(failed);
-        const failure = first.result.exitCode !== 0 ? `${command.name} failed with exit ${first.result.exitCode}`
-          : `${command.name} exited 0 but modified tracked files`;
+        const failure = preparationError ?? (first.result.exitCode !== 0 ? `${command.name} failed with exit ${first.result.exitCode}`
+          : `${command.name} exited 0 but modified tracked files`);
         progress(`[ACTION] Verification failed: ${failure} (log: ${first.logPath}).`);
         const notes = [first.result.exitCode !== 0 && first.modified ? "it also modified tracked files" : null, retryNote]
           .filter((entry): entry is string => entry !== null);

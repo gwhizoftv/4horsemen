@@ -11,7 +11,7 @@ import {
   unresolvableCommands,
   verifyCommands
 } from "../src/hookPolicy.js";
-import { buildWorkspaceConfig, proposeProjectPolicy } from "../src/setupWorkspace.js";
+import { buildWorkspaceConfig, effectOptions, proposeProjectPolicy, writeCloneExclude } from "../src/setupWorkspace.js";
 import {
   classifyChanges,
   inspectOutgoingChanges,
@@ -702,9 +702,35 @@ describe("guided project checks", () => {
         else writeFileSync(file, "ok");
         const before = observe();
         expect(outputsIntact(before, observe())).toBe(true);
+        if (path === "node_modules") {
+          writeFileSync(join(file, "pkg"), "installed");
+          const populated = observe();
+          expect(outputsIntact(before, populated)).toBe(true);
+          rmSync(join(file, "pkg"));
+          expect(outputsIntact(populated, observe())).toBe(false);
+        }
         rmSync(file, { recursive: true });
         expect(outputsIntact(before, observe())).toBe(false);
       }
+    });
+  });
+
+  it("retains only existing generated paths when the install folder changes", () => {
+    tree({ "old[1]/node_modules/pkg": "ok", "old[1]/vendor/pkg": "custom", ".git/info/exclude": "owner\n" }, (clone) => {
+      const effects = effectOptions(() => {}, false);
+      const rules = () => readFileSync(join(clone, ".git/info/exclude"), "utf8").split("\n");
+      writeCloneExclude(clone, effects, "old[1]");
+      writeCloneExclude(clone, effects, "new");
+      const retained = "/old\\[1\\]/node_modules/";
+      expect(rules().filter((rule) => rule.startsWith("/old"))).toEqual([retained]);
+      expect(rules()).toContain("/new/node_modules/");
+      writeCloneExclude(clone, effects);
+      expect(rules()).toContain(retained);
+      expect(rules()).not.toContain("/new/node_modules/");
+      rmSync(join(clone, "old[1]/node_modules"), { recursive: true });
+      writeCloneExclude(clone, effects);
+      expect(rules()).not.toContain(retained);
+      expect(rules()).toContain("owner");
     });
   });
 
@@ -732,6 +758,17 @@ describe("guided project checks", () => {
     expect(frozen[0]).toEqual(check);
     for (const owner of [[], [{ name: "Install", argv: ["other"] }], [{ name: "bootstrap", argv }],
       [{ name: "deps", argv: ["pnpm", "install", "--prefer-offline"] }]]) expect(build(current, { checks: owner }).checks).toEqual(owner);
+    const yarn = { argv: ["yarn", "install", "--immutable"] };
+    const test = { name: "test", argv: ["yarn", "test"] };
+    for (const args of [[], ["--immutable"], ["install", "--frozen-lockfile"]]) {
+      const checks = [{ name: "deps", argv: ["yarn", ...args] }, test];
+      expect(build(saved, { checks, dependencyInstall: yarn }).checks).toEqual(checks);
+    }
+    for (const checks of [[test], [{ name: "version", argv: ["yarn", "--version"] }, test]]) {
+      expect(build(saved, { checks, dependencyInstall: yarn }).checks).toEqual([
+        { name: "install", ...yarn, installCwd: "." }, ...checks
+      ]);
+    }
     for (const cwd of ["../outside", "a//b", "C:/bad", "/tmp", ".git", "a\\b"]) {
       expect(workspaceDeclarationSchema.safeParse({ dependencyInstall: { argv, cwd } }).success).toBe(false);
       expect(workspaceDeclarationSchema.safeParse({ dependencyInstall: { argv, outputPath: cwd } }).success).toBe(false);
@@ -749,6 +786,8 @@ describe("guided project checks", () => {
   it("edits a saved decline without replacing tests and confirms literal custom argv", async () => {
     const root = mkdtempSync(join(tmpdir(), "coord-install-choice-"));
     try {
+      mkdirSync(join(root, "client"));
+      symlinkSync("client", join(root, "redirect"));
       const saved = config({ dependencyInstall: null });
       const answers = ["Change settings", "Keep saved build and test commands", "Enter a command and folder", "Approve"];
       const commands = ['./setup "two words"', "client", "vendor"];
@@ -761,6 +800,12 @@ describe("guided project checks", () => {
       expect((await chooseProjectChecks(root, null, enabled, prompts)).decision).toBeNull();
       answers.push("Change settings", "Keep saved build and test commands", "Enter a command and folder");
       await expect(chooseProjectChecks(root, null, enabled, prompts)).rejects.toThrow(/cancelled/);
+      for (const folder of ["missing", "redirect"]) {
+        answers.push("Change settings", "Keep saved build and test commands", "Enter a command and folder", "Approve");
+        commands.push("./setup", folder, "");
+        await expect(chooseProjectChecks(root, null, enabled, prompts)).rejects.toThrow(/Missing install folder|symlink/);
+        expect(answers.splice(0)).toEqual(["Approve"]);
+      }
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

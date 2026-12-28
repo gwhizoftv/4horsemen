@@ -3,7 +3,7 @@ import { lstatSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, re
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { proposeToolchainPolicy, withInstallCheck } from "./projectChecks.js";
-import { dependencyExcludes } from "./dependencyInstall.js";
+import { dependencyExcludes, retainedDependencyExclude } from "./dependencyInstall.js";
 import {
   git,
   gitOrThrow,
@@ -28,7 +28,7 @@ import {
 } from "./githubAuth.js";
 import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { isPathInside } from "./paths.js";
-import { DEFAULT_CLONE_IGNORES, writeManagedIgnoreFile, clearManagedIgnoreFile } from "./productIgnore.js";
+import { DEFAULT_CLONE_IGNORES, IGNORE_BLOCK_MARKERS, writeManagedIgnoreFile, clearManagedIgnoreFile } from "./productIgnore.js";
 import {
   atomicWriteJson,
   acquireExclusiveLock,
@@ -707,7 +707,14 @@ export const removeGitWrapper = (clone: string, options: EffectOptions): string 
 
 export const writeCloneExclude = (clone: string, options: EffectOptions, installCwd?: string): void => {
   const excludePath = join(clone, ".git", "info", "exclude");
-  const ignores = installCwd ? [...DEFAULT_CLONE_IGNORES, ...dependencyExcludes(installCwd)] : DEFAULT_CLONE_IGNORES;
+  const ignores = [...DEFAULT_CLONE_IGNORES, ...(installCwd ? dependencyExcludes(installCwd) : [])];
+  if (existsSync(excludePath)) {
+    const { begin, end } = IGNORE_BLOCK_MARKERS;
+    const block = readFileSync(excludePath, "utf8").split(begin)[1]?.split(end)[0];
+    for (const rule of block?.split(/\r?\n/) ?? []) {
+      if (!ignores.includes(rule) && retainedDependencyExclude(clone, rule)) ignores.push(rule);
+    }
+  }
   const outcome = writeManagedIgnoreFile(excludePath, ignores, { dryRun: options.dryRun });
   if (!outcome.changed) {
     options.log(`clone exclude already current at ${excludePath}\n`);

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, lstatSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { load } from "js-yaml";
+import { installFolder } from "./dependencyInstall.js";
 import { checkCommandSchema } from "./protocol.js";
 import { dependencyInstallSchema, finalCheckCommandSchema, type CheckCommand, type CoordinatorConfig, type DependencyInstall, type WorkspaceDeclaration } from "./state.js";
 import type { ProjectPolicyProposal } from "./setupWorkspace.js";
@@ -385,10 +386,21 @@ const askInstall = async (root: string, prompts: CheckPrompts, agents: readonly 
   const cwd = await ask("Project folder relative to the repository (blank for root)") || ".";
   const outputPath = await ask("Output file or directory relative to that folder (blank for automatic detection)");
   const command = dependencyInstallSchema.parse({ argv, cwd, ...(outputPath && { outputPath }) });
+  installFolder(root, command.cwd);
   if (await prompts.choose(`Approve ${JSON.stringify(command)}?`, ["Approve", "Cancel"]) !== "Approve") {
     throw new Error("Onboarding cancelled. Settings were not changed.");
   }
   return command;
+};
+
+const installsDependencies = ([tool, ...args]: string[]): boolean => {
+  const [action, subcommand] = args;
+  if (tool === "yarn") {
+    // Yarn defaults to install with no subcommand, including e.g. yarn --immutable.
+    return action === "install" || args.every((arg) => arg.startsWith("-") && !["--version", "-v", "-V", "--help", "-h"].includes(arg));
+  }
+  if (tool === "pnpm" || tool === "npm") return action === "install" || action === "i" || (tool === "npm" && action === "ci");
+  return (tool === "uv" && action === "sync") || (tool === "flutter" && action === "pub" && subcommand === "get");
 };
 
 /** An installCwd (even ".") distinguishes our generated prerequisite from the owner's commands. */
@@ -396,7 +408,7 @@ export const withInstallCheck = (checks: CheckCommand[], decision: CoordinatorCo
   const owner = checks.filter((entry) => entry.installCwd === undefined);
   if (!decision || !owner.length) return owner;
   if (owner.some(({ name, argv }) => name.toLowerCase() === "install" || JSON.stringify(argv) === JSON.stringify(decision.argv) ||
-    /^(?:(?:pnpm|npm) (?:install|i)|npm ci|yarn install|uv sync|flutter pub get)(?: |$)/.test(argv.join(" ")))) return owner;
+    installsDependencies(argv))) return owner;
   return [finalCheckCommandSchema.parse({ name: "install", argv: decision.argv, installCwd: decision.cwd }), ...owner];
 };
 

@@ -5,22 +5,29 @@ import {
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { z } from "zod";
 import { git, gitDir, gitOrThrow, worktreeRoot } from "./gitExec.js";
 import { sha256, sha256OfFile } from "./hash.js";
 import { hermeticGitEnv } from "./mirror.js";
 import { assertNoSymlink, containedPath } from "./paths.js";
+import { installDirectorySchema } from "./protocol.js";
 import type { EffectOptions } from "./setupWorkspace.js";
 import { atomicWriteJson, type DependencyInstall } from "./state.js";
 import { verificationEnvironment } from "./verificationEnvironment.js";
 
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 
-/** Resolve independently for each clone, doctor probe and materialized worktree. */
-export const installContext = (root: string, directory: string, inherited = process.env) => {
+export const installFolder = (root: string, directory: string): string => {
   const cwd = containedPath(root, directory);
   assertNoSymlink(root, cwd);
   if (!stat(cwd)?.isDirectory()) throw new Error(`Missing install folder ${cwd}`);
+  return cwd;
+};
+
+/** Resolve independently for each clone, doctor probe and materialized worktree. */
+export const installContext = (root: string, directory: string, inherited = process.env) => {
+  const cwd = installFolder(root, directory);
   const pinRoot = stat(join(cwd, ".nvmrc")) || !stat(join(root, ".nvmrc")) ? cwd : root;
   const pin = join(pinRoot, ".nvmrc");
   assertNoSymlink(root, pin);
@@ -38,6 +45,23 @@ export const dependencyExcludes = (directory: string): string[] => {
     .concat(prefix + ".dart_tool/package_graph.json", prefix + ".flutter-plugins-dependencies");
 };
 
+// Re-onboarding can revoke approval or move it to another folder. Retain only
+// exact rules we could have generated for outputs still present in this clone.
+const outputSuffixes = dependencyExcludes(".");
+export const retainedDependencyExclude = (clone: string, rule: string): boolean => {
+  const suffix = outputSuffixes.find((name) => rule.endsWith(name));
+  if (!suffix || !rule.startsWith("/")) return false;
+  const directory = rule === suffix ? "." : rule.slice(1, -suffix.length).replace(/\\([*?[\]])/g, "$1");
+  if (!installDirectorySchema.safeParse(directory).success || !dependencyExcludes(directory).includes(rule)) return false;
+  const path = containedPath(clone, directory, suffix.slice(1));
+  try {
+    assertNoSymlink(clone, path);
+    const entry = stat(path);
+    return !!entry && (suffix.endsWith("/") ? entry.isDirectory() : entry.isFile());
+  } catch { return false; }
+};
+
+const receiptName = "coord-dependency-install.json";
 const receiptSchema = z.object({
   kind: z.literal("coord-dependency-install-v1"),
   digest: z.string(),
@@ -48,7 +72,7 @@ const receiptPath = (clone: string) => {
   const root = worktreeRoot(clone);
   if (!root || realpathSync(root) !== realpathSync(clone)) throw new Error(`Expected a clone at ${clone}`);
   const dir = gitDir(clone);
-  const path = join(dir, "coord-dependency-install.json");
+  const path = join(dir, receiptName);
   assertNoSymlink(dir, path);
   const entry = stat(path);
   if (entry && !entry.isFile()) throw new Error(`Expected a regular receipt at ${path}`);
@@ -62,15 +86,17 @@ const readReceipt = (path: string) => {
   catch { return undefined; }
 };
 
-export const removeDependencyReceipt = (clone: string, effects: EffectOptions): void => {
-  let path: string;
-  try { path = receiptPath(clone).path; }
-  catch (error) { effects.log(`Kept unverifiable dependency receipt in ${clone}: ${error}\n`); return; }
-  if (!stat(path)) return;
-  if (!readReceipt(path)) { effects.log(`Kept unrecognized file ${path}\n`); return; }
+export const removeDependencyReceipt = (clone: string, effects: EffectOptions): string | null => {
+  let path = join(clone, ".git", receiptName);
+  try {
+    path = receiptPath(clone).path;
+    if (!stat(path)) return null;
+    if (!readReceipt(path)) return path;
+  } catch { return path; }
   effects.changes.push(`remove ${path}`);
   effects.log(`${effects.dryRun ? "would remove" : "removing"} ${path}\n`);
   if (!effects.dryRun) unlinkSync(path);
+  return null;
 };
 
 /** Observe only the configured project, never paths supplied by an old receipt. */
@@ -129,7 +155,8 @@ const runInstall = (clone: string, argv: string[], cwd: string, env: NodeJS.Proc
       const size = fstatSync(fd).size;
       const tail = Buffer.alloc(Math.min(size, 4096));
       readSync(fd, tail, 0, tail.length, size - tail.length);
-      const output = tail.toString().split("\n").slice(-21).map((line) => line.replace(/\p{Cc}/gu, "")).join("\n");
+      const output = stripVTControlCharacters(tail.toString()).split("\n").slice(-21)
+        .map((line) => line.replace(/\p{Cc}/gu, "")).join("\n");
       throw new Error([errors.join(". "), output.trim()].filter(Boolean).join("\n"));
     }
   } finally {
@@ -182,6 +209,7 @@ export const prepareDependencies = (
   for (const { agent, clone } of seats) {
     const label = `Dependencies for ${agent} (${clone})`;
     if (effects.dryRun) {
+      effects.changes.push(`install dependencies in ${join(clone, decision.cwd)} if missing or stale`);
       effects.log(`${label} would install if missing or stale\n`);
       continue;
     }

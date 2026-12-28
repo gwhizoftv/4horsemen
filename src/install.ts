@@ -875,7 +875,8 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     if (!options.deleteClones) {
       const profile = isGrokSeat(agent.id) ? removeGrokProfile(clone, effects) : null;
       if (profile) kept.push(`${profile} is tracked, edited or unverifiable and was left in place`);
-      removeDependencyReceipt(clone, effects);
+      const receipt = removeDependencyReceipt(clone, effects);
+      if (receipt) kept.push(`${receipt} is not a verifiable coordination receipt and was left in place`);
       const shim = removeGitWrapper(clone, effects);
       if (shim) kept.push(`${shim} is tracked, edited or unverifiable and was left in place`);
     }
