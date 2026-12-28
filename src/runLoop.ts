@@ -1157,10 +1157,21 @@ const patchAssignment = (cursors: CursorsState, patch: Partial<FinalReviewAssign
     : { ...cursors, finalReview: { ...cursors.finalReview, assignment: { ...cursors.finalReview.assignment, ...patch } } };
 /** An exit loses the session; after the owner's release one new session may continue the review. */
 const lostReviewSession = (review: FinalReviewAssignment): Partial<FinalReviewAssignment> =>
-  ({ sessionId: null, lostSessionId: review.sessionId ?? review.lostSessionId });
+  ({ sessionId: null, lostSessionId: review.sessionId ?? review.lostSessionId,
+    ...(review.agent === "antigravity" && review.restart ? { restart: { ...review.restart, exited: true as const } } : {}) });
 /** The window coord last launched the reviewer in is gone, or another one now has its name. */
 const reviewPaneReplaced = (pane: PaneIdentity, restart: FinalReviewAssignment["restart"]): boolean =>
   restart !== null && (pane.paneId !== restart.paneId || pane.windowId !== restart.windowId || pane.token !== restart.token);
+const agyRestart = (review: FinalReviewAssignment | null) =>
+  review?.agent === "antigravity" ? review.restart ?? undefined : undefined;
+
+/** The first key spends the launch, independently of the automatic send budget. */
+const reserveReviewPrompt = (current: CursorsState, agent: string, digest: string, at: string): CursorsState => {
+  const assignment = current.finalReview?.assignment;
+  const restart = agyRestart(assignment ?? null);
+  return assignment?.agent === agent && restart && !restart.firstSend
+    ? patchAssignment(current, { restart: { ...restart, firstSend: { digest, at } } }) : current;
+};
 type HoldEnrichment = { evidence: ResourceEvidence; resetsAt: string | null; retryOwner?: Hold["retryOwner"] };
 
 const pollSleep = (milliseconds: number, signal?: AbortSignal): Promise<void> => new Promise((resolve) => {
@@ -1241,6 +1252,8 @@ export class CoordinatorRunLoop {
         return;
       }
       const owed = message;
+      const review = this.reviewAssignment(readCursorsState(this.paths), agent, owed.actionId);
+      const launch = agyRestart(review);
       const assertOwnerAuthority = (): void => {
         const latestStart = readStartState(this.paths);
         const current = readCursorsState(this.paths);
@@ -1251,23 +1264,37 @@ export class CoordinatorRunLoop {
         if (current.abandoned || current.completed) throw new StateConflictError("The coordinator issue has finished.");
         const blocked = began ? null : this.reviewSendProblem(current, agent, owed.actionId);
         if (blocked !== null) throw new StateConflictError(`The final review cannot be sent yet: ${blocked}.`);
-        if (JSON.stringify(this.ownerReminderMessage(current, agent)) !== JSON.stringify(message)) {
+        if (agyRestart(this.reviewAssignment(current, agent, owed.actionId))?.token !== launch?.token ||
+            JSON.stringify(this.ownerReminderMessage(current, agent)) !== JSON.stringify(message)) {
           throw new StateConflictError("The reminder's assignment or submission changed during delivery.");
         }
       };
-      const review = this.reviewAssignment(readCursorsState(this.paths), agent, owed.actionId);
       const unsafe = review === null ? null : await this.reviewTerminalProblem(start, review);
       if (unsafe !== null) throw new StateConflictError(`The final review cannot be sent yet: ${unsafe}.`);
       assertOwnerAuthority();
-      outcome = this.terminal === null ? { status: "failed", reason: "terminal-unavailable", stage: "gate" }
-        : await this.terminal.remind(start.issue, config, owed.text, assertOwnerAuthority, () => {
-          began = true;
-          sentAt = this.now();
-        });
+      const begin = () => {
+        sentAt = this.now();
+        if (launch && !launch.firstSend) {
+          const current = readCursorsState(this.paths);
+          assertOwnerAuthority();
+          this.mutate(current, (state) => reserveReviewPrompt(state, agent, owed.actionDigest, sentAt));
+        }
+        began = true;
+      };
+      if (this.terminal === null) outcome = { status: "failed", reason: "terminal-unavailable", stage: "gate" };
+      else if (launch && !launch.firstSend) {
+        // The first owner copy needs the same composer and launch checks, even for pull-only delivery.
+        orderAgentAction(this.paths, agent, owed.actionId, owed.actionDigest, sentAt);
+        const result = await this.terminal.nudge(start.issue, { ...config, delivery: "nudge" },
+          agentRuntimePaths(this.paths, agent).action, assertOwnerAuthority, owed.actionId, owed.actionDigest, begin,
+          { review: launch, resend: true });
+        outcome = result.status === "sent" ? { status: "sent", reason: "sent", stage: "complete" }
+          : { status: began ? "uncertain" : "failed", reason: result.reason, stage: began ? "mid-send" : "gate" };
+      } else outcome = await this.terminal.remind(start.issue, config, owed.text, assertOwnerAuthority, begin, launch);
       if (outcome.status === "sent") {
         try {
           assertOwnerAuthority();
-          markActionInjected(this.paths, agent, owed.actionId, owed.actionDigest, sentAt);
+          markActionInjected(this.paths, agent, owed.actionId, owed.actionDigest, sentAt, { reviewLaunch: launch?.token });
         } catch (error) {
           // The terminal already received the full send. A concurrent completion
           // can invalidate bookkeeping, but cannot undo successful transport.
@@ -1576,12 +1603,17 @@ export class CoordinatorRunLoop {
     cursors = this.ensureActionSafety(cursors, agent, actionId);
     const safety = cursors.actionSafety[agent]!;
     if (safety.reserved) return this.hold(cursors, agent, "delivery-uncertain", `${actionId}:uncertain:${safety.sends}`);
+    const review = this.reviewAssignment(cursors, agent, actionId);
+    const launch = agyRestart(review);
+    if (launch?.firstSend && (review?.sessionId === null || launch.firstSend.digest === actionDigest)) return cursors;
+    // Supervision owns the timeout for missing launch evidence. A stale ready
+    // receipt or a release must not reset that clock with a delivery refusal.
+    if (launch && review?.sessionId === null && this.reviewSendProblem(cursors, agent, actionId)) return cursors;
     if (safety.sends >= 4) return this.hold(cursors, agent, "nudge-loop", `${actionId}:budget:${safety.lastSendAt}`);
     const delay = NUDGE_REPEAT_DELAYS_MS[safety.sends - 1] ?? 0;
     if (safety.lastSendAt !== null && Date.parse(this.now()) - Date.parse(safety.lastSendAt) < delay) return cursors;
-    const review = this.reviewAssignment(cursors, agent, actionId);
     if (review !== null) {
-      if (review.sessionId === null) return cursors;
+      if (review.sessionId === null && !launch) return cursors;
       const unsafe = await this.reviewTerminalProblem(start, review);
       this.authority(cursors);
       // Supervision reports it, and times how long a terminal has been missing.
@@ -1602,7 +1634,7 @@ export class CoordinatorRunLoop {
       assertSend();
       keysBegan = true;
       sentAt = this.now();
-      cursors = this.mutate(cursors, (current) => ({ ...current, actionSafety: {
+      cursors = this.mutate(cursors, (current) => ({ ...reserveReviewPrompt(current, agent, actionDigest, sentAt), actionSafety: {
         ...current.actionSafety, [agent]: { ...safety, sends: safety.sends + 1, lastSendAt: sentAt, reserved: true }
       } }));
     };
@@ -1611,7 +1643,8 @@ export class CoordinatorRunLoop {
     try {
       result = await this.terminal.nudge(start.issue, config, agentRuntimePaths(this.paths, agent).action,
         assertSend, actionId, actionDigest, reserve,
-        { resend: reason === "resend", hookIdle: () => reason !== "resend" && this.hookIdle(cursors, agent, actionDigest) !== null });
+        { resend: reason === "resend", review: launch && { ...launch, correction: !!launch.firstSend },
+          hookIdle: () => reason !== "resend" && this.hookIdle(cursors, agent, actionDigest) !== null });
     } catch (error) {
       this.authority(cursors);
       this.warnHookIdleRefusal(start, cursors, agent, actionId, actionDigest, null);
@@ -1637,7 +1670,7 @@ export class CoordinatorRunLoop {
     }
     if (result.status === "sent") {
       markActionInjected(this.paths, agent, actionId, actionDigest, sentAt,
-        { holdGeneration: safety.holdGeneration, resent: reason === "resend" });
+        { holdGeneration: safety.holdGeneration, resent: reason === "resend", reviewLaunch: launch?.token });
       if (ready !== null && reason !== "resend") {
         this.log(`Issue ${start.issue}: ${agent} is ready after action ${ready.actionId}; sent action ${actionId}.`);
       }
@@ -2148,10 +2181,18 @@ export class CoordinatorRunLoop {
       materialized
     );
     const runtime = agentRuntimePaths(this.paths, agent);
+    const assignment = review && this.reviewAssignment(cursors, agent, review.actionId);
+    if (assignment?.agent === "antigravity") {
+      const unsafe = await this.reviewTerminalProblem(start, assignment);
+      this.authority(cursors);
+      if (unsafe) return this.reviewWait(start, cursors, unsafe);
+    }
     const next = this.mutate(cursors, (current) => {
-      if (review?.adopted === false) {
+      if (review?.adopted === false || (assignment?.agent === "antigravity" && !assignment.restart?.firstSend)) {
         const blocked = this.reviewSendProblem(current, agent, order.actionId);
         if (blocked !== null) throw new StateConflictError(`The final review cannot be published: ${blocked}.`);
+      }
+      if (review?.adopted === false) {
         // A marker written by the replaced session cannot answer this review.
         clearCompletion(runtime.complete);
       }
@@ -2209,6 +2250,14 @@ export class CoordinatorRunLoop {
     const review = this.reviewAssignment(cursors, agent, actionId);
     if (review === null) return null;
     const entry = readAgentLifecycle(this.paths).agents[agent];
+    if (agent === "antigravity") {
+      const { restart } = review;
+      const launch = entry?.reviewLaunch;
+      if (!restart || restart.exited || !launch?.started || launch.token !== restart.token) return "its new CLI has not reported startup for this launch";
+      if (launch.usedBeforeSend) return "its new session was used before coord could give it the review";
+      if (review.sessionId === null && !restart.firstSend && !launch.sessionId && entry.sessionId === restart.sessionId) return null;
+      if (launch.sessionId !== review.sessionId) return "its new conversation has not been confirmed for this launch";
+    }
     if (review.sessionId === null) return "no new session is confirmed for it yet";
     if (entry?.sessionId !== review.sessionId) return "its CLI is no longer the session confirmed for this review";
     const unsent = entry.action?.actionId !== actionId || entry.action.delivery === "ordered";
@@ -2222,6 +2271,9 @@ export class CoordinatorRunLoop {
    */
   private async reviewTerminalProblem(start: StartState, review: FinalReviewAssignment): Promise<string | null> {
     const pane = await this.terminal?.identifyPane?.(this.terminal.target(start.issue, review.agent));
+    if (review.agent === "antigravity" && (!pane || !review.restart || pane.panePid === review.restart.panePid)) {
+      return "its new terminal process cannot be confirmed";
+    }
     return pane === undefined ? null : pane === null ? "its terminal cannot be identified" : pane.dead ? "its CLI has exited"
       : reviewPaneReplaced(pane, review.restart) ? "its terminal window was replaced" : null;
   }
@@ -2302,12 +2354,13 @@ export class CoordinatorRunLoop {
       const pane = await terminal?.identifyPane?.(terminal.target(start.issue, agent));
       this.authority(cursors);
       if (pane?.dead) return exited(cursors);
-      if (pane === null) {
+      if (pane === null || (agent === "antigravity" && !pane)) {
         return waitThenAsk(cursors, "pane", "its terminal cannot be identified, so coord cannot tell whether its CLI is still running",
           assignment.unidentifiedSince ?? this.now());
       }
       // Nothing more can be sent to another window or session, for example after the whole terminal was lost.
-      if (pane !== undefined && reviewPaneReplaced(pane, restart)) {
+      if (pane !== undefined && (reviewPaneReplaced(pane, restart) ||
+          (agent === "antigravity" && (!restart || pane.panePid === restart.panePid)))) {
         return this.reviewWait(start, cursors, `its terminal window was replaced; begin this review again with ${again}`);
       }
       const running = readAgentLifecycle(this.paths).agents[agent]?.sessionId ?? null;
@@ -2323,7 +2376,8 @@ export class CoordinatorRunLoop {
         return this.reviewWait(start, state, `its material is not available yet: ${error instanceof Error ? error.message : String(error)}`);
       }
     };
-    if (!published && assignment.sessionId !== null && existsSync(runtime.action) && readAction(runtime.action).actionId === actionId) {
+    const written = !published && existsSync(runtime.action) && readAction(runtime.action).actionId === actionId;
+    if (written && assignment.sessionId !== null) {
       return publish(cursors, true);
     }
 
@@ -2354,7 +2408,11 @@ export class CoordinatorRunLoop {
 
     // Still the process seen before the launch, so the launch never happened.
     const original = restart !== null && pane.panePid === restart.panePid && pane.token !== restart.token;
-    if (pane.dead && !original && !releasedSinceLaunch) return this.hold(cursors, agent, "harness-gone", evidence("exit"));
+    if (agent === "antigravity" && restart && !original) {
+      if (pane.dead && !restart.exited) return exited(cursors);
+      if (!pane.dead && restart.exited) return this.reviewWait(start, cursors, "its exited CLI was replaced; begin again with " + again);
+    }
+    if (pane.dead && !original && !releasedSinceLaunch && !restart?.exited) return this.hold(cursors, agent, "harness-gone", evidence("exit"));
     // The terminal refused the last launch. Each attempt is saved, so make at most one a minute.
     if (original && assignment.unidentifiedSince !== undefined && !releasedSinceLaunch &&
       Date.parse(this.now()) - Date.parse(restart.startedAt) < OBSERVATION_INTERVAL_MS) return cursors;
@@ -2405,18 +2463,38 @@ export class CoordinatorRunLoop {
     }
 
     const entry = lifecycle();
+    const agy = agent === "antigravity";
+    if (agy) {
+      const launch = entry?.reviewLaunch;
+      if (!restart || reviewPaneReplaced(pane, restart) || pane.panePid === restart.panePid ||
+          launch?.token !== restart.token || !launch.started || (launch.sessionId && entry?.sessionId !== launch.sessionId)) {
+        return unidentified(cursors, "startup", "its new Antigravity process has not confirmed startup for this launch");
+      }
+      if (launch.usedBeforeSend) {
+        return this.reviewWait(start, cursors, "its new session was used before coord could give it the review; begin again with " + again);
+      }
+      if (launch.sessionId === null) {
+        // Antigravity creates the conversation on first input. A stop after the
+        // action write adopts the same order, and never spends the launch twice.
+        if (written) return publish(cursors, true);
+        if (restart.firstSend) return waitThenAsk(cursors, "conversation",
+          "the review prompt was attempted and its conversation ID is still unavailable", restart.firstSend.at);
+        cursors = this.reviewWait(start, cursors, null);
+        return published ? cursors : publish(cursors, false);
+      }
+    }
     const previous = [assignment.lostSessionId, restart?.sessionId ?? null].filter((id): id is string => id !== null);
     const changed = entry !== undefined && entry.sessionId !== null && !previous.includes(entry.sessionId) &&
       previous.every((id) => entry.retiredSessionIds.includes(id));
     if (!changed) {
       return unidentified(cursors, "session", "its CLI was restarted and has not reported its new session yet");
     }
-    if (!sessionUnused(entry)) {
+    if (!(agy && restart?.firstSend) && !sessionUnused(entry)) {
       return this.reviewWait(start, cursors, "its new session was used before coord could give it the review; begin again with " + again);
     }
     cursors = this.mutate(cursors, (current) =>
       patchAssignment(current, { sessionId: entry.sessionId, lostSessionId: null, waiting: null, unidentifiedSince: undefined }));
-    return published ? cursors : publish(cursors, false);
+    return published ? cursors : publish(cursors, written);
   }
 
   /** Refresh bound paths on an in-flight implement/revise order after extractor upgrades. */
@@ -2569,8 +2647,10 @@ export class CoordinatorRunLoop {
     const action = entry?.action;
     if (entry === undefined || action?.actionId !== actionId || action.actionDigest !== actionDigest) return cursors;
     const released = action.sentHoldGeneration !== null && action.sentHoldGeneration !== holdGeneration;
-    if (action.delivery !== "ordered" && !released) return cursors;
-    const authorized = entry.ready !== null || entry.freshSession || released ||
+    const restart = agyRestart(this.reviewAssignment(cursors, agent, actionId));
+    const first = restart && !restart.firstSend && entry.reviewLaunch?.token === restart.token && entry.reviewLaunch.started;
+    if (action.delivery !== "ordered" && !released && !first) return cursors;
+    const authorized = first || entry.ready !== null || entry.freshSession || released ||
       cursors.agents[agent]?.lastAcceptedActionId == null;
     if (!authorized) {
       this.verbose(`${agent}: action ${actionId} is published; waiting for its ready file before sending`);
@@ -2698,7 +2778,8 @@ export class CoordinatorRunLoop {
     // running turn. Once idle, the ordinary single-resend path remains available.
     // Grok acknowledges nothing until its ready receipt, so silence cannot show
     // whether it already has the action: report a wait and never send it twice.
-    if (action.resentAt === null && !busy && !isGrokSeat(agent)) {
+    const firstSend = agyRestart(this.reviewAssignment(cursors, agent, actionId))?.firstSend;
+    if (action.resentAt === null && !busy && !isGrokSeat(agent) && firstSend?.digest !== action.actionDigest) {
       this.verbose(`${agent}: quiet for a minute while owing action ${actionId}; resending once`);
       return this.deliver(start, cursors, agent, actionId, action.actionDigest, "resend");
     }

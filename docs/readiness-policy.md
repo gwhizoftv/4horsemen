@@ -57,11 +57,29 @@ still the ones it saw. The window is marked with that attempt only once the proc
 been replaced. If tmux refuses, coord tries again at most once a minute and, after five
 minutes, raises an `unobservable` hold.
 
-**After it**, coord waits for a different session ID, with the earlier one retired.
-Another report from the earlier session proves nothing. The new session must still be
-unused: if someone typed in it first, coord asks for another restart instead. The first
-send checks this again before any key. Corrections go to the same session under the
-ordinary rules.
+**After it**, Codex and Claude must report a different session ID and retire the
+earlier one. The new session must still be unused. The first send checks this
+again before any key. Corrections go to the same session.
+
+**Antigravity** can report startup before it creates a conversation. Coord gives
+only the restarted process a launch ID and checks it against the status callback,
+the original window and pane, and the new process ID recorded by tmux. Without
+that proof even an empty prompt stays untouched. Reports from other launches
+cannot replace the reviewer or end a wait, including while the issue is held.
+
+If the first status has no conversation ID, coord can publish the review and
+send its first prompt to that unused launch. An invocation, a finished turn or
+the appearance of a conversation between that blank status and the first send
+blocks it. The first owner send has the same checks. Coord checks the empty
+composer before typing and the full message before Enter. Leave the pane
+untouched until delivery. A changed pane or draft can stop a partial send.
+
+The first attempt is saved before typing. Restarting coord, releasing a hold or
+a quiet minute cannot send the initial message again to that launch. If the
+attempt was interrupted, inspect the pane before recovering. The first matching
+conversation ID retires the old ID and keeps the recorded delivery. Status
+alone never acknowledges delivery. Missing confirmation after the first send
+uses the same five-minute wait as missing startup evidence.
 
 **If coord cannot identify** the reviewer's terminal or session for five minutes, before
 or after the restart, or its terminal while the review is under way, it raises an
@@ -109,6 +127,10 @@ one of these holds:
 - a **fresh session**: `SessionStart` (or Antigravity's status payload)
   established a new session ID and no prompt has been submitted since;
 - a **hold release**: the action was last sent under an older hold generation.
+
+The [final review rules](#final-review-sessions) also apply. An unused, proven
+Antigravity review launch can receive its first prompt without a ready receipt.
+The ordinary resend rules cannot repeat that initial prompt on the same launch.
 
 Whichever of the receipt or the order arrives second triggers the send. A
 successful send clears `ready` and the fresh-session flag, so each send is

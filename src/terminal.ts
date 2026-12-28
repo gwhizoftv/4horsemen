@@ -92,6 +92,8 @@ export type GrokLaunch = {
 
 /** One exact pane and process. `token` names the final-review launch that started it, if any. */
 export type PaneIdentity = { windowId: string; paneId: string; panePid: number; dead: boolean; token: string | null };
+/** Antigravity review keys must still target the process marked by this restart. */
+export type ReviewPane = { windowId: string; paneId: string; token: string; correction?: boolean };
 
 export type PaneRestartOutcome =
   | { status: "restarted" }
@@ -146,7 +148,8 @@ export interface TerminalAdapter {
    */
   nudge(
     issue: number, agent: AgentConfig, actionPath: string, assertAuthority?: () => void,
-    actionId?: string, actionDigest?: string, reserveSend?: () => void, options?: { resend?: boolean; hookIdle?: () => boolean }
+    actionId?: string, actionDigest?: string, reserveSend?: () => void,
+    options?: { resend?: boolean; hookIdle?: () => boolean; review?: ReviewPane }
   ): Promise<NudgeOutcome>;
 
   /**
@@ -158,7 +161,7 @@ export interface TerminalAdapter {
    * final submit even when completion races its return.
    */
   remind(
-    issue: number, agent: AgentConfig, text: string, assertAuthority?: () => void, onBegin?: () => void
+    issue: number, agent: AgentConfig, text: string, assertAuthority?: () => void, onBegin?: () => void, review?: ReviewPane
   ): Promise<OwnerReminderOutcome>;
 }
 

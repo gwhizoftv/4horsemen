@@ -1331,7 +1331,10 @@ the next round. With nobody eligible, coord records a skip and finalizes.
 
 **A new session.** Coord waits until the reviewer's last turn has finished, then
 restarts its CLI in the same terminal pane, so open Terminal and browser views
-keep working. No `action.md` exists until the new session reports a different ID.
+keep working. Codex and Claude must report a different session ID before coord
+publishes the review. Antigravity can create its conversation on first input.
+Coord matches its startup report to the exact process it launched, sends the
+review once and confirms the conversation ID when it arrives.
 [Readiness policy](readiness-policy.md#final-review-sessions) has the exact rules.
 
 **What the reviewer gets.** The frozen issue, the approved plan and its approved

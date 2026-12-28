@@ -1301,33 +1301,33 @@ describe("independent final review", () => {
   });
 
   /** A scripted terminal and hooks for the reviewer; every tick uses a new coordinator. */
-  const reviewerFixture = async (reported = true) => {
-    const run = agreedFixture(["claude", "codex"], 1);
+  const reviewerFixture = async (reported = true, reviewer = "claude") => {
+    const run = agreedFixture([reviewer, "codex"], 1);
     const { paths, mirror } = run;
     let clock = Date.parse("2026-08-11T13:00:00.000Z");
     const now = () => new Date(clock).toISOString();
-    const earlier = actionIdFor("claude", 7);
+    const earlier = actionIdFor(reviewer, 7);
     mutateCursorsState(paths, (current) => cursorsStateSchema.parse({ ...current,
-      agents: { ...current.agents, claude: { ...current.agents.claude, lastAcceptedActionId: earlier } } }));
-    const observe = (kind: Parameters<typeof observeAgentLifecycle>[2]["kind"], sessionId: string) => {
+      agents: { ...current.agents, [reviewer]: { ...current.agents[reviewer], lastAcceptedActionId: earlier } } }));
+    const observe = (kind: Parameters<typeof observeAgentLifecycle>[2]["kind"], sessionId?: string, reviewLaunch?: string) => {
       clock += 1000;
-      observeAgentLifecycle(paths, "claude", { kind, eventName: kind, sessionId, turnId: "turn" }, now());
+      observeAgentLifecycle(paths, reviewer, { kind, eventName: kind, sessionId, reviewLaunch, turnId: "turn" }, now());
     };
     if (reported) observe("session-start", "old");
-    orderAgentAction(paths, "claude", earlier, "d".repeat(64), now());
+    orderAgentAction(paths, reviewer, earlier, "d".repeat(64), now());
     if (reported) observe("prompt-submitted", "old");
     const pane = { windowId: "@1", paneId: "%1", panePid: 100, dead: false, token: null as string | null };
     const script = { crash: null as "before" | "after" | null, launches: 0, sends: [] as string[], unseen: false, reminders: 0,
       /** Restart attempts that were saved, and whether tmux refuses to carry them out. */
-      attempts: 0, refuse: false, screen: "", nudge: null as (() => object) | null };
+      attempts: 0, refuse: false, screen: "", nudge: null as ((reserve: () => void) => object) | null };
     const terminal = {
       target: (issue: number, agent: string) => `coord-${issue}:${agent}`,
       inspectPane: async () => script.unseen ? { alive: false, foreground: "", ownerTyping: false, inputOff: false, unknown: true }
-        : { alive: !pane.dead, foreground: "claude", ownerTyping: false, inputOff: false },
+        : { alive: !pane.dead, foreground: reviewer, ownerTyping: false, inputOff: false },
       capturePane: async () => script.screen, identifyPane: async () => script.unseen ? null : { ...pane },
       // Like tmux, an ordinary restore relaunches the CLI in every dead pane it is given.
       ensureSession: async (_issue: number, agents: { id: string }[]) => {
-        if (!pane.dead || !agents.some((agent) => agent.id === "claude")) return;
+        if (!pane.dead || !agents.some((agent) => agent.id === reviewer)) return;
         Object.assign(pane, { panePid: pane.panePid + 1, dead: false });
         script.launches += 1;
       },
@@ -1344,29 +1344,164 @@ describe("independent final review", () => {
       },
       remind: async () => { script.reminders += 1; return { status: "sent", reason: "sent", stage: "complete" }; },
       nudge: async (_issue: number, agent: { id: string }, _path: string, _assert: () => void, actionId: string, _digest: string, reserve: () => void) => {
-        if (agent.id === "claude" && script.nudge !== null) return script.nudge();
+        if (agent.id === reviewer && script.nudge !== null) return script.nudge(reserve);
         reserve();
-        if (agent.id === "claude") script.sends.push(actionId);
+        if (agent.id === reviewer) script.sends.push(actionId);
         return { status: "sent", reason: "sent", stage: "complete" };
       }
     } as unknown as TerminalAdapter;
-    const loop = () => new CoordinatorRunLoop(paths, { mirror, terminal, now, log: () => undefined, sleep: async () => undefined,
+    const messages: string[] = [];
+    const loop = () => new CoordinatorRunLoop(paths, { mirror, terminal, now, log: (text) => messages.push(text), sleep: async () => undefined,
       transcriptRoots: { claude: null, codex: null } });
     const tick = () => { clock += 1000; return loop().runTick(); };
-    const runtime = agentRuntimePaths(paths, "claude");
+    const runtime = agentRuntimePaths(paths, reviewer);
     const assignment = () => readCursorsState(paths).finalReview!.assignment!;
-    const idle = () => { observe("stopped", "old"); recordAgentReady(paths, "claude", earlier, now()); };
-    return { ...run, tick, observe, idle, pane, script, runtime, assignment, now, advance: (ms: number) => { clock += ms; },
+    const idle = () => { observe("stopped", "old"); recordAgentReady(paths, reviewer, earlier, now()); };
+    return { ...run, messages, tick, observe, idle, pane, script, runtime, assignment, now, advance: (ms: number) => { clock += ms; },
       /** The owner presses `n` for the reviewer, which the next poll handles first. */
       remind: () => {
         const coordinator = loop();
-        coordinator.reminders().find((entry) => entry.label === "claude")!.request();
+        coordinator.reminders().find((entry) => entry.label === reviewer)!.request();
         clock += 1000;
         return coordinator.runTick();
       },
       /** What starting coord does to the terminals. */
       startup: () => loop().restoreTerminals() };
   };
+
+  const restartedAgy = async () => {
+    const run = await reviewerFixture(true, "antigravity");
+    await run.tick();
+    await run.tick();
+    run.idle();
+    await run.tick();
+    const token = run.assignment().restart!.token;
+    return { ...run, token, release: (hold: { id: string }) => setOwnerPause(run.paths, false, { hold: hold.id }, run.now()) };
+  };
+
+  it.each(["during send", "after hold"])("delivers once when Antigravity identifies the review conversation %s", async (when) => {
+    const { paths, runtime, start, mirror, token, tick, assignment, script, observe, advance, release, remind, messages } = await restartedAgy();
+    const { actionId, round } = assignment();
+    const entry = () => readAgentLifecycle(paths).agents.antigravity!;
+    if (when === "after hold") {
+      advance(300_000);
+      const held = await tick();
+      expect(held.holds).toMatchObject([{ reason: "unobservable" }]);
+      observe("status", "unrelated");
+      expect((await tick()).paused).toBe(true);
+      release(held.holds[0]!);
+      await tick();
+      expect(existsSync(runtime.action)).toBe(false);
+      expect(entry().sessionId).toBe("old");
+    } else {
+      script.nudge = (reserve) => {
+        reserve();
+        script.sends.push(actionId);
+        observe("status", "real", token);
+        return { status: "sent", reason: "sent", stage: "complete" };
+      };
+    }
+    observe("status", undefined, token);
+    observe("status", "other", randomUUID());
+    await tick();
+    expect(script.sends).toEqual([actionId]);
+    const injected = entry().action!;
+    expect(injected).toMatchObject({ actionId, delivery: "injected" });
+    if (when === "after hold") {
+      // A stop just after writing the order must not charge another send on adoption.
+      mutateCursorsState(paths, (state) => ({ ...state, agents: { ...state.agents,
+        antigravity: { ...state.agents.antigravity!, status: "idle", actionDigest: null } } }));
+      await tick();
+      await remind();
+      advance(300_000);
+      const held = await tick();
+      expect(held.holds).toMatchObject([{ reason: "unobservable" }]);
+      observe("status", "unrelated");
+      release(held.holds[0]!);
+      await tick();
+      observe("tool-activity", "real", token);
+      const before = entry().action;
+      observe("status", "real", token);
+      expect(entry().action).toEqual(before);
+    }
+    observe("status", "other");
+    observe("status", "old", token);
+    await tick();
+    expect(assignment()).toMatchObject({ actionId, sessionId: "real", waiting: null });
+    expect(entry()).toMatchObject({ sessionId: "real", retiredSessionIds: ["old"], freshSession: false,
+      action: { delivery: "injected", injectedAt: injected.injectedAt, sentHoldGeneration: injected.sentHoldGeneration } });
+    script.screen = "idle";
+    for (let i = 0; i < 3; i++) { advance(300_000); await tick(); }
+    expect(script).toMatchObject({ launches: 1, sends: [actionId], reminders: 0 });
+    expect(messages.join("\n")).not.toContain("no longer the session confirmed");
+    const order = buildOrder(paths, start(), readCursorsState(paths), "antigravity", "R6.final-review", round, actionId);
+    vi.spyOn(mirror, "fetchBranch").mockResolvedValue({ ok: true, ref: "refs/remotes/origin/issue-1/antigravity", tip: "a".repeat(40) });
+    vi.spyOn(mirror, "isReachable").mockResolvedValue(true);
+    vi.spyOn(mirror, "readBlob").mockImplementation(async (_, path) => path !== order.requiredPath ? null :
+      `Action: ${actionId}\nRound: 1\nInput set hash: ${computeInputSetHash(order.inputs)}\nReviewed commit: ${pins.revision}\n\n` +
+      "## Findings\n\nNone\n\n## Verdict\n\nOutcome: no blockers\nThe whole change was read.\n");
+    writeFileSync(runtime.complete, "a".repeat(40));
+    expect((await tick()).issueCursor.stepId).toBe("R7.finalize");
+    expect(readJournal(paths).filter((event) => event.type === "final-review-accepted")).toHaveLength(1);
+  });
+
+  it.each(["no mark", "wrong mark", "old PID", "invocation", "owner ID"])("blocks an unproven or used Antigravity launch (%s)", async (why) => {
+    const { token, observe, pane, tick, runtime, script, remind } = await restartedAgy();
+    if (why === "no mark") pane.token = null;
+    if (why === "wrong mark") pane.token = randomUUID();
+    if (why === "old PID") pane.panePid = 100;
+    if (why === "invocation") observe("tool-activity", undefined, token);
+    observe("status", undefined, token);
+    if (why === "owner ID") observe("status", "owner", token);
+    await tick();
+    await remind();
+    expect(existsSync(runtime.action)).toBe(false);
+    expect(script).toMatchObject({ sends: [], reminders: 0 });
+  });
+
+  it.each([undefined, "early"])("guards the first owner copy without spending automatic credit (initial ID %s)", async (id) => {
+    const { paths, token, observe, tick, script, assignment, remind } = await restartedAgy();
+    observe("status", id, token);
+    script.nudge = () => ({ status: "busy", reason: "owner-typing", stage: "gate" });
+    await tick();
+    expect(assignment().restart?.firstSend).toBeUndefined();
+    script.nudge = null;
+    const sent = await remind();
+    expect(sent.actionSafety.antigravity?.sends).toBe(0);
+    expect(assignment().restart?.firstSend?.digest).toBe(sent.agents.antigravity!.actionDigest);
+    if (!id) {
+      await remind();
+      observe("status", "real", token);
+    }
+    await tick();
+    expect(script).toMatchObject({ reminders: 0, sends: [assignment().actionId] });
+    expect(readAgentLifecycle(paths).agents.antigravity).toMatchObject({
+      sessionId: id ?? "real", sessionUsed: true, action: { delivery: "injected" }
+    });
+  });
+
+  it("keeps an uncertain first copy spent until a proven relaunch after exit", async () => {
+    const { token, observe, pane, tick, script, assignment, release, advance } = await restartedAgy();
+    observe("status", undefined, token);
+    script.nudge = (reserve) => { reserve(); throw new Error("lost tmux"); };
+    const held = await tick();
+    expect(held.holds).toMatchObject([{ reason: "delivery-uncertain" }]);
+    script.nudge = null;
+    release(held.holds[0]!);
+    advance(120_000);
+    await tick();
+    expect(script.sends).toEqual([]);
+    pane.dead = true;
+    const gone = await tick();
+    expect(gone.holds).toMatchObject([{ reason: "harness-gone" }]);
+    release(gone.holds[0]!);
+    await tick();
+    observe("status", "late", token);
+    advance(300_000);
+    observe("status", undefined, assignment().restart!.token);
+    await tick();
+    expect(script).toMatchObject({ launches: 2, sends: [assignment().actionId] });
+  });
 
   it("restarts the reviewer once and publishes only to a proven new and unused session, through every restart of coord", async () => {
     const { paths, tick, observe, idle, pane, script, runtime, assignment, now, advance } = await reviewerFixture();

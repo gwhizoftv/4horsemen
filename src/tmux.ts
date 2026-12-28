@@ -10,7 +10,7 @@ import { sha256 } from "./hash.js";
 import type { ProcessRunner } from "./runLoop.js";
 import type {
   GateReason, GrokLaunch, NudgeOutcome, OpenOwnerAgentClientsResult, OwnerReminderOutcome,
-  OwnerTerminalCloser, PaneIdentity, PaneRestartOutcome, PaneState, PromptBlockedReason, SessionKey, TerminalLogDir, TerminalAdapter
+  OwnerTerminalCloser, PaneIdentity, PaneRestartOutcome, PaneState, PromptBlockedReason, ReviewPane, SessionKey, TerminalLogDir, TerminalAdapter
 } from "./terminal.js";
 
 export type {
@@ -2069,7 +2069,7 @@ export class TmuxController implements TerminalAdapter {
   }
 
   private launchCommands(
-    target: string, agent: AgentConfig, launcher: string, logDir: string | undefined, grok?: GrokLaunch
+    target: string, agent: AgentConfig, launcher: string, logDir: string | undefined, grok?: GrokLaunch, reviewToken?: string
   ): string[][] {
     const log = logDir === undefined ? null : newTerminalLog(logDir);
     const session = target.slice(0, target.indexOf(":"));
@@ -2087,7 +2087,8 @@ export class TmuxController implements TerminalAdapter {
         ["set-option", "-w", "-t", target, "@coord-log", log],
         ["pipe-pane", "-t", target, pipeToLog(log)]
       ]),
-      ["respawn-pane", "-k", "-t", target, "-c", resolve(agent.root), command]
+      ["respawn-pane", "-k", "-t", target, "-c", resolve(agent.root),
+        ...(reviewToken ? ["-e", `COORD_REVIEW_LAUNCH=${reviewToken}`] : []), command]
     ];
   }
 
@@ -2095,10 +2096,12 @@ export class TmuxController implements TerminalAdapter {
     const inspected = await this.runner(["display-message", "-p", "-t", target, PANE_IDENTITY_FORMAT])
       .catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
     const row = inspected.exitCode !== 0 ? null
-      : /^([01]):(\d+):(@\d+):(%\d+):([0-9a-f-]*):([^:]+:.+)$/.exec(inspected.stdout.trim());
+      : /^([01]):(\d+):(@\d+):(%\d+):([0-9a-f-]*)(?:\.(\d+))?:([^:]+:.+)$/.exec(inspected.stdout.trim());
     // tmux answers for some other window when this one is gone, so match the name too.
-    if (row === null || row[6] !== target) return null;
-    return { dead: row[1] === "1", panePid: Number(row[2]), windowId: row[3]!, paneId: row[4]!, token: row[5] === "" ? null : row[5]! };
+    if (row === null || row[7] !== target) return null;
+    // Window options survive respawn. A bare legacy mark proves no process identity for Antigravity.
+    const matches = row[6] === undefined ? !target.endsWith(":antigravity.0") : row[6] === row[2];
+    return { dead: row[1] === "1", panePid: Number(row[2]), windowId: row[3]!, paneId: row[4]!, token: matches && row[5] ? row[5] : null };
   }
 
   async restartPane(
@@ -2122,12 +2125,13 @@ export class TmuxController implements TerminalAdapter {
     // One tmux command queue: the process is compared and replaced with nothing in between.
     const same = allOf(`#{==:#{pane_id},${pane.paneId}}`, `#{==:#{window_id},${pane.windowId}}`,
       `#{==:#{pane_pid},${pane.panePid}}`, `#{==:#{pane_dead},${pane.dead ? 1 : 0}}`);
+    const agy = agent.id === "antigravity";
     const replaced = await this.runner(["if-shell", "-F", "-t", target, same, commandString([
       // tmux refuses to pipe a dead pane, so hold it on the placeholder first.
       ...(pane.dead ? [["respawn-pane", "-k", "-t", target, "-c", resolve(agent.root), LAUNCH_PLACEHOLDER]] : []),
-      ...this.launchCommands(target, agent, launcher, logDir),
+      ...this.launchCommands(target, agent, launcher, logDir, undefined, agy ? token : undefined),
       // tmux drops the rest of the queue at the first failure, so this mark proves the launch above it happened.
-      ["set-option", "-w", "-t", target, "@coord-launch", token],
+      ["set-option", "-w", ...(agy ? ["-F"] : []), "-t", target, "@coord-launch", agy ? `${token}.#{pane_pid}` : token],
       ["display-message", "-p", "-t", target, "coord-restarted"]
     ]), commandString([["display-message", "-p", "-t", target, "coord-unchanged"]])]);
     return replaced.exitCode === 0 && replaced.stdout.includes("coord-restarted") ? { status: "restarted" }
@@ -2231,6 +2235,42 @@ export class TmuxController implements TerminalAdapter {
     return refused ?? { status: "sent", reason: "sent", stage: "complete", ...(submitOnly ? { detail: "pending-prompt-submitted" } : {}) };
   }
 
+  /** The first review copy starts in an empty composer. Only its own complete paste can be submitted. */
+  private async reviewComposerReady(
+    target: string, pasted: boolean, path: string, id: string | undefined, digest: string | undefined, assertAuthority: () => void
+  ): Promise<boolean> {
+    for (let attempt = 0; ; attempt++) {
+      const screen = await this.capturePane(target);
+      assertAuthority();
+      if (!pasted) return idleScreenProblem(screen, "antigravity") === null;
+      const box = ruledComposer(screen, ">");
+      const ready = harnessPromptReadiness(screen, "antigravity");
+      // The unboxed layout's normal prompt check accepts only an empty line.
+      if (!ready.ready && (box || ready.reason !== "antigravity-no-prompt")) return false;
+      let rows = box?.rows;
+      if (!box) {
+        const lines = paneLines(screen);
+        const at = inputRow(lines, ">");
+        if (at >= 0 && UNBOXED_FOOTER.antigravity.test(lines.at(-1)!.plain)) rows = lines.slice(at, -1);
+      }
+      if (id && wholePromptPending(rows, path, id, digest)) return true;
+      if (attempt >= 3) return false;
+      await this.sleep(NUDGE_AFTER_TEXT_MS);
+      assertAuthority();
+    }
+  }
+
+  /** Compare and send in one tmux command queue, even across Antigravity's paste/Enter delay. */
+  private async sendKey(target: string, args: readonly string[], review?: ReviewPane): Promise<TmuxResult> {
+    if (!review) return this.runner(args);
+    const same = allOf(`#{==:#{pane_id},${review.paneId}}`, `#{==:#{window_id},${review.windowId}}`,
+      `#{==:#{@coord-launch},${review.token}.#{pane_pid}}`, "#{==:#{pane_dead},0}", "#{==:#{pane_in_mode},0}", "#{==:#{pane_input_off},0}");
+    const result = await this.runner(["if-shell", "-F", "-t", target, same,
+      commandString([[...args], ["display-message", "-p", "-t", target, "coord-sent"]])]);
+    if (result.exitCode === 0 && !result.stdout.includes("coord-sent")) throw new Error("Review pane changed during delivery");
+    return result;
+  }
+
   /**
    * An explicit owner instruction uses the transport without automatic readiness
    * policy, except for Grok, where Enter can approve a permission prompt.
@@ -2238,7 +2278,7 @@ export class TmuxController implements TerminalAdapter {
   async remind(
     issue: number, agent: AgentConfig, text: string,
     assertAuthority: () => void = () => undefined,
-    onBegin: () => void = () => undefined
+    onBegin: () => void = () => undefined, review?: ReviewPane
   ): Promise<OwnerReminderOutcome> {
     let began = false;
     try {
@@ -2267,7 +2307,7 @@ export class TmuxController implements TerminalAdapter {
       await this.typeAndSubmit(target, agent, text, preludeKeys, submit, async (args) => {
         assertAuthority();
         if (!began) { onBegin(); began = true; }
-        const result = await this.runner(args);
+        const result = await this.sendKey(target, args, review);
         // Recheck before any remaining key, not after the final successful
         // submit: a completion racing the return does not undo terminal delivery.
         if (result.exitCode !== 0) throw new Error(`tmux send-keys failed: ${result.stderr}`);
@@ -2288,7 +2328,7 @@ export class TmuxController implements TerminalAdapter {
     actionId?: string,
     actionDigest?: string,
     reserveSend: () => void = () => undefined,
-    options: { resend?: boolean; hookIdle?: () => boolean } = {}
+    options: { resend?: boolean; hookIdle?: () => boolean; review?: ReviewPane } = {}
   ): Promise<NudgeOutcome> {
     if (agent.delivery !== "nudge" && agent.delivery !== "both") {
       return { status: "disabled", reason: "delivery-disabled", stage: "config" };
@@ -2308,7 +2348,8 @@ export class TmuxController implements TerminalAdapter {
     const vendorForeground = (gate: GateOutcome): boolean =>
       harnessLooksReady(gate.detail ?? "", agent.harnessProcess || agentHarnessProcess(agent.id));
     let confirmed = vendorForeground(initial);
-    const hookIdle = (): boolean => confirmed && options.resend !== true && options.hookIdle?.() === true;
+    const firstReview = options.review && !options.review.correction;
+    const hookIdle = (): boolean => !firstReview && confirmed && options.resend !== true && options.hookIdle?.() === true;
     // Both describe the latest capture: the refusal that hook evidence overrode, and Codex's tail as then parsed.
     let overridden: NudgeOutcome | null = null;
     let codexDrift: ReturnType<typeof codexDriftTail> = null;
@@ -2332,6 +2373,9 @@ export class TmuxController implements TerminalAdapter {
       const readiness = readinessFor(text);
       if (!readiness.ready) return { status: "busy", reason: readiness.reason, stage };
       if (stage === "mid-send") return null;
+      if (firstReview && idleScreenProblem(text, agent.id) !== null) {
+        return { status: "busy", reason: "antigravity-composer-not-ready", stage };
+      }
       if (agent.id === "codex") {
         const composer = codexTail(text)?.composer;
         if (!codexComposerEmpty(composer) && !promptPending(text)) {
@@ -2387,11 +2431,23 @@ export class TmuxController implements TerminalAdapter {
     const normal = vimNormal(paneText);
     const preludeKeys = submitOnly || (agent.id === "codex" && !normal) ? [] : prelude;
     let began = false;
+    let pasted = false;
     const send = async (args: readonly string[]): Promise<NudgeOutcome | null> => {
+      if (options.review) {
+        const pane = await this.identifyPane(target);
+        assertAuthority();
+        const stage = began ? "mid-send" : "prompt";
+        if (!pane || pane.dead || pane.token !== options.review.token || pane.windowId !== options.review.windowId ||
+            pane.paneId !== options.review.paneId) return { status: "busy", reason: "pane-unknown", stage };
+        if (firstReview && !await this.reviewComposerReady(target, pasted, actionPath, actionId, actionDigest, assertAuthority)) {
+          return { status: "busy", reason: "antigravity-composer-not-ready", stage };
+        }
+      }
       const gate = await this.injectionGate(target, agent, assertAuthority);
       if (gate.status !== "ok") return { status: gate.status, reason: gate.reason,
         stage: began ? "mid-send" : "gate", ...(gate.detail === undefined ? {} : { detail: gate.detail }) };
       confirmed = vendorForeground(gate);
+      if (options.review && !confirmed) return { status: "busy", reason: "foreground-mismatch", stage: began ? "mid-send" : "gate" };
       if (agent.id === "claude" || agent.id === "codex" || agent.id === "muse") {
         const latest = await this.capturePane(target);
         assertAuthority();
@@ -2408,7 +2464,8 @@ export class TmuxController implements TerminalAdapter {
       // Nothing runs between this reading and the reservation.
       if (!began && overridden !== null && !hookIdle()) return overridden;
       if (!began) { reserveSend(); began = true; }
-      const result = await this.runner(args);
+      const result = await this.sendKey(target, args, options.review);
+      if (args.includes("-l")) pasted = true;
       assertAuthority();
       if (result.exitCode !== 0) throw new Error(`tmux send-keys failed: ${result.stderr}`);
       return null;

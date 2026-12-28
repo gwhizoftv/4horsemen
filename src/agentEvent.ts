@@ -261,6 +261,7 @@ export type HandleAgentEventInput = {
   agent?: string;
   issue?: number;
   environmentIssue?: string;
+  reviewLaunch?: string;
   explicitEvent?: string;
   now?: string;
 };
@@ -344,7 +345,18 @@ export const handleAgentEvent = (input: HandleAgentEventInput): HandleAgentEvent
     ) {
       throw new Error("Lifecycle prompt names an action path outside the configured agent runtime.");
     }
+    // The status wrapper is shared by every CLI. Only the environment of the
+    // restarted process can attribute an event to a particular review launch.
+    if (agent === "antigravity" && input.reviewLaunch) {
+      if (input.vendor !== agent || configuredAgent !== agent || issue !== envIssue || start.issue !== issue ||
+          !start.agents.some((seat) => seat.id === agent && resolve(dirname(start.configPath), seat.root) === clone)) {
+        return { observed: false, issue, agent, state: null };
+      }
+      observation.reviewLaunch = input.reviewLaunch;
+      if (observation.kind === "status") observation.agentState = stringField(raw, "agent_state");
+    }
     const result = observeAgentLifecycleWithResult(paths, agent, observation, now);
+    if (result.ignored) return { observed: false, issue, agent, state: null };
     state = result.state;
     const journalsTurnBoundary = observation.kind === "prompt-submitted" || observation.kind === "stopped";
     const failure = observation.failure === undefined ? null : result.state.agents[agent]?.lastFailure ?? null;

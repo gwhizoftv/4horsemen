@@ -13,7 +13,7 @@ import {
   type Classification,
   type FailureFields
 } from "./resourceEvidence.js";
-import { acquireExclusiveLock, atomicWriteJson, readStartState } from "./state.js";
+import { acquireExclusiveLock, atomicWriteJson, readCursorsState, readStartState, type FinalReviewAssignment } from "./state.js";
 
 /** Independent from the workflow runtime format: hook traffic is not workflow authority. */
 export const AGENT_LIFECYCLE_FORMAT_VERSION = 1;
@@ -122,6 +122,10 @@ export const agentLifecycleEntrySchema = z
      * final review reads it; ordinary delivery keeps using `freshSession`.
      */
     sessionUsed: z.boolean().optional(),
+    /** A status from this launch may precede its first conversation ID. */
+    reviewLaunch: z.object({
+      token: z.string().uuid(), started: z.boolean(), usedBeforeSend: z.boolean(), sessionId: z.string().min(1).nullable()
+    }).strict().optional(),
     /** A consumed ready receipt: the agent is idle after this action and may be sent the next one. */
     ready: z.object({ actionId: z.string().uuid(), at: timestampSchema }).strict().nullable().default(null),
     /** Signals seen since the last send that this session is idle: its ready receipt and its turn's Stop. */
@@ -166,6 +170,8 @@ export type LifecycleObservation = {
   /** `tool-start` opens a tool call and `tool-activity` closes one (or reports other activity); neither is a turn boundary. */
   kind: "session-start" | "session-end" | "prompt-submitted" | "tool-start" | "tool-activity" | "stopped" | "failed" | "status" | "telemetry";
   eventName: string;
+  reviewLaunch?: string;
+  agentState?: string;
   sessionId?: string;
   turnId?: string;
   actionId?: string;
@@ -374,7 +380,7 @@ export const markActionInjected = (
   actionId: string,
   actionDigest: string,
   now = new Date().toISOString(),
-  options: { holdGeneration?: number; resent?: boolean } = {}
+  options: { holdGeneration?: number; resent?: boolean; reviewLaunch?: string } = {}
 ): AgentLifecycleState =>
   mutateAgentLifecycle(paths, (state) => {
     const current = state.agents[agent];
@@ -396,6 +402,7 @@ export const markActionInjected = (
         ready: null,
         idleEvidence: NO_IDLE_EVIDENCE,
         freshSession: false,
+        ...(options.reviewLaunch && current.reviewLaunch?.token === options.reviewLaunch ? { sessionUsed: true } : {}),
         health: acceptedDuringAttempt ? "healthy" : "unknown",
         degradedCause: null,
         action: {
@@ -693,7 +700,44 @@ const semanticallyEqual = (left: AgentLifecycleEntry, right: AgentLifecycleEntry
   return JSON.stringify(normalize(left)) === JSON.stringify(normalize(right));
 };
 
-export type LifecycleObservationResult = { changed: boolean; state: AgentLifecycleState };
+export type LifecycleObservationResult = { changed: boolean; state: AgentLifecycleState; ignored?: boolean };
+
+/** A null result rejects the callback before even receipt or journal bookkeeping. */
+const observeReviewer = (
+  entry: AgentLifecycleEntry, event: LifecycleObservation, review: FinalReviewAssignment, now: string
+): AgentLifecycleEntry | null => {
+  const { restart, lostSessionId } = review;
+  const id = event.sessionId;
+  if (!restart) {
+    // The ballot turn can still be finishing when the review is reserved.
+    if (id && id !== entry.sessionId) return null;
+    return applyLifecycleObservation(entry, event, now);
+  }
+  if (restart.exited || event.reviewLaunch !== restart.token || (id && (id === restart.sessionId || id === lostSessionId ||
+      entry.retiredSessionIds.includes(id)))) return null;
+  const prior = entry.reviewLaunch?.token === restart.token ? entry.reviewLaunch : undefined;
+  const pinned = prior?.sessionId ?? review.sessionId;
+  if (id && pinned && id !== pinned) return null;
+  const status = event.kind === "status";
+  // Real status renders include authenticating and initializing before the
+  // prompt exists. A delayed blank render cannot undo a conversation either.
+  if (status && !id && (pinned || event.agentState === "authenticating" || event.agentState === "initializing")) return null;
+  const firstId = status && id !== undefined && !pinned;
+  const usedBeforeSend = prior?.usedBeforeSend === true || (!restart.firstSend &&
+    (!status || event.agentState === "working" || (firstId && prior?.started === true)));
+  const reviewLaunch = { token: restart.token, started: status || prior?.started === true, usedBeforeSend,
+    sessionId: firstId ? id : pinned };
+
+  // Invocation can beat status. Remember use without applying a new process's
+  // tools or Stop to the old session, which is retained only for retirement.
+  if (!reviewLaunch.sessionId) return { ...entry, reviewLaunch };
+  const next = applyLifecycleObservation(entry, event, now);
+  if (!firstId) return { ...next, reviewLaunch };
+  const sent = restart.firstSend;
+  const sameOrder = sent && entry.action?.actionId === review.actionId && entry.action.actionDigest === sent.digest;
+  return { ...next, reviewLaunch, ...(sameOrder ? { action: entry.action } : {}),
+    ...(sent || usedBeforeSend ? { sessionUsed: true, freshSession: false } : {}) };
+};
 
 export const observeAgentLifecycleWithResult = (
   paths: IssueRuntimePaths,
@@ -702,10 +746,21 @@ export const observeAgentLifecycleWithResult = (
   now = new Date().toISOString()
 ): LifecycleObservationResult => {
   let changed = false;
+  let ignored = false;
   const state = mutateAgentLifecycle(paths, (state) => {
     const current = state.agents[agent];
     if (current === undefined) throw new Error(`Unknown lifecycle agent ${agent}.`);
-    const next = applyLifecycleObservation(current, observation, now);
+    // Check the live attempt under the lifecycle lock, including while held.
+    // Never take the cursor write lock from a hook.
+    const cursors = agent === "antigravity" && existsSync(paths.cursors) ? readCursorsState(paths) : undefined;
+    const review = cursors?.finalReview?.assignment;
+    let next: AgentLifecycleEntry | null;
+    if (cursors && review?.agent === agent) {
+      const active = cursors.agents[agent]?.actionId === review.actionId && cursors.activeRoster.includes(agent) &&
+        !cursors.completed && !cursors.abandoned;
+      next = active ? observeReviewer(current, observation, review, now) : null;
+      if (next === null) { ignored = true; return state; }
+    } else next = applyLifecycleObservation(current, observation, now);
     // An unchanged status render is not activity.
     if (observation.kind === "status" && next !== current && semanticallyEqual(current, next)) return state;
     const expectedAfter = current.action?.injectedAt ?? current.action?.orderedAt ?? null;
@@ -724,7 +779,7 @@ export const observeAgentLifecycleWithResult = (
     const effective = changed ? next : current;
     return replaceEntry(state, agent, { ...effective, hookReceipt }, now);
   });
-  return { changed, state };
+  return { changed, state, ...(ignored ? { ignored } : {}) };
 };
 
 export const observeAgentLifecycle = (

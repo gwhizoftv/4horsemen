@@ -976,7 +976,11 @@ const finalReviewAssignmentSchema = z.object({
     windowId: z.string().min(1),
     paneId: z.string().min(1),
     panePid: z.number().int().positive(),
-    startedAt: timestampSchema
+    startedAt: timestampSchema,
+    /** One initial Antigravity prompt per launch, even across a hold release. */
+    firstSend: z.object({ digest: digestSchema, at: timestampSchema }).strict().optional(),
+    /** The reviewer can exit before it has a conversation ID to lose. */
+    exited: z.literal(true).optional()
   }).strict().nullable(),
   /** The replacement session proven different and unused; only it may receive the order. */
   sessionId: z.string().min(1).nullable(),
