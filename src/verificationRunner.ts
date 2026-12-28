@@ -71,18 +71,79 @@ export type RunVerificationResult =
   /** Another live runner still holds this input's key: re-evaluate later rather than run unlocked. */
   | { status: "waiting"; results: CheckResult[]; waitingFor: string };
 
+type FailedTestGroup = { titles: string[]; message: string };
+
+const FAILED_REPORT_HEADING = /^⎯+\s*Failed (Suites|Tests)\s+\d+\s*⎯+$/;
+const FAILED_REPORT_RULER = /^(?:⎯+\[\d+\/\d+\]⎯*|⎯*\[\d+\/\d+\]⎯+)$/;
+const FAILED_TEST_TITLE = /^FAIL\s+\S/;
+const TEST_TIMEOUT_MESSAGE = /\btimed out in \d+\s*ms\b/i;
+
+/** Extract the last usable Vitest failure report (at least one titled group with a message) from cleaned stream lines. */
+const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
+  let kept: FailedTestGroup[] = [];
+  let reportKind: "Suites" | "Tests" | null = null;
+  let currentReport: FailedTestGroup[] = [];
+  let pendingTitles: string[] = [];
+  let phase: "outside" | "expect-entry" | "collecting-titles" | "in-body" = "outside";
+
+  for (const line of lines) {
+    const heading = FAILED_REPORT_HEADING.exec(line);
+    if (heading) {
+      const kind = heading[1] as "Suites" | "Tests";
+      pendingTitles = [];
+      if (kind === "Tests" && reportKind === "Suites" && phase === "expect-entry") {
+        reportKind = "Tests";
+      } else {
+        currentReport = [];
+        reportKind = kind;
+      }
+      phase = "expect-entry";
+      continue;
+    }
+    if (phase === "outside") continue;
+    if (FAILED_REPORT_RULER.test(line)) {
+      pendingTitles = [];
+      phase = "expect-entry";
+      continue;
+    }
+    if (phase === "expect-entry") {
+      if (FAILED_TEST_TITLE.test(line)) {
+        pendingTitles = [line];
+        phase = "collecting-titles";
+      } else {
+        reportKind = null;
+        phase = "outside";
+      }
+      continue;
+    }
+    if (phase === "collecting-titles") {
+      if (FAILED_TEST_TITLE.test(line)) {
+        pendingTitles.push(line);
+      } else {
+        currentReport.push({ titles: pendingTitles, message: line });
+        kept = currentReport;
+        pendingTitles = [];
+        phase = "in-body";
+      }
+    }
+  }
+  return kept;
+};
+
 /** Choose display lines before truncating. Compare the complete evidence, never the excerpt. */
 const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWorktree: string) => {
   const roots = [...new Set([worktree, canonicalWorktree])].sort((a, b) => b.length - a.length);
   const specific: string[] = [];
   const diagnostics: string[][] = [];
   const fallback: string[] = [];
+  const cleaned: Record<"stdout" | "stderr", string[]> = { stdout: [], stderr: [] };
   for (const stream of ["stdout", "stderr"] as const) {
     let current: string[] | undefined;
     for (const raw of stripVTControlCharacters(result[stream]).split(/[\r\n]+/)) {
       let line = raw.trim();
       for (const root of roots) line = line.replaceAll(root, "{worktree}");
       if (!line) continue;
+      cleaned[stream].push(line);
       const tagged = `[${stream}] ${line}`;
       if (fallback.length < 8) fallback.push(tagged);
       // Strip presentation prefixes before classifying the remaining payload.
@@ -108,8 +169,28 @@ const failureDiagnostics = (result: ProcessResult, worktree: string, canonicalWo
       }
     }
   }
-  const excerpt = [...specific, ...fallback.filter(line => !specific.includes(line))].slice(0, 8)
-    .map(line => line.slice(0, 512)).join("\n").slice(0, 2048);
+  const stderrGroups = failedTestGroups(cleaned.stderr);
+  const stdoutGroups = stderrGroups.length > 0 ? [] : failedTestGroups(cleaned.stdout);
+  const reportStream: "stderr" | "stdout" | null = stderrGroups.length > 0 ? "stderr" : stdoutGroups.length > 0 ? "stdout" : null;
+  let excerpt: string;
+  if (reportStream !== null) {
+    const groups = reportStream === "stderr" ? stderrGroups : stdoutGroups;
+    const ordered = [
+      ...groups.filter((group) => TEST_TIMEOUT_MESSAGE.test(group.message)),
+      ...groups.filter((group) => !TEST_TIMEOUT_MESSAGE.test(group.message))
+    ];
+    const selected: string[] = [];
+    for (const group of ordered) {
+      const remaining = 8 - selected.length;
+      if (remaining < 2) break;
+      for (const title of group.titles.slice(0, remaining - 1)) selected.push(`[${reportStream}] ${title}`);
+      selected.push(`[${reportStream}] ${group.message}`);
+    }
+    excerpt = selected.map((line) => line.slice(0, 255)).join("\n");
+  } else {
+    excerpt = [...specific, ...fallback.filter(line => !specific.includes(line))].slice(0, 8)
+      .map(line => line.slice(0, 512)).join("\n").slice(0, 2048);
+  }
   const identity = [...new Set(diagnostics.map(lines => lines.join("\n")))].sort();
   return { excerpt, signature: identity.length ? JSON.stringify([result.exitCode, identity]) : null };
 };
