@@ -1,0 +1,25 @@
+{
+  "actionId": "09fb2f2e-ee1e-450c-a831-af185797d0b2",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "6f927770296992678776fe81b2befeaf828b2a13",
+      "path": ".signals/issue-325/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "8dfe01d2e88d5197bb18948c2c40ffa5826de0a2",
+      "path": ".signals/issue-325/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "eef7b2a2e7d5b27c00474ac87c74cba72226ed049d966b35440197659570352d",
+  "issue": 325,
+  "issueSessionId": "issue-325:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "protocolVersion": 2,
+  "rationale": "Codex has my highest complete score. Its src/tmux.ts is byte-identical to Claude's, so the choice rests on test quality: its isolation check requires show-options to succeed before accepting that status-format is absent, while Claude's would accept a failed read. No coordinator results are recorded for either pin, but that uncertainty applies equally to both and did not affect the choice.",
+  "requiredChanges": [],
+  "responseSha256": "8c85da563a3dc3bc9122756b1a040fcb08d38defb39ebeeee059d9bc09abfddf"
+}

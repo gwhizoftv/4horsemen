@@ -1,0 +1,25 @@
+{
+  "actionId": "91bfe1be-dda8-46e2-b3fd-4385ddc6e927",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "claude",
+      "commitSha": "6f927770296992678776fe81b2befeaf828b2a13",
+      "path": ".signals/issue-325/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "8dfe01d2e88d5197bb18948c2c40ffa5826de0a2",
+      "path": ".signals/issue-325/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "eef7b2a2e7d5b27c00474ac87c74cba72226ed049d966b35440197659570352d",
+  "issue": 325,
+  "issueSessionId": "issue-325:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "protocolVersion": 2,
+  "rationale": "Both pins apply the same browser-only format, and Codex earned the highest complete score because its isolation test verifies that each tmux lookup succeeded before accepting the absence of a local override.",
+  "requiredChanges": [],
+  "responseSha256": "3dfc86ebf086a00a2d4918e111d1829279f34ad77fdc3b2622789e4c3f1a5014"
+}
