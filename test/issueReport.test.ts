@@ -322,6 +322,12 @@ it("reports a final review's reviewer, wait, recovery commands and effect on mer
   expect(report).toContain("coord skip-final-review --issue 1");
   expect(report).toContain("coord restart-action --agent claude --issue 1");
 
+  // A skip while manually paused keeps the step until the run resumes, but nobody is reviewing any more.
+  report = renderIssueReport(run, { ...waiting, paused: true, manualPaused: true, finalReview: { ...review, assignment: null,
+    skipped: { by: "owner" as const, reason: "the owner skipped it", at: base.updatedAt } } });
+  expect(report).toContain("Final review skipped: the owner skipped it.");
+  expect(report).not.toMatch(/Final reviewer:|Not the final reviewer|Begin this review again|Continue without it/);
+
   const blocked = { stepId: "R6.final-review" as const, agent: "claude", round: 1, submissionSha: "9".repeat(40), acceptedAt: base.updatedAt,
     path: ".code-reviews/issue-1/final-review-claude-round-1.md", finalReview: { actionId: review.assignment.actionId,
       inputSetHash: computeInputSetHash([{ kind: "review-target", agent: "cursor", commitSha: impl, path: "." }]), reviewedSha: impl, verdict: "One blocker.", findings: [{ id: "B1", severity: "blocking" as const, path: "src/a.ts", line: 1, rule: "Rule.", failure: "Failure." }] } };

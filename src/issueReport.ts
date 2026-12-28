@@ -72,7 +72,8 @@ const finalReviewLines = (start: StartState, cursors: CursorsState): string[] =>
   const outcome = finalReviewOutcome(start, cursors);
   const lines: string[] = [];
   const author = finalAuthority(cursors)?.author;
-  const active = !cursors.completed && !cursors.abandoned && cursors.issueCursor.stepId === "R6.final-review";
+  // A skip while manually paused leaves the step here until the run resumes.
+  const active = !cursors.completed && !cursors.abandoned && cursors.issueCursor.stepId === "R6.final-review" && outcome.skipped === null;
   if (author !== undefined) {
     for (const { round, review, fix } of outcome.chain?.rounds ?? []) {
       const count = (severity: string) => review.finalReview.findings.filter((finding) => finding.severity === severity).length;

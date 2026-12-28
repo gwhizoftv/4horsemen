@@ -3,13 +3,16 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   renameSync,
   rmSync,
   writeFileSync
 } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { git } from "./gitExec.js";
 import { sha256 } from "./hash.js";
@@ -21,6 +24,7 @@ import {
   inputWorktreePath,
   type IssueRuntimePaths
 } from "./paths.js";
+import { issueCoordinationPaths } from "./protocol.js";
 import type { BoundInput, MaterializedInputEntry, MaterializedInputs, MaterializedWorktree } from "./steps.js";
 
 /**
@@ -322,23 +326,53 @@ export const materializeBoundInputs = async (input: {
 const reviewWorktreePath = (paths: IssueRuntimePaths, targetSha: string): string =>
   containedPath(paths.issueWorktreesRoot, `final-review-${targetSha}`);
 
-/** Current-issue coordination files, which name the winner and quote earlier voting. */
-const reviewOmissions = (issue: number): string[] =>
-  [".plans", ".signals", ".code-reviews"].map((root) => `${root}/issue-${issue}`);
+/** Same type, content and executable bit; the read-only bits coord sets do not count. */
+const sameFile = (left: string, right: string): boolean => {
+  const [a, b] = [left, right].map((path) => lstatSync(path, { throwIfNoEntry: false }));
+  if (a === undefined || b === undefined) return false;
+  if (a.isSymbolicLink() && b.isSymbolicLink()) return readlinkSync(left) === readlinkSync(right);
+  return a.isFile() && b.isFile() && (a.mode & 0o100) === (b.mode & 0o100) && a.size === b.size &&
+    readFileSync(left).equals(readFileSync(right));
+};
+
+/** Files checked out by one git command, well inside the system's argument limit. */
+const CHECKOUT_BATCH = 500;
+
+/**
+ * True when every path holds exactly what checking it out writes. Git calls an
+ * untouched file modified when adding it again would not reproduce its blob, as
+ * with one committed with CRLF line endings under `* text eol=lf`. So check those
+ * files out again elsewhere, through the same filters, and compare.
+ */
+const matchesFreshCheckout = (root: string, paths: readonly string[]): boolean => {
+  if (paths.length === 0) return true;
+  const fresh = mkdtempSync(join(tmpdir(), "coord-review-"));
+  try {
+    for (let at = 0; at < paths.length; at += CHECKOUT_BATCH) {
+      if (git(root, "checkout-index", "--force", `--prefix=${fresh}/`, "--", ...paths.slice(at, at + CHECKOUT_BATCH)).exitCode !== 0) return false;
+    }
+    return paths.every((path) => sameFile(join(fresh, path), join(root, path)));
+  } finally {
+    rmSync(fresh, { recursive: true, force: true });
+  }
+};
 
 /** Null when the filtered checkout is exactly the target product; otherwise what is wrong. */
 const reviewWorktreeProblem = (root: string, issue: number, baselineSha: string, targetSha: string, unused: boolean): string | null => {
   if (worktreeHead(root) !== targetSha) return `does not hold ${targetSha}`;
   if (git(root, "cat-file", "-e", `${baselineSha}^{commit}`).exitCode !== 0) return `cannot read the issue baseline ${baselineSha}`;
-  for (const path of reviewOmissions(issue)) {
+  for (const path of issueCoordinationPaths(issue)) {
     const target = containedPath(root, path);
     assertNoSymlink(root, dirname(target));
     if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) return `still contains ${path}`;
   }
-  const status = git(root, "status", "--porcelain=v1", `--untracked-files=${unused ? "all" : "no"}`, "--", ".",
-    ...reviewOmissions(issue).map((path) => `:(top,exclude,literal)${path}`));
+  const status = git(root, "status", "--porcelain=v1", "-z", `--untracked-files=${unused ? "all" : "no"}`, "--", ".",
+    ...issueCoordinationPaths(issue).map((path) => `:(top,exclude,literal)${path}`));
   if (status.exitCode !== 0) return `cannot be inspected: ${status.stderr.trim()}`;
-  return status.stdout.trim() === "" ? null : "has modified product files";
+  const entries = status.stdout.split("\0").filter((entry) => entry !== "");
+  // " M" is the only state an untouched file can show; anything staged, added, deleted or retyped is a real change.
+  return entries.every((entry) => entry.startsWith(" M ")) && matchesFreshCheckout(root, entries.map((entry) => entry.slice(3)))
+    ? null : "has modified product files";
 };
 
 /**
@@ -384,7 +418,7 @@ export const materializeFinalReview = async (input: {
   await prepareCheckout({ mirror: input.mirror, localPath, commitSha: target.commitSha,
     stale: () => problem(input.unused) !== null,
     filter: () => {
-      for (const path of reviewOmissions(input.issue)) {
+      for (const path of issueCoordinationPaths(input.issue)) {
         const omitted = containedPath(localPath, path);
         assertNoSymlink(localPath, dirname(omitted));
         rmSync(omitted, { recursive: true, force: true });

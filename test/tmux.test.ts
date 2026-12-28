@@ -2012,6 +2012,8 @@ describe("tmux boundary", () => {
     expect(await gate("0\tcodex\t0\t1\n")).toMatchObject({ status: "busy", reason: "input-off" });
     expect(await gate("0\tcodex\t1\t0\n")).toMatchObject({ status: "busy", reason: "owner-typing" });
     expect(await gate("1\tcodex\t0\t0\n")).toMatchObject({ status: "gone", reason: "pane-dead" });
+    // A failed or cut-off answer is not evidence of an exit.
+    for (const fields of ["", "1\n", "1\tcodex"]) expect(await gate(fields)).toMatchObject({ status: "busy", reason: "pane-unknown", stage: "gate" });
   });
 
   it("defers nudge until the TUI shows an idle prompt", () => {
@@ -2208,7 +2210,7 @@ describe("tmux boundary", () => {
     expect(calls.map((call) => call.args[0])).toEqual(["display-message", "capture-pane"]);
   });
 
-  it("does not insert while the owner is in pane mode or the harness is gone", async () => {
+  it("does not insert while the owner is in pane mode or the pane cannot be read", async () => {
     const busy = new TmuxController(async () => ok("0\tclaude\t1\n"), null, null, null, noopSleep);
     expect(
       await busy.nudge(
@@ -2217,10 +2219,10 @@ describe("tmux boundary", () => {
         "/a"
       )
     ).toMatchObject({ status: "busy" });
-    const gone = new TmuxController(async () => ({ exitCode: 1, stdout: "", stderr: "missing" }), null, null, null, noopSleep);
+    const missing = new TmuxController(async () => ({ exitCode: 1, stdout: "", stderr: "missing" }), null, null, null, noopSleep);
     expect(
-      await gone.nudge(1, { id: "claude", root: "/clone", launcher: "start-claude.sh", delivery: "nudge" }, "/a")
-    ).toMatchObject({ status: "gone" });
+      await missing.nudge(1, { id: "claude", root: "/clone", launcher: "start-claude.sh", delivery: "nudge" }, "/a")
+    ).toMatchObject({ status: "busy", reason: "pane-unknown" });
   });
 
   it("does not inject when pane_input_off is set", async () => {
@@ -2499,7 +2501,15 @@ describe("restarting a final reviewer in place", () => {
   it.skipIf(!tmuxInstalled)("replaces exactly the process it saw, live or dead, in the same pane with a new log", async () => {
     const agent = reviewer("sleep", "#!/bin/sh\nprintf '❯ \\nauto mode on\\n'\nexec sleep 60\n");
     const socket = `coord-review-${process.pid}-${Date.now()}`;
-    const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input);
+    let failLaunch = false;
+    const runner: TmuxRunner = (args, input) => {
+      const sent = failLaunch && args[0] === "if-shell" ? args.map((arg) => {
+        // Only the final respawn names a missing window; tmux has already run what precedes it.
+        const at = arg.lastIndexOf("respawn-pane");
+        return at < 0 ? arg : arg.slice(0, at) + arg.slice(at).replace(target, `${target}-missing`);
+      }) : args;
+      return runTmux(["-L", socket, "-f", "/dev/null", ...sent], input);
+    };
     const controller = new TmuxController(runner, null, null, null, undefined, "grp", null);
     const logs = join(agent.root, "logs");
     const target = controller.target(3, agent.id);
@@ -2511,6 +2521,11 @@ describe("restarting a final reviewer in place", () => {
       await controller.startSession(3, [agent], () => logs);
       await shown();
       const first = await pane();
+      // A launch that fails part-way leaves no mark, so recovery can tell that nothing was replaced.
+      failLaunch = true;
+      expect(await restart(first, randomUUID())).toMatchObject({ status: "deferred", reason: expect.stringContaining("refused the restart") });
+      failLaunch = false;
+      expect(await pane()).toEqual(first);
       const token = randomUUID();
       expect(await restart(first, token)).toEqual({ status: "restarted" });
       const second = await pane();
@@ -2524,7 +2539,8 @@ describe("restarting a final reviewer in place", () => {
       await expect.poll(async () => (await pane()).dead, { timeout: 5000 }).toBe(true);
       expect(await restart(await pane(), randomUUID())).toEqual({ status: "restarted" });
       expect(await pane()).toMatchObject({ windowId: first.windowId, paneId: first.paneId, dead: false });
-      expect(readdirSync(logs).filter((name) => name.endsWith(".log"))).toHaveLength(3);
+      // Three launches, and the failed one, which had already opened its log.
+      expect(readdirSync(logs).filter((name) => name.endsWith(".log"))).toHaveLength(4);
       expect(await controller.identifyPane(controller.target(3, "missing"))).toBeNull();
     } finally { await runner(["kill-server"]); }
   });

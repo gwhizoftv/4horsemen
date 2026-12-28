@@ -2117,8 +2117,9 @@ export class TmuxController implements TerminalAdapter {
     const replaced = await this.runner(["if-shell", "-F", "-t", target, same, commandString([
       // tmux refuses to pipe a dead pane, so hold it on the placeholder first.
       ...(pane.dead ? [["respawn-pane", "-k", "-t", target, "-c", resolve(agent.root), LAUNCH_PLACEHOLDER]] : []),
-      ["set-option", "-w", "-t", target, "@coord-launch", token],
       ...this.launchCommands(target, agent, launcher, logDir),
+      // tmux drops the rest of the queue at the first failure, so this mark proves the launch above it happened.
+      ["set-option", "-w", "-t", target, "@coord-launch", token],
       ["display-message", "-p", "-t", target, "coord-restarted"]
     ]), commandString([["display-message", "-p", "-t", target, "coord-unchanged"]])]);
     return replaced.exitCode === 0 && replaced.stdout.includes("coord-restarted") ? { status: "restarted" }
@@ -2161,7 +2162,7 @@ export class TmuxController implements TerminalAdapter {
   ): Promise<GateOutcome> {
     const pane = await this.inspectPane(target);
     assertAuthority();
-    if (!pane.alive) return { status: "gone", reason: "pane-dead" };
+    if (!pane.alive) return pane.unknown ? { status: "busy", reason: "pane-unknown" } : { status: "gone", reason: "pane-dead" };
     if (pane.ownerTyping) return { status: "busy", reason: "owner-typing" };
     if (pane.inputOff) return { status: "busy", reason: "input-off" };
     // An upgraded config can still name the old Cursor process.

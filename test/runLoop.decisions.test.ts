@@ -27,6 +27,7 @@ import {
   initialCursors,
   mutateCursorsState,
   readAnalyticsRuntime,
+  emptyResourceObservation,
   readCursorsState,
   readJournal,
   readStartState,
@@ -1316,11 +1317,14 @@ describe("independent final review", () => {
     orderAgentAction(paths, "claude", earlier, "d".repeat(64), now());
     if (reported) observe("prompt-submitted", "old");
     const pane = { windowId: "@1", paneId: "%1", panePid: 100, dead: false, token: null as string | null };
-    const script = { crash: null as "before" | "after" | null, launches: 0, sends: [] as string[], unseen: false };
+    const script = { crash: null as "before" | "after" | null, launches: 0, sends: [] as string[], unseen: false, reminders: 0,
+      /** Restart attempts that were saved, and whether tmux refuses to carry them out. */
+      attempts: 0, refuse: false, screen: "", nudge: null as (() => object) | null };
     const terminal = {
       target: (issue: number, agent: string) => `coord-${issue}:${agent}`,
-      inspectPane: async () => ({ alive: !pane.dead, foreground: "claude", ownerTyping: false, inputOff: false }),
-      capturePane: async () => "", identifyPane: async () => script.unseen ? null : { ...pane },
+      inspectPane: async () => script.unseen ? { alive: false, foreground: "", ownerTyping: false, inputOff: false, unknown: true }
+        : { alive: !pane.dead, foreground: "claude", ownerTyping: false, inputOff: false },
+      capturePane: async () => script.screen, identifyPane: async () => script.unseen ? null : { ...pane },
       // Like tmux, an ordinary restore relaunches the CLI in every dead pane it is given.
       ensureSession: async (_issue: number, agents: { id: string }[]) => {
         if (!pane.dead || !agents.some((agent) => agent.id === "claude")) return;
@@ -1330,13 +1334,17 @@ describe("independent final review", () => {
       openOwnerAgentClients: async () => ({ status: "already-open", count: 2 }),
       restartPane: async (_issue: number, _agent: unknown, _seen: unknown, token: string, begin: () => void) => {
         begin();
+        script.attempts += 1;
         if (script.crash === "before") throw new Error("coordinator stopped");
+        if (script.refuse) return { status: "deferred", reason: "its terminal refused the restart: bad command" };
         Object.assign(pane, { panePid: pane.panePid + 1, dead: false, token });
         script.launches += 1;
         if (script.crash === "after") throw new Error("coordinator stopped");
         return { status: "restarted" };
       },
+      remind: async () => { script.reminders += 1; return { status: "sent", reason: "sent", stage: "complete" }; },
       nudge: async (_issue: number, agent: { id: string }, _path: string, _assert: () => void, actionId: string, _digest: string, reserve: () => void) => {
+        if (agent.id === "claude" && script.nudge !== null) return script.nudge();
         reserve();
         if (agent.id === "claude") script.sends.push(actionId);
         return { status: "sent", reason: "sent", stage: "complete" };
@@ -1349,6 +1357,13 @@ describe("independent final review", () => {
     const assignment = () => readCursorsState(paths).finalReview!.assignment!;
     const idle = () => { observe("stopped", "old"); recordAgentReady(paths, "claude", earlier, now()); };
     return { ...run, tick, observe, idle, pane, script, runtime, assignment, now, advance: (ms: number) => { clock += ms; },
+      /** The owner presses `n` for the reviewer, which the next poll handles first. */
+      remind: () => {
+        const coordinator = loop();
+        coordinator.reminders().find((entry) => entry.label === "claude")!.request();
+        clock += 1000;
+        return coordinator.runTick();
+      },
       /** What starting coord does to the terminals. */
       startup: () => loop().restoreTerminals() };
   };
@@ -1440,6 +1455,133 @@ describe("independent final review", () => {
     await tick();
     expect(assignment()).toMatchObject({ actionId, sessionId: "new" });
     expect(script).toMatchObject({ launches: 1, sends: [actionId] });
+  });
+
+  /** Up to the first send: a reviewer restarted once, with its review published to session "new". */
+  const publishedFixture = async () => {
+    const run = await reviewerFixture();
+    await run.tick();
+    await run.tick();
+    run.idle();
+    await run.tick();
+    run.observe("status", "new");
+    return { ...run, publish: run.tick, release: (hold: { id: string }) => setOwnerPause(run.paths, false, { hold: hold.id }, run.now()) };
+  };
+
+  it("keeps a reviewer whose earlier message was never confirmed, even in a session that looks unused", async () => {
+    const { paths, tick, observe, script, assignment, now } = await reviewerFixture(false);
+    observe("session-start", "old");
+    const sentAt = now();
+    mutateCursorsState(paths, (current) => cursorsStateSchema.parse({ ...current, actionSafety: { ...current.actionSafety, claude: {
+      actionId: actionIdFor("claude", 7), sends: 1, lastSendAt: sentAt, reserved: true, deferrals: [], holdGeneration: 0, observationChecks: 0,
+      nextObservationAt: null, activityAt: sentAt, resource: emptyResourceObservation() } } }));
+    await tick();
+    await tick();
+    expect(readAgentLifecycle(paths).agents.claude).toMatchObject({ freshSession: true, sessionUsed: false, idleEvidence: { turnEndedAt: null } });
+    expect(assignment()).toMatchObject({ restart: null, waiting: "an earlier message to it was never confirmed" });
+    expect(script.attempts).toBe(0);
+    // A turn that finishes after that message settles it.
+    observe("prompt-submitted", "old");
+    await tick();
+    expect(script.attempts).toBe(0);
+    observe("stopped", "old");
+    recordAgentReady(paths, "claude", actionIdFor("claude", 7), now());
+    await tick();
+    expect(script).toMatchObject({ attempts: 1, launches: 1 });
+  });
+
+  it("retries a refused restart at most once a minute, then asks the owner", async () => {
+    const { paths, tick, idle, script, assignment, advance, now } = await reviewerFixture();
+    await tick();
+    await tick();
+    idle();
+    script.refuse = true;
+    for (let poll = 0; poll < 10; poll += 1) expect((await tick()).holds).toEqual([]);
+    expect(script.attempts).toBe(1);
+    expect(assignment().waiting).toBe("its terminal refused the restart: bad command");
+    let holds = readCursorsState(paths).holds;
+    for (let minute = 0; minute < 10 && holds.length === 0; minute += 1) {
+      advance(60_000);
+      holds = (await tick()).holds;
+    }
+    expect(holds).toMatchObject([{ agent: "claude", reason: "unobservable" }]);
+    expect(script).toMatchObject({ attempts: 6, launches: 0 });
+    expect(readJournal(paths).filter((event) => event.type === "final-review-restarted")).toHaveLength(6);
+    // A release tries again at once.
+    script.refuse = false;
+    advance(1000);
+    setOwnerPause(paths, false, { hold: holds[0]!.id }, now());
+    await tick();
+    expect(script).toMatchObject({ attempts: 7, launches: 1 });
+  });
+
+  it("asks the owner when the terminal of a review under way stays missing, and goes on once it is back", async () => {
+    const { publish, tick, release, script, assignment, advance, now } = await publishedFixture();
+    await publish();
+    const { actionId } = assignment();
+    advance(7_200_000); // a long review is normal
+    for (const unseen of [true, false, true]) {
+      script.unseen = unseen;
+      expect((await tick()).holds).toEqual([]);
+      expect(assignment()).toMatchObject(unseen ? { unidentifiedSince: now(), waiting: expect.stringContaining("cannot be identified") } : { waiting: null });
+      if (unseen) advance(200_000);
+    }
+    expect((await tick()).holds).toEqual([]);
+    advance(100_000);
+    const held = await tick();
+    expect(held.holds).toMatchObject([{ agent: "claude", actionId, reason: "unobservable" }]);
+    release(held.holds[0]!);
+    script.unseen = false;
+    expect((await tick()).holds).toEqual([]);
+    expect(assignment()).toMatchObject({ actionId, sessionId: "new", lostSessionId: null, waiting: null });
+    expect(script.launches).toBe(1);
+  });
+
+  it("sends nothing to a replacement window before its CLI has reported a session", async () => {
+    const { publish, tick, remind, pane, script, assignment, advance } = await publishedFixture();
+    script.screen = "❯ \n-- INSERT --\n";
+    await publish();
+    const { actionId } = assignment();
+    expect(script.sends).toEqual([actionId]);
+    Object.assign(pane, { windowId: "@9", paneId: "%9", panePid: 900, token: null });
+    // Long enough for the ordinary single resend to a quiet agent.
+    for (let minute = 0; minute < 8; minute += 1) {
+      advance(60_000);
+      expect((await tick()).holds).toEqual([]);
+    }
+    await remind();
+    expect(script).toMatchObject({ sends: [actionId], reminders: 0 });
+    expect(assignment()).toMatchObject({ actionId, sessionId: "new" });
+    expect(assignment().waiting).toContain("its terminal window was replaced; begin this review again with coord restart-action --agent claude");
+    // In the window coord launched, both would have been sent.
+    Object.assign(pane, { windowId: "@1", paneId: "%1", token: assignment().restart!.token });
+    await remind();
+    expect(script.reminders).toBe(1);
+    for (let minute = 0; minute < 8; minute += 1) { advance(60_000); await tick(); }
+    expect(script.sends).toEqual([actionId, actionId]);
+  });
+
+  it("restarts the reviewer after one release when its CLI exits just before the first send", async () => {
+    const { publish, tick, release, pane, script, assignment } = await publishedFixture();
+    script.nudge = () => { pane.dead = true; return { status: "gone", reason: "pane-dead", stage: "gate" }; };
+    const held = await publish();
+    const { actionId } = assignment();
+    expect(held.holds).toMatchObject([{ agent: "claude", actionId, reason: "harness-gone" }]);
+    expect(assignment()).toMatchObject({ sessionId: null, lostSessionId: "new" });
+    script.nudge = null;
+    release(held.holds[0]!);
+    expect((await tick()).holds).toEqual([]);
+    expect(script.launches).toBe(2);
+  });
+
+  it("does not take an unreadable terminal for an exit at the first send", async () => {
+    const { publish, tick, script, assignment } = await publishedFixture();
+    script.nudge = () => ({ status: "busy", reason: "pane-unknown", stage: "gate" });
+    expect((await publish()).holds).toEqual([]);
+    expect(assignment()).toMatchObject({ sessionId: "new", lostSessionId: null });
+    script.nudge = null;
+    await tick();
+    expect(script).toMatchObject({ launches: 1, sends: [assignment().actionId] });
   });
 
   it("does not hand the review to a new session that was already used", async () => {

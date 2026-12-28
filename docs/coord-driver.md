@@ -1336,7 +1336,9 @@ keep working. No `action.md` exists until the new session reports a different ID
 **What the reviewer gets.** The frozen issue, the approved plan and its approved
 extra files, and a separate checkout of the whole product at the reviewed commit.
 That checkout omits this issue's own `.plans`, `.signals` and `.code-reviews`
-folders. The order gives a command that prints the full change since the issue
+folders. Coord checks that it holds exactly what Git checks out for that commit, so
+files Git always calls modified, such as old CRLF files under `* text eol=lf`, are
+accepted and real edits are not. The order gives a command that prints the full change since the issue
 baseline, and asks the reviewer not to look up earlier comparisons or votes.
 Later rounds add the previous review and its answers. If any of this is missing,
 coord retries instead of sending a partial review.

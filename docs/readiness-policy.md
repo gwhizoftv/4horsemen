@@ -44,7 +44,8 @@ cannot stand in for that. Coord saves the review's action ID first and creates n
 **Before the restart**, a session that has done any work must have a finished turn, no
 running tool, and a ready file for its last accepted action. Work that coord withdrew
 gets no ready file, so its finished turn is enough. A session that has done nothing
-needs neither. The pane must run the vendor's CLI outside copy mode and show an empty
+needs neither. If an earlier message to the reviewer was never confirmed, coord waits
+for a turn that finishes after it, however unused the session looks. The pane must run the vendor's CLI outside copy mode and show an empty
 prompt with no dialog below it in two captures. In a layout without a box around the
 prompt, any extra row below it could be an unsent draft, even one worded like a footer.
 Claude and Antigravity may therefore show only their one known footer row there, and
@@ -52,7 +53,9 @@ Codex must show its dim placeholder, which disappears once anything is typed.
 Changed-screen exceptions do not apply here. A failed or incomplete
 inspection only delays the restart: it never counts as an exited CLI. Coord saves the
 attempt, and tmux then replaces the process only if the pane, window and process are
-still the ones it saw.
+still the ones it saw. The window is marked with that attempt only once the process has
+been replaced. If tmux refuses, coord tries again at most once a minute and, after five
+minutes, raises an `unobservable` hold.
 
 **After it**, coord waits for a different session ID, with the earlier one retired.
 Another report from the earlier session proves nothing. The new session must still be
@@ -61,7 +64,8 @@ send checks this again before any key. Corrections go to the same session under 
 ordinary rules.
 
 **If coord cannot identify** the reviewer's terminal or session for five minutes, before
-or after the restart, it raises an `unobservable` hold and replaces nothing. The review
+or after the restart, or its terminal while the review is under way, it raises an
+`unobservable` hold and replaces nothing. The review
 keeps its action and round. Releasing the hold allows another five minutes, and
 `coord skip-final-review` goes on without the review. A reviewer that is visibly still
 working has no such limit.
@@ -76,7 +80,8 @@ is already there is checked first, so submitted work is not asked for twice. The
 applies if the CLI exited while coord was stopped: starting coord relaunches the other
 agents' exited CLIs, but leaves this one to the review. If the whole terminal was lost,
 its new window has a session coord did not confirm, so `coord status` asks you to begin
-the review again with `coord restart-action`.
+the review again with `coord restart-action`. Until then coord sends nothing to that
+window, not even an owner reminder, whether or not its CLI has reported a session.
 
 Codex, Claude and Antigravity report session IDs. We have not measured when Codex first
 reports one after a restart; coord waits for the report rather than assume it.
@@ -275,6 +280,7 @@ Pane gate (`GateReason`):
 | Code | What was observed |
 | --- | --- |
 | `pane-dead` | the pane is gone |
+| `pane-unknown` | coord could not read the pane's state; ordinary work is held as `harness-gone`, a final review waits until its terminal is identified again |
 | `owner-typing` | the pane is in copy mode, or the owner is typing |
 | `input-off` | the pane has input disabled |
 | `foreground-mismatch` | the foreground process is not the agent's harness (`detail` names it) |

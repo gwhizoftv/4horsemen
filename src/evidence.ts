@@ -552,7 +552,8 @@ export const parseFinalReview = (
   });
 
   const first = verdict.findIndex((line) => line.trim() !== "");
-  const outcome = first < 0 ? null : labeledLine(verdict[first]!, ["Outcome"])?.value.replace(/\.$/, "").toLowerCase() ?? null;
+  const labeledOutcome = first < 0 ? null : labeledLine(verdict[first]!, ["Outcome"]);
+  const outcome = labeledOutcome === null ? null : unquote(labeledOutcome.value.replace(/\.$/, "")).toLowerCase();
   const reason = verdict.slice(first + 1).join("\n").trim();
   const blocked = findings.some((finding) => finding.severity === "blocking");
   if (outcome !== FINAL_REVIEW_OUTCOMES.blocked && outcome !== FINAL_REVIEW_OUTCOMES.clear) {

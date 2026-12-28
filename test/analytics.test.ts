@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildAnalytics, renderAnalytics, renderElections } from "../src/analytics.js";
+import { buildAnalytics, renderAnalytics, renderElections, renderFinalReviews } from "../src/analytics.js";
 import { electionRows, summarizeStage } from "../src/electionAnalytics.js";
 import { journalEventSchema, startStateSchema, type AnalyticsRuntimeState, type JournalEvent } from "../src/state.js";
 import { verificationMeasurement } from "../src/verificationLog.js";
@@ -497,6 +497,28 @@ describe("analytics aggregation", () => {
     expect(report(opening).finalReview).toMatchObject({ state: "incomplete", rounds: [{ unanswered: ["B1", "M1"] }] });
     expect(report([event(0, "started", { issue: 89 }), move(2, "R6.ballot", "R6.final-review", 1), event(5, "final-review-skipped", { reason: "the owner skipped it" })])
       .finalReview).toMatchObject({ state: "skipped", skipped: "the owner skipped it", rounds: [] });
+    const both = renderFinalReviews([complete.finalReview!, complete.finalReview!]);
+    expect(both).toContain("Total reviews=4 blocking=2 minor=2 fixed=2 rejected=2 unanswered=0 review time=0.60 min fix time=0.20 min\n" +
+      "- by antigravity: reviews=2 blocking=2 minor=2 fixed=2 rejected=2 unanswered=0\n- by codex: reviews=2 blocking=0 minor=0 fixed=0 rejected=0 unanswered=0");
+    expect(renderFinalReviews([complete.finalReview!, { ...complete.finalReview!, fixMs: null }])).toContain("fix time=0.10 min (1 invalid)");
+
+    // A drop that withdraws the agreed revision withdraws its reviews, their time and any skip.
+    const cursor = (stepId: string, gateId: string, round: number | null) => ({ stepId, gateId, round });
+    const drop = (second: number, to: object) => event(second, "agent-dropped",
+      { phaseFrom: cursor("R6.final-review", "gate-6-consensus", 1), phaseTo: to }, { agent: "antigravity" });
+    const again = [move(18, "R3.plan-ballot", "R6.ballot", 1), move(20, "R6.ballot", "R6.final-review", 1)];
+    const skip = (second: number) => event(second, "final-review-skipped", { reason: "the owner skipped it" });
+    const planBallot = cursor("R3.plan-ballot", "gate-3-selection", null);
+    const clean = review(8, "antigravity", 1, "a", []);
+    expect(report([...opening.slice(0, 2), clean, drop(10, planBallot)]).finalReview).toBeNull();
+    expect(report([...opening.slice(0, 2), clean, drop(10, planBallot), ...again]).finalReview).toMatchObject({ state: "incomplete", rounds: [] });
+    expect(report([...opening, drop(10, planBallot), ...again, skip(24), move(25, "R6.final-review", "R7.finalize", null)]).finalReview)
+      .toMatchObject({ state: "skipped", rounds: [], reviewMs: 5_000 });
+    expect(report([...opening.slice(0, 2), skip(9), drop(10, planBallot), ...again, review(25, "codex", 1, "c", [])]).finalReview)
+      .toMatchObject({ state: "complete", skipped: null, rounds: [{ reviewer: "codex" }] });
+    // Repeating only the last ballot keeps them, as the workflow does.
+    expect(report([...opening.slice(0, 2), clean, drop(10, cursor("R6.ballot", "gate-6-consensus", 1))]).finalReview).toMatchObject({ rounds: [{ reviewer: "antigravity" }] });
+
     const older = report([event(0, "started", { issue: 89 }), move(2, "R6.ballot", "R7.finalize", null)]);
     expect(older.finalReview).toBeNull();
     expect(renderAnalytics(older)).not.toContain("Final reviews");
