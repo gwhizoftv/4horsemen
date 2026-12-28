@@ -1,0 +1,15 @@
+{
+  "actionId": "9154fa8b-9eb4-4afd-89c8-dd39eff912ca",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "eaff2cff8bf90bcc568268ec7a1cd5dfa3dd3fa433694792c1977070223d6aac",
+  "issue": 325,
+  "issueSessionId": "issue-325:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "protocolVersion": 2,
+  "rationale": "The unchanged revision limits the hostname, time and date row to browser links, and its real tmux test covers fresh launch, repair and isolation of the other sessions.",
+  "requiredChanges": [],
+  "responseSha256": "908cc5fd0182963100caecf74d476ca49ea929503a78ec7362ce6f1acdd1d07d",
+  "revisionCommitSha": "8dfe01d2e88d5197bb18948c2c40ffa5826de0a2",
+  "round": 1
+}

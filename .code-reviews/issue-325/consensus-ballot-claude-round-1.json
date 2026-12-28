@@ -1,0 +1,15 @@
+{
+  "actionId": "7558e7a6-2eb0-4479-ad98-e2a29f65dd92",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "eaff2cff8bf90bcc568268ec7a1cd5dfa3dd3fa433694792c1977070223d6aac",
+  "issue": 325,
+  "issueSessionId": "issue-325:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "protocolVersion": 2,
+  "rationale": "The pin is the same Codex commit I compared in full: it sets the browser-only status bar exactly as the approved plan specifies, leaves the Terminal, fallback and primary bars unchanged, and tests the rendered bar both on fresh launch and after repair; I judged it by reading the code and a small tmux probe, and no coordinator test results are recorded for it.",
+  "requiredChanges": [],
+  "responseSha256": "a8c2a724024c7f2537a3689a1ff3488f20909d517fcb4e86c6d199bd7f3c6ed8",
+  "revisionCommitSha": "8dfe01d2e88d5197bb18948c2c40ffa5826de0a2",
+  "round": 1
+}
