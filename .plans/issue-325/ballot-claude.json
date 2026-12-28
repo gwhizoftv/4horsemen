@@ -1,0 +1,40 @@
+{
+  "actionId": "08c36f76-e53b-4743-af55-7c0748bb28d8",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "3e4950c897e579363ba6b4718acb047c651a6b36a095e270eb5f15ca6ebeebb1",
+  "issue": 325,
+  "issueSessionId": "issue-325:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "cc50d0352de0b58f40327264bcc931ce30af4a14",
+      "path": ".plans/issue-325/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d2fc46b553aa2e02b327afd0d2b64d858eb0cf1d",
+      "path": ".plans/issue-325/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Both plans make the same minimal, correctly gated product change, but Claude's format starts in column one as requested and its test checks what tmux actually renders, needing only Codex's check before repair and longer poll timeouts.",
+  "requiredChanges": [
+    "In the extended test in test/tmux.test.ts, also check the rendered bar of both browser tabs immediately after browser.openOwnerAgentClients succeeds and before any later ensureSession call, with Claude's pane title already set to 'Task title'. Then reuse the same whole-line assertion after the simulated pre-upgrade link is repaired. Without the first check, a change that configures only the ensureSession repair loop would pass while newly opened browser views still showed the default bar.",
+    "Give every rendered-bar poll in that test an explicit { timeout: 4000 }, matching neighbouring real-tmux tests, instead of Vitest's one-second default."
+  ],
+  "responseSha256": "8de8711074020a43252f67aa0749815cecb74721b6198a198eca23ecb1e4588c",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "2881a56ac98a63442ae58f7f255bf4ea8f004833",
+      "path": ".plans/issue-325/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "f4a322e6cbf4e26c6d229e42c2b926d4a62ce1aa",
+      "path": ".plans/issue-325/review.md"
+    }
+  ]
+}

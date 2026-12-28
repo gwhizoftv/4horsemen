@@ -1,0 +1,39 @@
+{
+  "actionId": "e2c7232a-e638-4b6f-a036-a2bb847cc479",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "3e4950c897e579363ba6b4718acb047c651a6b36a095e270eb5f15ca6ebeebb1",
+  "issue": 325,
+  "issueSessionId": "issue-325:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "cc50d0352de0b58f40327264bcc931ce30af4a14",
+      "path": ".plans/issue-325/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d2fc46b553aa2e02b327afd0d2b64d858eb0cf1d",
+      "path": ".plans/issue-325/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude’s unpadded format puts the hostname in column one and the rendered checks verify title independence and isolation, but checking only after repair can hide a broken fresh launch.",
+  "requiredChanges": [
+    "Check both rendered browser rows immediately after browser open and before terminal.ensureSession, then reuse the check after browser repair so a repair-only implementation fails the test."
+  ],
+  "responseSha256": "8f977a9991933193e869f0872893dfdfd2fdd67c8635e2aa9c57171ef5d1357e",
+  "reviews": [
+    {
+      "agent": "claude",
+      "commitSha": "2881a56ac98a63442ae58f7f255bf4ea8f004833",
+      "path": ".plans/issue-325/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "f4a322e6cbf4e26c6d229e42c2b926d4a62ce1aa",
+      "path": ".plans/issue-325/review.md"
+    }
+  ]
+}
