@@ -2,99 +2,110 @@
 
 ## Summary
 
-The baseline is `ad9a4c2e` (0.0.131). Issue #354 already made the *excerpt* come from
-Vitest's failure report. The *signature* that decides "same failure" still uses every
-error-like line, including lines printed by passing tests. That is the remaining cause.
+The baseline is `ad9a4c2e` (0.0.131). Issue #354 already made the *excerpt* come from Vitest's
+failure report. The *signature* that decides "same failure" still uses every error-like line,
+including lines printed by passing tests. That is the remaining cause.
 
 Three changes:
 
 1. **Compare the tests that failed.** When the output has a Vitest failure report, build the
-   signature from that report only, with values that change every run replaced.
-2. **Never send the same failed commit back twice.** Remember the final commit that was sent
-   back. If it fails again, pause for the owner.
-3. **Say the right thing.** Name the tests that make the two commits differ, and drop
-   "no owner action needed" when the starting commit fails the check too.
+   signature from that report only, ignoring a short list of values that change on every run.
+2. **Never send the same failed commit back twice.** Remember the final commit that was sent back.
+   If it fails again, pause for the owner.
+3. **Say the right thing.** Name the tests that fail only on the approved commit, and drop "no
+   owner action needed" when the starting commit fails the check too.
 
 A wrong "same" answer can never pass a check. It only pauses, and resuming runs the check afresh.
 
 ## Exact File List to be changed or deleted
 
-No files are deleted.
+Six files change. None is deleted.
 
 ### `src/verificationRunner.ts`
 
-- `failedTestGroups`: keep each group's comparison lines as well as `titles` and `message`.
-  From the first message line to the next ruler or heading, keep:
-  - the message, the expected/received lines and any `Caused by:` lines;
-  - the source line that Vitest marks with `^`, without its line number. Two assertions in one
-    test can print identical values, and this line is the only thing that tells them apart.
+**What is compared.** `failedTestGroups` keeps the text of each failure as well as its titles and
+first message line:
 
-  Skip `❯` stack lines and unmarked source lines, because line numbers move between commits.
-  Which report is chosen, and `message`, stay as they are, so the excerpt does not change.
-- Add one local helper, `stableText`, that replaces only these values:
-  - the random ending of a folder directly under `TMPDIR`, `/tmp` or `/var/tmp`: six or more
-    letters or digits after `-`, `_` or `.`. The fixed part of the name stays, so
-    `/tmp/expected` and `/tmp/received` still differ;
-  - UUIDs, which covers coord's log names;
-  - commit IDs: 7 to 40 hex characters containing both a digit and a letter;
-  - a word that Vitest cut short with `…`. The cut can fall inside a random name, and the full
-    value follows in the expected/received lines.
-- `failureDiagnostics`:
-  - With a report, make one entry per failed test: its title plus its comparison lines, both
-    through `stableText`. Sort and de-duplicate the entries. The signature is
-    `[exitCode, entries]`.
-  - Replace durations (`1532ms`, `1.5s`) in an entry only when its message does not start with
-    `AssertionError`. In an assertion, a duration is a compared value.
-  - Without a report, keep today's line collection (compiler errors, missing executables, other
-    check output) and pass those lines through `stableText`. Durations stay literal there.
-  - Return `failedTests: { title, identity }[]`, empty without a report. The probe-failure
-    return in `runVerification` gets an empty list. Pass the run's `TMPDIR` in from
-    `environment.env`.
+- Up to the first stack line, keep every line. This includes later lines of a multi-line error and
+  unchanged lines in a diff.
+- After it, leave out stack lines (`❯`) and numbered source lines, but keep the source line marked
+  with `^`, without its number. Two assertions in one test can print identical values, and only this
+  line tells them apart. Line numbers move between commits, so they are never compared. Other text,
+  such as "Caused by", is kept.
+- Stop at a divider, a report heading, or one of Vitest's run summary lines (test and file totals,
+  errors, start time, duration, or the package manager's failure line). Match the whole form of a
+  summary line, so an error line that merely starts with "Tests" is kept.
+
+Which report is chosen, and the first message line, stay as they are, so the excerpt does not change.
+
+**What is ignored.** One local helper, `stableText`, replaces only these:
+
+| Value | Rule |
+| --- | --- |
+| Temporary folder | Only the random ending: six or more letters or digits after a separator, with at least one digit or capital letter, in a folder directly under a temporary root. Roots are the run's TMPDIR, `/tmp`, `/var/tmp` and the macOS per-user folder, each with or without `/private`, and only at the start of a path. |
+| Log name | A UUID or coord's terminal timestamp when it is the name of a log file, and the log path that follows "log:". |
+| Commit ID | A full 40-character ID. A shorter or longer one only directly after a word such as commit, baseline or revision, or when cut short by `…`. |
+| Word cut short by `…` | Left out only when a later line of the same failure contains its visible part, because the full value is compared there. |
+| Duration | Only in the text of a thrown error that is not an assertion. |
+
+Everything else is compared as printed: test titles, short hex values, fixed folder names,
+timestamps, UUIDs outside log names, and durations in assertions.
+
+**The signature.** `failureDiagnostics` works as follows:
+
+- With a report, make one entry per failed test: its title and its compared text. A message shared
+  by several titles gives one entry for each. Sort the entries but keep duplicates, so an extra
+  parameterized case with the same title still counts. The signature is the exit code plus the
+  entries.
+- Without a report, keep today's line collection for compiler errors, missing executables and other
+  output, and pass those lines through `stableText` with durations left as printed.
+- Return the entries as `failedTests`, empty without a report or when a probe changed tracked files.
+- Export this function, so that the rule table in Tests needs no Git repositories.
 
 ### `src/runLoop.ts`
 
-- `verifyFinalizationChecks`:
-  - When both commits fail differently, add a line to the rejection naming each approved-commit
-    test whose `identity` is not in the baseline's list. This covers an extra failing test and
-    a changed assertion. It uses titles, not the excerpt, because the excerpt stops at eight
-    lines. List at most eight titles, then a count of the rest.
-  - The local `rejection` helper also returns `failedFinalCheck: { finalSha, log, baselineFailed }`.
-    Extend the method's existing return type, which already carries `finalRetry`.
-  - If `cursors.finalFailure` has this `actionId` and this `finalSha`, `rejection` returns
-    `status: "retry"` with a `finalRetry` that has `repeated: { previousLog, detail }`. This
-    covers every kind of failed check, including modified tracked files and checks added by the
-    issue. The same-failure result is decided first and keeps its own message.
-- The tick, just after the existing `final.finalRetry` branch: if `final.failedFinalCheck` is
-  set, call `this.reissue(...)` with it and `continue`, as the tick's other direct reissues do.
-- `reissue`: take an optional `failedFinalCheck`.
-  - Save `finalFailure: { actionId, finalSha, log }` in the same `mutate` that rewrites the
-    action. A crash before that point leaves no record, so the first failure still reaches the
-    agent.
-  - When `baselineFailed`, log a `[WARN]` saying the starting commit fails this check too and
-    the two logs should be compared. Otherwise the current message is unchanged.
-- The tick's completion choice: for a `repeated` pause, use the marker on disk if it holds a
-  valid commit SHA. Otherwise use the pinned submission, as today. Without this, a new commit
-  submitted after the pause would be ignored forever. `mutateCursorsState` already drops
-  `finalRetry` when the submission changes. The shared-failure pause keeps its current behavior.
+- **Naming the difference.** When both commits fail differently, `verifyFinalizationChecks` adds a
+  line naming each approved-commit entry that the baseline does not match, counting duplicates. This
+  covers an extra test and a changed assertion, even beyond the eight-line excerpt. List at most
+  eight titles, then the number left.
+- **Recognizing a repeat.** The local `rejection` helper checks the saved `finalFailure`. If its
+  agent, action, final commit and policy digest all match, return the existing `retry` status with a
+  `finalRetry` marked `repeated`. This covers every kind of failed check. A failure shared with the
+  baseline is decided first and keeps its own message. Otherwise return the rejection as today, plus
+  the details that `reissue` needs.
+- **Saving the first failure.** The tick calls `reissue` directly with those details, as it already
+  does for other corrections. `reissue` saves `finalFailure` in the same `mutate` that rewrites the
+  action. If coord stops earlier, nothing is saved and the first failure still reaches the agent.
+- **Wording.** When the baseline failed too, `reissue` logs a warning that the starting commit fails
+  this check as well and that the two logs should be compared. All other corrections keep today's
+  message.
+- **Resuming after a repeated failure.** The paused submission stays the default. If the completion
+  marker names a different commit, check that commit first with the existing `evaluateEvidence` and
+  `verifyFinalization`, before any state changes. Use it only if both succeed and its final commit
+  differs from the paused one. Otherwise log why, check the paused submission again and keep the
+  pause record. The pause for a shared failure keeps its current replay behavior.
 
 ### `src/state.ts`
 
-- Add optional `finalFailure: { actionId, finalSha, log }` to the cursors schema.
-- In `finalRetry`, add optional `repeated: { previousLog, detail }` and make `baselineExcerpt`
-  and `baselineLog` optional, because some repeated failures never reach a baseline run.
-- Existing state files stay valid.
+- Add an optional `finalFailure` with the agent, action, final commit, policy digest and log.
+- Add `currentFinalFailure`, modeled on `currentFinalRetry`, and apply it in `mutateCursorsState`.
+  The record lasts only while that agent's action is active in finalization. Acceptance, replacement
+  or leaving finalization clears it.
+- In `finalRetry`, add an optional `repeated` value with the previous log and the baseline result,
+  and make the baseline excerpt and log optional, because some repeated failures never reach a
+  baseline run. Existing state files stay valid.
 
 ### `src/issueReport.ts`
 
-- `finalRetryMessage`: for `repeated`, say that the approved commit failed again with no new
-  commit. Show this run's excerpt and log, the previous log, and `detail`, which carries the
-  baseline result and log when there is one. Tell the owner to fix the cause, or have the agent
-  submit a new commit, and then resume. The shared-failure text is unchanged.
+- For a repeated failure, `finalRetryMessage` says that the approved commit failed again with no new
+  commit. It shows this run's excerpt and log, the previous log, and the baseline result with its log
+  when there is one. It tells the owner to fix the cause, or have the agent submit a new commit, and
+  then resume. The shared-failure text is unchanged.
 
 ### `docs/coord-driver.md`
 
-- Add one short paragraph to the finalization text under "Coordinator-owned verification": when
-  a failed final check pauses, when it goes back to the agent, and what counts as the same failure.
+- Add one short paragraph to the finalization text under "Coordinator-owned verification": when a
+  failed final check pauses, when it goes back to the agent, and what counts as the same failure.
 
 ### `test/runLoop.verification.test.ts`
 
@@ -108,59 +119,70 @@ None. Every change fits an existing module and an existing test file.
 
 Reused as they are:
 
-- `failedTestGroups` and its report rules from #354, `failureDiagnostics`, and the worktree
-  replacement.
-- `finalRetry`, `currentFinalRetry`, `setPaused`, `finalRetryMessage` and `renderIssueReport`,
-  so there is one pause, one resume and one status path.
-- `reissue`, `readCompletion` and `mutateCursorsState`.
-- Test helpers: `gateFixture`, `seedPendingPublication`, `actionIdFor`, `setOwnerPause` and
-  `readJournal`.
+- From #354: the report rules in `failedTestGroups`, and the worktree replacement and excerpt
+  selection in `failureDiagnostics`.
+- `finalRetry`, `currentFinalRetry`, `setPaused`, `finalRetryMessage` and `renderIssueReport`, so
+  there is one pause, one resume and one status path.
+- `reissue`, `readCompletion`, `mutateCursorsState`, `evaluateEvidence` and `verifyFinalization`.
+- In tests: `gateFixture`, `seedPendingPublication`, `actionIdFor`, `setOwnerPause`, `readJournal`,
+  and the banner, title and divider builders in the existing diagnostic table.
 
-There are no new dependencies, modules, decision types, commands or settings.
+Read but not changed: `src/evidence.ts`, `src/finalization.ts`, `src/tmux.ts` (`newTerminalLog` names
+the terminal logs), `src/steps.ts`, `src/machine.ts` and `test/runLoop.workflow.test.ts`.
 
-Scope decisions for reviewers to check:
+There are no new files, dependencies, decision types, commands or settings.
 
-- **Final checks only.** The issue describes the final check. Candidate checks also send
-  failures back, but there the agent can change the product.
-- **"No new commit" means the same `finalSha`.** That is the commit being checked. Publishing a
-  new signal commit for the same `finalSha` still counts as unchanged.
-- **Strict comparison.** If the approved commit fails only some of the baseline's failing tests,
-  the failures count as different, as the issue asks. The repeat rule limits that to one round.
+Scope:
+
+- **Final checks only.** The issue describes the final check. Candidate checks also send failures
+  back, but there the agent can change the product.
+- **"No new commit" means the same final commit.** That is the commit being checked. A new signal
+  commit for it still counts as unchanged.
+- **Strict comparison.** If the approved commit fails only some of the baseline's failing tests, the
+  failures count as different, as the issue asks. The repeat rule limits that to one correction.
 
 ## Tests
 
-All new cases join `test/runLoop.verification.test.ts`. The two tick tests need real commits, a
-mirror and a signal. That setup already exists inside "pauses on a shared missing tool…", so I
-will move it to a local helper that all three tests use.
+All new cases join the existing final verification test file.
 
-1. **Same two tests fail on both commits (full tick).** The output is modeled on #325. The two
-   runs differ in temporary folders, commit IDs, log names, durations, passing tests' output and
-   the line numbers of the failing tests. One assertion contains a temporary path and a commit
-   ID. Expect:
-   - a pause on the first tick, with no `verify-result` event and an unchanged action;
-   - both failed tests named in both excerpts, and no passing-test error in either.
+**1. Comparison rules (one table, calling `failureDiagnostics` directly, no Git).** Each row gives two
+outputs and whether they are the same failure.
 
-   *Fails today: the signatures differ.*
-2. **Different failures go back to the agent** (`it.each`, calling `verifyFinalizationChecks`):
-   - `extra test`: the approved commit fails five tests and the baseline four. The extra test
-     falls outside the eight-line excerpt but is named in the rejection. *Fails today.*
-   - `changed value`: same test and assertion, different expected value. *Passes today; guards
-     against replacing too much.*
-   - `other assertion`: same test and printed values, different marked source line. *Passes
-     today, because indented lines after an error are kept; guards against losing that.*
-3. **An unchanged commit is not sent back twice (full tick).** The baseline fails differently.
-   - First tick: the action is reissued, and the log does not say "no owner action needed".
-   - Same commit again: the issue pauses, there is still only one `verify-result`, and the status
-     report shows this run's log, the previous log and the baseline log.
-   - After resuming with a new final commit that passes, that commit is accepted.
+- Same: failing tests in another order; lines shifted; one message shared by two titles or printed
+  twice; last divider missing, with different run totals and durations; and one row per ignored
+  value, including the macOS folder with and without `/private`.
+- Different: a value that changes only in the diff; two tests that swap multi-line received values;
+  a later line of a multi-line error; another marked source line with the same values; one more case
+  with the same title and assertion; and look-alikes (short hex, asserted duration and timestamp,
+  `/tmp/app-source` against `/tmp/app-target`, a cut-off word with no full value, and two titles that
+  differ only in a duration).
 
-   *Fails today at the log text and at the second tick.*
+*The "same" rows fail today. The "different" rows guard against ignoring too much.*
 
-These must still pass unchanged:
+**2. The same two tests fail on both commits (full tick).** The output is modeled on #325, with
+different passing-test output, test order and line numbers. One assertion contains a temporary folder,
+a log name and a full commit ID, all changing. Expect a pause on the first tick, no correction, an
+unchanged action, no publication, and both failed tests named in both excerpts with no passing-test
+error. *Fails today: the signatures differ.*
 
-- the existing modes `pass`, `different`, `generic`, `details`, `shared` and `runner`;
-- the missing-tool pause;
-- the ordinary correction message in `test/runLoop.workflow.test.ts`.
+**3. An unchanged commit is sent back only once (full tick).** The approved commit fails the
+baseline's four tests, a fifth test, and one more case with a title the baseline also fails.
+
+- First tick: one correction, whose action names both extra failures beyond the excerpt. The log does
+  not say "no owner action needed".
+- A new coordinator instance and a new signal commit for the same final commit: the issue pauses with
+  no second correction. The status report shows this run's log, the previous log and the baseline log.
+- Resume with a marker of forty zeroes: the paused submission is checked again and the issue pauses
+  again, with its record kept and no correction.
+- Resume with a new final commit that passes: that commit is accepted and published once.
+
+*Fails today at the names, the log text and the second submission.*
+
+Tests 2 and 3 need real commits, a mirror and a signal. That setup already exists inside the
+missing-tool pause test, so I will move it to a local helper that all three use.
+
+These must still pass unchanged: every mode of the existing diagnostic table, the missing-tool pause,
+and the workflow test for the ordinary correction message.
 
 The implementer runs the changed test file in full, plus lint and type checks:
 
@@ -170,50 +192,96 @@ pnpm lint
 pnpm typecheck
 ```
 
-**Checked while planning.** I ran a throwaway prototype of the comparison, outside this
-repository, on real output from the installed Vitest 4.1.12 on macOS:
-
-| Second run | Result |
-| --- | --- |
-| Same tests, new temporary folders | same |
-| One asserted value changed | different |
-| Different assertion, same printed values | different |
-| Lines shifted by two, and a thrown error's duration changed | same |
-
-No repository tests were run for this plan.
+**Checked while planning.** I ran a throwaway prototype of these comparison rules, outside this
+repository, on real output from the installed Vitest 4.1.12 on macOS. All 25 cases gave the expected
+answer, one of them being the known gap listed under Risks. Reordered tests, shared messages, a missing
+last divider and duplicate titles also gave the expected answer on hand-written reports. No repository
+tests were run for this plan.
 
 ## Alternatives Rejected
 
-- **Only replace changing values in today's signature.** Passing tests' output would still count,
-  so a different order or one extra line would break the match.
-- **Compare test titles only.** A changed assertion in the same test would look the same.
-- **Use the excerpt as the signature.** It stops at eight lines and omits expected/received values.
+- **Only replace changing values in today's signature.** Passing tests' output would still count, so
+  a different order or one extra line would break the match.
+- **Compare titles or the excerpt only.** Both miss changed values, and the excerpt stops at eight lines.
+- **Leave every value in the report as printed.** Tests here often use a command's error output as the
+  assertion message, so a temporary folder in it would break the match every time.
+- **Replace any hex value, duration, timestamp, UUID or cut-off word.** This hides changed assertion
+  values, which must count as a different failure.
 - **Run Vitest with a JSON reporter.** Coord runs the project's own command and should not rewrite it.
-- **Detect a repeat from the journal.** The journal has no final commit on these events, and it
-  would need ordering rules to handle a crash. One saved field is simpler.
-- **Send the failure through a new field on the machine's decision.** That changes `steps.ts` and
-  `machine.ts` for no gain, since the tick already reissues directly elsewhere.
-- **Always pause on any final check failure.** The issue wants a new failure to reach the agent first.
+- **Detect a repeat from the journal or the attempt count.** The journal does not record the final
+  commit on these events, and attempts also count malformed markers. One saved record is simpler.
+- **Trust any different marker after a pause.** A stale or bogus one would discard the paused submission.
+- **Always replay the paused submission.** A new commit would then never be checked.
 
 ## Risks and Mitigations
 
-- **Two different failures look the same.** Replacement is limited to the listed forms, and
-  assertion durations stay literal. The remaining gaps are values that are themselves short hex
-  IDs, and helper assertions called twice in one test with the same values. The result is a pause
-  with both logs, never a pass.
-- **Other changing values, such as ports, process IDs or timestamps, still differ.** The agent
+- **A few changing values still read as different:** ports, process IDs, short commit IDs without
+  context, and a random folder ending cut to a few characters with no full value below it. The agent
   gets the failure once, and the repeat rule then pauses.
-- **Only the last Vitest report is compared.** Unhandled errors printed after it, or a later
-  non-Vitest failure in the same command, are not part of the signature. The excerpt already has
-  this limit. The owner gets both full logs, and resuming runs the whole check again.
-- **Vitest changes its report layout.** With no recognizable report, the code falls back to
-  today's line collection, and the repeat rule still applies.
-- **An older coord cannot read state that contains the new fields**, because the schema is strict.
-  They are written only after a final check fails, and are optional for the new version.
+- **Two different failures could read as the same** if they differ only in an ignored value, or if a
+  helper's assertion fails with the same values from two places in one test. The result is a pause with
+  both logs, never a pass.
+- **Only the last Vitest report is compared.** Unhandled errors printed after it, or a later failure
+  from another tool in the same command, are not part of the signature. The excerpt already has this
+  limit. The owner gets both full logs, and resuming runs the whole check again.
+- **Vitest changes its report layout.** With no recognizable report, the code falls back to today's
+  line collection, and the repeat rule still applies.
+- **An older coord cannot read state that contains the new fields**, because the schema is strict. They
+  are written only after a final check fails, and are optional for the new version.
 
 ## Conclusion
 
-Compare the failed tests instead of all error-like output, remember the one commit already sent
-back, and reuse the existing pause for both cases. The change touches four source files, one
-document and one test file. It adds no files and does not change which checks run or what counts
-as a pass.
+Compare the failed tests instead of all error-like output, ignore only a short list of run details,
+remember the one commit already sent back, and reuse the existing pause for both cases. The change
+touches four source files, one document and one test file. It does not change which checks run or what
+counts as a pass.
+
+## Review Dispositions
+
+Reviews: codex `5c4dacd885acc5582524c29bca176d537c24514f`, antigravity
+`4504ae92019638d5df7d30168a7bf79b975a7f78`, claude `3c90beb632413b3172f179dadf4422e1c650842d`.
+
+### Required changes
+
+| Change | Result | Where |
+| --- | --- | --- |
+| [ballot:antigravity#1] | Incorporated, except one part | "What is ignored": commit IDs and cut-off words. A 64-character value is replaced only after a commit word. Elsewhere it is usually a content digest, which is an asserted value, and coord's own commit IDs have 40 characters. |
+| [ballot:antigravity#2] | Incorporated | "What is ignored": temporary folder and log name rows. Asserted timestamps stay as printed. |
+| [ballot:antigravity#3] | Incorporated | "What is compared". Text after the stack line, such as "Caused by", is also kept. |
+| [ballot:antigravity#4] | Incorporated | `src/state.ts`: fields and `currentFinalFailure`. |
+| [ballot:antigravity#5] | Incorporated | `src/runLoop.ts`: "Resuming after a repeated failure"; test 3, forty zeroes and new commit. |
+| [ballot:antigravity#6] | Incorporated | File list extracts to the six files; test 1, short hex and swapped values. |
+| [ballot:claude#1] | Incorporated | "What is ignored": commit ID row. |
+| [ballot:claude#2] | Incorporated | "What is ignored": temporary folder row. |
+| [ballot:claude#3] | Incorporated, improved | A cut-off word is left out only when its full value is compared below it. My prototype showed that the narrower rule missed cut-off log names. |
+| [ballot:claude#4] | Incorporated | "What is ignored": log name row. UUIDs outside log names are now compared as printed. |
+| [ballot:claude#5] | Incorporated | "What is ignored": duration row and the note on titles. |
+| [ballot:claude#6] | Incorporated | "What is compared". |
+| [ballot:claude#7] | Incorporated | `src/runLoop.ts`: "Resuming after a repeated failure"; test 3. |
+| [ballot:claude#8] | Incorporated | `src/state.ts`, and "Saving the first failure" in `src/runLoop.ts`. |
+| [ballot:claude#9] | Incorporated | Read-only references moved to Reuse and Scope. |
+| [ballot:claude#10] | Incorporated | Tests 1, 2 and 3. |
+| [ballot:codex#1] | Incorporated, one difference | "What is ignored"; test 1. The look-alikes are in a new table in the same file instead of the existing one, because each existing row builds a Git repository and two worktrees. |
+| [ballot:codex#2] | Incorporated | "What is compared"; test 1, changed later line, shifted lines and varying run totals. |
+| [ballot:codex#3] | Incorporated | "The signature" and "Naming the difference"; tests 1 and 3, extra case with the same title. |
+| [ballot:codex#4] | Incorporated | "Recognizing a repeat", "Saving the first failure" and `src/state.ts`; test 3, new instance and new signal. |
+| [ballot:codex#5] | Incorporated | "Resuming after a repeated failure"; test 3. A new commit is verified before any state changes. |
+| [ballot:codex#6] | Incorporated | Read-only references and dotted names moved or reworded. |
+
+### Review findings about this plan
+
+| Finding | Result |
+| --- | --- |
+| Codex 4: a marker can discard the paused submission | Incorporated. The review suggested always replaying. This plan replays by default and switches only to a fully verified new commit, because otherwise a new commit could never be checked. |
+| Codex 7: values replaced by shape alone | Incorporated in "What is ignored" and test 1. |
+| Codex 8: file scope too wide | Incorporated. |
+| Antigravity 1: 7 to 40 character hex values | Incorporated. |
+| Antigravity 2: words cut by `…` | Incorporated. In Vitest 4.1.12, `toMatch` and `toContain` do print the full value, but `toBeInstanceOf` and `not.toBe` do not. |
+| Antigravity 3: macOS folders and terminal log names | Incorporated, except for replacing timestamps generally, which would hide changed values. |
+| Antigravity 4: dropped error lines and run totals | Incorporated. |
+| Antigravity 5: record not tied to the policy or cleared | Incorporated. |
+| Claude C1, C2 and C3 | Incorporated in the temporary folder, commit ID and run summary rules. |
+
+The remaining findings in all three reviews are about the plans that were not selected. The lessons that
+also apply here are covered above: marked source lines, matching a repeat by final commit, and saving
+the record together with the correction.
