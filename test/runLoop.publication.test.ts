@@ -2,6 +2,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { ensureReviewComment } from "../src/githubIssue.js";
 import { git } from "./support/workspaceFixture.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentRuntimePaths } from "../src/paths.js";
@@ -11,6 +12,30 @@ import { setOwnerPause } from "../src/ownerControls.js";
 import { fixture, seedPendingPublication } from "./support/runLoopFixture.js";
 
 describe("effectful run loop", () => {
+  it("reconciles a lost review comment response on later pages, ignoring another account's marker", async () => {
+    const marker = "<!-- coord-final-review-test -->";
+    const body = "Review\n" + marker;
+    let posts = 0;
+    let lookup = false;
+    const post = () => ensureReviewComment({ marker, body, account: "owner", check: () => undefined,
+      repository: "example/project", cwd: "/", url: "https://github.com/example/project/pull/5",
+      runner: async argv => {
+        if (argv.includes("POST")) {
+          posts++;
+          expect(argv.at(-1)).toBe("body=" + body);
+          throw new Error("lost response");
+        }
+        expect(argv).toContain("--paginate");
+        const pages = [[{ id: 1, body, user: { login: "other" } }], posts ? [{ id: 22, body, user: { login: "Owner" } }] : []];
+        return { exitCode: lookup ? 0 : 1, stdout: JSON.stringify(pages), stderr: "offline" };
+      } });
+    await expect(post()).rejects.toThrow("offline");
+    expect(posts).toBe(0);
+    lookup = true;
+    await expect(post()).rejects.toThrow("lost response");
+    await expect(post()).resolves.toBe(22);
+    expect(posts).toBe(1);
+  });
   it("derives an explicit GitHub PR target from supported origin forms", () => {
     expect(githubRepositoryFromOrigin("https://github.com/example/project.git")).toBe("example/project");
     expect(githubRepositoryFromOrigin("git@github.com:example/project.git")).toBe("example/project");
@@ -367,6 +392,71 @@ describe("effectful run loop", () => {
       url: "https://github.com/example/project/pull/2",
       branch: "issue-1/codex-final"
     });
+  });
+
+  it.each(["rejected", "fixed", "skipped"])("retries only the review comment after publication (%s)", async mode => {
+    const { paths } = fixture({ prPolicy: "coord-merged", origin: "https://github.com/example/project.git" });
+    seedPendingPublication(paths);
+    const start = { ...readStartState(paths), finalReviewer: "claude" };
+    writeFileSync(paths.start, JSON.stringify(start));
+    const state = readCursorsState(paths);
+    const pin = "1".repeat(40);
+    const revision = { stepId: "R6.revise" as const, agent: "codex", round: 1, submissionSha: "2".repeat(40),
+      path: "revision.json", productPin: pin, acceptedAt: start.createdAt };
+    const consensus = { kind: "consensus" as const, algorithm: "unanimous-active-roster-v1" as const,
+      activeRoster: state.activeRoster, round: 1, consensusPin: pin, inputSetHash: "3".repeat(64),
+      decisionId: `consensus:${"3".repeat(64)}:r1`, decidedAt: start.createdAt, supersedes: null,
+      inputs: [{ kind: "revision" as const, agent: "codex", path: revision.path, submissionSha: revision.submissionSha, productPin: pin }] };
+    state.accepted.unshift(revision);
+    state.derived.consensus = consensus;
+    state.finalReview = { consensus, author: "codex", plans: [], skipped: mode === "skipped" ? "owner request" : undefined };
+    const actionId = "20000000-0000-4000-8000-000000000001";
+    for (let round = 1; mode !== "skipped" && round <= 3; round++) {
+      const reviewSha = String(round + 2).repeat(40);
+      const fixed = mode === "fixed" && round === 3;
+      const productPin = fixed ? "9".repeat(40) : pin;
+      const findings = Array.from({ length: 50 }, (_, i) => ({ id: "F" + round + "_" + i, severity: "blocking" as const,
+        file: "src/a.ts", line: 1, rule: "@user <!-- marker --> " + "x".repeat(1800), failure: "data lost" }));
+      state.accepted.push({ stepId: "R6.final-review", agent: "claude", round, submissionSha: reviewSha,
+        path: "review.md", acceptedAt: start.createdAt,
+        report: { actionId, pin, inputSetHash: consensus.inputSetHash, findings, verdict: "blocking" } });
+      state.accepted.push({ stepId: "R6.final-fix", agent: "codex", round, submissionSha: String(round + 5).repeat(40),
+        path: "fix.json", acceptedAt: start.createdAt, productPin, fix: { actionId, artifact: "final-fix-ready", protocolVersion: 1,
+          issue: 1, issueSessionId: start.issueSessionId, inputSetHash: consensus.inputSetHash, scopeHash: consensus.inputSetHash,
+          reviewSha, basedOn: [pin], revisedBranchHead: productPin, round, agent: "codex",
+          responses: findings.map(f => ({ id: f.id, disposition: fixed ? "fixed" : "rejected", reason: "retained rows" })) } });
+    }
+    writeCursorsState(paths, state);
+    const mirror = new BareMirror(paths.mirror, start.origin, async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" }));
+    const merged = vi.fn();
+    const opened = vi.fn(async () => ({ url: "https://github.com/example/project/pull/9" }));
+    const posted: string[] = [];
+    let offline = true;
+    const tick = () => new CoordinatorRunLoop(paths, { tmux: null, mirror, pullRequestMerger: merged,
+      pullRequestOpener: opened, processRunner: async args => {
+        if (args.includes("POST")) posted.push(args.at(-1)!.slice(5));
+        return { exitCode: offline ? 1 : 0, stderr: "offline", stdout: args.includes("user") ? '{"login":"owner"}'
+          : args.includes("POST") ? '{"id":12}' : '[[]]' };
+      } }).runTick();
+    expect((await tick()).publication).toMatchObject({ status: "completed", reviewComment: { error: "offline" } });
+    offline = false;
+    expect((await tick()).publication.reviewComment).toEqual({ id: 12 });
+    await tick();
+    expect(opened).toHaveBeenCalledOnce();
+    expect(opened).toHaveBeenCalledWith(expect.objectContaining({ draft: mode !== "skipped" }));
+    expect(merged).toHaveBeenCalledTimes(mode === "skipped" ? 1 : 0);
+    expect(posted).toHaveLength(1);
+    const body = posted[0]!;
+    expect(body.length).toBeLessThanOrEqual(60000);
+    expect(body).toContain("<!-- coord-final-review-");
+    expect(body).not.toContain("@user");
+    if (mode === "skipped") expect(body).toContain("skipped");
+    else {
+      expect(body.startsWith(mode === "fixed" ? "**Last fix unreviewed" : "**Unresolved blocking")).toBe(true);
+      expect(body.match(/· blocking · (?:fixed|rejected)/g)).toHaveLength(150);
+      expect(body).toContain("F3_49");
+      expect(body.match(/github.com\/example\/project\/blob\//g)).toHaveLength(6);
+    }
   });
 
   it("opens a ready PR and merges it under coord-merged", async () => {

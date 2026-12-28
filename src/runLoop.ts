@@ -38,7 +38,7 @@ import {
   resolveEvidenceParentSha,
   type BallotAcceptedSemantics
 } from "./ballotPublication.js";
-import { computeInputSetHash, evaluateEvidence, extractApprovedPaths, type EvidenceMirror } from "./evidence.js";
+import { computeInputSetHash, evaluateEvidence, extractApprovedPaths, isCurrentIssueCoordinationPath, type EvidenceMirror } from "./evidence.js";
 import { verifyFinalization } from "./finalization.js";
 import { inspectRangeChanges, selectCandidateVerification, selectVerification } from "./changeClassification.js";
 import { runVerification, type RunVerificationInput, type RunVerificationResult } from "./verificationRunner.js";
@@ -108,7 +108,7 @@ import {
   isBallotStep,
   roundForStep,
   type BallotStepId,
-  coordMergesPullRequest,
+  isProductStep,
   describeWorkflowStep,
   type BoundInput,
   type CandidateResults,
@@ -119,11 +119,14 @@ import {
   type MachineDecision,
   type WorkflowStepId
 } from "./steps.js";
+import { afterConsensus, allowMerge, reviewComment, reviewEnabled, reviewProgress, reviewSummary } from "./finalReview.js";
+import { shellQuote } from "./agentHookSync.js";
 import { containmentPolicy, ingestContainmentProbe } from "./shellGuard.js";
 import { assertGrokLaunchReady, checkGrokHost } from "./grokSandbox.js";
 import { finalRetryMessage, currentScrollbackWait, holdRecoveryCommand, holdDescription, issueCommand, renderIssueReport, scrollbackWaitMessage } from "./issueReport.js";
 import { inspectStartupAgent } from "./doctor.js";
-import { assessFollowUpIssue, followUpKey, formatFinalizationPullRequest, githubRepositoryFromOrigin, readGitHubIssueSnapshot } from "./githubIssue.js";
+import { tryAcquireLock, releaseLock } from "./verificationReceipts.js";
+import { ensureReviewComment, assessFollowUpIssue, followUpKey, formatFinalizationPullRequest, githubRepositoryFromOrigin, readGitHubIssueSnapshot } from "./githubIssue.js";
 import { agentLabel } from "./setupWorkspace.js";
 import { prepareAgentIssueBranches } from "./prepareAgentBranch.js";
 import { coordCliEntry, withGitHubAccount, type GitHubProfile } from "./githubAuth.js";
@@ -756,6 +759,25 @@ const deriveBoundInputsBase = (
     if (revision === undefined) return [];
     return [inputFromSubmission(revision, "revision", true), ...ballotInputs(batch)];
   }
+  if (stepId === "R6.final-review" || stepId === "R6.final-fix" || stepId === "R7.finalize") {
+    const p = reviewProgress(start, cursors);
+    if (p) {
+      const last = p.history.at(-1);
+      if (stepId === "R7.finalize") {
+        if (p.step !== "R7.finalize") throw new Error("Final review or author response is still pending");
+        return [inputFromSubmission(p.product, "consensus", true)];
+      }
+      if (stepId === "R6.final-fix") return last ? [
+        inputFromSubmission(p.product, "prior-revision", true), inputFromSubmission(last.review, "final-review")
+      ] : [];
+      return [
+        inputFromSubmission(p.product, "review-target", true), ...selectedPlanInputs(cursors),
+        ...approvedAmendments(cursors).map(a => ({ ...a.request, kind: "approved-amendment-request" })),
+        ...(last?.response ? [inputFromSubmission(last.review, "final-review"),
+          inputFromSubmission(last.response, "final-response")] : [])
+      ];
+    }
+  }
   if (stepId === "R7.finalize") {
     const consensus = cursors.derived.consensus;
     if (consensus !== null) {
@@ -788,7 +810,9 @@ export const deriveBoundInputs = (start: StartState, cursors: CursorsState, step
   for (const input of inputs.filter((entry) => ["implementation", "revision", "prior-revision", "consensus"].includes(entry.kind))) {
     const target = cursors.accepted.find((submission) => submission.productPin === input.commitSha && submission.agent === input.agent);
     if (!target) continue;
-    const sources = target.stepId === "R4.implement" ? [target] : cursors.accepted.filter((submission) =>
+    const sources = cursors.finalReview && (stepId === "R7.finalize" || stepId === "R6.final-fix")
+      ? cursors.accepted.filter(s => isProductStep(s.stepId) && s.agent === input.agent)
+      : target.stepId === "R4.implement" ? [target] : cursors.accepted.filter((submission) =>
       submission.stepId === "R4.implement" ? submission.agent === (cursors.derived.implementationSelection?.winner ?? input.agent) :
       submission.stepId === "R6.revise" && submission.agent === input.agent && (submission.round ?? 0) <= (target.round ?? 0));
     for (const source of sources.filter((submission) => submission.checkProposal !== undefined)) {
@@ -807,8 +831,24 @@ const selectedPlanAgents = (cursors: CursorsState): string[] => {
 // Existing solo and pre-upgrade issues may never have entered verification.
 // A retained revision, however, needs the exact published approvals, including
 // those of former voters if the approved author later became the only agent.
-const approvedPlanSubmissions = (cursors: CursorsState): AcceptedSubmission[] =>
-  selectedPlanAgents(cursors).flatMap((agent) => {
+const approvedPlanSubmissions = (cursors: CursorsState): AcceptedSubmission[] => {
+  const saved = cursors.finalReview;
+  if (saved) {
+    // A drop changes the live denominator. Check the frozen verification batch
+    // against its original voters, including voters who have since left.
+    for (const plan of saved.plans) {
+      if (plan.stepId !== "R3.plan-revise") continue;
+      const approval = saved.approval;
+      if (!approval || !approval.commitSha || approval.round !== plan.round ||
+          publishedBallotBatch({ ...cursors, activeRoster: approval.activeRoster }, "R3.plan-verify", plan.round)?.commitSha !== approval.commitSha ||
+          !approval.responses.every(vote => cursors.acceptedResponses.some(r => r.stepId === "R3.plan-verify" &&
+            r.round === plan.round && r.agent === vote.agent && r.actionId === vote.actionId &&
+            r.responseSha256 === vote.responseSha256 && r.disposition === "approve")))
+        throw new Error("Missing original plan verification evidence");
+    }
+    return saved.plans;
+  }
+  return selectedPlanAgents(cursors).flatMap((agent) => {
     const revision = acceptedAt(cursors, "R3.plan-revise").filter((item) => item.agent === agent)
       .sort((left, right) => (right.round ?? 0) - (left.round ?? 0))[0];
     if (revision === undefined) return acceptedAt(cursors, "R2.plan").filter((plan) => plan.agent === agent);
@@ -817,6 +857,7 @@ const approvedPlanSubmissions = (cursors: CursorsState): AcceptedSubmission[] =>
     const batch = publishedBallotBatch(cursors, "R3.plan-verify", revision.round, includeFormerVoters);
     return batch !== null && votes.every((vote) => vote.disposition === "approve") ? [revision] : [];
   });
+};
 
 export const selectedPlanInputs = (cursors: CursorsState): BoundInput[] =>
   approvedPlanSubmissions(cursors)
@@ -842,10 +883,10 @@ const scopeHashFor = (cursors: CursorsState, paths: readonly string[]): string =
 ]));
 
 const scopeInputsFor = (cursors: CursorsState, stepId: WorkflowStepId): BoundInput[] =>
-  stepId === "R4.implement" || stepId === "R6.revise" ? amendmentScopeInputs(cursors) : [];
+  isProductStep(stepId) ? amendmentScopeInputs(cursors) : [];
 
 const approvedPathsForOrder = (cursors: CursorsState, stepId: WorkflowStepId): string[] => {
-  if (stepId !== "R4.implement" && stepId !== "R6.revise") return [];
+  if (!isProductStep(stepId)) return [];
   return [
     ...new Set(
       approvedPlanSubmissions(cursors)
@@ -864,7 +905,7 @@ export const resolveApprovedPaths = async (
   stepId: WorkflowStepId
 ): Promise<string[]> => {
   const frozen = approvedPathsForOrder(cursors, stepId);
-  if (stepId !== "R4.implement" && stepId !== "R6.revise") return frozen;
+  if (!isProductStep(stepId)) return frozen;
   const plans = approvedPlanSubmissions(cursors);
   if (plans.length === 0) return frozen;
   const paths = new Set<string>();
@@ -877,7 +918,7 @@ export const resolveApprovedPaths = async (
 };
 
 /** Kinds whose bound `commitSha` is a product pin with a diff worth resolving. */
-const PINNED_INPUT_KINDS = new Set(["implementation", "revision", "prior-revision"]);
+const PINNED_INPUT_KINDS = new Set(["implementation", "revision", "prior-revision", "review-target"]);
 
 /** Cap on rendered paths per pin; a large diff must not unbound the action. */
 export const CHANGE_SCOPE_PATH_LIMIT = 200;
@@ -912,6 +953,7 @@ export const resolveChangeScope = async (
       byPin.set(input.commitSha, cached);
     }
     if (cached === null) continue;
+    if (input.kind === "review-target") cached = cached.filter(path => !isCurrentIssueCoordinationPath(path, start.issue));
     scope.push({
       agent: input.agent,
       commitSha: input.commitSha,
@@ -955,7 +997,7 @@ export const buildOrder = (
   const implementationChoices = acceptedAt(cursors, "R4.implement").map((submission) => submission.agent);
   const approvedPaths =
     approvedPathOverride === undefined ? approvedPathsForOrder(cursors, stepId) : [...approvedPathOverride];
-  const isWork = stepId === "R4.implement" || stepId === "R6.revise";
+  const isWork = isProductStep(stepId);
   const scopeHash = isWork ? scopeHashFor(cursors, approvedPaths) : undefined;
   const scopeInputs = scopeInputsFor(cursors, stepId);
   const lastAmendment = cursors.amendments?.at(-1);
@@ -969,7 +1011,14 @@ export const buildOrder = (
         : [];
   const requiredChangeIds = stepId === "R3.plan-revise" || stepId === "R3.plan-verify"
     ? planChangeIds(cursors, round ?? 1) : undefined;
+  const findingIds = stepId === "R6.final-fix"
+    ? reviewProgress(start, cursors)?.history.at(-1)?.review.report.findings.map(f => f.id) : undefined;
+  const tree = materialized?.worktrees.find(w => w.kind === "review-target");
+  const diff = tree ? "\n\nRead the entire change in this separate checkout using\n\n" +
+    `git -C ${shellQuote(tree.localPath)} diff --binary --full-index --no-ext-diff --no-textconv --no-renames ${start.baselineSha} ${tree.commitSha} -- . ` +
+    [".plans", ".signals", ".code-reviews"].map(root => shellQuote(`:(top,exclude,literal)${root}/issue-${start.issue}`)).join(" ") : "";
   const scaffold = renderArtifactScaffold({
+    findingIds,
     requiredChangeIds,
     stepId,
     issue: start.issue,
@@ -1016,16 +1065,17 @@ export const buildOrder = (
     issueSessionId: start.issueSessionId,
     baselineSha: start.baselineSha,
     automationDigest: start.automationDigest,
-    task: `${definition.task}${binding}${scaffold}${correction}${amendmentNotice}`,
+    task: `${definition.task}${diff}${binding}${scaffold}${correction}${amendmentNotice}`,
     inputs,
     approvedPaths,
     requiredChangeIds,
+    findingIds,
     requiredChecks: start.checks,
     scopeHash,
     scopeRequired: isWork && approvedAmendments(cursors).length > 0,
     exactApprovedPaths: isWork ? amendmentPaths(cursors) : [],
     scopeInputs,
-    contextPaths: [...start.contextPaths],
+    contextPaths: stepId === "R6.final-review" ? [] : [...start.contextPaths],
     ownerGuidance: ownerGuidanceFor(cursors, stepId, round),
     changeScope,
     ...(materialized === undefined ? {} : { materialized }),
@@ -1040,7 +1090,7 @@ export const buildOrder = (
  * reader of this action receives the same execution's results. */
 const candidateResultsFor = (cursors: CursorsState, inputs: readonly BoundInput[]): CandidateResults[] =>
   cursors.accepted.flatMap((submission) =>
-    (submission.stepId === "R4.implement" || submission.stepId === "R6.revise") && submission.checkResults !== undefined &&
+    isProductStep(submission.stepId) && submission.checkResults !== undefined &&
     submission.productPin !== undefined && inputs.some((input) => input.commitSha === submission.productPin)
       ? [{ agent: submission.agent, commitSha: submission.productPin, results: submission.checkResults }]
       : []);
@@ -1191,6 +1241,7 @@ export class CoordinatorRunLoop {
             JSON.stringify(latestStart.agents.find((candidate) => candidate.id === agent)) !== JSON.stringify(config)) {
           throw new StateConflictError("The reminder's issue session or terminal target changed.");
         }
+        if (!this.reviewAuthorized(current, agent, owed.actionId)) throw new StateConflictError("No confirmed reviewer session");
         if (current.abandoned || current.completed) throw new StateConflictError("The coordinator issue has finished.");
         if (JSON.stringify(this.ownerReminderMessage(current, agent)) !== JSON.stringify(message)) {
           throw new StateConflictError("The reminder's assignment or submission changed during delivery.");
@@ -1315,7 +1366,10 @@ export class CoordinatorRunLoop {
     if (snapshot.completed || snapshot.abandoned) {
       throw new StateConflictError(`Issue ${start.issue} is ${snapshot.completed ? "complete" : "abandoned"}; there are no agent terminals to restore.`);
     }
-    const agents = start.agents.filter((agent) => snapshot.activeRoster.includes(agent.id));
+    // The review handshake owns restoration of this pane, including confirmed exits.
+    const protectedReviewer = snapshot.finalReview?.restart?.agent ??
+      (snapshot.issueCursor.stepId === "R6.final-review" ? reviewProgress(start, snapshot)?.reviewer : undefined);
+    const agents = start.agents.filter((agent) => snapshot.activeRoster.includes(agent.id) && agent.id !== protectedReviewer);
     // A live runner advances stateRevision on every tick, so only the changes
     // that make a restore wrong are fenced: finishing, or dropping an agent.
     const assertCurrent = () => {
@@ -1478,8 +1532,11 @@ export class CoordinatorRunLoop {
     const cursor = cursors.agents[agent];
     const action = readAgentLifecycle(this.paths).agents[agent]?.action;
     const currentSent = action?.actionId === cursor?.actionId && action?.delivery !== "ordered";
+    const restart = cursors.finalReview?.restart;
+    const changed = restart?.agent === agent && restart.previous !== null &&
+      readAgentLifecycle(this.paths).agents[agent]?.sessionId !== restart.previous;
     const valid = cursor !== undefined && (receipt.actionId === cursor.actionId ||
-      (receipt.actionId === cursor.lastAcceptedActionId && !currentSent));
+      (!changed && receipt.actionId === cursor.lastAcceptedActionId && !currentSent));
     if (valid) recordAgentReady(this.paths, agent, receipt.actionId, this.now());
     clearReady(path, this.paths.completesRoot, receipt);
     appendJournal(this.paths, { type: "agent-lifecycle", agent, actionId: receipt.actionId,
@@ -1500,6 +1557,11 @@ export class CoordinatorRunLoop {
     start: StartState, cursors: CursorsState, agent: string, actionId: string, actionDigest: string,
     reason: "initial" | "idle" | "reissue" | "resend"
   ): Promise<CursorsState> {
+    if (!this.reviewAuthorized(cursors, agent, actionId)) return cursors;
+    const checkSend = () => {
+      this.authority(cursors);
+      if (!this.reviewAuthorized(cursors, agent, actionId)) throw new StateConflictError("Final reviewer session changed");
+    };
     // An owner send this poll already reached the terminal.
     if (this.ownerAttemptsThisTick.has(agent)) return cursors;
     const config = start.agents.find((candidate) => candidate.id === agent);
@@ -1513,7 +1575,7 @@ export class CoordinatorRunLoop {
     const ready = readAgentLifecycle(this.paths).agents[agent]?.ready ?? null;
     let sentAt = this.now();
     const reserve = (): void => {
-      this.authority(cursors);
+      checkSend();
       sentAt = this.now();
       cursors = this.mutate(cursors, (current) => ({ ...current, actionSafety: {
         ...current.actionSafety, [agent]: { ...safety, sends: safety.sends + 1, lastSendAt: sentAt, reserved: true }
@@ -1523,7 +1585,7 @@ export class CoordinatorRunLoop {
     let result;
     try {
       result = await this.terminal.nudge(start.issue, config, agentRuntimePaths(this.paths, agent).action,
-        () => { this.authority(cursors); }, actionId, actionDigest, reserve,
+        checkSend, actionId, actionDigest, reserve,
         { resend: reason === "resend", hookIdle: () => reason !== "resend" && this.hookIdle(cursors, agent, actionDigest) !== null });
     } catch (error) {
       this.authority(cursors);
@@ -1654,7 +1716,12 @@ export class CoordinatorRunLoop {
     if (pane === null) return cursors;
     // Advisory probes only clear an observed wait; they never refresh durable timing.
     if (!pane.alive || !pane.ownerTyping) cursors = this.clearScrollbackWait(cursors, agent);
-    if (!pane.alive) return this.hold(cursors, agent, "harness-gone", evidence);
+    if (!pane.alive) {
+      if (cursors.agents[agent]?.stepId === "R6.final-review" &&
+          !(await this.terminal.reviewPane?.(target).catch(() => null))?.dead)
+        return this.hold(cursors, agent, "unobservable", evidence);
+      return this.hold(cursors, agent, "harness-gone", evidence);
+    }
     if (agent === "claude") {
       const text = await this.terminal.capturePane(target).catch((error) => {
         this.verbose(`Issue ${start.issue}: ${agent} pane capture failed: ${error}`);
@@ -1994,13 +2061,137 @@ export class CoordinatorRunLoop {
     this.authority(cursors);
   }
 
+  private reviewWait(cursors: CursorsState, reason: string): CursorsState {
+    const saved = cursors.finalReview!;
+    if (saved.wait === reason) return cursors;
+    this.log(`[WAIT] Final review: ${reason}. To skip, run coord skip-final-review --issue ${this.paths.issue}.`);
+    return this.mutate(cursors, current => ({ ...current, finalReview: { ...saved, wait: reason } }));
+  }
+
+  private reserveReview(cursors: CursorsState, agent: string, round: number): CursorsState {
+    const id = this.actionId();
+    const now = this.now();
+    const saved = cursors.finalReview;
+    if (!saved) throw new Error("Cannot start review without a frozen decision");
+    if (cursors.actionSafety[agent]?.reserved) return this.reviewWait(cursors, "unfinished delivery");
+    const next = this.mutate(cursors, current => {
+      const restart = { agent, round, actionId: id, token: randomUUID(), previous: null, since: now };
+      return replaceCursor({ ...current, finalReview: { ...saved, restart } }, agent, {
+        actionId: id, status: "idle", actionDigest: null, submissionMode: "git"
+      }, now);
+    });
+    return this.ensureActionSafety(next, agent, id);
+  }
+
+  private async resumeReview(start: StartState, cursors: CursorsState): Promise<CursorsState> {
+    const saved = cursors.finalReview!;
+    const attempt = saved.restart!;
+    const { agent, actionId, round } = attempt;
+    const cursor = cursors.agents[agent]!;
+    if (cursor.actionId !== actionId || cursor.stepId !== "R6.final-review" || cursors.issueCursor.round !== round)
+      throw new StateConflictError("Review assignment changed");
+    cursors = this.ensureActionSafety(cursors, agent, actionId);
+    const runtime = agentRuntimePaths(this.paths, agent);
+    const published = existsSync(runtime.action) && readAction(runtime.action).actionId === actionId;
+    if (published && cursor.status === "idle" && attempt.confirmed) {
+      // The file was visible before the process stopped. Preserve the reader and any result.
+      return this.mutate(cursors, current => replaceCursor(current, agent, {
+        status: "ordered", actionDigest: sha256OfFile(runtime.action), attempt: cursor.attempt + 1
+      }, this.now()));
+    }
+    const config = start.agents.find(a => a.id === agent)!;
+    const terminal = this.terminal;
+    if (!terminal?.reviewPane || !terminal.restartReviewer)
+      return this.hold(cursors, agent, "unobservable", "review terminal unavailable");
+    const pane = await terminal.reviewPane(terminal.target(start.issue, agent)).catch(() => null);
+    this.authority(cursors);
+    if (!pane) return this.hold(cursors, agent, "unobservable", "cannot verify review pane identity");
+    let entry = readAgentLifecycle(this.paths).agents[agent]!;
+    if (entry.action?.actionId === cursor.lastAcceptedActionId && entry.action.workflowCompleteAt === null) {
+      markActionWorkflowComplete(this.paths, agent, entry.action.actionId, this.now());
+      entry = readAgentLifecycle(this.paths).agents[agent]!;
+    }
+    const store = (restart: typeof attempt, wait?: string) => this.mutate(cursors, current => ({
+      ...current, finalReview: { ...saved, restart, wait }
+    }));
+    if (attempt.pane && (attempt.pane.id !== pane.id || attempt.pane.window !== pane.window))
+      return this.hold(cursors, agent, "unobservable", "review pane changed");
+    if (cursor.status !== "idle" && !attempt.lost) {
+      if (pane.dead) return this.hold(cursors, agent, "harness-gone", "review pane exited");
+      if (entry.sessionId !== attempt.confirmed || pane.pid !== attempt.pane?.pid || !published)
+        return this.hold(cursors, agent, "unobservable", "review identity changed");
+      return cursors;
+    }
+    if (attempt.lost && !attempt.released) return cursors;
+    const original = attempt.lost ? attempt.confirmed : attempt.previous;
+    const previous = original ?? entry.sessionId;
+    const identityWait = (reason: string) => {
+      const waiting = this.reviewWait(cursors, reason);
+      return Date.parse(this.now()) - Date.parse(attempt.since) >= OBSERVATION_INTERVAL_MS
+        ? this.hold(waiting, agent, "unobservable", reason) : waiting;
+    };
+    if (!previous) return identityWait("the reviewer's previous session ID");
+    const idle = () => {
+      this.authority(cursors);
+      const life = readAgentLifecycle(this.paths).agents[agent]!;
+      if (life.sessionId !== previous || life.toolActivity.pending || cursors.actionSafety[agent]?.reserved) return false;
+      if (pane.dead) return true;
+      if (life.action && !life.action.workflowCompleteAt) return false;
+      return (life.freshSession && life.reviewUnused === true) ||
+        (life.ready?.actionId === cursor.lastAcceptedActionId && !!life.idleEvidence.turnEndedAt && !!life.idleEvidence.readyAt);
+    };
+    const identity = { id: pane.id, window: pane.window, pid: pane.pid };
+    if (!attempt.pane || (attempt.lost && pane.dead && attempt.token === pane.token)) {
+      if (!idle()) return this.reviewWait(cursors, "a finished turn, matching ready receipt and idle reviewer");
+      cursors = store({ ...attempt, previous, pane: identity, token: randomUUID() }, "reviewer restart");
+      return cursors;
+    }
+    if (attempt.confirmed && !attempt.lost) {
+      if (!this.reviewAuthorized(cursors, agent, actionId) || pane.dead || pane.pid !== attempt.pane.pid)
+        return identityWait("an unused confirmed session");
+      return this.prepareAction(start, cursors, agent, "R6.final-review", round, actionId);
+    }
+    const replaced = pane.token === attempt.token || pane.pid !== attempt.pane.pid;
+    if (!replaced) {
+      if (entry.sessionId !== previous || (!pane.dead && attempt.lost))
+        return this.reviewWait(cursors, "proof of the replacement process");
+      if (!idle()) return this.reviewWait(cursors, "idle reviewer");
+      const refused = await terminal.restartReviewer(start.issue, config, pane, attempt.token, runtime.terminalLogs, idle);
+      this.authority(cursors);
+      return this.reviewWait(cursors, refused ?? "a different session ID");
+    }
+    if (pane.dead) return this.hold(cursors, agent, "harness-gone", "replacement exited");
+    if (!entry.sessionId || entry.sessionId === previous || !entry.retiredSessionIds.includes(previous) ||
+        !entry.freshSession || !entry.reviewUnused || (!attempt.lost && pane.token !== attempt.token)) {
+      return identityWait("a new unused session in the same pane");
+    }
+    if (attempt.lost && readCompletion(runtime.complete).status !== "missing") return cursors;
+    return store({ ...attempt, pane: identity, previous, confirmed: entry.sessionId, lost: false, released: false });
+  }
+
+  /** A receipt or release never establishes session identity, including for an explicit owner send. */
+  private reviewAuthorized(cursors: CursorsState, agent: string, id: string): boolean {
+    const cursor = cursors.agents[agent];
+    if (cursor?.stepId !== "R6.final-review") return true;
+    const attempt = cursors.finalReview?.restart;
+    const entry = readAgentLifecycle(this.paths).agents[agent];
+    if (readCompletion(agentRuntimePaths(this.paths, agent).complete).status !== "missing" ||
+        !entry || !attempt?.confirmed || attempt.lost || attempt.actionId !== id || attempt.agent !== agent ||
+        entry.sessionId !== attempt.confirmed || !attempt.previous || !entry.retiredSessionIds.includes(attempt.previous)) return false;
+    return (entry.reviewUnused === true && entry.freshSession) ||
+      (entry.action?.actionId === id && entry.action.delivery !== "ordered") ||
+      (cursor.outstanding.length > 0 && entry.ready?.actionId === id);
+  }
+
   private async prepareAction(
     start: StartState,
     cursors: CursorsState,
     agent: string,
     stepId: WorkflowStepId,
-    round: number | null
+    round: number | null,
+    reservedId?: string
   ): Promise<CursorsState> {
+    if (stepId === "R6.final-review" && !reservedId) return this.reserveReview(cursors, agent, round!);
     const cursor = cursors.agents[agent];
     if (cursor === undefined) throw new Error(`Unknown agent ${agent}.`);
     const approvedPaths = await resolveApprovedPaths(this.mirror, cursors, stepId);
@@ -2012,8 +2203,10 @@ export class CoordinatorRunLoop {
     const materialized = await materializeBoundInputs({
       mirror: this.mirror,
       paths: this.paths,
-      inputs: [...boundInputs, ...scopeInputsFor(cursors, stepId)]
+      baseline: start.baselineSha, inputs: [...boundInputs, ...scopeInputsFor(cursors, stepId)]
     });
+    if (reservedId && (materialized.omitted.length || !materialized.worktrees.length ||
+        !boundInputs.some(i => i.kind === "selected-plan"))) return this.reviewWait(cursors, "complete review inputs");
     for (const omission of materialized.omitted) {
       this.log(`Issue ${start.issue}: could not materialize ${omission}; the action still cites the pin`);
     }
@@ -2026,7 +2219,7 @@ export class CoordinatorRunLoop {
       agent,
       stepId,
       round,
-      this.actionId(),
+      reservedId ?? this.actionId(),
       [],
       approvedPaths,
       changeScope,
@@ -2034,6 +2227,8 @@ export class CoordinatorRunLoop {
     );
     const runtime = agentRuntimePaths(this.paths, agent);
     const next = this.mutate(cursors, (current) => {
+      if (reservedId && !this.reviewAuthorized(current, agent, reservedId))
+        throw new StateConflictError("Session used before publication");
       writeAction(this.paths.coordRoot, runtime.action, order);
       const preparedDigest = sha256OfFile(runtime.action);
       appendJournal(
@@ -2092,7 +2287,7 @@ export class CoordinatorRunLoop {
     const materialized = await materializeBoundInputs({
       mirror: this.mirror,
       paths: this.paths,
-      inputs: [...boundInputs, ...scopeInputsFor(cursors, cursor.stepId)]
+      baseline: start.baselineSha, inputs: [...boundInputs, ...scopeInputsFor(cursors, cursor.stepId)]
     });
     const order = buildOrder(
       this.paths,
@@ -2210,7 +2405,7 @@ export class CoordinatorRunLoop {
       orderAgentAction(this.paths, agent, actionId, sha256OfFile(runtime.action), this.now());
       return this.ensureActionSafety(cursors, agent, actionId);
     }
-    if (reason === "idle") {
+    if (reason === "idle" && cursors.agents[agent]?.stepId !== "R6.final-review") {
       cursors = await this.rewriteOrderedAction(start, cursors, agent, actionId);
     }
     const actionDigest = sha256OfFile(runtime.action);
@@ -2222,7 +2417,8 @@ export class CoordinatorRunLoop {
     if (entry === undefined || action?.actionId !== actionId || action.actionDigest !== actionDigest) return cursors;
     const released = action.sentHoldGeneration !== null && action.sentHoldGeneration !== holdGeneration;
     if (action.delivery !== "ordered" && !released) return cursors;
-    const authorized = entry.ready !== null || entry.freshSession || released ||
+    const authorized = cursors.agents[agent]?.stepId === "R6.final-review" ? this.reviewAuthorized(cursors, agent, actionId)
+      : entry.ready !== null || entry.freshSession || released ||
       cursors.agents[agent]?.lastAcceptedActionId == null;
     if (!authorized) {
       this.verbose(`${agent}: action ${actionId} is published; waiting for its ready file before sending`);
@@ -2369,6 +2565,15 @@ export class CoordinatorRunLoop {
     if (cursor === undefined || cursor.stepId === null || cursor.actionId === null) return cursors;
     const round = roundForStep(cursor.stepId, cursors.issueCursor.round);
     const path = STEP_DEFINITIONS[cursor.stepId].requiredPath(start.issue, decision.agent, round);
+    if (cursor.stepId === "R6.final-review" || cursor.stepId === "R6.final-fix") {
+      const progress = reviewProgress(start, cursors);
+      const review = cursor.stepId === "R6.final-review";
+      const record = review ? decision.report : decision.fix;
+      if (!progress || progress.step !== cursor.stepId || round !== progress.round ||
+          decision.agent !== (review ? progress.reviewer : progress.author) || record?.actionId !== cursor.actionId ||
+          record.inputSetHash !== computeInputSetHash(deriveBoundInputs(start, cursors, cursor.stepId, round)))
+        throw new StateConflictError("Final review evidence does not match the current assignment");
+    }
     if (cursor.stepId === "R1.join") {
       const clone = start.agents.find((agent) => agent.id === decision.agent)?.root;
       const policy = clone === undefined ? null : containmentPolicy(clone, decision.agent);
@@ -2392,6 +2597,8 @@ export class CoordinatorRunLoop {
       ...(decision.disposition === undefined ? {} : { disposition: decision.disposition }),
       ...(decision.approvedPaths === undefined ? {} : { approvedPaths: [...decision.approvedPaths] }),
       ...(decision.choice === undefined ? {} : { choice: decision.choice }),
+      ...(decision.report && { report: decision.report }),
+      ...(decision.fix && { fix: decision.fix }),
       ...(decision.followUp === undefined ? {} : { followUp: decision.followUp }),
       ...(decision.checkResults === undefined
         ? {}
@@ -2408,7 +2615,8 @@ export class CoordinatorRunLoop {
           agent: decision.agent,
           actionId: cursor.actionId as string,
           submissionSha: decision.submissionSha,
-          details: { ok: true, ...(accepted.stepId === "R3.plan-revise" ? { eventId: cursor.actionId } : {}) }
+          details: { ok: true, ...(accepted.stepId === "R3.plan-revise" || accepted.report || accepted.fix
+            ? { eventId: cursor.actionId } : {}) }
         },
         this.now()
       );
@@ -2440,6 +2648,7 @@ export class CoordinatorRunLoop {
       return cursorsStateSchema.parse({
         ...current,
         publication,
+        ...(accepted.report && current.finalReview && { finalReview: { ...current.finalReview, restart: undefined, wait: undefined } }),
         agents: {
           ...current.agents,
           [decision.agent]: {
@@ -2521,7 +2730,7 @@ export class CoordinatorRunLoop {
 
   private beginAmendment(cursors: CursorsState, decision: Extract<MachineDecision, { type: "begin-amendment" }>): CursorsState {
     const source = cursors.issueCursor;
-    if (cursors.pendingAmendment != null || (source.stepId !== "R4.implement" && source.stepId !== "R6.revise")) return cursors;
+    if (cursors.pendingAmendment != null || !isProductStep(source.stepId)) return cursors;
     const plans = selectedPlanInputs(cursors).map(({ agent, commitSha, path }) => ({ agent, commitSha, path }));
     if (plans.length === 0) throw new Error("Cannot open an amendment without selected plan evidence.");
     const pending = {
@@ -2593,7 +2802,7 @@ export class CoordinatorRunLoop {
     const materialized = await materializeBoundInputs({
       mirror: this.mirror,
       paths: this.paths,
-      inputs: [...boundInputs, ...scopeInputsFor(cursors, stepId)]
+      baseline: start.baselineSha, inputs: [...boundInputs, ...scopeInputsFor(cursors, stepId)]
     });
     this.authority(cursors);
     const order = buildOrder(
@@ -2609,6 +2818,8 @@ export class CoordinatorRunLoop {
       changeScope,
       materialized
     );
+    if (stepId === "R6.final-review" && materialized.omitted.length)
+      return this.reviewWait(cursors, "complete correction inputs");
     // Git artifacts are public; private response validation can contain ballot values.
     const diagnostic = order.submissionMode === "response"
       ? `${outstanding.length} validation finding(s); see its task file.` : outstanding.join("; ");
@@ -2995,6 +3206,8 @@ export class CoordinatorRunLoop {
       decision.to === null
         ? cursors.issueCursor
         : { stepId: decision.to, gateId: STEP_DEFINITIONS[decision.to].gateId, round: decision.round };
+    const skip = decision.to === "R7.finalize" && cursors.finalReview
+      ? reviewProgress(readStartState(this.paths), cursors)?.skipped : undefined;
     return this.mutate(cursors, (current) => {
       // A new roster can approve the same plan commit. Only a replay of
       // the same published verification batch is the same transition.
@@ -3005,6 +3218,8 @@ export class CoordinatorRunLoop {
         this.paths,
         { type: "gate-advanced", details: {
           from: decision.from, to: decision.to, round: decision.round,
+          ...((decision.to?.startsWith("R6.final-") || decision.from.startsWith("R6.final-")) &&
+            { eventId: `final-transition:${current.stateRevision}:${decision.from}:${decision.to}` }),
           ...(approved === undefined || approval === null ? {} : {
             approvedPlanSha: approved.submissionSha, approvedPlanRound: approved.round,
             eventId: `plan-approved:${approval.commitSha}`
@@ -3015,6 +3230,7 @@ export class CoordinatorRunLoop {
       return cursorsStateSchema.parse({
         ...current,
         issueCursor,
+        ...(skip && current.finalReview && { finalReview: { ...current.finalReview, skipped: skip } }),
         completed: decision.to === null,
         agents,
         updatedAt: this.now()
@@ -3045,7 +3261,7 @@ export class CoordinatorRunLoop {
       const proposal = submission.checkProposal;
       if (!proposal || !submission.productPin ||
         (submission.stepId === "R4.implement" ? submission.agent !== (cursors.derived.implementationSelection?.winner ?? order.agent) :
-          submission.stepId !== "R6.revise" || submission.agent !== order.agent)) continue;
+          !isProductStep(submission.stepId) || submission.agent !== order.agent)) continue;
       if (await this.mirror.isAncestor(submission.productPin, authorizedPin)) pending.set([...proposal.entryPointPaths].sort().join("\0"), proposal);
     }
     this.authority(cursors);
@@ -3138,7 +3354,7 @@ export class CoordinatorRunLoop {
     cursors: CursorsState
   ): Promise<EvidenceObservation> {
     if (observation.status !== "satisfied" || observation.productPin === undefined ||
-      (order.stepId !== "R4.implement" && order.stepId !== "R6.revise") || start.verification?.mode !== "coordinator") {
+      !isProductStep(order.stepId) || start.verification?.mode !== "coordinator") {
       return observation;
     }
     const pin = observation.productPin;
@@ -3196,13 +3412,43 @@ export class CoordinatorRunLoop {
     });
   }
 
+  private async postReview(start: StartState, cursors: CursorsState): Promise<CursorsState> {
+    const { url, finalSha, reviewComment: prior } = cursors.publication;
+    if (!reviewEnabled(start) || !url || !finalSha || prior?.id || cursors.abandoned || cursors.paused) return cursors;
+    const lock = containedPath(this.paths.issueRoot, "review-comment.lock");
+    const marker = `<!-- coord-final-review-${sha256(start.issueSessionId + ":" + finalSha)} -->`;
+    let token: string | null = null;
+    let receipt: NonNullable<CursorsState["publication"]["reviewComment"]>;
+    try {
+      token = tryAcquireLock(this.paths.coordRoot, lock);
+      if (!token) return cursors;
+      const repository = githubRepositoryFromOrigin(start.origin);
+      if (!repository) throw new Error("Unknown repository");
+      receipt = { id: await ensureReviewComment({
+        runner: this.githubRunner, cwd: this.mirror.path, url, repository, account: start.githubAccount,
+        marker, body: reviewComment(start, cursors, repository, marker),
+        check: () => { this.authority(cursors, true); }
+      }) };
+    } catch (error) {
+      if (error instanceof StateConflictError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      this.log(`[WAIT] Review comment pending: ${message}`);
+      receipt = { error: message };
+    } finally {
+      if (token) releaseLock(lock, token);
+    }
+    return this.mutate(cursors, current => ({ ...current, publication: { ...current.publication, reviewComment: receipt } }));
+  }
+
   private async publishAcceptedFinalization(start: StartState, cursors: CursorsState): Promise<CursorsState> {
     if (cursors.publication.status !== "pending" && cursors.publication.status !== "failed") return cursors;
     const { finalSha, branch } = cursors.publication;
-    const authority = this.authority(cursors, true);
+    let authority = this.authority(cursors, true);
     let openedUrl = cursors.publication.url;
     try {
       if (finalSha === null || branch === null) throw new Error("Pending publication is missing its final pin or branch.");
+      if (reviewEnabled(start) && cursors.activeRoster.length > 1 && !reviewProgress(start, cursors))
+        throw new Error("Missing authorization for final review");
       const accepted = cursors.accepted.find((entry) => entry.stepId === "R7.finalize" && entry.productPin === finalSha);
       const authorizedPin = deriveBoundInputs(start, cursors, "R7.finalize", null)
         .find((input) => input.kind === "consensus")?.commitSha;
@@ -3230,7 +3476,7 @@ export class CoordinatorRunLoop {
       await this.mirror.publishBranch(finalSha, branch);
       this.log(`[OK] Final branch ${branch} pushed.`);
       this.authority(authority, true);
-      const draft = !coordMergesPullRequest(start.prPolicy);
+      const draft = !allowMerge(start, cursors);
       const { title, body } = formatFinalizationPullRequest({
         issue: start.issue,
         title: issueSnapshot.title,
@@ -3255,13 +3501,20 @@ export class CoordinatorRunLoop {
         base: start.baseBranch,
         head: branch,
         title,
-        body,
+        body: [reviewSummary(start, cursors), body].filter(Boolean).join("\n\n"),
         draft
       }) : { url: openedUrl };
       openedUrl = result.url;
       this.log(`[OK] Pull request: ${result.url}`);
       this.authority(authority, true);
-      if (coordMergesPullRequest(start.prPolicy)) {
+      if (reviewEnabled(start)) {
+        if (!authority.publication.url) authority = this.mutate(authority, current => ({
+          ...current, publication: { ...current.publication, url: result.url }
+        }));
+        authority = await this.postReview(start, authority);
+        this.authority(authority, true);
+      }
+      if (allowMerge(start, cursors)) {
         this.log("[WAIT] Merging the pull request...");
         await this.pullRequestMerger({ url: result.url });
         this.log("[OK] Pull request merged.");
@@ -3273,12 +3526,13 @@ export class CoordinatorRunLoop {
           { type: "pr-created", agent: current.derived.implementationSelection?.reviser ?? undefined, details: { url: result.url, branch, finalSha } },
           this.now()
         );
-        if (coordMergesPullRequest(start.prPolicy)) {
+        if (allowMerge(start, cursors)) {
           appendJournal(this.paths, { type: "pr-merged", details: { url: result.url, branch, finalSha } }, this.now());
         }
         return cursorsStateSchema.parse({
           ...current,
           publication: {
+            ...current.publication,
             status: "completed",
             finalSha,
             branch,
@@ -3303,6 +3557,7 @@ export class CoordinatorRunLoop {
         return cursorsStateSchema.parse({
           ...current,
           publication: {
+            ...current.publication,
             status: "failed",
             finalSha,
             branch,
@@ -3320,7 +3575,8 @@ export class CoordinatorRunLoop {
     cursors: CursorsState,
     kind: "plan-selection" | "implementation-selection" | "consensus",
     derive: (current: CursorsState, now: string, supersedes: string | null) => DerivedDecisionRecord | null,
-    advance: Extract<MachineDecision, { type: "advance-step" }>
+    advance: Extract<MachineDecision, { type: "advance-step" }>,
+    start?: StartState
   ): CursorsState {
     const slot =
       kind === "plan-selection"
@@ -3358,10 +3614,18 @@ export class CoordinatorRunLoop {
       return cursorsStateSchema.parse({
         ...current,
         derived: { ...current.derived, [slot]: record },
+        ...(record.kind === "consensus" && start && reviewEnabled(start) && !current.finalReview && {
+          finalReview: {
+            consensus: record, author: current.derived.implementationSelection!.reviser,
+            plans: approvedPlanSubmissions(current),
+            approval: publishedBallotBatch(current, "R3.plan-verify", approvedPlanSubmissions(current)[0]?.round ?? null) ?? undefined
+          }
+        }),
         updatedAt: record.decidedAt
       });
     });
-    return this.advance(next, advance);
+    return this.advance(next, start && advance.to === "R7.finalize"
+      ? afterConsensus(start, next, advance.from) : advance);
   }
 
   private applyDerivedPlanSelection(cursors: CursorsState): CursorsState {
@@ -3392,7 +3656,7 @@ export class CoordinatorRunLoop {
     );
   }
 
-  private applyDerivedConsensus(cursors: CursorsState, round: number): CursorsState {
+  private applyDerivedConsensus(start: StartState, cursors: CursorsState, round: number): CursorsState {
     const record = computeConsensusDerived(cursors, round, this.now());
     const capped = record?.algorithm === "revision-limit-active-roster-v1";
     return this.persistDerivedDecision(
@@ -3404,7 +3668,7 @@ export class CoordinatorRunLoop {
       from: "R6.ballot",
       to: capped ? "R6.follow-up" : "R7.finalize",
       round: capped ? round : null
-      }
+      }, start
     );
   }
 
@@ -3446,7 +3710,7 @@ export class CoordinatorRunLoop {
       } else if (decision.type === "derive-implementation-selection") {
         next = this.applyDerivedImplementationSelection(next);
       } else if (decision.type === "derive-consensus") {
-        next = this.applyDerivedConsensus(next, decision.round);
+        next = this.applyDerivedConsensus(start, next, decision.round);
       } else if (decision.type === "advance-step") {
         next = this.advance(next, decision);
       } else if (decision.type === "retire-terminal-question") {
@@ -3510,10 +3774,10 @@ export class CoordinatorRunLoop {
     finally { signal.removeEventListener("abort", onAbort); }
   }
 
-  private finishHooks(start: StartState, cursors: CursorsState, wait: boolean, signal?: AbortSignal): Promise<CursorsState> {
-    if (!start.postComplete?.length) return Promise.resolve(cursors);
-    const consensusSha = cursors.derived.consensus?.consensusPin ??
-      deriveBoundInputs(start, cursors, "R7.finalize", null).find(input => input.kind === "consensus")?.commitSha ?? "";
+  private async finishHooks(start: StartState, cursors: CursorsState, wait: boolean, signal?: AbortSignal): Promise<CursorsState> {
+    if (wait) cursors = await this.postReview(start, cursors);
+    if (!start.postComplete?.length) return cursors;
+    const consensusSha = deriveBoundInputs(start, cursors, "R7.finalize", null).find(input => input.kind === "consensus")?.commitSha ?? "";
     return runPostComplete(this.paths, start, cursors, {
       runner: this.processRunner, now: this.now, log: this.log, sleep: (ms, stop) => this.waitForPoll(ms, stop), wait, signal, consensusSha
     });
@@ -3531,7 +3795,7 @@ export class CoordinatorRunLoop {
         cursors = readCursorsState(this.paths);
       }
       if (cursors.abandoned) return cursors;
-      if (cursors.completed) return options.observeOnly ? cursors : await this.finishHooks(start, cursors, false, options.signal);
+      if (cursors.completed) return options.observeOnly ? cursors : await this.finishHooks(start, await this.postReview(start, cursors), false, options.signal);
       this.logPhase(start, cursors, undefined, false);
       for (const agent of start.agents) {
         if (cursors.activeRoster.includes(agent.id)) {
@@ -3557,6 +3821,15 @@ export class CoordinatorRunLoop {
       // this read. Keep that poll effect-free until initialization succeeds.
       if (options.observeOnly === true) return cursors;
       cursors = this.retireActions(cursors);
+      const pendingReview = cursors.finalReview?.restart;
+      if (pendingReview && cursors.issueCursor.stepId === "R6.final-review") {
+        const cursor = cursors.agents[pendingReview.agent]!;
+        if (cursor.status === "idle") return await this.resumeReview(start, cursors);
+        if (readCompletion(agentRuntimePaths(this.paths, pendingReview.agent).complete).status === "missing") {
+          cursors = await this.resumeReview(start, cursors);
+          if (cursors.paused || cursors.finalReview?.restart?.lost) return cursors;
+        }
+      }
       const observations: EvidenceObservation[] = [];
 
       for (const dropped of cursors.droppedAgents) clearCompletion(agentRuntimePaths(this.paths, dropped).complete);
@@ -3580,7 +3853,8 @@ export class CoordinatorRunLoop {
           this.log(`[WAIT] ${agent}: completion marker received; checking the submission.`);
         }
       }
-      if (!this.ownerAttemptsThisTick.has(agent) && this.terminal !== null && ["ordered", "intent", "verifying"].includes(cursor.status)) {
+      if ((cursor.stepId !== "R6.final-review" || completion.status === "missing") &&
+          !this.ownerAttemptsThisTick.has(agent) && this.terminal !== null && ["ordered", "intent", "verifying"].includes(cursor.status)) {
         cursors = this.ensureActionSafety(cursors, agent, cursor.actionId);
         cursors = await this.observeResources(start, cursors, agent);
         if (cursors.paused) return cursors;

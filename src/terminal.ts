@@ -89,7 +89,11 @@ export type GrokLaunch = {
 };
 
 /** Session names must be stable across commands. Only the issuing adapter interprets a pane target. */
+export type ReviewPane = { id: string; window: string; pid: string; dead: boolean; token: string };
 export interface TerminalAdapter {
+  reviewPane?(target: string): Promise<ReviewPane | null>;
+  restartReviewer?(issue: number, agent: AgentConfig, expected: ReviewPane, token: string, logDir: string,
+    permitted: () => boolean): Promise<string | null>;
   sessionName(key: SessionKey): string;
   preflight(agents: readonly AgentConfig[]): Promise<void>;
   startSession(issue: number, agents: readonly AgentConfig[], terminalLogDir?: TerminalLogDir, grok?: GrokLaunch): Promise<void>;

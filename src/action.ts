@@ -130,7 +130,9 @@ const boundInputFilesSection = (materialized: MaterializedInputs | undefined): s
   return (
     `\n\n## Bound input files\n\n` +
     `Read these paths directly instead of fetching peer commits. Each file is an ` +
-    `exact copy of the cited pin, and each worktree is a complete checkout at it. ` +
+    (materialized.worktrees.some(w => w.kind === "review-target")
+      ? "copy of the bound material. The review checkout omits this issue's coordination files. "
+      : "exact copy of the cited pin, and each worktree is a complete checkout at it. ") +
     `${PATH_ENCODING_NOTE.replace("relative to the repository root", "absolute")}${manifest}${partial}\n\n` +
     lines.join("\n")
   );
@@ -149,10 +151,10 @@ const scopeInputText = (order: InternalOrder): string =>
     order.scopeInputs!.map((input) => `- ${input.kind} from ${input.agent}: \`${input.commitSha}\` at ${encodePath(input.path)}`).join("\n");
 
 const isImplementation = (stepId: InternalOrder["stepId"]): boolean =>
-  stepId === "R4.implement" || stepId === "R6.revise";
+  stepId === "R4.implement" || stepId === "R6.revise" || stepId === "R6.final-fix";
 
 const isImplementationReview = (stepId: InternalOrder["stepId"]): boolean =>
-  stepId === "R5.compare" || stepId === "R5.compare-ballot" || stepId === "R6.ballot";
+  stepId === "R6.final-review" || stepId === "R5.compare" || stepId === "R5.compare-ballot" || stepId === "R6.ballot";
 
 const coordinatorVerificationNote = (order: InternalOrder): string =>
   order.verificationMode !== "coordinator" ? ""

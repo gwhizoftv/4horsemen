@@ -7,6 +7,20 @@ import { computeImplementationSelectionDerived, deriveBoundInputs } from "../src
 import { cursorsStateSchema, initialCursors, RUNTIME_FORMAT_VERSION, startStateSchema } from "../src/state.js";
 
 describe("orderScaffold", () => {
+  it("pins the full report and scaffolds a disposition per finding with one parent", () => {
+    const ctx = { issue: 1, agent: "claude", round: 2, issueSessionId: "issue-1", approvedPaths: ["src/a"],
+      actionId: "10000000-0000-4000-8000-000000000001", baselineSha: "a".repeat(40), automationDigest: "b".repeat(64),
+      eligibleChoices: [], scopeHash: "1".repeat(64) };
+    const target = { kind: "review-target", agent: "codex", commitSha: "c".repeat(40), path: "revision.json" };
+    const report = renderArtifactScaffold({ ...ctx, stepId: "R6.final-review", inputs: [target] });
+    expect(report).toContain(["Action: " + ctx.actionId, "Round: 2", "Inputs: " + computeInputSetHash([target]),
+      "Reviewed: " + target.commitSha].join("\n"));
+    const review = { ...target, kind: "final-review", commitSha: "d".repeat(40) };
+    expect(artifactScaffoldValue({ ...ctx, stepId: "R6.final-fix", findingIds: ["A", "B"],
+      inputs: [{ ...target, kind: "prior-revision" }, review] })).toMatchObject({
+      artifact: "final-fix-ready", basedOn: [target.commitSha], reviewSha: review.commitSha,
+      responses: [{ id: "A" }, { id: "B" }], scopeHash: ctx.scopeHash });
+  });
   it("keeps round-1 basedOn on the selected implementation pin while hashing comparison feedback", () => {
     const now = "2026-08-11T12:00:00.000Z";
     const agents = ["claude", "codex"];
@@ -293,7 +307,7 @@ describe("orderScaffold", () => {
       Object.values(STEP_DEFINITIONS)
         .filter((definition) => definition.task.includes(BUILD_DISCIPLINE_NOTE))
         .map((definition) => definition.id)
-    ).toEqual(["R2.plan", "R3.plan-revise", "R4.implement", "R6.revise"]);
+    ).toEqual(["R2.plan", "R3.plan-revise", "R4.implement", "R6.revise", "R6.final-fix"]);
   });
 });
 

@@ -1,5 +1,15 @@
 # Four Horsemen analytics — what we can measure today, and what we cannot
 
+## Final review
+
+For new consensus runs, `coord analytics --issue N` shows elapsed time in
+review (including the wait for a fresh session) and author fixes separately.
+The completed-run report sums those times. Counts follow the reviewer who
+reported each finding even after a drop. Each accepted review and finding ID
+counts once. A response marks it fixed or rejected. Minor findings without a
+response count as unanswered. A skip and an unfinished interval are reported
+separately. These counts have no effect on election totals.
+
 ## Published selections and endorsements (#307)
 
 Use `coord analytics --issue 1` in an onboarded worktree to see timing, usage
@@ -289,7 +299,7 @@ coord analytics --issue 76 --coord-runtime /path/to/coord-runtime
 ```
 
 Issue-76 result — **64.47 min wall clock** from `started` to the terminal
-`gate-advanced` boundary. The live consensus workflow has **10 agent-facing
+`gate-advanced` boundary. The format-3 consensus workflow had **10 agent-facing
 phases** (format 3); the three removed coordinator-derived phases below appear
 only in this pre-change historical measurement:
 

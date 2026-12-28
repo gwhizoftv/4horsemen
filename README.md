@@ -34,14 +34,18 @@ The artwork is an overview; the default **consensus** profile works as follows:
 4. **Revise toward agreement.** One selected reviser addresses the feedback;
    peers ballot on the revision, for up to three rounds. Earlier escalations
    require an owner decision. The third revision concludes after its ballots
-   are published: objecting agents file linked follow-up issues, then final
-   checks and the configured pull request policy run on that exact revision.
-5. **Verify the result.** Finalization removes current-issue coordination
+   are published. Objecting agents file linked follow-up issues.
+5. **Review the finished code.** A fresh session of an independent agent
+   reviews the entire change. The winner addresses blocking reports on its
+   issue branch. Up to three reviews can run. Set `finalReviewer` in the
+   workspace to choose the preferred agent (default `antigravity`).
+6. **Verify the result.** Finalization removes current-issue coordination
    artifacts and runs every configured check on a clean detached worktree at
    the exact cleanup commit. A failed check blocks PR publication.
-6. **Publish a pull request.** The default `coord-open-unmerged` policy opens
+7. **Publish a pull request.** The default `coord-open-unmerged` policy opens
    an unmerged draft for owner review. The explicit `coord-merged` policy can
-   mark it ready and merge it.
+   mark it ready and merge it. Unresolved blockers or an unreviewed final
+   fix require an owner merge. See [final review](docs/coord-driver.md#final-review).
 
 Use **solo** for one agent, **reviewed** for peer plan selection followed by one
 implementer, or **consensus** for the full review loop. See

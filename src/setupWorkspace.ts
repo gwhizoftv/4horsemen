@@ -261,6 +261,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     baseBranch: input.baseBranch,
     profile: input.profile,
     maxRevisionRounds: 3,
+    finalReviewer: input.declared?.finalReviewer ?? input.saved?.finalReviewer,
     prPolicy: declared.prPolicy ?? "coord-open-unmerged",
     digestPaths: declared.digestPaths ?? [],
     contextPaths: declared.contextPaths ?? [],

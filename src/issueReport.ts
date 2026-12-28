@@ -1,6 +1,7 @@
 import { NO_CHECKS } from "./projectChecks.js";
 import { currentFinalRetry, isGrokSeat, type BallotBatch, type CursorsState, type StartState } from "./state.js";
-import { coordMergesPullRequest, describeWorkflowStep, type WorkflowStepId } from "./steps.js";
+import { allowMerge, reviewSummary } from "./finalReview.js";
+import { describeWorkflowStep, type WorkflowStepId } from "./steps.js";
 import { containmentCoverage } from "./agentLifecycle.js";
 import { containmentPolicy } from "./shellGuard.js";
 import { shellQuote } from "./agentHookSync.js";
@@ -35,6 +36,7 @@ const stageNames: Record<WorkflowStepId, string> = {
   "R3.plan-ballot": "choosing a plan", "R3.plan-revise": "revising the plan",
   "R3.plan-verify": "verifying the plan", "R4.implement": "implementing", "R4.amend-ballot": "reviewing scope changes",
   "R5.compare": "reviewing implementations", "R5.compare-ballot": "choosing an implementation",
+  "R6.final-review": "reviewing the full change", "R6.final-fix": "answering final findings",
   "R6.revise": "revising", "R6.ballot": "reviewing the revision", "R6.follow-up": "filing follow-up issues", "R7.finalize": "finalizing"
 };
 
@@ -113,7 +115,9 @@ export const renderIssueReport = (
   const lines = [
     `==== coord status: issue ${start.issue} ====`,
     `${cue} Issue ${start.issue}: ${phase}`,
-    `Pull request handling: ${cursors.completed && cursors.publication.status === "not-required" ? "you open and merge it (legacy owner-only)" : coordMergesPullRequest(start.prPolicy) ? "coordinator opens and merges it" : "coordinator opens a draft; you review and merge"}.`,
+    ...[reviewSummary(start, cursors)].filter(Boolean),
+    ...(cursors.publication.reviewComment?.error ? [`Review comment pending: ${cursors.publication.reviewComment.error}`] : []),
+    `Pull request handling: ${cursors.completed && cursors.publication.status === "not-required" ? "you open and merge it (legacy owner-only)" : allowMerge(start, cursors) ? "coordinator opens and merges it" : "coordinator opens a draft; you review and merge"}.`,
     `Chosen agent: ${chosen ?? "(not selected yet)"}`,
     `Implementation commit: ${implementationPin ?? "(none)"}`,
     `Final commit (PR head): ${pin ?? "(none)"}`,
@@ -205,11 +209,11 @@ export const renderIssueReport = (
   }
   if (cursors.publication.status === "completed" && url !== null) {
     lines.push(
-      coordMergesPullRequest(start.prPolicy)
+      allowMerge(start, cursors)
         ? "Merge: coordinator merged this PR."
         : "Merge: owner merges this PR (draft until you mark it ready)."
     );
-  } else if (cursors.publication.status === "failed" && url !== null && coordMergesPullRequest(start.prPolicy)) {
+  } else if (cursors.publication.status === "failed" && url !== null && allowMerge(start, cursors)) {
     lines.push(`Merge: coordinator merge failed (${cursors.publication.error}). Merge at the URL above.`);
   }
   if (cursors.publication.error !== null && cursors.publication.status === "failed") {

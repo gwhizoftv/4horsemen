@@ -280,6 +280,27 @@ export const revisionReadyArtifactSchema = z
   })
   .strict();
 
+export const findingIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,32}$/);
+const reviewText = z.string().trim().min(1).max(2000);
+export const finalReportSchema = z.object({
+  actionId: actionIdSchema, inputSetHash: digestSchema, pin: gitShaSchema,
+  verdict: z.enum(["clear", "blocking"]),
+  findings: z.array(z.object({
+    id: findingIdSchema, severity: z.enum(["blocking", "minor"]), file: repositoryPathSchema,
+    line: z.number().int().positive(), rule: reviewText, failure: reviewText
+  }).strict()).max(50)
+}).strict();
+
+export const finalFixSchema = revisionReadyArtifactSchema.extend({
+  artifact: z.literal("final-fix-ready"), actionId: actionIdSchema, reviewSha: gitShaSchema,
+  scopeHash: digestSchema, basedOn: z.array(gitShaSchema).length(1),
+  responses: z.array(z.object({
+    id: findingIdSchema, disposition: z.enum(["fixed", "rejected"]), reason: reviewText
+  }).strict()).min(1).max(50)
+}).strict();
+export type FinalReport = z.infer<typeof finalReportSchema>;
+export type FinalFix = z.infer<typeof finalFixSchema>;
+
 /** Coordinator-published canonical consensus ballot (protocol version 2). */
 export const consensusBallotArtifactSchema = z
   .object({

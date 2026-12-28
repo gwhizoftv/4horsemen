@@ -3,6 +3,29 @@ import { z } from "zod";
 import { sha256 } from "./hash.js";
 import type { FollowUpEvidence } from "./protocol.js";
 
+/** A lost POST response is reconciled against all pages under the publication lock. */
+export async function ensureReviewComment(input: {
+  runner: CommandRunner; cwd: string; repository: string; url: string; marker: string;
+  body: string; account?: string; check: () => void;
+}): Promise<number> {
+  const pr = /\/pull\/([1-9]\d*)\/?$/.exec(input.url)?.[1];
+  if (!pr || input.body.length > 60_000) throw new Error("Invalid PR number or oversized review");
+  const endpoint = `repos/${input.repository}/issues/${pr}/comments`;
+  const api = async (args: string[]) => {
+    input.check();
+    const result = await input.runner(["gh", "api", ...args], input.cwd);
+    if (result.exitCode) throw new Error(result.stderr.trim() || "GitHub comment request failed");
+    return JSON.parse(result.stdout);
+  };
+  const account = input.account ?? z.object({ login: z.string().min(1) }).parse(await api(["user"])).login;
+  const item = z.object({ id: z.number().int().positive(), user: z.object({ login: z.string() }).nullable(), body: z.string() });
+  const pages = z.array(z.array(item)).parse(await api([endpoint + "?per_page=100", "--paginate", "--slurp"]));
+  const prior = pages.flat().find(c => c.user?.login.toLowerCase() === account.toLowerCase() &&
+    c.body.split(/\r?\n/).includes(input.marker));
+  if (prior) return prior.id;
+  return z.object({ id: z.number().int().positive() }).parse(await api([endpoint, "-X", "POST", "-f", "body=" + input.body])).id;
+}
+
 export type CommandResult = { exitCode: number; stdout: string; stderr: string };
 export type CommandRunner = (argv: readonly string[], cwd: string) => Promise<CommandResult>;
 

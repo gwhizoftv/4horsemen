@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { allowMerge, chooseReviewer, reviewProgress, reviewSummary } from "../src/finalReview.js";
 import { decide } from "../src/machine.js";
 import { planAmendmentRequestSchema } from "../src/protocol.js";
 import {
@@ -164,6 +165,49 @@ const implementationDerived = {
 };
 
 describe("pure workflow machine", () => {
+  it("chooses an independent session-capable peer in frozen roster order", () => {
+    const config = { ...start, finalReviewer: "codex" };
+    expect(chooseReviewer(config, roster, "codex")).toEqual({ reviewer: "antigravity", excluded: ["cursor"] });
+    expect(chooseReviewer(config, roster.slice(0, 3), "codex").reviewer).toBe("claude");
+    expect(chooseReviewer({ ...config, originalRoster: ["grok", "muse", "opencode", "codex"] },
+      ["grok", "muse", "opencode", "codex"], "codex").reviewer).toBeUndefined();
+    expect(reviewProgress(start, initialCursors(start, now))).toBeUndefined();
+  });
+
+  it("allows three fresh reviews after revision three and blocks merge until the current product clears", () => {
+    const config = { ...start, finalReviewer: "antigravity", prPolicy: "coord-merged" as const };
+    const state = initialCursors(config, now);
+    const revision = { ...accepted("R6.revise", "codex", 3), productPin: gitSha("product") };
+    state.accepted.push(revision);
+    state.derived.implementationSelection = implementationDerived;
+    state.derived.consensus = { kind: "consensus", algorithm: "unanimous-active-roster-v1",
+      inputSetHash: "f".repeat(64), activeRoster: roster, inputs: [{ ...implementationDerived.inputs[0]!,
+        kind: "revision", path: revision.path, submissionSha: revision.submissionSha, productPin: revision.productPin }],
+      decisionId: `consensus:${"f".repeat(64)}:r3`, supersedes: null, decidedAt: now, round: 3, consensusPin: revision.productPin };
+    const finding = { id: "A", file: "src/a.ts", line: 1, rule: "retain rows", failure: "loses rows" };
+    for (const round of [1, 2, 3]) {
+      const reviewer = round === 1 ? "antigravity" : "claude";
+      expect(reviewProgress(config, state)).toMatchObject({ reviewer, round, step: "R6.final-review" });
+      const report = { actionId: actionIdFor(reviewer), pin: revision.productPin,
+        inputSetHash: responseDigest("review"), verdict: "blocking" as const, findings: [{ ...finding, severity: "blocking" as const }] };
+      const review = { ...accepted("R6.final-review", reviewer, round), submissionSha: gitSha("review" + round), report };
+      const minor = { ...review, report: { ...report, verdict: "clear" as const, findings: [{ ...finding, severity: "minor" as const }] } };
+      const clear = { ...state, accepted: [...state.accepted, minor] };
+      expect(reviewProgress(config, clear)?.step).toBe("R7.finalize");
+      expect(allowMerge(config, clear)).toBe(true);
+      state.accepted.push(review);
+      expect(reviewProgress(config, state)?.step).toBe("R6.final-fix");
+      state.accepted.push({ ...accepted("R6.final-fix", "codex", round), productPin: revision.productPin,
+        fix: { artifact: "final-fix-ready", protocolVersion: 1, actionId: actionIdFor("codex"), agent: "codex",
+          issue: 1, issueSessionId: start.issueSessionId, inputSetHash: responseDigest("fix"), scopeHash: responseDigest("scope"),
+          reviewSha: review.submissionSha, basedOn: [revision.productPin], revisedBranchHead: revision.productPin,
+          round, responses: [{ id: "A", disposition: "rejected", reason: "rows archived" }] } });
+      state.activeRoster = roster.slice(0, 3);
+    }
+    expect(reviewProgress(config, state)).toMatchObject({ step: "R7.finalize", blockers: ["A"], unreviewed: false });
+    expect(reviewSummary(config, state)).toContain("Unresolved blocking");
+    expect(allowMerge(config, state)).toBe(false);
+  });
   it.each(["reviewed", "consensus"] as const)("requires a published unanimous plan verification under %s", (profile) => {
     const initial = initialCursors({ ...start, profile }, now);
     const cursors = cursorsStateSchema.parse({
@@ -351,6 +395,13 @@ describe("pure workflow machine", () => {
       { type: "advance-step", from: "R6.follow-up", to: "R7.finalize", round: null }
     ]);
     expect(decide({ start, cursors: { ...cursors, ballotBatches: [] } })[0]?.type).toBe("wait");
+    const revision = { ...accepted("R6.revise", "codex", 3), productPin: pin };
+    cursors.derived.consensus!.inputs = [{ kind: "revision", agent: "codex", submissionSha: revision.submissionSha,
+      productPin: pin, path: revision.path }];
+    expect(decide({ start: { ...start, finalReviewer: "claude" },
+      cursors: { ...cursors, accepted: [revision, receipt("claude"), receipt("codex")] } })).toEqual([
+      { type: "advance-step", from: "R6.follow-up", to: "R6.final-review", round: 1 }
+    ]);
   });
 
   it("routes revision work to the persisted authorized reviser", () => {

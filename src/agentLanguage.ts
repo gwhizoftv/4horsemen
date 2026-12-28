@@ -32,6 +32,8 @@ const EVIDENCE_IDS: readonly EvidenceId[] = [
   "comparison-published",
   "comparison-response-accepted",
   "revision-pinned",
+  "final-review-published",
+  "final-fix-pinned",
   "consensus-response-accepted",
   "follow-up-published",
   "finalization-verified"
@@ -129,6 +131,8 @@ const AGENT_FACING_SUBJECT: Readonly<Record<EvidenceId, string>> = {
   "amendment-response-accepted": "the file-map amendment ballot",
   "comparison-published": "the comparison",
   "comparison-response-accepted": "the comparison ballot",
+  "final-review-published": "the final code review",
+  "final-fix-pinned": "the response to the final review",
   "revision-pinned": "the revision signal",
   "consensus-response-accepted": "the consensus ballot",
   "follow-up-published": "the follow-up filing receipt",

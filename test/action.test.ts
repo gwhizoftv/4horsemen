@@ -72,8 +72,8 @@ describe("verification instructions", () => {
         requiredPath: submissionMode === "git" ? requiredPath(base.issue, base.agent, base.round) : "",
         responsePath: submissionMode === "response" ? "/runtime/response.json" : null
       });
-      const expected = ["R4.implement", "R6.revise"].includes(id) ? implement
-        : ["R5.compare", "R5.compare-ballot", "R6.ballot"].includes(id) ? review
+      const expected = ["R4.implement", "R6.revise", "R6.final-fix"].includes(id) ? implement
+        : ["R5.compare", "R5.compare-ballot", "R6.ballot", "R6.final-review"].includes(id) ? review
         : id === "R7.finalize" ? finalize : other;
       for (const rule of [implement, review, finalize, other]) {
         expect(raw.split(rule).length - 1, `${id}: ${rule}`).toBe(rule === expected ? 1 : 0);

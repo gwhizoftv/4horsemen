@@ -1,4 +1,4 @@
-import { ownerPhaseTransition, type JournalEvent, type StartState } from "./state.js";
+import { ownerPhaseTransition, type AcceptedSubmission, type JournalEvent, type StartState } from "./state.js";
 import { stages, summarizeStage, type ElectionRow } from "./electionAnalytics.js";
 import { readCursorHookUsage } from "./cursorHookUsage.js";
 import { verificationMeasurementSchema } from "./verificationLog.js";
@@ -74,6 +74,7 @@ export type AgentUsageAnalytics = {
 };
 
 export type AnalyticsReport = {
+  finalReview?: ReviewMetrics;
   issue: number;
   elections?: ElectionRow[];
   source: {
@@ -573,7 +574,52 @@ const unavailableUsage = (
   unassigned: { tokens: emptyTokens(), toolCalls: 0, records: 0, tokenRecords: 0, toolRecords: 0 }
 });
 
+type ReviewMetrics = {
+  reviewMs: number; fixMs: number; skipped: number; incomplete: number;
+  byReviewer: Record<string, { fixed: number; rejected: number; unanswered: number }>;
+};
+
+export function reviewMetrics(input: {
+  reviews?: AcceptedSubmission[]; reviewSkipped?: boolean; start: AnalyticsStart; journal: readonly JournalEvent[]
+}, phases = derivePhases(input.start, input.journal, new Date().toISOString())): ReviewMetrics | undefined {
+  if (!input.reviews) return;
+  const result: ReviewMetrics = { reviewMs: 0, fixMs: 0, skipped: Number(!!input.reviewSkipped), incomplete: 0, byReviewer: {} };
+  for (const phase of phases) {
+    if (phase.name === "R6.final-review") result.reviewMs += phase.durationMs ?? 0;
+    else if (phase.name === "R6.final-fix") result.fixMs += phase.durationMs ?? 0;
+    else continue;
+    if (phase.state !== "complete") result.incomplete = 1;
+  }
+  const seen = new Set<string>();
+  for (const s of input.reviews) {
+    if (!s.report || seen.has(s.submissionSha)) continue;
+    seen.add(s.submissionSha);
+    const counts = result.byReviewer[s.agent] ??= { fixed: 0, rejected: 0, unanswered: 0 };
+    const fix = input.reviews.find(f => f.round === s.round && f.fix?.reviewSha === s.submissionSha)?.fix;
+    for (const finding of s.report.findings) {
+      const answer = fix?.responses.find(r => r.id === finding.id);
+      counts[answer?.disposition ?? "unanswered"]++;
+    }
+  }
+  return result;
+}
+
+export function renderReviewMetrics(rows: (ReviewMetrics | undefined)[]): string {
+  const valid = rows.filter((m): m is ReviewMetrics => !!m);
+  if (!valid.length) return "";
+  const sum = (key: "reviewMs" | "fixMs" | "skipped" | "incomplete") => valid.reduce((n, r) => n + r[key], 0);
+  const reviewers = new Set(valid.flatMap(m => Object.keys(m.byReviewer)));
+  return [`Final review time=${formatDuration(sum("reviewMs"))} fix time=${formatDuration(sum("fixMs"))} skipped=${sum("skipped")} incomplete=${sum("incomplete")}`,
+    ...[...reviewers].sort().map(agent => {
+      const count = (key: "fixed" | "rejected" | "unanswered") =>
+        valid.reduce((n, row) => n + (row.byReviewer[agent]?.[key] ?? 0), 0);
+      return `- ${agent} fixed=${count("fixed")} rejected=${count("rejected")} unanswered=${count("unanswered")}`;
+    })].join("\n");
+}
+
 export type BuildAnalyticsInput = {
+  reviews?: AcceptedSubmission[];
+  reviewSkipped?: boolean;
   start: AnalyticsStart;
   elections?: ElectionRow[];
   journal: readonly JournalEvent[];
@@ -854,6 +900,7 @@ export const buildAnalytics = (input: BuildAnalyticsInput): AnalyticsReport => {
   return {
     issue: input.start.issue,
     elections: input.elections,
+    ...(input.reviews && { finalReview: reviewMetrics(input, phases) }),
     source: input.source ?? {
       formatVersion: input.journal[0]?.formatVersion ?? 4,
       legacy: false,
@@ -1041,6 +1088,7 @@ export const renderAnalytics = (report: AnalyticsReport): string => {
     }
     lines.push("Cross-roster tool total: intentionally not reported");
   }
+  if (report.finalReview) lines.push("", renderReviewMetrics([report.finalReview]));
   if (report.elections) lines.push("", renderElections(report.elections));
   return `${lines.join("\n")}\n`;
 };

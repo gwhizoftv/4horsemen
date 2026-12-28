@@ -9,7 +9,7 @@ import { shellQuote } from "./agentHookSync.js";
 import { sha256 } from "./hash.js";
 import type { ProcessRunner } from "./runLoop.js";
 import type {
-  GateReason, GrokLaunch, NudgeOutcome, OpenOwnerAgentClientsResult, OwnerReminderOutcome,
+  ReviewPane, GateReason, GrokLaunch, NudgeOutcome, OpenOwnerAgentClientsResult, OwnerReminderOutcome,
   OwnerTerminalCloser, PaneState, PromptBlockedReason, SessionKey, TerminalLogDir, TerminalAdapter
 } from "./terminal.js";
 
@@ -1988,7 +1988,8 @@ export class TmuxController implements TerminalAdapter {
    * queue) can let the agent print or exit before both are in place.
    */
   private async launchAgent(
-    target: string, agent: AgentConfig, launcher: string, logDir: string | undefined, grok?: GrokLaunch
+    target: string, agent: AgentConfig, launcher: string, logDir: string | undefined, grok?: GrokLaunch,
+    review?: { pane: ReviewPane; token: string }
   ): Promise<TmuxResult> {
     const log = logDir === undefined ? null : newTerminalLog(logDir);
     const session = target.slice(0, target.indexOf(":"));
@@ -1999,7 +2000,7 @@ export class TmuxController implements TerminalAdapter {
     const command = agent.id === "opencode" || isGrokSeat(agent.id)
       ? [...context, launcher, ...(agent.model === undefined ? [] : ["--model", agent.model])].map(shellQuote).join(" ")
       : launcher;
-    return this.runner([
+    const args = [
       "set-option", "-w", "-t", target, "remain-on-exit", "on",
       ...windowScrollOptions(session, agent.id).flatMap((args) => [";", ...args]),
       ...(log === null ? [] : [
@@ -2007,7 +2008,68 @@ export class TmuxController implements TerminalAdapter {
         ";", "pipe-pane", "-t", target, pipeToLog(log)
       ]),
       ";", "respawn-pane", "-k", "-t", target, "-c", resolve(agent.root), command
-    ]);
+    ];
+    if (!review) return this.runner(args);
+    const { pane, token } = review;
+    args.push(";", "set-option", "-p", "-t", pane.id, "@coord-review", token);
+    // Recheck identity and process inside tmux's command queue, including across a coordinator crash.
+    const guard = `#{&&:#{==:#{pane_id},${pane.id}},#{&&:#{==:#{pane_pid},${pane.pid}},#{==:#{window_id},${pane.window}}}}`;
+    return this.runner(["if-shell", "-F", "-t", target, guard,
+      args.map(arg => arg === ";" ? ";" : shellQuote(arg)).join(" ")]);
+  }
+
+  async reviewPane(target: string): Promise<ReviewPane | null> {
+    const result = await this.runner(["display-message", "-p", "-t", target,
+      "#{pane_id}\t#{window_id}\t#{pane_pid}\t#{pane_dead}\t#{@coord-review}"]);
+    const [id, window, pid, dead, token] = result.stdout.trimEnd().split("\t");
+    if (result.exitCode || !/^%\d+$/.test(id ?? "") || !/^@\d+$/.test(window ?? "") ||
+        !/^\d+$/.test(pid ?? "") || !/^[01]$/.test(dead ?? "")) return null;
+    return { id, window, pid, dead: dead === "1", token: token ?? "" };
+  }
+
+  async restartReviewer(issue: number, agent: AgentConfig, expected: ReviewPane, token: string, logDir: string,
+    permitted: () => boolean): Promise<string | null> {
+    const target = this.target(issue, agent.id);
+    const launcher = resolveAgentLauncher(agent);
+    let pane = expected;
+    if (pane.dead) {
+      // Without -k tmux refuses to replace a process that became live since inspection.
+      if (!permitted()) return "changed restart authority";
+      const result = await this.runner(["respawn-pane", "-t", pane.id, "-c", resolve(agent.root), LAUNCH_PLACEHOLDER]);
+      const held = await this.reviewPane(target);
+      if (result.exitCode || !held || held.id !== pane.id || held.window !== pane.window || held.dead)
+        return "dead pane recovery";
+      pane = held;
+    } else {
+      for (const attempt of [0, 1]) {
+        if (attempt) await this.sleep(NUDGE_BEFORE_ANTIGRAVITY_MS);
+        const gate = await this.injectionGate(target, agent, () => {});
+        if (gate.status !== "ok" || !harnessLooksReady(gate.detail ?? "", agent.harnessProcess || agentHarnessProcess(agent.id)))
+          return gate.status === "ok" ? "foreground mismatch" : gate.reason;
+        const text = await this.capturePane(target);
+        if (!text.trim() || !harnessPromptReadiness(text, agent.id).ready || paneHasBusyIndicator(text, agent.id))
+          return "busy reviewer or unrecognized prompt";
+        const box = ruledComposer(text, agent.id === "claude" ? "❯" : ">");
+        if (box && dialogBelow(box.below)) return "reviewer dialog";
+        if (!box && (agent.id === "claude" || agent.id === "antigravity")) {
+          const lines = paneLines(text);
+          const at = inputRow(lines, agent.id === "claude" ? "❯" : ">");
+          if (at < 0 || lines.slice(at + 1).some(row => !/^(?:-- (?:INSERT|NORMAL) --|\? for shortcuts|accept-edits)$/i.test(row.plain)))
+            return "owner draft or uncertain composer";
+        }
+        const rows = box?.rows;
+        const empty = agent.id === "codex" ? codexComposerEmpty(codexTail(text)?.composer)
+          : agent.id === "claude" ? claudeInput(text).empty
+          : agent.id === "antigravity" && (rows ? rows.length === 1 && composerLineEmpty(rows[0]!.raw, "antigravity") : antigravityPrompt(text));
+        if (!empty) return "owner draft or uncertain composer";
+      }
+    }
+    const last = await this.reviewPane(target);
+    if (!last || last.id !== pane.id || last.window !== pane.window || last.pid !== pane.pid || last.dead ||
+        last.token === token || !permitted()) return "pane, activity or session changed";
+    const launched = await this.launchAgent(target, agent, launcher, logDir, undefined, { pane, token });
+    return launched.exitCode === 0 ? null : "reviewer launch failed";
+
   }
 
   async inspectPane(target: string): Promise<PaneState> {

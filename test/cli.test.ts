@@ -180,6 +180,18 @@ const fakeLoop = (paths: ReturnType<typeof issueRuntimePaths>): CliRunLoop => ({
   run: async () => undefined
 });
 
+it.each([undefined, "claude"])("freezes the consensus review preference %s and refuses a premature skip", async preference => {
+  const { configPath, runtime } = setup();
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  writeFileSync(configPath, JSON.stringify({ ...config, finalReviewer: preference }));
+  const deps = { processRunner: successfulStartGit, makeRunLoop: fakeLoop,
+    io: { stdout: () => undefined, stderr: () => undefined } };
+  expect(await runCli(["start", "1", "--config", configPath, "--coord-runtime", runtime], deps)).toBe(0);
+  writeFileSync(configPath, JSON.stringify({ ...config, finalReviewer: "codex" }));
+  expect(readStartState(issueRuntimePaths(runtime, 1)).finalReviewer).toBe(preference ?? "antigravity");
+  expect(await runCli(["skip-final-review", "--issue", "1", "--coord-runtime", runtime], deps)).toBe(2);
+});
+
 const pausedSoloIssue = async () => {
   const fixture = setup();
   const args = ["--config", fixture.configPath, "--coord-runtime", fixture.runtime];
@@ -187,6 +199,7 @@ const pausedSoloIssue = async () => {
     processRunner: successfulStartGit, makeRunLoop: fakeLoop, io: { stdout: () => undefined }
   })).toBe(0);
   const paths = issueRuntimePaths(fixture.runtime, 1);
+  expect(readStartState(paths).finalReviewer).toBeUndefined();
   const before = readCursorsState(paths);
   writeCursorsState(paths, cursorsStateSchema.parse({ ...before, manualPaused: true, paused: true }));
   return { fixture, paths, args };

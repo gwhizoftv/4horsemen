@@ -12,9 +12,9 @@ import { guardVendorSchema, handleAgentEvent, lifecycleVendorSchema } from "./ag
 import type { GrokHost } from "./agentTrust.js";
 import { assertGrokLaunchReady, checkGrokHost, prepareGrokProfile } from "./grokSandbox.js";
 import { guardShellRequest, recordContainmentProbe, shellGuardResponse } from "./shellGuard.js";
-import { buildAnalytics, renderAnalytics, renderElections } from "./analytics.js";
+import { buildAnalytics, renderAnalytics, renderElections, renderReviewMetrics, reviewMetrics } from "./analytics.js";
 import { electionRows, type ElectionRow } from "./electionAnalytics.js";
-import { initializeAgentLifecycle, readAgentLifecycle } from "./agentLifecycle.js";
+import { initializeAgentLifecycle, markActionWorkflowComplete, readAgentLifecycle } from "./agentLifecycle.js";
 import { doctor, renderDoctorReport } from "./doctor.js";
 import { fetchGitHubDefaultBranch, fetchGitHubIssue, githubRepositoryFromOrigin, renderGitHubIssueSnapshot } from "./githubIssue.js";
 import {
@@ -84,7 +84,7 @@ import {
 } from "./state.js";
 import { type WorkflowProfile } from "./steps.js";
 import { applyOwnerAnswer, clearAgentLocalWork, dropOwnerAgent, invalidateUnpublishedBatches,
-  queueOwnerGuidance, setOwnerPause } from "./ownerControls.js";
+  queueOwnerGuidance, setOwnerPause, skipFinalReview } from "./ownerControls.js";
 import { startInteractiveSession, type InteractiveSession, type TerminalInput, type TerminalOutput } from "./interactive.js";
 import {
   defaultTerminalBackend,
@@ -375,7 +375,7 @@ Usage:
   coord next --issue <issue> [--product <path> | --coord-runtime <path>] [--agent <agent>]
   coord answer <question-id> <retry|revise|abandon> --issue <issue> [--product <path> | --coord-runtime <path>]
   coord drop <agent> --issue <issue> [--product <path> | --coord-runtime <path>]
-  coord pause|resume|restart-action|abandon --issue <issue> [--product <path> | --coord-runtime <path>]
+  coord pause|resume|restart-action|skip-final-review|abandon --issue <issue> [--product <path> | --coord-runtime <path>]
   coord resume --issue <issue> [--agent <agent> | --hold <id>] [--reset-nudge-budget] [--run]
                [--product <path> | --coord-runtime <path>]
   coord attach <issue> [--product <path> | --coord-runtime <path>]
@@ -484,6 +484,7 @@ const commandDescriptions: Record<string, string> = {
   status: "Read an issue's progress, warnings and recovery commands without changing work. Example: coord status --issue 161.",
   resume: "Clear manual pause, or release one named hold; this changes state only unless --run is supplied for a stopped coordinator. Example: coord resume --issue 161 --agent codex --reset-nudge-budget.",
   pause: "Pause coordinator work without stopping agent terminals or releasing holds. Example: coord pause --issue 161.",
+  "skip-final-review": "Skip a pending final review, including a held reviewer. Example: coord skip-final-review --issue 161.",
   "restart-action": "Discard the selected pending action/response and issue a new assignment; use interactive n for a nondestructive reminder instead. Example: coord restart-action --issue 161 --agent codex.",
   answer: "Answer the exact pending owner question; only its permitted choices are accepted. Example: coord answer QUESTION retry --issue 161.",
   drop: "Remove an active agent and rederive decisions; this can invalidate pending work. Example: coord drop cursor --issue 161.",
@@ -879,6 +880,7 @@ const analyticsSummary = (parsed: ParsedArgs, io: CliIo, roots: string[]): strin
   }));
   const lookup = summaryLookup(parsed, io, roots);
   const rows: ElectionRow[] = [];
+  const reviews: ReturnType<typeof reviewMetrics>[] = [];
   const excluded: string[] = [];
   for (const issue of [...issues].sort((a, b) => a - b)) {
     const exclude = (reason: string) => excluded.push(`- Issue ${issue} excluded (${reason})`);
@@ -901,10 +903,10 @@ const analyticsSummary = (parsed: ParsedArgs, io: CliIo, roots: string[]): strin
     else if (run.abandoned) exclude("abandoned");
     else if (!run.completed) exclude("unfinished");
     else if (!run.journal.some((event) => event.type === "started")) exclude("unreadable");
-    else rows.push(...electionRows(run));
+    else { rows.push(...electionRows(run)); reviews.push(reviewMetrics(run)); }
   }
   return [`Runs requested=${issues.size} completed=${issues.size - excluded.length} excluded=${excluded.length}`,
-    ...excluded, "", rows.length ? renderElections(rows) : "No completed runs to summarize.", ""].join("\n");
+    ...excluded, "", rows.length ? renderElections(rows) : "No completed runs to summarize.", ...[renderReviewMetrics(reviews)].filter(Boolean), ""].join("\n");
 };
 
 /**
@@ -1470,6 +1472,11 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         baseBranch: config.baseBranch,
         maxRevisionRounds: config.maxRevisionRounds,
         prPolicy: config.prPolicy,
+        ...(profile === "consensus" ? {
+          finalReviewer: config.finalReviewer ?? "antigravity",
+          reviewLaunchers: roster.filter(a => ["codex", "claude", "antigravity"].includes(a.id) &&
+            !runsGrokLauncher(a.root, config, a.id)).map(a => a.id)
+        } : {}),
         automationDigest: digest.digest,
         automationDigestScheme: "sha256-length-prefixed-v1",
         automationDigestSources: digest.sources,
@@ -2120,6 +2127,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
             journal: runtime.journal,
             activeRoster: runtime.activeRoster,
             elections: electionRows(runtime),
+            reviews: runtime.reviews, reviewSkipped: runtime.reviewSkipped,
             source: runtime.source,
             transcriptRoots: {
               claude: home === null ? null : resolve(home, ".claude"),
@@ -2205,6 +2213,16 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       return 0;
     }
 
+    if (command === "skip-final-review") {
+      allowedFlags(parsed, ["issue", "coord-runtime", "product"]);
+      if (parsed.positionals.length) throw new Error("skip-final-review takes no positional arguments.");
+      const paths = existingContext(parsed, io);
+      skipFinalReview(paths);
+      await makeRunLoop(paths).runTick();
+      io.stdout("Final review skipped by owner.\n");
+      return 0;
+    }
+
     if (command === "restart-action") {
       allowedFlags(parsed, ["issue", "coord-runtime", "product", "agent"]);
       if (parsed.positionals.length !== 0) throw new Error("restart-action takes no positional arguments.");
@@ -2228,6 +2246,11 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
           updatedAt: now
         });
         for (const agent of agents) {
+          if (next.finalReview?.restart?.agent === agent) {
+            markActionWorkflowComplete(paths, agent, next.finalReview.restart.actionId, now);
+            next.finalReview = { ...next.finalReview, restart: undefined, wait: undefined };
+            delete next.actionSafety[agent];
+          }
           const priorActionId = next.agents[agent]?.actionId ?? null;
           clearAgentLocalWork(paths, agent, priorActionId);
           next = replaceCursor(next, agent, { actionId: null, status: "idle", submissionSha: null, outstanding: [] }, now);

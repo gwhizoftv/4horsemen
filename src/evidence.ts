@@ -7,6 +7,7 @@ import type { FetchResult } from "./mirror.js";
 import {
   BASE_PATH_SEGMENT_PATTERN,
   COORDINATION_ROOT_SEGMENTS,
+  finalReportSchema, finalFixSchema,
   finalizationArtifactSchema,
   followUpIssueArtifactSchema,
   implementationReadyArtifactSchema,
@@ -459,7 +460,7 @@ const matchesApprovedPath = (path: string, approved: readonly string[], exact: r
     return root.length > 0 && (path === root || path.startsWith(`${root}/`));
   });
 
-const isCurrentIssueCoordinationPath = (path: string, issue: number): boolean =>
+export const isCurrentIssueCoordinationPath = (path: string, issue: number): boolean =>
   [`.plans/issue-${issue}/`, `.signals/issue-${issue}/`, `.code-reviews/issue-${issue}/`].some((prefix) =>
     path.startsWith(prefix)
   );
@@ -477,7 +478,7 @@ const satisfied = (
   sha: string,
   extra: Pick<
     EvidenceObservation,
-    "productPin" | "disposition" | "approvedPaths" | "choice" | "checkResults" | "checkProposal"
+    "productPin" | "disposition" | "approvedPaths" | "choice" | "checkResults" | "checkProposal" | "report" | "fix"
   > = {}
 ): EvidenceObservation => ({
   agent: order.agent,
@@ -487,6 +488,37 @@ const satisfied = (
   outstanding: [],
   ...extra
 });
+
+const validateReport = (order: InternalOrder, sha: string, raw: string): EvidenceObservation => {
+  const lines = scanFences(raw).map(({ line, fenced }) => fenced ? "invalid fence" : line.trim()).filter(Boolean);
+  const target = order.inputs.find(i => i.kind === "review-target");
+  const hash = computeInputSetHash(order.inputs);
+  const header = [`Action: ${order.actionId}`, `Round: ${order.round}`, `Inputs: ${hash}`,
+    `Reviewed: ${target?.commitSha}`, "## Findings"];
+  if (!target || header.some((s, i) => lines[i] !== s) || lines.at(-2) !== "## Verdict")
+    return rejected(order, sha, ["use the exact action, round, inputs, reviewed commit and headings from the order"]);
+  const entries = lines.slice(header.length, -2);
+  const findings: { id: string; severity: string; file: string; line: number; rule: string; failure: string }[] = [];
+  if (entries.length !== 1 || entries[0] !== "None") {
+    if (!entries.length || entries.length > 200 || entries.length % 4)
+      return rejected(order, sha, ["give four lines per finding or write None"]);
+    for (let i = 0; i < entries.length; i += 4) {
+      const heading = /^### (\S+) (blocking|minor)$/.exec(entries[i]!);
+      const location = /^File: (.+):([1-9]\d*)$/.exec(entries[i + 1]!);
+      const rule = /^Rule: (.+)$/.exec(entries[i + 2]!)?.[1];
+      const failure = /^Failure: (.+)$/.exec(entries[i + 3]!)?.[1];
+      if (!heading || !location || !isFilled(location[1]) || /[<>\\]/.test(location[1]) ||
+          !Number.isSafeInteger(Number(location[2])) || !isFilled(rule) || !isFilled(failure) || findings.some(f => f.id === heading[1]))
+        return rejected(order, sha, ["use a unique ID, severity, repository file and line, rule and concrete failure"]);
+      findings.push({ id: heading[1], severity: heading[2], file: location[1], line: Number(location[2]), rule, failure });
+    }
+  }
+  const parsed = finalReportSchema.safeParse({ actionId: order.actionId, inputSetHash: hash, pin: target.commitSha,
+    findings, verdict: lines.at(-1) });
+  if (!parsed.success || (parsed.data.verdict === "blocking") !== findings.some(f => f.severity === "blocking"))
+    return rejected(order, sha, ["check finding fields, size limits and the blocking or clear verdict"]);
+  return satisfied(order, sha, { report: parsed.data });
+};
 
 const proposalErrors = async (proposal: CheckProposal | undefined, pin: string, order: InternalOrder, mirror: EvidenceMirror): Promise<string[]> => {
   if (!proposal) return [];
@@ -567,11 +599,14 @@ export const evaluateEvidence = async (
   if (!reachable) {
     return rejected(order, submissionSha, [`submission ${submissionSha} is not reachable from origin/${order.branch}`]);
   }
-  const blob = await mirror.readBlob(submissionSha, requiredPath);
+  const blob = order.stepId === "R6.final-review" || order.stepId === "R6.final-fix"
+    ? await mirror.readBlob(submissionSha, requiredPath, { regularFileOnly: true })
+    : await mirror.readBlob(submissionSha, requiredPath);
   assertAuthority();
   if (blob === null) return rejected(order, submissionSha, [`required artifact ${requiredPath} is missing`]);
 
-  if (order.stepId === "R4.implement" || order.stepId === "R6.revise") {
+  if (order.stepId === "R6.final-review") return validateReport(order, submissionSha, blob);
+  if (order.stepId === "R4.implement" || order.stepId === "R6.revise" || order.stepId === "R6.final-fix") {
     let isRequest = false;
     try { isRequest = (JSON.parse(blob) as { artifact?: unknown })?.artifact === "plan-amendment-request"; } catch { /* ready-signal parsing reports malformed JSON */ }
     if (isRequest) {
@@ -663,8 +698,9 @@ export const evaluateEvidence = async (
       : rejected(order, submissionSha, errors);
   }
 
-  if (order.evidenceId === "revision-pinned") {
-    const parsed = parseJsonWithSchema(blob, revisionReadyArtifactSchema);
+  if (order.evidenceId === "revision-pinned" || order.evidenceId === "final-fix-pinned") {
+    const parsed = order.evidenceId === "final-fix-pinned"
+      ? parseJsonWithSchema(blob, finalFixSchema) : parseJsonWithSchema(blob, revisionReadyArtifactSchema);
     if (!parsed.ok) return rejected(order, submissionSha, [`invalid revision-ready artifact: ${parsed.error}`]);
     const errors = [
       ...commonErrors(parsed.value, order),
@@ -673,6 +709,13 @@ export const evaluateEvidence = async (
       ...(await pinErrors(parsed.value.revisedBranchHead, submissionSha, fetched.ref, order, mirror))
     ];
     errors.push(...await proposalErrors(parsed.value.checkProposal, parsed.value.revisedBranchHead, order, mirror));
+    const fix = parsed.value.artifact === "final-fix-ready" ? parsed.value : undefined;
+    if (fix) {
+      if (fix.actionId !== order.actionId || fix.reviewSha !== order.inputs.find(i => i.kind === "final-review")?.commitSha)
+        errors.push("answer the current review and action");
+      if (JSON.stringify(fix.responses.map(r => r.id).sort()) !== JSON.stringify([...(order.findingIds ?? [])].sort()) ||
+          fix.responses.some(r => !isFilled(r.reason))) errors.push("answer each finding exactly once with a reason");
+    }
     if (parsed.value.round !== order.round) errors.push(`revision round must be ${order.round ?? 1}`);
     if (order.approvedPaths.length === 0) errors.push("no selected plan file map is available");
     const expectedPins = revisionProductInputs(order.inputs).map((input) => input.commitSha).sort();
@@ -684,13 +727,16 @@ export const evaluateEvidence = async (
     }
     if (inputPin !== undefined) {
       const changed = await mirror.changedPaths(inputPin, parsed.value.revisedBranchHead);
+      if (fix && (fix.responses.some(r => r.disposition === "fixed")
+        ? inputPin === fix.revisedBranchHead || !changed.some(path => !isCurrentIssueCoordinationPath(path, order.issue))
+        : inputPin !== fix.revisedBranchHead)) errors.push("fixes require product changes and all rejections require the original pin");
       const disallowed = changed.filter(
         (path) => !isCurrentIssueCoordinationPath(path, order.issue) && !matchesApprovedPath(path, order.approvedPaths, order.exactApprovedPaths)
       );
       if (disallowed.length > 0) errors.push(`revision changes paths outside the approved file map: ${disallowed.join(", ")}`);
     }
     return errors.length === 0
-      ? satisfied(order, submissionSha, { productPin: parsed.value.revisedBranchHead, checkProposal: parsed.value.checkProposal })
+      ? satisfied(order, submissionSha, { ...(fix && { fix }), productPin: parsed.value.revisedBranchHead, checkProposal: parsed.value.checkProposal })
       : rejected(order, submissionSha, errors);
   }
 
@@ -724,7 +770,7 @@ export const evaluateEvidence = async (
     ref: order.branch
   });
   if (!phase.ok) errors.push(phase.details);
-  if (!order.inputs.some((input) => input.commitSha === parsed.value.consensusSha)) errors.push("finalization consensusSha is not the bound consensus pin");
+  if (!order.inputs.some((input) => input.kind === "consensus" && input.commitSha === parsed.value.consensusSha)) errors.push("finalization consensusSha is not the bound consensus pin");
   if (parsed.value.checks.some((check) => check.exitCode !== 0)) errors.push("finalization artifact contains a failed check");
   return errors.length === 0 ? satisfied(order, submissionSha, { productPin: parsed.value.finalSha }) : rejected(order, submissionSha, errors);
 };

@@ -28,7 +28,7 @@ import {
   citationDigestSchema,
   digestSchema,
   gitShaSchema,
-  followUpEvidenceSchema,
+  followUpEvidenceSchema, finalReportSchema, finalFixSchema,
   issueSchema,
   issueSessionIdSchema,
   repositoryPathSchema
@@ -75,6 +75,8 @@ const stepIdSchema = z.enum([
   "R6.revise",
   "R6.ballot",
   "R6.follow-up",
+  "R6.final-review",
+  "R6.final-fix",
   "R7.finalize"
 ]);
 const gateIdSchema = z.enum([
@@ -98,6 +100,8 @@ const evidenceIdSchema = z.enum([
   "comparison-published",
   "comparison-response-accepted",
   "revision-pinned",
+  "final-review-published",
+  "final-fix-pinned",
   "consensus-response-accepted",
   "follow-up-published",
   "finalization-verified"
@@ -355,6 +359,7 @@ export const coordinatorConfigSchema = z
     baseBranch: z.string().min(1).default("main"),
     profile: workflowProfileSchema.default("consensus"),
     maxRevisionRounds: z.literal(DEFAULT_MAX_REVISION_ROUNDS).default(DEFAULT_MAX_REVISION_ROUNDS),
+    finalReviewer: agentIdSchema.optional(),
     prPolicy: prPolicySchema.default(DEFAULT_PR_POLICY),
     digestPaths: z
       .array(
@@ -481,6 +486,7 @@ export const workspaceDeclarationSchema = z
       .string()
       .refine((value) => value.includes("{issue}") && value.includes("{agent}"))
       .optional(),
+    finalReviewer: agentIdSchema.optional(),
     prPolicy: prPolicySchema.optional(),
     digestPaths: z
       .array(
@@ -511,9 +517,11 @@ export const startStateSchema = z
     baselineSha: gitShaSchema,
     profile: workflowProfileSchema,
     originalRoster: z.array(agentIdSchema).min(1),
+    reviewLaunchers: z.array(agentIdSchema).optional(),
     branchTemplate: z.string().min(1),
     baseBranch: z.string().min(1),
     maxRevisionRounds: z.literal(DEFAULT_MAX_REVISION_ROUNDS),
+    finalReviewer: agentIdSchema.optional(),
     prPolicy: prPolicySchema,
     automationDigest: digestSchema,
     automationDigestScheme: z.literal("sha256-length-prefixed-v1"),
@@ -761,6 +769,8 @@ export const acceptedSubmissionSchema = z
     checkProposal: checkProposalSchema.optional(),
     policyDigest: digestSchema.optional(),
     followUp: followUpEvidenceSchema.optional(),
+    report: finalReportSchema.optional(),
+    fix: finalFixSchema.optional(),
     disposition: z.enum(["approve", "revise", "escalate"]).optional(),
     approvedPaths: z.array(z.string().min(1)).optional(),
     choice: agentIdSchema.optional(),
@@ -886,7 +896,7 @@ export const pendingAmendmentSchema = z.object({
   proposal: planAmendmentRequestSchema,
   plans: z.array(artifactCitationSchema).min(1),
   activeRoster: z.array(agentIdSchema).min(1),
-  resume: z.object({ stepId: z.enum(["R4.implement", "R6.revise"]), round: z.number().int().positive().nullable() }).strict(),
+  resume: z.object({ stepId: z.enum(["R4.implement", "R6.revise", "R6.final-fix"]), round: z.number().int().positive().nullable() }).strict(),
   requestedAt: timestampSchema
 }).strict();
 
@@ -980,6 +990,7 @@ export const cursorsStateSchema = z
       .nullable(),
     publication: z
       .object({
+        reviewComment: z.object({ id: z.number().optional(), error: z.string().optional() }).strict().optional(),
         status: z.enum(["not-required", "pending", "completed", "failed"]),
         finalSha: gitShaSchema.nullable(),
         branch: z.string().min(1).nullable(),
@@ -1003,6 +1014,21 @@ export const cursorsStateSchema = z
     abandoned: z.boolean(),
     completed: z.boolean(),
     agents: z.record(agentIdSchema, agentCursorSchema),
+    finalReview: z.object({
+      consensus: consensusDerivedSchema,
+      author: agentIdSchema,
+      plans: z.array(acceptedSubmissionSchema),
+      approval: ballotBatchSchema.optional(),
+      skipped: z.string().optional(),
+      wait: z.string().optional(),
+      restart: z.object({
+        actionId: actionIdSchema, agent: agentIdSchema, round: z.number().int().positive(),
+        token: z.string().uuid(), previous: z.string().nullable(),
+        pane: z.object({ id: z.string(), window: z.string(), pid: z.string() }).optional(),
+        confirmed: z.string().optional(), lost: z.boolean().optional(),
+        released: z.boolean().optional(), since: timestampSchema
+      }).strict().optional(),
+    }).strict().optional(),
     accepted: z.array(acceptedSubmissionSchema),
     acceptedResponses: z.array(acceptedResponseSchema),
     ballotBatches: z.array(ballotBatchSchema),
@@ -1055,6 +1081,7 @@ const journalEventTypeSchema = z.enum([
   "ballot-batch-failed",
   "ballot-batch-invalidated",
   "clone-readiness-refused",
+  "final-review",
   "amendment-requested",
   "amendment-decided"
 ]);
@@ -1339,6 +1366,8 @@ export const readJournal = (paths: IssueRuntimePaths): JournalEvent[] => {
 };
 
 export type AnalyticsRuntimeState = {
+  reviews?: AcceptedSubmission[];
+  reviewSkipped?: boolean;
   start: Pick<StartState, "issue" | "originalRoster" | "createdAt">;
   activeRoster: string[];
   profile?: WorkflowProfile;
@@ -1445,6 +1474,9 @@ export const readAnalyticsRuntime = (paths: IssueRuntimePaths): AnalyticsRuntime
           ({ stepId, round, agent, path, actionId, responseSha256, choice })
       ),
       gitBallots: [],
+      ...(start.finalReviewer && { reviews: cursors.accepted.filter(s => s.report || s.fix),
+        reviewSkipped: !!cursors.finalReview?.skipped || (!cursors.finalReview && cursors.activeRoster.length === 1 &&
+          cursors.issueCursor.stepId === "R7.finalize") }),
       journal: readJournal(paths),
       source: { formatVersion: RUNTIME_FORMAT_VERSION, legacy: false, skippedJournalRecords: 0 }
     };
@@ -1743,7 +1775,7 @@ export const dropAgent = (cursors: CursorsState, agent: string, now = new Date()
       const cursor = agents[id];
       if (cursor !== undefined) agents[id] = { ...cursor,
         stepId: pending.resume.stepId,
-        evidenceId: pending.resume.stepId === "R4.implement" ? "implementation-pinned" : "revision-pinned",
+        evidenceId: pending.resume.stepId === "R4.implement" ? "implementation-pinned" : pending.resume.stepId === "R6.final-fix" ? "final-fix-pinned" : "revision-pinned",
         actionId: null, actionDigest: null, submissionMode: null, submissionSha: null,
         status: "idle", outstanding: [], updatedAt: now };
     }

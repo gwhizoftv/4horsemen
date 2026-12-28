@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, w
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { setOwnerPause } from "../src/ownerControls.js";
 import { clearCompletion } from "../src/action.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
 import { writeAgentResponse } from "../src/ballotResponse.js";
@@ -54,6 +55,7 @@ describe("four-agent coordinator canary", () => {
       execFileSync("git", ["init", "--bare", "-q", origin]);
       execFileSync("git", ["init", "-q", seed]);
       writeFileSync(join(seed, "README.md"), "fixture\n");
+      writeFileSync(join(seed, "unchanged.js"), "export const supported = true;\n");
       git(seed, "add", ".");
       git(seed, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "baseline");
       git(seed, "branch", "-M", "main");
@@ -78,7 +80,7 @@ describe("four-agent coordinator canary", () => {
         issue: 1,
         issueSessionId: `issue-1:${baselineSha}`,
         baselineSha,
-        profile: "consensus",
+        profile: "consensus", finalReviewer: "antigravity",
         originalRoster: [...agents],
         branchTemplate: "issue-{issue}/{agent}",
         baseBranch: "main",
@@ -112,6 +114,7 @@ describe("four-agent coordinator canary", () => {
       );
 
       const checkArgv: string[][] = [];
+      const comments: string[] = [];
       const mirror = new BareMirror(paths.mirror, origin);
       const dependencies: RunLoopDependencies = {
         tmux: null,
@@ -124,7 +127,12 @@ describe("four-agent coordinator canary", () => {
           return { url: "https://github.com/example/fixture/pull/1" };
         },
         processRunner: async (argv) => {
-          checkArgv.push([...argv]);
+          if (argv[0] === "gh") {
+            if (argv.includes("POST")) comments.push(argv.at(-1)!);
+            return { exitCode: 0, stderr: "", stdout: argv.includes("user") ? '{"login":"owner"}'
+              : argv.includes("POST") ? '{"id":17}' : '[[]]' };
+          }
+          if (argv[0] !== "git") checkArgv.push([...argv]);
           return { exitCode: 0, stdout: "", stderr: "" };
         }
       };
@@ -571,6 +579,113 @@ Implement the selected product files.
       }
       await loop.runTick();
 
+      expectStep("R6.final-review");
+      const reviewer = agentRuntimePaths(paths, "claude");
+      const pane = { id: "%7", window: "@3", pid: "1", token: "", dead: false };
+      const terminal = new TmuxController(async () => ({ exitCode: 0, stdout: "0\tclaude\t0\t0", stderr: "" }));
+      terminal.reviewPane = async () => ({ ...pane });
+      let launches = 0;
+      terminal.restartReviewer = async (_, agent, __, token, ___, permitted) => {
+        expect(agent.id).toBe("claude");
+        expect(permitted()).toBe(true);
+        pane.pid = String(++launches + 1);
+        pane.token = token;
+        return null;
+      };
+      const session = (id: string) => observeAgentLifecycle(paths, "claude", {
+        eventName: "SessionStart", kind: "session-start", sessionId: id
+      });
+      const resume = async () => {
+        loop = new CoordinatorRunLoop(paths, { ...dependencies, terminal });
+        return loop.runTick();
+      };
+      session("original");
+      const review = async (round: number, pin: string) => {
+        const old = readCursorsState(paths).agents.claude!.lastAcceptedActionId!;
+        writeFileSync(reviewer.ready, "ready " + old);
+        for (let tick = 0; tick < 4; tick++) await resume();
+        expect(existsSync(reviewer.action)).toBe(false);
+        expect(launches).toBe(round === 1 ? 1 : 3);
+        let sessionId = "review-" + round;
+        session(sessionId);
+        const confirmed = await resume();
+        await resume();
+        const order = currentOrder("claude");
+        if (round === 1) {
+          // Crash between publishing the file and saving the cursor.
+          writeCursorsState(paths, confirmed);
+          expect((await resume()).agents.claude).toMatchObject({ actionId: order.actionId, status: "ordered" });
+          expect(launches).toBe(1);
+          submit("claude", "Reviewed: wrong pin");
+          await resume();
+          expect(currentOrder("claude").task).toContain("Correct these outstanding items");
+          pane.dead = true;
+          const held = await resume();
+          expect(held.holds[0]?.reason).toBe("harness-gone");
+          setOwnerPause(paths, false, { hold: held.holds[0]!.id });
+          await resume();
+          await resume();
+          pane.dead = false;
+          sessionId = "replacement";
+          session(sessionId);
+          session("review-1");
+          const recovered = await resume();
+          expect(recovered.finalReview?.restart).toMatchObject({ confirmed: sessionId, actionId: order.actionId, round });
+          expect(currentOrder("claude").task).toContain("Correct these outstanding items");
+          expect(launches).toBe(2);
+        }
+        const action = readFileSync(reviewer.action, "utf8");
+        const tree = JSON.parse(action.match(/^- review-target worktree .*: (".*")$/m)![1]) as string;
+        expect(git(tree, "rev-parse", "HEAD")).toBe(pin);
+        expect(readFileSync(join(tree, "unchanged.js"), "utf8")).toContain("supported");
+        for (const name of [".plans", ".signals", ".code-reviews"])
+          expect(existsSync(join(tree, name, "issue-1"))).toBe(false);
+        const command = action.split("\n").find(line => line.startsWith("git -C "))!;
+        const patch = execFileSync("/bin/sh", ["-c", command], { encoding: "utf8" });
+        expect(patch).toContain("src/revision.txt");
+        expect(patch).not.toContain("comparison.md");
+        expect(action).not.toContain("amendment-approval");
+        expect(action).toContain("github-issue.json");
+        expect(order.inputs.map(i => i.kind)).toContain("approved-amendment-request");
+        if (round === 2) expect(order.inputs.map(i => i.kind)).toEqual(expect.arrayContaining(["final-review", "final-response"]));
+        const findings = round === 1
+          ? "### F1 blocking\nFile: src/revision.txt:1\nRule: retain data\nFailure: write drops data\n" +
+            "### F2 minor\nFile: src/revision.txt:1\nRule: retain case\nFailure: case changes"
+          : "None";
+        const sha = submit("claude", [
+          "Action: " + order.actionId, "Round: " + round, "Inputs: " + computeInputSetHash(order.inputs),
+          "Reviewed: " + pin, "## Findings", findings, "## Verdict", round === 1 ? "blocking" : "clear"
+        ].join("\n"));
+        observeAgentLifecycle(paths, "claude", { kind: "stopped", eventName: "Stop", sessionId });
+        if (round === 2) pane.dead = true; // completed evidence wins over exit detection
+        await resume();
+        return sha;
+      };
+      const reviewSha = await review(1, revisionPin);
+      expectStep("R6.final-fix");
+      const beforeFix = currentOrder("cursor");
+      request("cursor", "test/final.test.ts");
+      await resume();
+      expectStep("R4.amend-ballot");
+      for (const agent of activeAfterDrop) respond(agent, { disposition: "approve", rationale: "Exercise the reported bug." });
+      await resume();
+      expectStep("R6.final-fix");
+      const fix = currentOrder("cursor");
+      expect(fix.round).toBe(1);
+      expect(fix.inputs).toEqual(beforeFix.inputs);
+      expect(fix.scopeHash).not.toBe(beforeFix.scopeHash);
+      expect(fix.approvedPaths).toContain("test/final.test.ts");
+      commitAndPush("cursor", "test/final.test.ts", "final regression\n", "regression");
+      const fixedPin = commitAndPush("cursor", "src/revision.txt", "corrected\n", "fix");
+      submit("cursor", JSON.stringify({
+        ...commonArtifact(fix, "final-fix-ready"), actionId: fix.actionId, reviewSha,
+        inputSetHash: computeInputSetHash(fix.inputs), round: 1, scopeHash: fix.scopeHash,
+        basedOn: [revisionPin], revisedBranchHead: fixedPin,
+        responses: [{ id: "F1", disposition: "fixed", reason: "retained all data" },
+          { id: "F2", disposition: "rejected", reason: "case is preserved" }]
+      }));
+      await resume();
+      await review(2, fixedPin);
       expectStep("R7.finalize");
       expect(readCursorsState(paths).derived.consensus).toMatchObject({
         round: 1,
@@ -603,7 +718,7 @@ Implement the selected product files.
           "cursor",
           JSON.stringify({
             ...commonArtifact(order, "finalization"),
-            consensusSha: revisionPin,
+            consensusSha: fixedPin,
             finalSha,
             checks: [{ argv: ["node", "-e", "process.exit(0)"], exitCode: 0 }]
           })
@@ -611,6 +726,9 @@ Implement the selected product files.
       }
       const final = await loop.runTick();
       expect(final.completed).toBe(true);
+      expect(comments).toHaveLength(1);
+      expect(comments[0]).toContain("case is preserved");
+      expect(comments[0]).toContain(fixedPin);
       expect(final.publication).toMatchObject({
         status: "completed",
         finalSha,

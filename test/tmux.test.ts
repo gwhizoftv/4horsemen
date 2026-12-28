@@ -2692,6 +2692,59 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     }
   });
 
+  it("restarts only an idle, unchanged reviewer in the same live pane with a separate log", async ctx => {
+    const root = mkdtempSync(join(tmpdir(), "coord-review-"));
+    roots.push(root);
+    const logs = join(root, "logs");
+    const agent = { id: "claude", root, launcher: "start-claude.sh", harnessProcess: "cat", delivery: "both" as const };
+    writeFileSync(join(root, agent.launcher), "#!/bin/sh\nprintf '❯\\n-- INSERT --\\n'\nexec cat\n", { mode: 0o700 });
+    const socket = "coord-review-" + process.pid;
+    const runner: TmuxRunner = args => runTmux(["-L", socket, "-f", "/dev/null", ...args]);
+    if ((await runner(["new-session", "-d", "-s", "keeper"])).exitCode) return ctx.skip();
+    const ctrl = new TmuxController(runner, null, null, null, noopSleep, "grp", null);
+    try {
+      await ctrl.startSession(3, [agent], () => logs);
+      const target = ctrl.target(3, agent.id);
+      await expect.poll(() => ctrl.capturePane(target)).toContain("INSERT");
+      const pane = (await ctrl.reviewPane(target))!;
+      const restart = () => ctrl.restartReviewer(3, agent, pane, "review-1", logs, () => true);
+      await runner(["send-keys", "-t", pane.id, "-l", "draft"]);
+      await expect.poll(() => ctrl.capturePane(target)).toContain("draft");
+      expect(await restart()).not.toBeNull();
+      expect(await ctrl.reviewPane(target)).toEqual(pane);
+      await runner(["send-keys", "-t", pane.id, "C-u"]);
+      await expect.poll(() => ctrl.capturePane(target)).not.toContain("draft");
+      expect(await restart()).toBeNull();
+      const fresh = (await ctrl.reviewPane(target))!;
+      expect(fresh).toMatchObject({ window: pane.window, id: pane.id, token: "review-1" });
+      expect(fresh.pid).not.toBe(pane.pid);
+      expect(await restart()).not.toBeNull();
+      expect(await ctrl.reviewPane(target)).toEqual(fresh);
+      expect(readdirSync(logs).filter(f => f.endsWith(".log"))).toHaveLength(2);
+    } finally { await runner(["kill-server"]); }
+  });
+
+  it.each(["draft", "copy", "activity", "pid", "unknown"])("defers a live restart on %s", async change => {
+    const root = mkdtempSync(join(tmpdir(), "coord-review-"));
+    roots.push(root);
+    const agent = { id: "claude", root, launcher: "start-claude.sh", delivery: "both" as const };
+    writeFileSync(join(root, agent.launcher), "#!/bin/sh\n", { mode: 0o700 });
+    const pane = { window: "@3", id: "%8", pid: "17", dead: false, token: "" };
+    const calls: string[] = [];
+    let captures = 0;
+    const ctrl = new TmuxController(async args => {
+      calls.push(args[0]!);
+      if (args[0] === "capture-pane") return ok(++captures === 2 && change === "draft"
+        ? "❯ owner text\n  more text\n-- INSERT --\n" : "❯\n-- INSERT --\n");
+      if (args.at(-1)?.includes("@coord-review")) return change === "unknown" ? ok("") :
+        ok("%8\t@3\t" + (change === "pid" ? "18" : "17") + "\t0");
+      return ok("0\tclaude\t" + (change === "copy" ? "1" : "0") + "\t0");
+    }, null, null, null, noopSleep);
+    expect(await ctrl.restartReviewer(3, agent, pane, "fresh", root, () => change !== "activity")).not.toBeNull();
+    expect(calls).not.toContain("if-shell");
+    expect(calls).not.toContain("respawn-pane");
+  });
+
   it("keeps cleared startup output and exit details across relaunch and teardown", async () => {
     const root = mkdtempSync(join(tmpdir(), "coord-tmux-diag-"));
     roots.push(root);

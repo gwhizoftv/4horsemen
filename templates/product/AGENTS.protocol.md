@@ -151,6 +151,14 @@ Code-review style write-ups use:
 
 (`Conclusion` is accepted as an alias for Verdict.)
 
+For a final code review, inspect the whole supplied change for bugs. Use
+the action's filtered checkout and diff command. Follow its exact report
+headings, finding IDs, severities and verdict. You may run small original
+checks. Do not run the implementation's test files or suites. When assigned
+a response, address every finding on your ordinary issue branch. Explain
+each fix or rejection and publish the response separately from product work.
+The revision test and file map rules apply to fixes.
+
 A **comparison** (`.code-reviews/issue-<n>/comparison.md`) must include a
 heading line that is exactly one of:
 

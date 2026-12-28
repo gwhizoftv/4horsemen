@@ -370,7 +370,7 @@ it.for(scenarios)("preserves the original panes and gates real PTY input (%s)", 
     const { control, redeem, connect } = requests(record);
     const spec = { ...registration, key, primary: await tmux.primaryIdentity(key), start: startIdentity(root, key) };
     const panes = async () => (await runner(["list-panes", "-s", "-t", target, "-F", "#{pane_id}:#{pane_pid}"])).stdout;
-    const before = await panes();
+    let before = await panes();
     const { file } = await (await control("register", { registration: spec })).json();
     const path = (await redeem(launchUrl(file))).headers.get("location")!;
     const feed = connect(path + "status");
@@ -390,6 +390,17 @@ it.for(scenarios)("preserves the original panes and gates real PTY input (%s)", 
     a.socket.send(JSON.stringify({ cols: 95, rows: 31 }));
     b.socket.send(Buffer.from("bravo\r"));
     await expect.poll(() => capture("claude")).toContain("bravo");
+    if (scenario === "drop during input") {
+      const name = tmux.target(key, "claude");
+      const original = (await tmux.reviewPane(name))!;
+      expect((await runner(["respawn-pane", "-k", "-t", original.id, "cat"])).exitCode).toBe(0);
+      const fresh = (await tmux.reviewPane(name))!;
+      expect(fresh).toMatchObject({ id: original.id, window: original.window, dead: false });
+      expect(fresh.pid).not.toBe(original.pid);
+      b.socket.send(Buffer.from("new session\r"));
+      await expect.poll(() => capture("claude")).toContain("new session");
+      before = await panes();
+    }
     if (scenario === "drop during registration" || scenario === "drop during status") {
       const open = vi.fn(async () => true);
       const attach = browserBatch(root, null, "test", settings, open);

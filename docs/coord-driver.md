@@ -976,7 +976,7 @@ workflow; no new owner command is required.
 After the complete third-round ballot batch is published, both `revise` and
 `escalate` become recorded follow-up obligations. Earlier rounds retain their
 revision and owner-escalation behavior. A unanimous ballot goes straight to
-finalization; otherwise the decision is labeled `revision-limit-active-roster-v1`,
+the independent review. Otherwise the decision is labeled `revision-limit-active-roster-v1`,
 not unanimous approval, and `R6.follow-up` orders only the active objectors.
 There is no fourth revision or same-pin retry vote at the limit.
 
@@ -990,15 +990,10 @@ and required backlink/revision/key, then retains its verified number and URL.
 Transient lookup failures retain the receipt for another verification attempt,
 not another issue creation. Missing or incorrectly linked issues need correction.
 
-After active objectors have filed, the authorized reviser performs the usual
-current-issue cleanup. Ancestry checks and the final suite still apply to the
-exact revision, classified from the frozen baseline. The PR describes the
-capped conclusion and links the follow-ups. The configured PR policy, including
-whether the coordinator merges, is unchanged. Failed checks cannot be deferred
-as objections. Status names outstanding filers; inspect access or a harness
-hold before using the existing owner recovery controls. Dropping an eligible
-non-reviser removes its active filing obligation but records it as dropped,
-not as having approved or filed; the authorized reviser cannot be dropped.
+The PR describes the capped conclusion and links the follow-ups. Failed
+checks cannot be deferred as objections. Status names outstanding filers.
+Dropping a non-reviser removes its active filing obligation and records the
+drop. The authorized reviser cannot be dropped.
 
 Existing format-4 limit questions recover from the preserved final ballots;
 the coordinator retires the obsolete question without fabricating an owner
@@ -1007,6 +1002,45 @@ preserves the final product pin and earlier selection authority while the
 remaining final ballot denominator is republished. It cannot restart product
 work, including when one agent remains. Earlier escalation questions still
 use the numbered prompt menu (number + Enter; `s` redisplays it).
+
+## Final review
+
+New consensus issues save `finalReviewer` from the workspace at start. The
+default is `antigravity`. Solo, reviewed and existing issues without this
+setting keep their old sequence. After agreement and any required filings,
+coord selects the preferred active non-author, continuing in original roster
+order and wrapping if necessary. Codex, Claude and Antigravity can report
+session changes. Grok (including the old Cursor seat), Muse and OpenCode are
+ineligible. A hold keeps the assignment. A formal drop selects the next
+eligible peer when another review is due.
+
+Each `R6.final-review` starts in a [fresh session](readiness-policy.md#fresh-review-sessions).
+The reviewer gets the frozen issue, approved plan and amendments, a filtered
+checkout and a command for the complete baseline-to-product diff. Later
+rounds include the preceding report and response. The reviewer publishes
+`.code-reviews/issue-<n>/final-review-<agent>-round-<k>.md`.
+
+A blocking finding orders `R6.final-fix` on the winner's ordinary issue
+branch. The author answers every ID, including minors, with a fix or a
+reasoned rejection in `.signals/issue-<n>/final-fix-ready-<agent>-round-<k>.json`.
+The approved file map, amendment process and candidate checks apply. An
+all-rejected response retains the pin and still gets reconsidered. A clear
+or minor-only report ends review. The third response ends it even with
+disagreements. This limit is independent of consensus voting.
+
+Use `coord skip-final-review --issue N` while waiting on the reviewer,
+including during a hold. A skip leaves required filings and author responses
+intact. Status and the PR record a skip, including when no reviewer is
+available. Cleanup removes only current-issue records from the latest
+authorized product. Final checks run on that cleanup commit against the
+frozen baseline.
+
+Coord posts one review history comment with links to the original reports
+and responses. If posting fails, inspect status and rerun the issue to retry.
+Coord looks for its own marker before posting. A missing response from GitHub
+does not invalidate the PR. Any outstanding blockers or unreviewed fix leave
+a draft for the owner, even with `coord-merged`. A clean review or a skip
+before findings retains the configured merge policy.
 
 ## Owner controls
 

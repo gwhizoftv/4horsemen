@@ -61,7 +61,7 @@ describe("coordinator verification gates", () => {
       return argv[0] === failing ? { exitCode: 1, stdout: "", stderr: failing === "native" ? "ERR_PNPM_NO_SCRIPT Missing script: test:new" : `${argv[0]} broke` } : { exitCode: 0, stdout: "ok", stderr: "" };
     };
     const loop = () => new CoordinatorRunLoop(paths, { tmux: null, mirror: new BareMirror(paths.mirror, seed), processRunner });
-    const observe = (stepId: "R4.implement" | "R6.revise", productPin: string) => {
+    const observe = (stepId: "R4.implement" | "R6.final-fix" | "R6.revise", productPin: string) => {
       const order = buildOrder(paths, readStartState(paths), readCursorsState(paths), "codex", stepId, stepId === "R6.revise" ? 1 : null);
       return { order, observation: { agent: "codex", actionId: order.actionId, submissionSha: productPin,
         status: "satisfied" as const, outstanding: [], productPin } };
@@ -234,10 +234,10 @@ describe("coordinator verification gates", () => {
     expect(stateModule.readConfig(start.configPath)).toMatchObject({ pollIntervalMs: 4321, checks: [], adoptedChecks: [expect.objectContaining({ proposal })] });
   });
 
-  it("rejects a failing candidate with its command and log, and fails again after a restart", async () => {
+  it.each(["R4.implement", "R6.final-fix"] as const)("rejects a failing %s candidate with its log across restart", async step => {
     const gate = gateFixture("coordinator");
     gate.fail("lint");
-    const { order, observation } = gate.observe("R4.implement", gate.implementationPin);
+    const { order, observation } = gate.observe(step, gate.implementationPin);
     const rejected = await gate.loop().verifyCandidateChecks(readStartState(gate.paths), order, observation, readCursorsState(gate.paths));
     expect(rejected.status).toBe("rejected");
     const logPath = /\(log: (.+?)\)/.exec(rejected.outstanding[0]!)?.[1];

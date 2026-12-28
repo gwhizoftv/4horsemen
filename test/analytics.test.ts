@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildAnalytics, renderAnalytics, renderElections } from "../src/analytics.js";
+import { buildAnalytics, renderAnalytics, renderElections, reviewMetrics, renderReviewMetrics } from "../src/analytics.js";
 import { electionRows, summarizeStage } from "../src/electionAnalytics.js";
-import { journalEventSchema, startStateSchema, type AnalyticsRuntimeState, type JournalEvent } from "../src/state.js";
+import { acceptedSubmissionSchema, journalEventSchema, startStateSchema, type AnalyticsRuntimeState, type JournalEvent } from "../src/state.js";
 import { verificationMeasurement } from "../src/verificationLog.js";
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "support", "fixtures");
@@ -40,6 +40,26 @@ const start = startStateSchema.parse({
   checks: [{ name: "true", argv: ["true"] }],
   pollIntervalMs: 1000,
   createdAt: "2026-08-21T00:00:00.000Z"
+});
+
+it("counts each review once across replay and keeps findings attributed after a drop", () => {
+  const journal = ["R1.join", "R6.final-review", "R6.final-fix", "R6.final-review"].map((from, sequence, steps) =>
+    journalEventSchema.parse({ formatVersion: 4, sequence, at: new Date(Date.parse(start.createdAt) + (sequence + 1) * 1000).toISOString(),
+      type: "gate-advanced", details: { from, to: steps[sequence + 1] ?? "R7.finalize", round: 1 } }));
+  const first = { stepId: "R6.final-review", agent: "claude", round: 1, submissionSha: "d".repeat(40), path: "a.md",
+    acceptedAt: start.createdAt, report: { pin: start.baselineSha, inputSetHash: "b".repeat(64), verdict: "blocking",
+      actionId: "10000000-0000-4000-8000-000000000001", findings: ["A", "B"].map(id =>
+        ({ id, severity: "blocking", file: "a", line: 1, rule: "retain", failure: "lost" })) } } as const;
+  const second = { ...first, round: 2, agent: "antigravity", submissionSha: "e".repeat(40) };
+  const response = { ...first, report: undefined, stepId: "R6.final-fix", submissionSha: "f".repeat(40),
+    fix: { artifact: "final-fix-ready", protocolVersion: 1, agent: "codex", issue: 89, issueSessionId: start.issueSessionId,
+      inputSetHash: first.report.inputSetHash, scopeHash: first.report.inputSetHash, round: 1, basedOn: [start.baselineSha],
+      revisedBranchHead: second.submissionSha, actionId: first.report.actionId, reviewSha: first.submissionSha,
+      responses: [{ id: "A", disposition: "fixed", reason: "retained" }, { id: "B", disposition: "rejected", reason: "unreachable" }] } };
+  const metrics = reviewMetrics({ start, journal, reviews: [first, first, response, second].map(s => acceptedSubmissionSchema.parse(s)) });
+  expect(metrics).toMatchObject({ reviewMs: 2000, fixMs: 1000, byReviewer: {
+    claude: { fixed: 1, rejected: 1, unanswered: 0 }, antigravity: { unanswered: 2 } } });
+  expect(renderReviewMetrics([metrics, metrics])).toContain("fixed=2");
 });
 
 describe("published election analytics", () => {

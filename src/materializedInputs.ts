@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
+import { readGitHubIssueSnapshot } from "./githubIssue.js";
 import { git } from "./gitExec.js";
 import { sha256 } from "./hash.js";
 import type { BareMirror } from "./mirror.js";
@@ -28,7 +29,7 @@ import type { BoundInput, MaterializedInputEntry, MaterializedInputs, Materializ
  * small, and are exported as files.
  */
 export const MATERIALIZED_MARKDOWN_KINDS: ReadonlySet<string> = new Set([
-  "plan", "review", "selected-plan", "amendment-request", "approved-amendment-request", "amendment-approval",
+  "final-review", "final-response", "plan", "review", "selected-plan", "amendment-request", "approved-amendment-request", "amendment-approval",
   "plan-ballot", "plan-verify-ballot", "plan-revision", "consensus-ballot", "check-proposal"
 ]);
 
@@ -38,7 +39,7 @@ export const MATERIALIZED_MARKDOWN_KINDS: ReadonlySet<string> = new Set([
  * imports, tests, and configuration that a list of changed paths does not carry.
  */
 export const MATERIALIZED_PIN_KINDS: ReadonlySet<string> = new Set([
-  "implementation",
+  "review-target", "implementation",
   "revision",
   "prior-revision",
   "consensus"
@@ -187,7 +188,25 @@ const makeFilesReadOnly = (root: string): void => {
   for (const entry of readdirSync(root)) makeFilesReadOnly(join(root, entry));
 };
 
+const checkoutPath = (paths: IssueRuntimePaths, bound: BoundInput) =>
+  bound.kind === "review-target" ? containedPath(paths.issueWorktreesRoot, `review-${bound.commitSha}`)
+    : inputWorktreePath(paths, bound.agent, bound.commitSha);
+
+const reviewRoots = (issue: number) => [".plans", ".signals", ".code-reviews"].map(root => `${root}/issue-${issue}`);
+
+function reviewTreeValid(root: string, issue: number, baseline: string): boolean {
+  const excluded = reviewRoots(issue);
+  const extras = git(root, "ls-files", "--others", "-z");
+  return !extras.exitCode && !extras.stdout && excluded.every(path => {
+    assertNoSymlink(root, join(root, path));
+    return !lstatSync(join(root, path), { throwIfNoEntry: false });
+  }) &&
+    git(root, "cat-file", "-e", baseline + "^{commit}").exitCode === 0 &&
+    git(root, "diff", "--quiet", "--no-ext-diff", "HEAD", "--", ".", ...excluded.map(p => ":(exclude,literal)" + p)).exitCode === 0;
+}
+
 export const materializeBoundInputs = async (input: {
+  baseline?: string;
   mirror: MaterializationMirror;
   paths: IssueRuntimePaths;
   inputs: readonly BoundInput[];
@@ -195,6 +214,21 @@ export const materializeBoundInputs = async (input: {
   const omitted: string[] = [];
   const documents = input.inputs.filter((bound) => MATERIALIZED_MARKDOWN_KINDS.has(bound.kind));
 
+  const target = input.inputs.find(b => b.kind === "review-target");
+  let issue: ReturnType<typeof readGitHubIssueSnapshot> | undefined;
+  if (target) {
+    try {
+      issue = readGitHubIssueSnapshot(input.paths.issueSnapshot);
+      if (issue.number !== input.paths.issue || !input.baseline) throw new Error("Missing review baseline or wrong issue");
+    } catch (error) {
+      return { inputSetHash: null, packetDir: null, manifestPath: null, entries: [], worktrees: [],
+        omitted: [(error as Error).message] };
+    }
+  }
+  const snapshot = issue && JSON.stringify(issue, null, 2) + "\n";
+  if (target && snapshot && input.baseline) documents.push({
+    kind: "issue", agent: target.agent, path: "github-issue.json", commitSha: input.baseline
+  });
   let inputSetHash: string | null = null;
   let packetDir: string | null = null;
   let manifestPath: string | null = null;
@@ -204,16 +238,18 @@ export const materializeBoundInputs = async (input: {
     // Hashed from the bound set alone, so the packet a given action needs is
     // named before anything is read. That is what lets an existing packet be
     // recognised without touching the mirror at all.
-    inputSetHash = computeInputSetHash(documents);
+    inputSetHash = target ? sha256(JSON.stringify([target, input.baseline, snapshot, documents]))
+      : computeInputSetHash(documents);
     packetDir = inputPacketPath(input.paths, inputSetHash);
     manifestPath = containedPath(packetDir, "manifest.json");
 
-    const reused = readPacketManifest(manifestPath, inputSetHash, documents);
+    const packet = readPacketManifest(manifestPath, inputSetHash, documents);
+    const reused = target && packet?.omitted.length ? null : packet;
     if (reused === null && existsSync(packetDir)) {
       // Present but not trustworthy: identity, coverage, or a digest did not
       // hold. Rebuild rather than serve it, and say so — a packet that changed
       // under a content address is worth an operator seeing.
-      omitted.push(`packet ${packetDir} failed validation and was rebuilt`);
+      if (!target) omitted.push(`packet ${packetDir} failed validation and was rebuilt`);
       rmSync(packetDir, { recursive: true, force: true });
     }
     if (reused !== null) {
@@ -230,7 +266,7 @@ export const materializeBoundInputs = async (input: {
       mkdirSync(staging, { recursive: true, mode: 0o700 });
       try {
         for (const bound of documents) {
-          const blob = await input.mirror.readBlob(bound.commitSha, bound.path);
+          const blob = bound.kind === "issue" ? snapshot ?? null : await input.mirror.readBlob(bound.commitSha, bound.path);
           if (blob === null) {
             omitted.push(`${bound.kind} from ${bound.agent}: ${bound.commitSha}:${bound.path} is unreadable`);
             continue;
@@ -257,8 +293,11 @@ export const materializeBoundInputs = async (input: {
     if (!MATERIALIZED_PIN_KINDS.has(bound.kind)) continue;
     if (seen.has(bound.commitSha)) continue;
     seen.add(bound.commitSha);
-    const localPath = inputWorktreePath(input.paths, bound.agent, bound.commitSha);
-    if (existsSync(localPath) && worktreeHead(localPath) !== bound.commitSha) {
+    const localPath = checkoutPath(input.paths, bound);
+    assertNoSymlink(input.paths.coordRoot, localPath);
+    const filtered = bound.kind === "review-target" && issue;
+    if (existsSync(localPath) && (worktreeHead(localPath) !== bound.commitSha ||
+        (filtered && !reviewTreeValid(localPath, filtered.number, input.baseline!)))) {
       // `<agent>-<sha8>` is not a unique function of the pin: two pins for one
       // agent sharing eight hex characters resolve here. Reusing on the path
       // alone would let an action cite one commit while pointing every reader
@@ -271,7 +310,17 @@ export const materializeBoundInputs = async (input: {
       mkdirSync(dirname(localPath), { recursive: true, mode: 0o700 });
       try {
         await input.mirror.materializeWorktree(localPath, bound.commitSha);
+        if (filtered) {
+          for (const root of reviewRoots(filtered.number)) {
+            const path = containedPath(localPath, root);
+            assertNoSymlink(input.paths.coordRoot, path);
+            rmSync(path, { recursive: true, force: true });
+          }
+          if (worktreeHead(localPath) !== bound.commitSha || !reviewTreeValid(localPath, filtered.number, input.baseline!))
+            throw new Error("review checkout or baseline unavailable");
+        }
       } catch (error) {
+        if (filtered) await input.mirror.removeWorktree(localPath);
         rmSync(localPath, { recursive: true, force: true });
         omitted.push(
           `${bound.kind} worktree from ${bound.agent} at ${bound.commitSha}: ${(error as Error).message}`
@@ -291,7 +340,7 @@ export const worktreeLabelsFor = (paths: IssueRuntimePaths, inputs: readonly Bou
   new Set(
     inputs
       .filter((bound) => MATERIALIZED_PIN_KINDS.has(bound.kind))
-      .map((bound) => basename(inputWorktreePath(paths, bound.agent, bound.commitSha)))
+      .map((bound) => basename(checkoutPath(paths, bound)))
   );
 
 /**

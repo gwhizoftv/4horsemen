@@ -258,7 +258,8 @@ describe("agent-facing language", () => {
   it("keeps internal vocabulary out of every generated action type", () => {
     const paths = fixture();
     for (const [stepId, body] of renderEveryStep(paths)) {
-      expect(body).toContain("## Repo context");
+      if (stepId === "R6.final-review") expect(body).not.toContain("## Repo context");
+      else expect(body).toContain("## Repo context");
       expect(body).toContain("## Changed paths for the bound pins");
       expect(findAgentLanguageViolations(body), stepId).toEqual([]);
     }
@@ -349,14 +350,14 @@ describe("agent-facing language", () => {
   });
 
   it("covers every workflow step and every evidence id", () => {
-    expect(everyStep).toHaveLength(14);
+    expect(everyStep).toHaveLength(16);
     const subjects = new Set<string>();
     for (const stepId of everyStep) {
       const subject = agentFacingSubject(STEP_DEFINITIONS[stepId].evidenceId);
       expect(subject, stepId).toBeTruthy();
       subjects.add(subject);
     }
-    expect(subjects.size).toBe(14);
+    expect(subjects.size).toBe(everyStep.length);
     for (const subject of agentFacingSubjects()) {
       expect(findAgentLanguageViolations(subject), subject).toEqual([]);
     }

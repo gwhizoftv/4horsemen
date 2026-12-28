@@ -1,4 +1,4 @@
-import type { CheckProposal, FollowUpEvidence, FollowUpIssueArtifact, PlanAmendmentRequest } from "./protocol.js";
+import type { FinalFix, FinalReport, CheckProposal, FollowUpEvidence, FollowUpIssueArtifact, PlanAmendmentRequest } from "./protocol.js";
 
 export const DEFAULT_MAX_REVISION_ROUNDS = 3;
 
@@ -20,6 +20,8 @@ export type EvidenceId =
   | "amendment-response-accepted"
   | "comparison-published"
   | "comparison-response-accepted"
+  | "final-review-published"
+  | "final-fix-pinned"
   | "revision-pinned"
   | "follow-up-published"
   | "consensus-response-accepted"
@@ -36,6 +38,8 @@ export type WorkflowStepId =
   | "R4.amend-ballot"
   | "R5.compare"
   | "R5.compare-ballot"
+  | "R6.final-review"
+  | "R6.final-fix"
   | "R6.revise"
   | "R6.follow-up"
   | "R6.ballot"
@@ -206,6 +210,20 @@ export const STEP_DEFINITIONS: Readonly<Record<WorkflowStepId, StepDefinition>> 
     requiredPath: (issue, agent) => `.signals/issue-${issue}/follow-up-ready-${agent}-round-3.json`,
     task: "File a linked GitHub issue for your remaining objections to the final revision, then publish only the filing receipt. Do not change product files."
   },
+  "R6.final-review": {
+    id: "R6.final-review", gateId: "gate-6-consensus", evidenceId: "final-review-published",
+    participants: "reviser", submissionMode: "git",
+    requiredPath: (issue, agent, round) => `.code-reviews/issue-${issue}/final-review-${agent}-round-${round ?? 1}.md`,
+    task: "Review the whole product change for bugs against the supplied issue and approved plan, including amendments. " +
+      "Read the filtered checkout and full diff. Avoid earlier comparisons and ballots. Publish only the review."
+  },
+  "R6.final-fix": {
+    id: "R6.final-fix", gateId: "gate-6-consensus", evidenceId: "final-fix-pinned",
+    participants: "reviser", submissionMode: "git",
+    requiredPath: (issue, agent, round) => `.signals/issue-${issue}/final-fix-ready-${agent}-round-${round ?? 1}.json`,
+    task: "Check every finding including minors. Fix or reject each with a reason of up to 2,000 characters. Use the current branch. " +
+      "Pin the changed product commit if any were fixed, otherwise keep the exact prior pin. Publish the signal separately." + BUILD_DISCIPLINE_NOTE
+  },
   "R7.finalize": {
     id: "R7.finalize",
     gateId: "gate-7-finalized",
@@ -244,6 +262,8 @@ const consensusSteps: readonly WorkflowStepId[] = [
   "R6.revise",
   "R6.ballot",
   "R6.follow-up",
+  "R6.final-review",
+  "R6.final-fix",
   "R7.finalize"
 ];
 
@@ -266,6 +286,9 @@ export const stepsForProfile = (profile: WorkflowProfile): readonly WorkflowStep
   return soloSteps;
 };
 
+export const isProductStep = (step: WorkflowStepId | null): step is "R4.implement" | "R6.revise" | "R6.final-fix" =>
+  step === "R4.implement" || step === "R6.revise" || step === "R6.final-fix";
+
 export const participantsForStep = (
   stepId: WorkflowStepId,
   profile: WorkflowProfile,
@@ -274,6 +297,8 @@ export const participantsForStep = (
 ): readonly string[] => {
   const step = STEP_DEFINITIONS[stepId];
   if (activeRoster.length === 0) return [];
+  if (stepId === "R6.final-review" || stepId === "R6.final-fix")
+    return reviser && activeRoster.includes(reviser) ? [reviser] : [];
   if (step.participants === "all") return activeRoster;
   const designated = reviser !== undefined && activeRoster.includes(reviser) ? reviser : activeRoster[0] as string;
   if (step.participants === "reviser") return [designated];
@@ -344,6 +369,7 @@ export type MaterializedInputs = {
 };
 
 export type InternalOrder = {
+  findingIds?: readonly string[];
   requiredChangeIds?: readonly string[];
   actionId: string;
   issue: number;
@@ -407,7 +433,9 @@ export type CheckResult = {
 /** Coordinator results for one bound product pin, rendered for every reader. */
 export type CandidateResults = { agent: string; commitSha: string; results: readonly CheckResult[] };
 
-export type EvidenceObservation = {
+export type ReviewEvidence = { report?: FinalReport; fix?: FinalFix };
+
+export type EvidenceObservation = ReviewEvidence & {
   requiredChanges?: readonly string[];
   agent: string;
   actionId: string;
@@ -433,7 +461,7 @@ export type MachineDecision =
   | { type: "begin-amendment"; agent: string; submissionSha: string; request: PlanAmendmentRequest }
   | { type: "resolve-amendment"; approved: boolean }
   | { type: "prepare-action"; agent: string; stepId: WorkflowStepId; round: number | null }
-  | {
+  | (ReviewEvidence & {
       type: "accept-submission";
       agent: string;
       submissionSha: string;
@@ -445,7 +473,7 @@ export type MachineDecision =
   policyDigest?: string;
   checkResults?: readonly CheckResult[];
       followUp?: FollowUpEvidence;
-    }
+    })
   | {
       type: "accept-response";
       requiredChanges?: readonly string[];

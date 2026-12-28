@@ -1,9 +1,31 @@
 # Readiness policy — ready file, keystroke safety, and workflow truth
 
 The coordinator sends an agent its next action when the agent says it is ready.
-Hook execution state never decides delivery. This file names the authorizations,
+Fresh reviews require additional session identity evidence. This file names the authorizations,
 the keystroke-safety checks that guard every send, the stall watchdog, and the
 refusal codes. Explicit owner reminders follow the separate contract below.
+
+## Fresh review sessions
+
+Before publishing a final review, coord reserves an assignment and checks
+the existing pane, foreground process, completed turn, matching ready receipt
+and empty composer. An unused fresh session also qualifies for replacement.
+Busy work, a draft, a dialog, copy mode or uncertain observations defer a
+live restart. The guarded replacement keeps the pane, attached clients and
+old log. Each review needs a different, unused session ID. A stale ready
+receipt, owner reminder or hold release cannot establish that identity.
+Inspect `coord status --issue N` for the reason for a wait.
+
+Restarting coord retains the assignment. A confirmed reviewer exit after
+publication causes a hold if no completion is present. Inspect the pane
+and use `coord resume --issue N --hold ID`. Coord requires proof of a fresh
+replacement in the same pane before resending the same assignment. If
+identity cannot be established, release the hold and use
+`coord restart-action --issue N --agent NAME` to replace unfinished work,
+or use `coord skip-final-review --issue N` to record a skip. A skip is also
+available during a reviewer hold. It preserves a manual pause.
+
+## Ordinary delivery
 
 | Layer | Mechanism | Authority for |
 | --- | --- | --- |

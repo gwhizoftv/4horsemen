@@ -49,8 +49,46 @@ const mirror = (blob: string | null, overrides: Partial<EvidenceMirror> = {}): E
   ...overrides
 });
 
+describe("independent review evidence", () => {
+  const target = { kind: "review-target", agent: "claude", commitSha: sha("2"), path: "revision.json" };
+  const review = order({ stepId: "R6.final-review", evidenceId: "final-review-published", round: 1, inputs: [target] });
+  const finding = "### F1 blocking\nFile: src/product.ts:7\nRule: retain data\nFailure: the write loses rows";
+  const text = ["Action: " + review.actionId, "Round: 1", "Inputs: " + computeInputSetHash(review.inputs),
+    "Reviewed: " + target.commitSha, "## Findings", finding, "## Verdict", "blocking"].join("\n");
+  it("validates every line and rejects stale or contradictory reports", async () => {
+    const check = (body: string) => evaluateEvidence(review, sha("e"), mirror(body));
+    expect(await check(text)).toMatchObject({ status: "satisfied", report: { findings: [{ id: "F1", line: 7 }] } });
+    for (const bad of [text.replace(target.commitSha, sha("3")), text.replace(":7", ":0"),
+      text.replace("src/product.ts", "../bad"), text.replace("Failure:", ""), text.replace("retain data", "x".repeat(2001)),
+      text.replace(finding, finding + "\n" + finding), text.replace(/blocking$/, "clear"), text.replace("F1", "a".repeat(33)),
+      text.replace(finding, Array.from({ length: 51 }, (_, i) => finding.replace("F1", "A" + i)).join("\n"))])
+      expect((await check(bad)).status).toBe("rejected");
+  });
+  it("binds every response to its review, permitted paths and sole product parent", async () => {
+    const action = order({ stepId: "R6.final-fix", evidenceId: "final-fix-pinned", round: 1, findingIds: ["F1"],
+      approvedPaths: ["src/product.ts"], scopeHash: "b".repeat(64), scopeRequired: true,
+      inputs: [{ ...target, kind: "prior-revision" }, { ...target, kind: "final-review", commitSha: sha("4") }] });
+    const answer = { id: "F1", disposition: "fixed", reason: "write preserves rows" };
+    const fix = { protocolVersion: 1, issue: 1, issueSessionId: action.issueSessionId, agent: action.agent,
+      artifact: "final-fix-ready", actionId: action.actionId, inputSetHash: computeInputSetHash(action.inputs),
+      round: 1, scopeHash: action.scopeHash, reviewSha: sha("4"), basedOn: [target.commitSha],
+      revisedBranchHead: sha("d"), responses: [answer] };
+    const check = async (patch: object, overrides?: Partial<EvidenceMirror>) =>
+      (await evaluateEvidence(action, sha("e"), mirror(JSON.stringify({ ...fix, ...patch }), overrides))).status;
+    const rejected = [{ ...answer, disposition: "rejected" }];
+    expect(await check({})).toBe("satisfied");
+    expect(await check({ responses: rejected, revisedBranchHead: target.commitSha })).toBe("satisfied");
+    for (const bad of [{ responses: [] }, { responses: rejected }, { responses: [answer, answer] },
+      { responses: [{ ...answer, reason: " " }] }, { reviewSha: sha("b") }, { revisedBranchHead: target.commitSha }])
+      expect(await check(bad)).toBe("rejected");
+    expect(await check({}, { changedPaths: async () => [] })).toBe("rejected");
+    expect(await check({}, { changedPaths: async () => ["other"] })).toBe("rejected");
+    expect(await check({}, { isAncestor: async () => false })).toBe("rejected");
+  });
+});
+
 describe("agreed file-map amendments", () => {
-  it.each(["R4.implement", "R6.revise"] as const)("admits a bound request, not readiness, from %s", async (stepId) => {
+  it.each(["R4.implement", "R6.revise", "R6.final-fix"] as const)("admits a bound request, not readiness, from %s", async (stepId) => {
     const action = order({ stepId, evidenceId: stepId === "R4.implement" ? "implementation-pinned" : "revision-pinned",
       approvedPaths: ["src/product.ts"], scopeHash: "a".repeat(64) });
     const request = { protocolVersion: 1, artifact: "plan-amendment-request", issue: 1, agent: action.agent,

@@ -1,6 +1,7 @@
+import { reviewProgress } from "./finalReview.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, unlinkSync } from "node:fs";
-import { clearCompletion } from "./action.js";
+import { clearCompletion, clearReady, readReady } from "./action.js";
 import { clearAgentResponse } from "./ballotResponse.js";
 import { agentResponsePath, agentRuntimePaths, type IssueRuntimePaths } from "./paths.js";
 import { computeConsensusDerived, computeImplementationSelectionDerived, computePlanSelectionDerived,
@@ -43,10 +44,26 @@ const rederiveAfterDrop = (
   const priorImplementation = cursors.derived.implementationSelection;
   const priorConsensus = cursors.derived.consensus;
   let next = dropAgent(cursors, dropped, now);
+  if (cursors.finalReview) {
+    const lost = cursors.finalReview.restart?.agent === dropped;
+    if (cursors.pendingAmendment) {
+      for (const agent of next.activeRoster) clearAgentLocalWork(paths, agent, cursors.agents[agent]?.actionId ?? null);
+    }
+    clearAgentLocalWork(paths, dropped, cursors.agents[dropped]?.actionId ?? null);
+    next = {
+      ...next, derived: cursors.derived,
+      accepted: cursors.accepted, acceptedResponses: cursors.acceptedResponses,
+      finalReview: { ...cursors.finalReview, ...(lost && { restart: undefined, wait: undefined }) }
+    };
+    // The selected product and verified scope were sealed before this drop.
+    if (priorConsensus?.round !== DEFAULT_MAX_REVISION_ROUNDS) {
+      return resetOwnerGuidance(next);
+    }
+  }
   // A completed third revision is product authority, not a fresh plurality
   // election. Republish only the final denominator before deriving its successor.
   if (priorConsensus?.round === DEFAULT_MAX_REVISION_ROUNDS &&
-    ["R6.ballot", "R6.follow-up", "R7.finalize"].includes(cursors.issueCursor.stepId)) {
+    (cursors.finalReview || ["R6.ballot", "R6.follow-up", "R7.finalize"].includes(cursors.issueCursor.stepId))) {
     const agents = { ...next.agents };
     for (const agent of next.activeRoster) {
       clearAgentLocalWork(paths, agent, cursors.agents[agent]?.actionId ?? null);
@@ -57,6 +74,7 @@ const rederiveAfterDrop = (
     clearAgentLocalWork(paths, dropped, cursors.agents[dropped]?.actionId ?? null);
     return resetOwnerGuidance(cursorsStateSchema.parse({
       ...next, agents,
+      ...(next.finalReview && { finalReview: { ...next.finalReview, restart: undefined, wait: undefined } }),
       issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round: priorConsensus.round },
       // Preserve the old decision until the reduced roster's batch is published.
       derived: cursors.derived,
@@ -389,6 +407,34 @@ export const dropOwnerAgent = (paths: IssueRuntimePaths, agent: string, now = ne
       }).state;
 };
 
+export const skipFinalReview = (paths: IssueRuntimePaths, now = new Date().toISOString()) => {
+  const start = readStartState(paths);
+  return mutateCursorsState(paths, current => {
+    const p = reviewProgress(start, current);
+    if (!current.finalReview || current.abandoned || current.completed || current.issueCursor.stepId !== "R6.final-review" ||
+        p?.step !== "R6.final-review" || !p.reviewer || current.issueCursor.round !== p.round)
+      throw new Error("No pending final review to skip.");
+    const agent = p.reviewer;
+    const id = current.agents[agent]?.actionId ?? current.finalReview.restart?.actionId;
+    const holds = current.holds.filter(h => h.agent !== agent || h.actionId !== id);
+    const actionSafety = { ...current.actionSafety };
+    if (actionSafety[agent]?.actionId === id) delete actionSafety[agent];
+    appendJournal(paths, { type: "final-review", agent, details: { skipped: true, round: p.round,
+      eventId: `skip-review:${start.issueSessionId}:${p.round}` } }, now);
+    if (id) {
+      const runtime = agentRuntimePaths(paths, agent);
+      const receipt = readReady(runtime.ready, paths.completesRoot);
+      if (receipt?.actionId === id) clearReady(runtime.ready, paths.completesRoot, receipt);
+      clearAgentLocalWork(paths, agent, id);
+    }
+    const next = replaceCursor(current, agent, { actionId: null, status: "idle", actionDigest: null,
+      submissionSha: null, submissionMode: null, outstanding: [] }, now);
+    return { ...next, holds, paused: current.manualPaused || holds.length > 0, actionSafety,
+      amendmentRetirements: [...(current.amendmentRetirements ?? []), ...(id ? [{ agent, actionId: id }] : [])],
+      finalReview: { ...current.finalReview, restart: undefined, wait: undefined, skipped: "owner request" } };
+  }).state;
+};
+
 export const setOwnerPause = (
   paths: IssueRuntimePaths, paused: boolean | "toggle",
   options: { hold?: string; agent?: string; resetBudget?: boolean } = {}, now = new Date().toISOString()
@@ -410,6 +456,13 @@ export const setOwnerPause = (
           holdId = holds[0]!.id;
         }
         const next = holdId === null ? setPaused(current, paused === "toggle" ? !current.manualPaused : paused, now) : releaseHold(current, holdId, resetBudget, now);
+        const restart = current.finalReview?.restart;
+        const released = current.holds.find(h => h.id === holdId);
+        if (restart && released?.actionId === restart.actionId) {
+          const lost = released.reason === "harness-gone" && !!restart.confirmed;
+          next.finalReview = { ...current.finalReview!, restart: { ...restart, since: now,
+            ...(lost && { released: true, lost: true }) } };
+        }
         if (holdId !== null) appendJournal(paths, { type: "hold-released", details: {
           hold: holdId, resetNudgeBudget: resetBudget, eventId: `release:${holdId}`
         } }, now);

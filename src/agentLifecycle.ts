@@ -116,6 +116,7 @@ export const agentLifecycleEntrySchema = z
     retiredSessionIds: z.array(z.string().min(1)).max(16).default([]),
     /** A new session was established and no prompt has been submitted since: it may be sent its action. */
     freshSession: z.boolean().default(false),
+    reviewUnused: z.boolean().optional(),
     /** A consumed ready receipt: the agent is idle after this action and may be sent the next one. */
     ready: z.object({ actionId: z.string().uuid(), at: timestampSchema }).strict().nullable().default(null),
     /** Signals seen since the last send that this session is idle: its ready receipt and its turn's Stop. */
@@ -388,6 +389,7 @@ export const markActionInjected = (
       {
         ...current,
         ready: null,
+        reviewUnused: false,
         idleEvidence: NO_IDLE_EVIDENCE,
         freshSession: false,
         health: acceptedDuringAttempt ? "healthy" : "unknown",
@@ -575,7 +577,7 @@ export const applyLifecycleObservation = (
   // Tool hooks are watchdog activity only: they never touch delivery or health.
   if (observation.kind === "tool-start" || observation.kind === "tool-activity") {
     const { sequence, pending } = entry.toolActivity;
-    return agentLifecycleEntrySchema.parse({ ...entry, idleEvidence: { ...entry.idleEvidence, turnEndedAt: null }, toolActivity: {
+    return agentLifecycleEntrySchema.parse({ ...entry, reviewUnused: false, idleEvidence: { ...entry.idleEvidence, turnEndedAt: null }, toolActivity: {
       sequence: sequence + 1,
       pending: observation.kind === "tool-start" ? pending + 1 : Math.max(0, pending - 1),
       at: now
@@ -629,6 +631,7 @@ export const applyLifecycleObservation = (
     action,
     sessionId,
     retiredSessionIds,
+    ...(beginsSession ? (newSession ? { reviewUnused: !sentUnfinished } : {}) : { reviewUnused: false }),
     freshSession,
     idleEvidence,
     toolActivity,

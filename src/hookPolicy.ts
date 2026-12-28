@@ -256,7 +256,7 @@ export const assertRequiredArtifact = (input: { clone: string; configPath: strin
       const tree = inspect("ls-tree", "-z", tip!, "--", required);
       const index = inspect("ls-files", "--stage", "-z", "--", required);
       if (tree === "" && index === "" && file === undefined &&
-        (cursor.stepId === "R4.implement" || cursor.stepId === "R6.revise")) {
+        (cursor.stepId === "R4.implement" || cursor.stepId === "R6.revise" || cursor.stepId === "R6.final-fix")) {
         const changes = inspectOutgoingChanges(input.clone, line,
           localConfigGet(input.clone, "consensus.remoteName") ?? "origin",
           localConfigGet(input.clone, "consensus.sharedBranch") ?? "main");

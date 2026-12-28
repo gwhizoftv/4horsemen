@@ -12,6 +12,15 @@ it("reports unknown runtime containment rather than inferring it from installati
     .toContain("containment hook=unverified shim=unverified (session identity unavailable)");
 });
 
+it("shows skipped independent review and a pending comment without downgrading a clean single survivor", () => {
+  const state = complete();
+  state.publication.reviewComment = { error: "lookup interrupted" };
+  const text = renderIssueReport({ ...start("coord-merged"), finalReviewer: "antigravity" }, state);
+  expect(text).toContain("Final review skipped");
+  expect(text).toContain("Review comment pending: lookup interrupted");
+  expect(text).toContain("coordinator opens and merges");
+});
+
 const start = (policy: StartState["prPolicy"]): StartState =>
   ({
     formatVersion: 4,

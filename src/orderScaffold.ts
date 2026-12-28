@@ -7,7 +7,7 @@ import {
   computeInputSetHash,
   revisionProductInputs
 } from "./evidence.js";
-import { isBallotStep, PRESERVATION_NOTE, type BoundInput, type WorkflowStepId } from "./steps.js";
+import { isProductStep, isBallotStep, PRESERVATION_NOTE, type BoundInput, type WorkflowStepId } from "./steps.js";
 
 export type ArtifactScaffoldContext = {
   stepId: WorkflowStepId;
@@ -18,6 +18,7 @@ export type ArtifactScaffoldContext = {
   automationDigest: string;
   inputs: readonly BoundInput[];
   eligibleChoices: readonly string[];
+  findingIds?: readonly string[];
   requiredChangeIds?: readonly string[];
   round: number | null;
   approvedPaths: readonly string[];
@@ -70,10 +71,15 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
         ...(ctx.scopeHash === undefined ? {} : { scopeHash: ctx.scopeHash }),
         approvedPaths: ctx.approvedPaths.length > 0 ? [...ctx.approvedPaths] : ["<path-from-selected-plan>"]
       };
+    case "R6.final-fix":
     case "R6.revise":
       return {
         ...withHash(ctx),
-        artifact: "revision-ready",
+        ...(ctx.stepId === "R6.final-fix" ? {
+          artifact: "final-fix-ready", actionId: ctx.actionId,
+          reviewSha: ctx.inputs.find(i => i.kind === "final-review")?.commitSha ?? PLACEHOLDER_SHA,
+          responses: (ctx.findingIds ?? []).map(id => ({ id, disposition: "<fixed or rejected>", reason: "<reason>" }))
+        } : { artifact: "revision-ready" }),
         round: ctx.round ?? 1,
         revisedBranchHead: PLACEHOLDER_SHA,
         ...(ctx.scopeHash === undefined ? {} : { scopeHash: ctx.scopeHash }),
@@ -99,7 +105,7 @@ export const artifactScaffoldValue = (ctx: ArtifactScaffoldContext): Record<stri
       return {
         ...common(ctx),
         artifact: "finalization",
-        consensusSha: ctx.inputs[0]?.commitSha ?? PLACEHOLDER_SHA,
+        consensusSha: ctx.inputs.find(i => i.kind === "consensus")?.commitSha ?? PLACEHOLDER_SHA,
         finalSha: PLACEHOLDER_SHA,
         // The coordinator runs the final profile independently at finalSha.
         // Do not prompt an agent to fabricate a successful coordinator result.
@@ -205,6 +211,14 @@ const markdownHeadingScaffold = (ctx: ArtifactScaffoldContext): string => {
         "The rule and the failure are the deliverable. Also evaluate whether the plan stays within the issue, " +
         "reuses existing code and test support, justifies every new file, and proposes only focused tests.\n\n" + PRESERVATION_NOTE
       );
+    case "R6.final-review":
+      return "\n\nUse the following Markdown exactly. Repeat the four lines beginning with ### per finding " +
+        "(up to 50, unique IDs of 1–32 letters, digits, underscores or hyphens). Use blocking or minor. " +
+        "Keep each rule and failure on one line within 2,000 characters. With no findings write None instead. " +
+        "Use verdict blocking if any blocker exists, otherwise clear.\n\n" +
+        `Action: ${ctx.actionId}\nRound: ${ctx.round}\nInputs: ${computeInputSetHash(ctx.inputs)}\n` +
+        `Reviewed: ${ctx.inputs.find(i => i.kind === "review-target")?.commitSha}\n\n` +
+        "## Findings\n### F1 blocking\nFile: <path>:<positive line>\nRule: <rule>\nFailure: <concrete failure>\n\n## Verdict\n<blocking or clear>\n";
     case "R5.compare":
       return (
         "\n\nRequired markdown headings for this action (also in protocol.md; the list here is authoritative " +
@@ -250,7 +264,7 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
   const preamble = isResponse
     ? `\n\nWrite this JSON to the response path (replace any \`<...>\` placeholders):\n\n`
     : `\n\nWrite this JSON to the required path (replace any \`<...>\` placeholders; keep bound citations and digests exact):\n\n`;
-  const request = ctx.scopeHash !== undefined && (ctx.stepId === "R4.implement" || ctx.stepId === "R6.revise")
+  const request = ctx.scopeHash !== undefined && isProductStep(ctx.stepId)
     ? "\n\nIf the selected plan overlooked a necessary file, do not claim readiness or change the approved map yourself. " +
       "Instead, write the following alternative JSON at the same required path, commit and push ONLY that request artifact " +
       "(leave unfinished product edits unstaged), and submit its commit SHA using the same completion instructions. " +
@@ -274,7 +288,7 @@ export const renderArtifactScaffold = (ctx: ArtifactScaffoldContext): string => 
     ? "\n\nThis revision concluded at the three-revision limit with objections recorded in linked follow-up issues. " +
       "It was not unanimously approved. The legacy consensusSha field names the exact authorized final revision; only the usual current-issue cleanup is permitted."
     : "";
-  const checks = ["R4.implement", "R6.revise"].includes(ctx.stepId)
+  const checks = isProductStep(ctx.stepId)
     ? '\n\nWhen adding a new build/test entry point, optionally add "checkProposal" to this signal: { "implementationCommitSha": "<the product pin in this signal>", "commands": [{ "name": "<new check name>", "argv": ["<executable>", "<argument>"] }], "entryPointPaths": ["<tracked script or metadata path>"], "description": "<what these ordered commands check>" }. Use commands only to add requirements; do not remove or replace required checks. Existing commands automatically pick up new test cases. Review the bound proposal signals along with their code. Pending proposals carry through revisions when omitted; an explicit proposal for the same entry-point paths corrects that pending proposal before adoption. Coordination runs accepted additions before publication and saves them for eligible future issues; agents must not edit runtime settings.\n'
     : '';
   const reviewChecks = ctx.inputs.some((input) => input.kind === "check-proposal") ? "\n\nReview each bound check-proposal signal with its product code. The normal review decision authorizes these additional commands for final verification and eligible future issues.\n" : "";
