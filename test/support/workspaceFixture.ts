@@ -79,7 +79,10 @@ export const makeTempDirectory = (prefix = "coord-test-"): TempDirectory => {
   const root = mkdtempSync(join(tmpdir(), prefix));
   const cleanup = () => rmSync(root, { recursive: true, force: true });
   try {
-    return { workspaceRoot: realpathSync(root), cleanup };
+    // A shared trust parent needs three path components even under /tmp.
+    const workspaceRoot = join(realpathSync(root), "workspace");
+    mkdirSync(workspaceRoot);
+    return { workspaceRoot, cleanup };
   } catch (error) {
     cleanup();
     throw error;
