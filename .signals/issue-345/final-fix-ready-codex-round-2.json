@@ -1,0 +1,43 @@
+{
+  "protocolVersion": 1,
+  "issue": 345,
+  "issueSessionId": "issue-345:ad9a4c2ebca6632c8b9606621b7801b37295e246",
+  "agent": "codex",
+  "artifact": "final-fix-ready",
+  "inputSetHash": "64eafa580a688c761e0fcb5323b3e8a697d9235486dfeb5575ad8285a34b8026",
+  "round": 2,
+  "revisedBranchHead": "e0516d00a4d27bd76a203156e05d13fd188a2cc9",
+  "scopeHash": "cbf300c662ba625ae2e1a4148c4eafc41f8a1c5bb116c63d15b4feb768c55d0a",
+  "basedOn": [
+    "beb1849ef131581ed7775d98c0edd713681271c2"
+  ],
+  "actionId": "15a5d08b-7150-44c5-837b-8c61a979dc3a",
+  "reviewSubmissionSha": "170b1cb8b29d01630b88d82404ec3270322a157b",
+  "dispositions": [
+    {
+      "id": "escaped-quote-after-folder",
+      "disposition": "fixed",
+      "explanation": "A printed backslash now ends the generated folder suffix. The comparison preserves the escape and following text. Tests cover escaped single quotes in a message and escaped double quotes in an object diff."
+    },
+    {
+      "id": "escaped-newline-before-folder",
+      "disposition": "fixed",
+      "explanation": "The path matcher recognizes a printed escape immediately before a temporary root. A regression case checks two generated folders following a newline and a tab in one quoted value."
+    },
+    {
+      "id": "escaped-quote-in-preview",
+      "disposition": "fixed",
+      "explanation": "The preview check decodes Chai and JSON string escapes and compares the visible prefix with the full printed value. It also keeps literal outer quotes available when they belong to a raw diff. Tests cover a shortened folder after a tab and quote, and a path surrounded by literal quotes."
+    },
+    {
+      "id": "quoted-report-drops-tests",
+      "disposition": "fixed",
+      "explanation": "The parser looks for a child divider followed by the enclosing failure's divider with no intervening FAIL title. It retains the quoted report as part of the parent failure. Tests verify that an extra failure on either side changes the signature and appears by name in the excerpt."
+    },
+    {
+      "id": "folder-boundary-punctuation",
+      "disposition": "fixed",
+      "explanation": "The matcher accepts punctuation such as a query marker or angle bracket after a generated suffix, while keeping file extensions distinct. A tilde before the root now protects home-relative paths. Tests cover all three reported examples."
+    }
+  ]
+}
