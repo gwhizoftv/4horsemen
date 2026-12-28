@@ -383,12 +383,18 @@ describe("coordinator verification gates", () => {
           candidateExcerpt: checked.excerpt, baselineExcerpt: shared.excerpt });
         expect(result.finalRetry?.repeated).toBeUndefined();
       }
+      // The baseline can stop at compile even when the approved run reaches test.
+      const failedTest = { ...checked.failed, name: "test", argv: ["test"] };
       for (const comparison of [
         { baseline: { ...shared, modified: true } },
-        { baseline: { ...shared, results: [...passedCompile.results, shared.failed] } },
+        { selectedCommandCount: 2, baseline: shared,
+          checked: { ...checked, results: [...passedCompile.results, failedTest], failed: failedTest, failure: "test failed with exit 1" } },
         { checked: { ...checked, signature: null }, baseline: { ...shared, signature: null } }
       ]) {
-        expect(decideFinalizationChecks({ ...input, ...comparison }).correction).toEqual({ failure: previous, baselineFailed: true });
+        const result = decideFinalizationChecks({ ...input, ...comparison });
+        expect(result.status).toBe("rejected");
+        expect(result.correction).toEqual({ failure: previous, baselineFailed: true });
+        expect(result.finalRetry).toBeUndefined();
       }
     });
 
