@@ -141,7 +141,7 @@ export const seedTrackingRef = (fixture: LocalProduct, origin = join(fixture.wor
 export const makeProduct = (kind: ProductKind = "go", name = "myserver"): ProductFixture =>
   prepare(makeLocalProduct(kind, name), (fixture) => {
     const originPath = join(fixture.workspaceRoot, `${name}-origin.git`);
-    execFileSync("git", ["init", "-q", "--bare", originPath]);
+    execFileSync("git", ["init", "-q", "--bare", "--initial-branch=main", originPath]);
     git(fixture.productRoot, "remote", "add", "origin", originPath);
     git(fixture.productRoot, "push", "-q", "origin", "main");
     return { ...fixture, originPath };

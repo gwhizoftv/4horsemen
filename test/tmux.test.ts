@@ -2527,7 +2527,10 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       expect((await terminal.openOwnerAgentClients(9, agents)).status).toBe("opened");
       await runner(["select-window", "-t", "=coord-9-claude:=antigravity"]);
       await browser.ensureSession(9, agents);
-      expect((await runner(["select-pane", "-t", "=coord-9:=claude", "-T", "Task title"])).exitCode).toBe(0);
+      // A pane's default title is the machine name; a long one would push windows out of the ordinary bar.
+      for (const { id } of agents) {
+        expect((await runner(["select-pane", "-t", `=coord-9:=${id}`, "-T", "Task title"])).exitCode).toBe(0);
+      }
       expect((await browser.openOwnerAgentClients(9, agents)).status).toBe("opened");
 
       const host = (await runner(["display-message", "-p", "#{host_short}"])).stdout.trim();
