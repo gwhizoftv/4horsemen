@@ -1,0 +1,19 @@
+{
+  "actionId": "9ba9893c-eda5-4b1b-b3f9-25603504aee9",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "12498a0beee861ecbfa0263a41d0527eac6197a74fdbcc92895ed8f0e862b1ce",
+  "issue": 354,
+  "issueSessionId": "issue-354:44cfd87cc9f7c1ec2164f66a39e849e85877e75e",
+  "protocolVersion": 2,
+  "rationale": "Claude's round-2 revision resolves verification-1:codex#1 by retaining each stream's last usable report until a later report yields a complete FAIL group with a message, extends the single regression row to cover an incomplete trailing stderr report, updates the dispositions for ballot:codex#2 and verification-1:codex#1, and preserves the exact four approved paths.",
+  "requiredChanges": [],
+  "responseSha256": "13b96d16dd89905f28efc168df7dbc1e84d555df45fb5addb3ee2a8fc37517e8",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "aa62a5b2cf336fde8435cee3e53b8f124483dfc6",
+    "path": ".plans/issue-354/plan.md"
+  },
+  "round": 2
+}

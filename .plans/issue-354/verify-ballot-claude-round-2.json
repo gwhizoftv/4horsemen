@@ -1,0 +1,19 @@
+{
+  "actionId": "6c9a132c-4ab8-4aab-ae95-1478d8f4d8bb",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "12498a0beee861ecbfa0263a41d0527eac6197a74fdbcc92895ed8f0e862b1ce",
+  "issue": 354,
+  "issueSessionId": "issue-354:44cfd87cc9f7c1ec2164f66a39e849e85877e75e",
+  "protocolVersion": 2,
+  "rationale": "I wrote this plan and my first approval missed Codex's fault, so I tested harder: the revised rule keeps the last usable report as [verification-1:codex#1] asks, passes Codex's reproduced case and 20,000 random mixes of simulated, incomplete and real reports where the previous rule failed 4,381, the regression row covers it, the extractor returns exactly the four intended files, and all 17 change IDs are accounted for.",
+  "requiredChanges": [],
+  "responseSha256": "c4f5934ffcda421617627ed80d16afc2b175283e35819003739ab48307cc80b6",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "aa62a5b2cf336fde8435cee3e53b8f124483dfc6",
+    "path": ".plans/issue-354/plan.md"
+  },
+  "round": 2
+}
