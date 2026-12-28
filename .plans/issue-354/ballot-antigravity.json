@@ -1,0 +1,52 @@
+{
+  "actionId": "0172af01-891d-4f98-90ef-322a2d85b933",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "a633377e4b1fdef1d14ab766e56950560cac7a8e9c3375553dc95ec26547d1e5",
+  "issue": 354,
+  "issueSessionId": "issue-354:44cfd87cc9f7c1ec2164f66a39e849e85877e75e",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "3794316fe1c8a1170fdcfd6ed86d3fb140038539",
+      "path": ".plans/issue-354/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "82189a4f40420a41ea88d839433dae071c963dfc",
+      "path": ".plans/issue-354/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "56b1e58bf8950cd4c902fdab368bda6dc063113d",
+      "path": ".plans/issue-354/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan has the strongest empirical diagnosis from all 19 preserved check logs, keeps the fixture change minimal and safe via cpSync for both slow tests without rewriting .git/config or risking a file-wide beforeAll hook timeout, and already includes verifyCandidateChecks excerpt formatting, needing only targeted fixes to approved-path extraction, failureDiagnostics section/timeout priority, and regression-test coverage.",
+  "requiredChanges": [
+    "Move or de-backtick reference-only path/identifier tokens outside Reuse and Scope (such as test/verificationRunner.test.ts, runLoop.decisions, and verified.excerpt) so extractApprovedPaths resolves strictly to the four intended files (test/prepareAgentBranch.test.ts, src/verificationRunner.ts, src/runLoop.ts, test/runLoop.verification.test.ts).",
+    "In failureDiagnostics, prefer a recognized Failed Suites/Failed Tests summary on stderr over stdout, exclude Vitest ruler lines from error capture without treating bare '-' diff lines as dividers, and close/reset the section when non-summary output separates an earlier simulated banner from Vitest's final summary.",
+    "In failureDiagnostics, prioritize complete timeout failure groups ahead of non-timeout failures before applying the 8-line and 2,048-character excerpt limits so a test timeout is not truncated when preceded by multiple Failed Suites or assertion failures.",
+    "Capture the CoordinatorRunLoop log in the new test/runLoop.verification.test.ts regression case so synthetic failure output does not leak to other suites, and cover merged consecutive FAIL titles sharing an error, a bare '-' diff line, and multiple non-timeout failures preceding a timeout."
+  ],
+  "responseSha256": "12eae42ce2003260142634b729d2211fdf3e645bf709d1f8305ecf44867b70c0",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "ad09ebfff0b4cc23fd26ea076cbaac70f13ea153",
+      "path": ".plans/issue-354/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "55d55de766a4f54581fd74387ebcf85360fac4fe",
+      "path": ".plans/issue-354/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d6b4e9f56c138fbda640a458b6fbf513fa164fb4",
+      "path": ".plans/issue-354/review.md"
+    }
+  ]
+}

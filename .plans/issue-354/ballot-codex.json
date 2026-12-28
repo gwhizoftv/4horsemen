@@ -1,0 +1,52 @@
+{
+  "actionId": "41fbac6d-e291-4255-b395-5139edc9bcd2",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "a633377e4b1fdef1d14ab766e56950560cac7a8e9c3375553dc95ec26547d1e5",
+  "issue": 354,
+  "issueSessionId": "issue-354:44cfd87cc9f7c1ec2164f66a39e849e85877e75e",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "3794316fe1c8a1170fdcfd6ed86d3fb140038539",
+      "path": ".plans/issue-354/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "82189a4f40420a41ea88d839433dae071c963dfc",
+      "path": ".plans/issue-354/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "56b1e58bf8950cd4c902fdab368bda6dc063113d",
+      "path": ".plans/issue-354/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude measured the effect of concurrent load on the original and proposed setups, preserves four independent clone states through a small change confined to the two slow tests, and covers both candidate and final corrections.",
+  "requiredChanges": [
+    "Make extractApprovedPaths return exactly test/prepareAgentBranch.test.ts, src/verificationRunner.ts, src/runLoop.ts and test/runLoop.verification.test.ts. Move reference-only backticks for runLoop.decisions, verified.excerpt and test/verificationRunner.test.ts into Reuse and Scope or use plain text. Check the revised map.",
+    "Prefer the last complete Vitest failure report on stderr, using stdout when stderr has no complete report. Keep adjacent Failed Suites and Failed Tests together, discard earlier simulated reports after intervening ordinary output, and end the section at unrelated banners or footers. Never take a ruler as the error or a bare minus in an assertion diff as a ruler. Preserve the existing generic fallback if no usable report exists.",
+    "Select the timed-out test group before applying the eight-line and character limits, even after four distinct suite errors. Keep consecutive FAIL titles with their shared message and reserve room for the timeout itself. Retain stream tags, path normalization, generic diagnostics, full logs and signature behavior.",
+    "Use the planned final gate regression row to exercise earlier simulated output, enough preceding failures to exhaust eight lines, and consecutive FAIL titles sharing a timeout. Capture the loop log, assert that the owner summary and the correction built from outstanding contain the timed-out names and timeout without decoys, and keep the candidate excerpt assertion. Reuse the existing fixtures."
+  ],
+  "responseSha256": "d695a36b3a119b010518498210e5c5bd2f1c7b89aa1a05c08ec16b4bf237577c",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "ad09ebfff0b4cc23fd26ea076cbaac70f13ea153",
+      "path": ".plans/issue-354/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "55d55de766a4f54581fd74387ebcf85360fac4fe",
+      "path": ".plans/issue-354/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d6b4e9f56c138fbda640a458b6fbf513fa164fb4",
+      "path": ".plans/issue-354/review.md"
+    }
+  ]
+}

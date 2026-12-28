@@ -1,0 +1,56 @@
+{
+  "actionId": "e28b7eb6-21c9-43c3-8d6e-149f5d7cba92",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "a633377e4b1fdef1d14ab766e56950560cac7a8e9c3375553dc95ec26547d1e5",
+  "issue": 354,
+  "issueSessionId": "issue-354:44cfd87cc9f7c1ec2164f66a39e849e85877e75e",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "3794316fe1c8a1170fdcfd6ed86d3fb140038539",
+      "path": ".plans/issue-354/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "82189a4f40420a41ea88d839433dae071c963dfc",
+      "path": ".plans/issue-354/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "56b1e58bf8950cd4c902fdab368bda6dc063113d",
+      "path": ".plans/issue-354/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan has the strongest measured diagnosis, the narrowest fixture change that also covers the neighbouring 12.6-13.8 s test, and fixes both check messages, and its confirmed faults in the file map and excerpt selection need only small corrections, whereas Codex's omits the candidate correction and drops grouped titles, and Antigravity's rewrites fixtures across the whole file and loses failures after a common assertion diff.",
+  "requiredChanges": [
+    "File map: extractApprovedPaths returns 7 paths for this plan instead of the 4 intended. Name runLoop.decisions, verified.excerpt and test/verificationRunner.test.ts in plain prose, or only inside Reuse and Scope, so the approved set is exactly src/verificationRunner.ts, src/runLoop.ts, test/prepareAgentBranch.test.ts and test/runLoop.verification.test.ts. Run the extractor on the revised plan and state the result.",
+    "Excerpt priority: select complete timeout groups (every FAIL title plus the shared message) before applying the eight-line, 512-character and 2,048-character limits. Vitest prints Failed Suites before Failed Tests, so four suite failures currently fill all eight lines and hide the only timeout. I confirmed this on real Vitest 4.1.12 output.",
+    "Excerpt source: if stderr has a failed-test section, use it and ignore any section on stdout; use a stdout section only when stderr has none. Otherwise a passing test that prints a mock section to stdout can fill the excerpt first. Never take a ruler line such as [1/1] as an error message.",
+    "Grouped failures and diffs: keep consecutive FAIL titles with the one message they share, and do not let diff content such as a bare '-' line end the section. Keep signature, retry and baseline decisions unchanged.",
+    "Regression row: in the new runner mode, print the nine decoy lines and a mock failed-test section on stdout. On stderr print four suite failures, an assertion failure whose diff has a bare '-' line, then two tests sharing one timeout message. Assert both timed-out names and the timeout appear in outstanding[0] and in the buildOrder task, and that the decoys and mock do not. Keep it to this one row.",
+    "Capture the loop's log in that test through the existing log option, so its simulated failures do not add error-like lines to other suites' output.",
+    "Diagnosis: separate what was measured (the same test took 2.6 s idle and 14.3 s beside eight overlapping files) from what is inferred from the logs (which files overlap it, and that growth in the runLoop decisions suite explains the last rise). Add that Vitest can check the limit only after a synchronous test returns.",
+    "Margin: do not present 8-10 s as a result. Report this test's duration from coord's final check, and treat the second acceptance criterion as unmet if it is above 10 s. A file-wide template is the next step in that case, not part of this change."
+  ],
+  "responseSha256": "bb7ced86181e28fe60dcba5754b2873637f9031830a959f77505115aa443ad70",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "ad09ebfff0b4cc23fd26ea076cbaac70f13ea153",
+      "path": ".plans/issue-354/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "55d55de766a4f54581fd74387ebcf85360fac4fe",
+      "path": ".plans/issue-354/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d6b4e9f56c138fbda640a458b6fbf513fa164fb4",
+      "path": ".plans/issue-354/review.md"
+    }
+  ]
+}
