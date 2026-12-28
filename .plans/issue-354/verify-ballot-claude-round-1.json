@@ -1,0 +1,19 @@
+{
+  "actionId": "26b8deeb-9509-4cd7-97a5-a558062eeef6",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "89f55aa99b1458114c0c9a89354b1f2325d0da75ddf928de2d0d322aca5584be",
+  "issue": 354,
+  "issueSessionId": "issue-354:44cfd87cc9f7c1ec2164f66a39e849e85877e75e",
+  "protocolVersion": 2,
+  "rationale": "I wrote this plan, so I rechecked it against all 16 required changes and the review findings: each is in the design, file map or tests, the extractor returns exactly the four intended files, a prototype of the excerpt rule names the timed-out tests on real Vitest output, copied clones give the outcomes both changed tests assert, and the one deferral, a file-wide template, has a 10 s boundary in coord's final check.",
+  "requiredChanges": [],
+  "responseSha256": "a594c8edc81528cf4427c8138b171b150361ff90bf1cb94874139131372cdf5f",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "c77ba1d0de07785ac551635ab1852283a35754e4",
+    "path": ".plans/issue-354/plan.md"
+  },
+  "round": 1
+}

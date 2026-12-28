@@ -1,0 +1,21 @@
+{
+  "actionId": "d1510e43-2ceb-4db4-b91e-1210546e557a",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "89f55aa99b1458114c0c9a89354b1f2325d0da75ddf928de2d0d322aca5584be",
+  "issue": 354,
+  "issueSessionId": "issue-354:44cfd87cc9f7c1ec2164f66a39e849e85877e75e",
+  "protocolVersion": 2,
+  "rationale": "The revision addresses scope, timing evidence and timeout priority, but replacing the stderr report on a heading alone can still erase a complete timeout and show a simulated stdout failure.",
+  "requiredChanges": [
+    "Honor [ballot:codex#2] by retaining the last usable report per stream until a later report has at least one complete FAIL group with a message. Lines 87–99 discard the previous report at the next heading, even when every new group is later dropped. With a mock stdout report and the real #351 timeout on stderr followed by ordinary output, another Failed Tests banner, a FAIL title and a ruler without a message, this selects the mock. Extend the planned single regression row with that incomplete trailing report and keep the owner summary and correction assertions. Update the disposition accordingly."
+  ],
+  "responseSha256": "b837fb024c193e240a08418cb322ab559690205bc094b16f0d7c066ba0d164bc",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "c77ba1d0de07785ac551635ab1852283a35754e4",
+    "path": ".plans/issue-354/plan.md"
+  },
+  "round": 1
+}

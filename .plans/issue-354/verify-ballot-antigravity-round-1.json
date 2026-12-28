@@ -1,0 +1,19 @@
+{
+  "actionId": "a21b624b-73f9-4730-b3e4-d2d2f79cdff4",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "89f55aa99b1458114c0c9a89354b1f2325d0da75ddf928de2d0d322aca5584be",
+  "issue": 354,
+  "issueSessionId": "issue-354:44cfd87cc9f7c1ec2164f66a39e849e85877e75e",
+  "protocolVersion": 2,
+  "rationale": "Claude's revised plan resolves every required change and review finding—extractApprovedPaths yields the exact four intended files, failureDiagnostics prioritizes stderr timeout groups with safe ruler/diff handling and message reservation, the regression tests capture the loop log and cover all edge cases, and deferring the file-wide template carries a clear 10-second final-check boundary.",
+  "requiredChanges": [],
+  "responseSha256": "6ed5e3fa249e07d78096e9c559ee978808713c64d04a039f91e184242123cf86",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "c77ba1d0de07785ac551635ab1852283a35754e4",
+    "path": ".plans/issue-354/plan.md"
+  },
+  "round": 1
+}
