@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
+import { installContext } from "./dependencyInstall.js";
 import { verificationEnvironment } from "./verificationEnvironment.js";
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hermeticGitEnv } from "./mirror.js";
@@ -130,6 +131,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
   const pollMs = input.pollMs ?? 1_000;
   const joinWaitMs = input.joinWaitMs ?? 30 * 60_000;
   let environment = input.environment ?? { platform: process.platform, arch: process.arch, node: process.version, env: process.env };
+  const inherited = environment.env;
   const results: CheckResult[] = [];
   if (input.commands.length === 0) return { status: "passed", results };
 
@@ -273,7 +275,9 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
         queueWaitMs = Math.max(0, Date.parse(input.now()) - queuedAt);
       }
 
-      const argv = command.argv.map((argument) => argument.replaceAll("{worktree}", target));
+      const install = command.installCwd ? installContext(target, command.installCwd, inherited) : undefined;
+      const argv = install ? [...command.argv] : command.argv.map((argument) => argument.replaceAll("{worktree}", target));
+      if (install) progress(`[WAIT] Installing dependencies in ${install.cwd} (Node ${install.node})...`);
       const attempts = input.execution === "baseline" ? 1 : 1 + (command.retry ?? 0);
       let original: { result: ProcessResult; logPath: string; measurement: Pick<VerificationMeasurement, "durationMs" | "completedAt">; modified: boolean } | null = null;
       let retryNote: string | null = null;
@@ -301,7 +305,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
         };
         let result: ProcessResult;
         progress(`[WAIT] Running ${command.name}${attempt > 1 ? ` (diagnostic retry ${attempt - 1}; original failure remains)` : ""}...`);
-        try { result = await input.processRunner(argv, target, { env: environment.env }); }
+        try { result = await input.processRunner(argv, install?.cwd ?? target, { env: install?.env ?? environment.env }); }
         catch (error) {
           const launch = error as NodeJS.ErrnoException & { path?: string };
           if (input.phase === "finalization" && launch?.code === "ENOENT" && launch.path === argv[0] && existsSync(target)) {

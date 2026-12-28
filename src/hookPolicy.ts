@@ -1,3 +1,4 @@
+import { installContext } from "./dependencyInstall.js";
 import { NodePinError, verificationEnvironment } from "./verificationEnvironment.js";
 import { NO_CHECKS } from "./projectChecks.js";
 import { spawnSync } from "node:child_process";
@@ -116,7 +117,7 @@ export const resolvesExecutable = (command: string, cwd: string, env: NodeJS.Pro
  * the clone the hooks will run in.
  */
 export const unresolvableCommands = (config: CoordinatorConfig, cwd: string): string[] => {
-  const commands = [
+  const commands: CoordinatorConfig["checks"] = [
     ...(config.verify?.precommit ?? []),
     ...(config.verify?.prepush ?? []),
     ...(config.documentation?.verify.precommit ?? []),
@@ -136,7 +137,12 @@ export const unresolvableCommands = (config: CoordinatorConfig, cwd: string): st
   }
   for (const command of commands) {
     const executable = command.argv[0] as string;
-    if (!resolvesExecutable(executable, cwd, env)) missing.add(executable);
+    try {
+      const context = command.installCwd ? installContext(cwd, command.installCwd) : { cwd, env };
+      if (!resolvesExecutable(executable, context.cwd, context.env)) missing.add(executable);
+    } catch (error) {
+      missing.add(error instanceof NodePinError ? error.requirement : `${executable} (${String(error)})`);
+    }
   }
   return [...missing].sort();
 };

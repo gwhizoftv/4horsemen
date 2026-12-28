@@ -2,7 +2,8 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { proposeToolchainPolicy } from "./projectChecks.js";
+import { proposeToolchainPolicy, withInstallCheck } from "./projectChecks.js";
+import { dependencyExcludes } from "./dependencyInstall.js";
 import {
   git,
   gitOrThrow,
@@ -216,7 +217,9 @@ export type WorkspaceConfigInput = {
  */
 export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: CoordinatorConfig["coordination"]): CoordinatorConfig => {
   const declared = { ...input.saved, ...input.declared };
-  const checks = declared.checks ?? input.proposal.checks ?? [];
+  const dependencyInstall = input.declared?.dependencyInstall !== undefined
+    ? input.declared.dependencyInstall : settingsForOrigin(input.saved ?? null, input.origin)?.dependencyInstall;
+  const checks = withInstallCheck(declared.checks ?? input.proposal.checks ?? [], dependencyInstall);
   const verify = declared.verify ?? (input.saved ? undefined : input.proposal.verify ?? { precommit: [], prepush: [] });
   const toolchain = declared.toolchain ?? input.proposal.toolchain;
   const documentation = declared.documentation ?? input.proposal.documentation;
@@ -255,6 +258,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     digestPaths: declared.digestPaths ?? [],
     contextPaths: declared.contextPaths ?? [],
     checks,
+    ...(dependencyInstall !== undefined && { dependencyInstall }),
     postComplete: declared.postComplete,
     ...(input.saved?.adoptedChecks === undefined ? {} : { adoptedChecks: input.saved.adoptedChecks }),
     pollIntervalMs: declared.pollIntervalMs ?? 1_000,
@@ -321,6 +325,11 @@ export const sameRemote = (left: string, right: string): boolean => {
     value.replace(/^https:\/\/[^/@:]+@/, "https://").replace(/\.git$/, "").replace(/\/+$/, "");
   return strip(left) === strip(right) || strip(resolve(left)) === strip(resolve(right));
 };
+
+/** A workspace lookup by product name alone cannot transfer permission to run scripts. */
+export const settingsForOrigin = (saved: CoordinatorConfig | null, origin: string | null): CoordinatorConfig | null =>
+  !saved || (origin && sameRemote(saved.origin, origin)) ? saved :
+    { ...saved, dependencyInstall: undefined, checks: withInstallCheck(saved.checks, undefined) };
 
 /** An explicit, unstamped workspace may have no local owner checkout at all. */
 export const postCompleteProductRoot = (config: CoordinatorConfig, configPath: string, cwd: string): string | undefined => {
@@ -696,9 +705,10 @@ export const removeGitWrapper = (clone: string, options: EffectOptions): string 
   return null;
 };
 
-export const writeCloneExclude = (clone: string, options: EffectOptions): void => {
+export const writeCloneExclude = (clone: string, options: EffectOptions, installCwd?: string): void => {
   const excludePath = join(clone, ".git", "info", "exclude");
-  const outcome = writeManagedIgnoreFile(excludePath, DEFAULT_CLONE_IGNORES, { dryRun: options.dryRun });
+  const ignores = installCwd ? [...DEFAULT_CLONE_IGNORES, ...dependencyExcludes(installCwd)] : DEFAULT_CLONE_IGNORES;
+  const outcome = writeManagedIgnoreFile(excludePath, ignores, { dryRun: options.dryRun });
   if (!outcome.changed) {
     options.log(`clone exclude already current at ${excludePath}\n`);
     return;

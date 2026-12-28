@@ -988,7 +988,7 @@ publication. The journal records which tier failed.
 ### Product languages
 
 The driver needs Node 26 and pnpm 12; the product may use any toolchain.
-Onboarding reads the local tree without running build tools, project scripts,
+Discovery reads the local tree without running build tools, project scripts,
 package installation, or CI workflows. It lists suggestions with their source
 files. Existing test directories are context, not commands. Generated config is
 saved outside the product, at the printed absolute runtime config path (including
@@ -1030,17 +1030,76 @@ build systems or unresolved native parameters require interactive onboarding or
 with empty lists and the message `Automated checks skipped: none configured.`
 Malformed metadata/configuration is an error, not an empty result.
 
-Re-onboarding displays the saved lists and offers to keep or change them. A
-change replaces the saved commands and accepted additions, and resets advanced
-coordinator/documentation check overrides shown in the preview; cancellation writes
-nothing. Reinstall preserves saved choices. Ordinary settings changes apply to
-new issues; active issues retain their original local and final check policy.
+Re-onboarding offers to keep or change the saved project settings. Replacing
+build commands resets accepted additions and the advanced check overrides
+shown in the preview. Editing just the install preserves those settings.
+Cancellation leaves the settings unchanged. Active issues retain their frozen
+checks. Doctor checks executable availability. Build and test commands run at
+their configured gates.
 
-Installation records commands without running them. Doctor checks executable
-availability. Prepare tools and dependencies for agent clones and fresh
-verification worktrees. A missing tool or failed command blocks its configured
-gate with an actionable error. Empty gates explicitly report that checks were
-skipped. Passing a build-only list reports a build result, not a test result.
+### Product dependencies
+
+During `coord onboard`, review the proposed command and folder. Package scripts
+run with your privileges in each selected clone and in fresh verification
+worktrees. Approval persists across future changes to the lockfile. Choose
+**Do not install dependencies** to manage them yourself. Use **Change settings**
+to enable, replace or revoke an earlier choice.
+
+Coord reads files at the repository root without starting a package manager.
+
+| Project evidence | Suggested command |
+| --- | --- |
+| `pnpm-lock.yaml` | `pnpm install --frozen-lockfile` |
+| `package-lock.json` | `npm ci` |
+| `yarn.lock` with Yarn 1 evidence | `yarn install --frozen-lockfile` |
+| `yarn.lock` with modern Yarn evidence | `yarn install --immutable` |
+| `uv.lock` | `uv sync --locked` |
+| Flutter SDK in `pubspec.yaml` | `flutter pub get` |
+
+Yarn detection uses the package manager pin, `.yarnrc.yml` and lockfile
+markers. With missing or conflicting evidence, or a nested project, enter the
+command and repository-relative folder yourself or decline. Cargo and Go
+normally fetch dependencies during builds.
+
+For noninteractive use, pass a JSON file with `--declare`. This example
+approves a root install.
+
+```json
+{"dependencyInstall":{"argv":["pnpm","install","--frozen-lockfile"],"cwd":"."}}
+```
+
+For a project in a subfolder, this example also names an output to watch
+relative to that folder. Keep custom outputs ignored by the product.
+
+```json
+{"dependencyInstall":{"argv":["./setup"],"cwd":"client","outputPath":"vendor"}}
+```
+
+Paths must stay inside the checkout without passing through symlinks.
+Omitted `cwd` means the root. Arguments are literal. Supply
+`{"dependencyInstall":null}` to decline. Omitting this field keeps the
+saved decision for the same origin. Without approval, noninteractive setup
+reports the skip. Declaring a final check alone never approves a clone install.
+
+Onboarding installs after saving settings. Fresh issue starts check each
+selected clone after checkout. Coord uses the project's `.nvmrc` with a
+repository-root fallback. Install the required Node version beforehand.
+A private receipt records a clean success, the approved settings, Node
+version, project manifests, locks and observed outputs. Unchanged clones
+skip installation. Removing an observed dependency directory, Yarn PnP
+loader, virtual environment or Flutter package configuration triggers a
+refresh. A successful install can have no outputs. Without an indicator,
+coord cannot detect the loss of a custom dependency tree.
+
+A fresh verification worktree runs the approved install before other product
+final checks unless the list is empty or already declares an install.
+Local hooks keep their existing commands. If an install fails, read the
+clone name and output tail, resolve the cause and repeat onboarding or
+the failed start. Save pending tracked edits first. Installers that change
+tracked files fail even if the command exits successfully. Inspect any
+reported recovery problem before retrying. Uninstall removes the private
+receipt and managed excludes from retained clones and leaves dependencies
+in place.
 
 ### Checks introduced during an issue
 
@@ -1308,8 +1367,8 @@ repository's reviewed policy, copy the policy fields from `config.example.json`
 (including ordered setup/check commands, `verify`, `verification` and
 `documentation`) into a declaration and run `coord onboard <product> --declare
 <file>`. Do not pass the whole generated workspace config as a declaration.
-Fresh verification worktrees need their declared dependency setup command before
-checks; leave installation and build commands uncached.
+For fresh verification worktrees, use the approved dependency install or
+declare your own setup command before checks. Keep setup and builds uncached.
 
 Receipts live under the workspace runtime's `verification/receipts/` directory,
 shared across its agents and issues. Reuse still requires equivalent command,

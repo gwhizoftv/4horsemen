@@ -71,7 +71,7 @@ security sandbox. Peer agreement and passing checks still need your judgment.
 - **GitHub CLI (`gh`)**, authenticated for your product's issue and PR operations.
 - **tmux** for agent sessions.
 - **Your chosen coding-agent harnesses**, installed and authenticated.
-- **Your product's tools**, such as Go, Cargo, pytest, or the Flutter SDK, with its dependencies prepared.
+- **Your product's tools**, including the package manager and any Node version pinned in `.nvmrc`.
 
 The driver uses Node and pnpm regardless of your product's language. Public
 bootstrap works without GitHub authentication.
@@ -163,6 +163,15 @@ code. It shows the source of each suggestion and lets you choose commands, enter
 another ordered command list, or continue without automated checks. Multiple
 build systems remain separate choices. Test source files provide context; they
 are not executable commands.
+
+Dependency installation is a separate choice. Review the exact command and
+folder before approving it. Package scripts can run with your privileges.
+You can enter a custom command for a subfolder or decline installation.
+Coord remembers your answer for this repository, prepares each agent clone,
+and refreshes stale installs at fresh issue start. Noninteractive runs require
+saved approval or an explicit [dependency declaration](docs/setup-workspace.md#product-dependencies).
+An approved install also runs before nonempty product final checks unless
+you already have an install step.
 
 For nonempty commands, choose before each agent commit, before opening a pull
 request, or both. Onboarding prints the saved runtime config path. Re-onboarding

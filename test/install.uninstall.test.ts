@@ -94,11 +94,22 @@ describe("coord uninstall", () => {
 
   it("clears the wiring and the workspace entry, and keeps the clone", () => {
     const fixture = trackedProduct();
-    const result = installOnce(fixture);
+    const declarePath = writeDeclaration(fixture.workspaceRoot, {
+      checks: declaredChecks, verify: passingVerify, dependencyInstall: { argv: ["mkdir", "node_modules"] }
+    }, "dependencies");
+    const result = installOnce(fixture, { declarePath });
     const clone = result.clones[0] as string;
+    const receipt = join(clone, ".git/coord-dependency-install.json");
+    const unrelated = join(clone, ".git/owner-note");
+    writeFileSync(unrelated, "keep");
+    uninstallOnce(fixture, { dryRun: true });
+    expect(existsSync(receipt)).toBe(true);
 
     uninstallOnce(fixture);
 
+    expect(existsSync(receipt)).toBe(false);
+    expect(readFileSync(unrelated, "utf8")).toBe("keep");
+    expect(existsSync(join(clone, "node_modules"))).toBe(true);
     expect(existsSync(clone)).toBe(true);
     expect(existsSync(join(clone, ".coord"))).toBe(false);
     expect(existsSync(join(clone, ".git", "hooks", "pre-commit"))).toBe(false);

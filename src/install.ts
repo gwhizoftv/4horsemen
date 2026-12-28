@@ -1,4 +1,5 @@
 import { resolveProjectChecks, NO_CHECKS, type CheckSettings } from "./projectChecks.js";
+import { prepareDependencies, removeDependencyReceipt } from "./dependencyInstall.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -99,6 +100,13 @@ import { removeClaudeStatusLine, syncClaudeStatusLine } from "./claudeStatusLine
  * lands in agent clones or under `coord-runtime`.
  */
 
+type ReviewedInstall = {
+  origin: string | null;
+  saved: CoordinatorConfig | null;
+  declared: WorkspaceDeclaration | null;
+  decision: CoordinatorConfig["dependencyInstall"];
+};
+
 export type InstallOptions = {
   installRoot: string;
   productRoot: string;
@@ -108,6 +116,7 @@ export type InstallOptions = {
   cloneRoot?: string;
   declarePath?: string;
   checkSettings?: CheckSettings;
+  reviewedInstall?: ReviewedInstall;
   replaceCheckSettings?: boolean;
   origin?: string;
   baseBranch?: string;
@@ -320,7 +329,8 @@ const bootstrapCoordination = (installRoot: string, options: EffectOptions): voi
 const logProjectPolicy = (
   config: CoordinatorConfig,
   declared: WorkspaceDeclaration | null,
-  options: EffectOptions
+  options: EffectOptions,
+  selected: boolean
 ): void => {
   const source = (field: keyof WorkspaceDeclaration): string => declared?.[field] === undefined ? "inferred" : "declared";
   const commands = (checks: CoordinatorConfig["checks"] | undefined): string => checks === undefined
@@ -348,9 +358,14 @@ const logProjectPolicy = (
       `    coordinated prepush (declared): ${commands(config.verification.coordinated?.prepush)}`,
       `    candidate checks (declared): ${commands(config.verification.candidate?.checks)}`);
   }
-  lines.push("  These commands are recorded, not run during installation; product dependencies are not installed.",
-    "  Make tools and dependencies available to agent clones and fresh finalization worktrees.",
-    "  Onboarding's doctor checks executable availability, not whether the product suite passes.");
+  const decision = config.dependencyInstall;
+  const installSource = declared?.dependencyInstall !== undefined ? "declared" : selected ? "selected" :
+    decision === undefined ? "unanswered" : "saved";
+  lines.push(`  Dependencies (${installSource}): ${decision ? JSON.stringify(decision) : "product dependencies are not installed"}`);
+  if (decision && config.checks.length && !config.checks.some((check) => check.installCwd)) {
+    lines.push("  Keeping the existing final install command.");
+  }
+  lines.push("  Doctor checks executable availability. Build and test commands run at their configured gates.");
   const effectiveCommands = [...(config.verify?.precommit ?? []), ...(config.verify?.prepush ?? []), ...config.checks];
   if (effectiveCommands.some((check) => check.argv[0] === "pytest")) {
     lines.push("  pytest must be on PATH (activate your prepared environment); no tests collected is a failure.");
@@ -482,8 +497,14 @@ export const install = (options: InstallOptions): InstallResult => {
   const configPath = workspace.configPath;
   const proposal = proposeProjectPolicy(productRoot);
   const explicit = options.declarePath === undefined ? null : readDeclaration(options.declarePath);
-  const checkSettings = options.checkSettings ?? resolveProjectChecks(productRoot, explicit, previous);
-  const declared = { ...explicit, ...checkSettings };
+  const reviewed = options.reviewedInstall;
+  if (reviewed && (reviewed.origin !== origin || JSON.stringify(reviewed.declared) !== JSON.stringify(explicit) ||
+      JSON.stringify(reviewed.saved) !== JSON.stringify(previous))) {
+    throw new Error("Project settings changed during onboarding. Run onboarding again to review them.");
+  }
+  const { verify, checks } = options.checkSettings ?? resolveProjectChecks(productRoot, explicit, previous);
+  const declared = { ...explicit, verify, checks,
+    ...(reviewed?.decision !== undefined && { dependencyInstall: reviewed.decision }) };
   const mode: HookMode = options.vendor ? "vendor" : "shim";
   const sourceCommit = installSourceCommit(installRoot);
   const version = packageVersion(installRoot);
@@ -543,7 +564,7 @@ export const install = (options: InstallOptions): InstallResult => {
     delete config.verification;
     if (config.documentation) config.documentation = { ...config.documentation, verify: { precommit: [], prepush: [] }, checks: [] };
   }
-  logProjectPolicy(config, explicit, effects);
+  logProjectPolicy(config, explicit, effects, reviewed?.decision !== undefined);
   effects.log(`Build and test settings (${options.checkSettings ? "selected" : explicit ? "declared" : previous ? "saved" : "detected"}): ${configPath}\n`);
   if (config.checks.length === 0 && (config.verify?.precommit.length ?? 0) === 0 && (config.verify?.prepush.length ?? 0) === 0) effects.log(`${NO_CHECKS}\n`);
 
@@ -575,7 +596,7 @@ export const install = (options: InstallOptions): InstallResult => {
         "No other folder is trusted.\n");
     }
     writeGitWrapper({ installRoot, clone, options: effects });
-    writeCloneExclude(clone, effects);
+    writeCloneExclude(clone, effects, config.dependencyInstall?.cwd);
     configureCloneIdentity(
       clone,
       {
@@ -674,6 +695,7 @@ export const install = (options: InstallOptions): InstallResult => {
     JSON.stringify({ ...previous.coordination, installedAt: "" }) === JSON.stringify({ ...stamp, installedAt: "" })
       ? previous.coordination : stamp;
   writeWorkspaceConfig(workspace, config, effects, { previous, replaceAdopted: options.replaceCheckSettings });
+  prepareDependencies(config.dependencyInstall, seats.map(({ id, clone }) => ({ agent: id, clone })), effects);
   if (ui.kind === "terminal" && options.terminalProfiles !== false) {
     const { terminalProfileHost: host = defaultTerminalProfileHost() } = options;
     if (host) syncTerminalProfiles({ host, config, installRoot, options: effects });
@@ -853,6 +875,7 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     if (!options.deleteClones) {
       const profile = isGrokSeat(agent.id) ? removeGrokProfile(clone, effects) : null;
       if (profile) kept.push(`${profile} is tracked, edited or unverifiable and was left in place`);
+      removeDependencyReceipt(clone, effects);
       const shim = removeGitWrapper(clone, effects);
       if (shim) kept.push(`${shim} is tracked, edited or unverifiable and was left in place`);
     }
@@ -1002,6 +1025,7 @@ export type OnboardOptions = {
   cloneRoot?: string;
   declarePath?: string;
   checkSettings?: CheckSettings;
+  reviewedInstall?: ReviewedInstall;
   replaceCheckSettings?: boolean;
   agents?: readonly string[];
   profile?: string;
@@ -1057,6 +1081,7 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     cloneRoot: resolve(options.cloneRoot ?? parent),
     ...(options.declarePath === undefined ? {} : { declarePath: resolve(options.declarePath) }),
     checkSettings: options.checkSettings,
+    reviewedInstall: options.reviewedInstall,
     replaceCheckSettings: options.replaceCheckSettings,
     agents: options.agents ?? DEFAULT_AGENTS,
     profile: options.profile ?? "consensus",
