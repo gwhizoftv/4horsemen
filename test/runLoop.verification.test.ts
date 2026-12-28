@@ -1,18 +1,21 @@
 import { existsSync, mkdirSync, realpathSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { git } from "./support/workspaceFixture.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentRuntimePaths } from "../src/paths.js";
-import { buildOrder, CoordinatorRunLoop, type ProcessRunner } from "../src/runLoop.js";
-import { failureDiagnostics } from "../src/verificationRunner.js";
-import { cursorsStateSchema, readCursorsState, readJournal, readStartState, writeCursorsState } from "../src/state.js";
+import { buildOrder, CoordinatorRunLoop, decideFinalizationChecks, type ProcessRunner } from "../src/runLoop.js";
+import { effectiveCheckDigest } from "../src/checkAmendments.js";
+import * as verification from "../src/verificationRunner.js";
+import { cursorsStateSchema, readCursorsState, readJournal, readStartState, replaceCursor, setPaused, writeCursorsState } from "../src/state.js";
 import { renderIssueReport } from "../src/issueReport.js";
 import { setOwnerPause } from "../src/ownerControls.js";
 import { randomUUID } from "node:crypto";
 import { hookVerificationRecorder, createVerificationIngestor, verificationMeasurement } from "../src/verificationLog.js";
 import * as stateModule from "../src/state.js";
 import { actionIdFor, fixture, seedPendingPublication } from "./support/runLoopFixture.js";
+
+const { failureDiagnostics } = verification;
 
 describe("coordinator verification gates", () => {
   const cached = { inputs: "tree-excluding-evidence" as const, env: [], probes: [["probe"]] };
@@ -304,6 +307,112 @@ describe("coordinator verification gates", () => {
     expect(readJournal(paths).filter(e => e.type === "baseline-check")).toHaveLength(1);
   });
 
+  const sharedFailures = ["first", "second", "third", "fourth"].map(name => diff(name, "same"));
+  const baselineReport = report(...sharedFailures);
+  const approvedReport = report(...sharedFailures, diff("extra", "x"), sharedFailures[0]);
+  const failedCompile = (logPath: string, stderr = approvedReport): Extract<verification.RunVerificationResult, { status: "failed" }> => {
+    const failed = { name: "compile", argv: ["compile"], exitCode: 1, logPath };
+    return {
+      status: "failed", failed, results: [failed], stderr, failure: "compile failed with exit 1", note: null,
+      ...failureDiagnostics({ exitCode: 1, stdout: "", stderr }, "/tree", "/canonical"),
+      modified: false, environment: { platform: "linux", arch: "x64", node: "v26", env: {} }
+    };
+  };
+  const passedCompile = { status: "passed" as const, results: [{ name: "compile", argv: ["compile"], exitCode: 0, logPath: "pass.log" }] };
+
+  describe("final check decisions", () => {
+    const order = { agent: "codex", actionId: actionIdFor("codex") };
+    const start = { issueSessionId: "issue-1", baselineSha: "a".repeat(40) };
+    const observation = { ...order, submissionSha: "b".repeat(40), productPin: "c".repeat(40), status: "satisfied" as const, outstanding: [] };
+    const checked = failedCompile("first.log");
+    const baseline = failedCompile("baseline.log", baselineReport);
+    const input = { start, order, observation, consensusSha: "d".repeat(40), policyDigest: "e".repeat(64),
+      selectedCommandCount: 1, checked, baseline };
+    const previous = { ...order, finalSha: observation.productPin, policyDigest: input.policyDigest, log: checked.failed.logPath! };
+
+    it("returns the unmatched occurrences once and pauses on a new signal for the same product", () => {
+      const result = decideFinalizationChecks({ ...input, checked: { ...checked, note: "diagnostic retry also failed" } });
+      expect(result.status).toBe("rejected");
+      expect(result.correction).toEqual({ failure: previous, baselineFailed: true });
+      expect(result.outstanding).toEqual([
+        `finalization check (tier: checks) compile failed with exit 1: ${checked.excerpt} (log: first.log); diagnostic retry also failed`,
+        `Frozen baseline ${start.baselineSha} did not establish the same failure: ${baseline.failure}. ${baseline.excerpt} (log: baseline.log)`,
+        "Unmatched failures on the approved commit:\nFAIL  extra\nFAIL  first"
+      ]);
+      const submissionSha = "f".repeat(40);
+      const repeat = decideFinalizationChecks({ ...input, observation: { ...observation, submissionSha },
+        checked: failedCompile("second.log"), previous: result.correction!.failure });
+      expect(repeat.status).toBe("retry");
+      expect(repeat.correction).toBeUndefined();
+      expect(repeat.outstanding).toEqual([`finalization check (tier: checks) compile failed with exit 1: ${checked.excerpt} (log: second.log)`]);
+      expect(repeat.finalRetry).toEqual({
+        ...start, ...order, submissionSha, consensusSha: input.consensusSha, finalSha: observation.productPin, policyDigest: input.policyDigest,
+        command: "compile", candidateLog: "second.log", candidateExcerpt: checked.excerpt, baselineLog: "baseline.log",
+        baselineExcerpt: baseline.excerpt, repeated: { previousLog: "first.log",
+          baselineResult: `Frozen baseline ${start.baselineSha} did not establish the same failure: ${baseline.failure}.` }
+      });
+    });
+
+    it.each([
+      { finalSha: "f".repeat(40) }, { actionId: actionIdFor("codex", 1) }, { policyDigest: "f".repeat(64) }, { agent: "claude" }
+    ])("starts a new correction when the prior failure differs by %o", changed => {
+      const result = decideFinalizationChecks({ ...input, previous: { ...previous, ...changed } });
+      expect(result.status).toBe("rejected");
+      expect(result.correction?.failure).toEqual(previous);
+      expect(result.finalRetry).toBeUndefined();
+    });
+
+    it("accepts a pass and waits on either run without pausing, even after a correction", () => {
+      const waiting = { status: "waiting" as const, results: [], waitingFor: "compile" };
+      expect(decideFinalizationChecks({ ...input, checked: passedCompile, baseline: undefined, previous }))
+        .toEqual({ ...observation, checkResults: passedCompile.results, policyDigest: input.policyDigest });
+      for (const runs of [{ checked: waiting, baseline: undefined }, { checked, baseline: waiting }]) {
+        expect(decideFinalizationChecks({ ...input, ...runs, previous })).toEqual({
+          ...observation, status: "retry",
+          outstanding: ["waiting for another coordinator's verification of compile for this input; re-evaluating on a later tick"]
+        });
+      }
+    });
+
+    it("pauses for a shared failure before considering any previous correction", () => {
+      const shared = failedCompile("shared.log");
+      for (const saved of [undefined, previous]) {
+        const result = decideFinalizationChecks({ ...input, baseline: shared, previous: saved });
+        expect(result.status).toBe("retry");
+        expect(result.finalRetry).toMatchObject({ candidateLog: "first.log", baselineLog: "shared.log",
+          candidateExcerpt: checked.excerpt, baselineExcerpt: shared.excerpt });
+        expect(result.finalRetry?.repeated).toBeUndefined();
+      }
+      for (const comparison of [
+        { baseline: { ...shared, modified: true } },
+        { baseline: { ...shared, results: [...passedCompile.results, shared.failed] } },
+        { checked: { ...checked, signature: null }, baseline: { ...shared, signature: null } }
+      ]) {
+        expect(decideFinalizationChecks({ ...input, ...comparison }).correction).toEqual({ failure: previous, baselineFailed: true });
+      }
+    });
+
+    const modified = "The command or its probes modified tracked inputs.";
+    it.each([
+      ["passing baseline", checked, 1, passedCompile, `Frozen baseline ${start.baselineSha} passed.`, "pass.log"],
+      ["missing baseline", checked, 1, undefined, `Frozen baseline ${start.baselineSha} is unavailable for comparison.`, undefined],
+      ["modified inputs", { ...checked, modified: true }, 1, undefined, modified, undefined],
+      ["added check modifying inputs", { ...checked, modified: true }, 0, undefined, modified, undefined],
+      ["added check", checked, 0, undefined, "Check compile was added by this issue and does not apply to the frozen baseline.", undefined]
+    ] as const)("keeps the %s reason on correction and repeat", (_name, approved, count, comparison, reason, log) => {
+      const request = { ...input, checked: approved, selectedCommandCount: count, baseline: comparison };
+      const first = decideFinalizationChecks(request);
+      expect(first.status).toBe("rejected");
+      expect(first.correction).toEqual({ failure: previous, baselineFailed: false });
+      expect(first.outstanding[1]).toBe(reason + (log ? ` (log: ${log})` : ""));
+      const repeat = decideFinalizationChecks({ ...request, previous });
+      expect(repeat.status).toBe("retry");
+      expect(repeat.finalRetry?.repeated).toEqual({ previousLog: "first.log", baselineResult: reason });
+      expect(repeat.finalRetry?.baselineLog).toBe(log);
+      expect(repeat.finalRetry?.baselineExcerpt).toBeUndefined();
+    });
+  });
+
   const finalGate = (processRunner?: ProcessRunner, withOlderSignal = false) => {
     const { paths, seed, consensusSha, finalSha } = gateFixture("local");
     const tool = join(paths.issueRoot, "project-tool");
@@ -346,7 +455,7 @@ describe("coordinator verification gates", () => {
     const messages: string[] = [];
     const tick = () => new CoordinatorRunLoop(paths, { tmux: null, mirror, pullRequestOpener: open, processRunner,
       log: message => messages.push(message) }).runTick();
-    return { paths, start, tool, marker, action, publish, open, tick, messages, submit, cleanup, older, submissionSha, finalSha: pin };
+    return { paths, start, tool, marker, action, publish, open, tick, messages, submit, cleanup, older, consensusSha, submissionSha, finalSha: pin };
   };
 
   it("pauses for the two shared Vitest failures from #325 despite noisy passing tests", async () => {
@@ -375,17 +484,24 @@ describe("coordinator verification gates", () => {
     expect(gate.open).not.toHaveBeenCalled();
   });
 
-  it("corrects extra failures once and resumes only on the paused submission or a newer cleanup", async () => {
-    const common = ["first", "second", "third", "fourth"].map(name => diff(name, "same"));
-    const checked: string[] = [];
-    let repaired = "";
-    const gate = finalGate(async (_argv, cwd) => {
-      const pin = git(cwd, "rev-parse", "HEAD");
-      checked.push(pin);
-      if (pin === repaired) return { exitCode: 0, stdout: "passed", stderr: "" };
-      const baseline = readFileSync(join(cwd, "src/a.ts"), "utf8") === "baseline\n";
-      return { exitCode: 1, stdout: "", stderr: baseline ? report(...common) : report(...common, diff("extra", "x"), common[0]) };
-    }, true);
+  // Keep the real evidence and ancestry checks, but skip worktrees for synthetic compile results.
+  const stubFinalChecks = (gate: ReturnType<typeof finalGate>) => {
+    const checks: { requests: [string, verification.RunVerificationInput["execution"]][]; passingPin?: string } = { requests: [] };
+    const runner = vi.spyOn(verification, "runVerification").mockImplementation(async ({ pin, execution, commands }) => {
+      expect(commands).toEqual(gate.start.checks);
+      const attempt = checks.requests.push([pin, execution]);
+      if (pin === checks.passingPin) return { status: "passed", results: [{ ...commands[0], exitCode: 0 }] };
+      if (pin === gate.finalSha) return failedCompile(`approved-${attempt}.log`);
+      if (pin === gate.start.baselineSha) return failedCompile(`baseline-${attempt}.log`, baselineReport);
+      throw new Error(`Unexpected verification pin ${pin}`);
+    });
+    onTestFinished(() => { runner.mockRestore(); });
+    return checks;
+  };
+
+  it("corrects extra failures once and publishes a newer cleanup after a repeat pause", async () => {
+    const gate = finalGate();
+    const checks = stubFinalChecks(gate);
     const { paths, tick, start, finalSha, publish, open } = gate;
     const corrected = await tick();
     const action = readFileSync(gate.action, "utf8");
@@ -405,30 +521,58 @@ describe("coordinator verification gates", () => {
     for (const log of [corrected.finalFailure!.log, paused.finalRetry!.candidateLog, paused.finalRetry!.baselineLog]) {
       expect(status).toContain(log);
     }
-    for (const stale of ["0".repeat(40), gate.older!]) {
-      writeFileSync(gate.marker, stale);
-      setOwnerPause(paths, false);
-      checked.length = 0;
-      const retried = await tick();
-      expect(checked).toEqual([finalSha, start.baselineSha]);
-      expect(retried.paused).toBe(true);
-      expect(retried.finalRetry?.submissionSha).toBe(submissionSha);
-      expect(retried.finalFailure).toEqual(corrected.finalFailure);
-    }
     expect(readJournal(paths).filter(event => event.type === "verify-result")).toHaveLength(1);
     expect(readFileSync(gate.action, "utf8")).toBe(action);
     expect(publish).not.toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
-    repaired = gate.cleanup();
+    const repaired = gate.cleanup();
+    checks.passingPin = repaired;
     const replacement = gate.submit(repaired);
     setOwnerPause(paths, false);
     const done = await tick();
+    expect(checks.requests).toEqual([
+      [finalSha, undefined], [start.baselineSha, "baseline"],
+      [finalSha, undefined], [start.baselineSha, "baseline"], [repaired, undefined]
+    ]);
     expect(done.finalRetry).toBeUndefined();
     expect(done.finalFailure).toBeUndefined();
     expect(done.accepted.find(a => a.stepId === "R7.finalize")).toMatchObject({ submissionSha: replacement, productPin: repaired });
     expect(publish).toHaveBeenCalledExactlyOnceWith(repaired, "issue-1/codex-final");
     expect(open).toHaveBeenCalledTimes(1);
-  }, 30_000);
+  });
+
+  it("rechecks the paused submission after an unknown commit or older signal", async () => {
+    const gate = finalGate(undefined, true);
+    const { paths, start, consensusSha, submissionSha, finalSha } = gate;
+    const { requests } = stubFinalChecks(gate);
+    const cursors = readCursorsState(paths);
+    const order = { agent: "codex", actionId: cursors.agents.codex!.actionId! };
+    const observation = { ...order, submissionSha, productPin: finalSha, status: "satisfied" as const, outstanding: [] };
+    const input = { start, order, observation, consensusSha, policyDigest: effectiveCheckDigest(start, start.checks),
+      selectedCommandCount: start.checks.length, baseline: failedCompile("baseline.log", baselineReport) };
+    const finalFailure = decideFinalizationChecks({ ...input, checked: failedCompile("first.log") }).correction!.failure;
+    const { finalRetry } = decideFinalizationChecks({ ...input, checked: failedCompile("second.log"), previous: finalFailure });
+    const verifying = replaceCursor(cursors, order.agent, { status: "verifying", submissionSha });
+    writeCursorsState(paths, setPaused({ ...verifying, finalFailure, finalRetry }, true));
+
+    for (const [marker, reason] of [
+      ["0".repeat(40), "is not reachable from origin/issue-1/codex"],
+      [gate.older!, "The cleanup commit does not follow the paused submission."]
+    ]) {
+      writeFileSync(gate.marker, marker);
+      setOwnerPause(paths, false);
+      requests.length = 0;
+      const retried = await gate.tick();
+      expect(gate.messages.join("\n")).toContain(`${reason} Rechecking paused submission ${submissionSha}.`);
+      expect(requests).toEqual([[finalSha, "fresh"], [start.baselineSha, "baseline"]]);
+      expect(retried.paused).toBe(true);
+      expect(retried.finalRetry?.submissionSha).toBe(submissionSha);
+      expect(retried.finalFailure).toEqual(finalFailure);
+    }
+    expect(readJournal(paths).some(event => event.type === "verify-result")).toBe(false);
+    expect(gate.publish).not.toHaveBeenCalled();
+    expect(gate.open).not.toHaveBeenCalled();
+  });
 
   it("pauses on a shared missing tool and publishes the original verified pin after owner repair", async () => {
     const { paths, start, tool, marker, publish, open, tick, submissionSha, finalSha } = finalGate();
