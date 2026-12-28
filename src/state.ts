@@ -18,6 +18,9 @@ import {
   actionIdSchema,
   requiredChangesSchema,
   checkCommandSchema,
+  finalCommandShape,
+  installDirectorySchema,
+  installPathSchema,
   checkProposalSchema,
   artifactCitationSchema,
   planAmendmentRequestSchema,
@@ -303,11 +306,23 @@ export const adoptedCheckSchema = z.object({
 }).strict();
 export type AdoptedCheck = z.infer<typeof adoptedCheckSchema>;
 
+export const dependencyInstallSchema = z.object({
+  argv: checkCommandSchema.shape.argv.refine((args) => args.every((arg) => !arg.includes("\0")), "invalid install argument"),
+  cwd: installDirectorySchema.default("."),
+  outputPath: installPathSchema.optional()
+}).strict();
+export type DependencyInstall = z.infer<typeof dependencyInstallSchema>;
+
+export const finalCheckCommandSchema = finalCommandShape.refine(
+  (command) => command.installCwd === undefined || (command.name === "install" && command.cache === undefined),
+  "installCwd is reserved for uncached install prerequisites"
+);
+
 export const checkAmendmentSchema = z.object({
   id: digestSchema,
   authorizedPin: gitShaSchema,
   additions: z.array(adoptedCheckSchema),
-  commands: z.array(checkCommandSchema),
+  commands: z.array(finalCheckCommandSchema),
   policyDigest: digestSchema,
   recordedAt: timestampSchema
 }).strict();
@@ -357,7 +372,8 @@ export const coordinatorConfigSchema = z
           .refine((value) => !value.startsWith("/") && !value.split("/").includes(".."), "context path must be confined")
       )
       .default([]),
-    checks: z.array(checkCommandSchema),
+    checks: z.array(finalCheckCommandSchema),
+    dependencyInstall: dependencyInstallSchema.nullable().optional(),
     postComplete: postCompleteCommands.optional(),
     adoptedChecks: z.array(adoptedCheckSchema).optional(),
     pollIntervalMs: z.number().int().min(100).max(60_000).default(1_000),
@@ -411,7 +427,7 @@ export const coordinatorConfigSchema = z
  */
 function refineVerificationPolicy(
   verification: z.infer<typeof verificationPolicySchema> | undefined,
-  checks: readonly z.infer<typeof checkCommandSchema>[],
+  checks: readonly CheckCommand[],
   context: z.RefinementCtx
 ): void {
   if (verification === undefined) return;
@@ -430,7 +446,7 @@ function refineVerificationPolicy(
   if (new Set(candidateNames).size !== candidateNames.length) issue("candidate check names must be unique", ["candidate", "checks"]);
   for (const [index, check] of candidate.checks.entries()) {
     const same = checks.find((entry) => entry.name === check.name);
-    if (same !== undefined && JSON.stringify(same.argv) !== JSON.stringify(check.argv)) {
+    if (same !== undefined && ((same.installCwd ?? ".") !== "." || JSON.stringify(same.argv) !== JSON.stringify(check.argv))) {
       issue(`candidate check ${check.name} names a different command than the final check of that name`, ["candidate", "checks", index]);
     }
   }
@@ -459,6 +475,7 @@ export const workspaceDeclarationSchema = z
     workflowCriticalPrefixes: z.array(pathTokenSchema).optional(),
     workflowCriticalFiles: z.array(pathTokenSchema).optional(),
     checks: z.array(checkCommandSchema).optional(),
+    dependencyInstall: dependencyInstallSchema.nullable().optional(),
     postComplete: postCompleteCommands.optional(),
     branch: z
       .string()
@@ -533,7 +550,9 @@ export const startStateSchema = z
     agents: z.array(agentConfigSchema).min(1),
     /** Observed after fresh-start updates, before launch; absent on older runs. */
     agentVersions: z.record(agentIdSchema, z.string().trim().min(1).nullable()).optional(),
-    checks: z.array(checkCommandSchema),
+    checks: z.array(finalCheckCommandSchema),
+    /** A later issue amendment may introduce the first product check. */
+    dependencyInstall: dependencyInstallSchema.optional(),
     verify: verifyConfigSchema.optional(),
     pendingChecks: z.array(z.string()).optional(),
     postComplete: postCompleteCommands.optional(),
@@ -1058,7 +1077,7 @@ export const journalEventSchema = z
 
 export type CoordinatorConfig = z.infer<typeof coordinatorConfigSchema>;
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
-export type CheckCommand = z.infer<typeof checkCommandSchema>;
+export type CheckCommand = z.infer<typeof finalCheckCommandSchema>;
 export type VerifyConfig = z.infer<typeof verifyConfigSchema>;
 export type VerifyPhase = z.infer<typeof verifyPhaseSchema>;
 export type VerificationPolicy = z.infer<typeof verificationPolicySchema>;

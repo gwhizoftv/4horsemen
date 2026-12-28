@@ -56,6 +56,14 @@ export const checkCommandSchema = z
   })
   .strict();
 
+/** Only generated install prerequisites can select a directory. */
+export const installPathSchema = repositoryPathSchema.refine((path) =>
+  !/^[a-z]:/i.test(path) && !/[\\\p{Cc}]/u.test(path) &&
+  path.split("/").every((part) => part !== "" && part !== "." && part.toLowerCase() !== ".git"),
+  "expected a confined install path");
+export const installDirectorySchema = z.union([z.literal("."), installPathSchema]);
+export const finalCommandShape = checkCommandSchema.extend({ installCwd: installDirectorySchema.optional() });
+
 /** An additive check proposal is reviewed with the code it names. */
 export const checkProposalSchema = z.object({
   implementationCommitSha: gitShaSchema,

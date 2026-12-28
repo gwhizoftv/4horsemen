@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { runVerifyPhase } from "../src/hookPolicy.js";
+import { chmodSync, rmSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli, type CliRunLoop } from "../src/cli.js";
 import { hermeticGitEnv } from "../src/mirror.js";
 import { localConfigGet } from "../src/gitExec.js";
@@ -83,6 +84,210 @@ const runner = async (argv: readonly string[]) => {
 };
 
 describe("coord onboard", () => {
+  const localRunner = (fixture: LocalProduct) => async (argv: readonly string[]) => {
+    if (argv[1] === "auth") return { exitCode: 1, stdout: "", stderr: "no account" };
+    if (argv.includes("ls-remote")) return { exitCode: 0, stdout: git(fixture.productRoot, "rev-parse", "HEAD"), stderr: "" };
+    return runner(argv);
+  };
+
+  it("reviews the root project from a subdirectory or alias and resets replaced verification before validation", async () => {
+    const f = product("canonical", { "client/pnpm-lock.yaml": "nested" });
+    const alias = join(f.workspaceRoot, "alias");
+    symlinkSync(f.productRoot, alias);
+    const verify = { precommit: [], prepush: [] };
+    const declaration = writeDeclaration(f.workspaceRoot, {
+      checks: [], verify,
+      verification: { mode: "coordinator", coordinated: verify,
+        candidate: { checks: [{ name: "install", argv: ["true"] }], covers: {} } }
+    });
+    const args = (path: string) => ["onboard", path, "--agents", "claude", "--profile", "solo"];
+    const { log } = silence();
+    const options = { home: null, processRunner: localRunner(f), io: { cwd: f.productRoot, stdout: log, stderr: log } };
+    expect(await runCli([...args(f.productRoot), "--declare", declaration], options)).toBe(0);
+    const answers = ["true", "", "true setup", "client", ""];
+    expect(await runCli(args("client"), { ...options, ask: async () => answers.shift() ?? null,
+      choose: async (question, choices) => {
+        if (question.includes("GitHub")) return null;
+        if (question.includes("prepare dependencies")) expect(choices).not.toContainEqual(expect.stringContaining("pnpm"));
+        return choices.find(choice => ["Change settings", "Enter another build or test command", "Before opening a pull request",
+          "Enter a command and folder", "Approve"].includes(choice)) ?? null;
+      } })).toBe(0);
+    expect(answers).toEqual([]);
+    expect(await runCli(args(alias), options)).toBe(0);
+    const saved = readConfig(join(f.workspaceRoot, "coord-runtime/config.json"));
+    expect(saved.verification).toBeUndefined();
+    expect(saved.checks).toEqual([{ name: "install", argv: ["true", "setup"], installCwd: "client" },
+      { name: "check-1", argv: ["true"] }]);
+  });
+
+  it("prepares both clones on approval and refreshes only stale checkouts before a fresh start", async () => {
+    const f = product("myserver", { "pnpm-lock.yaml": "first", "package.json": "{}", ".nvmrc": "18.1.0" });
+    const clones = ["claude", "codex"].map((id) => agentCloneDirectory(f.workspaceRoot, "myserver", id));
+    const bin = join(f.workspaceRoot, "bin"), old = join(f.workspaceRoot, "old");
+    mkdirSync(bin);
+    mkdirSync(old);
+    writeFileSync(join(old, "node"), "#!/bin/sh\necho v14.0.0\n", { mode: 0o755 });
+    writeFileSync(join(bin, "node"), "#!/bin/sh\necho v18.1.0\n", { mode: 0o755 });
+    writeFileSync(join(bin, "pnpm"), `#!/bin/sh
+set -e
+echo "$PWD $* $(node --version)" >> "$PWD/../calls"
+mkdir -p node_modules
+touch node_modules/ready .pnp.cjs
+`, { mode: 0o755 });
+    const calls = () => readFileSync(join(f.workspaceRoot, "calls"), "utf8").trim().split("\n");
+    const check = { name: "test", argv: ["test", "-f", "node_modules/ready"] };
+    const declaration = writeDeclaration(f.workspaceRoot, { checks: [check], verify: { precommit: [check], prepush: [] } });
+    const args = ["onboard", f.productRoot, "--agents", "claude,codex", "--profile", "reviewed", "--declare", declaration];
+    const { log } = silence();
+    const io = { stdout: log, stderr: log, cwd: f.productRoot };
+    const options = { home: null, processRunner: localRunner(f), io, makeRunLoop: fakeLoop };
+    const configPath = join(f.workspaceRoot, "coord-runtime/config.json");
+    let approvals = 0;
+    vi.stubEnv("PATH", [old, bin, process.env.PATH].join(":"));
+    try {
+      expect(await runCli(args, { ...options, ask: async () => null, choose: async () => null })).not.toBe(0);
+      expect(existsSync(configPath)).toBe(false);
+      expect(clones.some((clone) => existsSync(clone))).toBe(false);
+      expect(await runCli(args, { ...options, ask: async () => null, choose: async (question, choices) => {
+        if (question.includes("GitHub")) return null;
+        expect(choices[0]).toContain('["pnpm","install","--frozen-lockfile"]');
+        approvals++;
+        return choices[0]!;
+      } })).toBe(0);
+      expect(approvals).toBe(1);
+      expect(calls()).toEqual(clones.map((clone) => clone + " install --frozen-lockfile v18.1.0"));
+      expect(existsSync(join(f.productRoot, "node_modules"))).toBe(false);
+      for (const clone of clones) {
+        git(clone, "remote", "set-url", "origin", f.productRoot);
+        expect(git(clone, "status", "--porcelain")).toBe("");
+        expect(runVerifyPhase({ clone, config: readConfig(configPath), phase: "precommit", log }).ok).toBe(true);
+      }
+      expect(await runCli(args, options)).toBe(0);
+      expect(calls()).toHaveLength(2);
+      const note = join(clones[0]!, "owner.txt");
+      writeFileSync(note, "pending");
+      expect(await runCli(["21"], options)).not.toBe(0);
+      expect(readFileSync(note, "utf8")).toBe("pending");
+      rmSync(note);
+      rmSync(join(clones[0]!, "node_modules"), { recursive: true });
+      expect(await runCli(["21"], options)).toBe(0);
+      expect(calls()).toHaveLength(3);
+      expect(calls()[2]).toBe(calls()[0]);
+      const frozen = readStartState(issueRuntimePaths(dirname(configPath), 21));
+      expect(frozen.dependencyInstall).toEqual({ argv: ["pnpm", "install", "--frozen-lockfile"], cwd: "." });
+      expect(frozen.checks).toEqual([{ name: "install", argv: ["pnpm", "install", "--frozen-lockfile"], installCwd: "." }, check]);
+      rmSync(join(clones[1]!, ".pnp.cjs"));
+      expect(await runCli(["21"], options)).toBe(0);
+      expect(calls()).toHaveLength(3);
+      writeFileSync(join(clones[1]!, ".pnp.cjs"), "");
+      writeFileSync(join(f.productRoot, "pnpm-lock.yaml"), "second");
+      git(f.productRoot, "commit", "-qam", "update shared lock");
+      expect(await runCli(["start", "22", "--product", f.productRoot], options)).toBe(0);
+      expect(calls().slice(3)).toEqual(calls().slice(0, 2));
+      writeDeclaration(f.workspaceRoot, { dependencyInstall: null });
+      expect(await runCli(args, options)).toBe(0);
+      expect(readConfig(configPath)).toMatchObject({ dependencyInstall: null, checks: [check] });
+      writeFileSync(note, "unrelated");
+      expect(await runCli(["25"], options)).not.toBe(0);
+      expect(readFileSync(note, "utf8")).toBe("unrelated");
+      rmSync(note);
+      expect(await runCli(["25"], options)).toBe(0);
+      expect(readStartState(issueRuntimePaths(dirname(configPath), 25)).checks).toEqual([check]);
+      expect(calls()).toHaveLength(5);
+      for (const clone of clones) expect(existsSync(join(clone, "node_modules/ready"))).toBe(true);
+      expect(git(f.productRoot, "status", "--porcelain")).toBe("");
+    } finally { vi.unstubAllEnvs(); }
+  }, 60_000);
+
+  it("registers a nested install, retries partial failures and protects tracked work", async () => {
+    const f = product("nested", {
+      ".gitignore": "client/vendor/\n", "client/.nvmrc": process.version,
+      "client/setup": `#!/bin/sh
+set -e
+node --version >> ../../calls
+mkdir -p vendor
+touch vendor/partial
+case "$INSTALL_TEST" in
+  fail) node -e 'console.log("x".repeat(1100000))'; printf '\\033[31mlast-diagnostic\\033[0m\\n' >&2; exit 9 ;;
+  mutate*) echo changed > ../README.md; echo new > generated.txt; git add ../README.md generated.txt
+    echo intent > intent.txt; git add -N intent.txt
+    echo dirty >> .nvmrc; exit "\${INSTALL_TEST#mutate}" ;;
+esac
+`
+    });
+    chmodSync(join(f.productRoot, "client/setup"), 0o755);
+    git(f.productRoot, "add", "client/setup");
+    git(f.productRoot, "commit", "-qm", "make setup executable");
+    git(f.productRoot, "update-ref", "refs/remotes/origin/main", "HEAD");
+    const clone = agentCloneDirectory(f.workspaceRoot, "nested", "claude");
+    const configPath = join(f.workspaceRoot, "coord-runtime/config.json");
+    const declarePath = writeDeclaration(f.workspaceRoot, {
+      checks: [{ name: "test", argv: ["true"] }], verify: { precommit: [], prepush: [] },
+      dependencyInstall: { argv: ["./setup"], cwd: "client", outputPath: "vendor" }
+    });
+    const log: string[] = [];
+    const output = (text: string) => { log.push(text); };
+    const options = { home: null, processRunner: localRunner(f), makeRunLoop: fakeLoop,
+      io: { cwd: f.productRoot, stdout: output, stderr: output } };
+    const onboardArgs = ["onboard", f.productRoot, "--agents", "claude", "--profile", "solo", "--declare", declarePath];
+    const calls = () => readFileSync(join(f.workspaceRoot, "calls"), "utf8").trim().split("\n");
+    const vendor = join(clone, "client/vendor");
+    const ambient = join(f.workspaceRoot, "ambient");
+    mkdirSync(ambient);
+    writeFileSync(join(ambient, "node"), "#!/bin/sh\necho v14.0.0\n", { mode: 0o755 });
+    vi.stubEnv("PATH", ambient + ":" + process.env.PATH);
+    try {
+      expect(await runCli(onboardArgs, options), log.join("")).toBe(0);
+      expect(localConfigGet(f.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(configPath);
+      git(clone, "remote", "set-url", "origin", f.productRoot);
+      expect(await runCli(onboardArgs, options)).toBe(0);
+      expect(calls()).toEqual([process.version]);
+      writeFileSync(join(f.productRoot, "client/.nvmrc"), process.version + "\n");
+      git(f.productRoot, "commit", "-qam", "adjust pin file");
+      expect(await runCli(onboardArgs, options)).toBe(0);
+      expect(calls()).toHaveLength(2);
+      rmSync(vendor, { recursive: true });
+      vi.stubEnv("INSTALL_TEST", "fail");
+      const paths = issueRuntimePaths(dirname(configPath), 23);
+      log.length = 0;
+      expect(await runCli(["23"], options)).not.toBe(0);
+      expect(log.join("")).toContain(clone);
+      expect(log.join("")).toContain("last-diagnostic");
+      expect(log.join("")).not.toMatch(/\[(31|0)m/);
+      expect(log.join("").length).toBeLessThan(16000);
+      expect(existsSync(paths.issueRoot)).toBe(false);
+      expect(existsSync(join(vendor, "partial"))).toBe(true);
+      vi.stubEnv("INSTALL_TEST", "");
+      expect(await runCli(["23"], options), log.join("")).toBe(0);
+      expect(calls()).toHaveLength(4);
+      const readme = join(clone, "README.md");
+      const original = readFileSync(readme);
+      rmSync(vendor, { recursive: true });
+      for (const mode of ["mutate0", "mutate1"]) {
+        vi.stubEnv("INSTALL_TEST", mode);
+        expect(await runCli(["24"], options)).not.toBe(0);
+        expect(readFileSync(readme)).toEqual(original);
+        expect(readFileSync(join(clone, "client/.nvmrc"), "utf8")).toBe(process.version + "\n");
+        expect(git(clone, "status", "--porcelain")).toBe("?? client/generated.txt\n?? client/intent.txt");
+        expect(readFileSync(join(clone, "client/generated.txt"), "utf8")).toBe("new\n");
+        expect(readFileSync(join(clone, "client/intent.txt"), "utf8")).toBe("intent\n");
+        rmSync(join(clone, "client/generated.txt"));
+        rmSync(join(clone, "client/intent.txt"));
+        expect(git(clone, "status", "--porcelain")).toBe("");
+      }
+      writeFileSync(readme, "work");
+      expect(await runCli(["24"], options)).not.toBe(0);
+      expect(readFileSync(readme, "utf8")).toBe("work");
+      writeFileSync(readme, original);
+      renameSync(join(clone, "client"), join(clone, "elsewhere"));
+      symlinkSync("elsewhere", join(clone, "client"));
+      log.length = 0;
+      expect(await runCli(["24"], options)).not.toBe(0);
+      expect(log.join("")).toMatch(/symlink/);
+      expect(calls()).toHaveLength(6);
+    } finally { vi.unstubAllEnvs(); }
+  }, 60_000);
+
   it("reports the actual tracked alias at install and doctor while both commands succeed", async () => {
     const alias = ".Claude/Settings.Local.JSON";
     const f = product("myserver", { [alias]: "owner content\n" });
@@ -187,7 +392,9 @@ describe("coord onboard", () => {
     const output: string[] = [];
     const log = (message: string) => output.push(message);
     const options = { installRoot: repoRoot, productRoot: fixture.productRoot, agents: ["claude"], profile: "solo", home: null, log };
-    install({ ...options, coordRoot, writeProduct: false, vendor: false, bootstrap: false, dryRun: true });
+    const preview = writeDeclaration(fixture.workspaceRoot, { dependencyInstall: { argv: ["missing-installer"] } }, "preview");
+    install({ ...options, declarePath: preview, coordRoot, writeProduct: false, vendor: false, bootstrap: false, dryRun: true });
+    expect(output.join("")).toContain("would install if missing or stale");
     expect(output.join("")).toContain("Proposed verification policy:");
     expect(existsSync(configPath)).toBe(false);
     expect(existsSync(clone)).toBe(false);

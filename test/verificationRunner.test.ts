@@ -19,6 +19,7 @@ import {
 import { runVerification, type RunVerificationInput } from "../src/verificationRunner.js";
 import { runArgv } from "../src/runLoop.js";
 import { verificationEnvironment } from "../src/verificationEnvironment.js";
+import { installContext } from "../src/dependencyInstall.js";
 import { HookPolicyError, runVerifyPhase, unresolvableCommands } from "../src/hookPolicy.js";
 import { git, makeTempDirectory } from "./support/workspaceFixture.js";
 import { sha256 } from "../src/hash.js";
@@ -237,6 +238,70 @@ describe("verification runner", () => {
       expect(unresolvableCommands(config, seed)).toEqual(["node (99.99.99 required by .nvmrc)", "some-missing-compiler"]);
       expect(() => runVerifyPhase({ clone: seed, config, phase: "precommit", log: () => {} })).toThrow(HookPolicyError);
     } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("runs a literal nested install with its own pin before a root check and refuses redirects", async () => {
+    const { root, seed, paths, input, journal } = setup();
+    const older = join(root, "older");
+    mkdirSync(older);
+    writeFileSync(join(older, "node"), "#!/bin/sh\necho v18.1.0\n", { mode: 0o700 });
+    writeFileSync(join(seed, ".nvmrc"), "18.1.0");
+    const env = { ...process.env, PATH: older + ":" + process.env.PATH };
+    expect(installContext(seed, "src", env).node).toBe("v18.1.0");
+    writeFileSync(join(seed, "src/.nvmrc"), process.version);
+    mkdirSync(join(seed, "unavailable"));
+    writeFileSync(join(seed, "unavailable/.nvmrc"), "99.99.99");
+    writeFileSync(join(seed, "src/setup"), '#!/bin/sh\ntest "$1" = "{worktree}" && node --version > installed\n', { mode: 0o700 });
+    symlinkSync("src", join(seed, "redirect"));
+    git(seed, "add", ".");
+    git(seed, "commit", "-qm", "install fixture");
+    const pin = git(seed, "rev-parse", "HEAD");
+    git(paths.mirror, "fetch", "origin", pin);
+    const options = { phase: "finalization" as const, pin, environment: { ...environment, env } };
+    const install = { name: "install", argv: ["./setup", "{worktree}"], installCwd: "src" };
+    const check = { name: "test", argv: ["sh", "-c", `test "$(cat src/installed)" = "${process.version}" && test "$(node --version)" = v18.1.0`] };
+    const result = await runVerification(input([install, check], runArgv, options));
+    expect(result.status).toBe("passed");
+    expect(result.results[0]?.receiptId).toBeUndefined();
+    const run = vi.fn(ok);
+    for (const [folder, reason] of [["redirect", /symlink/], ["missing", /Missing install folder/],
+      ["unavailable", /99\.99\.99/]] as const) {
+      const failed = await runVerification(input([{ ...install, installCwd: folder }, check], run, options));
+      expect(failed.status).toBe("failed");
+      if (failed.status !== "failed") throw new Error("Expected an install failure");
+      expect(failed.failed).toMatchObject({ name: "install", argv: install.argv, exitCode: 1 });
+      expect(failed.failure).toContain(folder);
+      expect(failed.stderr).toMatch(reason);
+      expect(readFileSync(failed.failed.logPath!, "utf8")).toContain(failed.stderr);
+      expect(journal.at(-1)).toMatchObject({ type: "final-check", details: { name: "install", exitCode: 1 } });
+    }
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("uses the failed candidate's Node for both install and test when comparing a differently pinned baseline", async () => {
+    const { root, seed, paths, input } = setup();
+    const older = join(root, "older");
+    mkdirSync(older);
+    writeFileSync(join(older, "node"), "#!/bin/sh\necho v18.1.0\n", { mode: 0o700 });
+    writeFileSync(join(seed, ".nvmrc"), "18.1.0");
+    git(seed, "add", ".nvmrc");
+    git(seed, "commit", "-qm", "old pin");
+    const baseline = git(seed, "rev-parse", "HEAD");
+    writeFileSync(join(seed, ".nvmrc"), process.version);
+    git(seed, "commit", "-qam", "new pin");
+    const pin = git(seed, "rev-parse", "HEAD");
+    git(paths.mirror, "fetch", "origin", pin);
+    const commands = [{ name: "install", argv: ["node", "--version"], installCwd: "." },
+      { name: "test", argv: ["sh", "-c", "node --version; exit 1"] }];
+    const env = { ...process.env, PATH: older + ":" + process.env.PATH };
+    const candidate = await runVerification(input(commands, runArgv, { pin, phase: "finalization", environment: { ...environment, env } }));
+    if (candidate.status !== "failed") throw new Error("Expected a failing candidate");
+    const compared = await runVerification(input(commands, runArgv, {
+      pin: baseline, phase: "finalization", execution: "baseline", environment: candidate.environment
+    }));
+    expect(compared.status).toBe("failed");
+    expect(compared.results).toHaveLength(2);
+    for (const result of compared.results) expect(readFileSync(result.logPath!, "utf8")).toContain(process.version);
   });
 
   it("uses the pinned Node in pnpm scripts in hooks, candidate and final checks", async () => {
