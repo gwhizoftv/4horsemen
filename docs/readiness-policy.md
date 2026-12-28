@@ -217,7 +217,9 @@ literal-text/Enter delivery and delays.
 
 Grok Build (agent id `grok`, or `cursor` in an upgraded workspace) is checked
 before each key. The pane must run a Grok 2.x host and show its closed composer
-box and footer with no running turn. Text is typed only into an empty composer,
+box and footer with no running turn. On terminals of 140 columns or more Grok
+opens a sidebar on the left. Coord ignores it, and the composer and footer beside
+it must pass the same checks. Text is typed only into an empty composer,
 or one holding only Grok's own gray italic suggestion, which typing replaces.
 The screen is then read again, and Enter is pressed only if the composer holds
 exactly that message. If the same message was already waiting, only Enter is

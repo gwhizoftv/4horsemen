@@ -420,12 +420,27 @@ const antigravityPrompt = (paneText: string): boolean => {
 const GROK_FOOTER = /\[unified\]$|\bCtrl\+x:shortcuts\b/;
 
 /**
+ * On terminals of 140 columns or more, Grok 2.0.25 opens a sidebar to the left
+ * of the conversation, with a `│` after it on every row. Drop both, so the
+ * composer reads as it does without them. A row below the composer with text
+ * but no divider is not that layout, so the text is left alone and fails closed.
+ */
+const withoutGrokSidebar = (paneText: string): string => {
+  const rows = paneText.split("\n");
+  const plain = rows.map(stripAnsi);
+  const at = plain.map((line) => line.includes("│ ❯")).lastIndexOf(true);
+  if (at < 1 || !/^[^│]*│\s+│ ❯/.test(plain[at]!) || !/^[^│]*│\s+╭─/.test(plain[at - 1]!) ||
+    !plain.slice(at).every((line) => line.trim() === "" || line.includes("│"))) return paneText;
+  return rows.map((row) => row.slice(row.indexOf("│") + 1)).join("\n");
+};
+
+/**
  * Grok's live composer: a closed box whose first row starts with `❯`, followed
  * by exactly its one-line footer. Sign-in, trust and permission screens replace
  * the box, and Enter would answer them, so any other tail fails closed.
  */
 const grokComposer = (paneText: string): { above: PaneLine[]; rows: PaneLine[] } | null => {
-  const lines = paneLines(paneText);
+  const lines = paneLines(withoutGrokSidebar(paneText));
   const start = lines.map((line) => /^│ ❯/.test(line.plain)).lastIndexOf(true);
   if (start < 1 || !/^╭─.*╮$/.test(lines[start - 1]!.plain)) return null;
   const end = lines.findIndex((line, index) => index > start && !/^│.*│$/.test(line.plain));
@@ -540,7 +555,7 @@ export const pendingPromptInComposer = (paneText: string, agentId: string, actio
  * ignored; spinners and elapsed-time chrome above it still change the digest.
  */
 export const paneActivityDigest = (paneText: string): string => {
-  const lines = stripAnsi(paneText).split("\n");
+  const lines = stripAnsi(withoutGrokSidebar(paneText)).split("\n");
   const composerAt = lines.map((line) => COMPOSER_LINE.test(line.trim())).lastIndexOf(true);
   return sha256((composerAt < 0 ? lines : lines.slice(0, composerAt)).join("\n"));
 };
