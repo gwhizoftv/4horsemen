@@ -1,0 +1,33 @@
+{
+  "actionId": "aee14bd5-207c-40a0-943c-e43231f7edf2",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "antigravity",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "7a315b044d25f573b90c0b51fa751d9a323258aa",
+      "path": ".signals/issue-354/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f15cc422c2bdcddf4c4083ec79ae7891d600d06e",
+      "path": ".signals/issue-354/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7bd60daa30bae2575709e88df175e92337d6ef47",
+      "path": ".signals/issue-354/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "e9aadb2134fdc07ba164cd10f09acacc984d24ca7c5806407ffb179c091c9c3b",
+  "issue": 354,
+  "issueSessionId": "issue-354:44cfd87cc9f7c1ec2164f66a39e849e85877e75e",
+  "protocolVersion": 2,
+  "rationale": "Antigravity achieved the highest score (93.75) because its production implementation in src/verificationRunner.ts is the only one that passed every tested edge case—avoiding both the FAIL-in-diff group fabrication observed in Claude and Codex and the undecorated-prose heading regression observed in Codex—while sharing the identical copyClone and verifyCandidateChecks changes, needing only small tightening of test/runLoop.verification.test.ts; full pnpm check duration under the 10-second boundary remains equally unverified for all three pins until coordinator finalization.",
+  "requiredChanges": [
+    "In test/runLoop.verification.test.ts (runner mode), make the simulated stdout and stderr reports carry simulated timeout messages (e.g. Error: Test timed out in 1ms.), include a FAIL line inside the assertion diff body to guard against diff-line fabrication, assert that non-timeout suite-1 still fills remaining excerpt lines in report order, and share the tail log/journal assertions instead of duplicating them before an early return.",
+    "In test/runLoop.verification.test.ts (failing candidate check), assert the exact colon-excerpt format (candidate check lint failed with exit 1: [stderr] lint broke)."
+  ],
+  "responseSha256": "73f2f45f6ed463237b6d13b119849f413646ce30fc6fe60bcf3d4335cd58945c"
+}

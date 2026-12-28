@@ -1,0 +1,33 @@
+{
+  "actionId": "5f7acdf9-40ac-4bf2-8811-ecc01af5f534",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "antigravity",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "7a315b044d25f573b90c0b51fa751d9a323258aa",
+      "path": ".signals/issue-354/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f15cc422c2bdcddf4c4083ec79ae7891d600d06e",
+      "path": ".signals/issue-354/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7bd60daa30bae2575709e88df175e92337d6ef47",
+      "path": ".signals/issue-354/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "e9aadb2134fdc07ba164cd10f09acacc984d24ca7c5806407ffb179c091c9c3b",
+  "issue": 354,
+  "issueSessionId": "issue-354:44cfd87cc9f7c1ec2164f66a39e849e85877e75e",
+  "protocolVersion": 2,
+  "rationale": "All three recovered #351 and made the same savings in Git setup. None has a complete score because the coordinator has yet to measure both clone tests under full load. Claude earned 67.5 known points to Antigravity’s 65, with the difference coming from repeated fixture text. I give more weight to how the parser handles ordinary Vitest assertion output. Only Antigravity kept a quoted FAIL title and 10 ms timeout inside the diff from outranking the real 15,000 ms timeout. It also retained the report when unrelated output followed an incomplete heading, where Codex lost it. Antigravity’s observed loss of a suite group required a missing divider and can be repaired at the heading transition while retaining its handling of assertion details.",
+  "requiredChanges": [
+    "At src/verificationRunner.ts:94, a Failed Tests heading directly following a complete Failed Suites group must continue the same report even when the last suite ruler is absent. The current phase check drops a suite hook timeout as soon as a test error completes. Preserve the existing handling of unrelated output after a ruler and of FAIL text in assertion details.",
+    "In the existing runner row of test/runLoop.verification.test.ts, exercise a complete final suite message immediately followed by the tests heading without a divider. Check that the first suite title and message still appear after the shared timeout in the owner summary, first outstanding item and correction task. An excerpt containing only the timed-out tests currently passes."
+  ],
+  "responseSha256": "126354ebe5c797d87004acc3876edd41e6d4ae4c71e7a14d94633f093b057764"
+}
