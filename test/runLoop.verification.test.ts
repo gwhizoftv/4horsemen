@@ -85,6 +85,8 @@ describe("coordinator verification gates", () => {
     const path = "/tmp/coord-runtime-issue345-session-";
     return assertion(`'${path}${suffix[0]}…' to equal 'none'\n- Expected\n+ Received\n\n- none\n+ ${path}${suffix}/result\n+ ${last}`);
   };
+  const quotedPreview = (suffix: string) => assertion(
+    `'cannot open\\t\\'/tmp/coord-loop-${suffix.slice(0, 4)}…' to be ''\n- Expected\n+ Received\n\n+ cannot open\t'/tmp/coord-loop-${suffix}/x'`);
   const snapshot = (ms: number) => report(entry("a", `Error: Snapshot 'a' mismatched\n- Expected\n+ Received\n- fast\n+ took ${ms}ms`));
   const logId = "ec27ed83-7ef2-44c1-9b9c-e18781c9c434";
   const otherLogId = "09b21116-169f-4e8b-a95e-5907e69d184b";
@@ -105,6 +107,12 @@ describe("coordinator verification gates", () => {
     ["sentence-ending period", "Error: Failed to create /tmp/app-ygkNg7.", "Error: Failed to create /tmp/app-Zq81xB.", true],
     ["backticks", assertion("`/tmp/app-ygkNg7`"), assertion("`/tmp/app-Zq81xB`"), true],
     ["escaped newline", assertion("'/tmp/app-ygkNg7\\n'"), assertion("'/tmp/app-Zq81xB\\n'"), true],
+    ["escaped single quotes", assertion("'open \\'/tmp/app-ygkNg7\\''"), assertion("'open \\'/tmp/app-Zq81xB\\''"), true],
+    ["escaped double quotes", assertion('object\n+ "err": "open \\"/tmp/app-ygkNg7\\""'),
+      assertion('object\n+ "err": "open \\"/tmp/app-Zq81xB\\""'), true],
+    ["folders after escapes", assertion("'a\\n/tmp/app-ygkNg7\\t/tmp/b-Zq81xB/x'"), assertion("'a\\n/tmp/app-Zq81xB\\t/tmp/b-ygkNg7/x'"), true],
+    ["URL query", assertion("/tmp/app-ygkNg7?x=1"), assertion("/tmp/app-Zq81xB?x=1"), true],
+    ["angle brackets", assertion("</tmp/app-ygkNg7>"), assertion("</tmp/app-Zq81xB>"), true],
     ["ellipsis", assertion("/tmp/app-ygkNg7…"), assertion("/tmp/app-Zq81xB…"), true],
     ["file URL", assertion("file:///tmp/app-ygkNg7/a"), assertion("file:///tmp/app-Zq81xB/a"), true],
     ["file extensions", assertion("/tmp/app-ygkNg7.log"), assertion("/tmp/app-Zq81xB.log"), false],
@@ -123,6 +131,9 @@ describe("coordinator verification gates", () => {
     ["single-quoted received value", assertion(`'read "ec27e…'\nReceived: 'read "${logId}.log"'`),
       assertion(`'read "09b21…'\nReceived: 'read "${otherLogId}.log"'`), true],
     ["unquoted multiline diff", multiline("ygkNg7"), multiline("Zq81xB"), true],
+    ["escaped preview", quotedPreview("ygkNg7"), quotedPreview("Zq81xB"), true],
+    ["quoted path in a raw diff", assertion("'\\'/tmp/app-ygk…'\n- Expected\n+ Received\n+ '/tmp/app-ygkNg7/x'"),
+      assertion("'\\'/tmp/app-Zq8…'\n- Expected\n+ Received\n+ '/tmp/app-Zq81xB/x'"), true],
     ["changed multiline continuation", multiline("ygkNg7"), multiline("Zq81xB", "another value"), false],
     ["snapshot duration", snapshot(12), snapshot(19), false],
     ["timeout", report(entry("a", "Error: Test timed out in 100ms.")), report(entry("a", "Error: Test timed out in 500ms.")), true],
@@ -143,6 +154,7 @@ describe("coordinator verification gates", () => {
     ["fixed paths", assertion("/tmp/app-source"), assertion("/tmp/app-target"), false],
     ["nested paths", assertion("/opt/tmp/app-AAbbcc"), assertion("/opt/tmp/app-DDeeff"), false],
     ["worktree paths", assertion("/tree/tmp/report-Alpha1/x"), assertion("/canonical/tmp/report-Bravo2/x"), false],
+    ["home paths", assertion("~/tmp/report-Alpha1/x"), assertion("~/tmp/report-Bravo2/x"), false],
     ["preview without expansion", assertion("'alp…'\nchoices:\n+ 'alpha'\n+ 'beta'"), assertion("'bet…'\nchoices:\n+ 'alpha'\n+ 'beta'"), false]
   ] as const)("compares %s", (_name, left, right, same) => {
     const signature = (stderr: string) => failureDiagnostics({ exitCode: 1, stdout: "", stderr }, "/tree", "/canonical",
@@ -167,6 +179,19 @@ describe("coordinator verification gates", () => {
     expect(extra.signature).not.toEqual(diagnose(false).signature);
     expect(extra.failedTests.map(test => test.title)).toEqual(["FAIL  suite", "FAIL  a", "FAIL  b"]);
     expect(extra.excerpt).toContain("FAIL  b");
+  });
+
+  it("keeps the outer failures when a command quotes a Vitest report", () => {
+    const parent = entry("parent", `Error: command failed\n${report(entry("child", "Error: failed"))}\n Tests  1 failed (1)`);
+    const diagnose = (...tests: string[]) => failureDiagnostics({ exitCode: 1, stdout: "", stderr: report(...tests) }, "/tree", "/canonical");
+    const alone = diagnose(parent);
+    expect(alone.failedTests.map(test => test.title)).toEqual(["FAIL  parent"]);
+    for (const extra of [diagnose(parent, b), diagnose(b, parent)]) {
+      expect(extra.signature).not.toBe(alone.signature);
+      expect(extra.failedTests.map(test => test.title).sort()).toEqual(["FAIL  b", "FAIL  parent"]);
+      expect(extra.excerpt).toContain("FAIL  b");
+      expect(extra.excerpt).not.toContain("FAIL  child");
+    }
   });
 
   it("recognizes the unprefixed macOS path when TMPDIR starts with /private", () => {

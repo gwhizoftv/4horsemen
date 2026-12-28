@@ -84,6 +84,32 @@ const REPORT_TOTALS = /^(?:Test Files|Tests)\s+(?:no tests|\d+ (?:failed|passed|
 const REPORT_FOOTER = /^(?:Errors\s+\d+ errors?|Start at\s+\d\d:\d\d:\d\d|Duration\s+[\d.]+\s*(?:ms|s)(?:\s+\(.*\))?)$/;
 const PNPM_FAILURE = /^(?:\[ELIFECYCLE\]|ELIFECYCLE)\s+Command failed with exit code \d+\.?$/;
 const ASSERTION_LABEL = /^(?:[+-] )?(?:Expected|Received)(?::|$)/m;
+// Chai escapes single quotes in addition to the escapes used in JSON strings.
+const PRINTED_ESCAPE = /\\(?:['"\\/bfnrt]|u[\da-fA-F]{4})/g;
+
+// A quoted report ends with its own divider, then the enclosing failure's
+// divider without another FAIL title between them. A quoted summary only
+// needs the enclosing divider. Stop at a separate report in either case.
+const enclosingDivider = (lines: readonly string[], index: number, marker: "Suites" | "Tests" | "divider" | "summary"): number => {
+  let sawDivider = marker === "divider";
+  for (let i = index + 1; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    const heading = FAILED_REPORT_HEADING.exec(line);
+    if (heading) {
+      if (marker !== "Suites" || heading[1] !== "Tests") break;
+      marker = "Tests";
+    }
+    if (FAILED_TEST_TITLE.test(line)) {
+      if (marker === "divider") break;
+      sawDivider = false;
+    }
+    if (FAILED_REPORT_RULER.test(line)) {
+      if (sawDivider || marker === "summary") return i;
+      sawDivider = true;
+    }
+  }
+  return -1;
+};
 
 /** Extract the last usable Vitest failure report (at least one titled group with a message) from cleaned stream lines. */
 const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
@@ -102,9 +128,20 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
       if (phase === "in-body" && group && !group.afterStack) group.details.push("");
       continue;
     }
-    const heading = FAILED_REPORT_HEADING.exec(line);
-    if (heading) {
-      const kind = heading[1] as "Suites" | "Tests";
+    const kind = FAILED_REPORT_HEADING.exec(line)?.[1] as "Suites" | "Tests" | undefined;
+    const divider = FAILED_REPORT_RULER.test(line);
+    if (index >= closingDivider && (phase === "in-body" || phase === "collecting-titles")) {
+      const summary = REPORT_TOTALS.test(line) || REPORT_FOOTER.test(line) || PNPM_FAILURE.test(line);
+      const marker = kind ?? (divider ? "divider" : summary ? "summary" : null);
+      if (marker) {
+        closingDivider = enclosingDivider(lines, index, marker);
+        if (summary && closingDivider === -1) {
+          phase = "outside";
+          continue;
+        }
+      }
+    }
+    if (kind && index > closingDivider) {
       pendingTitles = [];
       if (kind === "Tests" && reportKind === "Suites" && phase !== "outside") {
         reportKind = "Tests";
@@ -116,7 +153,7 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
       continue;
     }
     if (phase === "outside") continue;
-    if (FAILED_REPORT_RULER.test(line)) {
+    if (divider && index > closingDivider) {
       pendingTitles = [];
       phase = "expect-entry";
       continue;
@@ -130,22 +167,6 @@ const failedTestGroups = (lines: readonly string[]): FailedTestGroup[] => {
         phase = "outside";
       }
       continue;
-    }
-    // A diff or child command can quote an entire summary. Use it as a
-    // boundary only when the failure has no closing divider in this section.
-    if (index > closingDivider && (REPORT_TOTALS.test(line) || REPORT_FOOTER.test(line) || PNPM_FAILURE.test(line))) {
-      for (let i = index + 1; i < lines.length; i++) {
-        const next = lines[i]!.trim();
-        if (FAILED_REPORT_HEADING.test(next)) break;
-        if (FAILED_REPORT_RULER.test(next)) {
-          closingDivider = i;
-          break;
-        }
-      }
-      if (index > closingDivider) {
-        phase = "outside";
-        continue;
-      }
     }
     if (phase === "collecting-titles") {
       if (FAILED_TEST_TITLE.test(line)) {
@@ -194,9 +215,15 @@ const withoutPreview = (message: string, details: string): string => {
       values.push(lines.filter(line => line.startsWith(sign) || line.startsWith("  ")).map(line => line.slice(2)).join("\n"));
     }
   }
-  const printed = values.map(value => value.replace(/^(["'])(.*)\1$/s, "$2"));
-  return message.replace(/(["'])((?:\\.|(?!\1)[^\\\n…])+)…\1/g, (match, _quote, prefix: string) =>
-    printed.some(value => value.startsWith(prefix) || value.startsWith(prefix.replace(/\\n/g, "\n"))) ? "{preview}" : match);
+  // Outer quotes can belong to the value itself in a raw string diff.
+  const printed = values.flatMap(value => {
+    const quoted = /^(["'])(.*)\1$/s.exec(value);
+    return quoted ? [value, quoted[2]] : [value];
+  });
+  return message.replace(/(["'])((?:\\.|(?!\1)[^\\\n…])+)…\1/g, (match, _quote, prefix: string) => {
+    const decoded = prefix.replace(PRINTED_ESCAPE, escape => escape === "\\'" ? "'" : JSON.parse(`"${escape}"`) as string);
+    return printed.some(value => value.startsWith(prefix) || value.startsWith(decoded)) ? "{preview}" : match;
+  });
 };
 
 /** Choose display lines before truncating. Compare the complete evidence, never the excerpt. */
@@ -247,8 +274,8 @@ export const failureDiagnostics = (result: ProcessResult, worktree: string, cano
   const aliases = new Set(tempRoots.map(path => path.replace(/^\/private\//, "/").replace(/\/+$/, "")).filter(Boolean));
   const prefixes = [...new Set([...aliases, "/tmp", "/var/tmp"])].map(path => path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const randomFolder = new RegExp(
-    String.raw`(?:(?<![\w./}-])|(?<=\bfile://))(?:/private)?(${prefixes.join("|")}|/var/folders/[^/\s]+/[^/\s]+/T)/` +
-    /([^/\s"'`()]*[-_.])([a-zA-Z0-9]{6,})(?=\/|…|\.?(?:\\[nrt]|[\s"'`(),:;\]}]|$))/.source, "g");
+    String.raw`(?:(?<![\p{L}\p{N}_./}~-])|(?<=\bfile://|${PRINTED_ESCAPE.source}))(?:/private)?(${prefixes.join("|")}|/var/folders/[^/\s]+/[^/\s]+/T)/` +
+    /([^/\\\s"'`()]*[-_.])([a-zA-Z0-9]{6,})(?=\.?(?:[^\p{L}\p{N}_.-]|$))/u.source, "gu");
   const stableText = (text: string): string => text
     .replace(randomFolder, (match, root, prefix, suffix) =>
       /[A-Z0-9]/.test(suffix) ? `${aliases.has(root) ? "{tmp}" : root}/${prefix}{random}` : match)
