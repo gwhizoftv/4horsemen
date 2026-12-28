@@ -1,0 +1,9 @@
+{
+  "protocolVersion": 1,
+  "issue": 339,
+  "issueSessionId": "issue-339:c31a8e74c051682dba8ae6e416b31621f9e45805",
+  "agent": "claude",
+  "artifact": "participation-ready",
+  "baselineSha": "c31a8e74c051682dba8ae6e416b31621f9e45805",
+  "automationDigest": "b442e3f29ec614857967aa89c102d460112c34f86f7e15f903459768620219b1"
+}
