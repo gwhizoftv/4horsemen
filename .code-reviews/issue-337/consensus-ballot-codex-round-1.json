@@ -1,0 +1,15 @@
+{
+  "actionId": "97448f46-275f-4039-985f-e50a9eb94e89",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "ca4d7eacf450722b85f928995ea5b377a5bd62ae5040f71bfde7b7ba09fd1abb",
+  "issue": 337,
+  "issueSessionId": "issue-337:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "protocolVersion": 2,
+  "rationale": "The pinned revision addresses all nine requests within the approved paths, including Yarn deduplication, safe folder selection, retained clone outputs after revocation, structured verification failures, diagnostic cleanup, preview and uninstall reporting, and regression tests for Node selection and recovery. All 118 tests in the four affected files passed during revision, along with focused lint and TypeScript checks. No coordinator suite result was supplied.",
+  "requiredChanges": [],
+  "responseSha256": "4e46b65fc0895a6a3d8f4814fed271701274082d13291086aa5cfdad47bd305e",
+  "revisionCommitSha": "d04d07b3f5d0a6971c58ec0051b326ce3c3be83f",
+  "round": 1
+}

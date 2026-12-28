@@ -1,0 +1,15 @@
+{
+  "actionId": "e69e3cbf-16ce-4349-b902-7dc9384b1885",
+  "agent": "grok",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "ca4d7eacf450722b85f928995ea5b377a5bd62ae5040f71bfde7b7ba09fd1abb",
+  "issue": 337,
+  "issueSessionId": "issue-337:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "protocolVersion": 2,
+  "rationale": "I approve Codex revision d04d07b3f5d0a6971c58ec0051b326ce3c3be83f. The pin keeps literal-pathspec recovery, reviewed-input re-reads, and remaining-clone continuation, and it addresses the nine comparison-ballot requests: Yarn owner installs including bare yarn and flag-only yarn, retained generated excludes after revocation or a folder change, structured verification failures for a bad install folder or Node pin, a nested pin distinct from ambient Node, ANSI-stripped failure tails, interactive folder checks before confirmation, dry-run change records, unverifiable receipts in uninstall kept, and tests for emptying a populated directory and unstaging a newly created file. Coordinator recorded-check results were not listed for this pin, and I did not run the implementation suites; that missing evidence did not require a revision because the bound code and tests cover the selected plan and the requested repairs.",
+  "requiredChanges": [],
+  "responseSha256": "b3ffb6ddeccdddf3b5786b0d02b872a277b91b0ba6cbf475ae9b4ec474d99b1f",
+  "revisionCommitSha": "d04d07b3f5d0a6971c58ec0051b326ce3c3be83f",
+  "round": 1
+}
