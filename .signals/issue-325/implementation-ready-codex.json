@@ -1,0 +1,19 @@
+{
+  "protocolVersion": 1,
+  "issue": 325,
+  "issueSessionId": "issue-325:5a01745f6ceb00173db8fbab7faec207d4cdc73b",
+  "agent": "codex",
+  "inputSetHash": "06ea6ff64c6af6839c4df5843a06bb5ec2654bd79e1def127aa513ebb35a0fa0",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "8dfe01d2e88d5197bb18948c2c40ffa5826de0a2",
+  "scopeHash": "452b758d31af5d1448f0c018a30bc3c928864b55680778166c44114963233970",
+  "approvedPaths": [
+    "browser.ensureSession",
+    "browser.openOwnerAgentClients",
+    "docs/coord-driver.md",
+    "src/tmux.ts",
+    "terminal.ensureSession",
+    "test/tmux.test.ts",
+    "test/xtermDaemon.test.ts"
+  ]
+}
