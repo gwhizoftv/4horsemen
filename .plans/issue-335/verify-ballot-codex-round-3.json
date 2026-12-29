@@ -1,0 +1,19 @@
+{
+  "actionId": "d587365e-060a-4086-83bd-a62d988e655e",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "d8172b0d0dfa39c4d53eea9c81935e8d51bb3fdd992d7523a989be2d5ad627a4",
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "protocolVersion": 2,
+  "rationale": "The revised design and focused tests account for all 48 requested changes and the review findings, including isolation of interrupted pastes, restoration of a missing control window, ownership through teardown and immediate headless link delivery for both issue and manual runs.",
+  "requiredChanges": [],
+  "responseSha256": "532f49a64d200ce991cd3b2d3efcbbaaa7b2ef3db3b4baf6f7a4920c433844cc",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "8f63857a5b58fde0bf04d4ed9a5ee261877f0564",
+    "path": ".plans/issue-335/plan.md"
+  },
+  "round": 3
+}
