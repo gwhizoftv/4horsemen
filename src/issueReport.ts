@@ -6,6 +6,7 @@ import { containmentCoverage } from "./agentLifecycle.js";
 import { containmentPolicy } from "./shellGuard.js";
 import { shellQuote } from "./agentHookSync.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
+import { outstandingHooks } from "./postComplete.js";
 import type { AgentLifecycleState } from "./agentLifecycle.js";
 
 export const scrollbackWaitMessage = (agent: string): string =>
@@ -114,16 +115,19 @@ const finalReviewLines = (start: StartState, cursors: CursorsState): string[] =>
   return lines;
 };
 
-export function completionStatus(state: CursorsState) {
-  if (state.teardown?.exitCode || state.teardown?.warning || state.postComplete?.some(row => row.status === "failed"))
+export function completionStatus(start: StartState, state: CursorsState) {
+  if (state.teardown?.exitCode || state.teardown?.warning || state.finalReview?.comment?.warning != null ||
+      state.postComplete?.some(row => row.status === "failed"))
     return "Needs attention";
-  if (state.teardown?.exitCode === null || state.postComplete?.some(row => row.status === "pending" || row.status === "running"))
-    return "Cleanup pending";
+  if (state.teardown?.exitCode === null || outstandingHooks(start, state)) return "Cleanup pending";
   return "Complete";
 }
 
 function completionLines(start: StartState, state: CursorsState) {
   const lines: string[] = [];
+  if ((start.postComplete?.length ?? 0) > (state.postComplete?.length ?? 0)) {
+    lines.push(`[WAIT] Post-completion hooks have not all started. If the coordinator stopped, run coord ${start.issue} again.`);
+  }
   for (const hook of state.postComplete ?? []) {
     if (hook.status === "succeeded") continue;
     const error = redactDiagnostic(hook.error);
@@ -171,12 +175,13 @@ export const renderIssueReport = (
     null;
   const branch = cursors.publication.branch;
   const url = cursors.publication.url;
+  const result = cursors.completed ? completionStatus(start, cursors) : undefined;
   const phase = cursors.abandoned
     ? "abandoned"
     : cursors.paused
       ? "paused"
-      : cursors.completed
-        ? "complete"
+      : result
+        ? result.toLowerCase()
         : (stageNames[cursors.issueCursor.stepId] ?? "running");
   // Until finalization the configured policy stands: a later review can still clear an objection.
   const merges = cursors.completed || cursors.issueCursor.stepId === "R7.finalize"
@@ -189,7 +194,6 @@ export const renderIssueReport = (
     return entry === undefined || entry.health !== "healthy" ||
       containmentCoverage(entry, root === undefined ? null : containmentPolicy(root, id)?.binding ?? null).hook !== "active";
   });
-  const result = cursors.completed ? completionStatus(cursors) : undefined;
   const cue = needsAction || result === "Needs attention" ? "[ACTION]" : uncertain ? "[WARN]" : result === "Complete" ? "[OK]" : "[WAIT]";
   // Labeled, not bare dashes: the report lands between log lines and the
   // interactive prompt, so the owner must see exactly where it begins and ends.

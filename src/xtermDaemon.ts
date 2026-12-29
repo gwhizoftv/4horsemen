@@ -312,7 +312,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       if (state.completed && page.finishedRevision !== state.stateRevision) {
         page.finished = {
           report: renderIssueReport(saved, state, existingLifecycle(paths) ?? undefined),
-          url: state.publication.url, status: completionStatus(state)
+          url: state.publication.url, status: completionStatus(saved, state)
         };
         page.finishedRevision = state.stateRevision;
       }
