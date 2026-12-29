@@ -1,0 +1,19 @@
+{
+  "actionId": "22d4050c-2f86-422b-880b-5d4e98ce5527",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "8836bca282704718b9edcded9a92b9bc948cf37c30606e227317a5804056b588",
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "protocolVersion": 2,
+  "rationale": "All 21 required changes and every review finding about this plan are accounted for: the owner explicitly accepted the imitated-copy limit on 2026-12-29 when asked in this session, drops reported only by the status feed now cancel the gesture, text and feedback with a test, and the earlier dispositions still hold.",
+  "requiredChanges": [],
+  "responseSha256": "971de96ec9b3c33c163d44f8dfb88e4a2ad7849bd9edb0fd1455a9179fb11073",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "bdf11a446b98ab77150aceb73077a871f51d467f",
+    "path": ".plans/issue-340/plan.md"
+  },
+  "round": 2
+}

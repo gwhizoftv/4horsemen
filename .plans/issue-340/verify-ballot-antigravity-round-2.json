@@ -1,0 +1,19 @@
+{
+  "actionId": "f8af2bc0-44a2-4446-8cc0-7b20edcb070a",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "8836bca282704718b9edcded9a92b9bc948cf37c30606e227317a5804056b588",
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "protocolVersion": 2,
+  "rationale": "Claude's round-2 revision resolves both Codex verification items—recording the owner's explicit acceptance of the set-clipboard on post-drag window boundary and adding the unified drop(id) helper with feed-only drop and late-refusal tests—while keeping all 19 prior ballot items and peer review findings intact.",
+  "requiredChanges": [],
+  "responseSha256": "f9f51874c89d65b50cd222965394b24d796137e41d514be7aae59c8643cbf941",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "bdf11a446b98ab77150aceb73077a871f51d467f",
+    "path": ".plans/issue-340/plan.md"
+  },
+  "round": 2
+}
