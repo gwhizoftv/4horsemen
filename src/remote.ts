@@ -97,11 +97,12 @@ export async function remote(args: string[], io: CliIo) {
     const file = privateLaunch(join(dir, "open.html"), url);
     // xdg-open can stay alive for the browser's entire lifetime. Catch prompt
     // failures, but keep the tunnel responsive to interrupts and disconnects.
-    const opening = launchBrowser(pathToFileURL(file).href, io.env).then(ok => {
-      if (!ok) abort.abort("opener");
-    });
-    await Promise.race([opening, wait(1000, undefined, { signal: abort.signal })]);
+    const opened = await Promise.race([
+      launchBrowser(pathToFileURL(file).href, io.env),
+      wait(1000, undefined, { signal: abort.signal })
+    ]);
     abort.signal.throwIfAborted();
+    if (opened === false) throw new Error("Cannot open a browser on this computer. Check the desktop opener.");
     io.stdout(`Tunnel open to ${host} on port ${port}. Ctrl-C closes the tunnel.\n`);
     let lost = false;
     while (!abort.signal.aborted) {
@@ -124,10 +125,6 @@ export async function remote(args: string[], io: CliIo) {
     await control("exit");
     rmSync(dir, { recursive: true, force: true });
     for (const signal of signals) process.off(signal, stop);
-  }
-  if (abort.signal.reason === "opener") {
-    io.stderr(`coord remote (${host}): Cannot open a browser on this computer. Check the desktop opener.\n`);
-    return 1;
   }
   return abort.signal.reason === "SIGINT" ? 130 : abort.signal.reason === "SIGHUP" ? 129 : 143;
 }

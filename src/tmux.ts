@@ -1432,15 +1432,26 @@ export class TmuxController implements TerminalAdapter {
     const target = `=${session}:=control.0`;
     const deadline = Date.now() + OWNER_ATTACH_TIMEOUT_MS;
     let id = "";
+    let defaultCommand: string | undefined;
     for (let attempt = 0; ; attempt++) {
       const pane = await this.boundedResult(["display-message", "-p", "-t", target,
-        "#{pane_id}:#{window_name}:#{pane_dead}:#{pane_current_command}:#{window_panes}:#{?pane_start_command,busy,idle}:#{default-shell}"], deadline);
-      const [observed = "", name, dead, program = "", count, launch, shell = ""] = pane.stdout.trim().split(":");
+        "#{pane_id}:#{window_name}:#{pane_dead}:#{pane_current_command}:#{window_panes}:#{pid}:#{default-shell}:#{pane_start_command}"], deadline);
+      const [observed = "", name, dead, program = "", count, server, shell = "", ...start] = pane.stdout.trimEnd().split(":");
       const refusal = () => new Error(`Cannot host coordinator in ${session}:control (${program || "missing"}). Leave it at an idle shell and retry.`);
       if (pane.exitCode || name !== "control" || !/^%\d+$/.test(observed) || count !== "1" || (id && id !== observed)) throw refusal();
       id = observed;
       if (dead === "1") break;
-      if (launch !== "idle") throw refusal();
+      if (env.TMUX_PANE === id && server && env.TMUX?.split(",").at(-2) === server) {
+        throw new Error(`The coordinator needs this control pane. Run coord ${issue} from another terminal.`);
+      }
+      const launch = start.join(":");
+      if (launch) {
+        // show-options uses the same quoting as pane_start_command, including
+        // for multiword commands and $SHELL. An inherited option carries a *.
+        defaultCommand ??= (await this.runBounded(["show-options", "-A", "-t", `=${session}:`, "default-command"], deadline))
+          .trimEnd().replace(/^default-command\*? /, "");
+        if (launch !== defaultCommand) throw refusal();
+      }
       const command = program.replace(/^-/, "");
       if (command && (/^(?:ba|da|z|k|fi|tc|c)?sh$/.test(command) || command === basename(shell))) break;
       // A login shell can briefly foreground a program from its startup file.
@@ -1718,6 +1729,7 @@ export class TmuxController implements TerminalAdapter {
     const listed = await this.boundedResult(["list-sessions", "-F", SESSION_FORMAT], Date.now() + OWNER_ATTACH_TIMEOUT_MS);
     if (listed.exitCode !== 0) return null; // No server is running yet.
     const links = agents.flatMap((agent) => agentLinks(session, agent.id));
+    if (!session.startsWith("coord-manual-")) links.push(...agentLinks(session, "control"));
     // tmux names a group after the primary it was first linked to.
     return parseSessions(listed.stdout).find((item) => links.includes(item.name) && item.group === session)?.name ?? null;
   }

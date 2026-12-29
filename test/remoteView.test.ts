@@ -46,6 +46,11 @@ exit "\${STATUS:-0}"`);
   for (const name of ["open", "xdg-open"]) script(name, `[ -z "$OPEN_FAIL" ] || exit 1
 echo "$*" >>"$HOME/open.log"
 "${process.execPath}" -e 'const fs = require("fs"), url = new URL(process.argv[1]); if ((fs.statSync(url).mode & 511) !== 384) process.exit(1); fs.copyFileSync(url, "opened.html")' "$1" || exit 1
+if [ -n "$RECONNECT" ]; then
+  sleep 2
+  echo exited >>"$HOME/open.log"
+  exit 1
+fi
 if [ -n "$LINGER" ]; then
   for i in {1..150}; do [ -d "$HOME" ] || exit 0; sleep .02; done
   echo exited >>"$HOME/open.log"
@@ -90,6 +95,9 @@ it.each([false, true])("keeps a private loopback tunnel across noisy login or fa
   expect(view.read("opened.html")).toContain(`0;url=${link}"`);
   expect(view.read("ssh.log")).toContain("-O exit coord-aws");
   if (!fallback) {
+    // A foreground desktop opener can exit unsuccessfully after opening the page.
+    expect(view.read("open.log")).toContain("exited");
+    expect(output).not.toContain("Cannot open a browser");
     expect(view.read("ssh.log").match(/BatchMode=yes -L 127\.0\.0\.1:41234:127\.0\.0\.1:41234/g)).toHaveLength(2);
     expect(output.match(/Lost the connection/g)).toHaveLength(1);
   }

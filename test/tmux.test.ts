@@ -1072,18 +1072,21 @@ describe("tmux boundary", () => {
   it("waits for login startup in the same control pane and refuses a busy or replaced pane", async () => {
     const sleep = vi.fn(noopSleep);
     const launch = vi.fn();
+    const startup = "%1:control:0:sleep:1:412:/bin/zsh:";
     let panes: string[] = [];
     const tmux = new TmuxController(async args => {
-      if (args[0] === "display-message") return ok(panes.shift() ?? "%1:control:0:sleep:1:idle:/bin/zsh");
+      if (args[0] === "display-message") return ok(panes.shift() ?? startup);
       launch(args);
       return ok();
     }, null, null, null, sleep);
-    const host = () => tmux.hostConsole(1, ["coord"], {}, "/");
-    const startup = "%1:control:0:sleep:1:idle:/bin/zsh";
-    panes = [startup, "%1:control:0:zsh:1:idle:/bin/zsh"];
-    expect(await host()).toBe("%1");
+    const host = (env = {}) => tmux.hostConsole(1, ["coord"], env, "/");
+    panes = ["%1:control:0:node:1:412:/bin/zsh:"];
+    await expect(host({ TMUX: "/tmp/server,412,0", TMUX_PANE: "%1" })).rejects.toThrow("Run coord 1 from another terminal");
+    expect(sleep).not.toHaveBeenCalled();
+    panes = [startup, "%1:control:0:zsh:1:412:/bin/zsh:"];
+    expect(await host({ TMUX: "/tmp/other,413,0", TMUX_PANE: "%1" })).toBe("%1");
     expect(sleep).toHaveBeenCalledTimes(1);
-    panes = [startup, "%2:control:0:zsh:1:idle:/bin/zsh"];
+    panes = [startup, "%2:control:0:zsh:1:412:/bin/zsh:"];
     await expect(host()).rejects.toThrow(/control/);
     await expect(host()).rejects.toThrow(/sleep/);
     expect(launch).toHaveBeenCalledTimes(1);
@@ -2977,6 +2980,15 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       expect(await lines("show-environment", "-t", "=coord-7", "COORD_ISSUE")).toEqual(["COORD_ISSUE=7"]);
       expect(await sibling()).toEqual(before);
 
+      // With no agent views, the console link alone still holds all windows.
+      const original = await panes("coord-7");
+      await runner(["new-session", "-d", "-s", "coord-7-control", "-t", "=coord-7"]);
+      await runner(["kill-session", "-t", "=coord-7"]);
+      await expect(controller.startSession(7, agents)).rejects.toThrow("already exists");
+      await controller.ensureSession(7, agents);
+      expect(await panes("coord-7")).toEqual(original);
+      await runner(["kill-session", "-t", "=coord-7-control"]);
+
       // A view can outlive the primary. Its windows still run every agent.
       const claude = agents.slice(0, 1);
       expect(await controller.openOwnerAgentClients(7, claude)).toEqual({ status: "opened", count: 1 });
@@ -3061,6 +3073,21 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     } finally {
       await stop();
     }
+  });
+
+  it("hosts in the configured default shell but refuses a different explicit shell command", async () => {
+    const { runner, agents, stop } = realOwnerViews("default");
+    const tmux = new TmuxController(runner, null, null, null);
+    const host = () => tmux.hostConsole(9, ["sleep", "60"], {}, agents[0].root);
+    try {
+      await runner(["new-session", "-d", "-s", "anchor"]);
+      expect((await runner(["set-option", "-g", "default-command", "exec /bin/sh -i"])).exitCode).toBe(0);
+      await tmux.ensureSession(9, []);
+      const pane = await host();
+      expect(pane).toMatch(/^%\d+$/);
+      expect((await runner(["respawn-pane", "-k", "-t", pane, "/bin/sh"])).exitCode).toBe(0);
+      await expect(host()).rejects.toThrow(/idle shell/);
+    } finally { await stop(); }
   });
 
   it("repairs control without restarting agents and isolates the following terminal from the primary", async () => {
