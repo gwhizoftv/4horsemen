@@ -1471,13 +1471,14 @@ export class TmuxController implements TerminalAdapter {
     return { code: signal ? 128 + Number(signal) : Number(status || 1), output: cleanOutput(await this.capturePane(target)) };
   }
 
-  async followConsole(issue: number, pane: string) {
+  async followConsole(issue: number, pane: string, isCurrent: () => boolean = () => true) {
     const primary = await this.primaryIdentity(issue);
     const link = agentLinkName(primary.session, "control");
     const page = agentLinkName(primary.session, "control", "xterm");
     const deadline = Date.now() + OWNER_ATTACH_TIMEOUT_MS;
     const sessions = await this.listSessions(deadline);
     const existing = sessions.find(s => s.name === link);
+    if (!isCurrent()) return;
     if (existing) {
       if (!sameGroup(sessions.find(s => s.name === primary.session), existing)) throw new Error(`Unrelated session ${link}`);
       await this.runBounded(["kill-session", "-t", existing.id], deadline);
@@ -1486,9 +1487,10 @@ export class TmuxController implements TerminalAdapter {
       const clients = await this.runner(["list-clients", "-F", "#{session_name}:#{pane_id}"]);
       if (clients.exitCode || clients.stdout.split("\n").some(row => row.endsWith(":" + pane) && !row.startsWith(page + ":"))) return;
       const current = await this.runner(["display-message", "-p", "-t", pane, "#{window_name}:#{pane_dead}"]);
-      if (current.stdout.trim() === "control:0") await this.runner(["send-keys", "-t", pane, "-l", "\x1b[335;0~"]);
+      if (current.stdout.trim() === "control:0" && isCurrent()) await this.runner(["send-keys", "-t", pane, "-l", "\x1b[335;0~"]);
     };
     await reset();
+    if (!isCurrent()) return;
     const id = (await this.runBounded(["new-session", "-d", "-P", "-F", "#{session_id}", "-s", link, "-t", "=" + primary.session,
       ";", "set-environment", "-r", "-t", "=" + link, COORD_COPY_TO_CLIPBOARD_ENV,
       ";", "select-window", "-t", `=${link}:=control`], deadline)).trim();
@@ -1499,6 +1501,7 @@ export class TmuxController implements TerminalAdapter {
     const hangup = () => { /* clean up this link after the client exits */ };
     process.on("SIGHUP", hangup);
     try {
+      if (!isCurrent()) return;
       await new Promise<void>((resolveClient, reject) => {
         const client = spawn("tmux", ["-S", primary.socket, "attach-session", "-t", id], { env, stdio: "inherit" });
         client.on("error", reject);

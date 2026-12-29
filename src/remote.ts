@@ -79,6 +79,7 @@ export async function remote(args: string[], io: CliIo) {
     if (!(await connect()).ok) throw new Error(connectionError);
     let result = await run(true);
     if (!result.stderr.includes(marker) && !abort.signal.aborted) result = await run(false);
+    abort.signal.throwIfAborted();
     if (result.stderr.includes(missing)) throw new Error(`Install coord on ${host} with ${install}`);
     if (!result.stderr.includes(marker)) throw new Error(`Check shell startup files on ${host}. ${connectionError}`);
     const links = result.stdout.split(/\r?\n/).filter(line => line.startsWith("coord-link:"));

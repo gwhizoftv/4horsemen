@@ -56,7 +56,10 @@ exit "\${STATUS:-0}"`);
     });
     child.stderr.on("data", data => {
       output += data;
-      if (output.includes("coord-aws: Preparing clones")) writeFileSync(join(home, "seen"), "");
+      if (output.includes("coord-aws: Preparing clones")) {
+        if (env.INTERRUPT) child.kill("SIGINT");
+        else writeFileSync(join(home, "seen"), "");
+      }
     });
     const code = await Promise.race([
       new Promise<number | null>(resolve => child.once("close", resolve)),
@@ -81,6 +84,14 @@ it.each([false, true])("keeps a private loopback tunnel across noisy login or fa
   expect(view.read("opened.html")).toContain(`0;url=${link}"`);
   expect(view.read("ssh.log")).toContain("-O exit coord-aws");
   if (!fallback) expect(view.read("ssh.log")).toContain("BatchMode=yes -L 127.0.0.1:41234:127.0.0.1:41234");
+});
+
+it("preserves SIGINT while the host is still reporting startup progress", async () => {
+  const view = fixture();
+  const { code, output } = await view.run({ PROGRESS: "1", INTERRUPT: "1", DIAGNOSTIC: "Preparing clones" });
+  expect(code, output).toBe(130);
+  expect(view.read("ssh.log")).toContain("-O exit coord-aws");
+  expect(view.read("open.log")).toBe("");
 });
 
 it("finds coord off the login PATH and streams safe server diagnostics before the link", async () => {

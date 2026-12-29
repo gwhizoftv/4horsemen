@@ -1429,7 +1429,13 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       return 0;
     };
     if (state.completed && reply) return link();
-    if (!started && !state.completed) await attachIssue(paths);
+    // When joining locally, open the selected run's log before asynchronous
+    // restoration. That run can finish and be replaced while the views open.
+    let restore = !started && !state.completed ? () => attachIssue(paths) : undefined;
+    if (restore && (!joined || reply)) {
+      await restore();
+      restore = undefined;
+    }
     const paneExit = async () => await terminal.consoleExit?.(issue) ?? { code: 1, output: "Coordinator exited unexpectedly." };
     if (!joined) {
       if (!claim || !terminal.hostConsole) throw new Error("Cannot host the coordinator");
@@ -1456,7 +1462,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     const { input, output } = dependencies.terminal ?? { input: process.stdin, output: process.stdout };
     const tty = input.isTTY && output.isTTY;
     return followRunner(paths, record, io.stdout, tty && terminal.followConsole && record.pane
-      ? () => terminal.followConsole!(issue, record.pane!) : undefined, paneExit);
+      ? () => terminal.followConsole!(issue, record.pane!, () => currentRunner(coordRoot, issue)?.token === record.token)
+      : undefined, paneExit, restore);
   };
 
   const assertNoAutomatedSession = async (resolution: StartResolution): Promise<void> => {
@@ -2269,7 +2276,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const paths = existingContext(parsed, io);
       if (handover) {
         if (!/^%\d+$/.test(process.env.TMUX_PANE ?? "")) throw new Error("Missing control pane");
-        claimRunner(paths.coordRoot, paths.issue, "coordinator", handover, () => { log = openRunnerLog(paths); });
+        claimRunner(paths.coordRoot, paths.issue, "coordinator", handover, token => { log = openRunnerLog(paths, token); });
         const { stdout, stderr } = io;
         io.stdout = message => { log?.write(message); stdout(message); };
         io.stderr = message => { log?.write(message); stderr(message); };

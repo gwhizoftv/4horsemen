@@ -465,8 +465,8 @@ it.for(scenarios)("preserves the original panes and gates real PTY input (%s)", 
     if (scenario === "console") {
       const command = await runner(["new-window", "-d", "-t", target, "-n", "control", "-P", "-F", "#{pane_id}", "cat"]);
       vi.stubEnv("TMUX_PANE", command.stdout.trim());
-      const log = openRunnerLog(paths);
       const owner = claimRunner(root, 1, "coordinator");
+      const log = openRunnerLog(paths, owner.row.token);
       try {
         const states: string[] = [];
         feed.on("message", data => states.push(data.toString()));
@@ -489,6 +489,7 @@ it.for(scenarios)("preserves the original panes and gates real PTY input (%s)", 
         await expect.poll(() => states.at(-1), { timeout: 5500 }).toContain("launcher died");
         expect(states.at(-1)).toContain("coord run --issue 1");
         expect(states.at(-1)).toContain('"exitCode":17');
+        expect(states.at(-1)).not.toContain("[coord log ");
       } finally { owner.release(); vi.unstubAllEnvs(); }
       return;
     }

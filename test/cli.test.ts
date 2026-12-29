@@ -12,7 +12,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
-import { agentRuntimePaths, issueRuntimePaths } from "../src/paths.js";
+import { agentRuntimePaths, coordinatorLog, issueRuntimePaths } from "../src/paths.js";
 import { buildOrder, computeImplementationSelectionDerived, computePlanSelectionDerived, runArgv, type ProcessRunner } from "../src/runLoop.js";
 import type { TerminalInput, TerminalOutput } from "../src/interactive.js";
 import {
@@ -219,7 +219,7 @@ it("joins a start without touching its clones and guards resume, wipe and uninst
   const hostConsole = vi.fn(async (issue: number, argv: string[], env: NodeJS.ProcessEnv) => {
     expect(argv).toContain("run");
     vi.stubEnv("TMUX_PANE", "%12");
-    owner = claimRunner(f.runtime, issue, "coordinator", env.COORD_CLAIM_HANDOVER, () => openRunnerLog(paths));
+    owner = claimRunner(f.runtime, issue, "coordinator", env.COORD_CLAIM_HANDOVER, token => openRunnerLog(paths, token));
     return "%12";
   });
   const restore = vi.fn(async () => undefined);
@@ -293,60 +293,110 @@ it("hosts a paused run on an isolated tmux server, follows redirected output and
   } finally { tmux("kill-server"); }
 }, 30000);
 
-it.each(["late", "attached", "redirected", "split trailer"])("keeps the PR and UTF-8 across rotation (%s)", async mode => {
-  const { paths } = await pausedSoloIssue();
-  const log = openRunnerLog(paths);
-  const owner = claimRunner(paths.coordRoot, 1, "coordinator");
-  const output: string[] = [];
+const runnerFixture = () => {
+  const root = mkdtempSync(join(tmpdir(), "coord-log-"));
+  roots.push(root);
+  const paths = issueRuntimePaths(root, 1);
+  mkdirSync(paths.issueRoot);
+  const owner = claimRunner(root, 1, "coordinator");
+  const log = openRunnerLog(paths, owner.row.token);
   const dead = { ...owner.row, command: "different command" };
-  const url = "https://example.org/product/pull/42";
-  const finish = () => {
-    // A character crossing the read boundary, then an exit line that rotates the full file.
-    const line = "x".repeat(65535) + "雪\n";
-    const result = "\n" + url + "\n";
-    log.write(line);
-    log.write("y".repeat(1024 * 1024 - Buffer.byteLength(line + result)));
-    log.write(result);
-    if (mode === "split trailer") log.write("z".repeat(65531));
-    log.finish(7);
-  };
-  try {
-    if (mode !== "attached") finish();
-    const code = await followRunner(paths, dead, text => output.push(text),
-      mode === "redirected" || mode === "split trailer" ? undefined : async () => {
-        if (mode === "attached") finish();
-        else rmSync(paths.issueRoot, { recursive: true });
-      }, async () => { throw new Error("lost log"); });
+  return { paths, owner, log, dead };
+};
+
+it.each(["late", "attached", "redirected", "split trailer", "twice", "twice with yield", "wipe", "primary gone"])(
+  "keeps the PR and UTF-8 across rotation (%s)", async mode => {
+    const { paths, owner, log, dead } = runnerFixture();
+    const output: string[] = [];
+    const file = coordinatorLog(paths);
+    const capacity = 1024 * 1024 - statSync(file).size;
+    const url = "https://example.org/product/pull/42";
+    const finish = async () => {
+      // Split a character across two reads, then rotate on the exit line alone.
+      const line = "x".repeat(65535) + "雪\n";
+      const result = "\n" + url + "\n";
+      log.write(line);
+      if (mode === "twice with yield") await new Promise(resolve => setTimeout(resolve, 175));
+      log.write("y".repeat(capacity - Buffer.byteLength(line + result)));
+      log.write(result);
+      expect(statSync(file).size).toBe(1024 * 1024);
+      if (mode === "split trailer") log.write("z".repeat(65531));
+      log.finish(7);
+      expect(statSync(file + ".1").size).toBe(1024 * 1024);
+      owner.release();
+    };
+    const redirected = mode === "redirected" || mode === "split trailer";
+    const attach = vi.fn(async () => {
+      if (mode.startsWith("twice")) log.write("old\n".padEnd(capacity, "a"));
+      await finish();
+      if (mode === "wipe") rmSync(paths.issueRoot, { recursive: true });
+      if (mode === "primary gone" || mode === "late") throw new Error("Missing tmux primary");
+    });
+    if (mode === "late" || redirected) await finish();
+    const code = await followRunner(paths, dead, text => output.push(text), redirected ? undefined : attach,
+      async () => { throw new Error("lost log"); });
     expect(code).toBe(7);
+    if (mode === "late") expect(attach).not.toHaveBeenCalled();
     const text = output.join("");
     expect(text.split(url)).toHaveLength(2);
     expect(text).toContain("雪");
-    expect(text).not.toMatch(/�|\[coord exit/);
-  } finally { owner.release(); }
+    expect(text).not.toMatch(/�|\[coord (log|exit)/);
+  });
+
+it("streams each byte once when rotation splits a character after an initial read", async () => {
+  const { paths, owner, log, dead } = runnerFixture();
+  const prefix = "first\n";
+  const padding = "x".repeat(1024 * 1024 - statSync(coordinatorLog(paths)).size - prefix.length - 1);
+  log.write(prefix);
+  let output = "";
+  const code = await followRunner(paths, dead, text => { output += text; }, undefined,
+    async () => { throw new Error("lost log"); }, async () => {
+      expect(output).toBe(prefix);
+      log.write(padding + "雪\nlast\n");
+      log.finish(7);
+      owner.release();
+    });
+  expect(code).toBe(7);
+  expect(output).toBe(prefix + padding + "雪\nlast\n");
 });
 
-it("restores recent output before the live rejoin hint and never follows a successor", async () => {
-  const { paths } = await pausedSoloIssue();
-  const log = openRunnerLog(paths);
-  const owner = claimRunner(paths.coordRoot, 1, "coordinator");
+it("restores recent output before the live rejoin hint and reports live attachment failures", async () => {
+  const { paths, owner, log } = runnerFixture();
   let output = "";
   const write = (s: string) => { output += s; };
-  const failed = async () => ({ code: 9, output: "" });
+  const failed = async () => { throw new Error("Missing tmux primary"); };
   try {
     log.write("old\n" + "progress\n".repeat(99) + "latest\n");
     expect(await followRunner(paths, owner.row, write, async () => {}, failed)).toBe(0);
     expect(output).toBe("progress\n".repeat(99) + "latest\nCoordinator still running. Rejoin with coord 1.\n");
     expect(currentRunner(paths.coordRoot, 1)?.token).toBe(owner.row.token);
-    output = "";
-    const result = await followRunner(paths, { ...owner.row, command: "different command" }, write, async () => {
-      owner.release();
-      const other = openRunnerLog(paths);
-      other.write("successor\n");
-      other.finish(0);
-    }, failed);
-    expect(result).toBe(9);
-    expect(output).not.toContain("successor");
+    await expect(followRunner(paths, owner.row, write, failed, failed)).rejects.toThrow("Missing tmux primary");
   } finally { owner.release(); }
+});
+
+it.each([true, false])("never follows a successor during restoration or on first read (finished %s)", async finished => {
+  const { paths, owner, log, dead } = runnerFixture();
+  let output = "";
+  const write = (s: string) => { output += s; };
+  const attach = vi.fn(async () => {});
+  const pane = vi.fn(async () => ({ code: 0, output: "successor" }));
+  const replace = async () => {
+    log.write("original\n");
+    if (finished) log.finish(7);
+    owner.release();
+    const successor = claimRunner(paths.coordRoot, 1, "coordinator");
+    const other = openRunnerLog(paths, successor.row.token);
+    other.write("successor\n");
+    other.finish(0);
+    successor.release();
+  };
+  expect(await followRunner(paths, dead, write, attach, pane, replace)).toBe(finished ? 7 : 1);
+  expect(output).toBe("original\n");
+  for (const client of [attach, undefined])
+    await expect(followRunner(paths, dead, write, client, pane)).rejects.toThrow("Coordinator changed");
+  expect(attach).not.toHaveBeenCalled();
+  expect(pane).not.toHaveBeenCalled();
+  expect(output).not.toContain("successor");
 });
 
 it("stops both manual and numeric launch at a missing pin and rechecks the caller's nvm", async () => {
@@ -3246,7 +3296,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       process.stdout.emit("error", closed);
       process.stderr.emit("error", closed);
       vi.stubEnv("TMUX_PANE", "%32");
-      child = claimRunner(product.coordRoot, issue, "coordinator", env.COORD_CLAIM_HANDOVER, () => openRunnerLog(paths));
+      child = claimRunner(product.coordRoot, issue, "coordinator", env.COORD_CLAIM_HANDOVER, token => openRunnerLog(paths, token));
       return "%32";
     });
     const launch = async (key: string) => {

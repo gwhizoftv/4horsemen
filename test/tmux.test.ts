@@ -3076,6 +3076,8 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       await terminal(["new-session", "-d", "-s", "primary", "env", "-u", "TMUX", "-u", "TMUX_PANE",
         "TERM=xterm-256color", "tmux", "-S", socket, "attach-session", "-t", "coord-9"]);
       await expect.poll(async () => (await clients()).length).toBe(2);
+      // A delayed caller for a previous run must leave the current client alone.
+      await tmux.followConsole(9, pane, () => false);
       await runner(["select-window", "-t", "coord-9:claude"]);
       expect((await clients()).join("\n")).toContain("coord-9-control control");
       writeFileSync(gate, "");

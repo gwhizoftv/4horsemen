@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync,
-  renameSync, rmSync, rmdirSync, statSync, writeFileSync
+  rmSync, rmdirSync, writeFileSync
 } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as wait } from "node:timers/promises";
 import { assertNoSymlink, containedPath, coordinatorDirectory, coordinatorLog, type IssueRuntimePaths } from "./paths.js";
+import { sha256 } from "./hash.js";
 import { atomicWriteJson } from "./state.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
 
@@ -59,7 +60,7 @@ export class Occupied extends Error {
 
 // Publish before scanning. Every pair of overlapping contenders sees at least
 // one intent. Only discard dead, uniquely named records, never a successor.
-export function claimRunner(root: string, issue: number | null, purpose: Purpose, handover?: string, beforePublish?: () => void) {
+export function claimRunner(root: string, issue: number | null, purpose: Purpose, handover?: string, beforePublish?: (token: string) => void) {
   const dir = coordinatorDirectory(root);
   assertNoSymlink(root, dir);
   const pid = process.pid;
@@ -92,7 +93,7 @@ export function claimRunner(root: string, issue: number | null, purpose: Purpose
       }
       if (handover && !parent) throw new Error("Coordinator handover has expired.");
       if (!pending) {
-        beforePublish?.();
+        beforePublish?.(token);
         atomicWriteJson(root, file, { ...row, owner: true });
         row.owner = true;
         return { row, release };
@@ -134,28 +135,59 @@ function logPath(paths: IssueRuntimePaths) {
   return file;
 }
 
-export function openRunnerLog(paths: IssueRuntimePaths) {
+// A run owns the same two inodes until it ends. Copy before truncating on
+// rotation so even a follower blocked in tmux can read both after a wipe.
+// The header identifies the run without exposing its claim token. Its offset
+// lets a redirected reader skip bytes it already saw before a rotation.
+const logHeader = (id: string, start: number) => `[coord log ${id} ${String(start).padStart(16, "0")}]\n`;
+const headerPattern = /^\[coord log ([a-f0-9]{64}) (\d{16})\]\n$/;
+const headerSize = logHeader("0".repeat(64), 0).length;
+const capacity = limit - headerSize;
+
+export function openRunnerLog(paths: IssueRuntimePaths, token: string) {
   const file = logPath(paths);
-  rmSync(file + ".1", { force: true });
-  rmSync(file, { force: true });
-  writeFileSync(file, "", { flag: "wx", mode: 0o600 });
-  let size = 0, finished = false;
+  const id = sha256(token);
+  for (const path of [file + ".1", file]) {
+    rmSync(path, { force: true });
+    writeFileSync(path, logHeader(id, 0), { flag: "wx", mode: 0o600 });
+  }
+  let start = 0, size = 0, finished = false;
+  const rotate = () => {
+    logPath(paths);
+    writeFileSync(file + ".1", readFileSync(file));
+    start += size;
+    writeFileSync(file, logHeader(id, start));
+    size = 0;
+  };
   const write = (text: string) => {
     if (finished) return;
-    const data = Buffer.from(text).subarray(-limit);
-    if (size + data.length > limit) {
-      renameSync(file, file + ".1");
-      size = 0;
+    let data = Buffer.from(text).subarray(-limit);
+    while (data.length) {
+      if (size === capacity) rotate();
+      const part = data.subarray(0, capacity - size);
+      appendFileSync(file, part);
+      size += part.length;
+      data = data.subarray(part.length);
     }
-    appendFileSync(file, data, { mode: 0o600 });
-    size += data.length;
   };
-  return { write, finish: (code: number) => { write(`\n[coord exit ${code}]\n`); finished = true; } };
+  const finish = (code: number) => {
+    if (finished) return;
+    const trailer = `\n[coord exit ${code}]\n`;
+    if (size + trailer.length > capacity) rotate();
+    write(trailer);
+    finished = true;
+  };
+  return { write, finish };
 }
 
 export const stoppedConsole = (paths: IssueRuntimePaths) => {
   const file = logPath(paths);
-  const tail = [file + ".1", file].map(path => existsSync(path) ? readFileSync(path).subarray(-8192).toString() : "").join("");
+  const tail = Buffer.concat([file + ".1", file].map(path => {
+    if (!existsSync(path)) return Buffer.alloc(0);
+    const bytes = readFileSync(path);
+    const header = bytes.subarray(0, headerSize).toString();
+    return (headerPattern.test(header) ? bytes.subarray(headerSize) : bytes).subarray(-8192);
+  })).toString();
   const code = exitLine.exec(tail)?.[1];
   const output = tail.replace(exitLine, "").trimEnd().split("\n").slice(-40).map(line => redactDiagnostic(line)).filter(Boolean).join("\n");
   return { stopped: existsSync(file), exitCode: code === undefined ? null : Number(code),
@@ -164,58 +196,45 @@ export const stoppedConsole = (paths: IssueRuntimePaths) => {
 
 /** Hold the reader open across teardown, even if a wipe follows immediately. */
 export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecord, output: (text: string) => void,
-  attach: (() => Promise<void>) | undefined, paneExit: () => Promise<{ code: number; output: string }>) {
+  attach: (() => Promise<void>) | undefined, paneExit: () => Promise<{ code: number; output: string }>,
+  restore?: () => Promise<void>) {
   const file = logPath(paths);
-  const previous = file + ".1";
+  const id = sha256(record.token);
+  const current = openSync(file, "r");
+  let previous: number;
+  try { previous = openSync(file + ".1", "r"); }
+  catch (error) { closeSync(current); throw error; }
+  const header = Buffer.alloc(headerSize);
+  const offset = (fd: number) => {
+    // A concurrent rotation can briefly leave an empty file.
+    if (readSync(fd, header, 0, headerSize, 0) !== headerSize) return undefined;
+    const match = headerPattern.exec(header.toString());
+    if (!match || match[1] !== id) throw new Error("Coordinator changed before this caller could join. Retry the command.");
+    return Number(match[2]);
+  };
   const decoder = new StringDecoder("utf8");
   const chunk = Buffer.alloc(65536);
-  let fd: number;
-  // The exit line alone can have rotated the final result into the previous file.
-  try { fd = openSync(previous, "r"); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    fd = openSync(file, "r");
-  }
   let tail = "", position = 0;
-  const readRemaining = () => {
+  const readRemaining = (fd: number, start: number | undefined) => {
+    if (start === undefined) return;
     let text = "";
     for (;;) {
-      const length = readSync(fd, chunk, 0, chunk.length, position);
-      if (!length) break;
-      position += length;
+      const pos = Math.max(position, start);
+      const length = readSync(fd, chunk, 0, chunk.length, headerSize + pos - start);
+      // Discard bytes from a concurrent rewrite. The next drain picks up
+      // the unread suffix from the retained copy at the same absolute offset.
+      if (!length || offset(fd) !== start) break;
+      position = pos + length;
       text += decoder.write(chunk.subarray(0, length));
     }
     if (!text) return;
-    // Keep both retained files for the terminal and strip a trailer split across chunks.
     tail = (tail + text).slice(-2 * limit);
     if (!attach) output(text.replace(exitLine, ""));
   };
   const drain = () => {
-    for (;;) {
-      readRemaining();
-      const current = statSync(file, { throwIfNoEntry: false });
-      const held = fstatSync(fd).ino;
-      if (!current || current.ino === held || exitLine.test(tail)) return;
-      // A rotation renames our open file. A restart unlinks it. Only jump over
-      // multiple rotations while this runner still owns the log.
-      const prior = statSync(previous, { throwIfNoEntry: false });
-      const next = prior?.ino === held ? file : previous;
-      if (!prior || (next === previous && currentRunner(paths.coordRoot, paths.issue)?.token !== record.token)) return;
-      let opened;
-      try { opened = openSync(next, "r"); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-        throw error;
-      }
-      // Pin the successor before checking the rename, then drain the old file to EOF.
-      if (fstatSync(opened).ino !== (next === file ? current : prior).ino) { closeSync(opened); continue; }
-      try { readRemaining(); }
-      finally {
-        closeSync(fd);
-        fd = opened;
-        position = 0;
-      }
-    }
+    const start = offset(current);
+    if (start === undefined || position < start) readRemaining(previous, offset(previous));
+    readRemaining(current, start);
   };
   const forward = (signal: NodeJS.Signals) => {
     if (!liveRunner(record)) return;
@@ -226,9 +245,16 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
     const printTail = (fallback = "") =>
       output((tail.replace(exitLine, "").trimEnd().split("\n").slice(-100).join("\n") || fallback) + "\n");
     drain();
-    if (attach) {
-      await attach();
+    for (const join of [restore, attach]) {
+      if (!join || exitLine.test(tail) || !fstatSync(current).nlink) continue;
+      try { await join(); }
+      catch (error) {
+        drain();
+        if (!exitLine.test(tail)) throw error;
+      }
       drain();
+    }
+    if (attach) {
       if (!exitLine.test(tail) && liveRunner(record)) {
         if (tail) printTail();
         output(`Coordinator still running. Rejoin with coord ${record.issue}.\n`);
@@ -241,12 +267,17 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
     while (liveRunner(record)) { drain(); await wait(150); }
     drain();
     const code = exitLine.exec(tail)?.[1];
-    const fallback = code === undefined ? await paneExit() : undefined;
+    let fallback;
+    if (code === undefined && fstatSync(current).nlink) {
+      const pane = await paneExit();
+      if (fstatSync(current).nlink) fallback = pane;
+    }
     if (attach) printTail(fallback?.output);
     return code === undefined ? fallback?.code ?? 1 : Number(code);
   } finally {
     process.off("SIGTERM", forward);
     process.off("SIGINT", forward);
-    closeSync(fd);
+    closeSync(previous);
+    closeSync(current);
   }
 }
