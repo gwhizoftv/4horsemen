@@ -1,0 +1,15 @@
+{
+  "actionId": "8d8aa18c-13bb-4eda-907a-4ac0c57a0905",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "d7612b9bb15465e463f8d1dfd32b34cddbb0b6fb999cca910d33a0d6d71de7c4",
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "protocolVersion": 2,
+  "rationale": "At 550c460c0c7c1a505bb4f7c0ae38d77cfa5a7202, code review and isolated in-memory checks confirmed that callers recover the selected run’s output and exit code across repeated rotations, immediate cleanup and loss of the primary, reject replacement logs, surface live attachment failures and preserve all three interruption codes during SSH startup.",
+  "requiredChanges": [],
+  "responseSha256": "0044d1df7ab8bf8979bc96caa40c180623143dd9c7faa76182a6c1addf1f4730",
+  "revisionCommitSha": "550c460c0c7c1a505bb4f7c0ae38d77cfa5a7202",
+  "round": 2
+}
