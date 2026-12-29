@@ -8,10 +8,8 @@ gesture. No daemon, tmux or setting change is needed.
 ## Exact File List to be changed or deleted
 
 - `templates/xterm/client.js`: the behavior below.
-- `test/xtermDaemon.test.ts`: page tests for accepted, refused, malformed and
-  unsolicited data, the ⌘C and button fallbacks, and labels.
-- `test/tmux.test.ts`: a real mouse drag through a browser link, checking the
-  OSC 52 data the client receives.
+- `test/xtermDaemon.test.ts`: page tests, and real mouse drags added to the
+  existing PTY test.
 - `docs/coord-driver.md`: "Browser views and attention", the paragraph that
   tells owners to hold Option or Shift.
 
@@ -24,71 +22,97 @@ timing, the real daemon, `node-pty` and a WebSocket client:
 
 | Check | Result |
 | --- | --- |
-| Drag over `héllo🚀 ZZ` and part of the next line | `52;;<base64>` ending in BEL. Decodes to exactly that text. The selection field is **empty**, not `c`. Pane leaves copy mode. |
+| Drag over `héllo🚀 ZZ` and part of the next line | `52;;<base64>` ending in BEL. Decodes to exactly that text. The selection field is **empty**. Pane leaves copy mode. |
 | Plain click | No OSC 52 |
 | Double-click on a word | OSC 52 with the word |
-| Program prints OSC 52, `set-clipboard external` / `on` | Not forwarded / forwarded as `52;c;...` |
+| Program prints `52;c;...`, `set-clipboard external` / `on` | Not forwarded / forwarded with the `c` |
 | Delay from release to OSC 52, by motion reports in the drag | 5: 87 ms. 40: 426 ms. 150: 1442 ms. 400: 3907 ms. |
 | Press, motion and release sent in one burst | tmux redraws and sends **no** OSC 52 |
 | `@xterm/xterm` parser with a truncated sequence ended by ESC | The handler is still called, with the partial data |
 
 The delay grows by about 10 ms per motion report because `enqueue` in
-`src/xtermDaemon.ts` verifies the view before each write. A fixed window of
-about one second would silently lose long drags, so the window must grow with
-the drag.
+`src/xtermDaemon.ts` verifies the view before each write. The acceptance window
+must therefore grow with the drag.
 
 ### Changes in `client.js`
 
 1. **Recognize the gesture from what xterm.js sends to tmux.** `term.onData`
    already receives the SGR mouse reports. Match
-   `/^\x1b\[<(\d+);\d+;\d+([Mm])$/`, then still forward the data unchanged:
-   - `0…M` (left press): close the gate, reset the motion count, and note
-     whether the previous press was under 500 ms ago (a double-click).
-   - `32…M` (left drag): count one motion.
-   - `0…m` (left release): if there was motion or a double-click, forget the
-     tab's remembered text and open the gate until
-     `Date.now() + Math.min(15000, 2000 + 50 * motions)`.
+   `/^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/`, then forward the data unchanged. The
+   page holds one `gesture`, belonging to one view:
+   - `0…M` (left press) in the selected, live view replaces any earlier
+     gesture. It counts as a double-click only if the previous press was in the
+     **same cell** and under 500 ms ago.
+   - `32…M` (left drag) counts one motion, only if this view has a press.
+   - `0…m` (left release) opens the gate, only if this view has a press and
+     either motion or a double-click. The deadline is
+     `performance.now() + Math.min(15000, 2000 + 50 * motions)`. Otherwise the
+     gesture ends.
 
-   A plain click never opens the gate. Option and Shift drags do not either,
-   because xterm.js handles them without sending reports.
-2. **Handle OSC 52** with `term.parser.registerOscHandler(52, ...)`. Always
-   return `true` and never send a reply. Accept only if all of these hold:
-   - the view is `selected` and its gate is open;
-   - the data is `<selection>;<base64>`, where the selection is empty or
-     contains `c`;
+   A plain click, or two clicks in different places, never opens the gate.
+   Option and Shift drags do not either, because xterm.js handles them without
+   sending reports. A release outside the panel still counts, because xterm.js
+   reports it and tmux copies.
+2. **Cancel the gesture and gate** through one helper, `cancelGesture`, on:
+   - `reveal`, window `blur` and `visibilitychange` when hidden;
+   - `verify(false)` for that view, which covers its socket closing and being
+     dropped, and `feed.onclose`, which clears `verified` directly;
+   - revocation and finish;
+   - a new xterm.js selection.
+3. **Handle OSC 52** with `term.parser.registerOscHandler(52, ...)`. Always
+   return `true` and never send a reply. On receipt, accept only if all of these
+   hold:
+   - the gate is open for this view and its deadline has not passed;
+   - the view is `selected` and `verified`, the page is `connected` and visible,
+     and the view is not dropped, revoked or finished;
+   - the data is `;<base64>`, with an **empty** selection field. This refuses
+     `c`, every other target and extra fields;
    - the base64 is non-empty, at most 1 MiB (the daemon's own `MAX_QUEUE`),
-     correctly padded and a multiple of four characters long;
+     correctly padded and a multiple of four characters long. This refuses `?`;
    - `atob` and `new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })`
      both succeed and give non-empty text.
 
-   This refuses `?`. Accepting closes the gate, so one gesture allows one
-   copy. Refused data leaves the gate open for the genuine copy.
-3. **Remember and write.** Store the text as `view.copied`, call `updateCopy`,
-   and write it with one shared helper, `writeCopy(text)`, which calls
-   `navigator.clipboard.writeText`. The text stays in page memory: not in
-   `sessionStorage`, logs or socket messages.
-4. **Confirm.** `writeCopy` shows `Copied` on the button for 2 seconds. On
-   refusal it shows `Copy blocked: click here or press ⌘C` for 8 seconds. One
-   timer restores `Copy selection`, and `reveal` restores it at once on a tab
-   switch. This replaces the permanent `Use system copy`.
-5. **Copy selection button.** Use `term.getSelection() || view.copied`.
-   `updateCopy` enables the button when either exists.
-6. **⌘C.** `term.attachCustomKeyEventHandler` acts only on a `keydown` with
+   Accepting closes the gate, so one gesture allows one copy. Refused data
+   leaves it open for the genuine copy.
+4. **Remember the text** as `view.copied`, in page memory only: never in
+   `sessionStorage`, logs or socket messages. It stays until an accepted copy or
+   a new xterm.js selection replaces it, or the view is dropped, revoked or
+   finished. Releasing the mouse alone does not clear it.
+5. **Write and confirm** through one helper, `writeCopy(text, manual)`. It does
+   nothing for empty text, and calls `navigator.clipboard.writeText` before any
+   `await`, so a click or key press still counts as the user gesture.
+
+   | Outcome | Button shows | For |
+   | --- | --- | --- |
+   | Success | `Copied` | 2 seconds |
+   | Automatic copy refused | `Copy blocked: click here or press ⌘C` | 8 seconds |
+   | Click or ⌘C refused | `Use system copy` | 8 seconds |
+
+   Each call takes the next attempt number. `reveal`, revocation and finish also
+   advance it, stop the timer and restore `Copy selection`. A result or timer
+   from an older attempt changes nothing.
+6. **Copy selection button.** Use `term.getSelection() || view.copied`.
+   `updateCopy` enables the button when either exists and the page is not
+   finished.
+7. **⌘C.** `term.attachCustomKeyEventHandler` acts only on a `keydown` with
    `metaKey`, no Ctrl, Alt or Shift, key `c`, no xterm.js selection and some
    remembered text. It calls `preventDefault()` and `writeCopy`, then returns
    `false`. Everything else returns `true`, so native ⌘C still copies an
    xterm.js selection and Ctrl+C still reaches the agent on every platform.
-   The key press is a user gesture, so it also serves as the retry.
-7. **Selection priority.** In `onSelectionChange`, a new xterm.js selection
-   clears `view.copied`. An Option or Shift selection therefore wins, and older
-   text does not return when that selection is cleared.
+8. **Selection priority.** In `onSelectionChange`, a new non-empty xterm.js
+   selection clears `view.copied` and cancels the gate, so a late copy cannot
+   replace it. The other order needs no code. xterm.js sends mouse reports as
+   user input, and its `SelectionService` clears its selection on user input, so
+   the press that starts a plain drag has already removed an older selection.
 
 ### Documentation
 
-Say that releasing a plain drag copies the text and shows `Copied`, that ⌘C or
-**Copy selection** copies it again, and what to do if the browser blocks it.
-Keep the Option or Shift drag as the way to select in an agent that uses the
-mouse itself, or when the owner has `set-clipboard off`.
+- Releasing a plain drag copies the text and shows `Copied`. ⌘C or **Copy
+  selection** copies it again. Say what to do if the browser blocks it.
+- Hold Option or Shift to select in an agent that uses the mouse itself, or when
+  the owner has `set-clipboard off`.
+- With `set-clipboard on`, a program in the tab can imitate tmux's copy just
+  after the owner's drag. tmux's default, `external`, blocks this.
 
 ## Exact file list to be created
 
@@ -96,103 +120,143 @@ None. Every change fits an existing file.
 
 ## Reuse and Scope
 
-- **Page:** reuse `send`, `selected`, `reveal`, `updateCopy` and the existing
-  button. The Coord tab is an ordinary entry in `views`, so it needs no special
-  case.
+- **Page:** reuse `send`, `selected`, `reveal`, `verify`, `updateCopy` and the
+  existing button. The Coord tab is an ordinary entry in `views`, so it needs no
+  special case.
 - **xterm.js:** use its public parser, key and selection APIs. No dependency is
   added.
-- **`test/xtermDaemon.test.ts`:** reuse the `page` fake in the "keeps a hidden
-  terminal's banner" test. Lift it to module level and add the parser, key,
-  selection, clipboard and timer members the new tests need.
-- **`test/tmux.test.ts`:** reuse `realOwnerViews`, `slowShellTabs`, `pause` and
-  `TmuxController` with kind `xterm`.
+- **`test/xtermDaemon.test.ts`:**
+  - Lift the `page` fake out of the "keeps a hidden terminal's banner" test to
+    module level. Add only the members the new tests need: parser, key,
+    selection, clipboard, clock, timers and window events.
+  - Extend the `console` scenario of "preserves the original panes and gates
+    real PTY input". It already opens verified Codex and Coord terminals on a
+    private tmux server.
+  - Reuse `scopedCopyCommand` from `src/tmux.ts`.
 
 `src/tmux.ts`, `src/xtermDaemon.ts` and `index.html` stay unchanged, including
-`noClipboard` and its #317 rule. Terminal mode, `followConsole`, agents' own
-copying and #288 are out of scope. The issue's `scripts/remote-view.sh` is now
-`coord remote`. It serves the page from `127.0.0.1` on the viewing computer, so
-the clipboard API is available and writes there.
+the input queue and `noClipboard` with its #317 rule. Terminal mode,
+`followConsole`, agents' own copying and #288 are out of scope. The issue's
+`scripts/remote-view.sh` is now `coord remote`. It serves the page from
+`127.0.0.1` on the viewing computer, so the clipboard API is available and
+writes there.
 
 ## Tests
 
-**`test/tmux.test.ts`: one new case with real tmux.** Open an Antigravity
-browser link with `realOwnerViews`. Its launcher prints scrollback, then lines
-containing `é` and `🚀`. Capture the client's raw output with `pipe-pane` on the
-outer PTY server. Set `assume-paste-time 0`, as the existing drag test does.
+All tests join `test/xtermDaemon.test.ts`. Each new test, and the extended PTY
+scenario, fails at the baseline because the page has no OSC 52 handler.
 
-1. Send press and motion, wait for `pane_in_mode` to be 1, then send the
-   release. The wait is required: a burst produces no OSC 52 (see the table).
-2. Expect one OSC 52 whose decoded text is exactly the multi-line selection,
-   and `pane_in_mode` back at 0.
+**Real drags, in the existing `console` scenario.** Set `mode-keys emacs` and a
+`copy-command` built with `scopedCopyCommand` that writes a file. Collect binary
+frames from the terminal sockets.
+
+1. In the Codex tab, print scrollback, then lines with `é` and `🚀`. Send the
+   press and motion, wait for `pane_in_mode` to be 1, then send the release. The
+   wait is required: a burst produces no OSC 52.
+2. Expect one OSC 52 that decodes to exactly the multi-line text, and
+   `pane_in_mode` back at 0.
 3. Wheel into scrollback, drag there and expect that text.
-4. Give the controller a file-writing clipboard command and expect the file
-   never to appear. This shows no `pbcopy` path runs.
+4. Drag once in the Coord tab and expect that text.
+5. Pass each captured sequence to the page fake after the matching mouse
+   reports, and expect the same text on its clipboard.
+6. Expect the `copy-command` file never to appear, which shows that no `pbcopy`
+   path runs.
 
-This case protects the tmux behavior the page relies on. It should already pass
-at the baseline, because the defect is in the page.
+**Page tests**, with a controlled clock:
 
-**`test/xtermDaemon.test.ts`: new page cases that fail at the baseline.**
+1. *Accepted:* in an agent tab and the Coord tab, a drag then `;<base64>` writes
+   the exact text once, including a leading U+FEFF, and shows `Copied`. The
+   label then resets, and ⌘C and the button each write the text again. A
+   400-motion drag is accepted when its data arrives 4 seconds after release. A
+   double-click in one cell is accepted.
+2. *Ignored* (table-driven): no gesture, a plain click, two quick clicks in
+   different cells, a release without a press, an expired gate, a second
+   sequence, `c`, other targets, `?`, empty, bad or truncated base64, invalid
+   UTF-8 and oversized data. Each writes nothing, sends nothing to the socket
+   and keeps the earlier remembered text.
+3. *Program output during an open gate:* `c;<base64>` is refused, and the
+   genuine copy that follows is still accepted. A second check records the known
+   limit: an empty-target sequence from a program is accepted, because the page
+   cannot tell it apart.
+4. *Cancelled:* after a release, each of these stops a late copy: switching tabs
+   and back, blur, hiding the page, reconnecting, being dropped, finishing, and
+   a new xterm.js selection.
+5. *Priority and keys:* a new xterm.js selection beats and clears remembered
+   text. A later plain drag, with the selection cleared as xterm.js does,
+   replaces it. A drag with no output keeps the earlier text. Ctrl+C is left to
+   xterm.js.
+6. *Refused write:* the automatic and manual messages differ and both reset. ⌘C
+   and the button can retry. A refusal that arrives after a tab switch changes
+   no label.
 
-1. *Accepted:* a drag then `;<base64>` in an agent tab and in the Coord tab
-   writes the exact text once and shows `Copied`, and the label then resets.
-   ⌘C and the button each write it again. A 400-motion drag is still accepted
-   4 seconds after release, using a controlled clock.
-2. *Ignored* (table-driven): no gesture, a plain click, an unselected tab, an
-   expired gate, a second sequence after one release, `?`, empty, bad base64,
-   truncated base64, invalid UTF-8 and oversized data. Each writes nothing and
-   sends nothing to the socket.
-3. *Priority and keys:* an xterm.js selection beats and clears remembered text,
-   and Ctrl+C is left to xterm.js.
-4. *Refused write:* the page shows the blocked message, ⌘C and the button
-   retry, and the label resets.
-
-The implementer runs both changed files in full:
+The implementer runs the changed file in full:
 
 ```sh
 pnpm exec vitest run --config vitest.config.ts test/xtermDaemon.test.ts
-pnpm exec vitest run --config vitest.config.ts test/tmux.test.ts
 ```
 
+The PTY scenario skips itself without tmux or `node-pty`. Report a skip as a
+skip, not a pass.
+
 **By hand, by the owner before release.** In Chrome and Safari, locally and
-through `coord remote`: drag in the Antigravity, Codex, Muse and Coord tabs;
-drag in Grok and Claude; Option or Shift drag; ⌘C; the button; the wheel; and
-Ctrl+C. No automated check here covers a real browser's clipboard permission,
-so report these as not run until someone does them.
+through `coord remote`:
+
+- drag in the Antigravity, Codex, Muse and Coord tabs, and in Grok and Claude;
+- an Option or Shift drag, then a plain drag, then ⌘C and the button;
+- the wheel and Ctrl+C;
+- one long drag on macOS, to check the time allowance.
+
+No automated check here covers a real browser, so report these as not run until
+someone does them.
 
 ## Alternatives Rejected
 
-- **A fixed one-second window:** loses real copies, as measured above.
+- **A fixed acceptance window:** 500 ms or 1500 ms loses real copies, as
+  measured above.
+- **Accepting the `c` target:** tmux's own copies did not use it, and programs
+  usually do.
 - **Accepting any OSC 52 in the selected tab:** with `set-clipboard on`, agent
   output could replace the clipboard at any time.
-- **DOM `mouseup` listeners:** they would have to work out separately whether
+- **Letting the daemon confirm that tmux made the copy:** this is the only way
+  found to close the first risk below. It needs a new protocol message and more
+  tmux calls in the verified input path, beyond the browser-only change the
+  issue suggests.
+- **DOM mouse listeners:** they would have to work out separately whether
   xterm.js or tmux owned the drag. The mouse reports already answer that.
+- **Calling `term.clearSelection()` on acceptance:** an older selection is
+  already gone, and a newer one cancels the gate, so the call would never have
+  anything to clear.
 - **Starting a `ClipboardItem` write on release with a promise for the text:**
   could avoid Safari's refusal, but leaves a write pending after drags in Grok
-  and Claude, which copy for themselves. The issue accepts a click or key press
-  as the retry.
+  and Claude, which copy for themselves.
 - **Merging motion reports in the daemon to cut the delay:** changes the
-  verified input queue for every agent, which this issue does not need.
-- **Letting the daemon confirm that tmux made the copy:** adds a protocol
-  message and more tmux calls. See the first risk for what this leaves open.
+  verified input queue for every agent.
 - **The approaches the issue rules out:** `pbcopy` for browser links, staying
   in copy mode, turning off tmux's mouse support and changing key bindings.
 
 ## Risks and Mitigations
 
-- **Agent output during an open gate.** OSC 52 does not say who produced it. If
-  the owner has `set-clipboard on`, an agent that prints one in the seconds
-  after the owner's drag in that same tab could have it accepted. The gate
-  limits this to one copy, in the selected tab, after a drag or double-click.
-  `Copied` makes it visible. With tmux's default, such output never arrives.
+- **Imitated copies, for the owner to accept.** OSC 52 does not say who produced
+  it. If the owner has `set-clipboard on`, a program that sends an empty-target
+  sequence in the seconds after the owner's drag in that same tab is
+  indistinguishable from tmux. The gate limits this to one copy per gesture, in
+  the active view, and `Copied` makes it visible. tmux's default blocks it. This
+  follows the protection the issue suggests, but it does not fully meet the
+  criterion that agent output never changes the clipboard "including with
+  `set-clipboard on`". The owner has not yet agreed to that limit. The PR must
+  state it and ask.
 - **Slower machines.** The window allows 50 ms per motion against about 10 ms
-  measured on Linux. macOS was not measured. If the window is missed, nothing
-  is copied, no `Copied` appears, and the owner can drag again.
+  measured on Linux. macOS was not measured. If the window is missed, no
+  `Copied` appears and the owner can drag again.
+- **Other tmux versions.** The empty target was observed on tmux 3.6. If another
+  version sent a different one, the page would ignore the copy. The PTY scenario
+  would catch that wherever it runs.
 - **Browser refusal.** Safari is expected to refuse a write that is not directly
   inside a click or key press. The message, ⌘C and button cover this.
 - **Dropped or cut-off copies.** tmux can skip the sequence while a redraw is
   pending. Strict decoding rejects most truncated data, but not a cut that
-  happens to leave valid base64 and UTF-8. No truncation was seen in normal
-  copies of up to 300 KB.
+  happens to leave valid base64 and UTF-8. No truncation was seen in copies of
+  up to 300 KB.
 - **Very large copies.** Above 1 MiB of base64 the page ignores the data
   without confirming it. The daemon may already close a view with that much
   output queued.
@@ -201,7 +265,71 @@ so report these as not run until someone does them.
 
 ## Conclusion
 
-Change one page script, extend two test files and update one documentation
-section. The page copies text only after the owner's own drag or double-click,
-confirms it, and keeps it available to ⌘C and the button. The acceptance window
-grows with the drag, because a fixed short one would fail on long selections.
+Change one page script, extend one test file and update one documentation
+section. The page copies text only after the owner's own drag or double-click in
+the active view, confirms it, and keeps it available to ⌘C and the button. One
+limit needs the owner's agreement: with `set-clipboard on`, a program can imitate
+tmux's copy just after a drag.
+
+## Review Dispositions
+
+This revises `340efb5d5e9b62f4b80ab263a569325e5ab3fc90`. "Change" numbers refer
+to "Changes in `client.js`". The ballots are at
+`2b18d1e305f7e5040912eb4270da79984e523cd2`.
+
+### Required changes
+
+| ID | Disposition |
+| --- | --- |
+| [ballot:antigravity#1] | Incorporated: changes 2 and 3; page test 4. |
+| [ballot:antigravity#2] | Incorporated: change 5; page test 6. |
+| [ballot:antigravity#3] | Incorporated: change 4; page tests 2 and 5. |
+| [ballot:antigravity#4] | Part incorporated: a new xterm.js selection cancels the gate (changes 2 and 8; page test 4). `clearSelection()` rejected: the press that starts a plain drag already clears the old selection, and calling it late could erase a newer one, which [ballot:codex#4] forbids. Boundary: page test 5 covers both orders, and the by-hand check covers a real browser. |
+| [ballot:antigravity#5] | Part incorporated: malformed targets are refused and the documentation states the risk. Accepting targets that contain `c` rejected in favor of the empty field only, as [ballot:claude#2] and [ballot:codex#3] ask. Page tests 2 and 3. |
+| [ballot:antigravity#6] | Incorporated: "Real drags", steps 1 to 6. |
+| [ballot:claude#1] | Incorporated: changes 2 and 3; page test 4. |
+| [ballot:claude#2] | Incorporated: change 3; page test 3; documentation. |
+| [ballot:claude#3] | Incorporated: change 4; page test 5. |
+| [ballot:claude#4] | Incorporated: change 5; page test 6. |
+| [ballot:claude#5] | Incorporated: "Real drags"; `test/tmux.test.ts` is off the file list. |
+| [ballot:claude#6] | Incorporated: change 1; page test 1. |
+| [ballot:claude#7] | Incorporated: change 5; page test 6. |
+| [ballot:codex#1] | Incorporated: change 1 requires a matched press, motion and release, uses `performance.now()`, and requires the same cell for a double-click. Page tests 1 and 2. |
+| [ballot:codex#2] | Incorporated: changes 2 and 3; page test 4. |
+| [ballot:codex#3] | Incorporated except for proof of origin: the empty target only (change 3), both program forms tested (page test 3), and the limit documented. Trusted origin deferred because it needs daemon changes. The first risk puts the limit to the owner and does not claim their agreement. |
+| [ballot:codex#4] | Incorporated: changes 4, 5 and 8; page tests 4 and 5. |
+| [ballot:codex#5] | Incorporated: change 5; page test 6. |
+| [ballot:codex#6] | Incorporated: "Real drags"; `test/tmux.test.ts` is off the file list. |
+
+### Review findings about this plan
+
+**Codex, `ae39bbb146656a4c10e20fef82a4d34c568dba18`**
+
+- Finding 1, program output during a pending release: see [ballot:codex#3].
+- Finding 2, gate and feedback after leaving the view: incorporated in changes
+  2, 3 and 5.
+- Finding 3, an old selection hiding a newer drag: a newer selection cancels the
+  gate. Clearing on acceptance is rejected, as under [ballot:antigravity#4].
+- Findings 4 to 6 concern the other plans. This plan already scales the window
+  and sets `ignoreBOM`. Finding 5's rule that a release must be inside the panel
+  is not adopted, because tmux copies after an outside release too.
+
+**Antigravity, `df006ff64c3a325a93ca6e4a4a16a6ec1cce2a44`**, Claude plan section
+
+- Finding 1, an old selection hiding a newer drag: see
+  [ballot:antigravity#4].
+- Finding 2, clearing the text on release: incorporated in changes 4 and 5.
+- Finding 3, a long gate that is never closed: incorporated in changes 2, 3
+  and 5.
+- Finding 4, repeated prompt and loose target: incorporated in changes 3 and 5,
+  with the stricter empty target.
+- Its finding on Codex's burst drag also applies to the new PTY steps, which
+  wait for copy mode before the release.
+
+**Claude, `b4ec1158c46606375ce92cb25da02cdde8a64207`**
+
+- L1, closing the gate: incorporated in change 2.
+- L2, a test that passes at the baseline: incorporated in "Real drags", step 5.
+- L3, choosing the time allowance on macOS: deferred. No macOS machine was
+  available for planning. The formula stays, a new gesture or leaving the view
+  now ends the gate early, and the by-hand list includes a long macOS drag.
