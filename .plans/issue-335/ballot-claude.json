@@ -1,0 +1,60 @@
+{
+  "actionId": "f56f30c1-a47f-4772-acad-b562b7bf01ea",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "8f01b6e3cf8e95c01be04ca66ca038f5b8064c8621d8558bd7f92c591a06d942",
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "f22fc05f1d48f9c68b500c6a30f4ee361d7ca7e6",
+      "path": ".plans/issue-335/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a2a06e14bf8a485ccced971532c52d7451e8425e",
+      "path": ".plans/issue-335/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ba2947d7a81d345b5847c1f67cd3113aa3572207",
+      "path": ".plans/issue-335/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Running the coordinator in the existing control window reuses the console, verified page views and session teardown with the least new machinery, and this plan already orders completion cleanup correctly and carries the caller's environment, but it is my own plan and codex's is better on ownership, so I support it only with codex's earlier claim and the other listed changes.",
+  "requiredChanges": [
+    "Claim ownership before any shared effect: before clone preparation, dependency install, agent updates and the resume --run pause or hold change. Keep the runner record outside the issue directory, so a fresh start still sees no issue and a rollback cannot delete another start's state. Hold the claim through the first tick and hand it to the hosted coordinator. Test two overlapping first starts and assert one preparation, one coordinator and an intact winner.",
+    "Make stale-claim recovery safe: a delayed claimant that saw a dead owner must not remove its successor's claim, and a reader must never see a partial record. Keep the command-line check so a reused pid after a reboot does not block the issue. Reuse tryAcquireLock and releaseLock or say why they do not fit. Test the delayed-claimant order and a reused pid.",
+    "Give every unfinished numeric coordinator a live Coord tab, not only xterm runs started from a TTY. On Ubuntu the default owner UI is none, so coord 42 followed by coord remote from the Mac would show only a notice, and an owner question could not be answered there. Host redirected and none or terminal runs in the control window too. A redirected caller must still get log output and the exit code. Never send page input to a shell or unrelated program. Test a run started with --owner-ui none, then a later xterm attach that answers a question.",
+    "Take over an open page only when the new one-time link is redeemed, not when it is issued. Otherwise a second coord remote closes the working page and then fails because the first tunnel still holds the local port. Test that a busy port leaves the first page connected, and that a redeemed link from another desktop replaces it.",
+    "Use the finish operation only for automatic completion inside detachCompletedIssue. An explicit detach, wipe, uninstall or abandon must revoke the page even when the issue is complete. Delete the statement that the report survives a wipe. In the daemon, check for completion before treating a missing tmux session as a reason to revoke. Test explicit detach both during a run and after completion.",
+    "Correct followConsole: addressing the server by socket is not enough inside tmux, because tmux refuses to nest while TMUX is set, so remove TMUX and TMUX_PANE from that client's environment. State that the wrapper detaches only clients of the primary session, never the page's linked control session, so the Coord tab keeps the stop message. Test both.",
+    "Define the launch check fully. Send all waits through the controller's injected sleep. Treat a pane as started once the launcher shell has handed over, whatever program follows. Add no delay for panes that were already running. Recheck immediately before reporting success, including after a slow page open. A pane still in its launcher when the wait ends is not confirmed, so coord manual must not print ready and must return non-zero. Exclude a dead reviewer reserved for the final-review restart.",
+    "Report an exited agent's last output even if it cleared the screen before exiting. Use the existing per-run log for issues. For manual mode, which has no log directory, keep a bounded private capture for the launch check only and remove it afterwards. Extend the cleared-output fixture in test/tmux.test.ts.",
+    "Include the nvm install command in NodePinError itself. With a dependency install configured, onboarding fails in prepareDependencies before doctor runs, and today's message does not give the command. Cover that path in test/onboard.test.ts. Leave scripts/lib/launcher.sh unchanged: the checks should predict what the installed launcher does.",
+    "Handle login shells that never reach coord, such as one that rejects -lic or a startup file that launches tmux. If the marker line does not arrive, retry with POSIX sh and a PATH that includes ~/.local/bin and any running tmux server's PATH. If that also fails, show the shell's own output and name the host and its startup files. Ignore every stdout line except the single validated coord-link line. Test a noisy shell and one that exits early.",
+    "Stop a hosted coordinator from opening a browser on the server during automatic terminal restore; the opener exists only in the short-lived remote-host process. Keep the a key working. Add src/runLoop.ts and test/runLoop.runner.test.ts to the file list if the change belongs there.",
+    "State and test what coord detach N does to a hosted coordinator: it stops with its session, coord says so along with the resume command, saved state is kept, and coord N resumes with one coordinator. Update the detach guidance in docs/coord-driver.md to match."
+  ],
+  "responseSha256": "fa27cafba793014bc9196c425248222fc3ad9a796aaa736306dd59760408ebd8",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5d596982e257cac83b5b694ae471eef89f5331f6",
+      "path": ".plans/issue-335/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "5c42c367c1d3f6b0e91d22d8abd00afc74cc1660",
+      "path": ".plans/issue-335/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7e2acaf9bf703c12eb013bc09ffd2074316a9a7e",
+      "path": ".plans/issue-335/review.md"
+    }
+  ]
+}

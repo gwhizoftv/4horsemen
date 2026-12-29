@@ -1,0 +1,57 @@
+{
+  "actionId": "0bf97395-b5fe-4eb2-8483-0839e54d4995",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "8f01b6e3cf8e95c01be04ca66ca038f5b8064c8621d8558bd7f92c591a06d942",
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "f22fc05f1d48f9c68b500c6a30f4ee361d7ca7e6",
+      "path": ".plans/issue-335/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a2a06e14bf8a485ccced971532c52d7451e8425e",
+      "path": ".plans/issue-335/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ba2947d7a81d345b5847c1f67cd3113aa3572207",
+      "path": ".plans/issue-335/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex guards shared work before the first mutation, keeps the existing foreground and completion lifecycles, and gives later browser attachments access to the same interactive runner even when it was started outside tmux.",
+  "requiredChanges": [
+    "Reserve the issue before clone preparation, the first tick and resume --run mutations, keep the claim outside rollback, and test overlapping cold starts and competing stale recovery. Include a process or boot identity check or an explicit safe recovery procedure for a reused PID after a crash. A delayed reaper must never remove a successor or admit two live runners.",
+    "Specify how a later xterm or remote attach reaches a foreground, redirected or resumed runner that already exists outside control. Test answering a question after starting with owner UI none. Bind input to the current runner only and keep idle shells inaccessible. Preserve local blocking, exit codes and UI-only detach, and justify the console transport against this case.",
+    "Address destructive teardown while a detached runner owns the issue. Prevent wipe and destructive uninstall from resetting or removing its workspace under it, for example by refusing before mutation with a way to stop the runner and retry. Keep dry runs and ordinary detach separate. Cover this in the file map and with a focused CLI fixture.",
+    "Give a cold server with no tmux and a minimal SSH PATH the configured environment needed by the installed wrapper, agents and checks. Test a required tool available only in the server user's configured environment. Keep shell startup output separate from the strict one-line response, retain literal repository paths and diagnose startup failure by host without echoing the response.",
+    "Make explicit remote reopen work when an old page still owns the feed. Withhold takeover until the new authorized page connects successfully. A failed forward, unused link or failed desktop opener must leave the first viewer functional. Test an occupied port and a successful transfer with one writable feed, one runner and unchanged ordinary duplicate protections.",
+    "Keep a bounded, private, issue-specific stop diagnostic available to an authorized reconnected page when a detached coordinator has exited. Test a fatal error followed by reload, showing the reason when available and the resume command without exposing credentials or serving stale diagnostics for a new run.",
+    "Keep partial UTF-8, escape and bracketed-paste state separate by input source and discard the disconnected source's incomplete framing and timers. Retain accepted edits. Test disconnect mid-paste followed by a local or reconnected key being handled exactly once.",
+    "Handle different local and browser widths when drawing or redrawing the single-line prompt. Exercise a long steering edit in a narrower browser and a resize without stale rows or duplicate input.",
+    "Preserve a bounded private startup tail in manual mode even when the failed launcher cleared both screen and scrollback. Extend the existing cleared-output case and recheck liveness after a slow viewer launch before success. Verify the diagnostic, nonzero exit and absence of the ready banner without logging later manual work."
+  ],
+  "responseSha256": "bd132b2794d858bc2f825e0f89537869f9ecb98de9e3939c05b9c6c83c8dc1fa",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5d596982e257cac83b5b694ae471eef89f5331f6",
+      "path": ".plans/issue-335/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "5c42c367c1d3f6b0e91d22d8abd00afc74cc1660",
+      "path": ".plans/issue-335/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7e2acaf9bf703c12eb013bc09ffd2074316a9a7e",
+      "path": ".plans/issue-335/review.md"
+    }
+  ]
+}

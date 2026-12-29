@@ -1,0 +1,56 @@
+{
+  "actionId": "151f1fb5-445a-44b8-8b97-0ba2d7c7a345",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "antigravity",
+  "inputSetHash": "8f01b6e3cf8e95c01be04ca66ca038f5b8064c8621d8558bd7f92c591a06d942",
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "f22fc05f1d48f9c68b500c6a30f4ee361d7ca7e6",
+      "path": ".plans/issue-335/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a2a06e14bf8a485ccced971532c52d7451e8425e",
+      "path": ".plans/issue-335/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ba2947d7a81d345b5847c1f67cd3113aa3572207",
+      "path": ".plans/issue-335/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Antigravity's plan reuses tmux's existing control window, verified xterm PTY views, and src/runLoop.ts with a single src/remote.ts module replacing the two shell scripts, and needs only targeted revisions for pre-start workspace runner locking, hosted completion cleanup ordering, redemption-time viewer takeover, and launcher-accurate Node pin and startup-exit checks.",
+  "requiredChanges": [
+    "Place the per-issue runner claim under the workspace runtime root outside issue-<n>, acquire it atomically with a unique owner token and process-identity check (command line plus PID liveness) before clone branch preparation, dependency install, agent updates, initial tick, or resume --run mutations, and hand the token to the hosted control runner.",
+    "In detachCompletedIssue (for completed runs only; never run clone cleanup on abandoned runs, which still revoke the page), transition xtermDaemon to read-only finished state, stop agent windows and links first, run makeAgentClonesBaseReady and report refusals, and ignore SIGHUP while removing the coord-<n> tmux session last.",
+    "Route all unfinished xterm run paths (coord <issue>, coord run --owner-ui xterm, coord resume --run on an xterm issue, and remote starts) into the tmux control window with the caller's non-terminal environment passed via stdin/private file, remove Enter-to-resume in favor of printing the resume command on stop, and block Coord-tab stdin if control is not owned by the active runner.",
+    "Preserve local coord <issue> blocking and exit-code semantics in xterm mode by waiting on the hosted runner record after opening the browser (without nested tmux attach-session that fails under $TMUX or detaches the browser client), while leaving the hosted coordinator running if the caller disconnects.",
+    "Defer displacing an existing browser status feed with DUPLICATE (4003) until a reopen one-time /launch/<code> URL is actually redeemed, so a second coord remote that fails local port forwarding leaves the currently open browser page active while opening from another machine cleanly takes over.",
+    "In coord remote, pass key and repository as data without shell interpolation, initialize PATH safely on cold servers without requiring an interactive -i shell or pre-existing tmux server, and isolate the one-time launch URL with an explicit stdout prefix.",
+    "Keep scripts/lib/launcher.sh unchanged and check the actual nvm/.nvmrc requirement that installed clone launchers execute (plus include nvm install <pin> on NodePinError when dependencyInstall fails before doctor during coord onboard, and when checks/verify are empty in coord doctor).",
+    "Retain a bounded private startup output log for manual as well as issue launches so errors before a screen clear are still reported, allow an adequate bounded launcher handoff wait via TmuxController's sleep callback, and recheck pane liveness after openOwnerAgentClients before reporting readiness."
+  ],
+  "responseSha256": "8b9afdd34f6ebc55a7f649b86d04f8000a06d410ee5682d400929bf0a4aa5f24",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5d596982e257cac83b5b694ae471eef89f5331f6",
+      "path": ".plans/issue-335/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "5c42c367c1d3f6b0e91d22d8abd00afc74cc1660",
+      "path": ".plans/issue-335/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7e2acaf9bf703c12eb013bc09ffd2074316a9a7e",
+      "path": ".plans/issue-335/review.md"
+    }
+  ]
+}
