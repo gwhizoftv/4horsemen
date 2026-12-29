@@ -14,8 +14,8 @@ import { coordCliEntry } from "./githubAuth.js";
 import { sha256, sha256OfFile } from "./hash.js";
 import { resolvesExecutable } from "./hookPolicy.js";
 import { assertNoSymlink, containedPath, issueRuntimePaths } from "./paths.js";
-import { acquireExclusiveLock, readStartState, type AgentConfig, type ViewerSettings } from "./state.js";
-import type { BrowserBatch, PrimaryIdentity, SessionKey } from "./tmux.js";
+import { acquireExclusiveLock, readCursorsState, readStartState, type AgentConfig, type ViewerSettings } from "./state.js";
+import type { BrowserBatch, PrimaryIdentity, RemoteLinkBatch, SessionKey } from "./tmux.js";
 
 const require = createRequire(import.meta.url);
 const opener = process.platform === "darwin" ? "open" : "xdg-open";
@@ -26,7 +26,7 @@ const recordSchema = z.object({
 }).strict();
 export type DaemonRecord = z.infer<typeof recordSchema>;
 export type Registration = {
-  key: SessionKey; primary: PrimaryIdentity; namespace: string | null; group: string;
+  key: SessionKey; primary: PrimaryIdentity | null; namespace: string | null; group: string;
   agents: readonly AgentConfig[]; settings: ViewerSettings; start?: string;
 };
 export const startIdentity = (root: string, key: SessionKey) => {
@@ -117,6 +117,23 @@ export const readDaemon = (root: string): DaemonRecord | null => {
 
 export const daemonAddress = (record: DaemonRecord) => "http://127.0.0.1:" + record.port;
 
+export const LAUNCH_URL_PATTERN = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/launch\/([a-f0-9]{64})$/;
+
+export const parseLaunchUrl = (raw: string): { url: string; port: number; code: string } | null => {
+  const trimmed = raw.trim();
+  const match = LAUNCH_URL_PATTERN.exec(trimmed);
+  if (!match) return null;
+  const port = Number(match[1]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return { url: trimmed, port, code: match[2]! };
+};
+
+export const renderLaunchHtml = (url: string): string => {
+  if (!parseLaunchUrl(url)) throw new Error("Invalid loopback launch URL");
+  return '<!doctype html><meta name="referrer" content="no-referrer">' +
+    '<meta http-equiv="refresh" content="0;url=' + url + '"><title>Opening Coord</title>';
+};
+
 // The desktop opener and browser can both expose their argv. Give them only
 // an independently named, owner-readable file, never a redeemable URL.
 export const writeLaunchFile = (root: string, record: DaemonRecord, code: string) => {
@@ -125,13 +142,11 @@ export const writeLaunchFile = (root: string, record: DaemonRecord, code: string
   checkPrivate(dir, true);
   const file = containedPath(dir, "launch-" + secret() + ".html");
   const url = daemonAddress(record) + "/launch/" + code;
-  writeFileSync(file, '<!doctype html><meta name="referrer" content="no-referrer">' +
-    '<meta http-equiv="refresh" content="0;url=' + url + '"><title>Opening Coord</title>',
-    { flag: "wx", mode: 0o600 });
+  writeFileSync(file, renderLaunchHtml(url), { flag: "wx", mode: 0o600 });
   return file;
 };
 
-type Reply = { instance: string; build?: string; file?: string; generation?: string; titles?: string[]; ready?: boolean; verified?: string[] };
+type Reply = { instance: string; build?: string; file?: string; url?: string; generation?: string; titles?: string[]; ready?: boolean; verified?: string[] };
 const control = async (record: DaemonRecord, op: string, args: object = {}): Promise<Reply> => {
   const res = await fetch(daemonAddress(record) + "/control", {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(1500),
@@ -254,7 +269,46 @@ export const browserBatch = (root: string, namespace: string | null, group: stri
   }
 };
 
-type ViewerOperation = "probe" | "close" | "shutdown";
+export const remoteLink = async (
+  root: string,
+  namespace: string | null,
+  group: string,
+  settings: ViewerSettings,
+  key: SessionKey,
+  primary: PrimaryIdentity | null,
+  agents: readonly AgentConfig[]
+): Promise<string> => {
+  if (primary === null) {
+    if (key === "manual") throw new Error("Manual remote view requires a running tmux session.");
+    const cursors = readCursorsState(issueRuntimePaths(root, key));
+    if (!cursors.completed || cursors.abandoned) {
+      throw new Error(`Issue ${key} has no tmux session and is not completed.`);
+    }
+  }
+  const registration: Registration = {
+    key,
+    primary,
+    agents,
+    namespace,
+    group,
+    settings,
+    start: startIdentity(root, key)
+  };
+  const daemon = await discoverDaemon(root);
+  const { url } = await control(daemon, "register", { registration, onlyMissing: false, reopen: true });
+  if (!url || !parseLaunchUrl(url)) throw new Error("Viewer did not issue a valid launch URL");
+  return url;
+};
+
+export const remoteLinkBatch = (
+  root: string,
+  namespace: string | null,
+  group: string,
+  settings: ViewerSettings
+): RemoteLinkBatch => (key, primary, agents) =>
+  remoteLink(root, namespace, group, settings, key, primary, agents);
+
+export type ViewerOperation = "probe" | "close" | "finish" | "shutdown";
 
 // A failed HTTP request alone could be a timeout or an authentication error.
 // Confirm refusal on loopback before retiring a record, even for a reused PID.
@@ -299,7 +353,8 @@ export const viewerControl = (root: string, op: ViewerOperation, titles: readonl
 
 export const xtermReport = (root?: string, repair = false): string => {
   const problems: string[] = [];
-  for (const cmd of ["tmux", opener]) if (!resolvesExecutable(cmd, process.cwd(), process.env)) problems.push(cmd);
+  if (!resolvesExecutable("tmux", process.cwd(), process.env)) problems.push("tmux");
+  const hasOpener = resolvesExecutable(opener, process.cwd(), process.env);
   try {
     require.resolve("ws");
     if (![coordCliEntry(), ...Object.values(assets())].every(file => existsSync(file))) problems.push("build or local assets");
@@ -309,8 +364,11 @@ export const xtermReport = (root?: string, repair = false): string => {
   });
   const result = child.status === 0 ? child.stdout.trim() : child.error ? "probe timed out" : "probe unavailable";
   const ok = result.includes("node-pty ready") && result.includes("loopback ready") && !result.includes("unavailable") && !problems.length;
-  return `${ok ? "OK" : "WARN"} xterm: ${result}${problems.length ? ", missing " + problems.join(", ") : ""}` +
-    (ok ? "" : ". Check tmux, desktop opener, pnpm install and pnpm build. Manual tmux attach remains available.");
+  const remoteNote = ok && !hasOpener
+    ? `; no local browser opener (${opener}); use \`coord remote\` from your desktop to open views`
+    : "";
+  return `${ok ? "OK" : "WARN"} xterm: ${result}${problems.length ? ", missing " + problems.join(", ") : ""}${remoteNote}` +
+    (ok ? "" : ". Check tmux, pnpm install and pnpm build. Manual tmux attach and `coord remote` remain available.");
 };
 
 /** Private bounded child operations. The runtime secret never goes on argv. */

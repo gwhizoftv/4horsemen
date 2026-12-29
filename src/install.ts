@@ -22,10 +22,18 @@ import {
   assertNoSymlink,
   defaultCompletesRoot,
   isPathInside,
+  RESERVED_CONTROL_AGENT,
+  RESERVED_EVIDENCE_AGENT,
   resolveSafeCompletesRoot,
   resolveSafeCoordRoot,
   workspaceTerminalGroup
 } from "./paths.js";
+import {
+  acquireCoordinatorClaimSync,
+  removeEmptyClaimsDir,
+  type ClaimDeps,
+  type ClaimHandle
+} from "./coordinatorRunner.js";
 import { clearManagedIgnoreFile, DEFAULT_CLONE_IGNORES, writeManagedIgnoreFile } from "./productIgnore.js";
 import {
   agentCloneDirectory,
@@ -233,6 +241,9 @@ const validateAgentIds = (agents: readonly string[], installRoot: string): strin
       throw new Error(
         `'${agent}' is not a valid agent id. Agent ids are lowercase letters, digits, and hyphens, starting with a letter.`
       );
+    }
+    if (agent === RESERVED_CONTROL_AGENT || agent === RESERVED_EVIDENCE_AGENT) {
+      throw new Error(`'${agent}' is a reserved coordination name and cannot be used as an agent id.`);
     }
     if (seen.has(agentSeat(agent))) {
       throw new Error(`--agents lists '${agent}' more than once${isGrokSeat(agent) ? " (cursor and grok name one participant)" : ""}.`);
@@ -734,6 +745,7 @@ export type UninstallOptions = {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   home?: string | null;
+  claimDeps?: Omit<ClaimDeps, "sleep" | "onAfterInspectDead">;
 };
 
 export type UninstallResult = { changes: string[]; kept: string[] };
@@ -756,7 +768,7 @@ const otherWorkspaceConfigs = (coordRoot: string, selectedConfig: string): strin
 const flatRuntimeTargets = (coordRoot: string): string[] => {
   if (!existsSync(coordRoot)) return [];
   return readdirSync(coordRoot)
-    .filter((entry) => entry === "mirror.git" || entry === "owner-ui" || /^issue-[1-9][0-9]*$/.test(entry))
+    .filter((entry) => entry === "mirror.git" || entry === "owner-ui" || entry === "coordinators" || /^issue-[1-9][0-9]*$/.test(entry))
     .map((entry) => join(coordRoot, entry));
 };
 
@@ -793,6 +805,31 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     throw new Error(`No installed workspace for '${project}' under ${coordRoot}. Nothing to uninstall.`);
   }
   const configPath = workspace.configPath;
+  let claim: ClaimHandle | null = null;
+  if (!options.dryRun) {
+    const claimed = acquireCoordinatorClaimSync({
+      workspaceRoot: workspace.workspaceRoot,
+      scope: { kind: "workspace" },
+      purpose: "uninstall",
+      deps: options.claimDeps
+    });
+    if (claimed.status !== "claimed") {
+      const active = claimed.status === "occupied" ? claimed.owner : claimed.live[0];
+      const detachHint = active?.issue != null ? `coord detach ${active.issue}` : "coord detach <issue>";
+      const subject = active?.issue != null ? `issue ${active.issue}` : "the workspace";
+      const detail = active ? ` (${active.purpose}, pid ${active.pid})` : "";
+      throw new Error(
+        `Refusing uninstall: ${subject} is currently active${detail}. ` +
+          `Stop it first with \`${detachHint}\`. Nothing has been changed.`
+      );
+    }
+    claim = claimed.handle;
+  }
+
+  try {
+  if (!existsSync(configPath)) {
+    throw new Error(`No installed workspace for '${project}' under ${coordRoot}. Nothing to uninstall.`);
+  }
   const config = readConfig(configPath);
   const stamp = config.coordination;
   const kept: string[] = [];
@@ -955,6 +992,11 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
   effects.changes.push(`delete workspace config ${configPath}`);
   if (!options.dryRun) rmSync(configPath, { force: true });
   effects.log(`${options.dryRun ? "would delete" : "deleted"} workspace config ${configPath}\n`);
+  if (!options.dryRun) {
+    claim?.release();
+    claim = null;
+    removeEmptyClaimsDir(workspace.workspaceRoot);
+  }
   const workspaceDir = workspace.workspaceRoot;
   if (
     workspace.layout === "nested" &&
@@ -1002,6 +1044,10 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
 
   for (const message of kept) options.log(`kept: ${message}\n`);
   return { changes: effects.changes, kept };
+  } finally {
+    claim?.release();
+    if (!options.dryRun) removeEmptyClaimsDir(workspace.workspaceRoot);
+  }
 };
 
 /**

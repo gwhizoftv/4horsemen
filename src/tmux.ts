@@ -1,7 +1,25 @@
-import { constants, accessSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  accessSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  read,
+  readFileSync,
+  readSync,
+  realpathSync,
+  rmdirSync,
+  unlinkSync,
+  writeFileSync
+} from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
-import { platform } from "node:os";
+import { platform, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { PASTE_RESET_SEQUENCE } from "./interactive.js";
 import { isGrokSeat, type AgentConfig, type OwnerUiKind } from "./state.js";
 import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside } from "./paths.js";
 import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher } from "./setupWorkspace.js";
@@ -9,8 +27,26 @@ import { shellQuote } from "./agentHookSync.js";
 import { sha256 } from "./hash.js";
 import type { ProcessRunner } from "./runLoop.js";
 import type {
-  GateReason, GrokLaunch, NudgeOutcome, OpenOwnerAgentClientsResult, OwnerReminderOutcome,
-  OwnerTerminalCloser, PaneIdentity, PaneRestartOutcome, PaneState, PromptBlockedReason, ReviewPane, SessionKey, TerminalLogDir, TerminalAdapter
+  ConsoleAttachProcess,
+  FollowConsoleOptions,
+  FollowConsoleOutcome,
+  GateReason,
+  GrokLaunch,
+  HostConsoleOptions,
+  HostConsoleOutcome,
+  LaunchCheckItem,
+  NudgeOutcome,
+  OpenOwnerAgentClientsResult,
+  OwnerReminderOutcome,
+  OwnerTerminalCloser,
+  PaneIdentity,
+  PaneRestartOutcome,
+  PaneState,
+  PromptBlockedReason,
+  ReviewPane,
+  SessionKey,
+  TerminalLogDir,
+  TerminalAdapter
 } from "./terminal.js";
 
 export type {
@@ -867,6 +903,9 @@ const sessionClipboardSyncOptions = (session: string, primary = session): string
 export const agentLinkName = (session: string, agentId: string, kind: OwnerUiKind = "terminal"): string =>
   `${session}-${kind === "xterm" ? "_xterm-" : kind === "none" ? "_fallback-" : ""}${safeName(agentId)}`;
 
+/** Linked session used by `followConsole` so the caller never attaches directly to the primary session. */
+export const consoleLinkName = (session: string): string => `${session}-_console`;
+
 export const agentLinks = (session: string, agent: string): string[] =>
   (["terminal", "xterm", "none"] as const).map((kind) => agentLinkName(session, agent, kind));
 
@@ -931,6 +970,9 @@ export type PrimaryIdentity = { socket: string; session: string; id: string; cre
 export type BrowserBatch = (
   key: SessionKey, primary: PrimaryIdentity, agents: readonly AgentConfig[], assertAuthority: () => void, onlyMissing: boolean
 ) => Promise<string[]>;
+export type RemoteLinkBatch = (
+  key: SessionKey, primary: PrimaryIdentity | null, agents: readonly AgentConfig[]
+) => Promise<string>;
 
 export type OwnerTerminalLaunch = {
   attach?: string[];
@@ -1174,6 +1216,207 @@ const pipeToLog = (log: string): string => {
 const describeExit = (status: string, signal: string): string =>
   signal !== "" ? `signal ${signal}` : status !== "" ? `status ${status}` : "exit details unavailable";
 
+const MANUAL_PIPE_MAX_BYTES = 64 * 1024;
+const LAUNCH_CONFIRM_BUDGET_MS = 10_000;
+const LAUNCH_CONFIRM_STEP_MS = 500;
+const LAUNCH_CONFIRM_SETTLE_MS = 1_000;
+const LAUNCHER_SHELLS = new Set(["bash", "sh", "-bash", "-sh", "zsh", "-zsh"]);
+const IDLE_CONTROL_SHELLS = new Set(["bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh", "-bash", "-zsh", "-sh", "-fish", "-dash", "-ksh", "-tcsh", "-csh"]);
+const TERMINAL_ONLY_ENV_KEYS = new Set([
+  "TMUX",
+  "TMUX_PANE",
+  "TMUX_PLUGIN_MANAGER_PATH",
+  "TERM",
+  "TERM_PROGRAM",
+  "TERM_PROGRAM_VERSION",
+  "TERM_SESSION_ID",
+  "TERMINAL_EMULATOR",
+  "COLORTERM",
+  "COLUMNS",
+  "LINES",
+  "WINDOWID",
+  "ITERM_SESSION_ID",
+  "ITERM_PROFILE",
+  "LC_TERMINAL",
+  "LC_TERMINAL_VERSION",
+  "WT_SESSION",
+  "KITTY_WINDOW_ID",
+  "KITTY_PID",
+  "WEZTERM_PANE",
+  "ALACRITTY_WINDOW_ID",
+  "VTE_VERSION",
+  "KONSOLE_VERSION",
+  "STY",
+  "SHLVL",
+  "_",
+  "PWD",
+  "OLDPWD",
+  "COORD_COPY_TO_CLIPBOARD",
+  "COORD_MANUAL"
+]);
+
+const tmuxSourceQuote = (value: string): string =>
+  `"${value
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\$/g, "\\$")
+    .replace(/\n/g, "\\n")
+    .replace(/\r/g, "\\r")
+    .replace(/\t/g, "\\t")}"`;
+
+const pipeToFifo = (fifoPath: string): string =>
+  `exec cat > ${shellQuote(fifoPath)}`.replaceAll("#", "##").replaceAll("%", "%%");
+
+type ManualPipeCapture = {
+  readonly target: string;
+  readonly agentId: string;
+  readonly fifoPath: string;
+  readTail: () => string;
+  close: () => void;
+};
+
+const createManualPipeCapture = (target: string, agentId: string): ManualPipeCapture | null => {
+  let dir: string | null = null;
+  let fifoPath: string | null = null;
+  let fd: number | null = null;
+  try {
+    dir = mkdtempSync(join(tmpdir(), "coord-manual-launch-"));
+    chmodSync(dir, 0o700);
+    fifoPath = join(dir, `${safeName(agentId)}.fifo`);
+    const created = spawnSync("mkfifo", ["-m", "0600", fifoPath], { encoding: "utf8" });
+    if (created.status !== 0) {
+      rmdirSync(dir);
+      return null;
+    }
+    fd = openSync(fifoPath, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+    if (fifoPath !== null) {
+      try { unlinkSync(fifoPath); } catch { /* ignore */ }
+    }
+    if (dir !== null) {
+      try { rmdirSync(dir); } catch { /* ignore */ }
+    }
+    return null;
+  }
+
+  let closed = false;
+  let ring: Buffer = Buffer.alloc(0);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const scratch = Buffer.alloc(16 * 1024);
+
+  const append = (chunk: Buffer): void => {
+    if (chunk.length === 0) return;
+    const combined = ring.length === 0 ? Buffer.from(chunk) : Buffer.concat([ring, chunk]);
+    ring =
+      combined.length > MANUAL_PIPE_MAX_BYTES
+        ? Buffer.from(combined.subarray(combined.length - MANUAL_PIPE_MAX_BYTES))
+        : combined;
+  };
+
+  const drainSync = (): void => {
+    if (fd === null) return;
+    for (;;) {
+      try {
+        const bytesRead = readSync(fd, scratch, 0, scratch.length, null);
+        if (bytesRead <= 0) break;
+        append(scratch.subarray(0, bytesRead));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EAGAIN") break;
+        break;
+      }
+    }
+  };
+
+  const pump = (depth = 0): void => {
+    if (closed || fd === null) return;
+    read(fd, scratch, 0, scratch.length, null, (err, bytesRead) => {
+      if (closed || fd === null) return;
+      if (!err && bytesRead > 0) {
+        append(scratch.subarray(0, bytesRead));
+        if (depth < 16) pump(depth + 1);
+        else setImmediate(() => pump(0));
+        return;
+      }
+      timer = setTimeout(() => pump(0), 15);
+      timer.unref();
+    });
+  };
+
+  const onSignal = (): void => {
+    close();
+  };
+
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    if (timer !== undefined) clearTimeout(timer);
+    drainSync();
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    process.off("SIGHUP", onSignal);
+    process.off("exit", onSignal);
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* ignore */ }
+      fd = null;
+    }
+    if (fifoPath !== null) {
+      try { unlinkSync(fifoPath); } catch { /* ignore */ }
+    }
+    if (dir !== null) {
+      try { rmdirSync(dir); } catch { /* ignore */ }
+    }
+  };
+
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  process.on("SIGHUP", onSignal);
+  process.on("exit", onSignal);
+  pump(0);
+
+  return {
+    target,
+    agentId,
+    fifoPath: fifoPath!,
+    readTail(): string {
+      drainSync();
+      return formatCapturedOutput(ring.toString("utf8"));
+    },
+    close
+  };
+};
+
+const formatCapturedOutput = (raw: string, maxLines = 25): string => {
+  if (raw === "") return "";
+  const cleaned = stripAnsi(raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n"));
+  const lines = cleaned
+    .split("\n")
+    .map((line) => line.replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z /, "").trimEnd())
+    .filter((line) => line.trim() !== "");
+  return lines.slice(-maxLines).join("\n");
+};
+
+const readAgentLogTail = (logPath: string, maxLines = 25): string => {
+  if (!logPath || !existsSync(logPath)) return "";
+  try {
+    const fd = openSync(logPath, "r");
+    try {
+      const stat = lstatSync(logPath);
+      const readBytes = Math.min(stat.size, MANUAL_PIPE_MAX_BYTES);
+      if (readBytes <= 0) return "";
+      const buf = Buffer.alloc(readBytes);
+      const got = readSync(fd, buf, 0, readBytes, stat.size - readBytes);
+      return formatCapturedOutput(buf.subarray(0, got).toString("utf8"), maxLines);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return "";
+  }
+};
+
 /** Bounds each inspection, and the shared wait for newly opened tabs to attach. */
 const OWNER_ATTACH_TIMEOUT_MS = 5_000;
 const OWNER_ATTACH_POLL_MS = 100;
@@ -1314,8 +1557,31 @@ export class TmuxController implements TerminalAdapter {
     private readonly titleProbe: OwnerTerminalTitleProbe | null = hostTerminal(listOpenDarwinTerminalTitles),
     private readonly clipboardCommand: string | null = defaultClipboardCommand(),
     private readonly kind: OwnerUiKind = "terminal",
-    private readonly browserBatch?: BrowserBatch
+    private readonly browserBatch?: BrowserBatch,
+    private readonly remoteLinkBatch?: RemoteLinkBatch
   ) {}
+
+  private readonly newlyLaunched = new Map<string, Set<string>>();
+  private readonly manualPipes = new Map<string, ManualPipeCapture[]>();
+
+  private markLaunched(session: string, agentId: string): void {
+    let set = this.newlyLaunched.get(session);
+    if (!set) {
+      set = new Set<string>();
+      this.newlyLaunched.set(session, set);
+    }
+    set.add(agentId);
+  }
+
+  private async stopManualPipes(session: string): Promise<void> {
+    const list = this.manualPipes.get(session);
+    if (!list) return;
+    this.manualPipes.delete(session);
+    for (const item of list) {
+      await this.runner(["pipe-pane", "-t", item.target]).catch(() => undefined);
+      item.close();
+    }
+  }
 
   async primaryIdentity(key: SessionKey): Promise<PrimaryIdentity> {
     const session = this.sessionName(key);
@@ -1778,6 +2044,7 @@ export class TmuxController implements TerminalAdapter {
         ]);
         const launched = window.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id), grok) : window;
         if (launched.exitCode !== 0) throw new Error(`cannot launch ${agent.id} in ${target}: ${launched.stderr}`);
+        this.markLaunched(session, agent.id);
       }
       await this.configureAntigravityWheel(session, agents);
       await this.configureSessionOptions(session, [
@@ -1881,9 +2148,11 @@ export class TmuxController implements TerminalAdapter {
       if (result.exitCode !== 0 || result.stdout.trim() === "") {
         lines.push(`[WARN] ${agent.id}: no window in tmux session ${session}; run coord attach or restart the agent through coord.`);
       } else if (dead === "1") {
+        const tail = readAgentLogTail(log, 10);
+        const tailSuffix = tail === "" ? "" : `\n${tail.split("\n").map((line) => `  ${line}`).join("\n")}`;
         lines.push(
           `[WARN] ${agent.id}: the pane in ${target} has exited (${describeExit(status, signal)}; this alone does not show why)` +
-            `${logNote}; inspect it, then restart the agent through coord.`
+            `${logNote}; inspect it, then restart the agent through coord.${tailSuffix}`
         );
       } else if (startPath !== "" && resolve(startPath) !== resolve(agent.root)) {
         lines.push(`[WARN] ${agent.id}: the pane in ${target} started in ${startPath}, not its clone ${resolve(agent.root)}.`);
@@ -1920,8 +2189,22 @@ export class TmuxController implements TerminalAdapter {
   }
 
   async stopSession(key: SessionKey): Promise<void> {
-    await this.recordPaneExits(["-s", "-t", this.sessionName(key)]);
-    await this.runner(["kill-session", "-t", this.sessionName(key)]);
+    const session = this.sessionName(key);
+    await this.stopManualPipes(session);
+    await this.recordPaneExits(["-s", "-t", session]);
+    await this.runner(["kill-session", "-t", session]);
+  }
+
+  async stopAgents(issue: number, agents: readonly AgentConfig[]): Promise<void> {
+    const session = this.sessionName(issue);
+    for (const agent of agents) {
+      const target = this.target(issue, agent.id);
+      await this.recordPaneExits(["-t", target]);
+      for (const link of agentLinks(session, agent.id)) {
+        await this.runner(["kill-session", "-t", `=${link}`]).catch(() => undefined);
+      }
+      await this.runner(["kill-window", "-t", `=${session}:=${safeName(agent.id)}`]).catch(() => undefined);
+    }
   }
 
   /**
@@ -1965,12 +2248,24 @@ export class TmuxController implements TerminalAdapter {
     const session = this.sessionName(key);
     const exists = await this.runner(["has-session", "-t", `=${session}`]);
     assertAuthority();
+    let survivor: string | null = null;
     if (exists.exitCode !== 0) {
-      const survivor = await this.survivingLink(session, agents);
+      survivor = await this.survivingLink(session, agents);
       assertAuthority();
       const created = await this.runner(["new-session", "-d", "-s", session, ...(survivor === null ? ["-n", "control"] : ["-t", `=${survivor}`])]);
       assertAuthority();
       if (created.exitCode !== 0) throw new Error(`tmux session creation failed: ${created.stderr}`);
+    }
+    if (key !== "manual" && (exists.exitCode === 0 || survivor !== null)) {
+      const hasControl = await this.runner(["has-session", "-t", `=${session}:=control`]);
+      assertAuthority();
+      if (hasControl.exitCode !== 0) {
+        const createdControl = await this.runner(["new-window", "-d", "-t", session, "-n", "control"]);
+        assertAuthority();
+        if (createdControl.exitCode !== 0) {
+          throw new Error(`cannot create control window in ${session}: ${createdControl.stderr}`);
+        }
+      }
     }
     // Set history before creating agent panes; repair existing sessions on resume too.
     await this.configureSessionOptions(session, sessionScrollOptions(session));
@@ -2036,9 +2331,12 @@ export class TmuxController implements TerminalAdapter {
         assertAuthority();
         // tmux refuses to pipe a dead pane, so hold it on the placeholder first.
         const held = await this.runner(["respawn-pane", "-k", "-t", target, "-c", resolve(agent.root), LAUNCH_PLACEHOLDER]);
-        const respawned = held.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id), grok) : held;
+        const manualPipe = key === "manual" ? this.openManualPipe(session, target, agent.id) : undefined;
+        const respawned = held.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id), grok, manualPipe?.fifoPath) : held;
+        if (respawned.exitCode !== 0) manualPipe?.close();
         assertAuthority();
         if (respawned.exitCode !== 0) throw new Error(`cannot relaunch ${agent.id} in ${target}: ${respawned.stderr}`);
+        this.markLaunched(session, agent.id);
         continue;
       }
       const launcher = resolveAgentLauncher(agent);
@@ -2053,9 +2351,12 @@ export class TmuxController implements TerminalAdapter {
         resolve(agent.root),
         LAUNCH_PLACEHOLDER
       ]);
-      const created = window.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id), grok) : window;
+      const manualPipe = window.exitCode === 0 && key === "manual" ? this.openManualPipe(session, target, agent.id) : undefined;
+      const created = window.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id), grok, manualPipe?.fifoPath) : window;
+      if (created.exitCode !== 0) manualPipe?.close();
       assertAuthority();
       if (created.exitCode !== 0) throw new Error(`cannot launch ${agent.id} in ${target}: ${created.stderr}`);
+      this.markLaunched(session, agent.id);
     }
     // A surviving client may be looking at any of the shared windows. Mark
     // them all before replacing the old unconditional per-client grant.
@@ -2081,6 +2382,18 @@ export class TmuxController implements TerminalAdapter {
     }
   }
 
+  private openManualPipe(session: string, target: string, agentId: string): ManualPipeCapture | undefined {
+    const capture = createManualPipeCapture(target, agentId);
+    if (!capture) return undefined;
+    let list = this.manualPipes.get(session);
+    if (!list) {
+      list = [];
+      this.manualPipes.set(session, list);
+    }
+    list.push(capture);
+    return capture;
+  }
+
   /**
    * Replace the placeholder running in `target` with the agent. Retention and
    * recording are set on the placeholder first and `respawn-pane` keeps the
@@ -2088,13 +2401,24 @@ export class TmuxController implements TerminalAdapter {
    * queue) can let the agent print or exit before both are in place.
    */
   private async launchAgent(
-    target: string, agent: AgentConfig, launcher: string, logDir: string | undefined, grok?: GrokLaunch
+    target: string,
+    agent: AgentConfig,
+    launcher: string,
+    logDir: string | undefined,
+    grok?: GrokLaunch,
+    manualFifoPath?: string
   ): Promise<TmuxResult> {
-    return this.runner(joinCommands(this.launchCommands(target, agent, launcher, logDir, grok)));
+    return this.runner(joinCommands(this.launchCommands(target, agent, launcher, logDir, grok, undefined, manualFifoPath)));
   }
 
   private launchCommands(
-    target: string, agent: AgentConfig, launcher: string, logDir: string | undefined, grok?: GrokLaunch, reviewToken?: string
+    target: string,
+    agent: AgentConfig,
+    launcher: string,
+    logDir: string | undefined,
+    grok?: GrokLaunch,
+    reviewToken?: string,
+    manualFifoPath?: string
   ): string[][] {
     const log = logDir === undefined ? null : newTerminalLog(logDir);
     const session = target.slice(0, target.indexOf(":"));
@@ -2112,9 +2436,390 @@ export class TmuxController implements TerminalAdapter {
         ["set-option", "-w", "-t", target, "@coord-log", log],
         ["pipe-pane", "-t", target, pipeToLog(log)]
       ]),
+      ...(log === null && manualFifoPath !== undefined ? [
+        ["pipe-pane", "-t", target, pipeToFifo(manualFifoPath)]
+      ] : []),
       ["respawn-pane", "-k", "-t", target, "-c", resolve(agent.root),
         ...(reviewToken ? ["-e", `COORD_REVIEW_LAUNCH=${reviewToken}`] : []), command]
     ];
+  }
+
+  async hostConsole(options: HostConsoleOptions): Promise<HostConsoleOutcome> {
+    const primary = await this.primaryIdentity(options.issue);
+    const session = primary.session;
+    const target = `=${session}:=control.0`;
+    const inspected = await this.runner([
+      "display-message",
+      "-p",
+      "-t",
+      target,
+      "#{pane_id}\t#{pane_dead}\t#{pane_current_command}"
+    ]);
+    if (inspected.exitCode !== 0 || inspected.stdout.trim() === "") {
+      throw new Error(`tmux session ${session} has no control window`);
+    }
+    const [paneId = "", dead = "0", currentCommand = ""] = inspected.stdout.replace(/\n$/, "").split("\t");
+    if (!/^%\d+$/.test(paneId)) {
+      throw new Error(`tmux control pane in ${session} could not be identified`);
+    }
+    if (dead !== "1" && currentCommand !== "" && !IDLE_CONTROL_SHELLS.has(currentCommand)) {
+      throw new Error(`Refusing to host coordinator in ${session}:control: window is busy running '${currentCommand}'.`);
+    }
+
+    const envFlags: string[] = [];
+    for (const [key, value] of Object.entries(options.env)) {
+      if (value === undefined || TERMINAL_ONLY_ENV_KEYS.has(key)) continue;
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || value.includes("\0")) continue;
+      envFlags.push("-e", tmuxSourceQuote(`${key}=${value}`));
+    }
+    envFlags.push("-e", tmuxSourceQuote(`COORD_CONTROL_PANE=${paneId}`));
+
+    const consoleLink = consoleLinkName(session);
+    const coordinatorCmd = options.argv.map(shellQuote).join(" ");
+    const wrapper = [
+      "printf '\\033[2J\\033[H'",
+      `tmux -S ${shellQuote(primary.socket)} clear-history -t "$TMUX_PANE" >/dev/null 2>&1 || true`,
+      coordinatorCmd,
+      "coord_status=$?",
+      `tmux -S ${shellQuote(primary.socket)} detach-client -s ${shellQuote(`=${consoleLink}`)} >/dev/null 2>&1 || true`,
+      'exit "$coord_status"'
+    ].join("; ");
+
+    const sourceLines = [
+      `set-option -w -t ${tmuxSourceQuote(target)} remain-on-exit on`,
+      `clear-history -t ${tmuxSourceQuote(target)}`,
+      `respawn-pane -k -t ${tmuxSourceQuote(target)} -c ${tmuxSourceQuote(resolve(options.cwd))} ${envFlags.join(" ")} ${tmuxSourceQuote(wrapper)}`
+    ];
+    const sourced = await this.runner(["source-file", "-"], `${sourceLines.join("\n")}\n`);
+    if (sourced.exitCode !== 0) {
+      throw new Error(`cannot host coordinator in ${session}:control: ${sourced.stderr}`);
+    }
+    return { paneId, target };
+  }
+
+  async controlPaneExitCode(issue: number): Promise<number | null> {
+    const session = this.sessionName(issue);
+    const target = `=${session}:=control.0`;
+    const inspected = await this.runner([
+      "display-message",
+      "-p",
+      "-t",
+      target,
+      "#{pane_dead}\t#{pane_dead_status}\t#{pane_dead_signal}"
+    ]).catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+    if (inspected.exitCode !== 0 || inspected.stdout.trim() === "") return null;
+    const [dead = "0", status = ""] = inspected.stdout.replace(/\n$/, "").split("\t");
+    if (dead !== "1") return null;
+    return /^-?\d+$/.test(status) ? Number(status) : 1;
+  }
+
+  private async hasOtherTerminalOnControl(session: string, excludeClientPid?: number): Promise<boolean> {
+    const clients = await this.runner([
+      "list-clients",
+      "-F",
+      "#{client_pid}:#{session_name}:#{session_group}:#{window_name}"
+    ]).catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+    if (clients.exitCode !== 0) return false;
+    const xtermPrefix = `${session}-_xterm-`;
+    for (const row of clients.stdout.split("\n")) {
+      if (!row) continue;
+      const parts = row.split(":");
+      if (parts.length < 4) continue;
+      const [pidRaw = "", clientSession = "", group = "", ...windowParts] = parts;
+      const windowName = windowParts.join(":");
+      if (excludeClientPid !== undefined && Number(pidRaw) === excludeClientPid) continue;
+      if (clientSession !== session && group !== session) continue;
+      if (clientSession.startsWith(xtermPrefix)) continue;
+      if (windowName === "control") return true;
+    }
+    return false;
+  }
+
+  private async sendPasteResetIfControlAlive(session: string): Promise<void> {
+    const target = `=${session}:=control.0`;
+    await this.runner([
+      "if-shell",
+      "-F",
+      "-t",
+      target,
+      "#{&&:#{==:#{pane_dead},0},#{==:#{pane_in_mode},0}}",
+      `send-keys -l -t ${target} ${shellQuote(PASTE_RESET_SEQUENCE)}`
+    ]).catch(() => undefined);
+  }
+
+  async followConsole(options: FollowConsoleOptions): Promise<FollowConsoleOutcome> {
+    let primary: PrimaryIdentity;
+    try {
+      primary = await this.primaryIdentity(options.issue);
+    } catch {
+      return { status: "session-gone", exitCode: null };
+    }
+    const session = primary.session;
+    const link = consoleLinkName(session);
+    const pollMs = options.pollIntervalMs ?? 100;
+
+    let hupReceived = false;
+    const ignoreHup = (): void => {
+      hupReceived = true;
+    };
+    process.on("SIGHUP", ignoreHup);
+
+    let createdLinkId: string | null = null;
+    try {
+      // Ensure the dedicated linked console session exists with `control` selected,
+      // and detach any earlier terminal follower on that linked session only.
+      const exists = await this.runner(["has-session", "-t", `=${link}`]);
+      if (exists.exitCode !== 0) {
+        const created = await this.runner([
+          "new-session",
+          "-d",
+          "-P",
+          "-F",
+          "#{session_id}",
+          "-s",
+          link,
+          "-t",
+          `=${session}`,
+          ";",
+          "set-option",
+          "-t",
+          `=${link}:`,
+          "destroy-unattached",
+          "off",
+          ";",
+          "select-window",
+          "-t",
+          `=${link}:=control`
+        ]);
+        if (created.exitCode !== 0) {
+          return { status: "session-gone", exitCode: null };
+        }
+        createdLinkId = created.stdout.trim();
+      } else {
+        await this.runner([
+          "set-option",
+          "-t",
+          `=${link}:`,
+          "destroy-unattached",
+          "off",
+          ";",
+          "select-window",
+          "-t",
+          `=${link}:=control`,
+          ";",
+          "detach-client",
+          "-s",
+          `=${link}`
+        ]);
+        createdLinkId = (
+          await this.runner(["display-message", "-p", "-t", `=${link}:`, "#{session_id}"])
+        ).stdout.trim() || null;
+      }
+
+      if (!(await this.hasOtherTerminalOnControl(session))) {
+        await this.sendPasteResetIfControlAlive(session);
+      }
+
+      const attachEnv: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
+      delete attachEnv.TMUX;
+      delete attachEnv.TMUX_PANE;
+
+      const defaultSpawnAttach = (socket: string, linkSession: string, env: NodeJS.ProcessEnv): ConsoleAttachProcess => {
+        const child = spawn("tmux", ["-S", socket, "attach-session", "-t", `=${linkSession}`], {
+          stdio: "inherit",
+          env
+        });
+        const exited = new Promise<number | null>((resolveExit) => {
+          child.once("error", () => resolveExit(1));
+          child.once("close", (code) => resolveExit(code));
+        });
+        return {
+          pid: child.pid,
+          exited,
+          kill: (sig) => {
+            try { child.kill(sig); } catch { /* already exited */ }
+          }
+        };
+      };
+
+      const attached = (options.spawnAttach ?? defaultSpawnAttach)(primary.socket, link, attachEnv);
+      let sawClient = false;
+      let done = false;
+      const pollLoop = (async (): Promise<void> => {
+        while (!done) {
+          await this.sleep(pollMs);
+          if (done) break;
+          if (attached.pid === undefined) continue;
+          const listed = await this.runner([
+            "list-clients",
+            "-t",
+            `=${link}`,
+            "-F",
+            "#{client_pid}"
+          ]).catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+          if (listed.exitCode !== 0) break;
+          const pids = listed.stdout.split("\n").map((s) => Number(s.trim())).filter((n) => n > 0);
+          if (pids.includes(attached.pid)) {
+            sawClient = true;
+          } else if (sawClient) {
+            attached.kill?.("SIGTERM");
+            break;
+          }
+        }
+      })();
+
+      const clientExit = await attached.exited;
+      done = true;
+      await pollLoop.catch(() => undefined);
+
+      if (!(await this.hasOtherTerminalOnControl(session, attached.pid))) {
+        await this.sendPasteResetIfControlAlive(session);
+      }
+
+      // Remove this linked session only if no successor terminal attached to it.
+      if (createdLinkId && /^\$\d+$/.test(createdLinkId)) {
+        await this.runner([
+          "if-shell",
+          "-F",
+          "-t",
+          createdLinkId,
+          sessionIs(createdLinkId, false),
+          `kill-session -t ${createdLinkId}`
+        ]).catch(() => undefined);
+      } else {
+        await this.runner([
+          "if-shell",
+          "-F",
+          "-t",
+          `=${link}:`,
+          "#{==:#{session_attached},0}",
+          `kill-session -t =${link}`
+        ]).catch(() => undefined);
+      }
+
+      void hupReceived;
+      return { status: "detached", exitCode: clientExit };
+    } finally {
+      process.off("SIGHUP", ignoreHup);
+    }
+  }
+
+  async confirmLaunch(key: SessionKey, agents: readonly AgentConfig[]): Promise<LaunchCheckItem[]> {
+    const session = this.sessionName(key);
+    const launchedSet = this.newlyLaunched.get(session) ?? new Set<string>();
+    this.newlyLaunched.delete(session);
+    const pipes = this.manualPipes.get(session) ?? [];
+
+    const readPane = async (agent: AgentConfig) => {
+      const target = this.target(key, agent.id);
+      const res = await this.runner([
+        "display-message",
+        "-p",
+        "-t",
+        target,
+        "#{pane_dead}\t#{pane_current_command}\t#{pane_dead_status}\t#{pane_dead_signal}\t#{@coord-log}"
+      ]).catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+      if (res.exitCode !== 0 || res.stdout.trim() === "") {
+        return { missing: true, dead: true, command: "", status: "", signal: "", log: "", target };
+      }
+      const [dead = "1", command = "", status = "", signal = "", log = ""] = res.stdout.replace(/\n$/, "").split("\t");
+      return { missing: false, dead: dead === "1", command, status, signal, log, target };
+    };
+
+    const outputFor = async (agent: AgentConfig, logPath: string, target: string): Promise<string> => {
+      if (key === "manual") {
+        const pipe = [...pipes].reverse().find((item) => item.agentId === agent.id);
+        if (pipe) {
+          await this.runner(["pipe-pane", "-t", pipe.target]).catch(() => undefined);
+          await new Promise((resolveFlush) => setTimeout(resolveFlush, 25));
+          const piped = pipe.readTail();
+          if (piped !== "") return piped;
+        }
+      } else {
+        const logged = readAgentLogTail(logPath);
+        if (logged !== "") return logged;
+      }
+      const captured = await this.capturePane(target).catch(() => "");
+      return formatCapturedOutput(captured);
+    };
+
+    try {
+      const states = new Map<string, Awaited<ReturnType<typeof readPane>>>();
+      const pendingNew = agents.filter((agent) => launchedSet.has(agent.id));
+
+      for (const agent of agents) {
+        if (!launchedSet.has(agent.id)) {
+          states.set(agent.id, await readPane(agent));
+        }
+      }
+
+      if (pendingNew.length > 0) {
+        let elapsed = 0;
+        for (;;) {
+          let allSettled = true;
+          for (const agent of pendingNew) {
+            const current = await readPane(agent);
+            states.set(agent.id, current);
+            if (!current.dead && (current.command === "" || LAUNCHER_SHELLS.has(current.command))) {
+              allSettled = false;
+            }
+          }
+          if (allSettled || elapsed >= LAUNCH_CONFIRM_BUDGET_MS) break;
+          const step = Math.min(LAUNCH_CONFIRM_STEP_MS, LAUNCH_CONFIRM_BUDGET_MS - elapsed);
+          await this.sleep(step);
+          elapsed += step;
+        }
+
+        const handedOver = pendingNew.filter((agent) => {
+          const st = states.get(agent.id)!;
+          return !st.dead && st.command !== "" && !LAUNCHER_SHELLS.has(st.command);
+        });
+        if (handedOver.length > 0) {
+          await this.sleep(LAUNCH_CONFIRM_SETTLE_MS);
+          for (const agent of handedOver) {
+            states.set(agent.id, await readPane(agent));
+          }
+        }
+      }
+
+      const items: LaunchCheckItem[] = [];
+      for (const agent of agents) {
+        const st = states.get(agent.id) ?? (await readPane(agent));
+        if (st.dead) {
+          items.push({
+            agentId: agent.id,
+            status: "exited",
+            exitDescription: st.missing ? "window missing" : describeExit(st.status, st.signal),
+            lastOutput: await outputFor(agent, st.log, st.target)
+          });
+        } else if (launchedSet.has(agent.id) && (st.command === "" || LAUNCHER_SHELLS.has(st.command))) {
+          items.push({
+            agentId: agent.id,
+            status: "unconfirmed",
+            lastOutput: await outputFor(agent, st.log, st.target)
+          });
+        } else {
+          items.push({
+            agentId: agent.id,
+            status: "running",
+            lastOutput: ""
+          });
+        }
+      }
+      return items;
+    } finally {
+      await this.stopManualPipes(session);
+    }
+  }
+
+  async remoteLink(key: SessionKey, agents: readonly AgentConfig[], options: { completed?: boolean } = {}): Promise<string> {
+    if (!this.remoteLinkBatch) {
+      throw new Error("Remote viewer link is unavailable on this terminal backend.");
+    }
+    const primary = options.completed
+      ? await this.primaryIdentity(key).catch(() => null)
+      : await this.primaryIdentity(key);
+    return this.remoteLinkBatch(key, primary, agents);
   }
 
   async identifyPane(target: string): Promise<PaneIdentity | null> {

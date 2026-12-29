@@ -13,6 +13,7 @@ import { inspectClaudeStatusLine } from "./claudeStatusLine.js";
 import { resolveOwnerUi } from "./state.js";
 import { xtermReport } from "./xtermOwnerUi.js";
 import { defaultTerminalProfileHost, missingTerminalProfiles, type TerminalProfileHost } from "./terminalProfiles.js";
+import { missingNodePins } from "./verificationEnvironment.js";
 
 /**
  * `coord doctor` — say exactly which part of an install is wrong.
@@ -442,7 +443,12 @@ export const inspectStartupAgent = (start: StartState, agent: StartState["agents
   }
 };
 
-const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: string): DoctorFinding[] => {
+const checkDeclarations = (
+  config: CoordinatorConfig,
+  configPath: string,
+  cwd: string,
+  reportedPins: ReadonlySet<string> = new Set()
+): DoctorFinding[] => {
   const findings: DoctorFinding[] = [];
   if (config.verify === undefined) {
     findings.push(
@@ -455,6 +461,7 @@ const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: s
     );
   }
   for (const executable of unresolvableCommands(config, cwd)) {
+    if (reportedPins.has(executable)) continue;
     findings.push(
       finding(
         "toolchain",
@@ -465,6 +472,21 @@ const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: s
     );
   }
   return findings;
+};
+
+const doctorEnvironment = (home: string | null | undefined): NodeJS.ProcessEnv => {
+  const resolvedHome = home === undefined ? homedir() : home;
+  if (resolvedHome === null) return process.env;
+  const outerHome = process.env.HOME;
+  const inheritedNvm = process.env.NVM_DIR;
+  const defaultOuterNvm = outerHome ? resolve(outerHome, ".nvm") : null;
+  const useResolvedNvm =
+    !inheritedNvm || (defaultOuterNvm !== null && resolve(inheritedNvm) === defaultOuterNvm && resolve(resolvedHome) !== resolve(outerHome!));
+  return {
+    ...process.env,
+    HOME: resolvedHome,
+    ...(useResolvedNvm ? { NVM_DIR: join(resolvedHome, ".nvm") } : {})
+  };
 };
 
 export type DoctorOptions = {
@@ -524,12 +546,31 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
     const clone = cloneOf(configPath, agent.root);
     return { clone, binding: resolveHookBinding({ clone, configPath, phase: "precommit" }) };
   });
+  const worktreeClones = bindings
+    .map(({ clone }) => clone)
+    .filter((clone) => existsSync(clone) && worktreeRoot(clone) !== null);
+  const missingPins = missingNodePins(worktreeClones, doctorEnvironment(options.home));
+  const checkedPins = new Set<string>(missingPins.map((entry) => entry.requirement));
+  for (const clone of worktreeClones) {
+    const pinFile = join(clone, ".nvmrc");
+    if (!existsSync(pinFile)) continue;
+    try {
+      const pin = readFileSync(pinFile, "utf8").replace(/#.*$/gm, "").trim();
+      checkedPins.add(`node (${pin || "pinned"} required by .nvmrc)`);
+      if (pin) checkedPins.add(`node (${pin} required by .nvmrc)`);
+    } catch {
+      checkedPins.add("node (regular .nvmrc required)");
+    }
+  }
+  const nodePinFindings = missingPins.map((entry) =>
+    finding("toolchain", entry.clone, entry.message, entry.remediation)
+  );
   const declarations = bindings.some(({ binding }) => binding.bound)
     ? bindings.flatMap(({ clone, binding }) => binding.bound
-      ? checkDeclarations({ ...config, ...binding.policy, dependencyInstall: undefined, verify: binding.commands }, configPath, clone)
+      ? checkDeclarations({ ...config, ...binding.policy, dependencyInstall: undefined, verify: binding.commands }, configPath, clone, checkedPins)
         .map((entry) => ({ ...entry, message: `Active issue ${binding.issue}: ${entry.message}` }))
       : [])
-    : checkDeclarations(config, configPath, bindings.find(({ clone }) => existsSync(clone))?.clone ?? dirname(configPath));
+    : checkDeclarations(config, configPath, bindings.find(({ clone }) => existsSync(clone))?.clone ?? dirname(configPath), checkedPins);
 
   // Check workspace hooks once per active issue, using the same cwd and PATH as the owner runner.
   const boundPolicies = new Map(bindings.flatMap(({ binding }) =>
@@ -564,6 +605,7 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
     ...config.agents.flatMap((agent) => checkClone({
       config, configPath, agent, installDigest, warnings, home: options.home === undefined ? homedir() : options.home
     })),
+    ...nodePinFindings,
     ...checkStartCompatibility(config, configPath),
     ...declarations,
     ...postCompleteFindings

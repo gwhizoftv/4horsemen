@@ -197,29 +197,41 @@ On versions without those callbacks, live approval menus can still be detected.
 
 ### View agents from another computer
 
-When coord runs on an Ubuntu server, such as an EC2 instance, you can open the
-same browser page on your desktop. Both computers need a coord checkout that
-includes `scripts/remote-view.sh`, and your desktop needs SSH access to the
-server. Install the browser requirements above on the server. It needs no
-desktop or browser, so ignore a doctor warning about a missing `xdg-open`.
+When coord runs on an Ubuntu server, such as an EC2 instance, you can start or
+join an issue (or manual mode) and open its browser page from your desktop with
+one command. Both computers need a current `coord` install, and your desktop
+needs SSH access to the server. Install the browser requirements above on the
+server; it needs no desktop or local browser (`coord doctor --owner-ui xterm`
+notes when `xdg-open` is absent and suggests `coord remote`).
 
-Onboard on the server with `--owner-ui none` and start the issue there inside
-tmux, so it keeps running after you disconnect. Then run this on your desktop:
+Before upgrading `coord` on a host, stop any coordinator that was started by an
+older version without claim records so the upgraded `coord` can track ownership.
+If the product pins a Node version in `.nvmrc`, install that version under nvm
+on the host (`nvm install <version>`) before launching; `coord doctor`,
+`coord manual`, and `coord <issue>` check each clone's `.nvmrc` through nvm up
+front and print the `nvm install` command when missing.
+
+Onboard the repository once on the server, then run this on your desktop:
 
 ```sh
-~/.local/share/coordination/scripts/remote-view.sh my-server 42 ~/work/my-app
+coord remote my-server 42 ~/work/my-app
 ```
 
 The arguments are the SSH host, the issue number or `manual`, and the
-repository's path on the server. Keep the command running while you use the
-page. After a network drop it reconnects and the page recovers. Ctrl-C closes
-the tunnel and leaves coord and the agents running. Run it again to reopen the
-page, after closing any copy that is still open.
+repository's path on the server. `coord remote` starts or joins the hosted
+coordinator (or manual session) on the server, forwards the daemon's loopback
+port over SSH, and opens the page locally (including the **Coord** console tab
+on numeric issues, or the read-only final report for a completed issue). Keep
+the command running while you use the page. After a network drop it reconnects
+the tunnel automatically without restarting the issue, and the page recovers.
+Ctrl-C closes only the tunnel and leaves coord and the agents running on the
+server. Run `coord remote` again to reopen or move the page to a new window; an
+earlier open page keeps working until the new page connects.
 
-The page can type into your agents' terminals. The script connects the two
-computers only through SSH and listens only on `127.0.0.1`. Do not open the
-port in a firewall or security group, and do not run it on a shared desktop
-account.
+The page can type into your coordinator and agents' terminals. `coord remote`
+connects the two computers only through SSH and listens only on `127.0.0.1`. Do
+not open the port in a firewall or security group, and do not run it on a shared
+desktop account.
 
 ## Toolchain versions and upgrades
 

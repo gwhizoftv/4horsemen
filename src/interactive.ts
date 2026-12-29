@@ -22,6 +22,9 @@ export type InteractiveCommands = {
 };
 export type InteractiveSession = { print(message: string): void; close(): void; settled(): Promise<void> };
 
+/** Private CSI sequence sent to drop an unfinished bracketed paste when a terminal disconnects. */
+export const PASTE_RESET_SEQUENCE = "\x1b[202~";
+
 type Menu = { kind: "drop" | "hold" | "question" | "reminder"; id?: string; items: { label: string; run(): void; confirm?: boolean }[] };
 const banner = "Controls: s status · p/Space manual pause · a attach · d drop · n remind · r release hold · /steer <text> · q quit · ?/h help\n";
 const help = `${banner}
@@ -64,23 +67,41 @@ export const startInteractiveSession = (options: {
   let interval: ReturnType<typeof setInterval> | undefined;
   let escape = "";
   let paste: string | null = null;
+  let pasteDepth = 0;
+  let drawnWidth = 0;
   let escapeTimer: ReturnType<typeof setTimeout> | undefined;
 
+  const charWidth = (char: string) => char.codePointAt(0)! > 127 ? 2 : 1;
+  const displayWidth = (value: string) => Array.from(value).reduce((total, char) => total + charWidth(char), 0);
   const raw = (text: string) => { output.write(text); };
-  const clear = () => raw("\r\x1b[2K");
+  const clear = () => {
+    const cols = Math.max(1, output.columns ?? 80);
+    const extraRows = drawnWidth > 0 ? Math.max(0, Math.ceil((drawnWidth + 1) / cols) - 1) : 0;
+    drawnWidth = 0;
+    if (extraRows === 0) {
+      raw("\r\x1b[2K");
+    } else {
+      raw(`\r\x1b[2K${"\x1b[1A\x1b[2K".repeat(extraRows)}\r`);
+    }
+  };
   const prompt = () => {
     const value = mode === "line" ? buffer : mode === "menu" ? `Select number + Enter (Esc cancels) > ${buffer}` :
       mode === "confirm" ? `${confirmation?.label}? [y/N] > ` : "coord [? help] > ";
-    // Conservative width for non-ASCII input avoids wrapping a prompt that we
-    // subsequently clear with a single-line escape sequence.
+    // Conservative width for non-ASCII input avoids wrapping a prompt at the current width.
     const chars = Array.from(value);
-    const width = (char: string) => char.codePointAt(0)! > 127 ? 2 : 1;
-    let size = chars.reduce((total, char) => total + width(char), 0);
+    let size = chars.reduce((total, char) => total + charWidth(char), 0);
     const limit = Math.max(1, (output.columns ?? 80) - 1);
-    while (size > limit && chars.length > 0) size -= width(chars.shift()!);
+    while (size > limit && chars.length > 0) size -= charWidth(chars.shift()!);
     return chars.join("");
   };
-  const draw = () => { if (!closed) { clear(); raw(prompt()); } };
+  const draw = () => {
+    if (!closed) {
+      clear();
+      const rendered = prompt();
+      drawnWidth = displayWidth(rendered);
+      raw(rendered);
+    }
+  };
   const reset = () => { mode = "keys"; buffer = ""; menu = null; confirmation = null; };
   const say = (text: string) => { clear(); raw(text.endsWith("\n") ? text : `${text}\n`); };
   const showMenu = (value: Menu, title: string) => {
@@ -162,7 +183,7 @@ export const startInteractiveSession = (options: {
       return;
     }
     if (value === "/") { mode = "line"; buffer = "/"; draw(); return; }
-    if (value === "\r" || value === "\n") { raw("\n"); draw(); return; }
+    if (value === "\r" || value === "\n") { drawnWidth = 0; raw("\n"); draw(); return; }
     dispatch(async () => {
       if (value === "s") { say(commands.status()); shownQuestion = null; }
       else if (value === "p" || value === " ") say(commands.togglePause());
@@ -211,7 +232,7 @@ export const startInteractiveSession = (options: {
     if ((mode === "keys" || mode === "confirm") && escape === "" && paste === null &&
         multiple && !text.includes("\x1b")) {
       if (mode === "keys") {
-        if (/^[\r\n]+$/.test(text)) { raw("\n"); draw(); }
+        if (/^[\r\n]+$/.test(text)) { drawnWidth = 0; raw("\n"); draw(); }
         else { say(`Unknown command ${JSON.stringify(text)} (pasted input is not executed).\n${help}`); draw(); }
       }
       return;
@@ -222,22 +243,34 @@ export const startInteractiveSession = (options: {
       if (char === "\x1b") {
         escape = char;
         clearTimeout(escapeTimer);
-        escapeTimer = setTimeout(() => { if (escape === "\x1b") { escape = ""; key("\x1b"); } }, 40);
+        if (pasteDepth === 0) {
+          escapeTimer = setTimeout(() => { if (escape === "\x1b" && pasteDepth === 0) { escape = ""; key("\x1b"); } }, 40);
+        }
         continue;
       }
       if (escape !== "") {
         escape += char;
         if (escape === "\x1b[") continue;
         if (escape.startsWith("\x1b[") && /^[0-9;]*$/.test(escape.slice(2)) && escape.length < 24) continue;
-        if (escape === "\x1b[200~") paste = "";
-        else if (escape === "\x1b[201~" && paste !== null) {
-          if (mode === "line") buffer = (buffer + paste.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ")).slice(0, 2007);
-          paste = null; draw();
+        if (escape === "\x1b[200~") {
+          if (pasteDepth === 0) paste = "";
+          pasteDepth += 1;
+        } else if (escape === "\x1b[201~" && pasteDepth > 0) {
+          pasteDepth -= 1;
+          if (pasteDepth === 0 && paste !== null) {
+            if (mode === "line") buffer = (buffer + paste.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ")).slice(0, 2007);
+            paste = null;
+            draw();
+          }
+        } else if (escape === PASTE_RESET_SEQUENCE) {
+          paste = null;
+          pasteDepth = 0;
+          draw();
         }
         escape = ""; clearTimeout(escapeTimer);
         continue;
       }
-      if (paste !== null) { if (paste.length < 2007) paste += char; continue; }
+      if (pasteDepth > 0 && paste !== null) { if (paste.length < 2007) paste += char; continue; }
       // Even a plain multi-line paste (or an escape-bearing chunk) must not
       // submit an edit and execute the remaining bytes as quick controls.
       if (multiple && (mode === "keys" || mode === "confirm")) continue;
@@ -246,11 +279,13 @@ export const startInteractiveSession = (options: {
       key(char);
     }
   };
+  const onResize = () => { if (!closed) draw(); };
   const close = () => {
     if (closed) return;
     closed = true;
     clearInterval(interval); clearTimeout(escapeTimer);
     input.off("data", data); input.off("end", end); input.off("error", error);
+    output.off("resize", onResize);
     process.off("SIGINT", interrupt); process.off("SIGTERM", terminate);
     signal.removeEventListener("abort", close);
     try { input.setRawMode!(wasRaw); }
@@ -259,6 +294,7 @@ export const startInteractiveSession = (options: {
   try {
     input.setRawMode(true);
     input.on("data", data); input.on("end", end); input.on("error", error);
+    output.on("resize", onResize);
     process.on("SIGINT", interrupt); process.on("SIGTERM", terminate);
     signal.addEventListener("abort", close, { once: true });
     input.resume();

@@ -339,14 +339,35 @@ const agentPattern = /^[a-z][a-z0-9-]{0,63}$/;
 const actionIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export const RESERVED_EVIDENCE_AGENT = "coordinator-evidence";
+export const RESERVED_CONTROL_AGENT = "control";
+
+export const coordinatorClaimsDir = (coordRoot: string): string =>
+  containedPath(coordRoot, "coordinators");
+
+export type CoordinatorLogPaths = {
+  current: string;
+  previous: string;
+};
+
+export const coordinatorLogPaths = (paths: IssueRuntimePaths): CoordinatorLogPaths => ({
+  current: containedPath(paths.issueRoot, "coordinator.log"),
+  previous: containedPath(paths.issueRoot, "coordinator.log.1")
+});
+
+const assertValidAgentId = (agent: string): void => {
+  if (!agentPattern.test(agent)) {
+    throw new PathSafetyError(`Invalid agent id: ${agent}`);
+  }
+  if (agent === RESERVED_CONTROL_AGENT) {
+    throw new PathSafetyError(`Agent id ${RESERVED_CONTROL_AGENT} is reserved for the coordinator control window.`);
+  }
+};
 
 /** Readiness uses the same per-agent writable drop as completion. */
 export const readyReceiptPath = (completePath: string): string => containedPath(dirname(completePath), "ready");
 
 export const agentRuntimePaths = (paths: IssueRuntimePaths, agent: string): AgentRuntimePaths => {
-  if (!agentPattern.test(agent)) {
-    throw new PathSafetyError(`Invalid agent id: ${agent}`);
-  }
+  assertValidAgentId(agent);
   const root = containedPath(paths.agents, agent);
   const completeDir = containedPath(paths.completesIssueRoot, agent);
   return {
@@ -376,9 +397,7 @@ export const acceptedResponseArchivePath = (
   agent: string,
   actionId: string
 ): string => {
-  if (!agentPattern.test(agent)) {
-    throw new PathSafetyError(`Invalid agent id: ${agent}`);
-  }
+  assertValidAgentId(agent);
   if (!actionIdPattern.test(actionId)) {
     throw new PathSafetyError(`Invalid action id for archive path: ${actionId}`);
   }
@@ -410,7 +429,7 @@ export const inputPacketPath = (paths: IssueRuntimePaths, inputSetHash: string):
  * callers must verify the checked-out commit rather than trusting the label.
  */
 export const inputWorktreePath = (paths: IssueRuntimePaths, agent: string, sha: string): string => {
-  if (!agentPattern.test(agent)) throw new PathSafetyError(`Invalid agent id: ${agent}`);
+  assertValidAgentId(agent);
   if (!/^[0-9a-f]{40}$/.test(sha)) throw new PathSafetyError(`Invalid pin for a worktree path: ${sha}`);
   return containedPath(paths.issueWorktreesRoot, `${agent}-${sha.slice(0, 8)}`);
 };
@@ -440,6 +459,9 @@ export const createIssueRuntime = (paths: IssueRuntimePaths, agents: readonly st
   for (const agent of agents) {
     if (agent === RESERVED_EVIDENCE_AGENT) {
       throw new PathSafetyError(`Agent id ${RESERVED_EVIDENCE_AGENT} is reserved for the evidence branch.`);
+    }
+    if (agent === RESERVED_CONTROL_AGENT) {
+      throw new PathSafetyError(`Agent id ${RESERVED_CONTROL_AGENT} is reserved for the coordinator control window.`);
     }
     const runtime = agentRuntimePaths(paths, agent);
     assertNoSymlink(paths.coordRoot, runtime.root);

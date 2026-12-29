@@ -21,8 +21,10 @@ within derived runtime paths are rejected.
 
 ```text
 <workspace-root>/
+  coordinators/    live per-issue and workspace claims
   mirror.git/
   issue-<n>/
+    coordinator.log  bounded current-run coordinator output (plus .1 rotation)
     github-issue.json immutable start-time GitHub title/body snapshot
     start.json       immutable session/config baseline, incl. completesRoot
     cursors.json     workflow pointers (not the Cursor agent): step, roster, pins,
@@ -465,10 +467,16 @@ choice, fonts and roster in `start.json`. An attach or numeric resume override
 lasts for that invocation. Older issues use available workspace settings.
 See [setup](setup-workspace.md#browser-terminals) for themes and prerequisites.
 
-Browser mode opens a single local page. Select a tab to type or paste into
-its tmux client. The status bar shows only the machine name, time and date
-on the left. The first connected page keeps control if you open a second copy.
-To switch copies, close the first page and reload the second.
+Browser mode opens a single local page. For numeric issues, the first tab is
+**Coord**, which attaches to the coordinator console while a live coordinator
+claim owns the `control` pane, and otherwise displays whether the coordinator is
+starting, not running, or stopped (with its exit code, redacted log tail, and
+resume command). Manual sessions have no Coord tab. Select a tab to type or
+paste into its tmux client; pastes into the Coord tab are delivered atomically
+through tmux. The status bar shows only the machine name, time and date on the
+left. The first connected page keeps control if you open a duplicate tab with
+the same URL, while an explicit `coord remote` launch hands control over to the
+new window once its status feed connects and marks the earlier window as moved.
 When tmux or an application uses the mouse, hold **Option**
 on macOS or **Shift** on Linux while dragging to select text. Choose
 **Copy selection** to copy it to the clipboard.
@@ -477,12 +485,11 @@ is disabled. If tmux switches a browser link to another window, the viewer
 drops pending input and checks exclusive ownership before restoring the
 agent window. Re-enter any discarded text after reconnection. If an agent
 leaves the issue, its tab closes to input while the other tabs stay live.
-After detach, open a fresh page with `coord attach 42` or `coord manual`.
+After detach, open a fresh page with `coord 42`, `coord attach 42`, `coord remote`, or `coord manual`.
 
 The header lists active attention reasons and unknowns. Click an agent
-entry to focus it. A pending owner question appears once, scoped to the
-issue if no unique author or reviser is available. Use the existing owner
-decision flow to answer it. A live approval or trust menu shows
+entry to focus it, or click a pending owner question to open the **Coord** tab
+and answer it directly there. A live approval or trust menu shows
 `blocked-permission`. Respond in the agent's own interface. Confirmed
 exhaustion shows `out-of-allowance` and an exited harness shows `gone`.
 Activity can show `working`, a ready or completed assignment can show `idle`.
@@ -504,24 +511,35 @@ The launch URL is single use for 60 seconds. Its
 redirect grants access to one registration, including interactive terminal
 input. Never publish the port or share the page. To open it from another
 computer, use only the [SSH tunnel](setup-workspace.md#view-agents-from-another-computer)
-that `scripts/remote-view.sh` makes. Permission and interrupt callbacks replace the current agent's `owner-observation.json` with session,
+that `coord remote` makes. Permission and interrupt callbacks replace the current agent's `owner-observation.json` with session,
 action, turn and receipt identity. They do not record prompts or tool arguments.
 
 Closing the browser detaches its clients. Agents and the daemon survive.
-Use `coord attach 42` to reconnect. After a failed launch or a five-second
+Use `coord attach 42` or `coord remote` to reconnect. After a failed launch or a five-second
 page timeout, use the printed tmux commands or retry attach. A late page can
 still connect. The browser's `-_xterm-` links and the commands' `-_fallback-`
 links use the same tmux server and independent window selections. After an
 upgrade the next open replaces the old daemon and closes its pages. Reattach
 other open issues to restore their views. Agents continue running in tmux.
-Detach, completion and wipe revoke the matching page and close matching
-Terminal windows, including those opened with an attach override, before
-killing sessions. Uninstall also shuts down the daemon for that workspace.
+Automatic issue completion switches any open browser page to a read-only
+finished view showing the final report and `https:` pull request link (which
+continues to work across reloads even after the tmux session is removed), while
+explicit `coord detach`, `coord wipe-issue`, `coord uninstall`, and `coord abandon`
+revoke the page. Uninstall also shuts down the daemon for that workspace.
 
 ### Terminal sessions and recovery
 
-The coordinator can itself run in a tmux control window so closing the owner
-terminal does not stop it. Flat workspaces retain the legacy name; nested
+Every unfinished numeric coordinator runs inside the issue's tmux `control`
+window under an exclusive claim in `<workspace-root>/coordinators/`, regardless
+of `--owner-ui`. Calling `coord N` or `coord run` from a terminal attaches to
+`control` through a dedicated linked console session (stripping `TMUX` so
+attaching works from inside tmux) and prints the last 100 lines of the run's log
+after detaching; a redirected caller streams the coordinator log and forwards
+`SIGINT` and `SIGTERM`. Closing the terminal or losing SSH leaves the hosted
+coordinator running. Running `coord N` or `coord run` while a coordinator is
+already live joins it instead of starting a second runner; `coord resume --run`
+beside a live coordinator changes nothing and asks you to repeat without `--run`.
+Flat workspaces retain the legacy session name; nested
 workspaces append the workspace hash printed by tmux/start diagnostics:
 
 ```bash
@@ -548,9 +566,15 @@ later with `coord attach N`. For an unfinished issue, attach also recreates
 missing tmux windows and respawns dead panes, preserving live agents. Starting
 `coord N` restores those terminals even while paused, so you can answer login
 or other startup questions before releasing a hold. Terminal recovery does not
-prepare branches, send tasks, or clear pauses/holds. `coord detach N` closes matching Terminal windows
-(by unique title / window name) then kills the issue tmux sessions, without
-wiping runtime, clones, or branches. When `coord N` / `coord run` finishes with
+prepare branches, send tasks, or clear pauses/holds. `coord detach N` sends
+`SIGTERM` to any live coordinator for issue `N` and waits up to 30 seconds for
+it to stop between workflow steps (returning exit code 1 without closing
+anything if the coordinator is still finishing a step or if startup is still in
+progress), then claims the issue, closes matching Terminal windows and revokes
+any browser page, and kills the issue tmux sessions while keeping runtime,
+clones, and branches intact. `coord wipe-issue N` claims issue `N` and
+`coord uninstall` claims the whole workspace for the entire teardown, refusing
+if a coordinator or startup is live (run `coord detach N` first). When `coord N` / `coord run` finishes with
 a completed workflow, it runs the same UI teardown automatically and then makes
 each participating clone base-ready. A missing/non-worktree clone is skipped. A
 dirty clone is eligible for `git reset --hard HEAD` plus `git clean -fd` only

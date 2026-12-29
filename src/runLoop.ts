@@ -326,6 +326,8 @@ export type RunLoopDependencies = {
   transcriptRoots?: Partial<Record<TranscriptVendor, string | null>>;
   /** One-shot Codex quota read for an owner-bound home (#140). */
   codexQuota?: CodexQuotaReader;
+  /** When false, automatic `restoreTerminals` repairs tmux panes without opening views. */
+  openViewsOnRestore?: boolean;
 };
 
 const acceptedAt = (
@@ -1425,6 +1427,7 @@ export class CoordinatorRunLoop {
   private readonly hookIdleWaits = new Map<string, {
     wait: string; refusedAt: number | null; code: string; codeAt: number; warnedAt: number | null; warnedCode: string | null;
   }>();
+  private readonly openViewsOnRestore: boolean;
 
   constructor(readonly paths: IssueRuntimePaths, dependencies: RunLoopDependencies = {}) {
     const start = readStartState(paths);
@@ -1446,6 +1449,7 @@ export class CoordinatorRunLoop {
       claude: resolve(homedir(), ".claude"), codex: resolve(homedir(), ".codex")
     };
     this.codexQuota = dependencies.codexQuota ?? ((input) => readCodexQuota(input));
+    this.openViewsOnRestore = dependencies.openViewsOnRestore ?? true;
   }
 
   async initializeEffects(): Promise<void> {
@@ -1479,7 +1483,7 @@ export class CoordinatorRunLoop {
   }
 
   /** Owner startup/attach may repair terminals while workflow delivery stays held. */
-  async restoreTerminals(): Promise<void> {
+  async restoreTerminals(options: { openViews?: boolean } = {}): Promise<void> {
     const start = readStartState(this.paths);
     const snapshot = readCursorsState(this.paths);
     if (snapshot.completed || snapshot.abandoned) {
@@ -1500,25 +1504,43 @@ export class CoordinatorRunLoop {
       const reviewer = snapshot.finalReview?.assignment?.agent;
       const ended = reviewer !== undefined &&
         (await this.terminal.identifyPane?.(this.terminal.target(start.issue, reviewer)))?.dead === true;
+      const launchedAgents = ended ? agents.filter((agent) => agent.id !== reviewer) : agents;
       assertCurrent();
-      await this.terminal.ensureSession(start.issue, ended ? agents.filter((agent) => agent.id !== reviewer) : agents, assertCurrent, (agentId) => agentRuntimePaths(this.paths, agentId).terminalLogs,
+      await this.terminal.ensureSession(start.issue, launchedAgents, assertCurrent, (agentId) => agentRuntimePaths(this.paths, agentId).terminalLogs,
         { paths: this.paths, prepare: async (agent) => {
           assertGrokLaunchReady({ paths: this.paths, agent, host: { env: process.env } });
           await checkGrokHost(agent.root, runArgv);
         } });
       assertCurrent();
-      const opened = await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
-      assertCurrent();
-      if (opened.status === "opened" && opened.count > 0) {
-        this.log(opened.viewer === "xterm" ? `Connected ${opened.count} browser terminal(s).` :
-          `Opened ${opened.count} Terminal window(s), one per agent client.`);
-      } else if (opened.status === "already-open") {
-        this.log(`All ${opened.count} agent Terminal window(s) are already open.`);
-      } else if (opened.status !== "opened") {
-        this.log(opened.status === "failed"
-          ? `Could not open owner views (${opened.error}).${opened.commands.length > 0 ? " Attach manually:" : ""}`
-          : "Owner Terminal auto-open is unavailable on this platform. Attach manually:");
-        for (const command of opened.commands) this.log(`  ${command}`);
+      const shouldOpenViews = options.openViews ?? this.openViewsOnRestore;
+      if (shouldOpenViews) {
+        const opened = await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
+        assertCurrent();
+        if (opened.status === "opened" && opened.count > 0) {
+          this.log(opened.viewer === "xterm" ? `Connected ${opened.count} browser terminal(s).` :
+            `Opened ${opened.count} Terminal window(s), one per agent client.`);
+        } else if (opened.status === "already-open") {
+          this.log(`All ${opened.count} agent Terminal window(s) are already open.`);
+        } else if (opened.status !== "opened") {
+          this.log(opened.status === "failed"
+            ? `Could not open owner views (${opened.error}).${opened.commands.length > 0 ? " Attach manually:" : ""}`
+            : "Owner Terminal auto-open is unavailable on this platform. Attach manually:");
+          for (const command of opened.commands) this.log(`  ${command}`);
+        }
+      }
+      if (this.terminal.confirmLaunch) {
+        const launchChecks = await this.terminal.confirmLaunch(start.issue, launchedAgents);
+        assertCurrent();
+        for (const item of launchChecks) {
+          if (item.status === "running") continue;
+          const summary = item.status === "exited"
+            ? `exited at launch (${item.exitDescription ?? "exit details unavailable"})`
+            : "did not confirm launch within 10s";
+          const output = item.lastOutput
+            ? `\n${item.lastOutput.split("\n").map((line) => `  ${line}`).join("\n")}`
+            : "";
+          this.log(`[WARN] ${item.agentId}: ${summary}.${output}`);
+        }
       }
     }
   }

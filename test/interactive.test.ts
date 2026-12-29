@@ -1,6 +1,6 @@
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { startInteractiveSession, type InteractiveSession, type OwnerQuestion, type TerminalInput, type TerminalOutput } from "../src/interactive.js";
+import { PASTE_RESET_SEQUENCE, startInteractiveSession, type InteractiveSession, type OwnerQuestion, type TerminalInput, type TerminalOutput } from "../src/interactive.js";
 
 const sessions: InteractiveSession[] = [];
 afterEach(() => { for (const session of sessions.splice(0)) session.close(); vi.useRealTimers(); });
@@ -174,5 +174,58 @@ describe("foreground owner terminal", () => {
     expect(f.stop).toHaveBeenCalledTimes(reason === "abort" ? 0 : 1);
     f.session!.close();
     expect(f.input.setRawMode).toHaveBeenCalledTimes(2);
+  });
+
+  it("handles split slow pastes, nested pastes, paste reset and wrapped-row clearing", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.output.columns = 80;
+
+    // 1. Slow paste in keys mode split so its last piece is a single "q", including a second paste inside it.
+    await f.send("\x1b[200~slow-part-1 ");
+    await vi.advanceTimersByTimeAsync(200);
+    await f.send("\x1b[200~nested\x1b[201~");
+    await vi.advanceTimersByTimeAsync(200);
+    await f.send("q");
+    await f.send("\x1b");
+    await vi.advanceTimersByTimeAsync(100);
+    await f.send("[201~");
+    expect(f.stop).not.toHaveBeenCalled();
+
+    // 2. Slow paste in line mode with nested paste and trailing single "q" keeps the edit.
+    await f.send("/");
+    await f.send("steer base ");
+    await f.send("\x1b[200~outer-");
+    await f.send("\x1b[200~inner-\x1b[201~");
+    await f.send("q");
+    await f.send("\x1b[201~");
+    expect(f.stop).not.toHaveBeenCalled();
+    await f.send("\r");
+    expect(f.commands.steer).toHaveBeenLastCalledWith("base outer-inner-q");
+
+    // 3. Interrupted paste followed by PASTE_RESET_SEQUENCE preserves earlier edit and runs the next key once.
+    await f.send("/");
+    await f.send("steer kept");
+    await f.send("\x1b[200~cut-off-paste");
+    await f.send(PASTE_RESET_SEQUENCE);
+    await f.send("!");
+    await f.send("\r");
+    expect(f.commands.steer).toHaveBeenLastCalledWith("kept!");
+
+    // Also in keys mode: interrupted paste + reset lets the next single key run once.
+    await f.send("\x1b[200~aborted-paste");
+    await f.send(PASTE_RESET_SEQUENCE);
+    await f.send("s");
+    expect(f.commands.status).toHaveBeenCalledOnce();
+
+    // 4. Long edit drawn at 80 columns and redrawn at half the width (40 columns) clears wrapped rows.
+    f.output.columns = 80;
+    await f.send("/");
+    await f.send(`steer ${"a".repeat(64)}`);
+    const beforeShrink = f.printed().length;
+    f.output.columns = 40;
+    f.output.emit("resize");
+    const redraw = f.printed().slice(beforeShrink);
+    expect(redraw).toContain("\r\x1b[2K\x1b[1A\x1b[2K\r");
   });
 });

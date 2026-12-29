@@ -2,7 +2,7 @@ import { resolveHookBinding } from "../src/hookPolicy.js";
 import { activateCheckAdditions, recordCheckAddition, persistCheckAdditions } from "../src/checkAmendments.js";
 import { coordinatorConfigSchema } from "../src/state.js";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,10 +10,12 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
-import { agentRuntimePaths, issueRuntimePaths } from "../src/paths.js";
+import { agentRuntimePaths, coordinatorClaimsDir, issueRuntimePaths } from "../src/paths.js";
+import { acquireCoordinatorClaim, inspectIssueClaims, type ClaimDeps } from "../src/coordinatorRunner.js";
 import { buildOrder, computeImplementationSelectionDerived, computePlanSelectionDerived, runArgv, type ProcessRunner } from "../src/runLoop.js";
 import type { TerminalInput, TerminalOutput } from "../src/interactive.js";
 import {
+  atomicWriteJson,
   cursorsStateSchema,
   readConfig,
   readCursorsState,
@@ -3314,4 +3316,1338 @@ it("freezes local hooks for a running issue when saved settings change", async (
   expect(readStartState(issueRuntimePaths(f.runtime, 2)).verify).toEqual(config.verify);
   expect(readStartState(issueRuntimePaths(f.runtime, 2)).postComplete).toEqual(config.postComplete);
   expect(readStartState(issueRuntimePaths(f.runtime, 1)).postComplete).toEqual(frozen.postComplete);
+});
+
+describe("issue 335 — claims, hosted console, detach, wipe/uninstall exclusion, remote-host, and preflight", () => {
+  const createHostedHarness = () => {
+    const liveProcesses = new Map<number, { command: string; onSignal?: (sig: NodeJS.Signals) => void }>();
+    let nextPid = 50_000;
+    const allocPid = (command = "coord-proc", onSignal?: (sig: NodeJS.Signals) => void): number => {
+      const pid = ++nextPid;
+      liveProcesses.set(pid, { command, onSignal });
+      return pid;
+    };
+    const depsFor = (pid: number, command = "coord-proc", extra: Partial<ClaimDeps> = {}): ClaimDeps => ({
+      pid,
+      command,
+      isPidAlive: (p) => liveProcesses.has(p),
+      readCommand: (p) => liveProcesses.get(p)?.command ?? null,
+      sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 10))),
+      ...extra
+    });
+    const signalProcess = (pid: number, sig: NodeJS.Signals) => {
+      liveProcesses.get(pid)?.onSignal?.(sig);
+    };
+
+    const sessions = new Map<string, Set<string>>();
+    const agentLaunches = new Map<string, number>();
+    const openViewsCalls: Array<{ key: number | "manual"; agents: string[] }> = [];
+    const detachCalls: Array<{ issue: number | "manual"; finish?: boolean; dryRun?: boolean }> = [];
+    const remoteLinkCalls: Array<{ key: number | "manual"; agents: string[]; completed?: boolean }> = [];
+    const events: string[] = [];
+    const controlExitCodes = new Map<number, number | null>();
+    const hostedRuns: Array<{ pid: number; issue: number; promise: Promise<number> }> = [];
+
+    let onConfirmLaunch:
+      | ((key: number | "manual", agents: readonly { id: string }[]) => Array<{
+          agentId: string;
+          status: "running" | "exited" | "unconfirmed";
+          exitDescription?: string;
+          lastOutput: string;
+        }>)
+      | undefined;
+    let onStopAgents: ((issue: number, agents: readonly { id: string; root: string }[]) => Promise<void> | void) | undefined;
+    let onDetachIssue: ((input: { issue: number | "manual"; finish?: boolean; dryRun?: boolean }) => Promise<void> | void) | undefined;
+    let onDetachAllSync: (() => void) | undefined;
+    let onFollowConsole: ((issue: number) => Promise<{ status: "detached" | "session-gone"; exitCode: number | null }>) | undefined;
+    let hostedLoopFactory: ((paths: ReturnType<typeof issueRuntimePaths>, coordPid: number, options?: { openViewsOnRestore?: boolean }) => CliRunLoop) | undefined;
+    let ignoreHostedSigterm = false;
+
+    const sessionNameFor = (key: number | "manual") => (key === "manual" ? "coord-manual-grp" : `coord-${key}`);
+
+    const makeAdapter = (): TerminalAdapter => ({
+      sessionName: sessionNameFor,
+      target: (key, agent) => `${sessionNameFor(key)}:${agent}.0`,
+      preflight: async () => undefined,
+      startSession: async (issue, agents) => {
+        const s = sessionNameFor(issue);
+        const wins = new Set<string>(["control"]);
+        for (const agent of agents) {
+          wins.add(agent.id);
+          agentLaunches.set(`${s}:${agent.id}`, (agentLaunches.get(`${s}:${agent.id}`) ?? 0) + 1);
+        }
+        sessions.set(s, wins);
+        controlExitCodes.set(issue, null);
+      },
+      stopSession: async (key) => {
+        sessions.delete(sessionNameFor(key));
+      },
+      stopAgents: async (issue, agents) => {
+        await onStopAgents?.(issue, agents);
+        const wins = sessions.get(sessionNameFor(issue));
+        if (wins) {
+          for (const agent of agents) wins.delete(agent.id);
+        }
+      },
+      ensureSession: async (key, agents) => {
+        const s = sessionNameFor(key);
+        let wins = sessions.get(s);
+        if (!wins) {
+          wins = new Set<string>(key === "manual" ? [] : ["control"]);
+          sessions.set(s, wins);
+          events.push(`create-session:${s}`);
+        } else if (key !== "manual" && !wins.has("control")) {
+          wins.add("control");
+          events.push(`repair-control:${s}`);
+        }
+        for (const agent of agents) {
+          if (!wins.has(agent.id)) {
+            wins.add(agent.id);
+            agentLaunches.set(`${s}:${agent.id}`, (agentLaunches.get(`${s}:${agent.id}`) ?? 0) + 1);
+          }
+        }
+      },
+      openOwnerAgentClients: async (key, agents) => {
+        openViewsCalls.push({ key, agents: agents.map((a) => a.id) });
+        return { status: "opened", count: agents.length };
+      },
+      confirmLaunch: async (key, agents) =>
+        onConfirmLaunch
+          ? onConfirmLaunch(key, agents)
+          : agents.map((a) => ({ agentId: a.id, status: "running" as const, lastOutput: "" })),
+      hostConsole: async ({ issue, argv, cwd, env }) => {
+        const s = sessionNameFor(issue);
+        const wins = sessions.get(s);
+        if (!wins || !wins.has("control")) {
+          throw new Error(`tmux session ${s} has no control window`);
+        }
+        controlExitCodes.set(issue, null);
+        let abortHosted: (() => void) | undefined;
+        const coordPid = allocPid("coord-hosted", (sig) => {
+          if ((sig === "SIGTERM" || sig === "SIGINT") && !ignoreHostedSigterm) {
+            abortHosted?.();
+          }
+        });
+        const hostedArgs = argv.slice(2);
+        const promise = runCli(hostedArgs, {
+          io: {
+            cwd,
+            env: { ...env, COORD_CONTROL_PANE: "%1" },
+            stdout: () => undefined,
+            stderr: () => undefined
+          },
+          terminalBackend: backend,
+          claimDeps: depsFor(coordPid, "coord-hosted"),
+          signalProcess,
+          makeRunLoop: (paths, opts) => {
+            const inner = hostedLoopFactory
+              ? hostedLoopFactory(paths, coordPid, opts)
+              : {
+                  ...fakeLoop(paths),
+                  restoreTerminals: async (restoreOpts?: { openViews?: boolean }) => {
+                    const start = readStartState(paths);
+                    const snap = readCursorsState(paths);
+                    const active = start.agents.filter((a) => snap.activeRoster.includes(a.id));
+                    const ad = makeAdapter();
+                    await ad.ensureSession(paths.issue, active);
+                    if (restoreOpts?.openViews ?? opts?.openViewsOnRestore ?? true) {
+                      await ad.openOwnerAgentClients(paths.issue, active);
+                    }
+                  }
+                };
+            return {
+              ...inner,
+              run: async (signal?: AbortSignal) => {
+                const sub = new AbortController();
+                const forward = () => sub.abort();
+                signal?.addEventListener("abort", forward, { once: true });
+                abortHosted = () => sub.abort();
+                try {
+                  return await inner.run(sub.signal);
+                } finally {
+                  signal?.removeEventListener("abort", forward);
+                }
+              }
+            };
+          }
+        }).then(
+          (code) => {
+            controlExitCodes.set(issue, code);
+            liveProcesses.delete(coordPid);
+            return code;
+          },
+          (err) => {
+            controlExitCodes.set(issue, 2);
+            liveProcesses.delete(coordPid);
+            throw err;
+          }
+        );
+        hostedRuns.push({ pid: coordPid, issue, promise });
+        return { paneId: "%1", target: `=${s}:=control.0` };
+      },
+      followConsole: async ({ issue }) => {
+        if (onFollowConsole) return await onFollowConsole(issue);
+        const latest = [...hostedRuns].reverse().find((r) => r.issue === issue);
+        if (latest) await latest.promise;
+        return { status: "detached", exitCode: 0 };
+      },
+      controlPaneExitCode: async (issue) => controlExitCodes.get(issue) ?? null,
+      remoteLink: async (key, agents, opts) => {
+        remoteLinkCalls.push({ key, agents: agents.map((a) => a.id), completed: opts?.completed });
+        return `http://127.0.0.1:43123/launch/${"b".repeat(64)}`;
+      },
+      inspectPane: async () => ({ alive: true, foreground: "claude", ownerTyping: false, inputOff: false }),
+      capturePane: async () => "",
+      nudge: async () => ({ status: "sent", reason: "sent", stage: "complete" }),
+      remind: async () => ({ status: "sent", reason: "sent", stage: "complete" })
+    });
+
+    const backend: TerminalBackend = {
+      create: () => makeAdapter(),
+      sessionExists: async (name) => sessions.has(name),
+      detachIssue: async (input) => {
+        await onDetachIssue?.(input);
+        detachCalls.push({ issue: input.issue, finish: input.finish, dryRun: input.dryRun });
+        const s = sessionNameFor(input.issue);
+        const existed = sessions.has(s);
+        if (!input.dryRun) sessions.delete(s);
+        return {
+          killedSessions: existed ? [s] : [],
+          closedTerminalTitles: [],
+          terminalClose: "closed"
+        };
+      },
+      detachAllOwnerUiSync: () => {
+        onDetachAllSync?.();
+        sessions.clear();
+        return {
+          killedSessions: [],
+          closedTerminalTitles: [],
+          terminalClose: "closed"
+        };
+      }
+    };
+
+    const makeDefaultStartEffects = () => async (input: {
+      issue: number;
+      agents: Array<{ id: string; root: string; launcher: string; delivery: "pull" | "nudge" | "both" }>;
+      openViews?: boolean;
+      warn?: (msg: string) => void;
+    }) => {
+      const ad = makeAdapter();
+      await ad.startSession(input.issue, input.agents);
+      if (input.openViews !== false) {
+        await ad.openOwnerAgentClients(input.issue, input.agents);
+      }
+      const checked = await ad.confirmLaunch!(input.issue, input.agents);
+      for (const c of checked) {
+        if (c.status !== "running") input.warn?.(`coord: agent ${c.agentId} ${c.status}.\n`);
+      }
+      return { cleanup: () => ad.stopSession(input.issue) };
+    };
+
+    const makeRestoreLoop = (paths: ReturnType<typeof issueRuntimePaths>, opts?: { openViewsOnRestore?: boolean }): CliRunLoop => ({
+      ...fakeLoop(paths),
+      restoreTerminals: async (restoreOpts?: { openViews?: boolean }) => {
+        const start = readStartState(paths);
+        const snap = readCursorsState(paths);
+        const active = start.agents.filter((a) => snap.activeRoster.includes(a.id));
+        const ad = makeAdapter();
+        await ad.ensureSession(paths.issue, active);
+        if (restoreOpts?.openViews ?? opts?.openViewsOnRestore ?? true) {
+          await ad.openOwnerAgentClients(paths.issue, active);
+        }
+      }
+    });
+
+    return {
+      liveProcesses,
+      allocPid,
+      depsFor,
+      signalProcess,
+      sessions,
+      agentLaunches,
+      openViewsCalls,
+      detachCalls,
+      remoteLinkCalls,
+      events,
+      hostedRuns,
+      backend,
+      makeDefaultStartEffects,
+      makeRestoreLoop,
+      setOnConfirmLaunch: (fn: typeof onConfirmLaunch) => { onConfirmLaunch = fn; },
+      setOnStopAgents: (fn: typeof onStopAgents) => { onStopAgents = fn; },
+      setOnDetachIssue: (fn: typeof onDetachIssue) => { onDetachIssue = fn; },
+      setOnDetachAllSync: (fn: typeof onDetachAllSync) => { onDetachAllSync = fn; },
+      setOnFollowConsole: (fn: typeof onFollowConsole) => { onFollowConsole = fn; },
+      setHostedLoopFactory: (fn: typeof hostedLoopFactory) => { hostedLoopFactory = fn; },
+      setIgnoreHostedSigterm: (val: boolean) => { ignoreHostedSigterm = val; }
+    };
+  };
+
+  // Test 1: Two overlapping first starts, the first held before clone preparation.
+  it("serializes two overlapping first starts so one prepares and hosts while the second joins", async () => {
+    const f = setup();
+    const h = createHostedHarness();
+    let preparations = 0;
+    let enteredFirstFetch!: () => void;
+    const firstFetchReached = new Promise<void>((r) => { enteredFirstFetch = r; });
+    let releaseFirstFetch!: () => void;
+    const firstFetchGate = new Promise<void>((r) => { releaseFirstFetch = r; });
+    let finishCoordinator!: () => void;
+    const coordinatorGate = new Promise<void>((r) => { finishCoordinator = r; });
+
+    h.setHostedLoopFactory((paths) => ({
+      ...h.makeRestoreLoop(paths, { openViewsOnRestore: false }),
+      run: async (signal?: AbortSignal) => {
+        await Promise.race([
+          coordinatorGate,
+          new Promise<void>((r) => signal?.addEventListener("abort", () => r(), { once: true }))
+        ]);
+      }
+    }));
+
+    const pid1 = h.allocPid("coord-start-1");
+    const pid2 = h.allocPid("coord-start-2");
+
+    const startArgs = ["1", "--profile", "solo", "--agents", "claude", "--config", f.configPath, "--coord-runtime", f.runtime];
+    const firstRunner: ProcessRunner = async (argv) => {
+      if (argv[0] === "gh") {
+        enteredFirstFetch();
+        await firstFetchGate;
+      }
+      return successfulStartGit(argv);
+    };
+
+    const firstStart = runCli(startArgs, {
+      io: { stdout: () => undefined, stderr: () => undefined },
+      terminalBackend: h.backend,
+      claimDeps: h.depsFor(pid1, "coord-start-1"),
+      signalProcess: h.signalProcess,
+      processRunner: firstRunner,
+      startEffects: async (input) => {
+        preparations += 1;
+        return h.makeDefaultStartEffects()(input);
+      },
+      makeRunLoop: h.makeRestoreLoop
+    });
+
+    await firstFetchReached;
+
+    // Launch the second overlapping `coord 1` while the first is held before clone preparation.
+    let secondPrepared = 0;
+    let secondFollowReleased!: () => void;
+    const secondFollowGate = new Promise<void>((r) => { secondFollowReleased = r; });
+    let followCount = 0;
+    h.setOnFollowConsole(async () => {
+      followCount += 1;
+      await secondFollowGate;
+      return { status: "detached", exitCode: 0 };
+    });
+
+    const ttyIn = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => undefined });
+    const ttyOut = Object.assign(new PassThrough(), { isTTY: true, columns: 80 });
+
+    const secondStart = runCli(startArgs, {
+      io: { stdout: () => undefined, stderr: () => undefined },
+      terminal: { input: ttyIn, output: ttyOut },
+      terminalBackend: h.backend,
+      claimDeps: h.depsFor(pid2, "coord-start-2"),
+      signalProcess: h.signalProcess,
+      processRunner: async () => {
+        throw new Error("second start must join, never fetch or prepare");
+      },
+      startEffects: async () => {
+        secondPrepared += 1;
+        return { cleanup: async () => undefined };
+      },
+      makeRunLoop: h.makeRestoreLoop
+    });
+
+    // Give secondStart a moment to observe pid1's start claim and wait behind it.
+    await new Promise((r) => setTimeout(r, 40));
+    expect(preparations).toBe(0);
+    expect(secondPrepared).toBe(0);
+
+    // Release the first start so it prepares once and hands over to one hosted coordinator.
+    releaseFirstFetch();
+    await expect.poll(() => h.hostedRuns.length, { timeout: 4000 }).toBe(1);
+    await expect.poll(() => followCount, { timeout: 4000 }).toBe(1); // secondStart joined via followConsole!
+
+    const paths = issueRuntimePaths(f.runtime, 1);
+    const savedStartBeforeSecondEnds = readFileSync(paths.start, "utf8");
+    const savedCursorsBeforeSecondEnds = readFileSync(paths.cursors, "utf8");
+
+    // End the second caller first: winner's state and single live coordinator stay completely intact.
+    secondFollowReleased();
+    expect(await secondStart).toBe(0);
+    h.liveProcesses.delete(pid2);
+
+    expect(preparations).toBe(1);
+    expect(secondPrepared).toBe(0);
+    expect(h.hostedRuns).toHaveLength(1);
+    expect(inspectIssueClaims(f.runtime, 1, h.depsFor(pid1)).coordinator?.pid).toBe(h.hostedRuns[0]!.pid);
+    expect(readFileSync(paths.start, "utf8")).toBe(savedStartBeforeSecondEnds);
+    expect(readFileSync(paths.cursors, "utf8")).toBe(savedCursorsBeforeSecondEnds);
+
+    finishCoordinator();
+    expect(await firstStart).toBe(0);
+    h.liveProcesses.delete(pid1);
+  });
+
+  // Test 2: Claims race over a dead record, reused PID with different command, and resume --run beside live coordinator.
+  it("preserves a successor's live claim across a delayed claimant, ignores a reused PID running another command, and guards resume --run", async () => {
+    const workspaceRoot = mkdtempSync(join(tmpdir(), "coord-claims-test-"));
+    roots.push(workspaceRoot);
+    const claimsDir = coordinatorClaimsDir(workspaceRoot);
+    mkdirSync(claimsDir, { recursive: true, mode: 0o700 });
+
+    // Seed a dead record for issue 1.
+    const deadRecordPath = join(claimsDir, `issue-1-${"0".repeat(32)}.json`);
+    atomicWriteJson(claimsDir, deadRecordPath, {
+      version: 1,
+      scope: "issue",
+      issue: 1,
+      pid: 91_001,
+      command: "node coord run --issue 1",
+      token: "0".repeat(32),
+      purpose: "coordinator",
+      owner: true,
+      pane: "%0",
+      createdAt: "2026-08-11T12:00:00.000Z"
+    });
+
+    const live = new Map<number, string>([
+      [91_002, "node coord start 1 (delayed)"],
+      [91_003, "node coord start 1 (winner)"]
+    ]);
+    let pausedReached!: () => void;
+    const pausedPromise = new Promise<void>((r) => { pausedReached = r; });
+    let releaseDelayed!: () => void;
+    const delayedGate = new Promise<void>((r) => { releaseDelayed = r; });
+    let pausedOnce = false;
+
+    // Delayed claimant reads the dead record and pauses before unlinking or finalizing ownership.
+    const delayedAttempt = acquireCoordinatorClaim({
+      workspaceRoot,
+      scope: { kind: "issue", issue: 1 },
+      purpose: "start",
+      deps: {
+        pid: 91_002,
+        command: live.get(91_002)!,
+        isPidAlive: (p) => live.has(p),
+        readCommand: (p) => live.get(p) ?? null,
+        sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 5))),
+        onAfterInspectDead: async () => {
+          if (!pausedOnce) {
+            pausedOnce = true;
+            pausedReached();
+            await delayedGate;
+          }
+        }
+      }
+    });
+
+    await pausedPromise;
+
+    // Meanwhile, another start removes the dead record and becomes the live owner.
+    const winner = await acquireCoordinatorClaim({
+      workspaceRoot,
+      scope: { kind: "issue", issue: 1 },
+      purpose: "coordinator",
+      pane: "%5",
+      deps: {
+        pid: 91_003,
+        command: live.get(91_003)!,
+        isPidAlive: (p) => live.has(p),
+        readCommand: (p) => live.get(p) ?? null
+      }
+    });
+    expect(winner.status).toBe("claimed");
+    if (winner.status !== "claimed") throw new Error("expected winner to claim");
+
+    // Resume the delayed claimant: it withdraws, removes its own record, and leaves the winner's live record intact!
+    releaseDelayed();
+    const delayedOutcome = await delayedAttempt;
+    expect(delayedOutcome.status).toBe("occupied");
+    if (delayedOutcome.status === "occupied") {
+      expect(delayedOutcome.owner.pid).toBe(91_003);
+      expect(delayedOutcome.owner.token).toBe(winner.handle.record.token);
+    }
+    expect(existsSync(winner.handle.path)).toBe(true);
+    expect(readdirSync(claimsDir)).toEqual([winner.handle.path.split("/").at(-1)!]);
+    winner.handle.release();
+
+    // A live PID running a different command (e.g. reused after reboot) does not block.
+    const reusedRecordPath = join(claimsDir, `issue-1-${"f".repeat(32)}.json`);
+    atomicWriteJson(claimsDir, reusedRecordPath, {
+      version: 1,
+      scope: "issue",
+      issue: 1,
+      pid: 91_004,
+      command: "node coord run --issue 1",
+      token: "f".repeat(32),
+      purpose: "coordinator",
+      owner: true,
+      pane: "%1",
+      createdAt: "2026-08-11T12:00:00.000Z"
+    });
+    live.set(91_004, "/usr/sbin/syslogd -n");
+    live.set(91_005, "node coord run --issue 1");
+
+    const afterReboot = await acquireCoordinatorClaim({
+      workspaceRoot,
+      scope: { kind: "issue", issue: 1 },
+      purpose: "coordinator",
+      deps: {
+        pid: 91_005,
+        command: live.get(91_005)!,
+        isPidAlive: (p) => live.has(p),
+        readCommand: (p) => live.get(p) ?? null
+      }
+    });
+    expect(afterReboot.status).toBe("claimed");
+    if (afterReboot.status === "claimed") afterReboot.handle.release();
+
+    // `coord resume --run` beside a live coordinator changes no pause or hold.
+    const { fixture: soloFix, paths, args } = await pausedSoloIssue();
+    mutateCursorsState(paths, (current) =>
+      cursorsStateSchema.parse({
+        ...current,
+        paused: true,
+        manualPaused: true,
+        holds: [
+          {
+            id: "40000000-0000-4000-8000-000000000001",
+            agent: "codex",
+            actionId: actionIdFor("codex"),
+            sessionId: null,
+            reason: "delivery-uncertain",
+            evidenceId: "ev-1",
+            observedAt: current.updatedAt,
+            resetsAt: null,
+            confidence: "unknown",
+            retryOwner: "owner"
+          }
+        ]
+      })
+    );
+    const savedCursors = readFileSync(paths.cursors, "utf8");
+    const liveCoord = await acquireCoordinatorClaim({
+      workspaceRoot: soloFix.runtime,
+      scope: { kind: "issue", issue: 1 },
+      purpose: "coordinator",
+      pane: "%2",
+      deps: {
+        pid: 91_006,
+        command: "coord-live",
+        isPidAlive: (p) => p === 91_006 || p === 91_007,
+        readCommand: (p) => (p === 91_006 ? "coord-live" : "coord-resume")
+      }
+    });
+    expect(liveCoord.status).toBe("claimed");
+    try {
+      const errs: string[] = [];
+      const code = await runCli(["resume", "--issue", "1", "--coord-runtime", args[3]!, "--hold", "40000000-0000-4000-8000-000000000001", "--run"], {
+        io: { stdout: () => undefined, stderr: (m) => errs.push(m) },
+        claimDeps: {
+          pid: 91_007,
+          command: "coord-resume",
+          isPidAlive: (p) => p === 91_006 || p === 91_007,
+          readCommand: (p) => (p === 91_006 ? "coord-live" : "coord-resume")
+        }
+      });
+      expect(code).toBe(2);
+      expect(errs.join("")).toContain("without `--run`");
+      expect(readFileSync(paths.cursors, "utf8")).toBe(savedCursors);
+    } finally {
+      if (liveCoord.status === "claimed") liveCoord.handle.release();
+    }
+  });
+
+  // Test 3: Owner UI none (with and without terminal) returns exit code, streams log when redirected,
+  //         cleans in exact order (stopAgents -> clones -> detachIssue finish:true), and cleans nothing on abandon.
+  it("runs hosted under owner-ui none with or without a TTY, streams the log, tears down in order on completion, and cleans nothing on abandon", async () => {
+    const product = seedTrackingRef(makeLocalProduct(), "https://github.com/example/myserver.git");
+    productFixtures.push(product);
+    const declarePath = writeDeclaration(product.workspaceRoot, {
+      ownerUi: "none",
+      checks: [{ name: "test", argv: ["true"] }],
+      verify: { precommit: [{ name: "ok", argv: ["true"] }], prepush: [] }
+    });
+    expect(
+      await runCli(
+        [
+          "install",
+          "--product", product.productRoot,
+          "--coord-runtime", product.coordRoot,
+          "--agents", "claude",
+          "--profile", "solo",
+          "--base-branch", "main",
+          "--declare", declarePath
+        ],
+        { home: null, processRunner: resolvableStartGit, io: { stdout: () => undefined } }
+      )
+    ).toBe(0);
+    const clone = join(product.workspaceRoot, "myserver-claude");
+    const wsRoot = product.coordRoot;
+    const configPath = join(wsRoot, "config.json");
+    const realHead = fixtureGit(product.productRoot, "rev-parse", "HEAD");
+    const productRunner: ProcessRunner = async (argv, cwd) =>
+      argv.includes("ls-remote")
+        ? { exitCode: 0, stdout: `${realHead}\trefs/heads/main\n`, stderr: "" }
+        : resolvableStartGit(argv, cwd);
+
+    // 1. Redirected run (no TTY) completing cleanly: streams log to stdout, returns 0,
+    //    and runs stopAgents -> makeAgentClonesBaseReady -> detachIssue(finish: true) in that exact order!
+    const h1 = createHostedHarness();
+    const order: string[] = [];
+    h1.setOnStopAgents((_issue, agents) => {
+      const branch = fixtureGit(agents[0]!.root, "rev-parse", "--abbrev-ref", "HEAD");
+      order.push(`stopAgents:${branch}`);
+    });
+    h1.setOnDetachIssue((input) => {
+      const branch = fixtureGit(clone, "rev-parse", "--abbrev-ref", "HEAD");
+      order.push(`detachIssue:${branch}:finish=${String(input.finish)}`);
+    });
+    h1.setHostedLoopFactory((paths) => ({
+      ...h1.makeRestoreLoop(paths, { openViewsOnRestore: false }),
+      run: async () => {
+        mutateCursorsState(paths, (c) => cursorsStateSchema.parse({ ...c, completed: true }));
+      }
+    }));
+
+    const redirectedOut: string[] = [];
+    const callerPid1 = h1.allocPid("caller-1");
+    const code1 = await runCli(["1", "--owner-ui", "none", "--config", configPath, "--coord-runtime", wsRoot], {
+      io: { stdout: (m) => redirectedOut.push(m), stderr: () => undefined },
+      terminalBackend: h1.backend,
+      claimDeps: h1.depsFor(callerPid1, "caller-1"),
+      signalProcess: h1.signalProcess,
+      processRunner: productRunner,
+      startEffects: h1.makeDefaultStartEffects(),
+      makeRunLoop: h1.makeRestoreLoop
+    });
+    h1.liveProcesses.delete(callerPid1);
+    expect(code1).toBe(0);
+    expect(redirectedOut.join("")).toContain("Clone readiness:");
+    expect(redirectedOut.join("")).toContain("Issue 1 complete.");
+    expect(order).toEqual([
+      "stopAgents:issue-1/claude",
+      "detachIssue:main:finish=true"
+    ]);
+
+    // 2. TTY run under owner-ui none where clone readiness refuses (unrelated untracked dirty file on another branch)
+    //    returns exit code 1, and an abandoned issue (issue 3) cleans nothing!
+    const h2 = createHostedHarness();
+    h2.setHostedLoopFactory((paths) => ({
+      ...h2.makeRestoreLoop(paths, { openViewsOnRestore: false }),
+      run: async () => {
+        // Put unrelated branch + dirty file in clone so clone readiness refuses with exit code 1.
+        fixtureGit(clone, "checkout", "-qb", "claude/scratch-wip");
+        writeFileSync(join(clone, "wip.txt"), "uncommitted scratch\n");
+        mutateCursorsState(paths, (c) => cursorsStateSchema.parse({ ...c, completed: true }));
+      }
+    }));
+    const ttyIn = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => undefined });
+    const ttyOut = Object.assign(new PassThrough(), { isTTY: true, columns: 80 });
+    const ttyPrinted: string[] = [];
+    const callerPid2 = h2.allocPid("caller-2");
+    const code2 = await runCli(["2", "--owner-ui", "none", "--config", configPath, "--coord-runtime", wsRoot], {
+      io: { stdout: (m) => ttyPrinted.push(m), stderr: () => undefined },
+      terminal: { input: ttyIn, output: ttyOut },
+      terminalBackend: h2.backend,
+      claimDeps: h2.depsFor(callerPid2, "caller-2"),
+      signalProcess: h2.signalProcess,
+      processRunner: productRunner,
+      startEffects: h2.makeDefaultStartEffects(),
+      makeRunLoop: h2.makeRestoreLoop
+    });
+    h2.liveProcesses.delete(callerPid2);
+    expect(code2).toBe(1);
+    expect(ttyPrinted.join("")).toContain("Issue 2 complete.");
+
+    // Reset clone back to main before testing abandon on issue 3.
+    rmSync(join(clone, "wip.txt"), { force: true });
+    fixtureGit(clone, "checkout", "-q", "main");
+
+    const h3 = createHostedHarness();
+    let stopCalledOnAbandon = false;
+    h3.setOnStopAgents(() => { stopCalledOnAbandon = true; });
+    h3.setHostedLoopFactory((paths) => ({
+      ...h3.makeRestoreLoop(paths, { openViewsOnRestore: false }),
+      run: async () => {
+        mutateCursorsState(paths, (c) => cursorsStateSchema.parse({ ...c, abandoned: true }));
+      }
+    }));
+    const callerPid3 = h3.allocPid("caller-3");
+    const code3 = await runCli(["3", "--owner-ui", "none", "--config", configPath, "--coord-runtime", wsRoot], {
+      io: { stdout: () => undefined, stderr: () => undefined },
+      terminalBackend: h3.backend,
+      claimDeps: h3.depsFor(callerPid3, "caller-3"),
+      signalProcess: h3.signalProcess,
+      processRunner: productRunner,
+      startEffects: h3.makeDefaultStartEffects(),
+      makeRunLoop: h3.makeRestoreLoop
+    });
+    h3.liveProcesses.delete(callerPid3);
+    expect(code3).toBe(0);
+    expect(stopCalledOnAbandon).toBe(false);
+    expect(h3.detachCalls).toEqual([]);
+    expect(fixtureGit(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("issue-3/claude");
+  });
+
+  // Test 4: detach during run (slow timeout vs clean stop), missing session / missing control window resume,
+  //         and detach after completion vs automatic completion finish flag.
+  it("detaches a live or completed issue without finish, refuses when slow to stop, and recreates or repairs missing control/session once", async () => {
+    const f = setup();
+    const h = createHostedHarness();
+    let finishLoop!: () => void;
+    let loopGate = new Promise<void>((r) => { finishLoop = r; });
+
+    h.setHostedLoopFactory((paths) => ({
+      ...h.makeRestoreLoop(paths, { openViewsOnRestore: false }),
+      run: async (signal?: AbortSignal) => {
+        await Promise.race([
+          loopGate,
+          new Promise<void>((r) => signal?.addEventListener("abort", () => r(), { once: true }))
+        ]);
+      }
+    }));
+
+    // Let caller detach as soon as the hosted coordinator is live.
+    h.setOnFollowConsole(async () => ({ status: "detached", exitCode: 0 }));
+    const ttyIn = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => undefined });
+    const ttyOut = Object.assign(new PassThrough(), { isTTY: true, columns: 80 });
+    const commonArgs = ["--config", f.configPath, "--coord-runtime", f.runtime];
+
+    const startPid = h.allocPid("coord-1");
+    expect(
+      await runCli(["1", ...commonArgs], {
+        io: { stdout: () => undefined, stderr: () => undefined },
+        terminal: { input: ttyIn, output: ttyOut },
+        terminalBackend: h.backend,
+        claimDeps: h.depsFor(startPid, "coord-1"),
+        signalProcess: h.signalProcess,
+        processRunner: successfulStartGit,
+        startEffects: h.makeDefaultStartEffects(),
+        makeRunLoop: h.makeRestoreLoop
+      })
+    ).toBe(0);
+    h.liveProcesses.delete(startPid);
+    expect(h.hostedRuns).toHaveLength(1);
+    const firstCoordPid = h.hostedRuns[0]!.pid;
+    expect(h.openViewsCalls).toHaveLength(1);
+
+    // 1. Slow coordinator that ignores SIGTERM across detachTimeoutMs: detach closes nothing and returns 1.
+    h.setIgnoreHostedSigterm(true);
+    const slowErrs: string[] = [];
+    const detachSlowPid = h.allocPid("detach-slow");
+    expect(
+      await runCli(["detach", "1", ...commonArgs], {
+        io: { stdout: () => undefined, stderr: (m) => slowErrs.push(m) },
+        terminalBackend: h.backend,
+        claimDeps: h.depsFor(detachSlowPid, "detach-slow"),
+        signalProcess: h.signalProcess,
+        detachTimeoutMs: 60
+      })
+    ).toBe(1);
+    h.liveProcesses.delete(detachSlowPid);
+    expect(slowErrs.join("")).toContain(String(firstCoordPid));
+    expect(slowErrs.join("")).toContain("Nothing was closed");
+    expect(h.detachCalls).toEqual([]);
+    expect(h.sessions.has("coord-1")).toBe(true);
+
+    // 2. Clean detach during run: sends SIGTERM, stops coordinator, removes session, and passes no `finish`.
+    h.setIgnoreHostedSigterm(false);
+    const detachPid = h.allocPid("detach-ok");
+    expect(
+      await runCli(["detach", "1", ...commonArgs], {
+        io: { stdout: () => undefined, stderr: () => undefined },
+        terminalBackend: h.backend,
+        claimDeps: h.depsFor(detachPid, "detach-ok"),
+        signalProcess: h.signalProcess,
+        detachTimeoutMs: 2_000
+      })
+    ).toBe(0);
+    h.liveProcesses.delete(detachPid);
+    expect(h.sessions.has("coord-1")).toBe(false);
+    expect(h.detachCalls).toEqual([{ issue: 1, finish: undefined, dryRun: false }]);
+
+    // Drop `cursor` from saved activeRoster so resume must use only saved activeRoster (`["codex", "claude"]`).
+    const paths = issueRuntimePaths(f.runtime, 1);
+    mutateCursorsState(paths, (c) =>
+      cursorsStateSchema.parse({ ...c, activeRoster: ["codex", "claude"], droppedAgents: ["cursor"] })
+    );
+
+    // 3. Resume when session is completely missing from fake backend: recreates with activeRoster, opens views ONCE, leaves 1 coordinator.
+    h.openViewsCalls.length = 0;
+    loopGate = new Promise<void>((r) => { finishLoop = r; });
+    const resumePid1 = h.allocPid("resume-1");
+    expect(
+      await runCli(["1", ...commonArgs], {
+        io: { stdout: () => undefined, stderr: () => undefined },
+        terminal: { input: ttyIn, output: ttyOut },
+        terminalBackend: h.backend,
+        claimDeps: h.depsFor(resumePid1, "resume-1"),
+        signalProcess: h.signalProcess,
+        makeRunLoop: h.makeRestoreLoop
+      })
+    ).toBe(0);
+    h.liveProcesses.delete(resumePid1);
+    expect(h.sessions.get("coord-1")).toEqual(new Set(["control", "codex", "claude"]));
+    expect(h.openViewsCalls).toEqual([{ key: 1, agents: ["codex", "claude"] }]);
+    expect(inspectIssueClaims(f.runtime, 1, h.depsFor(resumePid1)).coordinator).not.toBeNull();
+
+    // 4. Stop that coordinator and remove ONLY the `control` window while `codex` and `claude` survive:
+    //    `coord 1` repairs `control`, opens views once, and hosts one coordinator!
+    finishLoop();
+    await h.hostedRuns.at(-1)!.promise;
+    h.sessions.get("coord-1")!.delete("control");
+    h.openViewsCalls.length = 0;
+    h.events.length = 0;
+
+    let completeOnRun = false;
+    h.setHostedLoopFactory((p) => ({
+      ...h.makeRestoreLoop(p, { openViewsOnRestore: false }),
+      run: async () => {
+        if (completeOnRun) {
+          mutateCursorsState(p, (c) => cursorsStateSchema.parse({ ...c, completed: true }));
+        }
+      }
+    }));
+    // Wait for coordinator completion on this run so automatic completion calls `detachIssue({ finish: true })`.
+    h.setOnFollowConsole(undefined);
+    completeOnRun = true;
+
+    const resumePid2 = h.allocPid("resume-no-control");
+    expect(
+      await runCli(["1", ...commonArgs], {
+        io: { stdout: () => undefined, stderr: () => undefined },
+        terminalBackend: h.backend,
+        claimDeps: h.depsFor(resumePid2, "resume-no-control"),
+        signalProcess: h.signalProcess,
+        makeRunLoop: h.makeRestoreLoop
+      })
+    ).toBe(0);
+    h.liveProcesses.delete(resumePid2);
+    expect(h.events).toContain("repair-control:coord-1");
+    expect(h.openViewsCalls).toEqual([{ key: 1, agents: ["codex", "claude"] }]);
+    expect(h.detachCalls.at(-1)).toEqual({ issue: 1, finish: true, dryRun: undefined });
+
+    // 5. Explicit `detach` AFTER completion still revokes without `finish`.
+    const postCompleteDetachPid = h.allocPid("detach-after-complete");
+    expect(
+      await runCli(["detach", "1", ...commonArgs], {
+        io: { stdout: () => undefined, stderr: () => undefined },
+        terminalBackend: h.backend,
+        claimDeps: h.depsFor(postCompleteDetachPid, "detach-after-complete"),
+        signalProcess: h.signalProcess
+      })
+    ).toBe(0);
+    h.liveProcesses.delete(postCompleteDetachPid);
+    expect(h.detachCalls.at(-1)).toEqual({ issue: 1, finish: undefined, dryRun: false });
+  });
+
+  // Test 5: wipe-issue and uninstall claim exclusion, refusal beside a live coordinator (even mid-teardown),
+  //         open log fd surviving an immediate post-exit wipe, and dry-run taking no claim.
+  it("excludes starts during wipe-issue and uninstall, refuses beside a live coordinator, keeps caller log across immediate wipe, and leaves dry-runs side-effect-free", async () => {
+    ensureBuilt();
+    const product = seedTrackingRef(makeLocalProduct(), "https://github.com/example/myserver.git");
+    productFixtures.push(product);
+    const declarePath = writeDeclaration(product.workspaceRoot, {
+      ownerUi: "none",
+      checks: [{ name: "test", argv: ["true"] }],
+      verify: { precommit: [{ name: "ok", argv: ["true"] }], prepush: [] }
+    });
+    expect(
+      await runCli(
+        [
+          "install",
+          "--product", product.productRoot,
+          "--coord-runtime", product.coordRoot,
+          "--agents", "claude",
+          "--profile", "solo",
+          "--base-branch", "main",
+          "--declare", declarePath
+        ],
+        { home: null, processRunner: resolvableStartGit, io: { stdout: () => undefined } }
+      )
+    ).toBe(0);
+    const clone = join(product.workspaceRoot, "myserver-claude");
+    const wsRoot = product.coordRoot;
+    const configPath = join(wsRoot, "config.json");
+    const realHead = fixtureGit(product.productRoot, "rev-parse", "HEAD");
+    const productRunner: ProcessRunner = async (argv, cwd) =>
+      argv.includes("ls-remote")
+        ? { exitCode: 0, stdout: `${realHead}\trefs/heads/main\n`, stderr: "" }
+        : resolvableStartGit(argv, cwd);
+
+    // 1. Hold `wipe-issue` right after it acquires its claim (inside `detachIssue`):
+    //    competing `coord 1` is refused and changes no clone; teardown leaves no claim record behind.
+    const hw = createHostedHarness();
+    let enteredWipeDetach!: () => void;
+    const wipeHeld = new Promise<void>((r) => { enteredWipeDetach = r; });
+    let releaseWipeDetach!: () => void;
+    const wipeGate = new Promise<void>((r) => { releaseWipeDetach = r; });
+    hw.setOnDetachIssue(async () => {
+      enteredWipeDetach();
+      await wipeGate;
+    });
+
+    const wipePid = hw.allocPid("wipe-1");
+    const wipePromise = runCli(["wipe-issue", "1", "--config", configPath, "--coord-runtime", wsRoot], {
+      io: { stdout: () => undefined, stderr: () => undefined },
+      terminalBackend: hw.backend,
+      claimDeps: hw.depsFor(wipePid, "wipe-1")
+    });
+    await wipeHeld;
+
+    const competingErrs: string[] = [];
+    const competingPid = hw.allocPid("competing-start");
+    const competingCode = await runCli(["1", "--config", configPath, "--coord-runtime", wsRoot], {
+      io: { stdout: () => undefined, stderr: (m) => competingErrs.push(m) },
+      terminalBackend: hw.backend,
+      claimDeps: hw.depsFor(competingPid, "competing-start"),
+      processRunner: async () => {
+        throw new Error("competing start must not prepare clones");
+      }
+    });
+    hw.liveProcesses.delete(competingPid);
+    expect(competingCode).toBe(2);
+    expect(competingErrs.join("")).toContain("is busy (wipe");
+    expect(fixtureGit(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+
+    releaseWipeDetach();
+    expect(await wipePromise).toBe(0);
+    hw.liveProcesses.delete(wipePid);
+    const claimsDir = coordinatorClaimsDir(wsRoot);
+    expect(!existsSync(claimsDir) || readdirSync(claimsDir).length === 0).toBe(true);
+
+    // 2. Start a live coordinator and hold it AFTER writing its completion result & exit code to the log,
+    //    BEFORE removing the session (`onDetachIssue`): both `wipe-issue` and `uninstall` refuse naming
+    //    `coord detach 1` while its claim survives; dry-run changes nothing; and once it exits, an immediate
+    //    `wipe-issue` before the caller's next follower poll still lets the caller read the result and exit 0!
+    const hc = createHostedHarness();
+    let enteredTeardownDetach!: () => void;
+    const teardownHeld = new Promise<void>((r) => { enteredTeardownDetach = r; });
+    let releaseTeardownDetach!: () => void;
+    const teardownGate = new Promise<void>((r) => { releaseTeardownDetach = r; });
+    let pauseTeardown = true;
+    hc.setOnDetachIssue(async (input) => {
+      if (pauseTeardown && input.finish) {
+        pauseTeardown = false;
+        enteredTeardownDetach();
+        await teardownGate;
+      }
+    });
+    hc.setHostedLoopFactory((p) => ({
+      ...hc.makeRestoreLoop(p, { openViewsOnRestore: false }),
+      run: async () => {
+        mutateCursorsState(p, (c) => cursorsStateSchema.parse({ ...c, completed: true }));
+      }
+    }));
+
+    // Slow the caller's follower poll slightly after teardown releases so `wipe-issue` runs first!
+    let delayFollowerAfterExit = false;
+    let releaseFollowerAfterWipe!: () => void;
+    const followerAfterWipeGate = new Promise<void>((r) => { releaseFollowerAfterWipe = r; });
+    const callerPid = hc.allocPid("caller-follow");
+    const callerDeps: ClaimDeps = {
+      ...hc.depsFor(callerPid, "caller-follow"),
+      sleep: async (ms) => {
+        if (delayFollowerAfterExit) {
+          await followerAfterWipeGate;
+          return;
+        }
+        await new Promise((r) => setTimeout(r, Math.min(ms, 15)));
+      }
+    };
+
+    const callerOut: string[] = [];
+    const callerPromise = runCli(["1", "--owner-ui", "none", "--config", configPath, "--coord-runtime", wsRoot], {
+      io: { stdout: (m) => callerOut.push(m), stderr: () => undefined },
+      terminalBackend: hc.backend,
+      claimDeps: callerDeps,
+      signalProcess: hc.signalProcess,
+      processRunner: productRunner,
+      startEffects: hc.makeDefaultStartEffects(),
+      makeRunLoop: hc.makeRestoreLoop
+    });
+
+    await teardownHeld;
+    const coordClaimBefore = inspectIssueClaims(wsRoot, 1, hc.depsFor(callerPid)).coordinator;
+    expect(coordClaimBefore).not.toBeNull();
+
+    // Both `wipe-issue` and `uninstall` refuse while the coordinator has written its result but not exited!
+    const refuseWipeErr: string[] = [];
+    const rwPid = hc.allocPid("refuse-wipe");
+    expect(
+      await runCli(["wipe-issue", "1", "--config", configPath, "--coord-runtime", wsRoot], {
+        io: { stdout: () => undefined, stderr: (m) => refuseWipeErr.push(m) },
+        terminalBackend: hc.backend,
+        claimDeps: hc.depsFor(rwPid, "refuse-wipe")
+      })
+    ).toBe(2);
+    hc.liveProcesses.delete(rwPid);
+    expect(refuseWipeErr.join("")).toContain("coord detach 1");
+
+    const refuseUninstErr: string[] = [];
+    const ruPid = hc.allocPid("refuse-uninst");
+    expect(
+      await runCli(["uninstall", "--product", product.productRoot, "--coord-runtime", product.coordRoot], {
+        io: { stdout: () => undefined, stderr: (m) => refuseUninstErr.push(m) },
+        terminalBackend: hc.backend,
+        claimDeps: hc.depsFor(ruPid, "refuse-uninst")
+      })
+    ).toBe(2);
+    hc.liveProcesses.delete(ruPid);
+    expect(refuseUninstErr.join("")).toContain("coord detach 1");
+    expect(existsSync(join(claimsDir, `issue-1-${coordClaimBefore!.token}.json`))).toBe(true);
+
+    // Dry runs take no claim and change nothing even while live!
+    expect(
+      await runCli(["wipe-issue", "1", "--dry-run", "--config", configPath, "--coord-runtime", wsRoot], {
+        io: { stdout: () => undefined, stderr: () => undefined },
+        terminalBackend: hc.backend,
+        claimDeps: hc.depsFor(rwPid, "dry-wipe")
+      })
+    ).toBe(0);
+    expect(
+      await runCli(["uninstall", "--dry-run", "--product", product.productRoot, "--coord-runtime", product.coordRoot], {
+        io: { stdout: () => undefined, stderr: () => undefined },
+        terminalBackend: hc.backend,
+        claimDeps: hc.depsFor(ruPid, "dry-uninst")
+      })
+    ).toBe(0);
+    expect(existsSync(configPath)).toBe(true);
+
+    // Hold the caller's follower loop, let the coordinator finish exiting, and run `wipe-issue` IMMEDIATELY
+    // (removing `issue-1/` and `coordinator.log` from disk before the caller reads the end of the log!).
+    delayFollowerAfterExit = true;
+    releaseTeardownDetach();
+    await hc.hostedRuns[0]!.promise;
+
+    const afterWipePid = hc.allocPid("wipe-after");
+    expect(
+      await runCli(["wipe-issue", "1", "--config", configPath, "--coord-runtime", wsRoot], {
+        io: { stdout: () => undefined, stderr: () => undefined },
+        terminalBackend: hc.backend,
+        claimDeps: hc.depsFor(afterWipePid, "wipe-after")
+      })
+    ).toBe(0);
+    hc.liveProcesses.delete(afterWipePid);
+    expect(existsSync(issueRuntimePaths(wsRoot, 1).issueRoot)).toBe(false);
+
+    // Release the waiting caller: its already-open log file descriptor still reads the result and exit code 0!
+    delayFollowerAfterExit = false;
+    releaseFollowerAfterWipe();
+    expect(await callerPromise).toBe(0);
+    hc.liveProcesses.delete(callerPid);
+    expect(callerOut.join("")).toContain("Issue 1 complete.");
+
+    // 3. `uninstall` held after taking its workspace claim refuses a competing real `coord 1` start,
+    //    deletes config before releasing, and leaves no claim record or `coordinators/` directory behind.
+    let competingSubprocessResult: { status: number | null; stderr: string } | null = null;
+    const hu = createHostedHarness();
+    hu.setOnDetachAllSync(() => {
+      const spawned = spawnSync(
+        process.execPath,
+        [join(repoRoot, "dist/main.js"), "1", "--config", configPath, "--coord-runtime", wsRoot],
+        { encoding: "utf8" }
+      );
+      competingSubprocessResult = { status: spawned.status, stderr: spawned.stderr };
+    });
+    expect(
+      await runCli(["uninstall", "--product", product.productRoot, "--coord-runtime", product.coordRoot], {
+        io: { stdout: () => undefined, stderr: () => undefined },
+        terminalBackend: hu.backend
+      })
+    ).toBe(0);
+    expect(competingSubprocessResult).not.toBeNull();
+    expect(competingSubprocessResult!.status).toBe(2);
+    expect(competingSubprocessResult!.stderr).toContain("this workspace is busy (uninstall");
+    expect(fixtureGit(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+    expect(existsSync(configPath)).toBe(false);
+    expect(existsSync(claimsDir)).toBe(false);
+  });
+
+  // Test 6: remote-host for new, running, detached, surviving-without-control, completed, SIGHUP/closed output, and manual.
+  it("runs remote-host across new, running, detached, control-less, completed, SIGHUP, and manual states without opening local views", async () => {
+    const product = seedTrackingRef(makeLocalProduct(), "https://github.com/example/myserver.git");
+    productFixtures.push(product);
+    const declarePath = writeDeclaration(product.workspaceRoot, {
+      ownerUi: "none",
+      checks: [{ name: "test", argv: ["true"] }],
+      verify: { precommit: [{ name: "ok", argv: ["true"] }], prepush: [] }
+    });
+    expect(
+      await runCli(
+        [
+          "install",
+          "--product", product.productRoot,
+          "--coord-runtime", product.coordRoot,
+          "--agents", "claude",
+          "--profile", "solo",
+          "--base-branch", "main",
+          "--declare", declarePath
+        ],
+        { home: null, processRunner: resolvableStartGit, io: { stdout: () => undefined } }
+      )
+    ).toBe(0);
+    const wsRoot = product.coordRoot;
+    const configPath = join(wsRoot, "config.json");
+    const realHead = fixtureGit(product.productRoot, "rev-parse", "HEAD");
+    const productRunner: ProcessRunner = async (argv, cwd) =>
+      argv.includes("ls-remote")
+        ? { exitCode: 0, stdout: `${realHead}\trefs/heads/main\n`, stderr: "" }
+        : resolvableStartGit(argv, cwd);
+    fixtureGit(product.productRoot, "config", "--local", OWNER_WORKSPACE_CONFIG_KEY, configPath);
+
+    const h = createHostedHarness();
+    const gates = new Map<number, () => void>();
+    h.setHostedLoopFactory((paths) => ({
+      ...h.makeRestoreLoop(paths, { openViewsOnRestore: false }),
+      run: async (signal?: AbortSignal) => {
+        await new Promise<void>((resolveRun) => {
+          gates.set(paths.issue, resolveRun);
+          signal?.addEventListener("abort", () => resolveRun(), { once: true });
+        });
+      }
+    }));
+
+    const encodePayload = (key: string) =>
+      Buffer.from(JSON.stringify({ key, repository: product.productRoot }), "utf8").toString("base64url");
+
+    const invokeRemoteHost = async (key: string, throwAndHup = false) => {
+      let stdout = "";
+      let stderr = "";
+      let firedHup = false;
+      const callerPid = h.allocPid(`rh-${key}`);
+      try {
+        const code = await runCli(["remote-host", encodePayload(key)], {
+          io: {
+            env: { ...process.env, HOME: product.workspaceRoot },
+            cwd: product.workspaceRoot,
+            stdout: (m) => { stdout += m; },
+            stderr: (m) => {
+              if (throwAndHup) {
+                if (!firedHup) {
+                  firedHup = true;
+                  process.emit("SIGHUP", "SIGHUP");
+                }
+                throw new Error("EPIPE: broken ssh pipe");
+              }
+              stderr += m;
+            }
+          },
+          terminalBackend: h.backend,
+          claimDeps: h.depsFor(callerPid, `rh-${key}`),
+          signalProcess: h.signalProcess,
+          processRunner: productRunner,
+          startEffects: h.makeDefaultStartEffects(),
+          makeRunLoop: h.makeRestoreLoop
+        });
+        return { code, stdout, stderr };
+      } finally {
+        h.liveProcesses.delete(callerPid);
+      }
+    };
+
+    const linkRegex = /^coord-link: http:\/\/127\.0\.0\.1:\d+\/launch\/[0-9a-f]{64}\n$/;
+
+    // 1. New issue: prints one link line, opens 0 local views, no "Could not open owner views", 1 live coordinator.
+    const rNew = await invokeRemoteHost("1");
+    expect(rNew.code).toBe(0);
+    expect(rNew.stdout).toMatch(linkRegex);
+    expect(rNew.stderr).not.toContain("Could not open owner views");
+    expect(h.openViewsCalls).toEqual([]);
+    expect(h.hostedRuns.filter((r) => r.issue === 1)).toHaveLength(1);
+    const launchesAfterNew = h.agentLaunches.get("coord-1:claude");
+    expect(launchesAfterNew).toBe(1);
+
+    // 2. Running issue: joins without starting a second coordinator or relaunching live claude.
+    const rRunning = await invokeRemoteHost("1");
+    expect(rRunning.code).toBe(0);
+    expect(rRunning.stdout).toMatch(linkRegex);
+    expect(rRunning.stderr).not.toContain("Could not open owner views");
+    expect(h.hostedRuns.filter((r) => r.issue === 1)).toHaveLength(1);
+    expect(h.agentLaunches.get("coord-1:claude")).toBe(1);
+
+    // 3. Detached issue (stop coordinator + remove session): recreates session & coordinator, prints one link.
+    gates.get(1)?.();
+    await h.hostedRuns.at(-1)!.promise;
+    h.sessions.delete("coord-1");
+    const rDetached = await invokeRemoteHost("1");
+    expect(rDetached.code).toBe(0);
+    expect(rDetached.stdout).toMatch(linkRegex);
+    expect(h.hostedRuns.filter((r) => r.issue === 1)).toHaveLength(2);
+    expect(h.agentLaunches.get("coord-1:claude")).toBe(2);
+
+    // 4. Surviving session with live `claude` agent and NO `control` window: repairs `control`, does NOT relaunch `claude`!
+    gates.get(1)?.();
+    await h.hostedRuns.at(-1)!.promise;
+    h.sessions.get("coord-1")!.delete("control");
+    expect(h.sessions.get("coord-1")!.has("claude")).toBe(true);
+    const rNoControl = await invokeRemoteHost("1");
+    expect(rNoControl.code).toBe(0);
+    expect(rNoControl.stdout).toMatch(linkRegex);
+    expect(h.sessions.get("coord-1")!.has("control")).toBe(true);
+    expect(h.agentLaunches.get("coord-1:claude")).toBe(2); // NOT relaunched!
+
+    // 5. Completed issue (with session gone): prints one link with `completed: true` and starts no coordinator.
+    gates.get(1)?.();
+    await h.hostedRuns.at(-1)!.promise;
+    const paths1 = issueRuntimePaths(wsRoot, 1);
+    mutateCursorsState(paths1, (c) => cursorsStateSchema.parse({ ...c, completed: true }));
+    h.sessions.delete("coord-1");
+    const runsBeforeCompleted = h.hostedRuns.length;
+    const rCompleted = await invokeRemoteHost("1");
+    expect(rCompleted.code).toBe(0);
+    expect(rCompleted.stdout).toMatch(linkRegex);
+    expect(h.hostedRuns).toHaveLength(runsBeforeCompleted);
+    expect(h.remoteLinkCalls.at(-1)).toMatchObject({ key: 1, completed: true });
+
+    // 6. SIGHUP and closed/throwing output before handover on issue 2: coordinator still starts!
+    const rHup = await invokeRemoteHost("2", true);
+    expect(rHup.code).toBe(0);
+    expect(inspectIssueClaims(wsRoot, 2, h.depsFor(99_999)).coordinator).not.toBeNull();
+    gates.get(2)?.();
+    await h.hostedRuns.at(-1)!.promise;
+    h.sessions.delete("coord-2");
+
+    // 7. Manual mode via `remote-host`: first and second runs each print 1 link, start no coordinator, and call no browser opener.
+    const runsBeforeManual = h.hostedRuns.length;
+    const rManual1 = await invokeRemoteHost("manual");
+    expect(rManual1.code).toBe(0);
+    expect(rManual1.stdout).toMatch(linkRegex);
+    const manualLaunches1 = h.agentLaunches.get("coord-manual-grp:claude");
+    expect(manualLaunches1).toBe(1);
+
+    const rManual2 = await invokeRemoteHost("manual");
+    expect(rManual2.code).toBe(0);
+    expect(rManual2.stdout).toMatch(linkRegex);
+    expect(h.agentLaunches.get("coord-manual-grp:claude")).toBe(1); // live agent not relaunched
+    expect(h.hostedRuns).toHaveLength(runsBeforeManual);
+    expect(h.openViewsCalls).toEqual([]);
+
+    // Exited manual agent prints last output to stderr, no link on stdout, and returns 1.
+    h.setOnConfirmLaunch(() => [
+      { agentId: "claude", status: "exited", exitDescription: "status 1", lastOutput: "FATAL_MANUAL_AUTH_MISSING" }
+    ]);
+    const rManualFail = await invokeRemoteHost("manual");
+    expect(rManualFail.code).toBe(1);
+    expect(rManualFail.stdout).toBe("");
+    expect(rManualFail.stderr).toContain("FATAL_MANUAL_AUTH_MISSING");
+  });
+
+  // Test 7: manual launch exit/unconfirmed returns 1 without "ready", and missing .nvmrc pin stops manual & coord N
+  //         before launch using io.env.NVM_DIR (with zero caching across calls once installed).
+  it("returns 1 without ready when a manual agent exits or is unconfirmed, and enforces .nvmrc via io.env.NVM_DIR without caching", async () => {
+    const f = setup();
+    const h = createHostedHarness();
+    const commonArgs = ["--config", f.configPath, "--coord-runtime", f.runtime];
+
+    for (const badStatus of ["exited", "unconfirmed"] as const) {
+      h.setOnConfirmLaunch((_key, agents) =>
+        agents.map((a, idx) =>
+          idx === 0
+            ? {
+                agentId: a.id,
+                status: badStatus,
+                ...(badStatus === "exited" ? { exitDescription: "status 1" } : {}),
+                lastOutput: `${badStatus}-diagnostic-line`
+              }
+            : { agentId: a.id, status: "running", lastOutput: "" }
+        )
+      );
+      let out = "";
+      let err = "";
+      const code = await runCli(["manual", ...commonArgs], {
+        io: { stdout: (m) => { out += m; }, stderr: (m) => { err += m; } },
+        terminalBackend: h.backend
+      });
+      expect(code).toBe(1);
+      expect(out).not.toContain("Manual mode ready");
+      expect(err).toContain(`${badStatus}-diagnostic-line`);
+      h.sessions.clear();
+    }
+    h.setOnConfirmLaunch(undefined);
+
+    // Pin Node 24.9.0 in clone-codex and configure a private NVM_DIR in io.env.
+    const codexClone = join(f.root, "clone-codex");
+    writeFileSync(join(codexClone, ".nvmrc"), "24.9.0\n");
+    const customNvm = join(f.root, "custom-nvm");
+    mkdirSync(customNvm, { recursive: true });
+    const installedMarker = join(customNvm, "installed-24.9.0");
+    writeFileSync(
+      join(customNvm, "nvm.sh"),
+      `nvm() {
+  if [ "$1" = "use" ]; then
+    [ -f "${installedMarker}" ] && return 0
+    return 3
+  fi
+}
+`
+    );
+    const envWithNvm = { ...process.env, NVM_DIR: customNvm };
+
+    // Missing pin stops `coord manual` BEFORE launching any session.
+    let manualErr = "";
+    expect(
+      await runCli(["manual", ...commonArgs], {
+        io: { env: envWithNvm, stdout: () => undefined, stderr: (m) => { manualErr += m; } },
+        terminalBackend: h.backend
+      })
+    ).toBe(2);
+    expect(manualErr).toContain("nvm install 24.9.0");
+    expect(h.sessions.size).toBe(0);
+
+    // Missing pin stops `coord 1` BEFORE fetching or preparing any clone.
+    let startErr = "";
+    const pidA = h.allocPid("pin-check-1");
+    expect(
+      await runCli(["1", ...commonArgs], {
+        io: { env: envWithNvm, stdout: () => undefined, stderr: (m) => { startErr += m; } },
+        terminalBackend: h.backend,
+        claimDeps: h.depsFor(pidA, "pin-check-1"),
+        processRunner: async () => {
+          throw new Error("must fail before fetching issue");
+        }
+      })
+    ).toBe(2);
+    h.liveProcesses.delete(pidA);
+    expect(startErr).toContain("nvm install 24.9.0");
+    expect(existsSync(issueRuntimePaths(f.runtime, 1).issueRoot)).toBe(false);
+
+    // Install 24.9.0 in customNvm: the very next `coord manual` and `coord 1` calls succeed!
+    writeFileSync(installedMarker, "ok\n");
+    let manualOut = "";
+    expect(
+      await runCli(["manual", ...commonArgs], {
+        io: { env: envWithNvm, stdout: (m) => { manualOut += m; }, stderr: () => undefined },
+        terminalBackend: h.backend
+      })
+    ).toBe(0);
+    expect(manualOut).toContain("Manual mode ready");
+    h.sessions.clear();
+
+    h.setHostedLoopFactory((paths) => ({
+      ...h.makeRestoreLoop(paths, { openViewsOnRestore: false }),
+      run: async () => undefined
+    }));
+    const pidB = h.allocPid("pin-ok-1");
+    expect(
+      await runCli(["1", ...commonArgs], {
+        io: { env: envWithNvm, stdout: () => undefined, stderr: () => undefined },
+        terminalBackend: h.backend,
+        claimDeps: h.depsFor(pidB, "pin-ok-1"),
+        signalProcess: h.signalProcess,
+        processRunner: successfulStartGit,
+        startEffects: h.makeDefaultStartEffects(),
+        makeRunLoop: h.makeRestoreLoop
+      })
+    ).toBe(0);
+    h.liveProcesses.delete(pidB);
+  });
 });

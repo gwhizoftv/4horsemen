@@ -1,7 +1,8 @@
 import { activateCheckAdditions, persistCheckAdditions } from "./checkAmendments.js";
 import { prepareDependencies } from "./dependencyInstall.js";
 import { chooseProjectChecks, NO_CHECKS } from "./projectChecks.js";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { setTimeout as wait } from "node:timers/promises";
 import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
@@ -38,7 +39,23 @@ import { assertRequiredArtifact, renderHookScope, resolveHookBinding, resolveWor
 import { inspectOutgoingChanges, inspectStagedChanges } from "./changeClassification.js";
 import { hookVerificationRecorder } from "./verificationLog.js";
 import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, readPreviousConfig, readDeclaration, uninstall } from "./install.js";
-import { viewerCommand, xtermReport } from "./xtermOwnerUi.js";
+import { viewerCommand, viewerControl, xtermReport } from "./xtermOwnerUi.js";
+import {
+  acquireCoordinatorClaim,
+  CLAIM_HANDOVER_ENV,
+  CONTROL_PANE_ENV,
+  inspectIssueClaims,
+  openCoordinatorLogFollower,
+  openCoordinatorLogWriter,
+  readCoordinatorLog,
+  tailCoordinatorLogLines,
+  type ClaimDeps,
+  type ClaimHandle,
+  type CoordinatorLogWriter
+} from "./coordinatorRunner.js";
+import { REMOTE_LINK_PREFIX, remoteUsage, runRemoteCommand, type RemoteOptions } from "./remote.js";
+import { missingNodePins } from "./verificationEnvironment.js";
+import { closeDarwinTerminalWindows, ownerTerminalTitlesToClose } from "./tmux.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
 import { BareMirror } from "./mirror.js";
 import { localConfigGet, worktreeRoot } from "./gitExec.js";
@@ -88,8 +105,11 @@ import { applyOwnerAnswer, clearAgentLocalWork, dropOwnerAgent, invalidateUnpubl
 import { startInteractiveSession, type InteractiveSession, type TerminalInput, type TerminalOutput } from "./interactive.js";
 import {
   defaultTerminalBackend,
+  darwinTitlesToClose,
   resolveAgentLauncher,
   terminalWorkspace, issueTerminalWorkspace,
+  type LaunchCheckItem,
+  type TerminalAdapter,
   type TerminalBackend,
   type OpenOwnerAgentClientsResult
 } from "./terminal.js";
@@ -119,7 +139,7 @@ export type CliRunLoop = {
   run(signal?: AbortSignal): Promise<void>;
   reminders?(): readonly { label: string; request(): string }[];
   reportStartup?(): Promise<void>;
-  restoreTerminals?(): Promise<void>;
+  restoreTerminals?(options?: { openViews?: boolean }): Promise<void>;
 };
 
 export type CliDependencies = {
@@ -128,11 +148,19 @@ export type CliDependencies = {
   terminalProfileHost?: TerminalProfileHost | null;
   terminal?: { input: TerminalInput; output: TerminalOutput };
   processRunner?: ProcessRunner;
+  /** Test/embedding override for coordinator claim liveness and retries. */
+  claimDeps?: ClaimDeps;
+  /** Test/embedding override for detach SIGTERM wait duration (default 30s). */
+  detachTimeoutMs?: number;
+  /** Test/embedding override for sending signals to a live coordinator pid. */
+  signalProcess?: (pid: number, signal: NodeJS.Signals) => void;
+  /** Test/embedding override for `coord remote`. */
+  remoteOptions?: Partial<Omit<RemoteOptions, "io">>;
   /** Test/embedding override for user-global vendor settings. */
   home?: string | null;
   /** Test override for the temporary directories Grok's sandbox leaves writable. */
   grokTempRoots?: readonly string[];
-  makeRunLoop?: (paths: IssueRuntimePaths) => CliRunLoop;
+  makeRunLoop?: (paths: IssueRuntimePaths, options?: { openViewsOnRestore?: boolean }) => CliRunLoop;
   startEffects?: (input: {
     paths: IssueRuntimePaths;
     issue: number;
@@ -140,7 +168,9 @@ export type CliDependencies = {
     githubAccount: string | null;
     githubProfile?: GitHubProfile;
     agents: CoordinatorConfig["agents"];
+    openViews?: boolean;
     log?: (message: string) => void;
+    warn?: (message: string) => void;
   }) => Promise<{ cleanup: () => Promise<void> }>;
   /** Test/embedding override for owner-driven manual launch. */
   manualUi?: (input: {
@@ -287,6 +317,7 @@ const parseArgs = (args: readonly string[], booleans: readonly string[] = [], an
  * absorbing the next flag.
  */
 const booleanFlags: Record<string, readonly string[]> = {
+  run: ["hosted-console"],
   resume: ["reset-nudge-budget", "run"],
   install: ["write-product", "vendor", "bootstrap-coordination", "dry-run", "no-terminal-profiles"],
   onboard: ["no-terminal-profiles"],
@@ -380,6 +411,7 @@ Usage:
   coord resume --issue <issue> [--agent <agent> | --hold <id>] [--reset-nudge-budget] [--run]
                [--product <path> | --coord-runtime <path>]
   coord attach <issue> [--product <path> | --coord-runtime <path>]
+  coord remote <ssh-host> <issue|manual> <repository>
   coord detach <issue> [--product <path> | --coord-runtime <path>] [--dry-run]
   coord detach manual [--product <path> | --config <path> --coord-runtime <path>] [--dry-run]
   coord wipe-issue <issue> [--product <path> | --config <path> --coord-runtime <path>] [--force] [--dry-run] [--delete-evidence]
@@ -398,7 +430,7 @@ Called by the agent-clone hooks, not by operators:
 Happy path: bootstrap once, onboard a repository once, create GitHub issue N, then run
 \`coord N\` from that onboarded repository. Agents author plans on issue-N/<agent>.
 
-Use --owner-ui terminal|xterm|none on onboard, install, start, numeric issues, attach or manual.
+Use --owner-ui terminal|xterm|none on onboard, install, start, run, numeric issues, attach or manual.
 Run coord doctor --owner-ui xterm to check browser support before or after installation.
 In Terminal mode, onboard and install add missing agent profiles to a running Terminal.
 Use --no-terminal-profiles to skip Terminal access during setup.
@@ -412,7 +444,7 @@ Plain \`coord resume\` clears only manual pause. \`--agent\` releases exactly on
 for that agent; if ambiguous, use \`--hold\`. Nudge-loop release still requires
 \`--reset-nudge-budget\`. Resume is state-only unless \`--run\` is supplied:
 use \`coord resume --issue N --agent claude --run\` only for a stopped coordinator,
-and omit \`--run\` beside a live runner (it does not detect a second runner).
+and omit \`--run\` beside a live runner.
 \`coord --version\` prints the package version (pre-1.0: \`0.0.N\`, advanced by CI on merge to main).
 \`coord status\` prints the chosen agent, final commit, published branch, evidence
 branch/tip and publication state, and PR URL. It never exposes ballot choices,
@@ -481,7 +513,8 @@ accept direct typing. Non-TTY runs do not read interactive input.
 
 const commandDescriptions: Record<string, string> = {
   start: "Start an issue from its GitHub description and launch agents; existing runtime is not overwritten. Example: coord start 161 --product /repository.",
-  run: "Continue an existing issue in this foreground process. Example: coord run --issue 161; do not start a second runner.",
+  run: "Continue or join an existing issue. Example: coord run --issue 161.",
+  remote: "Start or join an issue (or manual mode) on a remote SSH host and open its browser view over a loopback SSH tunnel. Example: coord remote coord-aws 42 ~/work/my-app.",
   status: "Read an issue's progress, warnings and recovery commands without changing work. Example: coord status --issue 161.",
   resume: "Clear manual pause, or release one named hold; this changes state only unless --run is supplied for a stopped coordinator. Example: coord resume --issue 161 --agent codex --reset-nudge-budget.",
   pause: "Pause coordinator work without stopping agent terminals or releasing holds. Example: coord pause --issue 161.",
@@ -987,15 +1020,44 @@ const reportOwnerAgentClients = (result: OpenOwnerAgentClientsResult, log: (mess
   for (const command of result.commands) log(`  ${command}\n`);
 };
 
-const defaultStartEffects = (backend: TerminalBackend): NonNullable<CliDependencies["startEffects"]> => async (input) => {
+const reportLaunchFailures = (items: readonly LaunchCheckItem[], write: (message: string) => void): boolean => {
+  let failed = false;
+  for (const item of items) {
+    if (item.status === "running") continue;
+    failed = true;
+    const summary = item.status === "exited"
+      ? `exited at launch (${item.exitDescription ?? "exit details unavailable"})`
+      : "was not confirmed running within 10s";
+    write(`coord: agent ${item.agentId} ${summary}.\n`);
+    if (item.lastOutput !== "") {
+      write(`${item.lastOutput}\n`);
+    }
+  }
+  return failed;
+};
+
+const assertNodePinsInstalled = (clones: readonly string[], env: NodeJS.ProcessEnv): void => {
+  const missing = missingNodePins(clones, env);
+  if (missing.length === 0) return;
+  const lines = missing.map((item) => `  ${item.clone}: ${item.message} ${item.remediation}`);
+  throw new Error(`Missing pinned Node version:\n${lines.join("\n")}`);
+};
+
+const defaultStartEffects = (backend: TerminalBackend, ownerUiOverride?: () => OwnerUiKind | undefined): NonNullable<CliDependencies["startEffects"]> => async (input) => {
   const mirror = new BareMirror(input.paths.mirror, input.origin, undefined,
     input.githubAccount === null ? null : { account: input.githubAccount, cliEntry: coordCliEntry() });
   await mirror.initialize(input.githubAccount === null ? null : input.githubProfile);
-  const terminal = backend.create(issueTerminalWorkspace(input.paths));
+  const terminal = backend.create(issueTerminalWorkspace(input.paths, ownerUiOverride?.()));
   await terminal.startSession(input.issue, input.agents, (agentId) => agentRuntimePaths(input.paths, agentId).terminalLogs,
     { paths: input.paths });
-  const opened = await terminal.openOwnerAgentClients(input.issue, input.agents);
-  reportOwnerAgentClients(opened, input.log ?? ((message) => process.stdout.write(message)));
+  if (input.openViews !== false) {
+    const opened = await terminal.openOwnerAgentClients(input.issue, input.agents);
+    reportOwnerAgentClients(opened, input.log ?? ((message) => process.stdout.write(message)));
+  }
+  if (terminal.confirmLaunch) {
+    const checked = await terminal.confirmLaunch(input.issue, input.agents);
+    reportLaunchFailures(checked, input.warn ?? input.log ?? ((message) => process.stderr.write(message)));
+  }
   return { cleanup: () => terminal.stopSession(input.issue) };
 };
 
@@ -1006,7 +1068,12 @@ const defaultManualUi = (backend: TerminalBackend): NonNullable<CliDependencies[
   return terminal.openOwnerAgentClients("manual", input.agents, { onlyMissing: true });
 };
 
-const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend: TerminalBackend): Promise<number> => {
+const detachCompletedIssue = async (
+  paths: IssueRuntimePaths,
+  io: CliIo,
+  backend: TerminalBackend,
+  logWriter?: CoordinatorLogWriter
+): Promise<number> => {
   const cursors = readCursorsState(paths);
   if (!cursors.completed) return 0;
   if (cursors.postComplete?.some(row => row.status === "running" || row.status === "pending")) {
@@ -1014,12 +1081,25 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend
     return 0;
   }
   const start = readStartState(paths);
-  const outcome = await backend.detachIssue({
-    issue: start.issue,
-    agentIds: start.agents.map((agent) => agent.id),
-    ...issueTerminalWorkspace(paths),
-    log: io.stdout
-  });
+  const agentIds = start.agents.map((agent) => agent.id);
+  const workspace = issueTerminalWorkspace(paths);
+  const adapter = backend.create(workspace);
+
+  // 1. Make any open page read-only with the final report, and stop agents while keeping control.
+  if (process.env.VITEST === undefined && workspace.root) {
+    const titles = ownerTerminalTitlesToClose(start.issue, agentIds, workspace.terminalGroup);
+    try { viewerControl(workspace.root, "finish", titles); } catch { /* viewer optional */ }
+    if (process.platform === "darwin" && workspace.settings) {
+      const listing = spawnSyncSafeListing();
+      const darwin = darwinTitlesToClose({ ...workspace, agentIds, log: io.stdout }, [start.issue], listing);
+      if (darwin.length) {
+        try { closeDarwinTerminalWindows(darwin); } catch { /* ignore */ }
+      }
+    }
+  }
+  await adapter.stopAgents?.(start.issue, start.agents);
+
+  // 2. Clean clones and report any refusals while control and the log are still active.
   const readiness = makeAgentClonesBaseReady({
     agents: start.agents,
     issue: start.issue,
@@ -1027,45 +1107,80 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend
     baseBranch: start.baseBranch,
     log: io.stdout
   });
-  // A later checkout can fail after reset/clean succeeded. Count the completed
-  // discard from the structured result even when final readiness was refused.
   const cleaned = readiness.filter((result) => result.discardedPaths.length > 0).length;
   const checkedOut = readiness.filter((result) => result.action === "checked-out").length;
   const alreadyBase = readiness.filter((result) => result.action === "already-base").length;
   const refused = readiness.filter((result) => result.action === "refused");
   const skipped = readiness.filter((result) => result.action === "skipped-missing").length;
-  io.stdout(`Issue ${start.issue} complete: killed ${outcome.killedSessions.length} session(s).\n`);
   io.stdout(
     `Clone readiness: cleaned ${cleaned}, checked out ${checkedOut}, already base ${alreadyBase}, ` +
       `refused ${refused.length}, skipped ${skipped}.\n`
   );
-  if (refused.length === 0) return 0;
-
-  for (const result of refused) {
+  if (refused.length > 0) {
+    for (const result of refused) {
+      io.stderr(
+        `  refused ${result.agent} (${result.clone}): ${result.reason ?? "readiness refused"}\n`
+      );
+    }
     io.stderr(
-      `  refused ${result.agent} (${result.clone}): ${result.reason ?? "readiness refused"}\n`
+      `Clone readiness refused for ${refused.length} clone(s). ` +
+        `Resolve the reported problems, then run coord reset-clones ${start.issue} --config ${shellQuote(start.configPath)} ` +
+        `--coord-runtime ${shellQuote(start.coordRoot)}.\n`
+    );
+    appendJournal(
+      paths,
+      {
+        type: "clone-readiness-refused",
+        details: {
+          refused: refused.map((result) => ({
+            agent: result.agent,
+            clone: result.clone,
+            reason: result.reason ?? "readiness refused"
+          }))
+        }
+      },
+      new Date().toISOString()
     );
   }
-  io.stderr(
-    `Clone readiness refused for ${refused.length} clone(s). ` +
-      `Resolve the reported problems, then run coord reset-clones ${start.issue} --config ${shellQuote(start.configPath)} ` +
-      `--coord-runtime ${shellQuote(start.coordRoot)}.\n`
-  );
-  appendJournal(
-    paths,
-    {
-      type: "clone-readiness-refused",
-      details: {
-        refused: refused.map((result) => ({
-          agent: result.agent,
-          clone: result.clone,
-          reason: result.reason ?? "readiness refused"
-        }))
-      }
-    },
-    new Date().toISOString()
-  );
-  return 1;
+
+  const exitCode = refused.length === 0 ? 0 : 1;
+
+  // 3. Write the final completion note and exit code to the log before removing the session.
+  if (logWriter) {
+    io.stdout(`Issue ${start.issue} complete.\n`);
+    logWriter.writeExit(exitCode);
+    logWriter.close();
+  }
+
+  // 4. Ignore SIGHUP while removing our own tmux session last.
+  const ignoreHup = (): void => undefined;
+  process.on("SIGHUP", ignoreHup);
+  try {
+    const outcome = await backend.detachIssue({
+      issue: start.issue,
+      agentIds,
+      ...workspace,
+      finish: true,
+      log: io.stdout
+    });
+    if (!logWriter) {
+      io.stdout(`Issue ${start.issue} complete: killed ${outcome.killedSessions.length} session(s).\n`);
+    }
+  } finally {
+    process.off("SIGHUP", ignoreHup);
+  }
+  return exitCode;
+};
+
+const spawnSyncSafeListing = (): string => {
+  try {
+    return spawnSync("tmux", ["list-sessions", "-F", "#{session_name}:#{session_group}:#{@coord-owner-ui}"], {
+      encoding: "utf8",
+      timeout: 2_000
+    }).stdout ?? "";
+  } catch {
+    return "";
+  }
 };
 
 export const runCli = async (argv: readonly string[], dependencies: CliDependencies = {}): Promise<number> => {
@@ -1073,10 +1188,21 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   const runner = dependencies.processRunner ?? runArgv;
   let ownerUi: OwnerUiKind | undefined;
   const terminalBackend = dependencies.terminalBackend ?? defaultTerminalBackend;
+  const claimDeps = dependencies.claimDeps;
+  const claimSleep = claimDeps?.sleep ?? ((ms: number) => wait(ms));
+  const detachTimeoutMs = dependencies.detachTimeoutMs ?? 30_000;
+  const signalProcess = dependencies.signalProcess ?? ((pid: number, sig: NodeJS.Signals) => {
+    try {
+      process.kill(pid, sig);
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+    }
+  });
   const verboseState = { enabled: false };
-  const defaultMakeRunLoop = (paths: IssueRuntimePaths): CliRunLoop =>
+  const defaultMakeRunLoop = (paths: IssueRuntimePaths, loopOptions?: { openViewsOnRestore?: boolean }): CliRunLoop =>
     new CoordinatorRunLoop(paths, {
       terminal: terminalBackend.create(issueTerminalWorkspace(paths, ownerUi)),
+      openViewsOnRestore: loopOptions?.openViewsOnRestore,
       log: (message) => io.stdout(`${message}\n`),
       verbose: (message) => {
         if (verboseState.enabled) io.stdout(`${message}\n`);
@@ -1086,7 +1212,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   const startEffects =
     dependencies.startEffects ??
     (dependencies.makeRunLoop === undefined
-      ? defaultStartEffects(terminalBackend)
+      ? defaultStartEffects(terminalBackend, () => ownerUi)
       : async () => ({ cleanup: async () => undefined }));
   const manualUi = dependencies.manualUi ?? defaultManualUi(terminalBackend);
   const sessionExists =
@@ -1276,27 +1402,42 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     await assertNoManualSession(manualWorkspaceRoot, manualCleanup(readConfig(configPath), configPath));
   };
 
-  const attachIssue = async (paths: IssueRuntimePaths): Promise<void> => {
+  const attachIssue = async (paths: IssueRuntimePaths, options: { openViews?: boolean } = {}): Promise<void> => {
     await assertIssueCanRun(paths);
     await preflightIssueGitHub(paths);
-    const loop = makeRunLoop(paths);
+    const openViews = options.openViews ?? true;
+    const loop = makeRunLoop(paths, { openViewsOnRestore: openViews });
     if (loop.restoreTerminals === undefined) throw new Error("This runner does not support terminal recovery.");
-    await loop.restoreTerminals();
+    await loop.restoreTerminals({ openViews });
   };
 
   /** A loop handed over by startIssue was already validated against the account. */
-  const runIssue = async (paths: IssueRuntimePaths, started?: CliRunLoop): Promise<number> => {
+  const runIssue = async (
+    paths: IssueRuntimePaths,
+    started?: CliRunLoop,
+    options: { logWriter?: CoordinatorLogWriter; openViewsOnRestore?: boolean } = {}
+  ): Promise<number> => {
+    const logWriter = options.logWriter;
     if (started === undefined) await preflightIssueGitHub(paths);
-    const loop = started ?? makeRunLoop(paths);
+    const loop = started ?? makeRunLoop(paths, { openViewsOnRestore: options.openViewsOnRestore });
     const controller = new AbortController();
     let stopCode = 0;
     let session: InteractiveSession | null = null;
-    const stdout = io.stdout, stderr = io.stderr;
+    const rawStdout = io.stdout;
+    const rawStderr = io.stderr;
     // Like sessionExists, test defaults must not operate on the host UI.
     // An explicitly injected terminal still exercises the interactive path.
     const terminal = dependencies.terminal ?? (process.env.VITEST !== undefined ? null : {
       input: process.stdin, output: process.stdout
     });
+    const onFallbackSigint = () => {
+      stopCode = 130;
+      controller.abort();
+    };
+    const onFallbackSigterm = () => {
+      stopCode = 143;
+      controller.abort();
+    };
     try {
       session = terminal === null ? null : startInteractiveSession({
         ...terminal,
@@ -1315,7 +1456,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
             const state = setOwnerPause(paths, "toggle");
             return `Manual pause ${state.manualPaused ? "enabled" : "cleared"}; ${state.holds.length} active hold(s).`;
           },
-          attach: () => attachIssue(paths),
+          attach: () => attachIssue(paths, { openViews: true }),
           agents: () => readCursorsState(paths).activeRoster,
           drop: (agent) => { dropOwnerAgent(paths, agent); },
           holds: () => readCursorsState(paths).holds,
@@ -1325,16 +1466,246 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
           answer: (id, choice) => { applyOwnerAnswer(paths, id, choice); }
         }
       });
-      if (session !== null) { io.stdout = session.print; io.stderr = session.print; }
+      if (session === null) {
+        process.on("SIGINT", onFallbackSigint);
+        process.on("SIGTERM", onFallbackSigterm);
+      }
+      io.stdout = (message: string) => {
+        logWriter?.write(message);
+        if (session !== null) session.print(message);
+        else rawStdout(message);
+      };
+      io.stderr = (message: string) => {
+        logWriter?.write(message);
+        if (session !== null) session.print(message);
+        else rawStderr(message);
+      };
       await loop.run(controller.signal);
-    } finally {
+    } catch (error) {
       session?.close();
-      io.stdout = stdout; io.stderr = stderr;
+      const formatted = `coord: ${error instanceof Error ? error.message : String(error)}\n`;
+      logWriter?.write(formatted);
+      rawStderr(formatted);
+      logWriter?.writeExit(2);
+      logWriter?.close();
+      return 2;
+    } finally {
+      process.off("SIGINT", onFallbackSigint);
+      process.off("SIGTERM", onFallbackSigterm);
+      session?.close();
+      io.stdout = rawStdout;
+      io.stderr = rawStderr;
       await session?.settled();
     }
-    // A final tick may complete while q is pending; stopping never tears down
-    // agent sessions, even if completed became true during that last effect.
-    return controller.signal.aborted ? stopCode : detachCompletedIssue(paths, io, terminalBackend);
+    // Wrap stdout/stderr for post-loop teardown messages if a logWriter is still open.
+    if (logWriter) {
+      io.stdout = (message: string) => {
+        logWriter.write(message);
+        rawStdout(message);
+      };
+      io.stderr = (message: string) => {
+        logWriter.write(message);
+        rawStderr(message);
+      };
+    }
+    try {
+      if (controller.signal.aborted) {
+        logWriter?.writeExit(stopCode);
+        logWriter?.close();
+        return stopCode;
+      }
+      const cursors = readCursorsState(paths);
+      if (!cursors.completed) {
+        logWriter?.writeExit(0);
+        logWriter?.close();
+        return 0;
+      }
+      return await detachCompletedIssue(paths, io, terminalBackend, logWriter);
+    } finally {
+      io.stdout = rawStdout;
+      io.stderr = rawStderr;
+      logWriter?.close();
+    }
+  };
+
+  const canHostInControl = (adapter: TerminalAdapter): boolean =>
+    adapter.hostConsole !== undefined &&
+    (dependencies.terminalBackend !== undefined || process.env.VITEST === undefined);
+
+  const callerHasTty = (): boolean => {
+    if (dependencies.terminal !== undefined) {
+      return dependencies.terminal.input.isTTY === true && dependencies.terminal.output.isTTY === true;
+    }
+    return process.env.VITEST === undefined && process.stdin.isTTY === true && process.stdout.isTTY === true;
+  };
+
+  const waitForCoordinatorProcessEnd = async (workspaceRoot: string, issue: number, maxWaitMs = 5_000): Promise<void> => {
+    const startWait = Date.now();
+    while (Date.now() - startWait < maxWaitMs) {
+      if (inspectIssueClaims(workspaceRoot, issue, claimDeps).coordinator === null) return;
+      await claimSleep(25);
+    }
+  };
+
+  const followHostedCoordinator = async (paths: IssueRuntimePaths, adapter: TerminalAdapter): Promise<number> => {
+    const follower = openCoordinatorLogFollower(paths);
+    try {
+      if (callerHasTty() && adapter.followConsole !== undefined) {
+        await adapter.followConsole({ issue: paths.issue, env: io.env });
+        const snap = follower.snapshot();
+        if (snap.exitCode !== null) {
+          const tail = tailCoordinatorLogLines(snap.lines);
+          if (tail !== "") io.stdout(tail);
+          await waitForCoordinatorProcessEnd(paths.coordRoot, paths.issue);
+          return snap.exitCode;
+        }
+        const live = inspectIssueClaims(paths.coordRoot, paths.issue, claimDeps).coordinator;
+        if (live !== null) {
+          io.stdout(
+            `Coordinator for issue ${paths.issue} is still running in the background. ` +
+              `Run \`coord ${paths.issue}\` (or \`${issueCommand("run", paths.issue, paths.coordRoot)}\`) to return to the console.\n`
+          );
+          return 0;
+        }
+        const tail = tailCoordinatorLogLines(snap.lines);
+        if (tail !== "") {
+          io.stdout(tail);
+        } else if (!follower.opened) {
+          const paneOut = await adapter.capturePane(`${adapter.sessionName(paths.issue)}:control.0`).catch(() => "");
+          if (paneOut.trim() !== "") io.stdout(paneOut.endsWith("\n") ? paneOut : `${paneOut}\n`);
+        }
+        return (await adapter.controlPaneExitCode?.(paths.issue)) ?? 1;
+      }
+
+      // Redirected caller: stream log to stdout and forward SIGINT / SIGTERM.
+      const forwardSignal = (sig: NodeJS.Signals) => {
+        const live = inspectIssueClaims(paths.coordRoot, paths.issue, claimDeps).coordinator;
+        if (live) signalProcess(live.pid, sig);
+      };
+      const onSigint = () => forwardSignal("SIGINT");
+      const onSigterm = () => forwardSignal("SIGTERM");
+      process.on("SIGINT", onSigint);
+      process.on("SIGTERM", onSigterm);
+      try {
+        for (;;) {
+          const { exitCode } = follower.poll((chunk) => io.stdout(chunk));
+          const live = inspectIssueClaims(paths.coordRoot, paths.issue, claimDeps).coordinator;
+          if (exitCode !== null && live === null) {
+            follower.poll((chunk) => io.stdout(chunk));
+            return exitCode;
+          }
+          if (live === null) {
+            const finalPoll = follower.poll((chunk) => io.stdout(chunk));
+            if (finalPoll.exitCode !== null) return finalPoll.exitCode;
+            return (await adapter.controlPaneExitCode?.(paths.issue)) ?? 1;
+          }
+          await claimSleep(40);
+        }
+      } finally {
+        process.off("SIGINT", onSigint);
+        process.off("SIGTERM", onSigterm);
+      }
+    } finally {
+      follower.close();
+    }
+  };
+
+  const hostCoordinatorAndWaitHandover = async (
+    paths: IssueRuntimePaths,
+    adapter: TerminalAdapter,
+    launcherClaim: ClaimHandle
+  ): Promise<{ ok: true } | { ok: false; exitCode: number }> => {
+    const hostedArgv = [
+      process.execPath,
+      coordCliEntry(),
+      "run",
+      "--hosted-console",
+      "--issue",
+      String(paths.issue),
+      "--coord-runtime",
+      paths.coordRoot,
+      ...(ownerUi ? ["--owner-ui", ownerUi] : []),
+      ...(verboseState.enabled ? ["--verbose"] : [])
+    ];
+    try {
+      await adapter.hostConsole!({
+        issue: paths.issue,
+        argv: hostedArgv,
+        cwd: io.cwd,
+        env: { ...io.env, [CLAIM_HANDOVER_ENV]: launcherClaim.record.token }
+      });
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        const claims = inspectIssueClaims(paths.coordRoot, paths.issue, claimDeps);
+        if (claims.coordinator && claims.coordinator.token !== launcherClaim.record.token) {
+          return { ok: true };
+        }
+        const deadExit = await adapter.controlPaneExitCode?.(paths.issue);
+        if (deadExit !== null && deadExit !== undefined) {
+          break;
+        }
+        const log = readCoordinatorLog(paths);
+        if (log?.exitCode !== null && log?.exitCode !== undefined) {
+          break;
+        }
+        await claimSleep(40);
+      }
+      const log = readCoordinatorLog(paths);
+      const paneExit = await adapter.controlPaneExitCode?.(paths.issue);
+      if (log && log.lines.length > 0) {
+        io.stderr(tailCoordinatorLogLines(log.lines));
+      } else {
+        const captured = await adapter.capturePane(`${adapter.sessionName(paths.issue)}:control.0`).catch(() => "");
+        if (captured.trim() !== "") io.stderr(captured.endsWith("\n") ? captured : `${captured}\n`);
+      }
+      const code = log?.exitCode ?? paneExit ?? 1;
+      return { ok: false, exitCode: code === 0 ? 1 : code };
+    } finally {
+      launcherClaim.release();
+    }
+  };
+
+  /**
+   * Claim the issue or wait behind an active startup. Returns `{ kind: "join", paths }`
+   * when a coordinator is already live, or `{ kind: "claimed", claim }` when this
+   * caller holds the exclusive start claim.
+   */
+  const acquireStartOrJoin = async (
+    workspaceRoot: string,
+    issue: number,
+    resolveExisting: () => IssueRuntimePaths | null
+  ): Promise<{ kind: "join"; paths: IssueRuntimePaths } | { kind: "claimed"; claim: ClaimHandle }> => {
+    for (;;) {
+      const attempt = await acquireCoordinatorClaim({
+        workspaceRoot,
+        scope: { kind: "issue", issue },
+        purpose: "start",
+        deps: claimDeps
+      });
+      if (attempt.status === "claimed") {
+        return { kind: "claimed", claim: attempt.handle };
+      }
+      if (attempt.status === "occupied") {
+        const active = attempt.owner;
+        if (active.purpose === "coordinator" && active.issue === issue) {
+          const paths = resolveExisting();
+          if (paths !== null) return { kind: "join", paths };
+        }
+        if (active.purpose === "start" && active.issue === issue) {
+          for (;;) {
+            const current = inspectIssueClaims(workspaceRoot, issue, claimDeps);
+            if (current.coordinator !== null || current.starting?.token !== active.token) break;
+            await claimSleep(50);
+          }
+          continue;
+        }
+        const subject = active.issue !== null ? `issue ${active.issue}` : "this workspace";
+        throw new Error(
+          `Cannot start or run issue ${issue}: ${subject} is busy (${active.purpose}, pid ${active.pid}).`
+        );
+      }
+      throw new Error(`Timed out waiting to claim issue ${issue}; another operation is starting.`);
+    }
   };
 
   const assertNoAutomatedSession = async (resolution: StartResolution): Promise<void> => {
@@ -1370,7 +1741,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   };
 
   const startIssue = async (
-    issue: number, resolution: StartResolution, { agents, roster }: ReturnType<typeof resolveIssueAgents>
+    issue: number,
+    resolution: StartResolution,
+    { agents, roster }: ReturnType<typeof resolveIssueAgents>,
+    startOptions: { openViews?: boolean } = {}
   ): Promise<{ paths: IssueRuntimePaths; loop: CliRunLoop }> => {
     const { configPath, config, profile } = resolution;
     if (profile === "solo" && roster.length > 1) {
@@ -1379,6 +1753,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     if (roster.length === 0) throw new Error(`Profile ${profile} requires at least one configured agent.`);
     await assertNoManualSession(resolution.runtimeRoot, manualCleanup(config, configPath));
     for (const agent of roster) resolveAgentLauncher(agent);
+    assertNodePinsInstalled(roster.map((agent) => agent.root), io.env);
     const grok = roster.find((agent) => isGrokSeat(agent.id));
     if (grok) await checkGrokHost(grok.root, runner, io.env);
     const postComplete = config.postComplete ?? [];
@@ -1452,6 +1827,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       baseBranch: config.baseBranch,
       log: io.stdout
     });
+    assertNodePinsInstalled(roster.map((agent) => agent.root), io.env);
 
     prepareDependencies(config.dependencyInstall, prepared.filter((entry) => entry.action !== "skipped-missing"), effectOptions(io.stdout, false));
     const effective = activateCheckAdditions(roster[0]!.root, parsedBaseline.data, config);
@@ -1511,7 +1887,17 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (grok) assertGrokLaunchReady({ paths, agent: grok, host: grokHost });
       // Start the CLIs only after their owner runtime exists. SessionStart
       // hooks can then establish a durable handshake instead of racing start.
-      effects = await startEffects({ paths, issue, origin: config.origin, githubAccount, githubProfile: access?.profile, agents: roster, log: io.stdout });
+      effects = await startEffects({
+        paths,
+        issue,
+        origin: config.origin,
+        githubAccount,
+        githubProfile: access?.profile,
+        agents: roster,
+        openViews: startOptions.openViews,
+        log: io.stdout,
+        warn: io.stderr
+      });
     } catch (error) {
       rmSync(paths.issueRoot, { recursive: true, force: true });
       // The mailbox is a separate tree, so the rollback has to name it too.
@@ -1545,8 +1931,18 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   };
   const [command, ...rest] = argv;
   if (command === "owner-ui") return viewerCommand(rest[0], rest[1]);
+  if (command === "remote") {
+    return runRemoteCommand(rest, {
+      io: { stdout: io.stdout, stderr: io.stderr, env: io.env },
+      ...dependencies.remoteOptions
+    });
+  }
   const helpTarget = command === "help" ? rest[0] : rest.includes("--help") || rest.includes("-h") ? command : undefined;
   if (helpTarget !== undefined) {
+    if (helpTarget === "remote") {
+      io.stdout(`${commandDescriptions.remote}\n\n${remoteUsage}`);
+      return 0;
+    }
     const description = commandDescriptions[helpTarget];
     if (description === undefined) { io.stderr(`Unknown command ${JSON.stringify(helpTarget)}. Use coord --help.\n`); return 2; }
     io.stdout(`${description}\n\n${help}`);
@@ -1575,23 +1971,74 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (parsed.positionals.length !== 0) throw new Error("coord <issue> takes no additional positional arguments.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(command);
-      const resolution = resolveStart(parsed, io);
+      const initialResolution = resolveStart(parsed, io);
       const agentList = parsed.flags.get("agents");
-      const issueAgents = resolveIssueAgents(resolution, agentList);
-      const existing = existingIssueRuntime(resolution, issue);
-      if (existing !== null) {
+      // Validate flag values before taking the claim.
+      resolveIssueAgents(initialResolution, agentList);
+
+      const acquired = await acquireStartOrJoin(
+        initialResolution.runtimeRoot,
+        issue,
+        () => existingIssueRuntime(resolveStart(parsed, io), issue)
+      );
+      if (acquired.kind === "join") {
         if (agentList !== undefined) {
-          const selected = issueAgents.roster;
-          const saved = readStartState(existing).originalRoster;
+          const selected = resolveIssueAgents(resolveStart(parsed, io), agentList).roster;
+          const saved = readStartState(acquired.paths).originalRoster;
           if (selected.length !== saved.length || selected.some((agent, index) => agentSeat(agent.id) !== agentSeat(saved[index]!))) {
             throw new Error(`Issue ${issue} started with agents ${saved.join(", ")}. Use coord ${issue} to resume with its saved roster.`);
           }
         }
-        await assertNoManualSession(resolution.runtimeRoot, manualCleanup(resolution.config, resolution.configPath));
-        return await runIssue(existing);
+        await attachIssue(acquired.paths, { openViews: true });
+        const adapter = terminalBackend.create(issueTerminalWorkspace(acquired.paths, ownerUi));
+        return await followHostedCoordinator(acquired.paths, adapter);
       }
-      const started = await startIssue(issue, resolution, issueAgents);
-      return await runIssue(started.paths, started.loop);
+
+      const claim = acquired.claim;
+      let releaseInFinally = true;
+      try {
+        // Re-read config and issue state after claiming.
+        const resolution = resolveStart(parsed, io);
+        const issueAgents = resolveIssueAgents(resolution, agentList);
+        const existing = existingIssueRuntime(resolution, issue);
+        if (existing !== null) {
+          if (agentList !== undefined) {
+            const selected = issueAgents.roster;
+            const saved = readStartState(existing).originalRoster;
+            if (selected.length !== saved.length || selected.some((agent, index) => agentSeat(agent.id) !== agentSeat(saved[index]!))) {
+              throw new Error(`Issue ${issue} started with agents ${saved.join(", ")}. Use coord ${issue} to resume with its saved roster.`);
+            }
+          }
+          await assertNoManualSession(resolution.runtimeRoot, manualCleanup(resolution.config, resolution.configPath));
+          const cursors = readCursorsState(existing);
+          if (cursors.completed || cursors.abandoned) {
+            claim.release();
+            releaseInFinally = false;
+            return await runIssue(existing);
+          }
+          const adapter = terminalBackend.create(issueTerminalWorkspace(existing, ownerUi));
+          if (!canHostInControl(adapter)) {
+            return await runIssue(existing);
+          }
+          await attachIssue(existing, { openViews: true });
+          releaseInFinally = false;
+          const handed = await hostCoordinatorAndWaitHandover(existing, adapter, claim);
+          if (!handed.ok) return handed.exitCode;
+          return await followHostedCoordinator(existing, adapter);
+        }
+
+        const started = await startIssue(issue, resolution, issueAgents);
+        const adapter = terminalBackend.create(issueTerminalWorkspace(started.paths, ownerUi));
+        if (!canHostInControl(adapter)) {
+          return await runIssue(started.paths, started.loop);
+        }
+        releaseInFinally = false;
+        const handed = await hostCoordinatorAndWaitHandover(started.paths, adapter, claim);
+        if (!handed.ok) return handed.exitCode;
+        return await followHostedCoordinator(started.paths, adapter);
+      } finally {
+        if (releaseInFinally) claim.release();
+      }
     }
 
     if (command === "manual") {
@@ -1601,6 +2048,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const agents = resolvedAgents(resolution);
       if (agents.length === 0) throw new Error("Manual mode requires at least one configured agent.");
       for (const agent of agents) resolveAgentLauncher(agent);
+      assertNodePinsInstalled(agents.map((agent) => agent.root), io.env);
       const grok = agents.find((agent) => isGrokSeat(agent.id));
       const workspaceRoot = resolveSafeCoordRoot({
         coordRoot: resolution.runtimeRoot,
@@ -1610,8 +2058,18 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const identity = workspaceUiIdentity(workspaceRoot);
       await assertNoAutomatedSession({ ...resolution, runtimeRoot: workspaceRoot });
       if (grok) await checkGrokHost(grok.root, runner, io.env);
-      const opened = await manualUi({ ...identity, root: workspaceRoot, settings: resolveOwnerUi(resolution.config.ownerUi, ownerUi), agents, log: io.stdout });
+      const settings = resolveOwnerUi(resolution.config.ownerUi, ownerUi);
+      const opened = await manualUi({ ...identity, root: workspaceRoot, settings, agents, log: io.stdout });
       reportOwnerAgentClients(opened, io.stdout);
+      if (dependencies.manualUi === undefined) {
+        const adapter = terminalBackend.create({ ...terminalWorkspace(identity), root: workspaceRoot, settings });
+        if (adapter.confirmLaunch) {
+          const checked = await adapter.confirmLaunch("manual", agents);
+          if (reportLaunchFailures(checked, io.stderr)) {
+            return 1;
+          }
+        }
+      }
       io.stdout(
         `Manual mode ready in ${sessionName("manual", identity)} with ${agents.length} configured agent window(s).\n`
       );
@@ -1621,6 +2079,145 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
           `Prefix commits with "${label}: ". Follow hooks and create no coordinator evidence.\n`);
       }
       return 0;
+    }
+
+    if (command === "remote-host") {
+      allowedFlags(parsed, []);
+      if (parsed.positionals.length !== 1) throw new Error("remote-host requires one encoded payload.");
+      let decoded: { key?: unknown; repository?: unknown };
+      try {
+        decoded = JSON.parse(Buffer.from(parsed.positionals[0]!, "base64url").toString("utf8")) as {
+          key?: unknown;
+          repository?: unknown;
+        };
+      } catch {
+        throw new Error("Invalid remote-host payload.");
+      }
+      if (typeof decoded.key !== "string" || typeof decoded.repository !== "string" || decoded.repository === "") {
+        throw new Error("Invalid remote-host request.");
+      }
+      const rawStdout = io.stdout;
+      const rawStderr = io.stderr;
+      const safeErr = (message: string) => {
+        try { rawStderr(message); } catch { /* ignore closed SSH output during handover */ }
+      };
+      const ignoreHup = () => undefined;
+      const ignoreStreamError = () => undefined;
+      process.on("SIGHUP", ignoreHup);
+      process.stdout?.on?.("error", ignoreStreamError);
+      process.stderr?.on?.("error", ignoreStreamError);
+
+      io.stdout = safeErr;
+      io.stderr = safeErr;
+      ownerUi = "xterm";
+
+      try {
+        const baseDir = io.env.HOME || homedir();
+        const productPath = resolve(baseDir, decoded.repository);
+        const remoteFlags = new Map<string, string>([["product", productPath]]);
+        const initialResolution = resolveStart({ positionals: [], flags: remoteFlags }, io);
+
+        if (decoded.key === "manual") {
+          const agents = resolvedAgents(initialResolution);
+          if (agents.length === 0) throw new Error("Manual mode requires at least one configured agent.");
+          for (const agent of agents) resolveAgentLauncher(agent);
+          assertNodePinsInstalled(agents.map((agent) => agent.root), io.env);
+          const grok = agents.find((agent) => isGrokSeat(agent.id));
+          const workspaceRoot = resolveSafeCoordRoot({
+            coordRoot: initialResolution.runtimeRoot,
+            agentRoots: agents.map((agent) => agent.root),
+            create: false
+          });
+          const identity = workspaceUiIdentity(workspaceRoot);
+          await assertNoAutomatedSession({ ...initialResolution, runtimeRoot: workspaceRoot });
+          if (grok) await checkGrokHost(grok.root, runner, io.env);
+          const settings = resolveOwnerUi(initialResolution.config.ownerUi, "xterm");
+          const adapter = terminalBackend.create({ ...terminalWorkspace(identity), root: workspaceRoot, settings });
+          await adapter.preflight(agents);
+          await adapter.ensureSession("manual", agents);
+          if (adapter.confirmLaunch) {
+            const checked = await adapter.confirmLaunch("manual", agents);
+            if (reportLaunchFailures(checked, safeErr)) {
+              return 1;
+            }
+          }
+          if (!adapter.remoteLink) throw new Error("Browser viewer remote link is unavailable.");
+          const url = await adapter.remoteLink("manual", agents);
+          try { rawStdout(`${REMOTE_LINK_PREFIX} ${url}\n`); } catch { /* caller closed */ }
+          return 0;
+        }
+
+        const issue = parseIssue(decoded.key);
+        const acquired = await acquireStartOrJoin(
+          initialResolution.runtimeRoot,
+          issue,
+          () => existingIssueRuntime(resolveStart({ positionals: [], flags: remoteFlags }, io), issue)
+        );
+        let paths: IssueRuntimePaths;
+        let completed = false;
+
+        if (acquired.kind === "join") {
+          paths = acquired.paths;
+          await attachIssue(paths, { openViews: false });
+        } else {
+          const claim = acquired.claim;
+          let releaseInFinally = true;
+          try {
+            const resolution = resolveStart({ positionals: [], flags: remoteFlags }, io);
+            const issueAgents = resolveIssueAgents(resolution, undefined);
+            const existing = existingIssueRuntime(resolution, issue);
+            if (existing !== null) {
+              const cursors = readCursorsState(existing);
+              if (cursors.abandoned) {
+                throw new Error(`Issue ${issue} was abandoned; wipe or start a new issue.`);
+              }
+              if (cursors.completed) {
+                paths = existing;
+                completed = true;
+                claim.release();
+                releaseInFinally = false;
+              } else {
+                paths = existing;
+                await attachIssue(paths, { openViews: false });
+                const adapter = terminalBackend.create(issueTerminalWorkspace(paths, "xterm"));
+                if (!canHostInControl(adapter)) {
+                  throw new Error("Terminal backend cannot host a remote coordinator.");
+                }
+                releaseInFinally = false;
+                const handed = await hostCoordinatorAndWaitHandover(paths, adapter, claim);
+                if (!handed.ok) return handed.exitCode;
+              }
+            } else {
+              const started = await startIssue(issue, resolution, issueAgents, { openViews: false });
+              paths = started.paths;
+              const adapter = terminalBackend.create(issueTerminalWorkspace(paths, "xterm"));
+              if (!canHostInControl(adapter)) {
+                throw new Error("Terminal backend cannot host a remote coordinator.");
+              }
+              releaseInFinally = false;
+              const handed = await hostCoordinatorAndWaitHandover(paths, adapter, claim);
+              if (!handed.ok) return handed.exitCode;
+            }
+          } finally {
+            if (releaseInFinally) claim.release();
+          }
+        }
+
+        const start = readStartState(paths);
+        const cursors = readCursorsState(paths);
+        const activeAgents = start.agents.filter((agent) => cursors.activeRoster.includes(agent.id));
+        const xtermAdapter = terminalBackend.create(issueTerminalWorkspace(paths, "xterm"));
+        if (!xtermAdapter.remoteLink) throw new Error("Browser viewer remote link is unavailable.");
+        const url = await xtermAdapter.remoteLink(issue, activeAgents, { completed: completed || cursors.completed });
+        try { rawStdout(`${REMOTE_LINK_PREFIX} ${url}\n`); } catch { /* caller closed */ }
+        return 0;
+      } finally {
+        io.stdout = rawStdout;
+        io.stderr = rawStderr;
+        process.off("SIGHUP", ignoreHup);
+        process.stdout?.off?.("error", ignoreStreamError);
+        process.stderr?.off?.("error", ignoreStreamError);
+      }
     }
 
     if (command === "auth") {
@@ -1783,6 +2380,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (parsed.positionals.length !== 0) throw new Error("uninstall takes no positional arguments.");
       uninstall({
         terminalBackend,
+        ...(claimDeps === undefined ? {} : { claimDeps }),
         coordRoot: resolve(io.cwd, requireFlag(parsed, "coord-runtime")),
         ...(parsed.flags.has("product") ? { productRoot: resolve(io.cwd, requireFlag(parsed, "product")) } : {}),
         ...(parsed.flags.has("project") ? { project: requireFlag(parsed, "project") } : {}),
@@ -1948,9 +2546,26 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (parsed.positionals.length !== 1) throw new Error("start requires exactly one issue number.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(parsed.positionals[0] as string);
-      const resolution = resolveStart(parsed, io);
-      await startIssue(issue, resolution, resolveIssueAgents(resolution, parsed.flags.get("agents")));
-      return 0;
+      const initialResolution = resolveStart(parsed, io);
+      resolveIssueAgents(initialResolution, parsed.flags.get("agents"));
+      const claimed = await acquireCoordinatorClaim({
+        workspaceRoot: initialResolution.runtimeRoot,
+        scope: { kind: "issue", issue },
+        purpose: "start",
+        deps: claimDeps
+      });
+      if (claimed.status !== "claimed") {
+        const active = claimed.status === "occupied" ? claimed.owner : claimed.live[0];
+        const detail = active ? ` (${active.purpose}, pid ${active.pid})` : "";
+        throw new Error(`Issue ${issue} is already active${detail}.`);
+      }
+      try {
+        const resolution = resolveStart(parsed, io);
+        await startIssue(issue, resolution, resolveIssueAgents(resolution, parsed.flags.get("agents")));
+        return 0;
+      } finally {
+        claimed.handle.release();
+      }
     }
 
     if (command === "attach") {
@@ -1971,29 +2586,90 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       allowedFlags(parsed, ["product", "config", "coord-runtime", ...(booleanFlags.detach ?? [])]);
       if (parsed.positionals.length !== 1) throw new Error("detach requires exactly one issue number or 'manual'.");
       const resolution = resolveStart(parsed, io);
+      const dryRun = flagIsSet(parsed, "dry-run");
       if (parsed.positionals[0] === "manual") {
-        return await detachManual(resolution.runtimeRoot, manualCleanup(resolution.config, resolution.configPath),
-          flagIsSet(parsed, "dry-run"));
+        return await detachManual(resolution.runtimeRoot, manualCleanup(resolution.config, resolution.configPath), dryRun);
       }
       const issue = parseIssue(parsed.positionals[0] as string);
       const paths = existingIssueRuntime(resolution, issue);
-      const agentIds =
-        paths === null
-          ? resolution.config.agents.map((agent) => agent.id)
-          : readStartState(paths).agents.map((agent) => agent.id);
-      // Without a runtime, scope to the workspace an issue would start in here,
-      // never to every workspace's coord-N-* sessions.
-      const identity = paths ?? workspaceUiIdentity(resolution.runtimeRoot);
-      const outcome = await terminalBackend.detachIssue({
-        issue,
-        agentIds,
-        ...(paths ? issueTerminalWorkspace(paths, undefined, resolution.config.ownerUi) :
-          { ...terminalWorkspace(identity), root: resolution.runtimeRoot, settings: resolveOwnerUi(resolution.config.ownerUi) }),
-        dryRun: flagIsSet(parsed, "dry-run"),
-        log: io.stdout
-      });
-      io.stdout(`Detached issue ${issue}: killed ${outcome.killedSessions.length} session(s). Runtime left intact.\n`);
-      return 0;
+      const workspaceRoot = paths?.coordRoot ?? resolution.runtimeRoot;
+
+      if (!dryRun) {
+        const active = inspectIssueClaims(workspaceRoot, issue, claimDeps);
+        if (active.starting && !active.coordinator) {
+          io.stderr(
+            `coord: issue ${issue} is still starting (pid ${active.starting.pid}). ` +
+              `Wait for startup to finish, then run \`coord detach ${issue}\` again. Nothing was closed.\n`
+          );
+          return 1;
+        }
+        if (active.owner && active.owner.purpose !== "coordinator") {
+          io.stderr(
+            `coord: issue ${issue} is busy (${active.owner.purpose}, pid ${active.owner.pid}); nothing was closed.\n`
+          );
+          return 1;
+        }
+        if (active.coordinator) {
+          const coordPid = active.coordinator.pid;
+          signalProcess(coordPid, "SIGTERM");
+          const deadline = Date.now() + detachTimeoutMs;
+          while (Date.now() < deadline) {
+            if (inspectIssueClaims(workspaceRoot, issue, claimDeps).coordinator === null) break;
+            await claimSleep(50);
+          }
+          if (inspectIssueClaims(workspaceRoot, issue, claimDeps).coordinator !== null) {
+            io.stderr(
+              `coord: coordinator for issue ${issue} (pid ${coordPid}) will stop after its current step. ` +
+                `Run \`coord detach ${issue}\` again once it stops. Nothing was closed.\n`
+            );
+            return 1;
+          }
+        }
+      }
+
+      let detachClaim: ClaimHandle | null = null;
+      if (!dryRun) {
+        const claimed = await acquireCoordinatorClaim({
+          workspaceRoot,
+          scope: { kind: "issue", issue },
+          purpose: "detach",
+          deps: claimDeps
+        });
+        if (claimed.status !== "claimed") {
+          const active = claimed.status === "occupied" ? claimed.owner : claimed.live[0];
+          io.stderr(
+            `coord: issue ${issue} is still active${active ? ` (${active.purpose}, pid ${active.pid})` : ""}; ` +
+              `run \`coord detach ${issue}\` again. Nothing was closed.\n`
+          );
+          return 1;
+        }
+        detachClaim = claimed.handle;
+      }
+
+      try {
+        const refreshedPaths = existingIssueRuntime(resolution, issue);
+        const agentIds =
+          refreshedPaths === null
+            ? resolution.config.agents.map((agent) => agent.id)
+            : readStartState(refreshedPaths).agents.map((agent) => agent.id);
+        const identity = refreshedPaths ?? workspaceUiIdentity(resolution.runtimeRoot);
+        const outcome = await terminalBackend.detachIssue({
+          issue,
+          agentIds,
+          ...(refreshedPaths
+            ? issueTerminalWorkspace(refreshedPaths, undefined, resolution.config.ownerUi)
+            : { ...terminalWorkspace(identity), root: resolution.runtimeRoot, settings: resolveOwnerUi(resolution.config.ownerUi) }),
+          dryRun,
+          log: io.stdout
+        });
+        io.stdout(
+          `Detached issue ${issue}: killed ${outcome.killedSessions.length} session(s). ` +
+            `Runtime state was kept; resume with \`coord ${issue}\`.\n`
+        );
+        return 0;
+      } finally {
+        detachClaim?.release();
+      }
     }
 
     if (command === "wipe-issue") {
@@ -2003,6 +2679,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const resolution = resolveStart(parsed, io);
       const outcome = await wipeIssue({
         terminalBackend,
+        ...(claimDeps === undefined ? {} : { claimDeps }),
         issue,
         config: resolution.config,
         configPath: resolution.configPath,
@@ -2094,12 +2771,71 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
 
     if (command === "run") {
-      allowedFlags(parsed, ["issue", "coord-runtime", "product", "verbose"]);
+      allowedFlags(parsed, ["issue", "coord-runtime", "product", "verbose", "owner-ui", "hosted-console"]);
       if (parsed.positionals.length !== 0) throw new Error("run takes no positional arguments.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
+      const hosted = flagIsSet(parsed, "hosted-console");
       const paths = existingContext(parsed, io);
-      await assertIssueCanRun(paths);
-      return await runIssue(paths);
+
+      if (hosted) {
+        const handoverToken = io.env[CLAIM_HANDOVER_ENV] || null;
+        const controlPane = io.env[CONTROL_PANE_ENV] || io.env.TMUX_PANE || null;
+        delete io.env[CLAIM_HANDOVER_ENV];
+        delete io.env[CONTROL_PANE_ENV];
+        if (io.env === process.env) {
+          delete process.env[CLAIM_HANDOVER_ENV];
+          delete process.env[CONTROL_PANE_ENV];
+        }
+        const logWriter = openCoordinatorLogWriter(paths);
+        const claimed = await acquireCoordinatorClaim({
+          workspaceRoot: paths.coordRoot,
+          scope: { kind: "issue", issue: paths.issue },
+          purpose: "coordinator",
+          pane: controlPane,
+          handoverToken,
+          deps: claimDeps
+        });
+        if (claimed.status !== "claimed") {
+          const msg = `coord: coordinator for issue ${paths.issue} is already running.\n`;
+          logWriter.write(msg);
+          logWriter.writeExit(1);
+          logWriter.close();
+          io.stderr(msg);
+          return 1;
+        }
+        // The hosted coordinator holds its claim until its OS process ends.
+        void claimed.handle;
+        return await runIssue(paths, undefined, { logWriter, openViewsOnRestore: false });
+      }
+
+      const acquired = await acquireStartOrJoin(paths.coordRoot, paths.issue, () => paths);
+      if (acquired.kind === "join") {
+        await attachIssue(acquired.paths, { openViews: true });
+        const adapter = terminalBackend.create(issueTerminalWorkspace(acquired.paths, ownerUi));
+        return await followHostedCoordinator(acquired.paths, adapter);
+      }
+      const claim = acquired.claim;
+      let releaseInFinally = true;
+      try {
+        await assertIssueCanRun(paths);
+        const cursors = readCursorsState(paths);
+        if (cursors.completed || cursors.abandoned) {
+          claim.release();
+          releaseInFinally = false;
+          return await runIssue(paths);
+        }
+        const adapter = terminalBackend.create(issueTerminalWorkspace(paths, ownerUi));
+        if (!canHostInControl(adapter)) {
+          return await runIssue(paths);
+        }
+        await attachIssue(paths, { openViews: true });
+        releaseInFinally = false;
+        const handed = await hostCoordinatorAndWaitHandover(paths, adapter, claim);
+        if (!handed.ok) return handed.exitCode;
+        return await followHostedCoordinator(paths, adapter);
+      } finally {
+        if (releaseInFinally) claim.release();
+      }
     }
 
     if (command === "status") {
@@ -2214,14 +2950,59 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         throw new Error("--reset-nudge-budget requires --hold or --agent.");
       }
       const run = flagIsSet(parsed, "run");
-      if (run) await assertIssueCanRun(paths);
+      if (run) {
+        const current = readCursorsState(paths);
+        if (current.completed || current.abandoned) {
+          await assertIssueCanRun(paths);
+          const result = { state: setOwnerPause(paths, paused, {
+            ...(requestedHold === null ? {} : { hold: requestedHold }),
+            ...(requestedAgent === null ? {} : { agent: requestedAgent }), resetBudget
+          }) };
+          io.stdout(`${result.state.paused ? "Paused" : "Resumed"} issue ${readStartState(paths).issue}.` +
+            (result.state.holds.length > 0 ? ` ${result.state.holds.length} active hold(s); use coord status for scoped recovery.` : "") + "\n");
+          return await runIssue(paths);
+        }
+        const claimed = await acquireCoordinatorClaim({
+          workspaceRoot: paths.coordRoot,
+          scope: { kind: "issue", issue: paths.issue },
+          purpose: "start",
+          deps: claimDeps
+        });
+        if (claimed.status !== "claimed") {
+          throw new Error(
+            `Coordinator for issue ${paths.issue} is already running. ` +
+              "Repeat `coord resume` without `--run` to release the pause or hold."
+          );
+        }
+        const claim = claimed.handle;
+        let releaseInFinally = true;
+        try {
+          await assertIssueCanRun(paths);
+          const result = { state: setOwnerPause(paths, paused, {
+            ...(requestedHold === null ? {} : { hold: requestedHold }),
+            ...(requestedAgent === null ? {} : { agent: requestedAgent }), resetBudget
+          }) };
+          io.stdout(`${result.state.paused ? "Paused" : "Resumed"} issue ${readStartState(paths).issue}.` +
+            (result.state.holds.length > 0 ? ` ${result.state.holds.length} active hold(s); use coord status for scoped recovery.` : "") + "\n");
+          const adapter = terminalBackend.create(issueTerminalWorkspace(paths, ownerUi));
+          if (!canHostInControl(adapter)) {
+            return await runIssue(paths);
+          }
+          await attachIssue(paths, { openViews: true });
+          releaseInFinally = false;
+          const handed = await hostCoordinatorAndWaitHandover(paths, adapter, claim);
+          if (!handed.ok) return handed.exitCode;
+          return await followHostedCoordinator(paths, adapter);
+        } finally {
+          if (releaseInFinally) claim.release();
+        }
+      }
       const result = { state: setOwnerPause(paths, paused, {
         ...(requestedHold === null ? {} : { hold: requestedHold }),
         ...(requestedAgent === null ? {} : { agent: requestedAgent }), resetBudget
       }) };
       io.stdout(`${result.state.paused ? "Paused" : "Resumed"} issue ${readStartState(paths).issue}.` +
         (result.state.holds.length > 0 ? ` ${result.state.holds.length} active hold(s); use coord status for scoped recovery.` : "") + "\n");
-      if (run) return await runIssue(paths);
       if (!paused) io.stdout("A running coordinator continues after all pauses are released; add --run only if it was stopped.\n");
       return 0;
     }

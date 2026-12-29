@@ -707,4 +707,91 @@ describe("effectful run loop", () => {
     expect(git(clone, "ls-files", "-v", "--", "AGENTS.md")).toMatch(/^H /);
     expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# local work\n");
   });
+
+  it("skips automatic view opening when hosted, opens views on attach, and reports exited launches while omitting a reserved dead reviewer", async () => {
+    const { paths } = fixture({ roster: ["claude", "codex", "antigravity"] });
+    mutateCursorsState(paths, (current) =>
+      setPaused(
+        cursorsStateSchema.parse({
+          ...current,
+          issueCursor: { stepId: "R6.final-review", gateId: "gate-6-consensus", round: 1 },
+          finalReview: {
+            authority: null,
+            assignment: {
+              actionId: "30000000-0000-4000-8000-000000000001",
+              round: 1,
+              agent: "antigravity",
+              targetSha: "a".repeat(40),
+              reservedAt: current.updatedAt,
+              restart: null,
+              sessionId: null,
+              lostSessionId: null,
+              waiting: "waiting for new session"
+            },
+            skipped: null
+          }
+        }),
+        true
+      )
+    );
+
+    const ensured: string[][] = [];
+    const openedCalls: string[][] = [];
+    const confirmedCalls: string[][] = [];
+    const messages: string[] = [];
+
+    const terminal: TerminalAdapter = {
+      sessionName: (key) => `coord-${key}`,
+      preflight: async () => undefined,
+      startSession: async () => undefined,
+      stopSession: async () => undefined,
+      ensureSession: async (_key, agents) => {
+        ensured.push(agents.map((a) => a.id));
+      },
+      openOwnerAgentClients: async (_key, agents) => {
+        openedCalls.push(agents.map((a) => a.id));
+        return { status: "opened", count: agents.length };
+      },
+      confirmLaunch: async (_key, agents) => {
+        confirmedCalls.push(agents.map((a) => a.id));
+        return agents.map((a) =>
+          a.id === "codex"
+            ? { agentId: "codex", status: "exited", exitDescription: "status 2", lastOutput: "codex fatal boot error" }
+            : { agentId: a.id, status: "running", lastOutput: "" }
+        );
+      },
+      identifyPane: async (target) =>
+        target.includes("antigravity")
+          ? { windowId: "@3", paneId: "%3", panePid: 333, dead: true, token: null }
+          : { windowId: "@1", paneId: "%1", panePid: 111, dead: false, token: null },
+      target: (key, agent) => `coord-${key}:${agent}.0`,
+      inspectPane: async () => ({ alive: true, foreground: "claude", ownerTyping: false, inputOff: false }),
+      capturePane: async () => IDLE_PANE,
+      nudge: async () => ({ status: "sent", reason: "sent", stage: "complete" }),
+      remind: async () => ({ status: "sent", reason: "sent", stage: "complete" })
+    };
+
+    const hosted = new CoordinatorRunLoop(paths, {
+      terminal,
+      openViewsOnRestore: false,
+      log: (msg) => messages.push(msg),
+      sleep: async () => {
+        mutateCursorsState(paths, (current) => cursorsStateSchema.parse({ ...current, abandoned: true }));
+      }
+    });
+
+    // Automatic restore while paused opens no view, skips dead reserved reviewer, and reports codex launch exit.
+    await hosted.run();
+    expect(openedCalls).toEqual([]);
+    expect(ensured).toEqual([["claude", "codex"]]);
+    expect(confirmedCalls).toEqual([["claude", "codex"]]);
+    expect(messages.join("\n")).toContain("[WARN] codex: exited at launch (status 2).");
+    expect(messages.join("\n")).toContain("codex fatal boot error");
+    expect(messages.join("\n")).not.toContain("antigravity: exited at launch");
+
+    // Re-pause (un-abandon) and verify explicit attach (`openViews: true`) opens views even while paused.
+    mutateCursorsState(paths, (current) => setPaused(cursorsStateSchema.parse({ ...current, abandoned: false }), true));
+    await hosted.restoreTerminals({ openViews: true });
+    expect(openedCalls).toEqual([["claude", "codex", "antigravity"]]);
+  });
 });

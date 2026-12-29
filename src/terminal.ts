@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { browserBatch, viewerControl } from "./xtermOwnerUi.js";
+import { browserBatch, remoteLinkBatch, viewerControl } from "./xtermOwnerUi.js";
 import { issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
 import type { ProcessRunner } from "./runLoop.js";
 import { readConfig, readStartState, ownerUiKindSchema, resolveOwnerUi,
@@ -100,12 +100,50 @@ export type PaneRestartOutcome =
   /** Nothing was replaced: the pane is not provably idle, or is no longer the same process. */
   | { status: "deferred"; reason: string };
 
+export type HostConsoleOptions = {
+  issue: number;
+  argv: readonly string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+};
+
+export type HostConsoleOutcome = {
+  paneId: string;
+  target: string;
+};
+
+export type ConsoleAttachProcess = {
+  readonly pid: number | undefined;
+  readonly exited: Promise<number | null>;
+  kill?: (signal?: NodeJS.Signals) => void;
+};
+
+export type FollowConsoleOptions = {
+  issue: number;
+  env?: NodeJS.ProcessEnv;
+  pollIntervalMs?: number;
+  spawnAttach?: (socket: string, linkSession: string, env: NodeJS.ProcessEnv) => ConsoleAttachProcess;
+};
+
+export type FollowConsoleOutcome = {
+  status: "detached" | "session-gone";
+  exitCode: number | null;
+};
+
+export type LaunchCheckItem = {
+  agentId: string;
+  status: "running" | "exited" | "unconfirmed";
+  exitDescription?: string;
+  lastOutput: string;
+};
+
 /** Session names must be stable across commands. Only the issuing adapter interprets a pane target. */
 export interface TerminalAdapter {
   sessionName(key: SessionKey): string;
   preflight(agents: readonly AgentConfig[]): Promise<void>;
   startSession(issue: number, agents: readonly AgentConfig[], terminalLogDir?: TerminalLogDir, grok?: GrokLaunch): Promise<void>;
   stopSession(key: SessionKey): Promise<void>;
+  stopAgents?(issue: number, agents: readonly AgentConfig[]): Promise<void>;
   ensureSession(
     key: SessionKey, agents: readonly AgentConfig[], assertAuthority?: () => void,
     terminalLogDir?: TerminalLogDir, grok?: GrokLaunch
@@ -113,6 +151,11 @@ export interface TerminalAdapter {
   openOwnerAgentClients(
     key: SessionKey, agents: readonly AgentConfig[], options?: { onlyMissing?: boolean; assertAuthority?: () => void }
   ): Promise<OpenOwnerAgentClientsResult>;
+  hostConsole?(options: HostConsoleOptions): Promise<HostConsoleOutcome>;
+  followConsole?(options: FollowConsoleOptions): Promise<FollowConsoleOutcome>;
+  controlPaneExitCode?(issue: number): Promise<number | null>;
+  confirmLaunch?(key: SessionKey, agents: readonly AgentConfig[]): Promise<LaunchCheckItem[]>;
+  remoteLink?(key: SessionKey, agents: readonly AgentConfig[], options?: { completed?: boolean }): Promise<string>;
   issueEnvironmentDiagnostic?(issue: number): Promise<string>;
   agentPlacementDiagnostics?(key: SessionKey, agents: readonly AgentConfig[]): Promise<string[]>;
 
@@ -188,7 +231,7 @@ export interface TerminalBackend {
   /** Construction must have no side effects. Conflict checks also use this to resolve names. */
   create(workspace: TerminalWorkspace): TerminalAdapter;
   sessionExists(name: string, runner: ProcessRunner, cwd: string): Promise<boolean>;
-  detachIssue(options: Teardown & { issue: SessionKey; terminalCloser?: OwnerTerminalCloser | null }): Promise<DetachIssueResult>;
+  detachIssue(options: Teardown & { issue: SessionKey; terminalCloser?: OwnerTerminalCloser | null; finish?: boolean }): Promise<DetachIssueResult>;
   detachAllOwnerUiSync(options: Teardown & { issues: readonly number[]; includeManual: boolean }): DetachIssueResult;
 }
 
@@ -219,28 +262,32 @@ export const darwinTitlesToClose = (options: Teardown, keys: SessionKey[], listi
   });
 };
 
-const closerFor = (options: Teardown, keys: SessionKey[]): OwnerTerminalCloser | null | undefined => {
+const closerFor = (options: Teardown & { finish?: boolean }, keys: SessionKey[]): OwnerTerminalCloser | null | undefined => {
   const { root, settings } = options;
   if (!root || !settings || options.dryRun) return undefined;
   if (process.env.VITEST !== undefined) return null;
+  const viewerOp = options.finish ? "finish" : "close";
   return titles => {
     const darwin = process.platform === "darwin" ? darwinTitlesToClose(options, keys,
       spawnSync("tmux", ["list-sessions", "-F", "#{session_name}:#{session_group}:#{@coord-owner-ui}"],
         { encoding: "utf8", timeout: 2000 }).stdout ?? "") : [];
-    try { viewerControl(root, "close", titles); }
+    try { viewerControl(root, viewerOp, titles); }
     finally { if (darwin.length) closeDarwinTerminalWindows(darwin); }
   };
 };
 
 export const defaultTerminalBackend: TerminalBackend = {
   create: ({ namespace, terminalGroup, root, settings = resolveOwnerUi() }) => {
+    const link = root && process.env.VITEST === undefined
+      ? remoteLinkBatch(root, namespace, terminalGroup, settings)
+      : undefined;
     if (settings.kind === "terminal" && process.platform === "darwin")
-      return new TmuxController(undefined, namespace, undefined, undefined, undefined, terminalGroup);
+      return new TmuxController(undefined, namespace, undefined, undefined, undefined, terminalGroup, undefined, undefined, "terminal", undefined, link);
     if (settings.kind === "xterm" && root && process.env.VITEST === undefined)
       return new TmuxController(undefined, namespace, null, titles => { viewerControl(root, "close", titles); },
         undefined, terminalGroup, titles => viewerControl(root, "probe", titles), null, "xterm",
-        browserBatch(root, namespace, terminalGroup, settings));
-    return new TmuxController(undefined, namespace, null, null, undefined, terminalGroup, null, null, "none");
+        browserBatch(root, namespace, terminalGroup, settings), link);
+    return new TmuxController(undefined, namespace, null, null, undefined, terminalGroup, null, null, "none", undefined, link);
   },
   sessionExists: async (name, runner, cwd) =>
     process.env.VITEST === undefined && tmuxSessionExists(name, runner, cwd),

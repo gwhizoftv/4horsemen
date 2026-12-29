@@ -4,14 +4,39 @@ import { once } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
+import { existingLifecycle } from "./agentLifecycle.js";
+import {
+  inspectIssueClaims,
+  readCoordinatorLog,
+  redactStoppedCoordinatorLines
+} from "./coordinatorRunner.js";
+import { issueCommand, renderIssueReport } from "./issueReport.js";
 import { issueRuntimePaths } from "./paths.js";
-import { atomicWriteJson, readCursorsState, themeNames, type AgentConfig, type ViewerSettings } from "./state.js";
+import {
+  atomicWriteJson,
+  readCursorsState,
+  readStartState,
+  themeNames,
+  type AgentConfig,
+  type ViewerSettings
+} from "./state.js";
 import { agentOwnerUiDefaults } from "./setupWorkspace.js";
 import { ownerSnapshot } from "./ownerAttention.js";
 import { resolveTerminalProfile, TmuxController, runTmux, type TmuxRunner } from "./tmux.js";
 import {
-  assets, daemonAddress, daemonBuild, daemonFile, nativePty, readDaemon, secret, startIdentity, writeLaunchFile,
-  type DaemonRecord, type Pty, type Registration, type SpawnPty
+  assets,
+  daemonAddress,
+  daemonBuild,
+  daemonFile,
+  nativePty,
+  readDaemon,
+  secret,
+  startIdentity,
+  writeLaunchFile,
+  type DaemonRecord,
+  type Pty,
+  type Registration,
+  type SpawnPty
 } from "./xtermOwnerUi.js";
 
 const listen = async (server: Server) => {
@@ -58,6 +83,24 @@ export const appearance = (agent: AgentConfig, settings: ViewerSettings) => {
   };
 };
 
+const coordAppearance = (settings: ViewerSettings) => ({
+  id: "control",
+  label: "Coord",
+  fontSize: settings.fontSize,
+  fontFamily: settings.fontFamily,
+  theme: "Basic" as const
+});
+
+const validHttpsUrl = (url: string | null | undefined): string | null => {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+};
+
 const MAX_QUEUE = 1024 * 1024;
 const send = (socket: WebSocket, value: object) => {
   if (socket.readyState !== WebSocket.OPEN) return;
@@ -72,24 +115,36 @@ const dispose = (pty: Pty) => {
 const REVOKED = 4001;
 const DROPPED = 4002;
 const DUPLICATE = 4003;
-const closeSocket = (socket: WebSocket, code: number) => {
-  socket.close(code);
+const closeSocket = (socket: WebSocket, code: number, reason?: string) => {
+  if (reason !== undefined) socket.close(code, reason);
+  else socket.close(code);
   setTimeout(() => socket.terminate(), 500).unref();
 };
 
-type View = { verified: boolean; check: () => void; pause: () => void; close: (code?: number) => void };
+const noopRunner: TmuxRunner = async () => ({ exitCode: 1, stdout: "", stderr: "tmux unavailable" });
+
+type LaunchEntry = { until: number; file?: string; reopen?: boolean };
+type View = { verified: boolean; token?: string; check: () => void; pause: () => void; close: (code?: number) => void };
 type Page = {
-  spec: Registration; generation: string; codes: Map<string, { until: number; file: string }>; credential?: string;
+  spec: Registration; generation: string; codes: Map<string, LaunchEntry>;
+  credential?: string; pendingCredentials: Map<string, number>;
   titles: string[]; panes: Map<string, string>; views: Map<string, View>; feed?: { socket: WebSocket; id: string };
   observer: TmuxController; runner: TmuxRunner; polling?: boolean; lastLaunch: number;
-  dropped: Set<string>; uncertain: boolean;
+  dropped: Set<string>; uncertain: boolean; finished: boolean;
 };
 
 const clearLaunches = (page: Page, through = Infinity, onlyFile?: string) => {
   for (const [code, { until, file }] of page.codes) {
     if (until > through || (onlyFile && file !== onlyFile)) continue;
     page.codes.delete(code);
-    try { unlinkSync(file); } catch { /* The code is invalid even if cleanup fails. */ }
+    if (file) {
+      try { unlinkSync(file); } catch { /* The code is invalid even if cleanup fails. */ }
+    }
+  }
+  if (!onlyFile) {
+    for (const [pending, until] of page.pendingCredentials) {
+      if (until <= through) page.pendingCredentials.delete(pending);
+    }
   }
 };
 
@@ -109,6 +164,7 @@ const onServer = (socket: string, runner: TmuxRunner): TmuxRunner => async (args
 
 const samePrimary = async (page: Page) => {
   const expected = page.spec.primary;
+  if (!expected) return false;
   let actual;
   try { actual = await page.observer.primaryIdentity(page.spec.key); }
   catch (error) {
@@ -126,6 +182,7 @@ const samePrimary = async (page: Page) => {
 };
 
 const paneId = async (page: Page, id: string) => {
+  if (!page.spec.primary) throw new Error("Missing tmux primary");
   const target = `=${page.spec.primary.session}:=${id}.0`;
   const result = await page.runner(["display-message", "-p", "-t", target, "#{session_id}:#{window_name}:#{pane_id}"]);
   const [session, window, pane] = result.stdout.trim().split(":");
@@ -133,12 +190,25 @@ const paneId = async (page: Page, id: string) => {
   return pane;
 };
 
+const extractBracketedPaste = (text: string): string | null => {
+  if (!text.startsWith("\x1b[200~") || !text.endsWith("\x1b[201~")) return null;
+  const inner = text.slice(6, -6);
+  if (inner.includes("\x1b[200~") || inner.includes("\x1b[201~")) return null;
+  return inner;
+};
+
 /** A socket can only type into its own verified tmux client. No bytes from
  * the browser ever become a tmux command, target, pathname or shell input here. */
-const connectView = (page: Page, agent: AgentConfig, socket: WebSocket, spawn: SpawnPty,
-  authorized: () => boolean): View => {
+const connectView = (
+  page: Page,
+  agent: AgentConfig,
+  expectedPane: string,
+  socket: WebSocket,
+  spawn: SpawnPty,
+  authorized: () => boolean,
+  boundToken?: string
+): View => {
   const { key, primary, group, namespace } = page.spec;
-  const pane = page.panes.get(agent.id)!;
   let pty: Pty | undefined;
   let attached = false;
   let stopped = false;
@@ -147,6 +217,7 @@ const connectView = (page: Page, agent: AgentConfig, socket: WebSocket, spawn: S
   let queue = Promise.resolve();
   const view: View = {
     verified: false,
+    token: boundToken,
     check: () => { if (attached && !pending) enqueue(); },
     pause: () => setVerified(false),
     close: (code = 1012) => {
@@ -158,20 +229,28 @@ const connectView = (page: Page, agent: AgentConfig, socket: WebSocket, spawn: S
       closeSocket(socket, code);
     }
   };
+  if (!primary) {
+    view.close();
+    return view;
+  }
+  const activePrimary = primary;
   const check = () => {
-    if (stopped || socket.readyState !== WebSocket.OPEN || page.views.get(agent.id) !== view || page.uncertain)
+    if (stopped || page.finished || socket.readyState !== WebSocket.OPEN || page.views.get(agent.id) !== view || page.uncertain)
       throw new Error("Viewer revoked");
   };
   // Nested tmux checks use the live in-memory gate. Reread issue authority at
   // the point of use, after awaiting tmux and immediately before side effects.
-  const authorize = () => {
+  const authorize = (messageToken?: string) => {
+    if (boundToken !== undefined && messageToken !== undefined && messageToken !== boundToken) {
+      throw new Error("Stale coordinator token");
+    }
     if (!authorized()) throw new Error("Inactive issue");
     check();
   };
   const verify = async () => {
     check();
     const same = await samePrimary(page).catch(() => { suspend(page); return false; });
-    if (!same || await paneId(page, agent.id) !== pane) throw new Error("Stale target");
+    if (!same || await paneId(page, agent.id) !== expectedPane) throw new Error("Stale target");
     check();
   };
   const controller = new TmuxController(page.runner, namespace, async launch => {
@@ -206,30 +285,53 @@ const connectView = (page: Page, agent: AgentConfig, socket: WebSocket, spawn: S
   };
   // Serialize polling, resize, whole pastes and ordinary key events. Invalidating
   // the epoch discards even queued input after a status-bar window switch.
-  function enqueue(data?: Buffer, size?: [number, number]) {
+  function enqueue(input?: { data?: Buffer; paste?: string; size?: [number, number]; token?: string }) {
     const mine = epoch;
-    const length = (data?.length ?? 0) + 1;
+    const data = input?.data;
+    const paste = input?.paste;
+    const size = input?.size;
+    const messageToken = input?.token;
+    if (boundToken !== undefined && messageToken !== undefined && messageToken !== boundToken) {
+      return;
+    }
+    const length = (data?.length ?? 0) + (paste ? Buffer.byteLength(paste, "utf8") : 0) + 1;
     pending += length;
     if (pending > MAX_QUEUE) return view.close();
     queue = queue.then(async () => {
       if (stopped || mine !== epoch || !pty) return;
+      if (boundToken !== undefined && messageToken !== undefined && messageToken !== boundToken) return;
       await verify();
-      const own = await controller.checkBrowserView(primary, pty.pid, pane, false, check);
+      const own = await controller.checkBrowserView(activePrimary, pty.pid, expectedPane, false, check);
       if (mine !== epoch) return;
       if (!own) {
         setVerified(false);
         const restoring = epoch;
         await verify();
-        authorize();
-        if (!await controller.checkBrowserView(primary, pty.pid, pane, true, check)) throw new Error("Cannot restore");
+        authorize(messageToken);
+        if (!await controller.checkBrowserView(activePrimary, pty.pid, expectedPane, true, check)) throw new Error("Cannot restore");
         await verify();
-        authorize();
+        authorize(messageToken);
         if (epoch === restoring) setVerified(true);
         return;
       }
-      authorize();
+      authorize(messageToken);
       if (!view.verified) return setVerified(true);
-      if (data) pty.write(data);
+      if (paste !== undefined) {
+        const clean = paste.replaceAll("\x1b", "");
+        if (clean.length > 0) {
+          authorize(messageToken);
+          const bufName = `coord-paste-${secret().slice(0, 16)}`;
+          const pasted = await page.runner(
+            ["load-buffer", "-b", bufName, "-", ";", "paste-buffer", "-p", "-d", "-b", bufName, "-t", expectedPane],
+            clean
+          );
+          if (pasted.exitCode !== 0) throw new Error("Paste failed");
+        }
+      }
+      if (data) {
+        authorize(messageToken);
+        pty.write(data);
+      }
       if (size) pty.resize(...size);
     }).catch(() => {
       if (!page.uncertain) view.close();
@@ -237,11 +339,42 @@ const connectView = (page: Page, agent: AgentConfig, socket: WebSocket, spawn: S
   }
   socket.on("message", (data, binary) => {
     if (!view.verified || stopped || !Buffer.isBuffer(data)) return;
-    if (binary) return enqueue(data);
+    if (binary) {
+      if (boundToken !== undefined) {
+        const asPaste = extractBracketedPaste(data.toString("utf8"));
+        if (asPaste !== null) {
+          enqueue({ paste: asPaste, token: boundToken });
+          return;
+        }
+      }
+      enqueue({ data, ...(boundToken === undefined ? {} : { token: boundToken }) });
+      return;
+    }
     try {
-      const { cols, rows } = JSON.parse(data.toString());
-      if ([cols, rows].every(n => Number.isInteger(n) && n > 0 && n <= 1000)) enqueue(undefined, [cols, rows]);
-    } catch { /* Ignore invalid dimensions. */ }
+      const parsed = JSON.parse(data.toString()) as {
+        cols?: unknown;
+        rows?: unknown;
+        key?: unknown;
+        paste?: unknown;
+        token?: unknown;
+      };
+      if ([parsed.cols, parsed.rows].every(n => Number.isInteger(n) && (n as number) > 0 && (n as number) <= 1000)) {
+        enqueue({ size: [parsed.cols as number, parsed.rows as number] });
+        return;
+      }
+      if (boundToken !== undefined) {
+        const token = typeof parsed.token === "string" ? parsed.token : "";
+        if (typeof parsed.paste === "string") {
+          enqueue({ paste: parsed.paste, token });
+          return;
+        }
+        if (typeof parsed.key === "string") {
+          const bracketed = extractBracketedPaste(parsed.key);
+          if (bracketed !== null) enqueue({ paste: bracketed, token });
+          else enqueue({ data: Buffer.from(parsed.key, "utf8"), token });
+        }
+      }
+    } catch { /* Ignore invalid messages. */ }
   });
   socket.once("close", () => view.close());
   socket.once("error", () => view.close());
@@ -250,7 +383,7 @@ const connectView = (page: Page, agent: AgentConfig, socket: WebSocket, spawn: S
     await verify();
     const opened = await controller.openOwnerAgentClients(key, [agent], { assertAuthority: check });
     await verify();
-    if (opened.status !== "opened" || !pty || !await controller.checkBrowserView(primary, pty.pid, pane, false, check))
+    if (opened.status !== "opened" || !pty || !await controller.checkBrowserView(primary, pty.pid, expectedPane, false, check))
       throw new Error("Unverified viewer");
     authorize();
     attached = true;
@@ -274,8 +407,41 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
   const revoke = (page: Page) => {
     pages.delete(page.generation);
     clearLaunches(page);
+    page.pendingCredentials.clear();
     if (page.feed) closeSocket(page.feed.socket, REVOKED);
     for (const view of page.views.values()) view.close(REVOKED);
+  };
+  const finishedSnapshot = (page: Page) => {
+    if (page.spec.key === "manual") return null;
+    try {
+      const paths = issueRuntimePaths(root, page.spec.key);
+      const start = readStartState(paths);
+      const cursors = readCursorsState(paths);
+      const report = renderIssueReport(start, cursors, existingLifecycle(paths) ?? undefined);
+      const prUrl = validHttpsUrl(cursors.publication.url);
+      return {
+        available: true,
+        finished: true,
+        report,
+        prUrl,
+        samples: [],
+        question: null,
+        dropped: [...page.dropped]
+      };
+    } catch {
+      return null;
+    }
+  };
+  const finishPage = (page: Page) => {
+    if (!page.finished) {
+      page.finished = true;
+      page.uncertain = false;
+      for (const view of [...page.views.values()]) view.close(1000);
+    }
+    if (page.feed) {
+      const payload = finishedSnapshot(page);
+      if (payload) send(page.feed.socket, payload);
+    }
   };
   const current = (page: Page) => {
     if (pages.get(page.generation) !== page) return false;
@@ -291,8 +457,18 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       return false;
     }
     const active = state.activeRoster;
-    if (identity !== start || state.abandoned || state.completed || !active.length ||
-        active.some(id => !page.panes.has(id) || page.dropped.has(id))) {
+    if (identity !== start || state.abandoned || !active.length) {
+      revoke(page);
+      return false;
+    }
+    if (state.completed) {
+      for (const { id } of agents) {
+        if (!active.includes(id)) page.dropped.add(id);
+      }
+      if (!page.finished) finishPage(page);
+      return true;
+    }
+    if (active.some(id => !page.panes.has(id) || page.dropped.has(id))) {
       revoke(page);
       return false;
     }
@@ -303,6 +479,51 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       }
     }
     return true;
+  };
+  const coordinatorSnapshot = async (page: Page) => {
+    const { key } = page.spec;
+    if (key === "manual") return undefined;
+    const paths = issueRuntimePaths(root, key);
+    const resumeCommand = issueCommand("run", key, root);
+    const claims = inspectIssueClaims(root, key);
+    const controlPane = page.spec.primary ? await paneId(page, "control").catch(() => null) : null;
+    if (claims.coordinator && claims.coordinator.pane && controlPane && claims.coordinator.pane === controlPane) {
+      const activeControl = page.views.get("control");
+      if (activeControl && activeControl.token !== claims.coordinator.token) {
+        activeControl.close(1012);
+      }
+      return { state: "running" as const, token: claims.coordinator.token };
+    }
+    if (page.views.has("control")) {
+      page.views.get("control")?.close(1012);
+    }
+    if (claims.starting || claims.coordinator) {
+      return { state: "starting" as const };
+    }
+    const log = readCoordinatorLog(paths);
+    if (log !== null) {
+      let exitCode = log.exitCode;
+      if (exitCode === null && page.spec.primary) {
+        const deadInfo = await page.runner([
+          "display-message",
+          "-p",
+          "-t",
+          `=${page.spec.primary.session}:=control.0`,
+          "#{pane_dead}:#{pane_dead_status}"
+        ]).catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+        const [dead, status] = deadInfo.stdout.trim().split(":");
+        if (!deadInfo.exitCode && dead === "1" && status && /^-?\d+$/.test(status)) {
+          exitCode = Number(status);
+        }
+      }
+      return {
+        state: "stopped" as const,
+        exitCode,
+        lines: redactStoppedCoordinatorLines(log.lines),
+        resumeCommand
+      };
+    }
+    return { state: "not-running" as const, resumeCommand };
   };
   let stopped = false;
   const stop = () => {
@@ -325,16 +546,40 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     try {
       clearLaunches(page, now());
       const { key, agents } = page.spec;
-      if (!await samePrimary(page)) return revoke(page);
+      // Check completion first so a missing tmux session after completion
+      // keeps the read-only finished page alive instead of revoking it.
       if (!current(page)) return;
+      if (page.finished) {
+        page.uncertain = false;
+        if (page.feed) {
+          const payload = finishedSnapshot(page);
+          if (payload) send(page.feed.socket, payload);
+        }
+        return;
+      }
+      if (!await samePrimary(page)) return revoke(page);
       page.uncertain = false;
       if (!page.feed) return;
       for (const view of page.views.values()) view.check();
-      const snapshot = await ownerSnapshot(page.observer, key,
-        agents.filter(a => !page.dropped.has(a.id)).map(a => ({ id: a.id, bound: !!a.codexQuota })),
-        key === "manual" ? undefined : issueRuntimePaths(root, key));
+      const [snapshot, coordinator] = await Promise.all([
+        ownerSnapshot(page.observer, key,
+          agents.filter(a => !page.dropped.has(a.id)).map(a => ({ id: a.id, bound: !!a.codexQuota })),
+          key === "manual" ? undefined : issueRuntimePaths(root, key)),
+        coordinatorSnapshot(page)
+      ]);
       if (!snapshot.available) return suspend(page);
-      if (current(page) && !page.uncertain && page.feed) send(page.feed.socket, { ...snapshot, dropped: [...page.dropped] });
+      if (current(page) && !page.uncertain && page.feed) {
+        if (page.finished) {
+          const payload = finishedSnapshot(page);
+          if (payload) send(page.feed.socket, payload);
+        } else {
+          send(page.feed.socket, {
+            ...snapshot,
+            ...(coordinator === undefined ? {} : { coordinator }),
+            dropped: [...page.dropped]
+          });
+        }
+      }
     } catch {
       suspend(page);
     } finally { page.polling = false; }
@@ -347,24 +592,39 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       else if (socket.readyState === WebSocket.OPEN) socket.ping();
     }
   }, 2000);
-  const register = async (spec: Registration, onlyMissing: boolean) => {
+  const register = async (spec: Registration, onlyMissing: boolean, reopen = false) => {
     const sequence = closeSequence;
     const { primary, namespace, group, key, agents } = spec;
-    const bound = onServer(primary.socket, runner);
+    let isCompletedIssue = false;
+    if (key !== "manual") {
+      try {
+        const cursors = readCursorsState(issueRuntimePaths(root, key));
+        isCompletedIssue = cursors.completed && !cursors.abandoned;
+      } catch { /* current() below validates state */ }
+    }
+    const bound = primary ? onServer(primary.socket, runner) : noopRunner;
     const observer = new TmuxController(bound, namespace, null, null, undefined, group, null, null, "xterm");
     const candidate: Page = {
-      generation: secret(), codes: new Map(), lastLaunch: 0, observer, spec, runner: bound, views: new Map(), panes: new Map(),
-      dropped: new Set(), uncertain: false,
+      generation: secret(), codes: new Map(), pendingCredentials: new Map(),
+      lastLaunch: 0, observer, spec, runner: bound, views: new Map(), panes: new Map(),
+      dropped: new Set(), uncertain: false, finished: isCompletedIssue,
       titles: observer.agentAttachLaunches(key, agents).map(a => a.windowTitle)
     };
-    if (!await samePrimary(candidate)) throw new Error("Wrong server");
-    for (const agent of agents) candidate.panes.set(agent.id, await paneId(candidate, agent.id));
+    if (!isCompletedIssue) {
+      if (!primary || !await samePrimary(candidate)) throw new Error("Wrong server");
+      for (const agent of agents) candidate.panes.set(agent.id, await paneId(candidate, agent.id));
+    }
     if (sequence !== closeSequence) throw new Error("Viewer closed");
     let page = candidate;
     for (const old of pages.values()) {
-      if (old.spec.group !== group || old.spec.key !== key || old.spec.primary.socket !== primary.socket) continue;
+      if (old.spec.group !== group || old.spec.key !== key) continue;
+      if (primary && old.spec.primary && old.spec.primary.socket !== primary.socket) continue;
       if (!current(old)) {
         if (old.uncertain) throw new Error("Issue unavailable");
+        continue;
+      }
+      if (isCompletedIssue && old.finished && old.spec.start === spec.start) {
+        page = old;
         continue;
       }
       // A drop can happen while resolving panes. Compare both rosters at
@@ -381,6 +641,12 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       throw new Error("Inactive");
     }
     const generation = page.generation;
+    if (reopen) {
+      const code = secret();
+      const until = now() + 60000;
+      page.codes.set(code, { until, reopen: true });
+      return { generation, url: origin + "/launch/" + code };
+    }
     if (page.feed || (page.lastLaunch && now() - page.lastLaunch < (onlyMissing ? 5500 : 5000))) return { generation };
     const code = secret();
     const file = writeLaunchFile(root, record, code);
@@ -389,20 +655,22 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     return { generation, file };
   };
   const control = async (input: {
-    op: string; socket?: string; generation: string; registration: Registration; titles: string[]; onlyMissing: boolean; file?: string
+    op: string; socket?: string; generation: string; registration: Registration; titles: string[]; onlyMissing: boolean; reopen?: boolean; file?: string
   }) => {
     if (stopped) throw new Error("Viewer stopped");
     if (input.op === "health") return { build };
     if (input.op === "shutdown") { stop(); return {}; }
-    if (input.op === "register") return register(input.registration, input.onlyMissing);
-    if (input.op === "probe" || input.op === "close") {
+    if (input.op === "register") return register(input.registration, input.onlyMissing, !!input.reopen);
+    if (input.op === "probe" || input.op === "close" || input.op === "finish") {
       if (input.op === "close") closeSequence++;
       const titles: string[] = [];
       for (const page of pages.values()) {
-        if (input.socket && input.socket !== page.spec.primary.socket) continue;
+        if (page.spec.primary && input.socket && input.socket !== page.spec.primary.socket) continue;
         if (!page.titles.some(title => input.titles.includes(title))) continue;
         if (input.op === "close") revoke(page);
-        else if (current(page) && page.feed && await samePrimary(page)) {
+        else if (input.op === "finish") {
+          if (current(page)) finishPage(page);
+        } else if (current(page) && !page.finished && page.feed && await samePrimary(page)) {
           for (const [index, agent] of page.spec.agents.entries())
             if (page.views.get(agent.id)?.verified) titles.push(page.titles[index]!);
         }
@@ -415,7 +683,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       // A stale attach owns only its pending launch. A redeemed page can
       // still be in use even when its feed is momentarily disconnected.
       if (input.file) clearLaunches(page, Infinity, input.file);
-      if (!page.codes.size && !page.credential) revoke(page);
+      if (!page.codes.size && !page.credential && !page.pendingCredentials.size) revoke(page);
       return {};
     }
     if (input.op === "status" && current(page)) return { ready: !!page.feed, verified: verified(page) };
@@ -424,8 +692,16 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
   const resolvePage = (url: string) => {
     const match = /^\/p\/([a-f0-9]{64})\/([a-zA-Z0-9._/-]*)$/.exec(url);
     if (!match) return;
-    const page = [...pages.values()].find(p => p.credential === match[1]);
-    if (page && current(page)) return { page, path: match[2]! };
+    const token = match[1]!;
+    const currentNow = now();
+    for (const page of pages.values()) {
+      clearLaunches(page, currentNow);
+      const isPrimaryCred = page.credential === token;
+      const isPendingCred = (page.pendingCredentials.get(token) ?? 0) > currentNow;
+      if ((isPrimaryCred || isPendingCred) && current(page)) {
+        return { page, path: match[2]!, token, isPendingCred };
+      }
+    }
   };
   server.on("request", (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -449,8 +725,20 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       if (req.method !== "GET") return deny();
       if (url.startsWith("/launch/")) {
         const code = url.slice(8);
+        const currentNow = now();
         for (const page of pages.values()) {
-          if ((page.codes.get(code)?.until ?? 0) <= now() || !current(page) || page.feed) continue;
+          const entry = page.codes.get(code);
+          if (!entry || entry.until <= currentNow || !current(page)) continue;
+          if (entry.reopen) {
+            page.codes.delete(code);
+            if (entry.file) {
+              try { unlinkSync(entry.file); } catch { /* ignore */ }
+            }
+            const pending = secret();
+            page.pendingCredentials.set(pending, entry.until);
+            return res.writeHead(303, { Location: "/p/" + pending + "/" }).end();
+          }
+          if (page.feed) continue;
           clearLaunches(page);
           page.credential = secret();
           return res.writeHead(303, { Location: "/p/" + page.credential + "/" }).end();
@@ -462,7 +750,10 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       if (path === "config") {
         const { key, agents, settings } = page.spec;
         return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
-          key, generation: page.generation, agents: agents.map(a => appearance(a, settings))
+          key,
+          generation: page.generation,
+          coord: key === "manual" ? null : coordAppearance(settings),
+          agents: agents.map(a => appearance(a, settings))
         }));
       }
       if (!Object.hasOwn(files, path)) return deny();
@@ -475,16 +766,67 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     socket.on("error", () => socket.destroy());
     const scoped = resolvePage(req.url ?? "");
     if (!scoped || req.headers.host !== host || req.headers.origin !== origin) return socket.destroy();
-    const { page, path } = scoped;
+    const { page, path, token, isPendingCred } = scoped;
+    if (isPendingCred && path !== "status") return socket.destroy();
+    const isControlTerm = page.spec.key !== "manual" && path === page.feed?.id + "/term/control";
     const agent = page.spec.agents.find(a => path === page.feed?.id + "/term/" + a.id);
-    if (path !== "status" && (!agent || page.uncertain || page.dropped.has(agent.id) || page.views.has(agent.id) || !page.feed)) return socket.destroy();
+    if (
+      path !== "status" &&
+      !isControlTerm &&
+      (!agent || page.finished || page.uncertain || page.dropped.has(agent.id) || page.views.has(agent.id) || !page.feed)
+    ) {
+      return socket.destroy();
+    }
+    if (isControlTerm && (page.finished || page.uncertain || page.views.has("control") || !page.feed)) {
+      return socket.destroy();
+    }
+    let controlClaim: { token: string; pane: string } | null = null;
+    if (isControlTerm && page.spec.key !== "manual") {
+      const live = inspectIssueClaims(root, page.spec.key).coordinator;
+      if (!live || !live.pane) return socket.destroy();
+      controlClaim = { token: live.token, pane: live.pane };
+    }
     sockets.handleUpgrade(req, socket, head, ws => {
       const beat = () => beats.set(ws, now());
       beat();
       ws.on("pong", beat);
       ws.on("error", () => ws.terminate());
-      if (agent) {
-        connectView(page, agent, ws, spawn, () => current(page));
+      if (isControlTerm && controlClaim && page.spec.key !== "manual") {
+        const issueKey = page.spec.key;
+        const boundToken = controlClaim.token;
+        const boundPane = controlClaim.pane;
+        const controlAgent: AgentConfig = { id: "control", root: "/", launcher: "control", delivery: "pull" };
+        connectView(
+          page,
+          controlAgent,
+          boundPane,
+          ws,
+          spawn,
+          () => {
+            if (page.finished || !current(page)) return false;
+            const latest = inspectIssueClaims(root, issueKey).coordinator;
+            return latest !== null && latest.token === boundToken && latest.pane === boundPane;
+          },
+          boundToken
+        );
+      } else if (agent) {
+        connectView(page, agent, page.panes.get(agent.id)!, ws, spawn, () => !page.finished && current(page));
+      } else if (isPendingCred) {
+        // Takeover occurs only when the new page connects its status feed.
+        page.pendingCredentials.delete(token);
+        const previousFeed = page.feed;
+        page.credential = token;
+        page.feed = { socket: ws, id: secret() };
+        page.lastLaunch = 0;
+        for (const view of [...page.views.values()]) view.close();
+        if (previousFeed) closeSocket(previousFeed.socket, DUPLICATE, "moved");
+        ws.on("close", () => {
+          if (page.feed?.socket !== ws) return;
+          page.feed = undefined;
+          for (const view of page.views.values()) view.close();
+        });
+        send(ws, { ready: true, feed: page.feed.id, dropped: [...page.dropped] });
+        void poll(page);
       } else if (page.feed) {
         // The first live page keeps its PTYs. A second page must not enter
         // the transport retry loop and keep displacing the active viewer.

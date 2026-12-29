@@ -1020,16 +1020,18 @@ describe("tmux boundary", () => {
     expect(calls.some((args) => args.includes("COORD_ISSUE") && !args.includes("-r"))).toBe(false);
     expect(calls.some((args) => args.includes("COORD_MANUAL") && args.includes("-r"))).toBe(false);
     expect(calls.filter((args) => args[0] === "new-window")).toHaveLength(1);
-    // Manual sessions have no issue runtime: panes are retained but not piped.
+    // Manual sessions have no issue runtime: panes are retained and piped only to a private launch FIFO, never a disk log.
     const manualLaunch = commandsIn(calls.find((args) => args.includes("respawn-pane"))!);
     expect(manualLaunch).toContainEqual(["set-option", "-w", "-t", "coord-manual-abc12def00:claude", "remain-on-exit", "on"]);
-    expect(manualLaunch.some((command) => command[0] === "pipe-pane")).toBe(false);
+    expect(manualLaunch.some((command) => command.includes("@coord-log"))).toBe(false);
+    expect(manualLaunch.find((command) => command[0] === "pipe-pane")?.[3]).toContain(".fifo");
 
     calls.length = 0;
     paneDead = "1";
     await controller.ensureSession("manual", [agent]);
     expect(calls.filter((args) => args[0] === "respawn-pane")).toHaveLength(1);
     expect(calls.some((args) => args[0] === "new-window")).toBe(false);
+    await controller.stopSession("manual");
   });
 
   it("lists only the configured linked clients for manual teardown", async () => {
@@ -3112,6 +3114,633 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     expect(exitOf("first")).toMatchObject({ status: 0, signal: null });
     expect(exitOf("second")).toMatchObject({ status: 3, signal: null });
     expect(exitOf("third")).toMatchObject({ status: null, signal: expect.any(String) });
+
+    // Extend the cleared-output fixture to manual mode with >64 KiB of output, screen clear,
+    // failed view opening, and verification that nothing is written to disk or recorded afterwards.
+    const manualClone = join(root, "manual-clone");
+    mkdirSync(manualClone);
+    const manualSocket = `coord-manual-pipe-${process.pid}-${Date.now()}`;
+    const manualRunner: TmuxRunner = (args, input) => runTmux(["-L", manualSocket, "-f", "/dev/null", ...args], input);
+    const failingOpener = async (): Promise<string> => {
+      throw new Error("Terminal unavailable");
+    };
+    const manualController = new TmuxController(manualRunner, null, failingOpener, null, pause, "manualgrp", null);
+    const badManualAgent = { id: "claude", root: manualClone, launcher: "start-claude.sh", delivery: "both" as const };
+    const goodManualAgent = { id: "codex", root: manualClone, launcher: "start-codex.sh", delivery: "both" as const };
+    writeFileSync(
+      join(manualClone, "start-claude.sh"),
+      `#!/bin/sh
+exec "${process.execPath}" -e '
+  process.stdout.write("X".repeat(70000) + "\\n");
+  process.stdout.write("MANUAL_FATAL_BEFORE_CLEAR: invalid workspace token\\n");
+  process.stdout.write("\\x1b[?1049h\\x1b[2J\\x1b[H");
+  process.exit(2);
+'
+`,
+      { mode: 0o700 }
+    );
+    writeFileSync(
+      join(manualClone, "start-codex.sh"),
+      `#!/bin/sh
+exec "${process.execPath}" -e '
+  const fs = require("node:fs");
+  console.log("CODEX_BOOT_LINE");
+  setInterval(() => {
+    if (fs.existsSync(${JSON.stringify(join(root, "emit-later"))})) {
+      console.log("LATER_SECRET_WORK_AFTER_CONFIRM");
+    }
+  }, 30);
+'
+`,
+      { mode: 0o700 }
+    );
+    try {
+      await manualController.ensureSession("manual", [badManualAgent, goodManualAgent]);
+      const opened = await manualController.openOwnerAgentClients("manual", [badManualAgent, goodManualAgent]);
+      expect(opened.status).toBe("failed");
+      const checks = await manualController.confirmLaunch("manual", [badManualAgent, goodManualAgent]);
+      const badCheck = checks.find((item) => item.agentId === "claude")!;
+      const goodCheck = checks.find((item) => item.agentId === "codex")!;
+      expect(badCheck.status).toBe("exited");
+      expect(badCheck.lastOutput).toContain("MANUAL_FATAL_BEFORE_CLEAR: invalid workspace token");
+      expect(Buffer.byteLength(badCheck.lastOutput, "utf8")).toBeLessThanOrEqual(64 * 1024);
+      expect(goodCheck.status).toBe("running");
+      expect(goodCheck.lastOutput).toBe("");
+
+      // Nothing was written to disk for manual launch capture, and later output is not recorded.
+      expect(readdirSync(manualClone).sort()).toEqual(["start-claude.sh", "start-codex.sh"]);
+      writeFileSync(join(root, "emit-later"), "1");
+      await pause(120);
+      const secondChecks = await manualController.confirmLaunch("manual", [goodManualAgent]);
+      expect(secondChecks).toEqual([{ agentId: "codex", status: "running", lastOutput: "" }]);
+    } finally {
+      await manualRunner(["kill-server"]);
+    }
+  });
+
+  it("catches an agent exit during view opening, marks a slow launcher unconfirmed, and adds no wait for running panes", async () => {
+    const fakeRoot = mkdtempSync(join(tmpdir(), "coord-confirm-fake-"));
+    roots.push(fakeRoot);
+    for (const id of ["claude", "codex", "antigravity"]) {
+      writeFileSync(join(fakeRoot, `start-${id}.sh`), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    }
+    const agents = ["claude", "codex", "antigravity"].map((id) => ({
+      id,
+      root: fakeRoot,
+      launcher: `start-${id}.sh`,
+      delivery: "both" as const
+    }));
+
+    const sleepCalls: number[] = [];
+    let claudeDeadDuringOpen = false;
+    let windowsExist = false;
+    const linkedSessions = new Map<string, string>();
+    const fakeCtrl = new TmuxController(
+      async (args) => {
+        if (args[0] === "has-session") {
+          return windowsExist ? ok() : { exitCode: 1, stdout: "", stderr: "missing" };
+        }
+        if (args[0] === "new-session") {
+          const name = args[args.indexOf("-s") + 1] ?? "coord-5";
+          if (name === "coord-5") {
+            windowsExist = true;
+            return ok("$0\n");
+          }
+          const id = `$${linkedSessions.size + 1}`;
+          linkedSessions.set(name, id);
+          return ok(`${id}\n`);
+        }
+        if (args[0] === "list-sessions") {
+          const rows = ["coord-5:$0:coord-5:0", ...[...linkedSessions].map(([n, id]) => `${n}:${id}:coord-5:0`)];
+          return ok(`${rows.join("\n")}\n`);
+        }
+        if (args[0] === "list-windows") {
+          return ok("control\nclaude\ncodex\nantigravity\n");
+        }
+        if (args[0] === "if-shell" && args[5]?.startsWith("select-window")) {
+          return ok(`${args[3]}:0:${args[5].split(":=")[1]}\n`);
+        }
+        if (args[0] === "display-message") {
+          const target = args[args.indexOf("-t") + 1] ?? "";
+          const fmt = args.at(-1) ?? "";
+          if (fmt.includes("pane_current_command") && fmt.includes("@coord-log")) {
+            if (target.includes("claude")) {
+              return ok(`${claudeDeadDuringOpen ? "1" : "0"}\t${claudeDeadDuringOpen ? "" : "claude"}\t2\t\t\n`);
+            }
+            if (target.includes("codex")) {
+              // Slow launcher: stays in bash for the whole 10s budget.
+              return ok("0\tbash\t\t\t\n");
+            }
+            return ok("0\tnode\t\t\t\n");
+          }
+          return ok("0\tnode\t0\t0\n");
+        }
+        if (args[0] === "capture-pane") {
+          const target = args[args.indexOf("-t") + 1] ?? "";
+          if (target.includes("claude")) return ok("claude crashed while page opened\n");
+          if (target.includes("codex")) return ok("still sourcing slow nvm wrapper\n");
+          return ok("");
+        }
+        return ok();
+      },
+      null,
+      async () => {
+        // Simulate claude exiting while views are opening.
+        claudeDeadDuringOpen = true;
+        throw new Error("browser slow");
+      },
+      null,
+      async (ms) => {
+        sleepCalls.push(ms);
+      },
+      "grp",
+      null
+    );
+
+    await fakeCtrl.startSession(5, agents);
+    await fakeCtrl.openOwnerAgentClients(5, agents);
+    const firstConfirm = await fakeCtrl.confirmLaunch(5, agents);
+    expect(firstConfirm).toEqual([
+      {
+        agentId: "claude",
+        status: "exited",
+        exitDescription: "status 2",
+        lastOutput: "claude crashed while page opened"
+      },
+      {
+        agentId: "codex",
+        status: "unconfirmed",
+        lastOutput: "still sourcing slow nvm wrapper"
+      },
+      {
+        agentId: "antigravity",
+        status: "running",
+        lastOutput: ""
+      }
+    ]);
+    expect(sleepCalls.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(10_000);
+
+    // Subsequent check on already-running panes adds zero sleep delay.
+    sleepCalls.length = 0;
+    const liveAgents = agents.filter((a) => a.id === "antigravity");
+    await fakeCtrl.ensureSession(5, liveAgents);
+    const secondConfirm = await fakeCtrl.confirmLaunch(5, liveAgents);
+    expect(secondConfirm).toEqual([{ agentId: "antigravity", status: "running", lastOutput: "" }]);
+    expect(sleepCalls).toEqual([]);
+  });
+
+  it("hosts and follows the coordinator in a linked console session, repairs a missing control window, and isolates pastes", { timeout: 30000 }, async () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-tmux-console-"));
+    roots.push(root);
+    const clone = join(root, "clone-codex");
+    mkdirSync(clone);
+    writeFileSync(join(clone, "start-codex.sh"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o700 });
+    const codexAgent = { id: "codex", root: clone, launcher: "start-codex.sh", delivery: "both" as const };
+
+    const socket = `coord-console-${process.pid}-${Date.now()}`;
+    const recordedCalls: Array<{ args: readonly string[]; input?: string }> = [];
+    const runner: TmuxRunner = (args, input, env, signal) => {
+      recordedCalls.push({ args: [...args], input });
+      return runTmux(["-L", socket, "-f", "/dev/null", ...args], input, env, signal);
+    };
+    const controller = new TmuxController(runner, null, null, null, pause, "grp", null);
+
+    // Helper that runs a real tmux client on its own OS PTY whose pid IS the tmux client pid.
+    const spawnRealPtyClient = (file: string, args: readonly string[], env: NodeJS.ProcessEnv = process.env) => {
+      const py = [
+        "import fcntl, os, pty, select, struct, sys, termios",
+        "master, slave = pty.openpty()",
+        'fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))',
+        "stdin_fd, stdout_fd = os.dup(0), os.dup(1)",
+        "pid = os.fork()",
+        "if pid == 0:",
+        "    os.close(slave)",
+        "    try:",
+        "        while True:",
+        "            r, _, _ = select.select([stdin_fd, master], [], [])",
+        "            if stdin_fd in r:",
+        "                d = os.read(stdin_fd, 4096)",
+        "                if not d: break",
+        "                os.write(master, d)",
+        "            if master in r:",
+        "                try: d = os.read(master, 4096)",
+        "                except OSError: break",
+        "                if not d: break",
+        "                os.write(stdout_fd, d)",
+        "    finally:",
+        "        try: os.close(master)",
+        "        except OSError: pass",
+        "        os._exit(0)",
+        "for fd in (master, stdin_fd, stdout_fd): os.close(fd)",
+        "os.setsid()",
+        "fcntl.ioctl(slave, termios.TIOCSCTTY, 0)",
+        "for fd in (0, 1, 2): os.dup2(slave, fd)",
+        "if slave > 2: os.close(slave)",
+        "os.execvp(sys.argv[1], sys.argv[1:])"
+      ].join("\n");
+      const child = spawn("python3", ["-c", py, file, ...args], {
+        stdio: ["pipe", "pipe", "ignore"],
+        env: { ...env, TERM: "xterm-256color" }
+      });
+      let out = "";
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        out += chunk;
+      });
+      const exited = new Promise<number | null>((res) => {
+        child.once("error", () => res(1));
+        child.once("close", (code) => res(code));
+      });
+      return {
+        pid: child.pid,
+        exited,
+        output: () => out,
+        write: (text: string) => {
+          try { child.stdin.write(text); } catch { /* closed */ }
+        },
+        kill: (sig: NodeJS.Signals = "SIGTERM") => {
+          try { child.kill(sig); } catch { /* exited */ }
+        }
+      };
+    };
+
+    const activePtys: Array<{ kill: (sig?: NodeJS.Signals) => void }> = [];
+    const trackPty = <T extends { kill: (sig?: NodeJS.Signals) => void }>(p: T): T => {
+      activePtys.push(p);
+      return p;
+    };
+
+    try {
+      await controller.startSession(8, [codexAgent]);
+      const primary = await controller.primaryIdentity(8);
+
+      // 1. Refuse a busy control window and name its foreground program.
+      await runner(["respawn-pane", "-k", "-t", "coord-8:control", "exec sleep 60"]);
+      await expect.poll(async () =>
+        (await runner(["display-message", "-p", "-t", "coord-8:control", "#{pane_current_command}"])).stdout.trim()
+      ).toBe("sleep");
+      await expect(
+        controller.hostConsole({ issue: 8, argv: ["/bin/echo", "nope"], cwd: root, env: {} })
+      ).rejects.toThrow(/busy.*sleep/i);
+
+      // 2. Populate scrollback history, return control to an idle shell, then hostConsole:
+      //    clears old history and passes arguments + multi-line env via stdin source-file, never in argv.
+      await runner([
+        "respawn-pane",
+        "-k",
+        "-t",
+        "coord-8:control",
+        "i=0; while [ $i -lt 30 ]; do echo OLD_SCROLLBACK_LINE_$i; i=$((i+1)); done; exec /bin/sh"
+      ]);
+      await expect.poll(async () =>
+        ["sh", "bash"].includes(
+          (await runner(["display-message", "-p", "-t", "coord-8:control", "#{pane_current_command}"])).stdout.trim()
+        )
+      ).toBe(true);
+      expect((await runner(["capture-pane", "-p", "-t", "coord-8:control", "-S", "-100"])).stdout).toContain("OLD_SCROLLBACK_LINE_0");
+
+      const dumpScript = join(root, "dump-hosted.mjs");
+      const envOutFile = join(root, "hosted-env.json");
+      const releaseHostFile = join(root, "release-host");
+      writeFileSync(
+        dumpScript,
+        `import { existsSync, writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(envOutFile)}, JSON.stringify({
+  argv: process.argv.slice(2),
+  multi: process.env.MULTI_LINE_SECRET,
+  tmuxVar: process.env.TMUX ?? null,
+  pane: process.env.COORD_CONTROL_PANE ?? null
+}));
+console.log("HOSTED_FINAL_OUTPUT_LINE");
+const timer = setInterval(() => {
+  if (existsSync(${JSON.stringify(releaseHostFile)})) {
+    clearInterval(timer);
+    process.exit(7);
+  }
+}, 20);
+`
+      );
+
+      recordedCalls.length = 0;
+      const multiValue = "first line\nsecond 'single' \"double\" $literal line\nthird line";
+      await controller.hostConsole({
+        issue: 8,
+        argv: [process.execPath, dumpScript, "arg with spaces & 'quotes'", "arg2"],
+        cwd: root,
+        env: {
+          ...process.env,
+          MULTI_LINE_SECRET: multiValue,
+          TERM_PROGRAM: "Apple_Terminal",
+          TMUX: "/tmp/caller-tmux,111,0",
+          TMUX_PANE: "%88"
+        }
+      });
+
+      // Verify environment values went over stdin (`source-file -`), never in tmux argv.
+      for (const call of recordedCalls) {
+        expect(call.args.join(" ")).not.toContain("MULTI_LINE_SECRET");
+        expect(call.args.join(" ")).not.toContain("first line");
+      }
+      expect(recordedCalls.some((c) => c.args[0] === "source-file" && c.args[1] === "-" && c.input?.includes("MULTI_LINE_SECRET"))).toBe(true);
+
+      await expect.poll(() => existsSync(envOutFile), { timeout: 5000 }).toBe(true);
+      expect(JSON.parse(readFileSync(envOutFile, "utf8"))).toEqual({
+        argv: ["arg with spaces & 'quotes'", "arg2"],
+        multi: multiValue,
+        tmuxVar: expect.any(String),
+        pane: expect.stringMatching(/^%\d+$/)
+      });
+      const historyAfterHost = (await runner(["capture-pane", "-p", "-t", "coord-8:control", "-S", "-200"])).stdout;
+      expect(historyAfterHost).not.toContain("OLD_SCROLLBACK_LINE_");
+
+      // 3. Attach an owner directly on the primary session (who switches to `codex`) AND a linked
+      //    browser page client (`coord-8-_xterm-control`), then attach `followConsole` from inside tmux
+      //    (with TMUX and TMUX_PANE set). Verify `followConsole` uses `coord-8-_console`, strips TMUX,
+      //    shows final output, removes `coord-8-_console`, and leaves BOTH the primary-session owner
+      //    and the linked page client attached!
+      const ownerPty = trackPty(spawnRealPtyClient("tmux", ["-S", primary.socket, "attach-session", "-t", "=coord-8"]));
+      await expect.poll(async () =>
+        (await runner(["list-clients", "-t", "=coord-8", "-F", "#{client_pid}"])).stdout
+      ).toContain(String(ownerPty.pid));
+      await runner(["select-window", "-t", "=coord-8:=codex"]);
+      await expect.poll(async () =>
+        (await runner(["list-clients", "-t", "=coord-8", "-F", "#{window_name}"])).stdout.trim()
+      ).toBe("codex");
+
+      await runner([
+        "new-session", "-d", "-s", "coord-8-_xterm-control", "-t", "=coord-8",
+        ";", "select-window", "-t", "=coord-8-_xterm-control:=control"
+      ]);
+      const pagePty = trackPty(spawnRealPtyClient("tmux", ["-S", primary.socket, "attach-session", "-t", "=coord-8-_xterm-control"]));
+      await expect.poll(async () =>
+        (await runner(["list-clients", "-t", "=coord-8-_xterm-control", "-F", "#{client_pid}"])).stdout
+      ).toContain(String(pagePty.pid));
+
+      let observedAttachLink = "";
+      let observedAttachEnv: NodeJS.ProcessEnv = {};
+      let callerPty: ReturnType<typeof spawnRealPtyClient> | undefined;
+      const followDone = controller.followConsole({
+        issue: 8,
+        pollIntervalMs: 25,
+        env: { ...process.env, TMUX: "/tmp/nested-tmux,4242,0", TMUX_PANE: "%77" },
+        spawnAttach: (sock, linkSession, attachEnv) => {
+          observedAttachLink = linkSession;
+          observedAttachEnv = attachEnv;
+          callerPty = trackPty(spawnRealPtyClient("tmux", ["-S", sock, "attach-session", "-t", `=${linkSession}`], attachEnv));
+          return callerPty;
+        }
+      });
+
+      await expect.poll(() => callerPty?.output() ?? "", { timeout: 5000 }).toContain("HOSTED_FINAL_OUTPUT_LINE");
+      expect(observedAttachLink).toBe("coord-8-_console");
+      expect(observedAttachEnv.TMUX).toBeUndefined();
+      expect(observedAttachEnv.TMUX_PANE).toBeUndefined();
+
+      // Primary owner is STILL on `codex` (not pulled to `control` by followConsole).
+      expect((await runner(["list-clients", "-t", "=coord-8", "-F", "#{window_name}"])).stdout.trim()).toBe("codex");
+
+      // Finish the hosted coordinator: detaches only `coord-8-_console`.
+      writeFileSync(releaseHostFile, "done");
+      const followResult = await followDone;
+      expect(followResult.status).toBe("detached");
+      expect(callerPty!.output()).toContain("HOSTED_FINAL_OUTPUT_LINE");
+      expect(await controller.controlPaneExitCode(8)).toBe(7);
+      expect((await runner(["has-session", "-t", "=coord-8-_console"])).exitCode).not.toBe(0);
+
+      // Both the primary-session owner client (on `codex`) and the linked page client remain attached!
+      const remainingClients = (await runner(["list-clients", "-F", "#{session_name}:#{window_name}"])).stdout.trim().split("\n");
+      expect(remainingClients).toContain("coord-8:codex");
+      expect(remainingClients).toContain("coord-8-_xterm-control:control");
+
+      pagePty.kill("SIGTERM");
+      ownerPty.kill("SIGTERM");
+      await runner(["kill-session", "-t", "=coord-8-_xterm-control"]).catch(() => undefined);
+
+      // 4. Remove the `control` window while `codex` is running: `ensureSession` recreates `control`
+      //    and keeps the running agent's PID untouched.
+      const codexPidBefore = (await runner(["display-message", "-p", "-t", "=coord-8:=codex.0", "#{pane_pid}"])).stdout.trim();
+      expect(Number(codexPidBefore)).toBeGreaterThan(0);
+      expect((await runner(["kill-window", "-t", "=coord-8:=control"])).exitCode).toBe(0);
+      expect((await runner(["has-session", "-t", "=coord-8:=control"])).exitCode).not.toBe(0);
+
+      await controller.ensureSession(8, [codexAgent]);
+      expect((await runner(["has-session", "-t", "=coord-8:=control"])).exitCode).toBe(0);
+      const codexPidAfter = (await runner(["display-message", "-p", "-t", "=coord-8:=codex.0", "#{pane_pid}"])).stdout.trim();
+      expect(codexPidAfter).toBe(codexPidBefore);
+
+      // 5. Run the real `startInteractiveSession` parser inside `coord-8:control` and verify paste isolation.
+      const interactiveUrl = new URL("../dist/interactive.js", import.meta.url).href;
+      const parserEventsFile = join(root, "parser-events.jsonl");
+      const parserScript = join(root, "real-parser.mjs");
+      writeFileSync(
+        parserScript,
+        `import { appendFileSync } from "node:fs";
+import { startInteractiveSession } from ${JSON.stringify(interactiveUrl)};
+const logEvent = (ev) => appendFileSync(${JSON.stringify(parserEventsFile)}, JSON.stringify(ev) + "\\n");
+const ac = new AbortController();
+const session = startInteractiveSession({
+  input: process.stdin,
+  output: process.stdout,
+  signal: ac.signal,
+  readQuestion: () => null,
+  stop: (reason) => {
+    logEvent({ kind: "stop", reason });
+    process.exit(0);
+  },
+  commands: {
+    status: () => { logEvent({ kind: "status" }); return "STATUS_OK"; },
+    togglePause: () => "PAUSED",
+    attach: async () => undefined,
+    agents: () => ["codex"],
+    drop: () => undefined,
+    holds: () => [],
+    releaseHold: () => undefined,
+    steer: (text) => { logEvent({ kind: "steer", text, len: text.length }); },
+    answer: () => undefined
+  }
+});
+if (!session) {
+  logEvent({ kind: "no-tty" });
+  process.exit(2);
+}
+logEvent({ kind: "ready" });
+`
+      );
+      writeFileSync(parserEventsFile, "");
+      await controller.hostConsole({
+        issue: 8,
+        argv: [process.execPath, parserScript],
+        cwd: root,
+        env: process.env
+      });
+      const readEvents = (): Array<Record<string, unknown>> =>
+        readFileSync(parserEventsFile, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as Record<string, unknown>);
+      await expect.poll(() => readEvents().some((e) => e.kind === "ready"), { timeout: 5000 }).toBe(true);
+
+      // Re-attach the linked page client on `coord-8-_xterm-control`.
+      await runner([
+        "new-session", "-d", "-s", "coord-8-_xterm-control", "-t", "=coord-8",
+        ";", "select-window", "-t", "=coord-8-_xterm-control:=control"
+      ]);
+      const livePage = trackPty(spawnRealPtyClient("tmux", ["-S", primary.socket, "attach-session", "-t", "=coord-8-_xterm-control"]));
+      await expect.poll(async () =>
+        (await runner(["list-clients", "-t", "=coord-8-_xterm-control", "-F", "#{client_pid}"])).stdout
+      ).toContain(String(livePage.pid));
+
+      // (a) Caller terminal is killed halfway through a bracketed paste -> followConsole sends PASTE_RESET_SEQUENCE,
+      //     and a single `s` key from the page runs `status` once!
+      let midPasteCaller: ReturnType<typeof spawnRealPtyClient> | undefined;
+      const midPasteFollow = controller.followConsole({
+        issue: 8,
+        pollIntervalMs: 25,
+        spawnAttach: (sock, linkSession, attachEnv) => {
+          midPasteCaller = trackPty(spawnRealPtyClient("tmux", ["-S", sock, "attach-session", "-t", `=${linkSession}`], attachEnv));
+          return midPasteCaller;
+        }
+      });
+      await expect.poll(() => midPasteCaller?.output() ?? "", { timeout: 5000 }).toContain("coord [? help] >");
+      midPasteCaller!.write("/");
+      await pause(40);
+      midPasteCaller!.write("steer kept");
+      await pause(40);
+      midPasteCaller!.write("\x1b[200~cut-off-halfway");
+      await pause(80);
+      midPasteCaller!.kill("SIGKILL");
+      await midPasteFollow;
+
+      // Cancel `/steer kept` or submit it? Wait: earlier edit `/steer kept` was kept! Submitting `\r` from page queues `"kept"`,
+      // and then pressing `s` from the page runs `status` once!
+      livePage.write("\r");
+      await expect.poll(() => readEvents().filter((e) => e.kind === "steer"), { timeout: 5000 }).toEqual([
+        { kind: "steer", text: "kept", len: 4 }
+      ]);
+      livePage.write("s");
+      await expect.poll(() => readEvents().filter((e) => e.kind === "status"), { timeout: 5000 }).toHaveLength(1);
+
+      // (b) Page leaves while caller is pasting, ending in a single `q`: `q` runs nothing (no `stop`)!
+      let pastingCaller: ReturnType<typeof spawnRealPtyClient> | undefined;
+      const pastingFollow = controller.followConsole({
+        issue: 8,
+        pollIntervalMs: 25,
+        spawnAttach: (sock, linkSession, attachEnv) => {
+          pastingCaller = trackPty(spawnRealPtyClient("tmux", ["-S", sock, "attach-session", "-t", `=${linkSession}`], attachEnv));
+          return pastingCaller;
+        }
+      });
+      await expect.poll(async () =>
+        Boolean(pastingCaller?.pid) &&
+        (await runner(["list-clients", "-t", "=coord-8-_console", "-F", "#{client_pid}"])).stdout.includes(String(pastingCaller?.pid))
+      ).toBe(true);
+
+      pastingCaller!.write("\x1b[200~page-left-mid-paste ");
+      await pause(60);
+      livePage.kill("SIGKILL");
+      await expect.poll(async () =>
+        (await runner(["list-clients", "-t", "=coord-8-_xterm-control", "-F", "#{client_pid}"])).stdout.trim()
+      ).toBe("");
+      // Finish the paste with a single `q`: because the bracketed paste was NOT reset by the page leaving,
+      // `q` stays inside the paste and does NOT quit the coordinator!
+      pastingCaller!.write("q\x1b[201~");
+      await pause(100);
+      expect(readEvents().filter((e) => e.kind === "stop")).toEqual([]);
+      pastingCaller!.kill("SIGTERM");
+      await pastingFollow;
+
+      // (c) Caller leaves while a plain tmux client on `control` is pasting: final single `q` runs nothing!
+      await runner(["select-window", "-t", "=coord-8:=control"]);
+      const plainClient = trackPty(spawnRealPtyClient("tmux", ["-S", primary.socket, "attach-session", "-t", "=coord-8"]));
+      await expect.poll(async () =>
+        (await runner(["list-clients", "-t", "=coord-8", "-F", "#{client_pid}"])).stdout
+      ).toContain(String(plainClient.pid));
+
+      let secondCaller: ReturnType<typeof spawnRealPtyClient> | undefined;
+      const secondFollow = controller.followConsole({
+        issue: 8,
+        pollIntervalMs: 25,
+        spawnAttach: (sock, linkSession, attachEnv) => {
+          secondCaller = trackPty(spawnRealPtyClient("tmux", ["-S", sock, "attach-session", "-t", `=${linkSession}`], attachEnv));
+          return secondCaller;
+        }
+      });
+      await expect.poll(async () =>
+        Boolean(secondCaller?.pid) &&
+        (await runner(["list-clients", "-t", "=coord-8-_console", "-F", "#{client_pid}"])).stdout.includes(String(secondCaller?.pid))
+      ).toBe(true);
+
+      plainClient.write("\x1b[200~plain-client-paste ");
+      await pause(60);
+      secondCaller!.kill("SIGKILL");
+      await secondFollow;
+      // Plain client is still on `control`, so followConsole sent NO reset; final `q` does not quit!
+      plainClient.write("q\x1b[201~");
+      await pause(100);
+      expect(readEvents().filter((e) => e.kind === "stop")).toEqual([]);
+
+      // Also verify a full 1,900-char `/steer` atomic page paste into the live parser arrives whole!
+      plainClient.write("/");
+      await pause(40);
+      plainClient.write("steer ");
+      await pause(40);
+      const steerPayload = `START_${"p".repeat(1880)}_END_q`;
+      await runner(
+        ["load-buffer", "-b", "coord-test-paste-1", "-", ";", "paste-buffer", "-p", "-d", "-b", "coord-test-paste-1", "-t", "=coord-8:=control.0"],
+        steerPayload
+      );
+      plainClient.write("\r");
+      await expect.poll(() => readEvents().filter((e) => e.kind === "steer").at(-1), { timeout: 5000 }).toEqual({
+        kind: "steer",
+        text: steerPayload,
+        len: steerPayload.length
+      });
+      expect(readEvents().filter((e) => e.kind === "stop")).toEqual([]);
+      plainClient.write("q");
+      await expect.poll(() => readEvents().some((e) => e.kind === "stop" && e.reason === "quit"), { timeout: 5000 }).toBe(true);
+      plainClient.kill("SIGTERM");
+
+      // (d) Verify a large (150,000-character) atomic page paste (`load-buffer` + `paste-buffer -p -d`) arrives whole.
+      const largeOut = join(root, "large-paste.txt");
+      const largeReader = join(root, "large-reader.mjs");
+      const largeText = `HEAD_${"ABCD1234".repeat(18748)}_TAIL`; // ~150,000 chars
+      writeFileSync(
+        largeReader,
+        `import { writeFileSync } from "node:fs";
+process.stdin.setRawMode(true);
+process.stdout.write("\\x1b[?2004hREADY_FOR_LARGE_PASTE\\n");
+let buf = "";
+process.stdin.setEncoding("utf8").on("data", (chunk) => {
+  buf += chunk;
+  const start = buf.indexOf("\\x1b[200~");
+  const end = buf.indexOf("\\x1b[201~");
+  if (start !== -1 && end > start) {
+    writeFileSync(${JSON.stringify(largeOut)}, buf.slice(start + 6, end));
+    process.stdout.write("\\x1b[?2004l");
+    process.exit(0);
+  }
+});
+`
+      );
+      await controller.hostConsole({
+        issue: 8,
+        argv: [process.execPath, largeReader],
+        cwd: root,
+        env: process.env
+      });
+      await expect.poll(async () =>
+        (await runner(["capture-pane", "-p", "-t", "coord-8:control"])).stdout
+      ).toContain("READY_FOR_LARGE_PASTE");
+      const pasted = await runner(
+        ["load-buffer", "-b", "coord-large-paste", "-", ";", "paste-buffer", "-p", "-d", "-b", "coord-large-paste", "-t", "=coord-8:=control.0"],
+        largeText
+      );
+      expect(pasted.exitCode).toBe(0);
+      await expect.poll(() => existsSync(largeOut), { timeout: 8000 }).toBe(true);
+      expect(readFileSync(largeOut, "utf8")).toBe(largeText);
+    } finally {
+      for (const p of activePtys) p.kill("SIGKILL");
+      await runner(["kill-server"]);
+    }
   });
 
   it("copies real drags from all seven agent windows and protects control across window switches", async () => {

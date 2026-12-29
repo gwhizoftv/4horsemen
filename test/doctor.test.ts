@@ -435,4 +435,30 @@ describe("coord doctor — broken clones and configs", () => {
     writeFileSync(manifestFile, JSON.stringify(manifest, null, 2));
     expect(report(fixture).findings.map((item) => item.code)).toContain(DOCTOR_CODES.hooks);
   });
+
+  it("reports a missing nvm-pinned Node version once per clone with nvm install, with or without checks", () => {
+    const withChecks = installed();
+    const withoutChecks = installed({ checks: [], verify: { precommit: [], prepush: [] } });
+    const home = join(withChecks.fixture.workspaceRoot, "fake-home");
+    const nvmDir = join(home, ".nvm");
+    mkdirSync(nvmDir, { recursive: true });
+    writeFileSync(
+      join(nvmDir, "nvm.sh"),
+      'nvm() {\n  if [ "$1" = "use" ]; then\n    grep -q "^20\\.11\\.0$" .nvmrc 2>/dev/null && return 0\n    return 3\n  fi\n  if [ "$1" = "which" ]; then\n    grep -q "^20\\.11\\.0$" .nvmrc 2>/dev/null && echo "' +
+        process.execPath +
+        '" && return 0\n    return 3\n  fi\n}\n'
+    );
+
+    for (const entry of [withChecks, withoutChecks]) {
+      writeFileSync(join(entry.clone, ".nvmrc"), "99.88.77\n");
+      const res = doctor({ coordRoot: entry.fixture.coordRoot, productRoot: entry.fixture.productRoot, home });
+      const toolchain = res.findings.filter((item) => item.class === "toolchain");
+      expect(toolchain).toHaveLength(1);
+      expect(toolchain[0]?.remediation).toContain("nvm install 99.88.77");
+
+      writeFileSync(join(entry.clone, ".nvmrc"), "20.11.0\n");
+      const okRes = doctor({ coordRoot: entry.fixture.coordRoot, productRoot: entry.fixture.productRoot, home });
+      expect(okRes.findings.filter((item) => item.class === "toolchain")).toEqual([]);
+    }
+  });
 });

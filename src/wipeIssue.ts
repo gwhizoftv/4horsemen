@@ -5,7 +5,8 @@ import { deriveEvidenceBranch } from "./ballotPublication.js";
 import { defaultTerminalBackend, issueTerminalWorkspace, type OwnerTerminalCloser, type TerminalBackend } from "./terminal.js";
 import { git, gitOrThrow, hasUncommittedChanges } from "./gitExec.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
-import { issueRuntimePaths, removeIssueMailbox, RESERVED_EVIDENCE_AGENT } from "./paths.js";
+import { issueRuntimePaths, removeIssueMailbox, RESERVED_CONTROL_AGENT, RESERVED_EVIDENCE_AGENT } from "./paths.js";
+import { acquireCoordinatorClaim, type ClaimDeps, type ClaimHandle } from "./coordinatorRunner.js";
 import {
   AgentCloneReadinessRefusal,
   makeAgentClonesBaseReady,
@@ -29,6 +30,7 @@ export type WipeIssueOptions = {
   log?: WipeIssueLogger;
   terminalBackend?: Pick<TerminalBackend, "detachIssue">;
   terminalCloser?: OwnerTerminalCloser | null;
+  claimDeps?: ClaimDeps;
   /**
    * The workspace's selected GitHub account (#227): `gitArgs` bind remote Git
    * to its credential helper and `ghEnv` carries its token for the gh fallback.
@@ -231,14 +233,39 @@ export const wipeIssue = async (options: WipeIssueOptions): Promise<WipeIssueRes
       `${RESERVED_EVIDENCE_AGENT} is reserved for the coordinator evidence branch and cannot be an agent id.`
     );
   }
+  if (options.config.agents.some((agent) => agent.id === RESERVED_CONTROL_AGENT)) {
+    throw new Error(
+      `${RESERVED_CONTROL_AGENT} is reserved for the coordinator control window and cannot be an agent id.`
+    );
+  }
 
+  const paths = issueRuntimePaths(options.coordRoot, options.issue, options.completesRoot);
+  let claim: ClaimHandle | null = null;
+  if (!dryRun) {
+    const claimed = await acquireCoordinatorClaim({
+      workspaceRoot: paths.coordRoot,
+      scope: { kind: "issue", issue: options.issue },
+      purpose: "wipe",
+      deps: options.claimDeps
+    });
+    if (claimed.status !== "claimed") {
+      const active = claimed.status === "occupied" ? claimed.owner : claimed.live[0];
+      const detail = active ? ` (${active.purpose}, pid ${active.pid})` : "";
+      throw new Error(
+        `Refusing wipe-issue: issue ${options.issue} is currently active${detail}. ` +
+          `Stop it first with \`coord detach ${options.issue}\`. Nothing has been changed.`
+      );
+    }
+    claim = claimed.handle;
+  }
+
+  try {
   const clones = options.config.agents.map((agent) => ({
     agent: agent.id,
     root: resolveAgentRoot(options.configPath, agent.root),
     branch: branchFor(options.config.branch, options.issue, agent.id)
   }));
 
-  const paths = issueRuntimePaths(options.coordRoot, options.issue, options.completesRoot);
   const workspace = issueTerminalWorkspace(paths, undefined, options.config.ownerUi);
   const productRoot = options.config.coordination?.productRoot;
   const evidenceBranch = deriveEvidenceBranch(options.config.branch, options.issue);
@@ -476,4 +503,7 @@ export const wipeIssue = async (options: WipeIssueOptions): Promise<WipeIssueRes
   }
 
   return result;
+  } finally {
+    claim?.release();
+  }
 };

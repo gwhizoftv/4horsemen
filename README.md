@@ -194,15 +194,19 @@ commands, timing, and how reviewed checks become required during an issue.
 On macOS and Ubuntu desktops you can view agents in one local browser page.
 Run `coord doctor --owner-ui xterm` before onboarding. Select the browser
 with `coord onboard /path/to/repo --owner-ui xterm` or try it for one issue
-with `coord attach 42 --owner-ui xterm`. Each tab connects to its agent's
-tmux pane. The header shows which agents need attention, even on other tabs.
+with `coord attach 42 --owner-ui xterm`. For numeric issues, a **Coord** tab
+connects to the running coordinator console alongside each agent's tmux pane,
+and shows the final report and pull request link when the issue completes. The
+header shows pending owner decisions and which agents need attention, even on
+other tabs.
 
 macOS defaults to Terminal.app. Other hosts default to printed tmux commands.
 Select `--owner-ui none` for those commands on either platform. Native Windows
 is unsupported. See [browser setup](docs/setup-workspace.md#browser-terminals)
 and [recovery](docs/coord-driver.md#browser-views-and-attention).
-If coord runs on a server, you can
-[open the page on your desktop](docs/setup-workspace.md#view-agents-from-another-computer) over SSH.
+If coord runs on a server, run `coord remote <ssh-host> <issue|manual> <repository>`
+on your desktop to
+[start or join it and open the page](docs/setup-workspace.md#view-agents-from-another-computer) over SSH.
 
 ## Documentation
 

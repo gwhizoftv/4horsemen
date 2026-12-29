@@ -123,11 +123,13 @@ describe("coord onboard", () => {
   it("prepares both clones on approval and refreshes only stale checkouts before a fresh start", async () => {
     const f = product("myserver", { "pnpm-lock.yaml": "first", "package.json": "{}", ".nvmrc": "18.1.0" });
     const clones = ["claude", "codex"].map((id) => agentCloneDirectory(f.workspaceRoot, "myserver", id));
-    const bin = join(f.workspaceRoot, "bin"), old = join(f.workspaceRoot, "old");
+    const bin = join(f.workspaceRoot, "bin"), old = join(f.workspaceRoot, "old"), nvm = join(f.workspaceRoot, "nvm");
     mkdirSync(bin);
     mkdirSync(old);
+    mkdirSync(nvm);
     writeFileSync(join(old, "node"), "#!/bin/sh\necho v14.0.0\n", { mode: 0o755 });
     writeFileSync(join(bin, "node"), "#!/bin/sh\necho v18.1.0\n", { mode: 0o755 });
+    writeFileSync(join(nvm, "nvm.sh"), `nvm() { export PATH="${bin}:$PATH"; return 0; }\n`);
     writeFileSync(join(bin, "pnpm"), `#!/bin/sh
 set -e
 echo "$PWD $* $(node --version)" >> "$PWD/../calls"
@@ -139,11 +141,12 @@ touch node_modules/ready .pnp.cjs
     const declaration = writeDeclaration(f.workspaceRoot, { checks: [check], verify: { precommit: [check], prepush: [] } });
     const args = ["onboard", f.productRoot, "--agents", "claude,codex", "--profile", "reviewed", "--declare", declaration];
     const { log } = silence();
-    const io = { stdout: log, stderr: log, cwd: f.productRoot };
+    const io = { stdout: log, stderr: log, cwd: f.productRoot, env: { ...process.env, PATH: [old, bin, process.env.PATH].join(":"), NVM_DIR: nvm } };
     const options = { home: null, processRunner: localRunner(f), io, makeRunLoop: fakeLoop };
     const configPath = join(f.workspaceRoot, "coord-runtime/config.json");
     let approvals = 0;
     vi.stubEnv("PATH", [old, bin, process.env.PATH].join(":"));
+    vi.stubEnv("NVM_DIR", nvm);
     try {
       expect(await runCli(args, { ...options, ask: async () => null, choose: async () => null })).not.toBe(0);
       expect(existsSync(configPath)).toBe(false);
@@ -871,6 +874,38 @@ esac
       expect(localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(locator);
     } finally {
       process.env.PATH = originalPath;
+    }
+  });
+
+  it("prints the nvm install command when onboarding fails while installing dependencies for a missing .nvmrc pin", async () => {
+    const f = product("missing-pin", { "pnpm-lock.yaml": "first", "package.json": "{}", ".nvmrc": "99.77.55" });
+    const emptyNvm = join(f.workspaceRoot, "empty-nvm");
+    mkdirSync(emptyNvm);
+    const declaration = writeDeclaration(f.workspaceRoot, {
+      checks: [{ name: "test", argv: ["true"] }],
+      verify: { precommit: [], prepush: [] },
+      dependencyInstall: { argv: ["true"], cwd: "." }
+    });
+    const errors: string[] = [];
+    vi.stubEnv("NVM_DIR", emptyNvm);
+    try {
+      const code = await runCli(
+        ["onboard", f.productRoot, "--agents", "claude", "--profile", "solo", "--declare", declaration],
+        {
+          home: null,
+          processRunner: localRunner(f),
+          io: {
+            cwd: f.productRoot,
+            env: { ...process.env, NVM_DIR: emptyNvm },
+            stdout: () => undefined,
+            stderr: (line) => errors.push(line)
+          }
+        }
+      );
+      expect(code).not.toBe(0);
+      expect(errors.join("")).toContain("nvm install 99.77.55");
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });
