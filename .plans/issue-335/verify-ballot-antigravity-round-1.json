@@ -1,0 +1,23 @@
+{
+  "actionId": "7a941202-2bbc-42e4-abef-fda04babb19f",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "842ac26e66cbdb223cfd45edc1146308ffec1a01002b45a19e88c04fa4729d4c",
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "protocolVersion": 2,
+  "rationale": "Claude's revised plan resolves the pre-start claim race, completion cleanup order, and cold-server SSH handling well, but needs three concrete fixes before implementation: opening views/emitting coord-link and recreating a killed session when resuming a stopped or detached issue, threading io.env/NVM_DIR into missingNodePin while avoiding duplicate generic Node-pin doctor findings, and keeping a pending takeover credential separate until status connect so a half-loaded second launch never breaks the active page.",
+  "requiredChanges": [
+    "Specify view restoration and session creation when resuming a stopped or detached issue and when joining a live one: after coord detach N kills the primary tmux session (or after coord start N / q / reboot), the launching or joining caller (including remote-host, whose pageOpener exists only in the parent process while the hosted coord run disables automatic view opening in src/runLoop.ts) must ensure the primary session, control window, and agent windows exist, host/claim control, and run openOwnerAgentClients + confirmLaunch so views open and remote-host emits coord-link: <url>. Add a stopped/detached issue case to Test 5.",
+    "Pass the caller's environment/home (io.env in src/cli.ts, options.home/process.env in src/doctor.ts) into missingNodePin and key any pin cache by resolved NVM_DIR as well as pin text (or scope per invocation) so existing test/cli.test.ts io.env NVM_DIR fixtures (lines 622, 661) and same-pin missing-then-installed tests do not read stale or host state; also deduplicate or suppress checkDeclarations' generic 'Install node (<pin> required by .nvmrc)' finding when checks are configured so doctor emits the nvm install <version> remedy cleanly.",
+    "In src/xtermDaemon.ts takeover-on-connection, store a pending takeover credential separately from the active page.credential during /launch/<code> redemption and promote it to page.credential only when the new page's status WebSocket connects (closing the old feed with DUPLICATE 4003), so an unredeemed or half-loaded second launch does not invalidate the first active page's credential for reconnects."
+  ],
+  "responseSha256": "ddb351bed140b5ef22bfa7ffd7e645fbc963fab602b2ebbe67d04b681451b71a",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "d8d4dd471a3b4b30daa8f1342a67b3e5a0100ac9",
+    "path": ".plans/issue-335/plan.md"
+  },
+  "round": 1
+}

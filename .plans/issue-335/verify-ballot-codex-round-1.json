@@ -1,0 +1,27 @@
+{
+  "actionId": "ec837ccb-6dcc-4861-ad2f-698f2b0627e3",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "842ac26e66cbdb223cfd45edc1146308ffec1a01002b45a19e88c04fa4729d4c",
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "protocolVersion": 2,
+  "rationale": "The revision accounts for every listed ID, but the proposed timeout still mishandles interrupted input and the plan leaves gaps in remote handoff, restart, diagnostic limits and teardown safety.",
+  "requiredChanges": [
+    "[ballot:codex#7] Lines 86–89, 365–366 and 412 substitute two seconds of silence for a disconnect. The first local key immediately after a lost paste is swallowed and more keys can keep extending the timeout. After expiry a delayed single-byte paste fragment such as q or y bypasses the multi-character guard in src/interactive.ts. Define how incomplete framing is contained at the input boundary so it cannot cross a disconnect or execute as controls. Extend test 12 with immediate input from another view and a slow split paste ending in a single control key. Preserve the accepted edit.",
+    "[ballot:antigravity#3] [ballot:claude#11] Restore the explicit short-lived headless remote-host flow. Lines 16–19 and 58–70 give redirected callers blocking log forwarding and signal propagation. Applied to SSH this can keep the reply open, mix logs into stdout, or forward termination to the runner. Specify the xterm override, one private link reply, separate diagnostics, confirmed handoff and host exit without following or signalling the runner, including when joining a live issue. Test that the host command ends while the coordinator stays active and that losing SSH does not cancel the handoff or cause a server opener.",
+    "[ballot:claude#12] [ballot:claude#11] Make restart after detach explicit in the design and test 4. Detach removes the entire session. Lines 126–139 only recreate a missing window and suppress automatic opening in the child on the assumption that the launcher already opened the views. Explain how the parent restores a missing session and the saved active roster before hosting, opens the requested views exactly once, and preserves the paused and reserved-reviewer cases. Exercise an actual missing session through the backend fixture, including a later remote resume.",
+    "[ballot:codex#2] [ballot:antigravity#3] Lines 74–81 explicitly expose an idle shell or unrelated program's output. The Coord view should only expose the claimed console. When control is missing, idle, stopped or reused, serve status and the matching stop diagnostic without attaching an unrelated PTY. Bind pending input to the runner generation as well as the pane so a respawn in the same pane cannot consume an old queued key. Cover a stopped or replaced pane and an actual header-question click leading to the live console in test 9.",
+    "[ballot:codex#3] Lines 105–109 and 158–161 only check whether a runner is live at the start of wipe or uninstall. A new start can claim the workspace after the check and before clone resets or removal of the claim directory. Define mutual exclusion with startup through the destructive operations, preserving dry runs. Extend test 4 to hold teardown after preflight and attempt a competing start, checking no clone mutation by the loser and no deletion of a live successor's record.",
+    "[ballot:codex#6] [ballot:codex#9] [ballot:antigravity#8] Specify actual byte bounds and cleanup for the private diagnostic captures. Replacing a log on the next run or deleting it after confirmLaunch does not bound bytes. The existing pipeToLog appends indefinitely, and a failed or interrupted manual view open can skip confirmLaunch entirely. Ensure manual capture stops on every exit path and cannot continue recording later work. Limit and sanitize the stopped run's displayed tail, exclude secrets, and test oversized cleared output, failed opening and a crash followed by reload and resume.",
+    "[ballot:claude#5] [ballot:claude#12] Test explicit CLI detach and viewer revocation during a run and after completion. Test 4 checks stopping and resuming, and test 10 checks a direct close, so neither detects the original closerFor routing defect where explicit detach after completion sends finish. Specify what happens if the runner has not stopped after five seconds. Do not kill a session under an in-flight effect and report a successful graceful stop. Preserve ownership until teardown settles or return an actionable failure."
+  ],
+  "responseSha256": "3d455a5cddcc85afe28a07ba8f34df6a288c09f9df215bc1bd0badd1376449ac",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "d8d4dd471a3b4b30daa8f1342a67b3e5a0100ac9",
+    "path": ".plans/issue-335/plan.md"
+  },
+  "round": 1
+}

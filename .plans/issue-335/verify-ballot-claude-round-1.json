@@ -1,0 +1,22 @@
+{
+  "actionId": "073290c2-c699-422c-b4c5-f127532ab3f7",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "842ac26e66cbdb223cfd45edc1146308ffec1a01002b45a19e88c04fa4729d4c",
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "protocolVersion": 2,
+  "rationale": "The revision accounts for all 29 changes and every review finding about the plan, and its file map holds up against the code, but probes showed that a terminal caller loses the final output and that removing claim records can admit two live coordinators.",
+  "requiredChanges": [
+    "Keep the final output visible to a caller that has a terminal ([ballot:antigravity#4], [ballot:codex#2]). The plan attaches that caller with tmux and detaches it when the coordinator ends, and Risks says its output stays the same. It does not: tmux restores the previous screen on detach. In a probe, a result line printed just before the end was gone from both screen and scrollback, leaving only \"[detached (from session coord-42)]\". Every run now uses this path, including the macOS default UI, so an owner would lose the result, pull request link, clone refusals and crash reason that coord N leaves on screen today. After the client ends, the caller must print this run's final output from its private log, or from the pane if the coordinator died before opening the log, then return its exit code. If the owner only detached the client, say that the coordinator is still running and how to rejoin. Correct the Risks text and extend test 7 to check the caller's terminal after the coordinator ends.",
+    "Never let claim numbers go backwards, and never remove a live record ([ballot:codex#1], [ballot:claude#2]). wipe-issue removes the issue's records, and the plan does not say whether a failed start releases its claim by deleting it. Either deletion restarts numbering at 1. In a replay of the plan's steps, claimant A read dead record 3 and paused, record 3 was removed, C claimed record 1 and was live, then A published record 4, saw it was the highest and deleted C's live record. Both owned the issue. The 25-round stress run in Risks kept the highest record, so it did not cover this. State that release only marks a record as ended, that wipe keeps the highest ended record, and that a claimant which finds any other live record withdraws its own instead of deleting that one. Add this order to test 2."
+  ],
+  "responseSha256": "d71cbf9722cd673927ae20bd91dfd4415068e6e8471da4758d8afcd520031d06",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "d8d4dd471a3b4b30daa8f1342a67b3e5a0100ac9",
+    "path": ".plans/issue-335/plan.md"
+  },
+  "round": 1
+}
