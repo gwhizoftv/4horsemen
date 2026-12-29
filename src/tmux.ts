@@ -1444,7 +1444,9 @@ export class TmuxController implements TerminalAdapter {
       const pane = await this.boundedResult(["display-message", "-p", "-t", target,
         "#{pane_id}:#{window_name}:#{pane_dead}:#{pane_current_command}:#{window_panes}:#{pid}:#{pane_start_command}"], deadline);
       const [observed = "", name, dead, program = "", count, server, ...start] = pane.stdout.trimEnd().split(":");
-      const refusal = () => new Error(`Cannot host coordinator in ${session}:control (${program || "missing"}). Free the control window and retry.`);
+      const refusal = () => new Error(`Cannot host coordinator in ${session}:control (${program || "missing"}). ` +
+        `Coord needs one exited pane. To keep this window, run tmux rename-window -t '=${session}:=control' saved-control and retry. ` +
+        "If a startup file switches shells, check tmux's default-shell setting.");
       if (pane.exitCode || name !== "control" || !/^%\d+$/.test(observed) || count !== "1" || (id && id !== observed)) throw refusal();
       id = observed;
       if (dead === "1") break;

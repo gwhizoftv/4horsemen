@@ -1100,6 +1100,13 @@ describe("tmux boundary", () => {
     expect(launch).toHaveBeenCalledTimes(1);
   });
 
+  it("explains how to preserve an unrecognized shell in a legacy control window", async () => {
+    const tmux = new TmuxController(async () => ok("%1:control:0:nu:1:412:"), null, null, null);
+    await expect(tmux.hostConsole(1, ["coord"], {}, "/")).rejects.toThrow(
+      /coord-1:control \(nu\).*tmux rename-window -t '=coord-1:=control' saved-control.*default-shell/
+    );
+  });
+
   it("closes owner Terminal windows by issue title via injected closer", () => {
     const closed: string[] = [];
     const controller = new TmuxController(async () => ok(), null, null, (titles) => {
