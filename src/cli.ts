@@ -130,6 +130,9 @@ export type CliRunLoop = {
   restoreTerminals?(): Promise<void>;
 };
 
+/** The commands that set up or diagnose a workspace, each a long series of Git processes. */
+const workspaceCommands = { install, onboard, doctor };
+
 export type CliDependencies = {
   remoteReply?: (url: string) => void;
   io?: Partial<CliIo>;
@@ -151,6 +154,8 @@ export type CliDependencies = {
     agents: CoordinatorConfig["agents"];
     log?: (message: string) => void;
   }) => Promise<{ cleanup: () => Promise<void> }>;
+  /** Test/embedding override for the commands that set up or diagnose a workspace. */
+  workspaceCommands?: Partial<typeof workspaceCommands>;
   /** Test/embedding override for owner-driven manual launch. */
   manualUi?: (input: {
     tmuxNamespace: string | null;
@@ -1102,6 +1107,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       ? defaultStartEffects(terminalBackend, !!reply)
       : async () => ({ cleanup: async () => undefined }));
   const manualUi = dependencies.manualUi ?? defaultManualUi(terminalBackend, reply);
+  const setup = { ...workspaceCommands, ...dependencies.workspaceCommands };
   const sessionExists =
     dependencies.sessionExists ??
     ((name: string) => terminalBackend.sessionExists(name, runner, io.cwd));
@@ -1926,7 +1932,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const origin = localConfigGet(productRoot, "remote.origin.url");
       const selection = await chooseProjectChecks(productRoot, checkDeclaration, settingsForOrigin(savedChecks, origin),
         canSelectChecks ? { choose, ask: dependencies.ask ?? defaultAsk, print: io.stdout } : undefined, agents);
-      const result = onboard({
+      const result = setup.onboard({
         ownerUi,
         terminalProfiles: !flagIsSet(parsed, "no-terminal-profiles"),
         terminalProfileHost: dependencies.terminalProfileHost,
@@ -1990,7 +1996,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const baseBranch = await resolveInstallBaseBranch(
         installProduct, parsed.flags.get("origin"), effectiveAccount, parsed.flags.get("base-branch")
       );
-      install({
+      setup.install({
         ownerUi,
         terminalProfiles: !flagIsSet(parsed, "no-terminal-profiles"),
         terminalProfileHost: dependencies.terminalProfileHost,
@@ -2060,7 +2066,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         }
       }
       const located = runtime ? null : productRoot ? resolveWorkspaceFromProduct(productRoot) : resolveWorkspaceFromWorktree(io.cwd);
-      const report = doctor({
+      const report = setup.doctor({
         env: io.env,
         terminalProfileHost: dependencies.terminalProfileHost, ownerUi,
         coordRoot: located?.coordRoot ?? runtime!,

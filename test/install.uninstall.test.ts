@@ -6,7 +6,8 @@ import { workspaceTerminalGroup } from "../src/paths.js";
 import type { TerminalBackend } from "../src/terminal.js";
 import { removeDependencyReceipt } from "../src/dependencyInstall.js";
 import { DEFAULT_CLONE_IGNORES, writeManagedIgnoreFile } from "../src/productIgnore.js";
-import { nestedConfigPath } from "../src/workspace.js";
+import { nestedConfigPath, OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
+import { localConfigGet } from "../src/gitExec.js";
 import {
   declaredChecks,
   git,
@@ -17,7 +18,7 @@ import {
   writeDeclaration
 } from "./support/workspaceFixture.js";
 import {
-  configuredWorkspace, recordedEffects, tempDirectory, trackedProduct, installOnce, uninstallOnce, useFakeGit
+  addConfig, configuredWorkspace, recordedEffects, tempDirectory, trackedProduct, installOnce, uninstallOnce, useFakeGit
 } from "./support/installFixture.js";
 
 describe("install deletion guard", () => {
@@ -105,9 +106,11 @@ describe("coord uninstall", () => {
     expect(removeDependencyReceipt(clone, recordedEffects())).toBe(receipt);
     expect(readFileSync(receipt, "utf8")).toBe(foreign);
     writeFileSync(receipt, ours);
+    addConfig(fixture.productRoot, { [OWNER_WORKSPACE_CONFIG_KEY]: result.configPath }); // As onboard registers it.
 
     expect(uninstallOnce(fixture).kept).toEqual([]);
 
+    expect(localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBeNull();
     expect(existsSync(receipt)).toBe(false);
     expect(readFileSync(unrelated, "utf8")).toBe("keep");
     expect(existsSync(join(clone, "node_modules"))).toBe(true);

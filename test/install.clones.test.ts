@@ -141,8 +141,11 @@ describe("coord install — two-mode footprint", () => {
     };
     unchanged();
     // The user-global status line lands in the fixture, never the owner's home.
-    const antigravity = JSON.parse(readFileSync(join(f.workspaceRoot, "home/.gemini/antigravity-cli/settings.json"), "utf8"));
-    expect(antigravity.statusLine).toBeDefined();
+    const statusLine = () => {
+      const settings = join(f.workspaceRoot, "home/.gemini/antigravity-cli/settings.json");
+      return existsSync(settings) ? JSON.parse(readFileSync(settings, "utf8")).statusLine : undefined;
+    };
+    expect(statusLine()).toBeDefined();
     installOnce(f, { agents });
     prepareAgentIssueBranches({ agents: agents.map((id, i) => ({ id, root: clones[i]! })), issue: 295,
       branchTemplate: "issue-{issue}/{agent}", baselineSha, baseBranch: "main" });
@@ -151,6 +154,7 @@ describe("coord install — two-mode footprint", () => {
     writeFileSync(shim, "# owner edits\n", { flag: "a" });
     const { kept } = uninstallOnce(f);
     for (const path of [...names.slice(4).map((name) => `Git tracks ${name}`), shim]) expect(kept.join("\n")).toContain(path);
+    expect(statusLine()).toBeUndefined();
     rmSync(dirname(dirname(shim)), { recursive: true });
     unchanged();
   }, 30_000);

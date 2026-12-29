@@ -290,12 +290,16 @@ esac
     const alias = ".Claude/Settings.Local.JSON";
     const f = product("myserver", { [alias]: "owner content\n" });
     const output: string[] = [];
-    const options = { home: null, processRunner: runner, io: { stdout: (s: string) => output.push(s) } };
+    // Terminal refusing access is only a warning too, in onboard and in its own doctor.
+    const terminalProfileHost = { installed: () => new Set<string>(), importProfile: () => ({ status: "skipped" as const, reason: "Automation denied" }) };
+    const options = { home: null, processRunner: runner, terminalProfileHost, io: { stdout: (s: string) => output.push(s) } };
     const runtime = ["--coord-runtime", f.coordRoot];
     const declare = writeDeclaration(f.workspaceRoot, { checks: [], verify: { precommit: [], prepush: [] } });
     expect(await runCli(["onboard", f.productRoot, "--agents", "claude", "--profile", "solo",
       "--base-branch", "main", "--declare", declare, ...runtime], options)).toBe(0);
     expect(output.join("")).toContain(`Warning: claude: Git tracks ${alias}`);
+    expect(output.join("")).toMatch(/Warning: .*Automation denied/);
+    expect(localConfigGet(f.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(join(f.coordRoot, "config.json"));
     output.length = 0;
     expect(await runCli(["doctor", "--product", f.productRoot, ...runtime], options)).toBe(0);
     expect(output.join("")).toContain(alias);
@@ -309,13 +313,16 @@ esac
     const declare = writeDeclaration(fixture.workspaceRoot, { checks: [], verify: { precommit: [], prepush: [] } });
     const argv = ["onboard", fixture.productRoot, "--agents", "claude", "--profile", "solo",
       "--base-branch", "main", "--coord-runtime", fixture.coordRoot, "--declare", declare];
-    const options = { home: null, io: { stdout: () => undefined }, processRunner: async (cmd: readonly string[]) => {
+    const terminalProfileHost = { installed: vi.fn(() => new Set<string>()), importProfile: vi.fn(() => ({ status: "installed" as const })) };
+    const options = { home: null, terminalProfileHost, io: { stdout: () => undefined }, processRunner: async (cmd: readonly string[]) => {
       if (cmd[1] === "auth") return { exitCode: 0, stdout: "test-token", stderr: "" };
       if (cmd[2] === "user") return { exitCode: 0, stdout: JSON.stringify(profile), stderr: "" };
       expect(cmd[2]).toBe("repos/acme/myserver");
       return { exitCode: 0, stdout: "acme/myserver", stderr: "" };
     } };
-    expect(await runCli([...argv, "--github-account", "Gwhizofss"], options)).toBe(0);
+    expect(await runCli([...argv, "--github-account", "Gwhizofss", "--no-terminal-profiles"], options)).toBe(0);
+    // Opting out covers onboard's own doctor too, so Terminal is never asked.
+    expect(terminalProfileHost.installed).not.toHaveBeenCalled();
     const clone = agentCloneDirectory(fixture.workspaceRoot, "myserver", "claude");
     expect(localConfigGet(clone, "user.name")).toBe(profile.login);
     expect(localConfigGet(clone, "user.email")).toBe(email);

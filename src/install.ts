@@ -301,9 +301,9 @@ export const readPreviousConfig = (configPath: string): CoordinatorConfig | null
   existsSync(configPath) ? readConfig(configPath) : null;
 
 const requireWorktree = (path: string, description: string): string => {
-  const result = git(path, "rev-parse", "--show-toplevel");
-  if (result.exitCode !== 0) throw new Error(`${description} ${path} is not a git worktree.`);
-  return result.stdout.trim();
+  const root = worktreeRoot(path);
+  if (root === null) throw new Error(`${description} ${path} is not a git worktree.`);
+  return root;
 };
 
 const bootstrapCoordination = (installRoot: string, options: EffectOptions): void => {
