@@ -352,6 +352,7 @@ it("finishes hosted clone cleanup and records the result when detach sends SIGTE
   input.setRawMode = raw => { input.isRaw = raw; };
   const before = process.listenerCount("SIGTERM");
   const stopAgents = vi.fn(async () => {
+    expect(currentRunner(paths.coordRoot, 1)?.purpose).toBe("coordinator");
     expect(input.isRaw).toBe(false);
     expect(process.listenerCount("SIGTERM")).toBeGreaterThan(before);
     process.emit("SIGTERM", "SIGTERM");
@@ -372,6 +373,7 @@ it("finishes hosted clone cleanup and records the result when detach sends SIGTE
     });
     parent.release();
     expect(await result).toBe(0);
+    expect(currentRunner(paths.coordRoot, 1)).toBeUndefined();
     expect(stopAgents).toHaveBeenCalledOnce();
     expect(detachIssue).toHaveBeenCalledOnce();
     expect(readFileSync(coordinatorLog(paths), "utf8")).toMatch(/Clone readiness:[^\n]*\n\n\[coord exit 0\]\n$/);

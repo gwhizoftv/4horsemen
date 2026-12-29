@@ -2281,7 +2281,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const paths = existingContext(parsed, io);
       if (handover) {
         if (!/^%\d+$/.test(process.env.TMUX_PANE ?? "")) throw new Error("Missing control pane");
-        claimRunner(paths.coordRoot, paths.issue, "coordinator", handover, token => { log = openRunnerLog(paths, token); });
+        claim = claimRunner(paths.coordRoot, paths.issue, "coordinator", handover, token => { log = openRunnerLog(paths, token); });
         const { stdout, stderr } = io;
         io.stdout = message => { log?.write(message); stdout(message); };
         io.stderr = message => { log?.write(message); stderr(message); };
