@@ -158,6 +158,17 @@ export const matchesConfig = (paths: IssueRuntimePaths, configPath: string): boo
   return resolve(start.configPath) === resolve(configPath);
 };
 
+// The outer root can contain unrelated flat products. Only adopt positively
+// identified issues during discovery. Explicit issue lookups stay strict.
+export const matchingLegacyIssues = (outer: string, configPath: string): number[] =>
+  listIssueNumbersInWorkspace(outer).filter(issue => {
+    try { return matchesConfig(issueRuntimePaths(outer, issue), configPath); }
+    catch (error) {
+      if (error instanceof IssueStateReadError) return false;
+      throw error;
+    }
+  });
+
 export class RuntimeConflict extends Error {}
 
 /** Find durable state for product-resolved commands, including old nested installs. */
