@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
 import { agentRuntimePaths, coordinatorLog, issueRuntimePaths } from "../src/paths.js";
-import { buildOrder, computeImplementationSelectionDerived, computePlanSelectionDerived, runArgv, type ProcessRunner } from "../src/runLoop.js";
+import { buildOrder, CoordinatorRunLoop, computeImplementationSelectionDerived, computePlanSelectionDerived, runArgv, type ProcessRunner } from "../src/runLoop.js";
 import type { TerminalInput, TerminalOutput } from "../src/interactive.js";
 import {
   cursorsStateSchema,
@@ -314,6 +314,113 @@ const remoteRejoin = async () => {
   });
   return { paths, url, reply, remoteLink, restoreTerminals, rejoin, io, release: owner.release };
 };
+
+const remoteCompletion = async () => {
+  const { paths, args } = await pausedSoloIssue();
+  const url = "http://127.0.0.1:41234/launch/" + "a".repeat(64);
+  const reply = vi.fn();
+  const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
+  const link = vi.spyOn(terminal, "remoteLink").mockResolvedValue(url);
+  const host = vi.spyOn(terminal, "hostConsole").mockRejectedValue(new Error("must not restart panes"));
+  const detach = vi.fn<TerminalBackend["detachIssue"]>().mockResolvedValue({
+    killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped"
+  });
+  const io = { stdout: vi.fn(), stderr: vi.fn() };
+  const hook = vi.fn<ProcessRunner>().mockResolvedValue({ exitCode: 0, stdout: "", stderr: "" });
+  const loop = new CoordinatorRunLoop(paths, { tmux: null, processRunner: hook, log: io.stdout });
+  const run = vi.spyOn(loop, "run");
+  const rejoin = () => runCli(["1", ...args], {
+    io, remoteReply: reply, processRunner: successfulStartGit, makeRunLoop: () => loop,
+    terminalBackend: { ...defaultTerminalBackend, create: () => terminal, detachIssue: detach }
+  });
+  const finalSha = gitSha("f");
+  mutateCursorsState(paths, state => ({ ...state, completed: true, paused: false, manualPaused: false,
+    publication: { ...state.publication, status: "completed", url: "https://github.com/example/fixture/pull/1", finalSha } }));
+  return { paths, io, rejoin, reply, url, link, host, detach, run, hook, finalSha };
+};
+
+it.each(["missing", "pending", "interrupted"])("recovers %s remote completion hooks once under the start claim", async mode => {
+  const f = await remoteCompletion();
+  const start = readStartState(f.paths);
+  const hooks = [{ name: "grade", argv: ["grade"] }, { name: "notify", argv: ["notify"] }];
+  writeFileSync(f.paths.start, JSON.stringify({ ...start, postComplete: hooks }));
+  if (mode !== "missing") mutateCursorsState(f.paths, s => ({ ...s, postComplete: [
+    { name: "grade", status: mode === "pending" ? "succeeded" : "running", exitCode: null, error: null, pid: null, logPath: null },
+    { name: "notify", status: "pending", exitCode: null, error: null, pid: null, logPath: null }
+  ] }));
+  const live = claimRunner(f.paths.coordRoot, 1, "coordinator");
+  try {
+    expect(await f.rejoin()).toBe(0);
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.detach).not.toHaveBeenCalled();
+  } finally { live.release(); }
+  if (mode === "interrupted") {
+    expect(await f.rejoin()).toBe(0);
+    expect(f.detach).not.toHaveBeenCalled();
+    expect(f.hook).not.toHaveBeenCalled();
+    writeFileSync(join(f.paths.issueRoot, "post-complete-1.stopped"), "");
+  }
+  f.reply.mockClear();
+  f.detach.mockImplementationOnce(async () => {
+    expect(currentRunner(f.paths.coordRoot, 1)?.purpose).toBe("start");
+    expect(readCursorsState(f.paths).postComplete?.at(-1)?.status).toBe("succeeded");
+    expect(f.reply).not.toHaveBeenCalled();
+    return { killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped" };
+  });
+  expect(await f.rejoin(), JSON.stringify(f.io.stderr.mock.calls)).toBe(0);
+  expect(f.reply).toHaveBeenCalledExactlyOnceWith(f.url);
+  expect(f.link).toHaveBeenLastCalledWith(1, start.agents, true);
+  expect(readCursorsState(f.paths).teardown?.exitCode).toBe(0);
+  expect(await f.rejoin()).toBe(0);
+  expect(f.hook.mock.calls.map(([argv]) => argv[0])).toEqual(mode === "missing" ? ["grade", "notify"] : ["notify"]);
+  expect(f.host).not.toHaveBeenCalled();
+  expect(f.detach).toHaveBeenCalledOnce();
+  expect(currentRunner(f.paths.coordRoot, 1)).toBeUndefined();
+});
+
+it("retries a missing remote review comment without repeating finished cleanup", async () => {
+  const f = await remoteCompletion();
+  const comment = { finalSha: f.finalSha, id: null, warning: "offline" };
+  mutateCursorsState(f.paths, s => ({ ...s, teardown: { exitCode: 0 }, finalReview: {
+    authority: null, assignment: null, skipped: null, comment
+  } }));
+  f.run.mockImplementationOnce(async () => {
+    mutateCursorsState(f.paths, s => ({ ...s, finalReview: { ...s.finalReview!, comment: { ...comment, id: 21, warning: null } } }));
+  });
+  expect(await f.rejoin()).toBe(0);
+  expect(await f.rejoin()).toBe(0);
+  expect(f.run).toHaveBeenCalledOnce();
+  expect(f.detach).not.toHaveBeenCalled();
+  expect(f.reply).toHaveBeenCalledTimes(2);
+});
+
+it("resumes remote teardown after publication without replaying finished work", async () => {
+  const f = await remoteCompletion();
+  mutateCursorsState(f.paths, s => ({ ...s, teardown: { exitCode: null } }));
+  const other = claimRunner(f.paths.coordRoot, 2, "coordinator");
+  try {
+    expect(await f.rejoin()).toBe(0);
+    expect(f.reply).toHaveBeenCalledExactlyOnceWith(f.url);
+    expect(f.detach).not.toHaveBeenCalled();
+    expect(readCursorsState(f.paths).teardown?.exitCode).toBeNull();
+  } finally { other.release(); }
+  expect(await f.rejoin()).toBe(0);
+  expect(readCursorsState(f.paths).teardown).toEqual({ exitCode: 0, refused: [] });
+  expect(await f.rejoin()).toBe(0);
+  expect(f.detach).toHaveBeenCalledOnce();
+  expect(f.run).not.toHaveBeenCalled();
+  expect(f.host).not.toHaveBeenCalled();
+});
+
+it("retries a late detach without losing the previous clone refusal", async () => {
+  const f = await remoteCompletion();
+  const refused = [{ agent: "codex", reason: "unrelated changes" }];
+  mutateCursorsState(f.paths, s => ({ ...s, teardown: { exitCode: 2, error: "late detach", refused } }));
+  expect(await f.rejoin()).toBe(0);
+  expect(readCursorsState(f.paths).teardown).toEqual({ exitCode: 1, refused });
+  expect(await f.rejoin()).toBe(0);
+  expect(f.detach).toHaveBeenCalledOnce();
+});
 
 it("retries a failed live link only after completion and replies exactly once", async () => {
   const f = await remoteRejoin();

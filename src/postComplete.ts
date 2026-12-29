@@ -12,6 +12,11 @@ import {
 import { releaseLock, tryAcquireLock } from "./verificationReceipts.js";
 
 const terminal = (row: PostCompleteRecord): boolean => row.status === "succeeded" || row.status === "failed";
+// A crash can precede creation of the first pending row.
+export function outstandingHooks(start: StartState, state: CursorsState) {
+  return (state.postComplete?.length ?? 0) < (start.postComplete?.length ?? 0) ||
+    !!state.postComplete?.some(row => !terminal(row));
+}
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
 type Effects = {
