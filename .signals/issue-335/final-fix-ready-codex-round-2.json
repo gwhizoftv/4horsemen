@@ -1,0 +1,38 @@
+{
+  "protocolVersion": 1,
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "agent": "codex",
+  "inputSetHash": "4bb98e960d586006bec544e84423e05df91669848518977a80cac5f9b58a135e",
+  "artifact": "final-fix-ready",
+  "actionId": "76c5429d-5aeb-42ed-91b4-d8799a500432",
+  "round": 2,
+  "revisedBranchHead": "acf579544c897300a3d7d56b9eb50a7bb816bf4f",
+  "scopeHash": "1b9ae3d5b70f0c59d0d36aa9ae3014a6d98274719719c9a0c4b5f05404f1d66d",
+  "basedOn": [
+    "d242795a44d95332adda8ff3c3acfa236320a944"
+  ],
+  "reviewSubmissionSha": "d0dc8eacb98178c5223a59d36fb963b885f1f112",
+  "dispositions": [
+    {
+      "id": "default-command-blocks-hosting",
+      "disposition": "fixed",
+      "explanation": "hostConsole now accepts an idle shell whose pane_start_command matches the session's default-command. It compares both in tmux's own quoted form, retains the foreground and pane checks and refuses a different explicit shell command. The isolated tmux regression covers an inherited multiword default and an explicit override. A separate tmux 3.7b probe hosted a command with /bin/zsh, ${SHELL} and exec /bin/zsh -l and observed the expected exit code for each."
+    },
+    {
+      "id": "control-shell-cannot-start",
+      "disposition": "fixed",
+      "explanation": "hostConsole checks the caller's tmux server PID and pane ID before waiting for shell startup. In the control pane itself it immediately tells the owner to run coord from another terminal, avoiding replacement of the process that must hand over the claim. The test covers the same pane number on different servers. I also verified the message from inside a real control shell."
+    },
+    {
+      "id": "console-link-not-a-survivor",
+      "disposition": "fixed",
+      "explanation": "survivingLink now checks the control links for numeric issues using the existing exact session-group check. The real tmux recovery test removes the primary while only the console link survives, verifies that a fresh start is refused and confirms that ensureSession restores the same pane IDs and process IDs."
+    },
+    {
+      "id": "late-opener-exit-closes-tunnel",
+      "disposition": "fixed",
+      "explanation": "The remote command checks the desktop opener's result only during its existing one-second launch window. Later exits no longer abort the tunnel. The fake opener reads the private file and exits 1 after two seconds. The SSH test verifies that reconnect succeeds with a single host start. Immediate opener failure and interruption during launch remain covered."
+    }
+  ]
+}
