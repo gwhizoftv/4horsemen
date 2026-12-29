@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import {
   appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync,
   rmSync, rmdirSync, writeFileSync
@@ -17,19 +18,42 @@ export type RunnerRecord = {
   issue: number | null; purpose: Purpose; owner: boolean; token: string; pid: number; command: string; pane: string | null;
 };
 // macOS ps escapes non-ASCII arguments differently across caller locales.
-const command = (pid: number) => spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)],
-  { env: { ...process.env, LC_ALL: "C" }, encoding: "utf8", timeout: 2000 }).stdout?.trim() || null;
+const psArgs = (pid: number) => ["-ww", "-o", "command=", "-p", String(pid)];
+const psOptions = () => ({ env: { ...process.env, LC_ALL: "C" }, encoding: "utf8" as const, timeout: 2000 });
+const command = (pid: number) => spawnSync("ps", psArgs(pid), psOptions()).stdout?.trim() || null;
 
-export function liveRunner(record: RunnerRecord) {
+function pidPresent(record: RunnerRecord) {
   try { process.kill(record.pid, 0); }
   catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ESRCH") return false;
     // EPERM proves the PID exists, but it may have been reused by another user.
-    if (code !== "EPERM") return true;
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
   }
+  return true;
+}
+
+export function liveRunner(record: RunnerRecord) {
+  if (!pidPresent(record)) return false;
   const current = command(record.pid);
   return current === null || record.command === current;
+}
+
+// Only observers may reuse an identity check. Claims and signals always
+// check immediately. Keep the cache local to one wait on one runner.
+const inspect = promisify(execFile);
+async function inspectRunner(record: RunnerRecord) {
+  if (!pidPresent(record)) return false;
+  const current = await inspect("ps", psArgs(record.pid), psOptions()).then(r => r.stdout.trim(), () => "");
+  return (!current || current === record.command) && pidPresent(record);
+}
+
+function watchRunner(record: RunnerRecord) {
+  let next = 0;
+  return async () => {
+    if (performance.now() < next) return pidPresent(record);
+    if (!await inspectRunner(record)) return false;
+    next = performance.now() + 2000;
+    return true;
+  };
 }
 
 const records = (root: string, issue: number | null) => {
@@ -56,6 +80,20 @@ const records = (root: string, issue: number | null) => {
 export function currentRunner(root: string, issue: number): RunnerRecord | undefined {
   const owners = records(root, issue).map(r => r.row).filter(r => r.owner && liveRunner(r));
   return owners.find(r => r.purpose === "coordinator") ?? owners[0];
+}
+
+export async function observeRunner(root: string, issue: number) {
+  const owners = records(root, issue).map(r => r.row).filter(r => r.owner);
+  const live = await Promise.all(owners.map(inspectRunner));
+  return owners.find((row, i) => live[i] && row.purpose === "coordinator") ?? owners.find((_, i) => live[i]);
+}
+
+// Check the exact claim verified by the latest poll again at the point of
+// input. A new coordinator can reuse the same pane, even in the same PID.
+export function ownsConsole(root: string, issue: number, expected: RunnerRecord) {
+  return pidPresent(expected) && records(root, issue).some(({ row }) =>
+    row.owner && row.purpose === "coordinator" && row.token === expected.token &&
+    row.pid === expected.pid && row.command === expected.command && row.pane === expected.pane);
 }
 
 export class Occupied extends Error {
@@ -149,7 +187,7 @@ export async function awaitHandover(root: string, issue: number, token: string) 
   const until = Date.now() + 5000;
   while (Date.now() < until) {
     const parent = records(root, issue).find(other => other.row.token === token);
-    if (!parent || !liveRunner(parent.row)) return;
+    if (!parent || !await inspectRunner(parent.row)) return;
     await wait(50);
   }
 }
@@ -161,7 +199,8 @@ export async function stopRunner(record: RunnerRecord, ms: number) {
     throw error;
   }
   const until = Date.now() + ms;
-  while (liveRunner(record)) {
+  const alive = watchRunner(record);
+  while (await alive()) {
     if (Date.now() >= until) return false;
     await wait(100);
   }
@@ -296,8 +335,9 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       }
       drain();
     }
+    const alive = watchRunner(record);
     if (attach) {
-      if (!exitLine.test(tail) && liveRunner(record)) {
+      if (!exitLine.test(tail) && await alive()) {
         if (tail) printTail();
         output(`Coordinator still running. Rejoin with coord ${record.issue}.\n`);
         return 0;
@@ -306,7 +346,7 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       process.on("SIGTERM", forward);
       process.on("SIGINT", forward);
     }
-    while (liveRunner(record)) { drain(); await wait(150); }
+    while (await alive()) { drain(); await wait(150); }
     drain();
     const code = exitLine.exec(tail)?.[1];
     let fallback;

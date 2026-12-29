@@ -5,7 +5,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
 import { issueRuntimePaths } from "./paths.js";
-import { currentRunner, stoppedConsole } from "./coordinatorRunner.js";
+import { observeRunner, ownsConsole, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
 import { existingLifecycle } from "./agentLifecycle.js";
 import { issueCommand, renderIssueReport } from "./issueReport.js";
 import { readStartState, atomicWriteJson, readCursorsState, themeNames, type AgentConfig, type ViewerSettings } from "./state.js";
@@ -90,7 +90,8 @@ type Page = {
   pending?: { credential: string; until: number };
   finished?: { report: string; url: string | null };
   finishedRevision?: number;
-  console?: { state: string; token?: string; output?: string; resume?: string; exitCode?: number | null };
+  consoleOwner?: RunnerRecord;
+  console?: { state: string; output?: string; resume?: string; exitCode?: number | null };
 };
 
 const clearLaunches = (page: Page, through = Infinity, onlyFile?: string) => {
@@ -340,16 +341,18 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
   const updateConsole = async (page: Page) => {
     const key = page.spec.key;
     if (key === "manual") return;
-    const owner = currentRunner(root, key);
+    const owner = await observeRunner(root, key);
     const paths = issueRuntimePaths(root, key);
     const resume = issueCommand("run", key, root);
     if (owner?.purpose === "coordinator" && owner.pane &&
-        await paneId(page, "control").catch(() => null) === owner.pane) {
-      if (page.console?.token !== owner.token) page.views.get("control")?.close();
+        await paneId(page, "control").catch(() => null) === owner.pane && ownsConsole(root, key, owner)) {
+      if (page.consoleOwner?.token !== owner.token) page.views.get("control")?.close();
       page.panes.set("control", owner.pane);
-      page.console = { state: "running", token: owner.token };
+      page.consoleOwner = owner;
+      page.console = { state: "running" };
       return;
     }
+    page.consoleOwner = undefined;
     page.views.get("control")?.close();
     page.panes.delete("control");
     if (owner) { page.console = { state: "starting" }; return; }
@@ -404,7 +407,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       if (page.finished) return report(page);
       if (!snapshot.available) return suspend(page);
       if (!page.uncertain && page.feed) send(page.feed.socket, {
-        ...snapshot, dropped: [...page.dropped], coord: page.console && { ...page.console, token: undefined }
+        ...snapshot, dropped: [...page.dropped], coord: page.console
       });
     } catch {
       suspend(page);
@@ -570,8 +573,8 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     if (path !== "status" && (scoped.pending || page.finished)) return socket.destroy();
     const agent = page.spec.key !== "manual" && path === page.feed?.id + "/term/control" ? consoleAgent :
       page.spec.agents.find(a => path === page.feed?.id + "/term/" + a.id);
-    const token = page.console?.token;
-    if (agent === consoleAgent && !token) return socket.destroy();
+    const owner = page.consoleOwner;
+    if (agent === consoleAgent && !owner) return socket.destroy();
     if (path !== "status" && (!agent || page.uncertain || page.dropped.has(agent.id) || page.views.has(agent.id) || !page.feed)) return socket.destroy();
     sockets.handleUpgrade(req, socket, head, ws => {
       const beat = () => beats.set(ws, now());
@@ -590,8 +593,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
           if (!current(page) || page.finished) return false;
           if (agent !== consoleAgent) return true;
           const key = page.spec.key;
-          const owner = key !== "manual" ? currentRunner(root, key) : undefined;
-          return owner?.purpose === "coordinator" && owner.token === token && owner.pane === page.panes.get("control");
+          return key !== "manual" && !!owner && owner.pane === page.panes.get("control") && ownsConsole(root, key, owner);
         });
       } else if (page.feed) {
         // The first live page keeps its PTYs. A second page must not enter

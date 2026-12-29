@@ -1,9 +1,10 @@
-import { claimRunner, currentRunner, liveRunner, openRunnerLog, followRunner } from "../src/coordinatorRunner.js";
+import { claimRunner, currentRunner, liveRunner, observeRunner, ownsConsole, openRunnerLog, followRunner } from "../src/coordinatorRunner.js";
 import { defaultTerminalBackend } from "../src/terminal.js";
 import { resolveHookBinding } from "../src/hookPolicy.js";
 import { activateCheckAdditions, recordCheckAddition, persistCheckAdditions } from "../src/checkAmendments.js";
 import { coordinatorConfigSchema } from "../src/state.js";
-import { execFileSync, spawnSync, spawn } from "node:child_process";
+import childProcess, { execFileSync, spawnSync, spawn } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
@@ -499,6 +500,29 @@ const runnerFixture = () => {
   const dead = { ...owner.row, command: "different command" };
   return { paths, owner, log, dead };
 };
+
+it("polls and follows without blocking ps, and rechecks the exact claim on each input", async () => {
+  const { paths, owner, dead } = runnerFixture();
+  const root = paths.coordRoot;
+  const sync = vi.spyOn(childProcess, "spawnSync");
+  syncBuiltinESMExports();
+  try {
+    expect(await observeRunner(root, 1)).toEqual(owner.row);
+    expect(ownsConsole(root, 1, owner.row)).toBe(true);
+    expect(ownsConsole(root, 1, dead)).toBe(false);
+    expect(ownsConsole(root, 1, { ...owner.row, token: "stale" })).toBe(false);
+    owner.release();
+    expect(ownsConsole(root, 1, owner.row)).toBe(false);
+    // A reused PID must still fail the asynchronous command check.
+    expect(await followRunner(paths, dead, vi.fn(), undefined,
+      async () => ({ code: 17, output: "stopped" }))).toBe(17);
+    expect(sync.mock.calls.some(([command]) => command === "ps")).toBe(false);
+  } finally {
+    sync.mockRestore();
+    syncBuiltinESMExports();
+    owner.release();
+  }
+});
 
 it.each(["late", "attached", "redirected", "split trailer", "twice", "twice with yield", "wipe", "primary gone"])(
   "keeps the PR and UTF-8 across rotation (%s)", async mode => {
