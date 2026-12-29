@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, sta
 import { join } from "node:path";
 import { z } from "zod";
 import { sha256, sha256OfFile } from "./hash.js";
-import { git, gitDir, localConfigGet, localConfigUnset } from "./gitExec.js";
+import { git, gitDir, localConfigUnset, readLocalConfig, type LocalConfig } from "./gitExec.js";
 import { containedPath } from "./paths.js";
 
 /**
@@ -110,6 +110,8 @@ export type HookSyncInput = {
   mode: HookMode;
   dryRun: boolean;
   now?: string;
+  /** Where the clone's hooks live, when the caller has already asked Git. */
+  location?: HookLocation;
 };
 
 export type HookSyncOutcome = {
@@ -122,6 +124,12 @@ export type HookSyncOutcome = {
 };
 
 const hooksDirOf = (clone: string): string => join(gitDir(clone), "hooks");
+
+/** What Git says about a clone's hooks; `hooksPath` is a local core.hooksPath that would shadow them. */
+export type HookLocation = { hooksDir: string; hooksPath: string | null };
+
+export const hookLocation = (clone: string, local: LocalConfig = readLocalConfig(clone)): HookLocation =>
+  ({ hooksDir: hooksDirOf(clone), hooksPath: local.get("core.hooksPath") });
 
 /** Resolve a managed path inside the hooks directory, or refuse. */
 const managedTarget = (hooksDir: string, relative: string): string => {
@@ -187,15 +195,15 @@ export const plannedHookContents = (input: Pick<HookSyncInput, "installRoot" | "
   return planned;
 };
 
-export const manifestPath = (clone: string): string => join(hooksDirOf(clone), MANIFEST_NAME);
+export const manifestPath = (clone: string, hooksDir = hooksDirOf(clone)): string => join(hooksDir, MANIFEST_NAME);
 
 export type ManifestRead =
   | { kind: "absent" }
   | { kind: "invalid"; reason: string }
   | { kind: "ok"; manifest: HookManifest };
 
-export const readHookManifest = (clone: string): ManifestRead => {
-  const path = manifestPath(clone);
+export const readHookManifest = (clone: string, hooksDir?: string): ManifestRead => {
+  const path = manifestPath(clone, hooksDir);
   if (!existsSync(path)) return { kind: "absent" };
   let parsed: unknown;
   try {
@@ -215,9 +223,9 @@ export const readHookManifest = (clone: string): ManifestRead => {
  * commit so `coord doctor` can call a stale copy stale.
  */
 export const writeCloneHooks = (input: HookSyncInput): HookSyncOutcome => {
-  const hooksDir = hooksDirOf(input.clone);
+  const { hooksDir, hooksPath } = input.location ?? hookLocation(input.clone);
   const planned = plannedHookContents(input);
-  const previous = readHookManifest(input.clone);
+  const previous = readHookManifest(input.clone, hooksDir);
   const previousManifest = previous.kind === "ok" ? previous.manifest : null;
   const written: string[] = [];
   const repairedMode: string[] = [];
@@ -244,7 +252,6 @@ export const writeCloneHooks = (input: HookSyncInput): HookSyncOutcome => {
   // A clone migrating off the tracked-githooks layout still points core.hooksPath
   // at githooks/, which would shadow everything written below and leave the
   // operator reading hooks that are not the ones git runs.
-  const hooksPath = localConfigGet(input.clone, "core.hooksPath");
   const clearedHooksPath = hooksPath !== null;
 
   for (const [relative, content] of planned) {
@@ -309,7 +316,7 @@ export const writeCloneHooks = (input: HookSyncInput): HookSyncOutcome => {
     if (clearedHooksPath) localConfigUnset(input.clone, "core.hooksPath");
     mkdirSync(hooksDir, { recursive: true });
     const rendered = `${JSON.stringify(manifest, null, 2)}\n`;
-    const manifestFile = manifestPath(input.clone);
+    const manifestFile = manifestPath(input.clone, hooksDir);
     if (!existsSync(manifestFile) || readFileSync(manifestFile, "utf8") !== rendered) {
       writeFileSync(manifestFile, rendered, "utf8");
     }
@@ -326,8 +333,9 @@ export type HookRemovalOutcome = { removed: string[]; restored: string[]; kept: 
  * operator edited by hand is left in place and reported: uninstall is not
  * licensed to delete work it did not create.
  */
-export const removeCloneHooks = (clone: string, options: { dryRun: boolean }): HookRemovalOutcome => {
-  const read = readHookManifest(clone);
+export const removeCloneHooks = (clone: string, options: { dryRun: boolean; hooksDir?: string }): HookRemovalOutcome => {
+  const hooksDir = options.hooksDir ?? hooksDirOf(clone);
+  const read = readHookManifest(clone, hooksDir);
   const removed: string[] = [];
   const restored: string[] = [];
   const kept: string[] = [];
@@ -337,7 +345,6 @@ export const removeCloneHooks = (clone: string, options: { dryRun: boolean }): H
     return { removed, restored, kept };
   }
 
-  const hooksDir = hooksDirOf(clone);
   for (const [relative, digest] of Object.entries(read.manifest.files)) {
     const target = managedTarget(hooksDir, relative);
     if (!existsSync(target)) continue;
@@ -361,7 +368,7 @@ export const removeCloneHooks = (clone: string, options: { dryRun: boolean }): H
     if (!options.dryRun) renameSync(backup, target);
   }
 
-  if (!options.dryRun) rmSync(manifestPath(clone), { force: true });
+  if (!options.dryRun) rmSync(manifestPath(clone, hooksDir), { force: true });
   return { removed, restored, kept };
 };
 
@@ -390,9 +397,10 @@ export const inspectCloneHooks = (input: {
   installRoot: string;
   installCommit: string;
   canonicalDigest?: string;
+  location?: HookLocation;
 }): HookDrift => {
-  const read = readHookManifest(input.clone);
-  const hooksDir = hooksDirOf(input.clone);
+  const { hooksDir, hooksPath } = input.location ?? hookLocation(input.clone);
+  const read = readHookManifest(input.clone, hooksDir);
   if (read.kind === "absent") {
     const anyPresent = HOOK_NAMES.some((name) => existsSync(join(hooksDir, name)));
     return anyPresent ? { kind: "unmanaged" } : { kind: "absent" };
@@ -400,7 +408,6 @@ export const inspectCloneHooks = (input: {
   if (read.kind === "invalid") return { kind: "invalid-manifest", reason: read.reason };
   const manifest = read.manifest;
 
-  const hooksPath = localConfigGet(input.clone, "core.hooksPath");
   if (hooksPath !== null) return { kind: "shadowed", hooksPath };
 
   let expected: Map<string, string>;

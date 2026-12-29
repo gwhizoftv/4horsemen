@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { inspectCommitRange, parseNameStatusRecordsZ, type GitNameStatusChange } from "./pinValidation.js";
+import { inspectCommitRange, parseNameStatusRecordsZ, type CommitRangeInspector, type GitNameStatusChange } from "./pinValidation.js";
 import type { CheckCommand, CoordinatorConfig, StartState } from "./state.js";
 
 export type ChangeClass = "coordination" | "documentation" | "product";
@@ -36,8 +36,10 @@ export const classifyChanges = (input: ChangeInput, policy: Policy): ClassifiedC
     : result("coordination", "coordination evidence only");
 };
 
-export const inspectRangeChanges = (root: string, base: string, tip: string): ChangeInput => {
-  const range = inspectCommitRange(root, base, tip);
+export const inspectRangeChanges = (
+  root: string, base: string, tip: string, inspect: CommitRangeInspector = inspectCommitRange
+): ChangeInput => {
+  const range = inspect(root, base, tip);
   return { identity: `${base}..${tip}`, changes: range.ok ? range.changes : null,
     ...(range.ok ? {} : { reason: range.reason }) };
 };

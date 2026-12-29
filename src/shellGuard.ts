@@ -4,7 +4,7 @@ import { basename, join, resolve } from "node:path";
 import { object, stringField, type GuardVendor } from "./agentEvent.js";
 import { agentLifecycleHookPath, hasManagedGuard } from "./agentHookSync.js";
 import { containmentCoverage, containmentSchema, readAgentLifecycle, recordContainmentEvidence } from "./agentLifecycle.js";
-import { localConfigGet, trackedPath } from "./gitExec.js";
+import { localConfigGet, trackedLookup } from "./gitExec.js";
 import { sha256 } from "./hash.js";
 import { resolveWorkspaceConfig } from "./hookPolicy.js";
 import { assertNoSymlink, issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
@@ -18,11 +18,13 @@ const GUARD_REVISION = "shell-guard-v2";
 // The tool sandbox can write its clone, not the owner's lifecycle/journal.
 // This bounded, advisory mailbox uses the already-ignored managed directory.
 const probeMailbox = (clone: string) => join(clone, ".coord", "containment-observation.json");
-export const containmentPolicy = (clone: string, vendor: string): { policyRevision: string; binding: string } | null => {
+export const containmentPolicy = (
+  clone: string, vendor: string, tracked = trackedLookup(clone)
+): { policyRevision: string; binding: string } | null => {
   try {
     const shim = readFileSync(join(clone, GIT_WRAPPER_RELATIVE_PATH));
     const path = agentLifecycleHookPath(clone, vendor);
-    if (!path || trackedPath(clone, path)) return null;
+    if (!path || tracked(path)) return null;
     const raw = readFileSync(path, "utf8");
     if (!hasManagedGuard(JSON.parse(raw), vendor)) return null;
     return { policyRevision: sha256(shim).slice(0, 12), binding: sha256(`${GUARD_REVISION}\n${sha256(shim)}\n${raw}`) };

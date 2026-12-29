@@ -1,10 +1,10 @@
 import childProcess from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { git, localConfigGet, worktreeRoot } from "../src/gitExec.js";
+import { git, localConfigGet, readLocalConfig, trackedLookup, worktreeRoot } from "../src/gitExec.js";
 import {
   OWNER_WORKSPACE_CONFIG_KEY,
   nestedConfigPath,
@@ -267,5 +267,46 @@ describe("workspace layout", () => {
 
     expect(resolveWorkspaceFromProduct(first.productRoot).configPath).toBe(firstConfig);
     expect(resolveWorkspaceFromProduct(second.productRoot).configPath).toBe(secondConfig);
+  });
+});
+
+describe("one reading for several Git questions", () => {
+  const repo = () => { const product = makeGitRepo(); products.push(product); return product.productRoot; };
+
+  it("answers every key as a single-key read does, including odd, repeated, missing and unreadable values", () => {
+    const root = repo(), file = join(root, ".git/config");
+    appendFileSync(file, '[coord]\n\tcliEntry = "  /a b  "\n\tvalueless\n\tempty =\n\tagain = one\n\tagain = two\n' +
+      '[credential "https://GitHub.com"]\n\thelper =\n\thelper = "!x \\"y\\""\n[include]\n\tpath = other\n');
+    writeFileSync(join(root, ".git/other"), "[coord]\n\tincluded = yes\n");
+    const keys = ["coord.cliEntry", "COORD.CLIENTRY", "coord.valueless", "coord.empty", "coord.again", "coord.included", "coord.absent",
+      "credential.https://GitHub.com.Helper", "credential.https://github.com.helper"];
+    const same = () => {
+      const local = readLocalConfig(root);
+      expect(keys.map((key) => [key, local.get(key)])).toEqual(keys.map((key) => [key, localConfigGet(root, key)]));
+      return local;
+    };
+    const local = same();
+    expect(local.error).toBeNull();
+    expect(local.get("coord.cliEntry")).toBe("/a b");
+    expect(local.values("coord.cliEntry")).toEqual(["  /a b  "]);
+    expect(local.values("credential.https://GitHub.com.helper")).toEqual(["", '!x "y"']);
+    // Git lists a missing file as an error, but `--get` calls each key unset.
+    rmSync(file);
+    expect(same().error).toBeNull();
+    writeFileSync(file, "[broken\n");
+    expect(same().error).toContain("bad config line 1");
+  });
+
+  it("reads tracked files once per lookup and sees later changes only through a new one", () => {
+    const root = repo();
+    writeFileSync(join(root, "Kept.txt"), "x");
+    mkdirSync(join(root, "Folder"));
+    writeFileSync(join(root, "Folder/file"), "x");
+    git(root, "add", "Kept.txt");
+    const tracked = trackedLookup(root);
+    expect(tracked(join(root, "kept.TXT"))).toBe("Kept.txt");
+    git(root, "add", "Folder/file");
+    expect(tracked(join(root, "folder"))).toBeNull();
+    expect(trackedLookup(root)(join(root, "absent"), join(root, "folder"))).toBe("Folder/file");
   });
 });

@@ -10,7 +10,7 @@ import {
 } from "./agentHookSync.js";
 import { atomicWriteJson } from "./state.js";
 import { coordNodeCommand } from "./githubAuth.js";
-import { trackedPath } from "./gitExec.js";
+import { trackedLookup, type TrackedLookup } from "./gitExec.js";
 import type { EffectOptions } from "./setupWorkspace.js";
 
 /**
@@ -177,9 +177,9 @@ export const renderClaudeStatusLineWrapper = (cliEntry: string, clone: string, d
   ].join("\n");
 };
 
-const trackedStatusLine = (clone: string): string | null => {
+const trackedStatusLine = (clone: string, tracked: TrackedLookup): string | null => {
   const { local, wrapper, manifest, lock } = claudeStatusLinePaths(clone);
-  return trackedPath(clone, local, wrapper, manifest, lock);
+  return tracked(local, wrapper, manifest, lock);
 };
 
 export type ClaudeStatusLineInspection =
@@ -218,12 +218,13 @@ const plan = (context: ClaudeStatusLineContext & { cliEntry: string }): Plan => 
 };
 
 export const syncClaudeStatusLine = (
-  input: ClaudeStatusLineContext & { cliEntry: string; options: EffectOptions }
+  input: ClaudeStatusLineContext & { cliEntry: string; options: EffectOptions; tracked?: TrackedLookup }
 ): { changed: boolean; disabled: string | null } => {
   const paths = claudeStatusLinePaths(input.clone);
-  const tracked = trackedStatusLine(input.clone);
+  const lookup = input.tracked ?? trackedLookup(input.clone);
+  const tracked = trackedStatusLine(input.clone, lookup);
   if (tracked) {
-    const settings = trackedPath(input.clone, paths.local);
+    const settings = lookup(paths.local);
     const reason = trackedHookWarning("claude", settings ?? tracked, settings === null);
     input.options.log(`Warning: ${reason}\n`);
     return { changed: false, disabled: reason };
@@ -248,10 +249,10 @@ export const syncClaudeStatusLine = (
 
 /** Restore the clone-local prior value only while the tee is still ours. */
 export const removeClaudeStatusLine = (input: {
-  clone: string; options: EffectOptions
+  clone: string; options: EffectOptions; tracked?: TrackedLookup
 }): { changed: boolean; kept: boolean; tracked?: string } => {
   const paths = claudeStatusLinePaths(input.clone);
-  const tracked = trackedStatusLine(input.clone);
+  const tracked = trackedStatusLine(input.clone, input.tracked ?? trackedLookup(input.clone));
   if (tracked) return { changed: false, kept: true, tracked };
   const manifest = readManifest(paths.manifest);
   if (manifest === null) return { changed: false, kept: existsSync(paths.manifest) };
@@ -273,9 +274,11 @@ export const removeClaudeStatusLine = (input: {
 };
 
 /** Read-only: never probes, mutates, or prints the owner's command. */
-export const inspectClaudeStatusLine = (input: ClaudeStatusLineContext & { cliEntry: string }): ClaudeStatusLineInspection => {
+export const inspectClaudeStatusLine = (
+  input: ClaudeStatusLineContext & { cliEntry: string; tracked?: TrackedLookup }
+): ClaudeStatusLineInspection => {
   const paths = claudeStatusLinePaths(input.clone);
-  const tracked = trackedStatusLine(input.clone);
+  const tracked = trackedStatusLine(input.clone, input.tracked ?? trackedLookup(input.clone));
   if (tracked) return { kind: "tracked", path: tracked };
   let planned: Plan;
   try {

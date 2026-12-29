@@ -42,7 +42,8 @@ import {
 } from "./ballotPublication.js";
 import { computeInputSetHash, evaluateEvidence, extractApprovedPaths, type EvidenceMirror } from "./evidence.js";
 import { verifyFinalization } from "./finalization.js";
-import { inspectRangeChanges, selectCandidateVerification, selectVerification } from "./changeClassification.js";
+import { inspectRangeChanges, selectCandidateVerification, selectVerification, type ChangeInput } from "./changeClassification.js";
+import { inspectCommitRange, type CommitRangeInspection, type CommitRangeInspector } from "./pinValidation.js";
 import { runVerification, type RunVerificationInput, type RunVerificationResult } from "./verificationRunner.js";
 import { releaseLock, tryAcquireLock } from "./verificationReceipts.js";
 import { createVerificationIngestor, verificationMeasurement } from "./verificationLog.js";
@@ -1432,6 +1433,26 @@ export class CoordinatorRunLoop {
   private readonly hookIdleWaits = new Map<string, {
     wait: string; refusedAt: number | null; code: string; codeAt: number; warnedAt: number | null; warnedCode: string | null;
   }>();
+
+  /**
+   * Commit pairs already read in this tick. Both ends are full commit IDs, so a
+   * successful reading cannot go stale; a failed one can be cured by the next
+   * fetch, so it is never kept.
+   */
+  private readonly rangesThisTick = new Map<string, CommitRangeInspection>();
+
+  private readonly inspectRange: CommitRangeInspector = (root, base, tip) => {
+    const pair = `${root}\0${base}\0${tip}`;
+    const known = this.rangesThisTick.get(pair);
+    if (known !== undefined) return known;
+    const inspected = inspectCommitRange(root, base, tip);
+    if (inspected.ok) this.rangesThisTick.set(pair, inspected);
+    return inspected;
+  };
+
+  private rangeChanges(base: string, tip: string): ChangeInput {
+    return inspectRangeChanges(this.mirror.path, base, tip, this.inspectRange);
+  }
 
   private readonly skipOwnerViews: boolean;
   constructor(readonly paths: IssueRuntimePaths, dependencies: RunLoopDependencies = {}) {
@@ -3610,7 +3631,7 @@ export class CoordinatorRunLoop {
     if (observation.status !== "satisfied" || order.stepId !== "R7.finalize" || !observation.productPin) return cursors;
     const authorizedPin = order.inputs.find((input) => input.kind === "consensus")?.commitSha;
     if (!authorizedPin || (cursors.checkAmendments ?? []).some((entry) => entry.authorizedPin === authorizedPin)) return cursors;
-    const final = verifyFinalization({ root: this.mirror.path, issue: start.issue, consensusSha: authorizedPin, finalSha: observation.productPin });
+    const final = verifyFinalization({ root: this.mirror.path, inspect: this.inspectRange, issue: start.issue, consensusSha: authorizedPin, finalSha: observation.productPin });
     if (!final.ok) return cursors;
     const pending = new Map<string, CheckProposal>();
     for (const submission of cursors.accepted) {
@@ -3627,7 +3648,7 @@ export class CoordinatorRunLoop {
       const addition = recordCheckAddition(this.mirror.path, start.issue, proposal);
       if (!additions.some((entry) => entry.id === addition.id)) additions.push(addition);
     }
-    const selected = selectVerification(inspectRangeChanges(this.mirror.path, start.baselineSha, observation.productPin), start, "finalization", start.checks);
+    const selected = selectVerification(this.rangeChanges(start.baselineSha, observation.productPin), start, "finalization", start.checks);
     const commands = amendedChecks(start, selected.commands, additions);
     const policyDigest = effectiveCheckDigest(start, commands, additions);
     const amendment = { id: policyDigest, authorizedPin, additions, commands, policyDigest, recordedAt: this.now() };
@@ -3659,7 +3680,7 @@ export class CoordinatorRunLoop {
     if (consensusSha !== retry.consensusSha || retry.issueSessionId !== start.issueSessionId || retry.baselineSha !== start.baselineSha) {
       return replay("The authorized finalization inputs changed.");
     }
-    const verified = verifyFinalization({ root: this.mirror.path, issue: start.issue, consensusSha, finalSha: proposed.productPin });
+    const verified = verifyFinalization({ root: this.mirror.path, inspect: this.inspectRange, issue: start.issue, consensusSha, finalSha: proposed.productPin });
     if (!verified.ok) return replay(verified.details);
     const newer = proposed.productPin !== retry.submissionSha && await this.mirror.isAncestor(retry.submissionSha, proposed.productPin);
     this.authority(cursors);
@@ -3676,12 +3697,12 @@ export class CoordinatorRunLoop {
     if (observation.status !== "satisfied" || order.stepId !== "R7.finalize" || observation.productPin === undefined) return observation;
     const consensusSha = order.inputs.find((input) => input.kind === "consensus")?.commitSha;
     if (consensusSha === undefined) return { ...observation, status: "rejected", outstanding: ["no consensus pin is bound to finalization"] };
-    const verified = verifyFinalization({ root: this.mirror.path, issue: start.issue, consensusSha, finalSha: observation.productPin });
+    const verified = verifyFinalization({ root: this.mirror.path, inspect: this.inspectRange, issue: start.issue, consensusSha, finalSha: observation.productPin });
     if (!verified.ok) return { ...observation, status: "rejected", outstanding: [verified.details] };
 
     // Evidence cleanup is the final commit, not the full issue change. Always
     // classify from the frozen issue baseline, never the cleanup's parent.
-    const selected = selectVerification(inspectRangeChanges(this.mirror.path, start.baselineSha, observation.productPin),
+    const selected = selectVerification(this.rangeChanges(start.baselineSha, observation.productPin),
       start, "finalization", start.checks);
     const amendment = cursors.checkAmendments?.find((entry) => entry.authorizedPin === consensusSha);
     const commands = amendedChecks(start, selected.commands, amendment?.additions);
@@ -3727,7 +3748,7 @@ export class CoordinatorRunLoop {
       return observation;
     }
     const pin = observation.productPin;
-    const selected = selectCandidateVerification(inspectRangeChanges(this.mirror.path, start.baselineSha, pin), start);
+    const selected = selectCandidateVerification(this.rangeChanges(start.baselineSha, pin), start);
     const verified = await this.runGateVerification(start, order, cursors, "candidate", pin, selected, selected.commands);
     this.authority(cursors);
     appendJournal(this.paths, { type: "candidate-check", agent: order.agent, actionId: order.actionId, details: {
@@ -3794,7 +3815,7 @@ export class CoordinatorRunLoop {
       const authorizedPin = deriveBoundInputs(start, cursors, "R7.finalize", null)
         .find((input) => input.kind === "consensus")?.commitSha;
       const amendment = cursors.checkAmendments?.find((entry) => entry.authorizedPin === authorizedPin);
-      const selected = selectVerification(inspectRangeChanges(this.mirror.path, start.baselineSha, finalSha), start, "finalization", start.checks);
+      const selected = selectVerification(this.rangeChanges(start.baselineSha, finalSha), start, "finalization", start.checks);
       const commands = amendedChecks(start, selected.commands, amendment?.additions);
       if ((accepted?.policyDigest !== undefined || amendment !== undefined) &&
           accepted?.policyDigest !== effectiveCheckDigest(start, commands, amendment?.additions)) {
@@ -4158,6 +4179,7 @@ export class CoordinatorRunLoop {
     const start = readStartState(this.paths);
     try {
       let cursors = readCursorsState(this.paths);
+      this.rangesThisTick.clear();
       this.ownerAttemptsThisTick.clear();
       for (const request of this.ownerReminders.splice(0)) {
         if (cursors.abandoned || cursors.completed) break;

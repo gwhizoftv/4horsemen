@@ -2,6 +2,7 @@ import {
   displayGitPaths,
   inspectCommitRange,
   isCurrentIssueCoordinationPath,
+  type CommitRangeInspector,
   type GitNameStatusChange
 } from "./pinValidation.js";
 
@@ -38,6 +39,8 @@ export type VerifyFinalizationParams = {
   consensusSha: string;
   /** Proposed merge-ready PR head. */
   finalSha: string;
+  /** How the range is read; the coordinator passes its per-tick reader. */
+  inspect?: CommitRangeInspector;
 };
 
 const gitShaPattern = /^[a-f0-9]{40}$/;
@@ -72,7 +75,7 @@ export const verifyFinalization = (params: VerifyFinalizationParams): Finalizati
     return rejected(params, "invalid-commit", "Authorized revision and final commits must be 40-character lowercase Git SHAs.");
   }
 
-  const inspected = inspectCommitRange(params.root, params.consensusSha, params.finalSha);
+  const inspected = (params.inspect ?? inspectCommitRange)(params.root, params.consensusSha, params.finalSha);
 
   if (!inspected.ok) {
     if (inspected.reason === "missing-base") {

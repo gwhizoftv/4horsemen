@@ -2,8 +2,8 @@ import { missingNodePins } from "./verificationEnvironment.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { git, localConfigGet, worktreeRoot } from "./gitExec.js";
-import { canonicalSourceDigest, inspectCloneHooks, readHookManifest } from "./hookSync.js";
+import { git, readLocalConfig, trackedLookup, worktreeRoot } from "./gitExec.js";
+import { canonicalSourceDigest, hookLocation, inspectCloneHooks, readHookManifest } from "./hookSync.js";
 import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, resolveHookBinding, resolvesExecutable, unresolvableCommands, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
 import { GIT_WRAPPER_RELATIVE_PATH, grokLauncherKind, hasTerminalDeliveryAdapter, postCompleteCwd, postCompleteProductRoot, productName } from "./setupWorkspace.js";
@@ -168,7 +168,8 @@ const checkClone = (input: {
     return findings;
   }
 
-  const identity = localConfigGet(clone, "consensus.agentId");
+  const local = readLocalConfig(clone);
+  const identity = local.get("consensus.agentId");
   if (identity === null) {
     findings.push(
       finding(
@@ -188,18 +189,19 @@ const checkClone = (input: {
       )
     );
   }
-  if (localConfigGet(clone, "consensus.agentLabel") === null) {
+  if (local.get("consensus.agentLabel") === null) {
     findings.push(
       finding("identity", clone, "consensus.agentLabel is unset, so the commit-message prefix is unresolved.", "Re-run coord install.")
     );
   }
   // A vendored clone deliberately has no install root: its hook bodies are
   // copies, and a set key would give post-merge two candidate templates.
-  const manifest = readHookManifest(clone);
+  const location = hookLocation(clone, local);
+  const manifest = readHookManifest(clone, location.hooksDir);
   const vendored = manifest.kind === "ok" && manifest.manifest.mode === "vendor";
   const requiredKeys = vendored ? [CLI_ENTRY_KEY, WORKSPACE_CONFIG_KEY] : [INSTALL_ROOT_KEY, CLI_ENTRY_KEY, WORKSPACE_CONFIG_KEY];
   for (const key of requiredKeys) {
-    if (localConfigGet(clone, key) === null) {
+    if (local.get(key) === null) {
       findings.push(finding("installRoot", clone, `${key} is unset in this agent clone.`, "Re-run coord install."));
     }
   }
@@ -211,7 +213,7 @@ const checkClone = (input: {
       [INSTALL_ROOT_KEY, stamp.installRoot],
       [CLI_ENTRY_KEY, stamp.cliEntry]
     ] as const) {
-      const actual = localConfigGet(clone, key);
+      const actual = local.get(key);
       if (actual !== null && actual !== expected) {
         findings.push(
           finding(
@@ -224,7 +226,7 @@ const checkClone = (input: {
       }
     }
   }
-  if (localConfigGet(clone, WORKSPACE_CONFIG_KEY) !== input.configPath) {
+  if (local.get(WORKSPACE_CONFIG_KEY) !== input.configPath) {
     findings.push(
       finding(
         "startCompatibility",
@@ -241,6 +243,7 @@ const checkClone = (input: {
       clone,
       installRoot: stamp.installRoot,
       installCommit: stamp.commit,
+      location,
       ...(input.installDigest === null ? {} : { canonicalDigest: input.installDigest })
     });
     if (drift.kind === "absent") {
@@ -321,11 +324,12 @@ const checkClone = (input: {
       "Coordinator Git shim is missing or not executable; the native guard also needs it for policy checks.",
       "Re-run coord install. Runtime coverage must be measured in the actual agent tool; see coord status."));
     let lifecycle: ReturnType<typeof inspectAgentLifecycleHooks>;
+    const tracked = trackedLookup(clone);
     try {
-      lifecycle = inspectAgentLifecycleHooks({ clone, agent: input.agent.id, cliEntry: stamp.cliEntry });
+      lifecycle = inspectAgentLifecycleHooks({ clone, agent: input.agent.id, cliEntry: stamp.cliEntry, tracked });
       if (input.agent.id === "claude" && lifecycle.kind !== "tracked") {
         tee = inspectClaudeStatusLine({
-          clone, home: input.home, cliEntry: stamp.cliEntry, launcher: join(clone, input.agent.launcher)
+          clone, home: input.home, cliEntry: stamp.cliEntry, launcher: join(clone, input.agent.launcher), tracked
         });
       }
     } catch (error) {

@@ -35,7 +35,7 @@ export const git = (cwd: string, ...args: readonly string[]): GitResult => {
   const context = `Cannot run git ${args.join(" ")} in ${cwd}`;
   const problem = workingDirectoryProblem(cwd);
   if (problem !== null) throw new Error(`${context}: ${problem}`);
-  const inventory = ["ls-files", "ls-tree", "status"].includes(args[0] ?? "") && args.includes("-z");
+  const inventory = ["ls-files", "ls-tree", "status", "config"].includes(args[0] ?? "") && args.includes("-z");
   const result = spawnSync("git", args, {
     cwd, encoding: "utf8", env: hermeticGitEnv(), ...(inventory ? { maxBuffer: 64 * 1024 * 1024 } : {})
   });
@@ -73,6 +73,40 @@ export const localConfigGet = (clone: string, key: string): string | null => {
   return value === "" ? null : value;
 };
 
+/** One reading of a repository's config file, for callers that need several keys. */
+export type LocalConfig = {
+  /** Why Git could not read the file. A missing file is not an error: it is readable and empty, as it is for `--get`. */
+  error: string | null;
+  /** Every value of a key in file order, exactly as stored. */
+  values: (key: string) => readonly string[];
+  /** The same answer `localConfigGet` gives. */
+  get: (key: string) => string | null;
+};
+
+/** Git lists section and variable names in lowercase; a subsection keeps its case. */
+const listedKey = (key: string): string => {
+  const first = key.indexOf("."), last = key.lastIndexOf(".");
+  return key.slice(0, first).toLowerCase() + key.slice(first, last) + key.slice(last).toLowerCase();
+};
+
+/** Read the whole file with one process, where `localConfigGet` needs one per key. */
+export const readLocalConfig = (repo: string, scope: "--local" | "--worktree" = "--local"): LocalConfig => {
+  const listing = git(repo, "config", scope, "--list", "-z");
+  // `--list` also fails on a file that does not exist yet, where `--get` only
+  // reports the key as unset (exit 1). Ask that way before calling it an error.
+  const probe = listing.exitCode === 0 ? null : git(repo, "config", scope, "--get", "coord.unset");
+  const error = probe === null || probe.exitCode === 1 ? null : probe.stderr.trim();
+  const found = new Map<string, string[]>();
+  for (const entry of listing.exitCode === 0 ? listing.stdout.split("\0") : []) {
+    if (entry === "") continue;
+    const end = entry.indexOf("\n");
+    const key = end === -1 ? entry : entry.slice(0, end);
+    found.set(key, [...(found.get(key) ?? []), end === -1 ? "" : entry.slice(end + 1)]);
+  }
+  const values = (key: string): readonly string[] => found.get(listedKey(key)) ?? [];
+  return { error, values, get: (key) => values(key).at(-1)?.trim() || null };
+};
+
 export const localConfigSet = (clone: string, key: string, value: string): void => {
   gitOrThrow(clone, "config", "--local", key, value);
 };
@@ -100,33 +134,48 @@ export const hasUncommittedChanges = (clone: string): boolean =>
 
 /** Return the spelling Git knows, even on a case-sensitive machine. Include
  * descendants because a managed status-line lock can be a whole directory. */
-export const trackedPath = (repo: string, ...paths: string[]): string | null => {
+export const trackedPath = (repo: string, ...paths: string[]): string | null => trackedLookup(repo)(...paths);
+
+export type TrackedLookup = (...paths: string[]) => string | null;
+
+/** `trackedPath` for several questions about one unchanged index: Git is read
+ * at the first question only. Make a new lookup after anything stages or commits. */
+export const trackedLookup = (repo: string): TrackedLookup => {
+  let inventory: ReturnType<typeof readTracked> | undefined;
+  return (...paths) => {
+    inventory ??= readTracked(repo);
+    if (inventory === null) return null;
+    const targets = paths.map(path => relative(repo, path).toLowerCase());
+    if (targets.length === 0) return null; // Uninstall preflight only needs to verify both listings.
+    const match = (names: readonly string[]) => names.find(name => {
+      const folded = name.toLowerCase();
+      return targets.some(target => folded === target || folded.startsWith(target + "/"));
+    });
+    return match(inventory.index) ?? match(inventory.committed) ?? null;
+  };
+};
+
+const readTracked = (repo: string): { index: string[]; committed: string[] } | null => {
   // No discovery in an enclosing repository. Linked worktrees have a gitfile.
   if (!lstatSync(join(repo, ".git"), { throwIfNoEntry: false })) return null;
   const root = worktreeRoot(repo);
   if (!root) throw new Error(`Cannot determine Git worktree root in ${repo}`);
   if (realpathSync(root) !== realpathSync(repo)) return null;
-  const targets = paths.map(path => relative(repo, path).toLowerCase());
-  const match = (listing: GitResult): string | undefined => {
+  const names = (listing: GitResult): string[] => {
     if (listing.exitCode !== 0 || (listing.stdout !== "" && !listing.stdout.endsWith("\0"))) {
       throw new Error(`Cannot read tracked paths in ${repo}: ${listing.stderr.trim() || "incomplete Git output"}`);
     }
-    if (targets.length === 0) return undefined; // Uninstall preflight only needs to verify both listings.
-    return listing.stdout.split("\0").find(name => {
-      const folded = name.toLowerCase();
-      return targets.some(target => folded === target || folded.startsWith(target + "/"));
-    });
+    return listing.stdout.split("\0");
   };
-  const index = match(git(repo, "ls-files", "-z"));
+  const index = names(git(repo, "ls-files", "-z"));
   const tree = git(repo, "ls-tree", "-r", "-z", "--name-only", "HEAD");
   if (tree.exitCode !== 0) {
     // Only an unborn branch can safely omit the committed inventory.
     const head = git(repo, "symbolic-ref", "-q", "HEAD");
     if (head.exitCode === 0 && head.stdout.startsWith("refs/heads/")) {
       const ref = git(repo, "show-ref", "--verify", "--quiet", head.stdout.trim());
-      if (ref.exitCode === 1 && !ref.stderr) return index ?? null;
+      if (ref.exitCode === 1 && !ref.stderr) return { index, committed: [] };
     }
   }
-  const committed = match(tree);
-  return index ?? committed ?? null;
+  return { index, committed: names(tree) };
 };
