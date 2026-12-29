@@ -1,0 +1,24 @@
+{
+  "protocolVersion": 1,
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "agent": "antigravity",
+  "inputSetHash": "79f68d5974d5761527a5e0fb10c816d4954590c4bd6cae4ea57ef816ff111bc4",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "d4ef0c65f42b582bc6a6521967cde432f4b95503",
+  "scopeHash": "98c827cc82b2cd5cedebfe8c1d7be4a6afcfc82d088cdc43de33cb85544ff62a",
+  "approvedPaths": [
+    "@xterm/xterm",
+    "client.js",
+    "docs/coord-driver.md",
+    "feed.onclose",
+    "feed.onmessage",
+    "navigator.clipboard.writeText",
+    "src/xtermDaemon.ts",
+    "templates/xterm/client.js",
+    "term.attachCustomKeyEventHandler",
+    "term.onData",
+    "test/xtermDaemon.test.ts",
+    "view.copied"
+  ]
+}
