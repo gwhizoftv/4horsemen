@@ -118,7 +118,12 @@ export async function awaitHandover(root: string, issue: number, token: string) 
   }
 }
 
-export async function waitForStop(record: RunnerRecord, ms: number) {
+export async function stopRunner(record: RunnerRecord, ms: number) {
+  try { process.kill(record.pid, "SIGTERM"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+    throw error;
+  }
   const until = Date.now() + ms;
   while (liveRunner(record)) {
     if (Date.now() >= until) return false;

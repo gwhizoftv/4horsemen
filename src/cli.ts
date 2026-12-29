@@ -40,7 +40,7 @@ import { hookVerificationRecorder } from "./verificationLog.js";
 import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, readPreviousConfig, readDeclaration, uninstall } from "./install.js";
 import { setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
-import { awaitHandover, claimRunner, currentRunner, Occupied, openRunnerLog, followRunner, waitForStop, type RunnerRecord } from "./coordinatorRunner.js";
+import { awaitHandover, claimRunner, currentRunner, Occupied, openRunnerLog, followRunner, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
 import { remote, remoteRequest } from "./remote.js";
 import { viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
@@ -2151,8 +2151,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         const owner = currentRunner(root, issue);
         if (owner) {
           if (owner.purpose !== "coordinator") { io.stderr(new Occupied(owner).message + "\n"); return 1; }
-          process.kill(owner.pid, "SIGTERM");
-          if (!await waitForStop(owner, 30000)) {
+          if (!await stopRunner(owner, 30000)) {
             io.stderr(`Coordinator pid ${owner.pid} will stop after its current step. Nothing closed. Retry coord detach ${issue}.\n`);
             return 1;
           }

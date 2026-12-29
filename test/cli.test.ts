@@ -257,6 +257,27 @@ it("joins a start without touching its clones and guards resume, wipe and uninst
   } finally { owner?.release(); vi.unstubAllEnvs(); }
 });
 
+it.each(["ESRCH", "EPERM"])("detaches only if SIGTERM reports the coordinator already gone (%s)", async code => {
+  const f = setup();
+  const owner = claimRunner(f.runtime, 1, "coordinator");
+  const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockResolvedValue({
+    killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped"
+  });
+  const kill = vi.spyOn(process, "kill").mockImplementation((_pid, signal) => {
+    if (signal === 0) return true;
+    if (code === "ESRCH") owner.release();
+    throw Object.assign(new Error(code), { code });
+  });
+  try {
+    const result = await runCli(["detach", "1", "--config", f.configPath, "--coord-runtime", f.runtime], {
+      terminalBackend: { ...defaultTerminalBackend, detachIssue }, io: { stdout: vi.fn(), stderr: vi.fn() }
+    });
+    expect(kill).toHaveBeenCalledWith(owner.row.pid, "SIGTERM");
+    expect(result).toBe(code === "ESRCH" ? 0 : 2);
+    expect(detachIssue).toHaveBeenCalledTimes(code === "ESRCH" ? 1 : 0);
+  } finally { kill.mockRestore(); owner.release(); }
+});
+
 it("recognizes a live coordinator across caller locales with non-ASCII arguments", () => {
   const root = mkdtempSync(join(tmpdir(), "coord-josé-"));
   roots.push(root);
