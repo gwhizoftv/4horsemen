@@ -1,6 +1,6 @@
 import { mkdtempSync, openSync, readSync, closeSync, rmSync, fstatSync, constants, accessSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
-import { platform, tmpdir } from "node:os";
+import { constants as osConstants, platform, tmpdir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { isGrokSeat, type AgentConfig, type OwnerUiKind } from "./state.js";
 import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside } from "./paths.js";
@@ -1488,7 +1488,12 @@ export class TmuxController implements TerminalAdapter {
     const pane = await this.runner(["display-message", "-p", "-t", target, "#{pane_dead}:#{pane_dead_status}:#{pane_dead_signal}"]);
     const [dead, status, signal] = pane.stdout.trim().split(":");
     if (pane.exitCode || dead !== "1") return null;
-    return { code: signal ? 128 + Number(signal) : Number(status || 1), output: cleanOutput(await this.capturePane(target)) };
+    // tmux can report either a number or a platform signal name (e.g. "kill" on macOS).
+    const name = "SIG" + (signal ?? "").toUpperCase().replace(/^SIG/, "");
+    const number = Number(signal) || osConstants.signals[name as NodeJS.Signals];
+    const code = signal ? 128 + number : Number(status || 1);
+    return { code: Number.isInteger(code) && code >= 0 && code <= 255 ? code : 1,
+      output: cleanOutput(await this.capturePane(target)) };
   }
 
   async followConsole(issue: number, pane: string, isCurrent: () => boolean = () => true) {

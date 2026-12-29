@@ -289,6 +289,14 @@ describe("Claude usage-wait veto", () => {
 });
 
 describe("tmux boundary", () => {
+  it.each([
+    ["1::kill", 137], ["1::SIGTERM", 143], ["1::9", 137], ["1::unknown", 1],
+    ["1:0:", 0], ["1:bad:", 1], ["1::", 1]
+  ] as const)("returns a valid exit code for the dead console %s", async (fields, code) => {
+    const tmux = new TmuxController(async args => ok(args[0] === "display-message" ? fields : "output"));
+    expect(await tmux.consoleExit(9)).toMatchObject({ code });
+  });
+
   it("probes the selected session through the CLI runner and suppresses host probes under Vitest", async () => {
     const runner = vi.fn<ProcessRunner>().mockResolvedValueOnce(ok()).mockResolvedValueOnce({
       exitCode: 1, stdout: "", stderr: "missing"
