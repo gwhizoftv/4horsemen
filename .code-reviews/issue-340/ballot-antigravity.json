@@ -1,0 +1,30 @@
+{
+  "actionId": "41255674-0170-480c-9852-b99e853a6146",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "antigravity",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d4ef0c65f42b582bc6a6521967cde432f4b95503",
+      "path": ".signals/issue-340/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "5ac88030109654090d9c5cf0f7ccc80d15b4f225",
+      "path": ".signals/issue-340/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7877424fb10ad3ed3fd69c8ea44aec439a0c2d0f",
+      "path": ".signals/issue-340/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "cc55d3141a1af874ee326ccb55f528a382ff87a1498c9ae821c20f1a8d65d914",
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "protocolVersion": 2,
+  "rationale": "Antigravity's implementation (97.5, highest complete score with zero observed correctness or regression defects) is the only pin that passed all three cross-implementation probe checks (preserving the !navigator.clipboard button guard, clearing lastPress on verify(false), and checking view === selected on ⌘C) while also verifying exact 2000/8000 ms timer behavior, BEL/ST parsing, and selection_present synchronization on real scrollback drags; coordinator suite results and manual Chrome/Safari verification remain pending equally across all three pins.",
+  "requiredChanges": [],
+  "responseSha256": "d6b6de85a269765a9f2a92fba792c94615d5a7ec4c002b66e5de0c4498783162"
+}

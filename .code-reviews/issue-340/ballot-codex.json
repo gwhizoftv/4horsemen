@@ -1,0 +1,32 @@
+{
+  "actionId": "61bbd584-70c4-43c6-9b20-ca75f12a09d6",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d4ef0c65f42b582bc6a6521967cde432f4b95503",
+      "path": ".signals/issue-340/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "5ac88030109654090d9c5cf0f7ccc80d15b4f225",
+      "path": ".signals/issue-340/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7877424fb10ad3ed3fd69c8ea44aec439a0c2d0f",
+      "path": ".signals/issue-340/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "cc55d3141a1af874ee326ccb55f528a382ff87a1498c9ae821c20f1a8d65d914",
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "protocolVersion": 2,
+  "rationale": "Codex earned my highest complete score and passed both independent checks for verification loss and pending clipboard feedback. Its scrollback fixture needs a distinct target to detect selection of the wrong row. No coordinator results or real Chrome, Safari or remote clipboard evidence were supplied for any pin, so those uncertainties apply equally.",
+  "requiredChanges": [
+    "In test/xtermDaemon.test.ts replace the repeated history rows with a distinct scrollback target absent from the live viewport. Wheel until the target is visible, drag its actual coordinates and verify the exact target in both the single OSC 52 payload and page clipboard."
+  ],
+  "responseSha256": "a278706b7bbd981bfb50268820363b49def02a9eb2c3ea0680b675231c1ff810"
+}

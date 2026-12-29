@@ -1,0 +1,34 @@
+{
+  "actionId": "bd431666-2ca4-44f6-9779-5e884798a5f3",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "antigravity",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d4ef0c65f42b582bc6a6521967cde432f4b95503",
+      "path": ".signals/issue-340/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "5ac88030109654090d9c5cf0f7ccc80d15b4f225",
+      "path": ".signals/issue-340/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7877424fb10ad3ed3fd69c8ea44aec439a0c2d0f",
+      "path": ".signals/issue-340/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "cc55d3141a1af874ee326ccb55f528a382ff87a1498c9ae821c20f1a8d65d914",
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "protocolVersion": 2,
+  "rationale": "Antigravity has my highest complete score (88.75), it is the only implementation whose gesture tracking ignores mouse reports that were never sent, and its fake timers check the real label limits. The margin over my own implementation (87.5) is small and the three changes are minor. I did not run any of the test suites, no results are recorded for any pin, and real Chrome, Safari, coord remote and macOS remain unchecked for all three, but that uncertainty applies equally and did not affect the choice.",
+  "requiredChanges": [
+    "In templates/xterm/client.js, end pending copy feedback when a new non-empty xterm.js selection starts in the selected view (call resetCopy in onSelectionChange), so a late refusal of the old copy cannot label the new selection as blocked. Add that case to the existing refused-write page test.",
+    "In templates/xterm/client.js, remove the optional chaining on window.addEventListener, document.addEventListener, term.parser and term.attachCustomKeyEventHandler. The page always has these APIs, and a missing one should fail visibly instead of silently disabling copying or cancellation.",
+    "In templates/xterm/client.js, reuse resetCopy inside writeCopy and showCopyLabel instead of repeating the attempt and timer handling, with no change in behavior."
+  ],
+  "responseSha256": "bd65fd292ec7ddf9ec59ffb924599a3455d102b3106e6db76b5272cbf3ff778d"
+}
