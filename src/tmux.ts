@@ -1,7 +1,7 @@
 import { mkdtempSync, openSync, readSync, closeSync, rmSync, fstatSync, constants, accessSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { platform, tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { isGrokSeat, type AgentConfig, type OwnerUiKind } from "./state.js";
 import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside } from "./paths.js";
 import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher } from "./setupWorkspace.js";
@@ -1431,25 +1431,33 @@ export class TmuxController implements TerminalAdapter {
     const session = this.sessionName(issue);
     const target = `=${session}:=control.0`;
     const pane = await this.runner(["display-message", "-p", "-t", target,
-      "#{pane_id}:#{window_name}:#{pane_dead}:#{pane_current_command}:#{window_panes}:#{?pane_start_command,busy,idle}"]);
-    const [id = "", name, dead, program = "", count, launch] = pane.stdout.trim().split(":");
+      "#{pane_id}:#{window_name}:#{pane_dead}:#{pane_current_command}:#{window_panes}:#{?pane_start_command,busy,idle}:#{default-shell}"]);
+    const [id = "", name, dead, program = "", count, launch, shell = ""] = pane.stdout.trim().split(":");
+    const command = program.replace(/^-/, "");
+    const idle = launch === "idle" && command !== "" &&
+      (/^(?:ba|da|z|k|fi|tc|c)?sh$/.test(command) || command === basename(shell));
     if (pane.exitCode || name !== "control" || !/^%\d+$/.test(id) || count !== "1" ||
-        (dead !== "1" && (launch === "busy" || !/^-?(?:ba|da|z|k|fi)?sh$/.test(program))))
+        (dead !== "1" && !idle))
       throw new Error(`Cannot host coordinator in ${session}:control (${program || "missing"}). Leave it at an idle shell and retry.`);
     const link = agentLinkName(session, "control");
-    const wrapper = argv.map(shellQuote).join(" ") +
+    // A primary session may already carry its own clipboard permission.
+    const wrapper = "unset COORD_COPY_TO_CLIPBOARD COORD_MANUAL TERM_PROGRAM TERM_PROGRAM_VERSION ITERM_SESSION_ID LC_TERMINAL LC_TERMINAL_VERSION; " +
+      argv.map(shellQuote).join(" ") +
       `; code=$?; tmux detach-client -s =${link} 2>/dev/null; exit "$code"`;
     // The source script goes over stdin. Per-pane -e avoids leaking coordinator
     // credentials to later agent windows through the session environment.
     const variables = Object.entries(env).flatMap(([k, v]) => v !== undefined &&
-      /^[A-Za-z_]\w*$/.test(k) && !/^(TMUX|TMUX_PANE|TERM|COLUMNS|LINES|PWD|OLDPWD|SHLVL|_|COORD_MANUAL)$/.test(k)
+      /^[A-Za-z_]\w*$/.test(k) && !/^(TMUX|TMUX_PANE|TERM|TERM_.*|COLORTERM|ITERM_.*|LC_TERMINAL.*|WINDOWID|STY|COLUMNS|LINES|PWD|OLDPWD|SHLVL|_|COORD_MANUAL|COORD_COPY_TO_CLIPBOARD)$/.test(k)
       ? ["-e", k + "=" + v] : []);
+    // A literal newline in source-file strips indentation from the next line, even inside single quotes.
+    const quote = (word: string) => '"' + word.replace(/[\\"$]/g, "\\$&")
+      .replaceAll("\n", "\\n").replaceAll("\r", "\\r").replaceAll("\t", "\\t") + '"';
     const script = [
       ["set-option", "-w", "-t", id, "remain-on-exit", "on"],
       ["set-option", "-w", "-t", id, "automatic-rename", "off"],
       ["clear-history", "-t", id],
       ["respawn-pane", "-k", "-t", id, "-c", cwd, ...variables, "/bin/sh", "-c", wrapper]
-    ].map(args => args.map(shellQuote).join(" ")).join("\n") + "\n";
+    ].map(args => args.map(quote).join(" ")).join("\n") + "\n";
     const result = await this.runner(["source-file", "-"], script);
     if (result.exitCode) throw new Error(`Cannot launch coordinator in ${session}:control. Check tmux and retry.`);
     return id;
@@ -1482,6 +1490,7 @@ export class TmuxController implements TerminalAdapter {
     };
     await reset();
     const id = (await this.runBounded(["new-session", "-d", "-P", "-F", "#{session_id}", "-s", link, "-t", "=" + primary.session,
+      ";", "set-environment", "-r", "-t", "=" + link, COORD_COPY_TO_CLIPBOARD_ENV,
       ";", "select-window", "-t", `=${link}:=control`], deadline)).trim();
     if (!/^\$\d+$/.test(id)) throw new Error("Cannot identify the console client session");
     const env = { ...process.env };
@@ -1502,8 +1511,10 @@ export class TmuxController implements TerminalAdapter {
     }
   }
 
-  async stopAgents(issue: number, agents: string[]) {
+  async stopAgents(issue: number, agents: string[], finish?: OwnerTerminalCloser | null) {
     const session = this.sessionName(issue);
+    // Removing a link can clear the title that identifies its Terminal.app window.
+    const closed = this.closeOwnerAgentClients(issue, agents, finish);
     await this.recordPaneExits(["-s", "-t", session]);
     for (const agent of agents) {
       for (const link of agentLinks(session, agent)) await this.runner(["kill-session", "-t", "=" + link]);
@@ -1512,6 +1523,7 @@ export class TmuxController implements TerminalAdapter {
     const remaining = await this.runner(["list-windows", "-t", "=" + session + ":", "-F", "#{window_name}"]);
     if (remaining.exitCode || remaining.stdout.split("\n").some(window => agents.includes(window)))
       throw new Error("Cannot confirm agent shutdown. Clone cleanup was skipped.");
+    return closed.error;
   }
 
   async primaryIdentity(key: SessionKey): Promise<PrimaryIdentity> {
@@ -1620,12 +1632,13 @@ export class TmuxController implements TerminalAdapter {
    */
   closeOwnerAgentClients(
     key: SessionKey,
-    agentIds: readonly string[]
+    agentIds: readonly string[],
+    closer: OwnerTerminalCloser | null = this.ownerTerminalCloser
   ): { status: "closed" | "unsupported" | "failed"; titles: readonly string[]; error?: string } {
-    const titles = ownerTerminalTitlesToClose(key, agentIds, this.terminalTitleGroup());
-    if (this.ownerTerminalCloser === null) return { status: "unsupported", titles };
+    const titles = this.ownerTerminalTitles(key, agentIds);
+    if (closer === null) return { status: "unsupported", titles };
     try {
-      this.ownerTerminalCloser(titles);
+      closer(titles);
       return { status: "closed", titles };
     } catch (error) {
       return {

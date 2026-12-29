@@ -21,6 +21,7 @@ export function remoteRequest(args: string[]) {
 }
 
 const marker = "coord-remote-started";
+const missing = "coord-remote-missing";
 const install = "curl -fsSL https://raw.githubusercontent.com/gwhizoftv/4horsemen/main/scripts/bootstrap.sh | sh";
 
 export async function remote(args: string[], io: CliIo) {
@@ -36,18 +37,27 @@ export async function remote(args: string[], io: CliIo) {
   for (const signal of signals) process.on(signal, stop);
   const ssh = (args: string[], shell?: "login" | "fallback") => new Promise<{ ok: boolean; status: number | null; stdout: string; stderr: string }>(resolve => {
     const child = spawn("ssh", args, { env: io.env, stdio: shell ? ["ignore", "pipe", "pipe"] : "ignore" });
-    let stdout = "", stderr = "";
+    let stdout = "", stderr = "", pending = "";
     const kill = () => { child.kill("SIGKILL"); };
-    const timer = shell === "login" ? setTimeout(kill, 20000) : undefined;
+    const timer = shell ? setTimeout(kill, 20000) : undefined;
+    const report = (line: string) => {
+      if (line.includes(marker)) clearTimeout(timer);
+      if (!line.trim() || line.includes(marker) || line.includes(missing) ||
+          /coord-link:|\/launch\/|[a-f0-9]{64}/i.test(line)) return;
+      io.stderr(`${host}: ${line}\n`);
+    };
     child.stdout?.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
     child.stderr?.setEncoding("utf8").on("data", chunk => {
       stderr += chunk;
-      if (stderr.includes(marker)) clearTimeout(timer);
+      const lines = (pending + chunk).split(/\r?\n/);
+      pending = lines.pop()!;
+      for (const line of lines) report(line);
     });
     if (!args.includes("exit")) abort.signal.addEventListener("abort", kill);
     child.once("error", () => { /* close follows spawn failure */ });
     child.once("close", code => {
       clearTimeout(timer);
+      if (pending) report(pending);
       abort.signal.removeEventListener("abort", kill);
       resolve({ ok: code === 0, status: code, stdout, stderr });
     });
@@ -58,23 +68,24 @@ export async function remote(args: string[], io: CliIo) {
   const control = (op: string, ...extra: string[]) => ssh(["-S", socket, "-O", op, ...extra, host]);
   const run = (login: boolean) => {
     const fallback = login ? "" : 'p=$(tmux show-environment -g PATH 2>/dev/null); p=${p#PATH=}; PATH="$HOME/.local/bin:${p:+$p:}$PATH"; export PATH; ';
-    const script = `echo ${marker} >&2; ${fallback}command -v coord >/dev/null || exit 127; exec coord remote-host ${word}`;
-    return ssh(["-S", socket, host, (login ? 'exec "$SHELL" -lic ' : "exec sh -c ") + shellQuote(script)], login ? "login" : "fallback");
+    // Only signal startup after lookup. Once remote-host runs, even its exit 127 must never cause a retry.
+    const script = `${fallback}command -v coord >/dev/null || { echo ${missing} >&2; exit 127; }; ` +
+      `echo ${marker} >&2; exec coord remote-host ${word}`;
+    const command = "exec sh -c " + shellQuote(script);
+    return ssh(["-S", socket, host, login ? 'exec "$SHELL" -lic ' + shellQuote(command) : command], login ? "login" : "fallback");
   };
   const connectionError = `Cannot connect to ${host}. Check that ssh ${host} works.`;
   try {
     if (!(await connect()).ok) throw new Error(connectionError);
     let result = await run(true);
     if (!result.stderr.includes(marker) && !abort.signal.aborted) result = await run(false);
-    const diagnostic = result.stderr.split(/\r?\n/).filter(line => !line.includes(marker) &&
-      !/coord-link:|\/launch\/|[a-f0-9]{64}/i.test(line)).join("\n").trim();
-    if (diagnostic) io.stderr(`${host}: ${diagnostic}\n`);
+    if (result.stderr.includes(missing)) throw new Error(`Install coord on ${host} with ${install}`);
     if (!result.stderr.includes(marker)) throw new Error(`Check shell startup files on ${host}. ${connectionError}`);
     const links = result.stdout.split(/\r?\n/).filter(line => line.startsWith("coord-link:"));
     if (!result.ok || !links.length) {
-      if (result.status === 127) throw new Error(`Install coord on ${host} with ${install}`);
       if (result.status === 255) throw new Error(connectionError);
-      if (/coord onboard|exited|not confirmed|nvm install/i.test(diagnostic)) return 1;
+      if (result.stderr.slice(result.stderr.indexOf(marker) + marker.length).trim() &&
+          !/unknown command ['"]?remote-host/i.test(result.stderr)) return 1;
       throw new Error(`Cannot start coord on ${host}. Check the repository and update coord on ${host}.`);
     }
     const url = links.length === 1 && links[0].startsWith("coord-link: ") ? links[0].slice(12) : "";

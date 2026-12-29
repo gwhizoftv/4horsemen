@@ -42,8 +42,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
 import { awaitHandover, claimRunner, currentRunner, Occupied, openRunnerLog, followRunner, waitForStop, type RunnerRecord } from "./coordinatorRunner.js";
 import { remote, remoteRequest } from "./remote.js";
-import { ownerTerminalTitlesToClose } from "./tmux.js";
-import { viewerControl, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
+import { viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
 import { BareMirror } from "./mirror.js";
 import { localConfigGet, worktreeRoot } from "./gitExec.js";
@@ -92,7 +91,7 @@ import { applyOwnerAnswer, clearAgentLocalWork, dropOwnerAgent, invalidateUnpubl
   queueOwnerGuidance, setOwnerPause, skipFinalReview } from "./ownerControls.js";
 import { startInteractiveSession, type InteractiveSession, type TerminalInput, type TerminalOutput } from "./interactive.js";
 import {
-  defaultTerminalBackend,
+  closerFor, defaultTerminalBackend,
   resolveAgentLauncher,
   terminalWorkspace, issueTerminalWorkspace,
   type TerminalBackend,
@@ -418,8 +417,7 @@ Pauses and holds keep the coordinator waiting without advancing work; Ctrl-C sto
 Plain \`coord resume\` clears only manual pause. \`--agent\` releases exactly one hold
 for that agent; if ambiguous, use \`--hold\`. Nudge-loop release still requires
 \`--reset-nudge-budget\`. Resume is state-only unless \`--run\` is supplied:
-use \`coord resume --issue N --agent claude --run\` only for a stopped coordinator,
-and omit \`--run\` beside a live runner.
+use \`coord resume --issue N --agent claude --run\` only for a stopped coordinator.
 \`coord --version\` prints the package version (pre-1.0: \`0.0.N\`, advanced by CI on merge to main).
 \`coord status\` prints the chosen agent, final commit, published branch, evidence
 branch/tip and publication state, and PR URL. It never exposes ballot choices,
@@ -1049,17 +1047,16 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend
   const options = { issue: start.issue, agentIds, ...workspace, log: io.stdout, finish: true };
   if (log) {
     process.on("SIGHUP", () => { /* the session ends under this process */ });
-    try { viewerControl(paths.coordRoot, "finish", ownerTerminalTitlesToClose(start.issue, agentIds, paths.terminalGroup)); }
-    catch { io.stderr("Cannot notify the viewer of completion. The report is saved.\n"); }
     const terminal = backend.create(workspace);
     if (!terminal.stopAgents) throw new Error("Cannot stop agent panes");
-    await terminal.stopAgents(start.issue, agentIds);
+    const warning = await terminal.stopAgents(start.issue, agentIds, closerFor(options, [start.issue]));
+    if (warning) io.stderr("Cannot close all owner views. The report is saved.\n");
   }
   const outcome = log ? null : await backend.detachIssue(options);
   const result = readyClones(paths, start, io, outcome?.killedSessions.length);
   if (log) {
     log.finish(result);
-    await backend.detachIssue(options);
+    await backend.detachIssue({ ...options, agentIds: [], terminalCloser: null });
   }
   return result;
 };
@@ -1116,8 +1113,8 @@ function readyClones(paths: IssueRuntimePaths, start: ReturnType<typeof readStar
 export const runCli = async (argv: readonly string[], dependencies: CliDependencies = {}): Promise<number> => {
   const io: CliIo = { ...defaultIo, ...dependencies.io };
   const reply = dependencies.remoteReply;
-  const handover = argv[0] === "run" ? io.env.COORD_HANDOVER : undefined;
-  delete io.env.COORD_HANDOVER;
+  const handover = argv[0] === "run" ? io.env.COORD_CLAIM_HANDOVER : undefined;
+  delete io.env.COORD_CLAIM_HANDOVER;
   let claim: ReturnType<typeof claimRunner> | undefined;
   let joined: RunnerRecord | undefined;
   let log: ReturnType<typeof openRunnerLog> | undefined;
@@ -1438,7 +1435,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (!claim || !terminal.hostConsole) throw new Error("Cannot host the coordinator");
       const args = [process.execPath, coordCliEntry(), "run", "--issue", String(issue), "--coord-runtime", coordRoot,
         ...(verboseState.enabled ? ["--verbose"] : []), ...(ownerUi ? ["--owner-ui", ownerUi] : [])];
-      const pane = await terminal.hostConsole(issue, args, { ...io.env, COORD_HANDOVER: claim.row.token }, io.cwd);
+      const pane = await terminal.hostConsole(issue, args, { ...io.env, COORD_CLAIM_HANDOVER: claim.row.token }, io.cwd);
       const deadline = Date.now() + 30000;
       for (;;) {
         const owner = currentRunner(coordRoot, issue);
@@ -1693,13 +1690,18 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const { key, product } = remoteRequest(rest);
       const cwd = resolve(io.env.HOME ?? homedir(), product);
       const ignore = () => { /* SSH may disappear during startup. */ };
+      const send = (write: CliIo["stdout"], message: string) => {
+        try { write(message); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "EPIPE") throw error; }
+      };
       process.on("SIGHUP", ignore);
       process.stdout.on("error", ignore);
       process.stderr.on("error", ignore);
       try {
         if (!existsSync(cwd)) throw new Error(`No repository at ${cwd}. Check the server path and run coord onboard ${shellQuote(cwd)}.`);
         return await runCli([key, "--product", cwd, "--owner-ui", "xterm"], { ...dependencies,
-          io: { ...io, cwd, stdout: io.stderr }, remoteReply: url => io.stdout("coord-link: " + url + "\n") });
+          io: { ...io, cwd, stdout: message => send(io.stderr, message), stderr: message => send(io.stderr, message) },
+          remoteReply: url => send(io.stdout, "coord-link: " + url + "\n") });
       } finally {
         process.off("SIGHUP", ignore);
         process.stdout.off("error", ignore);

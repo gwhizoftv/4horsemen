@@ -219,7 +219,7 @@ it("joins a start without touching its clones and guards resume, wipe and uninst
   const hostConsole = vi.fn(async (issue: number, argv: string[], env: NodeJS.ProcessEnv) => {
     expect(argv).toContain("run");
     vi.stubEnv("TMUX_PANE", "%12");
-    owner = claimRunner(f.runtime, issue, "coordinator", env.COORD_HANDOVER, () => openRunnerLog(paths));
+    owner = claimRunner(f.runtime, issue, "coordinator", env.COORD_CLAIM_HANDOVER, () => openRunnerLog(paths));
     return "%12";
   });
   const restore = vi.fn(async () => undefined);
@@ -293,28 +293,67 @@ it("hosts a paused run on an isolated tmux server, follows redirected output and
   } finally { tmux("kill-server"); }
 }, 30000);
 
-it("reads the result across rotations and immediate teardown, ignoring a reused pid", async () => {
+it.each(["late", "attached", "redirected", "split trailer"])("keeps the PR and UTF-8 across rotation (%s)", async mode => {
   const { paths } = await pausedSoloIssue();
   const log = openRunnerLog(paths);
   const owner = claimRunner(paths.coordRoot, 1, "coordinator");
   const output: string[] = [];
   const dead = { ...owner.row, command: "different command" };
+  const url = "https://example.org/product/pull/42";
+  const finish = () => {
+    // A character crossing the read boundary, then an exit line that rotates the full file.
+    const line = "x".repeat(65535) + "雪\n";
+    const result = "\n" + url + "\n";
+    log.write(line);
+    log.write("y".repeat(1024 * 1024 - Buffer.byteLength(line + result)));
+    log.write(result);
+    if (mode === "split trailer") log.write("z".repeat(65531));
+    log.finish(7);
+  };
   try {
-    log.write("prior\n");
-    log.write("x".repeat(1024 * 1024));
-    log.write("\nfinal clone refusal\n");
-    log.finish(1);
+    if (mode !== "attached") finish();
     const code = await followRunner(paths, dead, text => output.push(text),
-      async () => rmSync(paths.issueRoot, { recursive: true }), async () => { throw new Error("lost log"); });
-    expect(code).toBe(1);
-    expect(output.join("")).toContain("final clone refusal");
+      mode === "redirected" || mode === "split trailer" ? undefined : async () => {
+        if (mode === "attached") finish();
+        else rmSync(paths.issueRoot, { recursive: true });
+      }, async () => { throw new Error("lost log"); });
+    expect(code).toBe(7);
+    const text = output.join("");
+    expect(text.split(url)).toHaveLength(2);
+    expect(text).toContain("雪");
+    expect(text).not.toMatch(/�|\[coord exit/);
+  } finally { owner.release(); }
+});
+
+it("restores recent output before the live rejoin hint and never follows a successor", async () => {
+  const { paths } = await pausedSoloIssue();
+  const log = openRunnerLog(paths);
+  const owner = claimRunner(paths.coordRoot, 1, "coordinator");
+  let output = "";
+  const write = (s: string) => { output += s; };
+  const failed = async () => ({ code: 9, output: "" });
+  try {
+    log.write("old\n" + "progress\n".repeat(99) + "latest\n");
+    expect(await followRunner(paths, owner.row, write, async () => {}, failed)).toBe(0);
+    expect(output).toBe("progress\n".repeat(99) + "latest\nCoordinator still running. Rejoin with coord 1.\n");
+    expect(currentRunner(paths.coordRoot, 1)?.token).toBe(owner.row.token);
+    output = "";
+    const result = await followRunner(paths, { ...owner.row, command: "different command" }, write, async () => {
+      owner.release();
+      const other = openRunnerLog(paths);
+      other.write("successor\n");
+      other.finish(0);
+    }, failed);
+    expect(result).toBe(9);
+    expect(output).not.toContain("successor");
   } finally { owner.release(); }
 });
 
 it("stops both manual and numeric launch at a missing pin and rechecks the caller's nvm", async () => {
   const f = setup();
   const args = ["--config", f.configPath, "--coord-runtime", f.runtime];
-  writeFileSync(join(f.root, "clone-codex", ".nvmrc"), "99.99.99");
+  writeFileSync(join(f.root, "node-version"), "99.99.99");
+  symlinkSync("../node-version", join(f.root, "clone-codex", ".nvmrc"));
   const manualUi = vi.fn(async () => ({ status: "opened" as const, count: 3 }));
   const messages: string[] = [];
   const options = { manualUi, makeRunLoop: fakeLoop, processRunner: successfulStartGit, io: {
@@ -3197,9 +3236,17 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     vi.spyOn(terminal, "ensureSession").mockResolvedValue();
     vi.spyOn(terminal, "remoteLink").mockResolvedValue(link);
     let child: ReturnType<typeof claimRunner> | undefined;
+    let disconnected = false;
+    const listeners = process.listenerCount("SIGHUP");
     const host = vi.spyOn(terminal, "hostConsole").mockImplementation(async (issue, _args, env) => {
+      expect(process.listenerCount("SIGHUP")).toBeGreaterThan(listeners);
+      process.emit("SIGHUP", "SIGHUP");
+      disconnected = true;
+      const closed = Object.assign(new Error("SSH closed"), { code: "EPIPE" });
+      process.stdout.emit("error", closed);
+      process.stderr.emit("error", closed);
       vi.stubEnv("TMUX_PANE", "%32");
-      child = claimRunner(product.coordRoot, issue, "coordinator", env.COORD_HANDOVER, () => openRunnerLog(paths));
+      child = claimRunner(product.coordRoot, issue, "coordinator", env.COORD_CLAIM_HANDOVER, () => openRunnerLog(paths));
       return "%32";
     });
     const launch = async (key: string) => {
@@ -3208,10 +3255,14 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       const result = await runCli(["remote-host", word], {
         terminalBackend: { ...defaultTerminalBackend, create: () => terminal }, processRunner: successfulStartGit,
         makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: async () => undefined }),
-        io: { stdout: s => output.push(s), stderr: s => diagnostics.push(s) }
+        io: { stdout: s => {
+          if (disconnected) throw Object.assign(new Error("SSH closed"), { code: "EPIPE" });
+          output.push(s);
+        }, stderr: s => diagnostics.push(s) }
       });
       expect(result, diagnostics.join("")).toBe(0);
-      expect(output).toEqual(["coord-link: " + link + "\n"]);
+      expect(process.listenerCount("SIGHUP")).toBe(listeners);
+      expect(output).toEqual(disconnected ? [] : ["coord-link: " + link + "\n"]);
       expect(diagnostics.join("")).not.toMatch(/Could not open owner views|\/launch\//);
     };
     try {
@@ -3219,6 +3270,9 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       await launch("manual");
       expect(host).not.toHaveBeenCalled();
       await launch("1");
+      expect(disconnected).toBe(true);
+      expect(currentRunner(product.coordRoot, 1)?.token).toBe(child!.row.token);
+      disconnected = false;
       await launch("1");
       child!.release();
       mutateCursorsState(paths, s => ({ ...s, completed: true }));

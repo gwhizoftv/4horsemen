@@ -146,6 +146,15 @@ describe("foreground owner terminal", () => {
     await f.send("\x1b[201~");
     expect(f.stop).not.toHaveBeenCalled();
     await f.send("/");
+    await f.send("steer keep ");
+    await f.send("\x1b[200~hello\x1b");
+    await vi.advanceTimersByTimeAsync(60);
+    await f.send("[201~");
+    await f.send("\r");
+    await f.send("s");
+    expect(f.commands.steer).toHaveBeenCalledWith("keep hello");
+    expect(f.commands.status).toHaveBeenCalledOnce();
+    await f.send("/");
     await f.send("steer " + "a".repeat(58));
     f.output.columns = 40;
     f.session!.print("progress");
@@ -153,7 +162,7 @@ describe("foreground owner terminal", () => {
     await f.send("\x1b[200~discard");
     await f.send("\x1b[335;0~");
     await f.send("\r");
-    expect(f.commands.steer).toHaveBeenCalledWith("a".repeat(58));
+    expect(f.commands.steer).toHaveBeenLastCalledWith("a".repeat(58));
     await f.send("q");
     expect(f.stop).toHaveBeenCalledTimes(1);
   });

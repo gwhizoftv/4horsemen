@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 
 export class NodePinError extends Error {
@@ -7,20 +7,26 @@ export class NodePinError extends Error {
 }
 
 const readPin = (file: string): string => {
-  if (!lstatSync(file).isFile()) throw new NodePinError("node (regular .nvmrc required)", `Expected a regular file at ${file}`);
   return readFileSync(file, "utf8").replace(/#.*$/gm, "").trim();
 };
 
 const remedy = (pin: string) => /^[a-zA-Z0-9][\w./*-]*$/.test(pin) ? `nvm install ${pin}` : "nvm install";
 
 /** Installed launchers source nvm and run nvm use even when this Node matches. */
-export function missingNodePins(clones: readonly string[], env: NodeJS.ProcessEnv) {
+export function missingNodePins(clones: readonly string[], env: NodeJS.ProcessEnv, checked = new Map<string, boolean>()) {
   const nvm = env.NVM_DIR || join(env.HOME ?? "", ".nvm");
-  const checked = new Map<string, boolean>();
   return clones.flatMap(clone => {
     const path = join(clone, ".nvmrc");
-    if (!existsSync(path)) return [];
-    const pin = readPin(path);
+    let pin: string;
+    try {
+      // The launcher follows a checkout's symlink. Reject pipes and directories before reading.
+      if (!lstatSync(path, { throwIfNoEntry: false })) return [];
+      if (!statSync(path).isFile()) throw new Error("expected a file");
+      pin = readPin(path);
+    } catch (error) {
+      return [{ path, pin: "", message: `Cannot read ${path} (${error instanceof Error ? error.message : String(error)}).`,
+        fix: "Provide a readable .nvmrc file with the project's Node version." }];
+    }
     if (!checked.has(pin)) {
       checked.set(pin, isAbsolute(nvm) && existsSync(join(nvm, "nvm.sh")) &&
         spawnSync("bash", ["-c", '. "$NVM_DIR/nvm.sh" --no-use && nvm use'], {
@@ -50,6 +56,7 @@ export const verificationEnvironment = (cwd: string, inherited: NodeJS.ProcessEn
     if (probe.error && (probe.error as NodeJS.ErrnoException).code === "ENOENT") return selected(process.execPath, process.version);
     return { env, node: probe.status === 0 ? probe.stdout.trim() : "unavailable" };
   }
+  if (!lstatSync(pinFile).isFile()) throw new NodePinError("node (regular .nvmrc required)", `Expected a regular file at ${pinFile}`);
   const pin = readPin(pinFile);
   const nvmDir = env.NVM_DIR ?? join(env.HOME ?? "", ".nvm");
   const numeric = /^v?\d+(?:\.\d+){0,2}$/.test(pin) ? `v${pin.replace(/^v/, "")}` : null;

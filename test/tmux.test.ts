@@ -1081,6 +1081,20 @@ describe("tmux boundary", () => {
     expect(closed).toEqual(["coord-4/claude", "coord-4/cursor"]);
   });
 
+  it("closes only this issue's Terminal titles before removing agent links and leaves control alive", async () => {
+    const calls: string[] = [];
+    const controller = new TmuxController(async args => {
+      calls.push(args.join(" "));
+      return ok(args[0] === "list-windows" ? "control\n" : "");
+    }, null, null, titles => calls.push(...titles), undefined, "grp");
+    await controller.stopAgents(4, ["claude"]);
+    expect(calls[0]).toBe("coord-4-grp/claude");
+    expect(calls.filter(call => call.startsWith("coord-"))).toEqual(["coord-4-grp/claude"]);
+    expect(calls).toContain("kill-session -t =coord-4-claude");
+    expect(calls).toContain("kill-window -t =coord-4:=claude");
+    expect(calls.join(" ")).not.toContain("control");
+  });
+
   it("closeOwnerAgentClients uses the unique group ids when titleGroup is set", () => {
     const closed: string[] = [];
     const controller = new TmuxController(
@@ -3034,19 +3048,22 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     const tmux = new TmuxController(runner, null, null, null, pause, "grp", null);
     const root = agents[0].root;
     const gate = join(root, "exit");
-    const input = "space 'quote' $HOME #\nline two";
+    const input = "space 'quote' \"$HOME\" \\ #\n    line two\tend\r";
     try {
       await tmux.ensureSession(9, agents);
       const pid = async () => (await runner(["display-message", "-p", "-t", "coord-9:claude", "#{pane_pid}"])).stdout;
       const before = await pid();
+      const login = join(root, "tcsh");
+      if (!existsSync("/bin/tcsh")) symlinkSync("/bin/sh", login);
+      expect((await runner(["set-option", "-t", "coord-9", "default-shell", existsSync("/bin/tcsh") ? "/bin/tcsh" : login])).exitCode).toBe(0);
       await runner(["kill-window", "-t", "coord-9:control"]);
       await tmux.ensureSession(9, agents);
       expect(await pid()).toBe(before);
-      const script = 'require("fs").writeFileSync("received",JSON.stringify([process.env.VALUE,process.argv[1]]));' +
+      const script = 'require("fs").writeFileSync("received",JSON.stringify([process.env.VALUE,process.argv[1],process.env.COORD_COPY_TO_CLIPBOARD]));' +
         'setInterval(()=>{if(require("fs").existsSync("exit")) process.exit(7)},50)';
-      const pane = await tmux.hostConsole(9, [process.execPath, "-e", script, input], { VALUE: input }, root);
+      const pane = await tmux.hostConsole(9, [process.execPath, "-e", script, input], { VALUE: input, COORD_COPY_TO_CLIPBOARD: "1" }, root);
       await expect.poll(() => existsSync(join(root, "received"))).toBe(true);
-      expect(JSON.parse(readFileSync(join(root, "received"), "utf8"))).toEqual([input, input]);
+      expect(JSON.parse(readFileSync(join(root, "received"), "utf8"))).toEqual([input, input, null]);
       await expect(tmux.hostConsole(9, ["false"], {}, root)).rejects.toThrow(/control/);
       const { socket } = await tmux.primaryIdentity(9);
       const file = join(root, "follow.mjs");

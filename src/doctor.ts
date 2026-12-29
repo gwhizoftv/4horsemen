@@ -526,8 +526,20 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
     const clone = cloneOf(configPath, agent.root);
     return { clone, binding: resolveHookBinding({ clone, configPath, phase: "precommit" }) };
   });
-  const missingPins = missingNodePins(bindings.map(row => row.clone),
-    options.home ? { ...(options.env ?? process.env), HOME: options.home } : options.env ?? process.env);
+  const env = { ...(options.env ?? process.env) };
+  if (options.home) {
+    env.HOME = options.home;
+    if (env.NVM_DIR === process.env.NVM_DIR) env.NVM_DIR = join(options.home, ".nvm");
+  }
+  const checkedPins = new Map<string, boolean>();
+  const missingPins = missingNodePins(bindings.map(row => row.clone), env, checkedPins);
+  // The declaration probe uses the process environment. The launcher check above
+  // has the caller's home and nvm, including pins it successfully selected.
+  const probed = new Set(Array.from(checkedPins.keys(), pin => `node (${pin} required by .nvmrc)`));
+  if (missingPins.some(pin => !pin.pin)) {
+    probed.add("node (regular .nvmrc required)");
+    probed.add("node (unreadable project toolchain)");
+  }
   const declarations = bindings.some(({ binding }) => binding.bound)
     ? bindings.flatMap(({ clone, binding }) => binding.bound
       ? checkDeclarations({ ...config, ...binding.policy, dependencyInstall: undefined, verify: binding.commands }, configPath, clone)
@@ -570,7 +582,7 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
     })),
     ...checkStartCompatibility(config, configPath),
     ...missingPins.map(pin => finding("toolchain", pin.path, pin.message, pin.fix)),
-    ...declarations.filter(row => !missingPins.some(pin => row.subject === `node (${pin.pin} required by .nvmrc)`)),
+    ...declarations.filter(row => !probed.has(row.subject)),
     ...postCompleteFindings
   ];
 

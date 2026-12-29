@@ -22,7 +22,7 @@ const fixture = () => {
   const script = (name: string, body: string) => writeFileSync(join(bin, name), "#!/bin/bash\n" + body, { mode: 0o755 });
   script("shell", `[ "$1" = -lic ] && [ -z "$EARLY" ] || exit 2
 echo noise
-export PATH="$HOME/.local/bin:$PATH"
+[ -n "$SKIP_PATH" ] || export PATH="$HOME/.local/bin:$PATH"
 export STARTUP=1
 exec /bin/bash -c "$2"`);
   script("ssh", `echo "$*" >>"$HOME/ssh.log"
@@ -36,20 +36,28 @@ cd "$HOME" && exec /bin/bash -c "\${!#}"`);
   script("tmux", "exit 1");
   script("../.local/bin/coord", `echo "$STARTUP:$1:$2" >>"$HOME/args"
 echo "$DIAGNOSTIC" >&2
+if [ -n "$PROGRESS" ]; then
+  for i in {1..100}; do [ -f "$HOME/seen" ] && break; sleep .02; done
+  [ -f "$HOME/seen" ] || exit 1
+fi
 echo "$REPLY"
 exit "\${STATUS:-0}"`);
   for (const name of ["open", "xdg-open"]) script(name, `echo "$*" >>"$HOME/open.log"
 "${process.execPath}" -e 'const fs = require("fs"), url = new URL(process.argv[1]); if ((fs.statSync(url).mode & 511) !== 384) process.exit(1); fs.copyFileSync(url, "opened.html")' "$1"`);
   const read = (name: string) => existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "";
   const run = async (env: NodeJS.ProcessEnv = {}) => {
-    const child = spawn(process.execPath, [ensureBuilt(), "remote", "coord-aws", "42", join(home, product)],
+    if (env.MISSING) rmSync(join(home, ".local/bin/coord"));
+    const child = spawn(process.execPath, [ensureBuilt(), "remote", "coord-aws", "42", env.SKIP_PATH ? "~/" + product : join(home, product)],
       { cwd: home, env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, SHELL: join(bin, "shell"), REPLY: "coord-link: " + link, ...env } });
     let output = "";
     child.stdout.on("data", data => {
       output += data;
       if (output.includes(env.RECONNECT ? "Reconnected" : "Tunnel open")) child.kill("SIGTERM");
     });
-    child.stderr.on("data", data => { output += data; });
+    child.stderr.on("data", data => {
+      output += data;
+      if (output.includes("coord-aws: Preparing clones")) writeFileSync(join(home, "seen"), "");
+    });
     const code = await Promise.race([
       new Promise<number | null>(resolve => child.once("close", resolve)),
       wait(12000, undefined, { ref: false }).then(() => { child.kill("SIGKILL"); throw new Error("Timed out"); })
@@ -64,7 +72,9 @@ it.each([false, true])("keeps a private loopback tunnel across noisy login or fa
   const view = fixture();
   const { code, output } = await view.run(fallback ? { EARLY: "1" } : { RECONNECT: "1" });
   expect(code, output).toBe(143);
-  const args = view.read("args").trim().split(":");
+  const starts = view.read("args").trim().split("\n");
+  expect(starts).toHaveLength(1);
+  const args = starts[0]!.split(":");
   expect(args.slice(0, 2)).toEqual([fallback ? "" : "1", "remote-host"]);
   expect(remoteRequest(args.slice(2))).toEqual({ key: "42", product });
   expect(view.read("ssh.log")).toContain("-O forward -L 127.0.0.1:41234:127.0.0.1:41234 coord-aws");
@@ -73,12 +83,26 @@ it.each([false, true])("keeps a private loopback tunnel across noisy login or fa
   if (!fallback) expect(view.read("ssh.log")).toContain("BatchMode=yes -L 127.0.0.1:41234:127.0.0.1:41234");
 });
 
+it("finds coord off the login PATH and streams safe server diagnostics before the link", async () => {
+  const view = fixture();
+  const diagnostic = ["Preparing clones", link, "coord-link: bad", "a".repeat(64), "Installing packages"].join("\n");
+  const { code, output } = await view.run({ PROGRESS: "1", SKIP_PATH: "1", DIAGNOSTIC: diagnostic });
+  expect(code, output).toBe(143);
+  expect(output.match(/coord-aws: Preparing clones/g)).toHaveLength(1);
+  expect(output).toContain("coord-aws: Installing packages");
+  expect(output).not.toMatch(/coord-link:|coord-remote-started|[a-f0-9]{64}/);
+  const starts = view.read("args").trim().split("\n");
+  expect(starts).toHaveLength(1);
+  expect(remoteRequest(starts[0]!.split(":").slice(2))).toEqual({ key: "42", product });
+});
+
 it.each([
   [{ REPLY: "coord-link: " + link.replace("127.0.0.1", "example.com") }, "Unexpected one-time link"],
   [{ REPLY: "coord-link: " + link + "\ncoord-link: " + link }, "Unexpected one-time link"],
   [{ BUSY: "1" }, "port 41234 on this computer"],
   [{ FAIL: "255" }, "ssh coord-aws"],
-  [{ STATUS: "127", REPLY: "" }, "Install coord on coord-aws"],
+  [{ MISSING: "1" }, "Install coord on coord-aws"],
+  [{ STATUS: "127", DIAGNOSTIC: "Manual mode is active" }, "coord-aws: Manual mode is active"],
   [{ STATUS: "2", REPLY: "" }, "update coord on coord-aws"],
   [{ STATUS: "1", DIAGNOSTIC: "Run coord onboard /path" }, "coord onboard /path"]
 ] as const)("opens nothing on failure %s", async (env, message) => {
@@ -86,5 +110,9 @@ it.each([
   const { code, output } = await view.run(env);
   expect(code).toBe(1);
   expect(output).toContain(message);
+  if ("STATUS" in env && env.STATUS === "127") {
+    expect(view.read("args").trim().split("\n")).toHaveLength(1);
+    expect(output).not.toMatch(/Install coord|update coord/);
+  }
   expect(view.read("open.log")).toBe("");
 });

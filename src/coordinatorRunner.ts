@@ -4,6 +4,7 @@ import {
   appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync,
   renameSync, rmSync, rmdirSync, statSync, writeFileSync
 } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { setTimeout as wait } from "node:timers/promises";
 import { assertNoSymlink, containedPath, coordinatorDirectory, coordinatorLog, type IssueRuntimePaths } from "./paths.js";
 import { atomicWriteJson } from "./state.js";
@@ -165,34 +166,56 @@ export const stoppedConsole = (paths: IssueRuntimePaths) => {
 export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecord, output: (text: string) => void,
   attach: (() => Promise<void>) | undefined, paneExit: () => Promise<{ code: number; output: string }>) {
   const file = logPath(paths);
-  let fd = openSync(file, "r");
+  const previous = file + ".1";
+  const decoder = new StringDecoder("utf8");
+  const chunk = Buffer.alloc(65536);
+  let fd: number;
+  // The exit line alone can have rotated the final result into the previous file.
+  try { fd = openSync(previous, "r"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    fd = openSync(file, "r");
+  }
   let tail = "", position = 0;
-  const drain = () => {
-    const chunk = Buffer.alloc(65536);
+  const readRemaining = () => {
+    let text = "";
     for (;;) {
       const length = readSync(fd, chunk, 0, chunk.length, position);
       if (!length) break;
       position += length;
-      const text = chunk.subarray(0, length).toString();
-      tail = (tail + text).slice(-limit);
-      if (!attach) output(text.replace(exitLine, ""));
+      text += decoder.write(chunk.subarray(0, length));
     }
-    const current = statSync(file, { throwIfNoEntry: false });
-    if (!current || current.ino === fstatSync(fd).ino || exitLine.test(tail)) return;
-    // An immediate restart can create a file at the same path. Never follow
-    // a different runner's new log after this run has stopped.
-    const owner = currentRunner(paths.coordRoot, paths.issue);
-    if (owner && owner.token !== record.token) return;
-    let next;
-    try { next = openSync(file, "r"); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-      throw error;
+    if (!text) return;
+    // Keep both retained files for the terminal and strip a trailer split across chunks.
+    tail = (tail + text).slice(-2 * limit);
+    if (!attach) output(text.replace(exitLine, ""));
+  };
+  const drain = () => {
+    for (;;) {
+      readRemaining();
+      const current = statSync(file, { throwIfNoEntry: false });
+      const held = fstatSync(fd).ino;
+      if (!current || current.ino === held || exitLine.test(tail)) return;
+      // A rotation renames our open file. A restart unlinks it. Only jump over
+      // multiple rotations while this runner still owns the log.
+      const prior = statSync(previous, { throwIfNoEntry: false });
+      const next = prior?.ino === held ? file : previous;
+      if (!prior || (next === previous && currentRunner(paths.coordRoot, paths.issue)?.token !== record.token)) return;
+      let opened;
+      try { opened = openSync(next, "r"); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        throw error;
+      }
+      // Pin the successor before checking the rename, then drain the old file to EOF.
+      if (fstatSync(opened).ino !== (next === file ? current : prior).ino) { closeSync(opened); continue; }
+      try { readRemaining(); }
+      finally {
+        closeSync(fd);
+        fd = opened;
+        position = 0;
+      }
     }
-    closeSync(fd);
-    fd = next;
-    position = 0;
-    drain();
   };
   const forward = (signal: NodeJS.Signals) => {
     if (!liveRunner(record)) return;
@@ -200,10 +223,14 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
   };
   try {
+    const printTail = (fallback = "") =>
+      output((tail.replace(exitLine, "").trimEnd().split("\n").slice(-100).join("\n") || fallback) + "\n");
+    drain();
     if (attach) {
       await attach();
       drain();
       if (!exitLine.test(tail) && liveRunner(record)) {
+        if (tail) printTail();
         output(`Coordinator still running. Rejoin with coord ${record.issue}.\n`);
         return 0;
       }
@@ -215,7 +242,7 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
     drain();
     const code = exitLine.exec(tail)?.[1];
     const fallback = code === undefined ? await paneExit() : undefined;
-    if (attach) output((tail.replace(exitLine, "").trimEnd().split("\n").slice(-100).join("\n") || fallback?.output || "") + "\n");
+    if (attach) printTail(fallback?.output);
     return code === undefined ? fallback?.code ?? 1 : Number(code);
   } finally {
     process.off("SIGTERM", forward);

@@ -107,7 +107,7 @@ export interface TerminalAdapter {
   followConsole?(issue: number, pane: string): Promise<void>;
   consoleExit?(issue: number): Promise<{ code: number; output: string } | null>;
   remoteLink?(key: SessionKey, agents: readonly AgentConfig[], completed?: boolean): Promise<string>;
-  stopAgents?(issue: number, agents: string[]): Promise<void>;
+  stopAgents?(issue: number, agents: string[], finish?: OwnerTerminalCloser | null): Promise<string | void>;
   beginManualCapture?(): void;
   closeCapture?(): Promise<void>;
   confirmLaunch?(key: SessionKey): Promise<string[]>;
@@ -227,7 +227,7 @@ export const darwinTitlesToClose = (options: Teardown, keys: SessionKey[], listi
   });
 };
 
-const closerFor = (options: Teardown, keys: SessionKey[]): OwnerTerminalCloser | null | undefined => {
+export const closerFor = (options: Teardown, keys: SessionKey[]): OwnerTerminalCloser | null | undefined => {
   const { root, settings } = options;
   if (!root || !settings || options.dryRun) return undefined;
   if (process.env.VITEST !== undefined) return null;

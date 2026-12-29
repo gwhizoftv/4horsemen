@@ -62,10 +62,22 @@ it("checks the launcher pin once per clone with or without checks and sees a lat
   const pins = () => doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home: null, env })
     .findings.filter(row => row.class === "toolchain" && row.message.includes("99.99.99"));
   expect(pins()).toMatchObject([{ remediation: expect.stringContaining("nvm install 99.99.99") }]);
+  const home = join(fixture.workspaceRoot, "owner");
+  mkdirSync(join(home, ".nvm"), { recursive: true });
+  writeFileSync(join(home, ".nvm/nvm.sh"), 'nvm() { test "$1" = use; }\n');
+  expect(doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home })
+    .findings.filter(row => row.class === "toolchain")).toEqual([]);
   editConfig(configPath, config => { config.checks = []; config.verify = { precommit: [], prepush: [] }; });
+  const file = join(clone, ".nvmrc");
+  rmSync(file);
+  writeFileSync(join(clone, "node-version"), "99.99.99");
+  symlinkSync("node-version", file);
   expect(pins()).toHaveLength(1);
   writeFileSync(join(env.NVM_DIR, "nvm.sh"), 'nvm() { test "$1" = use; }\n');
   expect(pins()).toEqual([]);
+  rmSync(join(clone, "node-version"));
+  expect(report(fixture).findings.filter(row => row.class === "toolchain"))
+    .toMatchObject([{ subject: file, message: expect.stringContaining("Cannot read") }]);
 });
 
 const editConfig = (configPath: string, mutate: (config: Record<string, unknown>) => void): void => {

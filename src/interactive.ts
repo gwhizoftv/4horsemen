@@ -235,7 +235,7 @@ export const startInteractiveSession = (options: {
       if (char === "\x1b") {
         escape = char;
         clearTimeout(escapeTimer);
-        escapeTimer = setTimeout(() => { if (escape === "\x1b") { escape = ""; key("\x1b"); } }, 40);
+        if (paste === null) escapeTimer = setTimeout(() => { if (escape === "\x1b") { escape = ""; key("\x1b"); } }, 40);
         continue;
       }
       if (escape !== "") {
