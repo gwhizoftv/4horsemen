@@ -328,7 +328,7 @@ const bootstrapCoordination = (installRoot: string, options: EffectOptions): voi
 };
 
 /** Describe the merged policy, including partial declarations, without recording a mutation. */
-const logProjectPolicy = (
+export const logProjectPolicy = (
   config: CoordinatorConfig,
   declared: WorkspaceDeclaration | null,
   options: EffectOptions,
