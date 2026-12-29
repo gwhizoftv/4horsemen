@@ -1,0 +1,15 @@
+{
+  "actionId": "201a475a-867d-494f-a758-0a8c0e76fad4",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "36dd364411cab75c4e5e7206042b373766d914b53319a2e81ed3d274499a21d3",
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "protocolVersion": 2,
+  "rationale": "Revision d2f408f7 addresses all three required changes from Claude's ballot (ending pending feedback on new local selections, removing optional chaining on required APIs, and reusing resetCopy inside writeCopy) as well as Codex's findings (clearing prior Copied on pending retries, asserting a single OSC 52 per real drag, and splitting the page tests cleanly) within the three approved files.",
+  "requiredChanges": [],
+  "responseSha256": "29bc3219852d1b42347959b95ca1106f26859625d889d1ceef16009cd7fd9d31",
+  "revisionCommitSha": "d2f408f7c4ec3b5439e9c754d727e9268d734660",
+  "round": 1
+}

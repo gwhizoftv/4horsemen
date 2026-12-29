@@ -1,0 +1,15 @@
+{
+  "actionId": "2c510fba-a681-43e3-bfcc-3f49a33d0d50",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "36dd364411cab75c4e5e7206042b373766d914b53319a2e81ed3d274499a21d3",
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "protocolVersion": 2,
+  "rationale": "The revision makes all three changes I asked for, with a test for the late refusal, and stays within the approved files; my identical behavior probe now passes its long-drag, label, late-refusal and unsent-drag cases, while its test results are not recorded in this action and real Chrome, Safari, coord remote and macOS checks remain for the owner.",
+  "requiredChanges": [],
+  "responseSha256": "e9faade77b5bc6c2d78bc5ea20fa5723f99a9d914614d6a955c87bea4e61983a",
+  "revisionCommitSha": "d2f408f7c4ec3b5439e9c754d727e9268d734660",
+  "round": 1
+}

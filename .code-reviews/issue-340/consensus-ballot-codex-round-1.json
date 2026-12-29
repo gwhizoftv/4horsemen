@@ -1,0 +1,15 @@
+{
+  "actionId": "3f3f34d2-584a-49a1-8bdb-f3ead075eb68",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "36dd364411cab75c4e5e7206042b373766d914b53319a2e81ed3d274499a21d3",
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "protocolVersion": 2,
+  "rationale": "The revision clears stale feedback before a pending write, separates the page tests and checks exactly one OSC 52 per real drag with distinct scrollback text, addressing the comparison findings while preserving gesture and tab isolation.",
+  "requiredChanges": [],
+  "responseSha256": "451f4e1f9dbafeaa83c07406ec95e308d28b21c0d7b778dd78e9c9e2cb36f17b",
+  "revisionCommitSha": "d2f408f7c4ec3b5439e9c754d727e9268d734660",
+  "round": 1
+}
