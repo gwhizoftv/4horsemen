@@ -1295,15 +1295,16 @@ const assertRuntimeFormat = (path: string, value: unknown): void => {
   }
 };
 
-const readJsonFile = (path: string): unknown => {
-  let value: unknown;
+const readJsonSource = (path: string) => {
   try {
-    value = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    const source = readFileSync(path, "utf8");
+    return { source, value: JSON.parse(source) as unknown };
   } catch (error) {
     throw new Error(`Cannot parse ${path}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  return value;
 };
+
+const readJsonFile = (path: string): unknown => readJsonSource(path).value;
 
 const parseUncheckedFile = <T>(path: string, schema: z.ZodType<T>): T => {
   const result = schema.safeParse(readJsonFile(path));
@@ -1313,8 +1314,7 @@ const parseUncheckedFile = <T>(path: string, schema: z.ZodType<T>): T => {
   return result.data;
 };
 
-const parseFile = <T>(path: string, schema: z.ZodType<T>): T => {
-  const value = readJsonFile(path);
+const parseFile = <T>(path: string, schema: z.ZodType<T>, value = readJsonFile(path)): T => {
   assertRuntimeFormat(path, value);
   const result = schema.safeParse(value);
   if (!result.success) {
@@ -1345,6 +1345,11 @@ export const atomicWriteJson = (root: string, path: string, value: unknown): voi
 };
 
 export const readConfig = (path: string): CoordinatorConfig => parseFile(path, coordinatorConfigSchema);
+/** Keep the exact input validated before a workspace claim for comparison under the claim. */
+export const readConfigSnapshot = (path: string) => {
+  const { source, value } = readJsonSource(path);
+  return { source, config: parseFile(path, coordinatorConfigSchema, value) };
+};
 export const readStartState = (paths: IssueRuntimePaths): StartState => parseFile(paths.start, startStateSchema);
 export const readStartStateHeader = (paths: IssueRuntimePaths): StartStateHeader =>
   parseUncheckedFile(paths.start, startStateHeaderSchema);

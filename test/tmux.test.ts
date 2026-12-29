@@ -985,6 +985,35 @@ describe("tmux boundary", () => {
     expect(calls.some((args) => args[0] === "new-window")).toBe(false);
   });
 
+  it.each(["node", "codex", "bash", "ready", "wrong pane"])("observes startup before reporting a %s launch", async mode => {
+    const root = mkdtempSync(join(tmpdir(), "coord-confirm-"));
+    roots.push(root);
+    const agent = { ...ownerAgents("codex")[0]!, root };
+    writeFileSync(join(root, agent.launcher), "#!/bin/sh\n", { mode: 0o700 });
+    const server = fakeOwnerServer("coord-manual-grp", ["control"]);
+    let elapsed = 0;
+    const controller = new TmuxController(server.runner, null, null, null, async ms => { elapsed += ms; }, "grp");
+    await controller.ensureSession("manual", [agent]);
+    server.state.intercept = args => {
+      if (args[0] === "capture-pane") return ok(mode === "ready" ? boxedCodexPane() : "startup output");
+      if (args[0] !== "display-message") return;
+      if (mode === "wrong pane") return ok("coord-manual-grp\tother\t0\tcodex\t\t\t\n");
+      const failed = (mode === "node" || mode === "codex") && elapsed >= 4500;
+      return ok(`coord-manual-grp\tcodex\t${failed ? 1 : 0}\t${mode === "ready" ? "codex" : mode}\t${failed ? 7 : ""}\t\t\n`);
+    };
+    const pending = vi.fn();
+    const failures = await controller.confirmLaunch("manual", pending);
+    if (mode === "bash" || mode === "ready") {
+      expect(failures).toEqual([]);
+      expect(pending).toHaveBeenCalledTimes(mode === "bash" ? 1 : 0);
+      expect(elapsed).toBe(mode === "bash" ? 11_000 : 3000);
+    } else {
+      expect(failures.join("")).toContain(mode === "wrong pane" ? "launch not confirmed" : "exited (status 7). Last output: startup output");
+      expect(pending).not.toHaveBeenCalled();
+    }
+    expect(await controller.confirmLaunch("manual")).toEqual([]);
+  });
+
   it("creates and repairs manual sessions without exposing COORD_ISSUE", async () => {
     const root = mkdtempSync(join(tmpdir(), "coord-manual-ensure-"));
     roots.push(root);
@@ -2829,7 +2858,7 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
   it("identifies the browser target and prints socket-bound fallback commands under LC_ALL=C", async () => {
     const { runner, agents, stop } = realOwnerViews("browser-c", { LC_ALL: "C" });
     const batch = vi.fn(async () => agents.map(agent => agent.id));
-    const browser = new TmuxController(runner, null, null, null, pause, "grp", null, null, "xterm", batch);
+    const browser = new TmuxController(runner, null, null, null, noopSleep, "grp", null, null, "xterm", batch);
     try {
       await browser.ensureSession(9, agents);
       expect(await browser.confirmLaunch(9)).toEqual([]);
@@ -3125,8 +3154,9 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       await expect.poll(() => existsSync(join(root, "ready"))).toBe(true);
       await expect(tmux.hostConsole(9, ["false"], {}, root)).rejects.toThrow(/control/);
       await send("still-alive");
-      await expect.poll(() => existsSync(join(root, "answer"))).toBe(true);
-      expect(readFileSync(join(root, "answer"), "utf8").trim()).toBe("still-alive");
+      // Shell redirection creates the file before echo writes the answer.
+      const answer = join(root, "answer");
+      await expect.poll(() => existsSync(answer) && readFileSync(answer, "utf8").trim()).toBe("still-alive");
     } finally { await stop(); }
   });
 

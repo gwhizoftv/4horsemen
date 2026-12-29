@@ -232,9 +232,11 @@ onboarded product it resolves the registered config; explicit callers may use
 configured launchers, creates or repairs the workspace's
 `coord-manual-<group>` tmux session, reuses live agent panes, respawns dead
 panes, creates missing agent windows, opens the selected owner views,
-checks newly launched programs and returns. If a launch exits or cannot
-be confirmed, the command prints its last output and fails. Retry after fixing
-the cause. `coord manual --owner-ui xterm` uses the
+checks newly launched programs and returns. If a pane exits during startup
+or cannot be inspected, the command prints its last output and fails. A live
+pane without a recognized prompt after about 11 seconds gets a warning.
+You can still open it locally or through `coord remote` to follow startup.
+`coord manual --owner-ui xterm` uses the
 workspace's current settings with a browser override. Detach reads the
 saved manual selection from the tmux option `@coord-owner-ui`.
 

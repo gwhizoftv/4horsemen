@@ -81,6 +81,7 @@ import {
   readAnalyticsRuntime,
   UnfinishedLegacyRun,
   readConfig,
+  readConfigSnapshot,
   readCursorsState,
   readStartState,
   requireStateMutation,
@@ -127,7 +128,7 @@ export type CliRunLoop = {
   run(signal?: AbortSignal): Promise<void>;
   reminders?(): readonly { label: string; request(): string }[];
   reportStartup?(): Promise<void>;
-  restoreTerminals?(): Promise<void>;
+  restoreTerminals?(beforeRepair?: () => Promise<void>): Promise<void>;
 };
 
 export type CliDependencies = {
@@ -159,7 +160,7 @@ export type CliDependencies = {
     settings: ViewerSettings;
     agents: CoordinatorConfig["agents"];
     log?: (message: string) => void;
-  }) => Promise<OpenOwnerAgentClientsResult>;
+  }) => Promise<OpenOwnerAgentClientsResult & { pending?: boolean }>;
   /** Test/embedding override for session liveness probes. */
   sessionExists?: (sessionName: string) => Promise<boolean>;
   /** Test/embedding override for an owner yes/no question; the default answers no without a TTY. */
@@ -644,7 +645,12 @@ const workflowProfile = (value: string): WorkflowProfile => {
   throw new Error("--profile must be solo, reviewed, or consensus.");
 };
 
-const resolveStart = (parsed: ParsedArgs, io: CliIo): StartResolution => {
+const locateWorkspace = (parsed: ParsedArgs, io: CliIo, load: typeof readConfig) =>
+  parsed.flags.has("product")
+    ? resolveWorkspaceFromProduct(resolve(io.cwd, requireFlag(parsed, "product")), load)
+    : resolveWorkspaceFromWorktree(io.cwd, load);
+
+const resolveStart = (parsed: ParsedArgs, io: CliIo, load = readConfig): StartResolution => {
   const hasConfig = parsed.flags.has("config");
   const hasCoordRoot = parsed.flags.has("coord-runtime");
   if (hasCoordRoot && !hasConfig) {
@@ -664,18 +670,16 @@ const resolveStart = (parsed: ParsedArgs, io: CliIo): StartResolution => {
     if (hasCoordRoot) runtimeRoot = resolve(io.cwd, requireFlag(parsed, "coord-runtime"));
     else {
       // An installed config sits in its workspace runtime directory.
-      workspace = workspaceLocationFromConfig(configPath);
+      workspace = workspaceLocationFromConfig(configPath, load(configPath).project);
       runtimeRoot = workspace.workspaceRoot;
     }
   } else {
     // The owner checkout and registered agent clones both locate their workspace.
-    workspace = parsed.flags.has("product")
-      ? resolveWorkspaceFromProduct(resolve(io.cwd, requireFlag(parsed, "product")))
-      : resolveWorkspaceFromWorktree(io.cwd);
+    workspace = locateWorkspace(parsed, io, load);
     configPath = workspace.configPath;
     runtimeRoot = workspace.workspaceRoot;
   }
-  const config = readConfig(configPath);
+  const config = load(configPath);
   return {
     configPath,
     config,
@@ -683,6 +687,37 @@ const resolveStart = (parsed: ParsedArgs, io: CliIo): StartResolution => {
     workspace,
     profile: workflowProfile(parsed.flags.get("profile") ?? config.profile)
   };
+};
+
+/** Resolve once per invocation. Claims can block, so recheck both the Git
+ * bindings and the validated inputs before using the selected roster. */
+const prepareIssueStart = (parsed: ParsedArgs, io: CliIo) => {
+  const snapshots = new Map<string, ReturnType<typeof readConfigSnapshot>>();
+  const load = (path: string) => {
+    const key = resolve(path);
+    let snapshot = snapshots.get(key);
+    if (!snapshot) {
+      snapshot = readConfigSnapshot(key);
+      snapshots.set(key, snapshot);
+    }
+    return snapshot.config;
+  };
+  const resolution = resolveStart(parsed, io, load);
+  const issueAgents = resolveIssueAgents(resolution, parsed.flags.get("agents"));
+  const agentRoots = issueAgents.agents.map(agent => agent.root);
+  resolveSafeCoordRoot({ coordRoot: resolution.runtimeRoot, agentRoots, create: false });
+  const recheck = () => {
+    if (!parsed.flags.has("config")) {
+      const current = locateWorkspace(parsed, io, load);
+      if (current.workspaceRoot !== resolution.runtimeRoot || current.configPath !== resolution.configPath) {
+        throw new Error("Workspace changed. Retry the command.");
+      }
+    }
+    for (const [path, snapshot] of snapshots) {
+      if (readFileSync(path, "utf8") !== snapshot.source) throw new Error("Workspace changed. Retry the command.");
+    }
+  };
+  return { resolution, issueAgents, agentRoots, recheck };
 };
 
 /**
@@ -952,7 +987,8 @@ const defaultStartEffects = (backend: TerminalBackend, headless: boolean): NonNu
   try {
     const log = input.log ?? defaultIo.stdout;
     if (!headless) reportOwnerAgentClients(await terminal.openOwnerAgentClients(input.issue, input.agents), log);
-    for (const problem of await terminal.confirmLaunch?.(input.issue) ?? []) log(problem + "\n");
+    const report = (message: string) => log(message + "\n");
+    for (const problem of await terminal.confirmLaunch?.(input.issue, report) ?? []) report(problem);
   } catch (error) {
     await terminal.stopSession(input.issue);
     throw error;
@@ -969,9 +1005,13 @@ const defaultManualUi = (backend: TerminalBackend, reply?: (url: string) => void
   try {
     await terminal.ensureSession("manual", input.agents);
     const opened = reply ? null : await terminal.openOwnerAgentClients("manual", input.agents, { onlyMissing: true });
-    const problems = await terminal.confirmLaunch?.("manual") ?? [];
+    let pending = false;
+    const problems = await terminal.confirmLaunch?.("manual", message => {
+      pending = true;
+      input.log?.(message + "\n");
+    }) ?? [];
     if (problems.length) throw new LaunchFailure(problems.join("\n"));
-    if (opened) return opened;
+    if (opened) return { ...opened, pending };
     if (!terminal.remoteLink || !reply) throw new LaunchFailure("Remote viewer unavailable");
     reply(await terminal.remoteLink("manual", input.agents));
     return { status: "opened", count: 0 };
@@ -1089,6 +1129,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   const defaultMakeRunLoop = (paths: IssueRuntimePaths, explicit = false): CliRunLoop =>
     new CoordinatorRunLoop(paths, {
       skipOwnerViews: !explicit && !!(handover || reply),
+      launchEnv: io.env,
       terminal: terminalBackend.create(issueTerminalWorkspace(paths, ownerUi)),
       log: (message) => io.stdout(`${message}\n`),
       verbose: (message) => {
@@ -1304,12 +1345,14 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
 
   const assertIssueCanRun = (paths: IssueRuntimePaths) => assertNoManualSession(issueWorkspace(paths));
 
-  const attachIssue = async (paths: IssueRuntimePaths, explicit = false): Promise<void> => {
+  const attachIssue = async (paths: IssueRuntimePaths, mode: "attach" | "resume" | "join" = "attach"): Promise<void> => {
     await assertIssueCanRun(paths);
-    await preflightIssueGitHub(paths);
-    const loop = dependencies.makeRunLoop?.(paths) ?? defaultMakeRunLoop(paths, explicit);
+    // A new coordinator needs GitHub even if all panes survived. Reopening
+    // existing views only needs access when we actually launch an agent.
+    if (mode === "resume") await preflightIssueGitHub(paths);
+    const loop = dependencies.makeRunLoop?.(paths) ?? defaultMakeRunLoop(paths, mode === "attach");
     if (loop.restoreTerminals === undefined) throw new Error("This runner does not support terminal recovery.");
-    await loop.restoreTerminals();
+    await loop.restoreTerminals(mode === "resume" ? undefined : () => preflightIssueGitHub(paths));
   };
 
   /** A loop handed over by startIssue was already validated against the account. */
@@ -1344,7 +1387,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
             const state = setOwnerPause(paths, "toggle");
             return `Manual pause ${state.manualPaused ? "enabled" : "cleared"}; ${state.holds.length} active hold(s).`;
           },
-          attach: () => attachIssue(paths, true),
+          attach: () => attachIssue(paths),
           agents: () => readCursorsState(paths).activeRoster,
           drop: (agent) => { dropOwnerAgent(paths, agent); },
           holds: () => readCursorsState(paths).holds,
@@ -1508,7 +1551,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     if (!terminal.hostConsole && !reply && !joined) return runForeground(paths, started);
     // When joining locally, open the selected run's log before asynchronous
     // restoration. That run can finish and be replaced while the views open.
-    let restore = !started && !state.completed ? () => attachIssue(paths) : undefined;
+    let restore = !started && !state.completed ? () => attachIssue(paths, joined ? "join" : "resume") : undefined;
     if (restore && (!joined || reply)) {
       try { await restore(); }
       catch (error) { return linkAfterCompletion(error); }
@@ -1805,20 +1848,12 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (parsed.positionals.length !== 0) throw new Error("coord <issue> takes no additional positional arguments.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(command);
-      const first = resolveStart(parsed, io);
-      const initial = resolveIssueAgents(first, parsed.flags.get("agents"));
-      const agentRoots = initial.agents.map(a => a.root);
-      resolveSafeCoordRoot({ coordRoot: first.runtimeRoot, agentRoots, create: false });
-      const existing = await acquire(first, issue, true);
-      const resolution = resolveStart(parsed, io);
-      if (resolution.runtimeRoot !== first.runtimeRoot || resolution.configPath !== first.configPath) {
-        throw new Error("Workspace changed. Retry the command.");
-      }
-      const agentList = parsed.flags.get("agents");
-      const issueAgents = resolveIssueAgents(resolution, agentList);
+      const { resolution, issueAgents, agentRoots, recheck } = prepareIssueStart(parsed, io);
+      const existing = await acquire(resolution, issue, true);
+      recheck();
       if (existing !== null) {
-        resolveSafeCoordRoot({ coordRoot: existing.coordRoot, agentRoots: issueAgents.agents.map(a => a.root), create: false });
-        if (agentList !== undefined) {
+        resolveSafeCoordRoot({ coordRoot: existing.coordRoot, agentRoots, create: false });
+        if (parsed.flags.has("agents")) {
           const selected = issueAgents.roster;
           const saved = readStartState(existing).originalRoster;
           if (selected.length !== saved.length || selected.some((agent, index) => agentSeat(agent.id) !== agentSeat(saved[index]!))) {
@@ -1853,7 +1888,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (reply) return 0;
       reportOwnerAgentClients(opened, io.stdout);
       io.stdout(
-        `Manual mode ready in ${sessionName("manual", identity)} with ${agents.length} configured agent window(s).\n`
+        `Manual mode ${opened.pending ? "starting" : "ready"} in ${sessionName("manual", identity)} with ${agents.length} configured agent window(s).\n`
       );
       for (const { id } of agents) {
         const label = agentLabel(id);
@@ -2189,15 +2224,14 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (parsed.positionals.length !== 1) throw new Error("start requires exactly one issue number.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(parsed.positionals[0] as string);
-      const first = resolveStart(parsed, io);
-      resolveSafeCoordRoot({ coordRoot: first.runtimeRoot, agentRoots: resolvedAgents(first).map(a => a.root), create: false });
-      const guard = claimWorkspace(first, issue, "start");
+      const { resolution, issueAgents, recheck } = prepareIssueStart(parsed, io);
+      const guard = claimWorkspace(resolution, issue, "start");
       claim = guard;
       if (guard.existing) {
         throw new Error(`Runtime state already exists for issue ${issue}. Use coord ${issue} to resume or abandon it explicitly.`);
       }
-      const resolution = resolveStart(parsed, io);
-      await startIssue(issue, resolution, resolveIssueAgents(resolution, parsed.flags.get("agents")));
+      recheck();
+      await startIssue(issue, resolution, issueAgents);
       return 0;
     }
 

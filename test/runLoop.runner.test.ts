@@ -398,7 +398,17 @@ describe("runner waiting and initialization", () => {
       return { exitCode: 0, stdout: views.reply(args), stderr: "" };
     }, null, async (launch) => { opened.push(launch.agentId); return views.open(launch); }, null, async () => undefined, null, () => []);
     const controller = new AbortController();
-    const loop = new CoordinatorRunLoop(paths, { tmux, log: () => undefined, sleep: async () => { controller.abort(); } });
+    const loop = new CoordinatorRunLoop(paths, { tmux, log: () => undefined, sleep: async () => { controller.abort(); },
+      launchEnv: { NVM_DIR: paths.coordRoot } });
+    // A failed check on the last agent must not leave the first restarted.
+    const pin = join(agents.at(-1)!.root, ".nvmrc");
+    writeFileSync(pin, "lts/*\n");
+    if (pane !== "live") {
+      await expect(loop.restoreTerminals()).rejects.toThrow("nvm install 'lts/*'");
+      expect(calls.some(args => args.includes("respawn-pane") || args[0] === "new-window")).toBe(false);
+      expect(opened).toEqual([]);
+      rmSync(pin);
+    }
     const initialize = vi.spyOn(loop, "initializeEffects");
     await loop.run(controller.signal);
     expect(initialize).not.toHaveBeenCalled();

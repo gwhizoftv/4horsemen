@@ -240,6 +240,8 @@ For a product with `.nvmrc`, install nvm and run `nvm install` in the clone
 or use the version-specific command from onboarding or `coord doctor`. Check
 the server user's `NVM_DIR` and shell startup files if the pin is still
 missing. A fresh start checks the selected clones before launching agents.
+Recovery checks the pins for missing or dead panes before restarting any
+agents. Reopening live panes requires no new GitHub authentication.
 If a launcher exits, inspect its last output and fix the cause. Run
 `coord manual` again to retry failed launches. Running agents stay in place.
 

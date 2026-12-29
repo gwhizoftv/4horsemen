@@ -22,6 +22,11 @@ const fixture = () => {
   const script = (name: string, body: string) => writeFileSync(join(bin, name), "#!/bin/bash\n" + body, { mode: 0o755 });
   script("shell", `[ "$1" = -lic ] && [ -z "$EARLY" ] || exit 2
 echo noise
+if [ -n "$BASH_NOISE" ]; then
+  echo "bash: cannot set terminal process group (-1): Inappropriate ioctl for device" >&2
+  echo "bash: no job control in this shell" >&2
+  echo "bash: startup warning" >&2
+fi
 [ -n "$SKIP_PATH" ] || export PATH="$HOME/.local/bin:$PATH"
 export STARTUP=1
 exec /bin/bash -c "$2"`);
@@ -61,7 +66,8 @@ fi`);
   const read = (name: string) => existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "";
   const run = async (env: NodeJS.ProcessEnv = {}) => {
     if (env.MISSING) rmSync(join(home, ".local/bin/coord"));
-    const child = spawn(process.execPath, [ensureBuilt(), "remote", "coord-aws", "42", env.SKIP_PATH ? "~/" + product : join(home, product)],
+    const path = env.SKIP_PATH ? "~/" + product : env.EXPANDED ? env.HOME + "/" + product : join(home, product);
+    const child = spawn(process.execPath, [ensureBuilt(), "remote", "coord-aws", "42", path],
       { cwd: home, env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, SHELL: join(bin, "shell"), REPLY: "coord-link: " + link, ...env } });
     let output = "";
     child.stdout.on("data", data => {
@@ -82,7 +88,7 @@ fi`);
     expect(output + read("open.log") + read("ssh.log")).not.toContain("/launch/");
     return { code, output };
   };
-  return { read, run, closed: () => existsSync(join(home, "closed")) };
+  return { home, read, run, closed: () => existsSync(join(home, "closed")) };
 };
 
 it.each([false, true])("keeps a private loopback tunnel across noisy login or fallback (fallback %s)", async fallback => {
@@ -101,9 +107,22 @@ it.each([false, true])("keeps a private loopback tunnel across noisy login or fa
     // A foreground desktop opener can exit unsuccessfully after opening the page.
     expect(view.read("open.log")).toContain("exited");
     expect(output).not.toContain("Cannot open a browser");
+    expect(output.match(/browser opener exited unsuccessfully/g)).toHaveLength(1);
+    expect(output).toContain("If no page appeared, press Ctrl-C and run the command again");
     expect(view.read("ssh.log").match(/BatchMode=yes -L 127\.0\.0\.1:41234:127\.0\.0\.1:41234/g)).toHaveLength(2);
     expect(output.match(/Lost the connection/g)).toHaveLength(1);
   }
+});
+
+it.each(["", "1"])("shortens a slash-terminated HOME and filters only pre-launch Bash notices (expanded %s)", async expanded => {
+  const view = fixture();
+  const { code, output } = await view.run({ HOME: view.home + "//", EXPANDED: expanded, BASH_NOISE: "1",
+    DIAGNOSTIC: "bash: no job control in this shell" });
+  expect(code, output).toBe(143);
+  expect(remoteRequest(view.read("args").trim().split(":").slice(2))).toEqual({ key: "42", product });
+  expect(output).not.toContain("cannot set terminal process group");
+  expect(output.match(/no job control in this shell/g)).toHaveLength(1);
+  expect(output).toContain("coord-aws: bash: startup warning");
 });
 
 it("keeps the tunnel interruptible while the desktop opener stays in the foreground", async () => {
