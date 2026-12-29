@@ -1,18 +1,18 @@
 {
-  "actionId": "3881689f-6cbd-4bda-b875-ac02e56762cd",
+  "actionId": "f81bb00e-5421-43d3-ba16-e056c5944524",
   "agent": "claude",
   "artifact": "plan-verify-ballot",
   "disposition": "revise",
-  "inputSetHash": "c92dcb9204d236651981d28061233d8c9d3c89cd98c36cccc7ebf5c73c42d85d",
+  "inputSetHash": "fe51856ff5d15d6991c80852060f7d4e7b270b940d26d016bdad0da5e64acd2e",
   "issue": 335,
   "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
   "protocolVersion": 2,
-  "rationale": "The plan is unchanged since my previous vote and I rechecked it: all 48 changes have a disposition, but the caller still shares the primary session's current window with the documented owner attach, and the page can still be revoked between completion and the finish step.",
+  "rationale": "The plan and its inputs are unchanged since my previous vote and both findings still hold, but each correction is small and stays within files the plan already lists, so if no further plan revision is possible the owner could direct that they be made during implementation.",
   "requiredChanges": [
     "Give the calling terminal its own linked tmux session ([ballot:claude#6], [verification-2:codex#1]). The plan attaches it to the primary session, whose current window every client shares. docs/coord-driver.md:528 tells owners to run tmux attach -t coord-42, which is that session. In a probe, switching window there changed the caller's view from the console to an agent, and the caller's q was typed into that agent. Detaching all primary clients, as the wrapper and the one-terminal rule do, also threw the owner's terminal out. Attach through a linked session with control selected, named with the existing agentLinkName; detach only its clients and remove it when the caller ends. In a second probe this kept the console in view, sent q to it and left the owner attached. Define the paste reset check as no other client, apart from the page's, showing the control window. Extend test 8: an owner on the primary switches windows and stays attached when the coordinator ends, while the caller still shows and types into the console.",
     "Say that completion itself must not close the page ([ballot:antigravity#2], [ballot:claude#5], [verification-1:codex#7]). Today the daemon's current() revokes a page as soon as saved state is completed (src/xtermDaemon.ts:294), on every poll, page request and key. finish is sent only from detachCompletedIssue, after run() has waited for the post-completion hooks (src/runLoop.ts:4487), and not at all when teardown is deferred because hooks are outstanding. The plan says finishing is never inferred from saved state and does not say what current() does in between, so followed as written the page and its credential can be gone before finish arrives, and the result and pull request link cannot be read. State that a completed issue's page stays open and shows its report from saved state, that finish only announces that the session is about to go, and that an explicit close still revokes it. Extend test 11: completed state is saved, a poll runs, and the page still reloads before finish arrives."
   ],
-  "responseSha256": "cd77ab4629ffd5de1d6f2d49dda3fcfedd2ddaf2a6381771fb631471ec44affc",
+  "responseSha256": "d031c702b04cdaff4a7b9fbe7491c89c8879d06823c32e05e277fced6a6c033e",
   "revisedPlan": {
     "agent": "claude",
     "commitSha": "8f63857a5b58fde0bf04d4ed9a5ee261877f0564",
