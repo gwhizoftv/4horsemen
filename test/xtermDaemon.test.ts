@@ -217,6 +217,30 @@ it("moves the active credential only when a remote replacement connects its stat
   } finally { stop(); }
 });
 
+it("includes the redacted crash from a dead control pane after the stopped log", async () => {
+  const { root, paths } = fixture({ roster: ["codex", "claude"] });
+  mkdirSync(join(root, "owner-ui"), { mode: 0o700 });
+  openRunnerLog(paths, randomUUID()).write("controls banner\n");
+  const { record, stop } = await serve(root, fake, async args => {
+    if (args.at(-1)?.includes("pane_dead_status")) return { exitCode: 0, stdout: "1:17:", stderr: "" };
+    if (args.includes("capture-pane")) return { exitCode: 0, stdout: "controls banner\nError: crash\nBearer private", stderr: "" };
+    const result = await mockRunner(args.map(arg => arg.replace("coord-1", primary.session)));
+    return { ...result, stdout: result.stdout.replace(primary.session, "coord-1") };
+  });
+  const { control, redeem, connect } = requests(record);
+  try {
+    const spec = { ...registration, key: 1, primary: { ...primary, session: "coord-1" }, start: startIdentity(root, 1) };
+    const { file } = await (await control("register", { registration: spec })).json();
+    const path = (await redeem(launchUrl(file))).headers.get("location")!;
+    const status = connect(path + "status");
+    let coord;
+    status.on("message", data => { coord = JSON.parse(data.toString()).coord; });
+    await expect.poll(() => coord).toMatchObject({
+      state: "stopped", exitCode: 17, output: "controls banner\nError: crash\nBearer [redacted]"
+    });
+  } finally { stop(); }
+});
+
 it.each(["missing", "corrupt"])("serves a cached completion across upgrades with %s lifecycle data", async lifecycle => {
   const { root, paths } = fixture({ roster: ["codex", "claude"] });
   mkdirSync(join(root, "owner-ui"), { mode: 0o700 });

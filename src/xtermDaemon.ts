@@ -5,7 +5,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
 import { issueRuntimePaths } from "./paths.js";
-import { observeRunner, ownsConsole, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
+import { observeRunner, ownsConsole, paneDiagnostic, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
 import { existingLifecycle } from "./agentLifecycle.js";
 import { issueCommand, renderIssueReport } from "./issueReport.js";
 import { readStartState, atomicWriteJson, readCursorsState, themeNames, type AgentConfig, type ViewerSettings } from "./state.js";
@@ -359,7 +359,8 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     const stopped = stoppedConsole(paths);
     const crash = stopped.stopped && stopped.exitCode === null ?
       await page.observer.consoleExit(key).catch(() => null) : null;
-    page.console = { state: stopped.stopped ? "stopped" : "not running", output: stopped.output,
+    const output = [stopped.output, crash && paneDiagnostic(stopped.output, crash.output)].filter(Boolean).join("\n");
+    page.console = { state: stopped.stopped ? "stopped" : "not running", output: Buffer.from(output).subarray(-8192).toString(),
       exitCode: stopped.exitCode ?? crash?.code, resume };
   };
   const report = (page: Page) => {

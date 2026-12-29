@@ -524,6 +524,18 @@ it("polls and follows without blocking ps, and rechecks the exact claim on each 
   }
 });
 
+it.each(["attached", "redirected", "attach failed"])("shows redacted pane errors after logged progress (%s)", async mode => {
+  const { paths, owner, log, dead } = runnerFixture();
+  log.write("controls banner\n");
+  owner.release();
+  const attach = async () => { if (mode === "attach failed") throw new Error("lost primary"); };
+  let text = "";
+  const code = await followRunner(paths, dead, value => { text += value; }, mode === "redirected" ? undefined : attach,
+    async () => ({ code: 17, output: "controls banner\n\x1b[31mError: uncaught failure\x1b[0m\nBearer private" }));
+  expect(code).toBe(17);
+  expect(text).toBe("controls banner\nError: uncaught failure\nBearer [redacted]\n");
+});
+
 it.each(["late", "attached", "redirected", "split trailer", "twice", "twice with yield", "wipe", "primary gone"])(
   "keeps the PR and UTF-8 across rotation (%s)", async mode => {
     const { paths, owner, log, dead } = runnerFixture();

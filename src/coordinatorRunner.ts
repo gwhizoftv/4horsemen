@@ -261,6 +261,19 @@ export function openRunnerLog(paths: IssueRuntimePaths, token: string) {
   return { write, finish };
 }
 
+const diagnosticLines = (text: string) => text.trimEnd().split("\n").slice(-40)
+  .map(line => redactDiagnostic(line)).filter(Boolean);
+
+// A crash can write straight to the pane's stderr after the last logged
+// message. Skip any progress already printed at the end of the log.
+export function paneDiagnostic(log: string, pane: string) {
+  const lines = diagnosticLines(pane);
+  const previous = diagnosticLines(log.slice(-8192));
+  let overlap = Math.min(lines.length, previous.length);
+  while (overlap && !previous.slice(-overlap).every((line, i) => line === lines[i])) overlap--;
+  return lines.slice(overlap).join("\n");
+}
+
 export const stoppedConsole = (paths: IssueRuntimePaths) => {
   const file = logPath(paths);
   const tail = Buffer.concat([file + ".1", file].map(path => {
@@ -270,7 +283,7 @@ export const stoppedConsole = (paths: IssueRuntimePaths) => {
     return (headerPattern.test(header) ? bytes.subarray(headerSize) : bytes).subarray(-8192);
   })).toString();
   const code = exitLine.exec(tail)?.[1];
-  const output = tail.replace(exitLine, "").trimEnd().split("\n").slice(-40).map(line => redactDiagnostic(line)).filter(Boolean).join("\n");
+  const output = diagnosticLines(tail.replace(exitLine, "")).join("\n");
   return { stopped: existsSync(file), exitCode: code === undefined ? null : Number(code),
     output: Buffer.from(output).subarray(-8192).toString() };
 };
@@ -323,19 +336,19 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
   };
   try {
-    const printTail = (fallback = "") =>
-      output((tail.replace(exitLine, "").trimEnd().split("\n").slice(-100).join("\n") || fallback) + "\n");
+    const printTail = () => output(tail.replace(exitLine, "").trimEnd().split("\n").slice(-100).join("\n") + "\n");
+    const alive = watchRunner(record);
     drain();
     for (const join of [restore, attach]) {
       if (!join || exitLine.test(tail) || !fstatSync(current).nlink) continue;
       try { await join(); }
       catch (error) {
         drain();
-        if (!exitLine.test(tail)) throw error;
+        if (!exitLine.test(tail) && await alive()) throw error;
+        break;
       }
       drain();
     }
-    const alive = watchRunner(record);
     if (attach) {
       if (!exitLine.test(tail) && await alive()) {
         if (tail) printTail();
@@ -354,7 +367,11 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       const pane = await paneExit();
       if (fstatSync(current).nlink) fallback = pane;
     }
-    if (attach) printTail(fallback?.output);
+    if (attach && tail) printTail();
+    if (fallback?.output) {
+      const crash = paneDiagnostic(tail, fallback.output);
+      if (crash) output((!attach && tail && !tail.endsWith("\n") ? "\n" : "") + crash + "\n");
+    }
     return code === undefined ? fallback?.code ?? 1 : Number(code);
   } finally {
     process.off("SIGTERM", forward);
