@@ -99,12 +99,20 @@ const prepare = <T extends TempDirectory, R>(fixture: T, build: (input: T) => R)
   }
 };
 
-/** The commit a repository's HEAD names, without a process while its ref is a plain file. */
+/** The commit a branch or remote branch names. Starts Git only when the ref is not a file of its own. */
+export const tipOf = (repo: string, name: string): string => {
+  const ref = ["heads", "remotes"].map((kind) => join(repo, ".git/refs", kind, name)).find((path) => existsSync(path));
+  return ref === undefined ? git(repo, "rev-parse", name) : readFileSync(ref, "utf8").trim();
+};
+
+/** The branch checked out, or `HEAD` when detached, as `rev-parse --abbrev-ref HEAD` puts it. */
+export const branchOf = (repo: string): string =>
+  /^ref: refs\/heads\/(.+)$/.exec(readFileSync(join(repo, ".git/HEAD"), "utf8").trim())?.[1] ?? "HEAD";
+
+/** The commit checked out. */
 export const headOf = (repo: string): string => {
-  const head = readFileSync(join(repo, ".git/HEAD"), "utf8").trim();
-  if (!head.startsWith("ref: ")) return head;
-  const ref = join(repo, ".git", head.slice(5));
-  return existsSync(ref) ? readFileSync(ref, "utf8").trim() : git(repo, "rev-parse", "HEAD");
+  const branch = branchOf(repo);
+  return branch === "HEAD" ? readFileSync(join(repo, ".git/HEAD"), "utf8").trim() : tipOf(repo, branch);
 };
 
 /** Append keys to a repository's config without one Git process per key. */

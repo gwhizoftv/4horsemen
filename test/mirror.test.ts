@@ -5,36 +5,33 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { BareMirror, hermeticGitEnv, isTransientGitFailure } from "../src/mirror.js";
 import { assertNoSymlink, resolveSafeCoordRoot } from "../src/paths.js";
+import { repositoryTemplate } from "./support/repositoryTemplate.js";
+import { git, headOf, tipOf } from "./support/workspaceFixture.js";
 
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-const git = (root: string, ...args: string[]): string =>
-  execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
-
-const repository = () => {
-  const root = mkdtempSync(join(tmpdir(), "coord-mirror-"));
-  roots.push(root);
-  const origin = join(root, "origin.git");
+const template = repositoryTemplate((root) => {
   const work = join(root, "work");
-  execFileSync("git", ["init", "--bare", "-q", origin]);
-  execFileSync("git", ["init", "-q", work]);
+  mkdirSync(work);
+  git(work, "init", "-q", "--initial-branch=main");
   writeFileSync(join(work, "README.md"), "base\n");
   git(work, "add", ".");
-  git(work, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base");
-  git(work, "branch", "-M", "main");
-  git(work, "remote", "add", "origin", origin);
-  git(work, "push", "-q", "origin", "main");
+  git(work, "commit", "-qm", "base");
   git(work, "checkout", "-qb", "issue-1/codex");
   mkdirSync(join(work, ".plans/issue-1"), { recursive: true });
   writeFileSync(join(work, ".plans/issue-1/plan.md"), "# Plan\n");
   git(work, "add", ".");
-  git(work, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "plan");
-  const sha = git(work, "rev-parse", "HEAD");
-  git(work, "push", "-q", "origin", "issue-1/codex");
-  return { root, origin, work, sha };
+  git(work, "commit", "-qm", "plan");
+  return headOf(work);
+});
+
+/** Nothing here pushes from the mirror, so its origin is an ordinary repository. */
+const repository = () => {
+  const { root, built: sha } = template();
+  return { root, origin: join(root, "work"), sha };
 };
 
 describe("owner bare mirror", () => {
@@ -87,14 +84,13 @@ describe("owner bare mirror", () => {
 
   it("constrains proposal reads to ordinary tracked files at the exact pin", async () => {
     const fixture = repository();
-    mkdirSync(join(fixture.work, ".ci"));
-    writeFileSync(join(fixture.work, ".ci/check.sh"), "exit 0\n");
-    chmodSync(join(fixture.work, ".ci/check.sh"), 0o755);
-    symlinkSync(".ci/check.sh", join(fixture.work, "check-link"));
-    git(fixture.work, "add", ".");
-    git(fixture.work, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "check entry points");
-    const pin = git(fixture.work, "rev-parse", "HEAD");
-    git(fixture.work, "push", "-q", "origin", "issue-1/codex");
+    mkdirSync(join(fixture.origin, ".ci"));
+    writeFileSync(join(fixture.origin, ".ci/check.sh"), "exit 0\n");
+    chmodSync(join(fixture.origin, ".ci/check.sh"), 0o755);
+    symlinkSync(".ci/check.sh", join(fixture.origin, "check-link"));
+    git(fixture.origin, "add", ".");
+    git(fixture.origin, "commit", "-qm", "check entry points");
+    const pin = headOf(fixture.origin);
     const mirror = new BareMirror(join(fixture.root, "runtime/mirror.git"), fixture.origin);
     await mirror.initialize();
     await mirror.fetchBranch("issue-1/codex");
@@ -118,7 +114,7 @@ describe("owner bare mirror", () => {
     if (!fetched.ok) throw new Error(fetched.error);
     expect(await mirror.isReachable(fixture.sha, fetched.ref)).toBe(true);
     expect(await mirror.readBlob(fixture.sha, ".plans/issue-1/plan.md")).toBe("# Plan\n");
-    expect(await mirror.changedPaths(git(fixture.work, "rev-parse", "main"), fixture.sha)).toContain(".plans/issue-1/plan.md");
+    expect(await mirror.changedPaths(tipOf(fixture.origin, "main"), fixture.sha)).toContain(".plans/issue-1/plan.md");
   });
 
   it("ignores ambient Git repository and config redirectors", async () => {
