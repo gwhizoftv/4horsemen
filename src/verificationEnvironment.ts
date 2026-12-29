@@ -10,7 +10,10 @@ const readPin = (file: string): string => {
   return readFileSync(file, "utf8").replace(/#.*$/gm, "").trim();
 };
 
-const remedy = (pin: string) => /^[a-zA-Z0-9][\w./*-]*$/.test(pin) ? `nvm install ${pin}` : "nvm install";
+const remedy = (pin: string) => {
+  if (!/^[a-zA-Z0-9][\w./*-]*$/.test(pin)) return "nvm install";
+  return `nvm install ${pin.includes("*") ? `'${pin}'` : pin}`;
+};
 
 /** Installed launchers source nvm and run nvm use even when this Node matches. */
 export function missingNodePins(clones: readonly string[], env: NodeJS.ProcessEnv, checked = new Map<string, boolean>()) {

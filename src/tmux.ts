@@ -4,13 +4,13 @@ import { constants as osConstants, platform, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isGrokSeat, type AgentConfig, type OwnerUiKind } from "./state.js";
 import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside } from "./paths.js";
-import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher } from "./setupWorkspace.js";
+import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher, hasTerminalDeliveryAdapter } from "./setupWorkspace.js";
 import { shellQuote } from "./agentHookSync.js";
 import { sha256 } from "./hash.js";
 import type { ProcessRunner } from "./runLoop.js";
 import type {
   GateReason, GrokLaunch, NudgeOutcome, OpenOwnerAgentClientsResult, OwnerReminderOutcome,
-  OwnerTerminalCloser, PaneIdentity, PaneRestartOutcome, PaneState, PromptBlockedReason, ReviewPane, SessionKey, TerminalLogDir, TerminalAdapter
+  OwnerTerminalCloser, PaneIdentity, PaneRestartOutcome, PaneState, PromptBlockedReason, ReviewPane, SessionKey, TerminalLogDir, TerminalAdapter, TerminalRecovery
 } from "./terminal.js";
 
 export type {
@@ -57,6 +57,9 @@ export const stripAnsi = (text: string): string => {
     .replace(new RegExp(`${esc}\\][^${bel}${esc}]*(?:${bel}|${esc}\\\\)`, "g"), "")
     .replace(new RegExp(`${esc}.`, "g"), "");
 };
+// Upgraded Grok seats can still name the retired Cursor process in config.
+const configuredHarness = (agent: AgentConfig) => isGrokSeat(agent.id) ? agentHarnessProcess(agent.id) : agent.harnessProcess;
+
 /** True when the pane looks ready for a short action paste. */
 export const harnessLooksReady = (foreground: string, expected?: string): boolean => {
   if (expected === undefined || expected === "") return true;
@@ -1374,7 +1377,7 @@ export class TmuxController implements TerminalAdapter {
     private readonly headless?: (key: SessionKey, primary: PrimaryIdentity | null, agents: readonly AgentConfig[]) => Promise<string>
   ) {}
 
-  private readonly launched = new Set<string>();
+  private readonly launched = new Map<string, AgentConfig>();
   private readonly captures = new Map<string, ReturnType<typeof startupPipe>>();
   private manualCapture = false;
 
@@ -1400,22 +1403,34 @@ export class TmuxController implements TerminalAdapter {
     for (const target of targets) await this.runner(["pipe-pane", "-t", target]).catch(() => undefined);
   }
 
-  async confirmLaunch(key: SessionKey) {
+  async confirmLaunch(key: SessionKey, pending?: (message: string) => void) {
     const session = this.sessionName(key);
-    const targets = [...this.launched].filter(t => t.startsWith(session + ":"));
+    const targets = [...this.launched.keys()].filter(t => t.startsWith(session + ":"));
     if (!targets.length) return [];
     const sample = async (target: string) => {
       const result = await this.runner(["display-message", "-p", "-t", target,
         "#{session_name}\t#{window_name}\t#{pane_dead}\t#{pane_current_command}\t#{pane_dead_status}\t#{pane_dead_signal}\t#{@coord-log}"]);
       const [name, window, dead, program = "", status = "", signal = "", log = ""] = result.stdout.replace(/\n$/, "").split("\t");
       const valid = !result.exitCode && name + ":" + window === target;
-      return { target, log, status, signal, exited: valid && dead === "1",
-        ready: valid && dead === "0" && !!program && !/^-?(ba|da|z|k)?sh$/.test(program) };
+      const alive = valid && dead === "0";
+      const agent = this.launched.get(target)!;
+      let ready = false;
+      // A process name alone can be a launcher, or a CLI about to exit.
+      // Only a recognizable prompt may shorten the observation period.
+      if (alive && hasTerminalDeliveryAdapter(agent.id) &&
+          harnessLooksReady(program, configuredHarness(agent) || agentHarnessProcess(agent.id))) {
+        const screen = await this.capturePane(target).catch(() => "");
+        ready = harnessPromptReadiness(screen, agent.id).ready &&
+          (agent.id !== "codex" || codexTail(screen) !== null);
+      }
+      return { target, log, status, signal, exited: valid && dead === "1", alive, ready };
     };
     try {
-      for (let attempt = 0; attempt < 40; attempt++) {
+      // Even a prompt can appear briefly before a startup error. Observe
+      // healthy launches for at least two seconds before the final recheck.
+      for (let elapsed = 0; elapsed < 10_000; elapsed += 250) {
         const panes = await Promise.all(targets.map(sample));
-        if (panes.every(p => p.exited || p.ready)) break;
+        if (panes.every(p => p.exited) || (elapsed >= 2000 && panes.every(p => p.exited || p.ready))) break;
         await this.sleep(250);
       }
       await this.sleep(1000);
@@ -1423,6 +1438,10 @@ export class TmuxController implements TerminalAdapter {
       for (const p of await Promise.all(targets.map(sample))) {
         this.launched.delete(p.target);
         if (p.ready) continue;
+        if (p.alive) {
+          pending?.(`[WARN] ${p.target}: pane is live but the agent prompt is not confirmed yet. Check the terminal for startup progress.`);
+          continue;
+        }
         const tail = this.captures.get(p.target)?.tail() || logTail(p.log) || cleanOutput(await this.capturePane(p.target).catch(() => ""));
         const reason = p.exited ? `exited (${describeExit(p.status, p.signal)})` : "launch not confirmed";
         problems.push(`[WARN] ${p.target}: ${reason}. Last output: ${tail || "(unavailable)"}. Check the launcher and retry.`);
@@ -2200,14 +2219,33 @@ export class TmuxController implements TerminalAdapter {
     agents: readonly AgentConfig[],
     assertAuthority: () => void = () => undefined,
     terminalLogDir?: TerminalLogDir,
-    grok?: GrokLaunch
+    recovery?: TerminalRecovery
   ): Promise<void> {
     const session = this.sessionName(key);
+    const prepareRepairs = async (repairs: readonly AgentConfig[]) => {
+      if (!repairs.length) return;
+      await recovery?.beforeRepair?.(repairs);
+      assertAuthority();
+      const grok = repairs.find(agent => isGrokSeat(agent.id));
+      if (grok && recovery?.prepare) {
+        resolveAgentLauncher(grok);
+        await recovery.prepare(grok);
+        assertAuthority();
+      }
+    };
     const exists = await this.runner(["has-session", "-t", `=${session}`]);
     assertAuthority();
+    let preparedAll = false;
     if (exists.exitCode !== 0) {
       const survivor = await this.survivingLink(session, agents);
       assertAuthority();
+      // With no shared windows every agent needs a launch. A failed check
+      // must not leave a control-only session blocking manual mode.
+      if (survivor === null) {
+        await prepareRepairs(agents);
+        assertAuthority();
+        preparedAll = true;
+      }
       const created = await this.runner(["new-session", "-d", "-s", session, ...(survivor !== null
         ? ["-t", `=${survivor}`] : key === "manual" ? ["-n", "control"] : controlWindow(session))]);
       assertAuthority();
@@ -2252,24 +2290,17 @@ export class TmuxController implements TerminalAdapter {
         throw new Error(`cannot set manual environment in ${session}: ${manualEnvironment.stderr}`);
       }
     }
-    // A failed Grok check must not leave other agents restarted. A live pane needs none.
-    const grokAgent = grok?.prepare && agents.find((agent) => isGrokSeat(agent.id));
-    if (grokAgent && !(await this.inspectPane(`${session}:${safeName(grokAgent.id)}`)).alive) {
-      assertAuthority();
-      resolveAgentLauncher(grokAgent);
-      await grok.prepare!(grokAgent);
-    }
-    assertAuthority();
-    for (const agent of agents) {
-      const target = `${session}:${safeName(agent.id)}`;
+    const windowNames = async () => {
       const present = await this.runner(["list-windows", "-t", session, "-F", "#{window_name}"]);
       assertAuthority();
       if (present.exitCode !== 0) throw new Error(`cannot inspect tmux session ${session}: ${present.stderr}`);
-      const windowNames = present.stdout
-        .split("\n")
-        .map((name) => name.trim())
-        .filter((name) => name !== "");
-      if (windowNames.includes(safeName(agent.id))) {
+      return new Set(present.stdout.split("\n").map(name => name.trim()));
+    };
+    const windows = await windowNames();
+    const repairs: AgentConfig[] = [];
+    for (const agent of agents) {
+      const target = `${session}:${safeName(agent.id)}`;
+      if (windows.has(safeName(agent.id))) {
         const pane = await this.inspectPane(target);
         assertAuthority();
         // A failed inspection is not an exit; replacing the pane could kill a running agent.
@@ -2282,12 +2313,24 @@ export class TmuxController implements TerminalAdapter {
           }
           continue;
         }
+      }
+      repairs.push(agent);
+    }
+    if (!preparedAll) await prepareRepairs(repairs);
+    for (const agent of repairs) {
+      const target = `${session}:${safeName(agent.id)}`;
+      // The preflight may have waited on another process. Recheck before
+      // creating a window, and never force a revived pane off its process.
+      if ((await windowNames()).has(safeName(agent.id))) {
+        const pane = await this.inspectPane(target);
+        assertAuthority();
+        if (pane.unknown || pane.alive) continue;
         const launcher = resolveAgentLauncher(agent);
         await this.recordPaneExits(["-t", target]);
         assertAuthority();
         // tmux refuses to pipe a dead pane, so hold it on the placeholder first.
-        const held = await this.runner(["respawn-pane", "-k", "-t", target, "-c", resolve(agent.root), LAUNCH_PLACEHOLDER]);
-        const respawned = held.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id), grok) : held;
+        const held = await this.runner(["respawn-pane", "-t", target, "-c", resolve(agent.root), LAUNCH_PLACEHOLDER]);
+        const respawned = held.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id), recovery) : held;
         assertAuthority();
         if (respawned.exitCode !== 0) throw new Error(`cannot relaunch ${agent.id} in ${target}: ${respawned.stderr}`);
         continue;
@@ -2304,7 +2347,7 @@ export class TmuxController implements TerminalAdapter {
         resolve(agent.root),
         LAUNCH_PLACEHOLDER
       ]);
-      const created = window.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id), grok) : window;
+      const created = window.exitCode === 0 ? await this.launchAgent(target, agent, launcher, terminalLogDir?.(agent.id), recovery) : window;
       assertAuthority();
       if (created.exitCode !== 0) throw new Error(`cannot launch ${agent.id} in ${target}: ${created.stderr}`);
     }
@@ -2348,7 +2391,7 @@ export class TmuxController implements TerminalAdapter {
       commands.splice(-1, 0, ["pipe-pane", "-t", target,
         ("exec cat > " + shellQuote(pipe.path)).replaceAll("#", "##").replaceAll("%", "%%")]);
     }
-    this.launched.add(target);
+    this.launched.set(target, agent);
     return this.runner(joinCommands(commands));
   }
 
@@ -2461,8 +2504,7 @@ export class TmuxController implements TerminalAdapter {
     if (!pane.alive) return pane.unknown ? { status: "busy", reason: "pane-unknown" } : { status: "gone", reason: "pane-dead" };
     if (pane.ownerTyping) return { status: "busy", reason: "owner-typing" };
     if (pane.inputOff) return { status: "busy", reason: "input-off" };
-    // An upgraded config can still name the old Cursor process.
-    if (!harnessLooksReady(pane.foreground, isGrokSeat(agent.id) ? agentHarnessProcess(agent.id) : agent.harnessProcess)) {
+    if (!harnessLooksReady(pane.foreground, configuredHarness(agent))) {
       return { status: "busy", reason: "foreground-mismatch", detail: pane.foreground };
     }
     return { status: "ok", reason: "ok", detail: pane.foreground };

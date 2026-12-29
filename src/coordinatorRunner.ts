@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { execFile, spawnSync, type ExecFileException } from "node:child_process";
 import { promisify } from "node:util";
 import {
-  appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync,
+  appendFileSync, closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync,
   rmSync, rmdirSync, writeFileSync
 } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
@@ -296,18 +296,40 @@ export function paneDiagnostic(log: string, pane: string) {
   return lines.slice(overlap).join("\n");
 }
 
+const tailSize = 8192;
+function readLogTail(path: string) {
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return Buffer.alloc(0);
+    // Only a short log can have its header inside the requested suffix.
+    // Read from zero in that case so legacy headerless logs work too.
+    const offset = stat.size > tailSize + headerSize ? stat.size - tailSize : 0;
+    const bytes = Buffer.alloc(stat.size - offset);
+    let used = 0;
+    while (used < bytes.length) {
+      const n = readSync(fd, bytes, used, bytes.length - used, offset + used);
+      if (!n) break;
+      used += n;
+    }
+    const data = bytes.subarray(0, used);
+    const header = !offset && headerPattern.test(data.subarray(0, headerSize).toString());
+    return data.subarray(header ? headerSize : 0).subarray(-tailSize);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return Buffer.alloc(0);
+    throw error;
+  } finally { if (fd !== undefined) closeSync(fd); }
+}
+
 export const stoppedConsole = (paths: IssueRuntimePaths) => {
   const file = logPath(paths);
-  const tail = Buffer.concat([file + ".1", file].map(path => {
-    if (!existsSync(path)) return Buffer.alloc(0);
-    const bytes = readFileSync(path);
-    const header = bytes.subarray(0, headerSize).toString();
-    return (headerPattern.test(header) ? bytes.subarray(headerSize) : bytes).subarray(-8192);
-  })).toString();
+  // A UTF-8 sequence can span the rotation boundary.
+  const tail = Buffer.concat([readLogTail(file + ".1"), readLogTail(file)]).toString();
   const code = exitLine.exec(tail)?.[1];
   const output = diagnosticLines(tail.replace(exitLine, "")).join("\n");
   return { stopped: existsSync(file), exitCode: code === undefined ? null : Number(code),
-    output: Buffer.from(output).subarray(-8192).toString() };
+    output: Buffer.from(output).subarray(-tailSize).toString() };
 };
 
 /** Hold the reader open across teardown, even if a wipe follows immediately. */

@@ -1,11 +1,12 @@
-import { claimRunner, currentRunner, liveRunner, observeRunner, ownsConsole, openRunnerLog, followRunner } from "../src/coordinatorRunner.js";
+import { claimRunner, currentRunner, liveRunner, observeRunner, ownsConsole, openRunnerLog, followRunner, stoppedConsole } from "../src/coordinatorRunner.js";
+import * as runners from "../src/coordinatorRunner.js";
 import { defaultTerminalBackend } from "../src/terminal.js";
 import { resolveHookBinding } from "../src/hookPolicy.js";
 import { activateCheckAdditions, recordCheckAddition, persistCheckAdditions } from "../src/checkAmendments.js";
 import { coordinatorConfigSchema } from "../src/state.js";
 import childProcess, { execFileSync, spawnSync, spawn } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -194,6 +195,82 @@ const pausedSoloIssue = async () => {
   writeCursorsState(paths, cursorsStateSchema.parse({ ...before, manualPaused: true, paused: true }));
   return { fixture, paths, args };
 };
+
+it.each(["numeric", "start"])("validates the config once and detects edits during a %s claim", async mode => {
+  const f = setup();
+  const args = [...(mode === "start" ? ["start"] : []), "1", "--config", f.configPath, "--coord-runtime", f.runtime];
+  const io = { stdout: vi.fn(), stderr: vi.fn() };
+  const processRunner = vi.fn(successfulStartGit);
+  const original = runners.claimWorkspace;
+  const claim = vi.spyOn(runners, "claimWorkspace").mockImplementationOnce((...params) => {
+    const guard = original(...params);
+    writeFileSync(f.configPath, readFileSync(f.configPath, "utf8").replace("fixture", "changed"));
+    return guard;
+  });
+  const parse = vi.spyOn(coordinatorConfigSchema, "safeParse");
+  try {
+    expect(await runCli(args, { io, processRunner, makeRunLoop: fakeLoop })).toBe(2);
+    expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("Workspace changed"));
+    expect(processRunner).not.toHaveBeenCalled();
+    expect(currentRunner(f.runtime, 1)).toBeUndefined();
+    expect(parse).toHaveBeenCalledOnce();
+    parse.mockClear();
+    expect(await runCli(args, { io, processRunner, makeRunLoop: fakeLoop })).toBe(0);
+    expect(parse).toHaveBeenCalledOnce();
+  } finally { claim.mockRestore(); parse.mockRestore(); }
+});
+
+it.each([false, true])("rechecks a waiting join when start activates an adopted check (other edit %s)", async otherEdit => {
+  const f = setup();
+  const clone = join(f.root, "clone-codex");
+  fixtureGit(clone, "init", "-q", "-b", "issue-1/codex");
+  fixtureGit(clone, "add", "start-codex.sh");
+  fixtureGit(clone, "commit", "-qm", "add check entry point");
+  const pin = fixtureGit(clone, "rev-parse", "HEAD");
+  const addition = recordCheckAddition(clone, 2, { implementationCommitSha: pin, description: "Check launcher",
+    entryPointPaths: ["start-codex.sh"], commands: [{ name: "launcher", argv: ["bash", "-n", "start-codex.sh"] }] });
+  persistCheckAdditions(f.configPath, [{ ...addition, activationPins: [pin] }]);
+  fixtureGit(clone, "commit", "-qm", "advance baseline", "--allow-empty");
+  const baseline = fixtureGit(clone, "rev-parse", "HEAD");
+  const processRunner: ProcessRunner = async argv => argv.includes("ls-remote")
+    ? { exitCode: 0, stdout: baseline + "\trefs/heads/main\n", stderr: "" } : successfulStartGit(argv);
+  const startEffects = vi.fn(async () => {
+    if (otherEdit) writeFileSync(f.configPath, JSON.stringify({ ...readConfig(f.configPath), project: "changed" }));
+    return { cleanup: async () => undefined };
+  });
+  const io = { stdout: vi.fn(), stderr: vi.fn() };
+  const options = { io, processRunner, startEffects, makeRunLoop: fakeLoop };
+  const args = ["1", "--profile", "solo", "--config", f.configPath, "--coord-runtime", f.runtime];
+  const result = await Promise.all([runCli(["start", ...args], options), runCli(args, options)]);
+  expect(result, JSON.stringify(io.stderr.mock.calls)).toEqual([0, otherEdit ? 2 : 0]);
+  if (otherEdit) expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("Workspace changed"));
+  expect(readConfig(f.configPath).adoptedChecks?.[0]?.activationPins).toEqual([pin, baseline]);
+  expect(startEffects).toHaveBeenCalledOnce();
+});
+
+it("rechecks the agent worktree binding under the start claim", async () => {
+  const f = setup();
+  const cwd = join(f.root, "clone-codex");
+  fixtureGit(cwd, "init", "-q");
+  mkdirSync(f.runtime);
+  const config = readConfig(f.configPath);
+  const file = join(f.runtime, "config.json");
+  writeFileSync(file, JSON.stringify({ ...config, agents: config.agents.map(a => ({ ...a, root: join(f.root, a.root) })) }));
+  fixtureGit(cwd, "config", "coord.workspaceConfig", file);
+  fixtureGit(cwd, "config", "consensus.agentId", "codex");
+  const original = runners.claimWorkspace;
+  const claim = vi.spyOn(runners, "claimWorkspace").mockImplementationOnce((...params) => {
+    const guard = original(...params);
+    fixtureGit(cwd, "config", "consensus.agentId", "claude");
+    return guard;
+  });
+  const io = { cwd, stdout: vi.fn(), stderr: vi.fn() };
+  try {
+    expect(await runCli(["start", "1"], { io, makeRunLoop: fakeLoop })).toBe(2);
+    expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("different agent/repository"));
+    expect(currentRunner(f.runtime, 1)).toBeUndefined();
+  } finally { claim.mockRestore(); }
+});
 
 it("validates the UI before workspace resolution, probes an empty host and freezes start choices", async () => {
   const fixture = setup();
@@ -692,8 +769,13 @@ it("distinguishes an invisible PID from an unavailable ps for claims and observe
 it("hosts a paused run on an isolated tmux server, follows redirected output and stops on q or explicit detach", async ctx => {
   if (spawnSync("tmux", ["-V"]).status) return ctx.skip();
   const { paths, args, fixture } = await pausedSoloIssue();
-  const agent = readStartState(paths).agents[0];
-  writeFileSync(join(agent.root, agent.launcher), "#!/bin/sh\nexec sleep 60\n");
+  // Give the stub a known foreground program and a prompt, so this test
+  // exercises coordinator handover without waiting for a pending launch.
+  const start = readStartState(paths);
+  const agent = start.agents[0];
+  agent.harnessProcess = "cat";
+  writeFileSync(paths.start, JSON.stringify(start));
+  writeFileSync(join(agent.root, agent.launcher), "#!/bin/sh\nprintf '› \\n'\nexec cat\n");
   const entry = ensureBuilt();
   const socket = join(mkdtempSync("/tmp/coord-console-"), "tmux");
   roots.push(resolve(socket, ".."));
@@ -796,6 +878,35 @@ const runnerFixture = () => {
   const dead = { ...owner.row, command: "different command" };
   return { paths, owner, log, dead };
 };
+
+it("reads bounded log suffixes for a stopped page and decodes across rotation", () => {
+  const { paths, owner, log } = runnerFixture();
+  const file = coordinatorLog(paths);
+  log.write("x".repeat(1024 * 1024 - statSync(file).size - 1) + "雪\nBearer secret\n");
+  log.finish(17);
+  owner.release();
+  const reads = vi.spyOn(fs, "readSync");
+  const whole = vi.spyOn(fs, "readFileSync");
+  syncBuiltinESMExports();
+  let stopped;
+  try {
+    stopped = stoppedConsole(paths);
+    expect(whole).not.toHaveBeenCalled();
+    expect(reads.mock.calls.map(call => call[1].byteLength)).toEqual([8192, statSync(file).size]);
+  } finally {
+    reads.mockRestore();
+    whole.mockRestore();
+    syncBuiltinESMExports();
+  }
+  expect(stopped).toMatchObject({ stopped: true, exitCode: 17 });
+  expect(stopped.output).toContain("雪\nBearer [redacted]");
+  expect(stopped.output).not.toMatch(/secret|�|\[coord (log|exit)/);
+  rmSync(file + ".1");
+  writeFileSync(file, "legacy log\n");
+  expect(stoppedConsole(paths)).toEqual({ stopped: true, exitCode: null, output: "legacy log" });
+  rmSync(file);
+  expect(stoppedConsole(paths)).toEqual({ stopped: false, exitCode: null, output: "" });
+});
 
 it("polls and follows without blocking ps, and rechecks the exact claim on each input", async () => {
   const { paths, owner, dead } = runnerFixture();
@@ -1696,6 +1807,37 @@ describe("CLI GitHub account selection", () => {
     expect(existsSync(join(fixture.runtime, "issue-1"))).toBe(false);
   });
 
+  it("rejoins a live console offline and checks the saved account before repairing an agent", async () => {
+    const { paths, args } = await pausedSoloIssue();
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), githubAccount: "acct" }));
+    const owner = claimRunner(paths.coordRoot, 1, "coordinator");
+    const calls: Call[] = [];
+    const remoteReply = vi.fn();
+    const io = { stdout: vi.fn(), stderr: vi.fn() };
+    let pane = "live";
+    const tmux = new TmuxController(async argv => {
+      if (argv.includes("respawn-pane") || argv.includes("new-session")) throw new Error("unexpected repair");
+      if (argv[0] === "has-session" && pane === "missing") return { exitCode: 1, stdout: "", stderr: "missing" };
+      const stdout = argv[0] === "list-windows" ? "control\ncodex\n"
+        : argv[0] === "display-message" ? `${pane === "dead" ? 1 : 0}\tcodex\t0\t0\n` : "";
+      return { exitCode: 0, stdout, stderr: "" };
+    }, null, null, null, undefined, paths.terminalGroup);
+    tmux.remoteLink = async () => "live link";
+    const options = { io, remoteReply, processRunner: accountRunner(calls, null),
+      terminalBackend: { ...defaultTerminalBackend, create: () => tmux } };
+    try {
+      expect(await runCli(["1", ...args], options), JSON.stringify(io.stderr.mock.calls)).toBe(0);
+      expect(remoteReply).toHaveBeenCalledExactlyOnceWith("live link");
+      expect(calls).toEqual([]);
+      for (pane of ["dead", "missing"]) {
+        calls.length = 0;
+        expect(await runCli(["attach", "1", ...args], options)).toBe(2);
+        expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("GitHub authentication for acct is unavailable"));
+        expect(calls.map(call => call.argv[1])).toEqual(["auth"]);
+      }
+    } finally { owner.release(); }
+  });
+
   it("binds start's gh and git calls to the account, freezes it, and re-validates it on resume", async () => {
     const fixture = setup();
     selectAccount(fixture.configPath);
@@ -1793,7 +1935,7 @@ describe("CLI manual mode", () => {
     const openOwnerAgentClients = vi.fn<TerminalAdapter["openOwnerAgentClients"]>().mockResolvedValue({
       status: "unsupported", commands: ["alternate attach"]
     });
-    const confirmLaunch = vi.fn(async () => [] as string[]);
+    const confirmLaunch = vi.fn<NonNullable<TerminalAdapter["confirmLaunch"]>>().mockResolvedValue([]);
     const remoteLink = vi.fn(async () => "http://127.0.0.1:41234/launch/" + "b".repeat(64));
     const create = vi.fn<TerminalBackend["create"]>(() => ({
       confirmLaunch, remoteLink,
@@ -1832,7 +1974,12 @@ describe("CLI manual mode", () => {
 
       const reply = vi.fn();
       const headless = { ...dependencies, remoteReply: reply };
+      confirmLaunch.mockImplementationOnce(async (_, pending) => {
+        pending?.("codex still starting");
+        return [];
+      });
       for (let i = 0; i < 2; i++) expect(await runCli(["manual", ...args], headless)).toBe(0);
+      expect(output.join("")).toContain("codex still starting");
       expect(reply).toHaveBeenCalledTimes(2);
       expect(openOwnerAgentClients).toHaveBeenCalledTimes(1);
       for (const options of [dependencies, headless]) {
