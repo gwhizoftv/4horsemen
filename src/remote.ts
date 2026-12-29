@@ -1,0 +1,107 @@
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { shellQuote } from "./agentHookSync.js";
+import type { CliIo } from "./cli.js";
+import { launchBrowser, linkPort, privateLaunch } from "./xtermOwnerUi.js";
+
+function request(key: string, product: string) {
+  if (typeof key !== "string" || !/^(manual|[1-9]\d*)$/.test(key)) throw new Error("Expected an issue number or manual.");
+  if (typeof product !== "string" || !product || product.includes("\0")) throw new Error("Expected a repository on the host.");
+  return { key, product };
+}
+
+export function remoteRequest(args: string[]) {
+  if (args.length !== 1 || !/^[\w-]+$/.test(args[0])) throw new Error("Invalid remote request");
+  const { key, product } = JSON.parse(Buffer.from(args[0], "base64url").toString());
+  return request(key, product);
+}
+
+const marker = "coord-remote-started";
+const install = "curl -fsSL https://raw.githubusercontent.com/gwhizoftv/4horsemen/main/scripts/bootstrap.sh | sh";
+
+export async function remote(args: string[], io: CliIo) {
+  const [host, key, path] = args;
+  if (args.length !== 3 || !host || /^-|\s/.test(host)) throw new Error("Usage: coord remote <ssh-host> <issue|manual> <repository>");
+  const home = (io.env.HOME ?? homedir()) + "/";
+  const word = Buffer.from(JSON.stringify(request(key, path.startsWith(home) ? path.slice(home.length) : path.replace(/^~\//, "")))).toString("base64url");
+  const dir = mkdtempSync(join(tmpdir(), "coord-view-"));
+  const socket = join(dir, "ssh");
+  const abort = new AbortController();
+  const stop = (signal: NodeJS.Signals) => abort.abort(signal);
+  const signals = ["SIGINT", "SIGHUP", "SIGTERM"] as const;
+  for (const signal of signals) process.on(signal, stop);
+  const ssh = (args: string[], shell?: "login" | "fallback") => new Promise<{ ok: boolean; status: number | null; stdout: string; stderr: string }>(resolve => {
+    const child = spawn("ssh", args, { env: io.env, stdio: shell ? ["ignore", "pipe", "pipe"] : "ignore" });
+    let stdout = "", stderr = "";
+    const kill = () => { child.kill("SIGKILL"); };
+    const timer = shell === "login" ? setTimeout(kill, 20000) : undefined;
+    child.stdout?.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+    child.stderr?.setEncoding("utf8").on("data", chunk => {
+      stderr += chunk;
+      if (stderr.includes(marker)) clearTimeout(timer);
+    });
+    if (!args.includes("exit")) abort.signal.addEventListener("abort", kill);
+    child.once("error", () => { /* close follows spawn failure */ });
+    child.once("close", code => {
+      clearTimeout(timer);
+      abort.signal.removeEventListener("abort", kill);
+      resolve({ ok: code === 0, status: code, stdout, stderr });
+    });
+  });
+  const connect = (...extra: string[]) => ssh(["-f", "-N", "-M", "-S", socket, "-o", "ControlPersist=no",
+    "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
+    "-o", "ExitOnForwardFailure=yes", ...extra, host]);
+  const control = (op: string, ...extra: string[]) => ssh(["-S", socket, "-O", op, ...extra, host]);
+  const run = (login: boolean) => {
+    const fallback = login ? "" : 'p=$(tmux show-environment -g PATH 2>/dev/null); p=${p#PATH=}; PATH="$HOME/.local/bin:${p:+$p:}$PATH"; export PATH; ';
+    const script = `echo ${marker} >&2; ${fallback}command -v coord >/dev/null || exit 127; exec coord remote-host ${word}`;
+    return ssh(["-S", socket, host, (login ? 'exec "$SHELL" -lic ' : "exec sh -c ") + shellQuote(script)], login ? "login" : "fallback");
+  };
+  const connectionError = `Cannot connect to ${host}. Check that ssh ${host} works.`;
+  try {
+    if (!(await connect()).ok) throw new Error(connectionError);
+    let result = await run(true);
+    if (!result.stderr.includes(marker) && !abort.signal.aborted) result = await run(false);
+    const diagnostic = result.stderr.split(/\r?\n/).filter(line => !line.includes(marker) &&
+      !/coord-link:|\/launch\/|[a-f0-9]{64}/i.test(line)).join("\n").trim();
+    if (diagnostic) io.stderr(`${host}: ${diagnostic}\n`);
+    if (!result.stderr.includes(marker)) throw new Error(`Check shell startup files on ${host}. ${connectionError}`);
+    const links = result.stdout.split(/\r?\n/).filter(line => line.startsWith("coord-link:"));
+    if (!result.ok || !links.length) {
+      if (result.status === 127) throw new Error(`Install coord on ${host} with ${install}`);
+      if (result.status === 255) throw new Error(connectionError);
+      if (/coord onboard|exited|not confirmed|nvm install/i.test(diagnostic)) return 1;
+      throw new Error(`Cannot start coord on ${host}. Check the repository and update coord on ${host}.`);
+    }
+    const url = links.length === 1 && links[0].startsWith("coord-link: ") ? links[0].slice(12) : "";
+    const port = linkPort(url);
+    const tunnel = `127.0.0.1:${port}:127.0.0.1:${port}`;
+    if (!(await control("forward", "-L", tunnel)).ok)
+      throw new Error(`Cannot use port ${port} on this computer. Close the other coord remote or program using that port.`);
+    const file = privateLaunch(join(dir, "open.html"), url);
+    if (!await launchBrowser(pathToFileURL(file).href, io.env)) throw new Error("Cannot open a browser on this computer. Check the desktop opener.");
+    io.stdout(`Tunnel open to ${host} on port ${port}. Ctrl-C closes the tunnel.\n`);
+    while (!abort.signal.aborted) {
+      await wait(3000, undefined, { signal: abort.signal });
+      if ((await control("check")).ok) continue;
+      io.stdout(`Lost the connection to ${host}. Reconnecting.\n`);
+      rmSync(socket, { force: true });
+      if (!abort.signal.aborted && (await connect("-o", "BatchMode=yes", "-L", tunnel)).ok)
+        io.stdout(`Reconnected to ${host}.\n`);
+    }
+  } catch (error) {
+    if (!abort.signal.aborted) {
+      io.stderr(`coord remote (${host}): ${error instanceof Error ? error.message : "failed"}\n`);
+      return 1;
+    }
+  } finally {
+    await control("exit");
+    rmSync(dir, { recursive: true, force: true });
+    for (const signal of signals) process.off(signal, stop);
+  }
+  return abort.signal.reason === "SIGINT" ? 130 : abort.signal.reason === "SIGHUP" ? 129 : 143;
+}

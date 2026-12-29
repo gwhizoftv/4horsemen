@@ -38,7 +38,12 @@ import { assertRequiredArtifact, renderHookScope, resolveHookBinding, resolveWor
 import { inspectOutgoingChanges, inspectStagedChanges } from "./changeClassification.js";
 import { hookVerificationRecorder } from "./verificationLog.js";
 import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, readPreviousConfig, readDeclaration, uninstall } from "./install.js";
-import { viewerCommand, xtermReport } from "./xtermOwnerUi.js";
+import { setTimeout as wait } from "node:timers/promises";
+import { checkLaunchPins } from "./verificationEnvironment.js";
+import { awaitHandover, claimRunner, currentRunner, Occupied, openRunnerLog, followRunner, waitForStop, type RunnerRecord } from "./coordinatorRunner.js";
+import { remote, remoteRequest } from "./remote.js";
+import { ownerTerminalTitlesToClose } from "./tmux.js";
+import { viewerControl, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
 import { BareMirror } from "./mirror.js";
 import { localConfigGet, worktreeRoot } from "./gitExec.js";
@@ -123,6 +128,7 @@ export type CliRunLoop = {
 };
 
 export type CliDependencies = {
+  remoteReply?: (url: string) => void;
   io?: Partial<CliIo>;
   terminalBackend?: TerminalBackend;
   terminalProfileHost?: TerminalProfileHost | null;
@@ -359,6 +365,7 @@ Usage:
   coord onboard <repository> [--coord-runtime <path>] [--completes-root <path>] [--agents <a,b,c>] [--profile <p>] [--declare <file>]
                 [--github-account <login>] [--base-branch <branch>] [--no-terminal-profiles]
   coord <issue> [--product <path>] [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose]
+  coord remote <ssh-host> <issue|manual> <repository-on-host>
   coord manual [--product <path> | --config <path> --coord-runtime <path>]
   coord install --product <path> --coord-runtime <external-path> --agents <a,b,c> [--profile <p>]
                 [--completes-root <path>] [--clone-root <dir>] [--declare <file>] [--github-account <login>] [--base-branch <branch>]
@@ -368,7 +375,7 @@ Usage:
   coord doctor [--coord-runtime <path>] [--product <path>]
   coord start <issue> --product <path> [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose]
   coord start <issue> --config <path> --coord-runtime <external-path> [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose]
-  coord run --issue <issue> [--product <path> | --coord-runtime <path>] [-v|--verbose]
+  coord run --issue <issue> [--owner-ui terminal|xterm|none] [--product <path> | --coord-runtime <path>] [-v|--verbose]
   coord status --issue <issue> [--product <path> | --coord-runtime <path>]
   coord analytics --issue <issue> [--product <path> | --coord-runtime <path>]
   coord analytics --issues <n,n,...> [--product <path> | --coord-runtime <path> ...]
@@ -398,7 +405,7 @@ Called by the agent-clone hooks, not by operators:
 Happy path: bootstrap once, onboard a repository once, create GitHub issue N, then run
 \`coord N\` from that onboarded repository. Agents author plans on issue-N/<agent>.
 
-Use --owner-ui terminal|xterm|none on onboard, install, start, numeric issues, attach or manual.
+Use --owner-ui terminal|xterm|none on onboard, install, start, run, numeric issues, attach or manual.
 Run coord doctor --owner-ui xterm to check browser support before or after installation.
 In Terminal mode, onboard and install add missing agent profiles to a running Terminal.
 Use --no-terminal-profiles to skip Terminal access during setup.
@@ -412,7 +419,7 @@ Plain \`coord resume\` clears only manual pause. \`--agent\` releases exactly on
 for that agent; if ambiguous, use \`--hold\`. Nudge-loop release still requires
 \`--reset-nudge-budget\`. Resume is state-only unless \`--run\` is supplied:
 use \`coord resume --issue N --agent claude --run\` only for a stopped coordinator,
-and omit \`--run\` beside a live runner (it does not detect a second runner).
+and omit \`--run\` beside a live runner.
 \`coord --version\` prints the package version (pre-1.0: \`0.0.N\`, advanced by CI on merge to main).
 \`coord status\` prints the chosen agent, final commit, published branch, evidence
 branch/tip and publication state, and PR URL. It never exposes ballot choices,
@@ -475,13 +482,15 @@ coord detach manual first checks every clone, then closes manual terminals and r
 the clones to the base branch; uncommitted or unpushed work refuses it and nothing is
 discarded. In a terminal, coord <issue>/start/attach/run offer to close a leftover manual
 session instead of only refusing.
-Quit stops only the foreground runner, unlike coord detach; agent panes still
-accept direct typing. Non-TTY runs do not read interactive input.
+The coordinator runs in the control window. Repeating coord N joins it.
+Quit stops the coordinator and keeps the agent panes. Detach stops both.
+Use the Coord tab to answer questions. Closing the page keeps work running.
 `;
 
 const commandDescriptions: Record<string, string> = {
   start: "Start an issue from its GitHub description and launch agents; existing runtime is not overwritten. Example: coord start 161 --product /repository.",
-  run: "Continue an existing issue in this foreground process. Example: coord run --issue 161; do not start a second runner.",
+  remote: "Run coord remote <ssh-host> <issue|manual> <repository-on-host> to open the server page through a private SSH tunnel. Keep this command open while viewing.",
+  run: "Start or join the coordinator for an existing issue. Example: coord run --issue 161.",
   status: "Read an issue's progress, warnings and recovery commands without changing work. Example: coord status --issue 161.",
   resume: "Clear manual pause, or release one named hold; this changes state only unless --run is supplied for a stopped coordinator. Example: coord resume --issue 161 --agent codex --reset-nudge-budget.",
   pause: "Pause coordinator work without stopping agent terminals or releasing holds. Example: coord pause --issue 161.",
@@ -491,7 +500,7 @@ const commandDescriptions: Record<string, string> = {
   "skip-final-review": "Stop waiting for the independent final review and continue to finalization; unanswered objections cannot be skipped. Example: coord skip-final-review --issue 161.",
   abandon: "End an issue without accepting further work. Example: coord abandon --issue 161.",
   attach: "Reopen missing terminal windows for a running issue without starting a runner. Example: coord attach 161.",
-  detach: "Close agent terminal/tmux sessions but retain issue runtime and branches; detach manual also returns clean, pushed clones to base. Example: coord detach 161 --dry-run.",
+  detach: "Stop the coordinator and close agent terminals, retaining issue runtime and branches; detach manual also returns clean, pushed clones to base. Example: coord detach 161 --dry-run.",
   analytics: "Read timing, usage and published selections with --issue 161. Summarize completed elections with --issues 255,285 and repeat --coord-runtime for multiple roots.",
   next: "Read the current assignment for a registered agent without accepting it. Example: coord next --issue 161 --agent codex.",
   manual: "Open workspace agent terminals without issue automation. Example: coord manual --product /repository.",
@@ -565,7 +574,10 @@ const workspaceUiIdentity = (workspaceRoot: string): WorkspaceUiIdentity => {
 };
 
 const resolvedAgents = (resolution: StartResolution): CoordinatorConfig["agents"] =>
-  resolution.config.agents.map((agent) => ({ ...agent, root: resolve(dirname(resolution.configPath), agent.root) }));
+  resolution.config.agents.map(agent => {
+    if (agent.id === "control") throw new Error("Agent id control is reserved for the coordinator console.");
+    return { ...agent, root: resolve(dirname(resolution.configPath), agent.root) };
+  });
 
 const resolveIssueAgents = (resolution: StartResolution, list: string | undefined) => {
   const agents = resolvedAgents(resolution);
@@ -987,26 +999,44 @@ const reportOwnerAgentClients = (result: OpenOwnerAgentClientsResult, log: (mess
   for (const command of result.commands) log(`  ${command}\n`);
 };
 
-const defaultStartEffects = (backend: TerminalBackend): NonNullable<CliDependencies["startEffects"]> => async (input) => {
+const defaultStartEffects = (backend: TerminalBackend, headless: boolean): NonNullable<CliDependencies["startEffects"]> => async (input) => {
   const mirror = new BareMirror(input.paths.mirror, input.origin, undefined,
     input.githubAccount === null ? null : { account: input.githubAccount, cliEntry: coordCliEntry() });
   await mirror.initialize(input.githubAccount === null ? null : input.githubProfile);
   const terminal = backend.create(issueTerminalWorkspace(input.paths));
   await terminal.startSession(input.issue, input.agents, (agentId) => agentRuntimePaths(input.paths, agentId).terminalLogs,
     { paths: input.paths });
-  const opened = await terminal.openOwnerAgentClients(input.issue, input.agents);
-  reportOwnerAgentClients(opened, input.log ?? ((message) => process.stdout.write(message)));
+  try {
+    const log = input.log ?? defaultIo.stdout;
+    if (!headless) reportOwnerAgentClients(await terminal.openOwnerAgentClients(input.issue, input.agents), log);
+    for (const problem of await terminal.confirmLaunch?.(input.issue) ?? []) log(problem + "\n");
+  } catch (error) {
+    await terminal.stopSession(input.issue);
+    throw error;
+  }
   return { cleanup: () => terminal.stopSession(input.issue) };
 };
 
-const defaultManualUi = (backend: TerminalBackend): NonNullable<CliDependencies["manualUi"]> => async (input) => {
+class LaunchFailure extends Error {}
+
+const defaultManualUi = (backend: TerminalBackend, reply?: (url: string) => void): NonNullable<CliDependencies["manualUi"]> => async (input) => {
   const terminal = backend.create({ ...terminalWorkspace(input), root: input.root, settings: input.settings });
   await terminal.preflight(input.agents);
-  await terminal.ensureSession("manual", input.agents);
-  return terminal.openOwnerAgentClients("manual", input.agents, { onlyMissing: true });
+  terminal.beginManualCapture?.();
+  try {
+    await terminal.ensureSession("manual", input.agents);
+    const opened = reply ? null : await terminal.openOwnerAgentClients("manual", input.agents, { onlyMissing: true });
+    const problems = await terminal.confirmLaunch?.("manual") ?? [];
+    if (problems.length) throw new LaunchFailure(problems.join("\n"));
+    if (opened) return opened;
+    if (!terminal.remoteLink || !reply) throw new LaunchFailure("Remote viewer unavailable");
+    reply(await terminal.remoteLink("manual", input.agents));
+    return { status: "opened", count: 0 };
+  } finally { await terminal.closeCapture?.(); }
 };
 
-const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend: TerminalBackend): Promise<number> => {
+const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend: TerminalBackend,
+  log?: ReturnType<typeof openRunnerLog>): Promise<number> => {
   const cursors = readCursorsState(paths);
   if (!cursors.completed) return 0;
   if (cursors.postComplete?.some(row => row.status === "running" || row.status === "pending")) {
@@ -1014,12 +1044,27 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend
     return 0;
   }
   const start = readStartState(paths);
-  const outcome = await backend.detachIssue({
-    issue: start.issue,
-    agentIds: start.agents.map((agent) => agent.id),
-    ...issueTerminalWorkspace(paths),
-    log: io.stdout
-  });
+  const agentIds = start.agents.map(agent => agent.id);
+  const workspace = issueTerminalWorkspace(paths);
+  const options = { issue: start.issue, agentIds, ...workspace, log: io.stdout, finish: true };
+  if (log) {
+    process.on("SIGHUP", () => { /* the session ends under this process */ });
+    try { viewerControl(paths.coordRoot, "finish", ownerTerminalTitlesToClose(start.issue, agentIds, paths.terminalGroup)); }
+    catch { io.stderr("Cannot notify the viewer of completion. The report is saved.\n"); }
+    const terminal = backend.create(workspace);
+    if (!terminal.stopAgents) throw new Error("Cannot stop agent panes");
+    await terminal.stopAgents(start.issue, agentIds);
+  }
+  const outcome = log ? null : await backend.detachIssue(options);
+  const result = readyClones(paths, start, io, outcome?.killedSessions.length);
+  if (log) {
+    log.finish(result);
+    await backend.detachIssue(options);
+  }
+  return result;
+};
+
+function readyClones(paths: IssueRuntimePaths, start: ReturnType<typeof readStartState>, io: CliIo, killed?: number) {
   const readiness = makeAgentClonesBaseReady({
     agents: start.agents,
     issue: start.issue,
@@ -1034,7 +1079,7 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend
   const alreadyBase = readiness.filter((result) => result.action === "already-base").length;
   const refused = readiness.filter((result) => result.action === "refused");
   const skipped = readiness.filter((result) => result.action === "skipped-missing").length;
-  io.stdout(`Issue ${start.issue} complete: killed ${outcome.killedSessions.length} session(s).\n`);
+  io.stdout(killed === undefined ? `Issue ${start.issue} complete.\n` : `Issue ${start.issue} complete: killed ${killed} session(s).\n`);
   io.stdout(
     `Clone readiness: cleaned ${cleaned}, checked out ${checkedOut}, already base ${alreadyBase}, ` +
       `refused ${refused.length}, skipped ${skipped}.\n`
@@ -1066,16 +1111,24 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend
     new Date().toISOString()
   );
   return 1;
-};
+}
 
 export const runCli = async (argv: readonly string[], dependencies: CliDependencies = {}): Promise<number> => {
   const io: CliIo = { ...defaultIo, ...dependencies.io };
+  const reply = dependencies.remoteReply;
+  const handover = argv[0] === "run" ? io.env.COORD_HANDOVER : undefined;
+  delete io.env.COORD_HANDOVER;
+  let claim: ReturnType<typeof claimRunner> | undefined;
+  let joined: RunnerRecord | undefined;
+  let log: ReturnType<typeof openRunnerLog> | undefined;
+  let exit = 1;
   const runner = dependencies.processRunner ?? runArgv;
   let ownerUi: OwnerUiKind | undefined;
   const terminalBackend = dependencies.terminalBackend ?? defaultTerminalBackend;
   const verboseState = { enabled: false };
-  const defaultMakeRunLoop = (paths: IssueRuntimePaths): CliRunLoop =>
+  const defaultMakeRunLoop = (paths: IssueRuntimePaths, explicit = false): CliRunLoop =>
     new CoordinatorRunLoop(paths, {
+      skipOwnerViews: !explicit && !!(handover || reply),
       terminal: terminalBackend.create(issueTerminalWorkspace(paths, ownerUi)),
       log: (message) => io.stdout(`${message}\n`),
       verbose: (message) => {
@@ -1086,9 +1139,9 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   const startEffects =
     dependencies.startEffects ??
     (dependencies.makeRunLoop === undefined
-      ? defaultStartEffects(terminalBackend)
+      ? defaultStartEffects(terminalBackend, !!reply)
       : async () => ({ cleanup: async () => undefined }));
-  const manualUi = dependencies.manualUi ?? defaultManualUi(terminalBackend);
+  const manualUi = dependencies.manualUi ?? defaultManualUi(terminalBackend, reply);
   const sessionExists =
     dependencies.sessionExists ??
     ((name: string) => terminalBackend.sessionExists(name, runner, io.cwd));
@@ -1276,16 +1329,16 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     await assertNoManualSession(manualWorkspaceRoot, manualCleanup(readConfig(configPath), configPath));
   };
 
-  const attachIssue = async (paths: IssueRuntimePaths): Promise<void> => {
+  const attachIssue = async (paths: IssueRuntimePaths, explicit = false): Promise<void> => {
     await assertIssueCanRun(paths);
     await preflightIssueGitHub(paths);
-    const loop = makeRunLoop(paths);
+    const loop = dependencies.makeRunLoop?.(paths) ?? defaultMakeRunLoop(paths, explicit);
     if (loop.restoreTerminals === undefined) throw new Error("This runner does not support terminal recovery.");
     await loop.restoreTerminals();
   };
 
   /** A loop handed over by startIssue was already validated against the account. */
-  const runIssue = async (paths: IssueRuntimePaths, started?: CliRunLoop): Promise<number> => {
+  const runForeground = async (paths: IssueRuntimePaths, started?: CliRunLoop): Promise<number> => {
     if (started === undefined) await preflightIssueGitHub(paths);
     const loop = started ?? makeRunLoop(paths);
     const controller = new AbortController();
@@ -1294,12 +1347,13 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     const stdout = io.stdout, stderr = io.stderr;
     // Like sessionExists, test defaults must not operate on the host UI.
     // An explicitly injected terminal still exercises the interactive path.
-    const terminal = dependencies.terminal ?? (process.env.VITEST !== undefined ? null : {
+    const terminal = dependencies.terminal ?? (!handover && process.env.VITEST !== undefined ? null : {
       input: process.stdin, output: process.stdout
     });
     try {
       session = terminal === null ? null : startInteractiveSession({
         ...terminal,
+        log: log?.write,
         signal: controller.signal,
         stop: (reason) => {
           stopCode = reason === "interrupt" ? 130 : reason === "terminate" ? 143 : reason === "error" ? 1 : 0;
@@ -1315,7 +1369,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
             const state = setOwnerPause(paths, "toggle");
             return `Manual pause ${state.manualPaused ? "enabled" : "cleared"}; ${state.holds.length} active hold(s).`;
           },
-          attach: () => attachIssue(paths),
+          attach: () => attachIssue(paths, true),
           agents: () => readCursorsState(paths).activeRoster,
           drop: (agent) => { dropOwnerAgent(paths, agent); },
           holds: () => readCursorsState(paths).holds,
@@ -1325,7 +1379,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
           answer: (id, choice) => { applyOwnerAnswer(paths, id, choice); }
         }
       });
-      if (session !== null) { io.stdout = session.print; io.stderr = session.print; }
+      if (session !== null) io.stdout = io.stderr = session.print;
       await loop.run(controller.signal);
     } finally {
       session?.close();
@@ -1334,7 +1388,78 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
     // A final tick may complete while q is pending; stopping never tears down
     // agent sessions, even if completed became true during that last effect.
-    return controller.signal.aborted ? stopCode : detachCompletedIssue(paths, io, terminalBackend);
+    return controller.signal.aborted ? stopCode : detachCompletedIssue(paths, io, terminalBackend, log);
+  };
+
+  const acquire = async (root: string, issue: number, join: boolean) => {
+    for (;;) {
+      try {
+        claim = claimRunner(root, issue, "start");
+        return;
+      } catch (error) {
+        if (!(error instanceof Occupied)) throw error;
+        if (!join) {
+          if (argv[0] === "resume" && error.record.purpose === "coordinator")
+            throw new Error("Coordinator already running. Repeat resume without --run.");
+          throw error;
+        }
+        if (error.record.purpose === "coordinator") { joined = error.record; return; }
+        if (error.record.purpose !== "start") throw error;
+        // A one-shot start releases without handing over.
+        let owner;
+        while ((owner = currentRunner(root, issue))?.token === error.record.token) await wait(150);
+        if (owner?.purpose === "coordinator") { joined = owner; return; }
+      }
+    }
+  };
+
+  const runIssue = async (paths: IssueRuntimePaths, started?: CliRunLoop): Promise<number> => {
+    const { issue, coordRoot } = paths;
+    const state = readCursorsState(paths);
+    if (reply && state.abandoned) throw new Error("This issue was abandoned. There is no active page.");
+    if (handover || state.abandoned || (state.completed && !reply && !joined) ||
+        (process.env.VITEST !== undefined && !dependencies.terminalBackend && !reply)) {
+      exit = await runForeground(paths, started);
+      return exit;
+    }
+    const terminal = terminalBackend.create(issueTerminalWorkspace(paths, ownerUi));
+    if (!terminal.hostConsole && !reply) return runForeground(paths, started);
+    const link = async () => {
+      if (!reply || !terminal.remoteLink) throw new Error("Remote viewer unavailable");
+      const latest = readCursorsState(paths);
+      const agents = readStartState(paths).agents.filter(agent => latest.completed || latest.activeRoster.includes(agent.id));
+      reply(await terminal.remoteLink(issue, agents, latest.completed));
+      return 0;
+    };
+    if (state.completed && reply) return link();
+    if (!started && !state.completed) await attachIssue(paths);
+    const paneExit = async () => await terminal.consoleExit?.(issue) ?? { code: 1, output: "Coordinator exited unexpectedly." };
+    if (!joined) {
+      if (!claim || !terminal.hostConsole) throw new Error("Cannot host the coordinator");
+      const args = [process.execPath, coordCliEntry(), "run", "--issue", String(issue), "--coord-runtime", coordRoot,
+        ...(verboseState.enabled ? ["--verbose"] : []), ...(ownerUi ? ["--owner-ui", ownerUi] : [])];
+      const pane = await terminal.hostConsole(issue, args, { ...io.env, COORD_HANDOVER: claim.row.token }, io.cwd);
+      const deadline = Date.now() + 30000;
+      for (;;) {
+        const owner = currentRunner(coordRoot, issue);
+        if (owner?.purpose === "coordinator" && owner.pane === pane) { joined = owner; break; }
+        const failure = await terminal.consoleExit?.(issue);
+        if (failure) {
+          io.stderr(`Coordinator exited (${failure.code}).\n${failure.output}\n`);
+          return failure.code;
+        }
+        if (Date.now() >= deadline) throw new Error("Coordinator did not start. Check the control pane and retry.");
+        await wait(75);
+      }
+      claim.release();
+      claim = undefined;
+    }
+    if (reply) return link();
+    const record = joined;
+    const { input, output } = dependencies.terminal ?? { input: process.stdin, output: process.stdout };
+    const tty = input.isTTY && output.isTTY;
+    return followRunner(paths, record, io.stdout, tty && terminal.followConsole && record.pane
+      ? () => terminal.followConsole!(issue, record.pane!) : undefined, paneExit);
   };
 
   const assertNoAutomatedSession = async (resolution: StartResolution): Promise<void> => {
@@ -1453,6 +1578,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       log: io.stdout
     });
 
+    checkLaunchPins(roster.map(agent => agent.root), io.env);
     prepareDependencies(config.dependencyInstall, prepared.filter((entry) => entry.action !== "skipped-missing"), effectOptions(io.stdout, false));
     const effective = activateCheckAdditions(roster[0]!.root, parsedBaseline.data, config);
     persistCheckAdditions(configPath, effective.active);
@@ -1562,6 +1688,24 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   }
 
   try {
+    if (command === "remote") return await remote(rest, io);
+    if (command === "remote-host") {
+      const { key, product } = remoteRequest(rest);
+      const cwd = resolve(io.env.HOME ?? homedir(), product);
+      const ignore = () => { /* SSH may disappear during startup. */ };
+      process.on("SIGHUP", ignore);
+      process.stdout.on("error", ignore);
+      process.stderr.on("error", ignore);
+      try {
+        if (!existsSync(cwd)) throw new Error(`No repository at ${cwd}. Check the server path and run coord onboard ${shellQuote(cwd)}.`);
+        return await runCli([key, "--product", cwd, "--owner-ui", "xterm"], { ...dependencies,
+          io: { ...io, cwd, stdout: io.stderr }, remoteReply: url => io.stdout("coord-link: " + url + "\n") });
+      } finally {
+        process.off("SIGHUP", ignore);
+        process.stdout.off("error", ignore);
+        process.stderr.off("error", ignore);
+      }
+    }
     const analyticsRoots: string[] = [];
     const parsed = parseArgs(rest, booleanFlags[command] ?? [], command === "analytics" ? analyticsRoots : undefined);
 
@@ -1575,6 +1719,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (parsed.positionals.length !== 0) throw new Error("coord <issue> takes no additional positional arguments.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(command);
+      const first = resolveStart(parsed, io);
+      const initial = resolveIssueAgents(first, parsed.flags.get("agents"));
+      const root = existingIssueRuntime(first, issue)?.coordRoot ?? first.runtimeRoot;
+      await acquire(resolveSafeCoordRoot({ coordRoot: root, agentRoots: initial.agents.map(a => a.root), create: false }), issue, true);
       const resolution = resolveStart(parsed, io);
       const agentList = parsed.flags.get("agents");
       const issueAgents = resolveIssueAgents(resolution, agentList);
@@ -1600,6 +1748,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const resolution = resolveStart(parsed, io);
       const agents = resolvedAgents(resolution);
       if (agents.length === 0) throw new Error("Manual mode requires at least one configured agent.");
+      checkLaunchPins(agents.map(agent => agent.root), io.env);
       for (const agent of agents) resolveAgentLauncher(agent);
       const grok = agents.find((agent) => isGrokSeat(agent.id));
       const workspaceRoot = resolveSafeCoordRoot({
@@ -1611,6 +1760,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       await assertNoAutomatedSession({ ...resolution, runtimeRoot: workspaceRoot });
       if (grok) await checkGrokHost(grok.root, runner, io.env);
       const opened = await manualUi({ ...identity, root: workspaceRoot, settings: resolveOwnerUi(resolution.config.ownerUi, ownerUi), agents, log: io.stdout });
+      if (reply) return 0;
       reportOwnerAgentClients(opened, io.stdout);
       io.stdout(
         `Manual mode ready in ${sessionName("manual", identity)} with ${agents.length} configured agent window(s).\n`
@@ -1821,6 +1971,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       }
       const located = runtime ? null : productRoot ? resolveWorkspaceFromProduct(productRoot) : resolveWorkspaceFromWorktree(io.cwd);
       const report = doctor({
+        env: io.env,
         terminalProfileHost: dependencies.terminalProfileHost, ownerUi,
         coordRoot: located?.coordRoot ?? runtime!,
         productRoot,
@@ -1948,6 +2099,9 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (parsed.positionals.length !== 1) throw new Error("start requires exactly one issue number.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(parsed.positionals[0] as string);
+      const first = resolveStart(parsed, io);
+      await acquire(resolveSafeCoordRoot({ coordRoot: first.runtimeRoot,
+        agentRoots: resolvedAgents(first).map(a => a.root), create: false }), issue, false);
       const resolution = resolveStart(parsed, io);
       await startIssue(issue, resolution, resolveIssueAgents(resolution, parsed.flags.get("agents")));
       return 0;
@@ -1977,6 +2131,19 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       }
       const issue = parseIssue(parsed.positionals[0] as string);
       const paths = existingIssueRuntime(resolution, issue);
+      if (!flagIsSet(parsed, "dry-run")) {
+        const root = paths?.coordRoot ?? resolution.runtimeRoot;
+        const owner = currentRunner(root, issue);
+        if (owner) {
+          if (owner.purpose !== "coordinator") { io.stderr(new Occupied(owner).message + "\n"); return 1; }
+          process.kill(owner.pid, "SIGTERM");
+          if (!await waitForStop(owner, 30000)) {
+            io.stderr(`Coordinator pid ${owner.pid} will stop after its current step. Nothing closed. Retry coord detach ${issue}.\n`);
+            return 1;
+          }
+        }
+        claim = claimRunner(root, issue, "detach");
+      }
       const agentIds =
         paths === null
           ? resolution.config.agents.map((agent) => agent.id)
@@ -1992,7 +2159,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         dryRun: flagIsSet(parsed, "dry-run"),
         log: io.stdout
       });
-      io.stdout(`Detached issue ${issue}: killed ${outcome.killedSessions.length} session(s). Runtime left intact.\n`);
+      io.stdout(`Detached issue ${issue}: killed ${outcome.killedSessions.length} session(s). Runtime left intact. Resume with coord ${issue}.\n`);
       return 0;
     }
 
@@ -2094,10 +2261,18 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
 
     if (command === "run") {
-      allowedFlags(parsed, ["issue", "coord-runtime", "product", "verbose"]);
+      allowedFlags(parsed, ["issue", "coord-runtime", "product", "verbose", "owner-ui"]);
       if (parsed.positionals.length !== 0) throw new Error("run takes no positional arguments.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const paths = existingContext(parsed, io);
+      if (handover) {
+        if (!/^%\d+$/.test(process.env.TMUX_PANE ?? "")) throw new Error("Missing control pane");
+        claimRunner(paths.coordRoot, paths.issue, "coordinator", handover, () => { log = openRunnerLog(paths); });
+        const { stdout, stderr } = io;
+        io.stdout = message => { log?.write(message); stdout(message); };
+        io.stderr = message => { log?.write(message); stderr(message); };
+        await awaitHandover(paths.coordRoot, paths.issue, handover);
+      } else await acquire(paths.coordRoot, paths.issue, true);
       await assertIssueCanRun(paths);
       return await runIssue(paths);
     }
@@ -2214,7 +2389,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         throw new Error("--reset-nudge-budget requires --hold or --agent.");
       }
       const run = flagIsSet(parsed, "run");
-      if (run) await assertIssueCanRun(paths);
+      if (run) {
+        await acquire(paths.coordRoot, paths.issue, false);
+        await assertIssueCanRun(paths);
+      }
       const result = { state: setOwnerPause(paths, paused, {
         ...(requestedHold === null ? {} : { hold: requestedHold }),
         ...(requestedAgent === null ? {} : { agent: requestedAgent }), resetBudget
@@ -2279,6 +2457,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     throw new Error(`Unknown command ${command}.`);
   } catch (error) {
     io.stderr(`coord: ${error instanceof Error ? error.message : String(error)}\n`);
-    return 2;
+    exit = error instanceof LaunchFailure ? 1 : 2;
+    return exit;
+  } finally {
+    log?.finish(exit);
+    claim?.release();
   }
 };

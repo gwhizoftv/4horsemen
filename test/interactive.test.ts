@@ -136,6 +136,28 @@ describe("foreground owner terminal", () => {
     expect(f.commands.answer).toHaveBeenLastCalledWith("new", "retry");
   });
 
+  it("contains nested and interrupted pastes and clears a wrapped edit", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    await f.send("\x1b[200~abc");
+    await f.send("\x1b[200~q\x1b[201~");
+    await vi.advanceTimersByTimeAsync(10000);
+    await f.send("q");
+    await f.send("\x1b[201~");
+    expect(f.stop).not.toHaveBeenCalled();
+    await f.send("/");
+    await f.send("steer " + "a".repeat(58));
+    f.output.columns = 40;
+    f.session!.print("progress");
+    expect(f.printed()).toContain("\x1b[A\r\x1b[2K");
+    await f.send("\x1b[200~discard");
+    await f.send("\x1b[335;0~");
+    await f.send("\r");
+    expect(f.commands.steer).toHaveBeenCalledWith("a".repeat(58));
+    await f.send("q");
+    expect(f.stop).toHaveBeenCalledTimes(1);
+  });
+
   it("cancels edits on Escape and treats bracketed paste as text, never commands", async () => {
     vi.useFakeTimers();
     const f = fixture();

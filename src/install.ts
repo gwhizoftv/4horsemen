@@ -1,4 +1,5 @@
 import { resolveProjectChecks, NO_CHECKS, type CheckSettings } from "./projectChecks.js";
+import { claimRunner } from "./coordinatorRunner.js";
 import { prepareDependencies, removeDependencyReceipt } from "./dependencyInstall.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync } from "node:fs";
@@ -756,7 +757,7 @@ const otherWorkspaceConfigs = (coordRoot: string, selectedConfig: string): strin
 const flatRuntimeTargets = (coordRoot: string): string[] => {
   if (!existsSync(coordRoot)) return [];
   return readdirSync(coordRoot)
-    .filter((entry) => entry === "mirror.git" || entry === "owner-ui" || /^issue-[1-9][0-9]*$/.test(entry))
+    .filter((entry) => entry === "coordinators" || entry === "mirror.git" || entry === "owner-ui" || /^issue-[1-9][0-9]*$/.test(entry))
     .map((entry) => join(coordRoot, entry));
 };
 
@@ -792,6 +793,13 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
   if (workspace === null) {
     throw new Error(`No installed workspace for '${project}' under ${coordRoot}. Nothing to uninstall.`);
   }
+  const guard = options.dryRun ? undefined : claimRunner(workspace.workspaceRoot, null, "uninstall");
+  try { return uninstallClaimed(options, workspace, coordRoot, effects); }
+  finally { guard?.release(); }
+};
+
+function uninstallClaimed(options: UninstallOptions, workspace: NonNullable<ReturnType<typeof resolveWorkspaceLocation>>,
+  coordRoot: string, effects: ReturnType<typeof effectOptions>): UninstallResult {
   const configPath = workspace.configPath;
   const config = readConfig(configPath);
   const stamp = config.coordination;
@@ -1002,7 +1010,7 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
 
   for (const message of kept) options.log(`kept: ${message}\n`);
   return { changes: effects.changes, kept };
-};
+}
 
 /**
  * The roster `coord onboard` uses when no agents are named; an explicit list is exact.

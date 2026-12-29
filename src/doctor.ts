@@ -1,3 +1,4 @@
+import { missingNodePins } from "./verificationEnvironment.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -468,6 +469,7 @@ const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: s
 };
 
 export type DoctorOptions = {
+  env?: NodeJS.ProcessEnv;
   coordRoot: string;
   ownerUi?: "xterm";
   terminalProfileHost?: TerminalProfileHost | null;
@@ -524,6 +526,8 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
     const clone = cloneOf(configPath, agent.root);
     return { clone, binding: resolveHookBinding({ clone, configPath, phase: "precommit" }) };
   });
+  const missingPins = missingNodePins(bindings.map(row => row.clone),
+    options.home ? { ...(options.env ?? process.env), HOME: options.home } : options.env ?? process.env);
   const declarations = bindings.some(({ binding }) => binding.bound)
     ? bindings.flatMap(({ clone, binding }) => binding.bound
       ? checkDeclarations({ ...config, ...binding.policy, dependencyInstall: undefined, verify: binding.commands }, configPath, clone)
@@ -565,7 +569,8 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
       config, configPath, agent, installDigest, warnings, home: options.home === undefined ? homedir() : options.home
     })),
     ...checkStartCompatibility(config, configPath),
-    ...declarations,
+    ...missingPins.map(pin => finding("toolchain", pin.path, pin.message, pin.fix)),
+    ...declarations.filter(row => !missingPins.some(pin => row.subject === `node (${pin.pin} required by .nvmrc)`)),
     ...postCompleteFindings
   ];
 

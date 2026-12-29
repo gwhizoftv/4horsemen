@@ -11,6 +11,7 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { ensureBuilt } from "./support/workspaceFixture.js";
 import { mutateCursorsState, readCursorsState, resolveOwnerUi, StateConflictError } from "../src/state.js";
+import { claimRunner, openRunnerLog } from "../src/coordinatorRunner.js";
 import { projectOwner } from "../src/ownerAttention.js";
 import { fixture } from "./support/runLoopFixture.js";
 import { ownerPaneFacts, runTmux, TmuxController, type TmuxRunner } from "../src/tmux.js";
@@ -84,7 +85,7 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
       document, location: { host: "localhost", pathname: "/" }, navigator: {}, window: { Notification }, Notification,
       sessionStorage: { getItem: (k: string) => storage.get(k), setItem: (k: string, v: string) => storage.set(k, v) },
       fetch: async (path: string) => ({ok: true, json: () => path === "themes.json" ? { Basic: {} } :
-        {key, agents: agents.map(a => ({ id: a.id, theme: "Basic" })), generation: "one"}}),
+        {key, agents: (key === "manual" ? agents : [...agents, { id: "control" }]).map(a => ({ id: a.id, theme: "Basic" })), generation: "one"}}),
       setTimeout: (fn: () => void) => retries.push(fn), WebSocket: Socket, Terminal, FitAddon: { FitAddon: class {} }, ResizeObserver: class { observe() {} }
     });
     await wait(1);
@@ -94,7 +95,7 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
       { id: "codex", status: "working", reasons: [] },
       projectOwner("claude", text === null ? null : ownerPaneFacts(text, "claude"))
     ] });
-    return { update, get, document, focus, sockets, retries, terminals };
+    return { update, get, document, focus, sockets, retries, terminals, message };
   };
   const prompt = "❯ ";
   const menu = "Bash command\ncat file\nDo you want to proceed?\n❯ 1. Yes\n  2. No";
@@ -129,6 +130,15 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
   reload.update(prompt, { id: "q1", agent: null });
   expect(reload.get("count").textContent).toContain("1 needs attention");
   expect(notices).toHaveLength(5);
+  expect(reload.get("tabs").children[2].textContent).toBe("Coord");
+  reload.get("attention").children[0].onclick!();
+  expect(reload.focus.mock.instances.at(-1)).toBe(reload.terminals[2]);
+  const result = await page();
+  result.message({ finished: { report: "Done", url: "https://github.com/example/app/pull/1" } });
+  expect(result.get("report").textContent).toBe("Done");
+  expect(result.get("pull").href).toMatch(/^https:/);
+  result.sockets[0].onclose({ code: 1006 });
+  expect(result.get("count").textContent).toBe("Complete");
 
   const { sockets, retries } = reload;
   sockets[2]!.onclose({ code: 1006 });
@@ -141,6 +151,7 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
   expect(reload.get("count").textContent).toContain("coord attach 42");
   expect(retries).toHaveLength(0);
   const manual = await page("manual");
+  expect(manual.terminals).toHaveLength(2);
   manual.sockets[0]!.onclose({ code: 4001 });
   expect(manual.get("count").textContent).toContain("coord manual");
   expect(manual.retries).toHaveLength(0);
@@ -175,6 +186,66 @@ const requests = (record: Awaited<ReturnType<typeof serve>>["record"]) => {
   const connect = (path: string, from = origin) => new WebSocket(origin.replace("http:", "ws:") + path, { origin: from });
   return { origin, control, redeem, connect };
 };
+it("moves the active credential only when a remote replacement connects its status feed", async () => {
+  const { record, stop } = await serve(runtime(), fake, mockRunner);
+  const { origin, control, redeem, connect } = requests(record);
+  try {
+    const link = async () => {
+      const { code } = await (await control("register", { registration, reopen: true })).json();
+      return origin + "/launch/" + code;
+    };
+    const path = (await redeem(await link())).headers.get("location")!;
+    const first = connect(path + "status");
+    await once(first, "message");
+    const url = await link();
+    expect((await fetch(origin + path)).status).toBe(200);
+    const next = (await redeem(url)).headers.get("location")!;
+    expect((await redeem(url)).status).toBe(403);
+    expect((await fetch(origin + next + "config")).status).toBe(200);
+    expect(first.readyState).toBe(WebSocket.OPEN);
+    first.close();
+    await once(first, "close");
+    const again = connect(path + "status");
+    await once(again, "message");
+    const moved = once(again, "close");
+    const replacement = connect(next + "status");
+    await once(replacement, "message");
+    expect((await moved)[0]).toBe(4003);
+    expect((await fetch(origin + path)).status).toBe(403);
+    expect(replacement.readyState).toBe(WebSocket.OPEN);
+  } finally { stop(); }
+});
+
+it("serves saved completion before finish and without a surviving primary until explicit close", async () => {
+  const { root, paths } = fixture({ roster: ["codex", "claude"] });
+  mkdirSync(join(root, "owner-ui"), { mode: 0o700 });
+  let gone = false;
+  const { record, stop } = await serve(root, fake, async args => {
+    if (gone) return { exitCode: 1, stdout: "", stderr: "no server running" };
+    const result = await mockRunner(args.map(arg => arg.replace("coord-1", primary.session)));
+    return { ...result, stdout: result.stdout.replace(primary.session, "coord-1") };
+  });
+  const { origin, control, redeem } = requests(record);
+  const spec = { ...registration, key: 1, primary: { ...primary, session: "coord-1" }, start: startIdentity(root, 1) };
+  try {
+    const { file } = await (await control("register", { registration: spec })).json();
+    const path = (await redeem(launchUrl(file))).headers.get("location")!;
+    const config = async () => (await fetch(origin + path + "config")).json();
+    expect((await config()).agents[0].id).toBe("control");
+    const url = "https://github.com/example/app/pull/123";
+    mutateCursorsState(paths, s => ({ ...s, completed: true, publication: { ...s.publication, url } }));
+    gone = true;
+    expect((await config()).finished).toMatchObject({ url, report: expect.stringContaining(url) });
+    const titles = new TmuxController(mockRunner, null, null, null, undefined, "test").ownerTerminalTitles(1, ["codex"]);
+    await control("finish", { titles });
+    expect((await config()).finished.url).toBe(url);
+    const { code } = await (await control("register", { registration: { ...spec, primary: null }, reopen: true })).json();
+    expect((await redeem(origin + "/launch/" + code)).status).toBe(303);
+    await control("close", { titles });
+    expect((await fetch(origin + path)).status).toBe(403);
+  } finally { stop(); }
+});
+
 it("scopes single-use codes, assets, control and upgrades to one live registration", async () => {
   const root = runtime();
   let time = Date.now();
@@ -340,7 +411,7 @@ it("keeps a slow launch redeemable but reports the missing browser after five se
   } finally { stop(); }
 });
 
-const scenarios = ["manual", "drop during input", "drop during registration", "drop during status"] as const;
+const scenarios = ["manual", "console", "drop during input", "drop during registration", "drop during status"] as const;
 it.for(scenarios)("preserves the original panes and gates real PTY input (%s)", { timeout: 25000 }, async (scenario, ctx) => {
   const key = scenario === "manual" ? "manual" : 1;
   let spawn: SpawnPty;
@@ -391,6 +462,36 @@ it.for(scenarios)("preserves the original panes and gates real PTY input (%s)", 
     a.socket.send(JSON.stringify({ cols: 95, rows: 31 }));
     b.socket.send(Buffer.from("bravo\r"));
     await expect.poll(() => capture("claude")).toContain("bravo");
+    if (scenario === "console") {
+      const command = await runner(["new-window", "-d", "-t", target, "-n", "control", "-P", "-F", "#{pane_id}", "cat"]);
+      vi.stubEnv("TMUX_PANE", command.stdout.trim());
+      const log = openRunnerLog(paths);
+      const owner = claimRunner(root, 1, "coordinator");
+      try {
+        const states: string[] = [];
+        feed.on("message", data => states.push(data.toString()));
+        await expect.poll(() => states.at(-1), { timeout: 5500 }).toContain('"state":"running"');
+        const consoleView = await terminal("control");
+        consoleView.socket.send(Buffer.from("answer\r"));
+        await expect.poll(() => capture("control")).toContain("answer");
+        consoleView.socket.send(Buffer.from("\x1b[200~whole\x1btext\x1b[201~"));
+        await expect.poll(() => capture("control")).toContain("wholetext");
+        log.write("launcher died\n");
+        log.finish(17);
+        owner.release();
+        const successor = claimRunner(root, 1, "coordinator");
+        try {
+          const closed = once(consoleView.socket, "close");
+          consoleView.socket.send(Buffer.from("stale\r"));
+          await closed;
+          expect(await capture("control")).not.toContain("stale");
+        } finally { successor.release(); }
+        await expect.poll(() => states.at(-1), { timeout: 5500 }).toContain("launcher died");
+        expect(states.at(-1)).toContain("coord run --issue 1");
+        expect(states.at(-1)).toContain('"exitCode":17');
+      } finally { owner.release(); vi.unstubAllEnvs(); }
+      return;
+    }
     if (scenario === "drop during registration" || scenario === "drop during status") {
       const open = vi.fn(async () => true);
       const attach = browserBatch(root, null, "test", settings, open);

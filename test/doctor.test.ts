@@ -55,6 +55,19 @@ const installed = (
 
 const report = (fixture: LocalProduct) => doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home: null });
 
+it("checks the launcher pin once per clone with or without checks and sees a later install", () => {
+  const { fixture, clone, configPath } = installed();
+  writeFileSync(join(clone, ".nvmrc"), "99.99.99");
+  const env = { ...process.env, NVM_DIR: fixture.workspaceRoot };
+  const pins = () => doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home: null, env })
+    .findings.filter(row => row.class === "toolchain" && row.message.includes("99.99.99"));
+  expect(pins()).toMatchObject([{ remediation: expect.stringContaining("nvm install 99.99.99") }]);
+  editConfig(configPath, config => { config.checks = []; config.verify = { precommit: [], prepush: [] }; });
+  expect(pins()).toHaveLength(1);
+  writeFileSync(join(env.NVM_DIR, "nvm.sh"), 'nvm() { test "$1" = use; }\n');
+  expect(pins()).toEqual([]);
+});
+
 const editConfig = (configPath: string, mutate: (config: Record<string, unknown>) => void): void => {
   const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
   mutate(config);

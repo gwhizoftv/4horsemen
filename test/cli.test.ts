@@ -1,7 +1,9 @@
+import { claimRunner, currentRunner, openRunnerLog, followRunner } from "../src/coordinatorRunner.js";
+import { defaultTerminalBackend } from "../src/terminal.js";
 import { resolveHookBinding } from "../src/hookPolicy.js";
 import { activateCheckAdditions, recordCheckAddition, persistCheckAdditions } from "../src/checkAmendments.js";
 import { coordinatorConfigSchema } from "../src/state.js";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync, spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
@@ -205,6 +207,127 @@ it("validates the UI before workspace resolution, probes an empty host and freez
   expect(await runCli(["start", "1", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime,
     "--owner-ui", "xterm"], { processRunner: successfulStartGit, makeRunLoop: fakeLoop, io })).toBe(0);
   expect(readStartState(issueRuntimePaths(fixture.runtime, 1)).ownerUi).toMatchObject({ kind: "xterm", fontSize: 16 });
+});
+
+it("joins a start without touching its clones and guards resume, wipe and uninstall", async () => {
+  const f = setup();
+  const args = ["1", "--profile", "solo", "--config", f.configPath, "--coord-runtime", f.runtime];
+  const paths = issueRuntimePaths(f.runtime, 1);
+  const page = vi.fn(async () => "http://127.0.0.1:41234/launch/" + "a".repeat(64));
+  const reply = vi.fn();
+  let owner: ReturnType<typeof claimRunner> | undefined;
+  const hostConsole = vi.fn(async (issue: number, argv: string[], env: NodeJS.ProcessEnv) => {
+    expect(argv).toContain("run");
+    vi.stubEnv("TMUX_PANE", "%12");
+    owner = claimRunner(f.runtime, issue, "coordinator", env.COORD_HANDOVER, () => openRunnerLog(paths));
+    return "%12";
+  });
+  const restore = vi.fn(async () => undefined);
+  const startEffects = vi.fn(async () => ({ cleanup: async () => undefined }));
+  const terminalBackend = { ...defaultTerminalBackend, create: () => Object.assign(new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup), {
+    hostConsole, remoteLink: page, openOwnerAgentClients: () => { throw new Error("opened on server"); }
+  }) };
+  const options = { terminalBackend, remoteReply: reply, startEffects,
+    io: { stdout: vi.fn(), stderr: vi.fn() }, processRunner: successfulStartGit,
+    makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: restore }) };
+  try {
+    const [one, two] = await Promise.all([runCli(args, options), runCli(args, options)]);
+    expect([one, two], JSON.stringify(options.io.stderr.mock.calls)).toEqual([0, 0]);
+    expect(startEffects).toHaveBeenCalledTimes(1);
+    expect(hostConsole).toHaveBeenCalledTimes(1);
+    expect(reply).toHaveBeenCalledTimes(2);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(currentRunner(f.runtime, 1)).toEqual(owner!.row);
+    expect(() => claimRunner(f.runtime, null, "uninstall")).toThrow(/coord detach 1/);
+    expect(() => claimRunner(f.runtime, 1, "wipe")).toThrow(/coord detach 1/);
+    mutateCursorsState(paths, state => ({ ...state, manualPaused: true, paused: true }));
+    expect(await runCli(["resume", "--issue", "1", "--coord-runtime", f.runtime, "--run"], options)).not.toBe(0);
+    expect(readCursorsState(paths).manualPaused).toBe(true);
+    owner!.release();
+    for (const [key, purpose] of [[1, "wipe"], [null, "uninstall"]] as const) {
+      const guard = claimRunner(f.runtime, key, purpose);
+      try { expect(await runCli(args, options)).not.toBe(0); }
+      finally { guard.release(); }
+    }
+    expect(restore).toHaveBeenCalledTimes(1);
+    mutateCursorsState(paths, state => ({ ...state, completed: true }));
+    expect(await runCli(args, options)).toBe(0);
+    expect(page).toHaveBeenLastCalledWith(1, expect.any(Array), true);
+    expect(hostConsole).toHaveBeenCalledTimes(1);
+  } finally { owner?.release(); vi.unstubAllEnvs(); }
+});
+
+it("hosts a paused run on an isolated tmux server, follows redirected output and stops on q or explicit detach", async ctx => {
+  if (spawnSync("tmux", ["-V"]).status) return ctx.skip();
+  const { paths, args, fixture } = await pausedSoloIssue();
+  const agent = readStartState(paths).agents[0];
+  writeFileSync(join(agent.root, agent.launcher), "#!/bin/sh\nexec sleep 60\n");
+  const entry = ensureBuilt();
+  const socket = join(mkdtempSync("/tmp/coord-console-"), "tmux");
+  roots.push(resolve(socket, ".."));
+  const env = { ...process.env, TMUX: socket + ",1,0" };
+  Reflect.deleteProperty(env, "VITEST");
+  const tmux = (...argv: string[]) => spawnSync("tmux", ["-S", socket, "-f", "/dev/null", ...argv], { env, encoding: "utf8" });
+  expect(tmux("new-session", "-d", "-s", "sentinel").status).toBe(0);
+  try {
+    for (const mode of ["quit", "detach", "complete"]) {
+      let output = "";
+      const child = spawn(process.execPath, [entry, "1", ...args, "--owner-ui", "none"], { cwd: fixture.root, env });
+      child.stdout.on("data", text => { output += text; });
+      child.stderr.on("data", text => { output += text; });
+      const done = new Promise(resolve => child.once("close", resolve));
+      await expect.poll(() => child.exitCode !== null ? output : currentRunner(paths.coordRoot, 1)?.purpose,
+        { timeout: 9000 }).toBe("coordinator");
+      await expect.poll(() => tmux("capture-pane", "-p", "-t", "coord-1:control").stdout).toContain("coord [? help]");
+      if (mode === "complete") mutateCursorsState(paths, s => ({ ...s, completed: true }));
+      else if (mode === "detach") {
+        const result = spawnSync(process.execPath, [entry, "detach", "1", ...args], { cwd: fixture.root, env, encoding: "utf8", timeout: 10000 });
+        expect(result.status, result.stderr).toBe(0);
+      } else tmux("send-keys", "-t", "coord-1:control", "q");
+      expect(await done, output).toBe(mode === "detach" ? 143 : 0);
+      if (mode === "complete") expect(output).toContain("Clone readiness:");
+      expect(output).toContain("Issue 1");
+      expect(currentRunner(paths.coordRoot, 1)).toBeUndefined();
+      expect(tmux("has-session", "-t", "=coord-1").status === 0).toBe(mode === "quit");
+    }
+  } finally { tmux("kill-server"); }
+}, 30000);
+
+it("reads the result across rotations and immediate teardown, ignoring a reused pid", async () => {
+  const { paths } = await pausedSoloIssue();
+  const log = openRunnerLog(paths);
+  const owner = claimRunner(paths.coordRoot, 1, "coordinator");
+  const output: string[] = [];
+  const dead = { ...owner.row, command: "different command" };
+  try {
+    log.write("prior\n");
+    log.write("x".repeat(1024 * 1024));
+    log.write("\nfinal clone refusal\n");
+    log.finish(1);
+    const code = await followRunner(paths, dead, text => output.push(text),
+      async () => rmSync(paths.issueRoot, { recursive: true }), async () => { throw new Error("lost log"); });
+    expect(code).toBe(1);
+    expect(output.join("")).toContain("final clone refusal");
+  } finally { owner.release(); }
+});
+
+it("stops both manual and numeric launch at a missing pin and rechecks the caller's nvm", async () => {
+  const f = setup();
+  const args = ["--config", f.configPath, "--coord-runtime", f.runtime];
+  writeFileSync(join(f.root, "clone-codex", ".nvmrc"), "99.99.99");
+  const manualUi = vi.fn(async () => ({ status: "opened" as const, count: 3 }));
+  const messages: string[] = [];
+  const options = { manualUi, makeRunLoop: fakeLoop, processRunner: successfulStartGit, io: {
+    env: { ...process.env, NVM_DIR: f.root }, stdout: vi.fn(), stderr: (s: string) => messages.push(s)
+  } };
+  for (const key of ["manual", "1"]) {
+    expect(await runCli([key, ...args], options)).not.toBe(0);
+    expect(messages.at(-1)).toContain("nvm install 99.99.99");
+  }
+  expect(manualUi).not.toHaveBeenCalled();
+  writeFileSync(join(f.root, "nvm.sh"), 'nvm() { test "$1" = use; }\n');
+  expect(await runCli(["manual", ...args], options)).toBe(0);
+  expect(await runCli(["1", ...args], options)).toBe(0);
 });
 
 it("attach repairs terminals for a paused issue without running or releasing it", async () => {
@@ -1012,7 +1135,10 @@ describe("CLI manual mode", () => {
     const openOwnerAgentClients = vi.fn<TerminalAdapter["openOwnerAgentClients"]>().mockResolvedValue({
       status: "unsupported", commands: ["alternate attach"]
     });
+    const confirmLaunch = vi.fn(async () => [] as string[]);
+    const remoteLink = vi.fn(async () => "http://127.0.0.1:41234/launch/" + "b".repeat(64));
     const create = vi.fn<TerminalBackend["create"]>(() => ({
+      confirmLaunch, remoteLink,
       sessionName: (key) => `alternate-${key}`, preflight, ensureSession, openOwnerAgentClients,
       startSession: unexpected, stopSession: unexpected, target: unexpected, inspectPane: unexpected,
       capturePane: unexpected, nudge: unexpected, remind: unexpected
@@ -1046,6 +1172,19 @@ describe("CLI manual mode", () => {
       expect(output.join("")).toContain("Manual mode ready in alternate-manual");
       expect(output.join("")).toContain("alternate attach");
 
+      const reply = vi.fn();
+      const headless = { ...dependencies, remoteReply: reply };
+      for (let i = 0; i < 2; i++) expect(await runCli(["manual", ...args], headless)).toBe(0);
+      expect(reply).toHaveBeenCalledTimes(2);
+      expect(openOwnerAgentClients).toHaveBeenCalledTimes(1);
+      for (const options of [dependencies, headless]) {
+        confirmLaunch.mockResolvedValueOnce(["codex exited. Last output: missing tool"]);
+        output.length = 0;
+        expect(await runCli(["manual", ...args], options)).toBe(1);
+        expect(output.join("")).toContain("missing tool");
+        expect(output.join("")).not.toContain("Manual mode ready");
+      }
+      expect(reply).toHaveBeenCalledTimes(2);
       const frozen = readFileSync(paths.start, "utf8");
       expect(await runCli(["attach", "1", ...args, "--owner-ui", "xterm"], dependencies)).toBe(0);
       expect(create).toHaveBeenCalledWith(expect.objectContaining({ root: paths.coordRoot, settings: expect.objectContaining({kind: "xterm"}) }));
@@ -3043,6 +3182,50 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       io: { stdout: () => undefined }, processRunner: successfulStartGit, makeRunLoop
     })).toBe(0);
     expect(calls).toEqual(["diagnose", "tick"]); // start-only still diagnoses before its first tick
+  });
+
+  it("answers remote-host with one private line for manual, new, live and completed issues", async () => {
+    const { product, declarePath } = installedWorkspace();
+    const noop = () => undefined;
+    expect(await runCli(installArgs(product, declarePath), { home: null, processRunner: defaultBranchRunner, io: { stdout: noop } })).toBe(0);
+    fixtureGit(product.productRoot, "config", "--local", OWNER_WORKSPACE_CONFIG_KEY, join(product.coordRoot, "config.json"));
+    const paths = issueRuntimePaths(product.coordRoot, 1);
+    const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
+    const link = "http://127.0.0.1:41234/launch/" + "b".repeat(64);
+    const open = vi.spyOn(terminal, "openOwnerAgentClients");
+    vi.spyOn(terminal, "preflight").mockResolvedValue();
+    vi.spyOn(terminal, "ensureSession").mockResolvedValue();
+    vi.spyOn(terminal, "remoteLink").mockResolvedValue(link);
+    let child: ReturnType<typeof claimRunner> | undefined;
+    const host = vi.spyOn(terminal, "hostConsole").mockImplementation(async (issue, _args, env) => {
+      vi.stubEnv("TMUX_PANE", "%32");
+      child = claimRunner(product.coordRoot, issue, "coordinator", env.COORD_HANDOVER, () => openRunnerLog(paths));
+      return "%32";
+    });
+    const launch = async (key: string) => {
+      const output: string[] = [], diagnostics: string[] = [];
+      const word = Buffer.from(JSON.stringify({ key, product: product.productRoot })).toString("base64url");
+      const result = await runCli(["remote-host", word], {
+        terminalBackend: { ...defaultTerminalBackend, create: () => terminal }, processRunner: successfulStartGit,
+        makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: async () => undefined }),
+        io: { stdout: s => output.push(s), stderr: s => diagnostics.push(s) }
+      });
+      expect(result, diagnostics.join("")).toBe(0);
+      expect(output).toEqual(["coord-link: " + link + "\n"]);
+      expect(diagnostics.join("")).not.toMatch(/Could not open owner views|\/launch\//);
+    };
+    try {
+      await launch("manual");
+      await launch("manual");
+      expect(host).not.toHaveBeenCalled();
+      await launch("1");
+      await launch("1");
+      child!.release();
+      mutateCursorsState(paths, s => ({ ...s, completed: true }));
+      await launch("1");
+      expect(host).toHaveBeenCalledTimes(1);
+      expect(open).not.toHaveBeenCalled();
+    } finally { child?.release(); vi.unstubAllEnvs(); }
   });
 
   it("infers owner and registered clone context while retaining the frozen mailbox", async () => {

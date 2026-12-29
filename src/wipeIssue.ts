@@ -1,3 +1,4 @@
+import { claimRunner } from "./coordinatorRunner.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -208,6 +209,12 @@ const pruneIssueRefs = (input: {
  * Also tears down agent sessions and owner windows via detachIssue.
  */
 export const wipeIssue = async (options: WipeIssueOptions): Promise<WipeIssueResult> => {
+  const guard = options.dryRun ? undefined : claimRunner(options.coordRoot, options.issue, "wipe");
+  try { return await wipeClaimed(options); }
+  finally { guard?.release(); }
+};
+
+const wipeClaimed = async (options: WipeIssueOptions): Promise<WipeIssueResult> => {
   const force = options.force === true;
   const dryRun = options.dryRun === true;
   const deleteEvidence = options.deleteEvidence === true;

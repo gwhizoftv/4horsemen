@@ -1,4 +1,9 @@
 * { box-sizing:border-box }
+[hidden] { display:none }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.55 }
+article pre { position:absolute; inset:0; background:#10141a; margin:0; padding:18px; overflow:auto; z-index:10 }
+#result { padding:18px; overflow:auto }
+#pull { color:#7ce2bd; font-weight:600 }
 body {
   color-scheme:dark; margin:0; height:100dvh; display:flex; flex-direction:column;
   background:#10141a; color:#edf2f7; font:14px/1.4 system-ui,sans-serif;

@@ -32,7 +32,7 @@ d: Select an agent to drop; a separate confirmation is required.
 n: Resend the current outstanding action to any configured agent or all agents, including during pauses and holds; agents with no outstanding action are skipped, and automatic readiness and send limits do not apply.
 r: Release one inspected hold; resetting its reminder allowance requires confirmation.
 /steer <text>: Queue guidance for every recipient of the next assigned cohort, not an immediate broadcast.
-q: Stop this foreground coordinator only; agent terminals remain open.
+q: Stop this coordinator only; agent terminals remain open.
 Enter: Print a new prompt to confirm this terminal is responsive.
 ? / h: Show this help.
 An action is a task in action.md; a turn is one agent prompt/reply cycle; a pin is a commit.
@@ -45,6 +45,7 @@ export const startInteractiveSession = (options: {
   input: TerminalInput;
   output: TerminalOutput;
   commands: InteractiveCommands;
+  log?: (text: string) => void;
   readQuestion(): OwnerQuestion | null;
   signal: AbortSignal;
   stop(reason: "quit" | "interrupt" | "terminate" | "eof" | "error"): void;
@@ -64,10 +65,16 @@ export const startInteractiveSession = (options: {
   let interval: ReturnType<typeof setInterval> | undefined;
   let escape = "";
   let paste: string | null = null;
+  let nested = 0;
+  let drawn = 0;
   let escapeTimer: ReturnType<typeof setTimeout> | undefined;
 
   const raw = (text: string) => { output.write(text); };
-  const clear = () => raw("\r\x1b[2K");
+  const clear = () => {
+    const rows = Math.ceil(drawn / Math.max(1, output.columns ?? 80));
+    raw("\r\x1b[2K" + "\x1b[A\r\x1b[2K".repeat(Math.max(0, rows - 1)));
+    drawn = 0;
+  };
   const prompt = () => {
     const value = mode === "line" ? buffer : mode === "menu" ? `Select number + Enter (Esc cancels) > ${buffer}` :
       mode === "confirm" ? `${confirmation?.label}? [y/N] > ` : "coord [? help] > ";
@@ -78,11 +85,17 @@ export const startInteractiveSession = (options: {
     let size = chars.reduce((total, char) => total + width(char), 0);
     const limit = Math.max(1, (output.columns ?? 80) - 1);
     while (size > limit && chars.length > 0) size -= width(chars.shift()!);
+    drawn = size;
     return chars.join("");
   };
   const draw = () => { if (!closed) { clear(); raw(prompt()); } };
   const reset = () => { mode = "keys"; buffer = ""; menu = null; confirmation = null; };
-  const say = (text: string) => { clear(); raw(text.endsWith("\n") ? text : `${text}\n`); };
+  const say = (text: string) => {
+    const message = text.endsWith("\n") ? text : text + "\n";
+    options.log?.(message);
+    clear();
+    raw(message);
+  };
   const showMenu = (value: Menu, title: string) => {
     menu = value; mode = "menu"; buffer = "";
     say(`${title}\n${value.items.map((item, index) => `  [${index + 1}] ${item.label}`).join("\n")}`);
@@ -229,7 +242,13 @@ export const startInteractiveSession = (options: {
         escape += char;
         if (escape === "\x1b[") continue;
         if (escape.startsWith("\x1b[") && /^[0-9;]*$/.test(escape.slice(2)) && escape.length < 24) continue;
-        if (escape === "\x1b[200~") paste = "";
+        if (escape === "\x1b[335;0~") {
+          paste = null;
+          nested = 0;
+        } else if (escape === "\x1b[200~") {
+          if (paste === null) paste = "";
+          else nested++;
+        } else if (escape === "\x1b[201~" && nested > 0) nested--;
         else if (escape === "\x1b[201~" && paste !== null) {
           if (mode === "line") buffer = (buffer + paste.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ")).slice(0, 2007);
           paste = null; draw();
@@ -268,7 +287,7 @@ export const startInteractiveSession = (options: {
     interval.unref();
   } catch (cause) { close(); throw cause; }
   return {
-    print: (message) => { if (closed) raw(message); else { say(message); refresh(); } },
+    print: (message) => { if (closed) { options.log?.(message); raw(message); } else { say(message); refresh(); } },
     close,
     settled: () => pending
   };

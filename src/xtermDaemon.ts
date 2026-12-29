@@ -5,7 +5,10 @@ import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
 import { issueRuntimePaths } from "./paths.js";
-import { atomicWriteJson, readCursorsState, themeNames, type AgentConfig, type ViewerSettings } from "./state.js";
+import { currentRunner, stoppedConsole } from "./coordinatorRunner.js";
+import { readAgentLifecycle } from "./agentLifecycle.js";
+import { issueCommand, renderIssueReport } from "./issueReport.js";
+import { readStartState, atomicWriteJson, readCursorsState, themeNames, type AgentConfig, type ViewerSettings } from "./state.js";
 import { agentOwnerUiDefaults } from "./setupWorkspace.js";
 import { ownerSnapshot } from "./ownerAttention.js";
 import { resolveTerminalProfile, TmuxController, runTmux, type TmuxRunner } from "./tmux.js";
@@ -58,6 +61,7 @@ export const appearance = (agent: AgentConfig, settings: ViewerSettings) => {
   };
 };
 
+const consoleAgent: AgentConfig = { id: "control", root: "/", launcher: "", delivery: "pull", terminalProfile: "Pro" };
 const MAX_QUEUE = 1024 * 1024;
 const send = (socket: WebSocket, value: object) => {
   if (socket.readyState !== WebSocket.OPEN) return;
@@ -72,8 +76,8 @@ const dispose = (pty: Pty) => {
 const REVOKED = 4001;
 const DROPPED = 4002;
 const DUPLICATE = 4003;
-const closeSocket = (socket: WebSocket, code: number) => {
-  socket.close(code);
+const closeSocket = (socket: WebSocket, code: number, reason = "") => {
+  socket.close(code, reason);
   setTimeout(() => socket.terminate(), 500).unref();
 };
 
@@ -83,12 +87,16 @@ type Page = {
   titles: string[]; panes: Map<string, string>; views: Map<string, View>; feed?: { socket: WebSocket; id: string };
   observer: TmuxController; runner: TmuxRunner; polling?: boolean; lastLaunch: number;
   dropped: Set<string>; uncertain: boolean;
+  pending?: { credential: string; until: number };
+  finished?: { report: string; url: string | null };
+  console?: { state: string; token?: string; output?: string; resume?: string; exitCode?: number | null };
 };
 
 const clearLaunches = (page: Page, through = Infinity, onlyFile?: string) => {
   for (const [code, { until, file }] of page.codes) {
     if (until > through || (onlyFile && file !== onlyFile)) continue;
     page.codes.delete(code);
+    if (!file) continue;
     try { unlinkSync(file); } catch { /* The code is invalid even if cleanup fails. */ }
   }
 };
@@ -109,6 +117,7 @@ const onServer = (socket: string, runner: TmuxRunner): TmuxRunner => async (args
 
 const samePrimary = async (page: Page) => {
   const expected = page.spec.primary;
+  if (!expected) return false;
   let actual;
   try { actual = await page.observer.primaryIdentity(page.spec.key); }
   catch (error) {
@@ -126,6 +135,7 @@ const samePrimary = async (page: Page) => {
 };
 
 const paneId = async (page: Page, id: string) => {
+  if (!page.spec.primary) throw new Error("Finished issue");
   const target = `=${page.spec.primary.session}:=${id}.0`;
   const result = await page.runner(["display-message", "-p", "-t", target, "#{session_id}:#{window_name}:#{pane_id}"]);
   const [session, window, pane] = result.stdout.trim().split(":");
@@ -137,7 +147,9 @@ const paneId = async (page: Page, id: string) => {
  * the browser ever become a tmux command, target, pathname or shell input here. */
 const connectView = (page: Page, agent: AgentConfig, socket: WebSocket, spawn: SpawnPty,
   authorized: () => boolean): View => {
-  const { key, primary, group, namespace } = page.spec;
+  const { key, group, namespace } = page.spec;
+  if (!page.spec.primary) throw new Error("Finished issue");
+  const primary = page.spec.primary;
   const pane = page.panes.get(agent.id)!;
   let pty: Pty | undefined;
   let attached = false;
@@ -229,7 +241,13 @@ const connectView = (page: Page, agent: AgentConfig, socket: WebSocket, spawn: S
       }
       authorize();
       if (!view.verified) return setVerified(true);
-      if (data) pty.write(data);
+      if (data && agent.id === "control" && data.subarray(0, 6).toString() === "\x1b[200~") {
+        if (data.subarray(-6).toString() !== "\x1b[201~") return;
+        const buffer = "coord-" + secret();
+        const text = data.subarray(6, -6).toString().replaceAll("\x1b", "");
+        if (text && (await page.runner(["load-buffer", "-b", buffer, "-", ";", "paste-buffer",
+          "-p", "-d", "-b", buffer, "-t", pane], text)).exitCode) throw new Error("Paste failed");
+      } else if (data) pty.write(data);
       if (size) pty.resize(...size);
     }).catch(() => {
       if (!page.uncertain) view.close();
@@ -290,8 +308,18 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       suspend(page);
       return false;
     }
+    if (identity !== start || state.abandoned) { revoke(page); return false; }
+    if (state.completed) {
+      const paths = issueRuntimePaths(root, key);
+      page.finished = {
+        report: renderIssueReport(readStartState(paths), state, readAgentLifecycle(paths)), url: state.publication.url
+      };
+      page.uncertain = false;
+      for (const view of page.views.values()) view.close();
+      return true;
+    }
     const active = state.activeRoster;
-    if (identity !== start || state.abandoned || state.completed || !active.length ||
+    if (page.finished || !active.length ||
         active.some(id => !page.panes.has(id) || page.dropped.has(id))) {
       revoke(page);
       return false;
@@ -303,6 +331,31 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       }
     }
     return true;
+  };
+  const updateConsole = async (page: Page) => {
+    const key = page.spec.key;
+    if (key === "manual") return;
+    const owner = currentRunner(root, key);
+    const paths = issueRuntimePaths(root, key);
+    const resume = issueCommand("run", key, root);
+    if (owner?.purpose === "coordinator" && owner.pane &&
+        await paneId(page, "control").catch(() => null) === owner.pane) {
+      if (page.console?.token !== owner.token) page.views.get("control")?.close();
+      page.panes.set("control", owner.pane);
+      page.console = { state: "running", token: owner.token };
+      return;
+    }
+    page.views.get("control")?.close();
+    page.panes.delete("control");
+    if (owner) { page.console = { state: "starting" }; return; }
+    const stopped = stoppedConsole(paths);
+    const crash = stopped.stopped && stopped.exitCode === null ?
+      await page.observer.consoleExit(key).catch(() => null) : null;
+    page.console = { state: stopped.stopped ? "stopped" : "not running", output: stopped.output,
+      exitCode: stopped.exitCode ?? crash?.code, resume };
+  };
+  const report = (page: Page) => {
+    if (page.feed) send(page.feed.socket, { available: true, samples: [], finished: page.finished });
   };
   let stopped = false;
   const stop = () => {
@@ -324,17 +377,30 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     page.polling = true;
     try {
       clearLaunches(page, now());
+      if (page.pending && page.pending.until <= now()) page.pending = undefined;
       const { key, agents } = page.spec;
-      if (!await samePrimary(page)) return revoke(page);
       if (!current(page)) return;
+      if (page.finished) return report(page);
+      if (!await samePrimary(page)) {
+        if (current(page) && page.finished) return report(page);
+        if (!page.uncertain) revoke(page);
+        return;
+      }
+      if (!current(page)) return;
+      if (page.finished) return report(page);
       page.uncertain = false;
       if (!page.feed) return;
+      await updateConsole(page);
       for (const view of page.views.values()) view.check();
       const snapshot = await ownerSnapshot(page.observer, key,
         agents.filter(a => !page.dropped.has(a.id)).map(a => ({ id: a.id, bound: !!a.codexQuota })),
         key === "manual" ? undefined : issueRuntimePaths(root, key));
+      if (!current(page)) return;
+      if (page.finished) return report(page);
       if (!snapshot.available) return suspend(page);
-      if (current(page) && !page.uncertain && page.feed) send(page.feed.socket, { ...snapshot, dropped: [...page.dropped] });
+      if (!page.uncertain && page.feed) send(page.feed.socket, {
+        ...snapshot, dropped: [...page.dropped], coord: page.console && { ...page.console, token: undefined }
+      });
     } catch {
       suspend(page);
     } finally { page.polling = false; }
@@ -347,26 +413,31 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       else if (socket.readyState === WebSocket.OPEN) socket.ping();
     }
   }, 2000);
-  const register = async (spec: Registration, onlyMissing: boolean) => {
+  const register = async (spec: Registration, onlyMissing: boolean, reopen = false) => {
     const sequence = closeSequence;
     const { primary, namespace, group, key, agents } = spec;
-    const bound = onServer(primary.socket, runner);
+    const complete = key !== "manual" && readCursorsState(issueRuntimePaths(root, key)).completed;
+    if (!primary && !complete) throw new Error("Missing primary");
+    const bound = onServer(primary?.socket ?? "", runner);
     const observer = new TmuxController(bound, namespace, null, null, undefined, group, null, null, "xterm");
     const candidate: Page = {
       generation: secret(), codes: new Map(), lastLaunch: 0, observer, spec, runner: bound, views: new Map(), panes: new Map(),
       dropped: new Set(), uncertain: false,
       titles: observer.agentAttachLaunches(key, agents).map(a => a.windowTitle)
     };
-    if (!await samePrimary(candidate)) throw new Error("Wrong server");
-    for (const agent of agents) candidate.panes.set(agent.id, await paneId(candidate, agent.id));
+    if (!complete) {
+      if (!await samePrimary(candidate)) throw new Error("Wrong server");
+      for (const agent of agents) candidate.panes.set(agent.id, await paneId(candidate, agent.id));
+    }
     if (sequence !== closeSequence) throw new Error("Viewer closed");
     let page = candidate;
     for (const old of pages.values()) {
-      if (old.spec.group !== group || old.spec.key !== key || old.spec.primary.socket !== primary.socket) continue;
+      if (old.spec.group !== group || old.spec.key !== key || (!complete && old.spec.primary?.socket !== primary?.socket)) continue;
       if (!current(old)) {
         if (old.uncertain) throw new Error("Issue unavailable");
         continue;
       }
+      if (complete && old.finished && old.spec.start === spec.start) { page = old; continue; }
       // A drop can happen while resolving panes. Compare both rosters at
       // the same point in time so the stale request keeps the surviving PTYs.
       const retained = old.spec.agents.filter(a => !old.dropped.has(a.id));
@@ -381,6 +452,11 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       throw new Error("Inactive");
     }
     const generation = page.generation;
+    if (reopen) {
+      const code = secret();
+      page.codes.set(code, { until: now() + 60000, file: "" });
+      return { generation, code };
+    }
     if (page.feed || (page.lastLaunch && now() - page.lastLaunch < (onlyMissing ? 5500 : 5000))) return { generation };
     const code = secret();
     const file = writeLaunchFile(root, record, code);
@@ -389,20 +465,21 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     return { generation, file };
   };
   const control = async (input: {
-    op: string; socket?: string; generation: string; registration: Registration; titles: string[]; onlyMissing: boolean; file?: string
+    op: string; socket?: string; reopen?: boolean; generation: string; registration: Registration; titles: string[]; onlyMissing: boolean; file?: string
   }) => {
     if (stopped) throw new Error("Viewer stopped");
     if (input.op === "health") return { build };
     if (input.op === "shutdown") { stop(); return {}; }
-    if (input.op === "register") return register(input.registration, input.onlyMissing);
-    if (input.op === "probe" || input.op === "close") {
+    if (input.op === "register") return register(input.registration, input.onlyMissing, input.reopen);
+    if (input.op === "probe" || input.op === "close" || input.op === "finish") {
       if (input.op === "close") closeSequence++;
       const titles: string[] = [];
       for (const page of pages.values()) {
-        if (input.socket && input.socket !== page.spec.primary.socket) continue;
+        if (!page.finished && input.socket && input.socket !== page.spec.primary?.socket) continue;
         if (!page.titles.some(title => input.titles.includes(title))) continue;
         if (input.op === "close") revoke(page);
-        else if (current(page) && page.feed && await samePrimary(page)) {
+        else if (input.op === "finish") { if (current(page) && page.finished) report(page); }
+        else if (current(page) && !page.finished && page.feed && await samePrimary(page)) {
           for (const [index, agent] of page.spec.agents.entries())
             if (page.views.get(agent.id)?.verified) titles.push(page.titles[index]!);
         }
@@ -415,7 +492,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       // A stale attach owns only its pending launch. A redeemed page can
       // still be in use even when its feed is momentarily disconnected.
       if (input.file) clearLaunches(page, Infinity, input.file);
-      if (!page.codes.size && !page.credential) revoke(page);
+      if (!page.codes.size && !page.credential && !page.pending) revoke(page);
       return {};
     }
     if (input.op === "status" && current(page)) return { ready: !!page.feed, verified: verified(page) };
@@ -424,8 +501,9 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
   const resolvePage = (url: string) => {
     const match = /^\/p\/([a-f0-9]{64})\/([a-zA-Z0-9._/-]*)$/.exec(url);
     if (!match) return;
-    const page = [...pages.values()].find(p => p.credential === match[1]);
-    if (page && current(page)) return { page, path: match[2]! };
+    const page = [...pages.values()].find(p => p.credential === match[1] ||
+      (p.pending && p.pending.credential === match[1] && p.pending.until > now()));
+    if (page && current(page)) return { page, path: match[2]!, pending: page.credential !== match[1] };
   };
   server.on("request", (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -450,10 +528,17 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       if (url.startsWith("/launch/")) {
         const code = url.slice(8);
         for (const page of pages.values()) {
-          if ((page.codes.get(code)?.until ?? 0) <= now() || !current(page) || page.feed) continue;
-          clearLaunches(page);
-          page.credential = secret();
-          return res.writeHead(303, { Location: "/p/" + page.credential + "/" }).end();
+          const entry = page.codes.get(code);
+          if (!entry || entry.until <= now() || !current(page) || (entry.file && page.feed)) continue;
+          const credential = secret();
+          if (!entry.file) {
+            page.codes.delete(code);
+            page.pending = { credential, until: entry.until };
+          } else {
+            clearLaunches(page);
+            page.credential = credential;
+          }
+          return res.writeHead(303, { Location: "/p/" + credential + "/" }).end();
         }
       }
       const scoped = resolvePage(url);
@@ -462,7 +547,8 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       if (path === "config") {
         const { key, agents, settings } = page.spec;
         return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
-          key, generation: page.generation, agents: agents.map(a => appearance(a, settings))
+          key, generation: page.generation, finished: page.finished,
+          agents: (key === "manual" ? agents : [consoleAgent, ...agents]).map(a => appearance(a, settings))
         }));
       }
       if (!Object.hasOwn(files, path)) return deny();
@@ -476,21 +562,39 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     const scoped = resolvePage(req.url ?? "");
     if (!scoped || req.headers.host !== host || req.headers.origin !== origin) return socket.destroy();
     const { page, path } = scoped;
-    const agent = page.spec.agents.find(a => path === page.feed?.id + "/term/" + a.id);
+    if (path !== "status" && (scoped.pending || page.finished)) return socket.destroy();
+    const agent = page.spec.key !== "manual" && path === page.feed?.id + "/term/control" ? consoleAgent :
+      page.spec.agents.find(a => path === page.feed?.id + "/term/" + a.id);
+    const token = page.console?.token;
+    if (agent === consoleAgent && !token) return socket.destroy();
     if (path !== "status" && (!agent || page.uncertain || page.dropped.has(agent.id) || page.views.has(agent.id) || !page.feed)) return socket.destroy();
     sockets.handleUpgrade(req, socket, head, ws => {
       const beat = () => beats.set(ws, now());
       beat();
       ws.on("pong", beat);
       ws.on("error", () => ws.terminate());
+      if (scoped.pending) {
+        if (page.feed) closeSocket(page.feed.socket, DUPLICATE, "Session moved to another page");
+        page.feed = undefined;
+        for (const view of page.views.values()) view.close();
+        page.credential = page.pending!.credential;
+        page.pending = undefined;
+      }
       if (agent) {
-        connectView(page, agent, ws, spawn, () => current(page));
+        connectView(page, agent, ws, spawn, () => {
+          if (!current(page) || page.finished) return false;
+          if (agent !== consoleAgent) return true;
+          const key = page.spec.key;
+          const owner = key !== "manual" ? currentRunner(root, key) : undefined;
+          return owner?.purpose === "coordinator" && owner.token === token && owner.pane === page.panes.get("control");
+        });
       } else if (page.feed) {
         // The first live page keeps its PTYs. A second page must not enter
         // the transport retry loop and keep displacing the active viewer.
         closeSocket(ws, DUPLICATE);
       } else {
-        clearLaunches(page);
+        // A reconnect of the existing feed must not cancel an unused remote link.
+        for (const { file } of page.codes.values()) if (file) clearLaunches(page, Infinity, file);
         page.feed = { socket: ws, id: secret() };
         page.lastLaunch = 0;
         ws.on("close", () => {
@@ -498,7 +602,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
           page.feed = undefined;
           for (const view of page.views.values()) view.close();
         });
-        send(ws, { ready: true, feed: page.feed.id, dropped: [...page.dropped] });
+        send(ws, { ready: true, feed: page.feed.id, finished: page.finished, dropped: [...page.dropped] });
         void poll(page);
       }
     });

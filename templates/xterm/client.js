@@ -13,7 +13,7 @@ const load = async path => {
 };
 
 async function start() {
-  const [{ key, generation, agents }, themes] = await Promise.all([load("config"), load("themes.json")]);
+  const [{ key, generation, agents, finished: result }, themes] = await Promise.all([load("config"), load("themes.json")]);
   const title = key === "manual" ? "Manual" : "Issue #" + key;
   byId("title").textContent = title;
   const views = new Map();
@@ -29,6 +29,8 @@ async function start() {
   let feedId;
   let revoked = false;
   let duplicate = false;
+  let moved = false;
+  let finished = result;
   const dropped = new Set();
   const REVOKED = 4001;
   const DROPPED = 4002;
@@ -80,9 +82,26 @@ async function start() {
   }
   function render() {
     const list = byId("attention");
+    if (finished && !revoked) {
+      byId("count").textContent = "Complete";
+      document.title = title + " · Complete";
+      list.replaceChildren();
+      byId("tabs").hidden = true;
+      byId("panels").hidden = true;
+      byId("result").hidden = false;
+      byId("report").textContent = finished.report;
+      const link = byId("pull");
+      if (/^https:\/\/[^\s]+$/i.test(finished.url)) {
+        link.href = finished.url;
+        link.hidden = false;
+      }
+      notify.disabled = copy.disabled = true;
+      return;
+    }
     if (revoked) {
+      byId("result").hidden = true;
       const command = key === "manual" ? "coord manual" : "coord attach " + key;
-      byId("count").textContent = duplicate
+      byId("count").textContent = moved ? "This session moved to another page." : duplicate
         ? "This session is open in another tab. Close that tab and reload here to take over."
         : "Coord closed this page. To reopen, run " + command + ".";
       document.title = title + " · Closed";
@@ -97,8 +116,19 @@ async function start() {
     const urgent = new Map();
     const unknown = [];
     const question = snapshot?.question;
-    if (question) urgent.set("question/" + question.id, { id: question.agent, label: "needs-decision" });
+    if (question) urgent.set("question/" + question.id, { id: views.has("control") ? "control" : question.agent, label: "needs-decision" });
     for (const [id, view] of views) {
+      if (id === "control") {
+        const coord = snapshot?.coord;
+        view.chip.textContent = !connected ? "reconnecting" : coord?.state || "checking";
+        view.note.hidden = !coord || coord.state === "running";
+        if (!view.note.hidden) {
+          const code = coord.exitCode == null ? "" : " (exit " + coord.exitCode + ")";
+          view.note.textContent = ["Coordinator " + coord.state + code,
+            coord.resume && "Resume with " + coord.resume, coord.output].filter(Boolean).join("\n\n");
+        }
+        continue;
+      }
       if (dropped.has(id)) {
         view.chip.textContent = "left issue";
         view.chip.className = "unknown";
@@ -132,7 +162,7 @@ async function start() {
     const changed = list.dataset.signature !== signature;
     if (changed) { list.replaceChildren(); list.dataset.signature = signature; }
     for (const [episode, { id, label }] of urgent) {
-      const text = (id || title) + " · " + label;
+      const text = (id === "control" ? "Coord" : id || title) + " · " + label;
       if (changed) {
         const entry = element(id ? "button" : "span", list, text);
         entry.className = "urgent";
@@ -151,7 +181,7 @@ async function start() {
   for (const agent of agents) {
     const { id, fontSize, fontFamily } = agent;
     const theme = themes[agent.theme];
-    const tab = element("button", byId("tabs"), id);
+    const tab = element("button", byId("tabs"), id === "control" ? "Coord" : id);
     tab.setAttribute("role", "tab");
     const chip = element("span", tab, "unknown");
     const panel = element("article", byId("panels"));
@@ -176,6 +206,7 @@ async function start() {
     const view = { tab, panel, term, chip, verified: false, fit() {
       if (view === selected && panel.clientWidth && panel.clientHeight) { addon.fit(); size(); }
     } };
+    if (id === "control") { view.note = element("pre", panel); view.note.hidden = true; }
     views.set(id, view);
     let socket;
     tab.onclick = () => reveal(id);
@@ -190,6 +221,7 @@ async function start() {
       render();
     };
     view.connect = () => {
+      if (finished || (id === "control" && snapshot?.coord?.state !== "running")) return;
       if (socket || !connected || revoked || dropped.has(id)) return;
       socket = connection(feedId + "/term/" + id);
       socket.binaryType = "arraybuffer";
@@ -215,17 +247,22 @@ async function start() {
     feed.onmessage = ({ data }) => {
       const message = JSON.parse(data);
       for (const id of message.dropped || []) dropped.add(id);
+      if (message.finished) finished = message.finished;
       if (message.ready) {
         feedId = message.feed;
         connected = true;
         for (const view of views.values()) view.connect();
-      } else snapshot = message;
+      } else {
+        snapshot = message;
+        views.get("control")?.connect();
+      }
       render();
     };
-    feed.onclose = ({ code }) => {
+    feed.onclose = ({ code, reason }) => {
       connected = false;
       snapshot = undefined;
       duplicate = code === DUPLICATE;
+      moved = duplicate && !!reason;
       if (code === REVOKED || duplicate) revoked = true;
       for (const view of views.values()) {
         view.verified = false;

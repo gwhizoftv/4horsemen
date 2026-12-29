@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { issueRuntimePaths } from "../src/paths.js";
 import type { ProcessRunner } from "../src/runLoop.js";
+import { ensureBuilt } from "./support/workspaceFixture.js";
 import { defaultTerminalBackend } from "../src/terminal.js";
 import {
   agentClientManualCommand,
@@ -765,7 +766,7 @@ describe("tmux boundary", () => {
     const runner: TmuxRunner = async (args) => {
       calls.push([...args]);
       if (args[0] === "has-session") return { exitCode: 0, stdout: "", stderr: "" };
-      if (args[0] === "list-windows") return ok(windows);
+      if (args[0] === "list-windows") return ok("control\n" + windows);
       // The second session only shares an agent's link name, so repair must skip it.
       if (args[0] === "list-sessions") return ok("coord-3:$0:coord-3:0\ncoord-3-claude:$1:coord-3:1\ncoord-3-codex:$2:other:1\n");
       if (args[0] === "display-message") return ok(`${paneDead}\tclaude\t0\t0\n`);
@@ -2385,7 +2386,7 @@ describe("tmux boundary", () => {
       const started: string[] = [];
       const prepare = vi.fn(async () => { throw new Error("Grok host missing"); });
       const controller = new TmuxController(async (args) => {
-        if (args[0] === "list-windows") return ok("claude\ngrok\n");
+        if (args[0] === "list-windows") return ok("control\nclaude\ngrok\n");
         if (args[0] === "display-message") return ok(args.join(" ").includes(":grok") ? grokPaneState : "1\t\t0\t0");
         started.push(...commandsIn(args).filter(([command]) => command === "respawn-pane" || command === "new-window").map((command) => command.join(" ")));
         return ok();
@@ -3028,6 +3029,105 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     }
   });
 
+  it("repairs control without restarting agents and isolates the following terminal from the primary", async () => {
+    const { runner, terminal, agents, clients, stop } = realOwnerViews("console");
+    const tmux = new TmuxController(runner, null, null, null, pause, "grp", null);
+    const root = agents[0].root;
+    const gate = join(root, "exit");
+    const input = "space 'quote' $HOME #\nline two";
+    try {
+      await tmux.ensureSession(9, agents);
+      const pid = async () => (await runner(["display-message", "-p", "-t", "coord-9:claude", "#{pane_pid}"])).stdout;
+      const before = await pid();
+      await runner(["kill-window", "-t", "coord-9:control"]);
+      await tmux.ensureSession(9, agents);
+      expect(await pid()).toBe(before);
+      const script = 'require("fs").writeFileSync("received",JSON.stringify([process.env.VALUE,process.argv[1]]));' +
+        'setInterval(()=>{if(require("fs").existsSync("exit")) process.exit(7)},50)';
+      const pane = await tmux.hostConsole(9, [process.execPath, "-e", script, input], { VALUE: input }, root);
+      await expect.poll(() => existsSync(join(root, "received"))).toBe(true);
+      expect(JSON.parse(readFileSync(join(root, "received"), "utf8"))).toEqual([input, input]);
+      await expect(tmux.hostConsole(9, ["false"], {}, root)).rejects.toThrow(/control/);
+      const { socket } = await tmux.primaryIdentity(9);
+      const file = join(root, "follow.mjs");
+      const module = join(ensureBuilt(), "../tmux.js");
+      writeFileSync(file, `import { TmuxController, runTmux } from ${JSON.stringify(module)};
+        const controller = new TmuxController(args => runTmux(["-S", ${JSON.stringify(socket)}, ...args]));
+        await controller.followConsole(9, ${JSON.stringify(pane)});
+        console.log("follower done");`);
+      await terminal(["new-session", "-d", "-s", "caller", `TERM=xterm-256color '${process.execPath}' '${file}'; sleep 15`]);
+      await terminal(["new-session", "-d", "-s", "primary", "env", "-u", "TMUX", "-u", "TMUX_PANE",
+        "TERM=xterm-256color", "tmux", "-S", socket, "attach-session", "-t", "coord-9"]);
+      await expect.poll(async () => (await clients()).length).toBe(2);
+      await runner(["select-window", "-t", "coord-9:claude"]);
+      expect((await clients()).join("\n")).toContain("coord-9-control control");
+      writeFileSync(gate, "");
+      await expect.poll(async () => (await terminal(["capture-pane", "-p", "-t", "caller"])).stdout).toContain("follower done");
+      expect(await clients()).toEqual([expect.stringContaining("coord-9 claude")]);
+      expect(await tmux.consoleExit(9)).toMatchObject({ code: 7 });
+    } finally { await stop(); }
+  });
+
+  it("resets a lost caller's paste only when no other terminal is showing control", async () => {
+    const { runner, terminal, agents, clients, stop } = realOwnerViews("paste");
+    const root = agents[0].root;
+    const tmux = new TmuxController(runner, null, null, null, pause, "grp", null);
+    const dist = join(ensureBuilt(), "..");
+    const events = join(root, "events");
+    const read = () => existsSync(events) ? readFileSync(events, "utf8") : "";
+    const record = (event: string) => read().split(event).length - 1;
+    try {
+      await tmux.ensureSession(9, []);
+      const run = join(root, "run.mjs");
+      writeFileSync(run, `import { appendFileSync } from "node:fs";
+        import { startInteractiveSession } from "${dist}/interactive.js";
+        const log = value => appendFileSync("events", value);
+        process.stdin.on("data", bytes => log(bytes));
+        startInteractiveSession({input:process.stdin,output:process.stdout,signal:new AbortController().signal,
+          readQuestion:()=>null, commands:{status:()=>{log("STATUS");return "ok"}},stop:()=>log("STOP")});
+        log("READY");`);
+      const pane = await tmux.hostConsole(9, [process.execPath, run], {}, root);
+      await expect.poll(read).toContain("READY");
+      const { socket } = await tmux.primaryIdentity(9);
+      const follow = join(root, "follow.mjs");
+      writeFileSync(follow, `import { TmuxController, runTmux } from "${dist}/tmux.js";
+        const controller = new TmuxController(args => runTmux(["-S", ${JSON.stringify(socket)}, ...args]));
+        await controller.followConsole(9, ${JSON.stringify(pane)});`);
+      const see = async (name: string) => (await clients()).some(line => line.includes(" " + name + " control"));
+      const joinConsole = async () => {
+        await terminal(["new-session", "-d", "-s", "caller", `TERM=xterm-256color '${process.execPath}' '${follow}'`]);
+        await expect.poll(() => see("coord-9-control")).toBe(true);
+      };
+      const send = async (text: string) => runner(["send-keys", "-t", pane, "-l", text]);
+      const reset = "\x1b[335;0~";
+      await joinConsole();
+      await send("\x1b[200~partial");
+      await expect.poll(read).toContain("partial");
+      const before = record(reset);
+      await terminal(["kill-session", "-t", "caller"]);
+      await expect.poll(() => record(reset)).toBe(before + 1);
+      await send("s");
+      await expect.poll(read).toContain("STATUS");
+      await terminal(["new-session", "-d", "-s", "plain", "env", "-u", "TMUX", "-u", "TMUX_PANE",
+        "TERM=xterm-256color", "tmux", "-S", socket, "attach-session", "-t", "coord-9"]);
+      await expect.poll(() => see("coord-9")).toBe(true);
+      await joinConsole();
+      await send("\x1b[200~outer");
+      await expect.poll(read).toContain("outer");
+      await terminal(["kill-session", "-t", "caller"]);
+      await expect.poll(() => see("coord-9-control")).toBe(false);
+      await pause(150);
+      expect(record(reset)).toBe(before + 1);
+      await send("q");
+      await pause(50);
+      await send("\x1b[201~");
+      await pause(50);
+      await send("s");
+      await expect.poll(() => record("STATUS")).toBe(2);
+      expect(read()).not.toContain("STOP");
+    } finally { await stop(); }
+  });
+
   it("keeps cleared startup output and exit details across relaunch and teardown", async () => {
     const root = mkdtempSync(join(tmpdir(), "coord-tmux-diag-"));
     roots.push(root);
@@ -3086,7 +3186,17 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       const advertised = (await controller.agentPlacementDiagnostics(3, [agent])).join("\n").match(/output log: (.+?\.log);/)?.[1];
       expect(advertised).toBe(join(logs, advertised!.slice(logs.length + 1)));
       advertisedLog = advertised!;
+      expect((await controller.confirmLaunch(3)).join("")).toContain("third startup dialogue");
       await controller.killIssueSessions(3);
+      writeFileSync(join(clone, agent.launcher), "#!/bin/sh\nprintf '%080000d' 1; printf 'last failure\\033[2J\\033[H'; exit 9\n");
+      controller.beginManualCapture();
+      try {
+        await controller.ensureSession("manual", [agent]);
+        await expect.poll(async () => (await controller.inspectPane(controller.target("manual", agent.id))).alive).toBe(false);
+        await pause(100);
+        expect((await controller.confirmLaunch("manual")).join("")).toContain("last failure");
+        expect(await controller.confirmLaunch("manual")).toEqual([]);
+      } finally { await controller.closeCapture(); }
       // The recorder drains each pipe asynchronously; wait for all three runs.
       for (let attempt = 0; attempt < 40; attempt += 1) {
         try {

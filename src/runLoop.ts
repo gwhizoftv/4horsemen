@@ -312,6 +312,7 @@ export type RunLoopDependencies = {
   mirror?: BareMirror;
   /** Null disables all terminal effects, including when the legacy option is set. */
   terminal?: TerminalAdapter | null;
+  skipOwnerViews?: boolean;
   /** Compatibility with callers that injected a controller before backend selection. */
   tmux?: TerminalAdapter | null;
   processRunner?: ProcessRunner;
@@ -1426,7 +1427,9 @@ export class CoordinatorRunLoop {
     wait: string; refusedAt: number | null; code: string; codeAt: number; warnedAt: number | null; warnedCode: string | null;
   }>();
 
+  private readonly skipOwnerViews: boolean;
   constructor(readonly paths: IssueRuntimePaths, dependencies: RunLoopDependencies = {}) {
+    this.skipOwnerViews = !!dependencies.skipOwnerViews;
     const start = readStartState(paths);
     this.mirror = dependencies.mirror ?? new BareMirror(paths.mirror, start.origin, undefined,
       start.githubAccount === undefined ? null : { account: start.githubAccount, cliEntry: coordCliEntry(), profile: start.githubProfile });
@@ -1507,7 +1510,11 @@ export class CoordinatorRunLoop {
           await checkGrokHost(agent.root, runArgv);
         } });
       assertCurrent();
-      const opened = await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
+      const opened = this.skipOwnerViews ? null :
+        await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
+      assertCurrent();
+      for (const message of await this.terminal.confirmLaunch?.(start.issue) ?? []) this.log(message);
+      if (!opened) return;
       assertCurrent();
       if (opened.status === "opened" && opened.count > 0) {
         this.log(opened.viewer === "xterm" ? `Connected ${opened.count} browser terminal(s).` :

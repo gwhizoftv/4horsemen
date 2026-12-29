@@ -109,6 +109,10 @@ describe("owner reminders and advisory diagnostics", () => {
         return { status: "sent", reason: "sent", stage: "complete" };
       }
     };
+    terminal.confirmLaunch = async () => ["codex exited. Last output: bad launcher"];
+    await f.makeLoop({ terminal, skipOwnerViews: true }).restoreTerminals();
+    expect(deliveries.splice(0)).toEqual([["ensure", 1, ["codex"], paths.terminalLogs]]);
+    expect(f.messages).toContain("codex exited. Last output: bad launcher");
     const loop = f.makeLoop({ terminal });
     await loop.restoreTerminals();
     const initial = await loop.runTick();
@@ -386,8 +390,9 @@ describe("runner waiting and initialization", () => {
     const tmux = new TmuxController(async (args) => {
       calls.push([...args]);
       if (args[0] === "has-session") return { exitCode: pane === "missing" ? 1 : 0, stdout: "", stderr: "" };
+      if (args[0] === "list-windows" && pane !== "missing") return { exitCode: 0, stdout: "control\n" + views.reply(args), stderr: "" };
       if (args[0] === "list-windows" && pane === "missing") {
-        return { exitCode: 0, stdout: calls.filter((call) => call[0] === "new-window").map((call) => call[call.indexOf("-n") + 1]).join("\n"), stderr: "" };
+        return { exitCode: 0, stdout: "control\n" + calls.filter((call) => call[0] === "new-window").map((call) => call[call.indexOf("-n") + 1]).join("\n"), stderr: "" };
       }
       if (args[0] === "display-message") return { exitCode: 0, stdout: `${pane === "dead" ? 1 : 0}\tclaude\t0\t0\n`, stderr: "" };
       return { exitCode: 0, stdout: views.reply(args), stderr: "" };
