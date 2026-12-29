@@ -1,0 +1,37 @@
+{
+  "actionId": "dc41cf0d-fe1c-4527-9b51-a8e654199670",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "7775135e79862e3af61c7f2159c76c2b108ed444",
+      "path": ".signals/issue-335/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "e697c4c920dbfd0362846210fdaf7a75573bc1c4",
+      "path": ".signals/issue-335/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7c4f8a991cb7b5d5b141dbab0f978ccc12677d91",
+      "path": ".signals/issue-335/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "ee368246ccef0fc41b40eef8ab89c293d3cb6add4124e52bca833ff407db42a9",
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "protocolVersion": 2,
+  "rationale": "Codex had the highest complete score (70) and no demonstrated critical failure. In the comparison checks it denied wipe ownership when a live claim became unreadable, preserved a busy control pane and reported the delayed manual launcher failure. Its saved completion also blocks terminal input while keeping the result available. Claude and Antigravity both granted overlapping wipe ownership. Antigravity also printed synthetic credentials and returned ready for the failing launcher. Those failures outweigh the peers' better handling of rotated logs and login PATH discovery. The Codex gaps are localized to discovery, follower output, Terminal.app cleanup order and reconnect coverage. No coordinator check results were supplied. The SSH checks used a stub, and the macOS cleanup concern comes from code inspection. Live Mac-to-Ubuntu recovery after sleep remains unverified.",
+  "requiredChanges": [
+    "src/remote.ts:60-75 must find an installed coord when the login shell reaches the startup marker but its PATH omits ~/.local/bin. Check the local bin and fallback tmux PATH before advising installation. Distinguish failure to locate coord from failure after remote-host starts so an application exit cannot launch it twice. Cover the missing PATH entry with fake SSH and a single invocation.",
+    "src/coordinatorRunner.ts:168-195 must recover the retained output of this run across log rotation, including when a new follower starts after the exit trailer alone rotated the log. Keep the reader valid across immediate teardown and prevent any successor's log from entering the result. In test/cli.test.ts fill the first file to 1 MiB ending with a PR URL, finish with 7 and verify the URL is shown once and the caller returns 7. Exercise rotation with an already open reader as well.",
+    "src/coordinatorRunner.ts:176 must decode UTF-8 incrementally so splitting a multibyte character across reads preserves it. Exercise redirected and terminal output with a character straddling the 65,536-byte boundary and check the original text survives without replacement characters.",
+    "src/coordinatorRunner.ts:206-208 must print the last 100 lines of this run, or all available lines if shorter, after a terminal caller detaches while the coordinator is still live. Test that a recent status line survives screen restoration, the rejoin command follows it and the caller returns 0 without stopping the coordinator.",
+    "src/tmux.ts:1508-1511 and src/cli.ts:1056 must close the issue's matching Terminal.app windows while their session titles and links are still identifiable. Reuse the scoped closer before removing agent links. Keep control through clone cleanup and keep the finished browser report available. Test the call order with an injected closer and ensure unrelated windows are untouched.",
+    "test/remoteView.test.ts:37 and 67-73 must record every fake remote-host invocation. Force a lost connection and successful BatchMode reconnect, then assert exactly one server start alongside the existing loopback, argument and credential checks. Overwriting the argument file masks a second start."
+  ],
+  "responseSha256": "a9be2100452329a7676e5fd0e6abc8454770e1025c674895eb3fbc04bb70b502"
+}

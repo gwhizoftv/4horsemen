@@ -1,0 +1,33 @@
+{
+  "actionId": "676a4aaa-a96a-407d-a859-89b979f06619",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "antigravity",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "7775135e79862e3af61c7f2159c76c2b108ed444",
+      "path": ".signals/issue-335/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "e697c4c920dbfd0362846210fdaf7a75573bc1c4",
+      "path": ".signals/issue-335/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7c4f8a991cb7b5d5b141dbab0f978ccc12677d91",
+      "path": ".signals/issue-335/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "ee368246ccef0fc41b40eef8ab89c293d3cb6add4124e52bca833ff407db42a9",
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "protocolVersion": 2,
+  "rationale": "antigravity earned the highest complete score in my comparison (83.75 with no unknown or critical criteria, vs 71.25 for codex and 70 for claude): it disables the 40ms escape timeout while a bracketed paste is open (avoiding the >40ms split-paste wedge reproduced in codex and claude), handles non-regular .nvmrc files and doctor({ home }) pin deduplication without throwing or false toolchain findings, keeps COORD_COPY_TO_CLIPBOARD unset on the control linked session, holds wipe-issue and uninstall claims to completion, and covers all 15 planned test groups; the minor boundary and help/flag cleanups from my comparison are listed in requiredChanges.",
+  "requiredChanges": [
+    "In src/remote.ts (stripLocalHome), also strip a literal leading ~/ from the repository path so a quoted ~/work/my-app argument resolves relative to the remote home in remote-host rather than <home>/~/work/my-app, and forward io.env into doctor(...) from runCli in src/cli.ts.",
+    "In src/cli.ts, update the coord run help usage line to include [--owner-ui terminal|xterm|none], update commandDescriptions.detach to note stopping the issue coordinator, remove the outdated second-runner help phrases (omit --run beside a live runner and Quit stops only the foreground runner, unlike coord detach), and derive hosted coord run mode from COORD_CLAIM_HANDOVER without exposing --hosted-console in allowedFlags."
+  ],
+  "responseSha256": "e07537ce64cf3fb2a5416c445ffbe8678b9bd0346948bcec535c38bd0baf29bc"
+}

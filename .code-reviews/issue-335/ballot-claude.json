@@ -1,0 +1,36 @@
+{
+  "actionId": "d8077e55-b907-42e3-a88c-d82e4d0159f9",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "7775135e79862e3af61c7f2159c76c2b108ed444",
+      "path": ".signals/issue-335/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "e697c4c920dbfd0362846210fdaf7a75573bc1c4",
+      "path": ".signals/issue-335/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7c4f8a991cb7b5d5b141dbab0f978ccc12677d91",
+      "path": ".signals/issue-335/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "ee368246ccef0fc41b40eef8ab89c293d3cb6add4124e52bca833ff407db42a9",
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "protocolVersion": 2,
+  "rationale": "Codex has my highest score (80; mine 77.5; antigravity 41.25), so I do not depart from the table. It delivers both owner fixes and one coordinator per issue with the least code, and its CLI test uses real tmux. Antigravity has two demonstrated critical failures: resuming after a clean stop reports the old run, and manual mode can say ready for a dead agent. My own is close, but adds about 450 lines for the same behavior, fails manual mode under tcsh, and shares the indentation defect. Two corrections to my comparison: a symlinked `.nvmrc` also stops `coord manual` in codex, while mine and the baseline start; and codex, like mine, lacks the lost-connection test, which I listed only against mine. Neither changes my choice: codex's defects are local. In a scratch copy, the shell and quoting repairs worked and a busy window was still refused. Uncertainty is equal for all three: nothing ran on Ubuntu, tmux 3.4 or real SSH, and no coordinator results are listed.",
+  "requiredChanges": [
+    "src/tmux.ts:1437: any idle login shell in the control window must be accepted. The pattern leaves out tcsh and csh, so `SHELL=/bin/tcsh coord 1` exits 2 where the baseline runs. Accept tcsh and csh, and also the basename of tmux's `default-shell`, so that no list has to name every shell. Still refuse a pane running another program. Add a real-tmux case in test/tmux.test.ts that hosts from a tcsh or stand-in login shell and still refuses a busy window.",
+    "src/verificationEnvironment.ts:9 and :23: the launch check must accept what the launcher's nvm accepts. readPin throws for a symlinked `.nvmrc`, so `coord manual` exits 2 before launch although nvm accepts the file and the baseline starts, and `coord doctor` aborts without its report. Let missingNodePins follow the symlink and keep the regular-file rule only where verificationEnvironment already had it. A `.nvmrc` that cannot be read must become a doctor finding, never an exception. Extend test/doctor.test.ts and the missing-pin case in test/cli.test.ts with a symlinked file.",
+    "src/tmux.ts:1447-1453: the caller's environment and arguments must reach the coordinator unchanged. tmux strips leading blanks from continuation lines inside the single-quoted source script, so an indented multi-line value such as formatted JSON arrives altered. Write each word in tmux double quotes, escaping backslash, double quote and dollar, and writing newline, carriage return and tab as \\n, \\r and \\t. Indent the second line of the value in test/tmux.test.ts:3037 and add a tab, so that the test fails with the present quoting.",
+    "src/remote.ts:42-46 and :69-71: the server's messages must appear while `coord remote` is starting. They are collected and printed only when the server command ends, so a first start that prepares clones and installs dependencies looks hung. Print each complete stderr line as it arrives, prefixed with the host, and keep hiding the marker, `coord-link:` lines, launch URLs and 64-digit codes. Keep the collected text for the error table and do not print it twice. Add a case to test/remoteView.test.ts in which a line is seen before the server command exits.",
+    "test/cli.test.ts: the approved plan's test 6 asks that a new issue still starts its coordinator when SIGHUP arrives and output closes before the handover. src/cli.ts:1696-1704 handles this, and it worked in my script, but no test covers it, so removing the handler would go unnoticed. Extend the existing remote-host case with that sequence and expect exactly one coordinator afterwards."
+  ],
+  "responseSha256": "1cccb8c742345c518f3a0e4d06907e216262fdd1d3275e064887b3d1f10da270"
+}
