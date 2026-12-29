@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,6 +99,14 @@ const prepare = <T extends TempDirectory, R>(fixture: T, build: (input: T) => R)
   }
 };
 
+/** Append keys to a repository's config without one Git process per key. */
+export const addConfig = (repo: string, values: Record<string, string>): void => {
+  appendFileSync(join(repo, ".git/config"), Object.entries(values).map(([key, value]) => {
+    const [section, name] = key.split(".") as [string, string];
+    return `[${section}]\n\t${name} = ${JSON.stringify(value)}\n`;
+  }).join(""));
+};
+
 /** A fresh worktree with an unborn main and an independent runtime root. */
 export const makeGitRepo = (name = "myserver"): LocalProduct =>
   prepare(makeTempDirectory("coord-product-"), (workspace) => {
@@ -118,8 +126,7 @@ export const makeGitRepo = (name = "myserver"): LocalProduct =>
 export const makeLocalProduct = (kind: ProductKind = "go", name = "myserver"): LocalProduct =>
   prepare(makeGitRepo(name), (fixture) => {
     const { productRoot } = fixture;
-    git(productRoot, "config", "user.name", "Fixture");
-    git(productRoot, "config", "user.email", "fixture@example.com");
+    addConfig(productRoot, { "user.name": "Fixture", "user.email": "fixture@example.com" });
     if (kind === "go") {
       writeFileSync(join(productRoot, "go.mod"), `module example.com/${name}\n\ngo 1.24\n`);
       mkdirSync(join(productRoot, "cmd"), { recursive: true });
@@ -132,11 +139,16 @@ export const makeLocalProduct = (kind: ProductKind = "go", name = "myserver"): L
     return fixture;
   });
 
+/** What `git remote add origin` writes. */
+const addOrigin = (repo: string, url: string): void =>
+  addConfig(repo, { 'remote "origin".url': url, 'remote "origin".fetch': "+refs/heads/*:refs/remotes/origin/*" });
+
 /** Remember the shared tip for local cloning. The default URL is private and never contacted. */
 export const seedTrackingRef = (fixture: LocalProduct, origin = join(fixture.workspaceRoot, "unused.git")): LocalProduct =>
   prepare(fixture, (local) => {
-    git(local.productRoot, "remote", "add", "origin", origin);
-    git(local.productRoot, "update-ref", "refs/remotes/origin/main", "HEAD");
+    addOrigin(local.productRoot, origin);
+    mkdirSync(join(local.productRoot, ".git/refs/remotes/origin"), { recursive: true });
+    copyFileSync(join(local.productRoot, ".git/refs/heads/main"), join(local.productRoot, ".git/refs/remotes/origin/main"));
     return local;
   });
 
@@ -145,7 +157,7 @@ export const makeProduct = (kind: ProductKind = "go", name = "myserver"): Produc
   prepare(makeLocalProduct(kind, name), (fixture) => {
     const originPath = join(fixture.workspaceRoot, `${name}-origin.git`);
     execFileSync("git", ["init", "-q", "--bare", "--initial-branch=main", originPath]);
-    git(fixture.productRoot, "remote", "add", "origin", originPath);
+    addOrigin(fixture.productRoot, originPath);
     git(fixture.productRoot, "push", "-q", "origin", "main");
     return { ...fixture, originPath };
   });

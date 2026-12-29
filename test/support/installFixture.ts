@@ -1,4 +1,4 @@
-import { appendFileSync, cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, vi } from "vitest";
 import { install, uninstall } from "../../src/install.js";
@@ -12,6 +12,7 @@ import { syncClaudeStatusLine } from "../../src/claudeStatusLine.js";
 import { canonicalSourceDigest, writeCloneHooks, type HookMode } from "../../src/hookSync.js";
 import { plainClone, plainGitDir } from "./plainClones.js";
 import {
+  addConfig,
   declaredChecks,
   ensureBuilt,
   git,
@@ -29,6 +30,8 @@ import {
   type ProductKind,
   type TempDirectory
 } from "./workspaceFixture.js";
+
+export { addConfig };
 
 const fixtures: TempDirectory[] = [];
 const track = <T extends TempDirectory>(fixture: T): T => {
@@ -101,14 +104,6 @@ export const generatedFiles = (clone: string, agent: string, options: EffectOpti
   return join(clone, `start-${agent}.sh`);
 };
 
-/** Append keys to a repository's config without one Git process per key. */
-export const addConfig = (repo: string, values: Record<string, string>): void => {
-  appendFileSync(join(repo, ".git/config"), Object.entries(values).map(([key, value]) => {
-    const [section, name] = key.split(".") as [string, string];
-    return `[${section}]\n\t${name} = ${JSON.stringify(value)}\n`;
-  }).join(""));
-};
-
 type Stamp = NonNullable<CoordinatorConfig["coordination"]>;
 
 /** The config `install` writes, for tests about reading, keeping or removing a workspace rather than about its clones. */
@@ -143,7 +138,8 @@ export const configuredWorkspace = (input: {
     clones: agents.map((agent) => agentCloneDirectory(workspaceRoot, project, agent)) };
 };
 
-const agentSettings = (agent: string, workspace: { configPath: string; config: CoordinatorConfig }): Record<string, string> => ({
+/** The local config `install` gives an agent's clone. */
+export const agentSettings = (agent: string, workspace: { configPath: string; config: CoordinatorConfig }): Record<string, string> => ({
   "consensus.agentId": agent, "consensus.agentLabel": agentLabel(agent), "consensus.sharedBranch": "main", "consensus.remoteName": "origin",
   "coord.installRoot": workspace.config.coordination!.installRoot, "coord.cliEntry": workspace.config.coordination!.cliEntry,
   "coord.workspaceConfig": workspace.configPath, "coord.completesRoot": workspace.config.completesRoot!
@@ -202,9 +198,9 @@ export const trackedProduct = (kind: ProductKind = "go", name?: string) => {
   return track(seedTrackingRef(makeLocalProduct(kind, name)));
 };
 
-export const product = (kind: ProductKind = "go"): ProductFixture => {
+export const product = (kind: ProductKind = "go", name?: string): ProductFixture => {
   ensureBuilt();
-  return track(makeProduct(kind));
+  return track(makeProduct(kind, name));
 };
 
 type InstallPaths = Pick<LocalProduct, "workspaceRoot" | "productRoot" | "coordRoot">;
