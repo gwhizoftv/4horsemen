@@ -311,6 +311,10 @@ export { githubRepositoryFromOrigin } from "./githubIssue.js";
 
 export type RunLoopDependencies = {
   mirror?: BareMirror;
+  /** How a commit range is read from the mirror; Git by default. */
+  inspectRange?: CommitRangeInspector;
+  /** How a verification worktree is compared with its pin; Git by default. */
+  verification?: Pick<RunVerificationInput, "inputIdentity" | "isClean">;
   /** Null disables all terminal effects, including when the legacy option is set. */
   terminal?: TerminalAdapter | null;
   skipOwnerViews?: boolean;
@@ -1441,11 +1445,14 @@ export class CoordinatorRunLoop {
    */
   private readonly rangesThisTick = new Map<string, CommitRangeInspection>();
 
+  private readonly readRange: CommitRangeInspector;
+  private readonly verification: RunLoopDependencies["verification"];
+
   private readonly inspectRange: CommitRangeInspector = (root, base, tip) => {
     const pair = `${root}\0${base}\0${tip}`;
     const known = this.rangesThisTick.get(pair);
     if (known !== undefined) return known;
-    const inspected = inspectCommitRange(root, base, tip);
+    const inspected = this.readRange(root, base, tip);
     if (inspected.ok) this.rangesThisTick.set(pair, inspected);
     return inspected;
   };
@@ -1457,6 +1464,8 @@ export class CoordinatorRunLoop {
   private readonly skipOwnerViews: boolean;
   constructor(readonly paths: IssueRuntimePaths, dependencies: RunLoopDependencies = {}) {
     this.skipOwnerViews = !!dependencies.skipOwnerViews;
+    this.readRange = dependencies.inspectRange ?? inspectCommitRange;
+    this.verification = dependencies.verification;
     const start = readStartState(paths);
     this.mirror = dependencies.mirror ?? new BareMirror(paths.mirror, start.origin, undefined,
       start.githubAccount === undefined ? null : { account: start.githubAccount, cliEntry: coordCliEntry(), profile: start.githubProfile });
@@ -3798,7 +3807,7 @@ export class CoordinatorRunLoop {
       checkpoint: () => { this.authority(cursors); },
       journal: (type, details, at) => appendJournal(this.paths, { type, agent: order.agent, actionId: order.actionId, details }, at),
       progress: (message) => this.log(`${order.agent}: ${message}`),
-      phase, pin, classification, commands, policyDigest, ...options
+      phase, pin, classification, commands, policyDigest, ...this.verification, ...options
     });
   }
 

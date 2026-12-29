@@ -1,11 +1,14 @@
 import { existsSync, mkdirSync, realpathSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { git } from "./support/workspaceFixture.js";
+import { changePlainClone, plainClone } from "./support/plainClones.js";
+import { plainHistory } from "./support/plainHistory.js";
+import { git, headOf } from "./support/workspaceFixture.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentRuntimePaths } from "../src/paths.js";
-import { buildOrder, CoordinatorRunLoop, decideFinalizationChecks, type ProcessRunner } from "../src/runLoop.js";
-import { effectiveCheckDigest } from "../src/checkAmendments.js";
+import { buildOrder, CoordinatorRunLoop, decideFinalizationChecks, type RunLoopDependencies } from "../src/runLoop.js";
+import * as checkAmendments from "../src/checkAmendments.js";
+import { sha256 } from "../src/hash.js";
 import * as verification from "../src/verificationRunner.js";
 import { cursorsStateSchema, readCursorsState, readJournal, readStartState, replaceCursor, setPaused, writeCursorsState } from "../src/state.js";
 import { renderIssueReport } from "../src/issueReport.js";
@@ -15,34 +18,38 @@ import { hookVerificationRecorder, createVerificationIngestor, verificationMeasu
 import * as stateModule from "../src/state.js";
 import { actionIdFor, fixture, seedPendingPublication } from "./support/runLoopFixture.js";
 
+vi.mock("../src/gitExec.js", async (importOriginal) =>
+  (await import("./support/plainClones.js")).withPlainClones(await importOriginal()));
+
 const { failureDiagnostics } = verification;
 
 describe("coordinator verification gates", () => {
   const cached = { inputs: "tree-excluding-evidence" as const, env: [], probes: [["probe"]] };
-  const gateFixture = (mode: "coordinator" | "local") => {
+  /** Real commits by default; `plainHistory` where Git's part is covered by a case that keeps them. */
+  const gateFixture = (mode: "coordinator" | "local", history?: typeof plainHistory) => {
     const { root, paths } = fixture();
     const seed = join(root, "gate-seed");
     mkdirSync(join(seed, "src"), { recursive: true });
-    git(seed, "init", "-q");
+    const plain = history?.(paths.mirror, seed);
+    if (!plain) git(seed, "init", "-q");
+    const commit = (message: string): string => {
+      if (plain) return plain.commit();
+      git(seed, "add", ".");
+      git(seed, "commit", "-qm", message);
+      return headOf(seed);
+    };
     writeFileSync(join(seed, "src/a.ts"), "baseline\n");
-    git(seed, "add", ".");
-    git(seed, "commit", "-qm", "baseline");
-    const baselineSha = git(seed, "rev-parse", "HEAD");
+    const baselineSha = commit("baseline");
     mkdirSync(join(seed, ".signals/issue-1"), { recursive: true });
     writeFileSync(join(seed, "src/a.ts"), "implementation\n");
     writeFileSync(join(seed, ".signals/issue-1/implementation-ready-codex.json"), "{}\n");
-    git(seed, "add", ".");
-    git(seed, "commit", "-qm", "implementation");
-    const implementationPin = git(seed, "rev-parse", "HEAD");
+    const implementationPin = commit("implementation");
     writeFileSync(join(seed, ".signals/issue-1/revision-ready-codex.json"), "{}\n");
-    git(seed, "add", ".");
-    git(seed, "commit", "-qm", "evidence only");
-    const consensusSha = git(seed, "rev-parse", "HEAD");
+    const consensusSha = commit("evidence only");
     rmSync(join(seed, ".signals"), { recursive: true });
-    git(seed, "add", "-u");
-    git(seed, "commit", "-qm", "evidence cleanup");
-    const finalSha = git(seed, "rev-parse", "HEAD");
-    git(root, "clone", "--bare", "-q", seed, paths.mirror);
+    const finalSha = commit("evidence cleanup");
+    if (!plain) git(root, "clone", "--bare", "-q", seed, paths.mirror);
+    const dependencies: RunLoopDependencies = { tmux: null, ...(plain ? plain.dependencies : { mirror: new BareMirror(paths.mirror, seed) }) };
     const checks = [
       { name: "install", argv: ["install"] },
       { name: "lint", argv: ["lint"], cache: cached },
@@ -64,15 +71,16 @@ describe("coordinator verification gates", () => {
       if (argv[0] === "probe") return { exitCode: 0, stdout: "probe 1.0\n", stderr: "" };
       return argv[0] === failing ? { exitCode: 1, stdout: "", stderr: failing === "native" ? "ERR_PNPM_NO_SCRIPT Missing script: test:new" : `${argv[0]} broke` } : { exitCode: 0, stdout: "ok", stderr: "" };
     };
-    const loop = () => new CoordinatorRunLoop(paths, { tmux: null, mirror: new BareMirror(paths.mirror, seed), processRunner });
+    const loop = () => new CoordinatorRunLoop(paths, { ...dependencies, processRunner });
     const observe = (stepId: "R4.implement" | "R6.revise" | "R6.final-fix", productPin: string) => {
       const order = buildOrder(paths, readStartState(paths), readCursorsState(paths), "codex", stepId, stepId === "R4.implement" ? null : 1);
       return { order, observation: { agent: "codex", actionId: order.actionId, submissionSha: productPin,
         status: "satisfied" as const, outstanding: [], productPin } };
     };
-    return { paths, seed, calls, loop, observe, implementationPin, consensusSha, finalSha, fail: (name: string | null) => { failing = name; } };
+    return { paths, seed, dependencies, calls, loop, observe, implementationPin, consensusSha, finalSha, fail: (name: string | null) => { failing = name; } };
   };
 
+  const isBaseline = (worktree: string) => readFileSync(join(worktree, "src/a.ts"), "utf8") === "baseline\n";
   const failLine = (title: string) => `\x1b[41m\x1b[1m FAIL \x1b[22m\x1b[49m ${title}`;
   const banner = (kind: "Suites" | "Tests", count: number) => `\x1b[31m⎯⎯⎯⎯⎯⎯ Failed ${kind} ${count} ⎯⎯⎯⎯⎯⎯⎯\x1b[39m`;
   const ruler = (at: number, total: number) => `⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[${at}/${total}]⎯`;
@@ -207,7 +215,7 @@ describe("coordinator verification gates", () => {
   });
 
   it.each(["pass", "different", "generic", "details", "shared", "runner"] as const)("keeps the actionable final diagnostic and routes %s baseline evidence", async mode => {
-    const { seed, paths, consensusSha, finalSha } = gateFixture("local");
+    const { dependencies, paths, consensusSha, finalSha } = gateFixture("local", plainHistory);
     const start = { ...readStartState(paths), checks: [{ name: "compile", argv: ["compile"] }] };
     const cursors = readCursorsState(paths);
     const order = { ...buildOrder(paths, start, cursors, "codex", "R7.finalize", null),
@@ -266,10 +274,10 @@ describe("coordinator verification gates", () => {
       failLine("test/incomplete.test.ts > incomplete trailing title"),
       ruler(1, 1)
     ].join("\r\n");
-    const loop = new CoordinatorRunLoop(paths, { tmux: null, mirror: new BareMirror(paths.mirror, seed),
+    const loop = new CoordinatorRunLoop(paths, { ...dependencies,
       log: (message) => { logs.push(message); },
       processRunner: async (_argv, cwd) => {
-        const baseline = git(cwd, "rev-parse", "HEAD") === start.baselineSha;
+        const baseline = isBaseline(cwd);
         if (mode === "runner") {
           return baseline
             ? { exitCode: 0, stdout: " ✓ test/prepareAgentBranch.test.ts (25 tests) 2100ms\n", stderr: "" }
@@ -419,7 +427,7 @@ describe("coordinator verification gates", () => {
     });
   });
 
-  const finalGate = (processRunner?: ProcessRunner, withOlderSignal = false) => {
+  const finalGate = (withOlderSignal = false) => {
     const { paths, seed, consensusSha, finalSha } = gateFixture("local");
     const tool = join(paths.issueRoot, "project-tool");
     const start = { ...readStartState(paths), profile: "solo" as const, origin: "https://github.com/example/project.git",
@@ -443,14 +451,14 @@ describe("coordinator verification gates", () => {
         agent, artifact: "finalization", consensusSha, finalSha: pin, checks: [] }));
       git(seed, "add", path);
       git(seed, "commit", "--allow-empty", "-qm", "publish finalization signal");
-      const sha = git(seed, "rev-parse", "HEAD");
+      const sha = headOf(seed);
       writeFileSync(marker, sha);
       return sha;
     };
     const cleanup = () => {
       git(seed, "rm", "-q", path);
       git(seed, "commit", "-qm", "clean up finalization signal");
-      return git(seed, "rev-parse", "HEAD");
+      return headOf(seed);
     };
     const older = withOlderSignal ? submit(finalSha) : undefined;
     const pin = withOlderSignal ? cleanup() : finalSha;
@@ -459,7 +467,7 @@ describe("coordinator verification gates", () => {
     const publish = vi.spyOn(mirror, "publishBranch").mockResolvedValue();
     const open = vi.fn(async () => ({ url: "https://github.com/example/project/pull/1" }));
     const messages: string[] = [];
-    const tick = () => new CoordinatorRunLoop(paths, { tmux: null, mirror, pullRequestOpener: open, processRunner,
+    const tick = () => new CoordinatorRunLoop(paths, { tmux: null, mirror, pullRequestOpener: open,
       log: message => messages.push(message) }).runTick();
     return { paths, start, tool, marker, action, publish, open, tick, messages, submit, cleanup, older, consensusSha, submissionSha, finalSha: pin };
   };
@@ -467,27 +475,29 @@ describe("coordinator verification gates", () => {
   it("pauses for the two shared Vitest failures from #325 despite noisy passing tests", async () => {
     const vendor = "test/vendor.test.ts > leaves a human clone able to commit even with the committed hooks switched on";
     const tmux = "test/tmux.test.ts > copies real drags from all seven agent windows and protects control across window switches";
-    const gate = finalGate(async (_argv, cwd) => {
-      const baseline = readFileSync(join(cwd, "src/a.ts"), "utf8") === "baseline\n";
+    const { paths, dependencies, consensusSha, finalSha } = gateFixture("local", plainHistory);
+    const start = { ...readStartState(paths), checks: [{ name: "compile", argv: ["compile"] }] };
+    const cursors = readCursorsState(paths);
+    const order = { ...buildOrder(paths, start, cursors, "codex", "R7.finalize", null),
+      inputs: [{ agent: "codex", commitSha: consensusSha, path: "signal", kind: "consensus" }] };
+    const loop = new CoordinatorRunLoop(paths, { ...dependencies, log: () => undefined, processRunner: async (_argv, cwd) => {
+      const baseline = isBaseline(cwd);
       const path = baseline ? `/tmp/app-J0nN3k/${logId}.log` : `/tmp/app-kj5C17/${otherLogId}.log`;
       const line = baseline ? 11 : 42;
-      const one = entry(vendor, `AssertionError: unexpected ${path} on ${git(cwd, "rev-parse", "HEAD")}\n ❯ test/vendor.test.ts:${line}:4`);
+      const one = entry(vendor, `AssertionError: unexpected ${path} on ${baseline ? start.baselineSha : finalSha}\n ❯ test/vendor.test.ts:${line}:4`);
       const two = entry(tmux, "AssertionError: expected false to be true");
       return { exitCode: 1, stdout: `Missing executable: ${path} (ENOENT)\nTypeError: decoy ${line}`,
         stderr: `compiler error decoy ${line}\n${baseline ? report(one, two) : report(two, one)}` };
-    });
-    const paused = await gate.tick();
-    expect(paused.paused).toBe(true);
+    } });
+    const paused = await loop.verifyFinalizationChecks(start, order, { agent: "codex", actionId: order.actionId,
+      submissionSha: "e".repeat(40), productPin: finalSha, status: "satisfied", outstanding: [] }, cursors);
+    expect(paused.status).toBe("retry");
     expect(paused.finalRetry?.repeated).toBeUndefined();
     for (const excerpt of [paused.finalRetry!.candidateExcerpt, paused.finalRetry!.baselineExcerpt]) {
       expect(excerpt).toContain(vendor);
       expect(excerpt).toContain(tmux);
       expect(excerpt).not.toMatch(/decoy|Missing executable/);
     }
-    expect(readFileSync(gate.marker, "utf8")).toBe(gate.submissionSha);
-    expect(readJournal(gate.paths).filter(event => event.type === "verify-result")).toHaveLength(0);
-    expect(gate.publish).not.toHaveBeenCalled();
-    expect(gate.open).not.toHaveBeenCalled();
   });
 
   // Keep the real evidence and ancestry checks, but skip worktrees for synthetic compile results.
@@ -548,13 +558,13 @@ describe("coordinator verification gates", () => {
   });
 
   it("rechecks the paused submission after an unknown commit or older signal", async () => {
-    const gate = finalGate(undefined, true);
+    const gate = finalGate(true);
     const { paths, start, consensusSha, submissionSha, finalSha } = gate;
     const { requests } = stubFinalChecks(gate);
     const cursors = readCursorsState(paths);
     const order = { agent: "codex", actionId: cursors.agents.codex!.actionId! };
     const observation = { ...order, submissionSha, productPin: finalSha, status: "satisfied" as const, outstanding: [] };
-    const input = { start, order, observation, consensusSha, policyDigest: effectiveCheckDigest(start, start.checks),
+    const input = { start, order, observation, consensusSha, policyDigest: checkAmendments.effectiveCheckDigest(start, start.checks),
       selectedCommandCount: start.checks.length, baseline: failedCompile("baseline.log", baselineReport) };
     const finalFailure = decideFinalizationChecks({ ...input, checked: failedCompile("first.log") }).correction!.failure;
     const { finalRetry } = decideFinalizationChecks({ ...input, checked: failedCompile("second.log"), previous: finalFailure });
@@ -585,6 +595,8 @@ describe("coordinator verification gates", () => {
     const paused = await tick();
     expect(paused.finalRetry).toMatchObject({ finalSha, submissionSha, baselineSha: start.baselineSha });
     expect(paused.paused).toBe(true);
+    expect(readFileSync(marker, "utf8")).toBe(submissionSha);
+    expect(readJournal(paths).filter(event => event.type === "verify-result")).toHaveLength(0);
     const report = renderIssueReport(start, paused);
     expect(report).toContain(paused.finalRetry!.baselineLog);
     expect(report).toContain(paused.finalRetry!.candidateLog);
@@ -614,7 +626,14 @@ describe("coordinator verification gates", () => {
   });
 
   it.each(["solo", "reviewed", "consensus"] as const)("adopts checks and retries saving before publication in %s", async (profile) => {
-    const gate = gateFixture("local");
+    // Only the consensus case has a consensus pin after the implementation, so only it needs real ancestry.
+    const plain = profile !== "consensus";
+    const gate = gateFixture("local", plain ? plainHistory : undefined);
+    if (plain) {
+      const record = vi.spyOn(checkAmendments, "recordCheckAddition").mockImplementation((_mirror, issue, proposal) =>
+        ({ id: sha256(JSON.stringify({ issue, proposal })), issue, proposal, blobs: { "src/a.ts": "b".repeat(40) }, activationPins: [] }));
+      onTestFinished(() => { record.mockRestore(); });
+    }
     const dependencyInstall = profile === "solo" ? { argv: ["setup"], cwd: "src" } : undefined;
     const start = { ...readStartState(gate.paths), profile, checks: [], dependencyInstall, origin: "https://github.com/example/project.git" };
     writeFileSync(gate.paths.start, JSON.stringify(start));
@@ -669,10 +688,9 @@ describe("coordinator verification gates", () => {
     final.policyDigest = verified.policyDigest;
     final.checkResults = verified.checkResults?.map((result) => ({ ...result, argv: [...result.argv] }));
     writeCursorsState(gate.paths, cursors);
-    const mirror = new BareMirror(gate.paths.mirror, start.origin);
     let pushes = 0;
-    mirror.publishBranch = async () => { pushes++; };
-    const publishLoop = () => new CoordinatorRunLoop(gate.paths, { tmux: null, mirror,
+    gate.dependencies.mirror!.publishBranch = async () => { pushes++; };
+    const publishLoop = () => new CoordinatorRunLoop(gate.paths, { ...gate.dependencies,
       pullRequestOpener: async () => ({ url: "https://github.com/example/project/pull/1" }) });
     // Missing config must leave a reachable retry; no branch or PR is published.
     const failed = await publishLoop().runTick();
@@ -687,7 +705,7 @@ describe("coordinator verification gates", () => {
   });
 
   it.each(["R4.implement", "R6.final-fix"] as const)("rejects a failing %s candidate with its command and log, and fails again after a restart", async (stepId) => {
-    const gate = gateFixture("coordinator");
+    const gate = gateFixture("coordinator", plainHistory);
     gate.fail("lint");
     const { order, observation } = gate.observe(stepId, gate.implementationPin);
     const rejected = await gate.loop().verifyCandidateChecks(readStartState(gate.paths), order, observation, readCursorsState(gate.paths));
@@ -766,8 +784,7 @@ describe("advisory verification ingestion", () => {
     const { root, paths } = fixture();
     const clone = join(root, "measurement-clone");
     mkdirSync(clone);
-    git(clone, "init", "-q", "--initial-branch=issue-1/codex");
-    git(clone, "config", "consensus.agentId", "codex");
+    plainClone(clone, { "consensus.agentId": "codex" }, { branch: "issue-1/codex" });
     writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths),
       agents: [{ id: "codex", root: clone, launcher: "start-codex.sh", delivery: "pull" }] }));
     writeFileSync(join(root, "config.json"), JSON.stringify({ project: "fixture", origin: "/origin.git",
@@ -849,7 +866,7 @@ describe("advisory verification ingestion", () => {
 
   it.each(["manual", "unreadable session"])("does not accumulate unattributed %s observations", (kind) => {
     const { root, paths, clone, warnings, measurement } = measurementFixture();
-    if (kind === "manual") git(clone, "symbolic-ref", "HEAD", "refs/heads/codex/manual");
+    if (kind === "manual") changePlainClone(clone, {}, { branch: "codex/manual" });
     else rmSync(paths.start);
     const record = hookVerificationRecorder(clone, join(root, "config.json"), (message) => warnings.push(message));
     record(measurement);

@@ -44,6 +44,7 @@ import type { AcceptedResponse, BallotBatch, CursorsState } from "../src/state.j
 import { decide } from "../src/machine.js";
 import { followUpKey } from "../src/githubIssue.js";
 import { createHash, randomUUID } from "node:crypto";
+import { unknownRange } from "./support/plainHistory.js";
 import { actionIdFor, fixture } from "./support/runLoopFixture.js";
 
 // These tests decide when a final review may appear; the canary builds its real checkout.
@@ -1114,7 +1115,7 @@ describe("third revision closeout", () => {
         return { url: "https://github.com/acme/app/pull/4" };
       });
       const merger = vi.fn(async () => undefined);
-      const loop = () => new CoordinatorRunLoop(paths, { mirror, tmux: null, log: () => undefined,
+      const loop = () => new CoordinatorRunLoop(paths, { mirror, inspectRange: unknownRange, tmux: null, log: () => undefined,
         pullRequestOpener: opener, pullRequestMerger: merger });
       const waiting = await loop().runTick();
       expect(waiting.issueCursor.stepId).toBe("R6.ballot");

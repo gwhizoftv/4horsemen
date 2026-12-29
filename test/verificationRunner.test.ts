@@ -21,7 +21,8 @@ import { runArgv } from "../src/runLoop.js";
 import { verificationEnvironment } from "../src/verificationEnvironment.js";
 import { installContext } from "../src/dependencyInstall.js";
 import { HookPolicyError, runVerifyPhase, unresolvableCommands } from "../src/hookPolicy.js";
-import { git, makeTempDirectory } from "./support/workspaceFixture.js";
+import { plainHistory } from "./support/plainHistory.js";
+import { git, headOf, makeTempDirectory } from "./support/workspaceFixture.js";
 import { sha256 } from "../src/hash.js";
 
 const roots: string[] = [];
@@ -31,42 +32,53 @@ const environment = { platform: "test-os", arch: "test-arch", node: "v0", env: {
 const cached = (name: string, extra: Partial<CheckCommand> = {}): CheckCommand =>
   ({ name, argv: [name], cache: { inputs: "tree-excluding-evidence", env: [], probes: [], dependencies: [], dependencyExcludes: [] }, ...extra });
 
-const setup = () => {
-  const root = mkdtempSync(join(tmpdir(), "coord-verify-"));
-  roots.push(root);
-  const seed = join(root, "seed");
-  mkdirSync(join(seed, "src"), { recursive: true });
-  git(seed, "init", "-q");
-  writeFileSync(join(seed, "src/a.ts"), "source\n");
-  git(seed, "add", ".");
-  git(seed, "commit", "-qm", "source");
-  const pin = git(seed, "rev-parse", "HEAD");
-  mkdirSync(join(seed, ".signals"));
-  writeFileSync(join(seed, ".signals/ready.json"), "{}\n");
-  git(seed, "add", ".");
-  git(seed, "commit", "-qm", "evidence");
-  const evidencePin = git(seed, "rev-parse", "HEAD");
-  writeFileSync(join(seed, "src/a.ts"), "changed\n");
-  git(seed, "commit", "-qam", "product");
-  const productPin = git(seed, "rev-parse", "HEAD");
-  const coordRoot = join(root, "coord-runtime");
-  const paths = issueRuntimePaths(coordRoot, 1, join(root, "completes"));
+/** A coordinator runtime over the given commits of `seed`. */
+const runtime = (root: string, seed: string, pin: string, mirror: RunVerificationInput["mirror"],
+  identity: typeof computeInputIdentity, seams: Pick<RunVerificationInput, "inputIdentity" | "isClean"> = {}) => {
+  const paths = issueRuntimePaths(join(root, "coord-runtime"), 1, join(root, "completes"));
   createIssueRuntime(paths, ["codex"]);
-  git(root, "clone", "--bare", "-q", seed, paths.mirror);
   const start = { issue: 1, issueSessionId: `issue-1:${"a".repeat(40)}`, origin: "https://example.com/p.git",
     verificationDigest: "d".repeat(64), verification: { mode: "coordinator", maxConcurrentExpensive: 1 } } as unknown as StartState;
   const journal: Array<{ type: string; details: Record<string, unknown> }> = [];
   const input = (commands: CheckCommand[], processRunner: RunVerificationInput["processRunner"],
     overrides: Partial<RunVerificationInput> = {}): RunVerificationInput => ({
-    paths, start, mirror: new BareMirror(paths.mirror, seed), processRunner, now: () => new Date().toISOString(),
+    paths, start, mirror, processRunner, now: () => new Date().toISOString(),
     checkpoint: () => {}, journal: (type, details) => { journal.push({ type, details }); }, phase: "candidate", pin,
-    classification: { kind: "product", reason: "test", inputIdentity: "range" }, commands, environment, pollMs: 5, ...overrides
+    classification: { kind: "product", reason: "test", inputIdentity: "range" }, commands, environment, pollMs: 5, ...seams, ...overrides
   });
-  const material = (command: CheckCommand, at = pin): ReceiptKeyMaterial => ({ v: 2, origin: start.origin,
-    inputsMode: "tree-excluding-evidence", inputIdentity: computeInputIdentity(paths.mirror, at, "tree-excluding-evidence"),
+  const material = (command: CheckCommand): ReceiptKeyMaterial => ({ v: 2, origin: start.origin,
+    inputsMode: "tree-excluding-evidence", inputIdentity: identity(mirror.path, pin, "tree-excluding-evidence"),
     argv: [...command.argv], policyDigest: start.verificationDigest!, platform: environment.platform, arch: environment.arch,
     node: environment.node, probes: [], env: [], dependencies: sha256("") });
-  return { seed, root, paths, pin, evidencePin, productPin, journal, input, material };
+  return { seed, root, paths, pin, journal, input, material };
+};
+
+const seedFolder = () => {
+  const root = mkdtempSync(join(tmpdir(), "coord-verify-"));
+  roots.push(root);
+  const seed = join(root, "seed");
+  mkdirSync(join(seed, "src"), { recursive: true });
+  writeFileSync(join(seed, "src/a.ts"), "source\n");
+  return { root, seed };
+};
+
+/** Pins are copies of a folder: enough for everything but Git's own answers. */
+const setup = () => {
+  const { root, seed } = seedFolder();
+  const { commit, mirror, verification } = plainHistory(join(root, "mirror.git"), seed);
+  return { ...runtime(root, seed, commit(), mirror, verification.inputIdentity, verification), commit };
+};
+
+/** Pins are real commits, for what Git itself decides about a tree or a worktree. */
+const gitSetup = () => {
+  const { root, seed } = seedFolder();
+  git(seed, "init", "-q");
+  const commit = () => {
+    git(seed, "add", ".");
+    git(seed, "commit", "-qm", "source");
+    return headOf(seed);
+  };
+  return { ...runtime(root, seed, commit(), new BareMirror(join(seed, ".git"), seed), computeInputIdentity), commit };
 };
 
 const ok = async () => ({ exitCode: 0, stdout: "", stderr: "" });
@@ -94,20 +106,26 @@ describe("verification receipts", () => {
     expect(messages.join("\n")).not.toContain("private process detail");
   });
   it("keys on every declared input and ignores only coordination evidence when asked", () => {
-    const { paths, pin, evidencePin, productPin, material } = setup();
+    const { seed, pin, commit, material } = gitSetup();
+    const mirror = join(seed, ".git");
+    mkdirSync(join(seed, ".signals"));
+    writeFileSync(join(seed, ".signals/ready.json"), "{}\n");
+    const evidencePin = commit();
+    writeFileSync(join(seed, "src/a.ts"), "changed\n");
+    const productPin = commit();
     const base = material(cached("lint"));
     const key = receiptKey(base);
     for (const changed of [
       { argv: ["lint", "--fix"] }, { policyDigest: "e".repeat(64) }, { platform: "other" }, { arch: "other" }, { node: "v1" },
       { probes: [{ argv: ["node", "--version"], stdout: "v2" }] }, { env: [{ name: "TOKEN", value: "f".repeat(64) }] },
       { dependencies: "f".repeat(64) },
-      { inputIdentity: computeInputIdentity(paths.mirror, productPin, "tree-excluding-evidence") }
+      { inputIdentity: computeInputIdentity(mirror, productPin, "tree-excluding-evidence") }
     ]) {
       expect(receiptKey({ ...base, ...changed }), JSON.stringify(changed)).not.toBe(key);
     }
-    expect(computeInputIdentity(paths.mirror, evidencePin, "tree-excluding-evidence"))
-      .toBe(computeInputIdentity(paths.mirror, pin, "tree-excluding-evidence"));
-    expect(computeInputIdentity(paths.mirror, evidencePin, "tree")).not.toBe(computeInputIdentity(paths.mirror, pin, "tree"));
+    expect(computeInputIdentity(mirror, evidencePin, "tree-excluding-evidence"))
+      .toBe(computeInputIdentity(mirror, pin, "tree-excluding-evidence"));
+    expect(computeInputIdentity(mirror, evidencePin, "tree")).not.toBe(computeInputIdentity(mirror, pin, "tree"));
   });
 
   it("writes no receipt for a failure, and treats corrupt or mismatched receipts as misses", async () => {
@@ -134,7 +152,7 @@ describe("verification receipts", () => {
   });
 
   it("fails the command that modifies tracked files, so nothing later runs or reuses against changed bytes", async () => {
-    const { paths, input, material } = setup();
+    const { paths, input, material } = gitSetup();
     const lint = cached("lint");
     const calls: string[] = [];
     const result = await runVerification(input([{ name: "mutate", argv: ["mutate"] }, lint], async (argv, cwd) => {
@@ -241,7 +259,7 @@ describe("verification runner", () => {
   });
 
   it("runs a literal nested install with its own pin before a root check and refuses redirects", async () => {
-    const { root, seed, paths, input, journal } = setup();
+    const { root, seed, commit, input, journal } = setup();
     const older = join(root, "older");
     mkdirSync(older);
     writeFileSync(join(older, "node"), "#!/bin/sh\necho v18.1.0\n", { mode: 0o700 });
@@ -253,10 +271,7 @@ describe("verification runner", () => {
     writeFileSync(join(seed, "unavailable/.nvmrc"), "99.99.99");
     writeFileSync(join(seed, "src/setup"), '#!/bin/sh\ntest "$1" = "{worktree}" && node --version > installed\n', { mode: 0o700 });
     symlinkSync("src", join(seed, "redirect"));
-    git(seed, "add", ".");
-    git(seed, "commit", "-qm", "install fixture");
-    const pin = git(seed, "rev-parse", "HEAD");
-    git(paths.mirror, "fetch", "origin", pin);
+    const pin = commit();
     const options = { phase: "finalization" as const, pin, environment: { ...environment, env } };
     const install = { name: "install", argv: ["./setup", "{worktree}"], installCwd: "src" };
     const check = { name: "test", argv: ["sh", "-c", `test "$(cat src/installed)" = "${process.version}" && test "$(node --version)" = v18.1.0`] };
@@ -279,18 +294,14 @@ describe("verification runner", () => {
   });
 
   it("uses the failed candidate's Node for both install and test when comparing a differently pinned baseline", async () => {
-    const { root, seed, paths, input } = setup();
+    const { root, seed, commit, input } = setup();
     const older = join(root, "older");
     mkdirSync(older);
     writeFileSync(join(older, "node"), "#!/bin/sh\necho v18.1.0\n", { mode: 0o700 });
     writeFileSync(join(seed, ".nvmrc"), "18.1.0");
-    git(seed, "add", ".nvmrc");
-    git(seed, "commit", "-qm", "old pin");
-    const baseline = git(seed, "rev-parse", "HEAD");
+    const baseline = commit();
     writeFileSync(join(seed, ".nvmrc"), process.version);
-    git(seed, "commit", "-qam", "new pin");
-    const pin = git(seed, "rev-parse", "HEAD");
-    git(paths.mirror, "fetch", "origin", pin);
+    const pin = commit();
     const commands = [{ name: "install", argv: ["node", "--version"], installCwd: "." },
       { name: "test", argv: ["sh", "-c", "node --version; exit 1"] }];
     const env = { ...process.env, PATH: older + ":" + process.env.PATH };
@@ -305,17 +316,14 @@ describe("verification runner", () => {
   });
 
   it("uses the pinned Node in pnpm scripts in hooks, candidate and final checks", async () => {
-    const { root, seed, paths, input } = setup();
+    const { root, seed, commit, paths, input } = setup();
     const older = join(root, "old");
     mkdirSync(older);
     writeFileSync(join(older, "node"), "#!/bin/sh\necho v23.0.0\nexit 1\n", { mode: 0o700 });
     writeFileSync(join(seed, ".nvmrc"), process.version);
     writeFileSync(join(seed, "package.json"), JSON.stringify({ name: "fixture", private: true,
       scripts: { check: `node -e "console.log(process.version); process.exit(process.version === '${process.version}' ? 0 : 1)"` } }));
-    git(seed, "add", ".");
-    git(seed, "commit", "-qm", "pin product Node");
-    const pin = git(seed, "rev-parse", "HEAD");
-    git(paths.mirror, "fetch", "origin", pin);
+    const pin = commit();
     const command = { ...cached("check"), argv: ["pnpm", "run", "check"] };
     command.cache!.probes = [["node", "--version"]];
     const path = `${older}:${process.env.PATH}`;
@@ -340,7 +348,7 @@ describe("verification runner", () => {
   });
 
   it("fails, rather than reuses a receipt, when a probe modifies tracked files", async () => {
-    const { input, journal } = setup();
+    const { input, journal } = gitSetup();
     const lint = cached("lint", { cache: { inputs: "tree-excluding-evidence", env: [], probes: [["probe"]], dependencies: [], dependencyExcludes: [] } });
     const runner = (mutate: boolean): RunVerificationInput["processRunner"] => async (argv, cwd) => {
       if (argv[0] === "probe" && mutate) writeFileSync(join(cwd, "src/a.ts"), "edited by a probe\n");

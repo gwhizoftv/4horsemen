@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -97,6 +97,14 @@ const prepare = <T extends TempDirectory, R>(fixture: T, build: (input: T) => R)
     fixture.cleanup();
     throw error;
   }
+};
+
+/** The commit a repository's HEAD names, without a process while its ref is a plain file. */
+export const headOf = (repo: string): string => {
+  const head = readFileSync(join(repo, ".git/HEAD"), "utf8").trim();
+  if (!head.startsWith("ref: ")) return head;
+  const ref = join(repo, ".git", head.slice(5));
+  return existsSync(ref) ? readFileSync(ref, "utf8").trim() : git(repo, "rev-parse", "HEAD");
 };
 
 /** Append keys to a repository's config without one Git process per key. */
