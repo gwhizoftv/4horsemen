@@ -1,0 +1,54 @@
+{
+  "actionId": "551158ca-abea-4561-aeb8-b0264dabbe6c",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "5f0c51072c5ac45bf5edf3cfe1a9e5170cfa9fd1040b0e069913a40b95995149",
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a53dac521bad0f95ed8dfa33c4a750871a1deeba",
+      "path": ".plans/issue-340/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "340efb5d5e9b62f4b80ab263a569325e5ab3fc90",
+      "path": ".plans/issue-340/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6837f0fbe79a0e872eefd58b009a39007f23176b",
+      "path": ".plans/issue-340/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the strongest base because its term.onData SGR tracking and motion-scaled acceptance window address the measured daemon input-queue delay while preserving Safari ⌘C support and clean reuse, once the gate lifecycle, async label guards, selection clearing, and baseline-failing real-tmux test integration are tightened.",
+  "requiredChanges": [
+    "Close any open OSC 52 gate on reveal (tab switch), verify(false), socket close, drop, revoke, finish, window blur, and document visibilitychange (document.hidden), and require view.verified && !revoked && !finished && !document.hidden in the OSC 52 handler; add a test for switching tabs away and back before delivery.",
+    "Guard writeCopy async completions with a monotonic sequence counter invalidated on reveal, newer copy, and teardown so stale promises cannot overwrite button text, and distinguish automatic-copy refusal from manual click/⌘C refusal (auto-clearing 'Use system copy') so manual refusal does not loop.",
+    "Do not clear view.copied on SGR 0...m mouse release before a new selection succeeds; keep remembered text until an accepted OSC 52 replaces it, a new xterm.js selection clears it in onSelectionChange, or the view is dropped/revoked/finished.",
+    "Clear any surviving xterm.js selection (term.clearSelection()) when accepting an OSC 52 copy and close any open gate when a new xterm.js selection starts in onSelectionChange so neither selection mode shadows the other.",
+    "Restrict the OSC 52 selection target parameter to valid OSC 52 target characters (/^[cpqs0-7]*$/, empty or containing 'c') and explicitly document the residual set-clipboard on window risk in docs/coord-driver.md.",
+    "Extend the existing real-tmux PTY test in test/xtermDaemon.test.ts (pacing press/motion until copy-mode before release, covering scrollback, the Coord control tab, and a scopedCopyCommand sentinel proving no pbcopy runs) and feed the captured OSC 52 into the page handler so the combined test fails at baseline."
+  ],
+  "responseSha256": "2cc34e2b348103f186b4d092cf88fca81ea5fba6f000427fac4e95c62fec4304",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "df006ff64c3a325a93ca6e4a4a16a6ec1cce2a44",
+      "path": ".plans/issue-340/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "b4ec1158c46606375ce92cb25da02cdde8a64207",
+      "path": ".plans/issue-340/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ae39bbb146656a4c10e20fef82a4d34c568dba18",
+      "path": ".plans/issue-340/review.md"
+    }
+  ]
+}

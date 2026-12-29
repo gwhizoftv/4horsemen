@@ -1,0 +1,55 @@
+{
+  "actionId": "67af9d0a-d050-47e9-bc70-9f5980e5e4a9",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "5f0c51072c5ac45bf5edf3cfe1a9e5170cfa9fd1040b0e069913a40b95995149",
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a53dac521bad0f95ed8dfa33c4a750871a1deeba",
+      "path": ".plans/issue-340/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "340efb5d5e9b62f4b80ab263a569325e5ab3fc90",
+      "path": ".plans/issue-340/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6837f0fbe79a0e872eefd58b009a39007f23176b",
+      "path": ".plans/issue-340/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the only one whose acceptance window grows with the drag, which measured delays of up to 3.9 seconds require, and reading xterm.js's own mouse reports handles releases outside the panel and Option or Shift drags correctly, while the required changes close its gate, provenance, feedback and test gaps.",
+  "requiredChanges": [
+    "Close the open gate and any gesture in progress on reveal (tab switch), window blur, document.hidden, verify(false), socket close, drop, revocation and finish. In the OSC 52 handler also require a verified, live view and a visible page. Test switching away and back before the data arrives.",
+    "Accept only the empty OSC 52 selection field (52;;<base64>), which is what tmux sent for real drags. Refuse c and every other target, so a program's usual 52;c;... is refused even while the gate is open with set-clipboard on. Test that case, and that the genuine copy which follows is still accepted. Document that a program sending an empty field in that window cannot be told apart.",
+    "Do not clear view.copied on mouse release. Keep it until an accepted OSC 52 copy or a new xterm.js selection replaces it, so a drag that copies nothing cannot leave the button enabled with empty text or lose the earlier copy.",
+    "Guard writeCopy with a sequence number that reveal, a newer copy and finish advance, so a late success or refusal cannot change the label for another tab or a newer copy. Test a refusal that arrives after a tab switch.",
+    "Replace the separate test/tmux.test.ts case with an extension of the existing real PTY test in test/xtermDaemon.test.ts, and remove test/tmux.test.ts from the file list. Send press and motion, wait for pane_in_mode to be 1, then release. Pass the captured OSC 52 to the page test so the combined check fails at the baseline. Cover one visible multi-line drag with é and 🚀, one scrollback drag, exit from copy mode and a file-writing copy command that must never run.",
+    "Keep the acceptance window scaled by motion reports, with a page test for a 400-motion drag whose data arrives 4 seconds after release. Do not replace it with a fixed window.",
+    "When a write fails after a click on the button or ⌘C, do not repeat the prompt to click or press ⌘C. Show a different message that also clears by itself, such as Use system copy."
+  ],
+  "responseSha256": "30074799cd0d5188dea2466aca7dd316c0784c199e56c54a3743d7da88a3d285",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "df006ff64c3a325a93ca6e4a4a16a6ec1cce2a44",
+      "path": ".plans/issue-340/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "b4ec1158c46606375ce92cb25da02cdde8a64207",
+      "path": ".plans/issue-340/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ae39bbb146656a4c10e20fef82a4d34c568dba18",
+      "path": ".plans/issue-340/review.md"
+    }
+  ]
+}

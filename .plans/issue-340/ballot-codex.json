@@ -1,0 +1,54 @@
+{
+  "actionId": "4b80220b-c99b-4ab0-90ae-32cf78cb6bb5",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "5f0c51072c5ac45bf5edf3cfe1a9e5170cfa9fd1040b0e069913a40b95995149",
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a53dac521bad0f95ed8dfa33c4a750871a1deeba",
+      "path": ".plans/issue-340/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "340efb5d5e9b62f4b80ab263a569325e5ab3fc90",
+      "path": ".plans/issue-340/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6837f0fbe79a0e872eefd58b009a39007f23176b",
+      "path": ".plans/issue-340/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude’s measured queue delays and tracking of actual outgoing mouse reports cover long drags and edge releases while preserving the existing verified input queue.",
+  "requiredChanges": [
+    "Require a matched press, motion and release in the same live selected view for drag authorization, with a bounded motion-scaled monotonic deadline. Do not authorize two unrelated clicks by time alone. Test a long delayed drag and an ordinary click.",
+    "Cancel pending gestures on tab changes, blur, hiding, verification loss, disconnect, drop, revocation, finish and newer selections. Recheck eligibility at receipt. Test switching away and back and stale delivery after reconnect.",
+    "Reject malformed destinations and test agent OSC 52 during a pending release with set-clipboard on, including the observed program c target and empty-target spoofing. Restrict to demonstrated tmux forms and establish trusted origin for indistinguishable data or obtain explicit owner resolution of that limitation. Document the boundary. Timing alone cannot prove origin.",
+    "Keep remembered text until an accepted copy or new local selection replaces it. Guard empty writes and test no-output drags and both selection orders. Account for xterm clearing selection on SGR user input and never erase a newer local selection on late delivery.",
+    "Guard asynchronous feedback and timers by view and attempt generation. Distinguish automatic denial with gesture retry from manual failure with system selection guidance. Test late completion after a switch and label expiry.",
+    "Use the existing served PTY scenario in test/xtermDaemon.test.ts for a paced private tmux drag, waiting for copy mode before release and passing captured OSC 52 through the page harness. Check exact Unicode, exit and scrollback. Remove test/tmux.test.ts from the change list if superseded."
+  ],
+  "responseSha256": "906b858f5a6e02e7ee1223956df0d22a6d2144b01d422042e6add2b76c63d0d5",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "df006ff64c3a325a93ca6e4a4a16a6ec1cce2a44",
+      "path": ".plans/issue-340/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "b4ec1158c46606375ce92cb25da02cdde8a64207",
+      "path": ".plans/issue-340/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ae39bbb146656a4c10e20fef82a4d34c568dba18",
+      "path": ".plans/issue-340/review.md"
+    }
+  ]
+}
