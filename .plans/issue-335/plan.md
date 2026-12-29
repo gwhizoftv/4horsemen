@@ -1,6 +1,6 @@
 # Issue 335: one-command remote coord, a Coord tab, and earlier setup errors
 
-Revision of `d8d4dd471a3b4b30daa8f1342a67b3e5a0100ac9`. See Review Dispositions
+Revision of `8c7b6130986369f31aeebff28e6435bb66ae9d22`. See Review Dispositions
 for how each required change was handled.
 
 ## Design
@@ -14,8 +14,8 @@ for how each required change was handled.
 2. **One claim per issue, taken before any shared work**, makes a second
    coordinator impossible. Detach, wipe and uninstall take the same claim.
 3. **`coord remote`** is a TypeScript port of the two remote-view scripts plus one
-   hidden server command, `remote-host`. It starts or joins the issue, prints one
-   private link and exits. It never follows the coordinator.
+   hidden server command, `remote-host`. It starts or joins the issue or manual
+   mode, prints one private link and exits. It never follows the coordinator.
 
 ### The claim
 
@@ -27,8 +27,8 @@ failed start cannot delete another start's claim.
   a random token, and is written with the existing `atomicWriteJson`. A name is
   never used twice.
 - A record holds `pid`, `command`, `token`, `purpose` (such as start, coordinator
-  or wipe), `owner`, `pane` (null until the coordinator runs in the control
-  window) and `exitCode` (null while running).
+  or wipe), `owner` and `pane` (null until the coordinator runs in the control
+  window).
 - *To claim*: publish a record, then read all the others that overlap. An issue
   overlaps itself and the workspace; the workspace overlaps every issue. If no
   other is live, mark the record as owner. Otherwise remove it, then either refuse
@@ -39,15 +39,17 @@ failed start cannot delete another start's claim.
   never reused, a delayed claimant can only remove a record that is really dead.
 - *After claiming*, read the config and issue state again. A start that waited
   behind a wipe or uninstall then acts on what is there now.
-- *Live* means `exitCode` is null, the pid exists, and `ps -ww -o command=`
-  matches `command`. A pid reused after a reboot does not match, so it cannot
-  block the issue. If `ps` fails, a running pid counts as live.
+- *Live* means the pid exists and `ps -ww -o command=` matches `command`.
+  A pid reused after a reboot does not match, so it cannot block the issue. If `ps`
+  fails, a running pid counts as live.
 - *Handover*: the launcher passes its `token` to the coordinator, which ignores
   that one record when it claims. The launcher waits until the coordinator is the
   owner, then removes its own record. The coordinator removes the token from its
   environment.
-- *Release*: a launcher or teardown removes its own record. A coordinator records
-  its exit code instead, and the next claim on that issue removes it.
+- *Release*: a launcher or teardown removes its own record when it has finished. A
+  coordinator holds its claim until its process ends. Publishing its result
+  releases nothing, so no wipe, uninstall or new start can enter while it is still
+  tearing down. The next claim removes the record of an ended process.
 
 The existing `tryAcquireLock` and `acquireExclusiveLock` do not fit. Both remove a
 dead owner's file by a shared path, which can remove a successor's.
@@ -65,7 +67,10 @@ agent updates, and hold the claim until the handover. Then:
    `coord start`, or interrupted by a reboot: run the existing `attachIssue`. It
    recreates a missing session with its control window and the saved active roster,
    also while paused, leaves out a dead reviewer reserved for final review, and
-   opens the views.
+   opens the views. If the session survived but its control window did not, for
+   example after someone typed `exit` there, `ensureSession` creates the window
+   before any view opens or the coordinator is hosted. Running agents are left
+   alone.
 2. Host the coordinator in the control window with automatic view opening turned
    off, so views open exactly once. Wait until it is the owner. If it dies first,
    report its output and exit code.
@@ -86,34 +91,57 @@ The caller still blocks and returns the coordinator's exit code:
 - *With a terminal*, it attaches to the control window, so it shows the same
   console and accepts the same keys. `TMUX` and `TMUX_PANE` are removed from that
   client's environment, because tmux otherwise refuses to attach from inside tmux.
+  One terminal at a time shows the console: joining from another terminal detaches
+  the first.
 - When that client ends, tmux restores the previous screen and the console
   disappears. The caller therefore prints the last 100 lines of this run's log, or
   of the dead pane if no log was opened. The result, pull request link, clone
   refusals or crash reason stay on screen as they do today.
-- If the owner only detached the tmux client, the caller says that the coordinator
-  is still running and how to return, and exits 0.
+- If the client ended but the log has no exit line and the coordinator is still
+  live, the caller says that it is still running and how to return, and exits 0.
+  The log decides, because on completion the client is detached shortly before the
+  coordinator's process ends.
 - *Redirected*, it copies the log to stdout and passes on SIGINT and SIGTERM.
 - Closing either caller leaves the coordinator running.
 
 The coordinator writes what it prints, but not its prompt, to a private log in the
-issue runtime. A new run starts a new log. The log is at most two files of 1 MiB
-each: when the first is full it replaces the second, and a reader finishes the old
-file before it opens the new one.
+issue runtime. Its last line is the exit code. A new run starts a new log. The log
+is at most two files of 1 MiB each: when the first is full it replaces the second,
+and a reader finishes the old file before it opens the new one.
+
+The coordinator opens its log before it becomes the owner. The caller opens the log
+when it starts following and keeps it open, so it can still read the result if the
+issue is wiped straight afterwards. If a crash left no exit line, the exit code
+comes from the pane. The caller returns
+once the coordinator's process has ended, so a command run next is not refused.
 
 ### `remote-host`
 
-- It always uses the xterm owner UI for its own page, whatever the config says.
-- It starts or resumes with view opening off, hosts the coordinator and waits for
-  the handover. It then runs `attachIssue` once with an opener that captures the
-  link instead of starting a browser. If a coordinator is already live, only that
-  last step runs. A completed issue gets its result page.
+It always uses the xterm owner UI for its own page, whatever the config says. It
+opens nothing on the server, and neither does the hosted coordinator's automatic
+restore.
+
+*An issue*: start or resume it with view opening off, host the coordinator and wait
+for the handover. If a coordinator is already live, only repair the session with
+view opening off. An agent that exited at launch is reported on stderr and in the
+console, and the page still opens. A completed issue gets its result page.
+
+*Manual mode*: run the checks and session steps of `coord manual` with view opening
+off, then `confirmLaunch`. There is no claim, coordinator or Coord tab. If an agent
+has exited or is not confirmed, print its last output to stderr, print no link and
+return 1. The other agents keep running, and running the command again relaunches
+only the dead ones.
+
+*The link comes last*, from `remoteLink`. It registers the page with the daemon,
+prints the link at once and does not wait for the page: nobody can open the page
+until the link is printed. A page that has not connected yet is therefore not
+reported as a failure. The local flow still opens a browser and waits, as today.
+
 - Stdout carries exactly one `coord-link:` line. Everything else goes to stderr.
 - It then exits. It does not copy the log or pass on signals, and the coordinator
   belongs to tmux, not to this process.
 - Until the handover is done it ignores SIGHUP and closed output, so losing SSH
   cannot cancel a start halfway.
-- No server process has a browser opener: the hosted coordinator's automatic
-  restore opens nothing.
 
 ### The Coord tab
 
@@ -121,7 +149,7 @@ The tab attaches a terminal only while a live record names that exact pane. An
 idle shell, a stopped coordinator or another program is never shown or typed into.
 Every queued key carries the coordinator's token, and the token is checked again
 immediately before the key is written, so an old key cannot reach a new
-coordinator in the same pane.
+coordinator in the same pane. A paste goes through the same checks.
 
 Otherwise the tab shows a state from the daemon: starting, stopped or not running.
 For a stopped coordinator it shows the exit code, the last 40 lines of that run's
@@ -133,13 +161,22 @@ run.
 Two gaps in the prompt become reachable once views can come and go. I confirmed
 both:
 
-- *Interrupted paste*: the daemon already writes each browser message whole, but a
-  tmux client that dies while passing on a paste leaves the parser waiting for its
-  end, and the next key is lost. A `client-detached` hook on the issue's session
-  and the page's console session now sends the end-of-paste sequence to the
-  coordinator's pane. The existing parser ignores it when no paste is open. Text
-  that already arrived stays in the edit, and nothing is submitted. There is no
-  timeout, so a slow paste can never turn into keys.
+- *Interrupted paste*: if a paste is cut off, the parser waits for its end and the
+  next key is lost. Each source now contains its own paste, and a client that
+  leaves never ends another client's paste:
+  - *Page*: the daemon passes a whole paste to tmux on stdin, with escape characters
+    removed, and tmux writes it to the pane in one piece (`load-buffer` and
+    `paste-buffer -p` in one command). It cannot be cut off or mixed with other
+    input. Ordinary keys still go through the page's own client.
+  - *Terminal*: `followConsole` owns its tmux client. When that client is gone, and
+    only if no other terminal is attached, it sends the coordinator a private reset
+    sequence. It also does this after detaching an earlier terminal and before
+    attaching its own. If its terminal closes, it ignores SIGHUP until this is done.
+    It works by polling its own client, so it sets no tmux hook and the owner's
+    hooks keep working.
+  - *Parser*: the reset drops the unfinished paste and keeps the edit made before
+    it. A paste that arrives inside another no longer ends the outer one. There is
+    no timeout, so a slow paste can never turn into keys.
 - *Narrow page*: when a page resizes the window, a long edit wraps and the one-line
   clear leaves a stale row. The clear now covers every row the prompt occupies.
 
@@ -147,8 +184,9 @@ both:
 
 *Automatic completion*, in `detachCompletedIssue` only: make the page read-only
 with the final result; stop agent windows and views but keep `control`; clean the
-clones and report refusals; record the exit code; detach followers; and, ignoring
-SIGHUP, remove the session last. Abandoned runs still get no clone cleanup.
+clones and report refusals; write the exit code to the log; detach followers; and,
+ignoring SIGHUP, remove the session last. The claim holds until the process ends.
+Abandoned runs still get no clone cleanup.
 
 A finished page keeps serving the report and pull request link, also after a
 reload. The daemon checks for completion before it treats a missing session as a
@@ -160,16 +198,17 @@ detach, wipe, uninstall or abandon always revokes the page, even after completio
 
 1. Send SIGTERM and wait up to 30 seconds. A coordinator stops only between steps.
 2. If it is still running, close nothing and return 1. Say that it will stop after
-   its current step and to run the command again, and name its pid.
-3. Otherwise claim the issue, remove the session, revoke the page and release the
-   claim. Print that state was kept and how to resume.
+   its current step and to run the command again, and name its pid. If the issue is
+   still starting, also close nothing, return 1 and say so.
+3. Once its process has ended, claim the issue, remove the session, revoke the page
+   and release the claim. Print that state was kept and how to resume.
 
 *`wipe-issue`* claims the issue and *`uninstall`* claims the workspace before any
 change, and both hold the claim to the end. If a coordinator or a start is live,
 they refuse and name `coord detach N`. A start that arrives meanwhile is refused
-before it touches a clone. Uninstall removes the config before anything else a
-start needs, so a start that claims later finds no config and stops. Dry runs take
-no claim.
+before it touches a clone. Uninstall deletes the config before it removes the claim
+directory, which matches today's order, so a start that claims later finds no config
+and stops. Dry runs take no claim.
 
 ### Reopening a remote page
 
@@ -184,10 +223,10 @@ first page working. A pending credential expires with its link after 60 seconds.
 ### Launch check
 
 `confirmLaunch` checks agents launched by this controller, after views have opened
-or failed to open. It waits through the injected `sleep`, at most 10 seconds, until
-the launcher shell has handed over to any program, then looks once more a second
-later. Panes that were already running add no delay. The result is running, exited
-or not confirmed.
+or failed to open, or straight away when none are opened. It waits through the
+injected `sleep`, at most 10 seconds, until the launcher shell has handed over to
+any program, then looks once more a second later. Panes that were already running
+add no delay. The result is running, exited or not confirmed.
 
 Last output for an issue comes from the agent's existing run log, which keeps text
 that was cleared from the screen. Manual mode has no such log, so its launch output
@@ -206,26 +245,29 @@ reader and stops, so later work is never recorded.
 - `src/runLoop.ts`: an option that stops automatic restore from opening views. The
   `a` key and `coord attach` still open them. `restoreTerminals` reports agents
   that exited at launch, leaving out a dead reviewer reserved for final review.
-- `src/interactive.ts`: clear every row the prompt occupies.
+- `src/interactive.ts`: the paste reset, a paste inside a paste, and clearing every
+  row the prompt occupies.
 - `src/terminal.ts`: optional adapter methods `hostConsole`, `followConsole`,
-  `stopAgents` and `confirmLaunch`; an optional page opener on
-  `TerminalWorkspace`; the explicit `finish` option on `detachIssue`.
+  `stopAgents`, `confirmLaunch` and `remoteLink`; the explicit `finish` option on
+  `detachIssue`.
 - `src/tmux.ts`
+  - `ensureSession`: for a numeric issue, create the control window when the session
+    exists without one, including a session rebuilt from a surviving linked one.
   - `hostConsole`: refuse a busy control window and name its program, then respawn
-    it with the coordinator and set the paste hook. The caller's environment goes
-    through `tmux source-file -` on stdin, never in arguments. A small wrapper
-    detaches clients of the primary session when the coordinator ends. It never
-    detaches the page, which uses its own linked session.
+    it with the coordinator. The window stays when the coordinator ends. The
+    caller's environment goes through `tmux source-file -` on stdin, never in
+    arguments. A small wrapper detaches clients of the primary session when the
+    coordinator ends. It never detaches the page, which uses its own linked session.
   - `followConsole`, `stopAgents`, `confirmLaunch` and the manual launch pipe.
     `agentPlacementDiagnostics` stays immediate and adds the exited agents' last
     lines.
-- `src/xtermOwnerUi.ts`: a `control` view for numeric issues; the page opener;
+- `src/xtermOwnerUi.ts`: a `control` view for numeric issues; `remoteLink`;
   registration of a completed issue without tmux; launch page HTML and link
   parsing shared with the desktop side; a missing browser opener becomes a note
   that suggests `coord remote`.
-- `src/xtermDaemon.ts`: the console view bound to the coordinator's token, its
-  state and last lines in the status feed, finished pages, the `finish` operation,
-  and pending credentials.
+- `src/xtermDaemon.ts`: the console view bound to the coordinator's token, whole
+  pastes for it, its state and last lines in the status feed, finished pages, the
+  `finish` operation, and pending credentials.
 - `src/paths.ts`: the claim directory and coordinator log paths; reject an agent
   ID of `control`, whose window would collide.
 - `src/wipeIssue.ts`: hold the issue claim for the whole wipe.
@@ -304,7 +346,7 @@ reader and stops, so later work is never recorded.
   `CoordinatorRunLoop.run`. There is no new control protocol.
 - *Views*: `connectView`, `paneId`, `checkBrowserView`, `agentAttachLaunches`,
   one-time codes, linked sessions, the existing check of authority immediately
-  before each write, and the existing close codes.
+  before each write, `runTmux` with input on stdin, and the existing close codes.
 - *Lifecycle*: `attachIssue`, `restoreTerminals`, `ensureSession`,
   `launchCommands`, `recordPaneExits`, `detachIssue`, `makeAgentClonesBaseReady`.
 - *State and text*: `atomicWriteJson`, `issueCommand`, `renderIssueReport`,
@@ -346,15 +388,21 @@ is added.
    asks for `finish`; automatic completion does. With the session really missing
    from the fake backend, `coord N` recreates it with the saved active roster,
    opens views once and leaves one coordinator. If the coordinator does not stop in
-   time, detach closes nothing and returns 1.
+   time, detach closes nothing and returns 1. The same resume works when the session
+   survives without a control window.
 5. `wipe-issue` and `uninstall`, each held just after their first check, refuse a
    competing start, which changes no clone; the teardown leaves no record behind.
-   With a live coordinator both refuse and its record survives. Dry runs change
-   nothing.
-6. `remote-host` for a new, a running, a detached and a completed issue prints one
-   link line on stdout and ends while the one coordinator stays live. With SIGHUP
-   and closed output before the handover, the coordinator still starts. No browser
-   opener is called.
+   With a live coordinator both refuse and its record survives, also when it has
+   written its result but not yet removed the session; the caller still gets that
+   result and exit code after a wipe that follows. Dry runs change nothing.
+6. `remote-host` for a new, a running, a detached and a completed issue, and for
+   one whose session survives with a live agent but no control window, prints one
+   link line on stdout and ends while the one coordinator stays live. The live agent
+   is not relaunched. The link arrives before any page connects, and stderr has no
+   "Could not open owner views". With SIGHUP and closed output before the handover,
+   the coordinator still starts. For `manual`, a first run and a second one each
+   print a link and start no coordinator; an exited agent gives its last output, no
+   link and exit code 1. No browser opener is called.
 7. `manual` with an exited or unconfirmed agent returns 1 without "ready". A
    missing pinned Node stops `manual` and `coord N` before launch, using the
    command's own `NVM_DIR`; installing it lets the next call through.
@@ -364,8 +412,12 @@ is added.
 8. Hosting passes arguments and a multi-line environment value intact, refuses a
    busy window and clears old history. A caller started inside tmux attaches; when
    the coordinator ends, its terminal shows the final output, and a linked page
-   client stays attached. A client killed halfway through a paste, followed at once
-   by a key from another client: the key arrives once, after the end of the paste.
+   client stays attached. A session without a control window gets one, and its
+   running agent keeps its pid. With the real parser in the pane: after the caller's
+   terminal is killed halfway through a paste, a key from the page runs once; when
+   the page leaves while the caller is pasting, or the caller leaves while a plain
+   tmux client is pasting, a final single `q` of that paste runs nothing; and a large
+   page paste arrives whole.
 9. Extend the cleared-output fixture to a manual launch with more than 64 KiB of
    output: the last line is reported, also when opening the views fails, and later
    output is not recorded. With a fake runner, an agent that exits while the page
@@ -388,7 +440,9 @@ is added.
 `test/interactive.test.ts`
 
 13. A slow paste split so that its last piece is a single `q` runs no command and
-    keeps the edit. A long edit redrawn at half the width leaves no stale row.
+    keeps the edit, also when a second paste arrives inside it. After the reset, the
+    next key runs once and the earlier edit is kept. A long edit redrawn at half the
+    width leaves no stale row.
 
 `test/runLoop.runner.test.ts`
 
@@ -445,6 +499,11 @@ the Mac or cut the network, see the page recover, and read the result.
   If the highest record was removed, a delayed claimant could delete a live one.
 - **Drop unfinished input after a quiet period.** The next key would still be lost,
   and the rest of a slow paste could run as keys.
+- **End a paste with a tmux hook whenever a client detaches.** The previous revision
+  did this. A client that was not pasting could end another's paste, and the hook
+  would replace the owner's own.
+- **Keep the result in the claim record.** The next claim could remove it before the
+  caller had read it.
 - **Record manual launches to a temporary file.** It has no size limit and keeps
   recording if `coord manual` is killed.
 - **Run the coordinator inside the page daemon.** Upgrading replaces the daemon.
@@ -464,15 +523,17 @@ the Mac or cut the network, see the page recover, and read the result.
   The change is needed for a later page to reach the coordinator, and the docs
   describe it.
 - **A hosted coordinator removes its own session.** That is its last step, after
-  cleanup and the recorded exit code. I confirmed that a process ignoring SIGHUP
+  cleanup and writing the exit code. I confirmed that a process ignoring SIGHUP
   finishes normally after doing this.
 - **Environment.** The caller's whole environment is passed, except variables
   that describe its terminal. macOS may ask again for permission to control
   Terminal, because the request now comes from tmux.
-- **The paste hook.** On these two sessions it replaces a `client-detached` hook
-  the owner has set globally. If a second client pastes at the moment another one
-  detaches, that paste ends early; the existing rule that multi-character input
-  never runs as keys still applies to its remainder.
+- **One terminal at a time.** A second `coord N` in another terminal moves the
+  console there. The first says so and exits 0. Pages are not affected.
+- **An unfinished paste over a dead SSH connection** stays open until the server
+  notices the loss. Running `coord N` in another terminal ends it at once. A client
+  the owner attached with plain tmux is not tracked, so its lost paste also needs
+  this step.
 - **Detach can take several attempts** during a long step, such as a verification
   run. The message says so.
 - **Upgrades during a run.** A coordinator from an older version has no record
@@ -485,8 +546,13 @@ the Mac or cut the network, see the page recover, and read the result.
   - attaching from inside tmux with `TMUX` removed, detaching followers without the
     page, and stale history after a respawn;
   - that a detached caller's terminal loses the console's last output;
-  - that the next key is lost after an interrupted paste, and arrives once with the
-    hook, on both the primary and a linked session;
+  - that the next key is lost after an interrupted paste; that it runs once after the
+    reset; that no reset is sent while another terminal is attached; and that a
+    200,000-character page paste arrives whole;
+  - the parser change on a scratch copy, including the case where a paste's last `q`
+    stopped the coordinator before;
+  - creating a missing control window while an agent keeps running, and reading a
+    log that was opened before its directory was removed;
   - that the named pipe keeps the last 64 KiB of oversized, cleared output, and that
     recording stops when its reader is killed;
   - a prototype of the claim: 24 rounds of 6 simultaneous claimants over a dead
@@ -510,20 +576,35 @@ Reviews: claude `5c42c367c1d3f6b0e91d22d8abd00afc74cc1660`, antigravity
 `5d596982e257cac83b5b694ae471eef89f5331f6`, codex
 `7e2acaf9bf703c12eb013bc09ffd2074316a9a7e`. Plan ballots:
 `1ab7dade703c3d427e86e132905c5fef5506d016`. Verification ballots:
-`360a9a635cdc007441a257cc1bea6a5d987cba73`.
+round 1 `360a9a635cdc007441a257cc1bea6a5d987cba73`, round 2
+`fa14b5ea0d8f16a4f32309c7d047900506db5e4b`.
+
+### Verification round 2
+
+Antigravity approved and asked for no change.
+
+| Change | Disposition |
+| --- | --- |
+| [verification-2:codex#1] | Incorporated: the hook is gone. Pages and terminals each contain their own paste, a leaving client cannot end another's, and owner hooks are untouched. Tests 8 and 13 cover both interleavings. |
+| [verification-2:codex#2] | Incorporated: `ensureSession` creates a missing control window before views, registration or hosting, and the window stays after the coordinator ends. Tests 4 (local), 6 (remote) and 8. |
+| [verification-2:codex#3] | Incorporated: a coordinator's claim lasts until its process ends. The result is in the log, which the caller already holds open, so a later wipe cannot take it away. Test 5. |
+| [verification-2:codex#4] | Incorporated: `remote-host`, manual mode. Test 6. |
+| [verification-2:claude#1] | Incorporated in `ensureSession` rather than `hostConsole`, because views may open before hosting. Tests 4, 6 and 8. |
+| [verification-2:claude#2] | Incorporated: `remote-host`, manual mode. Test 6. |
+| [verification-2:claude#3] | Incorporated: `remoteLink` prints the link without waiting for the page. Test 6. |
 
 ### Verification round 1
 
 | Change | Disposition |
 | --- | --- |
-| [verification-1:antigravity#1] | Incorporated: Starting, resuming and joining, step 1; `remote-host`, which opens its page once after the handover. Tests 4, 6 (detached issue) and 14. |
+| [verification-1:antigravity#1] | Incorporated: Starting, resuming and joining, step 1; `remote-host`, which issues its link once, after the handover. Tests 4, 6 (detached issue) and 14. |
 | [verification-1:antigravity#2] | Incorporated: `missingNodePins(clones, env)` takes the caller's environment and keeps nothing between calls, so no cache key is needed. Doctor drops the duplicate finding. Tests 7 and 18. |
 | [verification-1:antigravity#3] | Incorporated: Reopening a remote page. Test 12. |
-| [verification-1:codex#1] | Incorporated: the timeout is gone. An interrupted paste is ended where the client is lost, before another view's next key. Tests 8 and 13. |
+| [verification-1:codex#1] | Incorporated: the timeout is gone, and each source contains its own paste; see [verification-2:codex#1]. Tests 8 and 13. |
 | [verification-1:codex#2] | Incorporated: the `remote-host` section. Test 6. |
 | [verification-1:codex#3] | Incorporated: Starting, resuming and joining, steps 1 and 2. Tests 4, 6 and 14. |
 | [verification-1:codex#4] | Incorporated: The Coord tab. Nothing but the claimed console is attached, and queued keys are bound to the coordinator's token. Test 10. |
-| [verification-1:codex#5] | Incorporated: teardown holds the same claim as a start. Test 5. |
+| [verification-1:codex#5] | Incorporated: teardown holds the same claim as a start, and a coordinator holds its own until its process ends. Test 5. |
 | [verification-1:codex#6] | Incorporated: the log is bounded to two 1 MiB files, the page shows at most 8 KiB of redacted lines, and the manual capture is a 64 KiB memory buffer that stops with its reader. The existing per-agent issue logs are unchanged; they are not new captures. Tests 9 and 10. |
 | [verification-1:codex#7] | Incorporated: `finish` is an explicit option, and detach closes nothing until the coordinator has stopped, then holds the claim until teardown ends. Tests 4 and 11. |
 | [verification-1:claude#1] | Incorporated: Following; the Risks text is corrected. Test 8. |
@@ -547,7 +628,7 @@ Reviews: claude `5c42c367c1d3f6b0e91d22d8abd00afc74cc1660`, antigravity
 | [ballot:codex#4] | Incorporated: desktop steps 3 to 5 and the error table. Test 16. |
 | [ballot:codex#5] | Incorporated: takeover only when the new page connects. Tests 12 and 17. |
 | [ballot:codex#6] | Incorporated: the bounded per-run log, shown redacted when stopped and replaced by the next run. Test 10. |
-| [ballot:codex#7] | Incorporated in this design's form. All views share one terminal, so there is one parser; a lost client's paste is ended at once. tmux keeps partial escape and UTF-8 input in the client, so it never reaches the coordinator. Tests 8 and 13. |
+| [ballot:codex#7] | Incorporated in this design's form. All views share one terminal, so there is one parser; pages paste in one piece, and a lost terminal's paste is dropped. tmux keeps partial escape and UTF-8 input in the client, so it never reaches the coordinator. Tests 8 and 13. |
 | [ballot:codex#8] | Incorporated: tmux draws each view, and the prompt clear covers wrapped rows. Test 13. |
 | [ballot:codex#9] | Incorporated: the manual launch pipe and the check after views open. Tests 7 and 9. |
 | [ballot:claude#1] | Incorporated: The claim; Starting, resuming and joining. Test 1. |
