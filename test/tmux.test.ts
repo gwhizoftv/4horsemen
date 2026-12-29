@@ -139,6 +139,15 @@ const grokPane = (draft: string, above = "") => grokScreen(draft.match(/.{1,80}/
 /** The same screen captured before its footer was painted. */
 const clipped = (screen: string) => screen.slice(0, screen.lastIndexOf("╯") + 1);
 const GROK_SUGGESTION = "\u001b[3m\u001b[38;2;88;88;88mdone\u001b[0m";
+/** Measured on 2.0.25: while the transcript has the keyboard, the footer offers Space and an empty box shows a gray hint. */
+const unfocused = (screen: string) => screen.replace("\u001b[1mCtrl+x", "\u001b[1mSpace\u001b[0m:prompt  │  $&");
+const GROK_HINT = "\u001b[38;2;78;78;78mBuild anything";
+/** Measured on 2.0.25 at 179 columns: a sidebar and its divider on every row, with the box from before it opened left in the scrollback. */
+const besideSidebar = (screen: string, age = "3m") => grokPane("") + [...screen.trimEnd().split("\n"), ""].map((row, index) => {
+  // Three wide characters take six columns, so this row's divider is earlier in the string.
+  const cells = row.includes("❯") ? "  日本語 › session".padEnd(36) : (index === 0 ? `  Issue 337 › plan  ${age}` : "").padEnd(39);
+  return `${cells}\u001b[38;2;60;60;65m│\u001b[39m${row}\n`;
+}).join("");
 /** The idle line agents used to print; it is no longer evidence of anything. */
 const COORD_IDLE_SENTINEL = "COORD-IDLE: waiting for the next coordinator action file";
 
@@ -1291,6 +1300,9 @@ describe("tmux boundary", () => {
     expect(paneActivityDigest(`${esc}[2m${pane("✻ Thinking… (45s)", "", "? for shortcuts")}${esc}[0m`)).toBe(base);
     expect(paneActivityDigest(pane("✻ Thinking… (46s)", "", "? for shortcuts"))).not.toBe(base);
     expect(paneActivityDigest("no composer\nline")).not.toBe(paneActivityDigest("no composer\nline 2"));
+    const grok = (above: string, draft: string, age: string) => paneActivityDigest(besideSidebar(grokPane(draft, above), age));
+    expect(grok("◈ Explored 2 files", "owner draft", "4m")).toBe(grok("◈ Explored 2 files", "", "3m"));
+    expect(grok("◈ Explored 3 files", "", "3m")).not.toBe(grok("◈ Explored 2 files", "", "3m"));
   });
 
   it("finds this action's unsent prompt in the Codex composer or the pane tail", () => {
@@ -1463,7 +1475,7 @@ describe("tmux boundary", () => {
     const agent = { id, root: "/clone", launcher: `start-${id}.sh`, delivery: "both" as const, harnessProcess: "agent",
       nudgePrelude: ["a"], nudgeSubmit: ["Escape", "Enter"] };
     /** A pane that shows what was typed; `screen` may replace any later capture. */
-    const deliver = async (options: { draft?: string; screen?: (state: { typed: boolean }) => string | undefined;
+    const deliver = async (options: { draft?: string; screen?: (state: { typed: boolean; focused: boolean }) => string | undefined;
       foreground?: string; resend?: boolean; remind?: string; authority?: (keys: string[]) => void } = {}) => {
       let draft = options.draft ?? "";
       let typed = false;
@@ -1471,7 +1483,7 @@ describe("tmux boundary", () => {
       const keys: string[] = [];
       const controller = new TmuxController(async (args) => {
         if (args[0] === "display-message") return ok(`0\t${options.foreground ?? "agent-host-2.0."}\t0\t0`);
-        if (args[0] === "capture-pane") return ok(options.screen?.({ typed }) ?? grokPane(draft));
+        if (args[0] === "capture-pane") return ok(options.screen?.({ typed, focused: keys.includes("Space") }) ?? grokPane(draft));
         for (const command of commandsIn(args)) {
           if (command[0] !== "send-keys") continue;
           keys.push(command.at(-1)!);
@@ -1490,6 +1502,23 @@ describe("tmux boundary", () => {
       expect(await deliver()).toEqual({ outcome: { status: "sent", reason: "sent", stage: "complete" }, keys: [message(), "Enter"], reserved: 1 });
       expect(await deliver({ screen: ({ typed }) => typed ? undefined : grokScreen([GROK_SUGGESTION]) }))
         .toMatchObject({ outcome: { status: "sent" }, keys: [message(), "Enter"] });
+    });
+
+    it("delivers beside the sidebar that Grok opens on wide terminals", async () => {
+      for (const idle of ["", GROK_SUGGESTION]) {
+        expect(await deliver({ screen: ({ typed }) => besideSidebar(typed ? grokPane(message()) : grokScreen([idle])) }))
+          .toMatchObject({ outcome: { status: "sent" }, keys: [message(), "Enter"] });
+      }
+      expect(await deliver({ screen: () => besideSidebar(grokPane(message())) }))
+        .toMatchObject({ outcome: { status: "sent", detail: "pending-prompt-submitted" }, keys: ["Enter"] });
+    });
+
+    it("presses Space to focus an empty composer, and types only once it is focused", async () => {
+      const waiting = besideSidebar(unfocused(grokScreen([GROK_HINT])));
+      expect(await deliver({ screen: ({ focused }) => focused ? undefined : waiting }))
+        .toMatchObject({ outcome: { status: "sent" }, keys: ["Space", message(), "Enter"], reserved: 1 });
+      expect(await deliver({ screen: () => waiting }))
+        .toMatchObject({ outcome: { status: "busy", reason: "grok-composer-not-ready", stage: "prompt" }, keys: ["Space"], reserved: 0 });
     });
 
     it("submits the same message already waiting in the composer without typing it again", async () => {
@@ -1537,6 +1566,12 @@ describe("tmux boundary", () => {
       ["a running turn", grokPane("", "   ⠦ d… 2.8s      3.0s [↓][stop]\n"), "grok-turn-chrome"],
       ["a sign-in screen", "Welcome to Grok\n❯ Sign in with your browser\n  Use an API key\n[unified]", "grok-no-prompt"],
       ["a permission prompt below the transcript", `${grokPane("")}Run this command?\n❯ 1. Yes\n  2. No\n`, "grok-no-prompt"],
+      ["a running turn beside the sidebar", besideSidebar(grokPane("", "   ⠦ d… 2.8s      3.0s [↓][stop]\n")), "grok-turn-chrome"],
+      ["an owner draft beside the sidebar", besideSidebar(grokPane("owner draft")), "grok-composer-not-ready"],
+      ["a running turn while the transcript has the keyboard", unfocused(grokScreen([GROK_HINT], "   ⠦ d… 2.8s      3.0s [stop]\n")), "grok-turn-chrome"],
+      ["an owner draft while the transcript has the keyboard", unfocused(grokPane("owner draft")), "grok-composer-not-ready"],
+      ["a permission prompt beside the sidebar", besideSidebar(`${grokPane("")}Run this command?\n❯ 1. Yes\n  2. No\n`), "grok-no-prompt"],
+      ["a permission prompt across the sidebar", `${besideSidebar(grokPane(""))}Run this command?\n❯ 1. Yes\n  2. No\n`, "grok-no-prompt"],
       ["a trust prompt", "Do you trust the contents of this directory?\n❯ Yes\n  No\n", "trust-dialog"],
       ["a blank screen", "", "pane-capture-unavailable"]
     ])("types nothing at %s", async (_name, screen, reason) => {
@@ -1546,7 +1581,8 @@ describe("tmux boundary", () => {
 
     it("withholds Enter when a prompt, a draft or a changed task appears after the text", async () => {
       const permission = "Run this command?\n❯ 1. Yes\n  2. No\n";
-      for (const [screen, reason] of [[permission, "grok-no-prompt"], [clipped(grokPane(message())), "grok-no-prompt"], [grokPane(`${message()}x`), "grok-composer-not-ready"]] as const) {
+      for (const [screen, reason] of [[permission, "grok-no-prompt"], [clipped(grokPane(message())), "grok-no-prompt"], [grokPane(`${message()}x`), "grok-composer-not-ready"],
+        [unfocused(grokPane(message())), "grok-composer-not-ready"]] as const) {
         expect(await deliver({ screen: ({ typed }) => typed ? screen : undefined }))
           .toMatchObject({ outcome: { status: "busy", reason, stage: "mid-send" }, keys: [message()], reserved: 1 });
       }
