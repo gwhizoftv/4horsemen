@@ -297,6 +297,45 @@ it("joins a start without touching its clones and guards resume, wipe and uninst
   } finally { owner?.release(); vi.unstubAllEnvs(); }
 });
 
+const remoteRejoin = async () => {
+  const { paths, args } = await pausedSoloIssue();
+  const owner = claimRunner(paths.coordRoot, 1, "coordinator");
+  const url = "http://127.0.0.1:41234/launch/" + "a".repeat(64);
+  const reply = vi.fn();
+  const remoteLink = vi.fn<TmuxController["remoteLink"]>().mockResolvedValue(url);
+  const restoreTerminals = vi.fn(async () => {});
+  const terminal = Object.assign(new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup), { remoteLink });
+  const io = { stdout: vi.fn(), stderr: vi.fn() };
+  const rejoin = () => runCli(["1", ...args], {
+    io, remoteReply: reply, processRunner: successfulStartGit,
+    terminalBackend: { ...defaultTerminalBackend, create: () => terminal },
+    makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals })
+  });
+  return { paths, url, reply, remoteLink, restoreTerminals, rejoin, io, release: owner.release };
+};
+
+it("retries a failed live link only after completion and replies exactly once", async () => {
+  const f = await remoteRejoin();
+  try {
+    f.remoteLink.mockRejectedValueOnce(new Error("viewer unavailable"));
+    expect(await f.rejoin()).toBe(2);
+    expect(f.io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("viewer unavailable"));
+    expect(f.remoteLink).toHaveBeenCalledOnce();
+    expect(f.reply).not.toHaveBeenCalled();
+    f.remoteLink.mockClear().mockImplementationOnce(async () => {
+      mutateCursorsState(f.paths, s => ({ ...s, completed: true }));
+      throw new Error("primary disappeared");
+    });
+    expect(await f.rejoin()).toBe(0);
+    expect(f.remoteLink.mock.calls.map(call => call[2])).toEqual([false, true]);
+    expect(f.reply).toHaveBeenCalledExactlyOnceWith(f.url);
+    f.remoteLink.mockClear().mockRejectedValueOnce(new Error("report unavailable"));
+    expect(await f.rejoin()).toBe(2);
+    expect(f.remoteLink).toHaveBeenCalledOnce();
+    expect(f.reply).toHaveBeenCalledOnce();
+  } finally { f.release(); }
+});
+
 it.each(["ESRCH", "EPERM"])("detaches only if SIGTERM reports the coordinator already gone (%s)", async code => {
   const f = setup();
   const owner = claimRunner(f.runtime, 1, "coordinator");

@@ -42,7 +42,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
 import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, openRunnerLog, followRunner, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
 import { remote, remoteRequest } from "./remote.js";
-import { viewerCommand, xtermReport } from "./xtermOwnerUi.js";
+import { issueIdentity, startIdentity, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
 import { BareMirror } from "./mirror.js";
 import { localConfigGet, worktreeRoot } from "./gitExec.js";
@@ -1366,11 +1366,32 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
     const terminal = terminalBackend.create(issueTerminalWorkspace(paths, ownerUi));
     if (!terminal.hostConsole && !reply) return runForeground(paths, started);
-    const link = async () => {
-      if (!reply || !terminal.remoteLink) throw new Error("Remote viewer unavailable");
+    const remoteStart = reply ? readStartState(paths) : undefined;
+    const remoteState = () => {
       const latest = readCursorsState(paths);
-      const agents = readStartState(paths).agents.filter(agent => latest.completed || latest.activeRoster.includes(agent.id));
-      reply(await terminal.remoteLink(issue, agents, latest.completed));
+      if (!remoteStart || latest.abandoned || startIdentity(coordRoot, issue) !== issueIdentity(issue, remoteStart)) {
+        throw new Error("The issue was abandoned or replaced. There is no active page for this run.");
+      }
+      return latest;
+    };
+    // The live primary may disappear while its link is being registered.
+    // Only retry for saved completion of this run, without requiring tmux.
+    const linkAfterCompletion = async (error: unknown) => {
+      if (!reply || !terminal.remoteLink || !remoteStart || !remoteState().completed) throw error;
+      reply(await terminal.remoteLink(issue, remoteStart.agents, true));
+      return 0;
+    };
+    const link = async () => {
+      if (!reply || !terminal.remoteLink || !remoteStart) throw new Error("Remote viewer unavailable");
+      const latest = remoteState();
+      const agents = remoteStart.agents.filter(agent => latest.completed || latest.activeRoster.includes(agent.id));
+      let url;
+      try { url = await terminal.remoteLink(issue, agents, latest.completed); }
+      catch (error) {
+        if (latest.completed) throw error;
+        return linkAfterCompletion(error);
+      }
+      reply(url);
       return 0;
     };
     if (state.completed && reply) return link();
