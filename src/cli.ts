@@ -1374,7 +1374,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       }
       return latest;
     };
-    // The live primary may disappear while its link is being registered.
+    // The live primary may disappear during recovery or link registration.
     // Only retry for saved completion of this run, without requiring tmux.
     const linkAfterCompletion = async (error: unknown) => {
       if (!reply || !terminal.remoteLink || !remoteStart || !remoteState().completed) throw error;
@@ -1399,8 +1399,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     // restoration. That run can finish and be replaced while the views open.
     let restore = !started && !state.completed ? () => attachIssue(paths) : undefined;
     if (restore && (!joined || reply)) {
-      await restore();
+      try { await restore(); }
+      catch (error) { return linkAfterCompletion(error); }
       restore = undefined;
+      if (reply && !joined && remoteState().completed) return link();
     }
     const paneExit = async () => await terminal.consoleExit?.(issue) ?? { code: 1, output: "Coordinator exited unexpectedly." };
     if (!joined) {

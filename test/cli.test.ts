@@ -336,6 +336,35 @@ it("retries a failed live link only after completion and replies exactly once", 
   } finally { f.release(); }
 });
 
+it.each(["completed", "abandoned", "active", "replaced"])(
+  "only falls back after remote terminal recovery fails for the same completed run (%s)", async outcome => {
+    const f = await remoteRejoin();
+    try {
+      f.restoreTerminals.mockImplementationOnce(async () => {
+        if (outcome === "replaced") {
+          writeFileSync(f.paths.start, JSON.stringify({ ...readStartState(f.paths), createdAt: "2020-01-01T00:00:00.000Z" }));
+        }
+        mutateCursorsState(f.paths, s => ({
+          ...s, completed: outcome === "completed" || outcome === "replaced", abandoned: outcome === "abandoned"
+        }));
+        throw new Error("terminal recovery failed");
+      });
+      const result = await f.rejoin();
+      expect(f.restoreTerminals).toHaveBeenCalledOnce();
+      if (outcome === "completed") {
+        expect(result).toBe(0);
+        expect(f.remoteLink).toHaveBeenCalledExactlyOnceWith(1, readStartState(f.paths).agents, true);
+        expect(f.reply).toHaveBeenCalledExactlyOnceWith(f.url);
+      } else {
+        expect(result).toBe(2);
+        expect(f.remoteLink).not.toHaveBeenCalled();
+        expect(f.reply).not.toHaveBeenCalled();
+        if (outcome === "active") expect(f.io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("terminal recovery failed"));
+      }
+    } finally { f.release(); }
+  }
+);
+
 it.each(["ESRCH", "EPERM"])("detaches only if SIGTERM reports the coordinator already gone (%s)", async code => {
   const f = setup();
   const owner = claimRunner(f.runtime, 1, "coordinator");
