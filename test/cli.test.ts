@@ -1,8 +1,12 @@
 import { resolveHookBinding } from "../src/hookPolicy.js";
 import { activateCheckAdditions, recordCheckAddition, persistCheckAdditions } from "../src/checkAmendments.js";
 import { coordinatorConfigSchema } from "../src/state.js";
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as wait } from "node:timers/promises";
+import { claimCoordinator, currentClaim, openCoordinatorLog, readCoordinatorLog, splitExit } from "../src/coordinatorRunner.js";
+import { encodeRemoteTarget } from "../src/remote.js";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -1000,6 +1004,320 @@ describe("CLI GitHub account selection", () => {
     const expired = await status(accountRunner([], "tok-acct", () => ({ exitCode: 1, stdout: "", stderr: "HTTP 401: Bad credentials" })));
     expect(expired.code).toBe(1);
     expect(expired.err).toContain("GitHub authentication for acct has expired or been revoked.\nRun: coord auth login");
+  });
+});
+
+describe("one coordinator per issue", () => {
+  const records = (runtime: string): string[] => existsSync(join(runtime, "coordinators")) ? readdirSync(join(runtime, "coordinators")) : [];
+  /** A process that holds issue 1 as its coordinator would. */
+  const otherCoordinator = async (runtime: string, script: string) => {
+    const child = spawn("/bin/sh", ["-c", `${script}; echo ready; while :; do sleep 0.05; done`], { stdio: ["ignore", "pipe", "ignore"] });
+    await once(child.stdout, "data");
+    const command = execFileSync("ps", ["-ww", "-o", "command=", "-p", String(child.pid)], { encoding: "utf8" }).trim();
+    const token = "30000000-0000-4000-8000-000000000001";
+    mkdirSync(join(runtime, "coordinators"), { recursive: true });
+    writeFileSync(join(runtime, "coordinators", `1-${token}.json`),
+      JSON.stringify({ pid: child.pid, command, token, purpose: "coordinator", owner: true, pane: "%0" }));
+    return child;
+  };
+
+  /** The repository from which `coord remote` finds this fixture's workspace. */
+  const onboarded = ({ root, configPath, runtime }: ReturnType<typeof setup>): string => {
+    const product = join(root, "product");
+    const installed = join(runtime, "config.json");
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as { agents: { id: string }[] };
+    mkdirSync(product);
+    mkdirSync(runtime);
+    writeFileSync(installed, JSON.stringify({ ...config, profile: "solo", agents: config.agents.slice(0, 1).map((agent) => ({ ...agent, root: join(root, "clone-codex") })),
+      coordination: { installRoot: root, cliEntry: join(root, "coord"), version: "0.0.0", commit: "a".repeat(40), canonicalDigest: "b".repeat(64),
+        installedAt: "2026-08-12T00:00:00.000Z", productRoot: product, cloneRoot: root, vendored: false, bootstrapped: false,
+        ownsInstallRoot: false, wroteProductIgnore: false, wroteAgentsMd: false } }));
+    fixtureGit(product, "init", "-q");
+    fixtureGit(product, "config", OWNER_WORKSPACE_CONFIG_KEY, installed);
+    return product;
+  };
+
+  /** A terminal backend whose control window runs the coordinator in this process, and commands that use it. */
+  const hosting = (overrides: Partial<TerminalAdapter> = {}, attended = false) => {
+    const fixture = setup();
+    const flags = ["--config", fixture.configPath, "--coord-runtime", fixture.runtime];
+    const paths = issueRuntimePaths(fixture.runtime, 1);
+    const events: string[] = [];
+    let ended: { code: number | null; output: string } | null = null;
+    let release = (): void => undefined;
+    const control: { run: CliRunLoop["run"]; runner: ProcessRunner; env: NodeJS.ProcessEnv } = {
+      run: (signal) => new Promise((done) => { release = done; signal?.addEventListener("abort", () => done()); }),
+      runner: successfulStartGit, env: { PATH: process.env.PATH, HOME: fixture.root }
+    };
+    const terminal = { input: new PassThrough() as TerminalInput, output: new PassThrough() as TerminalOutput };
+    terminal.input.isTTY = terminal.output.isTTY = attended;
+    terminal.input.setRawMode = () => undefined;
+    const adapter = {
+      sessionName: (key: number | "manual") => `fake-${key}`, preflight: async () => undefined, ensureSession: async () => undefined,
+      openOwnerAgentClients: async () => { events.push("open views"); return { status: "opened", count: 1 }; },
+      hostConsole: async (issue: number, { argv, env }: { argv: readonly string[]; env: NodeJS.ProcessEnv }) => {
+        events.push("coordinator starts");
+        ended = null;
+        void runCli(argv.slice(2), { ...dependencies(), io: { cwd: fixture.root, env: { ...env, TMUX_PANE: "%0" }, stdout: () => undefined, stderr: () => undefined } })
+          .then((code) => {
+            // Its claim ends with the real process.
+            const held = currentClaim(fixture.runtime, issue);
+            if (held?.purpose === "coordinator") rmSync(join(fixture.runtime, "coordinators", `${issue}-${held.token}.json`));
+            ended = { code, output: "" };
+          });
+      },
+      consoleExit: async () => ended,
+      followConsole: async (_issue: number, over: () => boolean) => { events.push("shown"); while (!over()) await wait(5); },
+      stopAgents: async () => { events.push("agents stop"); },
+      remoteLink: async (key: number | "manual") => `http://127.0.0.1:1/launch/${key}`,
+      ...overrides
+    } as unknown as TerminalAdapter;
+    const detachIssue = vi.fn<TerminalBackend["detachIssue"]>(async ({ finish, dryRun }) => {
+      if (dryRun) return { killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped" };
+      const { code } = existsSync(paths.issueRoot) ? splitExit(readCoordinatorLog(paths).read()) : { code: null };
+      events.push(finish ? `session closes, page stays (saved exit ${code})` : "session and page close");
+      return { killedSessions: ["fake-1"], closedTerminalTitles: [], terminalClose: "skipped" };
+    });
+    const dependencies = () => ({
+      terminal, processRunner: control.runner,
+      terminalBackend: { create: () => adapter, sessionExists: async () => false, detachIssue, detachAllOwnerUiSync: () => undefined } as unknown as TerminalBackend,
+      makeRunLoop: (at: typeof paths, options?: { openViews: boolean }) => ({
+        ...fakeLoop(at), restoreTerminals: async () => { events.push(`agents restored${options?.openViews === false ? "" : ", views opened"}`); },
+        run: (signal?: AbortSignal) => control.run(signal)
+      })
+    });
+    const command = (...args: string[]) => {
+      let out = "", err = "";
+      const code = runCli([...args, ...(args[0] === "remote-host" ? [] : flags)],
+        { ...dependencies(), io: { cwd: fixture.root, env: { ...control.env }, stdout: (text) => { out += text; }, stderr: (text) => { err += text; } } });
+      return { code, out: () => out, err: () => err };
+    };
+    const coordinating = () => expect.poll(() => currentClaim(fixture.runtime, 1)?.purpose, { timeout: 5000 }).toBe("coordinator");
+    return { fixture, paths, events, control, command, coordinating, detachIssue, release: () => release() };
+  };
+
+  it("lets one of two overlapping first starts prepare the issue, and the other join it", async () => {
+    const host = hosting();
+    let go = (): void => undefined;
+    const held = new Promise<void>((done) => { go = done; });
+    let lookups = 0;
+    host.control.runner = async (argv) => {
+      if (argv.includes("ls-remote")) { lookups += 1; await held; }
+      return successfulStartGit(argv);
+    };
+    const first = host.command("1", "--profile", "solo");
+    await expect.poll(() => lookups).toBe(1);
+    const second = host.command("1", "--profile", "solo");
+    await expect.poll(second.err).toContain("being started by another coord command");
+    expect(existsSync(host.paths.start)).toBe(false);
+    go();
+    await host.coordinating();
+    const start = readFileSync(host.paths.start, "utf8");
+    await expect.poll(() => host.events).toContain("agents restored, views opened");
+    host.release();
+    expect(await Promise.all([first.code, second.code])).toEqual([0, 0]);
+    expect(lookups).toBe(1);
+    expect(host.events.filter((event) => event === "coordinator starts")).toHaveLength(1);
+    expect(readFileSync(host.paths.start, "utf8")).toBe(start);
+    expect(records(host.fixture.runtime)).toEqual([]);
+  });
+
+  it("gives a contested claim to one claimant and ignores a reused pid", () => {
+    const { runtime } = setup();
+    const path = join(runtime, "coordinators", "1-30000000-0000-4000-8000-000000000001.json");
+    mkdirSync(join(runtime, "coordinators"), { recursive: true });
+    writeFileSync(path, JSON.stringify({ pid: process.pid, command: "another program", token: "30000000-0000-4000-8000-000000000001",
+      purpose: "coordinator", owner: true, pane: "%0" }));
+    let rival: ReturnType<typeof claimCoordinator> | undefined;
+    // This claimant stops between reading the dead record and acting on it.
+    const paused = claimCoordinator(runtime, 1, "start", { inspect: () => {
+      rival ??= claimCoordinator(runtime, 1, "start", { waitMs: 0 });
+      return "vitest";
+    } });
+    expect([rival, paused].filter((result) => result !== undefined && "claim" in result)).toHaveLength(1);
+    expect(records(runtime)).toHaveLength(1);
+    expect(currentClaim(runtime, 1)).toMatchObject({ purpose: "start", owner: true });
+    expect(claimCoordinator(runtime, "workspace", "uninstall")).toMatchObject({ holder: { scope: 1 } });
+    expect(claimCoordinator(runtime, 2, "start")).toHaveProperty("claim");
+  });
+
+  it("keeps a finished log readable after it was rotated and wiped", async () => {
+    const { paths } = await pausedSoloIssue();
+    const log = openCoordinatorLog(paths);
+    const reader = readCoordinatorLog(paths);
+    log.write("first\n");
+    for (let part = 0; part < 3; part += 1) log.write("x".repeat(700_000) + "\n");
+    log.write("Pull request ready");
+    const seen = reader.read();
+    rmSync(paths.issueRoot, { recursive: true });
+    log.end(3);
+    const { text, code } = splitExit(seen + reader.read());
+    reader.close();
+    expect(code).toBe(3);
+    expect(text).toMatch(/^first\n.*Pull request ready\n$/s);
+  });
+
+  it.each([true, false])("returns the result to the caller and closes in order on completion (terminal: %s)", async (attended) => {
+    const host = hosting({}, attended);
+    host.control.run = async () => {
+      await wait(20);
+      mutateCursorsState(host.paths, (state) => cursorsStateSchema.parse({ ...state, completed: true }));
+    };
+    const { code, out } = host.command("1", "--profile", "solo", "--owner-ui", "none");
+    const result = await code;
+    expect(out()).toMatch(/Issue 1 complete: stopped its agents[^]*Clone readiness/);
+    expect(out()).not.toContain("coord exit");
+    expect(host.events).toEqual(["coordinator starts", ...(attended ? ["shown"] : []), "agents stop", `session closes, page stays (saved exit ${result})`]);
+    // Opening it again starts no coordinator, and closing it is an explicit close.
+    await host.command("1").code;
+    expect(await host.command("detach", "1").code).toBe(0);
+    expect(host.events.filter((event) => event === "coordinator starts")).toHaveLength(1);
+    expect(host.events.at(-1)).toBe("session and page close");
+  });
+
+  it("reports a crash, leaves clones alone when abandoned, and says how to resume", async () => {
+    const host = hosting();
+    host.control.run = async () => { throw new Error("disk full"); };
+    const crashed = host.command("1", "--profile", "solo");
+    expect(await crashed.code).toBe(2);
+    expect(crashed.out()).toContain("coord: disk full");
+    host.control.run = async () => { mutateCursorsState(host.paths, (state) => cursorsStateSchema.parse({ ...state, abandoned: true })); };
+    const abandoned = host.command("1");
+    expect(await abandoned.code).toBe(0);
+    expect(abandoned.out()).not.toContain("Clone readiness");
+    expect(host.events).not.toContain("agents stop");
+    expect(host.detachIssue).not.toHaveBeenCalled();
+  });
+
+  it("detaches by stopping the coordinator first, then resumes with one", async () => {
+    const host = hosting();
+    expect(await host.command("start", "1", "--profile", "solo").code).toBe(0);
+    const { runtime } = host.fixture;
+    const stubborn = await otherCoordinator(runtime, "trap '' TERM");
+    const now = Date.now;
+    let later = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + (later += 5_000));
+    try {
+      const busy = host.command("detach", "1");
+      expect(await busy.code).toBe(1);
+      expect(busy.err()).toMatch(/finishing its current step.*Nothing was closed. Run coord detach 1 again/);
+    } finally { clock.mockRestore(); }
+    const cursors = readFileSync(host.paths.cursors, "utf8");
+    const refused: string[] = [];
+    expect(await runCli(["resume", "--issue", "1", "--coord-runtime", runtime, "--run"], { processRunner: successfulStartGit, makeRunLoop: fakeLoop,
+      io: { stderr: (text) => refused.push(text), stdout: () => undefined } })).toBe(2);
+    expect(refused.join("")).toContain("already running");
+    expect(readFileSync(host.paths.cursors, "utf8")).toBe(cursors);
+    expect(host.detachIssue).not.toHaveBeenCalled();
+    stubborn.kill("SIGKILL");
+    await once(stubborn, "exit");
+
+    const coordinator = await otherCoordinator(runtime, "trap 'exit 0' TERM");
+    const exited = once(coordinator, "exit");
+    const detach = host.command("detach", "1");
+    expect(await detach.code).toBe(0);
+    await exited;
+    expect(detach.out()).toContain("Run coord 1 to resume");
+    expect(host.events).toEqual(["session and page close"]);
+    expect(records(runtime)).toEqual([]);
+
+    const resumed = host.command("1");
+    await host.coordinating();
+    expect(host.events.slice(1)).toEqual(["agents restored, views opened", "coordinator starts"]);
+    host.release();
+    expect(await resumed.code).toBe(0);
+  });
+
+  it("wipes only without a coordinator, and refuses a start during any teardown", async () => {
+    const host = hosting();
+    expect(await host.command("start", "1", "--profile", "solo").code).toBe(0);
+    const { runtime } = host.fixture;
+    const claim = claimCoordinator(runtime, 1, "coordinator", { pane: "%0" });
+    const [held] = records(runtime);
+    const wipe = host.command("wipe-issue", "1", "--force");
+    expect(await wipe.code).not.toBe(0);
+    expect(wipe.err()).toContain("Run coord detach 1 first. Nothing has been changed.");
+    expect(existsSync(host.paths.start)).toBe(true);
+    expect(records(runtime)).toEqual([held]);
+    expect(await host.command("wipe-issue", "1", "--dry-run").code).toBe(0);
+    expect(records(runtime)).toEqual([held]);
+    if ("claim" in claim) claim.claim.release();
+    for (const [scope, purpose, doing] of [[1, "wipe", "wiped"], ["workspace", "uninstall", "uninstalled"]] as const) {
+      const teardown = claimCoordinator(runtime, scope, purpose);
+      const start = host.command("1");
+      expect(await start.code).toBe(2);
+      expect(start.err()).toContain(`being ${doing} by another coord command`);
+      if ("claim" in teardown) teardown.claim.release();
+    }
+    expect(host.events).toEqual([]);
+    expect(records(runtime)).toEqual([]);
+  });
+
+  it("answers coord remote with one link for a new, running, stopped and finished issue", async () => {
+    const host = hosting();
+    const product = onboarded(host.fixture);
+    const remote = async (key: string) => {
+      const link = host.command("remote-host", encodeRemoteTarget(key, product));
+      const code = await link.code;
+      expect(link.err()).not.toContain("Could not open owner views");
+      return { code, out: link.out(), err: link.err() };
+    };
+    const answer = { code: 0, out: "coord-link: http://127.0.0.1:1/launch/1\n" };
+    expect(await remote("1")).toMatchObject(answer);
+    await host.coordinating();
+    expect(await remote("1")).toMatchObject(answer);
+    expect(host.events).toEqual(["coordinator starts", "agents restored"]);
+    host.release();
+    await expect.poll(() => currentClaim(host.fixture.runtime, 1)).toBeNull();
+    expect(await remote("1")).toMatchObject(answer);
+    await host.coordinating();
+    mutateCursorsState(host.paths, (state) => cursorsStateSchema.parse({ ...state, completed: true }));
+    host.release();
+    await expect.poll(() => currentClaim(host.fixture.runtime, 1)).toBeNull();
+    expect(await remote("1")).toMatchObject(answer);
+    expect(host.events.filter((event) => event === "coordinator starts")).toHaveLength(2);
+    expect(host.events).not.toContain("open views");
+  });
+
+  it("is ready for manual work only when every agent is, also over coord remote", async () => {
+    let launch: object[] = [{ agent: "codex", state: "exited", detail: "exited at launch (status 3)", output: ["Node 24.1.0 is not installed"] }];
+    const host = hosting({ confirmLaunch: async () => launch as never });
+    const product = onboarded(host.fixture);
+    const remote = () => host.command("remote-host", encodeRemoteTarget("manual", product));
+    for (const failed of [host.command("manual"), remote()]) {
+      expect(await failed.code).toBe(1);
+      expect(failed.err()).toMatch(/codex.*exited at launch \(status 3\)[^]*Node 24\.1\.0 is not installed[^]*not ready/);
+      expect(failed.out()).not.toMatch(/ready|coord-link/i);
+    }
+    launch = [{ agent: "codex", state: "unconfirmed", detail: "not confirmed", output: [] }];
+    expect(await host.command("manual").code).toBe(1);
+    launch = [];
+    const ready = host.command("manual");
+    expect(await ready.code).toBe(0);
+    expect(ready.out()).toContain("Manual mode ready");
+    for (const link of [remote(), remote()]) {
+      expect(await link.code).toBe(0);
+      expect(link.out()).toBe("coord-link: http://127.0.0.1:1/launch/manual\n");
+    }
+    expect(host.events).not.toContain("coordinator starts");
+  });
+
+  it("names a missing pinned Node before it starts any agent", async () => {
+    const ensureSession = vi.fn(async () => undefined);
+    const host = hosting({ ensureSession });
+    const { root } = host.fixture;
+    writeFileSync(join(root, "clone-codex", ".nvmrc"), "24.1.0\n");
+    writeFileSync(join(root, "nvm.sh"), 'nvm() { [ -e "$NVM_DIR/installed" ]; }\n');
+    host.control.env = { ...host.control.env, NVM_DIR: root };
+    for (const args of [["manual"], ["1", "--profile", "solo"]]) {
+      const stopped = host.command(...args);
+      expect(await stopped.code).toBe(2);
+      expect(stopped.err()).toMatch(/clone-codex: .*Run: nvm install 24\.1\.0\nNo agent was started/);
+    }
+    expect(ensureSession).not.toHaveBeenCalled();
+    expect(existsSync(host.paths.issueRoot)).toBe(false);
+    writeFileSync(join(root, "installed"), "");
+    expect(await host.command("manual").code).toBe(0);
   });
 });
 

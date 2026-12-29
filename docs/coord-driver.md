@@ -232,7 +232,9 @@ onboarded product it resolves the registered config; explicit callers may use
 configured launchers, creates or repairs the workspace's
 `coord-manual-<group>` tmux session, reuses live agent panes, respawns dead
 panes, creates missing agent windows, opens the selected owner views,
-prints the outcome and returns. `coord manual --owner-ui xterm` uses the
+prints the outcome and returns. If an agent exits at launch, or does not start
+within ten seconds, the command prints that agent's last output, does not report
+ready and exits 1; the other agents keep running. `coord manual --owner-ui xterm` uses the
 workspace's current settings with a browser override. Detach reads the
 saved manual selection from the tmux option `@coord-owner-ui`.
 
@@ -481,14 +483,22 @@ After detach, open a fresh page with `coord attach 42` or `coord manual`.
 
 The header lists active attention reasons and unknowns. Click an agent
 entry to focus it. A pending owner question appears once, scoped to the
-issue if no unique author or reviser is available. Use the existing owner
-decision flow to answer it. A live approval or trust menu shows
+issue if no unique author or reviser is available. Click it to open the
+**Coord** tab and answer it there. A live approval or trust menu shows
 `blocked-permission`. Respond in the agent's own interface. Confirmed
 exhaustion shows `out-of-allowance` and an exited harness shows `gone`.
 Activity can show `working`, a ready or completed assignment can show `idle`.
 A stopped or stalled turn, missing evidence or a permission callback without
 a visible menu can leave status `unknown`. After approval, fresh tool activity
 on the accepted action can restore `working`. No callback answers a prompt.
+
+The **Coord** tab of an issue is the coordinator's console, with the same
+[keys](#interactive-controls) as in a terminal. It never starts a coordinator. If
+the coordinator has stopped, the tab shows its exit code, its last output and the
+command to resume it. When the issue is complete the page stays open and shows the
+final report and the pull request link, also after a reload and after the
+issue's tmux session has closed. `coord detach` closes it. Manual mode has no
+Coord tab.
 
 The daemon polls every two seconds. The banner, title and icon work without
 notifications. **Enable alerts** asks the browser for permission and alerts
@@ -504,7 +514,7 @@ The launch URL is single use for 60 seconds. Its
 redirect grants access to one registration, including interactive terminal
 input. Never publish the port or share the page. To open it from another
 computer, use only the [SSH tunnel](setup-workspace.md#view-agents-from-another-computer)
-that `scripts/remote-view.sh` makes. Permission and interrupt callbacks replace the current agent's `owner-observation.json` with session,
+that `coord remote` makes. Permission and interrupt callbacks replace the current agent's `owner-observation.json` with session,
 action, turn and receipt identity. They do not record prompts or tool arguments.
 
 Closing the browser detaches its clients. Agents and the daemon survive.
@@ -514,19 +524,33 @@ still connect. The browser's `-_xterm-` links and the commands' `-_fallback-`
 links use the same tmux server and independent window selections. After an
 upgrade the next open replaces the old daemon and closes its pages. Reattach
 other open issues to restore their views. Agents continue running in tmux.
-Detach, completion and wipe revoke the matching page and close matching
-Terminal windows, including those opened with an attach override, before
-killing sessions. Uninstall also shuts down the daemon for that workspace.
+Detach and wipe revoke the matching page and close matching Terminal windows,
+including those opened with an attach override, before killing sessions.
+Completion closes the Terminal windows and keeps the page. Uninstall also shuts down the daemon for that workspace.
 
 ### Terminal sessions and recovery
 
-The coordinator can itself run in a tmux control window so closing the owner
-terminal does not stop it. Flat workspaces retain the legacy name; nested
-workspaces append the workspace hash printed by tmux/start diagnostics:
+The coordinator runs in the `control` window of the issue's tmux session, so
+closing the owner terminal, the page or the SSH connection does not stop it. An
+issue has one coordinator: a second `coord N`, `coord run` or `coord remote`
+joins the one that is running. One terminal shows it at a time, and a newer one
+takes over. When it ends, `coord N` prints its last output and returns its exit
+code. Without a terminal, `coord N` prints the output as it arrives instead.
+
+The terminal running `coord N` has its own view of that window. Switching windows
+in another tmux client does not move it. To watch the whole session, attach to it.
+Flat workspaces retain the legacy name; nested workspaces append the workspace
+hash printed by tmux/start diagnostics:
 
 ```bash
 tmux attach -t coord-42
 ```
+
+A small record under the runtime's `coordinators/` directory names the process
+that holds an issue. A record whose process has ended is ignored. The
+coordinator's output is kept in `issue-N/coordinator.log`, at most two files of
+1 MiB. If the `control` window is busy with something else, `coord N` says so and
+starts nothing.
 
 Each automated agent run records terminal output under
 `issue-N/agents/<agent>/terminal/run-<start>.log`. New logs prefix each line with
@@ -548,9 +572,12 @@ later with `coord attach N`. For an unfinished issue, attach also recreates
 missing tmux windows and respawns dead panes, preserving live agents. Starting
 `coord N` restores those terminals even while paused, so you can answer login
 or other startup questions before releasing a hold. Terminal recovery does not
-prepare branches, send tasks, or clear pauses/holds. `coord detach N` closes matching Terminal windows
+prepare branches, send tasks, or clear pauses/holds. `coord detach N` stops the
+coordinator, closes matching Terminal windows
 (by unique title / window name) then kills the issue tmux sessions, without
-wiping runtime, clones, or branches. When `coord N` / `coord run` finishes with
+wiping runtime, clones, or branches; `coord N` resumes. If the coordinator is
+still finishing a step after 30 seconds, detach closes nothing, exits 1 and asks
+you to run it again. When `coord N` / `coord run` finishes with
 a completed workflow, it runs the same UI teardown automatically and then makes
 each participating clone base-ready. A missing/non-worktree clone is skipped. A
 dirty clone is eligible for `git reset --hard HEAD` plus `git clean -fd` only
@@ -572,7 +599,8 @@ creates a cleanup commit or pushes from this path.
 override for unrelated dirt.
 `coord uninstall` tears down owner tmux/Terminal for discovered issues and the
 exact workspace-grouped manual identity. It never closes bare agent-named tabs
-or another product's sessions.
+or another product's sessions. It refuses, before changing anything, while any
+issue in the workspace has a running coordinator.
 
 `coord wipe-issue N` is the owner reset for reusing a GitHub issue number: it
 checks out each agent clone on the base branch, deletes origin `issue-N/<agent>`
@@ -582,7 +610,8 @@ tracking refs in clones, the product worktree, and `coord-runtime/mirror.git`.
 `--delete-evidence` to remove it. A local `issue-N/*` branch in the product is
 kept when it has uncommitted work or commits that are not just a checkout of the
 clone (arbitrary owner branches are not treated as coordinator-owned). Removes
-`coord-runtime/issue-N`, and runs the same UI teardown as `detach`. It does
+`coord-runtime/issue-N`, and runs the same UI teardown as `detach`. It refuses
+while the issue's coordinator is running. It does
 **not** close the GitHub issue or uninstall the product. Without `--force`,
 leftover dirt is discarded only when every dirty clone is on its exact branch
 for the issue being wiped; ambiguous dirt refuses before any clone is changed.
@@ -1066,14 +1095,14 @@ fails and lists IDs for `--hold ID` instead. Nudge-loop release still requires
 `--reset-nudge-budget`, which is invalid for other hold kinds.
 
 The waiting coordinator observes owner recovery from another shell and continues
-without another command. `resume --run` additionally starts a foreground runner
+without another command. `resume --run` additionally starts the coordinator
 from the existing issue state, with the same manual-session exclusion and
-completed-issue cleanup as `run`. Use it only if the coordinator was stopped;
-without `--run`, resume remains state-only and safe beside a live coordinator.
-There is no concurrent-runner detection. Remaining holds or manual pause still
-keep the new runner waiting. Ctrl-C stops the foreground process without clearing
-state or stopping the agent harnesses; before switching to manual mode, stop the
-runner and use `coord detach N` to close the issue UI.
+completed-issue cleanup as `run`. Beside a live coordinator it changes nothing
+and says so; without `--run`, resume remains state-only and safe there.
+Remaining holds or manual pause still keep the new coordinator waiting. Ctrl-C
+stops the coordinator without clearing state or stopping the agent harnesses;
+before switching to manual mode, use `coord detach N`, which stops the
+coordinator and closes the issue UI.
 
 After recovery, the runner continues from strict versioned state. State changes use a short
 exclusive lock plus a monotonic revision, so an in-flight fetch or check cannot
@@ -1082,11 +1111,11 @@ pending work without changing a gate. `answer` consumes one typed pending
 question, is idempotent for the same answer, and cannot create round 4.
 `abandon` stops the workflow while retaining its audit state.
 
-### Foreground interactive controls
+### Interactive controls
 
-`coord N`, `coord run`, and `coord resume --run` enable a lightweight prompt only
-when **both** input and output are TTYs. Redirected/non-TTY runs remain log-only:
-no raw mode, key reader, or prompt. Existing owner CLI commands remain usable
+`coord N`, `coord run`, and `coord resume --run` show the coordinator's prompt only
+when **both** input and output are TTYs. The page's Coord tab shows the same prompt.
+Redirected/non-TTY runs remain log-only: no raw mode, key reader, or prompt. Existing owner CLI commands remain usable
 from another shell; the prompt uses their same locked state mutations and does
 not start a second tick loop. Logs clear and redraw the current edit.
 
@@ -1101,7 +1130,7 @@ not start a second tick loop. Logs clear and redraw the current edit.
 | `?` / `h` | Help |
 | Return | Newline and prompt redraw in hotkey mode; no state change |
 | `/` | Begin a `/steer <text>` line; Enter queues, Backspace edits, Esc cancels |
-| `q` | Quit outside an edit, stopping only the foreground runner |
+| `q` | Quit outside an edit, stopping only the coordinator |
 
 Owner questions appear as numbered menus with only `allowedAnswers`. Select a
 number and press Enter; abandon also requires `y`. The captured question ID is

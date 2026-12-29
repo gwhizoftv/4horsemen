@@ -1,6 +1,6 @@
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { startInteractiveSession, type InteractiveSession, type OwnerQuestion, type TerminalInput, type TerminalOutput } from "../src/interactive.js";
+import { PASTE_RESET, startInteractiveSession, type InteractiveSession, type OwnerQuestion, type TerminalInput, type TerminalOutput } from "../src/interactive.js";
 
 const sessions: InteractiveSession[] = [];
 afterEach(() => { for (const session of sessions.splice(0)) session.close(); vi.useRealTimers(); });
@@ -154,6 +154,33 @@ describe("foreground owner terminal", () => {
     await f.send("s");
     expect(f.commands.status).toHaveBeenCalledOnce();
     expect(f.commands.steer).toHaveBeenCalledTimes(2);
+  });
+
+  it("holds a slow or interrupted paste until its own end or a reset", async () => {
+    const f = fixture();
+    await f.send("/"); await f.send("steer keep ");
+    // Two views paste at once, slowly enough that the last piece is a lone command key.
+    for (const piece of ["\x1b[200~one ", "\x1b[200~two", "\x1b[201~", "q"]) await f.send(piece);
+    expect(f.stop).not.toHaveBeenCalled();
+    await f.send("\x1b[201~");
+    expect(f.printed()).toContain("/steer keep one twoq");
+    // A third paste never ends, because its terminal is gone.
+    await f.send("\x1b[200~lost\n"); await f.send("\x1b[200~"); await f.send(PASTE_RESET);
+    await f.send("!"); await f.send("\r");
+    expect(f.commands.steer).toHaveBeenCalledExactlyOnceWith("keep one twoq!");
+    await f.send("s");
+    expect(f.commands.status).toHaveBeenCalledOnce();
+    expect(f.stop).not.toHaveBeenCalled();
+  });
+
+  it("clears every row of an edit that a narrower view wrapped", async () => {
+    const f = fixture();
+    f.output.columns = 80;
+    await f.send("/"); await f.send("steer " + "x".repeat(60));
+    f.output.columns = 40;
+    const before = f.printed().length;
+    f.session!.print("workflow log");
+    expect(f.printed().slice(before).startsWith("\x1b[1A\r\x1b[J")).toBe(true);
   });
 
   it.each(["q", "\x03", "\x04", "end", "error", "abort", "SIGTERM"])("restores terminal and removes its listeners on %j", async (reason) => {

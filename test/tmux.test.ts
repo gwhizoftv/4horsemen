@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { issueRuntimePaths } from "../src/paths.js";
 import type { ProcessRunner } from "../src/runLoop.js";
 import { defaultTerminalBackend } from "../src/terminal.js";
+import { ensureBuilt } from "./support/workspaceFixture.js";
 import {
   agentClientManualCommand,
   defaultClipboardCommand,
@@ -31,6 +32,7 @@ import {
   tmuxSessionExists,
   vimInsertPrelude,
   type OwnerTerminalLaunch,
+  type TerminalAttacher,
   type TmuxResult,
   type TmuxRunner
 } from "../src/tmux.js";
@@ -808,7 +810,7 @@ describe("tmux boundary", () => {
       .toEqual(["list-panes", "respawn-pane", "set-option"]);
     expect(calls.find((args) => args[0] === "respawn-pane")!.at(-1)).toBe("sleep 60");
     calls.length = 0;
-    windows = "claude\ncodex";
+    windows = "control\nclaude\ncodex";
     await controller.ensureSession(3, [agent, { ...agent, id: "codex" }]);
     expect(calls.some((args) => args[0] === "new-window" || args[0] === "respawn-pane")).toBe(false);
     expect(calls.flat().some((arg) => arg.includes("coord-3-codex"))).toBe(false);
@@ -1020,16 +1022,49 @@ describe("tmux boundary", () => {
     expect(calls.some((args) => args.includes("COORD_ISSUE") && !args.includes("-r"))).toBe(false);
     expect(calls.some((args) => args.includes("COORD_MANUAL") && args.includes("-r"))).toBe(false);
     expect(calls.filter((args) => args[0] === "new-window")).toHaveLength(1);
-    // Manual sessions have no issue runtime: panes are retained but not piped.
+    // Manual sessions have no issue runtime: launch output goes to a private pipe that is never a file.
     const manualLaunch = commandsIn(calls.find((args) => args.includes("respawn-pane"))!);
     expect(manualLaunch).toContainEqual(["set-option", "-w", "-t", "coord-manual-abc12def00:claude", "remain-on-exit", "on"]);
-    expect(manualLaunch.some((command) => command[0] === "pipe-pane")).toBe(false);
+    const recorders = manualLaunch.filter((command) => command[0] === "pipe-pane");
+    expect(recorders).toHaveLength(1);
+    expect(recorders[0]!.at(-1)).not.toContain(".log");
 
     calls.length = 0;
     paneDead = "1";
     await controller.ensureSession("manual", [agent]);
     expect(calls.filter((args) => args[0] === "respawn-pane")).toHaveLength(1);
     expect(calls.some((args) => args[0] === "new-window")).toBe(false);
+  });
+
+  it("confirms only what it launched, and tells a failed launch from a slow one", async () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-launch-check-"));
+    roots.push(root);
+    writeFileSync(join(root, "start-claude.sh"), "#!/bin/sh\n", { mode: 0o700 });
+    const agent = { id: "claude", root, launcher: "start-claude.sh", delivery: "both" as const };
+    let pane = "";
+    let looks = 0;
+    const waits: number[] = [];
+    const controller = new TmuxController(async (args) => {
+      if (args[0] === "has-session") return { exitCode: 1, stdout: "", stderr: "missing" };
+      if (args[0] === "list-windows") return ok("control\n");
+      if (args[0] !== "display-message") return ok();
+      if (args.at(-1)!.includes("pane_dead_status")) return ok("3::\n");
+      looks += 1;
+      return ok(`${pane === "exits" && looks > 3 ? 1 : 0}\t${pane === "slow" ? "bash" : "claude"}\t0\t0\n`);
+    }, null, null, null, async (ms) => { waits.push(ms); });
+    const launch = async (as: string) => {
+      await controller.startSession(4, [agent]);
+      [pane, looks] = [as, 0];
+      waits.length = 0;
+      return controller.confirmLaunch(4, [agent]);
+    };
+    // It looks healthy at first, then exits while its page is opening.
+    expect(await launch("exits")).toEqual([expect.objectContaining({ agent: "claude", state: "exited", detail: "exited at launch (status 3)" })]);
+    expect(await launch("slow")).toEqual([expect.objectContaining({ state: "unconfirmed" })]);
+    expect(await launch("runs")).toEqual([expect.objectContaining({ state: "running" })]);
+    waits.length = 0;
+    expect(await controller.confirmLaunch(4, [agent])).toEqual([]);
+    expect(waits).toEqual([]);
   });
 
   it("lists only the configured linked clients for manual teardown", async () => {
@@ -3113,6 +3148,128 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     expect(exitOf("second")).toMatchObject({ status: 3, signal: null });
     expect(exitOf("third")).toMatchObject({ status: null, signal: expect.any(String) });
   });
+
+  it("reports a failed manual launch from memory and records nothing after it", async () => {
+    const { runner, agents, stop } = realOwnerViews("manual-exit");
+    const controller = new TmuxController(runner, null, null, null, pause, "grp", null, null, "none");
+    const [claude, antigravity] = agents as [typeof agents[0], typeof agents[0]];
+    writeFileSync(join(claude.root, claude.launcher), `#!/bin/sh
+i=0; while [ $i -lt 1500 ]; do echo "line $i of a long start, padded to fill more than one pipe buffer"; i=$((i+1)); done
+printf 'Node 24.1.0 is not installed'; printf '\\n\\033[?1049h\\033[2J\\033[H'; exit 3\n`, { mode: 0o700 });
+    try {
+      await controller.ensureSession("manual", agents);
+      expect(await controller.confirmLaunch("manual", agents)).toEqual([
+        { agent: "claude", state: "exited", detail: "exited at launch (status 3)", output: expect.arrayContaining(["Node 24.1.0 is not installed"]) },
+        { agent: "antigravity", state: "running", detail: "running", output: [] }
+      ]);
+      expect((await runner(["display-message", "-p", "-t", controller.target("manual", antigravity.id), "#{pane_pipe}"])).stdout.trim()).toBe("0");
+    } finally { await stop(); }
+  });
+
+  it("hosts the coordinator in the control window and gives its caller a view of its own", async () => {
+    const { runner, terminal, agents, tabs, clients, lines, stop } = realOwnerViews("console");
+    const root = agents[0]!.root;
+    const attach: TerminalAttacher = async (args, signal) => {
+      const tab = await tabs.paste(`exec tmux ${args.map((arg) => `'${arg}'`).join(" ")}`);
+      callers.push(tab);
+      while (!signal.aborted && (await terminal(["has-session", "-t", `=${tab}`])).exitCode === 0) await pause(50);
+    };
+    const callers: string[] = [];
+    const controller = new TmuxController(runner, null, null, null, pause, "grp", null, null, "none", undefined, undefined, attach);
+    const target = "=coord-9:=control";
+    const seen = join(root, "seen.json");
+    const calls = join(root, "calls");
+    const called = () => existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [];
+    const script = join(root, "coordinator.mjs");
+    // The real key parser, recording what it was asked to do.
+    writeFileSync(script, `import { appendFileSync, writeFileSync } from "node:fs";
+import { startInteractiveSession } from ${JSON.stringify(join(ensureBuilt(), "../interactive.js"))};
+writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));
+const call = name => () => { appendFileSync(${JSON.stringify(calls)}, name + "\\n"); return name; };
+const session = startInteractiveSession({ input: process.stdin, output: process.stdout, readQuestion: () => null, signal: new AbortController().signal,
+  stop: () => { call("quit")(); session.close(); console.log("Pull request ready"); process.exit(7); },
+  commands: { status: call("status"), togglePause: call("pause"), agents: () => [], holds: () => [] } });
+`);
+    const type = (tab: string, ...keys: string[]) => terminal(["send-keys", "-t", `=${tab}:`, ...keys]);
+    const send = (tab: string, text: string) => type(tab, "-H", ...[...Buffer.from(text)].map((byte) => byte.toString(16)));
+    try {
+      // A control window that someone closed comes back without touching the agents.
+      await controller.ensureSession(9, agents);
+      const agentPanes = () => lines("list-panes", "-s", "-t", "=coord-9:", "-f", "#{!=:#{window_name},control}", "-F", "#{pane_id} #{pane_pid}");
+      const running = await agentPanes();
+      await runner(["kill-window", "-t", target]);
+      await controller.ensureSession(9, agents);
+      expect(await agentPanes()).toEqual(running);
+
+      const env = { PATH: process.env.PATH, HOME: root, NOTES: "one\ntwo 'three' \"$HOME\" \\ ; #{pane_id}", TMUX: "/not/this/one,1,0" };
+      const argv = [process.execPath, script, "it's \"quoted\" ; $HOME\nsecond line"];
+      await runner(["set-environment", "-g", "STALE_TOKEN", "old"]);
+      await runner(["respawn-pane", "-k", "-t", target, "bash", "--norc", "-i"]);
+      const command = async () => (await runner(["display-message", "-p", "-t", target, "#{pane_current_command}"])).stdout.trim();
+      await runner(["send-keys", "-t", target, "echo old history; sleep 60", "Enter"]);
+      await expect.poll(command).toBe("sleep");
+      const impatient = new TmuxController(runner, null, null, null, noopSleep);
+      await expect(impatient.hostConsole(9, { argv, cwd: root, env })).rejects.toThrow("is running sleep");
+      await runner(["send-keys", "-t", target, "C-c"]);
+      await controller.hostConsole(9, { argv, cwd: root, env });
+      await expect.poll(() => existsSync(seen)).toBe(true);
+      const hosted = JSON.parse(readFileSync(seen, "utf8")) as { argv: string[]; env: Record<string, string> };
+      expect(hosted.argv).toEqual(argv.slice(2));
+      expect(hosted.env).toMatchObject({ NOTES: env.NOTES, HOME: root, TMUX: expect.not.stringContaining("/not/this/one") });
+      expect(hosted.env).not.toHaveProperty("STALE_TOKEN");
+      expect((await runner(["capture-pane", "-p", "-S", "-", "-t", target])).stdout).not.toContain("old history");
+      expect(await controller.consoleExit(9)).toBeNull();
+
+      // An owner on the primary session who switches windows does not move the caller.
+      await runner(["select-window", "-t", target]);
+      let ended = false;
+      const caller = controller.followConsole(9, () => ended);
+      const owner = await tabs.paste("exec tmux attach -t coord-9");
+      const views = async () => (await clients()).map((row) => row.slice(row.indexOf(" ") + 1));
+      await expect.poll(views, { timeout: 5000 }).toEqual(expect.arrayContaining(["coord-9 control", "coord-9-control control"]));
+      await type(owner, "C-b", "n");
+      await expect.poll(async () => (await views()).filter((row) => row !== "coord-9-control control")).toEqual([expect.stringMatching(/^coord-9 (claude|antigravity)$/)]);
+      expect(await views()).toContain("coord-9-control control");
+      await type(callers[0]!, "s");
+      await expect.poll(called).toEqual(["status"]);
+
+      // The caller's terminal closes halfway through a paste. The next key is a key again.
+      await send(callers[0]!, "\x1b[200~half a paste");
+      await pause(100);
+      await terminal(["kill-session", "-t", `=${callers[0]!}`]);
+      await caller;
+      await runner(["send-keys", "-t", target, "s"]);
+      await expect.poll(called).toEqual(["status", "status"]);
+
+      // Another terminal is pasting while a caller comes and goes, so its last piece is not a command.
+      await type(owner, "C-b", "p");
+      await expect.poll(views).toContain("coord-9 control");
+      await send(owner, "\x1b[200~still pasting ");
+      await pause(100);
+      const visitor = controller.followConsole(9, () => ended);
+      await expect.poll(views, { timeout: 5000 }).toContain("coord-9-control control");
+      await terminal(["kill-session", "-t", `=${callers[1]!}`]);
+      await visitor;
+      await send(owner, "q");
+      await send(owner, "\x1b[201~");
+      await pause(200);
+      expect(called()).toEqual(["status", "status"]);
+
+      // The coordinator ends: the caller's view closes, and the owner's stays.
+      const last = controller.followConsole(9, () => ended);
+      await expect.poll(views, { timeout: 5000 }).toContain("coord-9-control control");
+      await type(callers[2]!, "q");
+      await expect.poll(() => controller.consoleExit(9), { timeout: 5000 }).toMatchObject({ code: 7, output: expect.stringContaining("Pull request ready") });
+      ended = true;
+      await last;
+      expect(await views()).toEqual(["coord-9 control"]);
+      expect(await lines("list-sessions", "-F", "#{session_name}")).toEqual(["coord-9"]);
+      expect(await agentPanes()).toEqual(running);
+      // It can run there again.
+      await controller.hostConsole(9, { argv, cwd: root, env });
+      expect(await controller.consoleExit(9)).toBeNull();
+    } finally { await stop(); }
+  }, 30_000);
 
   it("copies real drags from all seven agent windows and protects control across window switches", async () => {
     const root = mkdtempSync(join(tmpdir(), "coord-tmux-copy-"));

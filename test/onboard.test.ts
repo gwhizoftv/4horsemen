@@ -4,6 +4,7 @@ import { chmodSync, rmSync, existsSync, mkdirSync, readFileSync, realpathSync, r
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli, type CliRunLoop } from "../src/cli.js";
+import { claimCoordinator, currentClaim } from "../src/coordinatorRunner.js";
 import { hermeticGitEnv } from "../src/mirror.js";
 import { localConfigGet } from "../src/gitExec.js";
 import { install, onboard, uninstall } from "../src/install.js";
@@ -144,6 +145,9 @@ touch node_modules/ready .pnp.cjs
     const configPath = join(f.workspaceRoot, "coord-runtime/config.json");
     let approvals = 0;
     vi.stubEnv("PATH", [old, bin, process.env.PATH].join(":"));
+    // Agent launchers select the pinned Node with nvm.
+    writeFileSync(join(f.workspaceRoot, "nvm.sh"), 'nvm() { [ "$(cat .nvmrc)" = 18.1.0 ]; }\n');
+    vi.stubEnv("NVM_DIR", f.workspaceRoot);
     try {
       expect(await runCli(args, { ...options, ask: async () => null, choose: async () => null })).not.toBe(0);
       expect(existsSync(configPath)).toBe(false);
@@ -336,8 +340,16 @@ esac
     expect(await runCli(argv, options)).toBe(0);
     checkCommit();
     expect(localConfigGet(clone, "user.email")).toBeNull();
-    uninstall({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, deleteClones: false, wipeRuntime: false,
-      deleteCoordination: false, force: false, dryRun: false, log: () => undefined });
+    const remove = (dryRun = false) => uninstall({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, deleteClones: false, wipeRuntime: false,
+      deleteCoordination: false, force: false, dryRun, log: () => undefined });
+    // A running coordinator keeps its workspace.
+    const running = claimCoordinator(fixture.coordRoot, 7, "coordinator", { pane: "%0" });
+    expect(() => remove()).toThrow(/Issue 7's coordinator is running .* Nothing has been changed\.$/);
+    remove(true);
+    expect(currentClaim(fixture.coordRoot, 7)).not.toBeNull();
+    if ("claim" in running) running.claim.release();
+    remove();
+    expect(existsSync(join(fixture.coordRoot, "coordinators"))).toBe(false);
     expect(git(clone, "config", "--worktree", "user.name")).toBe("Worktree Owner");
     expect(git(clone, "config", "--worktree", "user.email")).toBe("owner@example.com");
     expect(localConfigGet(fixture.productRoot, "user.name")).toBe("Fixture");

@@ -3,6 +3,7 @@ import { existsSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { deriveEvidenceBranch } from "./ballotPublication.js";
 import { defaultTerminalBackend, issueTerminalWorkspace, type OwnerTerminalCloser, type TerminalBackend } from "./terminal.js";
+import { claimForTeardown } from "./coordinatorRunner.js";
 import { git, gitOrThrow, hasUncommittedChanges } from "./gitExec.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
 import { issueRuntimePaths, removeIssueMailbox, RESERVED_EVIDENCE_AGENT } from "./paths.js";
@@ -208,6 +209,13 @@ const pruneIssueRefs = (input: {
  * Also tears down agent sessions and owner windows via detachIssue.
  */
 export const wipeIssue = async (options: WipeIssueOptions): Promise<WipeIssueResult> => {
+  if (options.dryRun === true) return wipeClaimedIssue(options);
+  // Held to the end, so no coordinator can start on an issue that is half gone.
+  const claim = claimForTeardown(options.coordRoot, options.issue, "wipe");
+  try { return await wipeClaimedIssue(options); } finally { claim.release(); }
+};
+
+const wipeClaimedIssue = async (options: WipeIssueOptions): Promise<WipeIssueResult> => {
   const force = options.force === true;
   const dryRun = options.dryRun === true;
   const deleteEvidence = options.deleteEvidence === true;

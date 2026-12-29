@@ -12,6 +12,7 @@ import { inspectAgentLifecycleHooks, trackedHookWarning } from "./agentHookSync.
 import { inspectClaudeStatusLine } from "./claudeStatusLine.js";
 import { resolveOwnerUi } from "./state.js";
 import { xtermReport } from "./xtermOwnerUi.js";
+import { missingNodePins, type MissingNodePin } from "./verificationEnvironment.js";
 import { defaultTerminalProfileHost, missingTerminalProfiles, type TerminalProfileHost } from "./terminalProfiles.js";
 
 /**
@@ -428,10 +429,13 @@ export const inspectStartupAgent = (start: StartState, agent: StartState["agents
       verify: start.verification?.mode === "coordinator" ? start.verification.coordinated : start.verify ?? saved.verify,
       verification: start.verification, documentation: start.documentation };
     const warnings: string[] = [];
+    const clone = cloneOf(start.configPath, agent.root);
+    const pins = missingNodePins([clone]);
     const findings = [...checkClone({ config, configPath: start.configPath, agent, installDigest: null, home: null, warnings }),
-      ...checkDeclarations(config, start.configPath, cloneOf(start.configPath, agent.root))]
+      ...checkDeclarations(config, start.configPath, clone, pins)]
       .filter((entry) => entry.class !== "resourceTelemetry")
       .map((entry) => `${entry.message} ${entry.remediation}`);
+    findings.push(...pins.map(({ problem, remedy }) => `${problem} ${remedy}`));
     if (config.coordination === undefined) findings.push("Installation stamp unavailable; installed hook definitions cannot be verified. Repair the workspace installation.");
     const branch = git(agent.root, "symbolic-ref", "--quiet", "--short", "HEAD");
     const expected = start.branchTemplate.replaceAll("{issue}", String(start.issue)).replaceAll("{agent}", agent.id);
@@ -442,7 +446,9 @@ export const inspectStartupAgent = (start: StartState, agent: StartState["agents
   }
 };
 
-const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: string): DoctorFinding[] => {
+const checkDeclarations = (
+  config: CoordinatorConfig, configPath: string, cwd: string, pins: readonly MissingNodePin[]
+): DoctorFinding[] => {
   const findings: DoctorFinding[] = [];
   if (config.verify === undefined) {
     findings.push(
@@ -455,6 +461,8 @@ const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: s
     );
   }
   for (const executable of unresolvableCommands(config, cwd)) {
+    // The clone's own finding names the install command.
+    if (pins.some((pin) => pin.requirement === executable)) continue;
     findings.push(
       finding(
         "toolchain",
@@ -524,12 +532,14 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
     const clone = cloneOf(configPath, agent.root);
     return { clone, binding: resolveHookBinding({ clone, configPath, phase: "precommit" }) };
   });
+  const home = options.home === undefined ? homedir() : options.home;
+  const pins = missingNodePins(bindings.map(({ clone }) => clone), { ...process.env, ...(home === null ? {} : { HOME: home }) });
   const declarations = bindings.some(({ binding }) => binding.bound)
     ? bindings.flatMap(({ clone, binding }) => binding.bound
-      ? checkDeclarations({ ...config, ...binding.policy, dependencyInstall: undefined, verify: binding.commands }, configPath, clone)
+      ? checkDeclarations({ ...config, ...binding.policy, dependencyInstall: undefined, verify: binding.commands }, configPath, clone, pins)
         .map((entry) => ({ ...entry, message: `Active issue ${binding.issue}: ${entry.message}` }))
       : [])
-    : checkDeclarations(config, configPath, bindings.find(({ clone }) => existsSync(clone))?.clone ?? dirname(configPath));
+    : checkDeclarations(config, configPath, bindings.find(({ clone }) => existsSync(clone))?.clone ?? dirname(configPath), pins);
 
   // Check workspace hooks once per active issue, using the same cwd and PATH as the owner runner.
   const boundPolicies = new Map(bindings.flatMap(({ binding }) =>
@@ -562,8 +572,9 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
   const findings = [
     ...checkInstallRoot(config),
     ...config.agents.flatMap((agent) => checkClone({
-      config, configPath, agent, installDigest, warnings, home: options.home === undefined ? homedir() : options.home
+      config, configPath, agent, installDigest, warnings, home
     })),
+    ...pins.map(({ clone, problem, remedy }) => finding("toolchain", clone, problem, remedy)),
     ...checkStartCompatibility(config, configPath),
     ...declarations,
     ...postCompleteFindings

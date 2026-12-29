@@ -350,7 +350,7 @@ const ownerViews = (live: readonly string[] = []) => {
         links.set(id, "");
         return `$${ids.indexOf(id) + 1}\n`;
       }
-      if (args[0] === "list-windows") return "claude\ncodex\n";
+      if (args[0] === "list-windows") return "control\nclaude\ncodex\n";
       if (args[0] === "if-shell" && args[5]?.startsWith("select-window")) return `${args[3]}:0:${args[5].split(":=")[1]}\n`;
       if (args[0] === "list-sessions") {
         return ["coord-1:$0:coord-1:0", ...[...links].map(([name, tty]) => `${row(name)}:${tty === "" ? 0 : 1}`)].join("\n");
@@ -387,7 +387,7 @@ describe("runner waiting and initialization", () => {
       calls.push([...args]);
       if (args[0] === "has-session") return { exitCode: pane === "missing" ? 1 : 0, stdout: "", stderr: "" };
       if (args[0] === "list-windows" && pane === "missing") {
-        return { exitCode: 0, stdout: calls.filter((call) => call[0] === "new-window").map((call) => call[call.indexOf("-n") + 1]).join("\n"), stderr: "" };
+        return { exitCode: 0, stdout: calls.filter((call) => call[0] === "new-window").map((call) => call[call.indexOf("-n") + 1]).concat("control").join("\n"), stderr: "" };
       }
       if (args[0] === "display-message") return { exitCode: 0, stdout: `${pane === "dead" ? 1 : 0}\tclaude\t0\t0\n`, stderr: "" };
       return { exitCode: 0, stdout: views.reply(args), stderr: "" };
@@ -422,6 +422,24 @@ describe("runner waiting and initialization", () => {
       await expect(loop.restoreTerminals()).rejects.toThrow(change === "completed" ? "complete" : "abandoned");
       expect(calls).toEqual(["has-session"]);
     }
+  });
+
+  it.each([true, false])("restores a paused issue's agents, opening views only for the owner's own command (%s)", async (openViews) => {
+    const { paths } = fixture();
+    mutateCursorsState(paths, (state) => ({ ...state, paused: true, manualPaused: true }));
+    const messages: string[] = [];
+    const ensureSession = vi.fn(async () => undefined);
+    const openOwnerAgentClients = vi.fn(async () => ({ status: "already-open" as const, count: 2 }));
+    const terminal = { ensureSession, openOwnerAgentClients, confirmLaunch: async () => [
+      { agent: "claude", state: "exited", detail: "exited at launch (status 3)", output: ["Node 24.1.0 is not installed"] },
+      { agent: "codex", state: "running", detail: "running", output: [] }
+    ] } as unknown as TmuxController;
+    await new CoordinatorRunLoop(paths, { terminal, openViews, log: (line) => messages.push(line) }).restoreTerminals();
+    expect(ensureSession).toHaveBeenCalledOnce();
+    expect(openOwnerAgentClients).toHaveBeenCalledTimes(openViews ? 1 : 0);
+    expect(messages.filter((line) => !line.includes("already open"))).toEqual([
+      "[WARN] claude: exited at launch (status 3). Its last output:", "    Node 24.1.0 is not installed"
+    ]);
   });
 
   it("reports a failed browser launch with socket-specific fallback links while preserving the issue", async () => {

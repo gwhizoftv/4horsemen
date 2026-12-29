@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
+import { claimForTeardown, type Claim } from "./coordinatorRunner.js";
 import { syncAgentTrust } from "./agentTrust.js";
 import { ownsProductInstructions, writeProductAgentsProtocol } from "./agentsProtocol.js";
 import { git, localConfigGet, trackedPath, worktreeRoot } from "./gitExec.js";
@@ -20,6 +21,7 @@ import {
 import {
   assertMailboxClaim,
   assertNoSymlink,
+  coordinatorsRoot,
   defaultCompletesRoot,
   isPathInside,
   resolveSafeCompletesRoot,
@@ -756,7 +758,7 @@ const otherWorkspaceConfigs = (coordRoot: string, selectedConfig: string): strin
 const flatRuntimeTargets = (coordRoot: string): string[] => {
   if (!existsSync(coordRoot)) return [];
   return readdirSync(coordRoot)
-    .filter((entry) => entry === "mirror.git" || entry === "owner-ui" || /^issue-[1-9][0-9]*$/.test(entry))
+    .filter((entry) => entry === "mirror.git" || entry === "owner-ui" || entry === "coordinators" || /^issue-[1-9][0-9]*$/.test(entry))
     .map((entry) => join(coordRoot, entry));
 };
 
@@ -783,6 +785,13 @@ const removeStoppedViewer = (workspaceRoot: string, effects: EffectOptions) => {
  * being repaired than being abandoned.
  */
 export const uninstall = (options: UninstallOptions): UninstallResult => {
+  let claim: Claim | null = null;
+  try {
+    return uninstallWorkspace(options, (root) => (claim = claimForTeardown(root, "workspace", "uninstall")));
+  } finally { (claim as Claim | null)?.release(); }
+};
+
+const uninstallWorkspace = (options: UninstallOptions, claimWorkspace: (root: string) => Claim): UninstallResult => {
   const effects = effectOptions(options.log, options.dryRun);
   const coordRoot = resolve(options.coordRoot);
   const project = options.project ?? (options.productRoot === undefined ? undefined : productName(resolve(options.productRoot)));
@@ -840,6 +849,8 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
   if (!options.deleteClones) {
     for (const { clone } of clonePaths) if (existsSync(clone)) trackedPath(clone);
   }
+  // The last refusal: no issue may be running here, or start before this is done.
+  const claim = options.dryRun ? null : claimWorkspace(workspace.workspaceRoot);
   if (!options.wipeRuntime && config.github?.profile) configureExistingMirrorAuthor(workspace, undefined, effects);
   for (const { agent, clone } of clonePaths) {
     if (!existsSync(clone)) continue;
@@ -956,6 +967,11 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
   if (!options.dryRun) rmSync(configPath, { force: true });
   effects.log(`${options.dryRun ? "would delete" : "deleted"} workspace config ${configPath}\n`);
   const workspaceDir = workspace.workspaceRoot;
+  if (claim !== null && !options.wipeRuntime) {
+    // Nothing can start without the config, so the claim is no longer needed.
+    claim.release();
+    try { rmdirSync(coordinatorsRoot(workspaceDir)); } catch { /* Another command's record is still there. */ }
+  }
   if (
     workspace.layout === "nested" &&
     !options.dryRun &&

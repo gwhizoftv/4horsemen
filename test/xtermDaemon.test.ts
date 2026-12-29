@@ -16,6 +16,7 @@ import { fixture } from "./support/runLoopFixture.js";
 import { ownerPaneFacts, runTmux, TmuxController, type TmuxRunner } from "../src/tmux.js";
 import { appearance, probePty, serve } from "../src/xtermDaemon.js";
 import * as ownerUi from "../src/xtermOwnerUi.js";
+import { claimCoordinator, openCoordinatorLog } from "../src/coordinatorRunner.js";
 import { startIdentity, browserBatch, discoverDaemon, viewerControl, daemonAddress, daemonFile, nativePty, readDaemon, type Pty, type SpawnPty } from "../src/xtermOwnerUi.js";
 
 const roots: string[] = [];
@@ -52,7 +53,7 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
     static async requestPermission() { return this.permission = "granted"; }
     constructor(_title: string, options: {body: string}) { notices.push(options.body); }
   }
-  const page = async (key: number | string = 42) => {
+  const page = async (key: number | string = 42, control?: object) => {
     class Element {
       children: Element[] = [];
       textContent = ""; href = ""; style = {}; dataset = {}; onclick?: () => void;
@@ -71,7 +72,7 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
     const retries: Array<() => void> = [];
     class Socket {
       onmessage!: (event: {data: string}) => void;
-      onclose!: (event: {code: number}) => void;
+      onclose!: (event: {code: number; reason?: string}) => void;
       constructor(readonly url: string) { sockets.push(this); }
     }
     const focus = vi.fn();
@@ -84,7 +85,7 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
       document, location: { host: "localhost", pathname: "/" }, navigator: {}, window: { Notification }, Notification,
       sessionStorage: { getItem: (k: string) => storage.get(k), setItem: (k: string, v: string) => storage.set(k, v) },
       fetch: async (path: string) => ({ok: true, json: () => path === "themes.json" ? { Basic: {} } :
-        {key, agents: agents.map(a => ({ id: a.id, theme: "Basic" })), generation: "one"}}),
+        {key, agents: agents.map(a => ({ id: a.id, theme: "Basic" })), generation: "one", control}}),
       setTimeout: (fn: () => void) => retries.push(fn), WebSocket: Socket, Terminal, FitAddon: { FitAddon: class {} }, ResizeObserver: class { observe() {} }
     });
     await wait(1);
@@ -94,7 +95,7 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
       { id: "codex", status: "working", reasons: [] },
       projectOwner("claude", text === null ? null : ownerPaneFacts(text, "claude"))
     ] });
-    return { update, get, document, focus, sockets, retries, terminals };
+    return { update, get, document, focus, sockets, retries, terminals, message };
   };
   const prompt = "❯ ";
   const menu = "Bash command\ncat file\nDo you want to proceed?\n❯ 1. Yes\n  2. No";
@@ -149,6 +150,28 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
   expect(duplicate.get("count").textContent).toContain("another tab");
   expect(duplicate.retries).toHaveLength(0);
   expect(duplicate.terminals.every(t => t.options.disableStdin)).toBe(true);
+  expect(duplicate.get("tabs").children.map(tab => tab.textContent)).toEqual(["codex", "claude"]);
+
+  // The Coord tab: a question opens it, and it says what happened to the coordinator.
+  const hosted = await page(42, { id: "control", theme: "Basic" });
+  const [tab, panel] = [hosted.get("tabs").children[2]!, hosted.get("panels").children[2]! as unknown as { inert: boolean; children: { children: { tag: string; textContent: string; href: string }[] }[] }];
+  const shown = () => { const read = (el: { textContent: string; children: unknown[] }): string => [el.textContent, ...(el.children as typeof el[]).map(read)].join(" "); return read(panel.children[0] as never); };
+  expect(tab.textContent).toBe("Coord");
+  hosted.message({ available: true, samples: [], console: { state: "live" }, question: { id: "q1", agent: null } });
+  expect(hosted.sockets.at(-1)!.url).toMatch(/active\/term\/control$/);
+  expect(panel.inert).toBe(true);
+  hosted.get("attention").children[0]!.onclick!();
+  expect(panel.inert).toBe(false);
+  hosted.message({ available: true, samples: [], console: { state: "stopped", code: 1, lines: ["coord: disk full"], resume: "coord run --issue 42" } });
+  expect(shown()).toMatch(/stopped \(exit code 1\).*coord run --issue 42.*disk full/);
+  hosted.message({ available: true, samples: [], console: { state: "live" } });
+  expect(shown().trim()).toBe("");
+  hosted.message({ available: true, samples: [], console: { state: "stopped", code: 0, lines: [], resume: "x" },
+    result: { report: "Final commit abc", url: "https://github.com/example/fixture/pull/7" } });
+  expect(shown()).toMatch(/Issue #42 is complete.*pull\/7.*Final commit abc/);
+  expect(hosted.get("count").textContent).toBe("Issue complete");
+  hosted.sockets[0]!.onclose({ code: 4003, reason: "moved" });
+  expect(hosted.get("count").textContent).toContain("moved to a newer page");
 });
 
 it("resolves fonts independently and keeps custom Apple profiles out of browser themes", () => {
@@ -338,6 +361,134 @@ it("keeps a slow launch redeemable but reports the missing browser after five se
     expect((await fetch(url, { redirect: "manual" })).status).toBe(303);
     expect(existsSync(file)).toBe(false);
   } finally { stop(); }
+});
+
+it("keeps the open page in charge until a remote link's own page connects", async () => {
+  let time = Date.now();
+  const { record, stop } = await serve(runtime(), fake, mockRunner, () => time);
+  const { control, origin, redeem, connect } = requests(record);
+  const remote = async () => (await redeem(`${origin}/launch/${(await (await control("register", { registration, remote: true })).json()).code}`)).headers.get("location")!;
+  const feed = async (path: string) => { const socket = connect(path + "status"); await once(socket, "message"); return socket; };
+  try {
+    const first = await remote();
+    let open = await feed(first);
+    const reconnects = async () => { const closed = once(open, "close"); open.close(); await closed; open = await feed(first); };
+    expect((await (await control("register", { registration, remote: true })).json()).code).toMatch(/^[a-f0-9]{64}$/);
+    await reconnects();
+    const unused = await remote();
+    await reconnects();
+    time += 61_000;
+    await once(connect(unused + "status"), "error");
+    const second = await remote();
+    const moved = once(open, "close");
+    const next = await feed(second);
+    expect((await moved).map(String)).toEqual(["4003", "moved"]);
+    await once(connect(first + "status"), "error");
+    expect(next.readyState).toBe(WebSocket.OPEN);
+    expect(await (await fetch(origin + second + "config")).json()).not.toHaveProperty("control");
+  } finally { stop(); }
+});
+
+it("shows a coordinator's console, then why it stopped, then the finished result", { timeout: 40000 }, async ctx => {
+  let spawn: SpawnPty;
+  try { spawn = nativePty(false); } catch { return ctx.skip(); }
+  if (await probePty(spawn) !== "node-pty ready") return ctx.skip();
+  const { root, paths } = fixture({ roster: ["codex"] });
+  mkdirSync(join(root, "owner-ui"), { mode: 0o700 });
+  const runner: TmuxRunner = args => runTmux(["-L", "coord-console-" + process.pid, "-f", "/dev/null", ...args]);
+  const tmux = new TmuxController(runner, null, null, null, undefined, "test", null, null, "xterm");
+  const target = tmux.sessionName(1);
+  // The real key parser, recording what it was asked to do.
+  const calls = join(root, "calls");
+  const script = join(root, "console.mjs");
+  writeFileSync(script, `import { appendFileSync } from "node:fs";
+import { startInteractiveSession } from ${JSON.stringify(join(ensureBuilt(), "../interactive.js"))};
+const call = name => text => { appendFileSync(${JSON.stringify(calls)}, name + ":" + (text ?? "") + "\\n"); return name; };
+startInteractiveSession({ input: process.stdin, output: process.stdout, readQuestion: () => null, signal: new AbortController().signal, stop: call("quit"),
+  commands: { status: call("status"), togglePause: call("pause"), steer: call("steer"), agents: () => [], holds: () => [] } });
+`);
+  const called = () => existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [];
+  if ((await runner(["new-session", "-d", "-s", target, "-n", "control", process.execPath, script])).exitCode) return ctx.skip();
+  const { record, stop } = await serve(root, spawn);
+  try {
+    await runner(["new-window", "-d", "-t", target, "-n", "codex", "cat"]);
+    const pane = (await runner(["display-message", "-p", "-t", `=${target}:=control`, "#{pane_id}"])).stdout.trim();
+    await expect.poll(() => tmux.capturePane(`=${target}:=control`)).toContain("coord [? help]");
+    const coordinate = () => {
+      const result = claimCoordinator(root, 1, "coordinator", { pane });
+      if (!("claim" in result)) throw new Error("not claimed");
+      return result.claim;
+    };
+    const { control, redeem, connect } = requests(record);
+    const spec = { ...registration, key: 1, agents: agents.slice(0, 1), primary: await tmux.primaryIdentity(1), start: startIdentity(root, 1) };
+    let claim = coordinate();
+    const path = (await redeem(launchUrl((await (await control("register", { registration: spec })).json()).file))).headers.get("location")!;
+    const load = async () => {
+      const feed = connect(path + "status");
+      const messages: { feed: string; console?: { state: string; lines: string[] }; result?: { report: string; url: string | null } }[] = [];
+      feed.on("message", data => messages.push(JSON.parse(String(data))));
+      await expect.poll(() => messages.at(-1)?.console, { timeout: 5000 }).toBeTruthy();
+      return { feed, id: messages[0]!.feed, latest: () => messages.at(-1)! };
+    };
+    const reload = async (old: { feed: WebSocket }) => { const closed = once(old.feed, "close"); old.feed.close(); await closed; return load(); };
+    const open = async (id: string) => {
+      const socket = connect(`${path}${id}/term/control`);
+      const verified: boolean[] = [];
+      socket.on("message", (data, binary) => { if (!binary) verified.push(JSON.parse(String(data)).verified); });
+      await expect.poll(() => verified.at(-1), { timeout: 6000 }).toBe(true);
+      return socket;
+    };
+    let page = await load();
+    expect(page.latest().console).toMatchObject({ state: "live" });
+    let console = await open(page.id);
+    const type = (text: string) => console.send(Buffer.from(text));
+    type("s");
+    await expect.poll(called).toEqual(["status:"]);
+    // A paste arrives whole and is never a command, however large it is.
+    type(`\x1b[200~${"x".repeat(200_000)}q\x1b[201~`);
+    type("/");
+    type(`\x1b[200~steer ${"y".repeat(1500)}q\x1b[201~`);
+    type("\r");
+    await expect.poll(called, { timeout: 5000 }).toEqual(["status:", `steer:${"y".repeat(1500)}q`]);
+
+    // The same pane, but no longer this coordinator: a key already on its way goes nowhere.
+    const gone = once(console, "close");
+    claim.release();
+    type("p");
+    await gone;
+    await once(connect(`${path}${page.id}/term/control`), "error");
+    openCoordinatorLog(paths).write("Working\ncoord: push failed: https://owner:hunter2@example.com/x.git\n");
+    page = await reload(page);
+    expect(page.latest().console).toMatchObject({ state: "stopped", code: null, resume: expect.stringContaining("coord run --issue 1") });
+    expect(page.latest().console!.lines.join("\n")).toMatch(/Working\ncoord: push failed/);
+    expect(JSON.stringify(page.latest())).not.toContain("hunter2");
+    claim = coordinate();
+    await expect.poll(() => page.latest().console, { timeout: 5000 }).toEqual({ state: "live", token: claim.token });
+    console = await open(page.id);
+    type("s");
+    await expect.poll(called).toHaveLength(3);
+    expect(called()).not.toContain("pause:");
+
+    // Completion is saved before the coordinator ends. The page stays, also without its session.
+    mutateCursorsState(paths, state => ({ ...state, completed: true }));
+    await expect.poll(() => page.latest().result?.report, { timeout: 5000 }).toContain("issue 1");
+    expect(page.latest().console).toMatchObject({ state: "live" });
+    page = await reload(page);
+    expect(page.latest().result?.report).toContain("issue 1");
+    claim.release();
+    await runner(["kill-session", "-t", "=" + target]);
+    const titles = tmux.ownerTerminalTitles(1, ["codex"]);
+    await control("finish", { titles });
+    page = await reload(page);
+    expect(page.latest()).toMatchObject({ console: { state: "stopped" }, result: { report: expect.stringContaining("issue 1") } });
+    const closed = once(page.feed, "close");
+    await control("close", { titles });
+    expect((await closed)[0]).toBe(4001);
+    expect((await fetch(daemonAddress(record) + path)).status).toBe(403);
+    // It can be opened again later, when nothing of its session is left.
+    const later = await (await control("register", { registration: { ...spec, primary: null }, remote: true })).json();
+    expect(later.code).toMatch(/^[a-f0-9]{64}$/);
+  } finally { stop(); await wait(20); await runner(["kill-server"]); }
 });
 
 const scenarios = ["manual", "drop during input", "drop during registration", "drop during status"] as const;

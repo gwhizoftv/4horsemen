@@ -1,6 +1,6 @@
 import { existsSync, linkSync, mkdirSync, statSync, chmodSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { repairHelper } from "../src/xtermOwnerUi.js";
 import { DOCTOR_CODES, doctor, inspectStartupAgent, renderDoctorReport } from "../src/doctor.js";
 import { initializeOperationalState, readConfig, writeCursorsState, type StartState } from "../src/state.js";
@@ -118,6 +118,24 @@ describe("coord doctor", () => {
     expect(check("client")).toEqual([]);
     writeFileSync(join(clone, "client/.nvmrc"), "99.99.99");
     expect(check("client")).toEqual(["node (99.99.99 required by .nvmrc)"]);
+  });
+
+  it.each([true, false])("reports a pinned Node that agents cannot use once, with its install command (checks: %s)", (checks) => {
+    const { fixture, clone } = installed(checks ? undefined : { checks: [], verify: { precommit: [], prepush: [] } });
+    const nvm = join(fixture.workspaceRoot, "nvm");
+    const findings = () => report(fixture).findings.filter((entry) => entry.class === "toolchain");
+    // Node itself is on PATH; the launcher still needs nvm to have it.
+    const pin = process.versions.node;
+    writeFileSync(join(clone, ".nvmrc"), `${pin}\n`);
+    vi.stubEnv("NVM_DIR", nvm);
+    try {
+      expect(findings()).toEqual([expect.objectContaining({ subject: clone, remediation: expect.stringMatching(/^Install nvm .*nvm install [\d.]+$/) })]);
+      mkdirSync(nvm);
+      writeFileSync(join(nvm, "nvm.sh"), 'nvm() { [ "$1" = use ] && [ -e "$NVM_DIR/$(cat .nvmrc)" ]; }\n');
+      expect(findings()).toEqual([expect.objectContaining({ subject: clone, remediation: `Run: nvm install ${pin}` })]);
+      writeFileSync(join(nvm, pin), "");
+      expect(findings()).toEqual([]);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it.each(["local", "coordinator"] as const)("inspects the active %s policy after saved settings change", (mode) => {

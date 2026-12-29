@@ -197,29 +197,47 @@ On versions without those callbacks, live approval menus can still be detected.
 
 ### View agents from another computer
 
-When coord runs on an Ubuntu server, such as an EC2 instance, you can open the
-same browser page on your desktop. Both computers need a coord checkout that
-includes `scripts/remote-view.sh`, and your desktop needs SSH access to the
-server. Install the browser requirements above on the server. It needs no
-desktop or browser, so ignore a doctor warning about a missing `xdg-open`.
+When coord runs on an Ubuntu server, such as an EC2 instance, you can start an
+issue there and use its browser page on your desktop. Install or update coord on
+both computers. Your desktop needs SSH access to the server. Install the browser
+requirements above on the server. It needs no desktop or browser, so ignore a
+doctor warning about a missing `xdg-open`.
 
-Onboard on the server with `--owner-ui none` and start the issue there inside
-tmux, so it keeps running after you disconnect. Then run this on your desktop:
+Onboard the repository on the server; any `--owner-ui` works. Then run this on
+your desktop:
 
 ```sh
-~/.local/share/coordination/scripts/remote-view.sh my-server 42 ~/work/my-app
+coord remote my-server 42 ~/work/my-app
 ```
 
 The arguments are the SSH host, the issue number or `manual`, and the
-repository's path on the server. Keep the command running while you use the
-page. After a network drop it reconnects and the page recovers. Ctrl-C closes
-the tunnel and leaves coord and the agents running. Run it again to reopen the
-page, after closing any copy that is still open.
+repository's path on the server. The command starts the issue, or joins it if it
+is already running, and opens its page here. The **Coord** tab is the
+coordinator's own console. The coordinator runs in tmux on the server, so it does
+not depend on this connection.
 
-The page can type into your agents' terminals. The script connects the two
+Keep the command running while you use the page. After a network drop it
+reconnects and the page recovers. Ctrl-C closes the tunnel and leaves coord and
+the agents running. Run it again, here or on another computer, to move the
+session to a new page. The old page keeps working until the new one connects.
+
+If the command fails it names the computer and what to fix there, such as
+installing or updating coord, or onboarding the repository. It finds the server's
+tools through your login shell. If that shell ends early, it falls back to
+`~/.local/bin` and the PATH of a running tmux server.
+
+The page can type into your agents' terminals. The command connects the two
 computers only through SSH and listens only on `127.0.0.1`. Do not open the
 port in a firewall or security group, and do not run it on a shared desktop
 account.
+
+`coord remote` replaces `scripts/remote-view.sh`, which was removed.
+
+### Before you upgrade from a version without the Coord tab
+
+An older version cannot be seen by the check that keeps an issue to one
+coordinator. Stop each running coordinator with `q` before you upgrade, then
+resume with `coord 42`.
 
 ## Toolchain versions and upgrades
 
@@ -773,8 +791,9 @@ coord wipe-issue N --product /path/to/app
   # --dry-run
 ```
 
-To close owner Terminal windows and kill issue tmux sessions without wiping
-runtime or branches:
+Both commands refuse while an issue's coordinator is running. Stop it first with
+`coord detach N`. To stop the coordinator, close owner views and kill issue tmux
+sessions without wiping runtime or branches:
 
 ```bash
 coord detach N --product /path/to/app
@@ -1085,7 +1104,10 @@ reports the skip. Declaring a final check alone never approves a clone install.
 
 Onboarding installs after saving settings. Fresh issue starts check each
 selected clone after checkout. Coord uses the project's `.nvmrc` with a
-repository-root fallback. Install the required Node version beforehand.
+repository-root fallback. Agent launchers select that version with nvm, so nvm
+must have it. If it is missing, `coord doctor`, onboarding, `coord N` and
+`coord manual` report it before any agent starts, with the command to run, such as
+`nvm install 24.22.1`.
 A private receipt records a clean success, the approved settings, Node
 version, project manifests, locks and observed outputs. Unchanged clones
 skip installation. Removing an observed dependency directory, Yarn PnP

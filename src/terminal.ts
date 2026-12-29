@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { browserBatch, viewerControl } from "./xtermOwnerUi.js";
+import { browserBatch, browserLink, viewerControl } from "./xtermOwnerUi.js";
 import { issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
 import type { ProcessRunner } from "./runLoop.js";
 import { readConfig, readStartState, ownerUiKindSchema, resolveOwnerUi,
@@ -95,10 +95,21 @@ export type PaneIdentity = { windowId: string; paneId: string; panePid: number; 
 /** Antigravity review keys must still target the process marked by this restart. */
 export type ReviewPane = { windowId: string; paneId: string; token: string; correction?: boolean };
 
+/** A program to run in the control window with exactly this environment. */
+export type HostedCommand = { argv: readonly string[]; cwd: string; env: NodeJS.ProcessEnv };
+
+/** Whether an agent this adapter launched is really running, with its last output when it is not. */
+export type LaunchCheck = { agent: string; state: "running" | "exited" | "unconfirmed"; detail: string; output: string[] };
+
 export type PaneRestartOutcome =
   | { status: "restarted" }
   /** Nothing was replaced: the pane is not provably idle, or is no longer the same process. */
   | { status: "deferred"; reason: string };
+
+/** What to tell the owner about agents that are not running, or nothing. */
+export const launchProblems = (checks: readonly LaunchCheck[]): string[] => checks.filter((check) => check.state !== "running")
+  .flatMap((check) => [`[WARN] ${check.agent}: ${check.detail}. ${check.output.length > 0 ? "Its last output:" : "It printed nothing."}`,
+    ...check.output.map((line) => `    ${line}`)]);
 
 /** Session names must be stable across commands. Only the issuing adapter interprets a pane target. */
 export interface TerminalAdapter {
@@ -115,6 +126,19 @@ export interface TerminalAdapter {
   ): Promise<OpenOwnerAgentClientsResult>;
   issueEnvironmentDiagnostic?(issue: number): Promise<string>;
   agentPlacementDiagnostics?(key: SessionKey, agents: readonly AgentConfig[]): Promise<string[]>;
+
+  /** Look once, after the views have opened, at the agents this adapter launched. Others are left out. */
+  confirmLaunch?(key: SessionKey, agents: readonly AgentConfig[]): Promise<LaunchCheck[]>;
+  /** Run the coordinator in the issue's control window. Refuses when the owner uses that window. */
+  hostConsole?(issue: number, command: HostedCommand): Promise<void>;
+  /** How the coordinator in the control window ended, or null while it runs. */
+  consoleExit?(issue: number): Promise<{ code: number | null; output: string } | null>;
+  /** Show the coordinator in this terminal until the owner leaves it or `ended` says that it is over. */
+  followConsole?(issue: number, ended: () => boolean): Promise<void>;
+  /** End the agents and their views but keep the control window. */
+  stopAgents?(issue: number, agents: readonly AgentConfig[]): Promise<void>;
+  /** A one-time browser link for whoever receives it. Opens nothing here and does not wait for the page. */
+  remoteLink?(key: SessionKey, agents: readonly AgentConfig[]): Promise<string>;
 
   target(key: SessionKey, agent: string): string;
   inspectPane(target: string): Promise<PaneState>;
@@ -188,7 +212,10 @@ export interface TerminalBackend {
   /** Construction must have no side effects. Conflict checks also use this to resolve names. */
   create(workspace: TerminalWorkspace): TerminalAdapter;
   sessionExists(name: string, runner: ProcessRunner, cwd: string): Promise<boolean>;
-  detachIssue(options: Teardown & { issue: SessionKey; terminalCloser?: OwnerTerminalCloser | null }): Promise<DetachIssueResult>;
+  /** `finish`: the issue has completed, so its browser page stays open with the result. Otherwise the page is withdrawn. */
+  detachIssue(options: Teardown & {
+    issue: SessionKey; terminalCloser?: OwnerTerminalCloser | null; finish?: boolean
+  }): Promise<DetachIssueResult>;
   detachAllOwnerUiSync(options: Teardown & { issues: readonly number[]; includeManual: boolean }): DetachIssueResult;
 }
 
@@ -219,7 +246,7 @@ export const darwinTitlesToClose = (options: Teardown, keys: SessionKey[], listi
   });
 };
 
-const closerFor = (options: Teardown, keys: SessionKey[]): OwnerTerminalCloser | null | undefined => {
+const closerFor = (options: Teardown, keys: SessionKey[], page: "close" | "finish" = "close"): OwnerTerminalCloser | null | undefined => {
   const { root, settings } = options;
   if (!root || !settings || options.dryRun) return undefined;
   if (process.env.VITEST !== undefined) return null;
@@ -227,7 +254,7 @@ const closerFor = (options: Teardown, keys: SessionKey[]): OwnerTerminalCloser |
     const darwin = process.platform === "darwin" ? darwinTitlesToClose(options, keys,
       spawnSync("tmux", ["list-sessions", "-F", "#{session_name}:#{session_group}:#{@coord-owner-ui}"],
         { encoding: "utf8", timeout: 2000 }).stdout ?? "") : [];
-    try { viewerControl(root, "close", titles); }
+    try { viewerControl(root, page, titles); }
     finally { if (darwin.length) closeDarwinTerminalWindows(darwin); }
   };
 };
@@ -239,13 +266,14 @@ export const defaultTerminalBackend: TerminalBackend = {
     if (settings.kind === "xterm" && root && process.env.VITEST === undefined)
       return new TmuxController(undefined, namespace, null, titles => { viewerControl(root, "close", titles); },
         undefined, terminalGroup, titles => viewerControl(root, "probe", titles), null, "xterm",
-        browserBatch(root, namespace, terminalGroup, settings));
+        browserBatch(root, namespace, terminalGroup, settings), browserLink(root, namespace, terminalGroup, settings));
     return new TmuxController(undefined, namespace, null, null, undefined, terminalGroup, null, null, "none");
   },
   sessionExists: async (name, runner, cwd) =>
     process.env.VITEST === undefined && tmuxSessionExists(name, runner, cwd),
   detachIssue: options => detachIssue({ ...options, tmuxNamespace: options.namespace,
-    terminalCloser: options.terminalCloser === undefined ? closerFor(options, [options.issue]) : options.terminalCloser }),
+    terminalCloser: options.terminalCloser === undefined
+      ? closerFor(options, [options.issue], options.finish ? "finish" : "close") : options.terminalCloser }),
   detachAllOwnerUiSync: options => {
     const result = detachAllOwnerUiSync({ ...options, tmuxNamespace: options.namespace,
       terminalCloser: closerFor(options, options.includeManual ? [...options.issues, "manual"] : [...options.issues]) });

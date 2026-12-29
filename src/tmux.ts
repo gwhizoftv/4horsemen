@@ -1,15 +1,21 @@
-import { constants, accessSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  constants, accessSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync
+} from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
-import { platform } from "node:os";
+import { Socket } from "node:net";
+import { constants as osConstants, platform, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isGrokSeat, type AgentConfig, type OwnerUiKind } from "./state.js";
-import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside } from "./paths.js";
+import { fileEnd } from "./coordinatorRunner.js";
+import { PASTE_RESET } from "./interactive.js";
+import { agentRuntimePaths, assertNoSymlink, containedPath, CONTROL_WINDOW, isPathInside } from "./paths.js";
+import { redactDiagnostic } from "./resourceEvidence.js";
 import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher } from "./setupWorkspace.js";
 import { shellQuote } from "./agentHookSync.js";
 import { sha256 } from "./hash.js";
 import type { ProcessRunner } from "./runLoop.js";
 import type {
-  GateReason, GrokLaunch, NudgeOutcome, OpenOwnerAgentClientsResult, OwnerReminderOutcome,
+  GateReason, GrokLaunch, HostedCommand, LaunchCheck, NudgeOutcome, OpenOwnerAgentClientsResult, OwnerReminderOutcome,
   OwnerTerminalCloser, PaneIdentity, PaneRestartOutcome, PaneState, PromptBlockedReason, ReviewPane, SessionKey, TerminalLogDir, TerminalAdapter
 } from "./terminal.js";
 
@@ -932,6 +938,9 @@ export type BrowserBatch = (
   key: SessionKey, primary: PrimaryIdentity, agents: readonly AgentConfig[], assertAuthority: () => void, onlyMissing: boolean
 ) => Promise<string[]>;
 
+/** Registers a remote page and returns its one-time link. Nobody has opened it yet. */
+export type BrowserLink = (key: SessionKey, primary: PrimaryIdentity | null, agents: readonly AgentConfig[]) => Promise<string>;
+
 export type OwnerTerminalLaunch = {
   attach?: string[];
   agentId: string;
@@ -1171,8 +1180,66 @@ const pipeToLog = (log: string): string => {
     .replaceAll("#", "##").replaceAll("%", "%%");
 };
 
+/** The last few lines an agent printed, without terminal codes, credentials or the log's own timestamps. */
+const lastLines = (text: string): string[] => text.split("\n")
+  .map((line) => redactDiagnostic(line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, ""), 400))
+  .filter((line) => line !== null).slice(-10);
+
+/** What a manual agent prints while it launches. Kept in memory only, because manual work is never recorded. */
+type LaunchOutput = { pipe: string; text(): string; close(): void };
+const captureLaunch = (): LaunchOutput | null => {
+  const dir = mkdtempSync(join(tmpdir(), "coord-launch-"));
+  const pipe = join(dir, "output");
+  const remove = (): void => rmSync(dir, { recursive: true, force: true });
+  try {
+    if (spawnSync("mkfifo", ["-m", "600", pipe], { timeout: 2_000 }).status !== 0) throw new Error("no named pipe");
+    const socket = new Socket({ fd: openSync(pipe, constants.O_RDWR | constants.O_NONBLOCK), readable: true, writable: false });
+    let tail = Buffer.alloc(0);
+    socket.on("data", (chunk: Buffer) => { tail = Buffer.concat([tail, chunk]).subarray(-65_536); });
+    socket.on("error", () => undefined);
+    socket.unref();
+    return {
+      // Its name is gone once the recorder has opened it, and without this reader the recorder ends.
+      pipe: `exec > ${shellQuote(pipe)}; rm -rf ${shellQuote(dir)}; exec cat`.replaceAll("#", "##").replaceAll("%", "%%"),
+      text: () => tail.toString("utf8"), close: () => { socket.destroy(); remove(); }
+    };
+  } catch { remove(); return null; }
+};
+
+/** A launcher runs in a shell and then becomes the agent. */
+const LAUNCHER_SHELL = /^-?(?:(?:ba|z|da|k|fi|tc|c)?sh|env)?$/;
+const LAUNCH_CHECK_MS = 10_000;
+const LAUNCH_SETTLE_MS = 1_000;
+const LAUNCH_POLL_MS = 200;
+
+/** Belongs to one terminal. The control window's own terminal sets these. */
+const TERMINAL_ENV = /^(?:TMUX|TMUX_PANE|TERM|TERM_.*|COLORTERM|COLUMNS|LINES|SHLVL|PWD|OLDPWD|_|WINDOWID|STY|ITERM_.*|LC_TERMINAL.*|COORD_COPY_TO_CLIPBOARD)$/;
+/** An idle control window may still be running the owner's shell startup files. */
+const CONTROL_IDLE_MS = 10_000;
+
+/** True while a shell waits at its prompt: a program in front of it has its own process group. */
+const shellIsIdle = (pid: number): boolean => {
+  const listed = spawnSync("ps", ["-o", "tpgid=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
+  return listed.status === 0 && Number(listed.stdout.trim()) === pid;
+};
+
+/** Attaches this process's own terminal, and resolves when that client ends. */
+export type TerminalAttacher = (args: readonly string[], signal: AbortSignal) => Promise<void>;
+const attachThisTerminal: TerminalAttacher = (args, signal) => new Promise((done) => {
+  const env = { ...process.env };
+  // tmux refuses to attach from inside tmux otherwise.
+  for (const name of ["TMUX", "TMUX_PANE"]) Reflect.deleteProperty(env, name);
+  const client = spawn("tmux", [...args], { stdio: "inherit", env, signal });
+  client.once("error", () => { if (client.pid === undefined) done(); });
+  client.once("close", () => done());
+});
+
 const describeExit = (status: string, signal: string): string =>
   signal !== "" ? `signal ${signal}` : status !== "" ? `status ${status}` : "exit details unavailable";
+
+/** tmux names a signal, such as `KILL`, or gives its number, depending on its version. */
+const signalNumber = (signal: string): number =>
+  Number(signal) || (osConstants.signals as Record<string, number>)[`SIG${signal.replace(/^SIG/, "").toUpperCase()}`] || 0;
 
 /** Bounds each inspection, and the shared wait for newly opened tabs to attach. */
 const OWNER_ATTACH_TIMEOUT_MS = 5_000;
@@ -1314,8 +1381,13 @@ export class TmuxController implements TerminalAdapter {
     private readonly titleProbe: OwnerTerminalTitleProbe | null = hostTerminal(listOpenDarwinTerminalTitles),
     private readonly clipboardCommand: string | null = defaultClipboardCommand(),
     private readonly kind: OwnerUiKind = "terminal",
-    private readonly browserBatch?: BrowserBatch
+    private readonly browserBatch?: BrowserBatch,
+    private readonly browserLink?: BrowserLink,
+    private readonly attachTerminal: TerminalAttacher = attachThisTerminal
   ) {}
+
+  /** Panes this controller launched and nobody has checked yet, by agent. */
+  private readonly launched = new Map<string, { target: string; output: LaunchOutput | null }>();
 
   async primaryIdentity(key: SessionKey): Promise<PrimaryIdentity> {
     const session = this.sessionName(key);
@@ -1885,6 +1957,7 @@ export class TmuxController implements TerminalAdapter {
           `[WARN] ${agent.id}: the pane in ${target} has exited (${describeExit(status, signal)}; this alone does not show why)` +
             `${logNote}; inspect it, then restart the agent through coord.`
         );
+        lines.push(...lastLines(fileEnd(log, 65_536)).map((line) => `    ${line}`));
       } else if (startPath !== "" && resolve(startPath) !== resolve(agent.root)) {
         lines.push(`[WARN] ${agent.id}: the pane in ${target} started in ${startPath}, not its clone ${resolve(agent.root)}.`);
       } else {
@@ -2009,6 +2082,16 @@ export class TmuxController implements TerminalAdapter {
       await grok.prepare!(grokAgent);
     }
     assertAuthority();
+    if (key !== "manual") {
+      // Someone may have closed the coordinator's window, or a session rebuilt from a view may lack it.
+      const windows = await this.runner(["list-windows", "-t", `=${session}:`, "-F", "#{window_name}"]);
+      assertAuthority();
+      if (windows.exitCode === 0 && windows.stdout.trim() !== "" && !windows.stdout.split("\n").includes(CONTROL_WINDOW)) {
+        const control = await this.runner(["new-window", "-d", "-t", `=${session}:`, "-n", CONTROL_WINDOW]);
+        assertAuthority();
+        if (control.exitCode !== 0) throw new Error(`cannot create the ${CONTROL_WINDOW} window in ${session}: ${control.stderr}`);
+      }
+    }
     for (const agent of agents) {
       const target = `${session}:${safeName(agent.id)}`;
       const present = await this.runner(["list-windows", "-t", session, "-F", "#{window_name}"]);
@@ -2090,11 +2173,229 @@ export class TmuxController implements TerminalAdapter {
   private async launchAgent(
     target: string, agent: AgentConfig, launcher: string, logDir: string | undefined, grok?: GrokLaunch
   ): Promise<TmuxResult> {
-    return this.runner(joinCommands(this.launchCommands(target, agent, launcher, logDir, grok)));
+    const output = target.startsWith("coord-manual-") ? captureLaunch() : null;
+    const result = await this.runner(joinCommands(this.launchCommands(target, agent, launcher, logDir, grok, undefined, output?.pipe)));
+    this.launched.get(agent.id)?.output?.close();
+    if (result.exitCode === 0) this.launched.set(agent.id, { target, output });
+    else output?.close();
+    return result;
+  }
+
+  /**
+   * Whether each agent this controller launched is really running. A launcher
+   * that fails leaves a pane tmux still lists, so wait for its shell to hand
+   * over to any program and look once more a second later. Panes that were
+   * already running add no delay.
+   */
+  async confirmLaunch(key: SessionKey, agents: readonly AgentConfig[]): Promise<LaunchCheck[]> {
+    const pending = agents.flatMap((agent) => {
+      const launch = this.launched.get(agent.id);
+      if (launch === undefined || !launch.target.startsWith(`${this.sessionName(key)}:`)) return [];
+      this.launched.delete(agent.id);
+      return [{ agent: agent.id, ...launch, runningSince: null as number | null }];
+    });
+    const checks: LaunchCheck[] = [];
+    try {
+      for (let waited = 0; ; waited += LAUNCH_POLL_MS) {
+        for (const launch of pending) {
+          if (checks.some((check) => check.agent === launch.agent)) continue;
+          const pane = await this.inspectPane(launch.target).catch(() => null);
+          if (pane !== null && !pane.unknown && !pane.alive) {
+            const { exit, output } = await this.exitReport(launch.target);
+            checks.push({ agent: launch.agent, state: "exited", detail: `exited at launch (${exit})`,
+              output: launch.output === null ? output : lastLines(launch.output.text()) });
+          } else if (pane === null || pane.unknown || LAUNCHER_SHELL.test(pane.foreground)) launch.runningSince = null;
+          else if ((launch.runningSince ??= waited) + LAUNCH_SETTLE_MS <= waited)
+            checks.push({ agent: launch.agent, state: "running", detail: "running", output: [] });
+        }
+        if (checks.length === pending.length || waited >= LAUNCH_CHECK_MS + LAUNCH_SETTLE_MS) break;
+        await this.sleep(LAUNCH_POLL_MS);
+      }
+      for (const launch of pending) {
+        if (checks.some((check) => check.agent === launch.agent)) continue;
+        checks.push({ agent: launch.agent, state: "unconfirmed",
+          detail: `not confirmed: its launcher had not started the agent after ${LAUNCH_CHECK_MS / 1000} seconds`,
+          output: launch.output === null ? (await this.exitReport(launch.target)).output : lastLines(launch.output.text()) });
+      }
+    } finally {
+      for (const { output, target } of pending) {
+        if (output === null) continue;
+        await this.runner(["pipe-pane", "-t", target]).catch(() => undefined);
+        output.close();
+      }
+    }
+    return checks;
+  }
+
+  private async exitReport(target: string): Promise<{ exit: string; output: string[] }> {
+    const result = await this.runner(["display-message", "-p", "-t", target,
+      "#{pane_dead_status}:#{pane_dead_signal}:#{@coord-log}"]).catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+    const [status = "", signal = "", ...log] = result.stdout.trim().split(":");
+    return { exit: describeExit(status, signal), output: lastLines(fileEnd(log.join(":"), 65_536)) };
+  }
+
+  /** The active pane of the control window, or null when there is none. */
+  private async consolePane(issue: number): Promise<{
+    id: string; pid: number; dead: boolean; code: number | null; hosted: boolean; command: string
+  } | null> {
+    const session = this.sessionName(issue);
+    const result = await this.runner(["display-message", "-p", "-t", `=${session}:=${CONTROL_WINDOW}`,
+      "#{session_name}:#{window_name}:#{pane_id}:#{pane_pid}:#{pane_dead}:#{pane_dead_status}:#{pane_dead_signal}:#{@coord-console}:#{pane_current_command}"])
+      .catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+    // tmux can answer for another window when this one is gone.
+    const row = result.exitCode !== 0 ? null
+      : /^([^:]+):([^:]+):(%\d+):(\d+):([01]):(\d*):([^:]*):(\d*):(.*)$/.exec(result.stdout.trim());
+    if (row === null || row[1] !== session || row[2] !== CONTROL_WINDOW) return null;
+    return { id: row[3]!, pid: Number(row[4]), dead: row[5] === "1", hosted: row[8] === row[4], command: row[9]!,
+      code: row[6] ? Number(row[6]) : row[7] ? 128 + signalNumber(row[7]) : null };
+  }
+
+  /**
+   * Run the coordinator in the control window, in place of its idle shell. The
+   * window outlives it, so its exit code and last screen can still be read. The
+   * environment goes in on stdin: arguments are visible to every user.
+   */
+  async hostConsole(issue: number, { argv, cwd, env }: HostedCommand): Promise<void> {
+    const session = this.sessionName(issue);
+    const target = `=${session}:=${CONTROL_WINDOW}`;
+    for (let waited = 0; ; waited += LAUNCH_POLL_MS) {
+      const pane = await this.consolePane(issue);
+      if (pane === null) throw new Error(`tmux session ${session} has no ${CONTROL_WINDOW} window.`);
+      if (pane.dead || (!pane.hosted && shellIsIdle(pane.pid))) break;
+      if (waited >= CONTROL_IDLE_MS) {
+        throw new Error(`The ${CONTROL_WINDOW} window of ${session} is running ${pane.command || "another program"}. ` +
+          "End it there, then run this command again.");
+      }
+      await this.sleep(LAUNCH_POLL_MS);
+    }
+    const passed = Object.entries(env).filter(([name, value]) => value !== undefined && name !== "" && !TERMINAL_ENV.test(name));
+    // tmux would add what its server or session has and this caller does not.
+    const inherited = new Set<string>();
+    for (const scope of [["-g"], ["-t", `=${session}`]]) {
+      const listed = await this.runner(["show-environment", ...scope]);
+      for (const line of listed.stdout.split("\n")) {
+        const name = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(line)?.[1];
+        if (name !== undefined && env[name] === undefined && !TERMINAL_ENV.test(name)) inherited.add(name);
+      }
+    }
+    // On one line, so that a failure stops the commands after it.
+    const hosted = await this.runner(["source-file", "-"], `${commandString([
+      ["set-option", "-w", "-t", target, "remain-on-exit", "on"],
+      ["clear-history", "-t", target],
+      ["respawn-pane", "-k", "-t", target, "-c", cwd, ...passed.flatMap(([name, value]) => ["-e", `${name}=${value}`]),
+        "env", ...[...inherited].flatMap((name) => ["-u", name]), ...argv],
+      ["set-option", "-w", "-F", "-t", target, "@coord-console", "#{pane_pid}"],
+      ["display-message", "-p", "-t", target, "coord-hosted"]
+    ])}\n`);
+    if (hosted.exitCode !== 0 || !hosted.stdout.includes("coord-hosted")) {
+      throw new Error(`cannot start the coordinator in ${session}: ${hosted.stderr || "tmux did not confirm it"}`);
+    }
+  }
+
+  /** How the hosted coordinator ended, or null while it runs. */
+  async consoleExit(issue: number): Promise<{ code: number | null; output: string } | null> {
+    const pane = await this.consolePane(issue);
+    if (pane !== null && !pane.dead && pane.hosted) return null;
+    if (pane === null || !pane.hosted) return { code: null, output: "" };
+    const screen = await this.runner(["capture-pane", "-p", "-J", "-S", "-100", "-t", pane.id]);
+    return { code: pane.code, output: screen.exitCode === 0 ? screen.stdout.trim() : "" };
+  }
+
+  /** End a paste that lost its terminal, unless another terminal may be the one pasting. */
+  private async resetPaste(issue: number): Promise<void> {
+    const pane = await this.consolePane(issue);
+    if (pane === null || pane.dead || !pane.hosted) return;
+    // The page passes each paste whole, so it never leaves one open.
+    const page = `${pane.id}:${agentLinkName(this.sessionName(issue), CONTROL_WINDOW, "xterm")}`;
+    const clients = await this.runner(["list-clients", "-F", "#{pane_id}:#{session_name}"]);
+    if (clients.exitCode !== 0 ||
+        clients.stdout.split("\n").some((row) => row.startsWith(`${pane.id}:`) && row !== page)) return;
+    const keys = [...Buffer.from(PASTE_RESET)].map((byte) => byte.toString(16)).join(" ");
+    await this.runner(["if-shell", "-F", "-t", pane.id,
+      allOf(`#{==:#{pane_pid},${pane.pid}}`, "#{==:#{pane_dead},0}"), `send-keys -t ${pane.id} -H ${keys}`]);
+  }
+
+  /**
+   * Show the coordinator in this terminal and accept its keys, until it ends or
+   * the owner detaches. The terminal has its own linked session: another client
+   * of the primary that switches windows must not move this one, whose next key
+   * would then reach an agent. One terminal at a time; a newer one takes over.
+   */
+  async followConsole(issue: number, ended: () => boolean): Promise<void> {
+    const session = this.sessionName(issue);
+    const link = agentLinkName(session, CONTROL_WINDOW);
+    const { socket } = await this.primaryIdentity(issue);
+    const mine = `#{==:#{@coord-caller},${process.pid}}`;
+    const alone = async (): Promise<boolean> =>
+      (await this.runner(["list-clients", "-t", `=${link}`, "-F", "#{client_pid}"])).stdout.trim() === "";
+    const stop = new AbortController();
+    let received: NodeJS.Signals | null = null;
+    const signals = ["SIGHUP", "SIGTERM", "SIGINT"] as const;
+    const note = (signal: NodeJS.Signals): void => { received ??= signal; stop.abort(); };
+    // A terminal that closes mid-paste must still be able to end that paste.
+    for (const signal of signals) process.on(signal, note);
+    try {
+      // A caller that is just leaving may remove the link between these commands.
+      for (let attempt = 0; ; attempt += 1) {
+        const linked = (await this.listSessions()).find((item) => item.name === link);
+        if (linked === undefined) await this.runner(["new-session", "-d", "-s", link, "-t", `=${session}`]);
+        else if (linked.group !== session) throw new Error(`tmux session ${link} is not linked to ${session}`);
+        const ready = await this.runner(joinCommands([
+          ["set-option", "-t", `=${link}:`, "@coord-caller", String(process.pid)],
+          ["set-option", "-t", `=${link}:`, "destroy-unattached", "off"],
+          ["select-window", "-t", `=${link}:=${CONTROL_WINDOW}`],
+          ...sessionScrollOptions(link), ...noClipboard(link),
+          // Only this terminal's owner can select text here.
+          ["set-environment", "-t", `=${link}`, COORD_COPY_TO_CLIPBOARD_ENV, "1"]
+        ]));
+        if (ready.exitCode === 0) break;
+        if (attempt === 2) throw new Error(`cannot show the coordinator in this terminal: ${ready.stderr}`);
+      }
+      // Fails when no client is attached anywhere, and then there is nothing to detach.
+      await this.runner(["detach-client", "-s", `=${link}`]);
+      for (let tries = 0; tries < 20 && !await alone(); tries += 1) await this.sleep(50);
+      await this.resetPaste(issue);
+      let open = true;
+      const client = this.attachTerminal(["-S", socket, "attach-session", "-t", `=${link}`], stop.signal)
+        .finally(() => { open = false; });
+      while (open) {
+        await Promise.race([client, this.sleep(250)]);
+        if (open && ended()) await this.runner(["detach-client", "-s", `=${link}`]);
+      }
+      await client;
+    } finally {
+      for (let tries = 0; tries < 20 && !await alone(); tries += 1) await this.sleep(50);
+      await this.resetPaste(issue).catch(() => undefined);
+      // A newer caller has put its own mark on the link and is about to use it.
+      await this.runner(["if-shell", "-F", "-t", `=${link}:`, allOf(mine, "#{==:#{session_attached},0}"), `kill-session -t =${link}`])
+        .catch(() => undefined);
+      for (const signal of signals) process.off(signal, note);
+    }
+    if (received !== null) process.kill(process.pid, received);
+  }
+
+  /** End every agent and its views, and keep the coordinator's window and the page that shows it. */
+  async stopAgents(issue: number, agents: readonly AgentConfig[]): Promise<void> {
+    const session = this.sessionName(issue);
+    // Terminal windows can only be found while their sessions still give them a title.
+    if (this.kind === "terminal") this.closeOwnerAgentClients(issue, agents.map((agent) => agent.id));
+    await this.recordPaneExits(["-s", "-t", session]);
+    const links = new Set(agents.flatMap((agent) => agentLinks(session, agent.id)));
+    for (const name of await this.listIssueSessions(issue)) if (links.has(name)) await this.runner(["kill-session", "-t", `=${name}`]);
+    const stopped = await this.runner(["kill-window", "-a", "-t", `=${session}:=${CONTROL_WINDOW}`]);
+    if (stopped.exitCode !== 0) throw new Error(`cannot stop the agents in ${session}: ${stopped.stderr}`);
+  }
+
+  /** A one-time link to this session's browser page. Whoever receives it opens it. */
+  async remoteLink(key: SessionKey, agents: readonly AgentConfig[]): Promise<string> {
+    if (this.browserLink === undefined) throw new Error("A remote link requires the browser owner UI.");
+    // A completed issue has no session left.
+    return this.browserLink(key, await this.primaryIdentity(key).catch(() => null), agents);
   }
 
   private launchCommands(
-    target: string, agent: AgentConfig, launcher: string, logDir: string | undefined, grok?: GrokLaunch, reviewToken?: string
+    target: string, agent: AgentConfig, launcher: string, logDir: string | undefined, grok?: GrokLaunch, reviewToken?: string,
+    manualPipe?: string
   ): string[][] {
     const log = logDir === undefined ? null : newTerminalLog(logDir);
     const session = target.slice(0, target.indexOf(":"));
@@ -2112,6 +2413,7 @@ export class TmuxController implements TerminalAdapter {
         ["set-option", "-w", "-t", target, "@coord-log", log],
         ["pipe-pane", "-t", target, pipeToLog(log)]
       ]),
+      ...(manualPipe === undefined ? [] : [["pipe-pane", "-t", target, manualPipe]]),
       ["respawn-pane", "-k", "-t", target, "-c", resolve(agent.root),
         ...(reviewToken ? ["-e", `COORD_REVIEW_LAUNCH=${reviewToken}`] : []), command]
     ];

@@ -150,8 +150,9 @@ coord 42
 ```
 
 Replace `42` with the issue number just created, or use an existing issue and
-skip `gh issue create`. No owner-authored plan file is needed. Keep the
-coordinator running while the agents work; press `?` for interactive help.
+skip `gh issue create`. No owner-authored plan file is needed. Press `?` for
+interactive help. The coordinator runs in tmux, so closing this terminal leaves
+it running; `coord 42` returns to it and `coord detach 42` stops it.
 
 For work assigned directly in agent chats without an issue, use
 [`coord manual`](docs/coord-driver.md#owner-driven-manual-lifecycle).
@@ -195,14 +196,16 @@ On macOS and Ubuntu desktops you can view agents in one local browser page.
 Run `coord doctor --owner-ui xterm` before onboarding. Select the browser
 with `coord onboard /path/to/repo --owner-ui xterm` or try it for one issue
 with `coord attach 42 --owner-ui xterm`. Each tab connects to its agent's
-tmux pane. The header shows which agents need attention, even on other tabs.
+tmux pane, and the **Coord** tab shows the coordinator itself. The header shows
+which agents need attention, even on other tabs.
 
 macOS defaults to Terminal.app. Other hosts default to printed tmux commands.
 Select `--owner-ui none` for those commands on either platform. Native Windows
 is unsupported. See [browser setup](docs/setup-workspace.md#browser-terminals)
 and [recovery](docs/coord-driver.md#browser-views-and-attention).
-If coord runs on a server, you can
-[open the page on your desktop](docs/setup-workspace.md#view-agents-from-another-computer) over SSH.
+If coord runs on a server, start or join an issue there and open its page on your
+desktop with `coord remote my-server 42 ~/work/my-app`. See
+[remote use](docs/setup-workspace.md#view-agents-from-another-computer).
 
 ## Documentation
 

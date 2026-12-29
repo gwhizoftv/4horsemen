@@ -14,8 +14,8 @@ import { coordCliEntry } from "./githubAuth.js";
 import { sha256, sha256OfFile } from "./hash.js";
 import { resolvesExecutable } from "./hookPolicy.js";
 import { assertNoSymlink, containedPath, issueRuntimePaths } from "./paths.js";
-import { acquireExclusiveLock, readStartState, type AgentConfig, type ViewerSettings } from "./state.js";
-import type { BrowserBatch, PrimaryIdentity, SessionKey } from "./tmux.js";
+import { acquireExclusiveLock, readCursorsState, readStartState, type AgentConfig, type ViewerSettings } from "./state.js";
+import type { BrowserBatch, BrowserLink, PrimaryIdentity, SessionKey } from "./tmux.js";
 
 const require = createRequire(import.meta.url);
 const opener = process.platform === "darwin" ? "open" : "xdg-open";
@@ -26,7 +26,8 @@ const recordSchema = z.object({
 }).strict();
 export type DaemonRecord = z.infer<typeof recordSchema>;
 export type Registration = {
-  key: SessionKey; primary: PrimaryIdentity; namespace: string | null; group: string;
+  /** Null only for a completed issue, whose session is gone and whose page shows its saved result. */
+  key: SessionKey; primary: PrimaryIdentity | null; namespace: string | null; group: string;
   agents: readonly AgentConfig[]; settings: ViewerSettings; start?: string;
 };
 export const startIdentity = (root: string, key: SessionKey) => {
@@ -117,6 +118,12 @@ export const readDaemon = (root: string): DaemonRecord | null => {
 
 export const daemonAddress = (record: DaemonRecord) => "http://127.0.0.1:" + record.port;
 
+/** Opens one link without showing it to whatever opens the file. */
+export const launchPage = (url: string): string => '<!doctype html><meta name="referrer" content="no-referrer">' +
+  '<meta http-equiv="refresh" content="0;url=' + url + '"><title>Opening Coord</title>';
+/** The only link a remote page may have: this machine's loopback, a port and a one-time code. */
+export const LAUNCH_LINK = /^http:\/\/127\.0\.0\.1:([0-9]{1,5})\/launch\/[a-f0-9]{64}$/;
+
 // The desktop opener and browser can both expose their argv. Give them only
 // an independently named, owner-readable file, never a redeemable URL.
 export const writeLaunchFile = (root: string, record: DaemonRecord, code: string) => {
@@ -125,13 +132,11 @@ export const writeLaunchFile = (root: string, record: DaemonRecord, code: string
   checkPrivate(dir, true);
   const file = containedPath(dir, "launch-" + secret() + ".html");
   const url = daemonAddress(record) + "/launch/" + code;
-  writeFileSync(file, '<!doctype html><meta name="referrer" content="no-referrer">' +
-    '<meta http-equiv="refresh" content="0;url=' + url + '"><title>Opening Coord</title>',
-    { flag: "wx", mode: 0o600 });
+  writeFileSync(file, launchPage(url), { flag: "wx", mode: 0o600 });
   return file;
 };
 
-type Reply = { instance: string; build?: string; file?: string; generation?: string; titles?: string[]; ready?: boolean; verified?: string[] };
+type Reply = { instance: string; build?: string; file?: string; code?: string; generation?: string; titles?: string[]; ready?: boolean; verified?: string[] };
 const control = async (record: DaemonRecord, op: string, args: object = {}): Promise<Reply> => {
   const res = await fetch(daemonAddress(record) + "/control", {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(1500),
@@ -254,7 +259,22 @@ export const browserBatch = (root: string, namespace: string | null, group: stri
   }
 };
 
-type ViewerOperation = "probe" | "close" | "shutdown";
+/** For a page that someone opens on another machine: nothing here can open it or tell that it was opened. */
+export const browserLink = (root: string, namespace: string | null, group: string, settings: ViewerSettings): BrowserLink =>
+  async (key, primary, agents) => {
+    if (primary === null && (key === "manual" || !readCursorsState(issueRuntimePaths(root, key)).completed)) {
+      throw new Error("Cannot identify the tmux session that the browser page would show.");
+    }
+    const registration: Registration = { key, primary, agents, namespace, group, settings, start: startIdentity(root, key) };
+    const daemon = await discoverDaemon(root);
+    const { code } = await control(daemon, "register", { registration, remote: true });
+    const link = daemonAddress(daemon) + "/launch/" + code;
+    if (!LAUNCH_LINK.test(link)) throw new Error("The browser daemon returned no link.");
+    return link;
+  };
+
+/** `finish` shows the saved result before the session goes; `close` withdraws the page. */
+type ViewerOperation = "probe" | "close" | "finish" | "shutdown";
 
 // A failed HTTP request alone could be a timeout or an authentication error.
 // Confirm refusal on loopback before retiring a record, even for a reused PID.
@@ -299,7 +319,9 @@ export const viewerControl = (root: string, op: ViewerOperation, titles: readonl
 
 export const xtermReport = (root?: string, repair = false): string => {
   const problems: string[] = [];
-  for (const cmd of ["tmux", opener]) if (!resolvesExecutable(cmd, process.cwd(), process.env)) problems.push(cmd);
+  if (!resolvesExecutable("tmux", process.cwd(), process.env)) problems.push("tmux");
+  // A server without a desktop still serves its page to another machine.
+  const headless = !resolvesExecutable(opener, process.cwd(), process.env);
   try {
     require.resolve("ws");
     if (![coordCliEntry(), ...Object.values(assets())].every(file => existsSync(file))) problems.push("build or local assets");
@@ -310,7 +332,8 @@ export const xtermReport = (root?: string, repair = false): string => {
   const result = child.status === 0 ? child.stdout.trim() : child.error ? "probe timed out" : "probe unavailable";
   const ok = result.includes("node-pty ready") && result.includes("loopback ready") && !result.includes("unavailable") && !problems.length;
   return `${ok ? "OK" : "WARN"} xterm: ${result}${problems.length ? ", missing " + problems.join(", ") : ""}` +
-    (ok ? "" : ". Check tmux, desktop opener, pnpm install and pnpm build. Manual tmux attach remains available.");
+    (ok ? "" : ". Check tmux, pnpm install and pnpm build. Manual tmux attach remains available.") +
+    (headless ? `. ${opener} was not found, so no page can open here; use coord remote from your desktop` : "");
 };
 
 /** Private bounded child operations. The runtime secret never goes on argv. */

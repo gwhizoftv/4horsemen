@@ -139,7 +139,7 @@ import { prepareAgentIssueBranches } from "./prepareAgentBranch.js";
 import { coordCliEntry, withGitHubAccount, type GitHubProfile } from "./githubAuth.js";
 import {
   defaultTerminalBackend, harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText,
-  issueTerminalWorkspace, type OwnerReminderOutcome, type PaneIdentity, type TerminalAdapter
+  issueTerminalWorkspace, launchProblems, type OwnerReminderOutcome, type PaneIdentity, type TerminalAdapter
 } from "./terminal.js";
 import { sha256, sha256OfFile } from "./hash.js";
 
@@ -312,6 +312,8 @@ export type RunLoopDependencies = {
   mirror?: BareMirror;
   /** Null disables all terminal effects, including when the legacy option is set. */
   terminal?: TerminalAdapter | null;
+  /** False when the command that started this coordinator has already opened the owner's views. */
+  openViews?: boolean;
   /** Compatibility with callers that injected a controller before backend selection. */
   tmux?: TerminalAdapter | null;
   processRunner?: ProcessRunner;
@@ -1426,12 +1428,15 @@ export class CoordinatorRunLoop {
     wait: string; refusedAt: number | null; code: string; codeAt: number; warnedAt: number | null; warnedCode: string | null;
   }>();
 
+  private readonly openViews: boolean;
+
   constructor(readonly paths: IssueRuntimePaths, dependencies: RunLoopDependencies = {}) {
     const start = readStartState(paths);
     this.mirror = dependencies.mirror ?? new BareMirror(paths.mirror, start.origin, undefined,
       start.githubAccount === undefined ? null : { account: start.githubAccount, cliEntry: coordCliEntry(), profile: start.githubProfile });
     const { terminal = dependencies.tmux } = dependencies;
     this.terminal = terminal === undefined ? defaultTerminalBackend.create(issueTerminalWorkspace(paths)) : terminal;
+    this.openViews = dependencies.openViews ?? true;
     this.processRunner = dependencies.processRunner ?? runArgv;
     this.githubRunner = withGitHubAccount(this.processRunner, start.githubAccount);
     const pullRequestRunner = withGitHubAccount(runArgv, start.githubAccount);
@@ -1507,19 +1512,21 @@ export class CoordinatorRunLoop {
           await checkGrokHost(agent.root, runArgv);
         } });
       assertCurrent();
-      const opened = await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
+      const opened = !this.openViews ? null
+        : await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
       assertCurrent();
-      if (opened.status === "opened" && opened.count > 0) {
+      if (opened?.status === "opened" && opened.count > 0) {
         this.log(opened.viewer === "xterm" ? `Connected ${opened.count} browser terminal(s).` :
           `Opened ${opened.count} Terminal window(s), one per agent client.`);
-      } else if (opened.status === "already-open") {
+      } else if (opened?.status === "already-open") {
         this.log(`All ${opened.count} agent Terminal window(s) are already open.`);
-      } else if (opened.status !== "opened") {
+      } else if (opened !== null && opened.status !== "opened") {
         this.log(opened.status === "failed"
           ? `Could not open owner views (${opened.error}).${opened.commands.length > 0 ? " Attach manually:" : ""}`
           : "Owner Terminal auto-open is unavailable on this platform. Attach manually:");
         for (const command of opened.commands) this.log(`  ${command}`);
       }
+      for (const line of launchProblems(await this.terminal.confirmLaunch?.(start.issue, agents) ?? [])) this.log(line);
     }
   }
 

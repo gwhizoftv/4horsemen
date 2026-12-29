@@ -317,6 +317,12 @@ export const issueRuntimePaths = (
   };
 };
 
+/** Claims on issues and on the workspace. Outside every issue, so a wiped or failed start cannot take one away. */
+export const coordinatorsRoot = (coordRoot: string): string => containedPath(coordRoot, "coordinators");
+
+/** What this issue's coordinator printed in its current or last run. */
+export const coordinatorLogPath = (paths: IssueRuntimePaths): string => containedPath(paths.issueRoot, "coordinator.log");
+
 export type AgentRuntimePaths = {
   root: string;
   action: string;
@@ -340,6 +346,9 @@ const actionIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}
 
 export const RESERVED_EVIDENCE_AGENT = "coordinator-evidence";
 
+/** The tmux window that holds the coordinator, beside one window per agent. */
+export const CONTROL_WINDOW = "control";
+
 /** Readiness uses the same per-agent writable drop as completion. */
 export const readyReceiptPath = (completePath: string): string => containedPath(dirname(completePath), "ready");
 
@@ -347,6 +356,7 @@ export const agentRuntimePaths = (paths: IssueRuntimePaths, agent: string): Agen
   if (!agentPattern.test(agent)) {
     throw new PathSafetyError(`Invalid agent id: ${agent}`);
   }
+  if (agent === CONTROL_WINDOW) throw new PathSafetyError(`Agent id ${CONTROL_WINDOW} is reserved for the coordinator's window.`);
   const root = containedPath(paths.agents, agent);
   const completeDir = containedPath(paths.completesIssueRoot, agent);
   return {

@@ -22,6 +22,9 @@ export type InteractiveCommands = {
 };
 export type InteractiveSession = { print(message: string): void; close(): void; settled(): Promise<void> };
 
+/** Sent by coord when the terminal that was pasting is gone. No keyboard or terminal produces it. */
+export const PASTE_RESET = "\x1b[299~";
+
 type Menu = { kind: "drop" | "hold" | "question" | "reminder"; id?: string; items: { label: string; run(): void; confirm?: boolean }[] };
 const banner = "Controls: s status · p/Space manual pause · a attach · d drop · n remind · r release hold · /steer <text> · q quit · ?/h help\n";
 const help = `${banner}
@@ -64,20 +67,29 @@ export const startInteractiveSession = (options: {
   let interval: ReturnType<typeof setInterval> | undefined;
   let escape = "";
   let paste: string | null = null;
+  /** Pastes from other views that arrived inside this one; their ends do not end it. */
+  let nested = 0;
+  /** Columns the prompt occupied when it was drawn. */
+  let drawn = 0;
   let escapeTimer: ReturnType<typeof setTimeout> | undefined;
 
   const raw = (text: string) => { output.write(text); };
-  const clear = () => raw("\r\x1b[2K");
+  const clear = () => {
+    // A view that narrowed this terminal since then wrapped the prompt over several rows.
+    const above = Math.floor(Math.max(0, drawn - 1) / Math.max(1, output.columns ?? 80));
+    raw(above > 0 ? `\x1b[${above}A\r\x1b[J` : "\r\x1b[2K");
+    drawn = 0;
+  };
   const prompt = () => {
     const value = mode === "line" ? buffer : mode === "menu" ? `Select number + Enter (Esc cancels) > ${buffer}` :
       mode === "confirm" ? `${confirmation?.label}? [y/N] > ` : "coord [? help] > ";
-    // Conservative width for non-ASCII input avoids wrapping a prompt that we
-    // subsequently clear with a single-line escape sequence.
+    // Conservative width for non-ASCII input avoids wrapping the prompt.
     const chars = Array.from(value);
     const width = (char: string) => char.codePointAt(0)! > 127 ? 2 : 1;
     let size = chars.reduce((total, char) => total + width(char), 0);
     const limit = Math.max(1, (output.columns ?? 80) - 1);
     while (size > limit && chars.length > 0) size -= width(chars.shift()!);
+    drawn = size;
     return chars.join("");
   };
   const draw = () => { if (!closed) { clear(); raw(prompt()); } };
@@ -229,7 +241,9 @@ export const startInteractiveSession = (options: {
         escape += char;
         if (escape === "\x1b[") continue;
         if (escape.startsWith("\x1b[") && /^[0-9;]*$/.test(escape.slice(2)) && escape.length < 24) continue;
-        if (escape === "\x1b[200~") paste = "";
+        if (escape === "\x1b[200~") { if (paste === null) paste = ""; else nested += 1; }
+        else if (escape === PASTE_RESET) { paste = null; nested = 0; draw(); }
+        else if (escape === "\x1b[201~" && nested > 0) nested -= 1;
         else if (escape === "\x1b[201~" && paste !== null) {
           if (mode === "line") buffer = (buffer + paste.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ")).slice(0, 2007);
           paste = null; draw();

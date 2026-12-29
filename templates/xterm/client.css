@@ -24,4 +24,13 @@ main { flex:1; min-height:0; position:relative }
 article { position:absolute; inset:0; overflow:hidden }
 article[aria-hidden=true] { visibility:hidden; pointer-events:none }
 .xterm { height:100%; padding:10px 6px 4px 12px }
+.console { display:flex; flex-direction:column }
+.console .screen { flex:1; min-height:0 }
+.console [hidden] { display:none }
+.note { overflow:auto; padding:0 18px; user-select:text; color:#edf2f7 }
+.note:empty { display:none }
+.note:has(+ .screen:not([hidden])) { max-height:50% }
+.note h2 { font-size:16px; font-weight:550 }
+.note a { color:#98d6ff }
+.note pre { white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.45 ui-monospace,monospace }
 @media (max-width:600px) { header,section,nav { padding-inline:8px; gap:6px } button { font-size:12px } }
