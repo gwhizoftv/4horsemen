@@ -12,7 +12,7 @@ import { atomicWriteJson, type CoordinatorConfig } from "./state.js";
 import { existingIssueRuntime, legacyRoot, listIssueNumbersInWorkspace, matchesConfig } from "./workspace.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
 
-type Purpose = "start" | "coordinator" | "wipe" | "detach" | "uninstall" | "reset-clones";
+type Purpose = "start" | "coordinator" | "wipe" | "detach" | "uninstall" | "reset-clones" | "manual";
 export type RunnerRecord = {
   issue: number | null; purpose: Purpose; owner: boolean; token: string; pid: number; command: string; pane: string | null;
 };
@@ -71,6 +71,7 @@ export function claimRunner(root: string, issue: number | null, purpose: Purpose
   const dir = coordinatorDirectory(root);
   assertNoSymlink(root, dir);
   const pid = process.pid;
+  const temporaryRoot = purpose === "manual" && !existsSync(root);
   const cmd = command(pid);
   if (!cmd) throw new Error("Cannot identify the coordinator process with ps.");
   const until = Date.now() + 5000;
@@ -81,8 +82,11 @@ export function claimRunner(root: string, issue: number | null, purpose: Purpose
       pane: purpose === "coordinator" ? process.env.TMUX_PANE ?? null : null };
     const release = () => {
       rmSync(file, { force: true });
-      if (purpose === "uninstall") {
+      if (purpose === "uninstall" || temporaryRoot) {
         try { rmdirSync(dir); } catch { /* removed with runtime, or still in use */ }
+        if (temporaryRoot) {
+          try { rmdirSync(root); } catch { /* another operation created state */ }
+        }
       }
     };
     atomicWriteJson(root, file, row);

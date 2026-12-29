@@ -235,7 +235,7 @@ it("protects a nested workspace and its legacy coordinator through start, wipe a
     for (const command of [
       ["start", "2", ...args], ["wipe-issue", "2", "--force", ...args],
       ["start", "2", ...args, "--coord-runtime", workspace], ["reset-clones", "2", "--force", ...args],
-      remove, [...remove, "--wipe-runtime"]
+      ["manual", ...args], remove, [...remove, "--wipe-runtime"]
     ]) {
       expect(await runCli(command, { io })).toBe(2);
       expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("coord detach 2"));
@@ -1344,6 +1344,29 @@ describe("CLI GitHub account selection", () => {
 });
 
 describe("CLI manual mode", () => {
+  it("excludes start and uninstall throughout manual launch, even before any issue state exists", async () => {
+    const f = setup();
+    const args = ["manual", "--config", f.configPath, "--coord-runtime", f.runtime];
+    const manualUi = vi.fn(async () => {
+      expect(() => claimRunner(f.runtime, 1, "start")).toThrow(/manual .*in progress/);
+      expect(() => claimRunner(f.runtime, null, "uninstall")).toThrow(/manual .*in progress/);
+      return { status: "opened" as const, count: 3 };
+    });
+    const io = { stdout: vi.fn(), stderr: vi.fn() };
+    const options = { manualUi, io, processRunner: successfulStartGit };
+    for (const [key, purpose] of [[1, "start"], [null, "uninstall"]] as const) {
+      const guard = claimRunner(f.runtime, key, purpose);
+      try {
+        expect(await runCli(args, options)).toBe(2);
+        expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("Coordinator " + purpose));
+        expect(manualUi).not.toHaveBeenCalled();
+      } finally { guard.release(); }
+    }
+    expect(await runCli(args, options)).toBe(0);
+    expect(manualUi).toHaveBeenCalledOnce();
+    expect(currentRunner(f.runtime, 1)).toBeUndefined();
+  });
+
   it("uses one backend for conflicts, manual launch, issue recovery and scoped detach", async () => {
     const { fixture, paths, args } = await pausedSoloIssue();
     const unexpected = () => { throw new Error("unexpected terminal operation"); };

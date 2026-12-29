@@ -1702,14 +1702,15 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const resolution = resolveStart(parsed, io);
       const agents = resolvedAgents(resolution);
       if (agents.length === 0) throw new Error("Manual mode requires at least one configured agent.");
-      checkLaunchPins(agents.map(agent => agent.root), io.env);
-      for (const agent of agents) resolveAgentLauncher(agent);
-      const grok = agents.find((agent) => isGrokSeat(agent.id));
       const workspaceRoot = resolveSafeCoordRoot({
         coordRoot: resolution.runtimeRoot,
         agentRoots: agents.map((agent) => agent.root),
         create: false
       });
+      claim = claimWorkspace(resolution, null, "manual");
+      checkLaunchPins(agents.map(agent => agent.root), io.env);
+      for (const agent of agents) resolveAgentLauncher(agent);
+      const grok = agents.find((agent) => isGrokSeat(agent.id));
       const identity = workspaceUiIdentity(workspaceRoot);
       await assertNoAutomatedSession({ ...resolution, runtimeRoot: workspaceRoot });
       if (grok) await checkGrokHost(grok.root, runner, io.env);
