@@ -220,6 +220,34 @@ it.each(["numeric", "start"])("validates the config once and detects edits durin
   } finally { claim.mockRestore(); parse.mockRestore(); }
 });
 
+it.each([false, true])("rechecks a waiting join when start activates an adopted check (other edit %s)", async otherEdit => {
+  const f = setup();
+  const clone = join(f.root, "clone-codex");
+  fixtureGit(clone, "init", "-q", "-b", "issue-1/codex");
+  fixtureGit(clone, "add", "start-codex.sh");
+  fixtureGit(clone, "commit", "-qm", "add check entry point");
+  const pin = fixtureGit(clone, "rev-parse", "HEAD");
+  const addition = recordCheckAddition(clone, 2, { implementationCommitSha: pin, description: "Check launcher",
+    entryPointPaths: ["start-codex.sh"], commands: [{ name: "launcher", argv: ["bash", "-n", "start-codex.sh"] }] });
+  persistCheckAdditions(f.configPath, [{ ...addition, activationPins: [pin] }]);
+  fixtureGit(clone, "commit", "-qm", "advance baseline", "--allow-empty");
+  const baseline = fixtureGit(clone, "rev-parse", "HEAD");
+  const processRunner: ProcessRunner = async argv => argv.includes("ls-remote")
+    ? { exitCode: 0, stdout: baseline + "\trefs/heads/main\n", stderr: "" } : successfulStartGit(argv);
+  const startEffects = vi.fn(async () => {
+    if (otherEdit) writeFileSync(f.configPath, JSON.stringify({ ...readConfig(f.configPath), project: "changed" }));
+    return { cleanup: async () => undefined };
+  });
+  const io = { stdout: vi.fn(), stderr: vi.fn() };
+  const options = { io, processRunner, startEffects, makeRunLoop: fakeLoop };
+  const args = ["1", "--profile", "solo", "--config", f.configPath, "--coord-runtime", f.runtime];
+  const result = await Promise.all([runCli(["start", ...args], options), runCli(args, options)]);
+  expect(result, JSON.stringify(io.stderr.mock.calls)).toEqual([0, otherEdit ? 2 : 0]);
+  if (otherEdit) expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("Workspace changed"));
+  expect(readConfig(f.configPath).adoptedChecks?.[0]?.activationPins).toEqual([pin, baseline]);
+  expect(startEffects).toHaveBeenCalledOnce();
+});
+
 it("rechecks the agent worktree binding under the start claim", async () => {
   const f = setup();
   const cwd = join(f.root, "clone-codex");
@@ -1786,11 +1814,12 @@ describe("CLI GitHub account selection", () => {
     const calls: Call[] = [];
     const remoteReply = vi.fn();
     const io = { stdout: vi.fn(), stderr: vi.fn() };
-    let dead = false;
+    let pane = "live";
     const tmux = new TmuxController(async argv => {
-      if (argv.includes("respawn-pane")) throw new Error("unexpected repair");
+      if (argv.includes("respawn-pane") || argv.includes("new-session")) throw new Error("unexpected repair");
+      if (argv[0] === "has-session" && pane === "missing") return { exitCode: 1, stdout: "", stderr: "missing" };
       const stdout = argv[0] === "list-windows" ? "control\ncodex\n"
-        : argv[0] === "display-message" ? `${dead ? 1 : 0}\tcodex\t0\t0\n` : "";
+        : argv[0] === "display-message" ? `${pane === "dead" ? 1 : 0}\tcodex\t0\t0\n` : "";
       return { exitCode: 0, stdout, stderr: "" };
     }, null, null, null, undefined, paths.terminalGroup);
     tmux.remoteLink = async () => "live link";
@@ -1800,10 +1829,12 @@ describe("CLI GitHub account selection", () => {
       expect(await runCli(["1", ...args], options), JSON.stringify(io.stderr.mock.calls)).toBe(0);
       expect(remoteReply).toHaveBeenCalledExactlyOnceWith("live link");
       expect(calls).toEqual([]);
-      dead = true;
-      expect(await runCli(["attach", "1", ...args], options)).toBe(2);
-      expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("GitHub authentication for acct is unavailable"));
-      expect(calls.map(call => call.argv[1])).toEqual(["auth"]);
+      for (pane of ["dead", "missing"]) {
+        calls.length = 0;
+        expect(await runCli(["attach", "1", ...args], options)).toBe(2);
+        expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("GitHub authentication for acct is unavailable"));
+        expect(calls.map(call => call.argv[1])).toEqual(["auth"]);
+      }
     } finally { owner.release(); }
   });
 

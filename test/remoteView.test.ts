@@ -30,7 +30,8 @@ fi
 [ -n "$SKIP_PATH" ] || export PATH="$HOME/.local/bin:$PATH"
 export STARTUP=1
 exec /bin/bash -c "$2"`);
-  script("ssh", `echo "$*" >>"$HOME/ssh.log"
+  script("ssh", `export HOME="$PWD"
+echo "$*" >>"$HOME/ssh.log"
 case " $* " in
   *" -O forward "*) exit "\${BUSY:-0}" ;;
   *" -O check "*)
@@ -64,9 +65,9 @@ if [ -n "$LINGER" ]; then
   echo exited >>"$HOME/open.log"
 fi`);
   const read = (name: string) => existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "";
-  const run = async (env: NodeJS.ProcessEnv = {}) => {
+  const run = async (env: NodeJS.ProcessEnv = {}, repository?: string) => {
     if (env.MISSING) rmSync(join(home, ".local/bin/coord"));
-    const path = env.SKIP_PATH ? "~/" + product : env.EXPANDED ? env.HOME + "/" + product : join(home, product);
+    const path = repository ?? (env.SKIP_PATH ? "~/" + product : env.EXPANDED ? env.HOME + "/" + product : join(home, product));
     const child = spawn(process.execPath, [ensureBuilt(), "remote", "coord-aws", "42", path],
       { cwd: home, env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, SHELL: join(bin, "shell"), REPLY: "coord-link: " + link, ...env } });
     let output = "";
@@ -123,6 +124,13 @@ it.each(["", "1"])("shortens a slash-terminated HOME and filters only pre-launch
   expect(output).not.toContain("cannot set terminal process group");
   expect(output.match(/no job control in this shell/g)).toHaveLength(1);
   expect(output).toContain("coord-aws: bash: startup warning");
+});
+
+it.each(["/", ""])("preserves absolute server paths when client HOME is %j", async HOME => {
+  const view = fixture();
+  const repository = "/srv/repos/app";
+  await view.run({ HOME, STATUS: "1" }, repository);
+  expect(remoteRequest(view.read("args").trim().split(":").slice(2))).toEqual({ key: "42", product: repository });
 });
 
 it("keeps the tunnel interruptible while the desktop opener stays in the foreground", async () => {

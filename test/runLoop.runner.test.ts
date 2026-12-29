@@ -405,7 +405,7 @@ describe("runner waiting and initialization", () => {
     writeFileSync(pin, "lts/*\n");
     if (pane !== "live") {
       await expect(loop.restoreTerminals()).rejects.toThrow("nvm install 'lts/*'");
-      expect(calls.some(args => args.includes("respawn-pane") || args[0] === "new-window")).toBe(false);
+      expect(calls.some(args => args.includes("respawn-pane") || args[0] === "new-window" || args[0] === "new-session")).toBe(false);
       expect(opened).toEqual([]);
       rmSync(pin);
     }

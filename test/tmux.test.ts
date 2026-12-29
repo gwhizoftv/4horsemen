@@ -1014,6 +1014,25 @@ describe("tmux boundary", () => {
     expect(await controller.confirmLaunch("manual")).toEqual([]);
   });
 
+  it.each(["cursor", "grok"])("confirms an upgraded %s launcher against the Grok host", async id => {
+    const root = mkdtempSync(join(tmpdir(), "coord-confirm-grok-"));
+    roots.push(root);
+    const agent = { ...ownerAgents(id)[0]!, root, harnessProcess: "agent" };
+    writeFileSync(join(root, agent.launcher), "#!/bin/bash\n# coord-grok-launcher-v1\n", { mode: 0o700 });
+    const server = fakeOwnerServer("coord-manual-grp", ["control"]);
+    let elapsed = 0;
+    const controller = new TmuxController(server.runner, null, null, null, async ms => { elapsed += ms; }, "grp");
+    await controller.ensureSession("manual", [agent]);
+    server.state.intercept = args => {
+      if (args[0] === "display-message") return ok(`coord-manual-grp\t${id}\t0\tagent-host-2.0.\t\t\t\n`);
+      if (args[0] === "capture-pane") return ok(grokPane(""));
+    };
+    const pending = vi.fn();
+    expect(await controller.confirmLaunch("manual", pending)).toEqual([]);
+    expect(pending).not.toHaveBeenCalled();
+    expect(elapsed).toBe(3000);
+  });
+
   it("creates and repairs manual sessions without exposing COORD_ISSUE", async () => {
     const root = mkdtempSync(join(tmpdir(), "coord-manual-ensure-"));
     roots.push(root);
@@ -2463,18 +2482,22 @@ describe("tmux boundary", () => {
     const paths = issueRuntimePaths(join(root, "runtime"), 1, join(root, "completes"));
     const agents = ["claude", "grok"].map((id) => ({ id, root: join(root, id), launcher: `start-${id}.sh`, delivery: "both" as const }));
     for (const agent of agents) { mkdirSync(agent.root); writeFileSync(join(agent.root, agent.launcher), "#!/bin/sh\n# coord-grok-launcher-v1\n", { mode: 0o700 }); }
-    const repair = async (grokPaneState: string) => {
+    const repair = async (grokPaneState: string | null) => {
       const started: string[] = [];
       const prepare = vi.fn(async () => { throw new Error("Grok host missing"); });
       const controller = new TmuxController(async (args) => {
-        if (args[0] === "list-windows") return ok("control\nclaude\ngrok\n");
-        if (args[0] === "display-message") return ok(args.join(" ").includes(":grok") ? grokPaneState : "1\t\t0\t0");
-        started.push(...commandsIn(args).filter(([command]) => command === "respawn-pane" || command === "new-window").map((command) => command.join(" ")));
+        if (args[0] === "has-session" && grokPaneState === null) return { exitCode: 1, stdout: "", stderr: "missing" };
+        if (args[0] === "list-windows") return ok(grokPaneState === null ? "control\n" : "control\nclaude\ngrok\n");
+        if (args[0] === "display-message") return ok(args.join(" ").includes(":grok") ? grokPaneState ?? "" : "1\t\t0\t0");
+        for (const command of commandsIn(args)) {
+          if (["respawn-pane", "new-window", "new-session"].includes(command[0]!)) started.push(command.join(" "));
+        }
         return ok();
       }, null, null, null, noopSleep);
       const error = await controller.ensureSession(1, agents, undefined, undefined, { paths, prepare }).then(() => null, (reason: Error) => reason.message);
       return { error, started, prepared: prepare.mock.calls.length };
     };
+    expect(await repair(null)).toEqual({ error: "Grok host missing", started: [], prepared: 1 });
     expect(await repair("1\t\t0\t0")).toEqual({ error: "Grok host missing", started: [], prepared: 1 });
     const live = await repair("0\tagent-host-2.0.\t0\t0");
     expect(live.prepared).toBe(0);

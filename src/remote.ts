@@ -30,7 +30,7 @@ export async function remote(args: string[], io: CliIo) {
   const home = (io.env.HOME ?? homedir()).replace(/\/+$/, "") + "/";
   // Tilde expansion can retain the slash in HOME and add another one.
   // A leading slash in the remainder would select the server filesystem root.
-  const product = path.startsWith(home) ? path.slice(home.length).replace(/^\/+/, "") : path.replace(/^~\/+/, "");
+  const product = home !== "/" && path.startsWith(home) ? path.slice(home.length).replace(/^\/+/, "") : path.replace(/^~\/+/, "");
   const word = Buffer.from(JSON.stringify(request(key, product))).toString("base64url");
   const dir = mkdtempSync(join(tmpdir(), "coord-view-"));
   const socket = join(dir, "ssh");

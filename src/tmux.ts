@@ -57,6 +57,9 @@ export const stripAnsi = (text: string): string => {
     .replace(new RegExp(`${esc}\\][^${bel}${esc}]*(?:${bel}|${esc}\\\\)`, "g"), "")
     .replace(new RegExp(`${esc}.`, "g"), "");
 };
+// Upgraded Grok seats can still name the retired Cursor process in config.
+const configuredHarness = (agent: AgentConfig) => isGrokSeat(agent.id) ? agentHarnessProcess(agent.id) : agent.harnessProcess;
+
 /** True when the pane looks ready for a short action paste. */
 export const harnessLooksReady = (foreground: string, expected?: string): boolean => {
   if (expected === undefined || expected === "") return true;
@@ -1415,7 +1418,7 @@ export class TmuxController implements TerminalAdapter {
       // A process name alone can be a launcher, or a CLI about to exit.
       // Only a recognizable prompt may shorten the observation period.
       if (alive && hasTerminalDeliveryAdapter(agent.id) &&
-          harnessLooksReady(program, agent.harnessProcess || agentHarnessProcess(agent.id))) {
+          harnessLooksReady(program, configuredHarness(agent) || agentHarnessProcess(agent.id))) {
         const screen = await this.capturePane(target).catch(() => "");
         ready = harnessPromptReadiness(screen, agent.id).ready &&
           (agent.id !== "codex" || codexTail(screen) !== null);
@@ -2216,11 +2219,30 @@ export class TmuxController implements TerminalAdapter {
     recovery?: TerminalRecovery
   ): Promise<void> {
     const session = this.sessionName(key);
+    const prepareRepairs = async (repairs: readonly AgentConfig[]) => {
+      if (!repairs.length) return;
+      await recovery?.beforeRepair?.(repairs);
+      assertAuthority();
+      const grok = repairs.find(agent => isGrokSeat(agent.id));
+      if (grok && recovery?.prepare) {
+        resolveAgentLauncher(grok);
+        await recovery.prepare(grok);
+        assertAuthority();
+      }
+    };
     const exists = await this.runner(["has-session", "-t", `=${session}`]);
     assertAuthority();
+    let preparedAll = false;
     if (exists.exitCode !== 0) {
       const survivor = await this.survivingLink(session, agents);
       assertAuthority();
+      // With no shared windows every agent needs a launch. A failed check
+      // must not leave a control-only session blocking manual mode.
+      if (survivor === null) {
+        await prepareRepairs(agents);
+        assertAuthority();
+        preparedAll = true;
+      }
       const created = await this.runner(["new-session", "-d", "-s", session, ...(survivor !== null
         ? ["-t", `=${survivor}`] : key === "manual" ? ["-n", "control"] : controlWindow(session))]);
       assertAuthority();
@@ -2291,16 +2313,7 @@ export class TmuxController implements TerminalAdapter {
       }
       repairs.push(agent);
     }
-    if (repairs.length) {
-      await recovery?.beforeRepair?.(repairs);
-      assertAuthority();
-      const grok = repairs.find(agent => isGrokSeat(agent.id));
-      if (grok && recovery?.prepare) {
-        resolveAgentLauncher(grok);
-        await recovery.prepare(grok);
-        assertAuthority();
-      }
-    }
+    if (!preparedAll) await prepareRepairs(repairs);
     for (const agent of repairs) {
       const target = `${session}:${safeName(agent.id)}`;
       // The preflight may have waited on another process. Recheck before
@@ -2488,8 +2501,7 @@ export class TmuxController implements TerminalAdapter {
     if (!pane.alive) return pane.unknown ? { status: "busy", reason: "pane-unknown" } : { status: "gone", reason: "pane-dead" };
     if (pane.ownerTyping) return { status: "busy", reason: "owner-typing" };
     if (pane.inputOff) return { status: "busy", reason: "input-off" };
-    // An upgraded config can still name the old Cursor process.
-    if (!harnessLooksReady(pane.foreground, isGrokSeat(agent.id) ? agentHarnessProcess(agent.id) : agent.harnessProcess)) {
+    if (!harnessLooksReady(pane.foreground, configuredHarness(agent))) {
       return { status: "busy", reason: "foreground-mismatch", detail: pane.foreground };
     }
     return { status: "ok", reason: "ok", detail: pane.foreground };

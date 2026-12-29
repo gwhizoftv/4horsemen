@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { git } from "./gitExec.js";
 import { sha256 } from "./hash.js";
 import { withInstallCheck } from "./projectChecks.js";
@@ -68,6 +69,16 @@ const isAncestor = (root: string, base: string, pin: string): boolean => {
   return result.exitCode === 0;
 };
 
+const withActivationPin = (addition: AdoptedCheck, baseline: string): AdoptedCheck =>
+  ({ ...addition, activationPins: [...new Set([...addition.activationPins, baseline])] });
+
+/** A concurrent start may record its baseline on any subset of the saved checks. */
+export const matchesCheckActivation = (before: CoordinatorConfig, after: CoordinatorConfig, baseline: string): boolean => {
+  const adoptedChecks = before.adoptedChecks?.map((check, index) =>
+    after.adoptedChecks?.[index]?.activationPins.includes(baseline) ? withActivationPin(check, baseline) : check);
+  return isDeepStrictEqual({ ...before, adoptedChecks }, after);
+};
+
 export const activateCheckAdditions = (root: string, baseline: string, config: CoordinatorConfig): {
   checks: CheckCommand[]; active: AdoptedCheck[]; pending: string[]
 } => {
@@ -78,7 +89,7 @@ export const activateCheckAdditions = (root: string, baseline: string, config: C
     const present = Object.values(current).every((blob) => blob !== null);
     const same = present && Object.entries(addition.blobs).every(([path, blob]) => current[path] === blob);
     if (ancestor && !present) throw new Error(`Required check entry point was removed (${addition.proposal.description}). Run coord onboard to change saved settings.`);
-    if (present && (ancestor || same)) active.push({ ...addition, activationPins: [...new Set([...addition.activationPins, baseline])] });
+    if (present && (ancestor || same)) active.push(withActivationPin(addition, baseline));
     else pending.push(`${addition.proposal.description}: starting code does not yet prove the new entry point; keep pending or change settings with coord onboard.`);
   }
   return { checks: workspaceChecks(config, active), active, pending };

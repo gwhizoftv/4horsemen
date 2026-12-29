@@ -1,4 +1,4 @@
-import { activateCheckAdditions, persistCheckAdditions } from "./checkAmendments.js";
+import { activateCheckAdditions, matchesCheckActivation, persistCheckAdditions } from "./checkAmendments.js";
 import { prepareDependencies } from "./dependencyInstall.js";
 import { chooseProjectChecks, NO_CHECKS } from "./projectChecks.js";
 import { spawn } from "node:child_process";
@@ -706,7 +706,7 @@ const prepareIssueStart = (parsed: ParsedArgs, io: CliIo) => {
   const issueAgents = resolveIssueAgents(resolution, parsed.flags.get("agents"));
   const agentRoots = issueAgents.agents.map(agent => agent.root);
   resolveSafeCoordRoot({ coordRoot: resolution.runtimeRoot, agentRoots, create: false });
-  const recheck = () => {
+  const recheck = (existing: IssueRuntimePaths | null = null) => {
     if (!parsed.flags.has("config")) {
       const current = locateWorkspace(parsed, io, load);
       if (current.workspaceRoot !== resolution.runtimeRoot || current.configPath !== resolution.configPath) {
@@ -714,7 +714,12 @@ const prepareIssueStart = (parsed: ParsedArgs, io: CliIo) => {
       }
     }
     for (const [path, snapshot] of snapshots) {
-      if (readFileSync(path, "utf8") !== snapshot.source) throw new Error("Workspace changed. Retry the command.");
+      if (readFileSync(path, "utf8") === snapshot.source) continue;
+      // A waiting join uses the checks frozen by the winning start. Allow
+      // its activation pins, but never reuse a roster across other edits.
+      if (existing && path === resolution.configPath && snapshot.config.adoptedChecks?.length &&
+          matchesCheckActivation(snapshot.config, readConfig(path), readStartState(existing).baselineSha)) continue;
+      throw new Error("Workspace changed. Retry the command.");
     }
   };
   return { resolution, issueAgents, agentRoots, recheck };
@@ -1850,7 +1855,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const issue = parseIssue(command);
       const { resolution, issueAgents, agentRoots, recheck } = prepareIssueStart(parsed, io);
       const existing = await acquire(resolution, issue, true);
-      recheck();
+      recheck(existing);
       if (existing !== null) {
         resolveSafeCoordRoot({ coordRoot: existing.coordRoot, agentRoots, create: false });
         if (parsed.flags.has("agents")) {
