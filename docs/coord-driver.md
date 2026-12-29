@@ -482,8 +482,9 @@ its tmux client. The status bar shows only the machine name, time and date
 on the left. The first connected page keeps control if you open a second copy.
 To switch copies, close the first page and reload the second.
 In tabs where tmux handles the mouse (including **Coord** and agents that do
-not capture the mouse), releasing a plain drag copies the text to the browser
-clipboard and briefly shows **Copied** on the button. **⌘C** and
+not capture the mouse), releasing a plain drag copies the text to the viewing
+computer's clipboard (including through `coord remote`) and briefly shows
+**Copied** on the button. **⌘C** and
 **Copy selection** copy that tab's last dragged text again until the next
 selection there; outside macOS, **Ctrl+C** still interrupts the terminal. If
 the browser blocks the automatic copy, the button prompts you to click it or

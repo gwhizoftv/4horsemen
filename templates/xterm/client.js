@@ -79,30 +79,22 @@ async function start() {
     }
     copy.textContent = COPY_LABEL;
   };
-  const showCopyLabel = (attempt, label, ms) => {
-    if (attempt !== copyAttempt) return;
-    if (copyTimer !== undefined) clearTimeout(copyTimer);
-    copy.textContent = label;
-    copyTimer = setTimeout(() => {
-      if (attempt !== copyAttempt) return;
-      copyTimer = undefined;
-      copy.textContent = COPY_LABEL;
-    }, ms);
-  };
   const writeCopy = async (text, manual) => {
     if (!text) return;
-    const attempt = ++copyAttempt;
-    if (copyTimer !== undefined) {
-      clearTimeout(copyTimer);
-      copyTimer = undefined;
-    }
+    resetCopy();
+    const attempt = copyAttempt;
+    let label = "Copied";
     try {
       if (!navigator.clipboard?.writeText) throw new Error();
       await navigator.clipboard.writeText(text);
-      showCopyLabel(attempt, "Copied", 2000);
     } catch {
-      showCopyLabel(attempt, manual ? "Use system copy" : "Copy blocked: click here or press ⌘C", 8000);
+      label = manual ? "Use system copy" : "Copy blocked: click here or press ⌘C";
     }
+    if (attempt !== copyAttempt) return;
+    copy.textContent = label;
+    copyTimer = setTimeout(() => {
+      if (attempt === copyAttempt) resetCopy();
+    }, label === "Copied" ? 2000 : 8000);
   };
   const decodeOsc52 = data => {
     if (typeof data !== "string" || !data.startsWith(";")) return null;
@@ -164,8 +156,8 @@ async function start() {
     revoked = true;
     teardownCopy();
   };
-  window.addEventListener?.("blur", () => cancelGesture());
-  document.addEventListener?.("visibilitychange", () => { if (document.hidden) cancelGesture(); });
+  window.addEventListener("blur", () => cancelGesture());
+  document.addEventListener("visibilitychange", () => { if (document.hidden) cancelGesture(); });
   copy.onclick = async () => {
     const text = copyText();
     if (!text) return;
@@ -326,10 +318,11 @@ async function start() {
       if (term.hasSelection() && term.getSelection()) {
         view.copied = "";
         cancelGesture(view);
+        if (view === selected) resetCopy();
       }
       updateCopy();
     });
-    term.attachCustomKeyEventHandler?.(event => {
+    term.attachCustomKeyEventHandler(event => {
       if (event.type !== "keydown" || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
           event.key.toLowerCase() !== "c") return true;
       if (view !== selected || finished || term.hasSelection() || !view.copied) return true;
@@ -337,7 +330,7 @@ async function start() {
       void writeCopy(view.copied, true);
       return false;
     });
-    term.parser?.registerOscHandler(52, data => {
+    term.parser.registerOscHandler(52, data => {
       if (!gesture || gesture.view !== view || gesture.state !== "open") return true;
       if (performance.now() > gesture.until) {
         gesture = undefined;
