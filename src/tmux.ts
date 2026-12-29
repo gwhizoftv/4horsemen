@@ -2040,7 +2040,7 @@ export class TmuxController implements TerminalAdapter {
     assertAuthority();
     if (keys.exitCode !== 0 || keys.stdout.trim() === "") return;
     // A custom table has no fallback to root. Retain the owner's bindings
-    // and only translate the stock wheel pair, never editing root itself.
+    // and only translate the stock wheel pair and drag, never editing root itself.
     const lines = keys.stdout.trimEnd().split("\n");
     const binding = /^(bind-key\s+(?:-r\s+)?-T )root /;
     const target = `=${session}:=antigravity`;
@@ -2060,8 +2060,11 @@ export class TmuxController implements TerminalAdapter {
     const table = `coord-wheel-${sha256(keys.stdout).slice(0, 16)}`;
     const translate = allOf(`#{==:#{${COORD_WHEEL_TABLE}},${table}}`, "#{alternate_on}",
       "#{?#{||:#{pane_in_mode},#{mouse_any_flag}},,1}");
+    // Stock 3.6 also stopped a drag from selecting text on the alternate screen.
+    // Restore the earlier condition, and leave an owner's own drag binding alone.
+    const stockDrag = /^(bind-key\s+-T root MouseDrag1Pane\s+if-shell -F "#\{\|\|:)#\{alternate_on\},(#\{pane_in_mode\},#\{mouse_any_flag\}\}" \{ send-keys -M \} \{ copy-mode -M \})$/;
     const source = [
-      ...lines.filter((line) => !wheelUp.test(line)).map((line) => line.replace(binding, `$1${table} `)),
+      ...lines.filter((line) => !wheelUp.test(line)).map((line) => line.replace(stockDrag, "$1$2").replace(binding, `$1${table} `)),
       `bind-key -T ${table} WheelUpPane if-shell -F -t = "${translate}" { send-keys -t = Up } { ${stockUp} }`,
       `bind-key -T ${table} WheelDownPane if-shell -F -t = "${translate}" { send-keys -t = Down } { send-keys -M }`
     ];
