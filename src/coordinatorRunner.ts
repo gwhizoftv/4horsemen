@@ -15,8 +15,9 @@ type Purpose = "start" | "coordinator" | "wipe" | "detach" | "uninstall";
 export type RunnerRecord = {
   issue: number | null; purpose: Purpose; owner: boolean; token: string; pid: number; command: string; pane: string | null;
 };
+// macOS ps escapes non-ASCII arguments differently across caller locales.
 const command = (pid: number) => spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)],
-  { encoding: "utf8", timeout: 2000 }).stdout?.trim() || null;
+  { env: { ...process.env, LC_ALL: "C" }, encoding: "utf8", timeout: 2000 }).stdout?.trim() || null;
 
 export function liveRunner(record: RunnerRecord) {
   try { process.kill(record.pid, 0); }

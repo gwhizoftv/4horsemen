@@ -1069,6 +1069,26 @@ describe("tmux boundary", () => {
     ]);
   });
 
+  it("waits for login startup in the same control pane and refuses a busy or replaced pane", async () => {
+    const sleep = vi.fn(noopSleep);
+    const launch = vi.fn();
+    let panes: string[] = [];
+    const tmux = new TmuxController(async args => {
+      if (args[0] === "display-message") return ok(panes.shift() ?? "%1:control:0:sleep:1:idle:/bin/zsh");
+      launch(args);
+      return ok();
+    }, null, null, null, sleep);
+    const host = () => tmux.hostConsole(1, ["coord"], {}, "/");
+    const startup = "%1:control:0:sleep:1:idle:/bin/zsh";
+    panes = [startup, "%1:control:0:zsh:1:idle:/bin/zsh"];
+    expect(await host()).toBe("%1");
+    expect(sleep).toHaveBeenCalledTimes(1);
+    panes = [startup, "%2:control:0:zsh:1:idle:/bin/zsh"];
+    await expect(host()).rejects.toThrow(/control/);
+    await expect(host()).rejects.toThrow(/sleep/);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
   it("closes owner Terminal windows by issue title via injected closer", () => {
     const closed: string[] = [];
     const controller = new TmuxController(async () => ok(), null, null, (titles) => {

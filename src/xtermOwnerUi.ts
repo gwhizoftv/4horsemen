@@ -229,6 +229,7 @@ export const remoteLink = (root: string, namespace: string | null, group: string
 
 export const launchBrowser = (url: string, env = process.env): Promise<boolean> => new Promise(resolveLaunch => {
   const child = spawn(opener, [url], { env, stdio: "ignore", detached: true });
+  child.unref();
   child.once("error", () => resolveLaunch(false));
   child.once("exit", code => resolveLaunch(code === 0));
 });

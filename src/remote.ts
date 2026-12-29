@@ -95,15 +95,25 @@ export async function remote(args: string[], io: CliIo) {
     if (!(await control("forward", "-L", tunnel)).ok)
       throw new Error(`Cannot use port ${port} on this computer. Close the other coord remote or program using that port.`);
     const file = privateLaunch(join(dir, "open.html"), url);
-    if (!await launchBrowser(pathToFileURL(file).href, io.env)) throw new Error("Cannot open a browser on this computer. Check the desktop opener.");
+    // xdg-open can stay alive for the browser's entire lifetime. Catch prompt
+    // failures, but keep the tunnel responsive to interrupts and disconnects.
+    const opening = launchBrowser(pathToFileURL(file).href, io.env).then(ok => {
+      if (!ok) abort.abort("opener");
+    });
+    await Promise.race([opening, wait(1000, undefined, { signal: abort.signal })]);
+    abort.signal.throwIfAborted();
     io.stdout(`Tunnel open to ${host} on port ${port}. Ctrl-C closes the tunnel.\n`);
+    let lost = false;
     while (!abort.signal.aborted) {
       await wait(3000, undefined, { signal: abort.signal });
-      if ((await control("check")).ok) continue;
-      io.stdout(`Lost the connection to ${host}. Reconnecting.\n`);
+      if ((await control("check")).ok) { lost = false; continue; }
+      if (!lost) io.stdout(`Lost the connection to ${host}. Reconnecting.\n`);
+      lost = true;
       rmSync(socket, { force: true });
-      if (!abort.signal.aborted && (await connect("-o", "BatchMode=yes", "-L", tunnel)).ok)
+      if (!abort.signal.aborted && (await connect("-o", "BatchMode=yes", "-L", tunnel)).ok) {
+        lost = false;
         io.stdout(`Reconnected to ${host}.\n`);
+      }
     }
   } catch (error) {
     if (!abort.signal.aborted) {
@@ -114,6 +124,10 @@ export async function remote(args: string[], io: CliIo) {
     await control("exit");
     rmSync(dir, { recursive: true, force: true });
     for (const signal of signals) process.off(signal, stop);
+  }
+  if (abort.signal.reason === "opener") {
+    io.stderr(`coord remote (${host}): Cannot open a browser on this computer. Check the desktop opener.\n`);
+    return 1;
   }
   return abort.signal.reason === "SIGINT" ? 130 : abort.signal.reason === "SIGHUP" ? 129 : 143;
 }

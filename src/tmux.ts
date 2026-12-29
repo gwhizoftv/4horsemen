@@ -1430,15 +1430,24 @@ export class TmuxController implements TerminalAdapter {
   async hostConsole(issue: number, argv: string[], env: NodeJS.ProcessEnv, cwd: string) {
     const session = this.sessionName(issue);
     const target = `=${session}:=control.0`;
-    const pane = await this.runner(["display-message", "-p", "-t", target,
-      "#{pane_id}:#{window_name}:#{pane_dead}:#{pane_current_command}:#{window_panes}:#{?pane_start_command,busy,idle}:#{default-shell}"]);
-    const [id = "", name, dead, program = "", count, launch, shell = ""] = pane.stdout.trim().split(":");
-    const command = program.replace(/^-/, "");
-    const idle = launch === "idle" && command !== "" &&
-      (/^(?:ba|da|z|k|fi|tc|c)?sh$/.test(command) || command === basename(shell));
-    if (pane.exitCode || name !== "control" || !/^%\d+$/.test(id) || count !== "1" ||
-        (dead !== "1" && !idle))
-      throw new Error(`Cannot host coordinator in ${session}:control (${program || "missing"}). Leave it at an idle shell and retry.`);
+    const deadline = Date.now() + OWNER_ATTACH_TIMEOUT_MS;
+    let id = "";
+    for (let attempt = 0; ; attempt++) {
+      const pane = await this.boundedResult(["display-message", "-p", "-t", target,
+        "#{pane_id}:#{window_name}:#{pane_dead}:#{pane_current_command}:#{window_panes}:#{?pane_start_command,busy,idle}:#{default-shell}"], deadline);
+      const [observed = "", name, dead, program = "", count, launch, shell = ""] = pane.stdout.trim().split(":");
+      const refusal = () => new Error(`Cannot host coordinator in ${session}:control (${program || "missing"}). Leave it at an idle shell and retry.`);
+      if (pane.exitCode || name !== "control" || !/^%\d+$/.test(observed) || count !== "1" || (id && id !== observed)) throw refusal();
+      id = observed;
+      if (dead === "1") break;
+      if (launch !== "idle") throw refusal();
+      const command = program.replace(/^-/, "");
+      if (command && (/^(?:ba|da|z|k|fi|tc|c)?sh$/.test(command) || command === basename(shell))) break;
+      // A login shell can briefly foreground a program from its startup file.
+      // Only retry inspection of the same pane, never replace the program.
+      if (attempt >= OWNER_ATTACH_TIMEOUT_MS / OWNER_ATTACH_POLL_MS || Date.now() + OWNER_ATTACH_POLL_MS >= deadline) throw refusal();
+      await this.sleep(OWNER_ATTACH_POLL_MS);
+    }
     const link = agentLinkName(session, "control");
     // A primary session may already carry its own clipboard permission.
     const wrapper = "unset COORD_COPY_TO_CLIPBOARD COORD_MANUAL TERM_PROGRAM TERM_PROGRAM_VERSION ITERM_SESSION_ID LC_TERMINAL LC_TERMINAL_VERSION; " +

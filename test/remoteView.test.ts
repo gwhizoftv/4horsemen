@@ -30,6 +30,7 @@ case " $* " in
   *" -O forward "*) exit "\${BUSY:-0}" ;;
   *" -O check "*) exit 1 ;;
   *" -O "*) exit 0 ;;
+  *" BatchMode=yes "*) if [ ! -f "$HOME/retried" ]; then touch "$HOME/retried"; exit 1; fi; exit 0 ;;
   *" -M "*) exit "\${FAIL:-0}" ;;
 esac
 cd "$HOME" && exec /bin/bash -c "\${!#}"`);
@@ -42,8 +43,13 @@ if [ -n "$PROGRESS" ]; then
 fi
 echo "$REPLY"
 exit "\${STATUS:-0}"`);
-  for (const name of ["open", "xdg-open"]) script(name, `echo "$*" >>"$HOME/open.log"
-"${process.execPath}" -e 'const fs = require("fs"), url = new URL(process.argv[1]); if ((fs.statSync(url).mode & 511) !== 384) process.exit(1); fs.copyFileSync(url, "opened.html")' "$1"`);
+  for (const name of ["open", "xdg-open"]) script(name, `[ -z "$OPEN_FAIL" ] || exit 1
+echo "$*" >>"$HOME/open.log"
+"${process.execPath}" -e 'const fs = require("fs"), url = new URL(process.argv[1]); if ((fs.statSync(url).mode & 511) !== 384) process.exit(1); fs.copyFileSync(url, "opened.html")' "$1" || exit 1
+if [ -n "$LINGER" ]; then
+  for i in {1..150}; do [ -d "$HOME" ] || exit 0; sleep .02; done
+  echo exited >>"$HOME/open.log"
+fi`);
   const read = (name: string) => existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "";
   const run = async (env: NodeJS.ProcessEnv = {}) => {
     if (env.MISSING) rmSync(join(home, ".local/bin/coord"));
@@ -52,7 +58,7 @@ exit "\${STATUS:-0}"`);
     let output = "";
     child.stdout.on("data", data => {
       output += data;
-      if (output.includes(env.RECONNECT ? "Reconnected" : "Tunnel open")) child.kill("SIGTERM");
+      if (output.includes(env.RECONNECT ? "Reconnected" : "Tunnel open")) child.kill(env.LINGER ? "SIGINT" : "SIGTERM");
     });
     child.stderr.on("data", data => {
       output += data;
@@ -83,7 +89,20 @@ it.each([false, true])("keeps a private loopback tunnel across noisy login or fa
   expect(view.read("ssh.log")).toContain("-O forward -L 127.0.0.1:41234:127.0.0.1:41234 coord-aws");
   expect(view.read("opened.html")).toContain(`0;url=${link}"`);
   expect(view.read("ssh.log")).toContain("-O exit coord-aws");
-  if (!fallback) expect(view.read("ssh.log")).toContain("BatchMode=yes -L 127.0.0.1:41234:127.0.0.1:41234");
+  if (!fallback) {
+    expect(view.read("ssh.log").match(/BatchMode=yes -L 127\.0\.0\.1:41234:127\.0\.0\.1:41234/g)).toHaveLength(2);
+    expect(output.match(/Lost the connection/g)).toHaveLength(1);
+  }
+});
+
+it("keeps the tunnel interruptible while the desktop opener stays in the foreground", async () => {
+  const view = fixture();
+  const { code, output } = await view.run({ LINGER: "1" });
+  expect(code, output).toBe(130);
+  expect(output).toContain("Tunnel open");
+  expect(view.read("opened.html")).toContain(link);
+  expect(view.read("open.log")).not.toContain("exited");
+  expect(view.read("ssh.log")).toContain("-O exit coord-aws");
 });
 
 it("preserves SIGINT while the host is still reporting startup progress", async () => {
@@ -111,6 +130,7 @@ it.each([
   [{ REPLY: "coord-link: " + link.replace("127.0.0.1", "example.com") }, "Unexpected one-time link"],
   [{ REPLY: "coord-link: " + link + "\ncoord-link: " + link }, "Unexpected one-time link"],
   [{ BUSY: "1" }, "port 41234 on this computer"],
+  [{ OPEN_FAIL: "1" }, "Check the desktop opener"],
   [{ FAIL: "255" }, "ssh coord-aws"],
   [{ MISSING: "1" }, "Install coord on coord-aws"],
   [{ STATUS: "127", DIAGNOSTIC: "Manual mode is active" }, "coord-aws: Manual mode is active"],

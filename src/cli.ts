@@ -1046,7 +1046,6 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend
   const workspace = issueTerminalWorkspace(paths);
   const options = { issue: start.issue, agentIds, ...workspace, log: io.stdout, finish: true };
   if (log) {
-    process.on("SIGHUP", () => { /* the session ends under this process */ });
     const terminal = backend.create(workspace);
     if (!terminal.stopAgents) throw new Error("Cannot stop agent panes");
     const warning = await terminal.stopAgents(start.issue, agentIds, closerFor(options, [start.issue]));
@@ -1118,6 +1117,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   let claim: ReturnType<typeof claimRunner> | undefined;
   let joined: RunnerRecord | undefined;
   let log: ReturnType<typeof openRunnerLog> | undefined;
+  const finishStep = () => { /* detach waits for the hosted process to finish cleanup */ };
   let exit = 1;
   const runner = dependencies.processRunner ?? runArgv;
   let ownerUi: OwnerUiKind | undefined;
@@ -1379,6 +1379,12 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (session !== null) io.stdout = io.stderr = session.print;
       await loop.run(controller.signal);
     } finally {
+      // Keep detach and the closing tmux session from interrupting clone
+      // cleanup once the interactive session removes its signal handlers.
+      if (log) {
+        process.on("SIGTERM", finishStep);
+        process.on("SIGHUP", finishStep);
+      }
       session?.close();
       io.stdout = stdout; io.stderr = stderr;
       await session?.settled();
@@ -2469,7 +2475,13 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     exit = error instanceof LaunchFailure ? 1 : 2;
     return exit;
   } finally {
-    log?.finish(exit);
-    claim?.release();
+    try { log?.finish(exit); }
+    finally {
+      if (log) {
+        process.off("SIGTERM", finishStep);
+        process.off("SIGHUP", finishStep);
+      }
+      claim?.release();
+    }
   }
 };

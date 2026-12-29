@@ -257,6 +257,23 @@ it("joins a start without touching its clones and guards resume, wipe and uninst
   } finally { owner?.release(); vi.unstubAllEnvs(); }
 });
 
+it("recognizes a live coordinator across caller locales with non-ASCII arguments", () => {
+  const root = mkdtempSync(join(tmpdir(), "coord-josé-"));
+  roots.push(root);
+  const module = join(ensureBuilt(), "../coordinatorRunner.js");
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { claimRunner, currentRunner, Occupied } from ${JSON.stringify(module)};
+    const root = process.argv[1];
+    const owner = claimRunner(root, 1, "coordinator");
+    process.env.LC_ALL = "C";
+    assert.throws(() => claimRunner(root, 1, "wipe"), Occupied);
+    assert.equal(currentRunner(root, 1)?.token, owner.row.token);
+    owner.release();
+  `, root], { env: { ...process.env, LC_ALL: "en_US.UTF-8" }, encoding: "utf8" });
+  expect(result.status, result.stderr).toBe(0);
+});
+
 it("hosts a paused run on an isolated tmux server, follows redirected output and stops on q or explicit detach", async ctx => {
   if (spawnSync("tmux", ["-V"]).status) return ctx.skip();
   const { paths, args, fixture } = await pausedSoloIssue();
@@ -292,6 +309,41 @@ it("hosts a paused run on an isolated tmux server, follows redirected output and
     }
   } finally { tmux("kill-server"); }
 }, 30000);
+
+it("finishes hosted clone cleanup and records the result when detach sends SIGTERM", async () => {
+  const { paths } = await pausedSoloIssue();
+  const parent = claimRunner(paths.coordRoot, 1, "start");
+  const input: TerminalInput = new PassThrough(), output: TerminalOutput = new PassThrough();
+  input.isTTY = output.isTTY = true;
+  input.setRawMode = raw => { input.isRaw = raw; };
+  const before = process.listenerCount("SIGTERM");
+  const stopAgents = vi.fn(async () => {
+    expect(input.isRaw).toBe(false);
+    expect(process.listenerCount("SIGTERM")).toBeGreaterThan(before);
+    process.emit("SIGTERM", "SIGTERM");
+  });
+  const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockResolvedValue({
+    killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped"
+  });
+  vi.stubEnv("TMUX_PANE", "%12");
+  try {
+    const result = runCli(["run", "--issue", "1", "--coord-runtime", paths.coordRoot], {
+      terminal: { input, output },
+      io: { env: { ...process.env, COORD_CLAIM_HANDOVER: parent.row.token }, stdout: () => {} },
+      terminalBackend: { ...defaultTerminalBackend, detachIssue,
+        create: workspace => Object.assign(defaultTerminalBackend.create(workspace), { stopAgents }) },
+      makeRunLoop: () => ({ ...fakeLoop(paths), run: async () => {
+        mutateCursorsState(paths, s => ({ ...s, completed: true }));
+      } })
+    });
+    parent.release();
+    expect(await result).toBe(0);
+    expect(stopAgents).toHaveBeenCalledOnce();
+    expect(detachIssue).toHaveBeenCalledOnce();
+    expect(readFileSync(coordinatorLog(paths), "utf8")).toMatch(/Clone readiness:[^\n]*\n\n\[coord exit 0\]\n$/);
+    expect(process.listenerCount("SIGTERM")).toBe(before);
+  } finally { parent.release(); vi.unstubAllEnvs(); }
+});
 
 const runnerFixture = () => {
   const root = mkdtempSync(join(tmpdir(), "coord-log-"));

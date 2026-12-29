@@ -794,8 +794,19 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
     throw new Error(`No installed workspace for '${project}' under ${coordRoot}. Nothing to uninstall.`);
   }
   const guard = options.dryRun ? undefined : claimRunner(workspace.workspaceRoot, null, "uninstall");
-  try { return uninstallClaimed(options, workspace, coordRoot, effects); }
+  let result;
+  try { result = uninstallClaimed(options, workspace, coordRoot, effects); }
   finally { guard?.release(); }
+
+  // The claim itself occupies the workspace until release. Remove only an
+  // empty nested directory, even if a new claimant arrives concurrently.
+  if (guard && !options.wipeRuntime && workspace.layout === "nested") {
+    try { rmdirSync(workspace.workspaceRoot); }
+    catch (error) {
+      if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+  }
+  return result;
 };
 
 function uninstallClaimed(options: UninstallOptions, workspace: NonNullable<ReturnType<typeof resolveWorkspaceLocation>>,
@@ -963,16 +974,6 @@ function uninstallClaimed(options: UninstallOptions, workspace: NonNullable<Retu
   effects.changes.push(`delete workspace config ${configPath}`);
   if (!options.dryRun) rmSync(configPath, { force: true });
   effects.log(`${options.dryRun ? "would delete" : "deleted"} workspace config ${configPath}\n`);
-  const workspaceDir = workspace.workspaceRoot;
-  if (
-    workspace.layout === "nested" &&
-    !options.dryRun &&
-    existsSync(workspaceDir) &&
-    readdirSync(workspaceDir).length === 0
-  ) {
-    rmSync(workspaceDir, { recursive: true, force: true });
-  }
-
   if (options.wipeRuntime) {
     // Config for this product is already gone. If nothing else claims the outer
     // root, wipe the whole coord-runtime folder (what operators expect). Shared
@@ -988,7 +989,7 @@ function uninstallClaimed(options: UninstallOptions, workspace: NonNullable<Retu
         ? [coordRoot, mailbox]
         : workspace.layout === "flat"
           ? flatRuntimeTargets(coordRoot)
-          : [workspaceDir];
+          : [workspace.workspaceRoot];
     for (const target of targets) {
       if (!existsSync(target)) continue;
       effects.changes.push(`wipe ${target}`);
