@@ -12,7 +12,7 @@ import { atomicWriteJson, type CoordinatorConfig } from "./state.js";
 import { existingIssueRuntime, legacyRoot, listIssueNumbersInWorkspace, matchesConfig } from "./workspace.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
 
-type Purpose = "start" | "coordinator" | "wipe" | "detach" | "uninstall";
+type Purpose = "start" | "coordinator" | "wipe" | "detach" | "uninstall" | "reset-clones";
 export type RunnerRecord = {
   issue: number | null; purpose: Purpose; owner: boolean; token: string; pid: number; command: string; pane: string | null;
 };

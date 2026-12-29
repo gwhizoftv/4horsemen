@@ -2165,6 +2165,11 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         id: agent.id,
         root: resolve(dirname(resolution.configPath), agent.root)
       }));
+      if (!dryRun) {
+        // Reset can switch every configured clone, even one on another issue's branch.
+        resolveSafeCoordRoot({ coordRoot: resolution.runtimeRoot, agentRoots: agents.map(a => a.root) });
+        claim = claimWorkspace(resolution, null, "reset-clones");
+      }
       const readiness = makeAgentClonesBaseReady({
         agents,
         issue,
@@ -2195,7 +2200,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
           "Re-run with --force to discard unrelated dirt, " +
           "or commit/stash that work first.\n"
       );
-      const runtime = existingIssueRuntime(resolution, issue);
+      const runtime = dryRun ? null : existingIssueRuntime(resolution, issue);
       if (runtime !== null) {
         appendJournal(
           runtime,

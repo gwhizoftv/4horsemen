@@ -234,7 +234,8 @@ it("protects a nested workspace and its legacy coordinator through start, wipe a
   try {
     for (const command of [
       ["start", "2", ...args], ["wipe-issue", "2", "--force", ...args],
-      ["start", "2", ...args, "--coord-runtime", workspace], remove, [...remove, "--wipe-runtime"]
+      ["start", "2", ...args, "--coord-runtime", workspace], ["reset-clones", "2", "--force", ...args],
+      remove, [...remove, "--wipe-runtime"]
     ]) {
       expect(await runCli(command, { io })).toBe(2);
       expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("coord detach 2"));
@@ -2577,6 +2578,18 @@ describe("CLI", () => {
     });
     const paths = issueRuntimePaths(fixture.runtime, 1);
     writeFileSync(join(clone, "wip.txt"), "leftover\n");
+    const owner = claimRunner(fixture.runtime, 1, "coordinator");
+    try {
+      const io = { stdout: vi.fn(), stderr: vi.fn() };
+      const args = ["--config", fixture.configPath, "--coord-runtime", fixture.runtime];
+      for (const options of [["1"], ["1", "--force"], ["2", "--force"]]) {
+        expect(await runCli(["reset-clones", ...options, ...args], { io })).toBe(2);
+        expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("coord detach 1"));
+      }
+      expect(await runCli(["reset-clones", "1", "--force", "--dry-run", ...args], { io })).toBe(0);
+      expect(fixtureGit(clone, "branch", "--show-current")).toBe("issue-1/codex");
+      expect(readFileSync(join(clone, "wip.txt"), "utf8")).toBe("leftover\n");
+    } finally { owner.release(); }
     const output: string[] = [];
     expect(
       await runCli(["reset-clones", "1", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
