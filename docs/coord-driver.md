@@ -537,6 +537,10 @@ killing sessions. Uninstall also shuts down the daemon for that workspace.
 
 The coordinator runs in the issue's tmux `control` window. Closing the
 calling terminal leaves it running. Use `coord 42` to join or resume.
+New issue sessions reserve an exited pane for the coordinator. Coord never
+replaces a live program in that pane. If an older session still has a shell
+in `control`, rename that window in tmux and retry. Coord creates a new
+`control` window and leaves the renamed window running.
 For direct inspection, flat workspaces retain the legacy session name. Nested
 workspaces append the hash printed in startup diagnostics.
 

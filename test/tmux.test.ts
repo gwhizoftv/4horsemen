@@ -1077,13 +1077,13 @@ describe("tmux boundary", () => {
     ]);
   });
 
-  it("waits for login startup in the same control pane and refuses a busy or replaced pane", async () => {
+  it("waits only for its own control placeholder and refuses a busy or replaced pane", async () => {
     const sleep = vi.fn(noopSleep);
     const launch = vi.fn();
-    const startup = "%1:control:0:sleep:1:412:/bin/zsh:";
+    const startup = "%1:control:0:sh:1:412:/bin/sh -c : coord-control";
     let panes: string[] = [];
     const tmux = new TmuxController(async args => {
-      if (args[0] === "display-message") return ok(panes.shift() ?? startup);
+      if (args[0] === "display-message") return ok(panes.shift() ?? "%1:control:0:sleep:1:412:");
       launch(args);
       return ok();
     }, null, null, null, sleep);
@@ -1091,10 +1091,10 @@ describe("tmux boundary", () => {
     panes = ["%1:control:0:node:1:412:/bin/zsh:"];
     await expect(host({ TMUX: "/tmp/server,412,0", TMUX_PANE: "%1" })).rejects.toThrow("Run coord 1 from another terminal");
     expect(sleep).not.toHaveBeenCalled();
-    panes = [startup, "%1:control:0:zsh:1:412:/bin/zsh:"];
+    panes = [startup, "%1:control:1::1:412:"];
     expect(await host({ TMUX: "/tmp/other,413,0", TMUX_PANE: "%1" })).toBe("%1");
     expect(sleep).toHaveBeenCalledTimes(1);
-    panes = [startup, "%2:control:0:zsh:1:412:/bin/zsh:"];
+    panes = [startup, "%2:control:1::1:412:"];
     await expect(host()).rejects.toThrow(/control/);
     await expect(host()).rejects.toThrow(/sleep/);
     expect(launch).toHaveBeenCalledTimes(1);
@@ -3084,7 +3084,7 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     }
   });
 
-  it("hosts in the configured default shell but refuses a different explicit shell command", async () => {
+  it("reserves control independently of default-command and refuses an explicit live shell", async () => {
     const { runner, agents, stop } = realOwnerViews("default");
     const tmux = new TmuxController(runner, null, null, null);
     const host = () => tmux.hostConsole(9, ["sleep", "60"], {}, agents[0].root);
@@ -3095,7 +3095,44 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       const pane = await host();
       expect(pane).toMatch(/^%\d+$/);
       expect((await runner(["respawn-pane", "-k", "-t", pane, "/bin/sh"])).exitCode).toBe(0);
-      await expect(host()).rejects.toThrow(/idle shell/);
+      await expect(host()).rejects.toThrow(/control/);
+    } finally { await stop(); }
+  });
+
+  it.each(["read", "script"])("leaves an existing shell running a %s in control untouched", async kind => {
+    const { runner, agents, stop } = realOwnerViews("busy");
+    const tmux = new TmuxController(runner, null, null, null);
+    const root = agents[0].root;
+    const script = join(root, "busy.sh");
+    const work = 'echo ready > ready; read -r answer; echo "$answer" > answer';
+    writeFileSync(script, work);
+    try {
+      await runner(["new-session", "-d", "-s", "anchor"]);
+      await runner(["set-option", "-g", "default-command", "exec /bin/bash --norc -i"]);
+      await runner(["new-session", "-d", "-s", "coord-9", "-n", "control", "-c", root]);
+      const send = (text: string) => runner(["send-keys", "-t", "coord-9:control", text, "Enter"]);
+      await send(kind === "read" ? work : "bash busy.sh");
+      await expect.poll(() => existsSync(join(root, "ready"))).toBe(true);
+      await expect(tmux.hostConsole(9, ["false"], {}, root)).rejects.toThrow(/control/);
+      await send("still-alive");
+      await expect.poll(() => existsSync(join(root, "answer"))).toBe(true);
+      expect(readFileSync(join(root, "answer"), "utf8").trim()).toBe("still-alive");
+    } finally { await stop(); }
+  });
+
+  it("cannot replace a pane revived between inspection and respawn", async () => {
+    const { runner, agents, stop } = realOwnerViews("revived");
+    const tmux = new TmuxController(async (args, input) => {
+      if (args[0] === "source-file" && input?.includes("respawn-pane")) {
+        expect((await runner(["respawn-pane", "-t", "coord-9:control", "/bin/cat"])).exitCode).toBe(0);
+      }
+      return runner(args, input);
+    }, null, null, null);
+    try {
+      await tmux.ensureSession(9, []);
+      await expect(tmux.hostConsole(9, ["false"], {}, agents[0].root)).rejects.toThrow(/control/);
+      await expect.poll(async () => (await runner(["display-message", "-p", "-t", "coord-9:control",
+        "#{pane_dead}:#{pane_current_command}"])).stdout.trim()).toBe("0:cat");
     } finally { await stop(); }
   });
 
@@ -3373,8 +3410,8 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
         ";", "list-keys", "-T", "copy-mode", ";", "list-keys", "-T", "copy-mode-vi");
       const initialKeys = await originalKeys();
       await controller.startSession(9, agents);
-      await run(runner, "respawn-pane", "-k", "-t", "coord-9:control",
-        "i=0; while [ $i -lt 60 ]; do echo filler-$i; i=$((i+1)); done; exec sleep 60");
+      await controller.hostConsole(9, ["/bin/sh", "-c",
+        "i=0; while [ $i -lt 60 ]; do echo filler-$i; i=$((i+1)); done; exec sleep 60"], {}, clone);
       // Simulate pre-upgrade links, including one parked on control with a stale grant.
       for (const id of clipboardAgents) {
         if (id === "muse") continue;

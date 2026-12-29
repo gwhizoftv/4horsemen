@@ -1,7 +1,7 @@
 import { mkdtempSync, openSync, readSync, closeSync, rmSync, fstatSync, constants, accessSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { constants as osConstants, platform, tmpdir } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { isGrokSeat, type AgentConfig, type OwnerUiKind } from "./state.js";
 import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside } from "./paths.js";
 import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher } from "./setupWorkspace.js";
@@ -1163,6 +1163,14 @@ const newTerminalLog = (dir: string): string => {
  */
 const LAUNCH_PLACEHOLDER = "sleep 60";
 
+// Reserve an exited control pane in the same command queue as its creation.
+// A live shell at a prompt is indistinguishable from one running a builtin.
+const controlPlaceholder = ["/bin/sh", "-c", ":", "coord-control"];
+const controlWindow = (session: string) => [
+  "-n", "control", ...controlPlaceholder,
+  ";", "set-option", "-w", "-t", `=${session}:=control`, "remain-on-exit", "on"
+];
+
 /** Timestamp the first byte of each line, flushing even prompts without a newline. */
 const pipeToLog = (log: string): string => {
   const stamp = String.raw`$|=1; my $start=1; while (sysread(STDIN, my $chunk, 65536)>0) { for my $part (split(/(?<=\n)/, $chunk)) { if ($start) { my $t=time; print strftime("%Y-%m-%dT%H:%M:%S", gmtime(int($t))), sprintf(".%03dZ ", int(($t-int($t))*1000)); } print $part; $start=substr($part,-1) eq "\n"; } }`;
@@ -1432,31 +1440,18 @@ export class TmuxController implements TerminalAdapter {
     const target = `=${session}:=control.0`;
     const deadline = Date.now() + OWNER_ATTACH_TIMEOUT_MS;
     let id = "";
-    let defaultCommand: string | undefined;
-    for (let attempt = 0; ; attempt++) {
+    for (;;) {
       const pane = await this.boundedResult(["display-message", "-p", "-t", target,
-        "#{pane_id}:#{window_name}:#{pane_dead}:#{pane_current_command}:#{window_panes}:#{pid}:#{default-shell}:#{pane_start_command}"], deadline);
-      const [observed = "", name, dead, program = "", count, server, shell = "", ...start] = pane.stdout.trimEnd().split(":");
-      const refusal = () => new Error(`Cannot host coordinator in ${session}:control (${program || "missing"}). Leave it at an idle shell and retry.`);
+        "#{pane_id}:#{window_name}:#{pane_dead}:#{pane_current_command}:#{window_panes}:#{pid}:#{pane_start_command}"], deadline);
+      const [observed = "", name, dead, program = "", count, server, ...start] = pane.stdout.trimEnd().split(":");
+      const refusal = () => new Error(`Cannot host coordinator in ${session}:control (${program || "missing"}). Free the control window and retry.`);
       if (pane.exitCode || name !== "control" || !/^%\d+$/.test(observed) || count !== "1" || (id && id !== observed)) throw refusal();
       id = observed;
       if (dead === "1") break;
       if (env.TMUX_PANE === id && server && env.TMUX?.split(",").at(-2) === server) {
         throw new Error(`The coordinator needs this control pane. Run coord ${issue} from another terminal.`);
       }
-      const launch = start.join(":");
-      if (launch) {
-        // show-options uses the same quoting as pane_start_command, including
-        // for multiword commands and $SHELL. An inherited option carries a *.
-        defaultCommand ??= (await this.runBounded(["show-options", "-A", "-t", `=${session}:`, "default-command"], deadline))
-          .trimEnd().replace(/^default-command\*? /, "");
-        if (launch !== defaultCommand) throw refusal();
-      }
-      const command = program.replace(/^-/, "");
-      if (command && (/^(?:ba|da|z|k|fi|tc|c)?sh$/.test(command) || command === basename(shell))) break;
-      // A login shell can briefly foreground a program from its startup file.
-      // Only retry inspection of the same pane, never replace the program.
-      if (attempt >= OWNER_ATTACH_TIMEOUT_MS / OWNER_ATTACH_POLL_MS || Date.now() + OWNER_ATTACH_POLL_MS >= deadline) throw refusal();
+      if (start.join(":") !== controlPlaceholder.join(" ") || Date.now() + OWNER_ATTACH_POLL_MS >= deadline) throw refusal();
       await this.sleep(OWNER_ATTACH_POLL_MS);
     }
     const link = agentLinkName(session, "control");
@@ -1475,8 +1470,9 @@ export class TmuxController implements TerminalAdapter {
     const script = [
       ["set-option", "-w", "-t", id, "remain-on-exit", "on"],
       ["set-option", "-w", "-t", id, "automatic-rename", "off"],
-      ["clear-history", "-t", id],
-      ["respawn-pane", "-k", "-t", id, "-c", cwd, ...variables, "/bin/sh", "-c", wrapper]
+      // Without -k, tmux itself refuses a pane revived after inspection.
+      ["respawn-pane", "-t", id, "-c", cwd, ...variables, "/bin/sh", "-c", wrapper],
+      ["clear-history", "-t", id]
     ].map(args => args.map(quote).join(" ")).join("\n") + "\n";
     const result = await this.runner(["source-file", "-"], script);
     if (result.exitCode) throw new Error(`Cannot launch coordinator in ${session}:control. Check tmux and retry.`);
@@ -1991,7 +1987,7 @@ export class TmuxController implements TerminalAdapter {
     const session = this.sessionName(issue);
     const exists = await this.runner(["has-session", "-t", `=${session}`]);
     if (exists.exitCode === 0 || await this.survivingLink(session, agents) !== null) throw new Error(`tmux session ${session} already exists; resume or remove it explicitly.`);
-    const created = await this.runner(["new-session", "-d", "-s", session, "-n", "control"]);
+    const created = await this.runner(["new-session", "-d", "-s", session, ...controlWindow(session)]);
     if (created.exitCode !== 0) throw new Error(`tmux session creation failed: ${created.stderr}`);
     try {
       await this.configureSessionOptions(session, sessionScrollOptions(session));
@@ -2207,7 +2203,8 @@ export class TmuxController implements TerminalAdapter {
     if (exists.exitCode !== 0) {
       const survivor = await this.survivingLink(session, agents);
       assertAuthority();
-      const created = await this.runner(["new-session", "-d", "-s", session, ...(survivor === null ? ["-n", "control"] : ["-t", `=${survivor}`])]);
+      const created = await this.runner(["new-session", "-d", "-s", session, ...(survivor !== null
+        ? ["-t", `=${survivor}`] : key === "manual" ? ["-n", "control"] : controlWindow(session))]);
       assertAuthority();
       if (created.exitCode !== 0) throw new Error(`tmux session creation failed: ${created.stderr}`);
     }
@@ -2216,7 +2213,7 @@ export class TmuxController implements TerminalAdapter {
       assertAuthority();
       if (windows.exitCode) throw new Error(`Cannot inspect ${session}: ${windows.stderr}`);
       if (!windows.stdout.split("\n").includes("control")) {
-        const created = await this.runner(["new-window", "-d", "-t", session, "-n", "control"]);
+        const created = await this.runner(["new-window", "-d", "-t", session, ...controlWindow(session)]);
         assertAuthority();
         if (created.exitCode) throw new Error(`Cannot restore control in ${session}: ${created.stderr}`);
       }
