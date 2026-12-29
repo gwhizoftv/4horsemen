@@ -1,0 +1,48 @@
+{
+  "protocolVersion": 1,
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "agent": "codex",
+  "inputSetHash": "6a36967991ab65d26389d7ffa17850533b9dc6566bfbb59ad3c2fe6ad454dbfe",
+  "artifact": "final-fix-ready",
+  "actionId": "5600dd41-d225-4722-9aa9-82dc5cf24642",
+  "round": 1,
+  "revisedBranchHead": "d242795a44d95332adda8ff3c3acfa236320a944",
+  "scopeHash": "1b9ae3d5b70f0c59d0d36aa9ae3014a6d98274719719c9a0c4b5f05404f1d66d",
+  "basedOn": [
+    "550c460c0c7c1a505bb4f7c0ae38d77cfa5a7202"
+  ],
+  "reviewSubmissionSha": "9ae3a4631f619ab94fec745e86bd7db55d957e87",
+  "dispositions": [
+    {
+      "id": "uninstall-empty-workspace",
+      "disposition": "fixed",
+      "explanation": "Uninstall now releases the workspace claim before attempting nonrecursive removal of an empty nested directory. A new claim or any retained file prevents removal. The existing nested workspace regression in test/install.uninstall.test.ts passed, including its dry run and sibling directory checks."
+    },
+    {
+      "id": "claim-depends-on-locale",
+      "disposition": "fixed",
+      "explanation": "The shared process identity probe now runs ps with LC_ALL=C when recording and checking a claim. A subprocess regression in test/cli.test.ts uses a non-ASCII runtime path, switches caller locales and verifies that wipe is refused and the owner's token survives."
+    },
+    {
+      "id": "opener-keeps-command-alive",
+      "disposition": "fixed",
+      "explanation": "launchBrowser now unreferences the detached opener. The remote command allows up to one second for prompt launch feedback, listens for interruption during that wait and continues monitoring opener failures while the tunnel runs. The fake desktop tests cover an opener that stays alive through Ctrl-C and an opener that exits unsuccessfully."
+    },
+    {
+      "id": "detach-interrupts-clone-cleanup",
+      "disposition": "fixed",
+      "explanation": "The hosted runner installs temporary SIGTERM and SIGHUP handlers before the interactive session closes. They protect outstanding work and clone cleanup through the final log write. The CLI regression emits SIGTERM after terminal restoration and checks that clone readiness, exit recording, session teardown and handler removal all finish."
+    },
+    {
+      "id": "slow-shell-blocks-hosting",
+      "disposition": "fixed",
+      "explanation": "hostConsole now waits up to five seconds for a login shell to return to the foreground in the same control pane. It refuses explicitly launched commands, a changed pane and a persistently busy login shell. The tmux test covers those transitions, and an isolated zsh session with a four-second startup sleep successfully started a stand-in command in the control pane."
+    },
+    {
+      "id": "repeated-reconnect-message",
+      "disposition": "fixed",
+      "explanation": "The remote loop remembers the outage across failed retries and resets that state on a healthy connection. The fake SSH test fails one reconnect, succeeds on the next and verifies one loss message and one remote-host invocation."
+    }
+  ]
+}
