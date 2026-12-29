@@ -700,6 +700,20 @@ describe("effectful run loop", () => {
     expect(readdirSync(paths.issueRoot).some((name) => name.startsWith(".verification-"))).toBe(false);
   });
 
+  it("reads a commit range once, but asks again after it could not be read", async () => {
+    const { paths, dependencies, start, cursors, order, observation } = plainFinalization();
+    const inspectRange = vi.fn(dependencies.inspectRange);
+    const loop = new CoordinatorRunLoop(paths, { ...dependencies, inspectRange, processRunner: async () => ({ exitCode: 0, stdout: "", stderr: "" }) });
+    const status = async () => (await loop.verifyFinalizationChecks(start, order, observation, cursors)).status;
+    // A final commit that has not been fetched yet is refused, then seen once it has.
+    inspectRange.mockReturnValueOnce({ ok: false, reason: "missing-tip", details: "" });
+    expect(await status()).toBe("rejected");
+    expect(await status()).toBe("satisfied");
+    const readings = inspectRange.mock.calls.length;
+    expect(await status()).toBe("satisfied");
+    expect(inspectRange).toHaveBeenCalledTimes(readings);
+  });
+
   it("keeps failed final checks in verification and performs no publication effect", async () => {
     const { paths, dependencies, start, cursors, order, observation: submitted } = plainFinalization({ prPolicy: "coord-open-unmerged",
       origin: "https://github.com/example/project.git" });

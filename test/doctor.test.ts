@@ -292,6 +292,19 @@ describe("coord doctor", () => {
     expect(crossed?.message).toContain("'codex'");
   });
 
+  it("reports a clone wired to another workspace", () => {
+    const { fixture, clone, configPath } = installed();
+    changePlainClone(clone, { "coord.workspaceConfig": join(fixture.workspaceRoot, "other/config.json") });
+    expect(report(fixture).findings).toMatchObject([{ class: "startCompatibility", subject: clone,
+      message: expect.stringContaining(`does not point at ${configPath}`) }]);
+  });
+
+  it("reports hooks that a local core.hooksPath shadows", () => {
+    const { fixture, clone } = installed();
+    changePlainClone(clone, { "core.hooksPath": "elsewhere" });
+    expect(report(fixture).findings).toMatchObject([{ class: "hooks", subject: clone, message: expect.stringContaining("'elsewhere'") }]);
+  });
+
   it("reports a stale vendor stamp", () => {
     // The copies exist, so what makes them stale is the recorded source
     // commit, not their absence.

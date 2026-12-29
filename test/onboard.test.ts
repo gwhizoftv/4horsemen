@@ -7,7 +7,7 @@ import { runCli, type CliRunLoop } from "../src/cli.js";
 import { hermeticGitEnv } from "../src/mirror.js";
 import { prepareDependencies } from "../src/dependencyInstall.js";
 import { localConfigGet, readLocalConfig } from "../src/gitExec.js";
-import { logProjectPolicy, onboard, savedGitHubAccount, uninstall } from "../src/install.js";
+import { DEFAULT_AGENTS, logProjectPolicy, onboard, savedGitHubAccount, uninstall } from "../src/install.js";
 import { issueRuntimePaths } from "../src/paths.js";
 import { proposeToolchainPolicy, resolveProjectChecks } from "../src/projectChecks.js";
 import { agentCloneDirectory, clearCloneIdentity, configureCloneIdentity, resolveRealGit } from "../src/setupWorkspace.js";
@@ -742,6 +742,15 @@ esac
 
     rmSync(nested.configPath);
     expect(() => savedGitHubAccount(productRoot)).toThrow(/Pass --coord-runtime/);
+  });
+
+  it("falls back to the default agents when none are named", () => {
+    const { productRoot, workspaceRoot, coordRoot } = product();
+    // Something else holds the first default agent's folder, so the install stops there.
+    const taken = join(workspaceRoot, `myserver-${DEFAULT_AGENTS[0]}`);
+    mkdirSync(taken);
+    writeFileSync(join(taken, "notes.txt"), "not a clone\n");
+    expect(() => onboard({ home: null, installRoot: repoRoot, productRoot, coordRoot, log: silence().log })).toThrow(taken);
   });
 
   it("keeps the registered runtime and locator when a later re-onboard doctor check fails", () => {

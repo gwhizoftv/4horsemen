@@ -164,7 +164,11 @@ describe("verification receipts", () => {
     if (result.status !== "failed") throw new Error("expected a failure");
     expect(readFileSync(result.failed.logPath!, "utf8")).toContain("modified tracked files");
     expect(calls).toEqual(["mutate"]);
-    expect(readReceipt(paths.coordRoot, receiptKey(material(lint))).status).toBe("miss");
+    const receipt = () => readReceipt(paths.coordRoot, receiptKey(material(lint))).status;
+    expect(receipt()).toBe("miss");
+    // Alone it passes, and its receipt is keyed on what Git says the pin holds.
+    await runVerification(input([lint], async () => ({ exitCode: 0, stdout: "", stderr: "" })));
+    expect(receipt()).toBe("hit");
   });
 
   it("keys on the declared dependencies as prepared, and withholds the receipt when the command changed them", async () => {
