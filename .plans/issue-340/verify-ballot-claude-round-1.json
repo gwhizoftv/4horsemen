@@ -1,0 +1,19 @@
+{
+  "actionId": "cd36b6ce-5ff4-423c-be0d-a18b9eb5bbed",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a3827e792a648b35d325c9a1bff6523bcd14967339e9d86ec4e65b29548f31c5",
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "protocolVersion": 2,
+  "rationale": "All 19 required changes and every review finding about this plan are incorporated in its design, file map and tests or rejected or deferred with a reason and boundary, and the one limit left open, a program imitating the empty-target copy with set-clipboard on, is documented and put to the owner without claiming their agreement.",
+  "requiredChanges": [],
+  "responseSha256": "c71b22fec3008e6dd112bfd856485a0b6733540c2198f8cde92c65912cc0304f",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "b059fdb8f4081259f1df3b6e4694dacac62ea560",
+    "path": ".plans/issue-340/plan.md"
+  },
+  "round": 1
+}

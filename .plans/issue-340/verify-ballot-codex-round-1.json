@@ -1,0 +1,22 @@
+{
+  "actionId": "11456c4a-0e23-4789-801a-3100615f748f",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "a3827e792a648b35d325c9a1bff6523bcd14967339e9d86ec4e65b29548f31c5",
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "protocolVersion": 2,
+  "rationale": "The revision explicitly accepts an agent imitation without owner agreement and overlooks a teardown path that can leave stale clipboard feedback visible.",
+  "requiredChanges": [
+    "[ballot:codex#3] and Codex finding 1 remain unresolved. Page test 3 explicitly accepts a forged empty-target copy with set-clipboard on. Obtain explicit owner resolution before approval or revise the design, file map and tests to require trusted corroboration before writing or remembering such data. Deferring the question to the PR leaves the acceptance criterion unmet.",
+    "[ballot:antigravity#1] [ballot:antigravity#2] [ballot:codex#2] [ballot:codex#5] Handle drops reported directly by feed.onmessage as well as socket close. The feed adds dropped IDs without verify(false), and step 5 omits drop from attempt invalidation. Cancel the affected gesture, clear its remembered text, refresh button availability and invalidate its pending feedback without disturbing another view. Test a feed-only drop with a late write refusal before socket close."
+  ],
+  "responseSha256": "37e645afe26e34d2e50a64c7d523f302c3ee32fba7cbebdee3671beecf06340d",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "b059fdb8f4081259f1df3b6e4694dacac62ea560",
+    "path": ".plans/issue-340/plan.md"
+  },
+  "round": 1
+}

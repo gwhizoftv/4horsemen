@@ -1,0 +1,19 @@
+{
+  "actionId": "9f13a1d8-93ad-48aa-9c1c-fb7364f4ca9c",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a3827e792a648b35d325c9a1bff6523bcd14967339e9d86ec4e65b29548f31c5",
+  "issue": 340,
+  "issueSessionId": "issue-340:e947846b724df3f5c8876b5de669be62f853c22d",
+  "protocolVersion": 2,
+  "rationale": "Claude's revised plan cleanly addresses all 19 ballot items and peer review findings—including full gate cancellation, generation-guarded async feedback, empty-target OSC 52 filtering, verified xterm.js selection clearing on SGR input, and a baseline-failing real-tmux PTY plus page integration test in test/xtermDaemon.test.ts.",
+  "requiredChanges": [],
+  "responseSha256": "1517080b0cc58b2270b7e3d077f712c1a90886c28054bfa97bbfa1c232be45ac",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "b059fdb8f4081259f1df3b6e4694dacac62ea560",
+    "path": ".plans/issue-340/plan.md"
+  },
+  "round": 1
+}
