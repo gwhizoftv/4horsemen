@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync, type ExecFileException } from "node:child_process";
+import { promisify } from "node:util";
 import {
   appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync,
   rmSync, rmdirSync, writeFileSync
@@ -8,22 +9,62 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as wait } from "node:timers/promises";
 import { assertNoSymlink, containedPath, coordinatorDirectory, coordinatorLog, type IssueRuntimePaths } from "./paths.js";
 import { sha256 } from "./hash.js";
-import { atomicWriteJson } from "./state.js";
+import { atomicWriteJson, readCursorsState, readStartState, type CoordinatorConfig } from "./state.js";
+import { outstandingHooks } from "./postComplete.js";
+import { existingIssueRuntime, legacyRoot, matchingLegacyIssues } from "./workspace.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
 
-type Purpose = "start" | "coordinator" | "wipe" | "detach" | "uninstall";
+type Purpose = "start" | "coordinator" | "wipe" | "detach" | "uninstall" | "reset-clones" | "manual";
 export type RunnerRecord = {
   issue: number | null; purpose: Purpose; owner: boolean; token: string; pid: number; command: string; pane: string | null;
 };
 // macOS ps escapes non-ASCII arguments differently across caller locales.
-const command = (pid: number) => spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)],
-  { env: { ...process.env, LC_ALL: "C" }, encoding: "utf8", timeout: 2000 }).stdout?.trim() || null;
+const psArgs = (pid: number) => ["-ww", "-o", "command=", "-p", String(pid)];
+const psOptions = () => ({ env: { ...process.env, LC_ALL: "C" }, encoding: "utf8" as const, timeout: 2000 });
+// An unavailable probe (null) cannot disprove ownership. A completed ps
+// with no matching process ("") can, even when kill(0) returned EPERM.
+const command = (pid: number) => {
+  const result = spawnSync("ps", psArgs(pid), psOptions());
+  if (result.error || result.status === null) return null;
+  return result.status === 0 ? result.stdout.trim() : "";
+};
+
+function pidPresent(record: RunnerRecord) {
+  try { process.kill(record.pid, 0); }
+  catch (error) {
+    // EPERM proves the PID exists, but it may have been reused by another user.
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+  return true;
+}
 
 export function liveRunner(record: RunnerRecord) {
-  try { process.kill(record.pid, 0); }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+  if (!pidPresent(record)) return false;
   const current = command(record.pid);
   return current === null || record.command === current;
+}
+
+// Only observers may reuse an identity check. Claims and signals always
+// check immediately. Keep the cache local to one wait on one runner.
+const inspect = promisify(execFile);
+async function inspectRunner(record: RunnerRecord) {
+  if (!pidPresent(record)) return false;
+  const current = await inspect("ps", psArgs(record.pid), psOptions()).then(
+    r => r.stdout.trim(),
+    (error: ExecFileException) =>
+      typeof error.code === "number" && !error.killed ? "" : null
+  );
+  return (current === null || current === record.command) && pidPresent(record);
+}
+
+function watchRunner(record: RunnerRecord) {
+  let next = 0;
+  return async () => {
+    if (performance.now() < next) return pidPresent(record);
+    if (!await inspectRunner(record)) return false;
+    next = performance.now() + 2000;
+    return true;
+  };
 }
 
 const records = (root: string, issue: number | null) => {
@@ -52,19 +93,39 @@ export function currentRunner(root: string, issue: number): RunnerRecord | undef
   return owners.find(r => r.purpose === "coordinator") ?? owners[0];
 }
 
+export async function observeRunner(root: string, issue: number) {
+  const owners = records(root, issue).map(r => r.row).filter(r => r.owner);
+  const live = await Promise.all(owners.map(inspectRunner));
+  return owners.find((row, i) => live[i] && row.purpose === "coordinator") ?? owners.find((_, i) => live[i]);
+}
+
+// Check the exact claim verified by the latest poll again at the point of
+// input. A new coordinator can reuse the same pane, even in the same PID.
+export function ownsConsole(root: string, issue: number, expected: RunnerRecord) {
+  return pidPresent(expected) && records(root, issue).some(({ row }) =>
+    row.owner && row.purpose === "coordinator" && row.token === expected.token &&
+    row.pid === expected.pid && row.command === expected.command && row.pane === expected.pane);
+}
+
 export class Occupied extends Error {
-  constructor(readonly record: RunnerRecord) {
+  constructor(readonly record: RunnerRecord, readonly root: string) {
     super(`Coordinator ${record.purpose} (pid ${record.pid}) in progress. ${record.purpose === "coordinator"
       ? `Stop it with coord detach ${record.issue} and retry.` : "Wait for it to finish and retry."}`);
   }
 }
 
+export function claimRunner(root: string, issue: number | null, purpose: Purpose, handover?: string, beforePublish?: (token: string) => void) {
+  return publishClaim(root, issue, purpose, { handover, beforePublish });
+}
+
 // Publish before scanning. Every pair of overlapping contenders sees at least
 // one intent. Only discard dead, uniquely named records, never a successor.
-export function claimRunner(root: string, issue: number | null, purpose: Purpose, handover?: string, beforePublish?: (token: string) => void) {
+function publishClaim(root: string, issue: number | null, purpose: Purpose,
+  { handover, beforePublish, held }: { handover?: string; beforePublish?: (token: string) => void; held?: readonly string[] }) {
   const dir = coordinatorDirectory(root);
   assertNoSymlink(root, dir);
   const pid = process.pid;
+  const temporaryRoot = issue === null && !existsSync(root);
   const cmd = command(pid);
   if (!cmd) throw new Error("Cannot identify the coordinator process with ps.");
   const until = Date.now() + 5000;
@@ -75,21 +136,26 @@ export function claimRunner(root: string, issue: number | null, purpose: Purpose
       pane: purpose === "coordinator" ? process.env.TMUX_PANE ?? null : null };
     const release = () => {
       rmSync(file, { force: true });
-      if (purpose === "uninstall") {
+      if (purpose === "uninstall" || temporaryRoot) {
         try { rmdirSync(dir); } catch { /* removed with runtime, or still in use */ }
+        if (temporaryRoot) {
+          try { rmdirSync(root); } catch { /* another operation created state */ }
+        }
       }
     };
     atomicWriteJson(root, file, row);
     try {
       let pending = false, parent = false;
       for (const other of records(root, issue)) {
-        if (other.row.token === token) continue;
+        // A command can take a broader claim while keeping its issue locked.
+        // Exempt only its own exact tokens, never other callers in this PID.
+        if (other.row.token === token || (other.row.pid === pid && held?.includes(other.row.token))) continue;
         if (!liveRunner(other.row)) { rmSync(other.file, { force: true }); continue; }
         if (handover && other.row.token === handover && other.row.purpose === "start" && other.row.owner && other.row.issue === issue) {
           parent = true;
           continue;
         }
-        if (other.row.owner) throw new Occupied(other.row);
+        if (other.row.owner) throw new Occupied(other.row, root);
         pending = true;
       }
       if (handover && !parent) throw new Error("Coordinator handover has expired.");
@@ -97,7 +163,7 @@ export function claimRunner(root: string, issue: number | null, purpose: Purpose
         beforePublish?.(token);
         atomicWriteJson(root, file, { ...row, owner: true });
         row.owner = true;
-        return { row, release };
+        return { row, release, tokens: [token] };
       }
     } finally {
       if (!row.owner) release();
@@ -107,20 +173,56 @@ export function claimRunner(root: string, issue: number | null, purpose: Purpose
   throw new Error("Another operation is claiming this workspace. Retry shortly.");
 }
 
+// Hold the workspace claim as well as any matching legacy claims. A new start
+// must not slip through when a wipe removes the legacy start.json.
+export function claimWorkspace(resolution: { runtimeRoot: string; configPath: string; config: CoordinatorConfig },
+  issue: number | null, purpose: Purpose, options: { wipeOuter?: boolean; held?: readonly string[] } = {}) {
+  const { runtimeRoot, configPath, config } = resolution;
+  const take = (root: string, number: number | null) => publishClaim(root, number, purpose, { held: options.held });
+  const primary = take(runtimeRoot, issue);
+  let row = primary.row;
+  const claims = [primary];
+  const release = () => { while (claims.length) claims.pop()!.release(); };
+  try {
+    const existing = issue === null ? null : existingIssueRuntime(resolution, issue);
+    const outer = legacyRoot(runtimeRoot, configPath, config.project);
+    if (outer) {
+      if (options.wipeOuter) claims.push(take(outer, null));
+      else if (issue !== null) {
+        if (existing?.coordRoot === outer) {
+          // The hosted child redeems its token in the actual issue directory.
+          const legacy = take(outer, issue);
+          claims.push(legacy);
+          row = legacy.row;
+        }
+      } else {
+        for (const number of matchingLegacyIssues(outer, configPath)) claims.push(take(outer, number));
+      }
+    }
+    return { row, release, existing, tokens: claims.flatMap(c => c.tokens) };
+  } catch (error) { release(); throw error; }
+}
+
 // Do not let a short run finish and remove its session before the launcher
 // has observed the new owner. A lost launcher cannot strand the coordinator.
 export async function awaitHandover(root: string, issue: number, token: string) {
   const until = Date.now() + 5000;
   while (Date.now() < until) {
     const parent = records(root, issue).find(other => other.row.token === token);
-    if (!parent || !liveRunner(parent.row)) return;
+    if (!parent || !await inspectRunner(parent.row)) return;
     await wait(50);
   }
 }
 
-export async function waitForStop(record: RunnerRecord, ms: number) {
+export async function stopRunner(record: RunnerRecord, ms: number) {
+  try { process.kill(record.pid, "SIGTERM"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+    throw error;
+  }
   const until = Date.now() + ms;
-  while (liveRunner(record)) {
+  const alive = watchRunner(record);
+  while (await alive()) {
     if (Date.now() >= until) return false;
     await wait(100);
   }
@@ -181,6 +283,19 @@ export function openRunnerLog(paths: IssueRuntimePaths, token: string) {
   return { write, finish };
 }
 
+const diagnosticLines = (text: string) => text.trimEnd().split("\n").slice(-40)
+  .map(line => redactDiagnostic(line)).filter(Boolean);
+
+// A crash can write straight to the pane's stderr after the last logged
+// message. Skip any progress already printed at the end of the log.
+export function paneDiagnostic(log: string, pane: string) {
+  const lines = diagnosticLines(pane);
+  const previous = diagnosticLines(log.slice(-8192));
+  let overlap = Math.min(lines.length, previous.length);
+  while (overlap && !previous.slice(-overlap).every((line, i) => line === lines[i])) overlap--;
+  return lines.slice(overlap).join("\n");
+}
+
 export const stoppedConsole = (paths: IssueRuntimePaths) => {
   const file = logPath(paths);
   const tail = Buffer.concat([file + ".1", file].map(path => {
@@ -190,7 +305,7 @@ export const stoppedConsole = (paths: IssueRuntimePaths) => {
     return (headerPattern.test(header) ? bytes.subarray(headerSize) : bytes).subarray(-8192);
   })).toString();
   const code = exitLine.exec(tail)?.[1];
-  const output = tail.replace(exitLine, "").trimEnd().split("\n").slice(-40).map(line => redactDiagnostic(line)).filter(Boolean).join("\n");
+  const output = diagnosticLines(tail.replace(exitLine, "")).join("\n");
   return { stopped: existsSync(file), exitCode: code === undefined ? null : Number(code),
     output: Buffer.from(output).subarray(-8192).toString() };
 };
@@ -243,20 +358,33 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
   };
   try {
-    const printTail = (fallback = "") =>
-      output((tail.replace(exitLine, "").trimEnd().split("\n").slice(-100).join("\n") || fallback) + "\n");
+    const printTail = () => output(tail.replace(exitLine, "").trimEnd().split("\n").slice(-100).join("\n") + "\n");
+    const alive = watchRunner(record);
+    // Killing the hosting session disconnects tmux before the coordinator
+    // can log its result. This is not a voluntary detach from a live issue.
+    const completing = () => {
+      if (!fstatSync(current).nlink) return false;
+      try {
+        const state = readCursorsState(paths);
+        return state.completed && !state.abandoned && !outstandingHooks(readStartState(paths), state);
+      } catch {
+        // A wipe can remove state while we still hold the log descriptors.
+        return false;
+      }
+    };
     drain();
     for (const join of [restore, attach]) {
       if (!join || exitLine.test(tail) || !fstatSync(current).nlink) continue;
       try { await join(); }
       catch (error) {
         drain();
-        if (!exitLine.test(tail)) throw error;
+        if (!exitLine.test(tail) && await alive() && !completing()) throw error;
+        break;
       }
       drain();
     }
     if (attach) {
-      if (!exitLine.test(tail) && liveRunner(record)) {
+      if (!exitLine.test(tail) && await alive() && !completing()) {
         if (tail) printTail();
         output(`Coordinator still running. Rejoin with coord ${record.issue}.\n`);
         return 0;
@@ -265,7 +393,7 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       process.on("SIGTERM", forward);
       process.on("SIGINT", forward);
     }
-    while (liveRunner(record)) { drain(); await wait(150); }
+    while (!exitLine.test(tail) && await alive()) { await wait(150); drain(); }
     drain();
     const code = exitLine.exec(tail)?.[1];
     let fallback;
@@ -273,7 +401,11 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       const pane = await paneExit();
       if (fstatSync(current).nlink) fallback = pane;
     }
-    if (attach) printTail(fallback?.output);
+    if (attach && tail) printTail();
+    if (fallback?.output) {
+      const crash = paneDiagnostic(tail, fallback.output);
+      if (crash) output((!attach && tail && !tail.endsWith("\n") ? "\n" : "") + crash + "\n");
+    }
     return code === undefined ? fallback?.code ?? 1 : Number(code);
   } finally {
     process.off("SIGTERM", forward);

@@ -83,8 +83,8 @@ async function start() {
   function render() {
     const list = byId("attention");
     if (finished && !revoked) {
-      byId("count").textContent = "Complete";
-      document.title = title + " · Complete";
+      byId("count").textContent = finished.status || "Complete";
+      document.title = title + " · " + byId("count").textContent;
       list.replaceChildren();
       byId("tabs").hidden = true;
       byId("panels").hidden = true;

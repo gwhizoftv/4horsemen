@@ -217,6 +217,13 @@ spaces. The first command starts or joins issue 42. Select **Coord** for
 status, pause, guidance and questions. The second command opens a manual
 session with agent tabs only. Close the issue session before using manual mode.
 
+After publication, the page shows the pull request and updates as hooks and
+cleanup finish. If the coordinator stopped, repeating `coord remote` resumes
+unfinished hooks, retries a missing final review comment and completes pending
+cleanup before returning the report. Completed hooks and recorded clone resets
+are skipped. If another issue holds the clones, reopen the report after that
+run stops to resume cleanup. The report lists failed hooks and refused resets.
+
 Keep the desktop command running while viewing. It reconnects after a network
 drop. Ctrl-C in the desktop command closes only the tunnel. Run the command
 again to reopen the page. When the new page connects, the earlier one loses

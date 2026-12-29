@@ -5,15 +5,15 @@ import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
 import { issueRuntimePaths } from "./paths.js";
-import { currentRunner, stoppedConsole } from "./coordinatorRunner.js";
-import { readAgentLifecycle } from "./agentLifecycle.js";
-import { issueCommand, renderIssueReport } from "./issueReport.js";
+import { observeRunner, ownsConsole, paneDiagnostic, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
+import { existingLifecycle } from "./agentLifecycle.js";
+import { completionStatus, issueCommand, renderIssueReport } from "./issueReport.js";
 import { readStartState, atomicWriteJson, readCursorsState, themeNames, type AgentConfig, type ViewerSettings } from "./state.js";
 import { agentOwnerUiDefaults } from "./setupWorkspace.js";
 import { ownerSnapshot } from "./ownerAttention.js";
 import { resolveTerminalProfile, TmuxController, runTmux, type TmuxRunner } from "./tmux.js";
 import {
-  assets, daemonAddress, daemonBuild, daemonFile, nativePty, readDaemon, secret, startIdentity, writeLaunchFile,
+  assets, daemonAddress, daemonBuild, daemonFile, nativePty, readDaemon, secret, issueIdentity, writeLaunchFile,
   type DaemonRecord, type Pty, type Registration, type SpawnPty
 } from "./xtermOwnerUi.js";
 
@@ -88,8 +88,10 @@ type Page = {
   observer: TmuxController; runner: TmuxRunner; polling?: boolean; lastLaunch: number;
   dropped: Set<string>; uncertain: boolean;
   pending?: { credential: string; until: number };
-  finished?: { report: string; url: string | null };
-  console?: { state: string; token?: string; output?: string; resume?: string; exitCode?: number | null };
+  finished?: { report: string; url: string | null; status: string };
+  finishedRevision?: number;
+  consoleOwner?: RunnerRecord;
+  console?: { state: string; output?: string; resume?: string; exitCode?: number | null };
 };
 
 const clearLaunches = (page: Page, through = Infinity, onlyFile?: string) => {
@@ -300,20 +302,25 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     const { key, agents, start } = page.spec;
     if (key === "manual") return true;
     let state;
-    let identity;
     try {
-      state = readCursorsState(issueRuntimePaths(root, key));
-      identity = startIdentity(root, key);
+      const paths = issueRuntimePaths(root, key);
+      state = readCursorsState(paths);
+      const saved = readStartState(paths);
+      if (issueIdentity(key, saved) !== start || state.abandoned) { revoke(page); return false; }
+      // Upgrades also call current synchronously. Keep optional diagnostics
+      // read-only and isolate report failures to this page.
+      if (state.completed && page.finishedRevision !== state.stateRevision) {
+        page.finished = {
+          report: renderIssueReport(saved, state, existingLifecycle(paths) ?? undefined),
+          url: state.publication.url, status: completionStatus(saved, state)
+        };
+        page.finishedRevision = state.stateRevision;
+      }
     } catch {
       suspend(page);
       return false;
     }
-    if (identity !== start || state.abandoned) { revoke(page); return false; }
     if (state.completed) {
-      const paths = issueRuntimePaths(root, key);
-      page.finished = {
-        report: renderIssueReport(readStartState(paths), state, readAgentLifecycle(paths)), url: state.publication.url
-      };
       page.uncertain = false;
       for (const view of page.views.values()) view.close();
       return true;
@@ -335,23 +342,26 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
   const updateConsole = async (page: Page) => {
     const key = page.spec.key;
     if (key === "manual") return;
-    const owner = currentRunner(root, key);
+    const owner = await observeRunner(root, key);
     const paths = issueRuntimePaths(root, key);
     const resume = issueCommand("run", key, root);
     if (owner?.purpose === "coordinator" && owner.pane &&
-        await paneId(page, "control").catch(() => null) === owner.pane) {
-      if (page.console?.token !== owner.token) page.views.get("control")?.close();
+        await paneId(page, "control").catch(() => null) === owner.pane && ownsConsole(root, key, owner)) {
+      if (page.consoleOwner?.token !== owner.token) page.views.get("control")?.close();
       page.panes.set("control", owner.pane);
-      page.console = { state: "running", token: owner.token };
+      page.consoleOwner = owner;
+      page.console = { state: "running" };
       return;
     }
+    page.consoleOwner = undefined;
     page.views.get("control")?.close();
     page.panes.delete("control");
     if (owner) { page.console = { state: "starting" }; return; }
     const stopped = stoppedConsole(paths);
     const crash = stopped.stopped && stopped.exitCode === null ?
       await page.observer.consoleExit(key).catch(() => null) : null;
-    page.console = { state: stopped.stopped ? "stopped" : "not running", output: stopped.output,
+    const output = [stopped.output, crash && paneDiagnostic(stopped.output, crash.output)].filter(Boolean).join("\n");
+    page.console = { state: stopped.stopped ? "stopped" : "not running", output: Buffer.from(output).subarray(-8192).toString(),
       exitCode: stopped.exitCode ?? crash?.code, resume };
   };
   const report = (page: Page) => {
@@ -399,7 +409,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       if (page.finished) return report(page);
       if (!snapshot.available) return suspend(page);
       if (!page.uncertain && page.feed) send(page.feed.socket, {
-        ...snapshot, dropped: [...page.dropped], coord: page.console && { ...page.console, token: undefined }
+        ...snapshot, dropped: [...page.dropped], coord: page.console
       });
     } catch {
       suspend(page);
@@ -565,8 +575,8 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     if (path !== "status" && (scoped.pending || page.finished)) return socket.destroy();
     const agent = page.spec.key !== "manual" && path === page.feed?.id + "/term/control" ? consoleAgent :
       page.spec.agents.find(a => path === page.feed?.id + "/term/" + a.id);
-    const token = page.console?.token;
-    if (agent === consoleAgent && !token) return socket.destroy();
+    const owner = page.consoleOwner;
+    if (agent === consoleAgent && !owner) return socket.destroy();
     if (path !== "status" && (!agent || page.uncertain || page.dropped.has(agent.id) || page.views.has(agent.id) || !page.feed)) return socket.destroy();
     sockets.handleUpgrade(req, socket, head, ws => {
       const beat = () => beats.set(ws, now());
@@ -585,8 +595,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
           if (!current(page) || page.finished) return false;
           if (agent !== consoleAgent) return true;
           const key = page.spec.key;
-          const owner = key !== "manual" ? currentRunner(root, key) : undefined;
-          return owner?.purpose === "coordinator" && owner.token === token && owner.pane === page.panes.get("control");
+          return key !== "manual" && !!owner && owner.pane === page.panes.get("control") && ownsConsole(root, key, owner);
         });
       } else if (page.feed) {
         // The first live page keeps its PTYs. A second page must not enter

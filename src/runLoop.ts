@@ -1267,6 +1267,12 @@ const pollSleep = (milliseconds: number, signal?: AbortSignal): Promise<void> =>
   signal?.addEventListener("abort", finish, { once: true });
 });
 
+export function pendingReviewComment(state: CursorsState) {
+  const { url, finalSha } = state.publication;
+  return state.completed && !state.paused && state.finalReview?.comment?.id === null && url !== null && finalSha !== null
+    ? { url, finalSha } : null;
+}
+
 export class CoordinatorRunLoop {
   private readonly mirror: BareMirror;
   private readonly terminal: TerminalAdapter | null;
@@ -3565,6 +3571,7 @@ export class CoordinatorRunLoop {
         ...(decision.to === "R7.finalize" ? this.recordUnavailableReview(current) : {}),
         issueCursor,
         completed: decision.to === null,
+        ...(decision.to === null ? { teardown: { exitCode: null } } : {}),
         agents,
         updatedAt: this.now()
       });
@@ -4452,10 +4459,8 @@ export class CoordinatorRunLoop {
     let cursors = readCursorsState(this.paths);
     const finished = (state: CursorsState): boolean => state.completed || state.abandoned;
     if (finished(cursors)) {
-      const { url, finalSha } = cursors.publication;
-      if (cursors.completed && !cursors.paused && cursors.finalReview?.comment?.id === null && url !== null && finalSha !== null) {
-        cursors = await this.recordReviewComment(start, cursors, url, finalSha);
-      }
+      const retry = pendingReviewComment(cursors);
+      if (retry) cursors = await this.recordReviewComment(start, cursors, retry.url, retry.finalSha);
       cursors = await this.finishHooks(start, cursors, true, signal);
       this.log(renderIssueReport(start, cursors, readAgentLifecycle(this.paths)).trimEnd());
       return;

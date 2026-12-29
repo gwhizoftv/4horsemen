@@ -1,5 +1,5 @@
 import { resolveProjectChecks, NO_CHECKS, type CheckSettings } from "./projectChecks.js";
-import { claimRunner } from "./coordinatorRunner.js";
+import { claimWorkspace } from "./coordinatorRunner.js";
 import { prepareDependencies, removeDependencyReceipt } from "./dependencyInstall.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync } from "node:fs";
@@ -793,9 +793,12 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
   if (workspace === null) {
     throw new Error(`No installed workspace for '${project}' under ${coordRoot}. Nothing to uninstall.`);
   }
-  const guard = options.dryRun ? undefined : claimRunner(workspace.workspaceRoot, null, "uninstall");
+  const wipeOuter = options.wipeRuntime && otherWorkspaceConfigs(coordRoot, workspace.configPath).length === 0;
+  const guard = options.dryRun ? undefined : claimWorkspace({
+    runtimeRoot: workspace.workspaceRoot, configPath: workspace.configPath, config: readConfig(workspace.configPath)
+  }, null, "uninstall", { wipeOuter });
   let result;
-  try { result = uninstallClaimed(options, workspace, coordRoot, effects); }
+  try { result = uninstallClaimed(options, workspace, coordRoot, effects, wipeOuter); }
   finally { guard?.release(); }
 
   // The claim itself occupies the workspace until release. Remove only an
@@ -810,7 +813,7 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
 };
 
 function uninstallClaimed(options: UninstallOptions, workspace: NonNullable<ReturnType<typeof resolveWorkspaceLocation>>,
-  coordRoot: string, effects: ReturnType<typeof effectOptions>): UninstallResult {
+  coordRoot: string, effects: ReturnType<typeof effectOptions>, wipeOuter: boolean): UninstallResult {
   const configPath = workspace.configPath;
   const config = readConfig(configPath);
   const stamp = config.coordination;
@@ -975,17 +978,16 @@ function uninstallClaimed(options: UninstallOptions, workspace: NonNullable<Retu
   if (!options.dryRun) rmSync(configPath, { force: true });
   effects.log(`${options.dryRun ? "would delete" : "deleted"} workspace config ${configPath}\n`);
   if (options.wipeRuntime) {
-    // Config for this product is already gone. If nothing else claims the outer
-    // root, wipe the whole coord-runtime folder (what operators expect). Shared
-    // roots still only drop this product's scoped targets so siblings survive.
-    const others = otherWorkspaceConfigs(coordRoot, configPath);
+    // A new sibling can narrow the wipe. A disappearing sibling must never
+    // expand it beyond the roots claimed before teardown.
+    const exclusive = wipeOuter && otherWorkspaceConfigs(coordRoot, configPath).length === 0;
     // The mailbox is a separate tree, so it needs its own target. A receipt left
     // behind after a wipe is read as completion intent by whatever reuses that
     // issue number next. Only wipe it when this product is the last claim on the
     // runtime: a shared root means a sibling workspace still owns its receipts.
     const mailbox = config.completesRoot ?? stamp?.completesRoot ?? defaultCompletesRoot(coordRoot);
     const targets =
-      others.length === 0
+      exclusive
         ? [coordRoot, mailbox]
         : workspace.layout === "flat"
           ? flatRuntimeTargets(coordRoot)

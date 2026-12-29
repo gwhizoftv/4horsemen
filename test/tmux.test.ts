@@ -289,6 +289,14 @@ describe("Claude usage-wait veto", () => {
 });
 
 describe("tmux boundary", () => {
+  it.each([
+    ["1::kill", 137], ["1::SIGTERM", 143], ["1::9", 137], ["1::unknown", 1],
+    ["1:0:", 0], ["1:bad:", 1], ["1::", 1]
+  ] as const)("returns a valid exit code for the dead console %s", async (fields, code) => {
+    const tmux = new TmuxController(async args => ok(args[0] === "display-message" ? fields : "output"));
+    expect(await tmux.consoleExit(9)).toMatchObject({ code });
+  });
+
   it("probes the selected session through the CLI runner and suppresses host probes under Vitest", async () => {
     const runner = vi.fn<ProcessRunner>().mockResolvedValueOnce(ok()).mockResolvedValueOnce({
       exitCode: 1, stdout: "", stderr: "missing"
@@ -1069,13 +1077,13 @@ describe("tmux boundary", () => {
     ]);
   });
 
-  it("waits for login startup in the same control pane and refuses a busy or replaced pane", async () => {
+  it("waits only for its own control placeholder and refuses a busy or replaced pane", async () => {
     const sleep = vi.fn(noopSleep);
     const launch = vi.fn();
-    const startup = "%1:control:0:sleep:1:412:/bin/zsh:";
+    const startup = "%1:control:0:sh:1:412:/bin/sh -c : coord-control";
     let panes: string[] = [];
     const tmux = new TmuxController(async args => {
-      if (args[0] === "display-message") return ok(panes.shift() ?? startup);
+      if (args[0] === "display-message") return ok(panes.shift() ?? "%1:control:0:sleep:1:412:");
       launch(args);
       return ok();
     }, null, null, null, sleep);
@@ -1083,13 +1091,20 @@ describe("tmux boundary", () => {
     panes = ["%1:control:0:node:1:412:/bin/zsh:"];
     await expect(host({ TMUX: "/tmp/server,412,0", TMUX_PANE: "%1" })).rejects.toThrow("Run coord 1 from another terminal");
     expect(sleep).not.toHaveBeenCalled();
-    panes = [startup, "%1:control:0:zsh:1:412:/bin/zsh:"];
+    panes = [startup, "%1:control:1::1:412:"];
     expect(await host({ TMUX: "/tmp/other,413,0", TMUX_PANE: "%1" })).toBe("%1");
     expect(sleep).toHaveBeenCalledTimes(1);
-    panes = [startup, "%2:control:0:zsh:1:412:/bin/zsh:"];
+    panes = [startup, "%2:control:1::1:412:"];
     await expect(host()).rejects.toThrow(/control/);
     await expect(host()).rejects.toThrow(/sleep/);
     expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("explains how to preserve an unrecognized shell in a legacy control window", async () => {
+    const tmux = new TmuxController(async () => ok("%1:control:0:nu:1:412:"), null, null, null);
+    await expect(tmux.hostConsole(1, ["coord"], {}, "/")).rejects.toThrow(
+      /coord-1:control \(nu\).*tmux rename-window -t '=coord-1:=control' saved-control and retry\.$/
+    );
   });
 
   it("closes owner Terminal windows by issue title via injected closer", () => {
@@ -2817,6 +2832,10 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     const browser = new TmuxController(runner, null, null, null, pause, "grp", null, null, "xterm", batch);
     try {
       await browser.ensureSession(9, agents);
+      expect(await browser.confirmLaunch(9)).toEqual([]);
+      const pane = await browser.inspectPane("coord-9:claude");
+      expect(pane.alive).toBe(true);
+      expect(pane.unknown).toBeUndefined();
       const result = await browser.openOwnerAgentClients(9, agents);
       expect(batch).toHaveBeenCalledOnce();
       const primary = await browser.primaryIdentity(9);
@@ -3075,7 +3094,7 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     }
   });
 
-  it("hosts in the configured default shell but refuses a different explicit shell command", async () => {
+  it("reserves control independently of default-command and refuses an explicit live shell", async () => {
     const { runner, agents, stop } = realOwnerViews("default");
     const tmux = new TmuxController(runner, null, null, null);
     const host = () => tmux.hostConsole(9, ["sleep", "60"], {}, agents[0].root);
@@ -3086,7 +3105,52 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       const pane = await host();
       expect(pane).toMatch(/^%\d+$/);
       expect((await runner(["respawn-pane", "-k", "-t", pane, "/bin/sh"])).exitCode).toBe(0);
-      await expect(host()).rejects.toThrow(/idle shell/);
+      await expect(host()).rejects.toThrow(/control/);
+    } finally { await stop(); }
+  });
+
+  it.each(["read", "script"])("leaves an existing shell running a %s in control untouched", async kind => {
+    const { runner, agents, stop } = realOwnerViews("busy");
+    const tmux = new TmuxController(runner, null, null, null);
+    const root = agents[0].root;
+    const script = join(root, "busy.sh");
+    const work = 'echo ready > ready; read -r answer; echo "$answer" > answer';
+    writeFileSync(script, work);
+    try {
+      await runner(["new-session", "-d", "-s", "anchor"]);
+      await runner(["set-option", "-g", "default-command", "exec /bin/bash --norc -i"]);
+      await runner(["new-session", "-d", "-s", "coord-9", "-n", "control", "-c", root]);
+      const send = (text: string) => runner(["send-keys", "-t", "coord-9:control", text, "Enter"]);
+      await send(kind === "read" ? work : "bash busy.sh");
+      await expect.poll(() => existsSync(join(root, "ready"))).toBe(true);
+      await expect(tmux.hostConsole(9, ["false"], {}, root)).rejects.toThrow(/control/);
+      await send("still-alive");
+      await expect.poll(() => existsSync(join(root, "answer"))).toBe(true);
+      expect(readFileSync(join(root, "answer"), "utf8").trim()).toBe("still-alive");
+    } finally { await stop(); }
+  });
+
+  it("cannot replace a pane revived between inspection and respawn", async () => {
+    const { runner, agents, stop } = realOwnerViews("revived");
+    let id = "", before = "";
+    const inspect = async () => (await runner(["display-message", "-p", "-t", id,
+      "#{history_size}:#{remain-on-exit}:#{automatic-rename}:#{pane_current_command}"])).stdout.trim();
+    const tmux = new TmuxController(async (args, input) => {
+      if (args[0] === "source-file" && input?.includes("respawn-pane")) {
+        id = (await runner(["display-message", "-p", "-t", "coord-9:control", "#{pane_id}"])).stdout.trim();
+        expect((await runner(["respawn-pane", "-t", id, "/bin/sh", "-c", "i=0; while [ $i -lt 100 ]; do echo work; i=$((i+1)); done; exec /bin/cat"])).exitCode).toBe(0);
+        await runner(["set-option", "-w", "-t", id, "remain-on-exit", "off"]);
+        await runner(["set-option", "-w", "-t", id, "automatic-rename", "on"]);
+        await expect.poll(inspect).toMatch(/^[1-9]\d*:.*:cat$/);
+        before = await inspect();
+      }
+      return runner(args, input);
+    }, null, null, null);
+    try {
+      await tmux.ensureSession(9, []);
+      await expect(tmux.hostConsole(9, ["false"], {}, agents[0].root)).rejects.toThrow(/control/);
+      expect(before).not.toBe("");
+      expect(await inspect()).toBe(before);
     } finally { await stop(); }
   });
 
@@ -3202,7 +3266,7 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     const logs = join(root, "terminal-#{pane_id}-%Y");
     mkdirSync(clone);
     const socket = `coord-test-${process.pid}-${Date.now()}`;
-    const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input);
+    const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input, { ...process.env, LC_ALL: "C" });
     const controller = new TmuxController(runner, null, null, null, noopSleep, "grp", null);
     const agent = { id: "claude", root: clone, launcher: "start-claude.sh", delivery: "both" as const };
     const logDir = () => logs;
@@ -3364,8 +3428,8 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
         ";", "list-keys", "-T", "copy-mode", ";", "list-keys", "-T", "copy-mode-vi");
       const initialKeys = await originalKeys();
       await controller.startSession(9, agents);
-      await run(runner, "respawn-pane", "-k", "-t", "coord-9:control",
-        "i=0; while [ $i -lt 60 ]; do echo filler-$i; i=$((i+1)); done; exec sleep 60");
+      await controller.hostConsole(9, ["/bin/sh", "-c",
+        "i=0; while [ $i -lt 60 ]; do echo filler-$i; i=$((i+1)); done; exec sleep 60"], {}, clone);
       // Simulate pre-upgrade links, including one parked on control with a stale grant.
       for (const id of clipboardAgents) {
         if (id === "muse") continue;

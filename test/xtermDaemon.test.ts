@@ -13,6 +13,7 @@ import { ensureBuilt } from "./support/workspaceFixture.js";
 import { mutateCursorsState, readCursorsState, resolveOwnerUi, StateConflictError } from "../src/state.js";
 import { claimRunner, openRunnerLog } from "../src/coordinatorRunner.js";
 import { projectOwner } from "../src/ownerAttention.js";
+import * as issueReport from "../src/issueReport.js";
 import { fixture } from "./support/runLoopFixture.js";
 import { ownerPaneFacts, runTmux, TmuxController, type TmuxRunner } from "../src/tmux.js";
 import { appearance, probePty, serve } from "../src/xtermDaemon.js";
@@ -139,6 +140,9 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
   expect(result.get("pull").href).toMatch(/^https:/);
   result.sockets[0].onclose({ code: 1006 });
   expect(result.get("count").textContent).toBe("Complete");
+  result.message({ finished: { status: "Needs attention", report: "Cleanup failed" } });
+  expect(result.get("count").textContent).toBe("Needs attention");
+  expect(result.get("report").textContent).toBe("Cleanup failed");
 
   const { sockets, retries } = reload;
   sockets[2]!.onclose({ code: 1006 });
@@ -216,7 +220,63 @@ it("moves the active credential only when a remote replacement connects its stat
   } finally { stop(); }
 });
 
-it("serves saved completion before finish and without a surviving primary until explicit close", async () => {
+it("includes the redacted crash from a dead control pane after the stopped log", async () => {
+  const { root, paths } = fixture({ roster: ["codex", "claude"] });
+  mkdirSync(join(root, "owner-ui"), { mode: 0o700 });
+  openRunnerLog(paths, randomUUID()).write("controls banner\n");
+  const { record, stop } = await serve(root, fake, async args => {
+    if (args.at(-1)?.includes("pane_dead_status")) return { exitCode: 0, stdout: "1:17:", stderr: "" };
+    if (args.includes("capture-pane")) return { exitCode: 0, stdout: "controls banner\nError: crash\nBearer private", stderr: "" };
+    const result = await mockRunner(args.map(arg => arg.replace("coord-1", primary.session)));
+    return { ...result, stdout: result.stdout.replace(primary.session, "coord-1") };
+  });
+  const { control, redeem, connect } = requests(record);
+  try {
+    const spec = { ...registration, key: 1, primary: { ...primary, session: "coord-1" }, start: startIdentity(root, 1) };
+    const { file } = await (await control("register", { registration: spec })).json();
+    const path = (await redeem(launchUrl(file))).headers.get("location")!;
+    const status = connect(path + "status");
+    let coord: { state: string; exitCode: number; output: string } | undefined;
+    status.on("message", data => { coord = JSON.parse(data.toString()).coord; });
+    await expect.poll(() => coord).toMatchObject({
+      state: "stopped", exitCode: 17, output: "controls banner\nError: crash\nBearer [redacted]"
+    });
+  } finally { stop(); }
+});
+
+it("updates the retained report with hook failures and clone refusals after the primary is gone", async () => {
+  const { root, paths } = fixture({ roster: ["codex", "claude"] });
+  mkdirSync(join(root, "owner-ui"), { mode: 0o700 });
+  const hook = { name: "grade", status: "running" as const, pid: null, error: null, exitCode: null, logPath: "/logs/grade" };
+  const url = "https://github.com/example/app/pull/123";
+  mutateCursorsState(paths, s => ({ ...s, completed: true, publication: { ...s.publication, url },
+    postComplete: [hook], teardown: { exitCode: null } }));
+  const { record, stop } = await serve(root, fake, mockRunner);
+  const { origin, control, redeem, connect } = requests(record);
+  try {
+    const spec = { ...registration, key: 1, primary: null, start: startIdentity(root, 1) };
+    const { file } = await (await control("register", { registration: spec })).json();
+    const path = (await redeem(launchUrl(file))).headers.get("location")!;
+    const feed = connect(path + "status");
+    let latest: { report: string; status: string; url: string } | undefined;
+    feed.on("message", data => { latest = JSON.parse(data.toString()).finished; });
+    await expect.poll(() => latest?.status).toBe("Cleanup pending");
+    expect(latest?.report).toContain("'grade' running");
+    mutateCursorsState(paths, s => ({ ...s, postComplete: [{ ...hook, status: "failed", exitCode: 3, error: "Bearer private" }] }));
+    await expect.poll(() => latest?.report, { timeout: 4500 }).toContain("'grade' failed (exit 3)");
+    mutateCursorsState(paths, s => ({ ...s, teardown: {
+      exitCode: 1, refused: [{ agent: "codex", reason: "unrelated changes" }]
+    } }));
+    await expect.poll(() => latest?.report, { timeout: 4500 }).toContain("Clone reset refused for codex: unrelated changes");
+    expect(latest).toMatchObject({ status: "Needs attention", url });
+    expect(latest?.report).toContain("coord reset-clones 1");
+    expect(latest?.report).toContain("'grade' failed (exit 3)");
+    expect(latest?.report).not.toContain("private");
+    expect((await (await fetch(origin + path + "config")).json()).finished).toEqual(latest);
+  } finally { stop(); }
+});
+
+it.each(["missing", "corrupt"])("serves a cached completion across upgrades with %s lifecycle data", async lifecycle => {
   const { root, paths } = fixture({ roster: ["codex", "claude"] });
   mkdirSync(join(root, "owner-ui"), { mode: 0o700 });
   let gone = false;
@@ -225,25 +285,40 @@ it("serves saved completion before finish and without a surviving primary until 
     const result = await mockRunner(args.map(arg => arg.replace("coord-1", primary.session)));
     return { ...result, stdout: result.stdout.replace(primary.session, "coord-1") };
   });
-  const { origin, control, redeem } = requests(record);
+  const { origin, control, redeem, connect } = requests(record);
   const spec = { ...registration, key: 1, primary: { ...primary, session: "coord-1" }, start: startIdentity(root, 1) };
+  const render = vi.spyOn(issueReport, "renderIssueReport");
   try {
     const { file } = await (await control("register", { registration: spec })).json();
     const path = (await redeem(launchUrl(file))).headers.get("location")!;
     const config = async () => (await fetch(origin + path + "config")).json();
     expect((await config()).agents[0].id).toBe("control");
     const url = "https://github.com/example/app/pull/123";
+    if (lifecycle === "corrupt") writeFileSync(paths.agentLifecycle, "{bad");
+    else rmSync(paths.agentLifecycle, { force: true });
     mutateCursorsState(paths, s => ({ ...s, completed: true, publication: { ...s.publication, url } }));
     gone = true;
+    const status = connect(path + "status");
+    const [first] = await once(status, "message");
+    expect(JSON.parse(first.toString()).finished.url).toBe(url);
     expect((await config()).finished).toMatchObject({ url, report: expect.stringContaining(url) });
+    if (lifecycle === "corrupt") expect(readFileSync(paths.agentLifecycle, "utf8")).toBe("{bad");
+    else expect(existsSync(paths.agentLifecycle)).toBe(false);
     const titles = new TmuxController(mockRunner, null, null, null, undefined, "test").ownerTerminalTitles(1, ["codex"]);
     await control("finish", { titles });
     expect((await config()).finished.url).toBe(url);
     const { code } = await (await control("register", { registration: { ...spec, primary: null }, reopen: true })).json();
     expect((await redeem(origin + "/launch/" + code)).status).toBe(303);
+    expect(render).toHaveBeenCalledOnce();
+    mutateCursorsState(paths, s => ({ ...s, publication: { ...s.publication, url: url + "4" } }));
+    render.mockImplementationOnce(() => { throw new Error("report unavailable"); });
+    expect((await fetch(origin + path + "config")).status).toBe(403);
+    expect((await control("health")).status).toBe(200);
+    expect((await config()).finished.url).toBe(url + "4");
+    expect(render).toHaveBeenCalledTimes(3);
     await control("close", { titles });
     expect((await fetch(origin + path)).status).toBe(403);
-  } finally { stop(); }
+  } finally { render.mockRestore(); stop(); }
 });
 
 it("scopes single-use codes, assets, control and upgrades to one live registration", async () => {

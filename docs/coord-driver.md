@@ -247,8 +247,10 @@ or open a PR. Owner chat is the task authority and agents work on their own
 hooks and all identity, verification, no-main, no-peer, commit-prefix, and
 no-force rules remain enabled.
 
-Manual startup refuses while this workspace has a live numeric issue session;
-numeric start/resume/run/attach refuses while the exact manual session is live.
+Manual startup holds a workspace claim until launch finishes. It refuses
+while a start, uninstall or other conflicting operation is in progress, even
+before any issue session exists. A live numeric issue session also blocks it.
+Numeric start/resume/run/attach refuses while the exact manual session is live.
 This prevents both modes from racing on the same clones. `coord detach manual`
 closes exact grouped Terminal titles before killing the exact primary and
 linked manual tmux sessions, without touching configuration, clones, runtime,
@@ -535,6 +537,10 @@ killing sessions. Uninstall also shuts down the daemon for that workspace.
 
 The coordinator runs in the issue's tmux `control` window. Closing the
 calling terminal leaves it running. Use `coord 42` to join or resume.
+New issue sessions reserve an exited pane for the coordinator. Coord never
+replaces a live program in that pane. If an older session still has a shell
+in `control`, rename that window in tmux and retry. Coord creates a new
+`control` window and leaves the renamed window running.
 For direct inspection, flat workspaces retain the legacy session name. Nested
 workspaces append the hash printed in startup diagnostics.
 

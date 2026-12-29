@@ -1,4 +1,5 @@
-import { claimRunner } from "./coordinatorRunner.js";
+import { claimWorkspace } from "./coordinatorRunner.js";
+import { existingIssueRuntime, withStoredMailbox } from "./workspace.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -209,8 +210,12 @@ const pruneIssueRefs = (input: {
  * Also tears down agent sessions and owner windows via detachIssue.
  */
 export const wipeIssue = async (options: WipeIssueOptions): Promise<WipeIssueResult> => {
-  const guard = options.dryRun ? undefined : claimRunner(options.coordRoot, options.issue, "wipe");
-  try { return await wipeClaimed(options); }
+  const resolution = { runtimeRoot: options.coordRoot, configPath: options.configPath, config: options.config };
+  const guard = options.dryRun ? undefined : claimWorkspace(resolution, options.issue, "wipe");
+  try {
+    const paths = guard ? guard.existing : existingIssueRuntime(resolution, options.issue);
+    return await wipeClaimed(paths ? { ...options, coordRoot: paths.coordRoot } : options);
+  }
   finally { guard?.release(); }
 };
 
@@ -245,7 +250,9 @@ const wipeClaimed = async (options: WipeIssueOptions): Promise<WipeIssueResult> 
     branch: branchFor(options.config.branch, options.issue, agent.id)
   }));
 
-  const paths = issueRuntimePaths(options.coordRoot, options.issue, options.completesRoot);
+  // Old headers may omit completesRoot. Keep the configured mailbox as the
+  // fallback, even when the issue itself lives in the outer runtime.
+  const paths = withStoredMailbox(issueRuntimePaths(options.coordRoot, options.issue, options.completesRoot));
   const workspace = issueTerminalWorkspace(paths, undefined, options.config.ownerUi);
   const productRoot = options.config.coordination?.productRoot;
   const evidenceBranch = deriveEvidenceBranch(options.config.branch, options.issue);
