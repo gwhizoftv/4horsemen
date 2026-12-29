@@ -21,7 +21,12 @@ const command = (pid: number) => spawnSync("ps", ["-ww", "-o", "command=", "-p",
 
 export function liveRunner(record: RunnerRecord) {
   try { process.kill(record.pid, 0); }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return false;
+    // EPERM proves the PID exists, but it may have been reused by another user.
+    if (code !== "EPERM") return true;
+  }
   const current = command(record.pid);
   return current === null || record.command === current;
 }

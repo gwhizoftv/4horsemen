@@ -1,4 +1,4 @@
-import { claimRunner, currentRunner, openRunnerLog, followRunner } from "../src/coordinatorRunner.js";
+import { claimRunner, currentRunner, liveRunner, openRunnerLog, followRunner } from "../src/coordinatorRunner.js";
 import { defaultTerminalBackend } from "../src/terminal.js";
 import { resolveHookBinding } from "../src/hookPolicy.js";
 import { activateCheckAdditions, recordCheckAddition, persistCheckAdditions } from "../src/checkAmendments.js";
@@ -275,6 +275,19 @@ it.each(["ESRCH", "EPERM"])("detaches only if SIGTERM reports the coordinator al
     expect(kill).toHaveBeenCalledWith(owner.row.pid, "SIGTERM");
     expect(result).toBe(code === "ESRCH" ? 0 : 2);
     expect(detachIssue).toHaveBeenCalledTimes(code === "ESRCH" ? 1 : 0);
+  } finally { kill.mockRestore(); owner.release(); }
+});
+
+it("checks command identity even when the PID probe returns EPERM", () => {
+  const root = mkdtempSync(join(tmpdir(), "coord-perm-"));
+  roots.push(root);
+  const owner = claimRunner(root, 1, "coordinator");
+  const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+    throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+  });
+  try {
+    expect(liveRunner(owner.row)).toBe(true);
+    expect(liveRunner({ ...owner.row, command: "previous coordinator" })).toBe(false);
   } finally { kill.mockRestore(); owner.release(); }
 });
 
