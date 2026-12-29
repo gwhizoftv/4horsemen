@@ -1,0 +1,23 @@
+{
+  "actionId": "c2053764-e549-4114-847f-dbd320019dcd",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "47ad49071c91217fa0be642a54c9fc52388f972b75fa88acc6657791f72888a6",
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "protocolVersion": 2,
+  "rationale": "All 41 changes have a disposition and the claim, detach, paste and capture designs hold up, but the rewrite dropped the recreation of a missing control window and the manual form of coord remote, and it orders the remote link so that every start waits and logs a false failure.",
+  "requiredChanges": [
+    "Recreate a missing control window when the session still exists ([verification-1:antigravity#1], [verification-1:codex#3]). The previous revision had hostConsole do this; the rewrite dropped it and now only covers a missing session. Today control is an idle shell, so typing exit there closes it while the agent windows keep the session alive. ensureSession (src/tmux.ts:1966) creates control only with a new session, and not when it rebuilds the session from a surviving linked one. In a probe, after exit in control the session still existed and respawn-pane failed with \"can't find window: control\", so coord N, coord run and coord remote could not start a coordinator. State that hostConsole creates the window when it is missing, and add this case to test 8.",
+    "Define coord remote <host> manual on the server. The issue requires it and today's host script supports it, but the rewritten remote-host section describes only numeric issues: claiming, hosting a coordinator, handover and attachIssue. None of that applies to manual mode, which has no claim or coordinator. State that manual runs the existing coord manual flow with the same link output and launch check, what the owner sees when an agent has exited or is not confirmed, and that the page has no Coord tab. Add manual, with healthy and exited agents, to test 6.",
+    "Hand the link over as soon as the opener receives it, before waiting for the page ([verification-1:codex#2]). The plan has attachIssue capture the link and then exit, but browserBatch (src/xtermOwnerUi.ts:243-254) waits up to 5 seconds for the page to connect, and nobody can open the page until the link is printed. If the link is printed only after attachIssue returns, every remote start waits the full 5 seconds and restoreTerminals logs \"Could not open owner views\" with attach commands, although nothing failed. Today's host script avoids this and says why: \"Coord keeps waiting for the page to connect, so hand the link over now.\" State the order, and that a page which has not connected yet is not reported as a failure on the server. Check in test 6 that the link arrives before the page connects and that stderr has no such message."
+  ],
+  "responseSha256": "82179f0ffcbe2fe1779fdc8120eb4dc97e9d81c5caadf49804f5046fe6c08bf0",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "8c7b6130986369f31aeebff28e6435bb66ae9d22",
+    "path": ".plans/issue-335/plan.md"
+  },
+  "round": 2
+}

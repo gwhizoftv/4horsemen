@@ -1,0 +1,24 @@
+{
+  "actionId": "d7244339-0b22-452b-9b5a-ca164448d418",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "47ad49071c91217fa0be642a54c9fc52388f972b75fa88acc6657791f72888a6",
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "protocolVersion": 2,
+  "rationale": "The updated plan addresses most prior findings, but a second client disconnect can turn pasted text into commands, the claim ends before cleanup, and the surviving-session and remote manual paths still need explicit coverage.",
+  "requiredChanges": [
+    "[verification-1:codex#1] [ballot:codex#7] Lines 136–142 and 472–475 end the active paste whenever either client detaches, including a client that did not start it. I fed the current parser a paste start and text, the proposed synthetic end, then a separate single-byte tail before the real end. The q tail quit and the y tail accepted a stubbed drop confirmation. Neither executed without the synthetic end. Contain interrupted input at its source so another client's detach cannot end a live paste. Preserve existing owner hooks. Combine tests 8 and 13 to cover this interleaving in addition to losing the actual pasting client.",
+    "[verification-1:antigravity#1] [verification-1:codex#3] Lines 64–70 and 214–218 cover a missing session but assume control exists whenever the session survives. After q or a crash the other agent windows can keep the session alive without control. Existing ensureSession only creates control with a new session (src/tmux.ts:1968–1972), and remain-on-exit is set on agent windows only. Specify how the launcher retains or recreates a missing control window before any registration or respawn needing it. Test local and remote resume with a surviving session, no control window, and a live agent that must not be relaunched.",
+    "[verification-1:codex#5] [verification-1:codex#7] Lines 42, 49 and 148–151 make recording the exit code release the claim before followers detach and the session is removed. A concurrent wipe or uninstall can now enter while the old coordinator is still tearing down. Keep ownership effective through the final teardown step, separating result publication from release if necessary. Test a competing operation after the exit code is saved but before session removal finishes. It must not enter destructive work or discard the result awaiting the caller.",
+    "[verification-1:codex#2] The remote-host section at lines 103–116 describes only numeric start, attach and completion. The required manual command has no issue runtime for attachIssue or handover. Specify the headless manual path through the existing preflight, ensureSession, launch checks and one-time link issuance, with no coordinator or server browser opener. Extend test 6 or 15 with a remote manual launch and reattach, and verify a dead launcher reports its output and fails without a success link."
+  ],
+  "responseSha256": "c28a6536d1a6290e886625a59eec5ae5fb4466b5ea49c51d5a610b5f45b0cabc",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "8c7b6130986369f31aeebff28e6435bb66ae9d22",
+    "path": ".plans/issue-335/plan.md"
+  },
+  "round": 2
+}

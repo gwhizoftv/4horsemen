@@ -1,0 +1,19 @@
+{
+  "actionId": "b38e592d-8dde-498d-968b-b6b484bbaeed",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "47ad49071c91217fa0be642a54c9fc52388f972b75fa88acc6657791f72888a6",
+  "issue": 335,
+  "issueSessionId": "issue-335:d25b48856799e95ee6921c501a7a6bc6f83ea1fc",
+  "protocolVersion": 2,
+  "rationale": "The round-2 revised plan cleanly addresses every ballot and round-1 verification requirement—including unique-token workspace/issue claims held across startup and destructive teardown, session/view restoration for detached and remote-host runs, token-bound Coord-tab input and pending takeover credentials, bounded redacted logs and in-memory manual FIFO capture, caller-env missingNodePins deduplication, and complete file-map and test coverage.",
+  "requiredChanges": [],
+  "responseSha256": "2cad81b80189812050eb695e5de50984a8f3d7b9e28984d0a7012ef72b441e7b",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "8c7b6130986369f31aeebff28e6435bb66ae9d22",
+    "path": ".plans/issue-335/plan.md"
+  },
+  "round": 2
+}
