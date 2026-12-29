@@ -1,7 +1,10 @@
+import { claimRunner, currentRunner, liveRunner, observeRunner, ownsConsole, openRunnerLog, followRunner } from "../src/coordinatorRunner.js";
+import { defaultTerminalBackend } from "../src/terminal.js";
 import { resolveHookBinding } from "../src/hookPolicy.js";
 import { activateCheckAdditions, recordCheckAddition, persistCheckAdditions } from "../src/checkAmendments.js";
 import { coordinatorConfigSchema } from "../src/state.js";
-import { execFileSync, spawnSync } from "node:child_process";
+import childProcess, { execFileSync, spawnSync, spawn } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
@@ -10,8 +13,8 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
-import { agentRuntimePaths, issueRuntimePaths } from "../src/paths.js";
-import { buildOrder, computeImplementationSelectionDerived, computePlanSelectionDerived, runArgv, type ProcessRunner } from "../src/runLoop.js";
+import { agentRuntimePaths, coordinatorLog, defaultCompletesRoot, issueRuntimePaths } from "../src/paths.js";
+import { buildOrder, CoordinatorRunLoop, computeImplementationSelectionDerived, computePlanSelectionDerived, runArgv, type ProcessRunner } from "../src/runLoop.js";
 import type { TerminalInput, TerminalOutput } from "../src/interactive.js";
 import {
   cursorsStateSchema,
@@ -205,6 +208,761 @@ it("validates the UI before workspace resolution, probes an empty host and freez
   expect(await runCli(["start", "1", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime,
     "--owner-ui", "xterm"], { processRunner: successfulStartGit, makeRunLoop: fakeLoop, io })).toBe(0);
   expect(readStartState(issueRuntimePaths(fixture.runtime, 1)).ownerUi).toMatchObject({ kind: "xterm", fontSize: 16 });
+});
+
+const legacyWorkspace = () => {
+  const f = setup();
+  const workspace = join(f.runtime, "workspaces", "fixture");
+  const configPath = join(workspace, "config.json");
+  mkdirSync(workspace, { recursive: true });
+  const config = readConfig(f.configPath);
+  for (const agent of config.agents) agent.root = join(f.root, agent.root);
+  writeFileSync(configPath, JSON.stringify(config));
+  const paths = issueRuntimePaths(f.runtime, 2);
+  mkdirSync(paths.issueRoot);
+  writeFileSync(paths.start, JSON.stringify({
+    formatVersion: 4, issue: 2, originalRoster: ["codex"], configPath, createdAt: new Date().toISOString()
+  }));
+  return { workspace, paths, configPath, outer: f.runtime };
+};
+
+it("protects a nested workspace and its legacy coordinator through start, wipe and uninstall", async () => {
+  const { workspace, paths, configPath, outer } = legacyWorkspace();
+  const owner = claimRunner(outer, 2, "coordinator");
+  const args = ["--config", configPath];
+  const remove = ["uninstall", "--project", "fixture", "--coord-runtime", outer];
+  const io = { stdout: vi.fn(), stderr: vi.fn() };
+  try {
+    for (const command of [
+      ["start", "2", ...args], ["wipe-issue", "2", "--force", ...args],
+      ["start", "2", ...args, "--coord-runtime", workspace], ["reset-clones", "2", "--force", ...args],
+      ["manual", ...args], ["detach", "manual", ...args], remove, [...remove, "--wipe-runtime"]
+    ]) {
+      expect(await runCli(command, { io })).toBe(2);
+      expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("coord detach 2"));
+      expect(currentRunner(workspace, 2)).toBeUndefined();
+      expect(currentRunner(outer, 2)).toEqual(owner.row);
+      expect(existsSync(configPath) && existsSync(paths.start)).toBe(true);
+    }
+  } finally { owner.release(); }
+  expect(await runCli(["start", "2", ...args], { io })).toBe(2);
+  expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("Runtime state already exists"));
+  expect(existsSync(issueRuntimePaths(workspace, 2).issueRoot)).toBe(false);
+});
+
+it("ignores damaged outer siblings during discovery and never expands a claimed uninstall", async () => {
+  const { workspace, configPath, outer } = legacyWorkspace();
+  const other = join(outer, "workspaces", "other", "config.json");
+  mkdirSync(join(outer, "workspaces", "other"));
+  writeFileSync(other, "{}");
+  const sibling = issueRuntimePaths(outer, 9);
+  mkdirSync(sibling.issueRoot);
+  writeFileSync(sibling.start, "{bad");
+  const mailbox = defaultCompletesRoot(outer);
+  mkdirSync(mailbox, { recursive: true });
+  const args = ["--config", configPath];
+  const io = { stdout: vi.fn(), stderr: vi.fn() };
+  const owner = claimRunner(outer, 9, "coordinator");
+  try {
+    expect(await runCli(["manual", ...args], { io, sessionExists: async () => false,
+      manualUi: async () => ({ status: "opened", count: 3 }) })).toBe(0);
+    const config = readConfig(configPath);
+    for (const agent of config.agents) agent.root += "-missing";
+    writeFileSync(configPath, JSON.stringify(config));
+    expect(await runCli(["reset-clones", "1", ...args], { io })).toBe(0);
+    expect(await runCli(["uninstall", "--project", "fixture", "--coord-runtime", outer, "--wipe-runtime"], {
+      io, terminalBackend: { ...defaultTerminalBackend, detachAllOwnerUiSync: () => {
+        rmSync(other);
+        return { killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped" };
+      } }
+    })).toBe(0);
+    expect(existsSync(workspace)).toBe(false);
+    expect(currentRunner(outer, 9)).toEqual(owner.row);
+    expect(readFileSync(sibling.start, "utf8")).toBe("{bad");
+    expect(existsSync(mailbox)).toBe(true);
+  } finally { owner.release(); }
+});
+
+it("claims the nested workspace before numeric lookup and hands over the legacy token", async () => {
+  const { workspace, configPath, paths, outer } = legacyWorkspace();
+  const args = ["--config", configPath];
+  const io = { stdout: vi.fn(), stderr: vi.fn() };
+  const guard = claimRunner(workspace, 2, "wipe");
+  try {
+    writeFileSync(paths.start, "{bad");
+    expect(await runCli(["2", ...args], { io })).toBe(2);
+    expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("Coordinator wipe"));
+  } finally { guard.release(); }
+  const options = { io, processRunner: successfulStartGit, makeRunLoop: fakeLoop };
+  expect(await runCli(["start", "1", "--profile", "solo", ...args, "--coord-runtime", outer], options)).toBe(0);
+  let owner: ReturnType<typeof claimRunner> | undefined;
+  const terminal = Object.assign(new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup), {
+    hostConsole: async (issue: number, argv: string[], env: NodeJS.ProcessEnv) => {
+      expect(argv).toContain(outer);
+      expect(currentRunner(workspace, issue)?.purpose).toBe("start");
+      owner = claimRunner(outer, issue, "coordinator", env.COORD_CLAIM_HANDOVER);
+      return "%12";
+    },
+    remoteLink: async () => "http://localhost/report"
+  });
+  vi.stubEnv("TMUX_PANE", "%12");
+  try {
+    expect(await runCli(["1", ...args], { ...options, remoteReply: vi.fn(),
+      makeRunLoop: paths => ({ ...fakeLoop(paths), restoreTerminals: async () => {} }),
+      terminalBackend: { ...defaultTerminalBackend, create: () => terminal }
+    }), JSON.stringify(io.stderr.mock.calls)).toBe(0);
+    expect(currentRunner(workspace, 1)).toBeUndefined();
+    expect(currentRunner(outer, 1)?.purpose).toBe("coordinator");
+  } finally { owner?.release(); vi.unstubAllEnvs(); }
+});
+
+it("keeps a missing runtime absent after reset and guards manual detach except in dry-run", async () => {
+  const f = setup();
+  const config = readConfig(f.configPath);
+  for (const agent of config.agents) agent.root += "-missing";
+  writeFileSync(f.configPath, JSON.stringify(config));
+  const args = ["--config", f.configPath, "--coord-runtime", f.runtime];
+  const io = { stdout: vi.fn(), stderr: vi.fn() };
+  expect(await runCli(["reset-clones", "1", ...args], { io })).toBe(0);
+  expect(existsSync(f.runtime)).toBe(false);
+  const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockResolvedValue({
+    killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped"
+  });
+  const options = { io, terminalBackend: { ...defaultTerminalBackend, detachIssue } };
+  const guard = claimRunner(f.runtime, null, "manual");
+  try {
+    expect(await runCli(["detach", "manual", ...args], options)).toBe(2);
+    expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("Coordinator manual"));
+    expect(detachIssue).not.toHaveBeenCalled();
+    expect(await runCli(["detach", "manual", "--dry-run", ...args], options)).toBe(0);
+    expect(detachIssue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ dryRun: true }));
+  } finally { guard.release(); }
+});
+
+it("joins a start without touching its clones and guards resume, wipe and uninstall", async () => {
+  const f = setup();
+  const args = ["1", "--profile", "solo", "--config", f.configPath, "--coord-runtime", f.runtime];
+  const paths = issueRuntimePaths(f.runtime, 1);
+  const page = vi.fn(async () => "http://127.0.0.1:41234/launch/" + "a".repeat(64));
+  const reply = vi.fn();
+  let owner: ReturnType<typeof claimRunner> | undefined;
+  const hostConsole = vi.fn(async (issue: number, argv: string[], env: NodeJS.ProcessEnv) => {
+    expect(argv).toContain("run");
+    vi.stubEnv("TMUX_PANE", "%12");
+    owner = claimRunner(f.runtime, issue, "coordinator", env.COORD_CLAIM_HANDOVER, token => openRunnerLog(paths, token));
+    return "%12";
+  });
+  const restore = vi.fn(async () => undefined);
+  const startEffects = vi.fn(async () => ({ cleanup: async () => undefined }));
+  const terminalBackend = { ...defaultTerminalBackend, create: () => Object.assign(new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup), {
+    hostConsole, remoteLink: page, openOwnerAgentClients: () => { throw new Error("opened on server"); }
+  }) };
+  const options = { terminalBackend, remoteReply: reply, startEffects,
+    io: { stdout: vi.fn(), stderr: vi.fn() }, processRunner: successfulStartGit,
+    makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: restore }) };
+  try {
+    const [one, two] = await Promise.all([runCli(args, options), runCli(args, options)]);
+    expect([one, two], JSON.stringify(options.io.stderr.mock.calls)).toEqual([0, 0]);
+    expect(startEffects).toHaveBeenCalledTimes(1);
+    expect(hostConsole).toHaveBeenCalledTimes(1);
+    expect(reply).toHaveBeenCalledTimes(2);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(currentRunner(f.runtime, 1)).toEqual(owner!.row);
+    expect(() => claimRunner(f.runtime, null, "uninstall")).toThrow(/coord detach 1/);
+    expect(() => claimRunner(f.runtime, 1, "wipe")).toThrow(/coord detach 1/);
+    mutateCursorsState(paths, state => ({ ...state, manualPaused: true, paused: true }));
+    expect(await runCli(["resume", "--issue", "1", "--coord-runtime", f.runtime, "--run"], options)).not.toBe(0);
+    expect(readCursorsState(paths).manualPaused).toBe(true);
+    owner!.release();
+    for (const [key, purpose] of [[1, "wipe"], [null, "uninstall"]] as const) {
+      const guard = claimRunner(f.runtime, key, purpose);
+      try { expect(await runCli(args, options)).not.toBe(0); }
+      finally { guard.release(); }
+    }
+    expect(restore).toHaveBeenCalledTimes(1);
+    mutateCursorsState(paths, state => ({ ...state, completed: true }));
+    expect(await runCli(args, options)).toBe(0);
+    expect(page).toHaveBeenLastCalledWith(1, expect.any(Array), true);
+    expect(hostConsole).toHaveBeenCalledTimes(1);
+  } finally { owner?.release(); vi.unstubAllEnvs(); }
+});
+
+const remoteRejoin = async () => {
+  const { paths, args } = await pausedSoloIssue();
+  const owner = claimRunner(paths.coordRoot, 1, "coordinator");
+  const url = "http://127.0.0.1:41234/launch/" + "a".repeat(64);
+  const reply = vi.fn();
+  const remoteLink = vi.fn<TmuxController["remoteLink"]>().mockResolvedValue(url);
+  const restoreTerminals = vi.fn(async () => {});
+  const terminal = Object.assign(new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup), { remoteLink });
+  const io = { stdout: vi.fn(), stderr: vi.fn() };
+  const rejoin = () => runCli(["1", ...args], {
+    io, remoteReply: reply, processRunner: successfulStartGit,
+    terminalBackend: { ...defaultTerminalBackend, create: () => terminal },
+    makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals })
+  });
+  return { paths, url, reply, remoteLink, restoreTerminals, rejoin, io, release: owner.release };
+};
+
+const remoteCompletion = async () => {
+  const { paths, args } = await pausedSoloIssue();
+  const url = "http://127.0.0.1:41234/launch/" + "a".repeat(64);
+  const reply = vi.fn();
+  const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
+  const link = vi.spyOn(terminal, "remoteLink").mockResolvedValue(url);
+  const host = vi.spyOn(terminal, "hostConsole").mockRejectedValue(new Error("must not restart panes"));
+  const detach = vi.fn<TerminalBackend["detachIssue"]>().mockResolvedValue({
+    killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped"
+  });
+  const io = { stdout: vi.fn(), stderr: vi.fn() };
+  const hook = vi.fn<ProcessRunner>().mockResolvedValue({ exitCode: 0, stdout: "", stderr: "" });
+  const loop = new CoordinatorRunLoop(paths, { tmux: null, processRunner: hook, log: io.stdout });
+  const run = vi.spyOn(loop, "run");
+  const rejoin = (local = false, processRunner: ProcessRunner = successfulStartGit) => runCli(["1", ...args], {
+    io, ...(local ? {} : { remoteReply: reply }), processRunner, makeRunLoop: () => loop,
+    terminalBackend: { ...defaultTerminalBackend, create: () => terminal, detachIssue: detach }
+  });
+  const finalSha = gitSha("f");
+  mutateCursorsState(paths, state => ({ ...state, completed: true, paused: false, manualPaused: false,
+    publication: { ...state.publication, status: "completed", url: "https://github.com/example/fixture/pull/1", finalSha } }));
+  return { paths, io, rejoin, reply, url, link, host, detach, run, hook, finalSha };
+};
+
+it.each(["missing", "pending", "interrupted"])("recovers %s remote completion hooks once under the start claim", async mode => {
+  const f = await remoteCompletion();
+  const start = readStartState(f.paths);
+  const hooks = [{ name: "grade", argv: ["grade"] }, { name: "notify", argv: ["notify"] }];
+  writeFileSync(f.paths.start, JSON.stringify({ ...start, postComplete: hooks }));
+  if (mode !== "missing") mutateCursorsState(f.paths, s => ({ ...s, postComplete: [
+    { name: "grade", status: mode === "pending" ? "succeeded" : "running", exitCode: null, error: null, pid: null, logPath: null },
+    { name: "notify", status: "pending", exitCode: null, error: null, pid: null, logPath: null }
+  ] }));
+  const live = claimRunner(f.paths.coordRoot, 1, "coordinator");
+  try {
+    expect(await f.rejoin()).toBe(0);
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.detach).not.toHaveBeenCalled();
+  } finally { live.release(); }
+  if (mode === "interrupted") {
+    expect(await f.rejoin()).toBe(0);
+    expect(f.detach).not.toHaveBeenCalled();
+    expect(f.hook).not.toHaveBeenCalled();
+    writeFileSync(join(f.paths.issueRoot, "post-complete-1.stopped"), "");
+  }
+  f.reply.mockClear();
+  f.link.mockImplementationOnce(async () => {
+    expect(currentRunner(f.paths.coordRoot, 1)?.issue).toBe(1);
+    expect(currentRunner(f.paths.coordRoot, 2)).toBeUndefined();
+    return f.url;
+  });
+  f.detach.mockImplementationOnce(async () => {
+    expect(currentRunner(f.paths.coordRoot, 1)?.purpose).toBe("start");
+    expect(readCursorsState(f.paths).postComplete?.at(-1)?.status).toBe("succeeded");
+    expect(f.reply).not.toHaveBeenCalled();
+    return { killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped" };
+  });
+  expect(await f.rejoin(), JSON.stringify(f.io.stderr.mock.calls)).toBe(0);
+  expect(f.reply).toHaveBeenCalledExactlyOnceWith(f.url);
+  expect(f.link).toHaveBeenLastCalledWith(1, start.agents, true);
+  expect(readCursorsState(f.paths).teardown?.exitCode).toBe(0);
+  expect(await f.rejoin()).toBe(0);
+  expect(f.hook.mock.calls.map(([argv]) => argv[0])).toEqual(mode === "missing" ? ["grade", "notify"] : ["notify"]);
+  expect(f.host).not.toHaveBeenCalled();
+  expect(f.detach).toHaveBeenCalledOnce();
+  expect(currentRunner(f.paths.coordRoot, 1)).toBeUndefined();
+});
+
+it("retries a missing remote review comment without repeating finished cleanup", async () => {
+  const f = await remoteCompletion();
+  const comment = { finalSha: f.finalSha, id: null, warning: "offline" };
+  mutateCursorsState(f.paths, s => ({ ...s, teardown: { exitCode: 0 }, finalReview: {
+    authority: null, assignment: null, skipped: null, comment
+  } }));
+  f.run.mockImplementationOnce(async () => {
+    mutateCursorsState(f.paths, s => ({ ...s, finalReview: { ...s.finalReview!, comment: { ...comment, id: 21, warning: null } } }));
+  });
+  expect(await f.rejoin()).toBe(0);
+  expect(await f.rejoin()).toBe(0);
+  expect(f.run).toHaveBeenCalledOnce();
+  expect(f.detach).not.toHaveBeenCalled();
+  expect(f.reply).toHaveBeenCalledTimes(2);
+});
+
+it("resumes remote teardown after publication without replaying finished work", async () => {
+  const f = await remoteCompletion();
+  mutateCursorsState(f.paths, s => ({ ...s, teardown: { exitCode: null } }));
+  const other = claimRunner(f.paths.coordRoot, 2, "coordinator");
+  try {
+    expect(await f.rejoin()).toBe(0);
+    expect(f.reply).toHaveBeenCalledExactlyOnceWith(f.url);
+    expect(f.detach).not.toHaveBeenCalled();
+    expect(readCursorsState(f.paths).teardown?.exitCode).toBeNull();
+  } finally { other.release(); }
+  expect(await f.rejoin()).toBe(0);
+  expect(readCursorsState(f.paths).teardown).toEqual({ exitCode: 0, refused: [] });
+  expect(await f.rejoin()).toBe(0);
+  expect(f.detach).toHaveBeenCalledOnce();
+  expect(f.run).not.toHaveBeenCalled();
+  expect(f.host).not.toHaveBeenCalled();
+});
+
+it("retries a late detach without losing the previous clone refusal", async () => {
+  const f = await remoteCompletion();
+  const refused = [{ agent: "codex", reason: "unrelated changes" }];
+  mutateCursorsState(f.paths, s => ({ ...s, teardown: { exitCode: 2, error: "late detach", refused } }));
+  expect(await f.rejoin()).toBe(0);
+  expect(readCursorsState(f.paths).teardown).toEqual({ exitCode: 1, refused });
+  expect(await f.rejoin()).toBe(0);
+  expect(f.detach).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])("finishes hooks offline before claiming clones and saves deferred cleanup (local %s)", async local => {
+  const f = await remoteCompletion();
+  const start = readStartState(f.paths);
+  writeFileSync(f.paths.start, JSON.stringify({ ...start, githubAccount: "acct", postComplete: [{ name: "grade", argv: ["grade"] }] }));
+  const offline = vi.fn<ProcessRunner>(async argv => {
+    if (argv[0] === "gh") throw new Error("offline");
+    return successfulStartGit(argv);
+  });
+  const other = claimRunner(f.paths.coordRoot, 2, "coordinator");
+  try {
+    expect(await f.rejoin(local, offline), JSON.stringify(f.io.stderr.mock.calls)).toBe(local ? 1 : 0);
+    expect(f.hook).toHaveBeenCalledOnce();
+    expect(f.detach).not.toHaveBeenCalled();
+    expect(readCursorsState(f.paths).teardown?.exitCode).toBeNull();
+    expect(f.io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("coord detach 2"));
+  } finally { other.release(); }
+  f.detach.mockImplementationOnce(async () => {
+    expect(currentRunner(f.paths.coordRoot, 2)).toMatchObject({ issue: null, purpose: "start" });
+    return { killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped" };
+  });
+  expect(await f.rejoin(local, offline)).toBe(0);
+  expect(await f.rejoin(local, offline)).toBe(0);
+  expect(f.hook).toHaveBeenCalledOnce();
+  expect(f.detach).toHaveBeenCalledOnce();
+  expect(readCursorsState(f.paths).teardown?.exitCode).toBe(0);
+  expect(offline.mock.calls.some(([argv]) => argv[0] === "gh")).toBe(false);
+  expect(f.reply).toHaveBeenCalledTimes(local ? 0 : 3);
+});
+
+it("retries a local review while another issue runs, then preserves the previous clone outcome", async () => {
+  const f = await remoteCompletion();
+  const comment = { finalSha: f.finalSha, id: null, warning: "offline" };
+  const refused = [{ agent: "codex", reason: "keep this result" }];
+  mutateCursorsState(f.paths, s => ({ ...s, teardown: { exitCode: 2, refused }, finalReview: {
+    authority: null, assignment: null, skipped: null, comment
+  } }));
+  f.run.mockImplementationOnce(async () => {
+    expect(currentRunner(f.paths.coordRoot, 1)?.issue).toBe(1);
+    mutateCursorsState(f.paths, s => ({ ...s, finalReview: { ...s.finalReview!, comment: { ...comment, id: 21, warning: null } } }));
+  });
+  const other = claimRunner(f.paths.coordRoot, 2, "coordinator");
+  try {
+    expect(await f.rejoin(true)).toBe(1);
+    expect(f.run).toHaveBeenCalledOnce();
+    expect(f.detach).not.toHaveBeenCalled();
+  } finally { other.release(); }
+  expect(await f.rejoin(true)).toBe(1);
+  expect(readCursorsState(f.paths).teardown).toEqual({ exitCode: 1, refused });
+  expect(await f.rejoin(true)).toBe(1);
+  expect(f.detach).toHaveBeenCalledOnce();
+  expect(f.run).toHaveBeenCalledOnce();
+});
+
+it("retries a failed live link only after completion and replies exactly once", async () => {
+  const f = await remoteRejoin();
+  try {
+    f.remoteLink.mockRejectedValueOnce(new Error("viewer unavailable"));
+    expect(await f.rejoin()).toBe(2);
+    expect(f.io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("viewer unavailable"));
+    expect(f.remoteLink).toHaveBeenCalledOnce();
+    expect(f.reply).not.toHaveBeenCalled();
+    f.remoteLink.mockClear().mockImplementationOnce(async () => {
+      mutateCursorsState(f.paths, s => ({ ...s, completed: true }));
+      throw new Error("primary disappeared");
+    });
+    expect(await f.rejoin()).toBe(0);
+    expect(f.remoteLink.mock.calls.map(call => call[2])).toEqual([false, true]);
+    expect(f.reply).toHaveBeenCalledExactlyOnceWith(f.url);
+    f.remoteLink.mockClear().mockRejectedValueOnce(new Error("report unavailable"));
+    expect(await f.rejoin()).toBe(2);
+    expect(f.remoteLink).toHaveBeenCalledOnce();
+    expect(f.reply).toHaveBeenCalledOnce();
+  } finally { f.release(); }
+});
+
+it.each(["completed", "abandoned", "active", "replaced", "wiped", "corrupt"])(
+  "only falls back after remote terminal recovery fails for the same completed run (%s)", async outcome => {
+    const f = await remoteRejoin();
+    try {
+      f.restoreTerminals.mockImplementationOnce(async () => {
+        if (outcome === "replaced") {
+          writeFileSync(f.paths.start, JSON.stringify({ ...readStartState(f.paths), createdAt: "2020-01-01T00:00:00.000Z" }));
+        }
+        mutateCursorsState(f.paths, s => ({
+          ...s, completed: outcome === "completed" || outcome === "replaced", abandoned: outcome === "abandoned"
+        }));
+        if (outcome === "wiped") rmSync(f.paths.cursors);
+        if (outcome === "corrupt") writeFileSync(f.paths.start, "{bad");
+        throw new Error("terminal recovery failed");
+      });
+      const result = await f.rejoin();
+      expect(f.restoreTerminals).toHaveBeenCalledOnce();
+      if (outcome === "completed") {
+        expect(result).toBe(0);
+        expect(f.remoteLink).toHaveBeenCalledExactlyOnceWith(1, readStartState(f.paths).agents, true);
+        expect(f.reply).toHaveBeenCalledExactlyOnceWith(f.url);
+      } else {
+        expect(result).toBe(2);
+        expect(f.remoteLink).not.toHaveBeenCalled();
+        expect(f.reply).not.toHaveBeenCalled();
+        expect(f.io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("terminal recovery failed"));
+      }
+    } finally { f.release(); }
+  }
+);
+
+it.each(["ESRCH", "EPERM"])("detaches only if SIGTERM reports the coordinator already gone (%s)", async code => {
+  const f = setup();
+  const owner = claimRunner(f.runtime, 1, "coordinator");
+  const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockResolvedValue({
+    killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped"
+  });
+  const kill = vi.spyOn(process, "kill").mockImplementation((_pid, signal) => {
+    if (signal === 0) return true;
+    if (code === "ESRCH") owner.release();
+    throw Object.assign(new Error(code), { code });
+  });
+  try {
+    const result = await runCli(["detach", "1", "--config", f.configPath, "--coord-runtime", f.runtime], {
+      terminalBackend: { ...defaultTerminalBackend, detachIssue }, io: { stdout: vi.fn(), stderr: vi.fn() }
+    });
+    expect(kill).toHaveBeenCalledWith(owner.row.pid, "SIGTERM");
+    expect(result).toBe(code === "ESRCH" ? 0 : 2);
+    expect(detachIssue).toHaveBeenCalledTimes(code === "ESRCH" ? 1 : 0);
+  } finally { kill.mockRestore(); owner.release(); }
+});
+
+it("checks command identity even when the PID probe returns EPERM", () => {
+  const root = mkdtempSync(join(tmpdir(), "coord-perm-"));
+  roots.push(root);
+  const owner = claimRunner(root, 1, "coordinator");
+  const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+    throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+  });
+  try {
+    expect(liveRunner(owner.row)).toBe(true);
+    expect(liveRunner({ ...owner.row, command: "previous coordinator" })).toBe(false);
+  } finally { kill.mockRestore(); owner.release(); }
+});
+
+it("recognizes a live coordinator across caller locales with non-ASCII arguments", () => {
+  const root = mkdtempSync(join(tmpdir(), "coord-josé-"));
+  roots.push(root);
+  const module = join(ensureBuilt(), "../coordinatorRunner.js");
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { claimRunner, currentRunner, Occupied } from ${JSON.stringify(module)};
+    const root = process.argv[1];
+    const owner = claimRunner(root, 1, "coordinator");
+    process.env.LC_ALL = "C";
+    assert.throws(() => claimRunner(root, 1, "wipe"), Occupied);
+    assert.equal(currentRunner(root, 1)?.token, owner.row.token);
+    owner.release();
+  `, root], { env: { ...process.env, LC_ALL: "en_US.UTF-8" }, encoding: "utf8" });
+  expect(result.status, result.stderr).toBe(0);
+});
+
+it("distinguishes an invisible PID from an unavailable ps for claims and observers", async () => {
+  const { paths, owner } = runnerFixture();
+  const root = paths.coordRoot;
+  const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+    throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+  });
+  vi.stubEnv("PATH", root);
+  try {
+    expect(liveRunner(owner.row)).toBe(true);
+    expect(await observeRunner(root, 1)).toEqual(owner.row);
+    writeFileSync(join(root, "ps"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    expect(liveRunner(owner.row)).toBe(false);
+    expect(await observeRunner(root, 1)).toBeUndefined();
+  } finally { vi.unstubAllEnvs(); kill.mockRestore(); owner.release(); }
+});
+
+it("hosts a paused run on an isolated tmux server, follows redirected output and stops on q or explicit detach", async ctx => {
+  if (spawnSync("tmux", ["-V"]).status) return ctx.skip();
+  const { paths, args, fixture } = await pausedSoloIssue();
+  const agent = readStartState(paths).agents[0];
+  writeFileSync(join(agent.root, agent.launcher), "#!/bin/sh\nexec sleep 60\n");
+  const entry = ensureBuilt();
+  const socket = join(mkdtempSync("/tmp/coord-console-"), "tmux");
+  roots.push(resolve(socket, ".."));
+  const env = { ...process.env, TMUX: socket + ",1,0" };
+  Reflect.deleteProperty(env, "VITEST");
+  const tmux = (...argv: string[]) => spawnSync("tmux", ["-S", socket, "-f", "/dev/null", ...argv], { env, encoding: "utf8" });
+  expect(tmux("new-session", "-d", "-s", "sentinel").status).toBe(0);
+  try {
+    for (const mode of ["quit", "detach", "complete"]) {
+      let output = "";
+      const child = spawn(process.execPath, [entry, "1", ...args, "--owner-ui", "none"], { cwd: fixture.root, env });
+      child.stdout.on("data", text => { output += text; });
+      child.stderr.on("data", text => { output += text; });
+      const done = new Promise(resolve => child.once("close", resolve));
+      await expect.poll(() => child.exitCode !== null ? output : currentRunner(paths.coordRoot, 1)?.purpose,
+        { timeout: 9000 }).toBe("coordinator");
+      await expect.poll(() => tmux("capture-pane", "-p", "-t", "coord-1:control").stdout).toContain("coord [? help]");
+      if (mode === "complete") mutateCursorsState(paths, s => ({ ...s, completed: true }));
+      else if (mode === "detach") {
+        const result = spawnSync(process.execPath, [entry, "detach", "1", ...args], { cwd: fixture.root, env, encoding: "utf8", timeout: 10000 });
+        expect(result.status, result.stderr).toBe(0);
+      } else tmux("send-keys", "-t", "coord-1:control", "q");
+      expect(await done, output).toBe(mode === "detach" ? 143 : 0);
+      if (mode === "complete") expect(output).toContain("Clone readiness:");
+      expect(output).toContain("Issue 1");
+      expect(currentRunner(paths.coordRoot, 1)).toBeUndefined();
+      expect(tmux("has-session", "-t", "=coord-1").status === 0).toBe(mode === "quit");
+    }
+  } finally { tmux("kill-server"); }
+}, 30000);
+
+it.each([false, true])("records the final hosted result after SIGTERM during cleanup (late detach fails %s)", async fails => {
+  const { paths } = await pausedSoloIssue();
+  const parent = claimRunner(paths.coordRoot, 1, "start");
+  const input: TerminalInput = new PassThrough(), output: TerminalOutput = new PassThrough();
+  input.isTTY = output.isTTY = true;
+  input.setRawMode = raw => { input.isRaw = raw; };
+  const before = process.listenerCount("SIGTERM");
+  const stopAgents = vi.fn(async () => {
+    expect(currentRunner(paths.coordRoot, 1)?.purpose).toBe("coordinator");
+    expect(input.isRaw).toBe(false);
+    expect(process.listenerCount("SIGTERM")).toBeGreaterThan(before);
+    process.emit("SIGTERM", "SIGTERM");
+  });
+  let attached: Promise<number> | undefined;
+  let transcript = "";
+  const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockImplementation(async () => {
+    expect(readFileSync(coordinatorLog(paths), "utf8")).not.toContain("[coord exit");
+    mutateCursorsState(paths, s => ({ ...s, manualPaused: false, paused: false }));
+    // tmux closes the client before the hosting process sees the result.
+    attached = followRunner(paths, currentRunner(paths.coordRoot, 1)!, text => { transcript += text; },
+      async () => {}, async () => { throw new Error("no pane"); });
+    await new Promise(resolve => setTimeout(resolve, 75));
+    if (fails) throw new Error("late teardown failed");
+    return { killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped" };
+  });
+  vi.stubEnv("TMUX_PANE", "%12");
+  try {
+    const result = runCli(["run", "--issue", "1", "--coord-runtime", paths.coordRoot], {
+      terminal: { input, output },
+      io: { env: { ...process.env, COORD_CLAIM_HANDOVER: parent.row.token }, stdout: () => {}, stderr: () => {} },
+      terminalBackend: { ...defaultTerminalBackend, detachIssue,
+        create: workspace => Object.assign(defaultTerminalBackend.create(workspace), { stopAgents }) },
+      makeRunLoop: () => ({ ...fakeLoop(paths), run: async () => {
+        mutateCursorsState(paths, s => ({ ...s, completed: true }));
+      } })
+    });
+    const record = currentRunner(paths.coordRoot, 1)!;
+    parent.release();
+    expect(await result).toBe(fails ? 2 : 0);
+    expect(currentRunner(paths.coordRoot, 1)).toBeUndefined();
+    expect(stopAgents).toHaveBeenCalledOnce();
+    expect(detachIssue).toHaveBeenCalledOnce();
+    expect(await attached).toBe(fails ? 2 : 0);
+    expect(transcript).not.toContain("Coordinator still running");
+    const log = readFileSync(coordinatorLog(paths), "utf8");
+    expect(log.match(/\[coord exit /g)).toHaveLength(1);
+    expect(readCursorsState(paths).manualPaused).toBe(false);
+    expect(readCursorsState(paths).teardown).toMatchObject(fails
+      ? { exitCode: 2, error: "late teardown failed" } : { exitCode: 0, refused: [] });
+    if (fails) {
+      expect(transcript).toContain("late teardown failed");
+      expect(log).toMatch(/coord: late teardown failed\n\n\[coord exit 2\]\n$/);
+      let text = "";
+      expect(await followRunner(paths, { ...record, command: "exited" }, value => { text += value; }, undefined,
+        async () => { throw new Error("no pane"); })).toBe(2);
+      expect(text).toContain("late teardown failed");
+    } else expect(log).toMatch(/Clone readiness:[^\n]*\n\n\[coord exit 0\]\n$/);
+    expect(process.listenerCount("SIGTERM")).toBe(before);
+  } finally { parent.release(); vi.unstubAllEnvs(); }
+});
+
+const runnerFixture = () => {
+  const root = mkdtempSync(join(tmpdir(), "coord-log-"));
+  roots.push(root);
+  const paths = issueRuntimePaths(root, 1);
+  mkdirSync(paths.issueRoot);
+  const owner = claimRunner(root, 1, "coordinator");
+  const log = openRunnerLog(paths, owner.row.token);
+  const dead = { ...owner.row, command: "different command" };
+  return { paths, owner, log, dead };
+};
+
+it("polls and follows without blocking ps, and rechecks the exact claim on each input", async () => {
+  const { paths, owner, dead } = runnerFixture();
+  const root = paths.coordRoot;
+  const sync = vi.spyOn(childProcess, "spawnSync");
+  syncBuiltinESMExports();
+  try {
+    expect(await observeRunner(root, 1)).toEqual(owner.row);
+    expect(ownsConsole(root, 1, owner.row)).toBe(true);
+    expect(ownsConsole(root, 1, dead)).toBe(false);
+    expect(ownsConsole(root, 1, { ...owner.row, token: "stale" })).toBe(false);
+    owner.release();
+    expect(ownsConsole(root, 1, owner.row)).toBe(false);
+    // A reused PID must still fail the asynchronous command check.
+    expect(await followRunner(paths, dead, vi.fn(), undefined,
+      async () => ({ code: 17, output: "stopped" }))).toBe(17);
+    expect(sync.mock.calls.some(([command]) => command === "ps")).toBe(false);
+  } finally {
+    sync.mockRestore();
+    syncBuiltinESMExports();
+    owner.release();
+  }
+});
+
+it.each(["attached", "redirected", "attach failed"])("shows redacted pane errors after logged progress (%s)", async mode => {
+  const { paths, owner, log, dead } = runnerFixture();
+  log.write("controls banner\n");
+  owner.release();
+  const attach = async () => { if (mode === "attach failed") throw new Error("lost primary"); };
+  let text = "";
+  const code = await followRunner(paths, dead, value => { text += value; }, mode === "redirected" ? undefined : attach,
+    async () => ({ code: 17, output: "controls banner\n\x1b[31mError: uncaught failure\x1b[0m\nBearer private" }));
+  expect(code).toBe(17);
+  expect(text).toBe("controls banner\nError: uncaught failure\nBearer [redacted]\n");
+});
+
+it.each(["late", "attached", "redirected", "split trailer", "twice", "twice with yield", "wipe", "primary gone"])(
+  "keeps the PR and UTF-8 across rotation (%s)", async mode => {
+    const { paths, owner, log, dead } = runnerFixture();
+    const output: string[] = [];
+    const file = coordinatorLog(paths);
+    const capacity = 1024 * 1024 - statSync(file).size;
+    const url = "https://example.org/product/pull/42";
+    const finish = async () => {
+      // Split a character across two reads, then rotate on the exit line alone.
+      const line = "x".repeat(65535) + "雪\n";
+      const result = "\n" + url + "\n";
+      log.write(line);
+      if (mode === "twice with yield") await new Promise(resolve => setTimeout(resolve, 175));
+      log.write("y".repeat(capacity - Buffer.byteLength(line + result)));
+      log.write(result);
+      expect(statSync(file).size).toBe(1024 * 1024);
+      if (mode === "split trailer") log.write("z".repeat(65531));
+      log.finish(7);
+      expect(statSync(file + ".1").size).toBe(1024 * 1024);
+      owner.release();
+    };
+    const redirected = mode === "redirected" || mode === "split trailer";
+    const attach = vi.fn(async () => {
+      if (mode.startsWith("twice")) log.write("old\n".padEnd(capacity, "a"));
+      await finish();
+      if (mode === "wipe") rmSync(paths.issueRoot, { recursive: true });
+      if (mode === "primary gone" || mode === "late") throw new Error("Missing tmux primary");
+    });
+    if (mode === "late" || redirected) await finish();
+    const code = await followRunner(paths, dead, text => output.push(text), redirected ? undefined : attach,
+      async () => { throw new Error("lost log"); });
+    expect(code).toBe(7);
+    if (mode === "late") expect(attach).not.toHaveBeenCalled();
+    const text = output.join("");
+    expect(text.split(url)).toHaveLength(2);
+    expect(text).toContain("雪");
+    expect(text).not.toMatch(/�|\[coord (log|exit)/);
+  });
+
+it("streams each byte once when rotation splits a character after an initial read", async () => {
+  const { paths, owner, log, dead } = runnerFixture();
+  const prefix = "first\n";
+  const padding = "x".repeat(1024 * 1024 - statSync(coordinatorLog(paths)).size - prefix.length - 1);
+  log.write(prefix);
+  let output = "";
+  const code = await followRunner(paths, dead, text => { output += text; }, undefined,
+    async () => { throw new Error("lost log"); }, async () => {
+      expect(output).toBe(prefix);
+      log.write(padding + "雪\nlast\n");
+      log.finish(7);
+      owner.release();
+    });
+  expect(code).toBe(7);
+  expect(output).toBe(prefix + padding + "雪\nlast\n");
+});
+
+it.each(["running", "unstarted", "unreadable"])("returns from a voluntary detach with %s hook state", async mode => {
+  const { paths } = await pausedSoloIssue();
+  const owner = claimRunner(paths.coordRoot, 1, "coordinator");
+  const log = openRunnerLog(paths, owner.row.token);
+  writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), postComplete: [{ name: "grade", argv: ["grade"] }] }));
+  mutateCursorsState(paths, s => ({ ...s, completed: true, postComplete: mode === "running" ? [
+    { name: "grade", status: "running", pid: null, logPath: null, exitCode: null, error: null }
+  ] : [] }));
+  const output = vi.fn();
+  const timeout = setTimeout(() => log.finish(2), 2000);
+  try {
+    expect(await followRunner(paths, owner.row, output, async () => {
+      if (mode === "unreadable") writeFileSync(paths.cursors, "{bad");
+    }, async () => { throw new Error("still live"); })).toBe(0);
+    expect(output).toHaveBeenCalledWith(expect.stringContaining("Coordinator still running"));
+  } finally { clearTimeout(timeout); owner.release(); }
+});
+
+it("restores recent output before the live rejoin hint and reports live attachment failures", async () => {
+  const { paths, owner, log } = runnerFixture();
+  let output = "";
+  const write = (s: string) => { output += s; };
+  const failed = async () => { throw new Error("Missing tmux primary"); };
+  try {
+    log.write("old\n" + "progress\n".repeat(99) + "latest\n");
+    expect(await followRunner(paths, owner.row, write, async () => {}, failed)).toBe(0);
+    expect(output).toBe("progress\n".repeat(99) + "latest\nCoordinator still running. Rejoin with coord 1.\n");
+    expect(currentRunner(paths.coordRoot, 1)?.token).toBe(owner.row.token);
+    await expect(followRunner(paths, owner.row, write, failed, failed)).rejects.toThrow("Missing tmux primary");
+  } finally { owner.release(); }
+});
+
+it.each([true, false])("never follows a successor during restoration or on first read (finished %s)", async finished => {
+  const { paths, owner, log, dead } = runnerFixture();
+  let output = "";
+  const write = (s: string) => { output += s; };
+  const attach = vi.fn(async () => {});
+  const pane = vi.fn(async () => ({ code: 0, output: "successor" }));
+  const replace = async () => {
+    log.write("original\n");
+    if (finished) log.finish(7);
+    owner.release();
+    const successor = claimRunner(paths.coordRoot, 1, "coordinator");
+    const other = openRunnerLog(paths, successor.row.token);
+    other.write("successor\n");
+    other.finish(0);
+    successor.release();
+  };
+  expect(await followRunner(paths, dead, write, attach, pane, replace)).toBe(finished ? 7 : 1);
+  expect(output).toBe("original\n");
+  for (const client of [attach, undefined])
+    await expect(followRunner(paths, dead, write, client, pane)).rejects.toThrow("Coordinator changed");
+  expect(attach).not.toHaveBeenCalled();
+  expect(pane).not.toHaveBeenCalled();
+  expect(output).not.toContain("successor");
+});
+
+it("stops both manual and numeric launch at a missing pin and rechecks the caller's nvm", async () => {
+  const f = setup();
+  const args = ["--config", f.configPath, "--coord-runtime", f.runtime];
+  writeFileSync(join(f.root, "node-version"), "99.99.99");
+  symlinkSync("../node-version", join(f.root, "clone-codex", ".nvmrc"));
+  const manualUi = vi.fn(async () => ({ status: "opened" as const, count: 3 }));
+  const messages: string[] = [];
+  const options = { manualUi, makeRunLoop: fakeLoop, processRunner: successfulStartGit, io: {
+    env: { ...process.env, NVM_DIR: f.root }, stdout: vi.fn(), stderr: (s: string) => messages.push(s)
+  } };
+  for (const key of ["manual", "1"]) {
+    expect(await runCli([key, ...args], options)).not.toBe(0);
+    expect(messages.at(-1)).toContain("nvm install 99.99.99");
+  }
+  expect(manualUi).not.toHaveBeenCalled();
+  writeFileSync(join(f.root, "nvm.sh"), 'nvm() { test "$1" = use; }\n');
+  expect(await runCli(["manual", ...args], options)).toBe(0);
+  expect(await runCli(["1", ...args], options)).toBe(0);
 });
 
 it("attach repairs terminals for a paused issue without running or releasing it", async () => {
@@ -1004,6 +1762,29 @@ describe("CLI GitHub account selection", () => {
 });
 
 describe("CLI manual mode", () => {
+  it("excludes start and uninstall throughout manual launch, even before any issue state exists", async () => {
+    const f = setup();
+    const args = ["manual", "--config", f.configPath, "--coord-runtime", f.runtime];
+    const manualUi = vi.fn(async () => {
+      expect(() => claimRunner(f.runtime, 1, "start")).toThrow(/manual .*in progress/);
+      expect(() => claimRunner(f.runtime, null, "uninstall")).toThrow(/manual .*in progress/);
+      return { status: "opened" as const, count: 3 };
+    });
+    const io = { stdout: vi.fn(), stderr: vi.fn() };
+    const options = { manualUi, io, processRunner: successfulStartGit };
+    for (const [key, purpose] of [[1, "start"], [null, "uninstall"]] as const) {
+      const guard = claimRunner(f.runtime, key, purpose);
+      try {
+        expect(await runCli(args, options)).toBe(2);
+        expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("Coordinator " + purpose));
+        expect(manualUi).not.toHaveBeenCalled();
+      } finally { guard.release(); }
+    }
+    expect(await runCli(args, options)).toBe(0);
+    expect(manualUi).toHaveBeenCalledOnce();
+    expect(currentRunner(f.runtime, 1)).toBeUndefined();
+  });
+
   it("uses one backend for conflicts, manual launch, issue recovery and scoped detach", async () => {
     const { fixture, paths, args } = await pausedSoloIssue();
     const unexpected = () => { throw new Error("unexpected terminal operation"); };
@@ -1012,7 +1793,10 @@ describe("CLI manual mode", () => {
     const openOwnerAgentClients = vi.fn<TerminalAdapter["openOwnerAgentClients"]>().mockResolvedValue({
       status: "unsupported", commands: ["alternate attach"]
     });
+    const confirmLaunch = vi.fn(async () => [] as string[]);
+    const remoteLink = vi.fn(async () => "http://127.0.0.1:41234/launch/" + "b".repeat(64));
     const create = vi.fn<TerminalBackend["create"]>(() => ({
+      confirmLaunch, remoteLink,
       sessionName: (key) => `alternate-${key}`, preflight, ensureSession, openOwnerAgentClients,
       startSession: unexpected, stopSession: unexpected, target: unexpected, inspectPane: unexpected,
       capturePane: unexpected, nudge: unexpected, remind: unexpected
@@ -1046,6 +1830,19 @@ describe("CLI manual mode", () => {
       expect(output.join("")).toContain("Manual mode ready in alternate-manual");
       expect(output.join("")).toContain("alternate attach");
 
+      const reply = vi.fn();
+      const headless = { ...dependencies, remoteReply: reply };
+      for (let i = 0; i < 2; i++) expect(await runCli(["manual", ...args], headless)).toBe(0);
+      expect(reply).toHaveBeenCalledTimes(2);
+      expect(openOwnerAgentClients).toHaveBeenCalledTimes(1);
+      for (const options of [dependencies, headless]) {
+        confirmLaunch.mockResolvedValueOnce(["codex exited. Last output: missing tool"]);
+        output.length = 0;
+        expect(await runCli(["manual", ...args], options)).toBe(1);
+        expect(output.join("")).toContain("missing tool");
+        expect(output.join("")).not.toContain("Manual mode ready");
+      }
+      expect(reply).toHaveBeenCalledTimes(2);
       const frozen = readFileSync(paths.start, "utf8");
       expect(await runCli(["attach", "1", ...args, "--owner-ui", "xterm"], dependencies)).toBe(0);
       expect(create).toHaveBeenCalledWith(expect.objectContaining({ root: paths.coordRoot, settings: expect.objectContaining({kind: "xterm"}) }));
@@ -1235,6 +2032,16 @@ describe("CLI manual mode", () => {
     // checked first) and the issue starts without a separate detach.
     const questions: string[] = [];
     const output: string[] = [];
+    const owner = claimRunner(fixture.runtime, 8, "coordinator");
+    try {
+      errors.length = 0;
+      expect(await runCli(["start", "9", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
+        io: { stdout: message => output.push(message), stderr: message => errors.push(message) },
+        sessionExists: isManual, confirm: async () => true, processRunner: successfulStartGit, makeRunLoop: fakeLoop
+      })).toBe(2);
+      expect(errors.join("")).toContain("coord detach 8");
+      expect(output.join("")).not.toContain("Detached manual mode");
+    } finally { owner.release(); }
     expect(
       await runCli(["start", "9", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
         io: { stdout: (message) => output.push(message) },
@@ -2109,7 +2916,8 @@ describe("CLI", () => {
     })).toBe(0);
     expect(heldOutput.join("")).toContain("teardown deferred");
     expect(readFileSync(join(clone, "published.txt"), "utf8")).toBe("unfinished\n");
-    writeCursorsState(paths, cursorsStateSchema.parse({ ...current, completed: true }));
+    // Finishing the hook keeps the pending cleanup marker from recovery.
+    mutateCursorsState(paths, state => ({ ...state, postComplete: [] }));
     const output: string[] = [];
     expect(
       await runCli(["1", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
@@ -2135,6 +2943,8 @@ describe("CLI", () => {
       execFileSync("git", ["ls-remote", "origin", "refs/heads/issue-1/codex"], { cwd: clone, encoding: "utf8" })
     ).toContain(issueTip);
 
+    execFileSync("git", ["checkout", "-q", "issue-1/codex"], { cwd: clone });
+    writeFileSync(join(clone, "new-work.txt"), "after cleanup\n");
     const runOutput: string[] = [];
     expect(
       await runCli(["resume", "--run", "--issue", "1", "--coord-runtime", fixture.runtime], {
@@ -2142,8 +2952,15 @@ describe("CLI", () => {
         makeRunLoop: fakeLoop
       })
     ).toBe(0);
-    expect(runOutput.join("")).toContain("already base 1");
+    expect(runOutput.join("")).toContain("Cleanup exited with code 0");
+    expect(runOutput.join("")).not.toContain("Clone readiness:");
+    expect(fixtureGit(clone, "branch", "--show-current")).toBe("issue-1/codex");
+    expect(readFileSync(join(clone, "new-work.txt"), "utf8")).toBe("after cleanup\n");
+    rmSync(join(clone, "new-work.txt"));
+    execFileSync("git", ["checkout", "-q", "main"], { cwd: clone });
 
+    // Exercise distinct unfinished teardowns with refusal and checkout failure.
+    mutateCursorsState(paths, state => ({ ...state, teardown: { exitCode: null } }));
     writeFileSync(join(clone, "owner.txt"), "keep\n");
     const refusedOutput: string[] = [];
     const refusedErrors: string[] = [];
@@ -2160,11 +2977,15 @@ describe("CLI", () => {
     expect(refusedErrors.join("")).toContain("refused codex");
     expect(refusedErrors.join("")).toContain("coord reset-clones 1");
     expect(refusedErrors.join("")).not.toContain("skip-worktree");
+    expect(readCursorsState(paths).teardown).toMatchObject({
+      exitCode: 1, refused: [{ agent: "codex", reason: expect.stringContaining("HEAD is main") }]
+    });
     expect(readFileSync(join(clone, "owner.txt"), "utf8")).toBe("keep\n");
     const journal = readFileSync(paths.journal, "utf8");
     expect(journal).toContain("clone-readiness-refused");
 
     rmSync(join(clone, "owner.txt"));
+    mutateCursorsState(paths, state => ({ ...state, teardown: { exitCode: null } }));
     execFileSync("git", ["checkout", "-q", "issue-1/codex"], { cwd: clone });
     writeFileSync(join(clone, "late-wip.txt"), "discard before checkout failure\n");
     writeFileSync(
@@ -2222,6 +3043,18 @@ describe("CLI", () => {
     });
     const paths = issueRuntimePaths(fixture.runtime, 1);
     writeFileSync(join(clone, "wip.txt"), "leftover\n");
+    const owner = claimRunner(fixture.runtime, 1, "coordinator");
+    try {
+      const io = { stdout: vi.fn(), stderr: vi.fn() };
+      const args = ["--config", fixture.configPath, "--coord-runtime", fixture.runtime];
+      for (const options of [["1"], ["1", "--force"], ["2", "--force"]]) {
+        expect(await runCli(["reset-clones", ...options, ...args], { io })).toBe(2);
+        expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("coord detach 1"));
+      }
+      expect(await runCli(["reset-clones", "1", "--force", "--dry-run", ...args], { io })).toBe(0);
+      expect(fixtureGit(clone, "branch", "--show-current")).toBe("issue-1/codex");
+      expect(readFileSync(join(clone, "wip.txt"), "utf8")).toBe("leftover\n");
+    } finally { owner.release(); }
     const output: string[] = [];
     expect(
       await runCli(["reset-clones", "1", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
@@ -3043,6 +3876,65 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       io: { stdout: () => undefined }, processRunner: successfulStartGit, makeRunLoop
     })).toBe(0);
     expect(calls).toEqual(["diagnose", "tick"]); // start-only still diagnoses before its first tick
+  });
+
+  it("answers remote-host with one private line for manual, new, live and completed issues", async () => {
+    const { product, declarePath } = installedWorkspace();
+    const noop = () => undefined;
+    expect(await runCli(installArgs(product, declarePath), { home: null, processRunner: defaultBranchRunner, io: { stdout: noop } })).toBe(0);
+    fixtureGit(product.productRoot, "config", "--local", OWNER_WORKSPACE_CONFIG_KEY, join(product.coordRoot, "config.json"));
+    const paths = issueRuntimePaths(product.coordRoot, 1);
+    const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
+    const link = "http://127.0.0.1:41234/launch/" + "b".repeat(64);
+    const open = vi.spyOn(terminal, "openOwnerAgentClients");
+    vi.spyOn(terminal, "preflight").mockResolvedValue();
+    vi.spyOn(terminal, "ensureSession").mockResolvedValue();
+    vi.spyOn(terminal, "remoteLink").mockResolvedValue(link);
+    let child: ReturnType<typeof claimRunner> | undefined;
+    let disconnected = false;
+    const listeners = process.listenerCount("SIGHUP");
+    const host = vi.spyOn(terminal, "hostConsole").mockImplementation(async (issue, _args, env) => {
+      expect(process.listenerCount("SIGHUP")).toBeGreaterThan(listeners);
+      process.emit("SIGHUP", "SIGHUP");
+      disconnected = true;
+      const closed = Object.assign(new Error("SSH closed"), { code: "EPIPE" });
+      process.stdout.emit("error", closed);
+      process.stderr.emit("error", closed);
+      vi.stubEnv("TMUX_PANE", "%32");
+      child = claimRunner(product.coordRoot, issue, "coordinator", env.COORD_CLAIM_HANDOVER, token => openRunnerLog(paths, token));
+      return "%32";
+    });
+    const launch = async (key: string) => {
+      const output: string[] = [], diagnostics: string[] = [];
+      const word = Buffer.from(JSON.stringify({ key, product: product.productRoot })).toString("base64url");
+      const result = await runCli(["remote-host", word], {
+        terminalBackend: { ...defaultTerminalBackend, create: () => terminal }, processRunner: successfulStartGit,
+        makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: async () => undefined }),
+        io: { stdout: s => {
+          if (disconnected) throw Object.assign(new Error("SSH closed"), { code: "EPIPE" });
+          output.push(s);
+        }, stderr: s => diagnostics.push(s) }
+      });
+      expect(result, diagnostics.join("")).toBe(0);
+      expect(process.listenerCount("SIGHUP")).toBe(listeners);
+      expect(output).toEqual(disconnected ? [] : ["coord-link: " + link + "\n"]);
+      expect(diagnostics.join("")).not.toMatch(/Could not open owner views|\/launch\//);
+    };
+    try {
+      await launch("manual");
+      await launch("manual");
+      expect(host).not.toHaveBeenCalled();
+      await launch("1");
+      expect(disconnected).toBe(true);
+      expect(currentRunner(product.coordRoot, 1)?.token).toBe(child!.row.token);
+      disconnected = false;
+      await launch("1");
+      child!.release();
+      mutateCursorsState(paths, s => ({ ...s, completed: true }));
+      await launch("1");
+      expect(host).toHaveBeenCalledTimes(1);
+      expect(open).not.toHaveBeenCalled();
+    } finally { child?.release(); vi.unstubAllEnvs(); }
   });
 
   it("infers owner and registered clone context while retaining the frozen mailbox", async () => {

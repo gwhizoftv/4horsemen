@@ -197,29 +197,51 @@ On versions without those callbacks, live approval menus can still be detected.
 
 ### View agents from another computer
 
-When coord runs on an Ubuntu server, such as an EC2 instance, you can open the
-same browser page on your desktop. Both computers need a coord checkout that
-includes `scripts/remote-view.sh`, and your desktop needs SSH access to the
-server. Install the browser requirements above on the server. It needs no
-desktop or browser, so ignore a doctor warning about a missing `xdg-open`.
+Install the current coord on both machines. **Before upgrading**, stop any
+coordinator started by an older release with `q` in its terminal. Older
+versions do not register their process for other callers to find.
 
-Onboard on the server with `--owner-ui none` and start the issue there inside
-tmux, so it keeps running after you disconnect. Then run this on your desktop:
+On the server, onboard the repository and check `coord doctor --owner-ui xterm`.
+The server needs tmux and the browser support packages above. A missing
+`xdg-open` is fine for remote use. Verify `ssh my-server` from the desktop,
+then run one of these commands there.
 
 ```sh
-~/.local/share/coordination/scripts/remote-view.sh my-server 42 ~/work/my-app
+coord remote my-server 42 ~/work/my-app
+coord remote my-server manual ~/work/my-app
 ```
 
-The arguments are the SSH host, the issue number or `manual`, and the
-repository's path on the server. Keep the command running while you use the
-page. After a network drop it reconnects and the page recovers. Ctrl-C closes
-the tunnel and leaves coord and the agents running. Run it again to reopen the
-page, after closing any copy that is still open.
+Use the repository path **on the server**. A path under your desktop home
+directory is interpreted relative to the server home. Quote paths containing
+spaces. The first command starts or joins issue 42. Select **Coord** for
+status, pause, guidance and questions. The second command opens a manual
+session with agent tabs only. Close the issue session before using manual mode.
 
-The page can type into your agents' terminals. The script connects the two
-computers only through SSH and listens only on `127.0.0.1`. Do not open the
-port in a firewall or security group, and do not run it on a shared desktop
-account.
+After publication, the page shows the pull request and updates as hooks and
+cleanup finish. If the coordinator stopped, repeating `coord remote` resumes
+unfinished hooks, retries a missing final review comment and completes pending
+cleanup before returning the report. Completed hooks and recorded clone resets
+are skipped. If another issue holds the clones, reopen the report after that
+run stops to resume cleanup. The report lists failed hooks and refused resets.
+
+Keep the desktop command running while viewing. It reconnects after a network
+drop. Ctrl-C in the desktop command closes only the tunnel. Run the command
+again to reopen the page. When the new page connects, the earlier one loses
+control. If the local port is busy, close the old tunnel or the program using
+that port and retry.
+
+Both ends listen on `127.0.0.1`. The browser opens a private file containing a
+single-use link. Never share the page, publish the port or open a firewall
+rule for it. Anyone with access to the page can type into your terminals.
+
+### Launch checks
+
+For a product with `.nvmrc`, install nvm and run `nvm install` in the clone
+or use the version-specific command from onboarding or `coord doctor`. Check
+the server user's `NVM_DIR` and shell startup files if the pin is still
+missing. A fresh start checks the selected clones before launching agents.
+If a launcher exits, inspect its last output and fix the cause. Run
+`coord manual` again to retry failed launches. Running agents stay in place.
 
 ## Toolchain versions and upgrades
 

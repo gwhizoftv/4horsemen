@@ -1,3 +1,4 @@
+import { missingNodePins } from "./verificationEnvironment.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -468,6 +469,7 @@ const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: s
 };
 
 export type DoctorOptions = {
+  env?: NodeJS.ProcessEnv;
   coordRoot: string;
   ownerUi?: "xterm";
   terminalProfileHost?: TerminalProfileHost | null;
@@ -524,6 +526,20 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
     const clone = cloneOf(configPath, agent.root);
     return { clone, binding: resolveHookBinding({ clone, configPath, phase: "precommit" }) };
   });
+  const env = { ...(options.env ?? process.env) };
+  if (options.home) {
+    env.HOME = options.home;
+    if (env.NVM_DIR === process.env.NVM_DIR) env.NVM_DIR = join(options.home, ".nvm");
+  }
+  const checkedPins = new Map<string, boolean>();
+  const missingPins = missingNodePins(bindings.map(row => row.clone), env, checkedPins);
+  // The declaration probe uses the process environment. The launcher check above
+  // has the caller's home and nvm, including pins it successfully selected.
+  const probed = new Set(Array.from(checkedPins.keys(), pin => `node (${pin} required by .nvmrc)`));
+  if (missingPins.some(pin => !pin.pin)) {
+    probed.add("node (regular .nvmrc required)");
+    probed.add("node (unreadable project toolchain)");
+  }
   const declarations = bindings.some(({ binding }) => binding.bound)
     ? bindings.flatMap(({ clone, binding }) => binding.bound
       ? checkDeclarations({ ...config, ...binding.policy, dependencyInstall: undefined, verify: binding.commands }, configPath, clone)
@@ -565,7 +581,8 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
       config, configPath, agent, installDigest, warnings, home: options.home === undefined ? homedir() : options.home
     })),
     ...checkStartCompatibility(config, configPath),
-    ...declarations,
+    ...missingPins.map(pin => finding("toolchain", pin.path, pin.message, pin.fix)),
+    ...declarations.filter(row => !probed.has(row.subject)),
     ...postCompleteFindings
   ];
 

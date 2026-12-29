@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { workspaceTerminalGroup } from "../src/paths.js";
+import { issueRuntimePaths, workspaceTerminalGroup } from "../src/paths.js";
 import type { TerminalBackend } from "../src/terminal.js";
 import { wipeIssue } from "../src/wipeIssue.js";
 import { coordinatorConfigSchema } from "../src/state.js";
@@ -55,6 +55,38 @@ const mirrorGit = (cwd: string, ...args: string[]): string => {
 };
 
 describe("wipeIssue", () => {
+  it.each([true, false])("wipes only the legacy issue's mailbox (frozen root %s)", async frozen => {
+    const dir = mkdtempSync(join(tmpdir(), "coord-wipe-"));
+    roots.push(dir);
+    const outer = join(dir, "runtime"), coordRoot = join(outer, "workspaces", "app");
+    const configPath = join(coordRoot, "config.json");
+    const completesRoot = join(dir, "configured");
+    const config = coordinatorConfigSchema.parse({
+      project: "app", origin: "/unused", completesRoot, branch: "issue-{issue}/{agent}", checks: [{ name: "ok", argv: ["true"] }],
+      agents: [{ id: "codex", root: join(dir, "missing"), launcher: "start-codex.sh" }]
+    });
+    const legacy = issueRuntimePaths(outer, 8);
+    const stored = join(dir, "frozen");
+    const mailboxes = [legacy.completesRoot, completesRoot, stored];
+    for (const mailbox of mailboxes) mkdirSync(join(mailbox, "issue-8"), { recursive: true });
+    mkdirSync(coordRoot, { recursive: true });
+    mkdirSync(legacy.issueRoot);
+    writeFileSync(configPath, JSON.stringify(config));
+    writeFileSync(legacy.start, JSON.stringify({
+      issue: 8, configPath, formatVersion: 3, originalRoster: ["codex"], createdAt: new Date().toISOString(),
+      ...(frozen ? { completesRoot: stored } : {})
+    }));
+    const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockResolvedValue({
+      killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped"
+    });
+    const outcome = await wipeIssue({ issue: 8, config, configPath, coordRoot, completesRoot, terminalBackend: { detachIssue } });
+    expect(outcome.wipedRuntime).toBe(legacy.issueRoot);
+    expect(detachIssue).toHaveBeenCalledWith(expect.objectContaining({ root: outer }));
+    for (const mailbox of mailboxes) {
+      expect(existsSync(join(mailbox, "issue-8"))).toBe(mailbox !== (frozen ? stored : completesRoot));
+    }
+  });
+
   it("deletes origin and local issue-N refs including tracking and -final, then wipe cannot resume", async () => {
     const workspace = mkdtempSync(join(tmpdir(), "coord-wipe-"));
     roots.push(workspace);

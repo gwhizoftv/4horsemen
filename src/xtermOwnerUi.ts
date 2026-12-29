@@ -14,7 +14,7 @@ import { coordCliEntry } from "./githubAuth.js";
 import { sha256, sha256OfFile } from "./hash.js";
 import { resolvesExecutable } from "./hookPolicy.js";
 import { assertNoSymlink, containedPath, issueRuntimePaths } from "./paths.js";
-import { acquireExclusiveLock, readStartState, type AgentConfig, type ViewerSettings } from "./state.js";
+import { acquireExclusiveLock, readStartState, type AgentConfig, type StartState, type ViewerSettings } from "./state.js";
 import type { BrowserBatch, PrimaryIdentity, SessionKey } from "./tmux.js";
 
 const require = createRequire(import.meta.url);
@@ -26,15 +26,15 @@ const recordSchema = z.object({
 }).strict();
 export type DaemonRecord = z.infer<typeof recordSchema>;
 export type Registration = {
-  key: SessionKey; primary: PrimaryIdentity; namespace: string | null; group: string;
+  key: SessionKey; primary: PrimaryIdentity | null; namespace: string | null; group: string;
   agents: readonly AgentConfig[]; settings: ViewerSettings; start?: string;
 };
-export const startIdentity = (root: string, key: SessionKey) => {
-  if (key === "manual") return undefined;
-  const { issue, issueSessionId, createdAt } = readStartState(issueRuntimePaths(root, key));
+export const issueIdentity = (key: number, { issue, issueSessionId, createdAt }: StartState) => {
   if (issue !== key) throw new Error("Issue changed");
   return issueSessionId + "/" + createdAt;
 };
+export const startIdentity = (root: string, key: SessionKey) =>
+  key === "manual" ? undefined : issueIdentity(key, readStartState(issueRuntimePaths(root, key)));
 
 export const assets = (): Record<string, string> => {
   const dir = resolve(dirname(coordCliEntry()), "../templates/xterm");
@@ -124,14 +124,24 @@ export const writeLaunchFile = (root: string, record: DaemonRecord, code: string
   assertNoSymlink(root, dir);
   checkPrivate(dir, true);
   const file = containedPath(dir, "launch-" + secret() + ".html");
-  const url = daemonAddress(record) + "/launch/" + code;
+  return privateLaunch(file, daemonAddress(record) + "/launch/" + code);
+};
+
+export const linkPort = (url: string) => {
+  const port = Number(/^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/launch\/[a-f0-9]{64}$/.exec(url)?.[1]);
+  if (!port || port > 65535) throw new Error("Unexpected one-time link");
+  return port;
+};
+
+export const privateLaunch = (file: string, url: string) => {
+  linkPort(url);
   writeFileSync(file, '<!doctype html><meta name="referrer" content="no-referrer">' +
     '<meta http-equiv="refresh" content="0;url=' + url + '"><title>Opening Coord</title>',
     { flag: "wx", mode: 0o600 });
   return file;
 };
 
-type Reply = { instance: string; build?: string; file?: string; generation?: string; titles?: string[]; ready?: boolean; verified?: string[] };
+type Reply = { code?: string; instance: string; build?: string; file?: string; generation?: string; titles?: string[]; ready?: boolean; verified?: string[] };
 const control = async (record: DaemonRecord, op: string, args: object = {}): Promise<Reply> => {
   const res = await fetch(daemonAddress(record) + "/control", {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(1500),
@@ -207,11 +217,21 @@ export const discoverDaemon = (root: string) => {
   return pending;
 };
 
-const launchBrowser = (url: string): Promise<boolean> => new Promise(resolveLaunch => {
-  const child = spawn(opener, [url], { stdio: "ignore", detached: true });
+export const remoteLink = (root: string, namespace: string | null, group: string, settings: ViewerSettings) =>
+  async (key: SessionKey, primary: PrimaryIdentity | null, agents: readonly AgentConfig[]) => {
+    const registration: Registration = { key, primary, agents, namespace, group, settings, start: startIdentity(root, key) };
+    const daemon = await discoverDaemon(root);
+    const { code } = await control(daemon, "register", { registration, reopen: true });
+    const url = daemonAddress(daemon) + "/launch/" + code;
+    linkPort(url);
+    return url;
+  };
+
+export const launchBrowser = (url: string, env = process.env): Promise<boolean> => new Promise(resolveLaunch => {
+  const child = spawn(opener, [url], { env, stdio: "ignore", detached: true });
+  child.unref();
   child.once("error", () => resolveLaunch(false));
   child.once("exit", code => resolveLaunch(code === 0));
-  child.unref();
 });
 
 export const browserBatch = (root: string, namespace: string | null, group: string, settings: ViewerSettings,
@@ -254,7 +274,7 @@ export const browserBatch = (root: string, namespace: string | null, group: stri
   }
 };
 
-type ViewerOperation = "probe" | "close" | "shutdown";
+type ViewerOperation = "probe" | "close" | "finish" | "shutdown";
 
 // A failed HTTP request alone could be a timeout or an authentication error.
 // Confirm refusal on loopback before retiring a record, even for a reused PID.
@@ -299,7 +319,9 @@ export const viewerControl = (root: string, op: ViewerOperation, titles: readonl
 
 export const xtermReport = (root?: string, repair = false): string => {
   const problems: string[] = [];
-  for (const cmd of ["tmux", opener]) if (!resolvesExecutable(cmd, process.cwd(), process.env)) problems.push(cmd);
+  if (!resolvesExecutable("tmux", process.cwd(), process.env)) problems.push("tmux");
+  const note = resolvesExecutable(opener, process.cwd(), process.env) ? "" :
+    `. No local ${opener}. Use coord remote from a desktop.`;
   try {
     require.resolve("ws");
     if (![coordCliEntry(), ...Object.values(assets())].every(file => existsSync(file))) problems.push("build or local assets");
@@ -310,7 +332,7 @@ export const xtermReport = (root?: string, repair = false): string => {
   const result = child.status === 0 ? child.stdout.trim() : child.error ? "probe timed out" : "probe unavailable";
   const ok = result.includes("node-pty ready") && result.includes("loopback ready") && !result.includes("unavailable") && !problems.length;
   return `${ok ? "OK" : "WARN"} xterm: ${result}${problems.length ? ", missing " + problems.join(", ") : ""}` +
-    (ok ? "" : ". Check tmux, desktop opener, pnpm install and pnpm build. Manual tmux attach remains available.");
+    (ok ? "" : ". Check tmux, pnpm install and pnpm build. Manual tmux attach remains available.") + note;
 };
 
 /** Private bounded child operations. The runtime secret never goes on argv. */

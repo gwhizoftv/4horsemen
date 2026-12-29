@@ -1034,6 +1034,13 @@ export const cursorsStateSchema = z
     /** Present once an enabled run concludes its consensus or records a skip. */
     finalReview: finalReviewStateSchema.optional(),
     postComplete: z.array(postCompleteRecordSchema).optional(),
+    // Publication precedes hooks and cleanup. Older runs have no teardown record.
+    teardown: z.object({
+      exitCode: z.union([z.literal(0), z.literal(1), z.literal(2)]).nullable(),
+      refused: z.array(z.object({ agent: agentIdSchema, reason: z.string() }).strict()).optional(),
+      warning: z.string().optional(),
+      error: z.string().optional()
+    }).strict().optional(),
     finalFailure: z.object({
       agent: agentIdSchema, actionId: actionIdSchema, finalSha: gitShaSchema, policyDigest: digestSchema, log: z.string()
     }).strict().optional(),

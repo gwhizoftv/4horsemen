@@ -120,6 +120,22 @@ describe("coord onboard", () => {
       { name: "check-1", argv: ["true"] }]);
   });
 
+  it("suggests the pinned nvm install when dependency setup cannot select Node", async () => {
+    const f = product("unavailable", { "pnpm-lock.yaml": "first", "package.json": "{}", ".nvmrc": "99.99.99" });
+    const output: string[] = [];
+    vi.stubEnv("NVM_DIR", f.workspaceRoot);
+    try {
+      const declaration = writeDeclaration(f.workspaceRoot, { checks: [{ name: "test", argv: ["true"] }], verify: { precommit: [], prepush: [] } });
+      const code = await runCli(["onboard", f.productRoot, "--agents", "claude", "--profile", "solo", "--declare", declaration], {
+        home: null, processRunner: localRunner(f), ask: async () => null,
+        choose: async (question, choices) => question.includes("GitHub") ? null : choices[0],
+        io: { cwd: f.productRoot, stdout: s => output.push(s), stderr: s => output.push(s) }
+      });
+      expect(code).not.toBe(0);
+      expect(output.join("")).toContain("nvm install 99.99.99");
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("prepares both clones on approval and refreshes only stale checkouts before a fresh start", async () => {
     const f = product("myserver", { "pnpm-lock.yaml": "first", "package.json": "{}", ".nvmrc": "18.1.0" });
     const clones = ["claude", "codex"].map((id) => agentCloneDirectory(f.workspaceRoot, "myserver", id));
@@ -143,6 +159,8 @@ touch node_modules/ready .pnp.cjs
     const options = { home: null, processRunner: localRunner(f), io, makeRunLoop: fakeLoop };
     const configPath = join(f.workspaceRoot, "coord-runtime/config.json");
     let approvals = 0;
+    vi.stubEnv("NVM_DIR", bin);
+    writeFileSync(join(bin, "nvm.sh"), 'nvm() { test "$1" = use; }\n');
     vi.stubEnv("PATH", [old, bin, process.env.PATH].join(":"));
     try {
       expect(await runCli(args, { ...options, ask: async () => null, choose: async () => null })).not.toBe(0);

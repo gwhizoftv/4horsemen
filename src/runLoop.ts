@@ -312,6 +312,7 @@ export type RunLoopDependencies = {
   mirror?: BareMirror;
   /** Null disables all terminal effects, including when the legacy option is set. */
   terminal?: TerminalAdapter | null;
+  skipOwnerViews?: boolean;
   /** Compatibility with callers that injected a controller before backend selection. */
   tmux?: TerminalAdapter | null;
   processRunner?: ProcessRunner;
@@ -1266,6 +1267,12 @@ const pollSleep = (milliseconds: number, signal?: AbortSignal): Promise<void> =>
   signal?.addEventListener("abort", finish, { once: true });
 });
 
+export function pendingReviewComment(state: CursorsState) {
+  const { url, finalSha } = state.publication;
+  return state.completed && !state.paused && state.finalReview?.comment?.id === null && url !== null && finalSha !== null
+    ? { url, finalSha } : null;
+}
+
 export class CoordinatorRunLoop {
   private readonly mirror: BareMirror;
   private readonly terminal: TerminalAdapter | null;
@@ -1426,7 +1433,9 @@ export class CoordinatorRunLoop {
     wait: string; refusedAt: number | null; code: string; codeAt: number; warnedAt: number | null; warnedCode: string | null;
   }>();
 
+  private readonly skipOwnerViews: boolean;
   constructor(readonly paths: IssueRuntimePaths, dependencies: RunLoopDependencies = {}) {
+    this.skipOwnerViews = !!dependencies.skipOwnerViews;
     const start = readStartState(paths);
     this.mirror = dependencies.mirror ?? new BareMirror(paths.mirror, start.origin, undefined,
       start.githubAccount === undefined ? null : { account: start.githubAccount, cliEntry: coordCliEntry(), profile: start.githubProfile });
@@ -1507,7 +1516,11 @@ export class CoordinatorRunLoop {
           await checkGrokHost(agent.root, runArgv);
         } });
       assertCurrent();
-      const opened = await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
+      const opened = this.skipOwnerViews ? null :
+        await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
+      assertCurrent();
+      for (const message of await this.terminal.confirmLaunch?.(start.issue) ?? []) this.log(message);
+      if (!opened) return;
       assertCurrent();
       if (opened.status === "opened" && opened.count > 0) {
         this.log(opened.viewer === "xterm" ? `Connected ${opened.count} browser terminal(s).` :
@@ -3558,6 +3571,7 @@ export class CoordinatorRunLoop {
         ...(decision.to === "R7.finalize" ? this.recordUnavailableReview(current) : {}),
         issueCursor,
         completed: decision.to === null,
+        ...(decision.to === null ? { teardown: { exitCode: null } } : {}),
         agents,
         updatedAt: this.now()
       });
@@ -4445,10 +4459,8 @@ export class CoordinatorRunLoop {
     let cursors = readCursorsState(this.paths);
     const finished = (state: CursorsState): boolean => state.completed || state.abandoned;
     if (finished(cursors)) {
-      const { url, finalSha } = cursors.publication;
-      if (cursors.completed && !cursors.paused && cursors.finalReview?.comment?.id === null && url !== null && finalSha !== null) {
-        cursors = await this.recordReviewComment(start, cursors, url, finalSha);
-      }
+      const retry = pendingReviewComment(cursors);
+      if (retry) cursors = await this.recordReviewComment(start, cursors, retry.url, retry.finalSha);
       cursors = await this.finishHooks(start, cursors, true, signal);
       this.log(renderIssueReport(start, cursors, readAgentLifecycle(this.paths)).trimEnd());
       return;

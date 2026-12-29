@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { browserBatch, viewerControl } from "./xtermOwnerUi.js";
+import { browserBatch, viewerControl, remoteLink } from "./xtermOwnerUi.js";
 import { issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
 import type { ProcessRunner } from "./runLoop.js";
 import { readConfig, readStartState, ownerUiKindSchema, resolveOwnerUi,
@@ -103,6 +103,14 @@ export type PaneRestartOutcome =
 /** Session names must be stable across commands. Only the issuing adapter interprets a pane target. */
 export interface TerminalAdapter {
   sessionName(key: SessionKey): string;
+  hostConsole?(issue: number, argv: string[], env: NodeJS.ProcessEnv, cwd: string): Promise<string>;
+  followConsole?(issue: number, pane: string, isCurrent?: () => boolean): Promise<void>;
+  consoleExit?(issue: number): Promise<{ code: number; output: string } | null>;
+  remoteLink?(key: SessionKey, agents: readonly AgentConfig[], completed?: boolean): Promise<string>;
+  stopAgents?(issue: number, agents: string[], finish?: OwnerTerminalCloser | null): Promise<string | void>;
+  beginManualCapture?(): void;
+  closeCapture?(): Promise<void>;
+  confirmLaunch?(key: SessionKey): Promise<string[]>;
   preflight(agents: readonly AgentConfig[]): Promise<void>;
   startSession(issue: number, agents: readonly AgentConfig[], terminalLogDir?: TerminalLogDir, grok?: GrokLaunch): Promise<void>;
   stopSession(key: SessionKey): Promise<void>;
@@ -181,7 +189,7 @@ export const issueTerminalWorkspace = (paths: IssueRuntimePaths, override?: Owne
   return { ...terminalWorkspace(paths), root: paths.coordRoot, settings: resolveOwnerUi(ui, override) };
 };
 
-type Teardown = TerminalWorkspace & Pick<DetachIssueOptions, "agentIds" | "dryRun" | "log">;
+type Teardown = TerminalWorkspace & { finish?: boolean } & Pick<DetachIssueOptions, "agentIds" | "dryRun" | "log">;
 
 /** Select once per command, including operations that have no running issue loop. */
 export interface TerminalBackend {
@@ -219,7 +227,7 @@ export const darwinTitlesToClose = (options: Teardown, keys: SessionKey[], listi
   });
 };
 
-const closerFor = (options: Teardown, keys: SessionKey[]): OwnerTerminalCloser | null | undefined => {
+export const closerFor = (options: Teardown, keys: SessionKey[]): OwnerTerminalCloser | null | undefined => {
   const { root, settings } = options;
   if (!root || !settings || options.dryRun) return undefined;
   if (process.env.VITEST !== undefined) return null;
@@ -227,7 +235,7 @@ const closerFor = (options: Teardown, keys: SessionKey[]): OwnerTerminalCloser |
     const darwin = process.platform === "darwin" ? darwinTitlesToClose(options, keys,
       spawnSync("tmux", ["list-sessions", "-F", "#{session_name}:#{session_group}:#{@coord-owner-ui}"],
         { encoding: "utf8", timeout: 2000 }).stdout ?? "") : [];
-    try { viewerControl(root, "close", titles); }
+    try { viewerControl(root, options.finish ? "finish" : "close", titles); }
     finally { if (darwin.length) closeDarwinTerminalWindows(darwin); }
   };
 };
@@ -239,7 +247,7 @@ export const defaultTerminalBackend: TerminalBackend = {
     if (settings.kind === "xterm" && root && process.env.VITEST === undefined)
       return new TmuxController(undefined, namespace, null, titles => { viewerControl(root, "close", titles); },
         undefined, terminalGroup, titles => viewerControl(root, "probe", titles), null, "xterm",
-        browserBatch(root, namespace, terminalGroup, settings));
+        browserBatch(root, namespace, terminalGroup, settings), remoteLink(root, namespace, terminalGroup, settings));
     return new TmuxController(undefined, namespace, null, null, undefined, terminalGroup, null, null, "none");
   },
   sessionExists: async (name, runner, cwd) =>

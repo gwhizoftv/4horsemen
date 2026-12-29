@@ -1,8 +1,8 @@
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { localConfigGet, localConfigSet, localConfigUnset, worktreeRoot } from "./gitExec.js";
-import { containedPath } from "./paths.js";
-import { readConfig } from "./state.js";
+import { containedPath, issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
+import { readConfig, readStartStateHeader, type CoordinatorConfig } from "./state.js";
 
 export const OWNER_WORKSPACE_CONFIG_KEY = "coord.ownerWorkspaceConfig";
 
@@ -108,15 +108,91 @@ export const selectWorkspaceLocation = (coordRoot: string, project: string): Wor
   return flat;
 };
 
-export const workspaceLocationFromConfig = (configPath: string): WorkspaceLocation => {
+export const workspaceLocationFromConfig = (configPath: string, project = readConfig(configPath).project): WorkspaceLocation => {
   const absolute = resolve(configPath);
-  const config = readConfig(absolute);
   const workspaceRoot = dirname(absolute);
   const parent = dirname(workspaceRoot);
-  if (basename(parent) === "workspaces" && basename(workspaceRoot) === config.project) {
+  if (basename(parent) === "workspaces" && basename(workspaceRoot) === project) {
     return { coordRoot: dirname(parent), workspaceRoot, configPath: absolute, layout: "nested" };
   }
   return { coordRoot: workspaceRoot, workspaceRoot, configPath: absolute, layout: "flat" };
+};
+
+// Header errors can quote saved data. Distinguish them from workspace lookup
+// failures while retaining the original diagnostic for operational commands.
+export class IssueStateReadError extends Error {}
+
+const lookupStartHeader = (paths: IssueRuntimePaths) => {
+  try {
+    return readStartStateHeader(paths);
+  } catch (cause) {
+    throw new IssueStateReadError(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+};
+
+/**
+ * Re-derive the paths using the mailbox root frozen in `start.json`.
+ *
+ * The configured root is only the default for a *new* issue. Once an issue is
+ * running, its receipts must keep resolving to the tree the agents were granted
+ * at launch: `coord install` may rewrite config mid-issue, and re-reading the
+ * mailbox from config would leave the coordinator polling a directory no
+ * harness can write.
+ */
+export const withStoredMailbox = (paths: IssueRuntimePaths): IssueRuntimePaths => {
+  if (!existsSync(paths.start)) return paths;
+  const start = lookupStartHeader(paths);
+  if (start.completesRoot === undefined || resolve(start.completesRoot) === paths.completesRoot) return paths;
+  return issueRuntimePaths(paths.coordRoot, paths.issue, start.completesRoot);
+};
+
+/** Explicit runtime overrides outside the installed workspace keep their own scope. */
+export const legacyRoot = (runtimeRoot: string, configPath: string, project: string): string | null => {
+  const workspace = workspaceLocationFromConfig(configPath, project);
+  return workspace.layout === "nested" && resolve(runtimeRoot) === workspace.workspaceRoot ? workspace.coordRoot : null;
+};
+
+export const matchesConfig = (paths: IssueRuntimePaths, configPath: string): boolean => {
+  if (!existsSync(paths.start)) return false;
+  const start = lookupStartHeader(paths);
+  return resolve(start.configPath) === resolve(configPath);
+};
+
+// The outer root can contain unrelated flat products. Only adopt positively
+// identified issues during discovery. Explicit issue lookups stay strict.
+export const matchingLegacyIssues = (outer: string, configPath: string): number[] =>
+  listIssueNumbersInWorkspace(outer).filter(issue => {
+    try { return matchesConfig(issueRuntimePaths(outer, issue), configPath); }
+    catch (error) {
+      if (error instanceof IssueStateReadError) return false;
+      throw error;
+    }
+  });
+
+export class RuntimeConflict extends Error {}
+
+/** Find durable state for product-resolved commands, including old nested installs. */
+export const existingIssueRuntime = (resolution: {
+  runtimeRoot: string; configPath: string; config: CoordinatorConfig;
+}, issue: number): IssueRuntimePaths | null => {
+  const current = issueRuntimePaths(resolution.runtimeRoot, issue);
+  const currentMatches = matchesConfig(current, resolution.configPath);
+  const outer = legacyRoot(resolution.runtimeRoot, resolution.configPath, resolution.config.project);
+  const legacy = outer ? issueRuntimePaths(outer, issue) : null;
+  if (legacy && matchesConfig(legacy, resolution.configPath)) {
+    if (currentMatches) {
+      throw new RuntimeConflict(
+        `Issue ${issue} has both workspace-scoped and legacy runtime state for ${resolution.config.project}; ` +
+          "remove or archive the stale copy before continuing."
+      );
+    }
+    return withStoredMailbox(legacy);
+  }
+  if (currentMatches) return withStoredMailbox(current);
+  if (existsSync(current.start)) {
+    throw new RuntimeConflict(`Issue ${issue} runtime at ${current.issueRoot} belongs to a different workspace.`);
+  }
+  return null;
 };
 
 export const recordOwnerWorkspace = (productRoot: string, configPath: string): void => {

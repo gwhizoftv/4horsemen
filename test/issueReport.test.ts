@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { computeInputSetHash } from "../src/evidence.js";
-import { renderIssueReport } from "../src/issueReport.js";
+import { completionStatus, renderIssueReport } from "../src/issueReport.js";
 import { applyLifecycleObservation, initialAgentLifecycle } from "../src/agentLifecycle.js";
 import type { CursorsState, StartState } from "../src/state.js";
 import { cursorsStateSchema, initialCursors } from "../src/state.js";
@@ -303,6 +303,18 @@ it("reports pending/filed follow-ups and authorized-reviser recovery without exp
   expect(report).toContain("historical objections remain recorded");
   expect(report).not.toContain("not unanimous approval");
   expect(report).not.toContain("Follow-up pending");
+});
+
+it("keeps missing legacy hooks pending and flags an unposted review after successful cleanup", () => {
+  const run = start("coord-open-unmerged");
+  const hooks = { ...run, postComplete: [{ name: "grade", argv: ["grade"] }] };
+  const state = complete();
+  expect(completionStatus(hooks, state)).toBe("Cleanup pending");
+  expect(renderIssueReport(hooks, state)).toContain("[WAIT] Issue 1: cleanup pending");
+  state.teardown = { exitCode: 0 };
+  state.finalReview = { authority: null, assignment: null, skipped: null, comment: { finalSha: pin, id: null, warning: "offline" } };
+  expect(completionStatus(run, state)).toBe("Needs attention");
+  expect(renderIssueReport(run, state)).toContain("[ACTION] Issue 1: needs attention");
 });
 
 it("reports a final review's reviewer, wait, recovery commands and effect on merging", () => {

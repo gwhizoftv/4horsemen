@@ -340,10 +340,14 @@ const actionIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}
 
 export const RESERVED_EVIDENCE_AGENT = "coordinator-evidence";
 
+export const coordinatorDirectory = (root: string) => containedPath(root, "coordinators");
+export const coordinatorLog = (paths: IssueRuntimePaths) => containedPath(paths.issueRoot, "coordinator.log");
+
 /** Readiness uses the same per-agent writable drop as completion. */
 export const readyReceiptPath = (completePath: string): string => containedPath(dirname(completePath), "ready");
 
 export const agentRuntimePaths = (paths: IssueRuntimePaths, agent: string): AgentRuntimePaths => {
+  if (agent === "control") throw new PathSafetyError("Agent id control is reserved for the coordinator console.");
   if (!agentPattern.test(agent)) {
     throw new PathSafetyError(`Invalid agent id: ${agent}`);
   }

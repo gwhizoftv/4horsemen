@@ -1,4 +1,5 @@
 import { resolveProjectChecks, NO_CHECKS, type CheckSettings } from "./projectChecks.js";
+import { claimWorkspace } from "./coordinatorRunner.js";
 import { prepareDependencies, removeDependencyReceipt } from "./dependencyInstall.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync } from "node:fs";
@@ -756,7 +757,7 @@ const otherWorkspaceConfigs = (coordRoot: string, selectedConfig: string): strin
 const flatRuntimeTargets = (coordRoot: string): string[] => {
   if (!existsSync(coordRoot)) return [];
   return readdirSync(coordRoot)
-    .filter((entry) => entry === "mirror.git" || entry === "owner-ui" || /^issue-[1-9][0-9]*$/.test(entry))
+    .filter((entry) => entry === "coordinators" || entry === "mirror.git" || entry === "owner-ui" || /^issue-[1-9][0-9]*$/.test(entry))
     .map((entry) => join(coordRoot, entry));
 };
 
@@ -792,6 +793,27 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
   if (workspace === null) {
     throw new Error(`No installed workspace for '${project}' under ${coordRoot}. Nothing to uninstall.`);
   }
+  const wipeOuter = options.wipeRuntime && otherWorkspaceConfigs(coordRoot, workspace.configPath).length === 0;
+  const guard = options.dryRun ? undefined : claimWorkspace({
+    runtimeRoot: workspace.workspaceRoot, configPath: workspace.configPath, config: readConfig(workspace.configPath)
+  }, null, "uninstall", { wipeOuter });
+  let result;
+  try { result = uninstallClaimed(options, workspace, coordRoot, effects, wipeOuter); }
+  finally { guard?.release(); }
+
+  // The claim itself occupies the workspace until release. Remove only an
+  // empty nested directory, even if a new claimant arrives concurrently.
+  if (guard && !options.wipeRuntime && workspace.layout === "nested") {
+    try { rmdirSync(workspace.workspaceRoot); }
+    catch (error) {
+      if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+  }
+  return result;
+};
+
+function uninstallClaimed(options: UninstallOptions, workspace: NonNullable<ReturnType<typeof resolveWorkspaceLocation>>,
+  coordRoot: string, effects: ReturnType<typeof effectOptions>, wipeOuter: boolean): UninstallResult {
   const configPath = workspace.configPath;
   const config = readConfig(configPath);
   const stamp = config.coordination;
@@ -955,32 +977,21 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
   effects.changes.push(`delete workspace config ${configPath}`);
   if (!options.dryRun) rmSync(configPath, { force: true });
   effects.log(`${options.dryRun ? "would delete" : "deleted"} workspace config ${configPath}\n`);
-  const workspaceDir = workspace.workspaceRoot;
-  if (
-    workspace.layout === "nested" &&
-    !options.dryRun &&
-    existsSync(workspaceDir) &&
-    readdirSync(workspaceDir).length === 0
-  ) {
-    rmSync(workspaceDir, { recursive: true, force: true });
-  }
-
   if (options.wipeRuntime) {
-    // Config for this product is already gone. If nothing else claims the outer
-    // root, wipe the whole coord-runtime folder (what operators expect). Shared
-    // roots still only drop this product's scoped targets so siblings survive.
-    const others = otherWorkspaceConfigs(coordRoot, configPath);
+    // A new sibling can narrow the wipe. A disappearing sibling must never
+    // expand it beyond the roots claimed before teardown.
+    const exclusive = wipeOuter && otherWorkspaceConfigs(coordRoot, configPath).length === 0;
     // The mailbox is a separate tree, so it needs its own target. A receipt left
     // behind after a wipe is read as completion intent by whatever reuses that
     // issue number next. Only wipe it when this product is the last claim on the
     // runtime: a shared root means a sibling workspace still owns its receipts.
     const mailbox = config.completesRoot ?? stamp?.completesRoot ?? defaultCompletesRoot(coordRoot);
     const targets =
-      others.length === 0
+      exclusive
         ? [coordRoot, mailbox]
         : workspace.layout === "flat"
           ? flatRuntimeTargets(coordRoot)
-          : [workspaceDir];
+          : [workspace.workspaceRoot];
     for (const target of targets) {
       if (!existsSync(target)) continue;
       effects.changes.push(`wipe ${target}`);
@@ -1002,7 +1013,7 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
 
   for (const message of kept) options.log(`kept: ${message}\n`);
   return { changes: effects.changes, kept };
-};
+}
 
 /**
  * The roster `coord onboard` uses when no agents are named; an explicit list is exact.
