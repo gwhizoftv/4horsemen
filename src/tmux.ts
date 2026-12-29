@@ -1396,7 +1396,7 @@ export class TmuxController implements TerminalAdapter {
     const targets = [...this.launched].filter(t => t.startsWith(session + ":"));
     if (!targets.length) return [];
     const sample = async (target: string) => {
-      const result = await this.runner(["display-message", "-p", "-t", target,
+      const result = await this.runner(["-u", "display-message", "-p", "-t", target,
         "#{session_name}\t#{window_name}\t#{pane_dead}\t#{pane_current_command}\t#{pane_dead_status}\t#{pane_dead_signal}\t#{@coord-log}"]);
       const [name, window, dead, program = "", status = "", signal = "", log = ""] = result.stdout.replace(/\n$/, "").split("\t");
       const valid = !result.exitCode && name + ":" + window === target;

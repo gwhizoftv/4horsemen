@@ -2817,6 +2817,7 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     const browser = new TmuxController(runner, null, null, null, pause, "grp", null, null, "xterm", batch);
     try {
       await browser.ensureSession(9, agents);
+      expect(await browser.confirmLaunch(9)).toEqual([]);
       const result = await browser.openOwnerAgentClients(9, agents);
       expect(batch).toHaveBeenCalledOnce();
       const primary = await browser.primaryIdentity(9);
