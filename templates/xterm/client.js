@@ -35,7 +35,14 @@ async function start() {
   const REVOKED = 4001;
   const DROPPED = 4002;
   const DUPLICATE = 4003;
+  const COPY_LABEL = "Copy selection";
+  const MAX_OSC52 = 1048576;
+  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let snapshot;
+  let gesture;
+  let lastPress;
+  let copyAttempt = 0;
+  let copyTimer;
   try {
     const saved = JSON.parse(sessionStorage.getItem(cache));
     if (saved) {
@@ -60,14 +67,106 @@ async function start() {
     catch { enabled = false; }
     alertButton();
   };
-  const updateCopy = () => { copy.disabled = !navigator.clipboard || !selected?.term.hasSelection(); };
+  const cancelGesture = view => {
+    if (!view || gesture?.view === view) gesture = undefined;
+    if (!view || lastPress?.view === view) lastPress = undefined;
+  };
+  const resetCopy = () => {
+    copyAttempt++;
+    if (copyTimer !== undefined) {
+      clearTimeout(copyTimer);
+      copyTimer = undefined;
+    }
+    copy.textContent = COPY_LABEL;
+  };
+  const writeCopy = async (text, manual) => {
+    if (!text) return;
+    resetCopy();
+    const attempt = copyAttempt;
+    let label = "Copied";
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error();
+      await navigator.clipboard.writeText(text);
+    } catch {
+      label = manual ? "Use system copy" : "Copy blocked: click here or press ⌘C";
+    }
+    if (attempt !== copyAttempt) return;
+    copy.textContent = label;
+    copyTimer = setTimeout(() => {
+      if (attempt === copyAttempt) resetCopy();
+    }, label === "Copied" ? 2000 : 8000);
+  };
+  const decodeOsc52 = data => {
+    if (typeof data !== "string" || !data.startsWith(";")) return null;
+    const payload = data.slice(1);
+    if (!payload || payload.length > MAX_OSC52 || payload.length % 4 !== 0 ||
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return null;
+    try {
+      const raw = atob(payload);
+      const bytes = Uint8Array.from(raw, ch => ch.charCodeAt(0));
+      return utf8.decode(bytes) || null;
+    } catch {
+      return null;
+    }
+  };
+  const trackMouse = (view, text) => {
+    const match = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(text);
+    if (!match) return;
+    const code = Number(match[1]);
+    const col = Number(match[2]);
+    const row = Number(match[3]);
+    const kind = match[4];
+    if (code === 0 && kind === "M") {
+      const now = performance.now();
+      const doubleClick = !!lastPress && lastPress.view === view &&
+        lastPress.col === col && lastPress.row === row && now - lastPress.at < 500;
+      lastPress = { view, col, row, at: now };
+      gesture = { view, state: "down", motions: 0, doubleClick };
+    } else if (code === 32 && kind === "M") {
+      if (gesture?.view === view && gesture.state === "down") gesture.motions++;
+    } else if (code === 0 && kind === "m") {
+      if (gesture?.view !== view || gesture.state !== "down") return;
+      gesture = gesture.motions > 0 || gesture.doubleClick
+        ? { view, state: "open", until: performance.now() + Math.min(15000, 2000 + 50 * gesture.motions) }
+        : undefined;
+    }
+  };
+  const copyText = () => !finished && selected ? (selected.term.hasSelection() ? selected.term.getSelection() : selected.copied) : "";
+  const updateCopy = () => { copy.disabled = !navigator.clipboard || !copyText(); };
+  const teardownCopy = () => {
+    cancelGesture();
+    for (const view of views.values()) view.copied = "";
+    resetCopy();
+    updateCopy();
+  };
+  const drop = id => {
+    if (dropped.has(id)) return;
+    dropped.add(id);
+    const view = views.get(id);
+    if (!view) return;
+    cancelGesture(view);
+    view.copied = "";
+    if (view === selected) {
+      resetCopy();
+      updateCopy();
+    }
+  };
+  const revoke = () => {
+    if (revoked) return;
+    revoked = true;
+    teardownCopy();
+  };
+  window.addEventListener("blur", () => cancelGesture());
+  document.addEventListener("visibilitychange", () => { if (document.hidden) cancelGesture(); });
   copy.onclick = async () => {
-    if (!selected) return;
-    try { await navigator.clipboard.writeText(selected.term.getSelection()); }
-    catch { copy.textContent = "Use system copy"; }
-    selected.term.focus();
+    const text = copyText();
+    if (!text) return;
+    await writeCopy(text, true);
+    selected?.term.focus();
   };
   function reveal(id) {
+    cancelGesture();
+    resetCopy();
     selected = views.get(id);
     for (const view of views.values()) {
       const active = view === selected;
@@ -196,27 +295,62 @@ async function start() {
     term.loadAddon(addon);
     term.open(panel);
     const send = data => {
-      if (!connected || revoked || dropped.has(id) || !view.verified || socket?.readyState !== WebSocket.OPEN) return;
-      if (socket.bufferedAmount > 1048576) socket.close();
-      else socket.send(data);
+      if (!connected || revoked || dropped.has(id) || !view.verified || socket?.readyState !== WebSocket.OPEN) return false;
+      if (socket.bufferedAmount > 1048576) { socket.close(); return false; }
+      socket.send(data);
+      return true;
     };
     const size = () => {
       if (view === selected && panel.clientWidth && panel.clientHeight) send(JSON.stringify({ cols: term.cols, rows: term.rows }));
     };
-    const view = { tab, panel, term, chip, verified: false, fit() {
+    const view = { tab, panel, term, chip, verified: false, copied: "", fit() {
       if (view === selected && panel.clientWidth && panel.clientHeight) { addon.fit(); size(); }
     } };
     if (id === "control") { view.note = element("pre", panel); view.note.hidden = true; }
     views.set(id, view);
     let socket;
     tab.onclick = () => reveal(id);
-    term.onData(text => send(new TextEncoder().encode(text)));
+    term.onData(text => {
+      if (send(new TextEncoder().encode(text)) && view === selected && !finished) trackMouse(view, text);
+    });
     term.onBinary(text => send(Uint8Array.from(text, char => char.charCodeAt(0))));
-    term.onSelectionChange(updateCopy);
+    term.onSelectionChange(() => {
+      if (term.hasSelection() && term.getSelection()) {
+        view.copied = "";
+        cancelGesture(view);
+        if (view === selected) resetCopy();
+      }
+      updateCopy();
+    });
+    term.attachCustomKeyEventHandler(event => {
+      if (event.type !== "keydown" || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
+          event.key.toLowerCase() !== "c") return true;
+      if (view !== selected || finished || term.hasSelection() || !view.copied) return true;
+      event.preventDefault();
+      void writeCopy(view.copied, true);
+      return false;
+    });
+    term.parser.registerOscHandler(52, data => {
+      if (!gesture || gesture.view !== view || gesture.state !== "open") return true;
+      if (performance.now() > gesture.until) {
+        gesture = undefined;
+        return true;
+      }
+      if (view !== selected || !view.verified || !connected || document.hidden === true ||
+          dropped.has(id) || revoked || finished) return true;
+      const text = decodeOsc52(data);
+      if (!text) return true;
+      gesture = undefined;
+      view.copied = text;
+      updateCopy();
+      void writeCopy(text, false);
+      return true;
+    });
     new ResizeObserver(view.fit).observe(panel);
     const verify = ok => {
       view.verified = ok;
       term.options.disableStdin = !ok;
+      if (!ok) cancelGesture(view);
       if (ok) view.fit();
       render();
     };
@@ -232,8 +366,8 @@ async function start() {
       };
       socket.onclose = ({ code }) => {
         socket = undefined;
-        if (code === DROPPED) dropped.add(id);
-        if (code === REVOKED) revoked = true;
+        if (code === DROPPED) drop(id);
+        if (code === REVOKED) revoke();
         verify(false);
         if (!revoked && !dropped.has(id)) setTimeout(view.connect, 2000);
       };
@@ -246,8 +380,11 @@ async function start() {
     const feed = connection("status");
     feed.onmessage = ({ data }) => {
       const message = JSON.parse(data);
-      for (const id of message.dropped || []) dropped.add(id);
-      if (message.finished) finished = message.finished;
+      for (const id of message.dropped || []) drop(id);
+      if (message.finished) {
+        finished = message.finished;
+        teardownCopy();
+      }
       if (message.ready) {
         feedId = message.feed;
         connected = true;
@@ -263,7 +400,8 @@ async function start() {
       snapshot = undefined;
       duplicate = code === DUPLICATE;
       moved = duplicate && !!reason;
-      if (code === REVOKED || duplicate) revoked = true;
+      cancelGesture();
+      if (code === REVOKED || duplicate) revoke();
       for (const view of views.values()) {
         view.verified = false;
         view.term.options.disableStdin = true;

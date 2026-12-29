@@ -985,6 +985,54 @@ describe("tmux boundary", () => {
     expect(calls.some((args) => args[0] === "new-window")).toBe(false);
   });
 
+  it.each(["node", "codex", "bash", "ready", "wrong pane"])("observes startup before reporting a %s launch", async mode => {
+    const root = mkdtempSync(join(tmpdir(), "coord-confirm-"));
+    roots.push(root);
+    const agent = { ...ownerAgents("codex")[0]!, root };
+    writeFileSync(join(root, agent.launcher), "#!/bin/sh\n", { mode: 0o700 });
+    const server = fakeOwnerServer("coord-manual-grp", ["control"]);
+    let elapsed = 0;
+    const controller = new TmuxController(server.runner, null, null, null, async ms => { elapsed += ms; }, "grp");
+    await controller.ensureSession("manual", [agent]);
+    server.state.intercept = args => {
+      if (args[0] === "capture-pane") return ok(mode === "ready" ? boxedCodexPane() : "startup output");
+      if (args[0] !== "display-message") return;
+      if (mode === "wrong pane") return ok("coord-manual-grp\tother\t0\tcodex\t\t\t\n");
+      const failed = (mode === "node" || mode === "codex") && elapsed >= 4500;
+      return ok(`coord-manual-grp\tcodex\t${failed ? 1 : 0}\t${mode === "ready" ? "codex" : mode}\t${failed ? 7 : ""}\t\t\n`);
+    };
+    const pending = vi.fn();
+    const failures = await controller.confirmLaunch("manual", pending);
+    if (mode === "bash" || mode === "ready") {
+      expect(failures).toEqual([]);
+      expect(pending).toHaveBeenCalledTimes(mode === "bash" ? 1 : 0);
+      expect(elapsed).toBe(mode === "bash" ? 11_000 : 3000);
+    } else {
+      expect(failures.join("")).toContain(mode === "wrong pane" ? "launch not confirmed" : "exited (status 7). Last output: startup output");
+      expect(pending).not.toHaveBeenCalled();
+    }
+    expect(await controller.confirmLaunch("manual")).toEqual([]);
+  });
+
+  it.each(["cursor", "grok"])("confirms an upgraded %s launcher against the Grok host", async id => {
+    const root = mkdtempSync(join(tmpdir(), "coord-confirm-grok-"));
+    roots.push(root);
+    const agent = { ...ownerAgents(id)[0]!, root, harnessProcess: "agent" };
+    writeFileSync(join(root, agent.launcher), "#!/bin/bash\n# coord-grok-launcher-v1\n", { mode: 0o700 });
+    const server = fakeOwnerServer("coord-manual-grp", ["control"]);
+    let elapsed = 0;
+    const controller = new TmuxController(server.runner, null, null, null, async ms => { elapsed += ms; }, "grp");
+    await controller.ensureSession("manual", [agent]);
+    server.state.intercept = args => {
+      if (args[0] === "display-message") return ok(`coord-manual-grp\t${id}\t0\tagent-host-2.0.\t\t\t\n`);
+      if (args[0] === "capture-pane") return ok(grokPane(""));
+    };
+    const pending = vi.fn();
+    expect(await controller.confirmLaunch("manual", pending)).toEqual([]);
+    expect(pending).not.toHaveBeenCalled();
+    expect(elapsed).toBe(3000);
+  });
+
   it("creates and repairs manual sessions without exposing COORD_ISSUE", async () => {
     const root = mkdtempSync(join(tmpdir(), "coord-manual-ensure-"));
     roots.push(root);
@@ -2434,18 +2482,22 @@ describe("tmux boundary", () => {
     const paths = issueRuntimePaths(join(root, "runtime"), 1, join(root, "completes"));
     const agents = ["claude", "grok"].map((id) => ({ id, root: join(root, id), launcher: `start-${id}.sh`, delivery: "both" as const }));
     for (const agent of agents) { mkdirSync(agent.root); writeFileSync(join(agent.root, agent.launcher), "#!/bin/sh\n# coord-grok-launcher-v1\n", { mode: 0o700 }); }
-    const repair = async (grokPaneState: string) => {
+    const repair = async (grokPaneState: string | null) => {
       const started: string[] = [];
       const prepare = vi.fn(async () => { throw new Error("Grok host missing"); });
       const controller = new TmuxController(async (args) => {
-        if (args[0] === "list-windows") return ok("control\nclaude\ngrok\n");
-        if (args[0] === "display-message") return ok(args.join(" ").includes(":grok") ? grokPaneState : "1\t\t0\t0");
-        started.push(...commandsIn(args).filter(([command]) => command === "respawn-pane" || command === "new-window").map((command) => command.join(" ")));
+        if (args[0] === "has-session" && grokPaneState === null) return { exitCode: 1, stdout: "", stderr: "missing" };
+        if (args[0] === "list-windows") return ok(grokPaneState === null ? "control\n" : "control\nclaude\ngrok\n");
+        if (args[0] === "display-message") return ok(args.join(" ").includes(":grok") ? grokPaneState ?? "" : "1\t\t0\t0");
+        for (const command of commandsIn(args)) {
+          if (["respawn-pane", "new-window", "new-session"].includes(command[0]!)) started.push(command.join(" "));
+        }
         return ok();
       }, null, null, null, noopSleep);
       const error = await controller.ensureSession(1, agents, undefined, undefined, { paths, prepare }).then(() => null, (reason: Error) => reason.message);
       return { error, started, prepared: prepare.mock.calls.length };
     };
+    expect(await repair(null)).toEqual({ error: "Grok host missing", started: [], prepared: 1 });
     expect(await repair("1\t\t0\t0")).toEqual({ error: "Grok host missing", started: [], prepared: 1 });
     const live = await repair("0\tagent-host-2.0.\t0\t0");
     expect(live.prepared).toBe(0);
@@ -2829,7 +2881,7 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
   it("identifies the browser target and prints socket-bound fallback commands under LC_ALL=C", async () => {
     const { runner, agents, stop } = realOwnerViews("browser-c", { LC_ALL: "C" });
     const batch = vi.fn(async () => agents.map(agent => agent.id));
-    const browser = new TmuxController(runner, null, null, null, pause, "grp", null, null, "xterm", batch);
+    const browser = new TmuxController(runner, null, null, null, noopSleep, "grp", null, null, "xterm", batch);
     try {
       await browser.ensureSession(9, agents);
       expect(await browser.confirmLaunch(9)).toEqual([]);
@@ -3125,8 +3177,9 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       await expect.poll(() => existsSync(join(root, "ready"))).toBe(true);
       await expect(tmux.hostConsole(9, ["false"], {}, root)).rejects.toThrow(/control/);
       await send("still-alive");
-      await expect.poll(() => existsSync(join(root, "answer"))).toBe(true);
-      expect(readFileSync(join(root, "answer"), "utf8").trim()).toBe("still-alive");
+      // Shell redirection creates the file before echo writes the answer.
+      const answer = join(root, "answer");
+      await expect.poll(() => existsSync(answer) && readFileSync(answer, "utf8").trim()).toBe("still-alive");
     } finally { await stop(); }
   });
 

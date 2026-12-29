@@ -45,6 +45,7 @@ import { verifyFinalization } from "./finalization.js";
 import { inspectRangeChanges, selectCandidateVerification, selectVerification, type ChangeInput } from "./changeClassification.js";
 import { inspectCommitRange, type CommitRangeInspection, type CommitRangeInspector } from "./pinValidation.js";
 import { runVerification, type RunVerificationInput, type RunVerificationResult } from "./verificationRunner.js";
+import { checkLaunchPins } from "./verificationEnvironment.js";
 import { releaseLock, tryAcquireLock } from "./verificationReceipts.js";
 import { createVerificationIngestor, verificationMeasurement } from "./verificationLog.js";
 import { BareMirror, GitCommandError, hermeticGitEnv, isTransientGitFailure } from "./mirror.js";
@@ -318,6 +319,7 @@ export type RunLoopDependencies = {
   /** Null disables all terminal effects, including when the legacy option is set. */
   terminal?: TerminalAdapter | null;
   skipOwnerViews?: boolean;
+  launchEnv?: NodeJS.ProcessEnv;
   /** Compatibility with callers that injected a controller before backend selection. */
   tmux?: TerminalAdapter | null;
   processRunner?: ProcessRunner;
@@ -1462,10 +1464,12 @@ export class CoordinatorRunLoop {
   }
 
   private readonly skipOwnerViews: boolean;
+  private readonly launchEnv: NodeJS.ProcessEnv;
   constructor(readonly paths: IssueRuntimePaths, dependencies: RunLoopDependencies = {}) {
     this.skipOwnerViews = !!dependencies.skipOwnerViews;
     this.readRange = dependencies.inspectRange ?? inspectCommitRange;
     this.verification = dependencies.verification;
+    this.launchEnv = dependencies.launchEnv ?? process.env;
     const start = readStartState(paths);
     this.mirror = dependencies.mirror ?? new BareMirror(paths.mirror, start.origin, undefined,
       start.githubAccount === undefined ? null : { account: start.githubAccount, cliEntry: coordCliEntry(), profile: start.githubProfile });
@@ -1518,7 +1522,7 @@ export class CoordinatorRunLoop {
   }
 
   /** Owner startup/attach may repair terminals while workflow delivery stays held. */
-  async restoreTerminals(): Promise<void> {
+  async restoreTerminals(beforeRepair?: () => Promise<void>): Promise<void> {
     const start = readStartState(this.paths);
     const snapshot = readCursorsState(this.paths);
     if (snapshot.completed || snapshot.abandoned) {
@@ -1541,15 +1545,19 @@ export class CoordinatorRunLoop {
         (await this.terminal.identifyPane?.(this.terminal.target(start.issue, reviewer)))?.dead === true;
       assertCurrent();
       await this.terminal.ensureSession(start.issue, ended ? agents.filter((agent) => agent.id !== reviewer) : agents, assertCurrent, (agentId) => agentRuntimePaths(this.paths, agentId).terminalLogs,
-        { paths: this.paths, prepare: async (agent) => {
-          assertGrokLaunchReady({ paths: this.paths, agent, host: { env: process.env } });
-          await checkGrokHost(agent.root, runArgv);
+        { paths: this.paths, beforeRepair: async repairs => {
+          checkLaunchPins(repairs.map(agent => agent.root), this.launchEnv);
+          assertCurrent();
+          await beforeRepair?.();
+        }, prepare: async (agent) => {
+          assertGrokLaunchReady({ paths: this.paths, agent, host: { env: this.launchEnv } });
+          await checkGrokHost(agent.root, runArgv, this.launchEnv);
         } });
       assertCurrent();
       const opened = this.skipOwnerViews ? null :
         await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
       assertCurrent();
-      for (const message of await this.terminal.confirmLaunch?.(start.issue) ?? []) this.log(message);
+      for (const message of await this.terminal.confirmLaunch?.(start.issue, this.log) ?? []) this.log(message);
       if (!opened) return;
       assertCurrent();
       if (opened.status === "opened" && opened.count > 0) {
@@ -2564,6 +2572,8 @@ export class CoordinatorRunLoop {
       }
       const blocked = problem();
       if (blocked !== null) return this.reviewWait(start, cursors, blocked);
+      try { checkLaunchPins([config.root], this.launchEnv); }
+      catch (error) { return this.reviewWait(start, cursors, error instanceof Error ? error.message : String(error)); }
       const token = randomUUID();
       let attempted = false;
       const outcome = await terminal.restartPane(start.issue, config, pane, token, () => {

@@ -90,6 +90,11 @@ export type GrokLaunch = {
   prepare?: (agent: AgentConfig) => Promise<void>;
 };
 
+export type TerminalRecovery = GrokLaunch & {
+  /** Validate the whole set of missing or dead panes before restarting any of them. */
+  beforeRepair?: (agents: readonly AgentConfig[]) => Promise<void>;
+};
+
 /** One exact pane and process. `token` names the final-review launch that started it, if any. */
 export type PaneIdentity = { windowId: string; paneId: string; panePid: number; dead: boolean; token: string | null };
 /** Antigravity review keys must still target the process marked by this restart. */
@@ -110,13 +115,14 @@ export interface TerminalAdapter {
   stopAgents?(issue: number, agents: string[], finish?: OwnerTerminalCloser | null): Promise<string | void>;
   beginManualCapture?(): void;
   closeCapture?(): Promise<void>;
-  confirmLaunch?(key: SessionKey): Promise<string[]>;
+  /** Return launch failures. A live pane still starting can already be viewed. */
+  confirmLaunch?(key: SessionKey, pending?: (message: string) => void): Promise<string[]>;
   preflight(agents: readonly AgentConfig[]): Promise<void>;
   startSession(issue: number, agents: readonly AgentConfig[], terminalLogDir?: TerminalLogDir, grok?: GrokLaunch): Promise<void>;
   stopSession(key: SessionKey): Promise<void>;
   ensureSession(
     key: SessionKey, agents: readonly AgentConfig[], assertAuthority?: () => void,
-    terminalLogDir?: TerminalLogDir, grok?: GrokLaunch
+    terminalLogDir?: TerminalLogDir, recovery?: TerminalRecovery
   ): Promise<void>;
   openOwnerAgentClients(
     key: SessionKey, agents: readonly AgentConfig[], options?: { onlyMissing?: boolean; assertAuthority?: () => void }

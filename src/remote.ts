@@ -27,8 +27,11 @@ const install = "curl -fsSL https://raw.githubusercontent.com/gwhizoftv/4horseme
 export async function remote(args: string[], io: CliIo) {
   const [host, key, path] = args;
   if (args.length !== 3 || !host || /^-|\s/.test(host)) throw new Error("Usage: coord remote <ssh-host> <issue|manual> <repository>");
-  const home = (io.env.HOME ?? homedir()) + "/";
-  const word = Buffer.from(JSON.stringify(request(key, path.startsWith(home) ? path.slice(home.length) : path.replace(/^~\//, "")))).toString("base64url");
+  const home = (io.env.HOME ?? homedir()).replace(/\/+$/, "") + "/";
+  // Tilde expansion can retain the slash in HOME and add another one.
+  // A leading slash in the remainder would select the server filesystem root.
+  const product = home !== "/" && path.startsWith(home) ? path.slice(home.length).replace(/^\/+/, "") : path.replace(/^~\/+/, "");
+  const word = Buffer.from(JSON.stringify(request(key, product))).toString("base64url");
   const dir = mkdtempSync(join(tmpdir(), "coord-view-"));
   const socket = join(dir, "ssh");
   const abort = new AbortController();
@@ -40,8 +43,13 @@ export async function remote(args: string[], io: CliIo) {
     let stdout = "", stderr = "", pending = "";
     const kill = () => { child.kill("SIGKILL"); };
     const timer = shell ? setTimeout(kill, 20000) : undefined;
+    let started = false;
     const report = (line: string) => {
-      if (line.includes(marker)) clearTimeout(timer);
+      if (line.includes(marker)) { started = true; clearTimeout(timer); }
+      // The interactive login loads the user's PATH without a controlling TTY.
+      // Suppress only Bash's two startup notices, never remote-host diagnostics.
+      if (shell === "login" && !started &&
+          /^(?:\/\S*\/)?-?bash: (?:cannot set terminal process group \(-?\d+\): .+|no job control in this shell)$/.test(line)) return;
       if (!line.trim() || line.includes(marker) || line.includes(missing) ||
           /coord-link:|\/launch\/|[a-f0-9]{64}/i.test(line)) return;
       io.stderr(`${host}: ${line}\n`);
@@ -97,12 +105,17 @@ export async function remote(args: string[], io: CliIo) {
     const file = privateLaunch(join(dir, "open.html"), url);
     // xdg-open can stay alive for the browser's entire lifetime. Catch prompt
     // failures, but keep the tunnel responsive to interrupts and disconnects.
+    const opening = launchBrowser(pathToFileURL(file).href, io.env);
     const opened = await Promise.race([
-      launchBrowser(pathToFileURL(file).href, io.env),
+      opening,
       wait(1000, undefined, { signal: abort.signal })
     ]);
     abort.signal.throwIfAborted();
     if (opened === false) throw new Error("Cannot open a browser on this computer. Check the desktop opener.");
+    if (opened === undefined) void opening.then(ok => {
+      if (!ok && !abort.signal.aborted)
+        io.stderr(`The browser opener exited unsuccessfully. The tunnel to ${host} is still open. If no page appeared, press Ctrl-C and run the command again.\n`);
+    });
     io.stdout(`Tunnel open to ${host} on port ${port}. Ctrl-C closes the tunnel.\n`);
     let lost = false;
     while (!abort.signal.aborted) {

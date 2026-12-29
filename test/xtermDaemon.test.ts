@@ -15,7 +15,7 @@ import { claimRunner, openRunnerLog } from "../src/coordinatorRunner.js";
 import { projectOwner } from "../src/ownerAttention.js";
 import * as issueReport from "../src/issueReport.js";
 import { fixture } from "./support/runLoopFixture.js";
-import { ownerPaneFacts, runTmux, TmuxController, type TmuxRunner } from "../src/tmux.js";
+import { ownerPaneFacts, runTmux, scopedCopyCommand, TmuxController, type TmuxRunner } from "../src/tmux.js";
 import { appearance, probePty, serve } from "../src/xtermDaemon.js";
 import * as ownerUi from "../src/xtermOwnerUi.js";
 import { startIdentity, browserBatch, discoverDaemon, viewerControl, daemonAddress, daemonFile, nativePty, readDaemon, type Pty, type SpawnPty } from "../src/xtermOwnerUi.js";
@@ -45,59 +45,240 @@ const mockRunner: TmuxRunner = async args => {
 };
 
 
-it("keeps a hidden terminal's banner and alert across focus, uncertainty and reload", async () => {
-  const source = readFileSync("templates/xterm/client.js", "utf8");
-  const storage = new Map<string, string>();
-  const notices: string[] = [];
+const clientSource = readFileSync("templates/xterm/client.js", "utf8");
+
+type PageOptions = {
+  key?: number | string;
+  storage?: Map<string, string>;
+  notices?: string[];
+  permission?: { value: string };
+  clipboard?: { writeText?: (text: string) => Promise<void> } | null;
+};
+
+const createBrowserPage = async ({
+  key = 42,
+  storage = new Map<string, string>(),
+  notices = [],
+  permission = { value: "default" },
+  clipboard = null
+}: PageOptions = {}) => {
   class Notification {
-    static permission = "default";
-    static async requestPermission() { return this.permission = "granted"; }
-    constructor(_title: string, options: {body: string}) { notices.push(options.body); }
+    static get permission() { return permission.value; }
+    static async requestPermission() { return permission.value = "granted"; }
+    constructor(_title: string, options: { body: string }) { notices.push(options.body); }
   }
-  const page = async (key: number | string = 42) => {
-    class Element {
-      children: Element[] = [];
-      textContent = ""; href = ""; style = {}; dataset = {}; onclick?: () => void;
-      append(el: Element) { this.children.push(el); }
-      replaceChildren() { this.children = []; }
-      scrollIntoView() {}
-      setAttribute() {}
+  class Element {
+    children: Element[] = [];
+    textContent = "";
+    href = "";
+    style: Record<string, string> = {};
+    dataset: Record<string, string> = {};
+    disabled = false;
+    hidden = false;
+    inert = false;
+    className = "";
+    id = "";
+    clientWidth = 800;
+    clientHeight = 400;
+    onclick?: () => unknown;
+    append(el: Element) { this.children.push(el); }
+    replaceChildren() { this.children = []; }
+    scrollIntoView() {}
+    setAttribute() {}
+  }
+  const nodes = new Map<string, Element>();
+  const get = (name: string) => {
+    if (!nodes.has(name)) {
+      const el = new Element();
+      if (name === "copy") el.textContent = "Copy selection";
+      nodes.set(name, el);
     }
-    const nodes = new Map<string, Element>();
-    const get = (name: string) => {
-      if (!nodes.has(name)) nodes.set(name, new Element());
-      return nodes.get(name)!;
+    return nodes.get(name)!;
+  };
+  const docListeners = new Map<string, Array<() => void>>();
+  const winListeners = new Map<string, Array<() => void>>();
+  const addListener = (map: Map<string, Array<() => void>>) => (type: string, fn: () => void) => {
+    const list = map.get(type) ?? [];
+    list.push(fn);
+    map.set(type, list);
+  };
+  const emitEvent = (map: Map<string, Array<() => void>>, type: string) => {
+    for (const fn of map.get(type) ?? []) fn();
+  };
+  const document = {
+    createElement: () => new Element(),
+    getElementById: get,
+    title: "",
+    hidden: false,
+    addEventListener: addListener(docListeners)
+  };
+  const windowObj = {
+    Notification,
+    addEventListener: addListener(winListeners)
+  };
+  const sockets: Socket[] = [];
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    bufferedAmount = 0;
+    binaryType = "";
+    sent: unknown[] = [];
+    onopen?: () => void;
+    onmessage!: (event: { data: string | ArrayBuffer }) => void;
+    onclose!: (event: { code: number; reason?: string }) => void;
+    constructor(readonly url: string) { sockets.push(this); }
+    send(data: unknown) { this.sent.push(data); }
+    close() { this.readyState = 3; }
+  }
+  let clock = 1000;
+  let nextTimerId = 1;
+  type TimerEntry = { id: number; fn: () => void; at: number };
+  const timers: TimerEntry[] = [];
+  const retries: Array<() => void> = [];
+  const setTimer = (fn: () => void, ms = 0) => {
+    const id = nextTimerId++;
+    timers.push({ id, fn, at: clock + ms });
+    retries.push(fn);
+    return id;
+  };
+  const clearTimer = (id: number) => {
+    const idx = timers.findIndex(entry => entry.id === id);
+    if (idx >= 0) {
+      const [removed] = timers.splice(idx, 1);
+      const retryIdx = retries.indexOf(removed!.fn);
+      if (retryIdx >= 0) retries.splice(retryIdx, 1);
+    }
+  };
+  const advance = (ms: number) => {
+    clock += ms;
+    while (true) {
+      timers.sort((a, b) => a.at - b.at);
+      const next = timers[0];
+      if (!next || next.at > clock) break;
+      timers.shift();
+      const retryIdx = retries.indexOf(next.fn);
+      if (retryIdx >= 0) retries.splice(retryIdx, 1);
+      next.fn();
+    }
+  };
+  const focus = vi.fn();
+  const terminals: Terminal[] = [];
+  class Terminal {
+    cols = 80;
+    rows = 24;
+    private selection = "";
+    private dataListeners: Array<(data: string) => void> = [];
+    private selectionListeners: Array<() => void> = [];
+    private keyHandler?: (event: {
+      type: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean;
+      key: string; preventDefault: () => void;
+    }) => boolean;
+    private oscHandlers = new Map<number, (data: string) => boolean>();
+    parser = {
+      registerOscHandler: (id: number, cb: (data: string) => boolean) => {
+        this.oscHandlers.set(id, cb);
+        return { dispose: () => { this.oscHandlers.delete(id); } };
+      }
     };
-    const document = { createElement: () => new Element(), getElementById: get, title: "" };
-    const sockets: Socket[] = [];
-    const retries: Array<() => void> = [];
-    class Socket {
-      onmessage!: (event: {data: string}) => void;
-      onclose!: (event: {code: number}) => void;
-      constructor(readonly url: string) { sockets.push(this); }
+    constructor(readonly options: Record<string, unknown>) { terminals.push(this); }
+    loadAddon() {}
+    open() {}
+    reset() {}
+    write() {}
+    onData(cb: (data: string) => void) { this.dataListeners.push(cb); }
+    onBinary() {}
+    onSelectionChange(cb: () => void) { this.selectionListeners.push(cb); }
+    attachCustomKeyEventHandler(cb: NonNullable<Terminal["keyHandler"]>) { this.keyHandler = cb; }
+    hasSelection() { return this.selection.length > 0; }
+    getSelection() { return this.selection; }
+    setSelection(text: string) {
+      this.selection = text;
+      for (const cb of this.selectionListeners) cb();
     }
-    const focus = vi.fn();
-    const terminals: Terminal[] = [];
-    class Terminal {
-      constructor(readonly options: Record<string, unknown>) { terminals.push(this); }
-      loadAddon() {} open() {} onData() {} onBinary() {} onSelectionChange() {} focus = focus;
+    emitData(data: string) {
+      for (const cb of this.dataListeners) cb(data);
     }
-    runInNewContext(source, {
-      document, location: { host: "localhost", pathname: "/" }, navigator: {}, window: { Notification }, Notification,
-      sessionStorage: { getItem: (k: string) => storage.get(k), setItem: (k: string, v: string) => storage.set(k, v) },
-      fetch: async (path: string) => ({ok: true, json: () => path === "themes.json" ? { Basic: {} } :
-        {key, agents: (key === "manual" ? agents : [...agents, { id: "control" }]).map(a => ({ id: a.id, theme: "Basic" })), generation: "one"}}),
-      setTimeout: (fn: () => void) => retries.push(fn), WebSocket: Socket, Terminal, FitAddon: { FitAddon: class {} }, ResizeObserver: class { observe() {} }
-    });
-    await wait(1);
-    const message = (data: object) => sockets[0]!.onmessage({ data: JSON.stringify(data) });
-    message({ ready: true, feed: "active" });
-    const update = (text: string | null, question?: object) => message({ available: true, question, samples: [
+    osc(id: number, data: string) {
+      return this.oscHandlers.get(id)?.(data);
+    }
+    keydown(event: {
+      type?: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; key: string;
+    }) {
+      let prevented = false;
+      const result = this.keyHandler ? this.keyHandler({
+        type: event.type ?? "keydown",
+        metaKey: !!event.metaKey,
+        ctrlKey: !!event.ctrlKey,
+        altKey: !!event.altKey,
+        shiftKey: !!event.shiftKey,
+        key: event.key,
+        preventDefault: () => { prevented = true; }
+      }) : true;
+      return { result, prevented };
+    }
+    focus = focus;
+  }
+  const navigatorObj = clipboard === null ? {} : { clipboard };
+  runInNewContext(clientSource, {
+    document,
+    location: { host: "localhost", pathname: "/" },
+    navigator: navigatorObj,
+    window: windowObj,
+    Notification,
+    sessionStorage: { getItem: (k: string) => storage.get(k), setItem: (k: string, v: string) => storage.set(k, v) },
+    fetch: async (path: string) => ({
+      ok: true,
+      json: () => path === "themes.json"
+        ? { Basic: {} }
+        : {
+          key,
+          agents: (key === "manual" ? agents : [...agents, { id: "control" }]).map(a => ({ id: a.id, theme: "Basic" })),
+          generation: "one"
+        }
+    }),
+    setTimeout: setTimer,
+    clearTimeout: clearTimer,
+    performance: { now: () => clock },
+    atob,
+    TextDecoder,
+    TextEncoder,
+    WebSocket: Socket,
+    Terminal,
+    FitAddon: { FitAddon: class { fit() {} } },
+    ResizeObserver: class { observe() {} }
+  });
+  await wait(1);
+  const message = (data: object) => sockets[0]!.onmessage({ data: JSON.stringify(data) });
+  message({ ready: true, feed: "active" });
+  const update = (text: string | null, question?: object) => message({
+    available: true,
+    question,
+    samples: [
       { id: "codex", status: "working", reasons: [] },
       projectOwner("claude", text === null ? null : ownerPaneFacts(text, "claude"))
-    ] });
-    return { update, get, document, focus, sockets, retries, terminals, message };
+    ]
+  });
+  const verifyTerm = (id: string, ok = true) => {
+    const sock = [...sockets].reverse().find(s => s.url.endsWith("/term/" + id));
+    sock?.onmessage({ data: JSON.stringify({ verified: ok }) });
+    return sock;
   };
+  const blur = () => emitEvent(winListeners, "blur");
+  const setHidden = (hidden: boolean) => {
+    document.hidden = hidden;
+    emitEvent(docListeners, "visibilitychange");
+  };
+  return {
+    update, get, document, focus, sockets, retries, terminals, message,
+    storage, advance, verifyTerm, blur, setHidden
+  };
+};
+
+it("keeps a hidden terminal's banner and alert across focus, uncertainty and reload", async () => {
+  const storage = new Map<string, string>();
+  const notices: string[] = [];
+  const permission = { value: "default" };
+  const page = (key: number | string = 42) => createBrowserPage({ key, storage, notices, permission });
   const prompt = "❯ ";
   const menu = "Bash command\ncat file\nDo you want to proceed?\n❯ 1. Yes\n  2. No";
   const { update, get, document, focus, terminals } = await page();
@@ -164,6 +345,333 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
   expect(duplicate.get("count").textContent).toContain("another tab");
   expect(duplicate.retries).toHaveLength(0);
   expect(duplicate.terminals.every(t => t.options.disableStdin)).toBe(true);
+});
+
+const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
+const flushMicrotasks = async () => { await Promise.resolve(); await Promise.resolve(); };
+
+const createVerifiedCopyPage = async () => {
+  let writeImpl: (text: string) => Promise<void> = async () => undefined;
+  const writeText = vi.fn((text: string) => writeImpl(text));
+  const p = await createBrowserPage({ clipboard: { writeText } });
+  const codex = p.terminals[0]!;
+  const claude = p.terminals[1]!;
+  const coord = p.terminals[2]!;
+  const copyBtn = p.get("copy");
+  const tabs = p.get("tabs").children;
+  p.message({ available: true, samples: [], coord: { state: "running" } });
+  const codexSock = p.verifyTerm("codex")!;
+  p.verifyTerm("claude");
+  p.verifyTerm("control");
+  const drag = (term: typeof codex, motions = 1) => {
+    term.emitData("\x1b[<0;1;1M");
+    for (let i = 1; i <= motions; i++) term.emitData(`\x1b[<32;${i + 1};1M`);
+    term.emitData(`\x1b[<0;${motions + 1};1m`);
+  };
+  return {
+    ...p, codex, claude, coord, copyBtn, tabs, codexSock, writeText, drag,
+    setWriteImpl: (fn: (text: string) => Promise<void>) => { writeImpl = fn; }
+  };
+};
+
+it("copies accepted OSC 52 drags, supports ⌘C and button retries, and respects selection priority", async () => {
+  const { codex, coord, copyBtn, tabs, writeText, drag, advance, storage } = await createVerifiedCopyPage();
+
+  // Multi-line UTF-8 with leading U+FEFF, é and 🚀 in agent and Coord tabs.
+  const unicode = "\uFEFFline 1 é\nline 2 🚀";
+  drag(codex, 2);
+  expect(codex.osc(52, ";" + b64(unicode))).toBe(true);
+  await flushMicrotasks();
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(writeText).toHaveBeenLastCalledWith(unicode);
+  expect(copyBtn.disabled).toBe(false);
+  expect(copyBtn.textContent).toBe("Copied");
+  advance(2000);
+  expect(copyBtn.textContent).toBe("Copy selection");
+  expect(copyBtn.disabled).toBe(false);
+  expect([...storage.values()].join("")).not.toContain(unicode);
+
+  // ⌘C and button each copy the remembered text again.
+  expect(codex.keydown({ metaKey: true, key: "c" })).toEqual({ result: false, prevented: true });
+  await flushMicrotasks();
+  expect(writeText).toHaveBeenCalledTimes(2);
+  expect(writeText).toHaveBeenLastCalledWith(unicode);
+  expect(copyBtn.textContent).toBe("Copied");
+  advance(2000);
+  expect(copyBtn.textContent).toBe("Copy selection");
+
+  await copyBtn.onclick!();
+  expect(writeText).toHaveBeenCalledTimes(3);
+  expect(writeText).toHaveBeenLastCalledWith(unicode);
+  expect(copyBtn.textContent).toBe("Copied");
+  advance(2000);
+
+  // 400-motion drag accepted 4 seconds after release.
+  drag(codex, 400);
+  advance(4000);
+  expect(codex.osc(52, ";" + b64("long-drag"))).toBe(true);
+  await flushMicrotasks();
+  expect(writeText).toHaveBeenLastCalledWith("long-drag");
+  advance(2000);
+
+  // Double-click in the same cell is accepted.
+  codex.emitData("\x1b[<0;4;5M");
+  codex.emitData("\x1b[<0;4;5m");
+  advance(200);
+  codex.emitData("\x1b[<0;4;5M");
+  codex.emitData("\x1b[<0;4;5m");
+  expect(codex.osc(52, ";" + b64("word"))).toBe(true);
+  await flushMicrotasks();
+  expect(writeText).toHaveBeenLastCalledWith("word");
+  advance(2000);
+
+  // Coord tab drag works the same way and keeps per-tab memory independent.
+  tabs[2]!.onclick!();
+  expect(copyBtn.disabled).toBe(true);
+  drag(coord, 2);
+  expect(coord.osc(52, ";" + b64("coord-copy"))).toBe(true);
+  await flushMicrotasks();
+  expect(writeText).toHaveBeenLastCalledWith("coord-copy");
+  expect(copyBtn.textContent).toBe("Copied");
+  tabs[0]!.onclick!();
+  expect(copyBtn.textContent).toBe("Copy selection");
+  expect(copyBtn.disabled).toBe(false);
+
+  // Priority and keys: xterm selection beats and clears remembered text; Ctrl+C untouched; no-output drag keeps memory.
+  codex.setSelection("option-sel");
+  expect(codex.keydown({ metaKey: true, key: "c" })).toEqual({ result: true, prevented: false });
+  await copyBtn.onclick!();
+  expect(writeText).toHaveBeenLastCalledWith("option-sel");
+  codex.setSelection("");
+  expect(copyBtn.disabled).toBe(true);
+
+  codex.setSelection("stale-opt");
+  codex.setSelection("");
+  drag(codex, 1);
+  codex.osc(52, ";" + b64("fresh-drag"));
+  await flushMicrotasks();
+  expect(writeText).toHaveBeenLastCalledWith("fresh-drag");
+  advance(2000);
+
+  drag(codex, 1);
+  advance(2500);
+  await copyBtn.onclick!();
+  expect(writeText).toHaveBeenLastCalledWith("fresh-drag");
+  advance(2000);
+
+  const writesBeforeCtrlC = writeText.mock.calls.length;
+  expect(codex.keydown({ ctrlKey: true, key: "c" })).toEqual({ result: true, prevented: false });
+  expect(writeText.mock.calls.length).toBe(writesBeforeCtrlC);
+});
+
+it("ignores unsolicited, malformed, and cancelled OSC 52 sequences without replying", async () => {
+  const { codex, coord, copyBtn, tabs, codexSock, sockets, writeText, drag, advance, blur, setHidden, verifyTerm, message } =
+    await createVerifiedCopyPage();
+
+  drag(codex, 1);
+  codex.osc(52, ";" + b64("kept"));
+  await flushMicrotasks();
+  advance(2000);
+
+  const ignoredCases: Array<{ name: string; setup?: () => void; data: string }> = [
+    { name: "no gesture", data: ";" + b64("unsolicited") },
+    {
+      name: "plain click",
+      setup: () => { codex.emitData("\x1b[<0;2;2M"); codex.emitData("\x1b[<0;2;2m"); },
+      data: ";" + b64("click")
+    },
+    {
+      name: "two quick clicks in different cells",
+      setup: () => {
+        codex.emitData("\x1b[<0;2;2M"); codex.emitData("\x1b[<0;2;2m");
+        advance(100);
+        codex.emitData("\x1b[<0;3;2M"); codex.emitData("\x1b[<0;3;2m");
+      },
+      data: ";" + b64("diff-cell")
+    },
+    {
+      name: "release without press",
+      setup: () => { codex.emitData("\x1b[<0;5;5m"); },
+      data: ";" + b64("release-only")
+    },
+    {
+      name: "expired gate",
+      setup: () => { drag(codex, 1); advance(2100); },
+      data: ";" + b64("late")
+    },
+    {
+      name: "second sequence after one-shot",
+      setup: () => { drag(codex, 1); codex.osc(52, ";" + b64("kept")); },
+      data: ";" + b64("second")
+    },
+    { name: "c target", setup: () => drag(codex, 1), data: "c;" + b64("from-app") },
+    { name: "other target", setup: () => drag(codex, 1), data: "p;" + b64("primary") },
+    { name: "extra field", setup: () => drag(codex, 1), data: ";extra;" + b64("bad") },
+    { name: "read query empty target", setup: () => drag(codex, 1), data: ";?" },
+    { name: "read query c target", setup: () => drag(codex, 1), data: "c;?" },
+    { name: "empty payload", setup: () => drag(codex, 1), data: ";" },
+    { name: "bad base64", setup: () => drag(codex, 1), data: ";not!base" },
+    { name: "truncated base64", setup: () => drag(codex, 1), data: ";YWJ" },
+    { name: "invalid utf8", setup: () => drag(codex, 1), data: ";/+8=" },
+    { name: "oversized", setup: () => drag(codex, 1), data: ";" + "A".repeat(1048580) }
+  ];
+  for (const item of ignoredCases) {
+    item.setup?.();
+    await flushMicrotasks();
+    const writesBefore = writeText.mock.calls.length;
+    const sentBefore = codexSock.sent.length;
+    expect(codex.osc(52, item.data), item.name).toBe(true);
+    await flushMicrotasks();
+    expect(writeText.mock.calls.length, item.name).toBe(writesBefore);
+    expect(codexSock.sent.length, item.name).toBe(sentBefore);
+  }
+  await copyBtn.onclick!();
+  expect(writeText).toHaveBeenLastCalledWith("kept");
+  advance(2000);
+
+  // Program output during an open gate: c target refused without closing gate; empty target accepted once.
+  drag(codex, 1);
+  const beforeProg = writeText.mock.calls.length;
+  expect(codex.osc(52, "c;" + b64("forged-c"))).toBe(true);
+  await flushMicrotasks();
+  expect(writeText.mock.calls.length).toBe(beforeProg);
+  expect(codex.osc(52, ";" + b64("genuine"))).toBe(true);
+  await flushMicrotasks();
+  expect(writeText).toHaveBeenLastCalledWith("genuine");
+  advance(2000);
+
+  // Known owner-accepted limit: empty-target spoof inside open gate consumes the one-shot gate.
+  drag(codex, 1);
+  expect(codex.osc(52, ";" + b64("spoofed-empty"))).toBe(true);
+  await flushMicrotasks();
+  expect(writeText).toHaveBeenLastCalledWith("spoofed-empty");
+  const afterSpoof = writeText.mock.calls.length;
+  expect(codex.osc(52, ";" + b64("second-empty"))).toBe(true);
+  await flushMicrotasks();
+  expect(writeText.mock.calls.length).toBe(afterSpoof);
+  advance(2000);
+
+  // Cancellation on tab switch, blur, hidden, reconnect, feed close, new selection, and finish.
+  const expectCancelled = async (label: string, cancel: () => void) => {
+    drag(codex, 1);
+    cancel();
+    const before = writeText.mock.calls.length;
+    expect(codex.osc(52, ";" + b64("after-" + label)), label).toBe(true);
+    await flushMicrotasks();
+    expect(writeText.mock.calls.length, label).toBe(before);
+  };
+  await expectCancelled("switch", () => { tabs[1]!.onclick!(); tabs[0]!.onclick!(); });
+  await expectCancelled("blur", () => blur());
+  await expectCancelled("hidden", () => { setHidden(true); setHidden(false); });
+  await expectCancelled("verify-loss", () => { verifyTerm("codex", false); verifyTerm("codex", true); });
+  await expectCancelled("selection", () => { codex.setSelection("local"); codex.setSelection(""); });
+  await expectCancelled("feed-close", () => {
+    sockets[0]!.onclose({ code: 1006 });
+    advance(2000);
+    sockets.at(-1)!.onmessage({ data: JSON.stringify({ ready: true, feed: "next" }) });
+    verifyTerm("codex", true);
+  });
+
+  tabs[2]!.onclick!();
+  drag(coord, 1);
+  message({ finished: { report: "Done" } });
+  const beforeFinishLate = writeText.mock.calls.length;
+  expect(coord.osc(52, ";" + b64("after-finish"))).toBe(true);
+  await flushMicrotasks();
+  expect(writeText.mock.calls.length).toBe(beforeFinishLate);
+  expect(copyBtn.disabled).toBe(true);
+  expect(copyBtn.textContent).toBe("Copy selection");
+});
+
+it("handles refused writes, pending label resets, selection cancellation, and feed-only drops", async () => {
+  const { codex, claude, copyBtn, tabs, writeText, drag, advance, message, setWriteImpl } =
+    await createVerifiedCopyPage();
+
+  // Automatic refusal vs manual click refusal labels and timeouts.
+  setWriteImpl(async () => { throw new Error("NotAllowedError"); });
+  drag(codex, 1);
+  codex.osc(52, ";" + b64("blocked-text"));
+  await flushMicrotasks();
+  expect(copyBtn.textContent).toBe("Copy blocked: click here or press ⌘C");
+  expect(copyBtn.disabled).toBe(false);
+  advance(8000);
+  expect(copyBtn.textContent).toBe("Copy selection");
+
+  await copyBtn.onclick!();
+  expect(copyBtn.textContent).toBe("Use system copy");
+  advance(8000);
+  expect(copyBtn.textContent).toBe("Copy selection");
+
+  // Retry via ⌘C succeeds once browser allows gesture write.
+  setWriteImpl(async () => undefined);
+  expect(codex.keydown({ metaKey: true, key: "c" })).toEqual({ result: false, prevented: true });
+  await flushMicrotasks();
+  expect(writeText).toHaveBeenLastCalledWith("blocked-text");
+  expect(copyBtn.textContent).toBe("Copied");
+
+  // Starting a second unresolved write clears prior "Copied" immediately instead of leaving it past expiry.
+  let resolveSecond!: () => void;
+  setWriteImpl(() => new Promise<void>(resolve => { resolveSecond = resolve; }));
+  drag(codex, 1);
+  codex.osc(52, ";" + b64("second-pending"));
+  expect(copyBtn.textContent).toBe("Copy selection");
+  advance(3000);
+  expect(copyBtn.textContent).toBe("Copy selection");
+  resolveSecond();
+  await flushMicrotasks();
+  expect(copyBtn.textContent).toBe("Copied");
+  advance(2000);
+  expect(copyBtn.textContent).toBe("Copy selection");
+
+  // Starting a new non-empty xterm.js selection cancels pending feedback so a late refusal cannot mislabel it.
+  let rejectBeforeSelection!: (err: Error) => void;
+  setWriteImpl(() => new Promise<void>((_, reject) => { rejectBeforeSelection = reject; }));
+  drag(codex, 1);
+  codex.osc(52, ";" + b64("old-copy"));
+  codex.setSelection("new-browser-selection");
+  rejectBeforeSelection(new Error("denied"));
+  await flushMicrotasks();
+  expect(copyBtn.textContent).toBe("Copy selection");
+  expect(copyBtn.disabled).toBe(false);
+  codex.setSelection("");
+
+  // Stale refusal arriving after a tab switch changes no label.
+  let rejectPending!: (err: Error) => void;
+  setWriteImpl(() => new Promise<void>((_, reject) => { rejectPending = reject; }));
+  drag(codex, 1);
+  codex.osc(52, ";" + b64("pending-switch"));
+  tabs[1]!.onclick!();
+  rejectPending(new Error("denied"));
+  await flushMicrotasks();
+  expect(copyBtn.textContent).toBe("Copy selection");
+
+  // Feed-only drop (socket still open): unselected drop leaves selected view alone; selected drop clears text, gate, and stale refusal.
+  setWriteImpl(async () => undefined);
+  tabs[0]!.onclick!();
+  drag(codex, 1);
+  codex.osc(52, ";" + b64("keep-selected"));
+  await flushMicrotasks();
+  expect(copyBtn.textContent).toBe("Copied");
+  message({ available: true, samples: [], dropped: ["claude"] });
+  expect(copyBtn.textContent).toBe("Copied");
+  expect(copyBtn.disabled).toBe(false);
+  expect(claude.osc(52, ";" + b64("dropped-other"))).toBe(true);
+
+  let rejectDropWrite!: (err: Error) => void;
+  setWriteImpl(() => new Promise<void>((_, reject) => { rejectDropWrite = reject; }));
+  drag(codex, 1);
+  codex.osc(52, ";" + b64("drop-pending"));
+  drag(codex, 1);
+  message({ available: true, samples: [], dropped: ["claude", "codex"] });
+  expect(copyBtn.disabled).toBe(true);
+  expect(copyBtn.textContent).toBe("Copy selection");
+  const beforeDropLate = writeText.mock.calls.length;
+  expect(codex.osc(52, ";" + b64("late-after-drop"))).toBe(true);
+  rejectDropWrite(new Error("denied"));
+  await flushMicrotasks();
+  expect(writeText.mock.calls.length).toBe(beforeDropLate);
+  expect(copyBtn.textContent).toBe("Copy selection");
+  expect(copyBtn.disabled).toBe(true);
 });
 
 it("resolves fonts independently and keeps custom Apple profiles out of browser themes", () => {
@@ -551,6 +1059,124 @@ it.for(scenarios)("preserves the original panes and gates real PTY input (%s)", 
         await expect.poll(() => capture("control")).toContain("answer");
         consoleView.socket.send(Buffer.from("\x1b[200~whole\x1btext\x1b[201~"));
         await expect.poll(() => capture("control")).toContain("wholetext");
+
+        // Real drags through the served PTYs: Codex multi-line Unicode, scrollback, and Coord tab.
+        const clipFile = join(root, "pbcopy-sentinel");
+        expect((await runner([
+          "set-option", "-g", "mode-keys", "emacs", ";",
+          "set-option", "-s", "copy-command", scopedCopyCommand(`cat > '${clipFile.replaceAll("'", "'\\''")}'`)
+        ])).exitCode).toBe(0);
+        const rawOut = new Map<WebSocket, string>([[a.socket, ""], [consoleView.socket, ""]]);
+        const onBinary = (sock: WebSocket) => (data: Buffer, binary: boolean) => {
+          if (binary) rawOut.set(sock, (rawOut.get(sock) ?? "") + data.toString("utf8"));
+        };
+        const aListener = onBinary(a.socket);
+        const cListener = onBinary(consoleView.socket);
+        a.socket.on("message", aListener);
+        consoleView.socket.on("message", cListener);
+        const osc52Matches = (sock: WebSocket) => {
+          const text = rawOut.get(sock) ?? "";
+          const out: string[] = [];
+          for (let i = 0; ;) {
+            const start = text.indexOf("\x1b]52;", i);
+            if (start < 0) break;
+            const body = start + 5;
+            const bel = text.indexOf("\x07", body);
+            const st = text.indexOf("\x1b\\", body);
+            const end = bel < 0 ? st : st < 0 ? bel : Math.min(bel, st);
+            if (end < 0) break;
+            out.push(text.slice(body, end));
+            i = end + (end === st ? 2 : 1);
+          }
+          return out;
+        };
+        const paneMode = async (id: string) =>
+          (await runner(["display-message", "-p", "-t", tmux.target(key, id), "#{pane_in_mode}"])).stdout.trim();
+        const visibleLines = async (id: string) => {
+          const [scrollText, heightText] = (await runner([
+            "display-message", "-p", "-t", tmux.target(key, id), "#{scroll_position}:#{pane_height}"
+          ])).stdout.trim().split(":");
+          const scroll = Number(scrollText || 0);
+          const height = Number(heightText || 30);
+          const range = scroll > 0 ? ["-S", String(-scroll), "-E", String(height - 1 - scroll)] : [];
+          return (await runner(["capture-pane", "-p", "-t", tmux.target(key, id), ...range])).stdout.split("\n");
+        };
+        const realDrag = async (
+          id: string, sock: WebSocket, from: { x: number; y: number }, to: { x: number; y: number }
+        ) => {
+          const beforeCount = osc52Matches(sock).length;
+          const reports = [
+            `\x1b[<0;${from.x};${from.y}M`,
+            `\x1b[<32;${to.x};${to.y}M`,
+            `\x1b[<0;${to.x};${to.y}m`
+          ];
+          sock.send(Buffer.from(reports[0]!));
+          sock.send(Buffer.from(reports[1]!));
+          await expect.poll(async () =>
+            (await runner(["display-message", "-p", "-t", tmux.target(key, id), "#{pane_in_mode}#{selection_present}"])).stdout.trim(),
+            { timeout: 4000 }).toBe("11");
+          sock.send(Buffer.from(reports[2]!));
+          await expect.poll(() => osc52Matches(sock).length, { timeout: 4000 }).toBe(beforeCount + 1);
+          await expect.poll(() => paneMode(id), { timeout: 4000 }).toBe("0");
+          expect(osc52Matches(sock).length).toBe(beforeCount + 1);
+          return { data: osc52Matches(sock).at(-1)!, reports };
+        };
+        try {
+          const codexTty = (await runner(["display-message", "-p", "-t", tmux.target(key, "codex"), "#{pane_tty}"])).stdout.trim();
+          const filler = Array.from({ length: 40 }, (_, i) => `filler-${i}`).join("\r\n");
+          writeFileSync(codexTty, `scroll-target-42\r\n${filler}\r\nAA héllo🚀\r\nBB next-é\r\n`);
+          await expect.poll(async () => (await visibleLines("codex")).join("\n"), { timeout: 4000 }).toContain("BB next-é");
+          const lines = await visibleLines("codex");
+          const y1 = lines.findIndex(line => line.includes("AA héllo🚀")) + 1;
+          const y2 = lines.findIndex(line => line.includes("BB next-é")) + 1;
+          expect(y1).toBeGreaterThan(0);
+          expect(y2).toBe(y1 + 1);
+          const multi = await realDrag("codex", a.socket, { x: 1, y: y1 }, { x: 1 + "BB next-é".length, y: y2 });
+          expect(multi.data.startsWith(";")).toBe(true);
+          expect(Buffer.from(multi.data.slice(1), "base64").toString("utf8")).toBe("AA héllo🚀\nBB next-é");
+
+          // Scrollback drag in Codex.
+          await expect.poll(async () => {
+            a.socket.send(Buffer.from("\x1b[<64;5;5M"));
+            return (await visibleLines("codex")).join("\n");
+          }, { timeout: 6000, interval: 100 }).toContain("scroll-target-42");
+          const scrollLines = await visibleLines("codex");
+          const sy = scrollLines.findIndex(line => line.includes("scroll-target-42")) + 1;
+          const sx = scrollLines[sy - 1]!.indexOf("scroll-target-42") + 1;
+          const scrollDrag = await realDrag("codex", a.socket, { x: sx, y: sy }, { x: sx + "scroll-target-42".length, y: sy });
+          expect(Buffer.from(scrollDrag.data.slice(1), "base64").toString("utf8")).toBe("scroll-target-42");
+
+          // Drag in the Coord (control) tab.
+          const ctrlLines = await visibleLines("control");
+          const cy = ctrlLines.findIndex(line => line.includes("wholetext")) + 1;
+          const cx = ctrlLines[cy - 1]!.indexOf("wholetext") + 1;
+          expect(cy).toBeGreaterThan(0);
+          const coordDrag = await realDrag("control", consoleView.socket, { x: cx, y: cy }, { x: cx + "wholetext".length, y: cy });
+          expect(Buffer.from(coordDrag.data.slice(1), "base64").toString("utf8")).toBe("wholetext");
+
+          // Feed each captured OSC 52 through the page fake after its matching SGR mouse reports.
+          const clipboardWrites: string[] = [];
+          const browser = await createBrowserPage({
+            clipboard: { writeText: async text => { clipboardWrites.push(text); } }
+          });
+          browser.message({ available: true, samples: [], coord: { state: "running" } });
+          browser.verifyTerm("codex");
+          browser.verifyTerm("control");
+          for (const dragResult of [multi, scrollDrag]) {
+            for (const report of dragResult.reports) browser.terminals[0]!.emitData(report);
+            browser.terminals[0]!.osc(52, dragResult.data);
+          }
+          browser.get("tabs").children[2]!.onclick!();
+          for (const report of coordDrag.reports) browser.terminals[2]!.emitData(report);
+          browser.terminals[2]!.osc(52, coordDrag.data);
+          await flushMicrotasks();
+          expect(clipboardWrites).toEqual(["AA héllo🚀\nBB next-é", "scroll-target-42", "wholetext"]);
+          expect(existsSync(clipFile)).toBe(false);
+        } finally {
+          a.socket.off("message", aListener);
+          consoleView.socket.off("message", cListener);
+        }
+
         log.write("launcher died\n");
         log.finish(17);
         owner.release();

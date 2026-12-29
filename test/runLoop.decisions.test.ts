@@ -1,4 +1,5 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { readAction, writeAction } from "../src/action.js";
 import { computeInputSetHash } from "../src/evidence.js";
@@ -1502,6 +1503,29 @@ describe("independent final review", () => {
     observe("status", undefined, assignment().restart!.token);
     await tick();
     expect(script).toMatchObject({ launches: 2, sends: [assignment().actionId] });
+  });
+
+  it("keeps the reviewer in place until its pinned Node is available", async () => {
+    const { paths, tick, idle, script, assignment } = await reviewerFixture();
+    const start = readStartState(paths);
+    const root = join(paths.coordRoot, "..", "reviewer");
+    mkdirSync(root);
+    writeFileSync(paths.start, JSON.stringify({ ...start, agents: start.agents.map(agent =>
+      agent.id === "claude" ? { ...agent, root } : agent) }));
+    const pin = join(root, ".nvmrc");
+    writeFileSync(pin, "99.99.99\n");
+    vi.stubEnv("NVM_DIR", root);
+    try {
+      await tick();
+      await tick();
+      idle();
+      await tick();
+      expect(assignment()).toMatchObject({ restart: null, waiting: expect.stringContaining("nvm install 99.99.99") });
+      expect(script.attempts).toBe(0);
+      rmSync(pin);
+      await tick();
+      expect(script.launches).toBe(1);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it("restarts the reviewer once and publishes only to a proven new and unused session, through every restart of coord", async () => {
