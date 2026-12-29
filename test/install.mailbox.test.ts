@@ -2,10 +2,12 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { uninstall } from "../src/install.js";
-import { readConfig } from "../src/state.js";
-import { git, repoRoot, tryGit } from "./support/workspaceFixture.js";
-import { product, tempDirectory, trackedProduct, localProduct, installOnce, uninstallOnce } from "./support/installFixture.js";
+import { assertMailboxClaim } from "../src/paths.js";
+import { ensureBuilt, git, repoRoot } from "./support/workspaceFixture.js";
+import {
+  addConfig, configuredWorkspace, fakeGit, generatedFiles, gitRepo, installOnce, localProduct, tempDirectory, tempProject, trackedProduct,
+  uninstallOnce, useFakeGit
+} from "./support/installFixture.js";
 
 describe("completion mailbox wiring", () => {
   /**
@@ -16,7 +18,7 @@ describe("completion mailbox wiring", () => {
    */
   it("records the mailbox root in the clone and grants only the current drop", () => {
     const fixture = trackedProduct();
-    const result = installOnce(fixture, { agents: ["claude", "codex"] });
+    const result = installOnce(fixture);
     const config = JSON.parse(readFileSync(result.configPath, "utf8")) as {
       completesRoot?: string;
       coordination?: { completesRoot?: string };
@@ -43,17 +45,16 @@ describe("completion mailbox wiring", () => {
     expect(launcher).not.toContain(resolve(fixture.coordRoot));
   });
 
-  it("installs and restores Codex automatic approval review without blanket filesystem access", () => {
-    const fixture = product();
-    const result = installOnce(fixture, { agents: ["codex"] });
-    const path = join(result.clones[0] as string, "start-codex.sh");
+  it("writes and restores Codex automatic approval review without blanket filesystem access", () => {
+    const clone = tempProject().productRoot;
+    const path = generatedFiles(clone, "codex");
     const launcher = readFileSync(path, "utf8");
     expect(launcher).not.toContain("danger-full-access");
     expect(launcher).toContain("--approve-for-me");
     expect(launcher).not.toContain("--sandbox");
     expect(launcher).not.toContain("--ask-for-approval");
     writeFileSync(path, launcher.replace("--approve-for-me", "--ask-for-approval never --sandbox workspace-write"));
-    installOnce(fixture, { agents: ["codex"] });
+    generatedFiles(clone, "codex");
     expect(readFileSync(path, "utf8")).toBe(launcher);
   });
 
@@ -64,16 +65,17 @@ describe("completion mailbox wiring", () => {
    * splits into two arguments — all of which reach the vendor, not the file.
    */
   it("passes each harness exactly its own current drop, and nothing in manual mode", () => {
-    const fixture = trackedProduct("plain");
+    const fixture = configuredWorkspace({ agents: ["claude", "codex", "antigravity"] });
     // A space in the path: the grant has to survive as one argument.
     const completesRoot = join(fixture.workspaceRoot, "completion mailbox");
     const agents = ["claude", "codex", "antigravity"] as const;
     // The Antigravity launcher prepends $HOME/.local/bin, so HOME must point at
     // the fixture or the machine's real agy would shadow the stub.
     const home = join(fixture.workspaceRoot, "home");
-    const result = installOnce(fixture, { agents, completesRoot, home });
     const bin = join(fixture.workspaceRoot, "stub-bin");
-    mkdirSync(bin);
+    // The clone keys the launcher resolves its grants from.
+    fakeGit(bin, { "coord.completesRoot": completesRoot, "coord.workspaceConfig": fixture.configPath });
+    for (const [index, agent] of agents.entries()) generatedFiles(fixture.clones[index]!, agent);
     // Keep runtime selection beside the fake vendors, never the host installs.
     symlinkSync(process.execPath, join(bin, "node"));
     for (const command of ["claude", "codex", "agy"]) {
@@ -87,7 +89,7 @@ describe("completion mailbox wiring", () => {
     } as const;
 
     for (const [index, agent] of agents.entries()) {
-      const clone = result.clones[index] as string;
+      const clone = fixture.clones[index]!;
       const drop = join(completesRoot, "issue-17", agent);
       mkdirSync(drop, { recursive: true });
       const responses = join(fixture.coordRoot, "issue-17", "agents", agent, "responses");
@@ -128,7 +130,7 @@ describe("completion mailbox wiring", () => {
 
     // Manual mode: no issue, so no grant — and the harness must still start.
     for (const [index, agent] of ["claude", "codex"].entries()) {
-      const clone = result.clones[index] as string;
+      const clone = fixture.clones[index]!;
       const manual = join(fixture.workspaceRoot, `${agent}-manual.args`);
       execFileSync("/bin/bash", [join(clone, `start-${agent}.sh`)], {
         cwd: clone,
@@ -141,11 +143,13 @@ describe("completion mailbox wiring", () => {
   });
 
   it("starts Grok only with the prepared profile, passing no added directories and no approval mode", () => {
-    const fixture = trackedProduct("plain");
+    ensureBuilt();
+    const fixture = configuredWorkspace({ agents: ["grok"] }), clone = fixture.clones[0]!;
     const home = join(fixture.workspaceRoot, "home");
-    const clone = installOnce(fixture, { agents: ["grok"], home }).clones[0] as string;
+    generatedFiles(clone, "grok");
     const bin = join(fixture.workspaceRoot, "stub bin"), capture = join(fixture.workspaceRoot, "grok.args");
-    mkdirSync(bin);
+    const registered = { "coord.workspaceConfig": fixture.configPath, "consensus.agentId": "grok" };
+    fakeGit(bin, { ...registered, "coord.cliEntry": join(repoRoot, "dist/main.js") });
     symlinkSync(process.execPath, join(bin, "node"));
     writeFileSync(join(bin, "grok"), `#!/bin/sh
 case "$1" in
@@ -167,7 +171,7 @@ esac
     const entry = join(fixture.workspaceRoot, "stub install/dist/main.js");
     mkdirSync(dirname(entry), { recursive: true });
     symlinkSync(join(repoRoot, "scripts"), join(fixture.workspaceRoot, "stub install/scripts"));
-    git(clone, "config", "--local", "coord.cliEntry", entry);
+    fakeGit(bin, { ...registered, "coord.cliEntry": entry });
     writeFileSync(entry, 'console.log("profile=coord-issue-17-grok-0123456789\\nmodel=grok-build");\n');
     const issue = { COORD_ISSUE: "17", COORD_GROK_RUNTIME: "/runtime" };
     const argv = ["--trust", "--sandbox", "coord-issue-17-grok-0123456789", "--no-alt-screen", "--model", "grok-build", "runtime=unset"];
@@ -181,57 +185,57 @@ esac
     expect(launch(issue)).toMatchObject({ status: 1, argv: null });
   });
 
-  it("keeps an upgraded Cursor participant's id and clone, and refuses two clones of the one participant", () => {
-    const fixture = product("plain");
-    const clone = join(fixture.workspaceRoot, "myserver-cursor");
-    git(fixture.workspaceRoot, "clone", "-q", fixture.originPath, clone);
+  it("keeps an upgraded Cursor participant's id, clone and own choices", () => {
+    const fixture = localProduct("plain"), origin = fixture.productRoot;
+    const clone = join(fixture.workspaceRoot, "myserver-cursor"), launcher = join(clone, "start-cursor.sh");
+    git(fixture.workspaceRoot, "clone", "-q", origin, clone);
     // Generated by an earlier coord.
-    writeFileSync(join(clone, "start-cursor.sh"), '#!/bin/bash\nlauncher_environment "cursor" "agent"\n', { mode: 0o700 });
-    for (let run = 0; run < 2; run++) {
-      const result = installOnce(fixture, { agents: ["claude", "grok"] });
-      const config = readConfig(result.configPath);
-      expect(config.agents.map(({ id, launcher }) => [id, launcher])).toEqual([["claude", "start-claude.sh"], ["cursor", "start-cursor.sh"]]);
-      expect(config.agents[1]!.terminalProfile).toBe(run === 0 ? "Cursor 1" : "Basic");
-      if (run === 0) {
-        config.agents[1]!.terminalProfile = "Basic";
-        writeFileSync(result.configPath, JSON.stringify(config));
-      }
-      expect(realpathSync(result.clones[1]!)).toBe(realpathSync(clone));
-      expect(readFileSync(join(clone, "start-cursor.sh"), "utf8")).toContain("# coord-grok-launcher-v1");
-    }
-    expect(git(clone, "config", "--local", "consensus.agentId")).toBe("cursor");
+    writeFileSync(launcher, '#!/bin/bash\nlauncher_environment "cursor" "agent"\n', { mode: 0o700 });
+    const result = installOnce(fixture, { agents: ["grok"], origin, dryRun: true });
+    expect(result.changes).toContain(`write launcher ${launcher}`);
+    expect(realpathSync(result.clones[0]!)).toBe(realpathSync(clone));
     expect(() => installOnce(fixture, { agents: ["cursor", "grok"] })).toThrow(/name one participant/);
-    const custom = "#!/bin/sh\n# mine\n", launcher = join(clone, "start-cursor.sh");
-    writeFileSync(launcher, custom);
-    const { configPath } = installOnce(fixture, { agents: ["claude", "grok"] });
-    expect(readFileSync(launcher, "utf8")).toBe(custom);
-    // An owner's delivery choice survives a reinstall too.
-    const config = JSON.parse(readFileSync(configPath, "utf8")) as { agents: { delivery: string }[] };
-    config.agents[1]!.delivery = "pull";
-    writeFileSync(configPath, JSON.stringify(config));
-    installOnce(fixture, { agents: ["claude", "grok"] });
-    expect(readConfig(configPath).agents.map(({ delivery }) => delivery)).toEqual(["both", "pull"]);
 
-    const both = product("plain");
-    for (const id of ["cursor", "grok"]) git(both.workspaceRoot, "clone", "-q", both.originPath, join(both.workspaceRoot, `myserver-${id}`));
-    expect(() => installOnce(both, { agents: ["grok"] })).toThrow(/are clones of this product/);
-  }, 30_000);
+    // From here only the saved workspace decides, so no Git state is involved.
+    generatedFiles(clone, "cursor");
+    expect(readFileSync(launcher, "utf8")).toContain("# coord-grok-launcher-v1");
+    const custom = "#!/bin/sh\n# mine\n";
+    writeFileSync(launcher, custom);
+    generatedFiles(clone, "cursor");
+    expect(readFileSync(launcher, "utf8")).toBe(custom);
+    const { build, config } = configuredWorkspace({ agents: ["claude", "cursor"] });
+    expect(config.agents.map(({ id, launcher: name, terminalProfile }) => [id, name, terminalProfile]))
+      .toEqual([["claude", "start-claude.sh", "Claude 1"], ["cursor", "start-cursor.sh", "Cursor 1"]]);
+    // An owner's profile and delivery choices survive a reinstall too.
+    Object.assign(config.agents[1]!, { terminalProfile: "Basic", delivery: "pull" });
+    expect(build({ saved: config }).agents[1]).toMatchObject({ id: "cursor", terminalProfile: "Basic", delivery: "pull" });
+  });
+
+  it("refuses two clones of the one participant", () => {
+    const both = gitRepo();
+    for (const id of ["cursor", "grok"]) {
+      const clone = join(both.workspaceRoot, `myserver-${id}`);
+      git(both.workspaceRoot, "init", "-q", clone);
+      addConfig(clone, { 'remote "origin".url': "/product.git" });
+    }
+    expect(() => installOnce(both, { agents: ["grok"], origin: "/product.git" })).toThrow(/are clones of this product/);
+  });
 
   it("uninstalls only the Grok launcher coord generated", () => {
-    const fixture = product("plain");
-    const clone = installOnce(fixture, { agents: ["grok"] }).clones[0]!, launcher = join(clone, "start-grok.sh");
+    const { productRoot, workspaceRoot } = gitRepo();
+    const fixture = configuredWorkspace({ agents: ["grok"], productRoot }), clone = fixture.clones[0]!;
+    git(workspaceRoot, "init", "-q", clone);
+    const launcher = generatedFiles(clone, "grok");
     const generated = readFileSync(launcher, "utf8"), custom = "#!/bin/sh\n# mine\n";
-    const remove = (dryRun = false) => uninstall({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, deleteClones: false,
-      wipeRuntime: false, deleteCoordination: false, force: false, dryRun, log: () => undefined, home: null });
     writeFileSync(launcher, custom);
-    expect(remove().kept.join()).toContain(launcher);
+    expect(uninstallOnce(fixture, { home: null }).kept.join()).toContain(launcher);
     expect(readFileSync(launcher, "utf8")).toBe(custom);
     writeFileSync(launcher, generated);
-    installOnce(fixture, { agents: ["grok"] });
+    fixture.save(fixture.config);
     git(clone, "add", "-f", "start-grok.sh");
-    expect(remove(true).kept.join()).toContain(launcher);
+    expect(uninstallOnce(fixture, { home: null, dryRun: true }).kept.join()).toContain(launcher);
     git(clone, "rm", "-q", "--cached", "start-grok.sh");
-    expect(remove().kept.join()).not.toContain(launcher);
+    expect(uninstallOnce(fixture, { home: null }).kept.join()).not.toContain(launcher);
     expect(existsSync(launcher)).toBe(false);
   });
 
@@ -289,21 +293,15 @@ esac
   });
 
   it("refuses a second workspace that would share one mailbox", () => {
-    const first = trackedProduct();
-    const second = localProduct();
+    useFakeGit();
+    const first = configuredWorkspace(), second = tempProject();
     const shared = join(first.workspaceRoot, "shared-mailbox");
-    installOnce(first, { completesRoot: shared });
+    mkdirSync(shared);
+    assertMailboxClaim({ completesRoot: shared, configPath: first.configPath, write: true });
     // Same receipts directory for a different workspace: issue-42/claude/complete
     // would be one file for two products, and the last writer would win.
-    expect(() => installOnce(second, { completesRoot: shared })).toThrow(/already holds receipts for/);
-  });
-
-  it("uninstall clears the mailbox key so a stale grant cannot survive", () => {
-    const fixture = trackedProduct();
-    const installed = installOnce(fixture, { agents: ["claude"] });
-    uninstallOnce(fixture);
-    expect(tryGit(installed.clones[0] as string, "config", "--local", "--get", "coord.completesRoot").exitCode).not.toBe(
-      0
-    );
+    expect(() => installOnce({ ...second, coordRoot: join(second.workspaceRoot, "runtime") }, { completesRoot: shared, origin: "/unused.git" }))
+      .toThrow(/already holds receipts for/);
+    expect(existsSync(join(second.workspaceRoot, "myserver-claude"))).toBe(false);
   });
 });

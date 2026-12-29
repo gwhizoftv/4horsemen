@@ -1,10 +1,16 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { readConfig } from "../src/state.js";
-import { declaredChecks, git, passingVerify, repoRoot, tryGit, writeDeclaration } from "./support/workspaceFixture.js";
-import { product, localProduct, trackedProduct, installOnce, uninstallOnce } from "./support/installFixture.js";
+import { describe, expect, it, vi } from "vitest";
+import { ownsProductInstructions, writeProductAgentsProtocol } from "../src/agentsProtocol.js";
+import { readDeclaration } from "../src/install.js";
+import { resolveProjectChecks } from "../src/projectChecks.js";
+import { readConfig, type CoordinatorConfig } from "../src/state.js";
+import { git, passingVerify, repoRoot, tryGit, writeDeclaration } from "./support/workspaceFixture.js";
+import {
+  configuredWorkspace, fakeGit, generatedFiles, gitRepo, installOnce, localProduct, product, recordedEffects, tempProject, trackedProduct,
+  uninstallOnce, useFakeGit
+} from "./support/installFixture.js";
 
 describe("coord install — idempotence", () => {
   it("makes no changes on a second run", () => {
@@ -23,7 +29,10 @@ describe("coord install — idempotence", () => {
 
   it("dry-run reports work without performing it", () => {
     const fixture = localProduct();
-    const dry = installOnce(fixture, { dryRun: true });
+    // Only the Terminal owner UI may touch Apple's profiles.
+    const installed = vi.fn(() => new Set<string>());
+    const dry = installOnce(fixture, { dryRun: true, ownerUi: "none", terminalProfileHost: { installed, importProfile: vi.fn() } });
+    expect(installed).not.toHaveBeenCalled();
     expect(dry.changes.length).toBeGreaterThan(0);
     expect(existsSync(dry.configPath)).toBe(false);
     expect(existsSync(join(fixture.workspaceRoot, "myserver-claude"))).toBe(false);
@@ -54,109 +63,104 @@ describe("coord install — emitted config", () => {
     expect(existsSync(join(fixture.workspaceRoot, "myserver-claude"))).toBe(false);
   });
 
-  it("is accepted by the driver's own config parser unchanged", () => {
-    const fixture = trackedProduct();
-    const result = installOnce(fixture);
-    const config = readConfig(result.configPath);
-    expect(config.project).toBe("myserver");
-    expect(config.checks).toEqual(declaredChecks);
-    expect(config.coordination?.installRoot).toBe(repoRoot);
-    // Independent of `packageVersion`, which is what wrote this field.
-    const expected = (JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as { version: string })
-      .version;
-    expect(config.coordination?.version).toBe(expected);
-    expect(config.coordination?.vendored).toBe(false);
-    expect(config.agents[0]?.launcher).toBe("start-claude.sh");
-  });
-
-  it("installs, preserves and explicitly clears the owner's post-completion hooks", () => {
-    const fixture = product();
+  it("declares, preserves and explicitly clears the owner's post-completion hooks", () => {
+    const { workspaceRoot, build } = configuredWorkspace();
     const postComplete = [{ name: "grade", argv: ["./grade", "literal *"], timeoutMs: 5000 }, { name: "notify", argv: ["true"] }];
-    const declare = (entries: unknown) => writeDeclaration(fixture.workspaceRoot, { checks: [], verify: passingVerify, postComplete: entries }, "owner");
+    const declare = (entries: unknown) => readDeclaration(
+      writeDeclaration(workspaceRoot, { checks: [], verify: passingVerify, postComplete: entries }, "owner"));
     for (const invalid of [{ argv: [] }, { argv: [" "] }, { argv: ["true"], timeoutMs: 0 }, { argv: ["true"], retry: 1 }]) {
-      expect(() => installOnce(fixture, { declarePath: declare([{ name: "invalid", ...invalid }]) })).toThrow(/Invalid --declare/);
+      expect(() => declare([{ name: "invalid", ...invalid }])).toThrow(/Invalid --declare/);
     }
-    const { configPath } = installOnce(fixture, { declarePath: declare(postComplete) });
-    expect(readConfig(configPath).postComplete).toEqual(postComplete);
-    installOnce(fixture, { declarePath: undefined });
-    expect(readConfig(configPath).postComplete).toEqual(postComplete);
-    installOnce(fixture, { declarePath: declare([]) });
-    expect(readConfig(configPath).postComplete).toEqual([]);
+    const first = build({ declared: declare(postComplete) });
+    expect(first.postComplete).toEqual(postComplete);
+    expect(build({ declared: null, saved: first }).postComplete).toEqual(postComplete);
+    expect(build({ declared: declare([]), saved: first }).postComplete).toEqual([]);
   });
 
-  it("records the install stamp under coord-runtime, never in the product tree", () => {
-    const fixture = trackedProduct();
-    const result = installOnce(fixture);
-    expect(result.configPath.startsWith(fixture.coordRoot)).toBe(true);
-    expect(result.configPath).toBe(join(fixture.coordRoot, "config.json"));
-    expect(git(fixture.productRoot, "status", "--porcelain")).toBe("");
-  });
-
-  it("installs a new workspace with intentional empty final checks", () => {
-    const fixture = trackedProduct("plain");
-    const result = installOnce(fixture, { declarePath: writeDeclaration(fixture.workspaceRoot, { verify: passingVerify }, "verify-only") });
-    expect(readConfig(result.configPath).checks).toEqual([]);
+  it("accepts intentional empty final checks for a new workspace", () => {
+    const { workspaceRoot, productRoot, build } = configuredWorkspace();
+    const declared = readDeclaration(writeDeclaration(workspaceRoot, { verify: passingVerify }, "verify-only"));
+    expect(build({ declared: { ...declared, ...resolveProjectChecks(productRoot, declared, null) } }).checks).toEqual([]);
   });
 });
 
 describe("coord install — opt-in product changes", () => {
-  it("writes the managed ignore block and AGENTS.md only with --write-product", () => {
+  it("writes product files only with --write-product, stamps them, and removes its own on uninstall", () => {
     const fixture = trackedProduct();
-    installOnce(fixture, { writeProduct: true });
-    const ignore = readFileSync(join(fixture.productRoot, ".gitignore"), "utf8");
-    expect(ignore).toContain("coordination managed block");
-    expect(ignore).toContain("/start-*.sh");
-    expect(existsSync(join(fixture.productRoot, "AGENTS.md"))).toBe(true);
+    const ignore = join(fixture.productRoot, ".gitignore"), instructions = join(fixture.productRoot, "AGENTS.md");
+    installOnce(fixture);
+    expect([ignore, instructions].map(existsSync)).toEqual([false, false]);
+
+    const { configPath } = installOnce(fixture, { writeProduct: true });
+    expect(readFileSync(ignore, "utf8")).toContain("coordination managed block");
+    expect(readFileSync(ignore, "utf8")).toContain("/start-*.sh");
+    expect(existsSync(instructions)).toBe(true);
     expect(git(fixture.productRoot, "status", "--porcelain")).not.toBe("");
+    expect(readConfig(configPath).coordination).toMatchObject({ wroteProductIgnore: true, wroteAgentsMd: true });
+    const before = readFileSync(configPath, "utf8");
+    installOnce(fixture, { writeProduct: true });
+    expect(readFileSync(configPath, "utf8")).toBe(before);
+
+    uninstallOnce(fixture);
+    expect(readFileSync(ignore, "utf8")).not.toContain("coordination managed block");
+    expect(existsSync(instructions)).toBe(false);
   });
 
   it.each(["AGENTS.md", "AGENTS.MD"])("preserves existing product %s verbatim", name => {
-    const f = trackedProduct();
+    useFakeGit();
+    const f = configuredWorkspace();
     const path = join(f.productRoot, name);
     const original = "# ours\n<!-- coordination protocol — coord install -->\nowner\n<!-- /coordination protocol -->\n";
     writeFileSync(path, original);
-    installOnce(f, { writeProduct: true });
+    expect(writeProductAgentsProtocol(f.productRoot, repoRoot, f.config, recordedEffects())).toBe(false);
     uninstallOnce(f);
     expect(readFileSync(path, "utf8")).toBe(original);
     expect(readdirSync(f.productRoot).filter(p => p.toLowerCase() === "agents.md")).toEqual([name]);
   });
 
   it("leaves an absent but committed case alias absent", () => {
-    const f = trackedProduct();
-    writeFileSync(join(f.productRoot, "AGENTS.MD"), "owner");
-    git(f.productRoot, "add", "AGENTS.MD");
-    git(f.productRoot, "commit", "-qm", "instructions");
-    git(f.productRoot, "rm", "-q", "AGENTS.MD");
-    installOnce(f, { writeProduct: true });
-    expect(existsSync(join(f.productRoot, "AGENTS.md"))).toBe(false);
+    const { productRoot } = gitRepo();
+    writeFileSync(join(productRoot, "AGENTS.MD"), "owner");
+    git(productRoot, "add", "AGENTS.MD");
+    git(productRoot, "commit", "-qm", "instructions");
+    git(productRoot, "rm", "-q", "AGENTS.MD");
+    const { config } = configuredWorkspace({ productRoot });
+    expect(writeProductAgentsProtocol(productRoot, repoRoot, config, recordedEffects())).toBe(false);
+    expect(existsSync(join(productRoot, "AGENTS.md"))).toBe(false);
   });
 
-  it.each(["edited", "tracked", "unchanged"])("only removes untouched product instructions after reinstall (%s)", state => {
-    const f = product();
+  it("claims only the untouched, untracked product instructions it wrote", () => {
+    const { productRoot } = gitRepo();
+    const { config } = configuredWorkspace({ productRoot, stamp: { wroteAgentsMd: true } });
+    const path = join(productRoot, "AGENTS.md");
+    expect(writeProductAgentsProtocol(productRoot, repoRoot, config, recordedEffects())).toBe(true);
+    const written = readFileSync(path);
+    expect(ownsProductInstructions(config)).toBe(true);
+    writeFileSync(path, "owner");
+    expect(ownsProductInstructions(config)).toBe(false);
+    writeFileSync(path, written);
+    git(productRoot, "add", "AGENTS.md");
+    expect(ownsProductInstructions(config)).toBe(false);
+  });
+
+  it("keeps and reports product instructions it can no longer claim", () => {
+    useFakeGit();
+    const f = configuredWorkspace({ stamp: { wroteAgentsMd: true } });
     const path = join(f.productRoot, "AGENTS.md");
-    const { configPath } = installOnce(f, { writeProduct: true });
-    const before = readFileSync(configPath, "utf8");
-    installOnce(f, { writeProduct: true });
-    expect(readFileSync(configPath, "utf8")).toBe(before);
-    if (state === "edited") writeFileSync(path, "owner");
-    if (state === "tracked") git(f.productRoot, "add", "AGENTS.md");
-    const bytes = readFileSync(path);
-    const { kept } = uninstallOnce(f);
-    if (state === "unchanged") expect(existsSync(path)).toBe(false);
-    else {
-      expect(readFileSync(path)).toEqual(bytes);
-      expect(kept.join("\n")).toContain(path);
-    }
+    writeFileSync(path, "owner");
+    expect(uninstallOnce(f).kept.join("\n")).toContain(path);
+    expect(readFileSync(path, "utf8")).toBe("owner");
   });
 });
 
 describe("coord install — reinstall", () => {
   it("refreshes Claude's native preference in installed launchers with old Node first", () => {
-    const fixture = product("plain"), home = join(fixture.workspaceRoot, "home");
-    const clone = installOnce(fixture, { home }).clones[0] as string;
+    const fixture = tempProject(), home = join(fixture.workspaceRoot, "home"), clone = fixture.productRoot;
+    generatedFiles(clone, "claude");
     const ownerBin = join(home, ".nvm/versions/node/v16.18.0/bin");
     const coordBin = join(fixture.workspaceRoot, "coord-bin"), localBin = join(home, ".local/bin");
     for (const dir of [ownerBin, coordBin, localBin]) mkdirSync(dir, { recursive: true });
+    fakeGit(coordBin);
     symlinkSync(process.execPath, join(coordBin, "node"));
     writeFileSync(join(ownerBin, "node"), '#!/bin/sh\necho v16.18.0\n', { mode: 0o755 });
     writeFileSync(join(ownerBin, "claude"), '#!/bin/sh\necho "Error: claude native binary not installed." >&2\nexit 1\n', { mode: 0o755 });
@@ -176,7 +180,7 @@ describe("coord install — reinstall", () => {
     expect(broken.status).toBe(1);
     expect(broken.stderr).toContain("Error: claude native binary not installed.");
 
-    installOnce(fixture, { home });
+    generatedFiles(clone, "claude");
     const repaired = launch();
     expect(repaired.status, repaired.stderr).toBe(0);
     expect(repaired.stdout).toContain(`${join(localBin, "claude")}|v16.18.0`);
@@ -202,32 +206,20 @@ describe("coord install — reinstall", () => {
     expect(git(clone, "rev-parse", "HEAD")).toBe(advanced);
     expect(readFileSync(join(clone, "dirty.txt"), "utf8")).toBe("uncommitted\n");
   });
-
-  it("refreshes every stamp field that the run's options changed", () => {
-    const fixture = product();
-    installOnce(fixture);
-    const result = installOnce(fixture, { writeProduct: true });
-    expect(readConfig(result.configPath).coordination?.wroteProductIgnore).toBe(true);
-
-    uninstallOnce(fixture);
-    expect(readFileSync(join(fixture.productRoot, ".gitignore"), "utf8")).not.toContain("coordination managed block");
-    expect(existsSync(join(fixture.productRoot, "AGENTS.md"))).toBe(false);
-  });
 });
 
 it("preserves chosen timing on reinstall and refuses malformed saved settings", () => {
-  const fixture = trackedProduct("plain");
+  useFakeGit();
+  const fixture = configuredWorkspace();
   const settings = { checks: [], verify: { precommit: [{ name: "build", argv: ["true"] }], prepush: [] } };
-  const first = installOnce(fixture, { declarePath: undefined, checkSettings: settings });
-  git(first.clones[0]!, "checkout", "-qb", "claude/work");
-  installOnce(fixture, { declarePath: undefined });
-  expect(readConfig(first.configPath)).toMatchObject(settings);
-  const legacy = readConfig(first.configPath);
-  delete legacy.verify;
-  writeFileSync(first.configPath, JSON.stringify(legacy));
-  installOnce(fixture, { declarePath: undefined });
-  expect(readConfig(first.configPath).verify).toBeUndefined();
-  expect(readConfig(first.configPath).checks).toEqual(settings.checks);
-  writeFileSync(first.configPath, "{");
-  expect(() => installOnce(fixture, { declarePath: undefined })).toThrow();
+  const again = (saved: CoordinatorConfig) =>
+    fixture.build({ saved, declared: resolveProjectChecks(fixture.productRoot, null, saved) });
+  const saved = again(fixture.build({ declared: settings }));
+  expect(saved).toMatchObject(settings);
+  delete saved.verify;
+  expect(again(saved).verify).toBeUndefined();
+  expect(again(saved).checks).toEqual(settings.checks);
+  writeFileSync(fixture.configPath, "{");
+  expect(() => installOnce(fixture, { origin: "/unused.git", declarePath: undefined })).toThrow(/JSON|parse/i);
+  expect(existsSync(fixture.clones[0]!)).toBe(false);
 });

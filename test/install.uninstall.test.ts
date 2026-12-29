@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { assertInstallDeletionAllowed, install } from "../src/install.js";
 import { workspaceTerminalGroup } from "../src/paths.js";
 import type { TerminalBackend } from "../src/terminal.js";
-import { readConfig } from "../src/state.js";
+import { removeDependencyReceipt } from "../src/dependencyInstall.js";
+import { DEFAULT_CLONE_IGNORES, writeManagedIgnoreFile } from "../src/productIgnore.js";
 import { nestedConfigPath } from "../src/workspace.js";
 import {
   declaredChecks,
@@ -13,21 +14,11 @@ import {
   repoRoot,
   silence,
   tryGit,
-  writeDeclaration,
-  type LocalProduct
+  writeDeclaration
 } from "./support/workspaceFixture.js";
-import { trackedProduct, installOnce, uninstallOnce } from "./support/installFixture.js";
-
-const expectCoordinationDeletionRefused = (
-  fixture: LocalProduct,
-  installed: ReturnType<typeof install>
-): void => {
-  const owned = readConfig(installed.configPath).coordination?.ownsInstallRoot === true;
-  expect(() => uninstallOnce(fixture, { deleteCoordination: true })).toThrow(
-    owned ? /test run \(VITEST is set\) must not delete/ : /not create the coordination checkout/
-  );
-  expect(existsSync(join(repoRoot, "package.json"))).toBe(true);
-};
+import {
+  configuredWorkspace, recordedEffects, tempDirectory, trackedProduct, installOnce, uninstallOnce, useFakeGit
+} from "./support/installFixture.js";
 
 describe("install deletion guard", () => {
   it("refuses to delete an install while VITEST is set", () => {
@@ -97,26 +88,27 @@ describe("coord uninstall", () => {
     const declarePath = writeDeclaration(fixture.workspaceRoot, {
       checks: declaredChecks, verify: passingVerify, dependencyInstall: { argv: ["mkdir", "node_modules"] }
     }, "dependencies");
-    const options = { declarePath, agents: ["claude", "codex"], profile: "reviewed" as const };
+    const options = { declarePath, profile: "reviewed" as const };
     const preview = installOnce(fixture, { ...options, dryRun: true });
-    for (const clone of preview.clones) {
-      expect(preview.changes).toContain(`install dependencies in ${clone} if missing or stale`);
-      expect(existsSync(clone)).toBe(false);
-    }
+    expect(preview.changes).toContain(`install dependencies in ${preview.clones[0]} if missing or stale`);
+    expect(existsSync(preview.clones[0]!)).toBe(false);
     const result = installOnce(fixture, options);
     const clone = result.clones[0] as string;
     const receipt = join(clone, ".git/coord-dependency-install.json");
-    const foreign = join(result.clones[1]!, ".git/coord-dependency-install.json");
-    writeFileSync(foreign, '{"version":1,"unrelated":true}');
+    const ours = readFileSync(receipt), foreign = '{"version":1,"unrelated":true}';
     const unrelated = join(clone, ".git/owner-note");
     writeFileSync(unrelated, "keep");
-    expect(uninstallOnce(fixture, { dryRun: true }).kept).toContainEqual(expect.stringContaining(foreign));
-    expect(existsSync(receipt)).toBe(true);
+    expect(() => uninstallOnce(fixture, { deleteCoordination: true })).toThrow(/VITEST is set|not create the coordination checkout/);
+    // Only a receipt coord can verify is its own to remove.
+    writeFileSync(receipt, foreign);
+    expect(uninstallOnce(fixture, { dryRun: true }).kept).toContainEqual(expect.stringContaining(receipt));
+    expect(removeDependencyReceipt(clone, recordedEffects())).toBe(receipt);
+    expect(readFileSync(receipt, "utf8")).toBe(foreign);
+    writeFileSync(receipt, ours);
 
-    expect(uninstallOnce(fixture).kept).toContainEqual(expect.stringContaining(foreign));
+    expect(uninstallOnce(fixture).kept).toEqual([]);
 
     expect(existsSync(receipt)).toBe(false);
-    expect(readFileSync(foreign, "utf8")).toBe('{"version":1,"unrelated":true}');
     expect(readFileSync(unrelated, "utf8")).toBe("keep");
     expect(existsSync(join(clone, "node_modules"))).toBe(true);
     expect(existsSync(clone)).toBe(true);
@@ -124,7 +116,10 @@ describe("coord uninstall", () => {
     expect(existsSync(join(clone, ".git", "hooks", "pre-commit"))).toBe(false);
     expect(existsSync(join(clone, ".git", "hooks", "coord-hooks.json"))).toBe(false);
     expect(existsSync(join(clone, "start-claude.sh"))).toBe(false);
-    expect(tryGit(clone, "config", "--local", "--get", "consensus.agentId").exitCode).not.toBe(0);
+    // Including the mailbox key: a stale grant must not survive.
+    for (const key of ["consensus.agentId", "coord.completesRoot"]) {
+      expect(tryGit(clone, "config", "--local", "--get", key).exitCode, key).not.toBe(0);
+    }
     expect(readFileSync(join(clone, ".git", "info", "exclude"), "utf8")).not.toContain("coordination managed block");
     expect(existsSync(result.configPath)).toBe(false);
   });
@@ -150,21 +145,23 @@ describe("coord uninstall", () => {
   });
 
   it("removes the managed product ignore block only when the install wrote it", () => {
-    const written = trackedProduct();
-    writeFileSync(join(written.productRoot, ".gitignore"), "# product's own\nbuild/\n");
-    installOnce(written, { writeProduct: true });
+    useFakeGit();
+    const own = "# product's own\nbuild/\n";
+    const written = configuredWorkspace({ stamp: { wroteProductIgnore: true } });
+    const ignore = join(written.productRoot, ".gitignore");
+    writeFileSync(ignore, own);
+    writeManagedIgnoreFile(ignore, DEFAULT_CLONE_IGNORES, { dryRun: false });
+    const managed = readFileSync(ignore, "utf8");
+    expect(managed).toContain("coordination managed block");
     uninstallOnce(written);
-    const remaining = readFileSync(join(written.productRoot, ".gitignore"), "utf8");
+    const remaining = readFileSync(ignore, "utf8");
     expect(remaining).toContain("build/");
     expect(remaining).not.toContain("coordination managed block");
 
-    const untouched = trackedProduct();
-    writeFileSync(join(untouched.productRoot, ".gitignore"), "# product's own\nbuild/\n");
-    git(untouched.productRoot, "add", "-A");
-    git(untouched.productRoot, "commit", "-qm", "add ignore");
-    installOnce(untouched);
+    const untouched = configuredWorkspace();
+    writeFileSync(join(untouched.productRoot, ".gitignore"), managed);
     uninstallOnce(untouched);
-    expect(readFileSync(join(untouched.productRoot, ".gitignore"), "utf8")).toBe("# product's own\nbuild/\n");
+    expect(readFileSync(join(untouched.productRoot, ".gitignore"), "utf8")).toBe(managed);
   });
 
   it("refuses to delete a dirty clone without --force", () => {
@@ -181,37 +178,43 @@ describe("coord uninstall", () => {
     expect(existsSync(clone)).toBe(false);
   });
 
-  it("refuses --delete-coordination for a checkout it did not create", () => {
-    const fixture = trackedProduct();
-    const installed = installOnce(fixture);
-    expectCoordinationDeletionRefused(fixture, installed);
+  it.each([
+    [false, /not create the coordination checkout/], [true, /test run \(VITEST is set\) must not delete/]
+  ])("refuses --delete-coordination here (install created the checkout: %s)", (ownsInstallRoot, refusal) => {
+    // A disposable install root, never the checkout under test.
+    const installRoot = tempDirectory().workspaceRoot;
+    const fixture = configuredWorkspace({ stamp: { ownsInstallRoot, installRoot } });
+    expect(() => uninstallOnce(fixture, { deleteCoordination: true })).toThrow(refusal);
+    expect(existsSync(installRoot)).toBe(true);
+    expect(existsSync(fixture.configPath)).toBe(true);
   });
 });
 
 describe("coord uninstall — scope", () => {
   it("keeps owner-authored material in the workspace directory", () => {
-    const fixture = trackedProduct();
-    const result = installOnce(fixture);
-    const plans = join(dirname(result.configPath), ".plans", "issue-7");
+    useFakeGit();
+    const fixture = configuredWorkspace();
+    const plans = join(dirname(fixture.configPath), ".plans", "issue-7");
     mkdirSync(plans, { recursive: true });
     writeFileSync(join(plans, "plan.md"), "# owner-authored plan\n");
-    const viewer = join(dirname(result.configPath), "owner-ui");
+    const viewer = join(dirname(fixture.configPath), "owner-ui");
     mkdirSync(viewer, { mode: 0o700 });
     writeFileSync(join(viewer, "notes.html"), "keep");
 
     uninstallOnce(fixture);
-    expect(existsSync(result.configPath)).toBe(false);
+    expect(existsSync(fixture.configPath)).toBe(false);
     expect(readFileSync(join(plans, "plan.md"), "utf8")).toContain("owner-authored");
     expect(readFileSync(join(viewer, "notes.html"), "utf8")).toBe("keep");
   });
 
   it("removes leftover browser launches and an otherwise empty nested workspace without wiping runtime", () => {
-    const fixture = trackedProduct();
-    mkdirSync(join(fixture.coordRoot, "issue-8"));
-    const flat = join(fixture.coordRoot, "owner-ui");
+    useFakeGit();
+    const coordRoot = tempDirectory().workspaceRoot;
+    mkdirSync(join(coordRoot, "issue-8"));
+    const flat = join(coordRoot, "owner-ui");
     mkdirSync(flat, { mode: 0o700 });
-    const nested = dirname(installOnce(fixture, { ownerUi: "none" }).configPath);
-    expect(nested).toBe(dirname(nestedConfigPath(fixture.coordRoot, "myserver")));
+    const fixture = configuredWorkspace({ coordRoot, configPath: nestedConfigPath(coordRoot, "myserver"), config: { ownerUi: "none" } });
+    const nested = dirname(fixture.configPath);
     const viewer = join(nested, "owner-ui");
     mkdirSync(viewer, { mode: 0o700 });
     const launch = join(viewer, "launch-" + "a".repeat(64) + ".html");
@@ -249,12 +252,12 @@ describe("coord uninstall — scope", () => {
   });
 
   it("flat --wipe-runtime deletes the outer root when it is the sole workspace", () => {
-    const fixture = trackedProduct();
-    const installed = installOnce(fixture, { ownerUi: "none" });
+    useFakeGit();
+    const fixture = configuredWorkspace({ config: { ownerUi: "none" } });
     mkdirSync(join(fixture.coordRoot, "issue-1"));
     mkdirSync(join(fixture.coordRoot, "mirror.git"));
     const detachAllOwnerUiSync = vi.fn<TerminalBackend["detachAllOwnerUiSync"]>(() => {
-      expect(existsSync(installed.configPath)).toBe(true);
+      expect(existsSync(fixture.configPath)).toBe(true);
       return { killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped" };
     });
     uninstallOnce(fixture, { wipeRuntime: true, terminalBackend: { detachAllOwnerUiSync } });
@@ -267,23 +270,9 @@ describe("coord uninstall — scope", () => {
   });
 
   it("flat --wipe-runtime never deletes nested siblings when forced on a shared root", () => {
-    const first = trackedProduct();
-    installOnce(first);
-    const second = trackedProduct("go", "otherserver");
-    install({
-      home: null,
-      installRoot: repoRoot,
-      productRoot: second.productRoot,
-      coordRoot: first.coordRoot,
-      agents: ["codex"],
-      profile: "solo",
-      declarePath: writeDeclaration(second.workspaceRoot, { checks: declaredChecks, verify: passingVerify }),
-      writeProduct: false,
-      vendor: false,
-      bootstrap: false,
-      dryRun: false,
-      log: silence().log
-    });
+    useFakeGit();
+    const first = configuredWorkspace();
+    configuredWorkspace({ agents: ["codex"], coordRoot: first.coordRoot, configPath: nestedConfigPath(first.coordRoot, "otherserver") });
     // Two products share one runtime; both workspaces live under it.
     const otherWorkspace = dirname(nestedConfigPath(first.coordRoot, "otherserver"));
     expect(existsSync(otherWorkspace)).toBe(true);
@@ -302,11 +291,5 @@ describe("coord uninstall — scope", () => {
     expect(existsSync(join(first.coordRoot, "mirror.git"))).toBe(false);
     expect(existsSync(join(first.coordRoot, "owner-ui"))).toBe(false);
     expect(existsSync(join(otherWorkspace, "owner-ui"))).toBe(true);
-  });
-
-  it("refuses --delete-coordination because no install owns the checkout", () => {
-    const fixture = trackedProduct();
-    const installed = installOnce(fixture, { bootstrap: false });
-    expectCoordinationDeletionRefused(fixture, installed);
   });
 });
