@@ -187,6 +187,7 @@ describe("effectful run loop", () => {
 
     const result = await new CoordinatorRunLoop(paths, dependencies).runTick();
     expect(result.completed).toBe(true);
+    expect(result.teardown).toEqual({ exitCode: null });
     expect(result.publication).toMatchObject({ status: "completed", finalSha, url });
     expect(result.postComplete?.map(row => [row.status, row.exitCode])).toEqual([
       ["failed", 3], ["failed", 124], ["failed", null], ["succeeded", 0]

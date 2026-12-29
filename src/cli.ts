@@ -34,6 +34,7 @@ import {
 } from "./githubAuth.js";
 import { agentLabel, cloneGitHubWiringProblem, postCompleteCwd, postCompleteProductRoot, runsGrokLauncher, effectOptions, settingsForOrigin } from "./setupWorkspace.js";
 import { sha256 } from "./hash.js";
+import { redactDiagnostic } from "./resourceEvidence.js";
 import { assertRequiredArtifact, renderHookScope, resolveHookBinding, resolveWorkspaceConfig, runVerifyPhase, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { inspectOutgoingChanges, inspectStagedChanges } from "./changeClassification.js";
 import { hookVerificationRecorder } from "./verificationLog.js";
@@ -80,6 +81,7 @@ import {
   readConfig,
   readCursorsState,
   readStartState,
+  requireStateMutation,
   replaceCursor,
   verifyPhaseSchema,
   type CoordinatorConfig,
@@ -984,18 +986,33 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend
   const agentIds = start.agents.map(agent => agent.id);
   const workspace = issueTerminalWorkspace(paths);
   const options = { issue: start.issue, agentIds, ...workspace, log: io.stdout, finish: true };
-  if (hosted) {
-    const terminal = backend.create(workspace);
-    if (!terminal.stopAgents) throw new Error("Cannot stop agent panes");
-    const warning = await terminal.stopAgents(start.issue, agentIds, closerFor(options, [start.issue]));
-    if (warning) io.stderr("Cannot close all owner views. The report is saved.\n");
+  const teardown: NonNullable<CursorsState["teardown"]> = { exitCode: null };
+  try {
+    if (hosted) {
+      const terminal = backend.create(workspace);
+      if (!terminal.stopAgents) throw new Error("Cannot stop agent panes");
+      const warning = await terminal.stopAgents(start.issue, agentIds, closerFor(options, [start.issue]));
+      if (warning) {
+        teardown.warning = "Cannot close all owner views. The report is saved.";
+        io.stderr(teardown.warning + "\n");
+      }
+    }
+    const outcome = hosted ? null : await backend.detachIssue(options);
+    if (outcome?.terminalClose === "failed") teardown.warning = "Cannot close all owner views. The report is saved.";
+    teardown.refused = readyClones(paths, start, io, outcome?.killedSessions.length);
+    // runCli writes the only exit trailer after this last session closes.
+    if (hosted) await backend.detachIssue({ ...options, agentIds: [], terminalCloser: null });
+    teardown.exitCode = teardown.refused.length ? 1 : 0;
+    return teardown.exitCode;
+  } catch (error) {
+    teardown.exitCode = 2;
+    teardown.error = redactDiagnostic(error instanceof Error ? error.message : String(error)) ?? "Teardown failed";
+    throw error;
+  } finally {
+    // The viewer may already be showing the published PR. Advance its
+    // report revision even when the final session has disappeared.
+    requireStateMutation(paths, cursors.stateRevision, current => ({ ...current, teardown }));
   }
-  const outcome = hosted ? null : await backend.detachIssue(options);
-  const result = readyClones(paths, start, io, outcome?.killedSessions.length);
-  // runCli writes the only exit trailer, after the last session is gone
-  // or its failure has been logged.
-  if (hosted) await backend.detachIssue({ ...options, agentIds: [], terminalCloser: null });
-  return result;
 };
 
 function readyClones(paths: IssueRuntimePaths, start: ReturnType<typeof readStartState>, io: CliIo, killed?: number) {
@@ -1018,7 +1035,7 @@ function readyClones(paths: IssueRuntimePaths, start: ReturnType<typeof readStar
     `Clone readiness: cleaned ${cleaned}, checked out ${checkedOut}, already base ${alreadyBase}, ` +
       `refused ${refused.length}, skipped ${skipped}.\n`
   );
-  if (refused.length === 0) return 0;
+  if (refused.length === 0) return [];
 
   for (const result of refused) {
     io.stderr(
@@ -1044,7 +1061,7 @@ function readyClones(paths: IssueRuntimePaths, start: ReturnType<typeof readStar
     },
     new Date().toISOString()
   );
-  return 1;
+  return refused.map(({ agent, reason }) => ({ agent, reason: redactDiagnostic(reason) ?? "readiness refused" }));
 }
 
 export const runCli = async (argv: readonly string[], dependencies: CliDependencies = {}): Promise<number> => {

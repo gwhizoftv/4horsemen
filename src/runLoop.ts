@@ -3565,6 +3565,7 @@ export class CoordinatorRunLoop {
         ...(decision.to === "R7.finalize" ? this.recordUnavailableReview(current) : {}),
         issueCursor,
         completed: decision.to === null,
+        ...(decision.to === null ? { teardown: { exitCode: null } } : {}),
         agents,
         updatedAt: this.now()
       });

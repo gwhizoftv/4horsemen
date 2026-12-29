@@ -7,7 +7,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { issueRuntimePaths } from "./paths.js";
 import { observeRunner, ownsConsole, paneDiagnostic, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
 import { existingLifecycle } from "./agentLifecycle.js";
-import { issueCommand, renderIssueReport } from "./issueReport.js";
+import { completionStatus, issueCommand, renderIssueReport } from "./issueReport.js";
 import { readStartState, atomicWriteJson, readCursorsState, themeNames, type AgentConfig, type ViewerSettings } from "./state.js";
 import { agentOwnerUiDefaults } from "./setupWorkspace.js";
 import { ownerSnapshot } from "./ownerAttention.js";
@@ -88,7 +88,7 @@ type Page = {
   observer: TmuxController; runner: TmuxRunner; polling?: boolean; lastLaunch: number;
   dropped: Set<string>; uncertain: boolean;
   pending?: { credential: string; until: number };
-  finished?: { report: string; url: string | null };
+  finished?: { report: string; url: string | null; status: string };
   finishedRevision?: number;
   consoleOwner?: RunnerRecord;
   console?: { state: string; output?: string; resume?: string; exitCode?: number | null };
@@ -311,7 +311,8 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       // read-only and isolate report failures to this page.
       if (state.completed && page.finishedRevision !== state.stateRevision) {
         page.finished = {
-          report: renderIssueReport(saved, state, existingLifecycle(paths) ?? undefined), url: state.publication.url
+          report: renderIssueReport(saved, state, existingLifecycle(paths) ?? undefined),
+          url: state.publication.url, status: completionStatus(state)
         };
         page.finishedRevision = state.stateRevision;
       }

@@ -498,6 +498,8 @@ it.each([false, true])("records the final hosted result after SIGTERM during cle
     expect(transcript).not.toContain("Coordinator still running");
     const log = readFileSync(coordinatorLog(paths), "utf8");
     expect(log.match(/\[coord exit /g)).toHaveLength(1);
+    expect(readCursorsState(paths).teardown).toMatchObject(fails
+      ? { exitCode: 2, error: "late teardown failed" } : { exitCode: 0, refused: [] });
     if (fails) {
       expect(transcript).toContain("late teardown failed");
       expect(log).toMatch(/coord: late teardown failed\n\n\[coord exit 2\]\n$/);
@@ -2663,6 +2665,9 @@ describe("CLI", () => {
     expect(refusedErrors.join("")).toContain("refused codex");
     expect(refusedErrors.join("")).toContain("coord reset-clones 1");
     expect(refusedErrors.join("")).not.toContain("skip-worktree");
+    expect(readCursorsState(paths).teardown).toMatchObject({
+      exitCode: 1, refused: [{ agent: "codex", reason: expect.stringContaining("HEAD is main") }]
+    });
     expect(readFileSync(join(clone, "owner.txt"), "utf8")).toBe("keep\n");
     const journal = readFileSync(paths.journal, "utf8");
     expect(journal).toContain("clone-readiness-refused");

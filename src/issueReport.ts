@@ -5,6 +5,7 @@ import { coordMergesPullRequest, describeWorkflowStep, type WorkflowStepId } fro
 import { containmentCoverage } from "./agentLifecycle.js";
 import { containmentPolicy } from "./shellGuard.js";
 import { shellQuote } from "./agentHookSync.js";
+import { redactDiagnostic } from "./resourceEvidence.js";
 import type { AgentLifecycleState } from "./agentLifecycle.js";
 
 export const scrollbackWaitMessage = (agent: string): string =>
@@ -113,6 +114,35 @@ const finalReviewLines = (start: StartState, cursors: CursorsState): string[] =>
   return lines;
 };
 
+export function completionStatus(state: CursorsState) {
+  if (state.teardown?.exitCode || state.teardown?.warning || state.postComplete?.some(row => row.status === "failed"))
+    return "Needs attention";
+  if (state.teardown?.exitCode === null || state.postComplete?.some(row => row.status === "pending" || row.status === "running"))
+    return "Cleanup pending";
+  return "Complete";
+}
+
+function completionLines(start: StartState, state: CursorsState) {
+  const lines: string[] = [];
+  for (const hook of state.postComplete ?? []) {
+    if (hook.status === "succeeded") continue;
+    const error = redactDiagnostic(hook.error);
+    const code = hook.exitCode === null ? "" : ` (exit ${hook.exitCode})`;
+    lines.push(`[${hook.status === "failed" ? "WARN" : "WAIT"}] Post-completion hook '${hook.name}' ${hook.status}${code}.` +
+      (error ? " " + error : "") + (hook.logPath ? " Log: " + hook.logPath : ""));
+  }
+  const cleanup = state.teardown;
+  if (!cleanup) return lines;
+  if (cleanup.exitCode === null) lines.push(`[WAIT] Cleanup is pending. If the coordinator stopped, run coord ${start.issue} again.`);
+  else lines.push(`Cleanup exited with code ${cleanup.exitCode}.`);
+  if (cleanup.warning) lines.push(`[WARN] ${cleanup.warning}`);
+  if (cleanup.error) lines.push(`[ACTION] ${cleanup.error}`);
+  for (const row of cleanup.refused ?? []) lines.push(`[ACTION] Clone reset refused for ${row.agent}: ${row.reason}`);
+  if (cleanup.refused?.length) lines.push(`Resolve the reported problems, then run coord reset-clones ${start.issue} ` +
+    `--config ${shellQuote(start.configPath)} --coord-runtime ${shellQuote(start.coordRoot)}.`);
+  return lines;
+}
+
 /**
  * What the owner needs after a run: who won, which commit is the PR head,
  * which branch coord pushed, evidence publication state, and whether they
@@ -159,7 +189,8 @@ export const renderIssueReport = (
     return entry === undefined || entry.health !== "healthy" ||
       containmentCoverage(entry, root === undefined ? null : containmentPolicy(root, id)?.binding ?? null).hook !== "active";
   });
-  const cue = needsAction ? "[ACTION]" : uncertain ? "[WARN]" : cursors.completed ? "[OK]" : "[WAIT]";
+  const result = cursors.completed ? completionStatus(cursors) : undefined;
+  const cue = needsAction || result === "Needs attention" ? "[ACTION]" : uncertain ? "[WARN]" : result === "Complete" ? "[OK]" : "[WAIT]";
   // Labeled, not bare dashes: the report lands between log lines and the
   // interactive prompt, so the owner must see exactly where it begins and ends.
   const lines = [
@@ -205,6 +236,7 @@ export const renderIssueReport = (
     if (cursors.droppedAgents.length > 0) lines.push(`Dropped agents: ${cursors.droppedAgents.join(", ")}; historical objections are not approvals or filing receipts.`);
   }
   lines.push(...finalReviewLines(start, cursors));
+  if (cursors.completed) lines.push(...completionLines(start, cursors));
   if (cursors.manualPaused) lines.push(`Manual pause: active (${issueCommand("resume", start.issue, start.coordRoot)} clears only this pause).`);
   for (const agent of cursors.activeRoster) {
     const wait = currentScrollbackWait(cursors, agent, lifecycle);
