@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, vi } from "vitest";
 import { install, uninstall } from "../../src/install.js";
@@ -7,6 +7,10 @@ import {
   type EffectOptions, type WorkspaceConfigInput
 } from "../../src/setupWorkspace.js";
 import type { CoordinatorConfig } from "../../src/state.js";
+import { syncAgentLifecycleHooks } from "../../src/agentHookSync.js";
+import { syncClaudeStatusLine } from "../../src/claudeStatusLine.js";
+import { canonicalSourceDigest, writeCloneHooks, type HookMode } from "../../src/hookSync.js";
+import { plainClone, plainGitDir } from "./plainClones.js";
 import {
   declaredChecks,
   ensureBuilt,
@@ -137,6 +141,52 @@ export const configuredWorkspace = (input: {
   save(config);
   return { workspaceRoot, productRoot, coordRoot, configPath, config, build, save,
     clones: agents.map((agent) => agentCloneDirectory(workspaceRoot, project, agent)) };
+};
+
+const agentSettings = (agent: string, workspace: { configPath: string; config: CoordinatorConfig }): Record<string, string> => ({
+  "consensus.agentId": agent, "consensus.agentLabel": agentLabel(agent), "consensus.sharedBranch": "main", "consensus.remoteName": "origin",
+  "coord.installRoot": workspace.config.coordination!.installRoot, "coord.cliEntry": workspace.config.coordination!.cliEntry,
+  "coord.workspaceConfig": workspace.configPath, "coord.completesRoot": workspace.config.completesRoot!
+});
+
+/**
+ * What `install` leaves behind, written by its own helpers into plain folders:
+ * the workspace config, and for each agent a clone with its launcher, Git shim,
+ * hooks, vendor hooks and settings. The install root is a plain folder too,
+ * linked to this checkout's sources. For a test file that mocks `gitExec` with
+ * `withPlainClones`; test/doctor.test.ts holds it to a real install's health.
+ */
+export const plainInstall = ({ agents = ["claude"], declared = { checks: declaredChecks, verify: passingVerify }, mode = "shim" }: {
+  agents?: string[]; declared?: WorkspaceConfigInput["declared"]; mode?: HookMode;
+} = {}) => {
+  const cliEntry = ensureBuilt(), commit = "c".repeat(40), installRoot = join(tempDirectory().workspaceRoot, "coordination");
+  mkdirSync(installRoot);
+  for (const name of ["githooks", "templates", "scripts"]) symlinkSync(join(repoRoot, name), join(installRoot, name));
+  plainClone(installRoot, {}, { commit });
+  const canonicalDigest = canonicalSourceDigest(installRoot);
+  const workspace = configuredWorkspace({ agents, config: { origin: "https://github.com/example/myserver.git", declared },
+    stamp: { installRoot, cliEntry, commit, canonicalDigest, vendored: mode === "vendor" } });
+  plainClone(workspace.productRoot, { "remote.origin.url": workspace.config.origin }, { branch: "main" });
+  const options = recordedEffects();
+  for (const [index, agent] of agents.entries()) {
+    const clone = workspace.clones[index]!;
+    const launcher = generatedFiles(clone, agent, options);
+    const { "coord.installRoot": root, ...settings } = agentSettings(agent, workspace);
+    plainClone(clone, mode === "vendor" ? settings : { ...settings, "coord.installRoot": root! }, { branch: "main" });
+    syncAgentLifecycleHooks({ clone, agent, cliEntry, options });
+    if (agent === "claude") syncClaudeStatusLine({ clone, cliEntry, options, home: null, launcher });
+    writeCloneHooks({ clone, installRoot, version: "0.0.0", sourceCommit: commit, canonicalDigest, mode, dryRun: false });
+  }
+  return { ...workspace, installRoot, clone: workspace.clones[0]!, hooksDir: join(plainGitDir(workspace.clones[0]!), "hooks") };
+};
+
+/** Turn one clone of a `plainInstall` into a repository with a commit, for what Git tracks or cannot read. */
+export const intoRepository = (workspace: { configPath: string; config: CoordinatorConfig }, clone: string, agent: string, branch = "main"): void => {
+  git(clone, "init", "-q", `--initial-branch=${branch}`);
+  addConfig(clone, agentSettings(agent, workspace));
+  git(clone, "commit", "-q", "--allow-empty", "-m", "base");
+  cpSync(join(clone, "plain-git-dir/hooks"), join(clone, ".git/hooks"), { recursive: true });
+  rmSync(join(clone, "plain-git-dir"), { recursive: true });
 };
 
 /** Pass installer preflight without seeding shared history or contacting a server. */
