@@ -209,6 +209,45 @@ it("validates the UI before workspace resolution, probes an empty host and freez
   expect(readStartState(issueRuntimePaths(fixture.runtime, 1)).ownerUi).toMatchObject({ kind: "xterm", fontSize: 16 });
 });
 
+const legacyWorkspace = () => {
+  const f = setup();
+  const workspace = join(f.runtime, "workspaces", "fixture");
+  const configPath = join(workspace, "config.json");
+  mkdirSync(workspace, { recursive: true });
+  const config = readConfig(f.configPath);
+  for (const agent of config.agents) agent.root = join(f.root, agent.root);
+  writeFileSync(configPath, JSON.stringify(config));
+  const paths = issueRuntimePaths(f.runtime, 2);
+  mkdirSync(paths.issueRoot);
+  writeFileSync(paths.start, JSON.stringify({
+    formatVersion: 4, issue: 2, originalRoster: ["codex"], configPath, createdAt: new Date().toISOString()
+  }));
+  return { workspace, paths, configPath, outer: f.runtime };
+};
+
+it("protects a nested workspace and its legacy coordinator through start, wipe and uninstall", async () => {
+  const { workspace, paths, configPath, outer } = legacyWorkspace();
+  const owner = claimRunner(outer, 2, "coordinator");
+  const args = ["--config", configPath];
+  const remove = ["uninstall", "--project", "fixture", "--coord-runtime", outer];
+  const io = { stdout: vi.fn(), stderr: vi.fn() };
+  try {
+    for (const command of [
+      ["start", "2", ...args], ["wipe-issue", "2", "--force", ...args],
+      ["start", "2", ...args, "--coord-runtime", workspace], remove, [...remove, "--wipe-runtime"]
+    ]) {
+      expect(await runCli(command, { io })).toBe(2);
+      expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("coord detach 2"));
+      expect(currentRunner(workspace, 2)).toBeUndefined();
+      expect(currentRunner(outer, 2)).toEqual(owner.row);
+      expect(existsSync(configPath) && existsSync(paths.start)).toBe(true);
+    }
+  } finally { owner.release(); }
+  expect(await runCli(["start", "2", ...args], { io })).toBe(2);
+  expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("Runtime state already exists"));
+  expect(existsSync(issueRuntimePaths(workspace, 2).issueRoot)).toBe(false);
+});
+
 it("joins a start without touching its clones and guards resume, wipe and uninstall", async () => {
   const f = setup();
   const args = ["1", "--profile", "solo", "--config", f.configPath, "--coord-runtime", f.runtime];

@@ -6,9 +6,10 @@ import {
 } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as wait } from "node:timers/promises";
-import { assertNoSymlink, containedPath, coordinatorDirectory, coordinatorLog, type IssueRuntimePaths } from "./paths.js";
+import { assertNoSymlink, containedPath, coordinatorDirectory, coordinatorLog, issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
 import { sha256 } from "./hash.js";
-import { atomicWriteJson } from "./state.js";
+import { atomicWriteJson, type CoordinatorConfig } from "./state.js";
+import { existingIssueRuntime, legacyRoot, listIssueNumbersInWorkspace, matchesConfig } from "./workspace.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
 
 type Purpose = "start" | "coordinator" | "wipe" | "detach" | "uninstall";
@@ -110,6 +111,32 @@ export function claimRunner(root: string, issue: number | null, purpose: Purpose
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15 + Math.random() * 60);
   } while (Date.now() < until);
   throw new Error("Another operation is claiming this workspace. Retry shortly.");
+}
+
+// Hold the workspace claim as well as any matching legacy claims. A new start
+// must not slip through when a wipe removes the legacy start.json.
+export function claimWorkspace(resolution: { runtimeRoot: string; configPath: string; config: CoordinatorConfig },
+  issue: number | null, purpose: Purpose, wipeOuter = false) {
+  const { runtimeRoot, configPath, config } = resolution;
+  const primary = claimRunner(runtimeRoot, issue, purpose);
+  const claims = [primary];
+  const release = () => { while (claims.length) claims.pop()!.release(); };
+  try {
+    const existing = issue === null ? null : existingIssueRuntime(resolution, issue);
+    const outer = legacyRoot(runtimeRoot, configPath, config.project);
+    if (outer) {
+      if (wipeOuter) claims.push(claimRunner(outer, null, purpose));
+      else if (issue !== null) {
+        if (existing?.coordRoot === outer) claims.push(claimRunner(outer, issue, purpose));
+      } else {
+        // A flat sibling can use this root for an unrelated product.
+        for (const number of listIssueNumbersInWorkspace(outer)) {
+          if (matchesConfig(issueRuntimePaths(outer, number), configPath)) claims.push(claimRunner(outer, number, purpose));
+        }
+      }
+    }
+    return { row: primary.row, release, existing };
+  } catch (error) { release(); throw error; }
 }
 
 // Do not let a short run finish and remove its session before the launcher

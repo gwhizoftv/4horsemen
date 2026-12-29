@@ -40,7 +40,7 @@ import { hookVerificationRecorder } from "./verificationLog.js";
 import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, readPreviousConfig, readDeclaration, uninstall } from "./install.js";
 import { setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
-import { awaitHandover, claimRunner, currentRunner, Occupied, openRunnerLog, followRunner, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
+import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, openRunnerLog, followRunner, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
 import { remote, remoteRequest } from "./remote.js";
 import { viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
@@ -80,7 +80,6 @@ import {
   readConfig,
   readCursorsState,
   readStartState,
-  readStartStateHeader,
   replaceCursor,
   verifyPhaseSchema,
   type CoordinatorConfig,
@@ -98,6 +97,7 @@ import {
   type OpenOwnerAgentClientsResult
 } from "./terminal.js";
 import {
+  existingIssueRuntime, IssueStateReadError, matchesConfig, RuntimeConflict, withStoredMailbox,
   listIssueNumbersInWorkspace,
   OWNER_WORKSPACE_CONFIG_KEY, flatConfigPath, resolveWorkspaceLocation,
   resolveWorkspaceFromProduct,
@@ -314,34 +314,6 @@ const parseIssue = (value: string): number => {
   const issue = Number(value);
   if (!Number.isInteger(issue) || issue < 1) throw new Error("Issue must be a positive integer.");
   return issue;
-};
-
-// Header errors can quote saved data. Distinguish them from workspace lookup
-// failures while retaining the original diagnostic for operational commands.
-class IssueStateReadError extends Error {}
-
-const lookupStartHeader = (paths: IssueRuntimePaths) => {
-  try {
-    return readStartStateHeader(paths);
-  } catch (cause) {
-    throw new IssueStateReadError(cause instanceof Error ? cause.message : String(cause), { cause });
-  }
-};
-
-/**
- * Re-derive the paths using the mailbox root frozen in `start.json`.
- *
- * The configured root is only the default for a *new* issue. Once an issue is
- * running, its receipts must keep resolving to the tree the agents were granted
- * at launch: `coord install` may rewrite config mid-issue, and re-reading the
- * mailbox from config would leave the coordinator polling a directory no
- * harness can write.
- */
-const withStoredMailbox = (paths: IssueRuntimePaths): IssueRuntimePaths => {
-  if (!existsSync(paths.start)) return paths;
-  const start = lookupStartHeader(paths);
-  if (start.completesRoot === undefined || resolve(start.completesRoot) === paths.completesRoot) return paths;
-  return issueRuntimePaths(paths.coordRoot, paths.issue, start.completesRoot);
 };
 
 const context = (parsed: ParsedArgs, io: CliIo): IssueRuntimePaths => {
@@ -707,38 +679,6 @@ const resolveStart = (parsed: ParsedArgs, io: CliIo): StartResolution => {
   };
 };
 
-const matchesConfig = (paths: IssueRuntimePaths, configPath: string): boolean => {
-  if (!existsSync(paths.start)) return false;
-  const start = lookupStartHeader(paths);
-  return resolve(start.configPath) === resolve(configPath);
-};
-
-class RuntimeConflict extends Error {}
-
-/** Find durable state for product-resolved commands, including old nested installs. */
-const existingIssueRuntime = (resolution: StartResolution, issue: number): IssueRuntimePaths | null => {
-  const current = issueRuntimePaths(resolution.runtimeRoot, issue);
-  const currentMatches = matchesConfig(current, resolution.configPath);
-  let legacy: IssueRuntimePaths | null = null;
-  let legacyMatches = false;
-  if (resolution.workspace?.layout === "nested") {
-    legacy = issueRuntimePaths(resolution.workspace.coordRoot, issue);
-    legacyMatches = matchesConfig(legacy, resolution.configPath);
-  }
-  if (currentMatches && legacyMatches) {
-    throw new RuntimeConflict(
-      `Issue ${issue} has both workspace-scoped and legacy runtime state for ${resolution.config.project}; ` +
-        "remove or archive the stale copy before continuing."
-    );
-  }
-  if (currentMatches) return withStoredMailbox(current);
-  if (legacyMatches) return legacy === null ? null : withStoredMailbox(legacy);
-  if (existsSync(current.start)) {
-    throw new RuntimeConflict(`Issue ${issue} runtime at ${current.issueRoot} belongs to a different workspace.`);
-  }
-  return null;
-};
-
 /**
  * The generated Grok launcher's internal step: check this clone's saved
  * binding, then write the sandbox profile an issue needs. Prints one record per
@@ -771,8 +711,7 @@ const prepareGrokLaunch = (requestedClone: string, io: CliIo, host: GrokHost): s
   }
   const [runtime, complete, responses] = supplied;
   const paths = runtime === undefined
-    ? existingIssueRuntime({ configPath: workspace.configPath, config, runtimeRoot: workspace.workspaceRoot, workspace,
-      profile: workflowProfile(config.profile) }, issue)
+    ? existingIssueRuntime({ configPath: workspace.configPath, config, runtimeRoot: workspace.workspaceRoot }, issue)
     : withStoredMailbox(issueRuntimePaths(runtime, issue));
   if (paths === null || !matchesConfig(paths, workspace.configPath)) {
     throw new Error(`No runtime state for issue ${issue} belongs to ${workspace.configPath}.`);
@@ -1484,7 +1423,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       sessions.set(sessionName(issue, currentIdentity), issue);
     }
 
-    const installed = workspaceLocationFromConfig(resolution.configPath);
+    const installed = workspaceLocationFromConfig(resolution.configPath, resolution.config.project);
     if (installed.layout === "nested" && resolve(installed.workspaceRoot) === resolve(resolution.runtimeRoot)) {
       const legacyIdentity = workspaceUiIdentity(installed.coordRoot);
       for (const issue of listIssueNumbersInWorkspace(installed.coordRoot)) {
@@ -2115,8 +2054,12 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(parsed.positionals[0] as string);
       const first = resolveStart(parsed, io);
-      await acquire(resolveSafeCoordRoot({ coordRoot: first.runtimeRoot,
-        agentRoots: resolvedAgents(first).map(a => a.root), create: false }), issue, false);
+      resolveSafeCoordRoot({ coordRoot: first.runtimeRoot, agentRoots: resolvedAgents(first).map(a => a.root), create: false });
+      const guard = claimWorkspace(first, issue, "start");
+      claim = guard;
+      if (guard.existing) {
+        throw new Error(`Runtime state already exists for issue ${issue}. Use coord ${issue} to resume or abandon it explicitly.`);
+      }
       const resolution = resolveStart(parsed, io);
       await startIssue(issue, resolution, resolveIssueAgents(resolution, parsed.flags.get("agents")));
       return 0;
@@ -2188,8 +2131,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         config: resolution.config,
         configPath: resolution.configPath,
         coordRoot: resolution.runtimeRoot,
-        completesRoot: withStoredMailbox(issueRuntimePaths(resolution.runtimeRoot, issue, resolution.config.completesRoot))
-          .completesRoot,
+        completesRoot: resolution.config.completesRoot,
         force: flagIsSet(parsed, "force"),
         dryRun: flagIsSet(parsed, "dry-run"),
         deleteEvidence: flagIsSet(parsed, "delete-evidence"),

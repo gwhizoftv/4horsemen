@@ -1,5 +1,5 @@
 import { resolveProjectChecks, NO_CHECKS, type CheckSettings } from "./projectChecks.js";
-import { claimRunner } from "./coordinatorRunner.js";
+import { claimWorkspace } from "./coordinatorRunner.js";
 import { prepareDependencies, removeDependencyReceipt } from "./dependencyInstall.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync } from "node:fs";
@@ -793,7 +793,9 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
   if (workspace === null) {
     throw new Error(`No installed workspace for '${project}' under ${coordRoot}. Nothing to uninstall.`);
   }
-  const guard = options.dryRun ? undefined : claimRunner(workspace.workspaceRoot, null, "uninstall");
+  const guard = options.dryRun ? undefined : claimWorkspace({
+    runtimeRoot: workspace.workspaceRoot, configPath: workspace.configPath, config: readConfig(workspace.configPath)
+  }, null, "uninstall", options.wipeRuntime && otherWorkspaceConfigs(coordRoot, workspace.configPath).length === 0);
   let result;
   try { result = uninstallClaimed(options, workspace, coordRoot, effects); }
   finally { guard?.release(); }
