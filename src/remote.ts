@@ -108,6 +108,8 @@ export async function remote(args: string[], io: CliIo) {
     while (!abort.signal.aborted) {
       await wait(3000, undefined, { signal: abort.signal });
       if ((await control("check")).ok) { lost = false; continue; }
+      // An interrupted check says nothing about the master. Keep its socket for -O exit.
+      abort.signal.throwIfAborted();
       if (!lost) io.stdout(`Lost the connection to ${host}. Reconnecting.\n`);
       lost = true;
       rmSync(socket, { force: true });

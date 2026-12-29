@@ -28,10 +28,13 @@ exec /bin/bash -c "$2"`);
   script("ssh", `echo "$*" >>"$HOME/ssh.log"
 case " $* " in
   *" -O forward "*) exit "\${BUSY:-0}" ;;
-  *" -O check "*) exit 1 ;;
+  *" -O check "*)
+    if [ -n "$INTERRUPT_CHECK" ]; then kill -INT "$PPID"; exec sleep 5; fi
+    exit 1 ;;
+  *" -O exit "*) if [ -e "$2" ]; then touch "$HOME/closed"; fi; exit 0 ;;
   *" -O "*) exit 0 ;;
   *" BatchMode=yes "*) if [ ! -f "$HOME/retried" ]; then touch "$HOME/retried"; exit 1; fi; exit 0 ;;
-  *" -M "*) exit "\${FAIL:-0}" ;;
+  *" -M "*) touch "$5"; exit "\${FAIL:-0}" ;;
 esac
 cd "$HOME" && exec /bin/bash -c "\${!#}"`);
   script("tmux", "exit 1");
@@ -63,7 +66,7 @@ fi`);
     let output = "";
     child.stdout.on("data", data => {
       output += data;
-      if (output.includes(env.RECONNECT ? "Reconnected" : "Tunnel open")) child.kill(env.LINGER ? "SIGINT" : "SIGTERM");
+      if (!env.INTERRUPT_CHECK && output.includes(env.RECONNECT ? "Reconnected" : "Tunnel open")) child.kill(env.LINGER ? "SIGINT" : "SIGTERM");
     });
     child.stderr.on("data", data => {
       output += data;
@@ -79,7 +82,7 @@ fi`);
     expect(output + read("open.log") + read("ssh.log")).not.toContain("/launch/");
     return { code, output };
   };
-  return { read, run };
+  return { read, run, closed: () => existsSync(join(home, "closed")) };
 };
 
 it.each([false, true])("keeps a private loopback tunnel across noisy login or fallback (fallback %s)", async fallback => {
@@ -111,6 +114,14 @@ it("keeps the tunnel interruptible while the desktop opener stays in the foregro
   expect(view.read("opened.html")).toContain(link);
   expect(view.read("open.log")).not.toContain("exited");
   expect(view.read("ssh.log")).toContain("-O exit coord-aws");
+});
+
+it("leaves the master reachable for exit when Ctrl-C interrupts a tunnel check", async () => {
+  const view = fixture();
+  const { code, output } = await view.run({ INTERRUPT_CHECK: "1" });
+  expect(code, output).toBe(130);
+  expect(output).not.toContain("Reconnecting");
+  expect(view.closed()).toBe(true);
 });
 
 it("preserves SIGINT while the host is still reporting startup progress", async () => {
