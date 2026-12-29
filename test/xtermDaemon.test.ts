@@ -15,7 +15,7 @@ import { claimRunner, openRunnerLog } from "../src/coordinatorRunner.js";
 import { projectOwner } from "../src/ownerAttention.js";
 import * as issueReport from "../src/issueReport.js";
 import { fixture } from "./support/runLoopFixture.js";
-import { ownerPaneFacts, runTmux, TmuxController, type TmuxRunner } from "../src/tmux.js";
+import { ownerPaneFacts, runTmux, scopedCopyCommand, TmuxController, type TmuxRunner } from "../src/tmux.js";
 import { appearance, probePty, serve } from "../src/xtermDaemon.js";
 import * as ownerUi from "../src/xtermOwnerUi.js";
 import { startIdentity, browserBatch, discoverDaemon, viewerControl, daemonAddress, daemonFile, nativePty, readDaemon, type Pty, type SpawnPty } from "../src/xtermOwnerUi.js";
@@ -45,7 +45,7 @@ const mockRunner: TmuxRunner = async args => {
 };
 
 
-it("keeps a hidden terminal's banner and alert across focus, uncertainty and reload", async () => {
+function browserFixture() {
   const source = readFileSync("templates/xterm/client.js", "utf8");
   const storage = new Map<string, string>();
   const notices: string[] = [];
@@ -57,6 +57,7 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
   const page = async (key: number | string = 42) => {
     class Element {
       children: Element[] = [];
+      disabled = false;
       textContent = ""; href = ""; style = {}; dataset = {}; onclick?: () => void;
       append(el: Element) { this.children.push(el); }
       replaceChildren() { this.children = []; }
@@ -68,10 +69,17 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
       if (!nodes.has(name)) nodes.set(name, new Element());
       return nodes.get(name)!;
     };
-    const document = { createElement: () => new Element(), getElementById: get, title: "" };
+    const events = new Map<string, () => void>();
+    const addEventListener = (name: string, fn: () => void) => events.set(name, fn);
+    const clock = { time: 0 };
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    const document = { hidden: false, addEventListener, createElement: () => new Element(), getElementById: get, title: "" };
     const sockets: Socket[] = [];
     const retries: Array<() => void> = [];
     class Socket {
+      static OPEN = 1;
+      readyState = Socket.OPEN;
+      send = vi.fn();
       onmessage!: (event: {data: string}) => void;
       onclose!: (event: {code: number}) => void;
       constructor(readonly url: string) { sockets.push(this); }
@@ -80,10 +88,33 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
     const terminals: Terminal[] = [];
     class Terminal {
       constructor(readonly options: Record<string, unknown>) { terminals.push(this); }
-      loadAddon() {} open() {} onData() {} onBinary() {} onSelectionChange() {} focus = focus;
+      loadAddon() {} open() {} onBinary() {} focus = focus;
+      data!: (text: string) => void;
+      osc!: (text: string) => boolean;
+      key!: (event: Partial<KeyboardEvent>) => boolean;
+      changed!: () => void;
+      selection = "";
+      hasSelection() { return !!this.selection; }
+      getSelection() { return this.selection; }
+      onSelectionChange(fn: () => void) { this.changed = fn; }
+      onData(fn: Terminal["data"]) { this.data = fn; }
+      attachCustomKeyEventHandler(fn: Terminal["key"]) { this.key = fn; }
+      parser = { registerOscHandler: (code: number, fn: Terminal["osc"]) => {
+        expect(code).toBe(52);
+        this.osc = fn;
+      } };
+      drag(motions = 1, x = 1) {
+        this.selection = "";
+        this.changed();
+        this.data(`\x1b[<0;${x};1M`);
+        for (let i = 1; i <= motions; i++) this.data(`\x1b[<32;${x+i};1M`);
+        this.data(`\x1b[<0;${x+motions};1m`);
+      }
     }
     runInNewContext(source, {
-      document, location: { host: "localhost", pathname: "/" }, navigator: {}, window: { Notification }, Notification,
+      document, location: { host: "localhost", pathname: "/" }, navigator: { clipboard: { writeText } },
+      window: { Notification, addEventListener }, Notification, TextEncoder, TextDecoder, atob,
+      performance: { now: () => clock.time }, clearTimeout() {},
       sessionStorage: { getItem: (k: string) => storage.get(k), setItem: (k: string, v: string) => storage.set(k, v) },
       fetch: async (path: string) => ({ok: true, json: () => path === "themes.json" ? { Basic: {} } :
         {key, agents: (key === "manual" ? agents : [...agents, { id: "control" }]).map(a => ({ id: a.id, theme: "Basic" })), generation: "one"}}),
@@ -96,8 +127,142 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
       { id: "codex", status: "working", reasons: [] },
       projectOwner("claude", text === null ? null : ownerPaneFacts(text, "claude"))
     ] });
-    return { update, get, document, focus, sockets, retries, terminals, message };
+    const verify = (index: number) => sockets[index]!.onmessage({ data: JSON.stringify({ verified: true }) });
+    return { update, get, document, focus, sockets, retries, terminals, message, verify, clock, events, writeText };
   };
+  return { page, notices, storage };
+}
+
+const oscData = (text: string) => ";" + Buffer.from(text).toString("base64");
+
+it("copies one tmux selection per gesture and retries blocked writes in the selected tab", async () => {
+  const { page, storage } = browserFixture();
+  const { terminals, get, verify, message, writeText, clock, retries, sockets } = await page();
+  verify(1);
+  const term = terminals[0]!;
+  const button = get("copy");
+  const text = "\ufeffé\n🚀";
+  const cmd = { type: "keydown", key: "c", metaKey: true, preventDefault: vi.fn() };
+  term.drag(400);
+  clock.time += 4000;
+  sockets[1]!.send.mockClear();
+  term.osc("c;" + Buffer.from("program").toString("base64"));
+  term.osc(oscData(text));
+  term.osc(oscData("duplicate"));
+  await wait(0);
+  expect(writeText.mock.calls).toEqual([[text]]);
+  expect(sockets[1]!.send).not.toHaveBeenCalled();
+  expect([...storage.values()].join("")).not.toContain("🚀");
+  expect(button.textContent).toBe("Copied");
+  retries.pop()!();
+  expect(button.textContent).toBe("Copy selection");
+  expect(term.key({ ...cmd, metaKey: false, ctrlKey: true })).toBe(true);
+  term.drag();
+  button.onclick!();
+  expect(term.key(cmd)).toBe(false);
+  expect(writeText.mock.calls).toEqual([[text], [text], [text]]);
+  term.selection = "local";
+  term.changed();
+  term.osc(oscData("late"));
+  expect(term.key(cmd)).toBe(true);
+  button.onclick!();
+  expect(writeText).toHaveBeenLastCalledWith("local");
+  term.drag();
+  expect(button.disabled).toBe(true);
+  writeText.mockRejectedValueOnce(new Error());
+  term.osc(oscData("retry"));
+  await wait(0);
+  expect(button.textContent).toContain("Copy blocked");
+  expect(button.disabled).toBe(false);
+  retries.pop()!();
+  expect(button.textContent).toBe("Copy selection");
+  expect(term.key(cmd)).toBe(false);
+  expect(writeText).toHaveBeenLastCalledWith("retry");
+  writeText.mockRejectedValueOnce(new Error());
+  button.onclick!();
+  await wait(0);
+  expect(button.textContent).toBe("Use system copy");
+  retries.pop()!();
+  expect(button.textContent).toBe("Copy selection");
+  button.onclick!();
+  expect(writeText).toHaveBeenLastCalledWith("retry");
+  await wait(0);
+  message({ dropped: ["claude"], samples: [] });
+  expect(button.textContent).toBe("Copied");
+  writeText.mockRejectedValueOnce(new Error());
+  button.onclick!();
+  get("tabs").children[2]!.onclick!();
+  await wait(0);
+  expect(button.disabled).toBe(true);
+  expect(button.textContent).toBe("Copy selection");
+  get("tabs").children[0]!.onclick!();
+  writeText.mockRejectedValueOnce(new Error());
+  button.onclick!();
+  term.drag();
+  message({ dropped: ["codex"], samples: [] });
+  term.osc(oscData("dropped"));
+  await wait(0);
+  expect(button.disabled).toBe(true);
+  expect(button.textContent).toBe("Copy selection");
+  expect(term.key(cmd)).toBe(true);
+  expect(writeText).toHaveBeenLastCalledWith("retry");
+});
+
+it("consumes malformed and unsolicited OSC 52 without replying or replacing the remembered copy", async () => {
+  const { terminals, get, verify, clock, writeText, document, events, sockets, retries, message } = await browserFixture().page();
+  verify(1);
+  const term = terminals[0]!;
+  const data = oscData("replacement");
+  term.drag(0);
+  term.drag(0);
+  // With set-clipboard on even a program can imitate this empty target.
+  term.osc(oscData("first"));
+  expect(writeText.mock.calls).toEqual([["first"]]);
+  writeText.mockClear();
+  term.osc(data);
+  clock.time += 1000;
+  term.drag(0);
+  term.osc(data);
+  term.drag(0, 2);
+  term.osc(data);
+  term.data("\x1b[<0;2;1m");
+  term.osc(data);
+  term.drag();
+  sockets[1]!.send.mockClear();
+  for (const bad of [";?", "c;?", ";", "p" + data, "bad_c" + data, ";!!!!", ";YQ=", ";AA=A", ";/+8=", ";" + "AAAA".repeat(262145)]) {
+    expect(term.osc(bad)).toBe(true);
+  }
+  expect(sockets[1]!.send).not.toHaveBeenCalled();
+  clock.time += 16000;
+  term.osc(data);
+  term.drag();
+  get("tabs").children[1]!.onclick!();
+  get("tabs").children[0]!.onclick!();
+  term.osc(data);
+  term.drag();
+  events.get("blur")!();
+  term.osc(data);
+  term.drag();
+  document.hidden = true;
+  events.get("visibilitychange")!();
+  document.hidden = false;
+  term.osc(data);
+  term.drag();
+  sockets[1]!.onclose({ code: 1006 });
+  retries.pop()!();
+  verify(3);
+  term.osc(data);
+  expect(writeText).not.toHaveBeenCalled();
+  get("copy").onclick!();
+  expect(writeText.mock.calls).toEqual([["first"]]);
+  term.drag();
+  message({ finished: { report: "done" } });
+  term.osc(data);
+  expect(writeText).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a hidden terminal's banner and alert across focus, uncertainty and reload", async () => {
+  const { page, notices } = browserFixture();
   const prompt = "❯ ";
   const menu = "Bash command\ncat file\nDo you want to proceed?\n❯ 1. Yes\n  2. No";
   const { update, get, document, focus, terminals } = await page();
@@ -551,6 +716,66 @@ it.for(scenarios)("preserves the original panes and gates real PTY input (%s)", 
         await expect.poll(() => capture("control")).toContain("answer");
         consoleView.socket.send(Buffer.from("\x1b[200~whole\x1btext\x1b[201~"));
         await expect.poll(() => capture("control")).toContain("wholetext");
+        const sentinel = join(root, "clipboard");
+        expect((await runner(["set-option", "-s", "copy-command", scopedCopyCommand(`cat > '${sentinel}'`),
+          ";", "set-window-option", "-g", "mode-keys", "emacs"])).exitCode).toBe(0);
+        const page = await browserFixture().page();
+        page.message({ samples: [], coord: { state: "running" } });
+        page.verify(1);
+        page.verify(3);
+        const drag = async (id: "codex" | "control", expected: string, history = false) => {
+          const socket = id === "control" ? consoleView.socket : a.socket;
+          const index = id === "control" ? 2 : 0;
+          page.get("tabs").children[index]!.onclick!();
+          const term = page.terminals[index]!;
+          const pane = tmux.target(key, id);
+          const display = async (format: string) =>
+            (await runner(["display-message", "-p", "-t", pane, format])).stdout.trim();
+          let y = 1;
+          if (history) {
+            socket.send(Buffer.from("\x1b[<64;1;1M"));
+            await expect.poll(() => display("#{pane_in_mode}")).toBe("1");
+            socket.send(Buffer.from("\x1b[<64;1;1M"));
+            await expect.poll(() => display("#{scroll_position}")).toMatch(/^[1-9]/);
+          } else {
+            await expect.poll(async () => {
+              y = (await runner(["capture-pane", "-p", "-t", pane])).stdout.split("\n").findIndex(line => line.startsWith(expected.split("\n")[0]!)) + 1;
+              return y;
+            }).toBeGreaterThan(0);
+          }
+          let output = "";
+          const collect = (data: Buffer, binary: boolean) => { if (binary) output += data.toString("latin1"); };
+          socket.on("message", collect);
+          const send = (report: string) => {
+            term.data(report);
+            socket.send(Buffer.from(report));
+          };
+          const lines = expected.split("\n");
+          const end = `${lines.at(-1)!.length + 1};${y + lines.length - 1}`;
+          send(`\x1b[<0;1;${y}M`);
+          send(`\x1b[<32;2;${y}M`);
+          send(`\x1b[<32;${end}M`);
+          await expect.poll(() => display("#{pane_in_mode}")).toBe("1");
+          send(`\x1b[<0;${end}m`);
+          // eslint-disable-next-line no-control-regex -- OSC 52 ends in BEL or ST.
+          const sequence = /\x1b\]52;([^\x07\x1b]*)(?:\x07|\x1b\\)/;
+          await expect.poll(() => output).toMatch(sequence);
+          await expect.poll(() => display("#{pane_in_mode}")).toBe("0");
+          socket.off("message", collect);
+          expect(output.split("\x1b]52;")).toHaveLength(2);
+          const data = output.match(sequence)![1]!;
+          expect(data).toBe(oscData(expected));
+          page.writeText.mockClear();
+          term.osc(data);
+          expect(page.writeText.mock.calls).toEqual([[expected]]);
+        };
+        a.socket.send(Buffer.from("history\r".repeat(45) + "héllo🚀\rsecond\r"));
+        await expect.poll(() => capture("codex")).toContain("second");
+        await drag("codex", "héllo🚀\nsecond");
+        await wait(350); // Avoid tmux interpreting the next press as a double click.
+        await drag("codex", "history", true);
+        await drag("control", "answer");
+        expect(existsSync(sentinel)).toBe(false);
         log.write("launcher died\n");
         log.finish(17);
         owner.release();

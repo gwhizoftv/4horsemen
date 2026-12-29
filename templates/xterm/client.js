@@ -60,14 +60,98 @@ async function start() {
     catch { enabled = false; }
     alertButton();
   };
-  const updateCopy = () => { copy.disabled = !navigator.clipboard || !selected?.term.hasSelection(); };
-  copy.onclick = async () => {
-    if (!selected) return;
-    try { await navigator.clipboard.writeText(selected.term.getSelection()); }
-    catch { copy.textContent = "Use system copy"; }
+  let gesture, lastPress, feedbackTimer;
+  let attempt = 0;
+  const live = view => view === selected && view.verified && connected && !document.hidden &&
+    !finished && !revoked && !dropped.has(view.id);
+  function cancelGesture(view) {
+    if (!view || gesture?.view === view) gesture = undefined;
+    if (!view || lastPress?.view === view) lastPress = undefined;
+  }
+  window.addEventListener("blur", () => cancelGesture());
+  document.addEventListener("visibilitychange", () => { if (document.hidden) cancelGesture(); });
+
+  // Observe the reports xterm actually forwards, including releases outside the panel.
+  function mouseReport(view, text) {
+    if (!live(view)) return;
+    const report = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(text);
+    if (!report) return;
+    const [, button, x, y, action] = report;
+    const now = performance.now();
+    if (button === "0" && action === "M") {
+      const double = lastPress?.view === view && lastPress.x === x && lastPress.y === y && now - lastPress.time < 500;
+      lastPress = { view, x, y, time: now };
+      gesture = { view, double, motions: 0 };
+    } else if (gesture?.view === view && !gesture.until) {
+      if (button === "32" && action === "M") gesture.motions++;
+      if (button === "0" && action === "m") {
+        // Each motion queues a separate ownership check before tmux sees the release.
+        if (gesture.motions || gesture.double) gesture.until = now + Math.min(15000, 2000 + 50 * gesture.motions);
+        else gesture = undefined;
+      }
+    }
+  }
+  function resetFeedback() {
+    attempt++;
+    clearTimeout(feedbackTimer);
+    copy.textContent = "Copy selection";
+  }
+  function updateCopy() {
+    copy.disabled = finished || revoked || !selected || dropped.has(selected.id) ||
+      !(selected.term.hasSelection() || selected.copied);
+  }
+  async function writeCopy(text, manual) {
+    if (!text) return;
+    resetFeedback();
+    const current = attempt;
+    let label = "Copied";
+    try { await navigator.clipboard.writeText(text); }
+    catch { label = manual ? "Use system copy" : "Copy blocked: click here or press ⌘C"; }
+    if (current !== attempt) return;
+    copy.textContent = label;
+    feedbackTimer = setTimeout(() => {
+      if (current === attempt) resetFeedback();
+    }, label === "Copied" ? 2000 : 8000);
+  }
+  function handleCopy(view, data) {
+    // Consume even queries without replying. tmux's own copies use an empty target.
+    if (!live(view) || gesture?.view !== view || !gesture.until || performance.now() > gesture.until ||
+        data.length > 1048577 || data[0] !== ";") return true;
+    const payload = data.slice(1);
+    if (payload.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return true;
+    let text;
+    try {
+      const bytes = Uint8Array.from(atob(payload), char => char.charCodeAt(0));
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch { return true; }
+    if (text) {
+      gesture = undefined;
+      view.copied = text;
+      updateCopy();
+      writeCopy(text, false);
+    }
+    return true;
+  }
+  function drop(id) {
+    if (dropped.has(id)) return;
+    dropped.add(id);
+    const view = views.get(id);
+    if (!view) return;
+    cancelGesture(view);
+    view.copied = "";
+    if (view === selected) {
+      resetFeedback();
+      updateCopy();
+    }
+  }
+  copy.onclick = () => {
+    if (copy.disabled) return;
+    writeCopy(selected.term.getSelection() || selected.copied, true);
     selected.term.focus();
   };
   function reveal(id) {
+    cancelGesture();
+    resetFeedback();
     selected = views.get(id);
     for (const view of views.values()) {
       const active = view === selected;
@@ -81,6 +165,12 @@ async function start() {
     updateCopy();
   }
   function render() {
+    if (finished || revoked) {
+      cancelGesture();
+      resetFeedback();
+      for (const view of views.values()) view.copied = "";
+      copy.disabled = true;
+    }
     const list = byId("attention");
     if (finished && !revoked) {
       byId("count").textContent = finished.status || "Complete";
@@ -203,18 +293,37 @@ async function start() {
     const size = () => {
       if (view === selected && panel.clientWidth && panel.clientHeight) send(JSON.stringify({ cols: term.cols, rows: term.rows }));
     };
-    const view = { tab, panel, term, chip, verified: false, fit() {
+    const view = { id, copied: "", tab, panel, term, chip, verified: false, fit() {
       if (view === selected && panel.clientWidth && panel.clientHeight) { addon.fit(); size(); }
     } };
     if (id === "control") { view.note = element("pre", panel); view.note.hidden = true; }
     views.set(id, view);
     let socket;
     tab.onclick = () => reveal(id);
-    term.onData(text => send(new TextEncoder().encode(text)));
+    term.onData(text => {
+      mouseReport(view, text);
+      send(new TextEncoder().encode(text));
+    });
     term.onBinary(text => send(Uint8Array.from(text, char => char.charCodeAt(0))));
-    term.onSelectionChange(updateCopy);
+    term.parser.registerOscHandler(52, data => handleCopy(view, data));
+    term.attachCustomKeyEventHandler(event => {
+      if (event.type !== "keydown" || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
+          event.key.toLowerCase() !== "c" || view !== selected || term.hasSelection() || !view.copied) return true;
+      event.preventDefault();
+      writeCopy(view.copied, true);
+      return false;
+    });
+    term.onSelectionChange(() => {
+      if (term.hasSelection()) {
+        cancelGesture(view);
+        view.copied = "";
+        if (view === selected) resetFeedback();
+      }
+      updateCopy();
+    });
     new ResizeObserver(view.fit).observe(panel);
     const verify = ok => {
+      if (!ok) cancelGesture(view);
       view.verified = ok;
       term.options.disableStdin = !ok;
       if (ok) view.fit();
@@ -232,7 +341,7 @@ async function start() {
       };
       socket.onclose = ({ code }) => {
         socket = undefined;
-        if (code === DROPPED) dropped.add(id);
+        if (code === DROPPED) drop(id);
         if (code === REVOKED) revoked = true;
         verify(false);
         if (!revoked && !dropped.has(id)) setTimeout(view.connect, 2000);
@@ -246,7 +355,7 @@ async function start() {
     const feed = connection("status");
     feed.onmessage = ({ data }) => {
       const message = JSON.parse(data);
-      for (const id of message.dropped || []) dropped.add(id);
+      for (const id of message.dropped || []) drop(id);
       if (message.finished) finished = message.finished;
       if (message.ready) {
         feedId = message.feed;
@@ -259,6 +368,7 @@ async function start() {
       render();
     };
     feed.onclose = ({ code, reason }) => {
+      cancelGesture();
       connected = false;
       snapshot = undefined;
       duplicate = code === DUPLICATE;
