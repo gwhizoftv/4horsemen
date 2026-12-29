@@ -6,14 +6,14 @@ import { isDeepStrictEqual } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
 import { issueRuntimePaths } from "./paths.js";
 import { currentRunner, stoppedConsole } from "./coordinatorRunner.js";
-import { readAgentLifecycle } from "./agentLifecycle.js";
+import { existingLifecycle } from "./agentLifecycle.js";
 import { issueCommand, renderIssueReport } from "./issueReport.js";
 import { readStartState, atomicWriteJson, readCursorsState, themeNames, type AgentConfig, type ViewerSettings } from "./state.js";
 import { agentOwnerUiDefaults } from "./setupWorkspace.js";
 import { ownerSnapshot } from "./ownerAttention.js";
 import { resolveTerminalProfile, TmuxController, runTmux, type TmuxRunner } from "./tmux.js";
 import {
-  assets, daemonAddress, daemonBuild, daemonFile, nativePty, readDaemon, secret, startIdentity, writeLaunchFile,
+  assets, daemonAddress, daemonBuild, daemonFile, nativePty, readDaemon, secret, issueIdentity, writeLaunchFile,
   type DaemonRecord, type Pty, type Registration, type SpawnPty
 } from "./xtermOwnerUi.js";
 
@@ -89,6 +89,7 @@ type Page = {
   dropped: Set<string>; uncertain: boolean;
   pending?: { credential: string; until: number };
   finished?: { report: string; url: string | null };
+  finishedRevision?: number;
   console?: { state: string; token?: string; output?: string; resume?: string; exitCode?: number | null };
 };
 
@@ -300,20 +301,24 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     const { key, agents, start } = page.spec;
     if (key === "manual") return true;
     let state;
-    let identity;
     try {
-      state = readCursorsState(issueRuntimePaths(root, key));
-      identity = startIdentity(root, key);
+      const paths = issueRuntimePaths(root, key);
+      state = readCursorsState(paths);
+      const saved = readStartState(paths);
+      if (issueIdentity(key, saved) !== start || state.abandoned) { revoke(page); return false; }
+      // Upgrades also call current synchronously. Keep optional diagnostics
+      // read-only and isolate report failures to this page.
+      if (state.completed && page.finishedRevision !== state.stateRevision) {
+        page.finished = {
+          report: renderIssueReport(saved, state, existingLifecycle(paths) ?? undefined), url: state.publication.url
+        };
+        page.finishedRevision = state.stateRevision;
+      }
     } catch {
       suspend(page);
       return false;
     }
-    if (identity !== start || state.abandoned) { revoke(page); return false; }
     if (state.completed) {
-      const paths = issueRuntimePaths(root, key);
-      page.finished = {
-        report: renderIssueReport(readStartState(paths), state, readAgentLifecycle(paths)), url: state.publication.url
-      };
       page.uncertain = false;
       for (const view of page.views.values()) view.close();
       return true;

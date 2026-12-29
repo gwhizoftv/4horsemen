@@ -14,7 +14,7 @@ import { coordCliEntry } from "./githubAuth.js";
 import { sha256, sha256OfFile } from "./hash.js";
 import { resolvesExecutable } from "./hookPolicy.js";
 import { assertNoSymlink, containedPath, issueRuntimePaths } from "./paths.js";
-import { acquireExclusiveLock, readStartState, type AgentConfig, type ViewerSettings } from "./state.js";
+import { acquireExclusiveLock, readStartState, type AgentConfig, type StartState, type ViewerSettings } from "./state.js";
 import type { BrowserBatch, PrimaryIdentity, SessionKey } from "./tmux.js";
 
 const require = createRequire(import.meta.url);
@@ -29,12 +29,12 @@ export type Registration = {
   key: SessionKey; primary: PrimaryIdentity | null; namespace: string | null; group: string;
   agents: readonly AgentConfig[]; settings: ViewerSettings; start?: string;
 };
-export const startIdentity = (root: string, key: SessionKey) => {
-  if (key === "manual") return undefined;
-  const { issue, issueSessionId, createdAt } = readStartState(issueRuntimePaths(root, key));
+export const issueIdentity = (key: number, { issue, issueSessionId, createdAt }: StartState) => {
   if (issue !== key) throw new Error("Issue changed");
   return issueSessionId + "/" + createdAt;
 };
+export const startIdentity = (root: string, key: SessionKey) =>
+  key === "manual" ? undefined : issueIdentity(key, readStartState(issueRuntimePaths(root, key)));
 
 export const assets = (): Record<string, string> => {
   const dir = resolve(dirname(coordCliEntry()), "../templates/xterm");
