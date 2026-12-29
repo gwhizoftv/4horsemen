@@ -481,9 +481,19 @@ Browser mode opens a single local page. Select a tab to type or paste into
 its tmux client. The status bar shows only the machine name, time and date
 on the left. The first connected page keeps control if you open a second copy.
 To switch copies, close the first page and reload the second.
-When tmux or an application uses the mouse, hold **Option**
-on macOS or **Shift** on Linux while dragging to select text. Choose
-**Copy selection** to copy it to the clipboard.
+Drag across text and release to copy it to the clipboard of the computer
+showing the page, including through `coord remote`. The highlight disappears
+and the button briefly shows `Copied`. Press **⌘C** on macOS or choose
+**Copy selection** to copy the same text again. If the browser blocks the
+automatic copy, the button says so. Click it or press **⌘C** to try again.
+
+An agent that uses the mouse itself, such as Claude or Grok, does its own
+copying. To select text in the browser instead, hold **Option** on macOS or
+**Shift** on Linux while dragging, then copy it the same way. Also use this if
+tmux's `set-clipboard` is `off`, because tmux then sends nothing to the page.
+With `set-clipboard on`, a program in the tab can imitate a copy for a few
+seconds after you drag there. tmux's default, `external`, blocks this.
+
 Resizing the visible panel fits the terminal to it. During reconnect, input
 is disabled. If tmux switches a browser link to another window, the viewer
 drops pending input and checks exclusive ownership before restoring the

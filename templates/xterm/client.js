@@ -60,14 +60,94 @@ async function start() {
     catch { enabled = false; }
     alertButton();
   };
-  const updateCopy = () => { copy.disabled = !navigator.clipboard || !selected?.term.hasSelection(); };
-  copy.onclick = async () => {
+  // tmux sends a finished mouse selection as OSC 52, like any program could.
+  // Take one copy only after the owner's own drag or double-click in this view.
+  let gesture;
+  let press;
+  let attempt = 0;
+  let copyTimer;
+  const live = view => view === selected && view.verified && connected && !revoked && !finished &&
+    !dropped.has(view.id) && !document.hidden;
+  const cancelGesture = (view = gesture?.view) => {
+    if (gesture?.view === view) gesture = press = undefined;
+  };
+  const updateCopy = () => {
+    copy.disabled = !!finished || !navigator.clipboard || !(selected?.term.hasSelection() || selected?.copied);
+  };
+  const resetCopy = () => {
+    attempt++;
+    clearTimeout(copyTimer);
+    copy.textContent = "Copy selection";
+  };
+  const writeCopy = async (text, manual) => {
+    if (!text) return;
+    resetCopy();
+    const mine = attempt;
+    let label = "Copied";
+    // Call before any await: Safari allows this only directly inside a click or key press.
+    try { await navigator.clipboard.writeText(text); }
+    catch { label = manual ? "Use system copy" : "Copy blocked: click here or press ⌘C"; }
+    if (mine !== attempt) return;
+    copy.textContent = label;
+    copyTimer = setTimeout(resetCopy, label === "Copied" ? 2000 : 8000);
+  };
+  copy.onclick = () => {
     if (!selected) return;
-    try { await navigator.clipboard.writeText(selected.term.getSelection()); }
-    catch { copy.textContent = "Use system copy"; }
+    void writeCopy(selected.term.getSelection() || selected.copied, true);
     selected.term.focus();
   };
+  const endCopy = () => {
+    cancelGesture();
+    for (const view of views.values()) view.copied = "";
+    resetCopy();
+    updateCopy();
+  };
+  const drop = id => {
+    if (dropped.has(id)) return;
+    dropped.add(id);
+    const view = views.get(id);
+    if (!view) return;
+    cancelGesture(view);
+    view.copied = "";
+    if (view === selected) { resetCopy(); updateCopy(); }
+  };
+  // xterm.js reports the mouse here only when tmux owns it, so Option and Shift drags never match.
+  const trackMouse = (view, text) => {
+    const [, button, x, y, end] = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(text) || [];
+    const now = performance.now();
+    if (button === "0" && end === "M") {
+      const cell = x + ";" + y;
+      const double = press?.view === view && press.cell === cell && now - press.at < 500;
+      press = { view, cell, at: now };
+      gesture = live(view) ? { view, double, motions: 0 } : undefined;
+    } else if (gesture?.view !== view || gesture.until) return;
+    else if (button === "32" && end === "M") gesture.motions++;
+    else if (button === "0" && end === "m") {
+      // The daemon checks the view before each report, so the copy arrives later after a longer drag.
+      if (gesture.motions || gesture.double) gesture.until = now + Math.min(15000, 2000 + 50 * gesture.motions);
+      else gesture = undefined;
+    }
+  };
+  const acceptCopy = (view, data) => {
+    if (gesture?.view !== view || !(performance.now() <= gesture.until) || !live(view)) return;
+    // tmux leaves the selection field empty. Programs usually name one.
+    const body = data.slice(1);
+    if (data[0] !== ";" || body.length > 1048576 || body.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(body)) return;
+    let text;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+        .decode(Uint8Array.from(atob(body), char => char.charCodeAt(0)));
+    } catch { return; }
+    gesture = undefined;
+    view.copied = text;
+    updateCopy();
+    void writeCopy(text, false);
+  };
+  window.addEventListener("blur", () => cancelGesture());
+  document.addEventListener("visibilitychange", () => { if (document.hidden) cancelGesture(); });
   function reveal(id) {
+    cancelGesture();
+    resetCopy();
     selected = views.get(id);
     for (const view of views.values()) {
       const active = view === selected;
@@ -82,6 +162,7 @@ async function start() {
   }
   function render() {
     const list = byId("attention");
+    if (finished || revoked) endCopy();
     if (finished && !revoked) {
       byId("count").textContent = finished.status || "Complete";
       document.title = title + " · " + byId("count").textContent;
@@ -203,19 +284,35 @@ async function start() {
     const size = () => {
       if (view === selected && panel.clientWidth && panel.clientHeight) send(JSON.stringify({ cols: term.cols, rows: term.rows }));
     };
-    const view = { tab, panel, term, chip, verified: false, fit() {
+    const view = { id, tab, panel, term, chip, verified: false, copied: "", fit() {
       if (view === selected && panel.clientWidth && panel.clientHeight) { addon.fit(); size(); }
     } };
     if (id === "control") { view.note = element("pre", panel); view.note.hidden = true; }
     views.set(id, view);
     let socket;
     tab.onclick = () => reveal(id);
-    term.onData(text => send(new TextEncoder().encode(text)));
+    term.onData(text => {
+      trackMouse(view, text);
+      send(new TextEncoder().encode(text));
+    });
     term.onBinary(text => send(Uint8Array.from(text, char => char.charCodeAt(0))));
-    term.onSelectionChange(updateCopy);
+    term.onSelectionChange(() => {
+      if (term.hasSelection()) { cancelGesture(view); view.copied = ""; }
+      updateCopy();
+    });
+    // Always handled and never answered, so a clipboard read gets no reply.
+    term.parser.registerOscHandler(52, data => { acceptCopy(view, data); return true; });
+    term.attachCustomKeyEventHandler(event => {
+      if (event.type !== "keydown" || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
+          event.key.toLowerCase() !== "c" || term.hasSelection() || !view.copied) return true;
+      event.preventDefault();
+      void writeCopy(view.copied, true);
+      return false;
+    });
     new ResizeObserver(view.fit).observe(panel);
     const verify = ok => {
       view.verified = ok;
+      if (!ok) cancelGesture(view);
       term.options.disableStdin = !ok;
       if (ok) view.fit();
       render();
@@ -232,7 +329,7 @@ async function start() {
       };
       socket.onclose = ({ code }) => {
         socket = undefined;
-        if (code === DROPPED) dropped.add(id);
+        if (code === DROPPED) drop(id);
         if (code === REVOKED) revoked = true;
         verify(false);
         if (!revoked && !dropped.has(id)) setTimeout(view.connect, 2000);
@@ -246,7 +343,7 @@ async function start() {
     const feed = connection("status");
     feed.onmessage = ({ data }) => {
       const message = JSON.parse(data);
-      for (const id of message.dropped || []) dropped.add(id);
+      for (const id of message.dropped || []) drop(id);
       if (message.finished) finished = message.finished;
       if (message.ready) {
         feedId = message.feed;
@@ -260,6 +357,7 @@ async function start() {
     };
     feed.onclose = ({ code, reason }) => {
       connected = false;
+      cancelGesture();
       snapshot = undefined;
       duplicate = code === DUPLICATE;
       moved = duplicate && !!reason;
