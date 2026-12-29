@@ -973,7 +973,7 @@ const defaultManualUi = (backend: TerminalBackend, reply?: (url: string) => void
 };
 
 const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend: TerminalBackend,
-  log?: ReturnType<typeof openRunnerLog>): Promise<number> => {
+  hosted: boolean): Promise<number> => {
   const cursors = readCursorsState(paths);
   if (!cursors.completed) return 0;
   if (cursors.postComplete?.some(row => row.status === "running" || row.status === "pending")) {
@@ -984,18 +984,17 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend
   const agentIds = start.agents.map(agent => agent.id);
   const workspace = issueTerminalWorkspace(paths);
   const options = { issue: start.issue, agentIds, ...workspace, log: io.stdout, finish: true };
-  if (log) {
+  if (hosted) {
     const terminal = backend.create(workspace);
     if (!terminal.stopAgents) throw new Error("Cannot stop agent panes");
     const warning = await terminal.stopAgents(start.issue, agentIds, closerFor(options, [start.issue]));
     if (warning) io.stderr("Cannot close all owner views. The report is saved.\n");
   }
-  const outcome = log ? null : await backend.detachIssue(options);
+  const outcome = hosted ? null : await backend.detachIssue(options);
   const result = readyClones(paths, start, io, outcome?.killedSessions.length);
-  if (log) {
-    log.finish(result);
-    await backend.detachIssue({ ...options, agentIds: [], terminalCloser: null });
-  }
+  // runCli writes the only exit trailer, after the last session is gone
+  // or its failure has been logged.
+  if (hosted) await backend.detachIssue({ ...options, agentIds: [], terminalCloser: null });
   return result;
 };
 
@@ -1330,7 +1329,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
     // A final tick may complete while q is pending; stopping never tears down
     // agent sessions, even if completed became true during that last effect.
-    return controller.signal.aborted ? stopCode : detachCompletedIssue(paths, io, terminalBackend, log);
+    return controller.signal.aborted ? stopCode : detachCompletedIssue(paths, io, terminalBackend, !!log);
   };
 
   const acquire = async (root: string, issue: number, join: boolean) => {

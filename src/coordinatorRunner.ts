@@ -9,7 +9,7 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as wait } from "node:timers/promises";
 import { assertNoSymlink, containedPath, coordinatorDirectory, coordinatorLog, issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
 import { sha256 } from "./hash.js";
-import { atomicWriteJson, type CoordinatorConfig } from "./state.js";
+import { atomicWriteJson, readCursorsState, type CoordinatorConfig } from "./state.js";
 import { existingIssueRuntime, legacyRoot, listIssueNumbersInWorkspace, matchesConfig } from "./workspace.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
 
@@ -338,19 +338,22 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
   try {
     const printTail = () => output(tail.replace(exitLine, "").trimEnd().split("\n").slice(-100).join("\n") + "\n");
     const alive = watchRunner(record);
+    // Killing the hosting session disconnects tmux before the coordinator
+    // can log its result. This is not a voluntary detach from a live issue.
+    const completing = () => fstatSync(current).nlink && existsSync(paths.cursors) && readCursorsState(paths).completed;
     drain();
     for (const join of [restore, attach]) {
       if (!join || exitLine.test(tail) || !fstatSync(current).nlink) continue;
       try { await join(); }
       catch (error) {
         drain();
-        if (!exitLine.test(tail) && await alive()) throw error;
+        if (!exitLine.test(tail) && await alive() && !completing()) throw error;
         break;
       }
       drain();
     }
     if (attach) {
-      if (!exitLine.test(tail) && await alive()) {
+      if (!exitLine.test(tail) && await alive() && !completing()) {
         if (tail) printTail();
         output(`Coordinator still running. Rejoin with coord ${record.issue}.\n`);
         return 0;
@@ -359,7 +362,7 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       process.on("SIGTERM", forward);
       process.on("SIGINT", forward);
     }
-    while (await alive()) { drain(); await wait(150); }
+    while (!exitLine.test(tail) && await alive()) { await wait(150); drain(); }
     drain();
     const code = exitLine.exec(tail)?.[1];
     let fallback;

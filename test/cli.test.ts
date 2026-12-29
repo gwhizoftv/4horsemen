@@ -453,7 +453,7 @@ it("hosts a paused run on an isolated tmux server, follows redirected output and
   } finally { tmux("kill-server"); }
 }, 30000);
 
-it("finishes hosted clone cleanup and records the result when detach sends SIGTERM", async () => {
+it.each([false, true])("records the final hosted result after SIGTERM during cleanup (late detach fails %s)", async fails => {
   const { paths } = await pausedSoloIssue();
   const parent = claimRunner(paths.coordRoot, 1, "start");
   const input: TerminalInput = new PassThrough(), output: TerminalOutput = new PassThrough();
@@ -466,26 +466,46 @@ it("finishes hosted clone cleanup and records the result when detach sends SIGTE
     expect(process.listenerCount("SIGTERM")).toBeGreaterThan(before);
     process.emit("SIGTERM", "SIGTERM");
   });
-  const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockResolvedValue({
-    killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped"
+  let attached: Promise<number> | undefined;
+  let transcript = "";
+  const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockImplementation(async () => {
+    expect(readFileSync(coordinatorLog(paths), "utf8")).not.toContain("[coord exit");
+    // tmux closes the client before the hosting process sees the result.
+    attached = followRunner(paths, currentRunner(paths.coordRoot, 1)!, text => { transcript += text; },
+      async () => {}, async () => { throw new Error("no pane"); });
+    await new Promise(resolve => setTimeout(resolve, 75));
+    if (fails) throw new Error("late teardown failed");
+    return { killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped" };
   });
   vi.stubEnv("TMUX_PANE", "%12");
   try {
     const result = runCli(["run", "--issue", "1", "--coord-runtime", paths.coordRoot], {
       terminal: { input, output },
-      io: { env: { ...process.env, COORD_CLAIM_HANDOVER: parent.row.token }, stdout: () => {} },
+      io: { env: { ...process.env, COORD_CLAIM_HANDOVER: parent.row.token }, stdout: () => {}, stderr: () => {} },
       terminalBackend: { ...defaultTerminalBackend, detachIssue,
         create: workspace => Object.assign(defaultTerminalBackend.create(workspace), { stopAgents }) },
       makeRunLoop: () => ({ ...fakeLoop(paths), run: async () => {
         mutateCursorsState(paths, s => ({ ...s, completed: true }));
       } })
     });
+    const record = currentRunner(paths.coordRoot, 1)!;
     parent.release();
-    expect(await result).toBe(0);
+    expect(await result).toBe(fails ? 2 : 0);
     expect(currentRunner(paths.coordRoot, 1)).toBeUndefined();
     expect(stopAgents).toHaveBeenCalledOnce();
     expect(detachIssue).toHaveBeenCalledOnce();
-    expect(readFileSync(coordinatorLog(paths), "utf8")).toMatch(/Clone readiness:[^\n]*\n\n\[coord exit 0\]\n$/);
+    expect(await attached).toBe(fails ? 2 : 0);
+    expect(transcript).not.toContain("Coordinator still running");
+    const log = readFileSync(coordinatorLog(paths), "utf8");
+    expect(log.match(/\[coord exit /g)).toHaveLength(1);
+    if (fails) {
+      expect(transcript).toContain("late teardown failed");
+      expect(log).toMatch(/coord: late teardown failed\n\n\[coord exit 2\]\n$/);
+      let text = "";
+      expect(await followRunner(paths, { ...record, command: "exited" }, value => { text += value; }, undefined,
+        async () => { throw new Error("no pane"); })).toBe(2);
+      expect(text).toContain("late teardown failed");
+    } else expect(log).toMatch(/Clone readiness:[^\n]*\n\n\[coord exit 0\]\n$/);
     expect(process.listenerCount("SIGTERM")).toBe(before);
   } finally { parent.release(); vi.unstubAllEnvs(); }
 });
