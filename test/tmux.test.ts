@@ -1103,7 +1103,7 @@ describe("tmux boundary", () => {
   it("explains how to preserve an unrecognized shell in a legacy control window", async () => {
     const tmux = new TmuxController(async () => ok("%1:control:0:nu:1:412:"), null, null, null);
     await expect(tmux.hostConsole(1, ["coord"], {}, "/")).rejects.toThrow(
-      /coord-1:control \(nu\).*tmux rename-window -t '=coord-1:=control' saved-control.*default-shell/
+      /coord-1:control \(nu\).*tmux rename-window -t '=coord-1:=control' saved-control and retry\.$/
     );
   });
 
@@ -2833,6 +2833,9 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     try {
       await browser.ensureSession(9, agents);
       expect(await browser.confirmLaunch(9)).toEqual([]);
+      const pane = await browser.inspectPane("coord-9:claude");
+      expect(pane.alive).toBe(true);
+      expect(pane.unknown).toBeUndefined();
       const result = await browser.openOwnerAgentClients(9, agents);
       expect(batch).toHaveBeenCalledOnce();
       const primary = await browser.primaryIdentity(9);
@@ -3129,17 +3132,25 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
 
   it("cannot replace a pane revived between inspection and respawn", async () => {
     const { runner, agents, stop } = realOwnerViews("revived");
+    let id = "", before = "";
+    const inspect = async () => (await runner(["display-message", "-p", "-t", id,
+      "#{history_size}:#{remain-on-exit}:#{automatic-rename}:#{pane_current_command}"])).stdout.trim();
     const tmux = new TmuxController(async (args, input) => {
       if (args[0] === "source-file" && input?.includes("respawn-pane")) {
-        expect((await runner(["respawn-pane", "-t", "coord-9:control", "/bin/cat"])).exitCode).toBe(0);
+        id = (await runner(["display-message", "-p", "-t", "coord-9:control", "#{pane_id}"])).stdout.trim();
+        expect((await runner(["respawn-pane", "-t", id, "/bin/sh", "-c", "i=0; while [ $i -lt 100 ]; do echo work; i=$((i+1)); done; exec /bin/cat"])).exitCode).toBe(0);
+        await runner(["set-option", "-w", "-t", id, "remain-on-exit", "off"]);
+        await runner(["set-option", "-w", "-t", id, "automatic-rename", "on"]);
+        await expect.poll(inspect).toMatch(/^[1-9]\d*:.*:cat$/);
+        before = await inspect();
       }
       return runner(args, input);
     }, null, null, null);
     try {
       await tmux.ensureSession(9, []);
       await expect(tmux.hostConsole(9, ["false"], {}, agents[0].root)).rejects.toThrow(/control/);
-      await expect.poll(async () => (await runner(["display-message", "-p", "-t", "coord-9:control",
-        "#{pane_dead}:#{pane_current_command}"])).stdout.trim()).toBe("0:cat");
+      expect(before).not.toBe("");
+      expect(await inspect()).toBe(before);
     } finally { await stop(); }
   });
 
@@ -3255,7 +3266,7 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     const logs = join(root, "terminal-#{pane_id}-%Y");
     mkdirSync(clone);
     const socket = `coord-test-${process.pid}-${Date.now()}`;
-    const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input);
+    const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input, { ...process.env, LC_ALL: "C" });
     const controller = new TmuxController(runner, null, null, null, noopSleep, "grp", null);
     const agent = { id: "claude", root: clone, launcher: "start-claude.sh", delivery: "both" as const };
     const logDir = () => logs;

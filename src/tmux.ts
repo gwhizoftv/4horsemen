@@ -28,7 +28,8 @@ export const tmuxSessionExists = async (name: string, runner: ProcessRunner, cwd
 
 export const runTmux: TmuxRunner = (args, input, env, signal) =>
   new Promise((resolvePromise, reject) => {
-    const child = spawn("tmux", [...args], {
+    // A C-locale client otherwise replaces even tab field separators with underscores.
+    const child = spawn("tmux", ["-u", ...args], {
       stdio: ["pipe", "pipe", "pipe"],
       ...(env === undefined ? {} : { env }),
       ...(signal === undefined ? {} : { signal })
@@ -1404,7 +1405,7 @@ export class TmuxController implements TerminalAdapter {
     const targets = [...this.launched].filter(t => t.startsWith(session + ":"));
     if (!targets.length) return [];
     const sample = async (target: string) => {
-      const result = await this.runner(["-u", "display-message", "-p", "-t", target,
+      const result = await this.runner(["display-message", "-p", "-t", target,
         "#{session_name}\t#{window_name}\t#{pane_dead}\t#{pane_current_command}\t#{pane_dead_status}\t#{pane_dead_signal}\t#{@coord-log}"]);
       const [name, window, dead, program = "", status = "", signal = "", log = ""] = result.stdout.replace(/\n$/, "").split("\t");
       const valid = !result.exitCode && name + ":" + window === target;
@@ -1445,8 +1446,7 @@ export class TmuxController implements TerminalAdapter {
         "#{pane_id}:#{window_name}:#{pane_dead}:#{pane_current_command}:#{window_panes}:#{pid}:#{pane_start_command}"], deadline);
       const [observed = "", name, dead, program = "", count, server, ...start] = pane.stdout.trimEnd().split(":");
       const refusal = () => new Error(`Cannot host coordinator in ${session}:control (${program || "missing"}). ` +
-        `Coord needs one exited pane. To keep this window, run tmux rename-window -t '=${session}:=control' saved-control and retry. ` +
-        "If a startup file switches shells, check tmux's default-shell setting.");
+        `Coord needs one exited pane. To keep this window, run tmux rename-window -t '=${session}:=control' saved-control and retry.`);
       if (pane.exitCode || name !== "control" || !/^%\d+$/.test(observed) || count !== "1" || (id && id !== observed)) throw refusal();
       id = observed;
       if (dead === "1") break;
@@ -1469,13 +1469,14 @@ export class TmuxController implements TerminalAdapter {
     // A literal newline in source-file strips indentation from the next line, even inside single quotes.
     const quote = (word: string) => '"' + word.replace(/[\\"$]/g, "\\$&")
       .replaceAll("\n", "\\n").replaceAll("\r", "\\r").replaceAll("\t", "\\t") + '"';
+    // One command sequence stops at the first error. Separate source-file
+    // lines would still change a revived pane after respawn refused it.
     const script = [
+      ["respawn-pane", "-t", id, "-c", cwd, ...variables, "/bin/sh", "-c", wrapper],
       ["set-option", "-w", "-t", id, "remain-on-exit", "on"],
       ["set-option", "-w", "-t", id, "automatic-rename", "off"],
-      // Without -k, tmux itself refuses a pane revived after inspection.
-      ["respawn-pane", "-t", id, "-c", cwd, ...variables, "/bin/sh", "-c", wrapper],
       ["clear-history", "-t", id]
-    ].map(args => args.map(quote).join(" ")).join("\n") + "\n";
+    ].map(args => args.map(quote).join(" ")).join(" ; ") + "\n";
     const result = await this.runner(["source-file", "-"], script);
     if (result.exitCode) throw new Error(`Cannot launch coordinator in ${session}:control. Check tmux and retry.`);
     return id;
@@ -1554,8 +1555,7 @@ export class TmuxController implements TerminalAdapter {
 
   async primaryIdentity(key: SessionKey): Promise<PrimaryIdentity> {
     const session = this.sessionName(key);
-    // Without -u a C-locale tmux client replaces even the field separators with underscores.
-    const [id, created, server, name, socket] = (await this.runBounded(["-u", "display-message", "-p", "-t",
+    const [id, created, server, name, socket] = (await this.runBounded(["display-message", "-p", "-t",
       `=${session}:`, "#{session_id}\t#{session_created}\t#{pid}\t#{session_name}\t#{socket_path}"],
     Date.now() + OWNER_ATTACH_TIMEOUT_MS)).replace(/\n$/, "").split("\t");
     if (!socket || !isAbsolute(socket) || !id || !/^\$\d+$/.test(id) || !created || !server || name !== session)
