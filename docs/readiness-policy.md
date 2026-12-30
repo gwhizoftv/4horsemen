@@ -12,27 +12,52 @@ refusal codes. Explicit owner reminders follow the separate contract below.
 | Stall watchdog | transcript growth, tool hooks, pane repaint | whether owed work needs one resend |
 | Workflow truth | the `complete` file plus Git pin **or** accepted response + published batch | whether the work actually happened |
 
-## Explicit owner reminders
+## Explicit owner reminders and immediate steering
 
-The interactive `n` command lists every configured agent and sends each selected
-owner reminder on the next poll, even during a manual pause or hold. An agent
-that owes work (an ordered action whose `complete` is missing) is resent its
-current action with the resend prefix below. An agent that owes nothing is sent
-nothing; the run loop logs that and journals `nudge-deferred` with
-`code: "no-owed-action"`. Owner sends bypass automatic prompt, composer,
-foreground, spacing, budget and reservation gates. The one
-exception is a final review, which goes only to its [confirmed
-session](#final-review-sessions). Copy mode is cancelled before typing; capture is optional and used only to choose vim keys. Configured
-pull-only delivery does not prevent an explicit owner send.
+The interactive `n` command and `/steer! <text>` share the same ordered owner
+request queue and menu (every configured agent, or all), running on the next
+poll even during a manual pause (including a `--pause` startup hold) or safety
+hold:
+
+- **`n` with a verifiably owed action** (active agent, `ordered` cursor, missing
+  `complete`, and matching `action.md`) resends that action with the resend
+  prefix below (`messageKind: "action"`).
+- **`n` without a verifiably owed action** (before JOIN, waiting for peers,
+  pending completion, dropped agent, or missing/mismatched `action.md`) sends a
+  neutral wake-up telling the agent not to start or repeat an earlier action and
+  to wait for the next assignment (`messageKind: "wake-up"`, no `actionId`). It
+  never calls `markActionInjected`, creates an action, or alters `complete`.
+- **`/steer! <text>`** sends literal text directly to the selected agent(s) on
+  the next poll without queuing it for the next cohort (`messageKind: "guidance"`,
+  no `actionId`), leaving plain `/steer <text>` as queued cohort guidance only.
+
+Owner sends bypass automatic prompt, composer, turn-chrome, foreground, spacing,
+budget, and reservation gates for **every** agent, including Grok and the first
+copy of a final review. Forced input can answer a dialog (such as a Grok
+permission prompt), append to a draft, or interrupt a running turn (e.g.,
+Claude's Escape submit); the owner decides when forcing is safe. Session and
+pane identity checks still apply to a [final review](#final-review-sessions),
+and a wake-up or `/steer!` text is refused for a reviewer whose assigned final
+review has not been sent yet (so the fresh session is not consumed before the
+review arrives) while still delivering to other selected agents. Copy mode is
+cancelled before typing; capture is optional and used only to choose vim keys
+and Grok focus/already-waiting conveniences. Configured pull-only delivery does
+not prevent an explicit owner send.
+
+Starting a fresh issue with `--pause` (`coord <issue> --pause` or
+`coord start <issue> --pause`) launches agent terminals under the existing
+manual pause before any action is prepared or nudged, so the owner can type
+trust answers or settings directly into agent windows and release with `p`/Space
+or `coord resume`.
 
 Every selection has a unique request ID and a journal outcome: `nudged` for
-successful terminal injection and `nudge-deferred` for failures, uncertainty or
-a skipped agent. A concurrent assignment/submission change is reported as failed
-before typing, or uncertain between keys. A change noticed after the complete
-submit succeeds does not undo terminal delivery. Owner sends do not spend or
-reset automatic send credit, clear reservations, release holds or remove
-submitted files, and automatic delivery adds no send to the same agent in that
-poll.
+successful terminal injection and `nudge-deferred` for failures or uncertainty.
+A concurrent assignment/submission change during an owed resend is reported as
+failed before typing, or uncertain between keys. A change noticed after the
+complete submit succeeds does not undo terminal delivery. Owner sends do not
+spend or reset automatic send credit, clear reservations, release holds or
+remove submitted files, and automatic delivery adds no send to the same agent
+in that poll.
 
 ## Final review sessions
 
@@ -70,9 +95,12 @@ cannot replace the reviewer or end a wait, including while the issue is held.
 If the first status has no conversation ID, coord can publish the review and
 send its first prompt to that unused launch. An invocation, a finished turn or
 the appearance of a conversation between that blank status and the first send
-blocks it. The first owner send has the same checks. Coord checks the empty
-composer before typing and the full message before Enter. Leave the pane
-untouched until delivery. A changed pane or draft can stop a partial send.
+blocks it. Automatic sends check the empty composer before typing and the full
+message before Enter; explicit owner `n` keeps the session, pane-identity, and
+`firstSend` checks while bypassing prompt/composer vetoes through `remind`.
+A wake-up or `/steer!` text is refused while that first review copy is still
+unsent. Leave the pane untouched until delivery. A changed pane or draft can
+stop a partial automatic send.
 
 The first attempt is saved before typing. Restarting coord, releasing a hold or
 a quiet minute cannot send the initial message again to that launch. If the
@@ -174,8 +202,19 @@ older layout without rules needs an empty `>` row, a visible vendor name and no
 such dialog below.
 
 The vendor's own hint in the box counts as empty: Claude's dim suggestion and
-Antigravity's startup hint in palette color 103. Any other text is a draft. The
-box ends only at a rule with the same column and width as the one above it, so an
+Antigravity's startup hint in palette color 103 or bright black (`SGR 90`). Any
+other text is initially treated as non-empty. For Antigravity automatic sends,
+when a closed ruled box passes turn, trust, verify, and dialog checks and fails
+only with `antigravity-composer-not-ready` with visible non-hint text on its
+first row (not a multi-line draft starting on a lower row), coord tests that
+distinct box text once by sending a single unreserved `Space` (guarded by
+`injectionGate` and, for a review pane, `sendKey`), waiting `300 ms` and
+recapturing up to three times. If the suggestion clears, delivery continues into
+the usual `2.5 s` recapture and send; if text remains, coord leaves the Space
+(never sending `BSpace`), caches the trimmed box text per target until the box
+reads empty so subsequent polls do not repeat the probe, and returns
+`antigravity-composer-not-ready` with zero send charge and no hold. The box ends
+only at a rule with the same column and width as the one above it, so an
 indented divider or marker belongs to the draft, and so does any other row in the
 box, indented or not. If no matching rule closes Claude's box, only an empty first
 row with nothing but a rule under it passes. The rule above Claude's prompt can hold
@@ -227,8 +266,11 @@ typing replaces.
 The screen is then read again, and Enter is pressed only if the composer holds
 exactly that message. If the same message was already waiting, only Enter is
 sent. Sign-in, trust and permission screens replace the composer, and Enter
-would answer them, so they block both keys. Owner reminders pass the same
-checks. A refusal after the text was typed becomes a `delivery-uncertain` hold.
+would answer them, so they block both keys on automatic sends. Explicit owner
+`n` and `/steer!` bypass those screen vetoes for Grok too (keeping `Space` to
+focus an unfocused composer and Enter-only when the exact message is already
+waiting), so the owner judges whether Enter is safe. A refusal after the text
+was typed on an automatic send becomes a `delivery-uncertain` hold.
 
 ### Changed CLI screens
 

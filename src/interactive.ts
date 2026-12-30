@@ -16,28 +16,30 @@ export type InteractiveCommands = {
   drop(agent: string): void;
   holds(): readonly { id: string; agent: string; reason: string }[];
   releaseHold(id: string, resetBudget?: boolean): void;
-  reminders?(): readonly { label: string; request(): string }[];
+  reminders?(): readonly { label: string; request(text?: string): string }[];
   steer(text: string): void;
   answer(id: string, choice: "retry" | "revise" | "abandon"): void;
 };
 export type InteractiveSession = { print(message: string): void; close(): void; settled(): Promise<void> };
 
 type Menu = { kind: "drop" | "hold" | "question" | "reminder"; id?: string; items: { label: string; run(): void; confirm?: boolean }[] };
-const banner = "Controls: s status · p/Space manual pause · a attach · d drop · n remind · r release hold · /steer <text> · q quit · ?/h help\n";
+const banner = "Controls: s status · p/Space manual pause · a attach · d drop · n remind · r release hold · /steer <text> · /steer! <text> · q quit · ?/h help\n";
 const help = `${banner}
 s: Show status, accepted commits, warnings and recovery commands.
 p / Space: Toggle your manual pause; this never releases an agent hold.
 a: Open missing agent terminal windows so you can inspect them or type directly.
 d: Select an agent to drop; a separate confirmation is required.
-n: Resend the current outstanding action to any configured agent or all agents, including during pauses and holds; agents with no outstanding action are skipped, and automatic readiness and send limits do not apply.
+n: Force-send the current outstanding action (or a neutral wake-up if nothing is owed) to any configured agent or all agents, including during pauses and holds; automatic readiness and send limits do not apply.
 r: Release one inspected hold; resetting its reminder allowance requires confirmation.
 /steer <text>: Queue guidance for every recipient of the next assigned cohort, not an immediate broadcast.
+/steer! <text>: Force-send literal text on the next poll to a selected agent or all agents without queuing it for the next cohort; works during pauses, holds and turns.
 q: Stop this coordinator only; agent terminals remain open.
 Enter: Print a new prompt to confirm this terminal is responsive.
 ? / h: Show this help.
+Warning: forced n and /steer! bypass prompt checks for every agent and can answer a dialog (such as a Grok permission prompt), append to a draft, or interrupt a running turn.
 An action is a task in action.md; a turn is one agent prompt/reply cycle; a pin is a commit.
 Idle is not completion: the agent must submit valid work before coord advances.
-Each owner reminder reports terminal delivery or its exact failure; sending does not complete the task.
+Each owner reminder or immediate steer reports terminal delivery or its exact failure; sending does not complete the task.
 `;
 
 /** Owns this terminal only; workflow policy stays in the supplied commands. */
@@ -137,6 +139,26 @@ export const startInteractiveSession = (options: {
   const error = () => stop("error");
   const cancel = () => { reset(); draw(); };
 
+  const openReminderMenu = (text?: string) => {
+    const reminders = commands.reminders?.() ?? [];
+    if (reminders.length === 0) {
+      say(text === undefined ? "No configured agent is available to remind." : "No configured agent is available to steer.");
+      return;
+    }
+    const items: Menu["items"] = reminders.map((item) => ({ label: item.label, run: () => say(item.request(text)) }));
+    // One target failure must not hide the remaining owner requests.
+    if (reminders.length > 1) items.push({ label: "All agents", run: () => {
+      for (const item of reminders) {
+        try { say(item.request(text)); }
+        catch (error) { say(`coord: ${item.label}: ${error instanceof Error ? error.message : String(error)}`); }
+      }
+    } });
+    const title = text === undefined
+      ? "Select any configured agent (or all) for direct owner reminder delivery (bypasses prompt checks; may disturb a draft, turn or dialog):"
+      : "Select any configured agent (or all) for immediate terminal steering (bypasses prompt checks; may disturb a draft, turn or dialog):";
+    showMenu({ kind: "reminder", items }, title);
+  };
+
   const key = (value: string) => {
     if (closed) return;
     if (value === "\x03") { stop("interrupt"); return; }
@@ -157,9 +179,15 @@ export const startInteractiveSession = (options: {
         const line = mode === "line";
         reset();
         if (line) {
-          const match = /^\/steer\s+(.+)$/.exec(text);
-          if (match === null) { say("Usage: /steer <nonblank single-line guidance>"); draw(); }
-          else dispatch(() => { commands.steer(match[1]!); say("Guidance queued for the next workflow boundary."); });
+          const immediate = /^\/steer!\s+(.+)$/.exec(text);
+          const queued = /^\/steer\s+(.+)$/.exec(text);
+          if (immediate !== null && immediate[1]!.trim() !== "") {
+            dispatch(() => openReminderMenu(immediate[1]!.trim()));
+          } else if (/^\/steer!(?:\s*)$/.test(text)) {
+            say("Usage: /steer! <nonblank single-line text>"); draw();
+          } else if (queued === null || queued[1]!.trim() === "") {
+            say("Usage: /steer <nonblank single-line guidance> or /steer! <nonblank single-line text>"); draw();
+          } else dispatch(() => { commands.steer(queued[1]!); say("Guidance queued for the next workflow boundary."); });
         } else {
           const item = /^\d+$/.test(text) ? selected?.items[Number(text) - 1] : undefined;
           if (item === undefined) { say("No such selection."); draw(); }
@@ -169,7 +197,7 @@ export const startInteractiveSession = (options: {
       } else if (value === "\x7f" || value === "\b") {
         buffer = Array.from(buffer).slice(0, -1).join(""); draw();
       } else if (!/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value) && (mode === "line" || /^\d$/.test(value))) {
-        if (buffer.length + value.length <= 2007) buffer += value;
+        if (buffer.length + value.length <= 2008) buffer += value;
         draw();
       }
       return;
@@ -181,21 +209,7 @@ export const startInteractiveSession = (options: {
       else if (value === "p" || value === " ") say(commands.togglePause());
       else if (value === "a") await commands.attach();
       else if (value === "?" || value === "h") say(help);
-      else if (value === "n") {
-        const reminders = commands.reminders?.() ?? [];
-        if (reminders.length === 0) say("No configured agent is available to remind.");
-        else {
-          const items: Menu["items"] = reminders.map((item) => ({ label: item.label, run: () => say(item.request()) }));
-          // One target failure must not hide the remaining owner requests.
-          if (reminders.length > 1) items.push({ label: "All agents", run: () => {
-            for (const item of reminders) {
-              try { say(item.request()); }
-              catch (error) { say(`coord: ${item.label}: ${error instanceof Error ? error.message : String(error)}`); }
-            }
-          } });
-          showMenu({ kind: "reminder", items }, "Select any configured agent (or all) for direct owner reminder delivery:");
-        }
-      }
+      else if (value === "n") openReminderMenu();
       else if (value === "d") showMenu({ kind: "drop", items: commands.agents().map((agent) => ({
         label: `Drop ${agent}`, confirm: true, run: () => { commands.drop(agent); say(`Dropped ${agent}.`); }
       })) }, "Select an active agent to drop:");
@@ -250,13 +264,13 @@ export const startInteractiveSession = (options: {
           else nested++;
         } else if (escape === "\x1b[201~" && nested > 0) nested--;
         else if (escape === "\x1b[201~" && paste !== null) {
-          if (mode === "line") buffer = (buffer + paste.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ")).slice(0, 2007);
+          if (mode === "line") buffer = (buffer + paste.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ")).slice(0, 2008);
           paste = null; draw();
         }
         escape = ""; clearTimeout(escapeTimer);
         continue;
       }
-      if (paste !== null) { if (paste.length < 2007) paste += char; continue; }
+      if (paste !== null) { if (paste.length < 2008) paste += char; continue; }
       // Even a plain multi-line paste (or an escape-bearing chunk) must not
       // submit an edit and execute the remaining bytes as quick controls.
       if (multiple && (mode === "keys" || mode === "confirm")) continue;

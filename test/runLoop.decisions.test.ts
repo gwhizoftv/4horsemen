@@ -1320,6 +1320,7 @@ describe("independent final review", () => {
     if (reported) observe("prompt-submitted", "old");
     const pane = { windowId: "@1", paneId: "%1", panePid: 100, dead: false, token: null as string | null };
     const script = { crash: null as "before" | "after" | null, launches: 0, sends: [] as string[], unseen: false, reminders: 0,
+      reminded: [] as { agent: string; text: string }[],
       /** Restart attempts that were saved, and whether tmux refuses to carry them out. */
       attempts: 0, refuse: false, screen: "", nudge: null as ((reserve: () => void) => object) | null };
     const terminal = {
@@ -1344,7 +1345,12 @@ describe("independent final review", () => {
         if (script.crash === "after") throw new Error("coordinator stopped");
         return { status: "restarted" };
       },
-      remind: async () => { script.reminders += 1; return { status: "sent", reason: "sent", stage: "complete" }; },
+      remind: async (_issue: number, agent: { id: string }, text: string, _assert?: () => void, onBegin?: () => void) => {
+        onBegin?.();
+        script.reminders += 1;
+        script.reminded.push({ agent: agent.id, text });
+        return { status: "sent", reason: "sent", stage: "complete" };
+      },
       nudge: async (_issue: number, agent: { id: string }, _path: string, _assert: () => void, actionId: string, _digest: string, reserve: () => void) => {
         if (agent.id === reviewer && script.nudge !== null) return script.nudge(reserve);
         reserve();
@@ -1360,10 +1366,12 @@ describe("independent final review", () => {
     const assignment = () => readCursorsState(paths).finalReview!.assignment!;
     const idle = () => { observe("stopped", "old"); recordAgentReady(paths, reviewer, earlier, now()); };
     return { ...run, messages, tick, observe, idle, pane, script, runtime, assignment, now, advance: (ms: number) => { clock += ms; },
-      /** The owner presses `n` for the reviewer, which the next poll handles first. */
-      remind: () => {
+      /** The owner presses `n` for the reviewer (or steers with text), which the next poll handles first. */
+      remind: (text?: string, targets: readonly string[] = [reviewer]) => {
         const coordinator = loop();
-        coordinator.reminders().find((entry) => entry.label === reviewer)!.request();
+        for (const target of targets) {
+          coordinator.reminders().find((entry) => entry.label === target)!.request(text);
+        }
         clock += 1000;
         return coordinator.runTick();
       },
@@ -1461,25 +1469,43 @@ describe("independent final review", () => {
     expect(script).toMatchObject({ sends: [], reminders: 0 });
   });
 
-  it.each([undefined, "early"])("guards the first owner copy without spending automatic credit (initial ID %s)", async (id) => {
+  it.each([undefined, "early"])("delivers the first owner review copy through remind without spending automatic credit (initial ID %s)", async (id) => {
     const { paths, token, observe, tick, script, assignment, remind } = await restartedAgy();
     observe("status", id, token);
-    script.nudge = () => ({ status: "busy", reason: "owner-typing", stage: "gate" });
+    script.nudge = () => ({ status: "busy", reason: "antigravity-composer-not-ready", stage: "prompt" });
     await tick();
     expect(assignment().restart?.firstSend).toBeUndefined();
-    script.nudge = null;
     const sent = await remind();
     expect(sent.actionSafety.antigravity?.sends).toBe(0);
     expect(assignment().restart?.firstSend?.digest).toBe(sent.agents.antigravity!.actionDigest);
+    expect(script).toMatchObject({ reminders: 1, sends: [] });
     if (!id) {
       await remind();
       observe("status", "real", token);
     }
+    script.nudge = null;
     await tick();
-    expect(script).toMatchObject({ reminders: 0, sends: [assignment().actionId] });
+    expect(script).toMatchObject({ reminders: 1, sends: [] });
     expect(readAgentLifecycle(paths).agents.antigravity).toMatchObject({
       sessionId: id ?? "real", sessionUsed: true, action: { delivery: "injected" }
     });
+  });
+
+  it("refuses wake-up and immediate steering to an unsent final reviewer while still delivering to another agent", async () => {
+    const { paths, token, observe, tick, script, messages, remind } = await restartedAgy();
+    // Before action.md is published (reserved review awaiting startup confirmation):
+    await remind(undefined, ["antigravity", "codex"]);
+    expect(script.reminded.map((entry) => entry.agent)).toEqual(["codex"]);
+    expect(messages.join("\n")).toContain("assigned final review has not been sent yet");
+    expect(readAgentLifecycle(paths).agents.antigravity?.sessionId).toBe("old");
+    // After action.md is published but before the first review copy is sent:
+    observe("status", "fresh-rev", token);
+    script.nudge = () => ({ status: "busy", reason: "antigravity-composer-not-ready", stage: "prompt" });
+    await tick();
+    script.reminded.length = 0;
+    await remind("please check hooks", ["antigravity", "codex"]);
+    expect(script.reminded).toEqual([{ agent: "codex", text: "please check hooks" }]);
+    expect(readAgentLifecycle(paths).agents.antigravity?.sessionUsed).toBe(false);
   });
 
   it("keeps an uncertain first copy spent until a proven relaunch after exit", async () => {

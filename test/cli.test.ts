@@ -203,6 +203,60 @@ const pausedSoloIssue = async () => {
   return { fixture, paths, args };
 };
 
+it.each(["numeric", "start"] as const)("holds a fresh %s start under manual pause with --pause until released and refuses it on an existing issue", async (mode) => {
+  const f = setup();
+  const paths = issueRuntimePaths(f.runtime, 1);
+  const events: string[] = [];
+  let ticks = 0;
+  let runs = 0;
+  const output: string[] = [];
+  const errors: string[] = [];
+  const startEffects = vi.fn(async () => {
+    const state = readCursorsState(paths);
+    expect(state).toMatchObject({ manualPaused: true, paused: true });
+    events.push("startEffects");
+    return { cleanup: async () => undefined };
+  });
+  const makeRunLoop = (runtimePaths: typeof paths) => ({
+    initializeEffects: async () => {},
+    reportStartup: async () => { events.push("reportStartup"); },
+    runTick: async () => { ticks += 1; return readCursorsState(runtimePaths); },
+    run: async () => {
+      runs += 1;
+      expect(readCursorsState(runtimePaths)).toMatchObject({ manualPaused: true, paused: true });
+    }
+  });
+  const args = [...(mode === "start" ? ["start"] : []), "1", "--profile", "solo", "--pause", "--config", f.configPath, "--coord-runtime", f.runtime];
+  expect(await runCli(args, {
+    processRunner: successfulStartGit,
+    startEffects,
+    makeRunLoop,
+    io: { stdout: (text) => output.push(text), stderr: (text) => errors.push(text) }
+  })).toBe(0);
+  expect(errors).toEqual([]);
+  expect(events).toEqual(["startEffects", "reportStartup"]);
+  expect(ticks).toBe(0);
+  expect(runs).toBe(mode === "numeric" ? 1 : 0);
+  expect(readCursorsState(paths)).toMatchObject({ manualPaused: true, paused: true });
+  expect(readJournal(paths)).toContainEqual(expect.objectContaining({ type: "paused" }));
+  expect(output.join("")).toContain("You can type directly in any agent window now.");
+  expect(output.join("")).toContain(mode === "start" ? " --run." : "Press p or Space");
+
+  // Re-running with --pause on an existing issue is refused with a pointer to coord pause.
+  const retryErrors: string[] = [];
+  expect(await runCli(["1", "--pause", "--config", f.configPath, "--coord-runtime", f.runtime], {
+    processRunner: successfulStartGit, makeRunLoop, io: { stdout: () => undefined, stderr: (text) => retryErrors.push(text) }
+  })).toBe(2);
+  expect(retryErrors.join("")).toContain("already exists");
+  expect(retryErrors.join("")).toContain("pause");
+
+  // Releasing via coord resume clears manual pause so normal ticks proceed.
+  expect(await runCli(["resume", "--issue", "1", "--coord-runtime", f.runtime], {
+    io: { stdout: () => undefined }
+  })).toBe(0);
+  expect(readCursorsState(paths)).toMatchObject({ manualPaused: false, paused: false });
+});
+
 it.each(["numeric", "start"])("validates the config once and detects edits during a %s claim", async mode => {
   const f = setup();
   const args = [...(mode === "start" ? ["start"] : []), "1", "--config", f.configPath, "--coord-runtime", f.runtime];

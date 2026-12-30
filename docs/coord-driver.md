@@ -355,14 +355,21 @@ pnpm install --frozen-lockfile
 pnpm check
 pnpm build
 
-coord start 42 --product /path/to/onboarded/product
+coord start 42 --product /path/to/onboarded/product [--pause]
 
 coord start 42 \
   --config /absolute/owner/runtime/config.json \
-  --coord-runtime /absolute/owner/runtime
+  --coord-runtime /absolute/owner/runtime [--pause]
 
 COORD_ISSUE=42 coord run --coord-runtime /absolute/owner/runtime
 ```
+
+Pass `--pause` on a fresh `coord N --pause` or `coord start N --pause` to launch
+agent terminals under the existing manual pause and skip the initial tick, so
+you can answer trust dialogs, change settings, or type directly to agents before
+pressing `p`/Space (or running `coord resume --issue N --run` for standalone
+`start`). `--pause` is rejected for an already-existing issue (use `coord pause`
+or `p`/Space instead); without `--pause`, fresh starts remain automatic.
 
 Fresh starts validate each selected launcher and check the Grok host, owner
 policy, sandbox layout and Git guard when Grok is on the roster. These checks run before GitHub lookup, branch
@@ -1137,11 +1144,11 @@ and redraw the current edit.
 | `p` / Space | Toggle manual pause, never release holds |
 | `a` | Reopen missing agent Terminal clients using the existing attach flow |
 | `d` | Numbered active-agent menu; Enter selects, a separate `y` confirms |
-| `n` | Send an owner reminder to any configured agent, or all agents, including during pauses and holds |
+| `n` | Force-send the current action (or a neutral wake-up if nothing is owed) to any configured agent, or all agents, including during pauses and holds |
 | `r` | Release a selected hold after inspection; a reminder-limit reset asks a separate `y/N` question |
 | `?` / `h` | Help |
 | Return | Newline and prompt redraw in hotkey mode; no state change |
-| `/` | Begin a `/steer <text>` line; Enter queues, Backspace edits, Esc cancels |
+| `/` | Begin a `/steer <text>` (queued) or `/steer! <text>` (immediate forced send) line; Enter submits, Backspace edits, Esc cancels |
 | `q` | Quit outside an edit, stopping only the coordinator |
 
 Owner questions appear as numbered menus with only `allowedAnswers`. Select a
@@ -1156,27 +1163,38 @@ other holds or manual pause. Unknown printable input is quoted with help;
 multi-character plain pastes are inert. Pasted text does not execute hotkeys or confirmations; to paste
 guidance, press `/` first. In an edit, `q` is ordinary text.
 
-`n` queues each explicit selection in the live runner for direct terminal delivery
-on its next poll. The menu includes every configured agent, including busy,
-held, pull-configured, dropped and currently unassigned agents. Repeated selections
-are separate owner requests. Each request resolves the selected agent's assignment
-at dispatch: an outstanding action gets its current UUID and digest; a submission
-awaiting validation gets a message to preserve the submitted files and wait; an
-agent without executable work gets a neutral availability reminder. No action or
+`n` and `/steer! <text>` share the same ordered owner request queue in the live
+runner for direct terminal delivery on its next poll. The menu includes every
+configured agent, including busy, held, pull-configured, dropped and currently
+unassigned agents. Repeated selections are separate owner requests. For `n`,
+each request resolves the selected agent's assignment at dispatch: a verifiably
+owed action (active agent, `ordered` cursor, missing `complete`, matching
+`action.md`) gets its current UUID and digest; anything else (before JOIN,
+waiting for peers, a submission awaiting validation, a dropped agent, or a
+missing/mismatched `action.md`) gets a neutral wake-up naming no file and
+instructing the agent not to start or repeat an earlier action. No action or
 completion file is deleted, and no task is restarted.
 
-Owner delivery bypasses automatic readiness, spacing, send budgets, reservations,
-and manual pause/holds. It exits tmux copy mode before typing. Pane capture is
-only a best-effort hint for vim key selection; turn chrome, a composer draft,
-foreground mismatches and dialogs do not veto the owner's request. The existing
-vendor keys and short paste/submit timing remain in use. Each result names sent,
-failed or uncertain delivery and its actual cause, such as a missing pane or a
-tmux error. Sent means handed to the terminal, not acknowledged by the vendor.
-An assignment or submission changing before typing is reported as failed; a change
-between keys stops remaining keys and is uncertain. Once the complete submit
-succeeds, delivery remains sent even if the assignment or submission changed
-before tmux returned. Any skipped lifecycle update is reported separately.
-All agents continues after a target fails.
+Owner delivery (`n` and `/steer!`) bypasses automatic readiness, spacing, send
+budgets, reservations, and manual pause/holds for every agent, including Grok
+and the first copy of a final review. It exits tmux copy mode before typing.
+Pane capture is only a best-effort hint for vim key selection and Grok
+focus/already-waiting conveniences; turn chrome, a composer draft, foreground
+mismatches, and dialogs do not veto the owner's request. Because forced input
+can answer a dialog (such as a Grok permission prompt), append to a draft, or
+interrupt a running turn (e.g., Claude's Escape submit), the owner judges when
+forcing is safe. Final-review session and pane-identity checks remain active,
+and a wake-up or `/steer!` text is refused for a reviewer whose assigned final
+review has not been sent yet (still delivering to any other selected agents).
+The existing vendor keys and short paste/submit timing remain in use. Each
+result names sent, failed or uncertain delivery and its actual cause, such as a
+missing pane or a tmux error. Sent means handed to the terminal, not
+acknowledged by the vendor. An assignment or submission changing before typing
+an owed resend is reported as failed; a change between keys stops remaining keys
+and is uncertain. Once the complete submit succeeds, delivery remains sent even
+if the assignment or submission changed before tmux returned. Any skipped
+lifecycle update is reported separately. All agents continues after a target
+fails.
 
 Owner requests do not charge or reset the automatic allowance, release holds,
 or advance the workflow. No automatic send is added for the same agent on that
@@ -1192,18 +1210,23 @@ is one agent prompt/response cycle; a **pin** is an exact commit. Use `n` to rem
 `r` to recover a diagnosed hold, or the explicit destructive `restart-action`
 command when a replacement assignment is really needed.
 
-`/steer` queues a nonblank single line (maximum 2,000 characters; 32 pending
-entries) in `cursors.json` and journals it. At the first actual order preparation
-for the next cohort, all pending entries bind atomically to that step, round and
-cohort generation. Every recipient, reissue and restart of that cohort sees the
-same snapshot, even when more advice is queued between agents. Advice entered
-after the snapshot waits for the following cohort; a same-round owner retry is
-a new cohort. Skipped/normalized steps do not consume the queue. Amendment
-ballots have their own snapshot and preserve the interrupted product cohort's
-advice for resumed work. Existing pre-feature in-flight work is not retrofitted.
-Git and response actions render this as advisory **Owner guidance**; it cannot
-expand the file map, alter pins or paths, or override checks or evidence rules.
-There is no external `coord steer` command or in-flight prompt injection.
+`/steer <text>` queues a nonblank single line (maximum 2,000 characters; 32 pending
+entries) in `cursors.json` and journals it without sending to live terminals. At
+the first actual order preparation for the next cohort, all pending entries bind
+atomically to that step, round and cohort generation. Every recipient, reissue
+and restart of that cohort sees the same snapshot, even when more advice is
+queued between agents. Advice entered after the snapshot waits for the following
+cohort; a same-round owner retry is a new cohort. Skipped/normalized steps do
+not consume the queue. Amendment ballots have their own snapshot and preserve
+the interrupted product cohort's advice for resumed work. Existing pre-feature
+in-flight work is not retrofitted. Git and response actions render this as
+advisory **Owner guidance**; it cannot expand the file map, alter pins or paths,
+or override checks or evidence rules.
+
+`/steer! <text>` opens the same agent menu as `n` (one agent or all) and sends
+that literal text on the next poll via `remind` without queuing it in
+`cursors.json`, so no text is delivered twice. There is no external
+`coord steer` CLI command.
 
 Quit, Ctrl-C, EOF and termination restore terminal settings and stop waiting;
 an already-running workflow effect may finish before the runner exits. They do

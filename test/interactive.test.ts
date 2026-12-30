@@ -42,14 +42,17 @@ describe("foreground owner terminal", () => {
 
   it("requests a captured reminder and confirms four more sends for only a reminder-limit hold", async () => {
     const f = fixture();
-    const request = vi.fn(() => "Reminder requested for captured action");
+    const request = vi.fn((text?: string) => text === undefined ? "Reminder requested for captured action" : `Steer queued: ${text}`);
     Object.assign(f.commands, { reminders: () => [{ label: "codex", request }] });
     await f.send("n"); await f.send("1"); await f.send("\r");
     expect(request).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledWith(undefined);
     expect(f.printed()).toContain("Reminder requested for captured action");
     expect(f.printed()).toContain("Select any configured agent");
     await f.send("?");
     expect(f.printed()).toContain("including during pauses and holds");
+    expect(f.printed()).toContain("/steer! <text>");
+    expect(f.printed()).toContain("Warning: forced n and /steer! bypass prompt checks");
     expect(f.printed()).not.toContain("readiness checks and send limits still apply");
     f.commands.holds = () => [{ id: "captured", agent: "codex", reason: "nudge-loop" }];
     await f.send("r"); await f.send("1"); await f.send("\r");
@@ -83,6 +86,35 @@ describe("foreground owner terminal", () => {
     Object.assign(f.commands, { reminders: () => [] });
     await f.send("n");
     expect(f.printed()).toContain("No configured agent is available to remind.");
+  });
+
+  it("opens the agent menu for /steer! without calling queued steer and rejects blank /steer!", async () => {
+    const f = fixture();
+    const claude = vi.fn((text?: string) => `Steering claude: ${text}`);
+    const codex = vi.fn((text?: string) => `Steering codex: ${text}`);
+    Object.assign(f.commands, { reminders: () => [{ label: "claude", request: claude }, { label: "codex", request: codex }] });
+    await f.send("/"); await f.send("steer!   "); await f.send("\r");
+    expect(f.printed()).toContain("Usage: /steer! <nonblank single-line text>");
+    expect(claude).not.toHaveBeenCalled();
+    expect(codex).not.toHaveBeenCalled();
+    expect(f.commands.steer).not.toHaveBeenCalled();
+
+    await f.send("/"); await f.send("steer! check trust prompt"); await f.send("\r");
+    expect(f.printed()).toContain("[1] claude");
+    expect(f.printed()).toContain("[3] All agents");
+    await f.send("2"); await f.send("\r");
+    expect(codex).toHaveBeenCalledWith("check trust prompt");
+    expect(claude).not.toHaveBeenCalled();
+    expect(f.commands.steer).not.toHaveBeenCalled();
+
+    await f.send("/"); await f.send("steer! resume work"); await f.send("\r");
+    await f.send("3"); await f.send("\r");
+    expect(claude).toHaveBeenCalledWith("resume work");
+    expect(codex).toHaveBeenLastCalledWith("resume work");
+    expect(f.commands.steer).not.toHaveBeenCalled();
+
+    await f.send("/"); await f.send("steer next cohort only"); await f.send("\r");
+    expect(f.commands.steer).toHaveBeenCalledWith("next cohort only");
   });
   it("does not touch input in non-TTY mode", () => {
     const f = fixture(false);
