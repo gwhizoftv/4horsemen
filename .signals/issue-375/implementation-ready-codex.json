@@ -1,0 +1,15 @@
+{
+  "protocolVersion": 1,
+  "issue": 375,
+  "issueSessionId": "issue-375:42a953b6bde7c09ef4820bd299033fd8337861f0",
+  "agent": "codex",
+  "inputSetHash": "aad2af735690ba102ced1e30c04b3f134abb0f890ee612c6bcc45fe028aa7d51",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "cae9c0950b444fd632817b3f1dbdae465d3671d5",
+  "scopeHash": "9083b2d145d7d27c8912d713f07c0dd2db6f8e1b1c2b0e7ee80905557aef3645",
+  "approvedPaths": [
+    "docs/coord-driver.md",
+    "src/tmux.ts",
+    "test/tmux.test.ts"
+  ]
+}
