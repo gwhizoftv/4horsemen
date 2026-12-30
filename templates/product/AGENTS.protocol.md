@@ -209,6 +209,12 @@ Use the least expensive test fixture that exercises the behavior under
 test. Create real Git repositories, remotes and agent clones only when
 the behavior being tested depends on them. Preserve realistic integration coverage.
 
+Use the minimum number of loops, iterations, retries and simulated
+events necessary to verify the behavior under test. Justify higher
+counts with a specific failure mode or explicit stress-testing
+requirement. When modifying an existing test, reassess whether its
+iteration counts are still necessary.
+
 ## Necessary files missing from the approved plan
 
 During implementation or revision, do not quietly expand the file map or

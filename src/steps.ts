@@ -66,7 +66,11 @@ export const BUILD_DISCIPLINE_NOTE =
   "Add the fewest focused tests needed and prefer extending an existing test file. " +
   "Use the least expensive test fixture that exercises the behavior under test. " +
   "Create real Git repositories, remotes and agent clones only when the behavior being tested depends on them. " +
-  "Preserve realistic integration coverage.\n\n" + PRESERVATION_NOTE;
+  "Preserve realistic integration coverage. " +
+  "Use the minimum number of loops, iterations, retries and simulated events necessary to verify the behavior under test. " +
+  "Justify higher counts with a specific failure mode or explicit stress-testing requirement. " +
+  "When modifying an existing test, reassess whether its iteration counts are still necessary.\n\n" +
+  PRESERVATION_NOTE;
 
 export type StepDefinition = {
   id: WorkflowStepId;
