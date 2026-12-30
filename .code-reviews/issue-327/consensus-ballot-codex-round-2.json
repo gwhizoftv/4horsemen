@@ -1,0 +1,15 @@
+{
+  "actionId": "5ea0f0d8-dc23-4486-b48c-3d58053b111d",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "cca93a58f30cf7ff42938aaf1f51cb2f9df0c71882b774c0267ff347d89fa743",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "Code review and focused checks at 22840c99e5da7d43b9da046fc362fd7decd60bc3 confirmed that retries use the latest applicable reset, model-only limits omit a time, and duplicate callbacks preserve the recorded evidence and hold identity, with no suite results supplied.",
+  "requiredChanges": [],
+  "responseSha256": "0308183e64828c1d01812836f33b98cae3174b85dbf4ed7b246cb6f82b89fba6",
+  "revisionCommitSha": "22840c99e5da7d43b9da046fc362fd7decd60bc3",
+  "round": 2
+}

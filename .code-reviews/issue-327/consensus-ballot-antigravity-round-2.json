@@ -1,0 +1,15 @@
+{
+  "actionId": "317512e6-b09a-4ce4-a5fd-1412aac97ec5",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "cca93a58f30cf7ff42938aaf1f51cb2f9df0c71882b774c0267ff347d89fa743",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "Revision 22840c99 cleanly resolves all five requested changes—watch timestamp comparison, lagging-lifecycle queued submissions, client available:false sample gating while preserving live terminal alerts, ready-vs-progress ordering, and permission-callback busy handling—along with fresh retry-episode failure evidence and focused tests within the 12 approved files.",
+  "requiredChanges": [],
+  "responseSha256": "2e9ee54865a9ed67364580dbeb7b24fd275a41d9f782073abc763d74348a6975",
+  "revisionCommitSha": "22840c99e5da7d43b9da046fc362fd7decd60bc3",
+  "round": 2
+}

@@ -1,0 +1,15 @@
+{
+  "actionId": "a489842e-ef00-404c-bb83-8633619eda48",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "cca93a58f30cf7ff42938aaf1f51cb2f9df0c71882b774c0267ff347d89fa743",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "I approve my own revision 22840c99: all six round 1 changes are made and tested, two with a deliberate difference. When issue state cannot be read, a terminal alert still shows, because the plan ranks it above no data. Work after ready shows as work only until that turn ends; otherwise the call that wrote ready would make a finished agent look stopped. In the revision action the four changed test files (111 tests), typecheck and lint were clean, and a retry's new usage evidence left holds and journal unchanged. For this ballot, 156,000 random comparisons with the previous rules, rebuilt from my own edits, broke none of the plan rules I checked. For the final checks: three existing tests in test/runLoop.recovery.test.ts (warns once and continues without quota) exceed their 15-second limit on this machine. They also time out on e6b23ace, and one passed in 19 seconds with a longer limit; I could not test the code from before this issue. I have not run the full suite.",
+  "requiredChanges": [],
+  "responseSha256": "037426d98489ebb63c7075ce5507a4566eb64acc993eab0f3f85ce2b3cc89885",
+  "revisionCommitSha": "22840c99e5da7d43b9da046fc362fd7decd60bc3",
+  "round": 2
+}
