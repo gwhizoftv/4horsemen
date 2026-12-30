@@ -23,11 +23,17 @@ chat message is the task authority, work belongs on your own `<agent>/<name>`
 scratch branch unless the owner explicitly supplies an issue branch, and you
 must not fabricate `.plans/`, `.signals/`, `.code-reviews/`, `action.md`, or
 `complete`. Identity, commit-prefix, verification, hook, no-main, no-peer,
-no-force, and skip-worktree rules apply in both modes.
+and no-force rules apply in both modes.
 
 Use the least expensive test fixture that exercises the behavior under
 test. Create real Git repositories, remotes and agent clones only when
 the behavior being tested depends on them. Preserve realistic integration coverage.
+
+Use the minimum number of loops, iterations, retries and simulated
+events necessary to verify the behavior under test. Justify higher
+counts with a specific failure mode or explicit stress-testing
+requirement. When modifying an existing test, reassess whether its
+iteration counts are still necessary.
 
 ## Plans and reviews
 
@@ -38,10 +44,7 @@ The required response format for the current action also appears in that action'
 listed there. The coordinator accepts only the published artifact. If this file
 and `action.md` disagree on format, `action.md` wins.
 
-Do not clear `skip-worktree` on `AGENTS.md`, strip this protocol block, or
-replace the file to “fix” git status. Coordination sets that bit so the
-clone-local protocol section stays hidden. If `AGENTS.md` looks wrong, escalate;
-do not change index flags.
+For automated actions, read the `protocol.md` that coord publishes beside `action.md`.
 
 After you write `complete` for an automated action, do not stop. Before waiting for more input, re-read
 your `action.md`. If `actionId` in the front matter has changed, execute the new
