@@ -127,7 +127,7 @@ export type CliRunLoop = {
   initializeEffects(): Promise<void>;
   runTick(): Promise<CursorsState>;
   run(signal?: AbortSignal): Promise<void>;
-  reminders?(): readonly { label: string; request(): string }[];
+  reminders?(): readonly { label: string; request(guidance?: string): string }[];
   reportStartup?(): Promise<void>;
   restoreTerminals?(beforeRepair?: () => Promise<void>): Promise<void>;
 };
@@ -304,6 +304,7 @@ const parseArgs = (args: readonly string[], booleans: readonly string[] = [], an
  * absorbing the next flag.
  */
 const booleanFlags: Record<string, readonly string[]> = {
+  start: ["pause"],
   resume: ["reset-nudge-budget", "run"],
   install: ["write-product", "vendor", "bootstrap-coordination", "dry-run", "no-terminal-profiles", "no-codex-quota"],
   onboard: ["no-terminal-profiles", "no-codex-quota"],
@@ -347,7 +348,7 @@ Usage:
   coord --version | -V | version
   coord onboard <repository> [--coord-runtime <path>] [--completes-root <path>] [--agents <a,b,c>] [--profile <p>] [--declare <file>]
                 [--github-account <login>] [--base-branch <branch>] [--no-terminal-profiles] [--no-codex-quota]
-  coord <issue> [--product <path>] [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose]
+  coord <issue> [--product <path>] [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [--pause] [-v|--verbose]
   coord remote <ssh-host> <issue|manual> <repository-on-host>
   coord manual [--product <path> | --config <path> --coord-runtime <path>]
   coord install --product <path> --coord-runtime <external-path> --agents <a,b,c> [--profile <p>]
@@ -356,8 +357,8 @@ Usage:
   coord uninstall --coord-runtime <path> --product <path> [--delete-clones] [--force]
                   [--wipe-runtime] [--delete-coordination] [--dry-run]
   coord doctor [--coord-runtime <path>] [--product <path>]
-  coord start <issue> --product <path> [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose]
-  coord start <issue> --config <path> --coord-runtime <external-path> [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose]
+  coord start <issue> --product <path> [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [--pause] [-v|--verbose]
+  coord start <issue> --config <path> --coord-runtime <external-path> [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [--pause] [-v|--verbose]
   coord run --issue <issue> [--owner-ui terminal|xterm|none] [--product <path> | --coord-runtime <path>] [-v|--verbose]
   coord status --issue <issue> [--product <path> | --coord-runtime <path>]
   coord analytics --issue <issue> [--product <path> | --coord-runtime <path>]
@@ -391,6 +392,8 @@ Happy path: bootstrap once, onboard a repository once, create GitHub issue N, th
 Use --owner-ui terminal|xterm|none on onboard, install, start, run, numeric issues, attach or manual.
 Run coord doctor --owner-ui xterm to check browser support before or after installation.
 In Terminal mode, onboard and install add missing agent profiles to a running Terminal.
+Use --pause on a new issue to open the agents without sending them anything, so you can
+answer startup prompts first. Press p or Space, or use coord resume, to begin.
 Use --no-codex-quota to disable Codex quota setup and future issue reads.
 Use --no-terminal-profiles to skip Terminal access during setup.
 
@@ -449,11 +452,14 @@ tracked tree untouched; a fresh human clone receives no coordination hooks or me
 COORD_ISSUE and COORD_AGENT may replace their corresponding owner-control options.
 
 Foreground TTY runs accept s (status), p/Space (manual pause), a (attach),
-d (drop), n (send an owner reminder to any configured agent or all agents), r (release a selected hold), /steer <text>, ?/h (help), and q (quit).
+d (drop), n (send an owner reminder to any configured agent or all agents), r (release a selected hold), /steer <text>, /steer! <text>, ?/h (help), and q (quit).
 For a reminder-limit hold, r asks before allowing four more automatic sends. Owner
 reminders bypass readiness, spacing and send limits, including during pauses and holds;
 each attempt reports terminal delivery or its exact failure without restarting work.
+An agent with no outstanding action gets a short check-in instead.
 /steer queues guidance for every recipient of the next assigned cohort, not an immediate broadcast.
+/steer! types guidance into the selected agents now. n and /steer! ignore the agent's screen,
+so they can answer a dialog, join a draft or interrupt a turn.
 An action is one assigned task; a turn is one agent prompt/reply; a pin is a commit.
 No control force-completes work: the agent must publish valid evidence first.
 Commands infer the workspace runtime from the current onboarded repository or
@@ -1659,7 +1665,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   };
 
   const startIssue = async (
-    issue: number, resolution: StartResolution, { agents, roster }: ReturnType<typeof resolveIssueAgents>
+    issue: number, resolution: StartResolution, { agents, roster }: ReturnType<typeof resolveIssueAgents>, paused: boolean
   ): Promise<{ paths: IssueRuntimePaths; loop: CliRunLoop }> => {
     const { configPath, config, profile } = resolution;
     if (profile === "solo" && roster.length > 1) {
@@ -1797,6 +1803,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         contextPaths: config.contextPaths
       });
       initializeAgentLifecycle(paths, roster.map((agent) => agent.id));
+      if (paused) setOwnerPause(paths, true);
       // The issue branch may carry other files, and the granted directories exist only now.
       if (grok) assertGrokLaunchReady({ paths, agent: grok, host: grokHost });
       // Start the CLIs only after their owner runtime exists. SessionStart
@@ -1823,7 +1830,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     try {
       initialLoop = makeRunLoop(paths);
       await initialLoop.reportStartup?.();
-      await initialLoop.runTick();
+      if (!paused) await initialLoop.runTick();
     } catch (error) {
       throw new Error(
         `Issue ${issue} was started durably at ${paths.issueRoot}, but its initial tick failed; ` +
@@ -1831,6 +1838,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       );
     }
     io.stdout(`Started issue ${issue} (${profile}) at ${paths.issueRoot}.\n`);
+    if (paused) {
+      io.stdout("Paused before the first action. Type in any agent window to answer its startup prompts, then " +
+        (argv[0] === "start" ? `begin with ${issueCommand("resume", issue, paths.coordRoot)} --run\n` : "press p or Space in the coord console to begin.\n"));
+    }
     return { paths, loop: initialLoop };
   };
   const [command, ...rest] = argv;
@@ -1876,7 +1887,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       }
     }
     const analyticsRoots: string[] = [];
-    const parsed = parseArgs(rest, booleanFlags[command] ?? [], command === "analytics" ? analyticsRoots : undefined);
+    const parsed = parseArgs(rest, booleanFlags[/^[0-9]+$/.test(command) ? "start" : command] ?? [], command === "analytics" ? analyticsRoots : undefined);
 
     if (parsed.flags.has("owner-ui")) {
       const selected = ownerUiKindSchema.safeParse(parsed.flags.get("owner-ui"));
@@ -1884,7 +1895,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       ownerUi = selected.data;
     }
     if (/^[0-9]+$/.test(command)) {
-      allowedFlags(parsed, ["product", "profile", "agents", "config", "coord-runtime", "verbose", "owner-ui"]);
+      allowedFlags(parsed, ["product", "profile", "agents", "config", "coord-runtime", "verbose", "owner-ui", "pause"]);
       if (parsed.positionals.length !== 0) throw new Error("coord <issue> takes no additional positional arguments.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(command);
@@ -1893,6 +1904,9 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       recheck(existing);
       if (existing !== null) {
         resolveSafeCoordRoot({ coordRoot: existing.coordRoot, agentRoots, create: false });
+        if (flagIsSet(parsed, "pause")) {
+          throw new Error(`--pause is only for a new issue, and issue ${issue} already exists. Use ${issueCommand("pause", issue, existing.coordRoot)}.`);
+        }
         if (parsed.flags.has("agents")) {
           const selected = issueAgents.roster;
           const saved = readStartState(existing).originalRoster;
@@ -1902,7 +1916,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         }
         return await runIssue(existing, resolution);
       }
-      const started = await startIssue(issue, resolution, issueAgents);
+      const started = await startIssue(issue, resolution, issueAgents, flagIsSet(parsed, "pause"));
       return await runIssue(started.paths, resolution, started.loop);
     }
 
@@ -2263,7 +2277,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
 
     if (command === "start") {
-      allowedFlags(parsed, ["profile", "agents", "config", "coord-runtime", "product", "verbose", "owner-ui"]);
+      allowedFlags(parsed, ["profile", "agents", "config", "coord-runtime", "product", "verbose", "owner-ui", "pause"]);
       if (parsed.positionals.length !== 1) throw new Error("start requires exactly one issue number.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(parsed.positionals[0] as string);
@@ -2274,7 +2288,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         throw new Error(`Runtime state already exists for issue ${issue}. Use coord ${issue} to resume or abandon it explicitly.`);
       }
       recheck();
-      await startIssue(issue, resolution, issueAgents);
+      await startIssue(issue, resolution, issueAgents, flagIsSet(parsed, "pause"));
       return 0;
     }
 

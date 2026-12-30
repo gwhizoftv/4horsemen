@@ -84,6 +84,26 @@ describe("foreground owner terminal", () => {
     await f.send("n");
     expect(f.printed()).toContain("No configured agent is available to remind.");
   });
+
+  it("sends /steer! text to the selected agents now without queueing it", async () => {
+    const f = fixture();
+    const claude = vi.fn(() => "Guidance requested for claude"), codex = vi.fn(() => "Guidance requested for codex");
+    Object.assign(f.commands, { reminders: () => [{ label: "claude", request: claude }, { label: "codex", request: codex }] });
+    const steer = async (line: string, choice: string) => {
+      await f.send("/"); await f.send(line); await f.send("\r");
+      await f.send(choice); await f.send("\r");
+    };
+    await steer("steer! stop and wait", "2");
+    expect(claude).not.toHaveBeenCalled();
+    expect(codex).toHaveBeenLastCalledWith("stop and wait");
+    await steer("steer! read the issue", "3");
+    for (const request of [claude, codex]) expect(request).toHaveBeenLastCalledWith("read the issue");
+    expect(f.commands.steer).not.toHaveBeenCalled();
+    await f.send("/"); await f.send("steer!  "); await f.send("\r");
+    expect(f.printed()).toContain("Usage: /steer");
+    expect(codex).toHaveBeenCalledTimes(2);
+  });
+
   it("does not touch input in non-TTY mode", () => {
     const f = fixture(false);
     expect(f.session).toBeNull();

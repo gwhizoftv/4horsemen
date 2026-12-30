@@ -12,7 +12,7 @@ import {
 } from "./tmux.js";
 
 export {
-  harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, resolveAgentLauncher
+  harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, WAKE_UP_TEXT, resolveAgentLauncher
 } from "./tmux.js";
 
 export type SessionKey = number | "manual";
@@ -155,7 +155,8 @@ export interface TerminalAdapter {
    * foreground process and vendor prompt and composer checks before typing. A new backend
    * must share the vendor rules in tmux.ts before enabling automatic delivery. Keep timed
    * batches, draft protection, submit-only recovery and key choices intact. Recapture for
-   * Antigravity and gate each Grok key, checking the exact composer before Enter.
+   * Antigravity and gate each Grok key, checking the exact composer before Enter. Unknown text
+   * in Antigravity's box gets one uncharged Space, never repeated while that text is unchanged.
    * Recheck authority across waits and before further writes. Call reserveSend once,
    * just before the first write. A partial send must surface as mid-send or throw so the loop
    * can keep the reservation and hold uncertain delivery. Sent only means injection.
@@ -168,8 +169,8 @@ export interface TerminalAdapter {
 
   /**
    * Owner requests require liveness and authority across waits and before remaining keys.
-   * Grok (including the Cursor alias) keeps every automatic gate. Other reminders leave
-   * scrollback and bypass foreground, prompt and composer vetoes, using capture for keys only.
+   * They leave scrollback and bypass foreground, prompt and composer vetoes for every vendor,
+   * using capture for keys only. A review pane is still compared before each key.
    * Call onBegin immediately before the first message write without spending automatic credit.
    * Fail before typing, report uncertainty after partial delivery and preserve a successful
    * final submit even when completion races its return.

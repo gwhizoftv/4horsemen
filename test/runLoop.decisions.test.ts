@@ -37,7 +37,7 @@ import {
 } from "../src/state.js";
 import { STEP_DEFINITIONS } from "../src/steps.js";
 import type { TerminalAdapter } from "../src/terminal.js";
-import { TmuxController } from "../src/tmux.js";
+import { TmuxController, WAKE_UP_TEXT } from "../src/tmux.js";
 import { writeAgentResponse } from "../src/ballotResponse.js";
 import { canonicalBallotPath } from "../src/ballotPublication.js";
 import { applyOwnerAnswer, dropOwnerAgent, setOwnerPause, skipFinalReview } from "../src/ownerControls.js";
@@ -1319,7 +1319,7 @@ describe("independent final review", () => {
     orderAgentAction(paths, reviewer, earlier, "d".repeat(64), now());
     if (reported) observe("prompt-submitted", "old");
     const pane = { windowId: "@1", paneId: "%1", panePid: 100, dead: false, token: null as string | null };
-    const script = { crash: null as "before" | "after" | null, launches: 0, sends: [] as string[], unseen: false, reminders: 0,
+    const script = { crash: null as "before" | "after" | null, launches: 0, sends: [] as string[], unseen: false, reminders: 0, texts: [] as [string, string][],
       /** Restart attempts that were saved, and whether tmux refuses to carry them out. */
       attempts: 0, refuse: false, screen: "", nudge: null as ((reserve: () => void) => object) | null };
     const terminal = {
@@ -1344,7 +1344,12 @@ describe("independent final review", () => {
         if (script.crash === "after") throw new Error("coordinator stopped");
         return { status: "restarted" };
       },
-      remind: async () => { script.reminders += 1; return { status: "sent", reason: "sent", stage: "complete" }; },
+      remind: async (_issue: number, agent: { id: string }, text: string, _assert: () => void, onBegin: () => void) => {
+        onBegin();
+        if (agent.id === reviewer) script.reminders += 1;
+        script.texts.push([agent.id, text]);
+        return { status: "sent", reason: "sent", stage: "complete" };
+      },
       nudge: async (_issue: number, agent: { id: string }, _path: string, _assert: () => void, actionId: string, _digest: string, reserve: () => void) => {
         if (agent.id === reviewer && script.nudge !== null) return script.nudge(reserve);
         reserve();
@@ -1359,7 +1364,7 @@ describe("independent final review", () => {
     const runtime = agentRuntimePaths(paths, reviewer);
     const assignment = () => readCursorsState(paths).finalReview!.assignment!;
     const idle = () => { observe("stopped", "old"); recordAgentReady(paths, reviewer, earlier, now()); };
-    return { ...run, messages, tick, observe, idle, pane, script, runtime, assignment, now, advance: (ms: number) => { clock += ms; },
+    return { ...run, messages, loop, tick, observe, idle, pane, script, runtime, assignment, now, advance: (ms: number) => { clock += ms; },
       /** The owner presses `n` for the reviewer, which the next poll handles first. */
       remind: () => {
         const coordinator = loop();
@@ -1467,7 +1472,7 @@ describe("independent final review", () => {
     script.nudge = () => ({ status: "busy", reason: "owner-typing", stage: "gate" });
     await tick();
     expect(assignment().restart?.firstSend).toBeUndefined();
-    script.nudge = null;
+    // The automatic check still refuses the screen; the owner's copy does not ask it.
     const sent = await remind();
     expect(sent.actionSafety.antigravity?.sends).toBe(0);
     expect(assignment().restart?.firstSend?.digest).toBe(sent.agents.antigravity!.actionDigest);
@@ -1476,10 +1481,27 @@ describe("independent final review", () => {
       observe("status", "real", token);
     }
     await tick();
-    expect(script).toMatchObject({ reminders: 0, sends: [assignment().actionId] });
+    expect(script).toMatchObject({ reminders: 1, sends: [] });
+    expect(script.texts).toEqual([["antigravity", expect.stringContaining(assignment().actionId)]]);
     expect(readAgentLifecycle(paths).agents.antigravity).toMatchObject({
       sessionId: id ?? "real", sessionUsed: true, action: { delivery: "injected" }
     });
+  });
+
+  it("keeps owner text from a reviewer whose review is unsent, but not from the others", async () => {
+    const { paths, loop, script } = await restartedAgy();
+    const entry = () => readAgentLifecycle(paths).agents.antigravity;
+    const before = entry();
+    const coordinator = loop();
+    for (const text of [undefined, "use the smaller fix"]) {
+      for (const item of coordinator.reminders()) item.request(text);
+    }
+    await coordinator.runTick();
+    expect(script.texts).toEqual([["codex", WAKE_UP_TEXT], ["codex", "use the smaller fix"]]);
+    expect(entry()).toEqual(before);
+    expect(readJournal(paths).filter((event) => event.agent === "antigravity" && event.details.owner === true)).toMatchObject(
+      ["wake-up", "guidance"].map((messageKind) => ({ type: "nudge-deferred", details: { messageKind, outcome: "failed",
+        detail: expect.stringContaining("its final review has not been sent yet") } })));
   });
 
   it("keeps an uncertain first copy spent until a proven relaunch after exit", async () => {

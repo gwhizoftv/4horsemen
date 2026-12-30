@@ -17,17 +17,27 @@ refusal codes. Explicit owner reminders follow the separate contract below.
 The interactive `n` command lists every configured agent and sends each selected
 owner reminder on the next poll, even during a manual pause or hold. An agent
 that owes work (an ordered action whose `complete` is missing) is resent its
-current action with the resend prefix below. An agent that owes nothing is sent
-nothing; the run loop logs that and journals `nudge-deferred` with
-`code: "no-owed-action"`. Owner sends bypass automatic prompt, composer,
-foreground, spacing, budget and reservation gates. The one
-exception is a final review, which goes only to its [confirmed
-session](#final-review-sessions). Copy mode is cancelled before typing; capture is optional and used only to choose vim keys. Configured
-pull-only delivery does not prevent an explicit owner send.
+current action with the resend prefix below. Any other agent is sent a short
+check-in that tells it to wait for its next assignment. That covers an agent with
+no order yet, one waiting for peers, a submission awaiting validation, a dropped
+agent, and an `action.md` that is missing, unreadable or for another action. The
+check-in names no file, because a leftover `action.md` may be withdrawn work.
+
+`/steer! <text>` sends the owner's own text the same way, whatever the agent owes.
+Neither message changes the action, `complete`, send credit or queued guidance.
+Their journal entries have `messageKind: "wake-up"` or `"guidance"` and no action ID.
+
+Owner sends bypass automatic prompt, composer, foreground, spacing, budget and
+reservation gates for every agent, including Grok. They can therefore answer a
+dialog, be added to a draft or interrupt a running turn. The owner judges when that
+is safe. The one exception is a final reviewer. The review goes only to its
+[confirmed session](#final-review-sessions), and a check-in or `/steer!` text is
+refused until the review has been sent, because it would use up that session. Copy
+mode is cancelled before typing; capture is optional and used only to choose keys.
+Configured pull-only delivery does not prevent an explicit owner send.
 
 Every selection has a unique request ID and a journal outcome: `nudged` for
-successful terminal injection and `nudge-deferred` for failures, uncertainty or
-a skipped agent. A concurrent assignment/submission change is reported as failed
+successful terminal injection and `nudge-deferred` for failures or uncertainty. A concurrent assignment/submission change is reported as failed
 before typing, or uncertain between keys. A change noticed after the complete
 submit succeeds does not undo terminal delivery. Owner sends do not spend or
 reset automatic send credit, clear reservations, release holds or remove
@@ -70,9 +80,9 @@ cannot replace the reviewer or end a wait, including while the issue is held.
 If the first status has no conversation ID, coord can publish the review and
 send its first prompt to that unused launch. An invocation, a finished turn or
 the appearance of a conversation between that blank status and the first send
-blocks it. The first owner send has the same checks. Coord checks the empty
-composer before typing and the full message before Enter. Leave the pane
-untouched until delivery. A changed pane or draft can stop a partial send.
+blocks it. The first owner send has the same session checks. Automatic delivery also
+checks the empty composer before typing and the full message before Enter; an owner
+send does not. Leave the pane untouched until delivery. A changed pane or draft can stop a partial send.
 
 The first attempt is saved before typing. Restarting coord, releasing a hold or
 a quiet minute cannot send the initial message again to that launch. If the
@@ -174,12 +184,21 @@ older layout without rules needs an empty `>` row, a visible vendor name and no
 such dialog below.
 
 The vendor's own hint in the box counts as empty: Claude's dim suggestion and
-Antigravity's startup hint in palette color 103. Any other text is a draft. The
+Antigravity's startup hint, in palette color 103 or, from CLI 1.6.5, bright black
+(SGR 90). Any other text is a draft, with one test for Antigravity below. The
 box ends only at a rule with the same column and width as the one above it, so an
 indented divider or marker belongs to the draft, and so does any other row in the
 box, indented or not. If no matching rule closes Claude's box, only an empty first
 row with nothing but a rule under it passes. The rule above Claude's prompt can hold
 a label.
+
+Antigravity may show a suggestion coord does not know. When its closed box has such
+text on the first row, coord presses Space once and reads the screen again, up to
+three times. If the box is now empty, delivery goes on. If not, the text is a draft:
+coord refuses with `antigravity-composer-not-ready` and sends nothing else. The Space
+stays, because removing it could delete something the owner has typed since. The same
+text is not tested again until it changes or the box is empty. This test costs no
+send and raises no hold.
 
 Any other Claude layout is refused unless its prompt is seen to be empty: a bare
 marker, or one with only the dim suggestion, and no indented row under it. A
@@ -227,8 +246,9 @@ typing replaces.
 The screen is then read again, and Enter is pressed only if the composer holds
 exactly that message. If the same message was already waiting, only Enter is
 sent. Sign-in, trust and permission screens replace the composer, and Enter
-would answer them, so they block both keys. Owner reminders pass the same
-checks. A refusal after the text was typed becomes a `delivery-uncertain` hold.
+would answer them, so they block both keys. Owner sends skip these checks, but still
+press Space first when only the `Build anything` hint shows, and only Enter when the
+same message is already waiting. A refusal after the text was typed becomes a `delivery-uncertain` hold.
 
 ### Changed CLI screens
 
@@ -326,7 +346,7 @@ Prompt readiness (`PromptBlockedReason`):
 | `antigravity-turn-chrome` | a turn is in flight, shown by a spinner row, a live status word or `esc to cancel` |
 | `antigravity-verify-overlay` | the account-verify overlay is up and discards keys |
 | `antigravity-no-prompt` | splash, no prompt yet, or a menu below the prompt |
-| `antigravity-composer-not-ready` | Antigravity's prompt box holds text that is not this action's complete current message |
+| `antigravity-composer-not-ready` | Antigravity's prompt box holds text that is not this action's complete current message, and one Space did not clear it |
 | `codex-turn-chrome` | Codex's `Working (… esc to interrupt)` status line is up |
 | `codex-composer-not-ready` | draft text or an unrecognized layout prevented coord from confirming an empty Codex prompt |
 | `muse-turn-chrome` | Muse's busy line with its elapsed timer (`(3s · esc to interrupt)`, possibly shortened or clipped) is up; Enter would steer that turn |

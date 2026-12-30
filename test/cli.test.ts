@@ -16,6 +16,7 @@ import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
 import { agentRuntimePaths, coordinatorLog, defaultCompletesRoot, issueRuntimePaths } from "../src/paths.js";
 import { buildOrder, CoordinatorRunLoop, computeImplementationSelectionDerived, computePlanSelectionDerived, runArgv, type ProcessRunner } from "../src/runLoop.js";
+import { issueCommand } from "../src/issueReport.js";
 import type { TerminalInput, TerminalOutput } from "../src/interactive.js";
 import {
   cursorsStateSchema,
@@ -277,6 +278,29 @@ it("rechecks the agent worktree binding under the start claim", async () => {
     expect(io.stderr).toHaveBeenLastCalledWith(expect.stringContaining("different agent/repository"));
     expect(currentRunner(f.runtime, 1)).toBeUndefined();
   } finally { claim.mockRestore(); }
+});
+
+it.each(["start 1", "1"])("holds a fresh `coord %s --pause` before anything is ordered", async (command) => {
+  const f = setup();
+  const args = ["--config", f.configPath, "--coord-runtime", f.runtime, "--pause"];
+  const paths = issueRuntimePaths(f.runtime, 1);
+  const out: string[] = [], events: string[] = [];
+  const io = { stdout: (text: string) => { out.push(text); }, stderr: (text: string) => { out.push(text); } };
+  const dependencies = { io, processRunner: successfulStartGit,
+    startEffects: async () => { events.push(`launch paused=${readCursorsState(paths).manualPaused}`); return { cleanup: async () => undefined }; },
+    makeRunLoop: (runtime: typeof paths): CliRunLoop => ({ ...fakeLoop(runtime), reportStartup: async () => { events.push("report"); },
+      runTick: async () => { events.push("tick"); return readCursorsState(runtime); }, run: async () => { events.push("run"); } }) };
+  expect(await runCli([...command.split(" "), ...args], dependencies)).toBe(0);
+  expect(events).toEqual(["launch paused=true", "report", ...(command === "1" ? ["run"] : [])]);
+  expect(readCursorsState(paths)).toMatchObject({ manualPaused: true, paused: true });
+  expect(out.join("")).toContain(command === "1" ? "press p or Space in the coord console to begin" : `${issueCommand("resume", 1, f.runtime)} --run`);
+  // The flag cannot pause an issue that already exists.
+  events.length = 0;
+  expect(await runCli([...command.split(" "), ...args], dependencies)).toBe(2);
+  expect(out.at(-1)).toContain("already exists");
+  expect(await runCli(["resume", "--issue", "1", "--coord-runtime", f.runtime, "--run"], dependencies)).toBe(0);
+  expect(readCursorsState(paths)).toMatchObject({ manualPaused: false, paused: false });
+  expect(events).toEqual(["run"]);
 });
 
 it("validates the UI before workspace resolution, probes an empty host and freezes start choices", async () => {
