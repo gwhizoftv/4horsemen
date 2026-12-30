@@ -1,0 +1,23 @@
+{
+  "actionId": "68dcf06f-65d5-4077-9993-16ab55885bcd",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "333bbddf28b145221fc4422b537bfd678354fe9ce5964447ace069e057196297",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "The model, repair and hook revisions address their findings, but the proposed shell boundary still leaves enforcement files writable and the fallback cannot supply the required protocol.",
+  "requiredChanges": [
+    "[verification-1:codex#1] Sections 1 and 7 put copilot-bash and the macOS profile in the writable clone and check only executability or host availability. An edited executable wrapper can launch without the sandbox, and a check child can overwrite the wrapper or profile used on the next invocation. Validate managed contents and ownership before launch and repair, protect enforcement files from both built-in edits and shell children during the session, and test refusal on changed files and denied modification while ordinary clone writes succeed.",
+    "[verification-1:codex#1] Section 1 and the risk disposition claim coord next --issue reads both files. src/cli.ts lines 2526–2540 emit only action.md. Specify and test a working read-only fallback for protocol.md as well as action.md when built-in reads are refused, without adding the agent directory or changing existing next output for other agents.",
+    "[ballot:codex#2] Section 1 uses a writable host root on Linux and allow-default on macOS, restricting writes only beneath two runtime roots. A check child can still read private peer responses and change a sibling agent clone. Constrain child access to the authorized workspace paths and necessary host resources, and extend the disposable child test with a denied peer-response read and denied sibling-clone write on both platforms."
+  ],
+  "responseSha256": "8b5cff540de7dabee0580785690e8497ebf2081078472a4d885bd53a257ed684",
+  "revisedPlan": {
+    "agent": "antigravity",
+    "commitSha": "013a318d5111a7e02a8d53fac6f00050fb56deab",
+    "path": ".plans/issue-338/plan.md"
+  },
+  "round": 2
+}

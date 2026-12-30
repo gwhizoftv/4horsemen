@@ -1,0 +1,19 @@
+{
+  "actionId": "c4ea35da-936a-43cc-82f3-7a2247a29c87",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "333bbddf28b145221fc4422b537bfd678354fe9ce5964447ace069e057196297",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "Revision 2 resolves all 19 required changes and review findings, adding OS-enforced child-process isolation via COPILOT_BASH_PATH (bwrap on Linux and sandbox-exec on macOS) without widening --add-dir, requiring a concrete non-auto frozen model before dispatch, wiring repair preflight in src/runLoop.ts restoreTerminals and src/tmux.ts prepareRepairs with test/runLoop.recovery.test.ts coverage, and rejecting overlapping foreign Copilot handlers and unremovable coord-marked Claude handlers.",
+  "requiredChanges": [],
+  "responseSha256": "235f9b2e87f62b27b821e5cf5b7e93a2ae0b38583bd89016de1af56dd888bbc4",
+  "revisedPlan": {
+    "agent": "antigravity",
+    "commitSha": "013a318d5111a7e02a8d53fac6f00050fb56deab",
+    "path": ".plans/issue-338/plan.md"
+  },
+  "round": 2
+}
