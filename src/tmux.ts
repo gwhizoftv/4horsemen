@@ -276,8 +276,8 @@ const CHOICE_OR_KEY = new RegExp([
   String.raw`^(?:do you want|do you trust|would you like|are you sure)\b.*\?$`,
   String.raw`(?<![\w./-])press\s+(?:any|[yn]|ctrl[+-]\w+|${KEY_NAME})(?![\w./-])`,
   String.raw`\[\s*${KEY_NAME}\s*\]|(?<![\w./-])${COMMAND_KEY}\s*[=:]`,
-  // Claude's ordinary footer includes "(shift+tab to cycle)".
-  String.raw`(?<![\w./+-])${KEY_NAME}\s+${KEY_ACTION}\b`,
+  // Modified keys are instructions too, except Claude's ordinary mode switch.
+  String.raw`(?<![\w./-])${KEY_NAME}\s+${KEY_ACTION}\b(?<!shift\+tab\s+to\s+cycle)`,
   String.raw`(?:↑\s*\/?\s*↓|↓\s*\/?\s*↑)\s+(?:then\s+)?(?:${KEY_NAME}|${KEY_ACTION})\b`
 ].join("|"), "i");
 
@@ -1402,9 +1402,9 @@ const idleInput = (text: string, agent: AgentConfig): { text: string; empty: boo
 
 // A Space inserted at the cursor can first appear on a later poll. Trailing
 // spaces are already trimmed by idleInput.
-const sameTestedInput = (before: string | undefined, current: string): boolean => {
+const sameTestedInput = (before: string | null | undefined, current: string): boolean => {
   if (before === current) return true;
-  if (before === undefined || current.length !== before.length + 1) return false;
+  if (typeof before !== "string" || current.length !== before.length + 1) return false;
   let at = 0;
   while (at < before.length && current[at] === before[at]) at++;
   return current[at] === " " && current.slice(at + 1) === before.slice(at);
@@ -2692,8 +2692,9 @@ export class TmuxController implements TerminalAdapter {
     }
   }
 
-  /** Remember the tested input until the owner changes it or the composer is ready. */
-  private readonly spaceTested = new Map<string, string>();
+  /** Presence requires whole-message recovery. A null value means the input
+   * cleared, so the same suggestion can be tested if it reappears. */
+  private readonly spaceTested = new Map<string, string | null>();
 
   /** A suggestion disappears on Space. Never undo the key in a draft, since the
    * owner may have typed since. Only a fresh, empty input permits delivery. */
@@ -2722,7 +2723,10 @@ export class TmuxController implements TerminalAdapter {
       const screen = await this.capturePane(target);
       assertAuthority();
       const after = idleInput(screen, agent);
-      if (after?.empty) return screen;
+      if (after?.empty) {
+        this.spaceTested.set(target, null);
+        return screen;
+      }
       if (!after) {
         const readiness = harnessPromptReadiness(screen, agent.id);
         if (!readiness.ready) return { status: "busy", reason: readiness.reason, stage: "prompt" };
@@ -2954,12 +2958,16 @@ export class TmuxController implements TerminalAdapter {
           !(refused.reason === "claude-no-prompt" && bareInputMarker(text, "claude"))) return refused;
         overridden = refused;
       }
-      // An edit during a probe can acquire the action ID. On retry, verify
-      // the message itself before treating that draft as a pending prompt.
-      if (this.spaceTested.has(target) && actionId !== undefined && (agent.id === "claude" || agent.id === "codex") && promptPending(text)) {
-        const rows = agent.id === "claude" ? ruledComposer(text, "❯")?.rows : codexDrift?.typed ?? codexInput(text)?.typed;
-        if (!wholePromptPending(rows, actionPath, actionId, actionDigest)) {
-          return { status: "busy", reason: `${agent.id}-composer-not-ready`, stage };
+      // On retry a dialog can still own the keys, even if hooks report idle.
+      // An edit during the probe can also have acquired the action ID.
+      if (this.spaceTested.has(target) && (agent.id === "claude" || agent.id === "codex")) {
+        const busy: NudgeOutcome = { status: "busy", reason: `${agent.id}-composer-not-ready`, stage };
+        const box = agent.id === "claude" ? ruledComposer(text, "❯") : null;
+        const dialog = agent.id === "claude" ? claudeDialogRow(box?.below ?? []) : dialogRow(codexTail(text)?.footer ?? []);
+        if (dialog) return busy;
+        if (actionId !== undefined && promptPending(text)) {
+          const rows = agent.id === "claude" ? box?.rows : codexDrift?.typed ?? codexInput(text)?.typed;
+          if (!wholePromptPending(rows, actionPath, actionId, actionDigest)) return busy;
         }
       }
       return null;
@@ -2978,7 +2986,7 @@ export class TmuxController implements TerminalAdapter {
       if (blocked || promptPending(paneText)) return blocked ?? refused;
       tested = refused;
     } else if (this.spaceTested.has(target) && !promptPending(paneText)) {
-      this.spaceTested.delete(target);
+      this.spaceTested.set(target, null);
     }
     if (agent.id === "antigravity") {
       await this.sleep(NUDGE_BEFORE_ANTIGRAVITY_MS);

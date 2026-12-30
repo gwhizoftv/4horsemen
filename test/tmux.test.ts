@@ -2016,6 +2016,7 @@ describe("tmux boundary", () => {
       ["claude", claudePane(sample, "Enter to confirm · Esc to cancel")],
       ["claude", claudePane(sample, overwrite)],
       ["claude", claudePane(sample, "Run this command?\nRun once\nSkip\nEnter to run")],
+      ["claude", claudePane(sample, "Run this command?\nRun once\nSkip\nCtrl+Enter to confirm")],
       ["claude", claudePane(sample, "Enter to close")],
       ["claude", claudePane(sample, "-- VISUAL")],
       ["claude", claudePane(sample, "Opus", "✻ Thinking… (3s · esc to interrupt)")],
@@ -2050,8 +2051,30 @@ describe("tmux boundary", () => {
       expect(await poll()).toEqual(probed("claude"));
     });
 
-    it("stops if a dialog appears after Space cleared the suggestion", async () => {
-      expect(await nudge("claude", [claudePane(sample), claudePane(), claudePane("", overwrite)])).toEqual(probed("claude"));
+    it.each([
+      ["claude", claudePane(sample), claudePane(), claudePane("", overwrite)],
+      ["codex", unboxedCodexPane(sample), unboxedCodexPane(""), unboxedCodexPane("", "  ? for shortcuts · Enter to select")]
+    ])("withholds keys from a %s dialog on the last capture and the next poll", async (id, hint, empty, dialog) => {
+      const poll = nudgePoll(id, [hint, empty, dialog], { hookIdle: idle });
+      expect(await poll()).toEqual(probed(id));
+      expect(await poll()).toEqual(probed(id));
+    });
+
+    it("tests a suggestion again after it cleared and a temporary dialog stopped delivery", async () => {
+      const hint = claudePane(sample);
+      const poll = nudgePoll("claude", [hint, claudePane(), claudePane("", overwrite), hint, claudePane()]);
+      expect(await poll()).toEqual(probed("claude"));
+      expect(await poll()).toEqual({ ...CLAUDE_FULL, keys: ["Space", "Space", ...CLAUDE_FULL.keys] });
+    });
+
+    it("checks the last capture again if a dialog disappears and returns during the retry", async () => {
+      const dialog = claudePane("", overwrite);
+      const poll = nudgePoll("claude", [claudePane(sample), claudePane(), dialog, claudePane(), dialog]);
+      expect(await poll()).toEqual(probed("claude"));
+      expect(await poll()).toEqual(probed("claude"));
+    });
+
+    it("reports the verification overlay that appears after Space cleared the suggestion", async () => {
       const verify = agyPane(">", "", "Verifying your account");
       expect(await nudge("antigravity", [agyPane(`> ${sample}`), agyPane(), verify]))
         .toEqual({ ...tested, reason: "antigravity-verify-overlay" });
@@ -2781,6 +2804,7 @@ describe("restarting a final reviewer in place", () => {
     ...[
       "Continue?\nYes, continue\nNo, go back", "Delete it?\nNo, keep it", "Continue?\nYes   No", "Continue?\nCancel. Go back",
       "Run this command?\nRun once\nSkip\nEnter to run", "Enter to close", "Return to retry", "Space to toggle",
+      "Run this command?\nRun once\nSkip\nCtrl+Enter to confirm", "Shift+Enter to confirm",
       "Press ctrl+c to cancel", "↓/↑ to move", "↑/↓ to pick", "Approve", "Allow once", "y/n", "yes/no"
     ].map((dialog) => ["claude", dialog, claudePane("", dialog)]),
     ["claude", "an unmarked action and cancel", claudePane("", "Overwrite existing file?\n  Overwrite\n  Cancel")],

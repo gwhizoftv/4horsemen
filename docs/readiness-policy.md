@@ -70,9 +70,10 @@ minutes, raises an `unobservable` hold.
 Below Claude's **closed** prompt box, a custom status line can show token counts
 such as `175.9k↑ 354↓`, a question mark or a branch such as `feature/y/n`.
 Coord still waits for selected or numbered options, permission questions, key
-instructions such as `Enter to run` and `↑/↓ Navigate  enter Select`, and questions
-followed by answers such as `Yes, continue` or `Cancel`. Status text that looks like a control
-can also cause a wait. A question mark by itself cannot identify a dialog.
+instructions such as `Ctrl+Enter to confirm` and `↑/↓ Navigate  enter Select`,
+and questions followed by answers such as `Yes, continue` or `Cancel`. Claude's
+usual `shift+tab to cycle` hint is safe. Other status text that looks like a
+control can cause a wait. A question mark by itself cannot identify a dialog.
 
 When a specific row blocks a restart, the wait quotes up to 120 characters.
 For prompt text it gives the line within the prompt and up to 40 characters.
@@ -218,10 +219,12 @@ Delivery proceeds only if the input clears and stays empty until typing starts.
 Changed text, even a draft containing the action ID, stops this attempt. A real
 draft can gain one space at the cursor. Coord leaves it there because deleting it
 could remove newer typing. Later polls skip the same text, including a space
-inserted in the middle. A new draft can be tested again. Until the input clears,
-Claude and Codex also require the complete current message for submit-only
-recovery, so an edit that added the action ID alone cannot trigger Enter.
-The test spends no send and creates no hold.
+inserted in the middle. Once the input clears, the same suggestion can be
+tested again if it reappears. If a dialog interrupts delivery, coord checks for
+it again on retry and just before typing. Claude and Codex require the complete
+current message for submit-only recovery on these retries, so an edit that
+added the action ID alone cannot trigger Enter. The test spends no send and
+creates no hold.
 
 Any other Claude layout is refused unless its prompt is seen to be empty: a bare
 marker, or one with only the dim suggestion, and no indented row under it. A
