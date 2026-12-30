@@ -1,0 +1,15 @@
+{
+  "actionId": "84926753-9462-43a9-aaff-06ae30b72779",
+  "agent": "muse",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "8c9f9ece32f931ef705d14269b8a0769594fb75758caa2a6be9f382ee9aa56ab",
+  "issue": 328,
+  "issueSessionId": "issue-328:1f678d1a8c08d38f74fbd9d20db5d522f48cfb62",
+  "protocolVersion": 2,
+  "rationale": "The revision incorporates the required dry-run repair by guarding the changed-during-onboarding check with !options.dryRun in src/install.ts, so a dry-run preview reports rather than throws while non-dry-run installs keep the snapshot protection.",
+  "requiredChanges": [],
+  "responseSha256": "3561c5bb88a5ffd82cfae414fdd50c8618af5a2e023af0c5f0fcf2f722abaa34",
+  "revisionCommitSha": "767436955b4d72876906b86c23f6360e41e68137",
+  "round": 1
+}

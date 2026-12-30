@@ -1,0 +1,15 @@
+{
+  "actionId": "fba5e4b9-7e36-4e09-9bcb-4b20367ba348",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "8c9f9ece32f931ef705d14269b8a0769594fb75758caa2a6be9f382ee9aa56ab",
+  "issue": 328,
+  "issueSessionId": "issue-328:1f678d1a8c08d38f74fbd9d20db5d522f48cfb62",
+  "protocolVersion": 2,
+  "rationale": "Revision 76743695 addresses the ballot requests by probing the stored home exactly, preserving owner settings and reporting replacements, skipping reads with a null home, and previewing opt-out without prompts or stale-write rejection while retaining the guard for real installs.",
+  "requiredChanges": [],
+  "responseSha256": "2b0901c623777d87e211288907a8509116c5f4135c9a8a3704f625464145305a",
+  "revisionCommitSha": "767436955b4d72876906b86c23f6360e41e68137",
+  "round": 1
+}

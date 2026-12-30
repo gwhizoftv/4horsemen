@@ -1,0 +1,15 @@
+{
+  "actionId": "57ada617-bb71-41ba-aa94-1d5253535ec4",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "8c9f9ece32f931ef705d14269b8a0769594fb75758caa2a6be9f382ee9aa56ab",
+  "issue": 328,
+  "issueSessionId": "issue-328:1f678d1a8c08d38f74fbd9d20db5d522f48cfb62",
+  "protocolVersion": 2,
+  "rationale": "The revision makes all four changes I asked for, plus the dry-run, disabled-home and binding-change items from the other ballots, with small edits inside the approved files. My own probe and a source type check passed on this pin: setup now reports a saved symlinked home it cannot verify, a dry run previews the opt-out, a stale edit is refused before anything is created, and an unconfirmed account gives one warning and no hold while an existing hold is kept. I did not run the implementation's own tests, and the action lists no recorded coordinator results, so the final checks still need to confirm the suite.",
+  "requiredChanges": [],
+  "responseSha256": "1b38d74c54d637722669f6dfb72a6b1a4dd5c8fbf361983906769b1d9d8d9e77",
+  "revisionCommitSha": "767436955b4d72876906b86c23f6360e41e68137",
+  "round": 1
+}
