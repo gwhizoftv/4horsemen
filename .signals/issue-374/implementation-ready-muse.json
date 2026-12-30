@@ -3,37 +3,26 @@
   "issue": 374,
   "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
   "agent": "muse",
+  "inputSetHash": "e9c3724885f4285a5eff7b062adf111c49a46095e0466b3066d10c39d19497d7",
   "artifact": "implementation-ready",
-  "baselineSha": "551f7dc8a97ac791eb0537639a296a7009bcbf20",
-  "automationDigest": "3cb0747a49f3dd24f901661705df87bb683335941ce9faedfa1eef721e541df4",
-  "targetPlanCommitSha": "cdaa9b2a9cb4cb40753f7e6eca62cd1cdf91be83",
-  "productCommitSha": "7cbb42966b140701a4e2a7fba40d61f422a4f56f",
-  "agentVote": "approve",
-  "tests": {
-    "status": "pass",
-    "suites": [
-      {
-        "name": "tmux owner delivery and Antigravity readiness",
-        "command": "pnpm exec vitest run --config vitest.config.ts test/tmux.test.ts",
-        "status": "pass"
-      },
-      {
-        "name": "run-loop owner reminders, decisions and workflow",
-        "command": "pnpm exec vitest run --config vitest.config.ts test/runLoop.runner.test.ts test/runLoop.decisions.test.ts test/runLoop.workflow.test.ts test/interactive.test.ts",
-        "status": "pass"
-      },
-      {
-        "name": "CLI system tests including --pause starts",
-        "command": "pnpm exec vitest run --config vitest.system.config.ts test/cli.test.ts",
-        "status": "pass"
-      },
-      {
-        "name": "lint and typecheck",
-        "command": "pnpm lint && pnpm typecheck",
-        "status": "pass"
-      }
-    ]
-  },
-  "implementationSummary": "Antigravity's bright-black (90) startup hint now counts as empty alongside palette 103, and one unreserved Space (at most once per unchanged single-row composer text, before any reservation) tests whether unrecognized Antigravity text is a clearing suggestion or a real draft. Owner n now always types: a verifiably owed action is resent, otherwise a file-independent neutral wake-up is sent with no action ID, cursor or send-credit change, and a mismatched action file takes the same wake-up path; /steer! shares the reminder menu and queue to type owner text immediately as guidance, ordered with n. Grok owner reminders use the common typing path with only focus-Space and exact-waiting-text conveniences, while the first Antigravity final-review copy is ordered and recorded through onBegin but typed via remind, and wake-up/guidance text is refused for a reviewer whose review is unsent. Fresh coord and coord start runs accept --pause to hold the start under the manual pause (terminals launch, first tick skipped) so the owner can type trust or settings input before release, with the flag refused for existing issues. Policy and driver docs, CLI/interactive help, and tests in the six named files were updated.",
-  "target": "Approve and merge the completed implementation."
+  "implementationCommitSha": "7cbb42966b140701a4e2a7fba40d61f422a4f56f",
+  "scopeHash": "2eb7d48c6bcea08b72d2479cd6f10cef9510f52853f8b298355c860f2805232d",
+  "approvedPaths": [
+    "TmuxController.nudge",
+    "action.md",
+    "docs/coord-driver.md",
+    "docs/readiness-policy.md",
+    "options.review",
+    "src/cli.ts",
+    "src/interactive.ts",
+    "src/runLoop.ts",
+    "src/terminal.ts",
+    "src/tmux.ts",
+    "test/cli.test.ts",
+    "test/interactive.test.ts",
+    "test/runLoop.decisions.test.ts",
+    "test/runLoop.runner.test.ts",
+    "test/runLoop.workflow.test.ts",
+    "test/tmux.test.ts"
+  ]
 }
