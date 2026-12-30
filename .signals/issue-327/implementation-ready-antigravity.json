@@ -1,0 +1,24 @@
+{
+  "protocolVersion": 1,
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "agent": "antigravity",
+  "inputSetHash": "bf4bb8f66d2970b34de784c9cfd0c5e242509c05c61f356a5a65986e4f9e068a",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "d02da874daa6fce6004ab78f47c89955355bf359",
+  "scopeHash": "bd4e5cd83e0ccd019aef69c554127dda11b18f0b345dd37c711c99f1cc1796f8",
+  "approvedPaths": [
+    "docs/coord-driver.md",
+    "src/action.ts",
+    "src/agentLifecycle.ts",
+    "src/issueReport.ts",
+    "src/ownerAttention.ts",
+    "src/tmux.ts",
+    "templates/xterm/client.css",
+    "templates/xterm/client.js",
+    "test/agentLifecycle.test.ts",
+    "test/issueReport.test.ts",
+    "test/ownerAttention.test.ts",
+    "test/xtermDaemon.test.ts"
+  ]
+}
