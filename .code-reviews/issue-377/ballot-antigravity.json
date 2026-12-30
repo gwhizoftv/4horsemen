@@ -1,0 +1,37 @@
+{
+  "actionId": "50932de2-c300-405a-9cfb-f787927b7c29",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "270b44062da2b778014a8fa6f377b01363a5cc7c",
+      "path": ".signals/issue-377/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "68234bcd82c5cc35091ed4ca866bf000c39f928e",
+      "path": ".signals/issue-377/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "888c97b5d00c789a8fdd2b0bd7835ed1c1dd4b22",
+      "path": ".signals/issue-377/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "e8366666ed989b71a27b967508d0ab1961c40d2f",
+      "path": ".signals/issue-377/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "b12b0073b4f17c8c85c06be40c804b8d945dcf370710dbb09234074b9f1f1029",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "Claude earned the highest score in our comparison with the cleanest followRunner join structure, non-blocking ownsConsole ownership checks, preserved completing() error handling and bounded printTail() on exited runs, and the strongest test coverage across real defaultStartEffects and restore error/race boundaries, needing only one small try/catch and restore-scope guard around handoff.completed().",
+  "requiredChanges": [
+    "In src/coordinatorRunner.ts:420, guard handoff.completed() with try/catch (returning false on error) so an issue abandoned or replaced right after restore() succeeds does not throw an uncaught currentState() error instead of draining the run's exit status, and restrict completedConflict (src/coordinatorRunner.ts:401-405) to restore while handoff.owned() is true."
+  ],
+  "responseSha256": "1ab1826d9ac817e91d8c076dee884c68b37f71c31750de696f358b031e6df309"
+}

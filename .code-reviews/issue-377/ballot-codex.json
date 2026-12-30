@@ -1,0 +1,38 @@
+{
+  "actionId": "bcadc5b0-b3d3-4d40-92fd-28a595ee3621",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "270b44062da2b778014a8fa6f377b01363a5cc7c",
+      "path": ".signals/issue-377/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "68234bcd82c5cc35091ed4ca866bf000c39f928e",
+      "path": ".signals/issue-377/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "888c97b5d00c789a8fdd2b0bd7835ed1c1dd4b22",
+      "path": ".signals/issue-377/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "e8366666ed989b71a27b967508d0ab1961c40d2f",
+      "path": ".signals/issue-377/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "b12b0073b4f17c8c85c06be40c804b8d945dcf370710dbb09234074b9f1f1029",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "Codex earned my highest complete score because it checks current ownership before both handoff and fallback and preserves unrelated restoration errors even during completion. No coordinator check results were supplied, so I relied on inspection and requested a test that isolates ownership loss from process exit.",
+  "requiredChanges": [
+    "Add a focused CLI rejoin test that releases the selected claim during confirmed restoration while the process stays alive and the original log stays linked. Delay the exit 7 trailer until after restoration and assert final output and code 7 with no handoff, rejoin hint or console attach.",
+    "Group the browser CLI cases by lifecycle or use explicit scenario rows so setup, scheduled exit and expected outcome are defined together instead of synchronizing multiple mode lists. Preserve the existing coverage."
+  ],
+  "responseSha256": "0a1973e3e6f25a63918057ae21a1f64a09bfc99afd56885b5446743b69ea899a"
+}

@@ -1,0 +1,38 @@
+{
+  "actionId": "90432b66-2106-4806-89e4-84e4de56c985",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "270b44062da2b778014a8fa6f377b01363a5cc7c",
+      "path": ".signals/issue-377/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "68234bcd82c5cc35091ed4ca866bf000c39f928e",
+      "path": ".signals/issue-377/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "888c97b5d00c789a8fdd2b0bd7835ed1c1dd4b22",
+      "path": ".signals/issue-377/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "e8366666ed989b71a27b967508d0ab1961c40d2f",
+      "path": ".signals/issue-377/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "b12b0073b4f17c8c85c06be40c804b8d945dcf370710dbb09234074b9f1f1029",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "This is my own implementation and also my highest complete score (96.25, against 92.5 for codex), with no critical failure in any pin, so I weighed the evidence rather than the totals. In the same runCli probe, it was the only pin that both reported a completing run's result when restoration failed with an ordinary tmux error and avoided announcing an abandoned issue as running; it also kept the redirected exit code, and it has the only test for ownership lost before the log ends. The main uncertainty is the completing-run case: the approved plan says to preserve unrelated errors, which codex follows, while issue requirement 3 and the baseline favor reporting the completed result, so a reader who gives the plan's wording priority could reasonably rank codex first. These races are short, the probe stubs tmux and the browser, and no recorded check results were listed for any pin.",
+  "requiredChanges": [
+    "In test/cli.test.ts, extend the confirmed-browser continuation cases to cover the remaining selections the approved plan names: xterm from the workspace config when start.json has no saved ownerUi, an explicit --owner-ui xterm on an issue saved with another kind, and a reused page reported as opened with count 0. The shared fixture always saves xterm, so a regression in any of these would pass today.",
+    "In docs/coord-driver.md, Foreground interactive controls, rewrap the overlong line that begins \"callers return the coordinator's exit code when it stops\" to match the surrounding paragraph."
+  ],
+  "responseSha256": "ece14e8d0527a03ab4ad17537f4ff0d2ad22cb90a42ba63bf755705cd5c5be2a"
+}

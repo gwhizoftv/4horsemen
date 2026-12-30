@@ -1,0 +1,35 @@
+{
+  "actionId": "f4f6be06-0c99-413e-80b4-89635b0518b4",
+  "agent": "grok",
+  "artifact": "comparison-ballot",
+  "choice": "grok",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "270b44062da2b778014a8fa6f377b01363a5cc7c",
+      "path": ".signals/issue-377/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "68234bcd82c5cc35091ed4ca866bf000c39f928e",
+      "path": ".signals/issue-377/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "888c97b5d00c789a8fdd2b0bd7835ed1c1dd4b22",
+      "path": ".signals/issue-377/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "e8366666ed989b71a27b967508d0ab1961c40d2f",
+      "path": ".signals/issue-377/implementation-ready-grok.json"
+    }
+  ],
+  "inputSetHash": "b12b0073b4f17c8c85c06be40c804b8d945dcf370710dbb09234074b9f1f1029",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "Grok pin e8366666ed989b71a27b967508d0ab1961c40d2f has the highest complete score in the published comparison and no critical failure. It keeps join restore inside the pinned follower, checks ownership and saved completion before handoff, and covers the pending-hook, fallback, redirected and successor races at the CLI boundary. Codex is the next complete implementation, but its continuation tests do not assert warning-before-hints and its stopped-start fixture never seeds the control banner. Claude can swallow a live restore conflict without an ownership check, and Antigravity splits the follower and can hide unrelated restore errors once completing() is true. The remaining Grok gaps are test isolation around confirmed viewer status and an explicit override from saved none, which do not leave the issue behavior unimplemented.",
+  "requiredChanges": [],
+  "responseSha256": "2202a766f733c70ab68b9efe9b3b9980c9788e72aec75d609e668913154a67fc"
+}
