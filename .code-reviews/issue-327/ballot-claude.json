@@ -1,0 +1,34 @@
+{
+  "actionId": "a1ccbc9c-460c-4573-8845-f5e6ba839d3e",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d02da874daa6fce6004ab78f47c89955355bf359",
+      "path": ".signals/issue-327/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "77cc4e12d884513020bc1d1168123913facb1c13",
+      "path": ".signals/issue-327/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "76a9b0ead5f77f5c3d45d82a2bdbb49c1cb71e56",
+      "path": ".signals/issue-327/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "cc6ffcd771b7a31cdc7f8b0ec7e26d55666492a10fd54a3ee05db23738a67929",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "I chose the implementation with my highest complete score, 81.25 against 78.75 for codex and 72.5 for antigravity. It is my own work and the lead over codex is small, so I relied on observed differences rather than the totals. It is the only one that returns to the step alone when Claude's own spinner appears below an old limit message, and it loses the fewest limit messages that the base recognises. codex loses the alert for the per-model limit message Codex really prints, and misses both real spend-cap messages. antigravity drops the step from a finished agent's alert and costs the terminal a row whenever an agent is listed. codex has the clearer structure and handles a queued submission without hook activity correctly, which mine does not. That defect and the two lost Claude messages are small, local repairs, listed as required changes. Two uncertainties remain: I took the limit wording from the installed programs rather than from captured screens, and in 3 of 10 loads codex's page settled one terminal row short for a reason I could not find, so I did not count that against it.",
+  "requiredChanges": [
+    "In projectOwner (src/ownerAttention.ts:84), count a queued submission as picked up. Today an agent without tool hooks that rereads a step and submits it while coord checks a peer shows \"not started\", although its work is done. It must show the step alone, also when the issue is paused, and must still never show \"stopped\" while the submission is queued.",
+    "In LIMIT_LINES (src/tmux.ts:763), recognise the two real Claude messages the base matched and this version lost: \"Usage limit reached again · set to continue automatically…\" and \"You've hit your monthly spend limit. See Usage in Settings…\". Keep rejecting wrapped explanation text such as \"You've hit your usage limit. Claude prints that when\".",
+    "In test/ownerAttention.test.ts, add a queued submission with no tool activity at all, which must show the step alone. In the limit-message table, use wording the installed programs print: both Claude messages above, Codex's \"You've hit your usage limit for <model>. Switch to another model now…\", and both of its spend-cap messages (\"…set in your workspace. …\" and \"…set by the owner of your workspace. …\")."
+  ],
+  "responseSha256": "7548d57544fdd2bbf0c603f3e255bc7696d59b71b3e4994787dbb9d9f98c7d55"
+}

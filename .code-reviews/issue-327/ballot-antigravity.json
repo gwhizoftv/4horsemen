@@ -1,0 +1,36 @@
+{
+  "actionId": "d1afd60a-dc43-47e6-bb5d-8c6d6d97f66b",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "antigravity",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d02da874daa6fce6004ab78f47c89955355bf359",
+      "path": ".signals/issue-327/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "77cc4e12d884513020bc1d1168123913facb1c13",
+      "path": ".signals/issue-327/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "76a9b0ead5f77f5c3d45d82a2bdbb49c1cb71e56",
+      "path": ".signals/issue-327/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "cc6ffcd771b7a31cdc7f8b0ec7e26d55666492a10fd54a3ee05db23738a67929",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "Choosing antigravity matches my highest complete comparison score (85 vs 75 for codex and 75 for claude) because it has zero observed regressions and avoids the state-projection, queued-submission, idle-evidence wipe, prose-limit, and unavailable-snapshot defects observed in both peers; its three bounded defects and verbosity are straightforward to fix in revision. No coordinator-recorded check runs or manual 1280px/900px browser layout row-count measurements were available for any pin, so those checks remain to be confirmed during revision and final verification.",
+  "requiredChanges": [
+    "In src/ownerAttention.ts, determine failure recency using Math.max(stamp(failure.evidence.observedAt), /^stopfailure$/i.test(entry.lastEvent ?? \"\") ? stamp(entry.lastEventAt) : 0) and drop the vendor === \"claude\" restriction on lastFailure stop reasons so a repeated same-episode StopFailure after an ordinary owner retry prompt retains its stop reason and usage-window alert/reset time.",
+    "In src/tmux.ts, extend NEWER_OUTPUT_LINE so Claude non-braille running spinner lines (such as \"· Baking… (2s)\") supersede an earlier usage-limit banner while completed-turn summaries (such as \"✻ Cooked for 5m 12s\") do not.",
+    "In src/agentLifecycle.ts, require incomingSession !== null when setting attributed for tool observations so an anonymous tool call before first session identification leaves toolActivity.at null while still preserving idleEvidence.turnEndedAt for an active session.",
+    "In src/ownerAttention.ts and templates/xterm/client.js, deduplicate the usage-window active/reset validation shared by holds and failures and simplify wire status wording to remove the redundant kebab-case translation ladder.",
+    "Extend test/ownerAttention.test.ts, test/agentLifecycle.test.ts, and test/xtermDaemon.test.ts to cover the full 15-line captured issue #313 Antigravity menu, Claude \"· Baking… (2s)\" vs \"✻ Cooked for 5m 12s\", a repeated StopFailure episode after a plain owner prompt, an anonymous pre-session tool call leaving toolActivity.at null and an anonymous post-Stop tool call preserving turnEndedAt, and other-day reset date+time formatting."
+  ],
+  "responseSha256": "e1d4d328e289a8d41d067c287450326307baadce3275d36541190390cd2bd554"
+}

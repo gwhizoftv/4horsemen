@@ -1,0 +1,38 @@
+{
+  "actionId": "9332b351-1088-4704-9735-f2f4e1a21107",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d02da874daa6fce6004ab78f47c89955355bf359",
+      "path": ".signals/issue-327/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "77cc4e12d884513020bc1d1168123913facb1c13",
+      "path": ".signals/issue-327/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "76a9b0ead5f77f5c3d45d82a2bdbb49c1cb71e56",
+      "path": ".signals/issue-327/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "cc6ffcd771b7a31cdc7f8b0ec7e26d55666492a10fd54a3ee05db23738a67929",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "Claude and Codex tied for the highest complete score at 78.75, with no critical failures. Claude preserved the usage alert after a repeated StopFailure without turn IDs and recognized more resumed Claude output, which matters for avoiding missed and spurious notifications. Its queue and favicon defects were reproducible and localized. No coordinator check results were supplied, so I relied on the pinned source, test assertions and matched independent replays.",
+  "requiredChanges": [
+    "In src/tmux.ts, retire an older limit banner on a newer running spinner with a timer even without an ellipsis. Test ✻ Reading (3s · esc to interrupt), ✽ Reading files (12s · 1.2k tokens) and a braille timer below a stale banner. Keep ✻ Baked for 41s from clearing a genuine limit. Leave readiness and busy detection alone.",
+    "Require a complete Codex limit message in ownerPaneFacts. The word boundary in src/tmux.ts:765 lets ‘■ Your workspace is out of credits is the text to test.’ trigger a false stop. Pair that negative case with the actual punctuated banner followed by its guidance sentence.",
+    "In src/agentLifecycle.ts, preserve idleEvidence.turnEndedAt when a tool callback lacks a session ID. Test a current Antigravity invocation, Stop, status-line render and sessionless PostInvocation. The result must stay stopped until identified progress arrives. Keep sequence, pending, session use and watchdog accounting intact.",
+    "In src/ownerAttention.ts, a valid queued receipt must rule out not started, stale quiet and on hold inferred from an issue pause. Test an ordered Grok step without injection or tool hooks, both normally and after a quiet report or pause. Show the step alone while the submission waits. Preserve independent alerts and completed states, reserve checking for verification and continue ignoring stale or mismatched receipts.",
+    "Clear the stale problem or alert favicon in templates/xterm/client.js when the finished report replaces live status. Test available:false followed by a valid finished report and confirm that the question icon disappears along with the problem list while the report remains visible.",
+    "Make the reset assertions in test/xtermDaemon.test.ts:391-395 locale-aware for both today and another day. Compare the displayed provider time and applicable date using the viewer’s local formatting. A valid Finnish time such as 5.14 must pass and missing or malformed times must fail.",
+    "Add the missing throttled case in test/ownerAttention.test.ts. Exercise a Claude rate_limit failure with a fresh same-session reading below 100% and verify stopped with reason rate limited, no usage alert and no reset time."
+  ],
+  "responseSha256": "4b262f101ef2bbbd8093f7720f0333acb97492ec06967eb49c8e4dca9a37b151"
+}
