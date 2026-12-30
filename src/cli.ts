@@ -43,7 +43,7 @@ import { hookVerificationRecorder } from "./verificationLog.js";
 import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, readPreviousConfig, readDeclaration, uninstall } from "./install.js";
 import { setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
-import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, openRunnerLog, followRunner, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
+import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, openRunnerLog, followRunner, ownsConsole, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
 import { remote, remoteRequest } from "./remote.js";
 import { issueIdentity, startIdentity, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
@@ -1649,6 +1649,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         message: () => opened?.status === "opened" && opened.viewer === "xterm"
           ? `Coordinator running in the browser Coord tab. Stop it with coord detach ${issue}. Reopen the page with coord attach ${issue}.\n`
           : undefined,
+        owned: () => ownsConsole(coordRoot, issue, record),
         completed: () => currentState().completed
       } : undefined);
   };

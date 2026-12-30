@@ -1063,12 +1063,14 @@ it("restores recent output before the live rejoin hint and reports live attachme
   } finally { owner.release(); }
 });
 
-it.each([true, false])("never follows a successor during restoration or on first read (finished %s)", async finished => {
+it.each([[true, false], [false, false], [true, true], [false, true]])("never follows a successor during restoration or on first read (finished %s, handoff %s)", async (finished, browser) => {
   const { paths, owner, log, dead } = runnerFixture();
   let output = "";
   const write = (s: string) => { output += s; };
   const attach = vi.fn(async () => {});
   const pane = vi.fn(async () => ({ code: 0, output: "successor" }));
+  const message = vi.fn(() => "handed off");
+  const handoff = browser ? { message, owned: () => true, completed: () => false } : undefined;
   const replace = async () => {
     log.write("original\n");
     if (finished) log.finish(7);
@@ -1079,12 +1081,13 @@ it.each([true, false])("never follows a successor during restoration or on first
     other.finish(0);
     successor.release();
   };
-  expect(await followRunner(paths, dead, write, attach, pane, replace)).toBe(finished ? 7 : 1);
+  expect(await followRunner(paths, dead, write, attach, pane, replace, handoff)).toBe(finished ? 7 : 1);
   expect(output).toBe("original\n");
   for (const client of [attach, undefined])
-    await expect(followRunner(paths, dead, write, client, pane)).rejects.toThrow("Coordinator changed");
+    await expect(followRunner(paths, dead, write, client, pane, undefined, handoff)).rejects.toThrow("Coordinator changed");
   expect(attach).not.toHaveBeenCalled();
   expect(pane).not.toHaveBeenCalled();
+  expect(message).not.toHaveBeenCalled();
   expect(output).not.toContain("successor");
 });
 
@@ -1121,7 +1124,7 @@ const localBrowser = async () => {
     makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: restore })
   });
   return { paths, args, terminal, hostConsole, followConsole, restore, run, claim, finish,
-    output: () => text, write: (value: string) => log!.write(value),
+    release: () => owner!.release(), output: () => text, write: (value: string) => log!.write(value),
     end: () => { owner?.release(); vi.unstubAllEnvs(); } };
 };
 const handoffLine = "Coordinator running in the browser Coord tab. Stop it with coord detach 1. Reopen the page with coord attach 1.\n";
@@ -1241,11 +1244,12 @@ it.each(["confirmed", "conflict", "already completed"])("follows teardown when a
   } finally { f.end(); }
 });
 
-it.each(["exited", "replaced"])("reports the joined run when it ends while the browser opens (%s)", async mode => {
+it.each(["exited", "replaced", "released"])("reports the joined run when it ends while the browser opens (%s)", async mode => {
   const f = await localBrowser();
   f.claim();
   f.restore.mockImplementation(async () => {
-    f.finish(7);
+    if (mode === "released") { f.release(); setTimeout(() => f.finish(7), 300); }
+    else f.finish(7);
     if (mode === "replaced") { f.claim(); f.write("successor\n"); }
     return confirmedPage;
   });

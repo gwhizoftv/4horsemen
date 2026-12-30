@@ -336,6 +336,8 @@ export const stoppedConsole = (paths: IssueRuntimePaths) => {
 export type RunnerHandoff = {
   /** The line to leave behind, or undefined when no other view is confirmed. */
   message: () => string | undefined;
+  /** Whether this exact run still holds its claim. */
+  owned: () => boolean;
   /** Whether this run's issue is saved as completed, even with hooks outstanding. */
   completed: () => boolean;
 };
@@ -425,7 +427,7 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
     if (handoff) {
       const running = await alive();
       drain();
-      if (!running || ended()) joinable = false;
+      if (!running || ended() || !handoff.owned()) joinable = false;
       else {
         const completed = handoff.completed();
         const message = completed ? undefined : handoff.message();
