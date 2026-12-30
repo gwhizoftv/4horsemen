@@ -585,13 +585,13 @@ export const applyLifecycleObservation = (
 
   if (observation.kind === "telemetry") return applyTelemetry(entry, observation, now);
 
-  // Tool hooks are watchdog activity only: they never touch delivery or health.
+  // The watchdog needs every call, but only identified tools can prove session activity.
   if (observation.kind === "tool-start" || observation.kind === "tool-activity") {
     const { sequence, pending } = entry.toolActivity;
     return agentLifecycleEntrySchema.parse({ ...entry, sessionUsed: true, idleEvidence: { ...entry.idleEvidence, turnEndedAt: null }, toolActivity: {
       sequence: sequence + 1,
       pending: observation.kind === "tool-start" ? pending + 1 : Math.max(0, pending - 1),
-      at: now
+      at: incomingSession === null ? entry.toolActivity.at : now
     } });
   }
 
@@ -624,7 +624,11 @@ export const applyLifecycleObservation = (
 
   // A tool call cannot outlive its turn or process, even when its end hook never fired.
   const endsTools = ["stopped", "failed", "session-start", "session-end"].includes(observation.kind);
-  const toolActivity = endsTools || sessionChanged ? { ...entry.toolActivity, pending: 0 } : entry.toolActivity;
+  const toolActivity = {
+    ...entry.toolActivity,
+    pending: endsTools || sessionChanged ? 0 : entry.toolActivity.pending,
+    at: newSession ? null : entry.toolActivity.at
+  };
   // Evidence belongs to one session. A first Stop may name the session that wrote
   // ready; any other first sighting could be a restarted process.
   const idleEvidence = sessionChanged || observation.kind === "session-start" || observation.kind === "session-end" ||

@@ -1,12 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { computeInputSetHash } from "../src/evidence.js";
-import { completionStatus, renderIssueReport } from "../src/issueReport.js";
+import { completionStatus, renderIssueReport, roundHeading } from "../src/issueReport.js";
 import { applyLifecycleObservation, initialAgentLifecycle } from "../src/agentLifecycle.js";
 import type { CursorsState, StartState } from "../src/state.js";
 import { cursorsStateSchema, initialCursors } from "../src/state.js";
 
 const pin = "f".repeat(40);
 const impl = "e".repeat(40);
+
+it.each([
+  ["R4.implement", 2, false, "Round 4: implementing"],
+  ["R6.revise", 1, false, "Round 6: revising"],
+  ["R3.plan-revise", 2, false, "Round 3: revising the plan (pass 2)"],
+  ["R7.finalize", null, true, "finished"]
+] as const)("formats the issue heading for %s", (stepId, round, completed, expected) => {
+  const state = complete();
+  expect(roundHeading({ ...state, completed, issueCursor: { ...state.issueCursor, stepId, round } })).toBe(expected);
+});
 
 it("reports unknown runtime containment rather than inferring it from installation", () => {
   expect(renderIssueReport(start("owner-only"), complete(), initialAgentLifecycle(["cursor"])))

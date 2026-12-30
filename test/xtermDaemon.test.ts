@@ -49,6 +49,7 @@ const clientSource = readFileSync("templates/xterm/client.js", "utf8");
 
 type PageOptions = {
   key?: number | string;
+  finished?: { report: string };
   storage?: Map<string, string>;
   notices?: string[];
   permission?: { value: string };
@@ -57,6 +58,7 @@ type PageOptions = {
 
 const createBrowserPage = async ({
   key = 42,
+  finished,
   storage = new Map<string, string>(),
   notices = [],
   permission = { value: "default" },
@@ -232,6 +234,7 @@ const createBrowserPage = async ({
         ? { Basic: {} }
         : {
           key,
+          finished,
           agents: (key === "manual" ? agents : [...agents, { id: "control" }]).map(a => ({ id: a.id, theme: "Basic" })),
           generation: "one"
         }
@@ -273,6 +276,101 @@ const createBrowserPage = async ({
     storage, advance, verifyTerm, blur, setHidden
   };
 };
+
+it("shows each step and lists only problems and alerts, without renotifying for a hidden or updated limit", async () => {
+  const notices: string[] = [];
+  const { get, message, verifyTerm, document } = await createBrowserPage({ notices });
+  verifyTerm("codex");
+  verifyTerm("claude");
+  const chip = () => get("tabs").children[0].children[0].textContent;
+  const update = (status: string, reasons: string[] = [], reason?: string, resetsAt?: string) => message({
+    available: true, samples: [
+      { id: "codex", status, step: "coding", reasons, reason, resetsAt },
+      { id: "claude", status: "idle", step: "plan", reasons: [] }
+    ]
+  });
+  for (const [status, label] of [["working", "coding"], ["assigned", "coding"], ["idle", "idle"],
+    ["not started", "coding · not started"], ["checking", "coding · checking"]]) {
+    update(status);
+    expect(chip()).toBe(label);
+    expect(get("attention").children).toHaveLength(0);
+    expect(document.title).toBe("Issue #42 · Coord");
+    expect(decodeURIComponent(get("icon").href)).toContain("#74dfb8");
+  }
+  await get("notify").onclick!();
+  for (const state of ["stopped", "quiet", "on hold", "no data"]) {
+    update(state);
+    expect(chip()).toBe(state === "no data" ? state : "coding · " + state);
+    expect(get("attention").children.map(c => c.textContent)).toEqual(["codex · " + state]);
+    expect(document.title).toMatch(/^\(\?\)/);
+    expect(decodeURIComponent(get("icon").href)).toContain("#9caec2");
+  }
+  update("stopped", [], "context full");
+  expect(chip()).toBe("coding · stopped: context full");
+  expect(notices).toEqual([]);
+  update("blocked-permission", ["blocked-permission"]);
+  expect(chip()).toBe("blocked-permission · coding");
+  const limit = ["out-of-allowance"];
+  update("stopped", limit, "usage limit");
+  expect(chip()).toBe("coding · stopped: usage limit");
+  update("stopped", limit, "usage limit", "2035-01-02T03:00:00.000Z");
+  expect(chip()).toMatch(/^coding · stopped: usage limit, resets .+/);
+  update("checking");
+  expect(get("attention").children).toHaveLength(0);
+  update("out-of-allowance", limit, undefined, "2035-01-02T03:00:00.000Z");
+  expect(chip()).toMatch(/^usage limit, resets .+ · coding$/);
+  expect(get("attention").children).toHaveLength(1);
+  expect(notices).toEqual(["codex · blocked-permission", "codex · usage limit"]);
+});
+
+it("refreshes the heading from the feed and drops stale rounds or completion without losing the report", async () => {
+  const finished = { report: "Done" };
+  const page = await createBrowserPage();
+  const title = () => page.get("title").textContent;
+  for (const heading of ["Round 4: implementing", "Round 6: revising (pass 2)"]) {
+    page.message({ available: true, heading, samples: [] });
+    expect(title()).toBe("Issue #42 · " + heading);
+  }
+  expect(page.document.title).not.toContain("Round");
+  page.message({ available: false, samples: [] });
+  expect(title()).toBe("Issue #42");
+  page.message({ available: true, heading: "Round 4: implementing", samples: [] });
+  page.sockets[0].onclose({ code: 1006 });
+  expect(title()).toBe("Issue #42");
+  expect(page.get("tabs").children[0].children[0].textContent).toContain("no data");
+  page.retries.shift()!();
+  const send = (data: object) => page.sockets.at(-1)!.onmessage({ data: JSON.stringify(data) });
+  send({ ready: true, feed: "reconnected" });
+  send({ available: true, finished, samples: [] });
+  expect(title()).toBe("Issue #42 · finished");
+  const reload = await createBrowserPage({ finished });
+  const heading = () => reload.get("title").textContent;
+  expect(heading()).toBe("Issue #42 · finished");
+  reload.message({ available: false, samples: [] });
+  expect(heading()).toBe("Issue #42");
+  expect(reload.get("report").textContent).toBe("Done");
+  reload.message({ available: true, samples: [], finished });
+  expect(heading()).toBe("Issue #42 · finished");
+  reload.sockets[0].onclose({ code: 1006 });
+  expect(heading()).toBe("Issue #42");
+  expect(reload.get("report").textContent).toBe("Done");
+  reload.retries.shift()!();
+  const feed = reload.sockets.at(-1)!;
+  feed.onmessage({ data: JSON.stringify({ ready: true, finished }) });
+  expect(heading()).toBe("Issue #42 · finished");
+  feed.onclose({ code: 4001 });
+  expect(heading()).toBe("Issue #42");
+});
+
+it("keeps manual tabs quiet until the pane is busy or needs attention", async () => {
+  const { get, verifyTerm, message } = await createBrowserPage({ key: "manual" });
+  verifyTerm("codex");
+  for (const busy of [false, true]) {
+    message({ available: true, samples: [projectOwner("codex", { ...ownerPaneFacts("", "codex"), busy })] });
+    expect(get("title").textContent).toBe("Manual");
+    expect(get("tabs").children[0].children[0].textContent).toBe(busy ? "working" : "");
+  }
+});
 
 it("keeps a hidden terminal's banner and alert across focus, uncertainty and reload", async () => {
   const storage = new Map<string, string>();

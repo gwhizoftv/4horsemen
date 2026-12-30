@@ -446,7 +446,7 @@ const readyFileIdentity = (stat: Stats): string =>
   JSON.stringify([stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]);
 
 /** Advisory input: a disappearing, partial or unsafe receipt is never authority. */
-export const readReady = (path: string, mailboxRoot: string): ReadyReceipt | null => {
+export const readReceipt = (path: string, mailboxRoot: string) => {
   let handle: number | undefined;
   try {
     assertNoSymlink(mailboxRoot, path);
@@ -458,13 +458,20 @@ export const readReady = (path: string, mailboxRoot: string): ReadyReceipt | nul
     const after = fstatSync(handle);
     if (count !== before.size || count > 64 || readyFileIdentity(before) !== readyFileIdentity(after)) return null;
     const raw = bytes.subarray(0, count).toString("utf8");
-    const actionId = parseReady(raw);
-    return actionId === null ? null : { actionId, mtimeMs: before.mtimeMs, identity: `${readyFileIdentity(before)}:${raw}` };
+    return { raw, mtimeMs: before.mtimeMs, identity: `${readyFileIdentity(before)}:${raw}` };
   } catch {
     return null;
   } finally {
     if (handle !== undefined) closeSync(handle);
   }
+};
+
+export const readReady = (path: string, mailboxRoot: string): ReadyReceipt | null => {
+  const receipt = readReceipt(path, mailboxRoot);
+  if (!receipt) return null;
+  const { raw, mtimeMs, identity } = receipt;
+  const actionId = parseReady(raw);
+  return actionId === null ? null : { actionId, mtimeMs, identity };
 };
 
 /** Do not discard a receipt replaced while delivery was in flight. */

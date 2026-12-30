@@ -12,10 +12,23 @@ const load = async path => {
   return response.json();
 };
 
+const problemStates = new Set(["stopped", "quiet", "on hold", "no data"]);
+const usageLabel = resetsAt => {
+  if (!resetsAt) return "usage limit";
+  const reset = new Date(resetsAt);
+  const today = reset.toDateString() === new Date().toDateString();
+  const time = reset.toLocaleString(undefined, { timeStyle: "short", dateStyle: today ? undefined : "short" });
+  return "usage limit, resets " + time;
+};
+const statusLabel = ({ status, reason, resetsAt }) => {
+  if (status === "out-of-allowance") return usageLabel(resetsAt);
+  if (status === "stopped" && reason) return "stopped: " + (reason === "usage limit" ? usageLabel(resetsAt) : reason);
+  return status;
+};
+
 async function start() {
   const [{ key, generation, agents, finished: result }, themes] = await Promise.all([load("config"), load("themes.json")]);
   const title = key === "manual" ? "Manual" : "Issue #" + key;
-  byId("title").textContent = title;
   const views = new Map();
   const connection = path => new WebSocket("ws://" + location.host + location.pathname + path);
   const notify = byId("notify");
@@ -181,6 +194,10 @@ async function start() {
   }
   function render() {
     const list = byId("attention");
+    const heading = !revoked && connected && key !== "manual" && snapshot?.available !== false &&
+      (finished ? "finished" : snapshot?.heading);
+    byId("title").textContent = heading ? title + " · " + heading : title;
+    if (finished || revoked) byId("icon").href = "data:,";
     if (finished && !revoked) {
       byId("count").textContent = finished.status || "Complete";
       document.title = title + " · " + byId("count").textContent;
@@ -213,7 +230,7 @@ async function start() {
       return;
     }
     const urgent = new Map();
-    const unknown = [];
+    const problems = [];
     const question = snapshot?.question;
     if (question) urgent.set("question/" + question.id, { id: views.has("control") ? "control" : question.agent, label: "needs-decision" });
     for (const [id, view] of views) {
@@ -230,20 +247,28 @@ async function start() {
       }
       if (dropped.has(id)) {
         view.chip.textContent = "left issue";
-        view.chip.className = "unknown";
+        view.chip.className = "uncertain";
         view.term.options.disableStdin = true;
         continue;
       }
-      const sample = connected && snapshot?.samples.find(item => item.id === id);
-      const state = sample?.status || "unknown";
-      const reasons = sample?.reasons || [];
+      const sample = (connected && snapshot?.available && snapshot.samples.find(item => item.id === id)) ||
+        { status: "no data", reasons: [] };
+      const { status: state, step, reasons } = sample;
+      const label = statusLabel(sample);
       for (const reason of reasons) {
-        if (reason !== "needs-decision") urgent.set(id + "/" + reason, { id, label: reason });
+        if (reason !== "needs-decision") urgent.set(id + "/" + reason,
+          { id, label: reason === "out-of-allowance" ? usageLabel(sample.resetsAt) : reason });
       }
-      if (state === "unknown") unknown.push(id);
-      for (const reason of sample?.cleared || []) episodes.delete(id + "/" + reason);
-      view.chip.textContent = state + (view.verified ? "" : " · reconnecting");
-      view.chip.className = reasons.length ? "urgent" : state;
+      const problem = problemStates.has(state);
+      if (problem && !reasons.length) problems.push({ id, label });
+      for (const reason of sample.cleared || []) episodes.delete(id + "/" + reason);
+      let parts;
+      if (state === "idle" || state === "no data") parts = [label];
+      else if (state === "working" || state === "assigned") parts = [step || (state === "working" ? "working" : "")];
+      else parts = reasons.includes(state) ? [label, step] : [step, label];
+      if (!view.verified) parts.push("reconnecting");
+      view.chip.textContent = parts.filter(Boolean).join(" · ");
+      view.chip.className = reasons.length ? "urgent" : problem ? "uncertain" : state;
     }
     if (connected && snapshot?.available) {
       for (const episode of episodes) {
@@ -253,11 +278,11 @@ async function start() {
     const n = urgent.size;
     const count = n + " need" + (n === 1 ? "s" : "") + " attention";
     byId("count").textContent = count;
-    document.title = `${n ? "(" + n + ") " : unknown.length ? "(?) " : ""}${title} · Coord`;
-    const color = n ? "#ffaf45" : unknown.length ? "#9caec2" : "#74dfb8";
+    document.title = `${n ? "(" + n + ") " : problems.length ? "(?) " : ""}${title} · Coord`;
+    const color = n ? "#ffaf45" : problems.length ? "#9caec2" : "#74dfb8";
     byId("icon").href = "data:image/svg+xml," + encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="${color}"/><text x="16" y="23" text-anchor="middle" font-size="20">${n || (unknown.length ? "?" : "✓")}</text></svg>`);
-    const signature = JSON.stringify([[...urgent], unknown]);
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="${color}"/><text x="16" y="23" text-anchor="middle" font-size="20">${n || (problems.length ? "?" : "✓")}</text></svg>`);
+    const signature = JSON.stringify([[...urgent], problems]);
     const changed = list.dataset.signature !== signature;
     if (changed) { list.replaceChildren(); list.dataset.signature = signature; }
     for (const [episode, { id, label }] of urgent) {
@@ -272,7 +297,11 @@ async function start() {
       }
       episodes.add(episode);
     }
-    if (changed && unknown.length) element("span", list, "Unknown · " + unknown.join(", ")).className = "unknown";
+    if (changed) for (const { id, label } of problems) {
+      const entry = element("button", list, id + " · " + label);
+      entry.className = "uncertain";
+      entry.onclick = () => reveal(id);
+    }
     if (connected && snapshot?.available) seeded = true;
     save();
   }
@@ -282,7 +311,7 @@ async function start() {
     const theme = themes[agent.theme];
     const tab = element("button", byId("tabs"), id === "control" ? "Coord" : id);
     tab.setAttribute("role", "tab");
-    const chip = element("span", tab, "unknown");
+    const chip = element("span", tab);
     const panel = element("article", byId("panels"));
     panel.id = "panel-" + id;
     panel.setAttribute("role", "tabpanel");

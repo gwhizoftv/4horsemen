@@ -510,16 +510,40 @@ agent window. Re-enter any discarded text after reconnection. If an agent
 leaves the issue, its tab closes to input while the other tabs stay live.
 After detach, open a fresh page with `coord attach 42` or `coord manual`.
 
-The header lists active attention reasons and unknowns. Click an agent
-entry to focus it. A pending owner question appears once, scoped to the
-issue if no unique author or reviser is available. Use the existing owner
-decision flow to answer it. A live approval or trust menu shows
-`blocked-permission`. Respond in the agent's own interface. Confirmed
-exhaustion shows `out-of-allowance` and an exited harness shows `gone`.
-Activity can show `working`, a ready or completed assignment can show `idle`.
-A stopped or stalled turn, missing evidence or a permission callback without
-a visible menu can leave status `unknown`. After approval, fresh tool activity
-on the accepted action can restore `working`. No callback answers a prompt.
+The heading follows the issue as a whole, for example
+`Issue #345 · Round 3: revising the plan (pass 2)`. The first pass has no
+suffix. A completed issue shows `finished`. If the page loses its connection,
+coord closes it or the issue state becomes unreadable, only the issue number
+remains in the heading.
+
+Each agent tab shows its own step, even if the agent picked it up by rereading
+its action file. The labels are `plan` (including readiness), `plan review`,
+`coding`, `code review` and `finishing`. An agent waiting for peers shows
+`idle`. Typing in a terminal or waiting for a quota reading leaves the step
+visible. A missing quota reading cannot establish idle or available quota.
+In manual mode, a visibly busy terminal shows `working`. Other manual tabs
+have no activity label.
+
+| Tab example | Meaning |
+| --- | --- |
+| `coding · not started` | Coord has assigned the step and has yet to send it. The agent has shown no work on it. |
+| `coding · checking` | Coord is verifying this agent's submission. |
+| `coding · stopped` | The turn ended before the step was finished, or the terminal shows an active usage limit. A reason appears only with supporting evidence. |
+| `coding · quiet` | Coord reported no progress. The agent may still be working. |
+| `coding · on hold` | Coord is holding delivery. |
+| `no data` | The page has no current issue state or has lost the status feed. |
+
+The header lists stopped, quiet, held and unavailable agents. Select an
+entry to focus its terminal. Without an active alert these states give the
+browser tab a gray icon and a `(?)` prefix. They do not trigger notifications.
+
+Alerts take priority. Respond to `blocked-permission · coding` in the agent's
+own interface. An exited agent shows `gone`. A pending owner question appears
+once, scoped to the issue if no unique author or reviser is available.
+Use the **Coord** tab to answer it. A usage limit is also an alert.
+For example, `coding · stopped: usage limit, resets 3:45 PM` includes the
+reset in your browser's time zone when the provider supplies an exact time.
+A confirmed limit can raise an alert before a turn has stopped.
 
 The daemon polls every two seconds. The banner, title and icon work without
 notifications. **Enable alerts** asks the browser for permission and alerts

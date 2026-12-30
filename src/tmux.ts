@@ -776,10 +776,24 @@ export const ownerPaneFacts = (text: string, id: string) => {
     /^(?:[❯›▶➤→>]\s*)?(?:\d+[.)]\s*)?(?:no\b|deny|reject|cancel|don't allow)|esc to (?:cancel|deny|reject)/im.test(controls) &&
     !/^[❯›>](?![ \t]*(?:\d+[.)][ \t]*)?(?:yes|allow|approve|proceed|no\b|deny|reject|accept)\b).*$/im.test(controls);
   const trust = readiness.reason === "trust-dialog" && !/^[❯›>]([ \t]*$|[ \t]+[^\d])/m.test(tail) && /^(?:⚠️?\s*)?(?:workspace trust required|do you trust (?:the contents of this directory|this folder)|trust this (?:workspace|folder))\??$/im.test(tail);
-  const quota = tail.split("\n").reverse().find(line =>
-    /^(?:[⎿●⚠■]\s*)?(?:usage limit |you(?:'ve|’ve| have) hit your |your usage limit |continuing (?:automatically|shortly)|out of credits|you(?:'re| are) out of credits)/i.test(line));
+  // Look only as far back as the newest assistant output or reset. A complete
+  // second sentence is common in Codex errors, but also in ordinary prose.
+  let exhausted = false;
+  for (const line of tail.split("\n").reverse()) {
+    if (/^[●⏺•]/.test(line)) break;
+    const message = line.replace(/^(?:[\u2800-\u28ff⎿■\s]|⚠️?)+/, "");
+    if (/^(?:usage limit reset|your usage limit has reset|continuing (?:automatically|shortly)|automatic continue (?:cancelled|canceled|stopped))\b/i.test(message)) break;
+    if (/^(?:usage limit reached|you(?:['’]ve| have) hit your (?:[\w.-]+ )*limit|(?:you(?:['’]re| are) )?out of credits)(?:\.| · .+)?$/i.test(message) ||
+        /^(?:■\s*)?(?:your workspace is out of credits|you hit your spend cap)\.?$/i.test(line) ||
+        /^■\s*(?:you['’]ve hit your usage limit|your workspace is out of credits|you hit your spend cap|(?:you['’]re )?out of credits)[.!…].*$/i.test(line) ||
+        (id === "antigravity" && /^quota limit reached(?:\s+\([^)]+\))?$/i.test(message))) {
+      exhausted = true;
+      break;
+    }
+    if (/^[\u2800-\u28ff]/.test(line)) break;
+  }
   return { permission: permission || trust, busy: paneHasBusyIndicator(text, id),
-    exhausted: !!quota && /(?:limit reached|hit your .*limit|out of credits)/i.test(quota),
+    exhausted,
     waiting: readiness.reason === "claude-usage-wait" };
 };
 

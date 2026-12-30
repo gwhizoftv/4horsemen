@@ -128,6 +128,14 @@ describe("agent lifecycle policy", () => {
       expect(ended.toolActivity).toMatchObject({ sequence: 6, pending: 0 });
     }
     expect(applyLifecycleObservation(current, { ...start, sessionId: "old" }, later)).toBe(current);
+    const opened = applyLifecycleObservation(current, start, later);
+    const closed = applyLifecycleObservation(opened, { kind: "tool-activity", eventName: "PostToolUse" });
+    expect(closed.toolActivity).toEqual({ sequence: 7, pending: 0, at: later });
+    for (const sessionId of ["s", null]) {
+      const fresh = applyLifecycleObservation({ ...closed, sessionId },
+        { kind: "session-start", eventName: "SessionStart", sessionId: "new" }, later);
+      expect(fresh.toolActivity).toEqual({ sequence: 7, pending: 0, at: null });
+    }
   });
 
   it("marks only a newly established session fresh, until a prompt is submitted", () => {
