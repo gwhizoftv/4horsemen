@@ -1,0 +1,19 @@
+{
+  "actionId": "ef104db0-7930-44dd-81a6-3ed16ea6ec12",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "d827e7ec00ea4e1748def6d039f2b5c4a91f50f30b0fc59692ae73cb34df99cc",
+  "issue": 328,
+  "issueSessionId": "issue-328:1f678d1a8c08d38f74fbd9d20db5d522f48cfb62",
+  "protocolVersion": 2,
+  "rationale": "The revision addresses all 23 requests with explicit migration rules, guarded setup decisions, fresh bindings without inherited validation and durable suppression of further reads after an identity mismatch, with focused tests for the failure paths.",
+  "requiredChanges": [],
+  "responseSha256": "333a3ee5bcfaa08a303e4aae9731ae877aa9f365316bd02b1256cc2e74cb647f",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "c39c720efcd5ade56377881a32b46183497919c5",
+    "path": ".plans/issue-328/plan.md"
+  },
+  "round": 1
+}
