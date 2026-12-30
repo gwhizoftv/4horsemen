@@ -1,8 +1,8 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { BINDING_SPACING_MS, finishBinding, readBindingRecord, readCodexQuota, reserveBinding } from "../src/codexQuota.js";
+import { BINDING_SPACING_MS, finishBinding, readBindingRecord, readCodexQuota, reserveBinding, setUpCodexQuota, type CodexQuotaResult } from "../src/codexQuota.js";
 import { resourceBindingPaths } from "../src/paths.js";
 import { assessCodexLimits, codexClearsBlockers, codexHelperVersion, parseCodexRateLimits } from "../src/resourceEvidence.js";
 
@@ -226,5 +226,71 @@ describe("Codex rate-limit evidence", () => {
     expect(codexHelperVersion("codex_cli_rs/0.156.1 (Mac OS 26.4.0; arm64)")).toBe("0.156.1");
     expect(codexHelperVersion("codex_cli_rs/0.156.1.2")).toBeNull();
     expect(codexHelperVersion(null)).toBeNull();
+  });
+});
+
+describe("Codex quota onboarding setup (#328)", () => {
+  const okResult = (accountId: string | null, home: string): CodexQuotaResult => ({
+    status: "ok", reaped: true, helper: { userAgent: "codex_cli_rs/0.180.0 (fake)", codexHome: home },
+    limits: parseCodexRateLimits(response({ codex: bucket("codex", window(40, 2)) }, { accountId }))
+  });
+
+  it("adds a signed-in account through the real reader and saves the canonical home", async () => {
+    const server = fakeServer({ limits });
+    const linkRoot = mkdtempSync(join(tmpdir(), "coord-codex-link-")); roots.push(linkRoot);
+    const linked = join(linkRoot, "home-link"); symlinkSync(server.codexHome, linked, "dir");
+    const logs: string[] = [];
+    const binding = await setUpCodexQuota({ saved: undefined, home: linked,
+      read: (input) => readCodexQuota({ codexHome: input.codexHome, command: server.command }),
+      confirm: async () => false, log: (m) => logs.push(m) });
+    expect(binding).toEqual({ codexHome: server.codexHome, accountId: "acct-1" });
+    expect(binding).not.toHaveProperty("validatedVersion");
+    expect(logs.join("")).toContain("Added codexQuota");
+    // A second run with the result makes no change.
+    expect(await setUpCodexQuota({ saved: binding, home: server.codexHome,
+      read: async (input) => okResult("acct-1", input.codexHome), confirm: async () => false, log: () => undefined })).toBeUndefined();
+  });
+
+  it("leaves the setting out with a reason for unusable accounts, and never calls for null or a missing home", async () => {
+    const home = mkdtempSync(join(tmpdir(), "coord-codex-home-")); roots.push(home);
+    for (const result of [okResult(null, home), okResult("  ", home),
+      { status: "identity" as const, error: "no ChatGPT account", reaped: true },
+      { status: "failed" as const, error: "helper timed out", reaped: true }]) {
+      const logs: string[] = [];
+      expect(await setUpCodexQuota({ saved: undefined, home, read: async () => result,
+        confirm: async () => true, log: (m) => logs.push(m) })).toBeUndefined();
+      expect(logs.join("")).toMatch(/skipped/i);
+    }
+    let calls = 0;
+    const read = async (input: { codexHome: string }) => { calls++; return okResult("acct-1", input.codexHome); };
+    expect(await setUpCodexQuota({ saved: null, home, read, confirm: async () => true, log: () => undefined })).toBeUndefined();
+    expect(await setUpCodexQuota({ saved: undefined, home: join(home, "missing"), read, confirm: async () => true, log: () => undefined })).toBeUndefined();
+    expect(await setUpCodexQuota({ saved: undefined, home: "relative/.codex", read, confirm: async () => true, log: () => undefined })).toBeUndefined();
+    expect(await setUpCodexQuota({ saved: undefined, home, read: async () => { throw new Error("spawn failed"); },
+      confirm: async () => true, log: () => undefined })).toBeUndefined();
+    expect(calls).toBe(0);
+  });
+
+  it("keeps a saved binding whole unless the owner confirms a different account, which drops validatedVersion", async () => {
+    const home = mkdtempSync(join(tmpdir(), "coord-codex-home-")); roots.push(home);
+    const saved = { codexHome: home, accountId: "acct-1", validatedVersion: "0.180.0" };
+    const different = async (input: { codexHome: string }) => okResult("acct-2", input.codexHome);
+    expect(await setUpCodexQuota({ saved, home, read: different, confirm: async () => false, log: () => undefined })).toBeUndefined();
+    expect(await setUpCodexQuota({ saved, home, read: async (input) => okResult(" ", input.codexHome),
+      confirm: async () => true, log: () => undefined })).toBeUndefined();
+    expect(await setUpCodexQuota({ saved, home, read: different, confirm: async () => true, log: () => undefined }))
+      .toEqual({ codexHome: home, accountId: "acct-2" });
+  });
+
+  it("warns when the agent's current home moved, without reading the new home", async () => {
+    const savedHome = mkdtempSync(join(tmpdir(), "coord-codex-saved-")); roots.push(savedHome);
+    const currentHome = mkdtempSync(join(tmpdir(), "coord-codex-current-")); roots.push(currentHome);
+    const seen: string[] = []; const logs: string[] = [];
+    const binding = await setUpCodexQuota({ saved: { codexHome: savedHome, accountId: "acct-1" }, home: currentHome,
+      read: async (input) => { seen.push(input.codexHome); return okResult("acct-1", input.codexHome); },
+      confirm: async () => true, log: (m) => logs.push(m) });
+    expect(binding).toBeUndefined();
+    expect(seen).toEqual([savedHome]);
+    expect(logs.join("")).toMatch(/now uses home/);
   });
 });

@@ -52,6 +52,7 @@ import {
   writeCloneExclude,
   writeWorkspaceConfig,
   type AgentSeat,
+  type AgentSettingChoices,
   type EffectOptions,
   type Logger
 } from "./setupWorkspace.js";
@@ -145,6 +146,7 @@ export type InstallOptions = {
    */
   githubAccount?: string;
   githubProfile?: GitHubProfile;
+  agentSettings?: AgentSettingChoices;
 };
 
 export type InstallResult = {
@@ -536,6 +538,10 @@ export const install = (options: InstallOptions): InstallResult => {
     wroteAgentsMd: false,
     completesRoot
   };
+  if (options.agentSettings !== undefined &&
+      JSON.stringify(options.agentSettings.reviewed) !== JSON.stringify(previous?.agents ?? null)) {
+    throw new Error("Workspace settings changed during onboarding. Run onboarding again to review them.");
+  }
   // Invalid saved policies fail before replacement; reinstall preserves owner settings.
   const config = buildWorkspaceConfig(
     {
@@ -554,7 +560,9 @@ export const install = (options: InstallOptions): InstallResult => {
       proposal,
       completesRoot,
       githubAccount,
-      githubProfile
+      githubProfile,
+      ...(options.agentSettings === undefined ? {} : { agentSettings: options.agentSettings }),
+      log: options.log
     },
     stamp
   );
@@ -1054,6 +1062,7 @@ export type OnboardOptions = {
   githubAccount?: string;
   githubProfile?: GitHubProfile;
   baseBranch?: string;
+  agentSettings?: AgentSettingChoices;
 };
 
 export type OnboardResult = { install: InstallResult; doctor: DoctorReport };
@@ -1118,7 +1127,8 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     terminalProfileHost: options.terminalProfileHost,
     ...(options.home === undefined ? {} : { home: options.home }),
     githubProfile: options.githubProfile,
-    ...(options.githubAccount === undefined ? {} : { githubAccount: options.githubAccount })
+    ...(options.githubAccount === undefined ? {} : { githubAccount: options.githubAccount }),
+    ...(options.agentSettings === undefined ? {} : { agentSettings: options.agentSettings })
   });
   const report = doctor({
     coordRoot, productRoot, home: options.home,

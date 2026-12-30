@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
-import { resolve } from "node:path";
-import { closeSync, existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
+import { closeSync, existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import type { ResourceBindingPaths } from "./paths.js";
 import { CodexLimitsFormatError, parseCodexRateLimits, type CodexLimits } from "./resourceEvidence.js";
-import { acquireExclusiveLock, atomicWriteJson } from "./state.js";
+import { acquireExclusiveLock, atomicWriteJson, type AgentConfig } from "./state.js";
 
 /**
  * One-shot, read-only Codex App Server quota read (#140). The helper lives at
@@ -193,6 +193,74 @@ export const readCodexQuota = (options: CodexQuotaOptions): Promise<CodexQuotaRe
     timers.push(setTimeout(() => finish({ status: "failed", error: "helper timed out" }), Math.max(0, timeoutMs - SHUTDOWN_RESERVE_MS)));
     send({ id: 1, method: "initialize", params: { clientInfo: { name: "coord", title: null, version: "1" }, capabilities: null } });
   });
+
+export type CodexQuotaBinding = NonNullable<AgentConfig["codexQuota"]>;
+
+/**
+ * Onboarding-only discovery (#328). At most one bounded read; returns the
+ * binding to write, or undefined for "no change". Never sets validatedVersion
+ * and never reads Codex's login file — the account ID comes from the reply.
+ */
+export const setUpCodexQuota = async (input: {
+  saved: AgentConfig["codexQuota"];
+  /** The Codex home the agent itself uses (current, not a saved binding's). */
+  home: string;
+  read: CodexQuotaReader;
+  confirm: (question: string) => Promise<boolean>;
+  log: (message: string) => void;
+}): Promise<CodexQuotaBinding | undefined> => {
+  const { saved, log } = input;
+  if (saved === null) {
+    log(`Codex quota setup is off ("codexQuota": null). Remove that field from the workspace config to turn it back on.\n`);
+    return undefined;
+  }
+  const canonicalHome = (home: string): string | null => {
+    if (!isAbsolute(home)) { log(`Skipping Codex quota setup: the Codex home "${home}" is not an absolute path.\n`); return null; }
+    if (!existsSync(home)) { log(`Skipping Codex quota setup: the Codex home ${home} does not exist.\n`); return null; }
+    return realpathSync(home);
+  };
+  let targetHome: string;
+  if (saved !== undefined) {
+    targetHome = saved.codexHome;
+    const current = isAbsolute(input.home) && existsSync(input.home) ? realpathSync(input.home) : null;
+    if (current !== null && resolve(current) !== resolve(saved.codexHome)) {
+      log(`Warning: the Codex agent now uses home ${current}, but the saved codexQuota binding uses ${saved.codexHome}; keeping the saved binding unchanged.\n`);
+    }
+  } else {
+    const canonical = canonicalHome(input.home);
+    if (canonical === null) return undefined;
+    targetHome = canonical;
+  }
+  let result: CodexQuotaResult;
+  try {
+    result = await input.read({ codexHome: targetHome });
+  } catch (error) {
+    log(`Codex quota setup skipped: ${error instanceof Error ? error.message : String(error)}\n`);
+    return undefined;
+  }
+  if (result.status !== "ok") {
+    log(`Codex quota setup skipped: ${result.error}\n`);
+    return undefined;
+  }
+  const accountId = result.limits.accountId?.trim() ?? "";
+  if (accountId === "") {
+    log(`Codex quota setup skipped: the limits carried no usable account id.\n`);
+    return undefined;
+  }
+  if (saved === undefined) {
+    log(`Added codexQuota for Codex: codexHome ${targetHome}, accountId ${accountId}.\n`);
+    return { codexHome: targetHome, accountId };
+  }
+  if (accountId === saved.accountId) return undefined;
+  const replace = await input.confirm(
+    `The signed-in Codex account at ${targetHome} is ${accountId}, but the saved codexQuota binding is for ${saved.accountId}. Replace the saved binding?`);
+  if (!replace) {
+    log(`Warning: keeping the saved codexQuota binding for account ${saved.accountId}; the signed-in account is ${accountId}.\n`);
+    return undefined;
+  }
+  log(`Updated codexQuota for Codex: codexHome ${saved.codexHome}, accountId ${accountId}.\n`);
+  return { codexHome: saved.codexHome, accountId };
+};
 
 // ---- per-binding exclusion ----------------------------------------------------
 

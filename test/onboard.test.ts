@@ -622,6 +622,37 @@ esac
     expect(readStartState(issueRuntimePaths(coordRoot, 10))).toMatchObject({ profile: "reviewed", originalRoster: ["claude", "muse"] });
   }, 30_000);
 
+  it("sets up codexQuota on onboarding, keeps it on a second run, and remembers the opt-out (#328)", async () => {
+    const fixture = product();
+    const outside = makeTempDirectory(); products.push(outside);
+    const home = join(outside.workspaceRoot, "home");
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    let calls = 0;
+    const output: string[] = [];
+    const deps = { home, processRunner: runner, makeRunLoop: fakeLoop,
+      codexQuota: async () => { calls++; return { status: "ok" as const, reaped: true as const,
+        helper: { userAgent: "codex_cli_rs/0.180.0", codexHome: join(home, ".codex") }, limits: { accountId: "acct-9" } as never }; },
+      io: { cwd: fixture.productRoot, stdout: (m: string) => output.push(m), stderr: (m: string) => output.push(m) } };
+    const coordRoot = join(dirname(fixture.productRoot), "coord-runtime");
+    const configPath = join(coordRoot, "config.json");
+    const args = ["onboard", fixture.productRoot, "--agents", "codex", "--profile", "solo"];
+    expect(await runCli(args, deps)).toBe(0);
+    expect(readConfig(configPath).agents.find((a) => a.id === "codex")?.codexQuota)
+      .toEqual({ codexHome: join(home, ".codex"), accountId: "acct-9" });
+    expect(output.join("")).toContain("acct-9");
+    const savedBytes = readFileSync(configPath, "utf8");
+    expect(await runCli(args, deps)).toBe(0);
+    expect(readConfig(configPath).agents.find((a) => a.id === "codex")?.codexQuota)
+      .toEqual({ codexHome: join(home, ".codex"), accountId: "acct-9" });
+    expect(readFileSync(configPath, "utf8")).toBe(savedBytes);
+    expect(await runCli([...args, "--no-codex-quota"], deps)).toBe(0);
+    expect(readConfig(configPath).agents.find((a) => a.id === "codex")?.codexQuota).toBeNull();
+    const callsAfterOff = calls;
+    expect(await runCli(args, deps)).toBe(0);
+    expect(readConfig(configPath).agents.find((a) => a.id === "codex")?.codexQuota).toBeNull();
+    expect(calls).toBe(callsAfterOff);
+  }, 60_000);
+
   it("isolates the same issue number for two products sharing an outer runtime", async () => {
     const first = product("alpha");
     const second = product("beta");

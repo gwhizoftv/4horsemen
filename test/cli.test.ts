@@ -37,6 +37,7 @@ import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle
 import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
 import { effectOptions, writeAgentLauncher, writeGitWrapper } from "../src/setupWorkspace.js";
 import { ingestContainmentProbe } from "../src/shellGuard.js";
+import type { CodexQuotaReader } from "../src/codexQuota.js";
 import { renderGitHubIssueSnapshot } from "../src/githubIssue.js";
 import { plainClone } from "./support/plainClones.js";
 import { addConfig, configuredWorkspace, fakeGit, generatedFiles, gitRepo, localProduct, tempDirectory, tempProject } from "./support/installFixture.js";
@@ -3776,6 +3777,57 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     }
     await run(...setupArgs(command, f));
     expect(asked()).toMatchObject({ terminalProfiles: true, terminalProfileHost, ...(command === "install" ? { dryRun: false } : {}) });
+  });
+
+  it.each(["onboard", "install"] as const)("%s sets up codexQuota before setup (#328)", async (command) => {
+    const f = describedProduct(), workspaceCommands = recordedCommands();
+    const home = join(tempDirectory().workspaceRoot, "home");
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    const saved = configuredWorkspace({ productRoot: f.productRoot, coordRoot: f.coordRoot, agents: ["codex", "muse"], config: { origin } });
+    const savedConfig = JSON.parse(JSON.stringify(saved.config)) as typeof saved.config;
+    savedConfig.agents.find((agent) => agent.id === "muse")!.delivery = "pull";
+    saved.save(savedConfig);
+    let calls = 0;
+    const codexQuota: CodexQuotaReader = async () => {
+      calls++;
+      return { status: "ok", reaped: true, helper: { userAgent: "codex_cli_rs/0.180.0", codexHome: join(home, ".codex") },
+        limits: { accountId: "acct-9" } as never };
+    };
+    const argv = command === "install"
+      ? ["install", "--product", f.productRoot, "--coord-runtime", f.coordRoot, "--agents", "codex,muse", "--profile", "solo", "--declare", f.declarePath]
+      : ["onboard", f.productRoot, "--coord-runtime", f.coordRoot, "--agents", "codex,muse", "--profile", "solo", "--declare", f.declarePath];
+    expect(await runCli(argv, { home, processRunner: defaultBranchRunner, workspaceCommands, codexQuota,
+      io: { stdout: () => undefined } })).toBe(0);
+    expect(calls).toBe(1);
+    expect(workspaceCommands[command].mock.lastCall?.[0]).toMatchObject({
+      agentSettings: { codexQuota: { codexHome: join(home, ".codex"), accountId: "acct-9" } } });
+  });
+
+  it("install honors --no-codex-quota and makes no quota call on --dry-run (#328)", async () => {
+    const f = describedProduct(), workspaceCommands = recordedCommands();
+    let calls = 0;
+    const codexQuota: CodexQuotaReader = async () => { calls++; throw new Error("must not be called"); };
+    const base = ["install", "--product", f.productRoot, "--coord-runtime", f.coordRoot, "--agents", "codex", "--profile", "solo", "--declare", f.declarePath];
+    expect(await runCli([...base, "--no-codex-quota"], { home: null, processRunner: defaultBranchRunner, workspaceCommands, codexQuota,
+      io: { stdout: () => undefined } })).toBe(0);
+    expect(workspaceCommands.install.mock.lastCall?.[0]).toMatchObject({ agentSettings: { codexQuota: null } });
+    expect(await runCli([...base, "--dry-run"], { home: null, processRunner: defaultBranchRunner, workspaceCommands, codexQuota,
+      io: { stdout: () => undefined } })).toBe(0);
+    expect(workspaceCommands.install.mock.lastCall?.[0]).not.toHaveProperty("agentSettings");
+    expect(calls).toBe(0);
+  });
+
+  it("install applies the owner's Muse delivery answer (#328)", async () => {
+    const f = describedProduct(), workspaceCommands = recordedCommands();
+    const saved = configuredWorkspace({ productRoot: f.productRoot, coordRoot: f.coordRoot, agents: ["muse"], config: { origin } });
+    const savedConfig = JSON.parse(JSON.stringify(saved.config)) as typeof saved.config;
+    savedConfig.agents[0]!.delivery = "pull";
+    saved.save(savedConfig);
+    expect(await runCli(["install", "--product", f.productRoot, "--coord-runtime", f.coordRoot, "--agents", "muse", "--profile", "solo", "--declare", f.declarePath],
+      { home: null, processRunner: defaultBranchRunner, workspaceCommands,
+        choose: async (question) => question.includes("Muse is configured") ? "Switch to both" : null,
+        io: { stdout: () => undefined } })).toBe(0);
+    expect(workspaceCommands.install.mock.lastCall?.[0]).toMatchObject({ agentSettings: { museDelivery: "both" } });
   });
 
   it.each(["onboard", "install"] as const)("%s honors an explicit branch without discovery", async (command) => {

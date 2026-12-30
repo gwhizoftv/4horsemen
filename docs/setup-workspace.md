@@ -433,7 +433,30 @@ Setup leaves the owner's checkout and agents' working branches in place.
 Both `onboard` and `install` accept `--declare /path/to/policy.json` for
 verification, caching, documentation and other policy overrides. Keep that
 declaration and pass it again when reinstalling: setup regenerates `config.json`
-from the declaration and current proposals, so hand-edited policy is not retained.
+from the declaration and current proposals, so hand-edited declaration policy is
+not retained. Per-agent workspace settings are different: on re-onboarding,
+owner-only settings (`codexQuota`, `model`, `xterm`) are always kept, and
+coord-defaulted settings (`delivery`, `nudgePrelude`, `nudgeSubmit`,
+`harnessProcess`, `terminalProfile`) are kept when they differ from every
+default coord has shipped for that agent; a saved value matching a retired
+default moves to the current default, with one printed line per reset showing
+the old and new values. `root` is always rebuilt, and OpenCode stays on `pull`
+delivery while Grok seats always submit with plain Enter. Muse first shipped
+with `delivery: "pull"` and now defaults to `"both"`, so a saved Muse `pull`
+asks when interactive; otherwise it is kept (it never types into a terminal)
+with a printed warning.
+
+When Codex is on the roster and has no `codexQuota`, `onboard` and `install`
+run the bounded read-only quota check once against the Codex home the agent
+itself uses (`CODEX_HOME`, otherwise `~/.codex`) and save the reported account
+ID, printing what was added. If Codex is missing, signed out, uses an API key,
+times out, or reports no account ID, onboarding finishes without `codexQuota`
+and prints why. `--no-codex-quota` on either command, or `"codexQuota": null`
+on the codex agent, turns this off in a way later onboarding remembers; no
+quota call is made on `--dry-run`. An existing binding is kept, including any
+`validatedVersion` you set by hand (coord never sets it); if the signed-in
+account has changed, coord asks before replacing the binding, and a replacement
+drops any saved `validatedVersion`.
 
 To run an evaluator or send a notification after issue completion, add an ordered
 `postComplete` list to the owner’s workspace config or supply a declaration such as

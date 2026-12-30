@@ -223,3 +223,80 @@ it("preserves chosen timing on reinstall and refuses malformed saved settings", 
   expect(() => installOnce(fixture, { origin: "/unused.git", declarePath: undefined })).toThrow(/JSON|parse/i);
   expect(existsSync(fixture.clones[0]!)).toBe(false);
 });
+
+describe("coord install — agent settings preservation (#328)", () => {
+  const agents = ["claude", "codex", "antigravity", "grok", "muse", "opencode"];
+  const savedWith = (mutate: (agent: Record<string, unknown>) => void) => {
+    const w = configuredWorkspace({ agents });
+    const saved = JSON.parse(JSON.stringify(w.config)) as CoordinatorConfig;
+    for (const agent of saved.agents as unknown as Array<Record<string, unknown>>) mutate(agent);
+    return { w, saved };
+  };
+
+  it("keeps owner and custom defaulted settings across two builds and rebuilds root", () => {
+    const { w, saved } = savedWith((agent) => {
+      if (agent.id === "codex") agent.codexQuota = { codexHome: "/owner/.codex", accountId: "acct-1", validatedVersion: "0.180.0" };
+      if (agent.id === "claude") { agent.terminalProfile = "Owner Profile"; agent.nudgePrelude = ["x"]; agent.harnessProcess = "owner-harness"; }
+      if (agent.id === "muse") agent.xterm = { fontSize: 20 };
+      if (agent.id === "grok") agent.model = "grok-custom";
+      if (agent.id === "opencode") agent.model = "provider/model";
+    });
+    const lines: string[] = [];
+    const first = w.build({ saved, log: (m) => lines.push(m) });
+    const byId = (c: CoordinatorConfig) => Object.fromEntries(c.agents.map((a) => [a.id, a]));
+    expect(byId(first).codex?.codexQuota).toEqual({ codexHome: "/owner/.codex", accountId: "acct-1", validatedVersion: "0.180.0" });
+    expect(byId(first).claude).toMatchObject({ terminalProfile: "Owner Profile", nudgePrelude: ["x"], harnessProcess: "owner-harness" });
+    expect(byId(first).muse?.xterm).toEqual({ fontSize: 20 });
+    expect(byId(first).grok?.model).toBe("grok-custom");
+    expect(byId(first).opencode?.model).toBe("provider/model");
+    expect(byId(first).claude?.root).toBe(w.config.agents[0]?.root);
+    const second = w.build({ saved: first, log: (m) => lines.push(m) });
+    expect(second.agents).toEqual(first.agents);
+  });
+
+  it("keeps pull on Claude, Codex, Antigravity and Grok, and migrates retired defaults with one line each", () => {
+    const { w, saved } = savedWith((agent) => {
+      agent.delivery = "pull";
+      if (agent.id === "claude") agent.terminalProfile = "Pro";
+      if (agent.id === "codex") { agent.terminalProfile = "Grass"; agent.nudgeSubmit = ["C-j", "C-m"]; }
+      if (agent.id === "antigravity") { agent.harnessProcess = "antigravity"; agent.terminalProfile = "Red Sands"; }
+    });
+    const lines: string[] = [];
+    const built = w.build({ saved, log: (m) => lines.push(m) });
+    for (const id of ["claude", "codex", "antigravity", "grok"]) expect(built.agents.find((a) => a.id === id)?.delivery).toBe("pull");
+    expect(built.agents.find((a) => a.id === "claude")?.terminalProfile).toBe("Claude 1");
+    expect(built.agents.find((a) => a.id === "codex")).toMatchObject({ terminalProfile: "Codex 1", nudgeSubmit: ["Enter"] });
+    expect(built.agents.find((a) => a.id === "antigravity")).toMatchObject({ harnessProcess: "agy", terminalProfile: "Gemini 1" });
+    expect(lines.filter((l) => l.includes("terminalProfile"))).toHaveLength(3);
+    expect(lines.join("")).toContain('"Pro" -> "Claude 1"');
+    // An unchanged config prints nothing.
+    const again: string[] = [];
+    w.build({ saved: built, log: (m) => again.push(m) });
+    expect(again.filter((l) => l.includes("->"))).toEqual([]);
+  });
+
+  it("handles Muse pull by owner answer, and enforces OpenCode and Grok safety", () => {
+    const { w, saved } = savedWith((agent) => {
+      if (agent.id === "muse") agent.delivery = "pull";
+      if (agent.id === "opencode") agent.delivery = "both";
+      if (agent.id === "grok") { agent.nudgePrelude = ["a"]; agent.nudgeSubmit = ["Escape", "Enter"]; }
+    });
+    const warned: string[] = [];
+    expect(w.build({ saved, log: (m) => warned.push(m) }).agents.find((a) => a.id === "muse")?.delivery).toBe("pull");
+    expect(warned.join("")).toMatch(/muse.*pull/s);
+    expect(w.build({ saved, agentSettings: { reviewed: saved.agents, museDelivery: "both" } })
+      .agents.find((a) => a.id === "muse")?.delivery).toBe("both");
+    const built = w.build({ saved });
+    expect(built.agents.find((a) => a.id === "opencode")?.delivery).toBe("pull");
+    expect(built.agents.find((a) => a.id === "grok")).toMatchObject({ nudgePrelude: [], nudgeSubmit: ["Enter"] });
+  });
+
+  it("preserves a saved cursor seat's pull and Grok safety under the grok seat", () => {
+    const w = configuredWorkspace({ agents: ["grok"] });
+    const saved = JSON.parse(JSON.stringify(w.config)) as CoordinatorConfig;
+    const cursor = saved.agents[0] as unknown as Record<string, unknown>;
+    cursor.id = "cursor"; cursor.delivery = "pull"; cursor.nudgePrelude = ["a"]; cursor.nudgeSubmit = ["Escape"];
+    const built = w.build({ saved });
+    expect(built.agents[0]).toMatchObject({ id: "grok", delivery: "pull", nudgePrelude: [], nudgeSubmit: ["Enter"] });
+  });
+});

@@ -1657,9 +1657,10 @@ export class CoordinatorRunLoop {
     // Recover the same hold if the append survived but cursor replacement did not.
     hold = { ...hold, id: String(event.details.id), observedAt: event.at };
     if (!current.paused) appendJournal(this.paths, { type: "paused", details: { hold: hold.id, eventId: `pause:${hold.id}` } }, now);
-    const bound = start.agents.find((candidate) => candidate.id === agent)?.codexQuota !== undefined;
+    const bound = start.agents.find((candidate) => candidate.id === agent)?.codexQuota != null;
     const resource = safety.resource;
-    const trigger = bound && reason !== "vendor-failure" && resource.terminal === null && resource.nextAt === null;
+    const trigger = bound && reason !== "vendor-failure" && resource.terminal === null && resource.nextAt === null &&
+      !this.codexUnconfirmed(agent);
     return {
       hold,
       state: {
@@ -1932,7 +1933,13 @@ export class CoordinatorRunLoop {
   }
 
   private codexBinding(start: StartState, agent: string): NonNullable<StartState["agents"][number]["codexQuota"]> | undefined {
-    return agent === "codex" ? start.agents.find((candidate) => candidate.id === agent)?.codexQuota : undefined;
+    return agent === "codex" ? start.agents.find((candidate) => candidate.id === agent)?.codexQuota ?? undefined : undefined;
+  }
+
+  /** Issue-level unconfirmed-account state, deduplicated by journal event identity (#328). */
+  private codexUnconfirmed(agent: string): boolean {
+    return readJournal(this.paths).some((event) => event.type === "resource-observation" && event.agent === agent &&
+      event.details.eventId === `account-unconfirmed:${agent}`);
   }
 
   private setResource(
@@ -2038,6 +2045,9 @@ export class CoordinatorRunLoop {
     let resource = cursors.actionSafety[agent]!.resource;
     const now = this.now();
     if (resource.terminal !== null || resource.nextAt === null || Date.parse(now) < Date.parse(resource.nextAt)) return cursors;
+    if (this.codexUnconfirmed(agent)) {
+      return this.mutate(cursors, (current) => this.setResource(current, agent, { nextAt: null }));
+    }
     const actionId = cursors.actionSafety[agent]!.actionId;
     const bindingPaths = resourceBindingPaths(this.paths.coordRoot, binding.codexHome, binding.accountId);
     const terminate = (state: CursorsState, reason: string): CursorsState => this.mutate(state, (current) => {
@@ -2116,7 +2126,7 @@ export class CoordinatorRunLoop {
           `vendor-failure:${safety.holdGeneration}:codex:${actionId}`, { evidence, resetsAt }, now).state;
     };
     const evidence = (failureClass: ResourceEvidence["failureClass"], windows: ResourceEvidence["windows"], detail: string | null): ResourceEvidence =>
-      ({ vendor: "codex", failureClass, classConfidence: failureClass === "auth-account" ? "reported" : "confirmed",
+      ({ vendor: "codex", failureClass, classConfidence: "confirmed",
         windows, detail, episodeId: `${actionId}:codex`, observedAt: now });
 
     if (!result.reaped) terminal("the quota helper was not proved reaped");
@@ -2131,10 +2141,17 @@ export class CoordinatorRunLoop {
       resource = { ...resource, nextAt: now };
     } else if (result.status === "identity" || result.limits.accountId !== accountId) {
       // Never infer identity from another field or the coordinator's own default account.
+      // Warn once per issue and continue without quota information; never create
+      // a hold here, and never release an existing one (#328).
       const detail = result.status === "identity" ? "the bound CODEX_HOME has no ChatGPT account"
         : result.limits.accountId === null ? "the limits carried no account id" : "the limits belong to a different account";
-      holdOn(evidence("auth-account", [], detail), null);
-      terminal("the bound Codex account could not be confirmed");
+      const alreadyWarned = this.codexUnconfirmed(agent);
+      appendJournal(this.paths, { type: "resource-observation", agent, actionId,
+        details: { outcome: "account-unconfirmed", reason: detail, eventId: `account-unconfirmed:${agent}` } }, now);
+      if (!alreadyWarned) {
+        this.log(`[WARN] Issue ${start.issue}: ${agent}: the bound Codex account could not be confirmed (${detail}); continuing without Codex quota information.`);
+      }
+      if (existing !== undefined) resource = { ...resource, terminal: "the bound Codex account could not be confirmed", nextAt: null };
     } else {
       // Only an owner-validated CLI version, answering for the bound home, may release automatically.
       const validated = validatedVersion !== undefined && result.helper.codexHome !== null &&

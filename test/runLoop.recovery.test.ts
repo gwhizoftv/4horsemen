@@ -323,13 +323,34 @@ describe("vendor resource evidence and recovery", () => {
     ["a different account", codexLimits(20, 50, { accountId: "acct-2" })],
     ["no account id", codexLimits(20, 50, { accountId: null })],
     ["a non-ChatGPT account", { status: "identity" as const, error: "api key", reaped: true }]
-  ])("sends %s to the owner as an account hold without further reads", async (_label, result) => {
+  ])("warns once for %s without a hold and without further reads", async (_label, result) => {
     const f = quotaFixture([result]);
     await f.tick();
-    const held = await f.tick();
-    expect(held.holds[0]).toMatchObject({ reason: "vendor-failure", evidence: { failureClass: "auth-account" } });
+    const after = await f.tick();
+    expect(after.holds).toEqual([]);
+    expect(after.paused).toBe(false);
+    expect(after.actionSafety.codex?.resource.terminal).toBeNull();
     for (let i = 0; i < 500; i++) { f.advance(600_000); await f.tick(); }
     expect(f.reads).toHaveLength(1);
+    expect(f.messages.filter((m) => m.includes("[WARN]") && m.includes("could not be confirmed"))).toHaveLength(1);
+    // A new loop over the same issue does not warn or read again.
+    const again = f.makeLoop();
+    await again.runTick();
+    expect(f.reads).toHaveLength(1);
+    expect(f.messages.filter((m) => m.includes("[WARN]") && m.includes("could not be confirmed"))).toHaveLength(1);
+  });
+
+  it("keeps an existing exhausted hold when a deadline recheck returns a different account", async () => {
+    const f = quotaFixture([codexLimits(100, 50), codexLimits(20, 200, { accountId: "acct-2" })]);
+    await f.tick();
+    const held = await f.tick();
+    expect(held.holds).toHaveLength(1);
+    const hold = held.holds[0]!;
+    f.advance(Date.parse(hold.resetsAt!) + 60_000 - Date.parse(f.now()));
+    const after = await f.tick();
+    expect(after.holds).toEqual([expect.objectContaining({ id: hold.id, evidence: hold.evidence })]);
+    expect(readJournal(f.paths).filter((event) => event.type === "hold-released")).toEqual([]);
+    expect(after.actionSafety.codex?.resource.terminal).toBe("the bound Codex account could not be confirmed");
   });
 
   it("never starts a second helper over one that was not proved reaped", async () => {

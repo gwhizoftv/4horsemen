@@ -628,6 +628,9 @@ issue branch or creates it at the baseline. Agents stay on the prepared branch.
 
 Nudge delivery uses literal `send-keys -l` (not paste-buffer — some TUIs such
 as Antigravity ignore paste). Every onboarded agent defaults to `delivery: both`.
+Saved per-agent settings (`delivery`, nudge keys, `terminalProfile`,
+`harnessProcess`, `model`, `xterm`) survive reinstalling; only values matching
+a retired coord default move to the current default. See the setup guide.
 Per-agent config controls owner UI:
 
 - `nudgePrelude` — tmux key names sent before the text (Codex default: `i` for
@@ -1337,7 +1340,14 @@ clock text such as "resets 3:45pm" is never parsed.
   changed.
 - **Codex.** Quota reads happen only with an explicit per-agent binding:
   `"codexQuota": { "codexHome": "/abs/path", "accountId": "..." }` on the
-  `codex` agent. Each read is one `codex app-server --listen stdio://` helper
+  `codex` agent. Onboarding (`onboard` or `install`, never a running issue)
+  may set this binding up automatically from the Codex home the agent uses;
+  `--no-codex-quota` or `"codexQuota": null` turns that off, and
+  `validatedVersion` is still set only by the owner. If a quota read cannot
+  confirm the bound account (a different account, no account ID, or no
+  ChatGPT account), coord warns once for the issue and continues without
+  Codex quota information instead of holding the issue; an existing hold
+  stays in place and an unconfirmed read never releases one. Each read is one `codex app-server --listen stdio://` helper
   that runs `account/read` and `account/rateLimits/read` and nothing else. It
   has a 10 s lifetime and a 256 KiB output cap, and it is always reaped.
   Reads are triggered only by the initial binding check, by a new hold for
