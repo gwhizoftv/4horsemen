@@ -9,7 +9,8 @@ import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAction } from "./action.js";
 import { guardVendorSchema, handleAgentEvent, lifecycleVendorSchema } from "./agentEvent.js";
-import type { GrokHost } from "./agentTrust.js";
+import { readCodexQuota, setUpCodexQuota, type CodexQuotaReader } from "./codexQuota.js";
+import { agentCodexHome, type GrokHost } from "./agentTrust.js";
 import { assertGrokLaunchReady, checkGrokHost, prepareGrokProfile } from "./grokSandbox.js";
 import { guardShellRequest, recordContainmentProbe, shellGuardResponse } from "./shellGuard.js";
 import { buildAnalytics, finalReviewForRun, renderAnalytics, renderElections, renderFinalReviews, type FinalReviewAnalytics } from "./analytics.js";
@@ -32,7 +33,7 @@ import {
   type GitHubAccess,
   type GitHubProfile
 } from "./githubAuth.js";
-import { agentLabel, cloneGitHubWiringProblem, postCompleteCwd, postCompleteProductRoot, runsGrokLauncher, effectOptions, settingsForOrigin } from "./setupWorkspace.js";
+import { type AgentSettingChoices, agentLabel, cloneGitHubWiringProblem, postCompleteCwd, postCompleteProductRoot, runsGrokLauncher, effectOptions, settingsForOrigin } from "./setupWorkspace.js";
 import { sha256 } from "./hash.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
 import { outstandingHooks } from "./postComplete.js";
@@ -135,6 +136,7 @@ export type CliRunLoop = {
 const workspaceCommands = { install, onboard, doctor };
 
 export type CliDependencies = {
+  codexQuota?: CodexQuotaReader;
   remoteReply?: (url: string) => void;
   io?: Partial<CliIo>;
   terminalBackend?: TerminalBackend;
@@ -303,8 +305,8 @@ const parseArgs = (args: readonly string[], booleans: readonly string[] = [], an
  */
 const booleanFlags: Record<string, readonly string[]> = {
   resume: ["reset-nudge-budget", "run"],
-  install: ["write-product", "vendor", "bootstrap-coordination", "dry-run", "no-terminal-profiles"],
-  onboard: ["no-terminal-profiles"],
+  install: ["write-product", "vendor", "bootstrap-coordination", "dry-run", "no-terminal-profiles", "no-codex-quota"],
+  onboard: ["no-terminal-profiles", "no-codex-quota"],
   uninstall: ["delete-clones", "wipe-runtime", "delete-coordination", "force", "dry-run"],
   "wipe-issue": ["force", "dry-run", "delete-evidence"],
   "reset-clones": ["force", "dry-run"],
@@ -344,13 +346,13 @@ const help = `Four Horsemen (coord) — owner-side workflow driver
 Usage:
   coord --version | -V | version
   coord onboard <repository> [--coord-runtime <path>] [--completes-root <path>] [--agents <a,b,c>] [--profile <p>] [--declare <file>]
-                [--github-account <login>] [--base-branch <branch>] [--no-terminal-profiles]
+                [--github-account <login>] [--base-branch <branch>] [--no-terminal-profiles] [--no-codex-quota]
   coord <issue> [--product <path>] [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose]
   coord remote <ssh-host> <issue|manual> <repository-on-host>
   coord manual [--product <path> | --config <path> --coord-runtime <path>]
   coord install --product <path> --coord-runtime <external-path> --agents <a,b,c> [--profile <p>]
                 [--completes-root <path>] [--clone-root <dir>] [--declare <file>] [--github-account <login>] [--base-branch <branch>]
-                [--write-product] [--vendor] [--bootstrap-coordination] [--dry-run] [--no-terminal-profiles]
+                [--write-product] [--vendor] [--bootstrap-coordination] [--dry-run] [--no-terminal-profiles] [--no-codex-quota]
   coord uninstall --coord-runtime <path> --product <path> [--delete-clones] [--force]
                   [--wipe-runtime] [--delete-coordination] [--dry-run]
   coord doctor [--coord-runtime <path>] [--product <path>]
@@ -389,6 +391,7 @@ Happy path: bootstrap once, onboard a repository once, create GitHub issue N, th
 Use --owner-ui terminal|xterm|none on onboard, install, start, run, numeric issues, attach or manual.
 Run coord doctor --owner-ui xterm to check browser support before or after installation.
 In Terminal mode, onboard and install add missing agent profiles to a running Terminal.
+Use --no-codex-quota to disable Codex quota setup and future issue reads.
 Use --no-terminal-profiles to skip Terminal access during setup.
 
 From an agent clone, \`coord next --issue N\` resolves the runtime via
@@ -1162,6 +1165,32 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     ...(dependencies.grokTempRoots === undefined ? {} : { tempRoots: dependencies.grokTempRoots }) };
   const confirm = dependencies.confirm ?? defaultConfirm;
   const choose = dependencies.choose ?? defaultChoose;
+  const reviewAgentSettings = async (parsed: ParsedArgs, agents: string[], saved: CoordinatorConfig | null) => {
+    const settings: AgentSettingChoices = { reviewed: saved?.agents ?? null };
+    if (flagIsSet(parsed, "dry-run")) {
+      if (agents.includes("codex")) {
+        if (flagIsSet(parsed, "no-codex-quota")) settings.codexQuota = null;
+        io.stdout(settings.codexQuota === null ? "Dry run: would disable Codex quota checks.\n" : "Dry run: skipping Codex quota check.\n");
+      }
+      return settings;
+    }
+    if (agents.includes("muse") && saved?.agents.some(a => a.id === "muse" && a.delivery === "pull")) {
+      const answer = await choose("Muse uses pull. Allow coord to type into its terminal?", ["Keep pull", "Use both"]);
+      if (answer) settings.museDelivery = answer === "Use both" ? "both" : "pull";
+    }
+    if (agents.includes("codex")) {
+      if (flagIsSet(parsed, "no-codex-quota")) settings.codexQuota = null;
+      else if (dependencies.home !== null) {
+        const env = dependencies.home === undefined ? io.env : dependencies.io?.env ?? {};
+        settings.codexQuota = await setUpCodexQuota({
+          saved: saved?.agents.find(a => a.id === "codex")?.codexQuota,
+          home: agentCodexHome(resolve(dependencies.home ?? homedir()), env),
+          read: dependencies.codexQuota ?? readCodexQuota, confirm, log: io.stdout
+        });
+      }
+    }
+    return settings;
+  };
   const interactive = dependencies.interactive ?? defaultInteractive;
 
   /**
@@ -1973,6 +2002,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const selection = await chooseProjectChecks(productRoot, checkDeclaration, settingsForOrigin(savedChecks, origin),
         canSelectChecks ? { choose, ask: dependencies.ask ?? defaultAsk, print: io.stdout } : undefined, agents);
       const result = setup.onboard({
+        agentSettings: await reviewAgentSettings(parsed, agents, savedChecks),
         ownerUi,
         terminalProfiles: !flagIsSet(parsed, "no-terminal-profiles"),
         terminalProfileHost: dependencies.terminalProfileHost,
@@ -2030,13 +2060,15 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const installRuntime = resolve(io.cwd, requireFlag(parsed, "coord-runtime"));
       const installAccount = parsed.flags.get("github-account");
       // A repair keeps the saved account, so it is verified before any effect too.
-      const effectiveAccount = installAccount ?? savedGitHubAccount(installProduct, installRuntime).account;
+      const saved = savedGitHubAccount(installProduct, installRuntime);
+      const effectiveAccount = installAccount ?? saved.account;
       const githubProfile = effectiveAccount === null || flagIsSet(parsed, "dry-run") ? undefined :
         await verifyInstallAccount(effectiveAccount, installProduct, parsed.flags.get("origin"));
       const baseBranch = await resolveInstallBaseBranch(
         installProduct, parsed.flags.get("origin"), effectiveAccount, parsed.flags.get("base-branch")
       );
       setup.install({
+        agentSettings: await reviewAgentSettings(parsed, agents, saved.config),
         ownerUi,
         terminalProfiles: !flagIsSet(parsed, "no-terminal-profiles"),
         terminalProfileHost: dependencies.terminalProfileHost,

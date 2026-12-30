@@ -627,7 +627,9 @@ a clone that needs to switch blocks the batch. Git checks out the existing
 issue branch or creates it at the baseline. Agents stay on the prepared branch.
 
 Nudge delivery uses literal `send-keys -l` (not paste-buffer — some TUIs such
-as Antigravity ignore paste). Every onboarded agent defaults to `delivery: both`.
+as Antigravity ignore paste). New agents default to `delivery: both` except
+pull-only OpenCode. Setup preserves manual pull and custom settings on reinstall.
+For Muse it asks before moving from the former pull default to both.
 Per-agent config controls owner UI:
 
 - `nudgePrelude` — tmux key names sent before the text (Codex default: `i` for
@@ -1335,12 +1337,24 @@ clock text such as "resets 3:45pm" is never parsed.
   Model-family limits, stale telemetry and spend restrictions keep
   `reset unknown`. `autoContinueAtUsageLimit` and launcher arguments are never
   changed.
-- **Codex.** Quota reads happen only with an explicit per-agent binding:
-  `"codexQuota": { "codexHome": "/abs/path", "accountId": "..." }` on the
-  `codex` agent. Each read is one `codex app-server --listen stdio://` helper
+- **Codex.** Only `coord onboard` and `coord install` discover a binding.
+  With Codex on the roster they check `CODEX_HOME` or `~/.codex` once and
+  report the binding they add, for example
+  `"codexQuota": { "codexHome": "/abs/path", "accountId": "..." }`.
+  Setup checks existing bindings at the saved home, warns about a different
+  home and asks before replacing an account. A replacement clears
+  `validatedVersion`. Use `--no-codex-quota` to persist `"codexQuota": null`
+  or remove that field to allow discovery again. Dry runs skip the check.
+
+  An issue uses only its starting binding. If the account cannot be confirmed,
+  coord warns once and continues without quota reads for the rest of the issue,
+  even after a restart. Existing holds remain in place for owner resolution.
+  Check your account and rerun setup before the next issue.
+
+  Each read is one `codex app-server --listen stdio://` helper
   that runs `account/read` and `account/rateLimits/read` and nothing else. It
   has a 10 s lifetime and a 256 KiB output cap, and it is always reaped.
-  Reads are triggered only by the initial binding check, by a new hold for
+  During an issue, reads are triggered only by the initial binding check, by a new hold for
   that agent, or by an exact deadline plus 30 seconds. Limits:
   - at most one helper runs per binding, across issues in this runtime directory;
   - starts are at least 5 minutes apart;

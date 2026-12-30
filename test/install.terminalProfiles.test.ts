@@ -127,7 +127,8 @@ describe("Terminal profiles", () => {
     const host = darwinTerminalProfileHost;
     expect(host.installed()).toBeNull();
     fake("defaults", "echo prefs");
-    fake("plutil", 'echo "No value at that key path" >&2; exit 1');
+    // Reads its input like the real one: exiting first can fail the writer with EPIPE.
+    fake("plutil", '/bin/cat >/dev/null; echo "No value at that key path" >&2; exit 1');
     const stock = host.installed();
     expect(stock).not.toBeNull();
     expect(stock?.has("Agent One")).toBe(false);

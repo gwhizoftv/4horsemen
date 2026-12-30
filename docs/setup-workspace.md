@@ -431,9 +431,35 @@ is missing, fetch it before retrying, for example
 Setup leaves the owner's checkout and agents' working branches in place.
 
 Both `onboard` and `install` accept `--declare /path/to/policy.json` for
-verification, caching, documentation and other policy overrides. Keep that
-declaration and pass it again when reinstalling: setup regenerates `config.json`
-from the declaration and current proposals, so hand-edited policy is not retained.
+verification, caching, documentation and other policy overrides. Setup keeps
+saved workspace policy unless you replace it with a declaration or new choices.
+Keep the declaration if you want to apply those overrides again.
+
+For agents you keep on the roster, both commands preserve `model`, `xterm` and
+`codexQuota`. Setup rebuilds `root` from the clone location and retains the
+existing launcher and Grok/Cursor seat rules. Custom `delivery`, `nudgePrelude`,
+`nudgeSubmit`, `harnessProcess` and `terminalProfile` survive. Values matching
+retired defaults for that agent move to current defaults. Each reset prints
+the old and new value. Restoring a retired default by hand will trigger the
+same migration next time. OpenCode stays pull-only and Grok always submits
+with plain Enter and no prelude.
+
+Manual `pull` delivery is preserved. Muse once defaulted to `pull`, so setup
+asks before enabling automatic typing with `both`. Without an answer it keeps
+`pull` and warns.
+
+With Codex on the roster, setup runs one bounded read-only quota check using
+`CODEX_HOME` or `~/.codex`. It prints the home and account ID it adds. A missing
+or relative home, failed check or missing account ID leaves setup usable.
+A saved binding is checked at its saved home. Setup warns if your current home
+differs. Confirm an account change only after checking the displayed IDs.
+Replacing the account clears `validatedVersion` and disables automatic resume.
+Without confirmation the binding stays unchanged.
+
+Pass `--no-codex-quota` to either command to save `"codexQuota": null`, even
+over a previous binding. Future setup and new issues skip the check until you
+remove that field and rerun setup. An install preview with `--dry-run` skips
+quota reads and agent setting questions. Running issues keep their snapshot.
 
 To run an evaluator or send a notification after issue completion, add an ordered
 `postComplete` list to the owner’s workspace config or supply a declaration such as
@@ -707,8 +733,9 @@ Other platforms skip this step automatically.
 To use your own profile, set the agent's `terminalProfile` in the workspace
 `config.json` and rerun setup. If the name is missing, setup uses the matching
 bundled profile or copies the first agent's colors for a shared custom name.
-Setup keeps saved names except for the old generated `Basic` on Grok, Muse and
-OpenCode. Those become `Grok 1`, `Muse 1` and `OpenCode 1`. To keep the Basic
+Setup replaces the old defaults Grass for Codex, Pro for Claude, Ocean for
+Cursor and Red Sands for Antigravity with their current profiles. The old
+Basic defaults on Grok, Muse and OpenCode become `Grok 1`, `Muse 1` and `OpenCode 1`. To keep the Basic
 look on those agents, duplicate Basic in Terminal under another name and use
 that name. Running issues keep their original settings.
 

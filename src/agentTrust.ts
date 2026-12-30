@@ -6,6 +6,8 @@ import { isPathInside } from "./paths.js";
 import { atomicWriteJson } from "./state.js";
 import type { EffectOptions } from "./setupWorkspace.js";
 
+export const agentCodexHome = (home: string, env: NodeJS.ProcessEnv): string => env.CODEX_HOME || join(home, ".codex");
+
 /** Change only the trust key in Codex's standard project tables. */
 const trustCodexProject = (text: string, root: string): string => {
   const quoted = JSON.stringify(root);
@@ -77,7 +79,7 @@ export const syncAgentTrust = (input: {
   };
   switch (input.agent) {
     case "codex": {
-      const path = join(env.CODEX_HOME || join(home, ".codex"), "config.toml");
+      const path = join(agentCodexHome(home, env), "config.toml");
       const before = existsSync(path) ? readFileSync(path, "utf8") : "";
       // Own-repository entries also ensure project-local config/hooks load.
       const after = [...new Set([...shared, clone])].reduce(trustCodexProject, before);

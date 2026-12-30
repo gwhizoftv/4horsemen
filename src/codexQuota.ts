@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
-import { resolve } from "node:path";
-import { closeSync, existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
+import { closeSync, existsSync, realpathSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import type { ResourceBindingPaths } from "./paths.js";
 import { CodexLimitsFormatError, parseCodexRateLimits, type CodexLimits } from "./resourceEvidence.js";
-import { acquireExclusiveLock, atomicWriteJson } from "./state.js";
+import { acquireExclusiveLock, atomicWriteJson, type AgentConfig } from "./state.js";
 
 /**
  * One-shot, read-only Codex App Server quota read (#140). The helper lives at
@@ -193,6 +193,55 @@ export const readCodexQuota = (options: CodexQuotaOptions): Promise<CodexQuotaRe
     timers.push(setTimeout(() => finish({ status: "failed", error: "helper timed out" }), Math.max(0, timeoutMs - SHUTDOWN_RESERVE_MS)));
     send({ id: 1, method: "initialize", params: { clientInfo: { name: "coord", title: null, version: "1" }, capabilities: null } });
   });
+
+/** Setup only. An existing binding always determines which single home to probe. */
+export async function setUpCodexQuota({ saved, home, read, confirm, log }: {
+  saved?: AgentConfig["codexQuota"];
+  home: string;
+  read: CodexQuotaReader;
+  confirm: (question: string) => Promise<boolean>;
+  log: (message: string) => void;
+}): Promise<AgentConfig["codexQuota"]> {
+  if (saved === null) {
+    log("Codex quota setup is off. Remove codexQuota: null to enable it.\n");
+    return;
+  }
+  const warn = (reason: string) => log(`[WARN] Codex quota unchanged: ${reason}\n`);
+  const canonical = (path: string) => {
+    if (!isAbsolute(path)) return undefined;
+    try { return realpathSync(path); } catch { return undefined; }
+  };
+  const current = canonical(home);
+  const codexHome = saved ? canonical(saved.codexHome) : current;
+  if (saved && current !== codexHome) {
+    log(`[WARN] Current Codex home ${JSON.stringify(home)} differs from saved home ${JSON.stringify(saved.codexHome)}. Keeping the saved home.\n`);
+  }
+  if (!codexHome) {
+    warn(!saved && !isAbsolute(home) ? "relative CODEX_HOME depends on the agent directory" : "Codex home missing or inaccessible");
+    return;
+  }
+  let result: CodexQuotaResult;
+  // Match the issue runner's exact home, including any saved symlink.
+  try { result = await read({ codexHome: saved?.codexHome ?? codexHome }); }
+  catch { warn("quota helper failed"); return; }
+  if (result.status !== "ok") {
+    warn(JSON.stringify(result.error));
+    return;
+  }
+  const accountId = result.limits.accountId?.trim();
+  if (!accountId) { warn("no account ID in quota reply"); return; }
+  if (saved) {
+    if (saved.accountId === accountId) return;
+    const change = `saved account ${JSON.stringify(saved.accountId)} differs from signed-in account ${JSON.stringify(accountId)}`;
+    if (!await confirm(`Codex: ${change}. Replace the account and clear automatic resume validation?`)) {
+      warn(change);
+      return;
+    }
+    return { codexHome: saved.codexHome, accountId };
+  }
+  log(`Adding codexQuota: home ${JSON.stringify(codexHome)}, account ${JSON.stringify(accountId)}\n`);
+  return { codexHome, accountId };
+}
 
 // ---- per-binding exclusion ----------------------------------------------------
 

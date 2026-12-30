@@ -33,6 +33,7 @@ import {
   agentCloneDirectory,
   agentLabel,
   assertContainment,
+  type AgentSettingChoices,
   buildWorkspaceConfig,
   clearCloneExclude,
   clearCloneGitHubCredential,
@@ -119,6 +120,7 @@ export type InstallOptions = {
   declarePath?: string;
   checkSettings?: CheckSettings;
   reviewedInstall?: ReviewedInstall;
+  agentSettings?: AgentSettingChoices;
   replaceCheckSettings?: boolean;
   origin?: string;
   baseBranch?: string;
@@ -429,6 +431,9 @@ export const install = (options: InstallOptions): InstallResult => {
   // A saved clone can live outside the default clone root, so containment
   // must check the directories this install will actually wire.
   const previous = readPreviousConfig(workspace.configPath);
+  if (!options.dryRun && options.agentSettings && JSON.stringify(options.agentSettings.reviewed) !== JSON.stringify(previous?.agents ?? null)) {
+    throw new Error("Agent settings changed during onboarding. Run onboarding again to review them.");
+  }
   const seats = resolveAgentSeats({ agents: requestedAgents, project, cloneRoot, origin, previous,
     configPath: workspace.configPath, log: options.log });
   const agents = seats.map((seat) => seat.id);
@@ -549,6 +554,8 @@ export const install = (options: InstallOptions): InstallResult => {
       workspaceDir: workspace.workspaceRoot,
       declared,
       saved: previous,
+      agentSettings: options.agentSettings,
+      log: effects.log,
       replaceCheckSettings: options.replaceCheckSettings,
       ownerUi: options.ownerUi,
       proposal,
@@ -1046,6 +1053,7 @@ export type OnboardOptions = {
   declarePath?: string;
   checkSettings?: CheckSettings;
   reviewedInstall?: ReviewedInstall;
+  agentSettings?: AgentSettingChoices;
   replaceCheckSettings?: boolean;
   agents?: readonly string[];
   profile?: string;
@@ -1105,6 +1113,7 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     ...(options.declarePath === undefined ? {} : { declarePath: resolve(options.declarePath) }),
     checkSettings: options.checkSettings,
     reviewedInstall: options.reviewedInstall,
+    agentSettings: options.agentSettings,
     replaceCheckSettings: options.replaceCheckSettings,
     agents: options.agents ?? DEFAULT_AGENTS,
     profile: options.profile ?? "consensus",
