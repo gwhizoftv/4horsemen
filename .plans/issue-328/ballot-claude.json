@@ -1,0 +1,64 @@
+{
+  "actionId": "2a1c4db5-466a-4000-9049-b452ffff040b",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "f615fedf4079f641dcd79b9482d1f30d82695d534ceace139a593d8324233555",
+  "issue": 328,
+  "issueSessionId": "issue-328:1f678d1a8c08d38f74fbd9d20db5d522f48cfb62",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "657138a088ed1dff6334636aced5a6dd010a8d8c",
+      "path": ".plans/issue-328/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "c07b40ab28bbc33e14c0a9fabacded858d309a3a",
+      "path": ".plans/issue-328/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6af9133a9c2025a1eb5fb0e497e3dc43f08cfc00",
+      "path": ".plans/issue-328/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "b180be84eabbb9819c33151c0e80c7b511bbfb14",
+      "path": ".plans/issue-328/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The claude plan has the full per-agent history of old defaults, one remembered opt-out (codexQuota: null) on both commands, symlink-safe home handling, protection against concurrent config edits, a once-per-issue warning that does not mark Codex as unknown, and no new files; its remaining faults, including two I found in my own plan, are small and listed as required changes.",
+  "requiredChanges": [
+    "When the owner confirms a different Codex account, save a fresh { codexHome, accountId } without validatedVersion, so automatic release is not carried over to an account the owner never validated. Keep the whole saved binding, including validatedVersion, when the change is declined, unanswered or not needed. Test both outcomes.",
+    "When a binding exists, keep checking the saved home, and also print a warning, without changing anything, when the agent's current Codex home differs from the saved one. Otherwise a move to a new CODEX_HOME with another account goes unnoticed while the old home stays signed in. Compare real paths. Test this case.",
+    "Treat a blank or whitespace-only account ID in a successful quota reply as no account ID. parseCodexRateLimits passes whitespace through but the config schema trims and rejects it, so setup would abort. Print the reason and keep the old binding, or none. Test with and without an existing binding.",
+    "Reset a non-empty nudgePrelude to [] on Grok seats, including a saved cursor seat, with one reset line. resolveNudgeKeys never sends a prelude to Grok, and the baseline already writes [] there, so keeping a saved value would leave a setting that has no effect.",
+    "In test/runLoop.recovery.test.ts, add a later hold in a new action after an unconfirmed account read. Assert that the warning is not repeated, any further read stays within the existing spacing and start limits, no account hold is created and no existing hold is released.",
+    "Test that install stops before any effect when the saved agent settings change while the quota check or Muse question is pending, so an old answer cannot overwrite the owner's edit."
+  ],
+  "responseSha256": "afd888a8f5d4e8708b2afd959104d6981db4551e93f23b7ff3fdc4216deb2d19",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "44176fe700e0c9c7820ef895dd4830c96d588f5f",
+      "path": ".plans/issue-328/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "003bb1d24d15045ea28fdb5eed399854ffd9ffb0",
+      "path": ".plans/issue-328/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6482e19610583c9a7ab4439897b36d1b800d794a",
+      "path": ".plans/issue-328/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "06f39989babc20cfe32de865c6c8c50f1b8ccff4",
+      "path": ".plans/issue-328/review.md"
+    }
+  ]
+}

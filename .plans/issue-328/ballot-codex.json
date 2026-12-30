@@ -1,0 +1,64 @@
+{
+  "actionId": "db65cad2-9a76-4219-ba2c-60c97c53ad36",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "f615fedf4079f641dcd79b9482d1f30d82695d534ceace139a593d8324233555",
+  "issue": 328,
+  "issueSessionId": "issue-328:1f678d1a8c08d38f74fbd9d20db5d522f48cfb62",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "657138a088ed1dff6334636aced5a6dd010a8d8c",
+      "path": ".plans/issue-328/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "c07b40ab28bbc33e14c0a9fabacded858d309a3a",
+      "path": ".plans/issue-328/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6af9133a9c2025a1eb5fb0e497e3dc43f08cfc00",
+      "path": ".plans/issue-328/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "b180be84eabbb9819c33151c0e80c7b511bbfb14",
+      "path": ".plans/issue-328/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude combines a complete per-seat migration policy, canonical home handling, persistent opt-out and protection against concurrent edits while reusing the existing fake server and synchronous installer.",
+  "requiredChanges": [
+    "On confirmed account replacement construct a fresh binding with only codexHome and accountId. Test that validatedVersion is dropped on replacement and preserved on decline, noninteractive mismatch and unchanged identity.",
+    "Treat whitespace-only account IDs as unusable before prompting or saving, and handle rejected reads nonfatally. Test that both unbound and already bound workspaces continue with a safe reason and no binding change.",
+    "Compare the canonical current agent home with the saved home and warn when they differ, even if the saved account still matches. Probe the saved binding only once and never silently repoint it. Test distinct homes and symlink aliases.",
+    "Use durable issue-level unconfirmed state to guard holdMutation scheduling and subsequent quota observation as well as the warning. Keep terminal null without an existing hold and preserve every existing hold and its evidence. Test an unrelated later hold, action turnover and restart without additional reads or warnings.",
+    "Document that both onboard and normal install perform setup preflight because install is the setup entry point supporting dry-run. Test zero reads and prompts on dry-run, and show that opting out after an existing binding persists null and suppresses future reads.",
+    "Keep fake-helper coverage of the real reader and isolate all existing CLI tests from ambient credentials. Explicitly test the saved-agent snapshot guard by simulating an owner edit during preflight and verifying it cannot be overwritten."
+  ],
+  "responseSha256": "a1e067e6ad175871c1350b203110656d09df880cb95ae34921a9704070882728",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "44176fe700e0c9c7820ef895dd4830c96d588f5f",
+      "path": ".plans/issue-328/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "003bb1d24d15045ea28fdb5eed399854ffd9ffb0",
+      "path": ".plans/issue-328/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6482e19610583c9a7ab4439897b36d1b800d794a",
+      "path": ".plans/issue-328/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "06f39989babc20cfe32de865c6c8c50f1b8ccff4",
+      "path": ".plans/issue-328/review.md"
+    }
+  ]
+}

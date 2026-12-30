@@ -1,0 +1,64 @@
+{
+  "actionId": "4c6281ae-b07a-4df1-bc0a-2043438db3f5",
+  "agent": "muse",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "f615fedf4079f641dcd79b9482d1f30d82695d534ceace139a593d8324233555",
+  "issue": 328,
+  "issueSessionId": "issue-328:1f678d1a8c08d38f74fbd9d20db5d522f48cfb62",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "657138a088ed1dff6334636aced5a6dd010a8d8c",
+      "path": ".plans/issue-328/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "c07b40ab28bbc33e14c0a9fabacded858d309a3a",
+      "path": ".plans/issue-328/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6af9133a9c2025a1eb5fb0e497e3dc43f08cfc00",
+      "path": ".plans/issue-328/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "b180be84eabbb9819c33151c0e80c7b511bbfb14",
+      "path": ".plans/issue-328/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The claude plan is closest to implementable as written, with the fullest retired-defaults history, canonicalized home resolution, codexQuota:null opt-out on both commands, and no new files, needing only the small corrections listed.",
+  "requiredChanges": [
+    "On a confirmed different-account replacement, write a fresh {codexHome, accountId} binding without validatedVersion (retaining it only when the original binding is kept), and test both outcomes.",
+    "Guard holdMutation and observeCodexQuota with the issue-level account-unconfirmed journal state so a later non-vendor-failure hold cannot schedule new quota reads on an unconfirmed binding, while leaving terminal null when no resource hold exists.",
+    "When a saved binding exists, also warn without changing anything if the agent's current home (agentCodexHome) differs from the saved codexQuota.codexHome, instead of only probing the saved home.",
+    "Require a usable nonblank accountId (trimmed, state-schema-valid) from the quota reply before adding or proposing a binding; a whitespace-only ID leaves any saved binding unchanged and prints a reason.",
+    "Extend the Grok-seat safety override to reset a non-empty saved nudgePrelude to [] with a reset line, matching resolveNudgeKeys in src/tmux.ts.",
+    "Do not blanket-disable the default quota reader under VITEST in a way that blocks fake-codex-on-PATH integration tests; rely on the missing-home skip plus injected readers, and ensure the existing default-roster onboarding test cannot spawn a real codex binary."
+  ],
+  "responseSha256": "9bc4437c49e0f4b3d91cf86d60f9390c3c9340cd5626348d112793a86bed44df",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "44176fe700e0c9c7820ef895dd4830c96d588f5f",
+      "path": ".plans/issue-328/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "003bb1d24d15045ea28fdb5eed399854ffd9ffb0",
+      "path": ".plans/issue-328/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6482e19610583c9a7ab4439897b36d1b800d794a",
+      "path": ".plans/issue-328/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "06f39989babc20cfe32de865c6c8c50f1b8ccff4",
+      "path": ".plans/issue-328/review.md"
+    }
+  ]
+}

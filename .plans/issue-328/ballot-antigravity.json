@@ -1,0 +1,63 @@
+{
+  "actionId": "0e0d01ae-6360-453e-bc83-991925c81fca",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "f615fedf4079f641dcd79b9482d1f30d82695d534ceace139a593d8324233555",
+  "issue": 328,
+  "issueSessionId": "issue-328:1f678d1a8c08d38f74fbd9d20db5d522f48cfb62",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "657138a088ed1dff6334636aced5a6dd010a8d8c",
+      "path": ".plans/issue-328/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "c07b40ab28bbc33e14c0a9fabacded858d309a3a",
+      "path": ".plans/issue-328/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6af9133a9c2025a1eb5fb0e497e3dc43f08cfc00",
+      "path": ".plans/issue-328/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "b180be84eabbb9819c33151c0e80c7b511bbfb14",
+      "path": ".plans/issue-328/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the cleanest and most complete design—using codexQuota: null, realpathSync home canonicalization, reused agentCodexHome and fakeServer with zero new files, concurrent-edit protection, and issue-scoped journal warn-once—needing only small revisions to drop validatedVersion on replacement, guard whitespace-only accountId, warn on moved CODEX_HOME, prevent holdMutation re-triggers, and normalize Grok nudgePrelude.",
+  "requiredChanges": [
+    "On a confirmed Codex account replacement in setUpCodexQuota, write only { codexHome, accountId } and drop any saved validatedVersion so automatic hold release stays an explicit owner choice for the new binding.",
+    "Treat a whitespace-only limits.accountId (accepted by src/resourceEvidence.ts:268 but rejected by src/state.ts:281) as missing/unusable in setUpCodexQuota, preserving any existing binding and printing the reason, with a unit test.",
+    "When an existing codexQuota binding is checked during onboarding, keep reading saved.codexQuota.codexHome and also warn (without modifying the binding) if the agent's current resolved Codex home differs from saved.codexQuota.codexHome.",
+    "In src/runLoop.ts, ensure an unconfirmed Codex binding does not cause holdMutation (line 1662) to repeatedly re-schedule quota reads on later non-vendor-failure holds when resource.terminal is left null, while keeping ownerAttention free of false unknown status when no hold exists.",
+    "Include nudgePrelude: [] in the Grok-seat safety override in src/setupWorkspace.ts (logging a reset when a saved cursor/grok seat had a non-empty prelude) to match src/tmux.ts:689."
+  ],
+  "responseSha256": "6f697211d66776585b783aa41d0bb4d72b625ee69f569263d006f44dbd08be64",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "44176fe700e0c9c7820ef895dd4830c96d588f5f",
+      "path": ".plans/issue-328/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "003bb1d24d15045ea28fdb5eed399854ffd9ffb0",
+      "path": ".plans/issue-328/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6482e19610583c9a7ab4439897b36d1b800d794a",
+      "path": ".plans/issue-328/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "06f39989babc20cfe32de865c6c8c50f1b8ccff4",
+      "path": ".plans/issue-328/review.md"
+    }
+  ]
+}
