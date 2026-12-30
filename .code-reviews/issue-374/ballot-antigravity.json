@@ -1,0 +1,45 @@
+{
+  "actionId": "5192b285-fb65-467f-9c92-df330c451be9",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "aaa10da4a756a50edef98cf12f0c32abacbfa7ae",
+      "path": ".signals/issue-374/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d41c6cbc8b4674b662775f7bce0d0f6928335e1a",
+      "path": ".signals/issue-374/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "f9d30a7975394e8d62ed2e43fd356591032cb6ee",
+      "path": ".signals/issue-374/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "6e9e948803bd934967ceff4e25014eff78c1cb74",
+      "path": ".signals/issue-374/implementation-ready-grok.json"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "7cbb42966b140701a4e2a7fba40d61f422a4f56f",
+      "path": ".signals/issue-374/implementation-ready-muse.json"
+    }
+  ],
+  "inputSetHash": "2f003178483d1f8c63d9705473c750668f4c2ce37a0b0472e233001411c648a4",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "protocolVersion": 2,
+  "rationale": "Claude scored highest (91.25) with complete plan coverage, clean helpers, and the strongest test suite across all 14 plan scenarios (including gate-closed-during-probe, owner typing after Space, dropped-agent stale action.md, mixed resend/wake-up, unsent-reviewer journal checks, and both --pause start forms with release); no coordinator check results were recorded for any pin, and Claude's remaining gaps are small, localized repairs.",
+  "requiredChanges": [
+    "Remove the text-mutating guidance.replace(/^-/, \" -\").replace(/;$/, \"; \") workaround at src/runLoop.ts:1314 and instead escape send-keys -l arguments in src/tmux.ts typeAndSubmit using \"--\" before leading \"-\" and \"\\\\;\" for trailing \";\", with a test in test/tmux.test.ts verifying literal delivery of \"-foo\" and \"foo;\".",
+    "In src/tmux.ts:2768-2772 (Antigravity Space probe), check vendorForeground(gate) when options.review is set and convert a \"Review pane changed during delivery\" throw from sendKey into a busy NudgeOutcome rather than letting it propagate uncaught; in src/runLoop.ts:1377, also verify agyRestart(...)?.token === launch?.token during post-send wake-up or guidance delivery to a final reviewer.",
+    "In src/cli.ts:2280-2291, when coord start <issue> --pause is run for an existing issue, refuse with a pointer to coord pause (matching coord <issue> --pause at src/cli.ts:1908) and assert \"coord pause\" for both start forms in test/cli.test.ts.",
+    "In src/interactive.ts:188,256,262, raise the line-edit and paste buffer cap from 2007 to 2008 so a 2,000-character /steer! <text> is not truncated by one character."
+  ],
+  "responseSha256": "fa2490585476bc098ee0c0e3d5b03bbd3b367dfa3c6942094dfbd024941114d3"
+}
