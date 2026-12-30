@@ -1,0 +1,25 @@
+{
+  "actionId": "f6238b3e-2625-404c-be49-771984d3edaa",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "895698b8caac36066e3157dab95c17490db7b8fe",
+      "path": ".signals/issue-382/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "3bdacca8ead40277c2ae73482604abd0ec277af3",
+      "path": ".signals/issue-382/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "23e507e1e55921846a386f12f8ab197a7703896738e09ed217fefd13cedbed7c",
+  "issue": 382,
+  "issueSessionId": "issue-382:42a953b6bde7c09ef4820bd299033fd8337861f0",
+  "protocolVersion": 2,
+  "rationale": "Both pins scored 100 with no critical findings, and I break the tie in favor of Codex because its normalized case-insensitive check catches obsolete clone-local protocol wording even across Markdown line breaks. Neither pin had coordinator results listed, so those results did not distinguish them.",
+  "requiredChanges": [],
+  "responseSha256": "b84ccfbef5d99eed2b0f634d2e4a8ad21f7c7b637ce0d82b4551ad3187e2492d"
+}
