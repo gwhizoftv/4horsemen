@@ -1344,7 +1344,7 @@ describe("independent final review", () => {
         if (script.crash === "after") throw new Error("coordinator stopped");
         return { status: "restarted" };
       },
-      remind: async () => { script.reminders += 1; return { status: "sent", reason: "sent", stage: "complete" }; },
+      remind: async (_issue: number, _agent: unknown, _text: string, check: () => void, begin: () => void) => { check(); begin(); script.reminders += 1; return { status: "sent", reason: "sent", stage: "complete" }; },
       nudge: async (_issue: number, agent: { id: string }, _path: string, _assert: () => void, actionId: string, _digest: string, reserve: () => void) => {
         if (agent.id === reviewer && script.nudge !== null) return script.nudge(reserve);
         reserve();
@@ -1359,7 +1359,7 @@ describe("independent final review", () => {
     const runtime = agentRuntimePaths(paths, reviewer);
     const assignment = () => readCursorsState(paths).finalReview!.assignment!;
     const idle = () => { observe("stopped", "old"); recordAgentReady(paths, reviewer, earlier, now()); };
-    return { ...run, messages, tick, observe, idle, pane, script, runtime, assignment, now, advance: (ms: number) => { clock += ms; },
+    return { ...run, loop, messages, tick, observe, idle, pane, script, runtime, assignment, now, advance: (ms: number) => { clock += ms; },
       /** The owner presses `n` for the reviewer, which the next poll handles first. */
       remind: () => {
         const coordinator = loop();
@@ -1461,13 +1461,23 @@ describe("independent final review", () => {
     expect(script).toMatchObject({ sends: [], reminders: 0 });
   });
 
-  it.each([undefined, "early"])("guards the first owner copy without spending automatic credit (initial ID %s)", async (id) => {
+  it.each([undefined, "please check"])("protects the unused reviewer while sending other owner input (%s)", async (text) => {
+    const { loop, script, assignment, messages } = await restartedAgy();
+    const coordinator = loop();
+    const targets = coordinator.reminders();
+    for (const target of targets) target.request(text);
+    await coordinator.runTick();
+    expect(messages.join(" ")).toContain("reviewer must receive");
+    expect(script.reminders).toBe(targets.length - 1);
+    expect(assignment().restart?.firstSend).toBeUndefined();
+  });
+
+  it.each([undefined, "early"])("forces the first owner copy without spending automatic credit (initial ID %s)", async (id) => {
     const { paths, token, observe, tick, script, assignment, remind } = await restartedAgy();
     observe("status", id, token);
     script.nudge = () => ({ status: "busy", reason: "owner-typing", stage: "gate" });
     await tick();
     expect(assignment().restart?.firstSend).toBeUndefined();
-    script.nudge = null;
     const sent = await remind();
     expect(sent.actionSafety.antigravity?.sends).toBe(0);
     expect(assignment().restart?.firstSend?.digest).toBe(sent.agents.antigravity!.actionDigest);
@@ -1476,7 +1486,7 @@ describe("independent final review", () => {
       observe("status", "real", token);
     }
     await tick();
-    expect(script).toMatchObject({ reminders: 0, sends: [assignment().actionId] });
+    expect(script).toMatchObject({ reminders: 1, sends: [] });
     expect(readAgentLifecycle(paths).agents.antigravity).toMatchObject({
       sessionId: id ?? "real", sessionUsed: true, action: { delivery: "injected" }
     });

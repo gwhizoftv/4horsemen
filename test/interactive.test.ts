@@ -63,6 +63,21 @@ describe("foreground owner terminal", () => {
     expect(f.commands.releaseHold).toHaveBeenCalledWith("captured", true);
   });
 
+  it("sends immediate steering only to the selected recipients", async () => {
+    const f = fixture();
+    const first = vi.fn(), second = vi.fn();
+    Object.assign(f.commands, { reminders: () => [{ label: "claude", request: first }, { label: "codex", request: second }] });
+    for (const choice of ["1", "3"]) {
+      await f.send("/"); await f.send("steer! check now"); await f.send("\r");
+      await f.send(choice); await f.send("\r");
+    }
+    expect(first.mock.calls).toEqual([["check now"], ["check now"]]);
+    expect(second.mock.calls).toEqual([["check now"]]);
+    await f.send("/"); await f.send("steer!   "); await f.send("\r");
+    expect(f.printed()).toContain("Usage: /steer");
+    expect(f.commands.steer).not.toHaveBeenCalled();
+  });
+
   it("reminds all agents through each captured request without one refusal hiding another", async () => {
     const f = fixture();
     const refused = vi.fn(() => { throw new Error("That task is no longer current"); });

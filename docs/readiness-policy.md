@@ -14,20 +14,25 @@ refusal codes. Explicit owner reminders follow the separate contract below.
 
 ## Explicit owner reminders
 
-The interactive `n` command lists every configured agent and sends each selected
-owner reminder on the next poll, even during a manual pause or hold. An agent
-that owes work (an ordered action whose `complete` is missing) is resent its
-current action with the resend prefix below. An agent that owes nothing is sent
-nothing; the run loop logs that and journals `nudge-deferred` with
-`code: "no-owed-action"`. Owner sends bypass automatic prompt, composer,
-foreground, spacing, budget and reservation gates. The one
-exception is a final review, which goes only to its [confirmed
-session](#final-review-sessions). Copy mode is cancelled before typing; capture is optional and used only to choose vim keys. Configured
-pull-only delivery does not prevent an explicit owner send.
+Use `coord <issue> --pause` or `coord start <issue> --pause` to launch agents
+before any automatic assignment. Type directly in their windows and release
+with p/Space or `coord resume --issue N --run`.
+
+`n` targets one configured agent or all on the next poll, even during a pause
+or hold. Verified outstanding work gets the current action with its resend
+prefix. Otherwise coord sends a neutral wake-up with no file reference.
+`/steer! <text>` uses the same queue and menu for immediate guidance.
+Plain `/steer` still queues guidance for the next cohort only.
+
+Owner sends bypass automatic prompt, composer, foreground, spacing and budget
+checks, including for Grok and pull-only agents. Coord exits copy mode first.
+These sends can answer dialogs, append to drafts or interrupt running turns.
+Review session and pane identity checks still apply. Until the first review
+copy is sent, the reviewer cannot receive a wake-up or immediate guidance.
 
 Every selection has a unique request ID and a journal outcome: `nudged` for
-successful terminal injection and `nudge-deferred` for failures, uncertainty or
-a skipped agent. A concurrent assignment/submission change is reported as failed
+successful terminal injection and `nudge-deferred` for failed or uncertain delivery.
+For resends, a concurrent assignment/submission change is reported as failed
 before typing, or uncertain between keys. A change noticed after the complete
 submit succeeds does not undo terminal delivery. Owner sends do not spend or
 reset automatic send credit, clear reservations, release holds or remove
@@ -70,7 +75,7 @@ cannot replace the reviewer or end a wait, including while the issue is held.
 If the first status has no conversation ID, coord can publish the review and
 send its first prompt to that unused launch. An invocation, a finished turn or
 the appearance of a conversation between that blank status and the first send
-blocks it. The first owner send has the same checks. Coord checks the empty
+blocks it. The first owner send retains the session checks. Automatic sends check the empty
 composer before typing and the full message before Enter. Leave the pane
 untouched until delivery. A changed pane or draft can stop a partial send.
 
@@ -174,8 +179,14 @@ older layout without rules needs an empty `>` row, a visible vendor name and no
 such dialog below.
 
 The vendor's own hint in the box counts as empty: Claude's dim suggestion and
-Antigravity's startup hint in palette color 103. Any other text is a draft. The
-box ends only at a rule with the same column and width as the one above it, so an
+Antigravity's startup hint in palette color 103 or SGR 90. For unknown text
+on the first row of an otherwise idle closed Antigravity box, coord tries one
+Space and checks again before delivery. A persistent draft receives no action
+text or Enter. The probe never backspaces or charges send credit. Coord remembers
+the draft per target until the box clears or text changes, ignoring trailing
+whitespace. Restarting coord can allow another probe.
+
+The box ends only at a rule with the same column and width as the one above it, so an
 indented divider or marker belongs to the draft, and so does any other row in the
 box, indented or not. If no matching rule closes Claude's box, only an empty first
 row with nothing but a rule under it passes. The rule above Claude's prompt can hold
@@ -227,8 +238,7 @@ typing replaces.
 The screen is then read again, and Enter is pressed only if the composer holds
 exactly that message. If the same message was already waiting, only Enter is
 sent. Sign-in, trust and permission screens replace the composer, and Enter
-would answer them, so they block both keys. Owner reminders pass the same
-checks. A refusal after the text was typed becomes a `delivery-uncertain` hold.
+would answer them, so they block both keys. Forced owner input bypasses these screen checks. A refusal after the text was typed becomes a `delivery-uncertain` hold.
 
 ### Changed CLI screens
 

@@ -2907,6 +2907,33 @@ describe("CLI", () => {
     expect(existsSync(paths.issueRoot)).toBe(false);
   });
 
+  it.each(["numeric", "start"])("launches %s paused before any assignment", async (form) => {
+    const fixture = setup();
+    const paths = issueRuntimePaths(fixture.runtime, 1);
+    const args = ["--config", fixture.configPath, "--coord-runtime", fixture.runtime];
+    const command = [...(form === "start" ? ["start"] : []), "1", "--pause", "--profile", "solo", ...args];
+    const output: string[] = [];
+    const tick = vi.fn(async () => readCursorsState(paths));
+    const run = vi.fn(async () => { expect(readCursorsState(paths).paused).toBe(true); });
+    const launch = vi.fn(async () => {
+      expect(readCursorsState(paths)).toMatchObject({ paused: true, manualPaused: true });
+      return { cleanup: async () => undefined };
+    });
+    const options = { processRunner: successfulStartGit, startEffects: launch,
+      io: { stdout: (line: string) => output.push(line), stderr: (line: string) => output.push(line) },
+      makeRunLoop: () => ({ ...fakeLoop(paths), runTick: tick, run }) };
+    expect(await runCli(command, options)).toBe(0);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(tick).not.toHaveBeenCalled();
+    expect(output.join("")).toContain("coord resume");
+    expect(await runCli(command, options)).toBe(2);
+    expect(output.join("")).toContain("coord pause");
+    expect(run).toHaveBeenCalledTimes(form === "start" ? 0 : 1);
+    run.mockImplementation(async () => { expect(readCursorsState(paths).paused).toBe(false); });
+    expect(await runCli(["resume", "--issue", "1", "--coord-runtime", fixture.runtime, "--run"], options)).toBe(0);
+    expect(run).toHaveBeenCalledTimes(form === "start" ? 1 : 2);
+  });
+
   it("retains resumable state and launched effects when the first tick fails", async () => {
     const fixture = setup();
     const errors: string[] = [];

@@ -17,7 +17,7 @@ import {
   setPaused,
   releaseHold
 } from "../src/state.js";
-import { agentClientManualCommand, TmuxController, type OwnerTerminalLaunch } from "../src/tmux.js";
+import { agentClientManualCommand, OWNER_WAKE_UP, TmuxController, type OwnerTerminalLaunch } from "../src/tmux.js";
 import type { TerminalAdapter } from "../src/terminal.js";
 import { queueOwnerGuidance } from "../src/ownerControls.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -138,10 +138,11 @@ describe("owner reminders and advisory diagnostics", () => {
     const path = agentRuntimePaths(f.paths, "codex").action;
     const previous = readCursorsState(f.paths).agents.codex!.actionId!;
     const next = randomUUID();
-    mutateCursorsState(f.paths, (state) => ({ ...state,
-      agents: { ...state.agents, codex: { ...state.agents.codex!, actionId: next } }
-    }));
     writeFileSync(path, readFileSync(path, "utf8").replaceAll(previous, next));
+    const actionDigest = createHash("sha256").update(readFileSync(path)).digest("hex");
+    mutateCursorsState(f.paths, (state) => ({ ...state,
+      agents: { ...state.agents, codex: { ...state.agents.codex!, actionId: next, actionDigest } }
+    }));
     selected.request();
     await loop.runTick();
     expect(f.ui.sends).toBe(2);
@@ -205,26 +206,66 @@ describe("owner reminders and advisory diagnostics", () => {
     expect(f.ui.sends).toBe(3);
   });
 
-  it("sends nothing for an owner selection before the first assignment, then delivers it automatically", async () => {
+  it("sends a wake-up for an owner selection before the first assignment, then delivers it automatically", async () => {
     const f = safetyFixture("claude"), loop = f.makeLoop();
     loop.reminders()[0]!.request();
     await loop.runTick();
-    expect(f.ui.sends).toBe(0);
-    expect(f.messages).toContain("[OK] claude has no outstanding action; nothing sent.");
+    expect(f.ui.sentTexts).toEqual([OWNER_WAKE_UP]);
     expect(readAgentLifecycle(f.paths).agents.claude).toMatchObject({ action: { delivery: "ordered", injectedAt: null } });
     expect(readCursorsState(f.paths).actionSafety.claude!.sends).toBe(0);
     f.ui.foreground = "bash";
     await f.tick(); // A new runner retries, but still requires automatic pane readiness.
-    expect(f.ui.sends).toBe(0);
+    expect(f.ui.sentTexts).toEqual([OWNER_WAKE_UP]);
     f.ui.foreground = "harness";
     await f.tick();
-    expect(f.ui.sends).toBe(1);
+    expect(f.ui.sends).toBe(2);
     expect(f.ui.sentTexts.at(-1)).toContain(readCursorsState(f.paths).agents.claude!.actionId!);
     expect(readCursorsState(f.paths).actionSafety.claude!.sends).toBe(1);
   });
 
-  it("lists every configured agent and types nothing to agents with no outstanding action", async () => {
+  it("delivers steering and a wake-up in order during a pause", async () => {
+    const f = safetyFixture(), loop = f.makeLoop();
+    const { state: before } = mutateCursorsState(f.paths, state => setPaused(state, true, f.now()));
+    loop.reminders()[0]!.request("check now");
+    loop.reminders()[0]!.request();
+    await loop.runTick();
+    expect(f.ui.sentTexts).toEqual(["check now", OWNER_WAKE_UP]);
+    expect(readCursorsState(f.paths).actionSafety).toEqual(before.actionSafety);
+    expect(readJournal(f.paths).filter(e => e.details.owner).map(e => e.details.messageKind)).toEqual(["guidance", "wake-up"]);
+  });
+
+  it("resends only verified work in a paused all-agent poll", async () => {
     const { paths } = fixture();
+    const texts: string[] = [];
+    const terminal = new TmuxController(async args => {
+      if (args.includes("-l")) texts.push(args[args.indexOf("-l") + 3]!);
+      return { exitCode: 0, stdout: args[0] === "display-message" ? "0\tharness\t0\t0" : "", stderr: "" };
+    }, null, null, null, async () => undefined);
+    const loop = new CoordinatorRunLoop(paths, { terminal });
+    await loop.runTick();
+    const completion = agentRuntimePaths(paths, "codex").complete;
+    writeFileSync(completion, "a".repeat(40));
+    const { state: before } = mutateCursorsState(paths, state => setPaused({ ...state, agents: {
+      ...state.agents, codex: { ...state.agents.codex!, status: "waiting-peer" }
+    } }, true));
+    const lifecycle = readAgentLifecycle(paths).agents.codex;
+    for (const item of loop.reminders()) item.request();
+    await loop.runTick();
+    const owed = before.agents.claude!;
+    expect(texts).toEqual([expect.stringContaining(owed.actionId!), OWNER_WAKE_UP]);
+    expect(texts[0]).toContain(owed.actionDigest!);
+    expect(readJournal(paths).filter(e => e.details.owner).map(e => [e.details.messageKind, e.actionId]))
+      .toEqual([["action", owed.actionId], ["wake-up", undefined]]);
+    expect(readAgentLifecycle(paths).agents.codex).toEqual(lifecycle);
+    expect(readCursorsState(paths).actionSafety).toEqual(before.actionSafety);
+    expect(readFileSync(completion, "utf8")).toBe("a".repeat(40));
+  });
+
+  it("wakes a dropped agent without referring to stale work and reports a dead pane", async () => {
+    const { paths } = fixture();
+    const stale = agentRuntimePaths(paths, "claude").action;
+    await new CoordinatorRunLoop(paths, { tmux: null }).runTick();
+    const original = readFileSync(stale, "utf8");
     mutateCursorsState(paths, (state) => setPaused(dropAgent(state, "claude"), true));
     const sent: string[] = [], messages: string[] = [];
     const tmux = new TmuxController(async (args) => {
@@ -238,29 +279,27 @@ describe("owner reminders and advisory diagnostics", () => {
     expect(menu.map((item) => item.label)).toEqual(["claude", "codex"]);
     for (const item of menu) item.request();
     await loop.runTick();
-    expect(sent).toHaveLength(0);
-    expect(messages).toContain("[OK] claude has no outstanding action; nothing sent.");
-    expect(messages).toContain("[OK] codex has no outstanding action; nothing sent.");
-    expect(readJournal(paths).filter((event) => event.details.owner === true)).toEqual([
-      expect.objectContaining({ type: "nudge-deferred", agent: "claude", details: expect.objectContaining({ code: "no-owed-action", outcome: "skipped" }) }),
-      expect.objectContaining({ type: "nudge-deferred", agent: "codex", details: expect.objectContaining({ code: "no-owed-action", outcome: "skipped" }) })
-    ]);
+    expect(sent.filter(line => line.includes("-l"))).toEqual([expect.stringContaining(OWNER_WAKE_UP)]);
+    expect(readFileSync(stale, "utf8")).toBe(original);
+    expect(messages.join(" ")).toContain("pane-dead");
     expect(readCursorsState(paths).manualPaused).toBe(true);
   });
 
-  it.each(["missing-action", "accepted", "pending-completion"])(
-    "sends nothing to an agent with %s and preserves submitted evidence", async (scenario) => {
+  it.each(["missing-action", "mismatched", "accepted", "pending-completion"])(
+    "sends a wake-up to an agent with %s and preserves submitted evidence", async (scenario) => {
       const f = safetyFixture("codex"), loop = f.makeLoop();
       await loop.runTick(); f.advance(1); f.working();
       const runtime = agentRuntimePaths(f.paths, "codex");
       if (scenario === "missing-action") rmSync(runtime.action);
+      if (scenario === "mismatched") writeFileSync(runtime.action, readFileSync(runtime.action, "utf8")
+        .replace(readCursorsState(f.paths).agents.codex!.actionId!, randomUUID()));
       if (scenario === "pending-completion") writeFileSync(runtime.complete, "d".repeat(40));
       mutateCursorsState(f.paths, (state) => setPaused(scenario === "accepted" ?
         { ...state, agents: { ...state.agents, codex: { ...state.agents.codex!, status: "waiting-peer" } } } : state, true, f.now()));
       const before = readCursorsState(f.paths), lifecycle = readAgentLifecycle(f.paths);
       loop.reminders()[0]!.request(); await loop.runTick();
-      expect(f.ui.sends).toBe(1);
-      expect(f.messages).toContain("[OK] codex has no outstanding action; nothing sent.");
+      expect(f.ui.sends).toBe(2);
+      expect(f.ui.sentTexts.at(-1)).toBe(OWNER_WAKE_UP);
       expect(readCursorsState(f.paths).agents).toEqual(before.agents);
       expect(readAgentLifecycle(f.paths)).toEqual(lifecycle);
       if (scenario === "pending-completion") expect(readFileSync(runtime.complete, "utf8")).toBe("d".repeat(40));

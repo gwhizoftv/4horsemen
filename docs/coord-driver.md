@@ -262,6 +262,12 @@ Uninstall performs the same workspace-scoped cleanup even when there are no
 
 ## Starting and running
 
+Use `coord 42 --pause` or `coord start 42 --pause` on a fresh issue to open
+agent windows before JOIN. Type directly in those windows to handle trust or
+settings prompts. Press `p` or Space in the coordinator to start work. After
+standalone start, run `coord resume --issue 42 --run` with the same runtime.
+Existing issues use `coord pause`. Without the flag, startup remains automatic.
+
 The coordinator prints each phase's start timestamp in UTC and its elapsed time
 in seconds when the phase ends, including the finalization phase. For example:
 
@@ -664,7 +670,7 @@ hook is sufficient acceptance evidence; delayed hooks also
 clear the corresponding delivery-uncertain hold without resetting the send
 budget or clearing other holds/manual pause. A tmux write alone is injection,
 not acceptance. AGY keeps its working delivery without a new hook requirement.
-Grok is also sent text and Enter separately, with its screen checked before each;
+Automatic Grok delivery also sends text and Enter separately and checks the screen before each.
 see [readiness-policy.md](readiness-policy.md).
 The Codex launcher passes `--no-daemon`: the shared app-server would otherwise run
 hooks with the `COORD_ISSUE` of whichever launch started it, not this pane's.
@@ -1141,7 +1147,7 @@ and redraw the current edit.
 | `r` | Release a selected hold after inspection; a reminder-limit reset asks a separate `y/N` question |
 | `?` / `h` | Help |
 | Return | Newline and prompt redraw in hotkey mode; no state change |
-| `/` | Begin a `/steer <text>` line; Enter queues, Backspace edits, Esc cancels |
+| `/` | Enter `/steer <text>` for queued guidance or `/steer! <text>` for immediate delivery. Backspace edits and Esc cancels |
 | `q` | Quit outside an edit, stopping only the coordinator |
 
 Owner questions appear as numbered menus with only `allowedAnswers`. Select a
@@ -1160,14 +1166,19 @@ guidance, press `/` first. In an edit, `q` is ordinary text.
 on its next poll. The menu includes every configured agent, including busy,
 held, pull-configured, dropped and currently unassigned agents. Repeated selections
 are separate owner requests. Each request resolves the selected agent's assignment
-at dispatch: an outstanding action gets its current UUID and digest; a submission
-awaiting validation gets a message to preserve the submitted files and wait; an
-agent without executable work gets a neutral availability reminder. No action or
-completion file is deleted, and no task is restarted.
+at dispatch. Only verified outstanding work gets a resend with its UUID and
+digest. Otherwise the agent receives a neutral wake-up asking it to wait, even
+if an old action file remains. Submitted files are preserved.
+
+`/steer! <text>` opens the same recipient menu and delivers the text on the
+next poll in request order. It creates no future cohort guidance. Both forced
+commands can answer a permission dialog, join a draft or interrupt a running
+turn. Check the pane first. A reserved reviewer must receive its review before
+any wake-up or steering text. Review session and pane checks still apply.
 
 Owner delivery bypasses automatic readiness, spacing, send budgets, reservations,
 and manual pause/holds. It exits tmux copy mode before typing. Pane capture is
-only a best-effort hint for vim key selection; turn chrome, a composer draft,
+a best-effort hint for vim keys and Grok focus or submit-only delivery; turn chrome, a composer draft,
 foreground mismatches and dialogs do not veto the owner's request. The existing
 vendor keys and short paste/submit timing remain in use. Each result names sent,
 failed or uncertain delivery and its actual cause, such as a missing pane or a

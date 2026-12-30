@@ -16,20 +16,21 @@ export type InteractiveCommands = {
   drop(agent: string): void;
   holds(): readonly { id: string; agent: string; reason: string }[];
   releaseHold(id: string, resetBudget?: boolean): void;
-  reminders?(): readonly { label: string; request(): string }[];
+  reminders?(): readonly { label: string; request(text?: string): string }[];
   steer(text: string): void;
   answer(id: string, choice: "retry" | "revise" | "abandon"): void;
 };
 export type InteractiveSession = { print(message: string): void; close(): void; settled(): Promise<void> };
 
 type Menu = { kind: "drop" | "hold" | "question" | "reminder"; id?: string; items: { label: string; run(): void; confirm?: boolean }[] };
-const banner = "Controls: s status · p/Space manual pause · a attach · d drop · n remind · r release hold · /steer <text> · q quit · ?/h help\n";
+const banner = "Controls: s status · p/Space manual pause · a attach · d drop · n remind · r release hold · /steer <text> · /steer! <text> · q quit · ?/h help\n";
 const help = `${banner}
 s: Show status, accepted commits, warnings and recovery commands.
 p / Space: Toggle your manual pause; this never releases an agent hold.
 a: Open missing agent terminal windows so you can inspect them or type directly.
 d: Select an agent to drop; a separate confirmation is required.
-n: Resend the current outstanding action to any configured agent or all agents, including during pauses and holds; agents with no outstanding action are skipped, and automatic readiness and send limits do not apply.
+n: Force the owed action or a neutral wake-up to any configured agent or all, including during pauses and holds.
+/steer! <text>: Send immediately to selected agents. Both forced commands can answer a dialog, join a draft or interrupt a running turn.
 r: Release one inspected hold; resetting its reminder allowance requires confirmation.
 /steer <text>: Queue guidance for every recipient of the next assigned cohort, not an immediate broadcast.
 q: Stop this coordinator only; agent terminals remain open.
@@ -137,6 +138,22 @@ export const startInteractiveSession = (options: {
   const error = () => stop("error");
   const cancel = () => { reset(); draw(); };
 
+  const selectRecipients = (text?: string) => {
+    const reminders = commands.reminders?.() ?? [];
+    if (reminders.length === 0) say("No configured agent is available to remind.");
+    else {
+      const items: Menu["items"] = reminders.map((item) => ({ label: item.label, run: () => say(item.request(text)) }));
+      // One target failure must not hide the remaining owner requests.
+      if (reminders.length > 1) items.push({ label: "All agents", run: () => {
+        for (const item of reminders) {
+          try { say(item.request(text)); }
+          catch (error) { say(`coord: ${item.label}: ${error instanceof Error ? error.message : String(error)}`); }
+        }
+      } });
+      showMenu({ kind: "reminder", items }, "Select any configured agent (or all) for direct owner delivery:");
+    }
+  };
+
   const key = (value: string) => {
     if (closed) return;
     if (value === "\x03") { stop("interrupt"); return; }
@@ -157,9 +174,10 @@ export const startInteractiveSession = (options: {
         const line = mode === "line";
         reset();
         if (line) {
-          const match = /^\/steer\s+(.+)$/.exec(text);
-          if (match === null) { say("Usage: /steer <nonblank single-line guidance>"); draw(); }
-          else dispatch(() => { commands.steer(match[1]!); say("Guidance queued for the next workflow boundary."); });
+          const match = /^\/steer(!?)\s+(.+)$/.exec(text);
+          if (!match?.[2]?.trim()) { say("Usage: /steer or /steer! <nonblank single-line guidance>"); draw(); }
+          else if (match[1]) dispatch(() => selectRecipients(match[2]));
+          else dispatch(() => { commands.steer(match[2]!); say("Guidance queued for the next workflow boundary."); });
         } else {
           const item = /^\d+$/.test(text) ? selected?.items[Number(text) - 1] : undefined;
           if (item === undefined) { say("No such selection."); draw(); }
@@ -181,21 +199,7 @@ export const startInteractiveSession = (options: {
       else if (value === "p" || value === " ") say(commands.togglePause());
       else if (value === "a") await commands.attach();
       else if (value === "?" || value === "h") say(help);
-      else if (value === "n") {
-        const reminders = commands.reminders?.() ?? [];
-        if (reminders.length === 0) say("No configured agent is available to remind.");
-        else {
-          const items: Menu["items"] = reminders.map((item) => ({ label: item.label, run: () => say(item.request()) }));
-          // One target failure must not hide the remaining owner requests.
-          if (reminders.length > 1) items.push({ label: "All agents", run: () => {
-            for (const item of reminders) {
-              try { say(item.request()); }
-              catch (error) { say(`coord: ${item.label}: ${error instanceof Error ? error.message : String(error)}`); }
-            }
-          } });
-          showMenu({ kind: "reminder", items }, "Select any configured agent (or all) for direct owner reminder delivery:");
-        }
-      }
+      else if (value === "n") selectRecipients();
       else if (value === "d") showMenu({ kind: "drop", items: commands.agents().map((agent) => ({
         label: `Drop ${agent}`, confirm: true, run: () => { commands.drop(agent); say(`Dropped ${agent}.`); }
       })) }, "Select an active agent to drop:");

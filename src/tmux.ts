@@ -132,7 +132,7 @@ const composerLineEmpty = (rawLine: string, vendor: "codex" | "claude" | "antigr
     const sgr = new RegExp(`^${esc}\\[([0-9;]*)m$`).exec(part);
     if (sgr === null) {
       const placeholder = vendor === "codex" || vendor === "claude" ? dim
-        : vendor === "antigravity" ? foreground === "5;103"
+        : vendor === "antigravity" ? foreground === "5;103" || foreground === "90"
           : vendor === "muse" ? foreground === "2;103;108;116"
             : italic && foreground === "2;88;88;88";
       if (!placeholder) visible += stripAnsi(part);
@@ -151,6 +151,7 @@ const composerLineEmpty = (rawLine: string, vendor: "codex" | "claude" | "antigr
       else if (code === "23") italic = false;
       else if (code === "0") { dim = false; italic = false; foreground = null; }
       else if (code === "22") dim = false;
+      else if (code === "90") foreground = code;
       else if (code === "39" || /^(?:3[0-7]|9[0-7])$/.test(code ?? "")) foreground = null;
     }
   }
@@ -738,6 +739,8 @@ export const NUDGE_BEFORE_ANTIGRAVITY_MS = 2500;
 
 /** The resend prefix precedes the identity: the prompt parser reads `at <path>` to end of line. */
 export const RESEND_PREFIX = "If you already wrote complete for this action, only write its ready file. ";
+
+export const OWNER_WAKE_UP = "Owner check-in from the coordinator: there is no action for you to start now. Do not start or repeat an earlier action. Wait for the next coordinator assignment.";
 
 export const renderNudgeText = (actionPath: string, actionId?: string, actionDigest?: string, resend = false): string =>
   (resend ? RESEND_PREFIX : "") + (actionId === undefined
@@ -1359,6 +1362,7 @@ type OwnerView = {
 };
 
 export class TmuxController implements TerminalAdapter {
+  private readonly probedDrafts = new Map<string, string>();
   constructor(
     private readonly runner: TmuxRunner = runTmux,
     private readonly namespace: string | null = null,
@@ -2607,7 +2611,7 @@ export class TmuxController implements TerminalAdapter {
 
   /**
    * An explicit owner instruction uses the transport without automatic readiness
-   * policy, except for Grok, where Enter can approve a permission prompt.
+   * policy. The owner accepts that Enter can approve a permission prompt.
    */
   async remind(
     issue: number, agent: AgentConfig, text: string,
@@ -2618,12 +2622,6 @@ export class TmuxController implements TerminalAdapter {
     try {
       const target = this.target(issue, agent.id);
       assertAuthority();
-      if (isGrokSeat(agent.id)) {
-        const outcome = await this.deliverGrok(target, agent, text, [text], assertAuthority, () => { onBegin(); began = true; });
-        if (outcome.status === "sent") return { status: "sent", reason: "sent", stage: "complete" };
-        return { status: began ? "uncertain" : "failed", reason: outcome.reason, stage: began ? "mid-send" : "gate",
-          ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) };
-      }
       const pane = await this.inspectPane(target);
       assertAuthority();
       if (!pane.alive) return { status: "failed", reason: "pane-dead", stage: "gate" };
@@ -2632,13 +2630,21 @@ export class TmuxController implements TerminalAdapter {
         assertAuthority();
         if (cancelled.exitCode !== 0) throw new Error(`tmux copy-mode exit failed: ${cancelled.stderr}`);
       }
-      // Capture is only a hint for vim key selection, never permission to send.
+      // Capture guides vim and Grok key selection, never permission to send.
       let paneText = "";
       try { paneText = await this.capturePane(target); } catch { /* Use configured keys. */ }
       assertAuthority();
+      const grok = isGrokSeat(agent.id);
+      if (grok && grokAwaitsFocus(paneText)) {
+        const focused = await this.runner(["send-keys", "-t", target, "Space"]);
+        if (focused.exitCode !== 0) throw new Error(`tmux focus failed: ${focused.stderr}`);
+        await this.sleep(NUDGE_AFTER_TEXT_MS);
+        assertAuthority();
+      }
+      const submitOnly = grok && grokComposerHolds(paneText, [text]);
       const { prelude, submit } = resolveNudgeKeys(agent, paneText);
       const preludeKeys = agent.id === "codex" && !codexVimNormal(codexTail(paneText)) ? [] : prelude;
-      await this.typeAndSubmit(target, agent, text, preludeKeys, submit, async (args) => {
+      await this.typeAndSubmit(target, agent, submitOnly ? null : text, preludeKeys, submit, async (args) => {
         assertAuthority();
         if (!began) { onBegin(); began = true; }
         const result = await this.sendKey(target, args, review);
@@ -2747,7 +2753,33 @@ export class TmuxController implements TerminalAdapter {
     };
     let paneText = await this.capturePane(target);
     assertAuthority();
-    const refused = proofRefusal(paneText, "prompt");
+    let refused = proofRefusal(paneText, "prompt");
+    if (agent.id === "antigravity") {
+      const rows = ruledComposer(paneText, ">")?.rows;
+      if (rows?.length === 1 && composerLineEmpty(rows[0]!.raw, "antigravity")) this.probedDrafts.delete(target);
+      if (refused?.reason === "antigravity-composer-not-ready" && rows?.[0] &&
+          !composerLineEmpty(rows[0].raw, "antigravity") && !promptPending(paneText)) {
+        // A suggestion disappears on Space. Never erase a character the owner may have typed.
+        const draft = rows.map(row => row.plain).join("\n").trimEnd();
+        if (this.probedDrafts.get(target) === draft) return refused;
+        const gate = await this.injectionGate(target, agent, assertAuthority);
+        if (gate.status !== "ok" || (options.review && !vendorForeground(gate))) return refused;
+        const probe = await this.sendKey(target, ["send-keys", "-t", target, "Space"], options.review);
+        if (probe.exitCode !== 0) return refused;
+        this.probedDrafts.set(target, draft);
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await this.sleep(NUDGE_AFTER_TEXT_MS);
+          assertAuthority();
+          paneText = await this.capturePane(target);
+          assertAuthority();
+          if (!proofRefusal(paneText, "prompt")) {
+            this.probedDrafts.delete(target);
+            refused = null;
+            break;
+          }
+        }
+      }
+    }
     if (refused !== null) return refused;
     if (agent.id === "antigravity") {
       await this.sleep(NUDGE_BEFORE_ANTIGRAVITY_MS);
@@ -2816,15 +2848,18 @@ export class TmuxController implements TerminalAdapter {
     target: string, agent: AgentConfig, text: string | null, preludeKeys: readonly string[], submit: readonly string[],
     send: (args: readonly string[]) => Promise<NudgeOutcome | null>, assertAuthority: () => void
   ): Promise<NudgeOutcome | null> {
+    // Owner guidance can start with a dash or end in a tmux command separator.
+    const literal = (value: string) => ["send-keys", "-l", "-t", target, ...(value.startsWith("-") ? ["--"] : []),
+      value.endsWith(";") ? value.slice(0, -1) + "\\;" : value];
     if (agent.id === "antigravity" || isGrokSeat(agent.id)) {
       // Preserve AGY's working delivery, which has no prompt-submit callback.
-      // Grok is split too: its screen is checked again between text and Enter.
+      // Automatic Grok sends check the screen again between text and Enter.
       for (const key of preludeKeys) {
         const refused = await send(["send-keys", "-t", target, key]);
         if (refused !== null) return refused;
       }
       if (text !== null) {
-        const refused = await send(["send-keys", "-l", "-t", target, text]);
+        const refused = await send(literal(text));
         if (refused !== null) return refused;
       }
       await this.sleep(NUDGE_AFTER_TEXT_MS);
@@ -2845,7 +2880,7 @@ export class TmuxController implements TerminalAdapter {
           ["run-shell", `sleep ${NUDGE_AFTER_PRELUDE_MS / 1000}`]
         ]),
         // If a prelude key lands in the composer anyway, keep it apart from the prompt.
-        ...(text === null ? [] : [["send-keys", "-l", "-t", target, preludeKeys.length > 0 ? ` ${text}` : text]]),
+        ...(text === null ? [] : [literal(preludeKeys.length > 0 ? ` ${text}` : text)]),
         ...submit.flatMap((key, index) => [
           ["run-shell", `sleep ${(index === 0 ? NUDGE_AFTER_TEXT_MS : NUDGE_BETWEEN_SUBMIT_MS) / 1000}`],
           ["send-keys", "-t", target, key]
