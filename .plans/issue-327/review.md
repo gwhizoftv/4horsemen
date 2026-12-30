@@ -1,7 +1,8 @@
 # Plan Review for Issue #327
 
-Reviewed bound peer plans:
+Reviewed bound plans:
 - Codex: `1fd17036558995d64d8210c5d7a209be566df200` (`.plans/issue-327/plan.md`)
+- Antigravity: `69fb498556d40d9bc787bac729dce87663cbabc8` (`.plans/issue-327/plan.md`)
 - Claude: `455e785048e307194bc80ba857db25aa2668b5ed` (`.plans/issue-327/plan.md`)
 
 ## Findings
@@ -63,9 +64,24 @@ Reviewed bound peer plans:
 
 - **Scope, reuse, and tests (Claude)**: Stays within issue #327 with no new files, reuses `stageNames`, `roundForStep`, `idleEvidence.turnEndedAt` (important for Antigravity where `status-line` overwrites `lastEvent`), `resourceEvidence.ts`, `ownerPaneFacts`, and existing in-memory test fixtures, and proposes focused tests with real commands. However, reading raw `complete` files and issue-wide `cursors.paused` in `ownerAttention.ts` and dropping `waiting` from `ownerPaneFacts` introduce unnecessary coupling and the behavioral regressions noted above.
 
+### Antigravity plan (`69fb498556d40d9bc787bac729dce87663cbabc8`)
+
+1. **Plan claim / section**: `## Exact File List to be changed or deleted` (`src/ownerAttention.ts`) — detects `stopped` via `Stop`/`StopFailure`/`SessionEnd` on `entry.lastEvent` without reading `entry.idleEvidence.turnEndedAt`.
+   - **Rule**: An Antigravity session whose turn ended (`Stop`) without completing its step must stay in `<step> · stopped` until newer prompt or tool activity occurs, even after subsequent status renders.
+   - **Concrete failure**: In `src/agentLifecycle.ts:650-653` and `765`, Antigravity's periodic `status-line` (`kind: "status"`) overwrites `entry.lastEvent` from `"Stop"` to `"status-line"` (because `semanticallyEqual` compares `lastEvent`) while preserving `entry.idleEvidence.turnEndedAt`. Checking only `entry.lastEvent` loses the stop state on the next status render and reverts the tab to the step alone.
+   - **Smallest correction**: Include `stamp(entry.idleEvidence.turnEndedAt)` in `stopEventAt` (since `applyLifecycleObservation` clears `turnEndedAt` on `tool-start`, `tool-activity`, `prompt-submitted`, `failed`, `session-start`, `session-end`, and `markActionInjected` clears it on send).
+
+2. **Plan claim / section**: `## Exact File List to be changed or deleted` (`src/tmux.ts`, `src/issueReport.ts`, `src/ownerAttention.ts`, `templates/xterm/client.js`).
+   - **Rule**: (a) Only repeating steps should display a pass suffix; (b) `ownerPaneFacts` should match verified Antigravity and Codex limit messages and ignore limit lines superseded by newer agent output; and (c) reusing the existing internal `"out-of-allowance"` episode key while rendering `"usage limit"` avoids duplicate notifications across an open browser page's `sessionStorage` on upgrade.
+   - **Concrete failure**: (a) Checking `round >= 2` without `roundForStep(stepId, round)` would render `(pass N)` if a non-repeating step ever held a leftover `round`; (b) omitting Antigravity's `"Quota limit reached"` and Codex's `"Your workspace is out of credits"`, or not rejecting a limit line above newer agent output in the last 16 lines, causes misses on real captures and false positives after a turn resumes; (c) changing the `sessionStorage` episode key from `"out-of-allowance"` to `"usage-limit"` re-notifies an already-seen episode on reload across an upgrade.
+   - **Smallest correction**: Use `roundForStep(stepId, round)` in `formatIssueRound`, extend `ownerPaneFacts` with those verified vendor limit forms and newer-output clearing, and keep `"out-of-allowance"` as the internal episode key while displaying `"usage limit"` everywhere in UI text.
+
+- **Scope, reuse, and tests (Antigravity)**: Stays within issue #327 with no new files or schema changes, reuses existing step maps, `resourceEvidence.ts`, `ownerPaneFacts`, `ownerSnapshot`, and fast in-memory fixtures, and proposes focused tests with real commands (`vitest`, `pnpm typecheck`, `pnpm lint`).
+
 ## Conclusion
 
-Both peer plans keep changes within existing modules and fixtures with no new files, and both highlight worthwhile details (such as preserving `idleEvidence.turnEndedAt` for Antigravity when `status-line` overwrites `lastEvent`, reusing `roundForStep`, and recognizing Antigravity's `"Quota limit reached"` / Codex's `"Your workspace is out of credits"` screen banners). However, both plans require revisions before implementation:
+All three plans keep changes within existing modules and fixtures with no new files, and each surfaces real edge cases to combine:
 
 - **Codex (`1fd17036558995d64d8210c5d7a209be566df200`)** should drop the unnecessary `toolSessionId`/`lastEventTurnId` persisted fields and not reject multi-turn stops/failures by `action.turnId`, should project confirmed Codex `codexQuota` holds as `<step> · stopped: usage limit[, resets <time>]`, should show `<step> · not started` when a cursor assignment has no matching lifecycle action yet, and should keep `· finished` on reloaded/disconnected completed reports until revoked.
 - **Claude (`455e785048e307194bc80ba857db25aa2668b5ed`)** should allow `injected` turns (including Antigravity) to reach `stopped` without a prior tool call, should gate `usage-limit` on `!verifying && !live?.busy` and render confirmed Codex quota holds consistently with `stopped: usage limit[, resets <time>]`, should drop raw `complete`-file and issue-wide `cursors.paused` checks in favor of `cursor.status === "verifying"` and per-agent holds, should include non-action prompt-submit events and `failureAt >= stopEventAt` when resolving stop reasons, and should preserve `waiting`, spinner prefixes, and anonymous-tool rejection.
+- **Antigravity (`69fb498556d40d9bc787bac729dce87663cbabc8`)** should also incorporate `idleEvidence.turnEndedAt` for Antigravity stops across `status-line` renders, `roundForStep` in `formatIssueRound`, Antigravity/Codex limit lines and newer-output clearing in `ownerPaneFacts`, and the existing internal allowance episode key while displaying `"usage limit"`.
