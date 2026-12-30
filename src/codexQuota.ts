@@ -221,7 +221,8 @@ export async function setUpCodexQuota({ saved, home, read, confirm, log }: {
     return;
   }
   let result: CodexQuotaResult;
-  try { result = await read({ codexHome }); }
+  // Match the issue runner's exact home, including any saved symlink.
+  try { result = await read({ codexHome: saved?.codexHome ?? codexHome }); }
   catch { warn("quota helper failed"); return; }
   if (result.status !== "ok") {
     warn(JSON.stringify(result.error));

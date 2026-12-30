@@ -3777,14 +3777,24 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     expect(await run(args, { CODEX_HOME: "relative" })).toBe(0);
     expect(await run(setupArgs(command, f))).toBe(0);
     const w = configuredWorkspace({ ...f, agents: ["codex", "muse"], config: { origin, profile: "reviewed" } });
+    const noHome = () => runCli(args, { home: null, workspaceCommands, processRunner: defaultBranchRunner,
+      codexQuota, io: { env: { CODEX_HOME: home }, stdout: () => undefined } });
+    expect(await noHome()).toBe(0);
     w.config.agents[0]!.codexQuota = { codexHome, accountId: "saved" };
     w.config.agents[1]!.delivery = "pull";
     w.save(w.config);
+    expect(await noHome()).toBe(0);
     expect(await run([...args, "--no-codex-quota"])).toBe(0);
     expect(asked()?.codexQuota).toBeNull();
     if (command === "install") {
+      const both = args.map(v => v === "codex" ? "codex,muse" : v);
+      expect(await run([...both, "--no-codex-quota"])).toBe(0);
+      expect(asked()?.museDelivery).toBe("both");
       choose.mockClear();
-      expect(await run([...args.map(v => v === "codex" ? "codex,muse" : v), "--dry-run"])).toBe(0);
+      expect(await run([...both, "--dry-run"])).toBe(0);
+      expect(asked()?.codexQuota).toBeUndefined();
+      expect(await run([...both, "--dry-run", "--no-codex-quota"])).toBe(0);
+      expect(asked()?.codexQuota).toBeNull();
       expect(choose).not.toHaveBeenCalled();
     }
     expect(codexQuota).toHaveBeenCalledTimes(2);

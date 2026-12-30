@@ -34,6 +34,15 @@ describe("agent settings on reinstall", () => {
       expect(log).toHaveBeenCalledWith(expect.stringMatching(/pull.*both/));
     }
     if (id === "codex") {
+      const replacement = { codexHome: "/custom", accountId: "other" };
+      for (const codexQuota of [replacement, null]) {
+        log.mockClear();
+        const changed = build({ saved, log, agentSettings: { reviewed: saved.agents, codexQuota } });
+        expect(changed.agents[0]?.codexQuota).toEqual(codexQuota);
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining(
+          `codexQuota ${JSON.stringify(saved.agents[0]?.codexQuota)} -> ${JSON.stringify(codexQuota)}`));
+      }
       const disabled = build({ saved, agentSettings: { reviewed: saved.agents, codexQuota: null } });
       expect(build({ saved: disabled }).agents[0]?.codexQuota).toBeNull();
     }
@@ -83,7 +92,8 @@ describe("coord install — idempotence", () => {
     const fixture = localProduct();
     // Only the Terminal owner UI may touch Apple's profiles.
     const installed = vi.fn(() => new Set<string>());
-    const dry = installOnce(fixture, { dryRun: true, ownerUi: "none", terminalProfileHost: { installed, importProfile: vi.fn() } });
+    const dry = installOnce(fixture, { dryRun: true, ownerUi: "none", agentSettings: { reviewed: [] },
+      terminalProfileHost: { installed, importProfile: vi.fn() } });
     expect(installed).not.toHaveBeenCalled();
     expect(dry.changes.length).toBeGreaterThan(0);
     expect(existsSync(dry.configPath)).toBe(false);

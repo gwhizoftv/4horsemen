@@ -307,6 +307,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
       const seat = input.seats?.find((item) => item.id === agent);
       return agentSettings(input, {
         id: agent,
+        // Config-relative so a workspace can move with its clones.
         root: relativeFrom(input.workspaceDir, seat?.clone ?? agentCloneDirectory(input.cloneRoot, input.project, agent)),
         launcher: seat?.launcher ?? `start-${agent}.sh`,
         delivery: agent === "opencode" ? "pull" : "both",

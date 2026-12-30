@@ -428,7 +428,7 @@ export const install = (options: InstallOptions): InstallResult => {
   // A saved clone can live outside the default clone root, so containment
   // must check the directories this install will actually wire.
   const previous = readPreviousConfig(workspace.configPath);
-  if (options.agentSettings && JSON.stringify(options.agentSettings.reviewed) !== JSON.stringify(previous?.agents ?? null)) {
+  if (!options.dryRun && options.agentSettings && JSON.stringify(options.agentSettings.reviewed) !== JSON.stringify(previous?.agents ?? null)) {
     throw new Error("Agent settings changed during onboarding. Run onboarding again to review them.");
   }
   if (options.bootstrap) bootstrapCoordination(installRoot, effects);

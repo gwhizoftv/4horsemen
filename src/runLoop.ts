@@ -2028,16 +2028,16 @@ export class CoordinatorRunLoop {
     });
   }
 
-  /**
-   * At most one bounded Codex App Server read when a persisted trigger is due.
-   * The start is reserved durably, under the binding exclusion, before spawn;
-   * the result applies only under the latest revision.
-   */
   private unconfirmedAccount(agent: string): boolean {
     return readJournal(this.paths).some(event => event.type === "resource-observation" &&
       event.details.eventId === `account-unconfirmed:${agent}`);
   }
 
+  /**
+   * At most one bounded Codex App Server read when a persisted trigger is due.
+   * The start is reserved durably, under the binding exclusion, before spawn;
+   * the result applies only under the latest revision.
+   */
   private async observeCodexQuota(
     start: StartState, cursors: CursorsState, agent: string, binding: NonNullable<StartState["agents"][number]["codexQuota"]>
   ): Promise<CursorsState> {

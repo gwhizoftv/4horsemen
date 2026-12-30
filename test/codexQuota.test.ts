@@ -125,6 +125,21 @@ describe("Codex quota setup", () => {
     expect(read).toHaveBeenCalledTimes(5);
   });
 
+  it("reports a saved symlink the issue reader cannot verify without changing the binding", async () => {
+    const server = fakeServer({ limits });
+    const home = realpathSync(server.codexHome);
+    const alias = join(home, "alias");
+    symlinkSync(home, alias, "dir");
+    writeFileSync(join(home, "mode.json"), JSON.stringify({ limits, helperHome: home }));
+    const log = vi.fn(), confirm = vi.fn();
+    const saved = { codexHome: alias, accountId: "acct-1", validatedVersion: "1.2.3" };
+    expect(await setUpCodexQuota({ saved, home, log, confirm, read: input =>
+      readCodexQuota({ ...input, command: server.command }) })).toBeUndefined();
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("different CODEX_HOME"));
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
   it.each([{ account: null }, { account: { type: "apiKey" } }, { limits: { ...limits, accountId: null } },
     { limits: { ...limits, accountId: "  " } }])("skips unusable identity %j", async mode => {
     const server = fakeServer({ limits, ...mode });

@@ -1168,7 +1168,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   const reviewAgentSettings = async (parsed: ParsedArgs, agents: string[], saved: CoordinatorConfig | null) => {
     const settings: AgentSettingChoices = { reviewed: saved?.agents ?? null };
     if (flagIsSet(parsed, "dry-run")) {
-      if (agents.includes("codex")) io.stdout("Dry run: skipping Codex quota check.\n");
+      if (agents.includes("codex")) {
+        if (flagIsSet(parsed, "no-codex-quota")) settings.codexQuota = null;
+        io.stdout(settings.codexQuota === null ? "Dry run: would disable Codex quota checks.\n" : "Dry run: skipping Codex quota check.\n");
+      }
       return settings;
     }
     if (agents.includes("muse") && saved?.agents.some(a => a.id === "muse" && a.delivery === "pull")) {
