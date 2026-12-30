@@ -6,6 +6,7 @@ Reviewed bound peer plans against issue #374, baseline `551f7dc8a97ac791eb053763
 - muse: `c00c5d637dc73d00bb093ef2b52a43263f0ee007`
 - claude: `6bc3aebfd21effa260364f2deb586e9c65313de7`
 - grok: `4290c350a0396a8a24cddf7f8b629d02ca07333a`
+- antigravity: `ecaa4b760f9edbf950e81a13236b4522d285beb1`
 
 ## Findings
 
@@ -126,6 +127,24 @@ Reviewed bound peer plans against issue #374, baseline `551f7dc8a97ac791eb053763
    - **Smallest correction**: Keep `src/ownerControls.ts` unchanged (`queueOwnerGuidance`), enqueue immediate `/steer` delivery on `CoordinatorRunLoop` from `src/cli.ts`, and deduplicate Antigravity's Space probe per target + `.trimEnd()` draft on `TmuxController`.
 
 *Scope & reuse check*: Mostly within issue #374 and creates no new files, though updating `README.md` is minor scope expansion and the plan omits `test/tmux.test.ts` updates for existing Antigravity draft assertions.
+
+---
+
+### Antigravity (`ecaa4b760f9edbf950e81a13236b4522d285beb1`)
+
+1. **Omits recognizing Antigravity's measured `ESC[90m` placeholder colour in `composerLineEmpty` (`Exact File List` and `Reuse and Scope`)**
+   - **Plan claim**: Relies solely on the `<space>` probe in `TmuxController.nudge` and leaves `composerLineEmpty` unchanged (`5;103` only).
+   - **Rule**: When Antigravity paints its startup hint in bright black (`SGR 90`), `idleScreenProblem` (`src/tmux.ts:1326`, used by `restartPane` and `reviewComposerReady`) also calls `composerLineEmpty` without running `nudge`'s `<space>` probe.
+   - **Concrete failure**: `restartPane` cannot treat a live Antigravity pane showing the `ESC[90m` hint as provably empty, and normal starts spend an unnecessary `Space` keystroke + 300 ms wait on every fresh Antigravity launch even when the hint style is already known.
+   - **Smallest correction**: Record `SGR 90` in `composerLineEmpty` for Antigravity (`5;103` or `90`) alongside keeping the bounded `<space>` probe for any future unrecognized suggestion styling.
+
+2. **Omits documentation updates for `docs/readiness-policy.md` and `docs/coord-driver.md` (`Exact File List`)**
+   - **Plan claim**: Updates only `src/*` and `test/*` files without updating `docs/readiness-policy.md` or `docs/coord-driver.md`.
+   - **Rule**: `docs/readiness-policy.md` explicitly documents Antigravity's palette-103 hint and Grok's `remind` gates, and `docs/coord-driver.md` documents interactive `n` and `/steer` behavior; changing those policies without updating the docs leaves the repository documentation contradicting the implementation.
+   - **Concrete failure**: Operators consulting `docs/readiness-policy.md` or `docs/coord-driver.md` are told that `/steer` never broadcasts immediately, that `n` skips agents without an owed action and blocks on Grok gates, and that only palette 103 is accepted for Antigravity.
+   - **Smallest correction**: Add `docs/readiness-policy.md` and `docs/coord-driver.md` to the file list to document `--pause`, forced `n` / `/steer`, and Antigravity's `SGR 90` + `<space>` probe.
+
+*Scope & reuse check*: Stays within issue #374, creates no new files, reuses `setOwnerPause`, `remind`, `ownerReminders`, `renderNudgeText`, and `remoteRequest` cleanly, and covers all three requirements (including `coord remote --pause` and forced `n` without an owed action) with focused tests.
 
 ## Conclusion
 
