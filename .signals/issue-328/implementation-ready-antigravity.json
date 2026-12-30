@@ -1,0 +1,32 @@
+{
+  "protocolVersion": 1,
+  "issue": 328,
+  "issueSessionId": "issue-328:1f678d1a8c08d38f74fbd9d20db5d522f48cfb62",
+  "agent": "antigravity",
+  "inputSetHash": "29b9c360c281d2e9c8989d5e474d8d8f7bb72337a2f44668056f4ff6865eaf4c",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "b9be5c789baf7c0d514abd17182921ab417df413",
+  "scopeHash": "30df705095676526d36b8905b8105d2dc7da997d42a2138381e493655305a3f1",
+  "approvedPaths": [
+    "agentConfigSchema.codexQuota",
+    "agentSettings.museDelivery",
+    "config.json",
+    "docs/coord-driver.md",
+    "docs/setup-workspace.md",
+    "limits.accountId",
+    "src/agentTrust.ts",
+    "src/cli.ts",
+    "src/codexQuota.ts",
+    "src/doctor.ts",
+    "src/install.ts",
+    "src/runLoop.ts",
+    "src/setupWorkspace.ts",
+    "src/state.ts",
+    "test/cli.test.ts",
+    "test/codexQuota.test.ts",
+    "test/install.configuration.test.ts",
+    "test/onboard.test.ts",
+    "test/runLoop.recovery.test.ts",
+    "test/state.test.ts"
+  ]
+}
