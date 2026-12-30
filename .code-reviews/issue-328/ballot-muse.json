@@ -1,0 +1,37 @@
+{
+  "actionId": "26c33f28-8928-4901-a823-8475c8830546",
+  "agent": "muse",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b9be5c789baf7c0d514abd17182921ab417df413",
+      "path": ".signals/issue-328/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8aa97c82eb68bb9753f86da464c1e7cb1cf2d4f1",
+      "path": ".signals/issue-328/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c20251173fb7dcc7b7f67bff2b9ae3db536fa312",
+      "path": ".signals/issue-328/implementation-ready-codex.json"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "082fef5f4bb17f57908b01b781a07fa59d6e7228",
+      "path": ".signals/issue-328/implementation-ready-muse.json"
+    }
+  ],
+  "inputSetHash": "def2a8148dec62142ccaa2ecf1538b3dd1e2ab4a42b51cd36045adefc15b50ea",
+  "issue": 328,
+  "issueSessionId": "issue-328:1f678d1a8c08d38f74fbd9d20db5d522f48cfb62",
+  "protocolVersion": 2,
+  "rationale": "This choice follows my published comparison's highest complete score (codex 93.75, with no unknown ratings and no critical failures), so there is no departure to explain. The codex implementation was also the only one observed to canonicalize a saved symlinked Codex home before probing it, and its cross-boundary unconfirmed-account tests are explicit, which removed the main correctness uncertainty I had recorded for the other implementations.",
+  "requiredChanges": [
+    "Do not activate the changed-during-onboarding snapshot guard for --dry-run previews: return no reviewed agentSettings decisions on a dry run (or skip the guard for dry-run installs), so an owner edit during the preceding asynchronous branch lookup makes the preview report rather than throw."
+  ],
+  "responseSha256": "6a344c9ccec549bfa2a27d0eac9e49efcca09c385bbe37f30b9dac21a903b7ae"
+}

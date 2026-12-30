@@ -1,0 +1,39 @@
+{
+  "actionId": "8b42f40f-c196-426b-9e53-3ab4d69bfea4",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "antigravity",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b9be5c789baf7c0d514abd17182921ab417df413",
+      "path": ".signals/issue-328/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8aa97c82eb68bb9753f86da464c1e7cb1cf2d4f1",
+      "path": ".signals/issue-328/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c20251173fb7dcc7b7f67bff2b9ae3db536fa312",
+      "path": ".signals/issue-328/implementation-ready-codex.json"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "082fef5f4bb17f57908b01b781a07fa59d6e7228",
+      "path": ".signals/issue-328/implementation-ready-muse.json"
+    }
+  ],
+  "inputSetHash": "def2a8148dec62142ccaa2ecf1538b3dd1e2ab4a42b51cd36045adefc15b50ea",
+  "issue": 328,
+  "issueSessionId": "issue-328:1f678d1a8c08d38f74fbd9d20db5d522f48cfb62",
+  "protocolVersion": 2,
+  "rationale": "Antigravity earned my highest complete score. Its issue journal checks and restart tests cover both continued work and preservation of an existing hold, and its quota tests distinguish failed reads from confirmed changes. No critical failure was demonstrated. The narrow margin and absence of recorded coordinator checks limit confidence, but the outstanding setup changes are localized and preserve the recovery logic.",
+  "requiredChanges": [
+    "In src/cli.ts, skip quota probing for both install and onboard whenever dependencies.home is null, even with an injected CODEX_HOME or a saved binding. Preserve explicit opt-out. Test zero reader calls in both cases.",
+    "In src/setupWorkspace.ts, print one old-to-new reset line whenever a saved codexQuota is replaced, including replacement with null and confirmed account changes. Avoid duplicate reset messages and test that an unchanged binding stays quiet.",
+    "In src/setupWorkspace.ts, copy defined owner settings through their group classification so adding an owner field cannot silently drop it through the separate key list. Keep the explicit Codex decision override and existing model restrictions."
+  ],
+  "responseSha256": "1a2b0910af671848048bcb7eb9edffdf5fce94b9e5fdd482208fe90890868b24"
+}

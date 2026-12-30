@@ -1,0 +1,40 @@
+{
+  "actionId": "76e7225d-7df1-4017-adb0-ff7d75724651",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b9be5c789baf7c0d514abd17182921ab417df413",
+      "path": ".signals/issue-328/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8aa97c82eb68bb9753f86da464c1e7cb1cf2d4f1",
+      "path": ".signals/issue-328/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c20251173fb7dcc7b7f67bff2b9ae3db536fa312",
+      "path": ".signals/issue-328/implementation-ready-codex.json"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "082fef5f4bb17f57908b01b781a07fa59d6e7228",
+      "path": ".signals/issue-328/implementation-ready-muse.json"
+    }
+  ],
+  "inputSetHash": "def2a8148dec62142ccaa2ecf1538b3dd1e2ab4a42b51cd36045adefc15b50ea",
+  "issue": 328,
+  "issueSessionId": "issue-328:1f678d1a8c08d38f74fbd9d20db5d522f48cfb62",
+  "protocolVersion": 2,
+  "rationale": "Codex and Antigravity tied for my highest score at 88.75, with no critical failure in any implementation, so I chose between them on the repairs each needs. Codex is the only one that refuses a stale settings review before both mailbox creation and --bootstrap-coordination; Antigravity left a new mailbox folder behind in my probe. Codex also has the smaller source change, and its tests cover owner edits during setup and a later action with a new action ID. Its one behavior defect, silence about a saved symlinked home that issues cannot read, has a small local fix. The main uncertainty is that the coordinator listed no recorded test results for any pin; my view rests on reading the code and on my own probe.",
+  "requiredChanges": [
+    "src/codexQuota.ts:215: for an existing binding, call the reader with the saved codexHome exactly as stored, not its resolved path. Issues pass the stored path, and the reader rejects a symlink because Codex reports its real home. Setup must therefore print that failure instead of staying silent. Keep comparing resolved paths for the moved-home warning. Add a case in test/codexQuota.test.ts with a saved symlink home that expects a printed reason and no change.",
+    "src/runLoop.ts:2036: move unconfirmedAccount above the doc comment that describes the reserved quota read, so that comment sits directly on observeCodexQuota again.",
+    "src/cli.ts:1170: make install --dry-run --no-codex-quota preview the opt-out by returning codexQuota: null with the reviewed agents. It must still make no quota call and ask no question. Extend the existing dry-run case in test/cli.test.ts.",
+    "src/setupWorkspace.ts: restore the removed comment explaining that an agent's root is config-relative so a workspace can be moved with its clones."
+  ],
+  "responseSha256": "19bcbaf888d13abda2e8852f9dac3c10717e8b707ae4e1f3fbb1c6a1b2636fcb"
+}
