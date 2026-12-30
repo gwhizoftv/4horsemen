@@ -1,0 +1,15 @@
+{
+  "actionId": "d9df8216-8e1c-44cb-b89e-09455e746fa4",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "cb762d35d19df3c052950458e3d94736984e4da400260a659aef1e8279200b5f",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "This is my own revision, and rereading it at the pin I found every requested change addressed: completion conflicts are accepted only from restoration while the run holds its claim, the ownership-loss test is kept, the browser cases are explicit scenario rows covering configured, explicit and reused pages, and the docs line is wrapped. One request is met by its stated aim rather than its wording: after restoration an unreadable saved state counts as finished, not false, because false would announce an abandoned issue as running instead of following it to its exit code. An ordinary restoration error can still be hidden when the run is completing with no pending hooks, which matches the baseline. While preparing the revision I ran both changed test files in full (237 and 57 passed), typecheck and lint; I ran no tests for this ballot, no coordinator check results are listed, and it has not been tried with a real browser and tmux session.",
+  "requiredChanges": [],
+  "responseSha256": "05d4d50a76f5a28719d4e1e629ca3499523e0c704d054f26d6301bbeac334636",
+  "revisionCommitSha": "d4f75d1816321ab5b7adbdad91d0bb70cb9ffee7",
+  "round": 1
+}

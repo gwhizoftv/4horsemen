@@ -1,0 +1,18 @@
+{
+  "actionId": "3d48de98-1e02-45e5-9feb-87f6ea10df57",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "cb762d35d19df3c052950458e3d94736984e4da400260a659aef1e8279200b5f",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "The revised ownership checks cover delayed exit, but the live recovery catch still bypasses error classification when completion has no outstanding hooks, and every current error case installs a pending hook.",
+  "requiredChanges": [
+    "src/coordinatorRunner.ts:421 — For a live xterm restore with no exit trailer, suppress only a StateConflictError corroborated by same-run ownership and saved completion. The generic completing() shortcut currently hides an unrelated disk-full error when no hooks remain, allowing teardown success to mask the failure. Preserve ordinary attach and non-handoff behavior.",
+    "test/cli.test.ts:1288 — Exercise the unrelated restore error with saved completion and no pending hook as well as with a pending hook. Keep the owner live and schedule a later successful exit to bound the test. Assert CLI error 2, the original diagnostic, no attach and no handoff."
+  ],
+  "responseSha256": "b575e5e716a032d8317c560bbedec69157883086cb3d5fe900ccaee15942d8aa",
+  "revisionCommitSha": "d4f75d1816321ab5b7adbdad91d0bb70cb9ffee7",
+  "round": 1
+}
