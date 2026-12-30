@@ -1344,7 +1344,9 @@ describe("independent final review", () => {
         if (script.crash === "after") throw new Error("coordinator stopped");
         return { status: "restarted" };
       },
-      remind: async () => { script.reminders += 1; return { status: "sent", reason: "sent", stage: "complete" }; },
+      remind: async (_issue: number, _agent: unknown, _text: string, _assert: () => void, onBegin: () => void) => {
+        onBegin(); script.reminders += 1; return { status: "sent", reason: "sent", stage: "complete" };
+      },
       nudge: async (_issue: number, agent: { id: string }, _path: string, _assert: () => void, actionId: string, _digest: string, reserve: () => void) => {
         if (agent.id === reviewer && script.nudge !== null) return script.nudge(reserve);
         reserve();
@@ -1471,15 +1473,44 @@ describe("independent final review", () => {
     const sent = await remind();
     expect(sent.actionSafety.antigravity?.sends).toBe(0);
     expect(assignment().restart?.firstSend?.digest).toBe(sent.agents.antigravity!.actionDigest);
+    expect(script.reminders).toBe(1);
     if (!id) {
       await remind();
+      expect(script.reminders).toBe(1);
       observe("status", "real", token);
     }
     await tick();
-    expect(script).toMatchObject({ reminders: 0, sends: [assignment().actionId] });
+    expect(script.sends).toEqual([]);
+    expect(script.reminders).toBe(1);
     expect(readAgentLifecycle(paths).agents.antigravity).toMatchObject({
       sessionId: id ?? "real", sessionUsed: true, action: { delivery: "injected" }
     });
+  });
+
+  it("refuses a wake-up and steering text while the reviewer's first copy is unsent", async () => {
+    const { paths, token, observe, tick, script, assignment } = await restartedAgy();
+    observe("status", undefined, token);
+    script.nudge = () => ({ status: "busy", reason: "owner-typing", stage: "gate" });
+    await tick();
+    expect(assignment().restart?.firstSend).toBeUndefined();
+    const other: string[] = [];
+    const coordinator = new CoordinatorRunLoop(paths, { terminal: {
+      remind: async (_issue: number, agent: { id: string }, text: string, _assert: () => void, onBegin: () => void) => {
+        onBegin();
+        if (agent.id === "antigravity") script.reminders += 1;
+        else other.push(text);
+        return { status: "sent", reason: "sent", stage: "complete" };
+      },
+      nudge: async () => ({ status: "busy", reason: "owner-typing", stage: "gate" }),
+      identifyPane: async () => ({ windowId: "@1", paneId: "%1", panePid: 101, dead: false, token })
+    } as unknown as TerminalAdapter, log: () => undefined, sleep: async () => undefined });
+    coordinator.reminders().find((item) => item.label === "antigravity")!.request();
+    coordinator.reminders().find((item) => item.label === "antigravity")!.request("steer now");
+    coordinator.reminders().find((item) => item.label === "codex")!.request("steer now");
+    await coordinator.runTick();
+    expect(script.reminders).toBe(0);
+    expect(other).toEqual(["steer now"]);
+    expect(assignment().restart?.firstSend).toBeUndefined();
   });
 
   it("keeps an uncertain first copy spent until a proven relaunch after exit", async () => {

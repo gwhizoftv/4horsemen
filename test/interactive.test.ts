@@ -63,6 +63,27 @@ describe("foreground owner terminal", () => {
     expect(f.commands.releaseHold).toHaveBeenCalledWith("captured", true);
   });
 
+  it("sends /steer! through the reminder menu without queueing", async () => {
+    const f = fixture();
+    const request = vi.fn((text?: string) => `Immediate guidance requested${text ? ` ${text}` : ""}`);
+    Object.assign(f.commands, { reminders: () => [{ label: "codex", request }, { label: "claude", request }] });
+    await f.send("/");
+    await f.send("steer! keep going");
+    await f.send("\r");
+    expect(f.printed()).toContain("immediate guidance");
+    await f.send("1"); await f.send("\r");
+    expect(request).toHaveBeenCalledWith("keep going");
+    expect(f.commands.steer).not.toHaveBeenCalled();
+    await f.send("/");
+    await f.send("steer!");
+    await f.send("\r");
+    expect(f.printed()).toContain("Usage: /steer!");
+    await f.send("/");
+    await f.send("steer queued");
+    await f.send("\r");
+    expect(f.commands.steer).toHaveBeenCalledWith("queued");
+  });
+
   it("reminds all agents through each captured request without one refusal hiding another", async () => {
     const f = fixture();
     const refused = vi.fn(() => { throw new Error("That task is no longer current"); });
@@ -108,6 +129,10 @@ describe("foreground owner terminal", () => {
     expect(f.printed()).toContain("tick completed\n\r\x1b[2K/steer keep helperx");
     await f.send("\x7f"); await f.send("\r");
     expect(f.commands.steer).toHaveBeenCalledWith("keep helper");
+    await f.send("/");
+    await f.send("steer! now");
+    await f.send("\r");
+    expect(f.commands.steer).toHaveBeenCalledTimes(1);
     await f.send("d"); await f.send("2\ny");
     expect(f.commands.drop).not.toHaveBeenCalled();
     await f.send("2"); await f.send("\r");

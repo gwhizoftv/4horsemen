@@ -356,6 +356,13 @@ pnpm check
 pnpm build
 
 coord start 42 --product /path/to/onboarded/product
+coord start 42 --pause
+coord 42 --pause
+
+`--pause` on a fresh `coord <issue>` or `coord start <issue>` sets the existing
+manual pause before agents launch and skips the first automatic tick, so the
+owner can type in any agent window before JOIN is ordered. Unflagged starts stay
+automatic. An existing issue refuses the flag and points to `coord pause`.
 
 coord start 42 \
   --config /absolute/owner/runtime/config.json \
@@ -1137,11 +1144,11 @@ and redraw the current edit.
 | `p` / Space | Toggle manual pause, never release holds |
 | `a` | Reopen missing agent Terminal clients using the existing attach flow |
 | `d` | Numbered active-agent menu; Enter selects, a separate `y` confirms |
-| `n` | Send an owner reminder to any configured agent, or all agents, including during pauses and holds |
+| `n` | Send to any configured agent, or all agents, including during pauses and holds; a verified owed action is resent, otherwise a wake-up is typed |
 | `r` | Release a selected hold after inspection; a reminder-limit reset asks a separate `y/N` question |
 | `?` / `h` | Help |
 | Return | Newline and prompt redraw in hotkey mode; no state change |
-| `/` | Begin a `/steer <text>` line; Enter queues, Backspace edits, Esc cancels |
+| `/` | Begin a `/steer <text>` or `/steer! <text>` line; Enter queues or sends now, Backspace edits, Esc cancels |
 | `q` | Quit outside an edit, stopping only the coordinator |
 
 Owner questions appear as numbered menus with only `allowedAnswers`. Select a
@@ -1160,10 +1167,10 @@ guidance, press `/` first. In an edit, `q` is ordinary text.
 on its next poll. The menu includes every configured agent, including busy,
 held, pull-configured, dropped and currently unassigned agents. Repeated selections
 are separate owner requests. Each request resolves the selected agent's assignment
-at dispatch: an outstanding action gets its current UUID and digest; a submission
-awaiting validation gets a message to preserve the submitted files and wait; an
-agent without executable work gets a neutral availability reminder. No action or
-completion file is deleted, and no task is restarted.
+at dispatch: a verified owed action is resent with its current UUID and digest;
+anything else receives a wake-up that names no file and does not restart work.
+No action or completion file is deleted. A forced send can answer a dialog, join
+a draft or interrupt a running turn.
 
 Owner delivery bypasses automatic readiness, spacing, send budgets, reservations,
 and manual pause/holds. It exits tmux copy mode before typing. Pane capture is
@@ -1193,7 +1200,10 @@ is one agent prompt/response cycle; a **pin** is an exact commit. Use `n` to rem
 command when a replacement assignment is really needed.
 
 `/steer` queues a nonblank single line (maximum 2,000 characters; 32 pending
-entries) in `cursors.json` and journals it. At the first actual order preparation
+entries) in `cursors.json` and journals it. `/steer!` types that text now to one
+agent or all, including during turns, pauses and holds, and never queues it.
+A wake-up or `/steer!` text is refused for a reviewer whose assigned final review
+has not been sent yet. At the first actual order preparation
 for the next cohort, all pending entries bind atomically to that step, round and
 cohort generation. Every recipient, reissue and restart of that cohort sees the
 same snapshot, even when more advice is queued between agents. Advice entered

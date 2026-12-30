@@ -127,7 +127,7 @@ export type CliRunLoop = {
   initializeEffects(): Promise<void>;
   runTick(): Promise<CursorsState>;
   run(signal?: AbortSignal): Promise<void>;
-  reminders?(): readonly { label: string; request(): string }[];
+  reminders?(): readonly { label: string; request(text?: string): string }[];
   reportStartup?(): Promise<void>;
   restoreTerminals?(beforeRepair?: () => Promise<void>): Promise<void>;
 };
@@ -304,6 +304,7 @@ const parseArgs = (args: readonly string[], booleans: readonly string[] = [], an
  * absorbing the next flag.
  */
 const booleanFlags: Record<string, readonly string[]> = {
+  start: ["pause"],
   resume: ["reset-nudge-budget", "run"],
   install: ["write-product", "vendor", "bootstrap-coordination", "dry-run", "no-terminal-profiles", "no-codex-quota"],
   onboard: ["no-terminal-profiles", "no-codex-quota"],
@@ -449,11 +450,14 @@ tracked tree untouched; a fresh human clone receives no coordination hooks or me
 COORD_ISSUE and COORD_AGENT may replace their corresponding owner-control options.
 
 Foreground TTY runs accept s (status), p/Space (manual pause), a (attach),
-d (drop), n (send an owner reminder to any configured agent or all agents), r (release a selected hold), /steer <text>, ?/h (help), and q (quit).
+d (drop), n (send an owner reminder to any configured agent or all agents), r (release a selected hold), /steer <text>, /steer! <text>, ?/h (help), and q (quit).
 For a reminder-limit hold, r asks before allowing four more automatic sends. Owner
 reminders bypass readiness, spacing and send limits, including during pauses and holds;
 each attempt reports terminal delivery or its exact failure without restarting work.
+A verified owed action is resent; otherwise n types a wake-up. A forced send can answer a dialog, join a draft or interrupt a running turn.
 /steer queues guidance for every recipient of the next assigned cohort, not an immediate broadcast.
+/steer! types guidance now to a selected agent or all agents and does not queue it.
+coord <issue> --pause and coord start <issue> --pause hold a fresh start until the owner releases it.
 An action is one assigned task; a turn is one agent prompt/reply; a pin is a commit.
 No control force-completes work: the agent must publish valid evidence first.
 Commands infer the workspace runtime from the current onboarded repository or
@@ -471,7 +475,7 @@ Use the Coord tab to answer questions. Closing the page keeps work running.
 `;
 
 const commandDescriptions: Record<string, string> = {
-  start: "Start an issue from its GitHub description and launch agents; existing runtime is not overwritten. Example: coord start 161 --product /repository.",
+  start: "Start an issue from its GitHub description and launch agents; existing runtime is not overwritten. Pass --pause to hold the first automatic send. Example: coord start 161 --product /repository.",
   remote: "Run coord remote <ssh-host> <issue|manual> <repository-on-host> to open the server page through a private SSH tunnel. Keep this command open while viewing.",
   run: "Start or join the coordinator for an existing issue. Example: coord run --issue 161.",
   status: "Read an issue's progress, warnings and recovery commands without changing work. Example: coord status --issue 161.",
@@ -1658,8 +1662,9 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
   };
 
-  const startIssue = async (
-    issue: number, resolution: StartResolution, { agents, roster }: ReturnType<typeof resolveIssueAgents>
+    const startIssue = async (
+    issue: number, resolution: StartResolution, { agents, roster }: ReturnType<typeof resolveIssueAgents>,
+    pause = false, startForm: "foreground" | "start" = "start"
   ): Promise<{ paths: IssueRuntimePaths; loop: CliRunLoop }> => {
     const { configPath, config, profile } = resolution;
     if (profile === "solo" && roster.length > 1) {
@@ -1797,6 +1802,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         contextPaths: config.contextPaths
       });
       initializeAgentLifecycle(paths, roster.map((agent) => agent.id));
+      if (pause) setOwnerPause(paths, true);
       // The issue branch may carry other files, and the granted directories exist only now.
       if (grok) assertGrokLaunchReady({ paths, agent: grok, host: grokHost });
       // Start the CLIs only after their owner runtime exists. SessionStart
@@ -1823,7 +1829,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     try {
       initialLoop = makeRunLoop(paths);
       await initialLoop.reportStartup?.();
-      await initialLoop.runTick();
+      if (!pause) await initialLoop.runTick();
     } catch (error) {
       throw new Error(
         `Issue ${issue} was started durably at ${paths.issueRoot}, but its initial tick failed; ` +
@@ -1831,6 +1837,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       );
     }
     io.stdout(`Started issue ${issue} (${profile}) at ${paths.issueRoot}.\n`);
+    if (pause) {
+      io.stdout("Manual pause is set. You can type in any agent window, then press p or Space to continue.\n");
+      if (startForm === "start") io.stdout(`Resume with ${issueCommand("resume", issue, paths.coordRoot)} --run.\n`);
+    }
     return { paths, loop: initialLoop };
   };
   const [command, ...rest] = argv;
@@ -1876,7 +1886,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       }
     }
     const analyticsRoots: string[] = [];
-    const parsed = parseArgs(rest, booleanFlags[command] ?? [], command === "analytics" ? analyticsRoots : undefined);
+    const parsed = parseArgs(rest, booleanFlags[command] ?? (/^[0-9]+$/.test(command) ? ["pause"] : []), command === "analytics" ? analyticsRoots : undefined);
 
     if (parsed.flags.has("owner-ui")) {
       const selected = ownerUiKindSchema.safeParse(parsed.flags.get("owner-ui"));
@@ -1884,7 +1894,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       ownerUi = selected.data;
     }
     if (/^[0-9]+$/.test(command)) {
-      allowedFlags(parsed, ["product", "profile", "agents", "config", "coord-runtime", "verbose", "owner-ui"]);
+      allowedFlags(parsed, ["product", "profile", "agents", "config", "coord-runtime", "verbose", "owner-ui", "pause"]);
       if (parsed.positionals.length !== 0) throw new Error("coord <issue> takes no additional positional arguments.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(command);
@@ -1892,6 +1902,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const existing = await acquire(resolution, issue, true);
       recheck(existing);
       if (existing !== null) {
+        if (flagIsSet(parsed, "pause")) throw new Error(`Issue ${issue} already exists. Use coord pause --issue ${issue} instead of --pause.`);
         resolveSafeCoordRoot({ coordRoot: existing.coordRoot, agentRoots, create: false });
         if (parsed.flags.has("agents")) {
           const selected = issueAgents.roster;
@@ -1902,7 +1913,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         }
         return await runIssue(existing, resolution);
       }
-      const started = await startIssue(issue, resolution, issueAgents);
+      const started = await startIssue(issue, resolution, issueAgents, flagIsSet(parsed, "pause"), "foreground");
       return await runIssue(started.paths, resolution, started.loop);
     }
 
@@ -2263,7 +2274,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
 
     if (command === "start") {
-      allowedFlags(parsed, ["profile", "agents", "config", "coord-runtime", "product", "verbose", "owner-ui"]);
+      allowedFlags(parsed, ["profile", "agents", "config", "coord-runtime", "product", "verbose", "owner-ui", "pause"]);
       if (parsed.positionals.length !== 1) throw new Error("start requires exactly one issue number.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(parsed.positionals[0] as string);
@@ -2271,10 +2282,12 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const guard = claimWorkspace(resolution, issue, "start");
       claim = guard;
       if (guard.existing) {
-        throw new Error(`Runtime state already exists for issue ${issue}. Use coord ${issue} to resume or abandon it explicitly.`);
+        throw new Error(flagIsSet(parsed, "pause")
+          ? `Runtime state already exists for issue ${issue}. Use coord pause --issue ${issue} instead of --pause.`
+          : `Runtime state already exists for issue ${issue}. Use coord ${issue} to resume or abandon it explicitly.`);
       }
       recheck();
-      await startIssue(issue, resolution, issueAgents);
+      await startIssue(issue, resolution, issueAgents, flagIsSet(parsed, "pause"), "start");
       return 0;
     }
 

@@ -140,7 +140,7 @@ import { agentLabel } from "./setupWorkspace.js";
 import { prepareAgentIssueBranches } from "./prepareAgentBranch.js";
 import { coordCliEntry, withGitHubAccount, type GitHubProfile } from "./githubAuth.js";
 import {
-  defaultTerminalBackend, harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText,
+  defaultTerminalBackend, harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, WAKE_UP_TEXT,
   issueTerminalWorkspace, type OwnerReminderOutcome, type PaneIdentity, type TerminalAdapter
 } from "./terminal.js";
 import { sha256, sha256OfFile } from "./hash.js";
@@ -1301,20 +1301,22 @@ export class CoordinatorRunLoop {
   /** Local probes are advisory; restarting may probe again without changing workflow state. */
   private readonly paneObservations = new Map<string, { identity: string; nextAt: number; available: boolean }>();
   private readonly ingestVerificationMeasurements = createVerificationIngestor();
-  private readonly ownerReminders: { agent: string; requestId: string }[] = [];
+  private readonly ownerReminders: { agent: string; requestId: string; text?: string }[] = [];
   private readonly ownerAttemptsThisTick = new Set<string>();
   private readonly receiptMessages = new Map<string, string>();
   private startupReported = false;
 
   /** The owner selects an agent; its current assignment is resolved at dispatch. */
-  reminders(): readonly { label: string; request(): string }[] {
-    return readStartState(this.paths).agents.map(({ id: agent }) => ({ label: agent, request: () => {
-      this.ownerReminders.push({ agent, requestId: randomUUID() });
-      return `Reminder requested for ${agent}; queued for direct terminal delivery on the next poll.`;
+  reminders(): readonly { label: string; request(text?: string): string }[] {
+    return readStartState(this.paths).agents.map(({ id: agent }) => ({ label: agent, request: (text?: string) => {
+      this.ownerReminders.push({ agent, requestId: randomUUID(), ...(text === undefined ? {} : { text }) });
+      return text === undefined
+        ? `Reminder requested for ${agent}; queued for direct terminal delivery on the next poll.`
+        : `Immediate guidance requested for ${agent}; queued for direct terminal delivery on the next poll.`;
     } }));
   }
 
-  /** Owner `n` resends the outstanding action; an agent that owes nothing is sent nothing. */
+  /** Owner `n` resends a verifiably owed action; otherwise the caller sends a wake-up. */
   private ownerReminderMessage(cursors: CursorsState, agent: string): {
     text: string; actionId: string; actionDigest: string
   } | null {
@@ -1322,32 +1324,52 @@ export class CoordinatorRunLoop {
     const runtime = agentRuntimePaths(this.paths, agent);
     if (!cursors.activeRoster.includes(agent) || cursor?.actionId == null || cursor.status !== "ordered" ||
         readCompletion(runtime.complete).status !== "missing" || !existsSync(runtime.action)) return null;
-    const action = readAction(runtime.action);
-    if (action.actionId !== cursor.actionId || action.agent !== agent) throw new StateConflictError("The reminder's action file does not match the current assignment.");
-    const actionDigest = sha256OfFile(runtime.action);
-    return { actionId: action.actionId, actionDigest,
-      text: renderNudgeText(runtime.action, action.actionId, actionDigest, true) };
+    try {
+      const action = readAction(runtime.action);
+      if (action.actionId !== cursor.actionId || action.agent !== agent) return null;
+      const actionDigest = sha256OfFile(runtime.action);
+      return { actionId: action.actionId, actionDigest,
+        text: renderNudgeText(runtime.action, action.actionId, actionDigest, true) };
+    } catch {
+      return null;
+    }
+  }
+
+  /** True when this agent has an assigned final review that has not been sent yet. */
+  private unsentAssignedReview(cursors: CursorsState, agent: string): boolean {
+    const assignment = cursors.finalReview?.assignment;
+    if (assignment?.agent !== agent) return false;
+    if (assignment.agent === "antigravity") return !assignment.restart?.firstSend;
+    const entry = readAgentLifecycle(this.paths).agents[agent];
+    return entry?.action?.actionId !== assignment.actionId || entry.action.delivery === "ordered";
   }
 
   /** Owner delivery neither needs paused workflow authority nor spends automatic send credit. */
-  private async sendOwnerReminder(start: StartState, request: { agent: string; requestId: string }): Promise<void> {
+  private async sendOwnerReminder(start: StartState, request: { agent: string; requestId: string; text?: string }): Promise<void> {
     const { agent, requestId } = request;
     let message: ReturnType<CoordinatorRunLoop["ownerReminderMessage"]> | undefined;
     let outcome: OwnerReminderOutcome;
     let began = false;
     let sentAt = this.now();
     const config = start.agents.find((candidate) => candidate.id === agent);
+    const guidance = request.text;
     try {
       if (config === undefined) throw new StateConflictError("The selected agent is no longer configured.");
-      message = this.ownerReminderMessage(readCursorsState(this.paths), agent);
-      if (message === null) {
+      message = guidance === undefined ? this.ownerReminderMessage(readCursorsState(this.paths), agent) : null;
+      const owed = message;
+      const wakeOrSteer = guidance !== undefined || owed == null;
+      const text = guidance ?? owed?.text ?? WAKE_UP_TEXT;
+      if (wakeOrSteer && this.unsentAssignedReview(readCursorsState(this.paths), agent)) {
         appendJournal(this.paths, { type: "nudge-deferred", agent, details: { owner: true, requestId,
-          eventId: `owner-reminder:${requestId}`, readiness: "owner", outcome: "skipped", code: "no-owed-action" } }, this.now());
-        this.log(`[OK] ${agent} has no outstanding action; nothing sent.`);
+          eventId: `owner-reminder:${requestId}`, messageKind: guidance !== undefined ? "guidance" : "wake-up",
+          readiness: "owner", outcome: "skipped",
+          code: "review-unsent" } }, this.now());
+        this.log(`[WARN] ${agent}: reminder not sent; its assigned final review has not been sent yet.`);
         return;
       }
-      const owed = message;
-      const review = this.reviewAssignment(readCursorsState(this.paths), agent, owed.actionId);
+      const review = owed == null ? (readCursorsState(this.paths).finalReview?.assignment?.agent === agent
+        ? readCursorsState(this.paths).finalReview!.assignment : null)
+        : this.reviewAssignment(readCursorsState(this.paths), agent, owed.actionId);
       const launch = agyRestart(review);
       const assertOwnerAuthority = (): void => {
         const latestStart = readStartState(this.paths);
@@ -1357,19 +1379,29 @@ export class CoordinatorRunLoop {
           throw new StateConflictError("The reminder's issue session or terminal target changed.");
         }
         if (current.abandoned || current.completed) throw new StateConflictError("The coordinator issue has finished.");
-        const blocked = began ? null : this.reviewSendProblem(current, agent, owed.actionId);
-        if (blocked !== null) throw new StateConflictError(`The final review cannot be sent yet: ${blocked}.`);
-        if (agyRestart(this.reviewAssignment(current, agent, owed.actionId))?.token !== launch?.token ||
-            JSON.stringify(this.ownerReminderMessage(current, agent)) !== JSON.stringify(message)) {
-          throw new StateConflictError("The reminder's assignment or submission changed during delivery.");
+        if (owed != null) {
+          const blocked = began ? null : this.reviewSendProblem(current, agent, owed.actionId);
+          if (blocked !== null) throw new StateConflictError(`The final review cannot be sent yet: ${blocked}.`);
+          if (agyRestart(this.reviewAssignment(current, agent, owed.actionId))?.token !== launch?.token ||
+              JSON.stringify(this.ownerReminderMessage(current, agent)) !== JSON.stringify(message)) {
+            throw new StateConflictError("The reminder's assignment or submission changed during delivery.");
+          }
+        } else if (!wakeOrSteer || !this.unsentAssignedReview(current, agent)) {
+          const assignment = current.finalReview?.assignment;
+          if (assignment?.agent === agent && !this.unsentAssignedReview(current, agent)) {
+            const blocked = began ? null : this.reviewSendProblem(current, agent, assignment.actionId);
+            if (blocked !== null) throw new StateConflictError(`The final review cannot be sent yet: ${blocked}.`);
+          }
         }
       };
       const unsafe = review === null ? null : await this.reviewTerminalProblem(start, review);
-      if (unsafe !== null) throw new StateConflictError(`The final review cannot be sent yet: ${unsafe}.`);
+      if (unsafe !== null && (owed != null || !this.unsentAssignedReview(readCursorsState(this.paths), agent))) {
+        throw new StateConflictError(`The final review cannot be sent yet: ${unsafe}.`);
+      }
       assertOwnerAuthority();
       const begin = () => {
         sentAt = this.now();
-        if (launch && !launch.firstSend) {
+        if (owed != null && launch && !launch.firstSend) {
           const current = readCursorsState(this.paths);
           assertOwnerAuthority();
           this.mutate(current, (state) => reserveReviewPrompt(state, agent, owed.actionDigest, sentAt));
@@ -1377,16 +1409,12 @@ export class CoordinatorRunLoop {
         began = true;
       };
       if (this.terminal === null) outcome = { status: "failed", reason: "terminal-unavailable", stage: "gate" };
-      else if (launch && !launch.firstSend) {
-        // The first owner copy needs the same composer and launch checks, even for pull-only delivery.
+      else if (owed != null && launch && !launch.firstSend) {
+        // The first owner copy still records the launch and firstSend; screen contents do not veto it.
         orderAgentAction(this.paths, agent, owed.actionId, owed.actionDigest, sentAt);
-        const result = await this.terminal.nudge(start.issue, { ...config, delivery: "nudge" },
-          agentRuntimePaths(this.paths, agent).action, assertOwnerAuthority, owed.actionId, owed.actionDigest, begin,
-          { review: launch, resend: true });
-        outcome = result.status === "sent" ? { status: "sent", reason: "sent", stage: "complete" }
-          : { status: began ? "uncertain" : "failed", reason: result.reason, stage: began ? "mid-send" : "gate" };
-      } else outcome = await this.terminal.remind(start.issue, config, owed.text, assertOwnerAuthority, begin, launch);
-      if (outcome.status === "sent") {
+        outcome = await this.terminal.remind(start.issue, config, owed.text, assertOwnerAuthority, begin, launch);
+      } else outcome = await this.terminal.remind(start.issue, config, text, assertOwnerAuthority, begin, launch);
+      if (outcome.status === "sent" && owed != null) {
         try {
           assertOwnerAuthority();
           markActionInjected(this.paths, agent, owed.actionId, owed.actionDigest, sentAt, { reviewLaunch: launch?.token });
@@ -1401,13 +1429,15 @@ export class CoordinatorRunLoop {
         reason: config === undefined ? "agent-not-configured" : error instanceof StateConflictError ? "assignment-changed" : "coordinator-error",
         stage: began ? "mid-send" : "gate", detail: error instanceof Error ? error.message : String(error) };
     }
+    const journalKind = guidance !== undefined ? "guidance" : message == null ? "wake-up" : "action";
     appendJournal(this.paths, { type: outcome.status === "sent" ? "nudged" : "nudge-deferred", agent,
       ...(message == null ? {} : { actionId: message.actionId }),
-      details: { owner: true, requestId, eventId: `owner-reminder:${requestId}`, messageKind: message == null ? "unavailable" : "action",
+      details: { owner: true, requestId, eventId: `owner-reminder:${requestId}`, messageKind: journalKind,
         ...(message == null ? {} : { actionDigest: message.actionDigest }),
         readiness: "owner", outcome: outcome.status, code: outcome.reason, stage: outcome.stage,
         ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) } }, this.now());
-    this.log(outcome.status === "sent" ? `[OK] Current action resent to ${agent}; terminal delivery only.${outcome.detail === undefined ? "" : ` ${outcome.detail}`}`
+    this.log(outcome.status === "sent"
+      ? `[OK] ${journalKind === "action" ? "Current action resent" : journalKind === "guidance" ? "Guidance sent" : "Wake-up sent"} to ${agent}; terminal delivery only.${outcome.detail === undefined ? "" : ` ${outcome.detail}`}`
       : `[WARN] ${agent}: reminder ${outcome.status === "uncertain" ? "delivery uncertain" : "not sent"}; ${outcome.reason}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}.`);
   }
 

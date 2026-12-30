@@ -16,14 +16,17 @@ refusal codes. Explicit owner reminders follow the separate contract below.
 
 The interactive `n` command lists every configured agent and sends each selected
 owner reminder on the next poll, even during a manual pause or hold. An agent
-that owes work (an ordered action whose `complete` is missing) is resent its
-current action with the resend prefix below. An agent that owes nothing is sent
-nothing; the run loop logs that and journals `nudge-deferred` with
-`code: "no-owed-action"`. Owner sends bypass automatic prompt, composer,
-foreground, spacing, budget and reservation gates. The one
-exception is a final review, which goes only to its [confirmed
-session](#final-review-sessions). Copy mode is cancelled before typing; capture is optional and used only to choose vim keys. Configured
-pull-only delivery does not prevent an explicit owner send.
+with a verified owed action (active, ordered, no `complete`, and `action.md`
+matching the cursor) is resent its current action with the resend prefix below.
+Anything else, including a missing, mismatched or withdrawn file, receives a
+neutral wake-up that names no file. Owner sends bypass automatic prompt, composer,
+foreground, spacing, budget and reservation gates. Screen contents never veto
+`n`. A wake-up or `/steer!` text is refused for a reviewer whose assigned final
+review has not been sent yet. After that copy, a final review still goes only to
+its [confirmed session](#final-review-sessions). Copy mode is cancelled before
+typing; capture is optional and used only to choose vim keys. Configured
+pull-only delivery does not prevent an explicit owner send. A forced send can
+answer a dialog, join a draft or interrupt a running turn.
 
 Every selection has a unique request ID and a journal outcome: `nudged` for
 successful terminal injection and `nudge-deferred` for failures, uncertainty or
@@ -70,9 +73,10 @@ cannot replace the reviewer or end a wait, including while the issue is held.
 If the first status has no conversation ID, coord can publish the review and
 send its first prompt to that unused launch. An invocation, a finished turn or
 the appearance of a conversation between that blank status and the first send
-blocks it. The first owner send has the same checks. Coord checks the empty
-composer before typing and the full message before Enter. Leave the pane
-untouched until delivery. A changed pane or draft can stop a partial send.
+blocks it. The first owner send keeps the launch, session and pane identity checks, and
+records `firstSend` before typing. Screen contents do not veto that owner copy.
+Automatic first sends still check the empty composer before typing and the full
+message before Enter.
 
 The first attempt is saved before typing. Restarting coord, releasing a hold or
 a quiet minute cannot send the initial message again to that launch. If the
@@ -174,7 +178,7 @@ older layout without rules needs an empty `>` row, a visible vendor name and no
 such dialog below.
 
 The vendor's own hint in the box counts as empty: Claude's dim suggestion and
-Antigravity's startup hint in palette color 103. Any other text is a draft. The
+Antigravity's startup hint in palette color 103 or SGR 90. Any other text is a draft. The
 box ends only at a rule with the same column and width as the one above it, so an
 indented divider or marker belongs to the draft, and so does any other row in the
 box, indented or not. If no matching rule closes Claude's box, only an empty first
@@ -210,6 +214,12 @@ transport failure after reservation keeps its durable charge and creates a
 `delivery-uncertain` hold. The 60/120/240-second repeat spacing and the
 four-send budget remain as a backstop.
 
+When Antigravity's closed box holds unrecognized text on the first row, coord
+may type one Space, without reserving a send, and recapture. If the box then
+reads empty, delivery continues. Otherwise the original refusal stands, the
+Space stays, and the same trimmed text is not tested again. A draft whose first
+row is empty is not probed.
+
 Codex and Claude receive one tmux command batch: literal prompt text
 followed by actual submit-key events, with blocking `run-shell` sleeps of 300 ms
 after the text and 150 ms between submit keys. AGY keeps its separate
@@ -227,8 +237,10 @@ typing replaces.
 The screen is then read again, and Enter is pressed only if the composer holds
 exactly that message. If the same message was already waiting, only Enter is
 sent. Sign-in, trust and permission screens replace the composer, and Enter
-would answer them, so they block both keys. Owner reminders pass the same
-checks. A refusal after the text was typed becomes a `delivery-uncertain` hold.
+would answer them, so they block both keys on automatic sends. Owner reminders
+bypass those screen checks; Space still focuses an unfocused box, and Enter
+alone submits this exact waiting text. A forced send can approve a permission
+prompt. A refusal after the text was typed becomes a `delivery-uncertain` hold.
 
 ### Changed CLI screens
 

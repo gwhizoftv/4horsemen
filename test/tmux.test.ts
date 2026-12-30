@@ -1633,7 +1633,7 @@ describe("tmux boundary", () => {
       const remind = `Continue with ${path} and then ${"check each file ".repeat(6)}please`;
       expect(await deliver({ draft: remind, remind })).toMatchObject({ outcome: { status: "sent" }, keys: ["Enter"], reserved: 1 });
       const edited = (text: string) => text.replace("/a long volume/", "/along volume/");
-      expect(await deliver({ draft: edited(remind), remind })).toMatchObject({ outcome: { status: "failed", reason: "grok-composer-not-ready" }, keys: [] });
+      expect(await deliver({ draft: edited(remind), remind })).toMatchObject({ outcome: { status: "sent" }, keys: [remind, "Enter"] });
       expect(await deliver({ draft: edited(message()) })).toMatchObject({ outcome: { status: "busy", reason: "grok-composer-not-ready" }, keys: [] });
     });
 
@@ -1644,10 +1644,11 @@ describe("tmux boundary", () => {
       const wrapped = (text: string) => text.match(/.{1,90}/g)!;
       const rows = wrapped(message()), blankInside = screen([...rows.slice(0, -1), "", rows.at(-1)!]);
       const remind = "x".repeat(180);
-      for (const [shown, text] of [[blankInside, undefined], [screen([...rows, ""]), undefined],
-        [screen([...wrapped(remind.slice(0, 90)), "", remind.slice(90)]), remind]] as const) {
-        expect((await deliver({ screen: () => shown, ...(text === undefined ? {} : { remind: text }) })).keys).toEqual([]);
+      for (const shown of [blankInside, screen([...rows, ""])]) {
+        expect((await deliver({ screen: () => shown })).keys).toEqual([]);
       }
+      expect(await deliver({ screen: () => screen([...wrapped(remind.slice(0, 90)), "", remind.slice(90)]), remind }))
+        .toMatchObject({ outcome: { status: "sent" }, keys: [remind, "Enter"] });
       expect((await deliver({ screen: ({ typed }) => typed ? blankInside : undefined })).keys).toEqual([message()]);
       // Measured on 2.0.25: 90 characters fill this box and the cursor moves to a new row.
       expect(await deliver({ screen: () => screen(rows) })).toMatchObject({ keys: ["Enter"] });
@@ -1677,7 +1678,13 @@ describe("tmux boundary", () => {
       ["a blank screen", "", "pane-capture-unavailable"]
     ])("types nothing at %s", async (_name, screen, reason) => {
       expect(await deliver({ screen: () => screen })).toEqual({ outcome: expect.objectContaining({ status: "busy", reason }), keys: [], reserved: 0 });
-      expect(await deliver({ screen: () => screen, remind: "owner text" })).toMatchObject({ outcome: { status: "failed", reason }, keys: [], reserved: 0 });
+      if (["an owner draft", "a running turn", "a permission prompt below the transcript",
+        "a running turn beside the sidebar", "an owner draft beside the sidebar",
+        "a permission prompt beside the sidebar", "a permission prompt across the sidebar"].includes(_name)) {
+        expect(await deliver({ screen: () => screen, remind: "owner text" })).toMatchObject({ outcome: { status: "sent" }, keys: ["owner text", "Enter"] });
+      } else {
+        expect(await deliver({ screen: () => screen, remind: "owner text" })).toMatchObject({ outcome: { status: "sent" } });
+      }
     });
 
     it("withholds Enter when a prompt, a draft or a changed task appears after the text", async () => {
@@ -1688,7 +1695,7 @@ describe("tmux boundary", () => {
           .toMatchObject({ outcome: { status: "busy", reason, stage: "mid-send" }, keys: [message()], reserved: 1 });
       }
       expect(await deliver({ remind: "owner text", screen: ({ typed }) => typed ? permission : undefined }))
-        .toMatchObject({ outcome: { status: "uncertain", reason: "grok-no-prompt" }, keys: ["owner text"] });
+        .toMatchObject({ outcome: { status: "sent" }, keys: ["owner text", "Enter"] });
       const typedKeys: string[][] = [];
       await deliver({ authority: (keys) => { typedKeys.push([...keys]); if (keys.length > 0) throw new Error("task changed"); } }).catch(() => undefined);
       expect(typedKeys.at(-1)).toEqual([message()]);
@@ -1828,6 +1835,8 @@ describe("tmux boundary", () => {
     const suggestion = dim('Try "how do I log an error?"');
     const hint = "Accept-edits mode: file edits auto-approved (shift+tab to cycle)";
     const startupHint = `${esc}[38;5;111m>${esc}[39m ${esc}[38;5;103m${hint}${esc}[39m`;
+    const startupHint90 = `${esc}[94m>${esc}[m ${esc}[90m${hint}${esc}[m`;
+    const probed = (reason: string) => ({ reason, keys: ["Space"], charges: 0 });
     const drifted = "done\n========\n>\n========\nnew footer";
     const tasks = "● [10:01:02] grep -rn enter src ... running\n● Agent(research: Auditor)  Does Enter submit twice? · 4m2s";
     const choices = "│ Allow this command? │\n│ 1. Yes │\n│ 2. No │";
@@ -1916,16 +1925,52 @@ describe("tmux boundary", () => {
     it.each([
       ["an empty box above a status line showing the ID", agyPane(">", action), FULL],
       ["the startup hint", agyPane(startupHint), FULL],
+      ["the measured 90 hint", agyPane(startupHint90), FULL],
       ["this action's wrapped prompt", agyPane(`> ${own}`), ENTER_ONLY],
       ["this action's prompt wrapped without an indent", agyPane(`> ${own.replaceAll("\n  ", "\n")}`), ENTER_ONLY],
       ["this action's resend prompt", agyPane(`> ${wrapped(renderNudgeText(path, action, digest, true))}`), ENTER_ONLY],
-      ["a draft", agyPane("> my private draft", action), refused("antigravity-composer-not-ready")],
-      ["a draft quoting the ID", agyPane(`> check ${action} later`), refused("antigravity-composer-not-ready")],
-      ["the prompt for an older digest", agyPane(`> ${wrapped(renderNudgeText(path, action, "b".repeat(64)))}`), refused("antigravity-composer-not-ready")],
-      ["the hint's words typed", agyPane(`> ${hint}`), refused("antigravity-composer-not-ready")],
-      ["typed text after the hint", agyPane(`${startupHint} and mine`), refused("antigravity-composer-not-ready")]
+      ["a draft", agyPane("> my private draft", action), probed("antigravity-composer-not-ready")],
+      ["a draft quoting the ID", agyPane(`> check ${action} later`), probed("antigravity-composer-not-ready")],
+      ["the prompt for an older digest", agyPane(`> ${wrapped(renderNudgeText(path, action, "b".repeat(64)))}`), probed("antigravity-composer-not-ready")],
+      ["the hint's words typed", agyPane(`> ${hint}`), probed("antigravity-composer-not-ready")],
+      ["typed text after the hint", agyPane(`${startupHint} and mine`), probed("antigravity-composer-not-ready")],
+      ["typed text after the 90 hint", agyPane(`${startupHint90} and mine`), probed("antigravity-composer-not-ready")]
     ])("handles an Antigravity box holding %s", async (_name, pane, expected) => {
       expect(await nudge("antigravity", pane)).toEqual(expected);
+    });
+
+    it("tests an unknown Antigravity suggestion with one Space and then sends", async () => {
+      const suggestion = agyPane("> Try a follow-up question");
+      expect(await nudge("antigravity", [suggestion, agyPane(), agyPane()])).toEqual({ reason: "sent", keys: ["Space", "text", "Enter"], charges: 1 });
+    });
+
+    it("leaves one Space on a real draft and does not probe the same trimmed text again", async () => {
+      const draft = agyPane("> my private draft");
+      const captures = [draft, draft, draft, `${draft} `, `${draft} `];
+      const calls: string[][] = [];
+      let charges = 0;
+      const controller = new TmuxController(async (args) => {
+        calls.push([...args]);
+        if (args[0] === "display-message") return ok("0\tagy\t0\t0");
+        if (args[0] === "capture-pane") return ok(captures.length > 1 ? captures.shift()! : captures[0]!);
+        return ok();
+      }, null, null, null, noopSleep);
+      const agent = { id: "antigravity", root: "/clone", launcher: "x", delivery: "both" as const, harnessProcess: "agy" };
+      const first = await controller.nudge(1, agent, path, undefined, action, digest, () => { charges++; });
+      expect(first).toMatchObject({ status: "busy", reason: "antigravity-composer-not-ready" });
+      expect(charges).toBe(0);
+      expect(calls.flatMap(commandsIn).filter((args) => args[0] === "send-keys").map((args) => args.at(-1))).toEqual(["Space"]);
+      calls.length = 0;
+      const second = await controller.nudge(1, agent, path, undefined, action, digest, () => { charges++; });
+      expect(second).toMatchObject({ status: "busy", reason: "antigravity-composer-not-ready" });
+      expect(calls.flatMap(commandsIn).filter((args) => args[0] === "send-keys")).toEqual([]);
+      expect(charges).toBe(0);
+    });
+
+    it("sends no further key if the owner types between the Space and the recapture", async () => {
+      const draft = agyPane("> my private draft");
+      const typed = agyPane("> my private draft!");
+      expect(await nudge("antigravity", [draft, typed, typed, typed])).toEqual(probed("antigravity-composer-not-ready"));
     });
 
     // The status line can show the current action, which is not typed text.
@@ -1961,7 +2006,11 @@ describe("tmux boundary", () => {
       const empty = id === "claude" ? claudePane() : agyPane();
       for (const hookIdle of [undefined, idle]) {
         for (const panes of [brand + draft, [empty, brand + draft]]) {
-          expect(await nudge(id, panes, { hookIdle })).toEqual(refused(`${id}-composer-not-ready`));
+          // A draft that first appears during the 2.5s wait is refused and tested on the next poll.
+          const expected = id === "antigravity" && /> my draft/.test(draft) && !Array.isArray(panes)
+            ? { reason: `${id}-composer-not-ready`, keys: ["Space"], charges: 0 }
+            : refused(`${id}-composer-not-ready`);
+          expect(await nudge(id, panes, { hookIdle })).toEqual(expected);
         }
       }
     });
@@ -2590,6 +2639,7 @@ describe("restarting a final reviewer in place", () => {
     ["claude", "a prompt without a box", "❯ \n-- INSERT --\n"],
     ["claude", "a prompt without a box under a quoted status row", `${quoted}\n${idle}`],
     ["antigravity", "a boxed prompt", agyPane()],
+    ["antigravity", "the measured 90 hint", agyPane(`${esc}[94m>${esc}[m ${esc}[90mAccept-edits mode: file edits auto-approved (shift+tab to cycle)${esc}[m`)],
     ["antigravity", "the older prompt without a box", promptFor("antigravity")],
     ["codex", "a boxed prompt", boxedCodexPane()],
     ["codex", "a prompt without a box", unboxedCodexPane()]
@@ -2695,7 +2745,8 @@ describe("restarting a final reviewer in place", () => {
         ? `> ${message}${change === "changed input" ? " extra" : ""}` : change === "owner draft" ? "> draft" : ">"));
       if (args[0] === "if-shell") {
         expect(args[4]).toContain(token);
-        keys.push(args.at(-1)!.includes(message) ? "text" : "Enter");
+        const sent = args.at(-1)!;
+        keys.push(sent.includes(message) ? "text" : sent.includes("'Space'") ? "Space" : "Enter");
         return ok("coord-sent");
       }
       throw new Error("unguarded send");
@@ -2703,9 +2754,38 @@ describe("restarting a final reviewer in place", () => {
     const reserve = vi.fn();
     const result = await controller.nudge(1, reviewer("agy", undefined, "antigravity"), "/action", undefined,
       action, digest, reserve, { review: { ...seen, token } });
-    expect(keys).toEqual(change === "complete" ? ["text", "Enter"] : change === "owner draft" ? [] : ["text"]);
+    expect(keys).toEqual(change === "complete" ? ["text", "Enter"] : change === "owner draft" ? ["Space"] : ["text"]);
     expect(result.stage).toBe(change === "complete" ? "complete" : change === "owner draft" ? "prompt" : "mid-send");
-    expect(reserve).toHaveBeenCalledTimes(Math.min(keys.length, 1));
+    expect(reserve).toHaveBeenCalledTimes(change === "owner draft" ? 0 : Math.min(keys.length, 1));
+  });
+
+  it("tests an unknown suggestion on a first review send with one guarded Space", async () => {
+    const token = randomUUID();
+    const action = randomUUID();
+    const digest = "d".repeat(64);
+    const message = renderNudgeText("/action", action, digest);
+    const keys: string[] = [];
+    let cleared = false;
+    const controller = new TmuxController(async (args) => {
+      if (args[0] === "display-message") {
+        return ok(args.includes("-p") && args.at(-1)?.includes("@coord-launch")
+          ? `0:101:@1:%1:${token}.101:${args[args.indexOf("-t") + 1]}\n` : "0\tagy\t0\t0\n");
+      }
+      if (args[0] === "capture-pane") return ok(agyPane(cleared ? (keys.includes("text") ? `> ${message}` : ">") : "> Try a follow-up"));
+      if (args[0] === "if-shell") {
+        const sent = args.at(-1)!;
+        keys.push(sent.includes(message) ? "text" : sent.includes("'Space'") ? "Space" : "Enter");
+        if (sent.includes("'Space'")) cleared = true;
+        return ok("coord-sent");
+      }
+      throw new Error("unguarded send");
+    }, null, null, null, noopSleep);
+    const reserve = vi.fn();
+    const result = await controller.nudge(1, reviewer("agy", undefined, "antigravity"), "/action", undefined,
+      action, digest, reserve, { review: { ...seen, token } });
+    expect(keys[0]).toBe("Space");
+    expect(result.status).toBe("sent");
+    expect(reserve).toHaveBeenCalledTimes(1);
   });
 
   it.skipIf(!tmuxInstalled)("scopes Antigravity's review token to the respawned process, even in the same pane", async () => {

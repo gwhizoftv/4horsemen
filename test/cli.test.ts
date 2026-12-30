@@ -279,6 +279,38 @@ it("rechecks the agent worktree binding under the start claim", async () => {
   } finally { claim.mockRestore(); }
 });
 
+it.each(["numeric", "start"] as const)("holds a fresh %s start when --pause is set", async (mode) => {
+  const f = setup();
+  const ticks: string[] = [];
+  const output: string[] = [];
+  const startEffects = vi.fn(async () => {
+    ticks.push(readCursorsState(issueRuntimePaths(f.runtime, 1)).manualPaused ? "paused-before-launch" : "unpaused");
+    return { cleanup: async () => undefined };
+  });
+  const makeRunLoop = (paths: ReturnType<typeof issueRuntimePaths>): CliRunLoop => ({
+    initializeEffects: async () => undefined,
+    reportStartup: async () => { ticks.push("startup"); },
+    runTick: async () => { ticks.push("tick"); return readCursorsState(paths); },
+    run: async () => undefined
+  });
+  const args = [...(mode === "start" ? ["start"] : []), "1", "--pause", "--profile", "solo", "--config", f.configPath, "--coord-runtime", f.runtime];
+  expect(await runCli(args, { processRunner: successfulStartGit, startEffects, makeRunLoop, io: {
+    stdout: (line) => output.push(line), stderr: () => undefined
+  } })).toBe(0);
+  expect(ticks).toEqual(["paused-before-launch", "startup"]);
+  expect(readCursorsState(issueRuntimePaths(f.runtime, 1)).manualPaused).toBe(true);
+  expect(output.join("")).toContain("press p or Space");
+  if (mode === "start") expect(output.join("")).toContain("coord resume --issue 1");
+});
+
+it("refuses --pause for an existing issue", async () => {
+  const { paths, args } = await pausedSoloIssue();
+  const io = { stdout: vi.fn(), stderr: vi.fn() };
+  expect(await runCli(["1", "--pause", ...args], { io, processRunner: successfulStartGit, makeRunLoop: fakeLoop })).toBe(2);
+  expect(io.stderr.mock.calls.join("\n")).toContain("coord pause");
+  expect(readCursorsState(paths).manualPaused).toBe(true);
+});
+
 it("validates the UI before workspace resolution, probes an empty host and freezes start choices", async () => {
   const fixture = setup();
   const output: string[] = [];

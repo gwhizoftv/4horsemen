@@ -12,7 +12,7 @@ import {
 } from "./tmux.js";
 
 export {
-  harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, resolveAgentLauncher
+  harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, resolveAgentLauncher, WAKE_UP_TEXT
 } from "./tmux.js";
 
 export type SessionKey = number | "manual";
@@ -156,7 +156,9 @@ export interface TerminalAdapter {
    * must share the vendor rules in tmux.ts before enabling automatic delivery. Keep timed
    * batches, draft protection, submit-only recovery and key choices intact. Recapture for
    * Antigravity and gate each Grok key, checking the exact composer before Enter.
-   * Recheck authority across waits and before further writes. Call reserveSend once,
+   * Antigravity may test unknown composer text with one uncharged Space per distinct
+   * trimmed box text; a failed test leaves the Space and does not reserve. Recheck
+   * authority across waits and before further writes. Call reserveSend once,
    * just before the first write. A partial send must surface as mid-send or throw so the loop
    * can keep the reservation and hold uncertain delivery. Sent only means injection.
    */
@@ -168,11 +170,12 @@ export interface TerminalAdapter {
 
   /**
    * Owner requests require liveness and authority across waits and before remaining keys.
-   * Grok (including the Cursor alias) keeps every automatic gate. Other reminders leave
-   * scrollback and bypass foreground, prompt and composer vetoes, using capture for keys only.
-   * Call onBegin immediately before the first message write without spending automatic credit.
-   * Fail before typing, report uncertainty after partial delivery and preserve a successful
-   * final submit even when completion races its return.
+   * Reminders leave scrollback and bypass foreground, prompt and composer vetoes, using
+   * capture for keys only. Grok may press Space to focus and Enter alone when the composer
+   * already holds this exact text; those are conveniences, not vetoes. Automatic Grok sends
+   * keep every gate. Call onBegin immediately before the first message write without
+   * spending automatic credit. Fail before typing, report uncertainty after partial
+   * delivery and preserve a successful final submit even when completion races its return.
    */
   remind(
     issue: number, agent: AgentConfig, text: string, assertAuthority?: () => void, onBegin?: () => void, review?: ReviewPane
