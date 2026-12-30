@@ -1647,13 +1647,14 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     const completedJoin = !!joined && currentState().completed;
     const attach = completedJoin && kind === "xterm" ? undefined : followConsole;
     const handoff = tty && kind === "xterm" && !currentState().completed ? {
-      message: () => ownerViews?.status === "opened" && ownerViews.viewer === "xterm"
-        ? `Coordinator is running in the browser Coord tab. Detach with coord detach ${issue} or reopen with coord attach ${issue}.`
-        : undefined,
+      owned: () => currentRunner(coordRoot, issue)?.token === record.token,
       completed: () => {
         try { return currentState().completed; }
         catch { return false; }
-      }
+      },
+      message: () => ownerViews?.status === "opened" && ownerViews.viewer === "xterm"
+        ? `Coordinator is running in the browser Coord tab. Detach with coord detach ${issue} or reopen with coord attach ${issue}.`
+        : undefined
     } : undefined;
     return followRunner(paths, record, io.stdout, attach, paneExit, restore, handoff);
   };

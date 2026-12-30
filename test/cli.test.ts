@@ -1064,7 +1064,9 @@ it("restores recent output before the live rejoin hint and reports live attachme
   } finally { owner.release(); }
 });
 
-it.each([true, false])("never follows a successor during restoration or on first read (finished %s)", async finished => {
+it.each([true, false].flatMap(finished => [false, true].map(handoff => ({ finished, handoff }))))(
+  "never follows a successor during restoration or on first read (finished $finished, handoff $handoff)",
+  async ({ finished, handoff }) => {
   const { paths, owner, log, dead } = runnerFixture();
   let output = "";
   const write = (s: string) => { output += s; };
@@ -1080,8 +1082,14 @@ it.each([true, false])("never follows a successor during restoration or on first
     other.finish(0);
     successor.release();
   };
-  expect(await followRunner(paths, dead, write, attach, pane, replace)).toBe(finished ? 7 : 1);
+  const follow = handoff ? {
+    owned: () => currentRunner(paths.coordRoot, 1)?.token === dead.token,
+    completed: () => false,
+    message: () => "Coordinator is running in the browser Coord tab. Detach with coord detach 1 or reopen with coord attach 1."
+  } : undefined;
+  expect(await followRunner(paths, dead, write, attach, pane, replace, follow)).toBe(finished ? 7 : 1);
   expect(output).toBe("original\n");
+  expect(output).not.toContain("browser Coord tab");
   for (const client of [attach, undefined])
     await expect(followRunner(paths, dead, write, client, pane)).rejects.toThrow("Coordinator changed");
   expect(attach).not.toHaveBeenCalled();
@@ -4353,7 +4361,7 @@ const xtermOpen = { status: "opened" as const, count: 1, viewer: "xterm" as cons
 
 it("returns the local shell after a confirmed xterm fresh start through defaultStartEffects", async () => {
   const f = setup();
-  const args = ["1", "--profile", "solo", "--owner-ui", "xterm", "--config", f.configPath, "--coord-runtime", f.runtime];
+  const args = ["1", "--profile", "solo", "--pause", "--owner-ui", "xterm", "--config", f.configPath, "--coord-runtime", f.runtime];
   const paths = issueRuntimePaths(f.runtime, 1);
   const output: string[] = [];
   let owner: ReturnType<typeof claimRunner> | undefined;
@@ -4403,9 +4411,15 @@ it("returns the local shell after a confirmed xterm fresh start through defaultS
   }
 });
 
-const hostedIssue = async (live: boolean) => {
+const hostedIssue = async (live: boolean, selection: "saved" | "configured" = "saved") => {
   const started = await pausedSoloIssue();
-  writeFileSync(started.paths.start, JSON.stringify({ ...readStartState(started.paths), ownerUi: { kind: "xterm" } }));
+  if (selection === "configured") {
+    writeFileSync(started.paths.start, JSON.stringify({ ...readStartState(started.paths), ownerUi: undefined }));
+    const config = JSON.parse(readFileSync(started.fixture.configPath, "utf8"));
+    writeFileSync(started.fixture.configPath, JSON.stringify({ ...config, ownerUi: "xterm" }));
+  } else {
+    writeFileSync(started.paths.start, JSON.stringify({ ...readStartState(started.paths), ownerUi: { kind: "xterm" } }));
+  }
   let owner: ReturnType<typeof claimRunner> | undefined;
   let log: ReturnType<typeof openRunnerLog> | undefined;
   if (live) {
@@ -4428,15 +4442,20 @@ const hostedIssue = async (live: boolean) => {
 };
 
 it.each([
-  { name: "stopped", argv: (hosted: { args: string[] }) => ["1", ...hosted.args], live: false },
-  { name: "saved", argv: (hosted: { args: string[] }) => ["1", ...hosted.args], live: true },
-  { name: "explicit", argv: (hosted: { args: string[] }) => ["1", "--owner-ui", "xterm", ...hosted.args], live: true },
+  { name: "stopped", argv: (hosted: { args: string[] }) => ["1", ...hosted.args], live: false, selection: "saved" as const, reused: false },
+  { name: "saved", argv: (hosted: { args: string[] }) => ["1", ...hosted.args], live: true, selection: "saved" as const, reused: false },
+  { name: "configured", argv: (hosted: { args: string[] }) => ["1", ...hosted.args], live: true, selection: "configured" as const, reused: false },
+  { name: "explicit", argv: (hosted: { args: string[] }) => ["1", "--owner-ui", "xterm", ...hosted.args], live: true, selection: "saved" as const, reused: false },
+  { name: "reused", argv: (hosted: { args: string[] }) => ["1", ...hosted.args], live: true, selection: "saved" as const, reused: true },
   { name: "resume", argv: (hosted: { args: string[]; paths: { coordRoot: string } }) =>
-    ["resume", "--issue", "1", "--run", "--coord-runtime", hosted.paths.coordRoot], live: false }
-])("hands off a confirmed xterm $name without attaching the console", async ({ argv, live }) => {
-  const hosted = await hostedIssue(live);
-  const restore = vi.fn(async () => xtermOpen);
+    ["resume", "--issue", "1", "--run", "--coord-runtime", hosted.paths.coordRoot], live: false, selection: "saved" as const, reused: false }
+])("hands off a confirmed xterm $name without attaching the console", async ({ argv, live, selection, reused }) => {
+  const hosted = await hostedIssue(live, selection);
   const output: string[] = [];
+  const restore = vi.fn(async () => {
+    output.push("[WARN] launch pending\n");
+    return reused ? { status: "opened" as const, count: 0, viewer: "xterm" as const } : xtermOpen;
+  });
   const terminalBackend = { ...defaultTerminalBackend, create: () => Object.assign(
     new TmuxController(undefined, null, null, null, undefined, hosted.paths.terminalGroup),
     { hostConsole: hosted.hostConsole, followConsole: hosted.followConsole, consoleExit: async () => null }) };
@@ -4449,6 +4468,8 @@ it.each([
     expect(restore).toHaveBeenCalledTimes(1);
     expect(hosted.hostConsole).toHaveBeenCalledTimes(live ? 0 : 1);
     expect(hosted.followConsole).not.toHaveBeenCalled();
+    expect(output.join("").indexOf("[WARN] launch pending")).toBeGreaterThanOrEqual(0);
+    expect(output.join("").indexOf("[WARN] launch pending")).toBeLessThan(output.join("").indexOf("browser Coord tab"));
     expect(output.join("")).toContain("browser Coord tab");
     expect(output.join("")).toContain("coord detach 1");
     expect(output.join("")).not.toContain("Controls:");

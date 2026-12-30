@@ -333,8 +333,9 @@ export const stoppedConsole = (paths: IssueRuntimePaths) => {
 };
 
 export type FollowHandoff = {
-  message: () => string | undefined;
+  owned: () => boolean;
   completed: () => boolean;
+  message: () => string | undefined;
 };
 
 /** Hold the reader open across teardown, even if a wipe follows immediately. */
@@ -407,7 +408,7 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
     };
     const linked = () => !!fstatSync(current).nlink;
     const savedComplete = () => {
-      if (!handoff || !linked()) return false;
+      if (!handoff || !linked() || !handoff.owned()) return false;
       try {
         offset(current);
         return handoff.completed();
@@ -436,7 +437,7 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       if (savedComplete() && !exitLine.test(tail) && linked()) {
         attached = false;
         flushBuffered();
-      } else if (!exitLine.test(tail) && linked() && await alive()) {
+      } else if (!exitLine.test(tail) && linked() && await alive() && handoff.owned()) {
         const line = handoff.message();
         if (line) {
           output(line.endsWith("\n") ? line : line + "\n");
