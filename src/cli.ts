@@ -9,7 +9,8 @@ import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAction } from "./action.js";
 import { guardVendorSchema, handleAgentEvent, lifecycleVendorSchema } from "./agentEvent.js";
-import type { GrokHost } from "./agentTrust.js";
+import { agentCodexHome, type GrokHost } from "./agentTrust.js";
+import { readCodexQuota, setUpCodexQuota, type CodexQuotaReader } from "./codexQuota.js";
 import { assertGrokLaunchReady, checkGrokHost, prepareGrokProfile } from "./grokSandbox.js";
 import { guardShellRequest, recordContainmentProbe, shellGuardResponse } from "./shellGuard.js";
 import { buildAnalytics, finalReviewForRun, renderAnalytics, renderElections, renderFinalReviews, type FinalReviewAnalytics } from "./analytics.js";
@@ -32,7 +33,7 @@ import {
   type GitHubAccess,
   type GitHubProfile
 } from "./githubAuth.js";
-import { agentLabel, cloneGitHubWiringProblem, postCompleteCwd, postCompleteProductRoot, runsGrokLauncher, effectOptions, settingsForOrigin } from "./setupWorkspace.js";
+import { agentLabel, cloneGitHubWiringProblem, postCompleteCwd, postCompleteProductRoot, runsGrokLauncher, effectOptions, settingsForOrigin, type AgentSettingChoices } from "./setupWorkspace.js";
 import { sha256 } from "./hash.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
 import { outstandingHooks } from "./postComplete.js";
@@ -175,6 +176,8 @@ export type CliDependencies = {
   ask?: (question: string) => Promise<string | null>;
   /** Test/embedding override for an owner-attended command sharing this terminal (gh auth login). */
   interactive?: (argv: readonly string[], cwd: string) => Promise<number>;
+  /** Test/embedding override for bounded read-only Codex quota checks during setup. */
+  codexQuota?: CodexQuotaReader;
 };
 
 /** Upper bound for one lifecycle hook or status-line payload. */
@@ -303,8 +306,8 @@ const parseArgs = (args: readonly string[], booleans: readonly string[] = [], an
  */
 const booleanFlags: Record<string, readonly string[]> = {
   resume: ["reset-nudge-budget", "run"],
-  install: ["write-product", "vendor", "bootstrap-coordination", "dry-run", "no-terminal-profiles"],
-  onboard: ["no-terminal-profiles"],
+  install: ["write-product", "vendor", "bootstrap-coordination", "dry-run", "no-terminal-profiles", "no-codex-quota"],
+  onboard: ["no-terminal-profiles", "no-codex-quota"],
   uninstall: ["delete-clones", "wipe-runtime", "delete-coordination", "force", "dry-run"],
   "wipe-issue": ["force", "dry-run", "delete-evidence"],
   "reset-clones": ["force", "dry-run"],
@@ -344,13 +347,13 @@ const help = `Four Horsemen (coord) — owner-side workflow driver
 Usage:
   coord --version | -V | version
   coord onboard <repository> [--coord-runtime <path>] [--completes-root <path>] [--agents <a,b,c>] [--profile <p>] [--declare <file>]
-                [--github-account <login>] [--base-branch <branch>] [--no-terminal-profiles]
+                [--github-account <login>] [--base-branch <branch>] [--no-terminal-profiles] [--no-codex-quota]
   coord <issue> [--product <path>] [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [-v|--verbose]
   coord remote <ssh-host> <issue|manual> <repository-on-host>
   coord manual [--product <path> | --config <path> --coord-runtime <path>]
   coord install --product <path> --coord-runtime <external-path> --agents <a,b,c> [--profile <p>]
                 [--completes-root <path>] [--clone-root <dir>] [--declare <file>] [--github-account <login>] [--base-branch <branch>]
-                [--write-product] [--vendor] [--bootstrap-coordination] [--dry-run] [--no-terminal-profiles]
+                [--write-product] [--vendor] [--bootstrap-coordination] [--dry-run] [--no-terminal-profiles] [--no-codex-quota]
   coord uninstall --coord-runtime <path> --product <path> [--delete-clones] [--force]
                   [--wipe-runtime] [--delete-coordination] [--dry-run]
   coord doctor [--coord-runtime <path>] [--product <path>]
@@ -1163,6 +1166,67 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   const confirm = dependencies.confirm ?? defaultConfirm;
   const choose = dependencies.choose ?? defaultChoose;
   const interactive = dependencies.interactive ?? defaultInteractive;
+  const codexQuota: CodexQuotaReader = dependencies.codexQuota ?? ((input) => readCodexQuota(input));
+
+  const resolveSetupAgentSettings = async (input: {
+    agents: readonly string[];
+    saved: CoordinatorConfig | null;
+    disableCodexQuota: boolean;
+    dryRun: boolean;
+  }): Promise<AgentSettingChoices | undefined> => {
+    const reviewed = input.saved?.agents ?? null;
+    const wantsMuse = input.agents.includes("muse") &&
+      input.saved?.agents.find((agent) => agent.id === "muse")?.delivery === "pull";
+    const wantsCodex = input.agents.includes("codex");
+    if (!wantsMuse && !wantsCodex) return undefined;
+
+    if (input.dryRun) {
+      if (wantsCodex) {
+        if (input.disableCodexQuota) {
+          io.stdout("dry-run: would disable codexQuota for codex.\n");
+          return { reviewed, codexQuota: null };
+        }
+        io.stdout("dry-run: skipping Codex quota check.\n");
+      }
+      return undefined;
+    }
+
+    const choices: AgentSettingChoices = { reviewed };
+    if (wantsMuse) {
+      const keep = 'Keep "pull" (never types into a terminal)';
+      const switchBoth = 'Switch to "both" (current coord default; enables typing into Muse)';
+      const selected = await choose(
+        'Muse now defaults to automatic delivery ("both"), but this workspace has "pull". How should Muse receive actions?',
+        [keep, switchBoth]
+      );
+      if (selected === keep) choices.museDelivery = "pull";
+      else if (selected === switchBoth) choices.museDelivery = "both";
+    }
+
+    if (wantsCodex) {
+      if (input.disableCodexQuota) {
+        choices.codexQuota = null;
+        io.stdout('Disabled codexQuota for codex (remove "codexQuota": null from config.json to turn it back on).\n');
+      } else {
+        const env = dependencies.io?.env ?? (dependencies.home === undefined ? process.env : {});
+        const resolvedHome = dependencies.home === null
+          ? (env.CODEX_HOME || null)
+          : agentCodexHome(dependencies.home ?? homedir(), env);
+        const savedCodexQuota = input.saved?.agents.find((agent) => agent.id === "codex")?.codexQuota;
+        if (resolvedHome !== null || savedCodexQuota !== undefined) {
+          const binding = await setUpCodexQuota({
+            saved: savedCodexQuota,
+            home: resolvedHome,
+            read: codexQuota,
+            confirm,
+            log: io.stdout
+          });
+          if (binding !== undefined) choices.codexQuota = binding;
+        }
+      }
+    }
+    return choices;
+  };
 
   /**
    * Before any GitHub effect of a workspace that selects an account: the saved
@@ -1972,6 +2036,12 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const origin = localConfigGet(productRoot, "remote.origin.url");
       const selection = await chooseProjectChecks(productRoot, checkDeclaration, settingsForOrigin(savedChecks, origin),
         canSelectChecks ? { choose, ask: dependencies.ask ?? defaultAsk, print: io.stdout } : undefined, agents);
+      const agentSettings = await resolveSetupAgentSettings({
+        agents,
+        saved: savedChecks,
+        disableCodexQuota: flagIsSet(parsed, "no-codex-quota"),
+        dryRun: false
+      });
       const result = setup.onboard({
         ownerUi,
         terminalProfiles: !flagIsSet(parsed, "no-terminal-profiles"),
@@ -1980,6 +2050,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         checkSettings: selection,
         reviewedInstall: { origin, saved: savedChecks, declared: checkDeclaration, decision: selection.decision },
         replaceCheckSettings: selection.changed,
+        agentSettings,
         baseBranch,
         ...(githubAccount === undefined ? {} : { githubAccount }),
         coordRoot: saved.coordRoot,
@@ -2030,12 +2101,20 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const installRuntime = resolve(io.cwd, requireFlag(parsed, "coord-runtime"));
       const installAccount = parsed.flags.get("github-account");
       // A repair keeps the saved account, so it is verified before any effect too.
-      const effectiveAccount = installAccount ?? savedGitHubAccount(installProduct, installRuntime).account;
-      const githubProfile = effectiveAccount === null || flagIsSet(parsed, "dry-run") ? undefined :
+      const savedInstall = savedGitHubAccount(installProduct, installRuntime);
+      const effectiveAccount = installAccount ?? savedInstall.account;
+      const dryRun = flagIsSet(parsed, "dry-run");
+      const githubProfile = effectiveAccount === null || dryRun ? undefined :
         await verifyInstallAccount(effectiveAccount, installProduct, parsed.flags.get("origin"));
       const baseBranch = await resolveInstallBaseBranch(
         installProduct, parsed.flags.get("origin"), effectiveAccount, parsed.flags.get("base-branch")
       );
+      const agentSettings = await resolveSetupAgentSettings({
+        agents,
+        saved: savedInstall.config,
+        disableCodexQuota: flagIsSet(parsed, "no-codex-quota"),
+        dryRun
+      });
       setup.install({
         ownerUi,
         terminalProfiles: !flagIsSet(parsed, "no-terminal-profiles"),
@@ -2043,6 +2122,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         installRoot: coordinatorSourceRoot,
         productRoot: installProduct,
         githubProfile,
+        agentSettings,
         ...(installAccount === undefined ? {} : { githubAccount: installAccount }),
         coordRoot: installRuntime,
         agents,
@@ -2057,7 +2137,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         writeProduct: flagIsSet(parsed, "write-product"),
         vendor: flagIsSet(parsed, "vendor"),
         bootstrap: flagIsSet(parsed, "bootstrap-coordination"),
-        dryRun: flagIsSet(parsed, "dry-run"),
+        dryRun,
         ...(dependencies.home === undefined ? {} : { home: dependencies.home }),
         log: io.stdout
       });

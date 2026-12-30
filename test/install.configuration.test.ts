@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 import { ownsProductInstructions, writeProductAgentsProtocol } from "../src/agentsProtocol.js";
 import { readDeclaration } from "../src/install.js";
 import { resolveProjectChecks } from "../src/projectChecks.js";
-import { readConfig, type CoordinatorConfig } from "../src/state.js";
+import { readConfig, agentConfigSchema, type AgentConfig, type CoordinatorConfig } from "../src/state.js";
+import { AGENT_SETTING_GROUPS } from "../src/setupWorkspace.js";
 import { git, passingVerify, repoRoot, tryGit, writeDeclaration } from "./support/workspaceFixture.js";
 import {
   configuredWorkspace, fakeGit, generatedFiles, gitRepo, installOnce, localProduct, product, recordedEffects, tempProject, trackedProduct,
@@ -222,4 +223,146 @@ it("preserves chosen timing on reinstall and refuses malformed saved settings", 
   writeFileSync(fixture.configPath, "{");
   expect(() => installOnce(fixture, { origin: "/unused.git", declarePath: undefined })).toThrow(/JSON|parse/i);
   expect(existsSync(fixture.clones[0]!)).toBe(false);
+});
+
+describe("coord install — agent setting preservation", () => {
+  it("assigns every agentConfigSchema field to a rebuild group", () => {
+    expect(Object.keys(AGENT_SETTING_GROUPS).sort()).toEqual(Object.keys(agentConfigSchema.shape).sort());
+  });
+
+  it("keeps owner and custom defaulted settings across two rebuilds and enforces OpenCode and Grok safety rules", () => {
+    const agents = ["claude", "codex", "antigravity", "muse", "grok", "cursor", "opencode"];
+    const customQuota = { codexHome: "/owner/.codex", accountId: "acct-1", validatedVersion: "0.180.0" };
+    // Build separately for cursor vs grok since cursor and grok share one seat.
+    for (const grokId of ["grok", "cursor"] as const) {
+      const seatAgents = agents.filter((id) => id !== (grokId === "grok" ? "cursor" : "grok"));
+      const { build, config: initial } = configuredWorkspace({ agents: seatAgents });
+      const saved: CoordinatorConfig = {
+        ...initial,
+        agents: initial.agents.map((agent): AgentConfig => ({
+          ...agent,
+          root: "/stale/custom/root",
+          delivery: agent.id === "opencode" ? "pull" : agent.id === "muse" ? "both" : "pull",
+          harnessProcess: `custom-${agent.id}`,
+          nudgePrelude: ["C-a"],
+          nudgeSubmit: ["C-s"],
+          terminalProfile: `Custom ${agent.id}`,
+          xterm: { theme: "Ocean", fontSize: 18 },
+          ...(agent.id === "codex" ? { codexQuota: customQuota } : {}),
+          ...(agent.id === "opencode" ? { model: "openrouter/vendor/model:free" } : {}),
+          ...(agent.id === grokId ? { model: "grok-build-custom" } : {})
+        }))
+      };
+      const firstLogs: string[] = [];
+      const first = build({ saved, log: (line) => firstLogs.push(line) });
+      const secondLogs: string[] = [];
+      const second = build({ saved: first, log: (line) => secondLogs.push(line) });
+      expect(second).toEqual(first);
+      expect(secondLogs).toEqual([]);
+      // Only Grok/Cursor's two safety-enforced key fields reset on the first pass.
+      expect(firstLogs).toHaveLength(2);
+      expect(firstLogs.join("")).toContain(`Agent ${grokId}: nudgePrelude ["C-a"] -> [] (safety rule)`);
+      expect(firstLogs.join("")).toContain(`Agent ${grokId}: nudgeSubmit ["C-s"] -> ["Enter"] (safety rule)`);
+      for (const agent of first.agents) {
+        expect(agent.root).not.toBe("/stale/custom/root");
+        expect(agent.harnessProcess).toBe(`custom-${agent.id}`);
+        expect(agent.terminalProfile).toBe(`Custom ${agent.id}`);
+        expect(agent.xterm).toEqual({ theme: "Ocean", fontSize: 18 });
+        if (agent.id === grokId) {
+          expect(agent.nudgePrelude).toEqual([]);
+          expect(agent.nudgeSubmit).toEqual(["Enter"]);
+          expect(agent.delivery).toBe("pull");
+          expect(agent.model).toBe("grok-build-custom");
+        } else {
+          expect(agent.nudgePrelude).toEqual(["C-a"]);
+          expect(agent.nudgeSubmit).toEqual(["C-s"]);
+          expect(agent.delivery).toBe(agent.id === "muse" ? "both" : "pull");
+        }
+        if (agent.id === "codex") expect(agent.codexQuota).toEqual(customQuota);
+        if (agent.id === "opencode") expect(agent.model).toBe("openrouter/vendor/model:free");
+      }
+    }
+
+    // codexQuota: null (owner opt-out) also survives rebuilds untouched.
+    const { build: buildCodex, config: codexBase } = configuredWorkspace({ agents: ["codex"] });
+    const disabled: CoordinatorConfig = { ...codexBase, agents: [{ ...codexBase.agents[0]!, codexQuota: null }] };
+    const rebuilt = buildCodex({ saved: disabled });
+    expect(rebuilt.agents[0]?.codexQuota).toBeNull();
+    expect(buildCodex({ saved: rebuilt }).agents[0]?.codexQuota).toBeNull();
+
+    // Even a corrupted saved OpenCode delivery is forced back to pull with a safety reset line.
+    const { build: buildOpenCode, config: openCodeBase } = configuredWorkspace({ agents: ["opencode"] });
+    const forcedLogs: string[] = [];
+    const openCodeRebuilt = buildOpenCode({
+      saved: { ...openCodeBase, agents: [{ ...openCodeBase.agents[0]!, delivery: "both" as "pull" }] },
+      log: (line) => forcedLogs.push(line)
+    });
+    expect(openCodeRebuilt.agents[0]?.delivery).toBe("pull");
+    expect(forcedLogs).toEqual(['Agent opencode: delivery "both" -> "pull" (safety rule)\n']);
+  });
+
+  it("migrates every retired coord default with one reset line per replaced value and prints nothing when unchanged", () => {
+    const cases: Array<{ agent: string; field: keyof AgentConfig; oldValue: unknown; currentValue: unknown }> = [
+      { agent: "claude", field: "delivery", oldValue: "nudge", currentValue: "both" },
+      { agent: "claude", field: "nudgeSubmit", oldValue: ["Enter"], currentValue: ["Escape", "Enter"] },
+      { agent: "claude", field: "nudgeSubmit", oldValue: ["C-m"], currentValue: ["Escape", "Enter"] },
+      { agent: "claude", field: "terminalProfile", oldValue: "Pro", currentValue: "Claude 1" },
+      { agent: "codex", field: "nudgeSubmit", oldValue: ["C-j"], currentValue: ["Enter"] },
+      { agent: "codex", field: "nudgeSubmit", oldValue: ["C-j", "C-m"], currentValue: ["Enter"] },
+      { agent: "codex", field: "terminalProfile", oldValue: "Grass", currentValue: "Codex 1" },
+      { agent: "cursor", field: "harnessProcess", oldValue: "cursor", currentValue: "agent-host" },
+      { agent: "cursor", field: "harnessProcess", oldValue: "agent", currentValue: "agent-host" },
+      { agent: "cursor", field: "nudgeSubmit", oldValue: ["C-m"], currentValue: ["Enter"] },
+      { agent: "cursor", field: "nudgeSubmit", oldValue: ["Escape", "Enter"], currentValue: ["Enter"] },
+      { agent: "cursor", field: "terminalProfile", oldValue: "Ocean", currentValue: "Cursor 1" },
+      { agent: "antigravity", field: "harnessProcess", oldValue: "antigravity", currentValue: "agy" },
+      { agent: "antigravity", field: "nudgeSubmit", oldValue: ["C-m"], currentValue: ["Enter"] },
+      { agent: "antigravity", field: "nudgeSubmit", oldValue: ["Escape", "Enter"], currentValue: ["Enter"] },
+      { agent: "antigravity", field: "terminalProfile", oldValue: "Red Sands", currentValue: "Gemini 1" },
+      { agent: "grok", field: "terminalProfile", oldValue: "Basic", currentValue: "Grok 1" },
+      { agent: "muse", field: "terminalProfile", oldValue: "Basic", currentValue: "Muse 1" },
+      { agent: "opencode", field: "terminalProfile", oldValue: "Basic", currentValue: "OpenCode 1" },
+      { agent: "custom", field: "nudgeSubmit", oldValue: ["Enter"], currentValue: ["Escape", "Enter"] },
+      { agent: "custom", field: "nudgeSubmit", oldValue: ["C-m"], currentValue: ["Escape", "Enter"] }
+    ];
+    for (const entry of cases) {
+      const { build, config } = configuredWorkspace({ agents: [entry.agent] });
+      const logs: string[] = [];
+      const saved: CoordinatorConfig = {
+        ...config,
+        agents: [{ ...config.agents[0]!, [entry.field]: entry.oldValue }]
+      };
+      const migrated = build({ saved, log: (line) => logs.push(line) });
+      expect(migrated.agents[0]?.[entry.field]).toEqual(entry.currentValue);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toContain(entry.agent);
+      expect(logs[0]).toContain(entry.field);
+      expect(logs[0]).toContain(JSON.stringify(entry.oldValue));
+      expect(logs[0]).toContain(JSON.stringify(entry.currentValue));
+
+      const repeatLogs: string[] = [];
+      expect(build({ saved: migrated, log: (line) => repeatLogs.push(line) })).toEqual(migrated);
+      expect(repeatLogs).toEqual([]);
+    }
+  });
+
+  it("handles ambiguous Muse pull delivery safely across non-interactive and interactive choices", () => {
+    const { build, config } = configuredWorkspace({ agents: ["muse"] });
+    const saved: CoordinatorConfig = { ...config, agents: [{ ...config.agents[0]!, delivery: "pull" }] };
+
+    const warnLogs: string[] = [];
+    const unanswered = build({ saved, log: (line) => warnLogs.push(line) });
+    expect(unanswered.agents[0]?.delivery).toBe("pull");
+    expect(warnLogs.join("")).toMatch(/Warning:.*muse.*pull/i);
+
+    const keepLogs: string[] = [];
+    const kept = build({ saved, agentSettings: { reviewed: saved.agents, museDelivery: "pull" }, log: (line) => keepLogs.push(line) });
+    expect(kept.agents[0]?.delivery).toBe("pull");
+    expect(keepLogs).toEqual([]);
+
+    const switchLogs: string[] = [];
+    const switched = build({ saved, agentSettings: { reviewed: saved.agents, museDelivery: "both" }, log: (line) => switchLogs.push(line) });
+    expect(switched.agents[0]?.delivery).toBe("both");
+    expect(switchLogs).toEqual(['Agent muse: delivery "pull" -> "both" (current coord default)\n']);
+  });
 });

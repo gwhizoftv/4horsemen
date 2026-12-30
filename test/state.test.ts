@@ -297,8 +297,10 @@ describe("operational state", () => {
     expect(() => coordinatorConfigSchema.parse(withBinding({ codexQuota: { codexHome: "/home/o/.codex", accountId: " " } }))).toThrow();
     expect(coordinatorConfigSchema.parse(withBinding({ codexQuota: { codexHome: "/home/o/.codex", accountId: "acct", validatedVersion: "0.156.1" } }))
       .agents[0]?.codexQuota?.validatedVersion).toBe("0.156.1");
+    expect(coordinatorConfigSchema.parse(withBinding({ codexQuota: null })).agents[0]?.codexQuota).toBeNull();
     expect(() => coordinatorConfigSchema.parse(withBinding({ codexQuota: { codexHome: "/home/o/.codex", accountId: "acct", validatedVersion: "latest" } }))).toThrow();
     expect(() => coordinatorConfigSchema.parse(withBinding({ id: "claude", launcher: "start-claude.sh" }))).toThrow(/only valid on the codex agent/);
+    expect(() => coordinatorConfigSchema.parse(withBinding({ id: "claude", launcher: "start-claude.sh", codexQuota: null }))).toThrow(/only valid on the codex agent/);
   });
 
   it("writes strict versioned start, cursor, and journal state atomically", () => {

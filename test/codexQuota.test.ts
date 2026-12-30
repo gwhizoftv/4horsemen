@@ -1,8 +1,8 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { BINDING_SPACING_MS, finishBinding, readBindingRecord, readCodexQuota, reserveBinding } from "../src/codexQuota.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BINDING_SPACING_MS, finishBinding, readBindingRecord, readCodexQuota, reserveBinding, setUpCodexQuota } from "../src/codexQuota.js";
 import { resourceBindingPaths } from "../src/paths.js";
 import { assessCodexLimits, codexClearsBlockers, codexHelperVersion, parseCodexRateLimits } from "../src/resourceEvidence.js";
 
@@ -226,5 +226,186 @@ describe("Codex rate-limit evidence", () => {
     expect(codexHelperVersion("codex_cli_rs/0.156.1 (Mac OS 26.4.0; arm64)")).toBe("0.156.1");
     expect(codexHelperVersion("codex_cli_rs/0.156.1.2")).toBeNull();
     expect(codexHelperVersion(null)).toBeNull();
+  });
+});
+
+describe("Codex quota onboarding setup", () => {
+  it("adds codexQuota from a signed-in helper without validatedVersion and makes no change on a second run", async () => {
+    const server = fakeServer({ limits });
+    const logs: string[] = [];
+    const read = (input: { codexHome: string }) => readCodexQuota({ codexHome: input.codexHome, command: server.command });
+    const confirm = vi.fn(async () => false);
+    const added = await setUpCodexQuota({ saved: undefined, home: server.codexHome, read, confirm, log: (m) => logs.push(m) });
+    const canonical = realpathSync(server.codexHome);
+    expect(added).toEqual({ codexHome: canonical, accountId: "acct-1" });
+    expect(added?.validatedVersion).toBeUndefined();
+    expect(logs.join("")).toContain(canonical);
+    expect(logs.join("")).toContain("acct-1");
+    expect(confirm).not.toHaveBeenCalled();
+
+    const secondLogs: string[] = [];
+    const second = await setUpCodexQuota({ saved: added, home: server.codexHome, read, confirm, log: (m) => secondLogs.push(m) });
+    expect(second).toBeUndefined();
+    expect(secondLogs).toEqual([]);
+  });
+
+  it("canonicalizes a symlinked Codex home and does not warn when a symlink aliases the saved home", async () => {
+    const server = fakeServer({ limits });
+    const parent = mkdtempSync(join(tmpdir(), "coord-codex-link-"));
+    roots.push(parent);
+    const alias = join(parent, "codex-alias");
+    symlinkSync(server.codexHome, alias);
+    const read = (input: { codexHome: string }) => readCodexQuota({ codexHome: input.codexHome, command: server.command });
+    const logs: string[] = [];
+    const added = await setUpCodexQuota({ saved: undefined, home: alias, read, confirm: async () => false, log: (m) => logs.push(m) });
+    expect(added).toEqual({ codexHome: realpathSync(server.codexHome), accountId: "acct-1" });
+
+    const secondLogs: string[] = [];
+    const second = await setUpCodexQuota({ saved: added, home: alias, read, confirm: async () => false, log: (m) => secondLogs.push(m) });
+    expect(second).toBeUndefined();
+    expect(secondLogs).toEqual([]);
+  });
+
+  it.each([
+    ["API key", { account: { type: "apiKey" } }, /no ChatGPT account/],
+    ["signed out", { account: null }, /no ChatGPT account/],
+    ["null accountId", { limits: response({ codex: bucket("codex", window(20, 2)) }, { accountId: null }) }, /no usable account ID/],
+    ["whitespace-only accountId", { limits: response({ codex: bucket("codex", window(20, 2)) }, { accountId: "   " }) }, /no usable account ID/]
+  ])("leaves codexQuota unset and prints why for %s", async (_label, mode, pattern) => {
+    const server = fakeServer({ limits, ...mode });
+    const logs: string[] = [];
+    const result = await setUpCodexQuota({
+      saved: undefined,
+      home: server.codexHome,
+      read: (input) => readCodexQuota({ codexHome: input.codexHome, command: server.command }),
+      confirm: async () => true,
+      log: (m) => logs.push(m)
+    });
+    expect(result).toBeUndefined();
+    expect(logs.join("")).toMatch(pattern);
+  });
+
+  it("handles missing command, missing home, relative home, timeout and rejected reads without aborting", async () => {
+    const existing = mkdtempSync(join(tmpdir(), "coord-codex-empty-"));
+    roots.push(existing);
+    const missingLogs: string[] = [];
+    expect(await setUpCodexQuota({
+      saved: undefined,
+      home: existing,
+      read: (input) => readCodexQuota({ codexHome: input.codexHome, command: join(existing, "no-such-codex") }),
+      confirm: async () => false,
+      log: (m) => missingLogs.push(m)
+    })).toBeUndefined();
+    expect(missingLogs.join("")).toMatch(/failed to start/);
+
+    const readSpy = vi.fn(async () => ({ status: "failed" as const, error: "should not run", reaped: true }));
+    for (const [home, expected] of [[join(existing, "absent"), /does not exist/], ["./relative-codex", /relative/]] as const) {
+      const logs: string[] = [];
+      expect(await setUpCodexQuota({ saved: undefined, home, read: readSpy, confirm: async () => false, log: (m) => logs.push(m) }))
+        .toBeUndefined();
+      expect(logs.join("")).toMatch(expected);
+    }
+    expect(readSpy).not.toHaveBeenCalled();
+
+    const timeoutLogs: string[] = [];
+    expect(await setUpCodexQuota({
+      saved: undefined,
+      home: existing,
+      read: async () => ({ status: "failed", error: "helper timed out", reaped: true }),
+      confirm: async () => false,
+      log: (m) => timeoutLogs.push(m)
+    })).toBeUndefined();
+    expect(timeoutLogs.join("")).toContain("helper timed out");
+
+    const rejectLogs: string[] = [];
+    expect(await setUpCodexQuota({
+      saved: undefined,
+      home: existing,
+      read: async () => { throw new Error("boom"); },
+      confirm: async () => false,
+      log: (m) => rejectLogs.push(m)
+    })).toBeUndefined();
+    expect(rejectLogs.join("")).toContain("boom");
+  });
+
+  it("makes no request when saved codexQuota is null", async () => {
+    const read = vi.fn();
+    const logs: string[] = [];
+    expect(await setUpCodexQuota({ saved: null, home: "/owner/.codex", read, confirm: async () => true, log: (m) => logs.push(m) }))
+      .toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+    expect(logs.join("")).toContain('"codexQuota": null');
+  });
+
+  it("keeps a saved binding whole for unusable/failed reads and declined changes, and drops validatedVersion only when confirmed", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "coord-codex-saved-")));
+    roots.push(home);
+    const saved = { codexHome: home, accountId: "acct-1", validatedVersion: "0.180.0" };
+    const confirm = vi.fn(async () => true);
+
+    for (const bad of [
+      { status: "failed" as const, error: "helper timed out", reaped: true },
+      { status: "ok" as const, reaped: true as const, helper: { userAgent: null, codexHome: home },
+        limits: parseCodexRateLimits(response({ codex: bucket("codex", window(20, 2)) }, { accountId: null })) },
+      { status: "ok" as const, reaped: true as const, helper: { userAgent: null, codexHome: home },
+        limits: parseCodexRateLimits(response({ codex: bucket("codex", window(20, 2)) }, { accountId: "   " })) }
+    ]) {
+      const logs: string[] = [];
+      expect(await setUpCodexQuota({ saved, home, read: async () => bad, confirm, log: (m) => logs.push(m) })).toBeUndefined();
+      expect(logs.join("")).toContain("Keeping saved codexQuota");
+    }
+    const rejectLogs: string[] = [];
+    expect(await setUpCodexQuota({
+      saved, home, read: async () => { throw new Error("read crashed"); }, confirm, log: (m) => rejectLogs.push(m)
+    })).toBeUndefined();
+    expect(rejectLogs.join("")).toContain("read crashed");
+    expect(confirm).not.toHaveBeenCalled();
+
+    const differentAccount = {
+      status: "ok" as const, reaped: true as const, helper: { userAgent: null, codexHome: home },
+      limits: parseCodexRateLimits(response({ codex: bucket("codex", window(20, 2)) }, { accountId: "acct-2" }))
+    };
+    const declinedLogs: string[] = [];
+    expect(await setUpCodexQuota({
+      saved, home, read: async () => differentAccount, confirm: async () => false, log: (m) => declinedLogs.push(m)
+    })).toBeUndefined();
+    expect(declinedLogs.join("")).toContain("Warning:");
+    expect(declinedLogs.join("")).toContain("acct-1");
+    expect(declinedLogs.join("")).toContain("acct-2");
+
+    const acceptedLogs: string[] = [];
+    const replaced = await setUpCodexQuota({
+      saved, home, read: async () => differentAccount, confirm: async () => true, log: (m) => acceptedLogs.push(m)
+    });
+    expect(replaced).toEqual({ codexHome: home, accountId: "acct-2" });
+    expect(replaced?.validatedVersion).toBeUndefined();
+    expect(acceptedLogs.join("")).toContain("cleared validatedVersion");
+  });
+
+  it("warns when the agent's current home differs from the saved home while probing only the saved home once", async () => {
+    const savedHome = realpathSync(mkdtempSync(join(tmpdir(), "coord-codex-a-")));
+    const otherHome = realpathSync(mkdtempSync(join(tmpdir(), "coord-codex-b-")));
+    roots.push(savedHome, otherHome);
+    const probed: string[] = [];
+    const logs: string[] = [];
+    const saved = { codexHome: savedHome, accountId: "acct-1", validatedVersion: "0.180.0" };
+    const result = await setUpCodexQuota({
+      saved,
+      home: otherHome,
+      read: async (input) => {
+        probed.push(input.codexHome);
+        return {
+          status: "ok", reaped: true, helper: { userAgent: null, codexHome: savedHome },
+          limits: parseCodexRateLimits(response({ codex: bucket("codex", window(20, 2)) }, { accountId: "acct-1" }))
+        };
+      },
+      confirm: async () => true,
+      log: (m) => logs.push(m)
+    });
+    expect(result).toBeUndefined();
+    expect(probed).toEqual([savedHome]);
+    expect(logs.join("")).toContain("Warning:");
+    expect(logs.join("")).toContain(otherHome);
+    expect(logs.join("")).toContain(savedHome);
   });
 });

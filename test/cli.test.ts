@@ -38,6 +38,8 @@ import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
 import { effectOptions, writeAgentLauncher, writeGitWrapper } from "../src/setupWorkspace.js";
 import { ingestContainmentProbe } from "../src/shellGuard.js";
 import { renderGitHubIssueSnapshot } from "../src/githubIssue.js";
+import { parseCodexRateLimits } from "../src/resourceEvidence.js";
+import type { CodexQuotaResult } from "../src/codexQuota.js";
 import { plainClone } from "./support/plainClones.js";
 import { addConfig, configuredWorkspace, fakeGit, generatedFiles, gitRepo, localProduct, tempDirectory, tempProject } from "./support/installFixture.js";
 import { ensureBuilt, git as fixtureGit, makeLocalProduct, repoRoot, writeDeclaration, type LocalProduct } from "./support/workspaceFixture.js";
@@ -3776,6 +3778,169 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     }
     await run(...setupArgs(command, f));
     expect(asked()).toMatchObject({ terminalProfiles: true, terminalProfileHost, ...(command === "install" ? { dryRun: false } : {}) });
+  });
+
+  const okCodexRead = (codexHome: string, accountId = "acct-cli"): CodexQuotaResult => {
+    const bucket = {
+      limitId: "codex", limitName: null, normalModelSlug: null, primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: null },
+      secondary: null, credits: { hasCredits: false, unlimited: false, balance: "0" }, individualLimit: null,
+      spendControlReached: false, planType: "plus", rateLimitReachedType: null
+    };
+    return {
+      status: "ok", reaped: true, helper: { userAgent: "codex_cli_rs/0.180.0", codexHome },
+      limits: parseCodexRateLimits({ ordinaryUsageAllowed: true, rateLimits: bucket, rateLimitsByLimitId: { codex: bucket },
+        rateLimitResetCredits: null, accountId, rateLimitUpsell: null })
+    };
+  };
+
+  it.each(["onboard", "install"] as const)("%s sets up codexQuota, honors --no-codex-quota and resolves CODEX_HOME", async (command) => {
+    const f = describedProduct(), workspaceCommands = recordedCommands();
+    const homeDir = join(tempDirectory().workspaceRoot, "home");
+    const defaultCodex = join(homeDir, ".codex");
+    const customCodex = join(tempDirectory().workspaceRoot, "custom-codex");
+    mkdirSync(defaultCodex, { recursive: true });
+    mkdirSync(customCodex, { recursive: true });
+    const probed: string[] = [];
+    const codexQuota = vi.fn(async ({ codexHome }: { codexHome: string }) => {
+      probed.push(codexHome);
+      return okCodexRead(codexHome, "acct-1");
+    });
+    const baseArgs = [
+      ...(command === "install" ? ["install", "--product", f.productRoot] : ["onboard", f.productRoot]),
+      "--coord-runtime", f.coordRoot, "--profile", "solo", "--declare", f.declarePath
+    ];
+
+    // Roster without Codex makes no call.
+    expect(await runCli([...baseArgs, "--agents", "claude"], {
+      home: homeDir, processRunner: defaultBranchRunner, workspaceCommands, codexQuota, io: { stdout: () => undefined }
+    })).toBe(0);
+    expect(codexQuota).not.toHaveBeenCalled();
+
+    // Default ~/.codex under home is discovered and forwarded.
+    expect(await runCli([...baseArgs, "--agents", "codex"], {
+      home: homeDir, processRunner: defaultBranchRunner, workspaceCommands, codexQuota, io: { stdout: () => undefined }
+    })).toBe(0);
+    expect(probed).toEqual([realpathSync(defaultCodex)]);
+    expect(workspaceCommands[command].mock.lastCall?.[0].agentSettings).toEqual({
+      reviewed: null,
+      codexQuota: { codexHome: realpathSync(defaultCodex), accountId: "acct-1" }
+    });
+
+    // CODEX_HOME from CLI env overrides ~/.codex; a relative CODEX_HOME is skipped with a reason.
+    probed.length = 0;
+    expect(await runCli([...baseArgs, "--agents", "codex"], {
+      home: homeDir, processRunner: defaultBranchRunner, workspaceCommands, codexQuota,
+      io: { stdout: () => undefined, env: { ...process.env, CODEX_HOME: customCodex } }
+    })).toBe(0);
+    expect(probed).toEqual([realpathSync(customCodex)]);
+
+    probed.length = 0;
+    const relOutput: string[] = [];
+    expect(await runCli([...baseArgs, "--agents", "codex"], {
+      home: homeDir, processRunner: defaultBranchRunner, workspaceCommands, codexQuota,
+      io: { stdout: (s) => relOutput.push(s), env: { ...process.env, CODEX_HOME: "./rel-codex" } }
+    })).toBe(0);
+    expect(probed).toEqual([]);
+    expect(relOutput.join("")).toMatch(/relative/);
+
+    // --no-codex-quota passes null without calling the reader, also over a saved binding.
+    const saved = configuredWorkspace({ productRoot: f.productRoot, coordRoot: f.coordRoot, agents: ["codex", "muse"] });
+    saved.save({
+      ...saved.config,
+      agents: [
+        { ...saved.config.agents[0]!, codexQuota: { codexHome: realpathSync(defaultCodex), accountId: "acct-1" } },
+        { ...saved.config.agents[1]!, delivery: "pull" }
+      ]
+    });
+    codexQuota.mockClear();
+    expect(await runCli([...baseArgs, "--agents", "codex", "--no-codex-quota"], {
+      home: homeDir, processRunner: defaultBranchRunner, workspaceCommands, codexQuota, io: { stdout: () => undefined }
+    })).toBe(0);
+    expect(codexQuota).not.toHaveBeenCalled();
+    expect(workspaceCommands[command].mock.lastCall?.[0].agentSettings?.codexQuota).toBeNull();
+
+    // install --dry-run makes zero quota calls and asks zero prompts even with saved Muse pull and Codex.
+    if (command === "install") {
+      const choose = vi.fn(async () => null);
+      const confirm = vi.fn(async () => false);
+      codexQuota.mockClear();
+      expect(await runCli([...baseArgs, "--agents", "codex,muse", "--dry-run"], {
+        home: homeDir, processRunner: defaultBranchRunner, workspaceCommands, codexQuota, choose, confirm,
+        io: { stdout: () => undefined }
+      })).toBe(0);
+      expect(codexQuota).not.toHaveBeenCalled();
+      expect(choose).not.toHaveBeenCalled();
+      expect(confirm).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses to overwrite owner agent edits made while the quota check or Muse question is pending", async () => {
+    const f = localProduct("go");
+    const homeDir = join(f.workspaceRoot, "home");
+    const codexHome = join(homeDir, ".codex");
+    mkdirSync(codexHome, { recursive: true });
+    const declarePath = writeDeclaration(f.workspaceRoot, { checks: [{ name: "test", argv: ["true"] }], verify: { precommit: [], prepush: [] } });
+    const seed = configuredWorkspace({ productRoot: f.productRoot, coordRoot: f.coordRoot, agents: ["codex", "muse"] });
+    seed.save({
+      ...seed.config,
+      agents: [
+        seed.config.agents[0]!,
+        { ...seed.config.agents[1]!, delivery: "pull" }
+      ]
+    });
+    const mutateSaved = (mutator: (config: ReturnType<typeof readConfig>) => ReturnType<typeof readConfig>) => {
+      const current = readConfig(seed.configPath);
+      writeFileSync(seed.configPath, JSON.stringify(mutator(current)));
+    };
+
+    for (const command of ["onboard", "install"] as const) {
+      seed.save({
+        ...seed.config,
+        agents: [seed.config.agents[0]!, { ...seed.config.agents[1]!, delivery: "pull" }]
+      });
+      const errors: string[] = [];
+      const argv = command === "onboard"
+        ? ["onboard", f.productRoot, "--coord-runtime", f.coordRoot, "--agents", "codex", "--profile", "solo", "--declare", declarePath, "--base-branch", "main", "--no-terminal-profiles"]
+        : ["install", "--product", f.productRoot, "--coord-runtime", f.coordRoot, "--agents", "codex", "--profile", "solo", "--declare", declarePath, "--base-branch", "main", "--no-terminal-profiles"];
+      expect(await runCli(argv, {
+        home: homeDir,
+        processRunner: defaultBranchRunner,
+        codexQuota: async ({ codexHome: probedHome }) => {
+          // Owner edits config.json to turn codexQuota off while the check is running.
+          mutateSaved((cfg) => ({ ...cfg, agents: cfg.agents.map((a) => a.id === "codex" ? { ...a, codexQuota: null } : a) }));
+          return okCodexRead(probedHome, "acct-new");
+        },
+        io: { stdout: () => undefined, stderr: (s) => errors.push(s) }
+      })).toBe(2);
+      expect(errors.join("")).toMatch(/changed during onboarding/);
+      expect(readConfig(seed.configPath).agents.find((a) => a.id === "codex")?.codexQuota).toBeNull();
+      expect(existsSync(join(f.workspaceRoot, "myserver-codex"))).toBe(false);
+    }
+
+    // Repeat for install when the owner edits saved agents during the Muse prompt.
+    seed.save({
+      ...seed.config,
+      agents: [seed.config.agents[0]!, { ...seed.config.agents[1]!, delivery: "pull" }]
+    });
+    const museErrors: string[] = [];
+    expect(await runCli([
+      "install", "--product", f.productRoot, "--coord-runtime", f.coordRoot, "--agents", "muse", "--profile", "solo",
+      "--declare", declarePath, "--base-branch", "main", "--no-terminal-profiles"
+    ], {
+      home: homeDir,
+      processRunner: defaultBranchRunner,
+      choose: async (_q, choices) => {
+        mutateSaved((cfg) => ({
+          ...cfg,
+          agents: cfg.agents.map((a) => a.id === "muse" ? { ...a, terminalProfile: "Owner Edit" } : a)
+        }));
+        return choices[1] ?? null;
+      },
+      io: { stdout: () => undefined, stderr: (s) => museErrors.push(s) }
+    })).toBe(2);
+    expect(museErrors.join("")).toMatch(/changed during onboarding/);
+    expect(readConfig(seed.configPath).agents.find((a) => a.id === "muse")?.terminalProfile).toBe("Owner Edit");
+    expect(existsSync(join(f.workspaceRoot, "myserver-muse"))).toBe(false);
   });
 
   it.each(["onboard", "install"] as const)("%s honors an explicit branch without discovery", async (command) => {

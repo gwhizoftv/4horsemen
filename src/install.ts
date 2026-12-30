@@ -52,6 +52,7 @@ import {
   writeCloneExclude,
   writeWorkspaceConfig,
   type AgentSeat,
+  type AgentSettingChoices,
   type EffectOptions,
   type Logger
 } from "./setupWorkspace.js";
@@ -145,6 +146,7 @@ export type InstallOptions = {
    */
   githubAccount?: string;
   githubProfile?: GitHubProfile;
+  agentSettings?: AgentSettingChoices;
 };
 
 export type InstallResult = {
@@ -504,6 +506,10 @@ export const install = (options: InstallOptions): InstallResult => {
       JSON.stringify(reviewed.saved) !== JSON.stringify(previous))) {
     throw new Error("Project settings changed during onboarding. Run onboarding again to review them.");
   }
+  if (options.agentSettings !== undefined &&
+      JSON.stringify(options.agentSettings.reviewed) !== JSON.stringify(previous?.agents ?? null)) {
+    throw new Error("Project settings changed during onboarding. Run onboarding again to review them.");
+  }
   const { verify, checks } = options.checkSettings ?? resolveProjectChecks(productRoot, explicit, previous);
   const declared = { ...explicit, verify, checks,
     ...(reviewed?.decision !== undefined && { dependencyInstall: reviewed.decision }) };
@@ -554,7 +560,9 @@ export const install = (options: InstallOptions): InstallResult => {
       proposal,
       completesRoot,
       githubAccount,
-      githubProfile
+      githubProfile,
+      agentSettings: options.agentSettings,
+      log: options.log
     },
     stamp
   );
@@ -1054,6 +1062,7 @@ export type OnboardOptions = {
   githubAccount?: string;
   githubProfile?: GitHubProfile;
   baseBranch?: string;
+  agentSettings?: AgentSettingChoices;
 };
 
 export type OnboardResult = { install: InstallResult; doctor: DoctorReport };
@@ -1118,6 +1127,7 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     terminalProfileHost: options.terminalProfileHost,
     ...(options.home === undefined ? {} : { home: options.home }),
     githubProfile: options.githubProfile,
+    agentSettings: options.agentSettings,
     ...(options.githubAccount === undefined ? {} : { githubAccount: options.githubAccount })
   });
   const report = doctor({

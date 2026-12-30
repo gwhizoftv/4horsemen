@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
-import { resolve } from "node:path";
-import { closeSync, existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
+import { closeSync, existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import type { ResourceBindingPaths } from "./paths.js";
 import { CodexLimitsFormatError, parseCodexRateLimits, type CodexLimits } from "./resourceEvidence.js";
-import { acquireExclusiveLock, atomicWriteJson } from "./state.js";
+import { acquireExclusiveLock, atomicWriteJson, type AgentConfig, type CodexQuota } from "./state.js";
 
 /**
  * One-shot, read-only Codex App Server quota read (#140). The helper lives at
@@ -261,4 +261,121 @@ export const finishBinding = (coordRoot: string, paths: ResourceBindingPaths, re
     if (record?.inFlight?.reservation !== reservation) return;
     atomicWriteJson(coordRoot, paths.record, { ...record, inFlight: null });
   });
+};
+
+// ---- onboarding discovery -----------------------------------------------------
+
+export type CodexQuotaSetupInput = {
+  saved: AgentConfig["codexQuota"];
+  /** The agent's Codex home (`CODEX_HOME` if set, else `~/.codex`), or null when home is disabled. */
+  home: string | null;
+  read: CodexQuotaReader;
+  confirm: (question: string) => Promise<boolean>;
+  log: (message: string) => void;
+};
+
+const safeRealpath = (path: string): string | null => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+};
+
+const canonicalCodexHome = (home: string | null): { ok: true; path: string } | { ok: false; reason: string } => {
+  if (home === null || home === "") return { ok: false, reason: "no Codex home is available" };
+  if (!isAbsolute(home)) {
+    return { ok: false, reason: `CODEX_HOME (${home}) is relative and depends on the agent clone directory` };
+  }
+  if (!existsSync(home)) return { ok: false, reason: `Codex home ${home} does not exist` };
+  const real = safeRealpath(home);
+  if (real === null) return { ok: false, reason: `Codex home ${home} could not be resolved` };
+  return { ok: true, path: real };
+};
+
+const usableAccountId = (value: string | null): string | null => {
+  if (value === null) return null;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+};
+
+/**
+ * Onboarding/install Codex quota setup (#328). Runs at most one bounded
+ * read-only quota check, never reads Codex login files, and never sets
+ * `validatedVersion`. Returns the binding to write, or `undefined` for no change.
+ */
+export const setUpCodexQuota = async (input: CodexQuotaSetupInput): Promise<CodexQuota | undefined> => {
+  if (input.saved === null) {
+    input.log('codexQuota setup is off for codex (remove "codexQuota": null from config.json to turn it back on).\n');
+    return undefined;
+  }
+  const probe = async (codexHome: string): Promise<CodexQuotaResult> => {
+    try {
+      return await input.read({ codexHome });
+    } catch (error) {
+      return { status: "failed", error: error instanceof Error ? error.message : String(error), reaped: true };
+    }
+  };
+  if (input.saved === undefined) {
+    const resolved = canonicalCodexHome(input.home);
+    if (!resolved.ok) {
+      input.log(`Skipped codexQuota setup: ${resolved.reason}.\n`);
+      return undefined;
+    }
+    const result = await probe(resolved.path);
+    if (result.status !== "ok") {
+      input.log(`Skipped codexQuota setup: ${result.error}.\n`);
+      return undefined;
+    }
+    const accountId = usableAccountId(result.limits.accountId);
+    if (accountId === null) {
+      input.log("Skipped codexQuota setup: Codex quota check returned no usable account ID.\n");
+      return undefined;
+    }
+    const binding: CodexQuota = { codexHome: resolved.path, accountId };
+    input.log(`Added codexQuota for codex (codexHome: ${binding.codexHome}, accountId: ${binding.accountId}).\n`);
+    return binding;
+  }
+
+  // Saved binding exists: compare its real path with the agent's current home without reading the second home.
+  if (input.home !== null && input.home !== "") {
+    const savedReal = safeRealpath(input.saved.codexHome) ?? resolve(input.saved.codexHome);
+    const currentReal = isAbsolute(input.home)
+      ? (safeRealpath(input.home) ?? resolve(input.home))
+      : input.home;
+    if (currentReal !== savedReal) {
+      input.log(
+        `Warning: codex: current Codex home (${currentReal}) differs from saved codexQuota home (${input.saved.codexHome}); keeping saved binding.\n`
+      );
+    }
+  }
+
+  const result = await probe(input.saved.codexHome);
+  if (result.status !== "ok") {
+    input.log(`Keeping saved codexQuota for codex (${result.error}).\n`);
+    return undefined;
+  }
+  const detected = usableAccountId(result.limits.accountId);
+  if (detected === null) {
+    input.log("Keeping saved codexQuota for codex (Codex quota check returned no usable account ID).\n");
+    return undefined;
+  }
+  if (detected === input.saved.accountId) return undefined;
+
+  input.log(
+    `codex: signed-in Codex account (${detected}) differs from saved codexQuota account (${input.saved.accountId}) in ${input.saved.codexHome}.\n`
+  );
+  const replace = await input.confirm(
+    `Update codexQuota for ${input.saved.codexHome} from account ${input.saved.accountId} to ${detected}?`
+  );
+  if (!replace) {
+    input.log(`Warning: codex: keeping saved codexQuota account ${input.saved.accountId} (signed-in account is ${detected}).\n`);
+    return undefined;
+  }
+  const updated: CodexQuota = { codexHome: input.saved.codexHome, accountId: detected };
+  input.log(
+    `Updated codexQuota for codex (codexHome: ${updated.codexHome}, accountId: ${updated.accountId}` +
+      `${input.saved.validatedVersion ? "; cleared validatedVersion" : ""}).\n`
+  );
+  return updated;
 };

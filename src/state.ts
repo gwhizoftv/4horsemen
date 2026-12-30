@@ -269,8 +269,9 @@ export const agentConfigSchema = z
     terminalProfile: z.string().min(1).optional(),
     xterm: z.object({ ...fonts, theme: z.enum(themeNames).optional() }).strict().optional(),
     /**
-     * Owner-confirmed Codex quota binding (#140). Explicit configuration is the
-     * confirmation: the coordinator never discovers a home or account itself.
+     * Codex quota binding (#140, #328). Onboarding/install may discover it once
+     * from the agent's Codex home; a running issue never discovers or changes it.
+     * `null` remembers that the owner turned quota setup off.
      */
     codexQuota: z
       .object({
@@ -287,6 +288,7 @@ export const agentConfigSchema = z
         validatedVersion: z.string().regex(/^\d+\.\d+\.\d+$/).optional()
       })
       .strict()
+      .nullable()
       .optional()
   })
   .strict()
@@ -1176,6 +1178,7 @@ export const journalEventSchema = z
 
 export type CoordinatorConfig = z.infer<typeof coordinatorConfigSchema>;
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
+export type CodexQuota = NonNullable<AgentConfig["codexQuota"]>;
 export type CheckCommand = z.infer<typeof finalCheckCommandSchema>;
 export type VerifyConfig = z.infer<typeof verifyConfigSchema>;
 export type VerifyPhase = z.infer<typeof verifyPhaseSchema>;

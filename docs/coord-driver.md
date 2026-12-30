@@ -627,7 +627,12 @@ a clone that needs to switch blocks the batch. Git checks out the existing
 issue branch or creates it at the baseline. Agents stay on the prepared branch.
 
 Nudge delivery uses literal `send-keys -l` (not paste-buffer — some TUIs such
-as Antigravity ignore paste). Every onboarded agent defaults to `delivery: both`.
+as Antigravity ignore paste). Every onboarded agent defaults to `delivery: both`
+(except OpenCode, which stays `pull`). Saved custom per-agent delivery, harness,
+profile and nudge settings survive re-onboarding and reinstalling; values
+matching a retired coord default move to the current default and print a reset
+line, while safety rules (OpenCode `pull`, Grok empty prelude and plain `Enter`)
+always win.
 Per-agent config controls owner UI:
 
 - `nudgePrelude` — tmux key names sent before the text (Codex default: `i` for
@@ -1335,20 +1340,33 @@ clock text such as "resets 3:45pm" is never parsed.
   Model-family limits, stale telemetry and spend restrictions keep
   `reset unknown`. `autoContinueAtUsageLimit` and launcher arguments are never
   changed.
-- **Codex.** Quota reads happen only with an explicit per-agent binding:
+- **Codex.** Quota reads happen only with a per-agent binding:
   `"codexQuota": { "codexHome": "/abs/path", "accountId": "..." }` on the
-  `codex` agent. Each read is one `codex app-server --listen stdio://` helper
+  `codex` agent. `coord onboard` and `coord install` (except `--dry-run`) can
+  discover and save this binding once from the Codex agent's home (`CODEX_HOME`
+  or `~/.codex`) using the bounded read-only helper below, and show what was
+  added; pass `--no-codex-quota` or set `"codexQuota": null` to turn it off
+  persistently. Coord still never discovers or changes the binding while an
+  issue is running. Each read is one `codex app-server --listen stdio://` helper
   that runs `account/read` and `account/rateLimits/read` and nothing else. It
   has a 10 s lifetime and a 256 KiB output cap, and it is always reaped.
   Reads are triggered only by the initial binding check, by a new hold for
-  that agent, or by an exact deadline plus 30 seconds. Limits:
+  that agent, or by an exact deadline plus 30 seconds. If a runtime check cannot
+  confirm the bound account (for example, after switching Codex accounts, signing
+  out, using an API key, or receiving no account ID), coord warns once and
+  continues the issue without Codex quota information—stopping further quota
+  reads for the rest of that issue without creating a hold. Any existing
+  resource hold stays in place and is never released by an unconfirmed account.
+  Limits:
   - at most one helper runs per binding, across issues in this runtime directory;
   - starts are at least 5 minutes apart;
   - after a failed read there are two retries (at +5 then +10 minutes);
   - each action gets six starts in total, and neither restarts nor your
     acknowledgments replenish them.
   Automatic release is off unless the binding names the Codex CLI version you
-  validated live: `"validatedVersion": "0.156.1"`. Even then, it needs a
+  validated live: `"validatedVersion": "0.156.1"`. Setup never sets
+  `validatedVersion` (and drops it if you confirm replacing the binding with a
+  different account). Even then, it needs a
   fresh read in which every bucket explicitly reports no restriction and every
   previously blocked window is back below its limit with the same duration.
   The helper must report that version and the bound home, and the account must

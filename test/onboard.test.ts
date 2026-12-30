@@ -10,6 +10,7 @@ import { localConfigGet, readLocalConfig } from "../src/gitExec.js";
 import { DEFAULT_AGENTS, logProjectPolicy, onboard, savedGitHubAccount, uninstall } from "../src/install.js";
 import { issueRuntimePaths } from "../src/paths.js";
 import { proposeToolchainPolicy, resolveProjectChecks } from "../src/projectChecks.js";
+import { parseCodexRateLimits } from "../src/resourceEvidence.js";
 import { agentCloneDirectory, clearCloneIdentity, configureCloneIdentity, resolveRealGit } from "../src/setupWorkspace.js";
 import { readConfig, readCursorsState, readStartState, workspaceDeclarationSchema } from "../src/state.js";
 import { nestedConfigPath, OWNER_WORKSPACE_CONFIG_KEY, recordOwnerWorkspace } from "../src/workspace.js";
@@ -518,6 +519,8 @@ esac
     const outside = makeTempDirectory();
     products.push(outside);
     const home = join(outside.workspaceRoot, "home");
+    const codexHome = join(home, ".codex");
+    mkdirSync(codexHome, { recursive: true });
     mkdirSync(aliasParent);
     symlinkSync(fixture.productRoot, productAlias, "dir");
     const verification = {
@@ -530,6 +533,18 @@ esac
       await runCli(["onboard", productAlias, "--declare", "policy.json"], {
         home,
         processRunner: runner,
+        codexQuota: async ({ codexHome: probedHome }) => {
+          const bucket = {
+            limitId: "codex", limitName: null, normalModelSlug: null, primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: null },
+            secondary: null, credits: { hasCredits: false, unlimited: false, balance: "0" }, individualLimit: null,
+            spendControlReached: false, planType: "plus", rateLimitReachedType: null
+          };
+          return {
+            status: "ok", reaped: true, helper: { userAgent: "codex_cli_rs/0.180.0", codexHome: probedHome },
+            limits: parseCodexRateLimits({ ordinaryUsageAllowed: true, rateLimits: bucket, rateLimitsByLimitId: { codex: bucket },
+              rateLimitResetCredits: null, accountId: "acct-onboard", rateLimitUpsell: null })
+          };
+        },
         io: { cwd: fixture.workspaceRoot, stdout: (message) => output.push(message), stderr: (message) => output.push(message) }
       })
     ).toBe(0);
@@ -542,9 +557,15 @@ esac
       profile: string;
       digestPaths: string[];
       verification: unknown;
-      agents: Array<{ id: string; delivery: string; nudgeSubmit: string[] }>;
+      agents: Array<{ id: string; delivery: string; nudgeSubmit: string[]; codexQuota?: { codexHome: string; accountId: string; validatedVersion?: string } | null }>;
     };
     expect(config.agents.find((agent) => agent.id === "codex")?.nudgeSubmit).toEqual(["Enter"]);
+    expect(config.agents.find((agent) => agent.id === "codex")?.codexQuota).toEqual({
+      codexHome: realpathSync(codexHome),
+      accountId: "acct-onboard"
+    });
+    expect(output.join("")).toContain("Added codexQuota for codex");
+    expect(output.join("")).toContain("acct-onboard");
     expect(config.profile).toBe("consensus");
     expect(config.digestPaths).toEqual([]);
     expect(config.agents.map((agent) => agent.id)).toEqual(["codex", "claude", "grok", "antigravity", "muse"]);

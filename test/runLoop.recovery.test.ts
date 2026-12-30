@@ -323,13 +323,92 @@ describe("vendor resource evidence and recovery", () => {
     ["a different account", codexLimits(20, 50, { accountId: "acct-2" })],
     ["no account id", codexLimits(20, 50, { accountId: null })],
     ["a non-ChatGPT account", { status: "identity" as const, error: "api key", reaped: true }]
-  ])("sends %s to the owner as an account hold without further reads", async (_label, result) => {
+  ])("warns once and keeps running without a hold on %s, with no further reads", async (_label, result) => {
     const f = quotaFixture([result]);
     await f.tick();
-    const held = await f.tick();
-    expect(held.holds[0]).toMatchObject({ reason: "vendor-failure", evidence: { failureClass: "auth-account" } });
+    const after = await f.tick();
+    expect(after.holds).toEqual([]);
+    expect(after.paused).toBe(false);
+    expect(after.actionSafety.codex?.resource.terminal).toBeNull();
+    expect(after.actionSafety.codex?.resource.nextAt).toBeNull();
     for (let i = 0; i < 500; i++) { f.advance(600_000); await f.tick(); }
     expect(f.reads).toHaveLength(1);
+    const warnings = f.messages.filter((message) => message.includes("Codex account could not be confirmed"));
+    expect(warnings).toHaveLength(1);
+    expect(readJournal(f.paths).filter((event) =>
+      event.type === "resource-observation" && event.details.outcome === "account-unconfirmed")).toHaveLength(1);
+  });
+
+  it("stops further reads and warnings across unrelated holds, new actions and restarts after an unconfirmed account", async () => {
+    const f = quotaFixture([
+      codexLimits(20, 50, { accountId: "acct-2" }),
+      codexLimits(20, 50, { accountId: "acct-2" })
+    ]);
+    await f.tick();
+    await f.tick();
+    expect(f.reads).toHaveLength(1);
+    expect(f.messages.filter((m) => m.includes("Codex account could not be confirmed"))).toHaveLength(1);
+
+    // Trigger an unrelated hold (harness-gone) on the same action.
+    f.ui.dead = true;
+    f.advance(600_000);
+    const heldSameAction = await f.tick();
+    expect(heldSameAction.holds).toHaveLength(1);
+    expect(heldSameAction.holds[0]?.reason).toBe("harness-gone");
+    f.advance(600_000);
+    await f.tick();
+    expect(f.reads).toHaveLength(1);
+
+    // Release the hold and simulate advancing to a new action, then trigger another unrelated hold in a fresh loop.
+    const nextActionId = actionIdFor("codex", 9);
+    mutateCursorsState(f.paths, (current) => {
+      const released = releaseHold(current, heldSameAction.holds[0]!.id, false, f.now());
+      return {
+        ...released,
+        paused: false,
+        agents: {
+          ...released.agents,
+          codex: { ...released.agents.codex!, actionId: nextActionId, actionDigest: "e".repeat(64), status: "ordered" }
+        },
+        actionSafety: {
+          ...released.actionSafety,
+          codex: {
+            ...released.actionSafety.codex!,
+            actionId: nextActionId,
+            sends: 0,
+            reserved: false,
+            resource: { starts: 0, failures: 0, inFlight: null, nextAt: null, consumedDeadlines: [], episode: null, terminal: null }
+          }
+        }
+      };
+    });
+    f.advance(600_000);
+    const heldNextAction = await f.makeLoop().runTick();
+    expect(heldNextAction.holds.some((h) => h.reason === "harness-gone")).toBe(true);
+    expect(heldNextAction.holds.some((h) => h.reason === "vendor-failure")).toBe(false);
+    f.advance(600_000);
+    await f.makeLoop().runTick();
+    expect(f.reads).toHaveLength(1);
+    expect(f.messages.filter((m) => m.includes("Codex account could not be confirmed"))).toHaveLength(1);
+  });
+
+  it("keeps an existing exhausted hold intact and never releases it when a recheck returns an unconfirmed account", async () => {
+    const f = quotaFixture([
+      codexLimits(100, 50),
+      codexLimits(10, 200, { accountId: "acct-2" })
+    ], undefined, "0.156.1");
+    await f.tick();
+    const held = await f.tick();
+    expect(held.holds).toHaveLength(1);
+    expect(held.holds[0]).toMatchObject({ reason: "vendor-failure", evidence: { failureClass: "usage-window" } });
+
+    f.advance(hoursFromBase(50) * 1000 + 30_000 - Date.parse(f.now()));
+    const after = await f.tick();
+    expect(f.reads).toHaveLength(2);
+    expect(after.holds).toEqual(held.holds);
+    expect(after.actionSafety.codex?.resource.terminal).toBe("the bound Codex account could not be confirmed");
+    expect(readJournal(f.paths).filter((event) => event.type === "hold-released")).toHaveLength(0);
+    expect(f.messages.filter((m) => m.includes("Codex account could not be confirmed"))).toHaveLength(1);
   });
 
   it("never starts a second helper over one that was not proved reaped", async () => {

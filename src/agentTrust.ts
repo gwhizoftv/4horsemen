@@ -39,6 +39,10 @@ const trustCodexProject = (text: string, root: string): string => {
   return lines.join("\n");
 };
 
+/** Where the Codex agent keeps its configuration and login state. */
+export const agentCodexHome = (home: string, env: NodeJS.ProcessEnv = process.env): string =>
+  env.CODEX_HOME || join(home, ".codex");
+
 /**
  * Persistent setup trust; launchers keep their existing permission/sandbox flags.
  * Grok is absent: its launcher passes `--trust` for the registered clone, so
@@ -77,7 +81,7 @@ export const syncAgentTrust = (input: {
   };
   switch (input.agent) {
     case "codex": {
-      const path = join(env.CODEX_HOME || join(home, ".codex"), "config.toml");
+      const path = join(agentCodexHome(home, env), "config.toml");
       const before = existsSync(path) ? readFileSync(path, "utf8") : "";
       // Own-repository entries also ensure project-local config/hooks load.
       const after = [...new Set([...shared, clone])].reduce(trustCodexProject, before);
