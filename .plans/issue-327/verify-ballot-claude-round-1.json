@@ -1,0 +1,23 @@
+{
+  "actionId": "cc550f54-9359-4ff9-b03d-e42ce3badb9c",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "d5326eaf0b881c925e70c00caf908d6af0ff3539bc4dfc2a17d346283edb5361",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "All 26 required changes are answered, the file map is exactly the 11 intended files and both partial rejections are justified, but a small model of the rule table showed that a ready file written just after a failed check still gives 'idle' or 'stopped' for a correction the agent has not received, which past runs show does happen and the plan claims to cover.",
+  "requiredChanges": [
+    "Row 6, ready receipts. A ready receipt finishes a step only if it is newer than the assignment and the step was sent, or its submission is queued. When a check fails quickly, the agent rereads action.md, sees the same action ID and writes ready after the correction was ordered but before it was sent. That receipt is newer than the order, so the plan shows 'idle' for an agent that still owes work, and a pause in that window keeps it there. In 3 of the 11 failed checks in saved runs, ready was read 5 to 20 seconds after the failure with the correction still unsent (issue 294 once, issue 299 twice). Expected: 'not started', or 'on hold' if the issue is paused.",
+    "'Picked up' exception. Apply the handoff exception to any ready receipt recorded while the step is unsent and nothing is queued, not only one for the previous step. In the case above the receipt carries the current action ID, so the tool call that wrote it counts as picking up the correction, and the end of that turn shows 'stopped' for a correction the agent never saw. Add one row to the Checking test: the check fails, ready for the same action arrives after the new order, then a tool event and a stop, giving 'not started' until the correction is sent. Update the disposition of Codex review finding 3, which says this transition is already covered.",
+    "Define 'unsent' under Terms. The first plan defined it as no lifecycle action that matches the cursor's action and digest, or a matching one whose delivery is still 'ordered'. The revision uses the word in 'Picked up' and rows 8 and 10 but dropped the definition. Without it, an assigned step whose lifecycle record has not caught up, such as a reserved final review, has no stated result. It should show 'not started'."
+  ],
+  "responseSha256": "9a4f87dabe0bc353002e1b755a3dddc4ae6a0184c67a0443c1170a7e8fd8c037",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "f9da3096f13db46ff01b510e2f437cbdb4b04394",
+    "path": ".plans/issue-327/plan.md"
+  },
+  "round": 1
+}

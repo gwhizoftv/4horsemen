@@ -1,0 +1,23 @@
+{
+  "actionId": "594d81a5-68ce-42da-8baf-b14adf72702a",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "d5326eaf0b881c925e70c00caf908d6af0ff3539bc4dfc2a17d346283edb5361",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "The revision resolves most review findings, but the retained report can still override unavailable state, Codex output can leave an old limit active, and the proposed mailbox read lacks safeguards for stale or unsuitable files.",
+  "requiredChanges": [
+    "Complete [ballot:codex#9] and [ballot:antigravity#9] in the heading table and browser tests. A connected feed can send available:false after a finished report (xtermDaemon suspend), leaving finished set. Give explicit unavailability priority over the retained report for the heading, keep the report visible, and restore the suffix on a valid update. Exercise a reload with finished supplied by config as well as feed completion, loss and reconnect. The current fake config never supplies finished.",
+    "Complete [ballot:codex#8] for resumed Codex output. The bottom-up scan stops at ● or a spinner, but Codex uses • (see test/tmux.test.ts:120,1432). A prior ■ You've hit your usage limit. above • Explored and an idle composer still matches and falsely alerts. Recognize this newer output boundary and pair that negative case with a live Codex banner in the existing limit table.",
+    "Complete the safe current-order check in [ballot:codex#2]. The planned assertNoSymlink plus readCompletion still reads an arbitrary file synchronously without a size or regular-file check. It also treats a same-mode SHA predating the pending order as current. Bound the advisory read, reject nonregular, unstable and demonstrably pre-order receipts, and reuse parseCompletion for the mode and ID checks. The existing readReady pattern shows how to do this without blocking the browser daemon. Cover a stale same-mode marker and an oversized marker in the queued cases."
+  ],
+  "responseSha256": "0bd396f605c5bab3be1ad753d73d40a872a6e728fd653e09cf49eec72d81ab4f",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "f9da3096f13db46ff01b510e2f437cbdb4b04394",
+    "path": ".plans/issue-327/plan.md"
+  },
+  "round": 1
+}

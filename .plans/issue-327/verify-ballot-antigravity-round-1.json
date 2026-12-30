@@ -1,0 +1,19 @@
+{
+  "actionId": "e9f91e30-a67b-49fc-95b9-d3743aacb84c",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "d5326eaf0b881c925e70c00caf908d6af0ff3539bc4dfc2a17d346283edb5361",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "The revised plan cleanly incorporates or convincingly bounds all 26 required changes and review findings across verifying priority, validated queued-submission checks, injected and multi-turn stops, prompt/failure ordering, watchdog quiet recovery, session-scoped tool timestamps, preserved ownerPaneFacts forms, disconnected heading handling, and focused tests within the exact 11-file scope.",
+  "requiredChanges": [],
+  "responseSha256": "ebc7bd02c35ad1291d8c62c0cad47d809435e26e983f46df3a305faa33fd3cdd",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "f9da3096f13db46ff01b510e2f437cbdb4b04394",
+    "path": ".plans/issue-327/plan.md"
+  },
+  "round": 1
+}
