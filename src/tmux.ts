@@ -758,6 +758,30 @@ export type GateOutcome = {
   detail?: string;
 };
 
+const LIMIT_PREFIX = String.raw`(?:(?:[\u2800-\u28ff⏸⏳!⎿■]|⚠️?)\s*)*`;
+const LIMIT_TAIL = String.raw`(?:\.?$|\s+·\s*\S)`;
+const CLAUDE_LIMIT_LINE = new RegExp(
+  String.raw`^${LIMIT_PREFIX}(?:usage limit reached|you(?:'ve|’ve| have) hit your (?:(?:\S+\s+){0,2})?limit|(?:you(?:'re|’re| are) )?out of credits)${LIMIT_TAIL}`,
+  "i"
+);
+const CODEX_LIMIT_LINE = /^■\s*(?:you(?:'ve|’ve| have) hit your usage limit|your workspace is out of credits|you(?:'ve|’ve| have)? hit your spend cap)(?:$|[.!,—–:;\s])/i;
+const ANTIGRAVITY_LIMIT_LINE = /^quota limit reached(?:\s+\([^)\n]+\))?\.?$/i;
+const LIMIT_CLEARED_LINE = new RegExp(
+  String.raw`^${LIMIT_PREFIX}(?:usage limit reset|your usage limit has reset|continuing (?:automatically|shortly))\b`,
+  "i"
+);
+const NEWER_OUTPUT_LINE = /^(?:[●⏺•]|[\u2801-\u28ff]\s)/;
+
+const paneHasActiveLimit = (tail: string): boolean => {
+  for (const line of tail.split("\n").reverse()) {
+    if (!line) continue;
+    if (LIMIT_CLEARED_LINE.test(line)) return false;
+    if (CLAUDE_LIMIT_LINE.test(line) || CODEX_LIMIT_LINE.test(line) || ANTIGRAVITY_LIMIT_LINE.test(line)) return true;
+    if (NEWER_OUTPUT_LINE.test(line)) return false;
+  }
+  return false;
+};
+
 /** Observation only. A selection cursor and a current question must coexist
  * at the screen tail. This classifier never grants permission to type. */
 export const ownerPaneFacts = (text: string, id: string) => {
@@ -776,10 +800,8 @@ export const ownerPaneFacts = (text: string, id: string) => {
     /^(?:[❯›▶➤→>]\s*)?(?:\d+[.)]\s*)?(?:no\b|deny|reject|cancel|don't allow)|esc to (?:cancel|deny|reject)/im.test(controls) &&
     !/^[❯›>](?![ \t]*(?:\d+[.)][ \t]*)?(?:yes|allow|approve|proceed|no\b|deny|reject|accept)\b).*$/im.test(controls);
   const trust = readiness.reason === "trust-dialog" && !/^[❯›>]([ \t]*$|[ \t]+[^\d])/m.test(tail) && /^(?:⚠️?\s*)?(?:workspace trust required|do you trust (?:the contents of this directory|this folder)|trust this (?:workspace|folder))\??$/im.test(tail);
-  const quota = tail.split("\n").reverse().find(line =>
-    /^(?:[⎿●⚠■]\s*)?(?:usage limit |you(?:'ve|’ve| have) hit your |your usage limit |continuing (?:automatically|shortly)|out of credits|you(?:'re| are) out of credits)/i.test(line));
   return { permission: permission || trust, busy: paneHasBusyIndicator(text, id),
-    exhausted: !!quota && /(?:limit reached|hit your .*limit|out of credits)/i.test(quota),
+    exhausted: paneHasActiveLimit(tail),
     waiting: readiness.reason === "claude-usage-wait" };
 };
 

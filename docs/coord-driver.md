@@ -510,21 +510,53 @@ agent window. Re-enter any discarded text after reconnection. If an agent
 leaves the issue, its tab closes to input while the other tabs stay live.
 After detach, open a fresh page with `coord attach 42` or `coord manual`.
 
-The header lists active attention reasons and unknowns. Click an agent
-entry to focus it. A pending owner question appears once, scoped to the
-issue if no unique author or reviser is available. Use the existing owner
-decision flow to answer it. A live approval or trust menu shows
-`blocked-permission`. Respond in the agent's own interface. Confirmed
-exhaustion shows `out-of-allowance` and an exited harness shows `gone`.
-Activity can show `working`, a ready or completed assignment can show `idle`.
-A stopped or stalled turn, missing evidence or a permission callback without
-a visible menu can leave status `unknown`. After approval, fresh tool activity
-on the accepted action can restore `working`. No callback answers a prompt.
+The page heading shows the issue's current round beside the issue number on the
+same line (for example `Issue #339 · Round 4: implementing`, with `(pass 2)`
+and up for repeated steps, or `Issue #339 · finished` once completed while
+connected). In `coord manual`, it stays `Manual`. When issue state cannot be
+read, the connection is lost, or coord closes the page, the heading shows the
+issue number alone.
+
+Each agent tab shows its current workflow step (`plan`, `plan review`,
+`coding`, `code review` or `finishing`) while working—including when the agent
+picked up the step by rereading `action.md`, proven by current-session tool
+activity—and `idle` once its work is accepted while peers continue. Alerts stay
+first followed by the step (`blocked-permission · coding`, `gone · coding`,
+`needs-decision · code review`). A live approval or trust menu shows
+`blocked-permission`; respond in the agent's own interface. An exited harness
+shows `gone`. A pending owner question appears once, scoped to the issue if no
+unique author or reviser is available; use the existing owner decision flow to
+answer it.
+
+Confirmed exhaustion or an active limit message on screen raises the single
+usage-limit alert (replacing `out-of-allowance` wording): `<step> · stopped:
+usage limit` (with `, resets <time>` when the provider gave an exact future
+epoch, formatted in the viewer's local timezone) when a turn end or limit
+screen proves the stop, or `usage limit · <step>` (with `, resets <time>` when
+known) for a confirmed quota hold without a stop. While coord checks a
+submission (`verifying`), the tab shows `<step> · checking` without listing a
+problem or clearing an unresolved usage-limit episode. An unsent step without
+activity shows `<step> · not started`, a confirmed turn end or failure shows
+`<step> · stopped` (naming `billing`, `signed out`, `context full`, `rate
+limited`, `server error` or `interrupted` only when hook evidence proves it), a
+delivery hold or paused unsent step shows `<step> · on hold`, a stall watchdog
+report shows `<step> · quiet`, and unreadable issue state or a disconnected
+feed shows `no data`. Typing in a terminal, unavailable quota evidence or an
+unclassified screen leaves the step alone without a warning; missing quota
+evidence still never shows `idle` or clears a usage-limit alert.
+
+The header lists active alerts and non-alert problems (`stopped`, `quiet`,
+`on hold` and `no data` only—never `not started` or `checking`). Click an agent
+entry to focus it. Only alerts increment the attention count and trigger
+notifications; non-alert problems set `(?)` in the browser title and a gray
+icon when no alerts are active. No callback answers a prompt.
 
 The daemon polls every two seconds. The banner, title and icon work without
 notifications. **Enable alerts** asks the browser for permission and alerts
 on new episodes. Reloading or focusing a tab does not resolve a condition.
-Manual sessions rely only on pane evidence.
+Manual sessions rely only on pane evidence, showing `working` when visibly
+busy, alerts (including `stopped: usage limit` on screen), and no status
+otherwise.
 
 The daemon binds an ephemeral port on `127.0.0.1`. The private `owner-ui/`
 directory under the effective workspace runtime holds `daemon.json` with

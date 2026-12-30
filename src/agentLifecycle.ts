@@ -587,12 +587,18 @@ export const applyLifecycleObservation = (
 
   // Tool hooks are watchdog activity only: they never touch delivery or health.
   if (observation.kind === "tool-start" || observation.kind === "tool-activity") {
-    const { sequence, pending } = entry.toolActivity;
-    return agentLifecycleEntrySchema.parse({ ...entry, sessionUsed: true, idleEvidence: { ...entry.idleEvidence, turnEndedAt: null }, toolActivity: {
-      sequence: sequence + 1,
-      pending: observation.kind === "tool-start" ? pending + 1 : Math.max(0, pending - 1),
-      at: now
-    } });
+    const { sequence, pending, at } = entry.toolActivity;
+    const attributed = entry.sessionId === null || incomingSession === entry.sessionId;
+    return agentLifecycleEntrySchema.parse({
+      ...entry,
+      sessionUsed: true,
+      idleEvidence: attributed ? { ...entry.idleEvidence, turnEndedAt: null } : entry.idleEvidence,
+      toolActivity: {
+        sequence: sequence + 1,
+        pending: observation.kind === "tool-start" ? pending + 1 : Math.max(0, pending - 1),
+        at: attributed ? now : at
+      }
+    });
   }
 
   const newSession = sessionChanged || (entry.sessionId === null && incomingSession !== null);
@@ -623,8 +629,10 @@ export const applyLifecycleObservation = (
   }
 
   // A tool call cannot outlive its turn or process, even when its end hook never fired.
+  // First identification and replacement also clear the tool timestamp so prior activity cannot leak.
   const endsTools = ["stopped", "failed", "session-start", "session-end"].includes(observation.kind);
-  const toolActivity = endsTools || sessionChanged ? { ...entry.toolActivity, pending: 0 } : entry.toolActivity;
+  const toolActivity = newSession ? { ...entry.toolActivity, pending: 0, at: null }
+    : endsTools ? { ...entry.toolActivity, pending: 0 } : entry.toolActivity;
   // Evidence belongs to one session. A first Stop may name the session that wrote
   // ready; any other first sighting could be a restarted process.
   const idleEvidence = sessionChanged || observation.kind === "session-start" || observation.kind === "session-end" ||

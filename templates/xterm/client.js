@@ -15,7 +15,6 @@ const load = async path => {
 async function start() {
   const [{ key, generation, agents, finished: result }, themes] = await Promise.all([load("config"), load("themes.json")]);
   const title = key === "manual" ? "Manual" : "Issue #" + key;
-  byId("title").textContent = title;
   const views = new Map();
   const connection = path => new WebSocket("ws://" + location.host + location.pathname + path);
   const notify = byId("notify");
@@ -179,8 +178,30 @@ async function start() {
     selected.term.focus();
     updateCopy();
   }
+  const join = (...parts) => parts.filter(Boolean).join(" · ");
+  const formatReset = iso => {
+    if (!iso) return "";
+    const at = new Date(iso);
+    if (Number.isNaN(at.getTime())) return "";
+    const now = new Date();
+    const sameDay = at.getFullYear() === now.getFullYear() &&
+      at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
+    return sameDay
+      ? at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+      : at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  };
+  const usageText = sample => {
+    const time = formatReset(sample?.resetsAt);
+    return time ? "usage limit, resets " + time : "usage limit";
+  };
+  const alertLabel = (reason, sample) => reason === "out-of-allowance" ? usageText(sample) : reason;
   function render() {
     const list = byId("attention");
+    const unavailable = snapshot?.available === false;
+    const suffix = key === "manual" || revoked || !connected || unavailable ? ""
+      : finished ? "finished"
+        : snapshot?.available && snapshot.heading ? snapshot.heading : "";
+    byId("title").textContent = suffix ? title + " · " + suffix : title;
     if (finished && !revoked) {
       byId("count").textContent = finished.status || "Complete";
       document.title = title + " · " + byId("count").textContent;
@@ -208,18 +229,20 @@ async function start() {
       notify.disabled = true;
       for (const view of views.values()) {
         view.chip.textContent = "closed";
+        view.chip.hidden = false;
         view.term.options.disableStdin = true;
       }
       return;
     }
     const urgent = new Map();
-    const unknown = [];
+    const problems = [];
     const question = snapshot?.question;
     if (question) urgent.set("question/" + question.id, { id: views.has("control") ? "control" : question.agent, label: "needs-decision" });
     for (const [id, view] of views) {
       if (id === "control") {
         const coord = snapshot?.coord;
         view.chip.textContent = !connected ? "reconnecting" : coord?.state || "checking";
+        view.chip.hidden = false;
         view.note.hidden = !coord || coord.state === "running";
         if (!view.note.hidden) {
           const code = coord.exitCode == null ? "" : " (exit " + coord.exitCode + ")";
@@ -230,20 +253,55 @@ async function start() {
       }
       if (dropped.has(id)) {
         view.chip.textContent = "left issue";
-        view.chip.className = "unknown";
+        view.chip.hidden = false;
+        view.chip.className = "muted";
         view.term.options.disableStdin = true;
         continue;
       }
-      const sample = connected && snapshot?.samples.find(item => item.id === id);
-      const state = sample?.status || "unknown";
+      const sample = connected && snapshot?.available ? snapshot.samples.find(item => item.id === id) : undefined;
+      const state = sample?.status || "no-data";
+      const step = sample?.step || "";
       const reasons = sample?.reasons || [];
       for (const reason of reasons) {
-        if (reason !== "needs-decision") urgent.set(id + "/" + reason, { id, label: reason });
+        if (reason !== "needs-decision") urgent.set(id + "/" + reason, { id, label: alertLabel(reason, sample) });
       }
-      if (state === "unknown") unknown.push(id);
       for (const reason of sample?.cleared || []) episodes.delete(id + "/" + reason);
-      view.chip.textContent = state + (view.verified ? "" : " · reconnecting");
-      view.chip.className = reasons.length ? "urgent" : state;
+      const stopText = sample?.reason
+        ? "stopped: " + (sample.reason === "usage limit" ? usageText(sample) : sample.reason)
+        : "stopped";
+      let label;
+      let problem = "";
+      if (state === "gone" || state === "blocked-permission" || state === "needs-decision") {
+        label = join(state, step);
+      } else if (state === "out-of-allowance") {
+        label = join(usageText(sample), step);
+      } else if (state === "working" || state === "assigned") {
+        label = step || (state === "working" ? "working" : "");
+      } else if (state === "idle") {
+        label = "idle";
+      } else if (state === "none") {
+        label = "";
+      } else if (state === "checking") {
+        label = join(step, "checking");
+      } else if (state === "not-started") {
+        label = join(step, "not started");
+      } else if (state === "stopped") {
+        label = join(step, stopText);
+        problem = stopText;
+      } else if (state === "on-hold") {
+        label = join(step, "on hold");
+        problem = "on hold";
+      } else if (state === "quiet") {
+        label = join(step, "quiet");
+        problem = "quiet";
+      } else {
+        label = "no data";
+        problem = "no data";
+      }
+      if (problem && !reasons.length) problems.push({ id, label: problem });
+      view.chip.textContent = join(label, view.verified ? "" : "reconnecting");
+      view.chip.hidden = !view.chip.textContent;
+      view.chip.className = reasons.length ? "urgent" : state === "working" ? "working" : problem ? "muted" : "";
     }
     if (connected && snapshot?.available) {
       for (const episode of episodes) {
@@ -253,11 +311,11 @@ async function start() {
     const n = urgent.size;
     const count = n + " need" + (n === 1 ? "s" : "") + " attention";
     byId("count").textContent = count;
-    document.title = `${n ? "(" + n + ") " : unknown.length ? "(?) " : ""}${title} · Coord`;
-    const color = n ? "#ffaf45" : unknown.length ? "#9caec2" : "#74dfb8";
+    document.title = `${n ? "(" + n + ") " : problems.length ? "(?) " : ""}${title} · Coord`;
+    const color = n ? "#ffaf45" : problems.length ? "#9caec2" : "#74dfb8";
     byId("icon").href = "data:image/svg+xml," + encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="${color}"/><text x="16" y="23" text-anchor="middle" font-size="20">${n || (unknown.length ? "?" : "✓")}</text></svg>`);
-    const signature = JSON.stringify([[...urgent], unknown]);
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="${color}"/><text x="16" y="23" text-anchor="middle" font-size="20">${n || (problems.length ? "?" : "✓")}</text></svg>`);
+    const signature = JSON.stringify([[...urgent], problems]);
     const changed = list.dataset.signature !== signature;
     if (changed) { list.replaceChildren(); list.dataset.signature = signature; }
     for (const [episode, { id, label }] of urgent) {
@@ -272,7 +330,13 @@ async function start() {
       }
       episodes.add(episode);
     }
-    if (changed && unknown.length) element("span", list, "Unknown · " + unknown.join(", ")).className = "unknown";
+    if (changed) {
+      for (const { id, label } of problems) {
+        const entry = element("button", list, id + " · " + label);
+        entry.className = "muted";
+        entry.onclick = () => reveal(id);
+      }
+    }
     if (connected && snapshot?.available) seeded = true;
     save();
   }
@@ -282,7 +346,7 @@ async function start() {
     const theme = themes[agent.theme];
     const tab = element("button", byId("tabs"), id === "control" ? "Coord" : id);
     tab.setAttribute("role", "tab");
-    const chip = element("span", tab, "unknown");
+    const chip = element("span", tab);
     const panel = element("article", byId("panels"));
     panel.id = "panel-" + id;
     panel.setAttribute("role", "tabpanel");

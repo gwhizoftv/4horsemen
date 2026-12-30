@@ -1,7 +1,7 @@
 import { NO_CHECKS } from "./projectChecks.js";
 import { finalAuthority, finalReviewEnabled, finalReviewOutcome, selectFinalReviewer } from "./finalReview.js";
 import { currentFinalRetry, isGrokSeat, type BallotBatch, type CursorsState, type StartState } from "./state.js";
-import { coordMergesPullRequest, describeWorkflowStep, type WorkflowStepId } from "./steps.js";
+import { coordMergesPullRequest, describeWorkflowStep, roundForStep, type WorkflowStepId } from "./steps.js";
 import { containmentCoverage } from "./agentLifecycle.js";
 import { containmentPolicy } from "./shellGuard.js";
 import { shellQuote } from "./agentHookSync.js";
@@ -43,13 +43,32 @@ export const finalRetryMessage = (start: StartState, retry: NonNullable<CursorsS
     : "Final verification of the approved commit is pending.");
 };
 
-const stageNames: Record<WorkflowStepId, string> = {
+export const stageNames: Record<WorkflowStepId, string> = {
   "R1.join": "checking agent readiness", "R2.plan": "writing plans", "R3.review": "reviewing plans",
   "R3.plan-ballot": "choosing a plan", "R3.plan-revise": "revising the plan",
   "R3.plan-verify": "verifying the plan", "R4.implement": "implementing", "R4.amend-ballot": "reviewing scope changes",
   "R5.compare": "reviewing implementations", "R5.compare-ballot": "choosing an implementation",
   "R6.revise": "revising", "R6.ballot": "reviewing the revision", "R6.follow-up": "filing follow-up issues",
   "R6.final-review": "reviewing the final change", "R6.final-fix": "answering the final review", "R7.finalize": "finalizing"
+};
+
+export type StepLabel = "plan" | "plan review" | "coding" | "code review" | "finishing";
+
+export const stepLabels: Record<WorkflowStepId, StepLabel> = {
+  "R1.join": "plan", "R2.plan": "plan", "R3.review": "plan review",
+  "R3.plan-ballot": "plan review", "R3.plan-revise": "plan",
+  "R3.plan-verify": "plan review", "R4.implement": "coding", "R4.amend-ballot": "plan review",
+  "R5.compare": "code review", "R5.compare-ballot": "code review",
+  "R6.revise": "coding", "R6.ballot": "code review", "R6.follow-up": "finishing",
+  "R6.final-review": "code review", "R6.final-fix": "coding", "R7.finalize": "finishing"
+};
+
+export const roundHeading = ({ completed, issueCursor: { stepId, round } }: Pick<CursorsState, "completed" | "issueCursor">): string => {
+  if (completed) return "finished";
+  const number = /^R(\d+)\./.exec(stepId)?.[1];
+  const pass = roundForStep(stepId, round);
+  const suffix = pass !== null && pass >= 2 ? ` (pass ${pass})` : "";
+  return number ? `Round ${number}: ${stageNames[stepId]}${suffix}` : `${stageNames[stepId]}${suffix}`;
 };
 
 export const holdDescription = (reason: CursorsState["holds"][number]["reason"]): string => ({

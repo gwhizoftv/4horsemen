@@ -128,6 +128,20 @@ describe("agent lifecycle policy", () => {
       expect(ended.toolActivity).toMatchObject({ sequence: 6, pending: 0 });
     }
     expect(applyLifecycleObservation(current, { ...start, sessionId: "old" }, later)).toBe(current);
+    // An identified start followed by an anonymous end closes pending and increments sequence without advancing the timestamp.
+    const evenLater = "2026-08-11T17:02:00.000Z";
+    const opened = applyLifecycleObservation(current, start, later);
+    const anonEnded = applyLifecycleObservation(opened, { kind: "tool-activity", eventName: "PostToolUse" }, evenLater);
+    expect(anonEnded.toolActivity).toEqual({ sequence: 7, pending: 0, at: later });
+    // First identification and replacement clear inherited toolActivity.at while preserving sequence.
+    const preSession = applyLifecycleObservation(entry(), { kind: "tool-activity", eventName: "PostToolUse", sessionId: "foreign" }, now);
+    expect(preSession.toolActivity).toEqual({ sequence: 1, pending: 0, at: now });
+    const identified = applyLifecycleObservation(preSession, { kind: "session-start", eventName: "SessionStart", sessionId: "s1" }, later);
+    expect(identified.toolActivity).toEqual({ sequence: 1, pending: 0, at: null });
+    const used = applyLifecycleObservation(identified, { ...start, sessionId: "s1" }, later);
+    expect(used.toolActivity).toEqual({ sequence: 2, pending: 1, at: later });
+    const replaced = applyLifecycleObservation(used, { kind: "session-start", eventName: "SessionStart", sessionId: "s2" }, evenLater);
+    expect(replaced.toolActivity).toEqual({ sequence: 2, pending: 0, at: null });
   });
 
   it("marks only a newly established session fresh, until a prompt is submitted", () => {

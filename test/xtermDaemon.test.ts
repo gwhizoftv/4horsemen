@@ -53,6 +53,8 @@ type PageOptions = {
   notices?: string[];
   permission?: { value: string };
   clipboard?: { writeText?: (text: string) => Promise<void> } | null;
+  finished?: { report: string; url?: string | null; status?: string };
+  ready?: boolean;
 };
 
 const createBrowserPage = async ({
@@ -60,7 +62,9 @@ const createBrowserPage = async ({
   storage = new Map<string, string>(),
   notices = [],
   permission = { value: "default" },
-  clipboard = null
+  clipboard = null,
+  finished,
+  ready = true
 }: PageOptions = {}) => {
   class Notification {
     static get permission() { return permission.value; }
@@ -232,6 +236,7 @@ const createBrowserPage = async ({
         ? { Basic: {} }
         : {
           key,
+          finished,
           agents: (key === "manual" ? agents : [...agents, { id: "control" }]).map(a => ({ id: a.id, theme: "Basic" })),
           generation: "one"
         }
@@ -249,7 +254,7 @@ const createBrowserPage = async ({
   });
   await wait(1);
   const message = (data: object) => sockets[0]!.onmessage({ data: JSON.stringify(data) });
-  message({ ready: true, feed: "active" });
+  if (ready) message({ ready: true, feed: "active" });
   const update = (text: string | null, question?: object) => message({
     available: true,
     question,
@@ -1329,4 +1334,181 @@ it.for([true, false])("retires a missing primary (another session remains: %s)",
     expect((await closed)[0]).toBe(4001);
     expect((await fetch(daemonAddress(record) + path)).status).toBe(403);
   } finally { stop(); await wait(20); await runner(["kill-server"]); }
+});
+
+it("renders step labels, stop reasons, usage-limit alerts, problem list, manual tabs and round headings", async () => {
+  const notices: string[] = [];
+  const permission = { value: "granted" };
+  const storage = new Map<string, string>();
+  const page = await createBrowserPage({ storage, notices, permission });
+  await page.get("notify").onclick!();
+  page.verifyTerm("codex", true);
+  page.verifyTerm("claude", true);
+
+  const chip = (index: number) => page.get("tabs").children[index]!.children[0]!;
+  const headerTexts = () => page.get("attention").children.map(el => el.textContent);
+
+  // Seed baseline working & idle tabs and verify heading updates without reload (and browser tab title omits round).
+  page.message({
+    available: true,
+    heading: "Round 4: implementing",
+    samples: [
+      { id: "codex", status: "working", step: "coding", reasons: [], cleared: [] },
+      { id: "claude", status: "idle", step: null, reasons: [], cleared: [] }
+    ]
+  });
+  expect(page.get("title").textContent).toBe("Issue #42 · Round 4: implementing");
+  expect(page.document.title).toBe("Issue #42 · Coord");
+  expect(chip(0).textContent).toBe("coding");
+  expect(chip(0).className).toBe("working");
+  expect(chip(1).textContent).toBe("idle");
+  expect(headerTexts()).toEqual([]);
+  expect(decodeURIComponent(page.get("icon").href)).toContain("#74dfb8");
+
+  // Alert-first with step, and checking / not-started stay out of header, (?) and gray icon.
+  page.message({
+    available: true,
+    heading: "Round 3: revising the plan (pass 2)",
+    samples: [
+      { id: "codex", status: "not-started", step: "plan", reasons: [], cleared: [] },
+      { id: "claude", status: "checking", step: "finishing", reasons: [], cleared: [] }
+    ]
+  });
+  expect(page.get("title").textContent).toBe("Issue #42 · Round 3: revising the plan (pass 2)");
+  expect(chip(0).textContent).toBe("plan · not started");
+  expect(chip(1).textContent).toBe("finishing · checking");
+  expect(headerTexts()).toEqual([]);
+  expect(page.document.title).toBe("Issue #42 · Coord");
+  expect(decodeURIComponent(page.get("icon").href)).toContain("#74dfb8");
+
+  // Four non-alert problem states appear in header with (?) and gray icon, never notify, and never show "unknown".
+  page.message({
+    available: true,
+    heading: "Round 4: implementing",
+    samples: [
+      { id: "codex", status: "quiet", step: "coding", reasons: [], cleared: [] },
+      { id: "claude", status: "stopped", step: "coding", reason: "billing", reasons: [], cleared: [] }
+    ]
+  });
+  expect(chip(0).textContent).toBe("coding · quiet");
+  expect(chip(1).textContent).toBe("coding · stopped: billing");
+  expect(headerTexts()).toEqual(["codex · quiet", "claude · stopped: billing"]);
+  expect(page.get("count").textContent).toBe("0 need attention");
+  expect(page.document.title).toBe("(?) Issue #42 · Coord");
+  expect(decodeURIComponent(page.get("icon").href)).toContain("#9caec2");
+  expect(notices).toEqual([]);
+
+  page.message({
+    available: true,
+    heading: "Round 4: implementing",
+    samples: [
+      { id: "codex", status: "on-hold", step: "coding", reasons: [], cleared: [] },
+      { id: "claude", status: "no-data", step: null, reasons: [], cleared: [] }
+    ]
+  });
+  expect(chip(0).textContent).toBe("coding · on hold");
+  expect(chip(1).textContent).toBe("no data");
+  expect(headerTexts()).toEqual(["codex · on hold", "claude · no data"]);
+  expect([chip(0).textContent, chip(1).textContent, ...headerTexts()].join(" ").toLowerCase()).not.toContain("unknown");
+
+  // Permission alert with step, plus usage limit gaining a reset time later and surviving checking notifies only once.
+  const resetIso = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  page.message({
+    available: true,
+    heading: "Round 4: implementing",
+    samples: [
+      { id: "codex", status: "blocked-permission", step: "coding", reasons: ["blocked-permission"], cleared: [] },
+      { id: "claude", status: "stopped", step: "coding", reason: "usage limit", reasons: ["out-of-allowance"], cleared: [] }
+    ]
+  });
+  expect(chip(0).textContent).toBe("blocked-permission · coding");
+  expect(chip(1).textContent).toBe("coding · stopped: usage limit");
+  expect(chip(1).textContent).not.toContain("resets");
+  expect(page.get("count").textContent).toBe("2 need attention");
+  expect(notices).toEqual(["codex · blocked-permission", "claude · usage limit"]);
+
+  // Reset time arrives on the same episode, then hidden during checking without clearance, then returns -> still one notification.
+  page.message({
+    available: true,
+    heading: "Round 4: implementing",
+    samples: [
+      { id: "codex", status: "out-of-allowance", step: "coding", reason: "usage limit", resetsAt: resetIso, reasons: ["out-of-allowance"], cleared: ["blocked-permission"] },
+      { id: "claude", status: "stopped", step: "coding", reason: "usage limit", resetsAt: resetIso, reasons: ["out-of-allowance"], cleared: [] }
+    ]
+  });
+  expect(chip(0).textContent).toMatch(/^usage limit, resets .+ · coding$/);
+  expect(chip(1).textContent).toMatch(/^coding · stopped: usage limit, resets .+$/);
+  expect(notices.filter(n => n.startsWith("claude · "))).toHaveLength(1);
+
+  page.message({
+    available: true,
+    heading: "Round 4: implementing",
+    samples: [
+      { id: "codex", status: "working", step: "coding", reasons: [], cleared: ["out-of-allowance"] },
+      { id: "claude", status: "checking", step: "coding", reasons: [], cleared: [] }
+    ]
+  });
+  expect(chip(1).textContent).toBe("coding · checking");
+  page.message({
+    available: true,
+    heading: "Round 4: implementing",
+    samples: [
+      { id: "codex", status: "working", step: "coding", reasons: [], cleared: [] },
+      { id: "claude", status: "stopped", step: "coding", reason: "usage limit", resetsAt: resetIso, reasons: ["out-of-allowance"], cleared: [] }
+    ]
+  });
+  expect(notices.filter(n => n.startsWith("claude · "))).toHaveLength(1);
+
+  // Unreadable state and lost connection drop the round heading and show "no data".
+  page.message({ available: false, samples: [] });
+  expect(page.get("title").textContent).toBe("Issue #42");
+  expect(chip(0).textContent).toBe("no data");
+  expect(chip(1).textContent).toBe("no data");
+
+  page.message({ available: true, heading: "Round 7: finalizing", samples: [{ id: "codex", status: "working", step: "finishing", reasons: [], cleared: [] }] });
+  expect(page.get("title").textContent).toBe("Issue #42 · Round 7: finalizing");
+  page.sockets[0]!.onclose({ code: 1006 });
+  expect(page.get("title").textContent).toBe("Issue #42");
+
+  // Finished page via live feed: shows "finished", drops it on unavailable or disconnect while keeping report, restores on valid update/reconnect.
+  const liveFinished = await createBrowserPage();
+  liveFinished.message({ available: true, samples: [], finished: { report: "All checks passed", url: "https://github.com/example/app/pull/2" } });
+  expect(liveFinished.get("title").textContent).toBe("Issue #42 · finished");
+  expect(liveFinished.get("report").textContent).toBe("All checks passed");
+  liveFinished.message({ available: false, samples: [] });
+  expect(liveFinished.get("title").textContent).toBe("Issue #42");
+  expect(liveFinished.get("report").textContent).toBe("All checks passed");
+  liveFinished.message({ available: true, samples: [], finished: { report: "All checks passed", url: "https://github.com/example/app/pull/2" } });
+  expect(liveFinished.get("title").textContent).toBe("Issue #42 · finished");
+  liveFinished.sockets[0]!.onclose({ code: 1006 });
+  expect(liveFinished.get("title").textContent).toBe("Issue #42");
+  expect(liveFinished.get("report").textContent).toBe("All checks passed");
+  liveFinished.retries.shift()!();
+  liveFinished.sockets.at(-1)!.onmessage({ data: JSON.stringify({ ready: true, feed: "resumed" }) });
+  expect(liveFinished.get("title").textContent).toBe("Issue #42 · finished");
+  liveFinished.sockets.at(-1)!.onclose({ code: 4001 });
+  expect(liveFinished.get("title").textContent).toBe("Issue #42");
+
+  // Reload starting with finished in config shows "finished" once feed is ready.
+  const reloadedFinished = await createBrowserPage({ finished: { report: "Reloaded report", status: "Complete" }, ready: false });
+  expect(reloadedFinished.get("title").textContent).toBe("Issue #42");
+  expect(reloadedFinished.get("report").textContent).toBe("Reloaded report");
+  reloadedFinished.message({ ready: true, feed: "reloaded" });
+  expect(reloadedFinished.get("title").textContent).toBe("Issue #42 · finished");
+
+  // Manual mode stays "Manual", shows "working" when busy and empty/hidden chip otherwise.
+  const manual = await createBrowserPage({ key: "manual" });
+  manual.verifyTerm("codex", true);
+  manual.verifyTerm("claude", true);
+  manual.message({
+    available: true,
+    samples: [
+      { id: "codex", status: "working", step: null, reasons: [], cleared: [] },
+      { id: "claude", status: "none", step: null, reasons: [], cleared: [] }
+    ]
+  });
+  expect(manual.get("title").textContent).toBe("Manual");
+  expect(manual.get("tabs").children[0]!.children[0]!.textContent).toBe("working");
+  expect(manual.get("tabs").children[1]!.children[0]!.textContent).toBe("");
+  expect(manual.get("tabs").children[1]!.children[0]!.hidden).toBe(true);
 });

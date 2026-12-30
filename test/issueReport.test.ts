@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { computeInputSetHash } from "../src/evidence.js";
-import { completionStatus, renderIssueReport } from "../src/issueReport.js";
+import { completionStatus, renderIssueReport, roundHeading, stepLabels } from "../src/issueReport.js";
+import { STEP_DEFINITIONS, type WorkflowStepId } from "../src/steps.js";
 import { applyLifecycleObservation, initialAgentLifecycle } from "../src/agentLifecycle.js";
 import type { CursorsState, StartState } from "../src/state.js";
 import { cursorsStateSchema, initialCursors } from "../src/state.js";
@@ -366,4 +367,20 @@ it("reports empty checks and pending future entry points without fabricating a p
   expect(report).toContain("Automated checks skipped: none configured.");
   expect(report).toContain("Pending future check: Native suite has not merged");
   expect(report).not.toContain("Added checks verified");
+});
+
+it("formats issue round headings and labels every workflow step", () => {
+  expect(Object.keys(stepLabels).sort()).toEqual(Object.keys(STEP_DEFINITIONS).sort());
+  expect(stepLabels["R1.join"]).toBe("plan");
+  const cases: Array<[WorkflowStepId, number | null, boolean, string]> = [
+    ["R4.implement", null, false, "Round 4: implementing"],
+    ["R6.revise", 1, false, "Round 6: revising"],
+    ["R3.plan-revise", 2, false, "Round 3: revising the plan (pass 2)"],
+    ["R4.implement", 2, false, "Round 4: implementing"],
+    ["R4.amend-ballot", 2, false, "Round 4: reviewing scope changes (pass 2)"],
+    ["R7.finalize", null, true, "finished"]
+  ];
+  for (const [stepId, round, completed, expected] of cases) {
+    expect(roundHeading({ completed, issueCursor: { stepId, gateId: STEP_DEFINITIONS[stepId].gateId, round } })).toBe(expected);
+  }
 });
