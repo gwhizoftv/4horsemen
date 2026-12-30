@@ -68,10 +68,10 @@ been replaced. If tmux refuses, coord tries again at most once a minute and, aft
 minutes, raises an `unobservable` hold.
 
 Below Claude's **closed** prompt box, a custom status line can show token counts
-such as `175.9k↑ 354↓`, a question mark or a branch such as `fix-enter-key`.
+such as `175.9k↑ 354↓`, a question mark or a branch such as `feature/y/n`.
 Coord still waits for selected or numbered options, permission questions, key
-instructions such as `↑/↓ Navigate  enter Select`, and questions followed by
-answers such as `Yes`, `No` or `Cancel`. Status text that looks like a control
+instructions such as `Enter to run` and `↑/↓ Navigate  enter Select`, and questions
+followed by answers such as `Yes, continue` or `Cancel`. Status text that looks like a control
 can also cause a wait. A question mark by itself cannot identify a dialog.
 
 When a specific row blocks a restart, the wait quotes up to 120 characters.
@@ -217,9 +217,11 @@ Coord reads the screen up to three times to allow for a delayed repaint.
 Delivery proceeds only if the input clears and stays empty until typing starts.
 Changed text, even a draft containing the action ID, stops this attempt. A real
 draft can gain one space at the cursor. Coord leaves it there because deleting it
-could remove newer typing. It skips the same text on later polls until the input
-changes, clears or holds the action's message. The test spends no send and
-creates no hold.
+could remove newer typing. Later polls skip the same text, including a space
+inserted in the middle. A new draft can be tested again. Until the input clears,
+Claude and Codex also require the complete current message for submit-only
+recovery, so an edit that added the action ID alone cannot trigger Enter.
+The test spends no send and creates no hold.
 
 Any other Claude layout is refused unless its prompt is seen to be empty: a bare
 marker, or one with only the dim suggestion, and no indented row under it. A
@@ -235,10 +237,10 @@ prompt: Codex paints its placeholder in an empty prompt, so that is read as a dr
 and refused.
 
 If the prompt holds only this action's message, coord presses Enter instead of
-typing it again. Antigravity and Muse must hold the complete current message;
-Claude and Codex match the action ID in their input rows. An ID shown below the
-input, in a status line or footer, does not count. If Claude's prompt is not in a
-closed box, it must start with this action's message. In Codex, nothing under its
+typing it again. Antigravity and Muse must hold the complete current message.
+Outside the Space check above, Claude and Codex match the action ID in their
+input rows. An ID shown in a status line or footer does not count. Outside a
+closed box, Claude's input must start with this action's message. In Codex, nothing under its
 dim placeholder counts as typed, and a dialog below the input blocks Enter.
 
 Muse, Claude and Codex are read once more just before the first key. If the
