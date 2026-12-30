@@ -1,0 +1,21 @@
+{
+  "protocolVersion": 1,
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "agent": "codex",
+  "inputSetHash": "fc2868c66e6d305f62e90fe631f1074253b9eec9418169bdcb961205fd07e67d",
+  "artifact": "plan-amendment-request",
+  "actionId": "649fa433-f22d-4e3a-8333-920b5a5cf8f8",
+  "scopeHash": "a6d7d6deb8afd035601d9067c84c5f45ec675fc7461906690f17fe74af01a265",
+  "explanation": "The selected plan (§1, lines 43–44) hides cursors.json from Copilot shell children on both hosts. Git invokes hook-verify inside that boundary. Both resolveHookBinding and assertRequiredArtifact read the hidden file. A read failure selects local checks instead of the frozen issue policy and skips the required-artifact push guard. Exposing the whole cursor would reveal peer and owner state. Preserve the existing gates through a minimal coordinator-owned, read-only per-seat view.",
+  "additionalPaths": [
+    {
+      "path": "src/hookPolicy.ts",
+      "reason": "At lines 190–205 and 224–235 the two hook checks require full cursor access. Share a narrow reader for sandboxed Copilot that verifies issue, clone, active membership and current action identity and digest against coordinator-published seat data. Fail closed on missing or stale evidence for that automated seat and preserve existing behavior for other callers. Keep the policy and artifact checks in their existing implementations."
+    },
+    {
+      "path": "test/hookSync.test.ts",
+      "reason": "Extend the existing coordinator verification binding fixture (lines 314–467) with a Copilot issue whose full cursor is inaccessible to Git hooks. Verify frozen checks still win over failing local lists, a missing required artifact still blocks the push, valid publication succeeds and stale seat evidence cannot authorize it. The planned launcher child test covers filesystem permissions alone."
+    }
+  ]
+}
