@@ -156,7 +156,8 @@ export interface TerminalAdapter {
    * must share the vendor rules in tmux.ts before enabling automatic delivery. Keep timed
    * batches, draft protection, submit-only recovery and key choices intact. Recapture for
    * Antigravity and gate each Grok key, checking the exact composer before Enter. Unknown text
-   * in Antigravity's box gets one uncharged Space, never repeated while that text is unchanged.
+   * on the first row of an idle recognized prompt box (Antigravity, Claude, Codex, Muse, or
+   * focused Grok) gets one uncharged Space, never repeated while that text is unchanged.
    * Recheck authority across waits and before further writes. Call reserveSend once,
    * just before the first write. A partial send must surface as mid-send or throw so the loop
    * can keep the reservation and hold uncertain delivery. Sent only means injection.

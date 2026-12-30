@@ -56,7 +56,17 @@ running tool, and a ready file for its last accepted action. Work that coord wit
 gets no ready file, so its finished turn is enough. A session that has done nothing
 needs neither. If an earlier message to the reviewer was never confirmed, coord waits
 for a turn that finishes after it, however unused the session looks. The pane must run the vendor's CLI outside copy mode and show an empty
-prompt with no dialog below it in two captures. In a layout without a box around the
+prompt with no dialog below it in two captures. Below Claude's closed prompt box,
+only interactive controls block a restart (a selected menu entry, numbered or
+`y/n` choice, explicit permission opener or confirmation question, key hint such
+as `Enter to confirm`, `[Enter] Accept`, `Enter = accept` or `Use ↑/↓ then Enter`,
+or a `?` question with a bare `Yes`, `No` or `Cancel` row below it), so custom
+status lines with arrows (`175.9k↑ 354↓`), a trailing `?`, or branch names
+containing `enter`, `esc` or `press` still allow restarting. When a restart waits
+for a blocking screen row—a dialog, draft, trust prompt, usage-limit banner or
+Antigravity account check—the wait message quotes that row (bounded and with
+known secret shapes masked; running-turn waits stay unquoted so ticking timers
+do not repeat logs). In a layout without a box around the
 prompt, any extra row below it could be an unsent draft, even one worded like a footer.
 Claude and Antigravity may therefore show only their one known footer row there, and
 Codex must show its dim placeholder, which disappears once anything is typed.
@@ -185,20 +195,29 @@ such dialog below.
 
 The vendor's own hint in the box counts as empty: Claude's dim suggestion and
 Antigravity's startup hint, in palette color 103 or, from CLI 1.6.5, bright black
-(SGR 90). Any other text is a draft, with one test for Antigravity below. The
+(SGR 90). Any other text is a draft, subject to the one-Space suggestion test below. The
 box ends only at a rule with the same column and width as the one above it, so an
 indented divider or marker belongs to the draft, and so does any other row in the
 box, indented or not. If no matching rule closes Claude's box, only an empty first
 row with nothing but a rule under it passes. The rule above Claude's prompt can hold
 a label.
 
-Antigravity may show a suggestion coord does not know. When its closed box has such
-text on the first row, coord presses Space once and reads the screen again, up to
-three times. If the box is now empty, delivery goes on. If not, the text is a draft:
-coord refuses with `antigravity-composer-not-ready` and sends nothing else. The Space
-stays, because removing it could delete something the owner has typed since. The same
-text is not tested again until it changes or the box is empty. This test costs no
-send and raises no hold.
+Any automatic-delivery agent (Antigravity, Claude, Codex, Muse or Grok) may show
+a suggested prompt coord does not recognize. Whenever an authorized handoff,
+resend or relaunch sees unfamiliar visible text on the first row of a recognized,
+idle, focused prompt—with no running turn, no open dialog or menu and no Vim
+command mode (closed box for Antigravity and Claude, known footer with no menu
+rows for Codex, parsed composer for Muse, focused box for Grok)—coord presses
+Space once and reads the screen again, up to three times. If a fresh capture
+proves the prompt is now empty, delivery goes on and rechecks emptiness before
+typing. If the text stays or changes instead (even if it mentions the action ID),
+coord refuses with `<agent>-composer-not-ready` and sends nothing else. Because
+this test runs at any eligible handoff rather than only at first startup, an
+unfinished owner draft can gain one trailing Space; the Space stays, because
+removing it could delete something the owner has typed since. The same text
+(measured without Grok's right border and ignoring trailing spaces) is not tested
+again until it changes or the prompt is observed empty or holding this action's
+message. This test costs no send and raises no hold.
 
 Any other Claude layout is refused unless its prompt is seen to be empty: a bare
 marker, or one with only the dim suggestion, and no indented row under it. A
@@ -242,9 +261,12 @@ it must pass the same checks. If the footer offers `Space:prompt`, the transcrip
 has the keyboard. Coord then presses Space if the composer shows only Grok's
 `Build anything` hint, and otherwise waits. Text is typed only into a focused,
 empty composer, or one holding only Grok's own gray italic suggestion, which
-typing replaces.
+typing replaces, or after this delivery's own one-Space test cleared an unknown
+first-row suggestion.
 The screen is then read again, and Enter is pressed only if the composer holds
-exactly that message. If the same message was already waiting, only Enter is
+exactly that message (or, solely when that same delivery's suggestion Space just
+cleared the box, that message with one leading space; a focus-only Space never
+grants that allowance). If the same message was already waiting, only Enter is
 sent. Sign-in, trust and permission screens replace the composer, and Enter
 would answer them, so they block both keys. Owner sends skip these checks, but still
 press Space first when only the `Build anything` hint shows, and only Enter when the
@@ -339,19 +361,19 @@ Prompt readiness (`PromptBlockedReason`):
 | `trust-dialog` | the harness is on its trust-this-folder prompt |
 | `claude-no-prompt` | no idle prompt is visible |
 | `claude-usage-wait` | Claude is waiting for a usage limit |
-| `claude-composer-not-ready` | Claude's prompt box holds text that is not this action's message |
+| `claude-composer-not-ready` | Claude's prompt box holds text that is not this action's message, and (when idle in a closed box) one Space did not clear it |
 | `grok-turn-chrome` | a turn is in flight |
 | `grok-no-prompt` | Grok's composer is not visible; it may be waiting for sign-in, trust or a permission answer |
-| `grok-composer-not-ready` | the composer holds text that is not exactly this message |
+| `grok-composer-not-ready` | the composer holds text that is not exactly this message, and (when focused and idle) one Space did not clear it |
 | `antigravity-turn-chrome` | a turn is in flight, shown by a spinner row, a live status word or `esc to cancel` |
 | `antigravity-verify-overlay` | the account-verify overlay is up and discards keys |
 | `antigravity-no-prompt` | splash, no prompt yet, or a menu below the prompt |
 | `antigravity-composer-not-ready` | Antigravity's prompt box holds text that is not this action's complete current message, and one Space did not clear it |
 | `codex-turn-chrome` | Codex's `Working (… esc to interrupt)` status line is up |
-| `codex-composer-not-ready` | draft text or an unrecognized layout prevented coord from confirming an empty Codex prompt |
+| `codex-composer-not-ready` | draft text (not cleared by one Space in an idle recognized composer) or an unrecognized layout prevented coord from confirming an empty Codex prompt |
 | `muse-turn-chrome` | Muse's busy line with its elapsed timer (`(3s · esc to interrupt)`, possibly shortened or clipped) is up; Enter would steer that turn |
 | `muse-no-prompt` | no Muse composer, or an unknown screen (splash, menu, dialog, missing or replaced status footer) |
-| `muse-composer-not-ready` | the Muse composer holds text other than this action's complete current prompt, or changed before the final recapture |
+| `muse-composer-not-ready` | the Muse composer holds text other than this action's complete current prompt (and one Space did not clear it), or changed before the final recapture |
 
 In-flight status words (`Thinking`, `Working`, `Generating`, `Running`) match
 only at the start of a line, after whitespace or a spinner glyph, and only with

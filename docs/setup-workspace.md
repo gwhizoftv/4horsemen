@@ -516,10 +516,12 @@ Narrow panes shorten or clip that line (`runn… (24s · esc to interrupt)`,
 `(…s ·` is what identifies it. The measured placeholder uses foreground RGB
 `103,108,116` (`SGR 38;2;103;108;116`), which counts as empty even when the hint
 wraps across lines. Matching hint words, SGR dim alone, and unknown colors do
-not establish an empty composer. Text after a foreground reset or a switch to
-another foreground color is an owner draft (`muse-composer-not-ready`), as is
-any other non-placeholder text, unless it is this action's complete current
-prompt, which is then submitted without retyping. If the composer changes
+not establish an empty composer. Unfamiliar visible text on the first row gets
+the shared one-Space suggestion test (see [Keystroke safety](readiness-policy.md#keystroke-safety))
+so an unknown startup sample clears automatically; text that stays, or text
+after a foreground reset or a switch to another foreground color on a later line,
+is treated as an owner draft (`muse-composer-not-ready`), unless it is this
+action's complete current prompt, which is then submitted without retyping. If the composer changes
 between the first check and the final recapture, delivery defers and decides
 again on the next poll. An unknown screen, including a missing or replaced
 footer, fails closed (`muse-no-prompt`). Delivery
