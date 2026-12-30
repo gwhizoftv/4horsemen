@@ -1,0 +1,19 @@
+{
+  "actionId": "d4d41e3e-1c1c-42fd-997e-abb891ca791d",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "17ec461a0b72f896a11f357b0747512fbdcc1d8ca1f815c29aac88e1d6549c2a",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "The revised design, file map and tests cover all 15 required changes and every review finding on the selected plan: saved completion takes precedence over handoff and attach even with hooks pending, output stays buffered until the handoff decision, unrelated restore errors still propagate, other UI modes are unchanged, and a fresh start runs through the real defaultStartEffects.",
+  "requiredChanges": [],
+  "responseSha256": "56c029d60ba094641b5d25fa95ba4c0b90015085b8294e6ee24faab7d1f807c1",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "146c1e7e5c909686bb72fe0765c0852d6732cbf0",
+    "path": ".plans/issue-377/plan.md"
+  },
+  "round": 1
+}

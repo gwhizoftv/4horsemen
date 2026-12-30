@@ -1,0 +1,19 @@
+{
+  "actionId": "a35ee58d-14b3-43b7-acf1-cdd5077a548c",
+  "agent": "muse",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "17ec461a0b72f896a11f357b0747512fbdcc1d8ca1f815c29aac88e1d6549c2a",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "The revision incorporates all fifteen ballot changes and every selected-plan review finding, with the pending-hook completion drain, no-adapter buffering, and real defaultStartEffects fresh-start test specified inside the retained seven-file map and all plan headings intact.",
+  "requiredChanges": [],
+  "responseSha256": "3dd09b8553cb19987dc652e1e8a3a8beabf9ae5f8aa35ed1f82769622eb9a0a4",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "146c1e7e5c909686bb72fe0765c0852d6732cbf0",
+    "path": ".plans/issue-377/plan.md"
+  },
+  "round": 1
+}

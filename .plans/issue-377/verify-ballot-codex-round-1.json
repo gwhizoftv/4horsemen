@@ -1,0 +1,19 @@
+{
+  "actionId": "df39189a-0093-426f-bba0-47dcb14cef62",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "17ec461a0b72f896a11f357b0747512fbdcc1d8ca1f815c29aac88e1d6549c2a",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "The revised design, file map and tests address all 15 changes and five reviews by checking saved completion before handoff even with pending hooks, buffering until console fallback is decided, and exercising the real startup effects.",
+  "requiredChanges": [],
+  "responseSha256": "4e2fd254c9bc4a3e0c72e7123da18f7c49a0e009704e9ce87d1c66bdc3e59b5a",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "146c1e7e5c909686bb72fe0765c0852d6732cbf0",
+    "path": ".plans/issue-377/plan.md"
+  },
+  "round": 1
+}
