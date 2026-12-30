@@ -1,0 +1,54 @@
+{
+  "actionId": "3e0156e0-5dbe-403a-bfe1-fbda672d7a0c",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "47ff111f8f3eb6bb286af2d8769c1112ca6f44fac37ba93ff12af2fd0b25a376",
+  "issue": 355,
+  "issueSessionId": "issue-355:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "bc862be2397ad124d27f13c40f7d97405e927cfa",
+      "path": ".plans/issue-355/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "cd19c16d4918f725eb15bcd6235d74989a216fb3",
+      "path": ".plans/issue-355/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "daf6b372d9d4b5dee5b1691b2034187a38286635",
+      "path": ".plans/issue-355/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude’s plan confines the restart change to Claude’s closed box and reuses the existing delivery path for all five adapters, including relaunched Muse and Grok sessions that provide no startup callback.",
+  "requiredChanges": [
+    "Keep the narrower matcher specific to Claude’s closed box and preserve existing dialog checks elsewhere. Also block explicit permission questions such as “Do you want to proceed?”, a question followed by unmarked Yes and No rows, bracketed or assigned key instructions like “[Enter] Accept  [Esc] Reject” or “Enter = accept”, and “Use ↑/↓ then Enter”. Extend the scripted restart cases to distinguish these dialogs from the issue’s ordinary status text.",
+    "Carry the actual blocking row through early screen refusals such as trust and usage banners as well as the prompt checks. Strip terminal controls, bound and escape the quote, preserve ordinary spacing and mask secrets before displaying or saving it. Identify private drafts by composer line and a redacted marker. Use a stable excerpt for a running turn so elapsed time alone cannot change the wait. Check the quoted row on a second-capture veto.",
+    "Before a new Space probe and again before pasting after it, require a recognized idle, focused input with no dialog, running turn or command mode. For Claude require a closed box, no controls below it and no claudeTurnChrome. For Codex check actual turn readiness without the queue exception, require a known footer and rule out menu content after removing the first › marker and examining subsequent rows. Add zero-key checks for a live turn, a Claude dialog and a Codex choice menu with or without its footer.",
+    "Require affirmative emptiness of the same recognized composer after Space. A null proofRefusal can also mean an owner edit now contains the current action ID. Stop without a charge, text or Enter if a changed nonempty draft or pending message appears during the probe. Keep submit-only recovery for messages present before probing. Exercise the intervening edit with a scripted recapture.",
+    "Normalize Grok input without the right border before trimming trailing spaces for spaceTested. Clear cached probe state for every adapter when the composer is seen ready. Distinguish focus Space from a successful suggestion probe, allowing exactly one retained leading space only in the latter’s post-type message check. Cover an unchanged framed draft across two polls and a retained Space before Enter with the corrected mock.",
+    "Include src/terminal.ts in the file list for the TerminalAdapter.nudge contract comment. Document when an eligible automatic handoff or relaunch may leave one Space in a draft. Keep the existing authorization and reviewer identity checks, and retain zero-key expectations for unsafe screens and drafts first seen on final recapture."
+  ],
+  "responseSha256": "493d5c1ff74774b8a7a75fc943dea864e899a92bdee59a96047b8661ba831866",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "0813111a09562660f74bb69c23d18692b4573bce",
+      "path": ".plans/issue-355/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "82e373a0cb413ca49de2343eb5f418d8f8d0ddf7",
+      "path": ".plans/issue-355/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6e841dfb6075617dfb6e888d32f1f231ab3908f4",
+      "path": ".plans/issue-355/review.md"
+    }
+  ]
+}

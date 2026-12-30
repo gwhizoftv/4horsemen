@@ -1,0 +1,61 @@
+{
+  "actionId": "d73dd0c4-8c1a-41f1-a178-77efdaa8afa6",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "47ff111f8f3eb6bb286af2d8769c1112ca6f44fac37ba93ff12af2fd0b25a376",
+  "issue": 355,
+  "issueSessionId": "issue-355:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "bc862be2397ad124d27f13c40f7d97405e927cfa",
+      "path": ".plans/issue-355/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "cd19c16d4918f725eb15bcd6235d74989a216fb3",
+      "path": ".plans/issue-355/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "daf6b372d9d4b5dee5b1691b2034187a38286635",
+      "path": ".plans/issue-355/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan has the smallest scope that covers both faults, because it leaves the shared dialog check unchanged, covers relaunched agents without new run-loop state and updates the documents, and its gaps are small guards listed as required changes.",
+  "requiredChanges": [
+    "Send the test Space only when no turn is running and no dialog is open. In shownInput, refuse Claude when claudeTurnChrome matches or a dialog row is below its box, refuse Codex when its own readiness reports a turn, and refuse Antigravity when a dialog is below its box. Add zero-key cases for Claude text above 'Enter to confirm · Esc to cancel' and for Claude and Codex text during a running turn.",
+    "After the test Space, continue only if a fresh capture shows the recognized prompt is empty. A match on the pending action ID must not count, because an owner draft that mentions the ID would then be submitted. Add a case where a Claude draft gains the action ID after Space and nothing more is sent.",
+    "Extend CLAUDE_DIALOG_ROW so these rows below Claude's box still block a restart: 'Do you want to proceed?' and the other question openers (do you trust, would you like, are you sure); key names in brackets or followed by '=' or ':', such as '[Enter] Accept  [Esc] Reject' and 'Enter = accept'; and an arrow pair followed by a key name, such as 'Use ↑/↓ then Enter'. Add one blocking case of each kind.",
+    "Block a restart when a row ending in '?' below Claude's box is followed directly by rows that are only answers, such as 'Continue?' then 'Yes' and 'No'. A status line row that merely ends in '?' must still be allowed.",
+    "Keep the new pattern local to rows below Claude's closed box when deciding on a restart. The shared dialogBelow result must stay exactly as it is today for Antigravity, Codex pending prompts and the hook-idle checks.",
+    "For Codex, require a known footer row before the test Space. Check the first row without its '›' marker for a numbered or other choice, and the rows after it with dialogRow. Add zero-key cases for a menu with no footer and for one above a known footer.",
+    "Build the spaceTested key for Grok from the row text without its right border, then trim it, so the added Space does not make an unchanged draft look new. Test two polls of a Grok draft and expect one Space.",
+    "Clear spaceTested for every agent, including Grok, once its prompt is seen to be empty or its own message is waiting, not only in the Antigravity branch.",
+    "Accept one leading space before Grok's message only in the delivery whose own test Space cleared the suggestion. Keep exact matching everywhere else. Cover both a kept and a swallowed Space.",
+    "Quote the matching row for a folder-trust refusal as well, since that wait also comes from one identifiable row. Keep running-turn waits unquoted, because their timers would log and save a new reason on every check.",
+    "Mask secrets with the existing redactDiagnostic when the quoted row is text from the prompt itself, because the reason is saved in local run state and shown in coord status. Quote rows below the prompt unchanged, apart from removing control characters and limiting the length.",
+    "Add src/terminal.ts to the file list for one comment: the nudge description says only Antigravity's box gets the test Space. Its types and signatures stay unchanged.",
+    "State in docs/readiness-policy.md that the test Space can happen at any handoff, not only at startup, and can therefore add one space to an unfinished owner draft."
+  ],
+  "responseSha256": "440c873d01b6c80aba455c85c7b20bc5fbdc036a354cc9a2ec89968abf866326",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "0813111a09562660f74bb69c23d18692b4573bce",
+      "path": ".plans/issue-355/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "82e373a0cb413ca49de2343eb5f418d8f8d0ddf7",
+      "path": ".plans/issue-355/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6e841dfb6075617dfb6e888d32f1f231ab3908f4",
+      "path": ".plans/issue-355/review.md"
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "actionId": "8382520f-cd62-4b7e-89ec-e117be76366a",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "47ff111f8f3eb6bb286af2d8769c1112ca6f44fac37ba93ff12af2fd0b25a376",
+  "issue": 355,
+  "issueSessionId": "issue-355:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "bc862be2397ad124d27f13c40f7d97405e927cfa",
+      "path": ".plans/issue-355/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "cd19c16d4918f725eb15bcd6235d74989a216fb3",
+      "path": ".plans/issue-355/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "daf6b372d9d4b5dee5b1691b2034187a38286635",
+      "path": ".plans/issue-355/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the cleanest, minimal-scope base (keeping shared dialogBelow intact, avoiding an unnecessary runLoop startup flag that breaks relaunched hookless agents, preserving ticking-turn wait deduplication, and updating both docs) and needs only targeted revisions to close the Space-probe safety, Grok-framing, post-Space emptiness, CLAUDE_DIALOG_ROW, early-veto quoting, and terminal.ts JSDoc gaps.",
+  "requiredChanges": [
+    "In shownInput/testSuggestion, block probing during live turns and open dialogs: require !claudeTurnChrome(text) and no dialog/menu below Claude's closed box, require harnessPromptReadiness(text, \"codex\").ready (no codex-turn-chrome) and a non-empty Codex footer (footer.length > 0) so footerless Codex menus cannot match codexTail, and check Codex composer rows for inline dialogs/choices after stripping row 0's leading '›' marker (plus dialogRow on rows.slice(1)) so menuBelow does not reject ordinary Codex prompts.",
+    "For Grok in testSuggestion/spaceTested, strip the closing '│' border (raw.slice(0, raw.lastIndexOf(\"│\"))) before .trimEnd() when computing the spaceTested key and checking row-0 emptiness so a trailing space added inside the frame does not trigger repeated Space presses on every poll; and clear spaceTested.delete(target) unconditionally for all agents in nudge once the prompt is ready and in deliverGrok when submitOnly or empty.",
+    "In the post-Space polling loop, accept success only when the recaptured composer is provably empty (never merely because promptPending matched an edited draft containing the action ID), stopping without reserving a send if non-empty text changes.",
+    "Expand CLAUDE_DIALOG_ROW to also block explicit confirmation question openers ('do you want', 'do you trust', 'would you like', 'are you sure' ending in '?'), standalone action openers ('allow', 'approve', 'confirm', 'deny', 'reject' with '(?![\\w-])\\b'), bracketed or '=' / ':' key hints (e.g. '[Enter] Accept', 'Enter = accept'), arrow-pair + key/action hints (e.g. 'Use ↑/↓ then Enter'), and a bare question row immediately followed by option rows (e.g. 'Continue?' / 'Yes' / 'No'), while keeping arbitrary '?'-ending status rows and enter/esc/press branch names ready.",
+    "Carry and quote the matched blocking row in idleScreenProblem for early static readiness vetoes (such as trust-dialog's 'Workspace Trust Required' line) as well as prompt/dialog/footer refusals, stripping ANSI and control characters without collapsing ordinary visible spacing while keeping ticking running-turn waits unquoted.",
+    "Add src/terminal.ts to Exact File List to update TerminalAdapter.nudge's one-sentence JSDoc from Antigravity-only to all idle recognized composers, and note in docs/readiness-policy.md that the one-Space test can run on any handoff (not only first startup)."
+  ],
+  "responseSha256": "734f39d0da8376d461f1fc7f9173a76ce877730309bb20e3e36cb785b7346944",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "0813111a09562660f74bb69c23d18692b4573bce",
+      "path": ".plans/issue-355/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "82e373a0cb413ca49de2343eb5f418d8f8d0ddf7",
+      "path": ".plans/issue-355/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6e841dfb6075617dfb6e888d32f1f231ab3908f4",
+      "path": ".plans/issue-355/review.md"
+    }
+  ]
+}
