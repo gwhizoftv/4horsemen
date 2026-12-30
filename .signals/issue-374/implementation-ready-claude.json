@@ -1,0 +1,28 @@
+{
+  "protocolVersion": 1,
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "agent": "claude",
+  "inputSetHash": "e9c3724885f4285a5eff7b062adf111c49a46095e0466b3066d10c39d19497d7",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "d41c6cbc8b4674b662775f7bce0d0f6928335e1a",
+  "scopeHash": "2eb7d48c6bcea08b72d2479cd6f10cef9510f52853f8b298355c860f2805232d",
+  "approvedPaths": [
+    "TmuxController.nudge",
+    "action.md",
+    "docs/coord-driver.md",
+    "docs/readiness-policy.md",
+    "options.review",
+    "src/cli.ts",
+    "src/interactive.ts",
+    "src/runLoop.ts",
+    "src/terminal.ts",
+    "src/tmux.ts",
+    "test/cli.test.ts",
+    "test/interactive.test.ts",
+    "test/runLoop.decisions.test.ts",
+    "test/runLoop.runner.test.ts",
+    "test/runLoop.workflow.test.ts",
+    "test/tmux.test.ts"
+  ]
+}
