@@ -1,0 +1,19 @@
+{
+  "actionId": "6c140158-74c6-4a56-b307-b254050a1ee8",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "6d39f3e0bcb2891ae8d9b96c2196c45fec065877eb9d63c44c1592617ad18c9e",
+  "issue": 382,
+  "issueSessionId": "issue-382:42a953b6bde7c09ef4820bd299033fd8337861f0",
+  "protocolVersion": 2,
+  "rationale": "The revised plan retains the exact four-file scope, wording, adjacency and preservation tests, cites both bound review commits, and accounts for all bound ballots and reviews with no remaining omissions.",
+  "requiredChanges": [],
+  "responseSha256": "27b68b6efe0803a0d9f02c2eb1cf25741e66bc5c1260bc8c9523923e29106710",
+  "revisedPlan": {
+    "agent": "antigravity",
+    "commitSha": "d4ed508f14758b51c8027561ce7aa5eff2c93e70",
+    "path": ".plans/issue-382/plan.md"
+  },
+  "round": 1
+}
