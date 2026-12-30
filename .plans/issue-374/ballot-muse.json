@@ -1,0 +1,73 @@
+{
+  "actionId": "16ece8e3-10a0-45e1-8b54-8fc1dad75ad7",
+  "agent": "muse",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "844e786c7c7ca8b8fd5a6928b1d4120f31395b9ea0c5e806699d37a236da77d1",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "ecaa4b760f9edbf950e81a13236b4522d285beb1",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "6bc3aebfd21effa260364f2deb586e9c65313de7",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ab066ef03a7a56aee1600b969e09968fef2095db",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "4290c350a0396a8a24cddf7f8b629d02ca07333a",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "c00c5d637dc73d00bb093ef2b52a43263f0ee007",
+      "path": ".plans/issue-374/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the only one with a measured root-cause diagnosis (the SGR 90 hint), an unreserved per-draft-bounded Space probe, forced Grok and first-review owner delivery, and a distinct /steer! form, needing only the forced-n fallback, an opt-in startup hold, a non-destructive probe, and guarded first-review delivery added.",
+  "requiredChanges": [
+    "Forced n must not require an outstanding action: when ownerReminderMessage is null and no reserved final review owns the agent, send renderNudgeText(runtime.action) with resend=true (the already-wrote-complete prefix) via remind, without markActionInjected, send credit, reservation or cursor mutation, and update the existing no-owed-action tests in test/runLoop.runner.test.ts and test/runLoop.workflow.test.ts.",
+    "Add an opt-in local startup hold: a --pause flag on coord <issue> and coord start <issue> that calls setOwnerPause(paths, true) before the first tick (skipping the initial automatic runTick), launches terminals so the owner can type trust/settings input, and releases via the existing p/Space or resume path; normal unflagged starts stay automatic and remote.ts stays out of scope.",
+    "Remove the BSpace step from the Antigravity Space probe: after a failed probe leave the single Space, cache the probed box text per target with trailing whitespace ignored, and never re-probe while that text is unchanged, so no owner character can be deleted and no draft accumulates spaces across polls.",
+    "Keep the first Antigravity final-review copy on a checked path: retain orderAgentAction, reserveReviewPrompt via begin, reviewSendProblem and reviewTerminalProblem, and prove the review composer is empty (or refuse/defer) before remind types, so the review cannot be appended to a draft or delivered to an already-used session; likewise keep refusing immediate steer text to a reviewer whose review is still unsent.",
+    "Fix the verification commands in the plan: run test/cli.test.ts only under vitest.system.config.ts if it is changed, and run the four named fast test files in full under vitest.config.ts, plus pnpm lint and pnpm typecheck."
+  ],
+  "responseSha256": "b4cf607f63016aca4fde477b882457e2cd7ff58db28fcd77f51158265c6c58ef",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "9463873313aeef125424153273feeb2382d740f3",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7a26f5626f4f7201b1a4bc7fbb39a0a400b30556",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1efe2e183e65da1c6e53e740df8acb57d50a3f04",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "38dfaa287c1ebfd6ea15edc9ee5cde9372b8318f",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "8e5450a09f3c21be24526645dc54bc5c28fa671a",
+      "path": ".plans/issue-374/review.md"
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "actionId": "3e846db2-b409-4af9-a93e-4e243e5fdd36",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "844e786c7c7ca8b8fd5a6928b1d4120f31395b9ea0c5e806699d37a236da77d1",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "ecaa4b760f9edbf950e81a13236b4522d285beb1",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "6bc3aebfd21effa260364f2deb586e9c65313de7",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ab066ef03a7a56aee1600b969e09968fef2095db",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "4290c350a0396a8a24cddf7f8b629d02ca07333a",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "c00c5d637dc73d00bb093ef2b52a43263f0ee007",
+      "path": ".plans/issue-374/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the strongest base because it uniquely diagnoses Antigravity's measured ESC[90m hint color, cleanly separates /steer! from queued /steer on the existing owner queue, removes Grok and first-review screen vetoes from remind while protecting unsent review sessions, and only needs --pause startup support, no-owed-action forced n, and dropping destructive BSpace from the Space probe.",
+  "requiredChanges": [
+    "Add an opt-in --pause flag on coord <issue> and coord start <issue> in src/cli.ts (calling setOwnerPause(paths, true) before startEffects and skipping the initial runTick when paused, while preserving unattended unflagged starts) and cover it in test/cli.test.ts run with vitest.system.config.ts.",
+    "Allow forced n in CoordinatorRunLoop.sendOwnerReminder to send even when ownerReminderMessage returns null (outside an active unconfirmed final-review reservation), using renderNudgeText(runtime.action, undefined, undefined, true) or an assignment-independent check-in via remind without calling markActionInjected, charging actionSafety, or mutating cursors/complete; add test/runLoop.workflow.test.ts to the file list and update its no-owed skip expectation alongside test/runLoop.runner.test.ts.",
+    "Do not send BSpace after a failed Antigravity Space probe (which can delete a character typed by the owner during recapture waits); leave the single Space as issue 374 accepts and cache the .trimEnd() box text per target so unchanged drafts are not re-probed.",
+    "Gate the Antigravity Space probe on !composerLineEmpty(box.rows[0].raw, \"antigravity\") so empty-first-line multi-line drafts are not probed, and handle or update the if-shell mock in test/tmux.test.ts for firstReview owner-draft checks."
+  ],
+  "responseSha256": "3a4591d2502157ca6bb18e4b24c87212053b74473d37a9709b9c5d4d1fddf592",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "9463873313aeef125424153273feeb2382d740f3",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7a26f5626f4f7201b1a4bc7fbb39a0a400b30556",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1efe2e183e65da1c6e53e740df8acb57d50a3f04",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "38dfaa287c1ebfd6ea15edc9ee5cde9372b8318f",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "8e5450a09f3c21be24526645dc54bc5c28fa671a",
+      "path": ".plans/issue-374/review.md"
+    }
+  ]
+}

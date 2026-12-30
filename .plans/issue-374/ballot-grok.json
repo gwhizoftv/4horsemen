@@ -1,0 +1,74 @@
+{
+  "actionId": "1ff401ef-3c1d-4d2d-b185-a33c3ecde384",
+  "agent": "grok",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "844e786c7c7ca8b8fd5a6928b1d4120f31395b9ea0c5e806699d37a236da77d1",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "ecaa4b760f9edbf950e81a13236b4522d285beb1",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "6bc3aebfd21effa260364f2deb586e9c65313de7",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ab066ef03a7a56aee1600b969e09968fef2095db",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "4290c350a0396a8a24cddf7f8b629d02ca07333a",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "c00c5d637dc73d00bb093ef2b52a43263f0ee007",
+      "path": ".plans/issue-374/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the closest base because it diagnoses the measured Antigravity hint, bounds the Space probe, and keeps queued /steer separate, but it still needs a pre-run typing window and forced n without an outstanding action.",
+  "requiredChanges": [
+    "Make forced n deliver even when no action is outstanding: resend the owed action when one exists, otherwise send a generic wake-up that does not invent a missing action prompt or ask an agent to redo submitted work; keep final-review session identity checks.",
+    "Give the owner a way to type to agents before automatic JOIN delivery on a fresh start, using the existing manual pause and a tested release, without changing initialCursors for every fixture.",
+    "Recognize the measured Antigravity ESC[90m hint as empty, keep the uncharged Space probe for unknown text, bound that probe to one attempt per unchanged composer text, and do not send BSpace after a failed probe.",
+    "Keep plain /steer as queued cohort guidance and use a distinct immediate form; refuse immediate steer text to a reviewer whose first review send is still pending.",
+    "Route forced n and immediate steer through remind for every agent including Grok, while automatic sends keep their current readiness checks.",
+    "Update docs/readiness-policy.md, docs/coord-driver.md, and the existing tests that currently expect n to skip when nothing is owed, including test/runLoop.runner.test.ts and test/runLoop.workflow.test.ts."
+  ],
+  "responseSha256": "557b7afd5d45e13c5d0a176291ce2b4c368aff5d686155e1495bd804b609e5ff",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "9463873313aeef125424153273feeb2382d740f3",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7a26f5626f4f7201b1a4bc7fbb39a0a400b30556",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1efe2e183e65da1c6e53e740df8acb57d50a3f04",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "38dfaa287c1ebfd6ea15edc9ee5cde9372b8318f",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "8e5450a09f3c21be24526645dc54bc5c28fa671a",
+      "path": ".plans/issue-374/review.md"
+    }
+  ]
+}

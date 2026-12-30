@@ -1,0 +1,73 @@
+{
+  "actionId": "76571beb-ea3c-44e2-a417-126810bc0200",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "844e786c7c7ca8b8fd5a6928b1d4120f31395b9ea0c5e806699d37a236da77d1",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "ecaa4b760f9edbf950e81a13236b4522d285beb1",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "6bc3aebfd21effa260364f2deb586e9c65313de7",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ab066ef03a7a56aee1600b969e09968fef2095db",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "4290c350a0396a8a24cddf7f8b629d02ca07333a",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "c00c5d637dc73d00bb093ef2b52a43263f0ee007",
+      "path": ".plans/issue-374/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude identifies the measured Antigravity hint, reuses the owner queue and preserves queued steering and review identity checks, but needs action-independent nudges, a pre-run pause and a non-destructive probe.",
+  "requiredChanges": [
+    "Forced n must send to a live selected agent even before JOIN, while waiting for peers or when completion is pending. Resend the current action only if owed. Otherwise send a generic wake-up telling the agent to wait if no work is outstanding. Never direct it to execute a missing or stale file, mark an action injected, alter completion files or spend automatic credit for a wake-up.",
+    "Cover paused mixed all-agent delivery and pending completion in test/runLoop.runner.test.ts and reconcile the existing no-owed-action expectation in test/runLoop.workflow.test.ts:882 if ordinary n becomes forced. Include every affected test in the file map and run it in full. Document the fallback and warn about forced input answering dialogs.",
+    "Add an opt-in paused start on fresh numeric and explicit start commands using setOwnerPause before the first automatic tick. Open writable agent views, defer JOIN publication and automatic input until release, and preserve unattended defaults and resume behavior. Document release and add test/cli.test.ts coverage using vitest.system.config.ts.",
+    "Remove BSpace from the automatic probe. Leave at most one Space per unchanged draft, ignoring probe-added trailing whitespace on repeated polls. Never charge or raise a hold solely for the probe. Test concurrent typing, repeated polls, empty-first-line multiline drafts and guarded review keys in test/tmux.test.ts, distinguishing Space from Enter.",
+    "Maintain session and pane authority across all forced sends including wake-ups. Protect unverified review launches from generic text, retain first-copy ordering and reservation for a verified forced review, and test these paths in test/runLoop.decisions.test.ts."
+  ],
+  "responseSha256": "07b8589435f3fc3a9c4c88083425b47079be288189163d6aa47ab2285001d309",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "9463873313aeef125424153273feeb2382d740f3",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7a26f5626f4f7201b1a4bc7fbb39a0a400b30556",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1efe2e183e65da1c6e53e740df8acb57d50a3f04",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "38dfaa287c1ebfd6ea15edc9ee5cde9372b8318f",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "8e5450a09f3c21be24526645dc54bc5c28fa671a",
+      "path": ".plans/issue-374/review.md"
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "actionId": "584527a4-c372-46b7-9716-575390d6d356",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "844e786c7c7ca8b8fd5a6928b1d4120f31395b9ea0c5e806699d37a236da77d1",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "ecaa4b760f9edbf950e81a13236b4522d285beb1",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "6bc3aebfd21effa260364f2deb586e9c65313de7",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ab066ef03a7a56aee1600b969e09968fef2095db",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "4290c350a0396a8a24cddf7f8b629d02ca07333a",
+      "path": ".plans/issue-374/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "c00c5d637dc73d00bb093ef2b52a43263f0ee007",
+      "path": ".plans/issue-374/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the only one that fixes the measured hint colour behind the current refusals, and it already has an uncharged Space test, owner sends without screen vetoes and a separate forced steering form, but it must add n without an outstanding action and an opt-in paused start, and must drop the BSpace.",
+  "requiredChanges": [
+    "Owner guidance: n must type to the selected agent even when it has no outstanding action. In sendOwnerReminder, replace the no-owed-action skip with a send through remind. Keep resending the bound action when one is owed. The no-action send must work before JOIN, while waiting for peers, with a pending completion, and during pauses and holds. It must not call markActionInjected, spend credit, create an action or change completion files.",
+    "With nothing owed, n must use a message that is valid whether or not action.md exists: tell the agent to execute the action at that path only if the file exists and it has not already completed it, and otherwise to wait. Do not send a bare 'execute your current action', which could point to a missing file or repeat submitted work. Journal it as an owner send without actionId.",
+    "Add an opt-in local flag, --start-paused, to 'coord <issue>' and 'coord start <issue>'. For a fresh issue, call the existing setOwnerPause after state is initialized and before the agents launch, so nothing is sent until the owner presses p or runs coord resume. Print how to release it. For an existing issue, refuse the flag and point to the normal pause. Unflagged starts stay automatic. Paused ticks stay observation-only. Remove the plan's claim that no start hold is needed.",
+    "Do not send BSpace after a failed Space test: the owner may have typed since, and it would delete their character. Leave the one space, return antigravity-composer-not-ready without a reservation or hold, and submit nothing.",
+    "Remember the tested Antigravity text per target with trailing whitespace removed, so the leftover space does not make the same draft look new on the next poll. Test again only when the text really changes, and forget it once the box is empty.",
+    "Run the Space test only when the first row of the closed box holds visible text that is not a known hint. A draft whose first row is empty, such as '>' followed by typed text, must still receive no keys.",
+    "Keep the measured colour fix: composerLineEmpty accepts foreground 90 as well as 5;103 for Antigravity only. Test that the known hint sends with no Space, that idleScreenProblem reads it as empty for the review restart, and that typed text after the hint is still a draft.",
+    "Keep owner sends free of screen vetoes for every agent, including Grok and the first final-review copy. Keep reviewSendProblem, reviewTerminalProblem, the pane identity check and the firstSend record. Both n without an owed action and /steer! must refuse a reviewer whose assigned review has not been sent, explain why, and still deliver to the other selected agents.",
+    "Keep plain /steer as queued guidance only, and /steer! as immediate delivery only, so no text is delivered twice. Use the one existing owner request queue for n and /steer!, so requests keep the order in which the owner made them.",
+    "Add test/cli.test.ts and test/runLoop.workflow.test.ts to the changed-file list. The first covers --start-paused on both start forms and the unchanged automatic start. The second has an assertion near line 882 that expects 'no outstanding action; nothing sent'. Also update the tests in test/runLoop.runner.test.ts that expect the skip.",
+    "In test/tmux.test.ts, cover two polls over the same draft (one Space in total), an owner edit between the Space and the recapture (nothing deleted), and a suggestion on a first review send. Update the review if-shell mock so it can tell Space from Enter, and change the existing single-line draft cases to expect one Space and no charge.",
+    "Correct the test commands: test/cli.test.ts is excluded from vitest.config.ts, so run it with 'pnpm exec vitest run --config vitest.system.config.ts test/cli.test.ts'. Run the other changed files with vitest.config.ts.",
+    "Update the help text, docs/readiness-policy.md and docs/coord-driver.md for --start-paused, n without an outstanding action, /steer!, the Space test and the new hint colour. State plainly that a forced send can answer a dialog, join a draft or interrupt a running turn. Do not add coord remote changes, @agent parsing or new persisted state."
+  ],
+  "responseSha256": "e29f37be5fa51213c6ba28b5a5600250253eedd9e2d2a127973668b5a9643899",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "9463873313aeef125424153273feeb2382d740f3",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7a26f5626f4f7201b1a4bc7fbb39a0a400b30556",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1efe2e183e65da1c6e53e740df8acb57d50a3f04",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "38dfaa287c1ebfd6ea15edc9ee5cde9372b8318f",
+      "path": ".plans/issue-374/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "8e5450a09f3c21be24526645dc54bc5c28fa671a",
+      "path": ".plans/issue-374/review.md"
+    }
+  ]
+}
