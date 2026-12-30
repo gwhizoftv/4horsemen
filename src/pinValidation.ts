@@ -170,11 +170,13 @@ export const isCurrentIssueCoordinationPath = (path: Buffer, issue: number): boo
 export const isCoordinationPath = (path: Buffer): boolean =>
   [".plans/", ".signals/", ".code-reviews/"].some((prefix) => startsWith(path, prefix));
 
+export type CommitRangeInspector = (root: string, base: string, tip: string) => CommitRangeInspection;
+
 /**
  * Shared ancestry and NUL-safe endpoint-diff inspection. Phase-pin validation
  * and finalization apply different path policies to this same trusted range.
  */
-export const inspectCommitRange = (root: string, base: string, tip: string): CommitRangeInspection => {
+export const inspectCommitRange: CommitRangeInspector = (root, base, tip) => {
   const baseExists = runGit(root, ["cat-file", "-e", `${base}^{commit}`]);
 
   if (baseExists.status !== 0) {

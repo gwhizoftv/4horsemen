@@ -1,22 +1,21 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { prepareAgentIssueBranches } from "../src/prepareAgentBranch.js";
 import { readConfig } from "../src/state.js";
-import { cloneGitHubWiringProblem } from "../src/setupWorkspace.js";
+import { removeAgentLifecycleHooks, syncAgentLifecycleHooks } from "../src/agentHookSync.js";
+import { readLocalConfig, trackedLookup } from "../src/gitExec.js";
+import {
+  cloneGitHubWiringProblem, configureCloneGitHubCredential, configureGitAuthor, removeGitWrapper
+} from "../src/setupWorkspace.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
-import { git, repoRoot, tryGit } from "./support/workspaceFixture.js";
-import { product, trackedProduct, gitRepo, installOnce, uninstallOnce } from "./support/installFixture.js";
+import { declaredChecks, git, repoRoot, tryGit } from "./support/workspaceFixture.js";
+import {
+  fakeGit, generatedFiles, gitRepo, installOnce, product, recordedEffects, tempProject, trackedProduct, uninstallOnce, useFakeGit
+} from "./support/installFixture.js";
 
 describe("coord install — two-mode footprint", () => {
-  it("advertises owner-driven manual work after installation", () => {
-    const fixture = trackedProduct();
-    const output: string[] = [];
-    installOnce(fixture, { log: (message) => output.push(message) });
-    expect(output.join("")).toContain("coord manual --product ");
-  });
-
   it("keeps active identities manual-aware and retires clone instruction writers", () => {
     const retired = spawnSync("bash", [join(repoRoot, "scripts/setup_cursor.sh")], { encoding: "utf8" });
     expect(retired.status).toBe(1);
@@ -38,13 +37,23 @@ describe("coord install — two-mode footprint", () => {
     }
   });
 
-  it("leaves the product master with an empty git status", () => {
+  it("leaves the product master untouched and records the install under coord-runtime", () => {
     const fixture = trackedProduct();
-    installOnce(fixture);
+    const output: string[] = [];
+    const result = installOnce(fixture, { log: (message) => output.push(message) });
+    expect(output.join("")).toContain("coord manual --product ");
     expect(git(fixture.productRoot, "status", "--porcelain")).toBe("");
-    expect(existsSync(join(fixture.productRoot, "githooks"))).toBe(false);
-    expect(existsSync(join(fixture.productRoot, "AGENTS.md"))).toBe(false);
-    expect(existsSync(join(fixture.productRoot, ".gitignore"))).toBe(false);
+    for (const name of ["githooks", "AGENTS.md", ".gitignore"]) expect(existsSync(join(fixture.productRoot, name))).toBe(false);
+
+    // The driver's own parser accepts the config unchanged.
+    expect(result.configPath).toBe(join(fixture.coordRoot, "config.json"));
+    const config = readConfig(result.configPath);
+    expect(config.project).toBe("myserver");
+    expect(config.checks).toEqual(declaredChecks);
+    expect(config.agents[0]?.launcher).toBe("start-claude.sh");
+    // Independent of `packageVersion`, which is what wrote this field.
+    const { version } = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as { version: string };
+    expect(config.coordination).toMatchObject({ installRoot: repoRoot, version, vendored: false });
   });
 
   it("leaves a fresh human clone with no coordination hooks and no new obligations", () => {
@@ -69,8 +78,13 @@ describe("coord install — two-mode footprint", () => {
 
   it("wires the agent clone rather than the product", () => {
     const fixture = product();
-    const result = installOnce(fixture);
+    const importProfile = vi.fn(() => ({ status: "installed" as const }));
+    const result = installOnce(fixture, { ownerUi: "terminal", terminalProfileHost: { installed: () => new Set(), importProfile } });
     const clone = result.clones[0] as string;
+
+    // The owner's own applications are set up too, for the agents selected.
+    expect(importProfile).toHaveBeenCalledExactlyOnceWith("Claude 1", expect.any(String));
+    expect(result.changes).toContainEqual(expect.stringContaining("folder trust"));
 
     expect(existsSync(join(clone, ".git", "hooks", "pre-commit"))).toBe(true);
     expect(existsSync(join(clone, "start-claude.sh"))).toBe(true);
@@ -90,17 +104,29 @@ describe("coord install — two-mode footprint", () => {
     }
   });
 
-  it.each([false, true])("keeps tracked instructions and hooks clean through uninstall (case aliases %s)", aliases => {
-    const f = product("plain");
-    const agents = ["codex", "antigravity", "claude", "grok"];
-    const names = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "AGENT_IDENTITY.md",
-      ".codex/hooks.json", ".agents/hooks.json", ".claude/settings.local.json", ".grok/hooks/coord.json"]
-      .map(name => aliases ? name.toUpperCase() : name);
+  const vendorHooks = [["codex", ".codex/hooks.json"], ["antigravity", ".agents/hooks.json"],
+    ["claude", ".claude/settings.local.json"], ["grok", ".grok/hooks/coord.json"]] as const;
+  const ownerFiles = (root: string, names: readonly string[]) => {
     for (const name of names) {
-      mkdirSync(dirname(join(f.productRoot, name)), { recursive: true });
-      writeFileSync(join(f.productRoot, name), `owner ${name}\n`);
+      mkdirSync(dirname(join(root, name)), { recursive: true });
+      writeFileSync(join(root, name), `owner ${name}\n`);
     }
-    git(f.productRoot, "add", "-f", ...names);
+    git(root, "add", "-f", ...names);
+  };
+  const expectOwnerFiles = (root: string, names: readonly string[]) => {
+    const entries = readdirSync(root, { recursive: true, encoding: "utf8" });
+    for (const name of names) {
+      expect(entries.filter(path => path.toLowerCase() === name.toLowerCase())).toEqual([name]);
+      expect(readFileSync(join(root, name), "utf8")).toBe(`owner ${name}\n`);
+    }
+  };
+
+  it("keeps tracked instructions and hooks clean from install through uninstall", () => {
+    const f = product("plain");
+    const agents = ["codex", "antigravity"];
+    // One name as coord spells it and one case alias of each kind.
+    const names = ["AGENTS.md", "CLAUDE.MD", "GEMINI.md", "AGENT_IDENTITY.MD", ".codex/hooks.json", ".AGENTS/HOOKS.JSON"];
+    ownerFiles(f.productRoot, names);
     git(f.productRoot, "commit", "-qm", "owner files");
     git(f.productRoot, "push", "-q", "origin", "main");
     const baselineSha = git(f.productRoot, "rev-parse", "HEAD");
@@ -110,32 +136,50 @@ describe("coord install — two-mode footprint", () => {
       for (const clone of clones) {
         expect(git(clone, "ls-files", "-s", "-v")).toBe(index);
         expect(git(clone, "status", "--porcelain")).toBe("");
-        const entries = readdirSync(clone, { recursive: true, encoding: "utf8" });
-        for (const name of names) {
-          expect(entries.filter(path => path.toLowerCase() === name.toLowerCase())).toEqual([name]);
-          expect(readFileSync(join(clone, name), "utf8")).toBe(`owner ${name}\n`);
-        }
+        expectOwnerFiles(clone, names);
       }
     };
     unchanged();
+    // The user-global status line lands in the fixture, never the owner's home.
+    const statusLine = () => {
+      const settings = join(f.workspaceRoot, "home/.gemini/antigravity-cli/settings.json");
+      return existsSync(settings) ? JSON.parse(readFileSync(settings, "utf8")).statusLine : undefined;
+    };
+    expect(statusLine()).toBeDefined();
     installOnce(f, { agents });
-    unchanged();
     prepareAgentIssueBranches({ agents: agents.map((id, i) => ({ id, root: clones[i]! })), issue: 295,
       branchTemplate: "issue-{issue}/{agent}", baselineSha, baseBranch: "main" });
     unchanged();
+    const shim = join(clones[0]!, ".coord/bin/git");
+    writeFileSync(shim, "# owner edits\n", { flag: "a" });
     const { kept } = uninstallOnce(f);
-    for (const path of names.slice(4)) expect(kept.join("\n")).toContain(`Git tracks ${path}`);
+    for (const path of [...names.slice(4).map((name) => `Git tracks ${name}`), shim]) expect(kept.join("\n")).toContain(path);
+    expect(statusLine()).toBeUndefined();
+    rmSync(dirname(dirname(shim)), { recursive: true });
     unchanged();
   }, 30_000);
 
+  it.each([false, true])("never writes or removes a vendor hook file Git tracks, for any agent (case aliases %s)", aliases => {
+    const { productRoot: clone } = gitRepo();
+    const names = vendorHooks.map(([, name]) => aliases ? name.toUpperCase() : name);
+    ownerFiles(clone, names);
+    const tracked = trackedLookup(clone), options = recordedEffects();
+    for (const [i, [agent]] of vendorHooks.entries()) {
+      expect(syncAgentLifecycleHooks({ clone, agent, cliEntry: join(repoRoot, "dist/main.js"), options, tracked }).tracked).toBe(names[i]);
+      removeAgentLifecycleHooks({ clone, agent, options, tracked });
+    }
+    expect(options.changes).toEqual([]);
+    expectOwnerFiles(clone, names);
+  });
+
   it.each(["edited", "tracked"])("preserves and reports a %s Git shim", state => {
-    const f = trackedProduct();
-    const clone = installOnce(f).clones[0]!;
+    const clone = state === "tracked" ? gitRepo().productRoot : tempProject().productRoot;
+    generatedFiles(clone, "claude");
     const path = join(clone, ".coord/bin/git");
     if (state === "edited") writeFileSync(path, "# owner edits\n", { flag: "a" });
     else git(clone, "add", "-f", "--", ".coord/bin/git");
     const before = readFileSync(path);
-    expect(uninstallOnce(f).kept.join("\n")).toContain(path);
+    expect(removeGitWrapper(clone, recordedEffects())).toBe(path);
     expect(readFileSync(path)).toEqual(before);
   });
 
@@ -166,14 +210,15 @@ describe("coord install — two-mode footprint", () => {
     vi.stubEnv("GH_TOKEN", "unrelated-token");
     const helper = "credential.https://github.com.helper";
     const coordHelper = `!'${join(repoRoot, "scripts/lib/node-runtime.sh")}' --fallback-node '${process.execPath}' '${join(repoRoot, "dist", "main.js")}' auth git-credential --account acct`;
-    const helpers = () => tryGit(clone, "config", "--local", "--get-all", helper).stdout.split("\n").slice(0, -1);
+    const saved = (repo: string, ...keys: string[]) => {
+      const local = readLocalConfig(repo);
+      return { helpers: local.values(helper), ...Object.fromEntries(keys.map((key) => [key, local.get(key)])) };
+    };
     const result = installOnce(fixture, { origin, githubAccount: "acct" });
     const clone = result.clones[0] as string;
     expect(readConfig(result.configPath).github).toEqual({ account: "acct", profile: { login: "Acct", id: 42 } });
-    expect(git(clone, "config", "--local", "user.name")).toBe("Acct");
-    expect(git(clone, "config", "--local", "user.email")).toBe("42+Acct@users.noreply.github.com");
-    expect(git(clone, "config", "--local", "--get", "coord.githubAccount")).toBe("acct");
-    expect(helpers()).toEqual(["", coordHelper]);
+    expect(saved(clone, "user.name", "user.email", "coord.githubAccount")).toEqual({ "user.name": "Acct",
+      "user.email": "42+Acct@users.noreply.github.com", "coord.githubAccount": "acct", helpers: ["", coordHelper] });
     expect(cloneGitHubWiringProblem(clone, "acct")).toBeNull();
     const launcher = readFileSync(join(clone, "start-claude.sh"), "utf8");
     expect(launcher).toContain('gh auth token --hostname github.com --user "$coord_github_account"');
@@ -184,38 +229,41 @@ describe("coord install — two-mode footprint", () => {
     // A repair run without the option keeps the selection (dry run: no fetch from github.com).
     expect(installOnce(fixture, { origin, dryRun: true }).changes).toEqual([]);
 
-    // An owner's own helper survives a real repair (fetch redirected to the local origin) and
-    // stays ahead of coord's reset; a later reset would defeat coord's helper and is reported.
+    // A reinstall finds what drifted, in the clone and in the coordinator's mirror.
     const mirror = join(fixture.coordRoot, "mirror.git");
     git(fixture.coordRoot, "init", "--bare", mirror);
     git(clone, "config", "--local", "user.name", "Stale");
-    expect(installOnce(fixture, { origin, dryRun: true }).changes.length).toBeGreaterThan(0);
-    expect(git(clone, "config", "--local", "user.name")).toBe("Stale");
-    expect(tryGit(mirror, "config", "--local", "--get", "user.name").exitCode).toBe(1);
-    git(clone, "config", `url.${fixture.originPath}.insteadOf`, origin);
+    const drifted = installOnce(fixture, { origin, dryRun: true }).changes;
+    expect(drifted).toEqual([mirror, clone].map((repo) => `update Git author in ${repo}`));
+    expect(saved(clone, "user.name")).toMatchObject({ "user.name": "Stale" });
+    expect(saved(mirror, "user.name")).toMatchObject({ "user.name": null });
+    const options = recordedEffects(), profile = { login: "Acct", id: 42 };
+    for (const repo of [mirror, clone]) configureGitAuthor(repo, profile, options);
+    expect(options.changes).toEqual(drifted);
+    expect(saved(clone, "user.name")).toMatchObject({ "user.name": "Acct" });
+    expect(saved(mirror, "user.email")).toMatchObject({ "user.email": "42+Acct@users.noreply.github.com" });
+
+    // An owner's own helper survives a repair and stays ahead of coord's reset;
+    // a later reset would defeat coord's helper and is reported.
     git(clone, "config", "--local", "--add", helper, "cache --timeout=42");
-    installOnce(fixture, { origin });
-    expect(git(clone, "config", "--local", "user.name")).toBe("Acct");
-    expect(git(mirror, "config", "--local", "user.email")).toBe("42+Acct@users.noreply.github.com");
-    expect(helpers()).toEqual(["cache --timeout=42", "", coordHelper]);
-    expect(installOnce(fixture, { origin }).changes).toEqual([]);
+    configureCloneGitHubCredential(clone, "acct", join(repoRoot, "dist/main.js"), options);
+    expect(saved(clone).helpers).toEqual(["cache --timeout=42", "", coordHelper]);
+    expect(cloneGitHubWiringProblem(clone, "acct")).toBeNull();
     git(clone, "config", "--local", "--add", helper, "");
     expect(cloneGitHubWiringProblem(clone, "acct")).toMatch(/no effective GitHub credential helper/);
 
     git(clone, "config", "--local", "user.name", "Owner edit");
     uninstallOnce(fixture);
-    expect(git(clone, "config", "--local", "user.name")).toBe("Owner edit");
-    expect(tryGit(clone, "config", "--local", "--get", "user.email").exitCode).toBe(1);
-    expect(tryGit(mirror, "config", "--local", "--get", "user.email").exitCode).toBe(1);
-    expect(tryGit(clone, "config", "--local", "--get", "coord.githubAccount").exitCode).not.toBe(0);
-    expect(helpers()).toEqual(["cache --timeout=42", ""]);
+    expect(saved(clone, "user.name", "user.email", "coord.githubAccount")).toEqual({ "user.name": "Owner edit",
+      "user.email": null, "coord.githubAccount": null, helpers: ["cache --timeout=42", ""] });
+    expect(saved(mirror, "user.email")).toMatchObject({ "user.email": null });
   });
 
   it("launches an agent with the selected account's token only after GitHub accepts it", () => {
-    const fixture = trackedProduct();
-    const clone = installOnce(fixture, { origin: "https://github.com/example/myserver.git", githubAccount: "acct", githubProfile: { login: "acct", id: 42 } }).clones[0] as string;
+    const fixture = tempProject(), clone = fixture.productRoot;
+    const launcher = generatedFiles(clone, "claude");
     const bin = join(fixture.workspaceRoot, "fake-bin");
-    mkdirSync(bin);
+    fakeGit(bin, { "coord.githubAccount": "acct" });
     symlinkSync(process.execPath, join(bin, "node"));
     writeFileSync(join(bin, "gh"), [
       "#!/usr/bin/env bash",
@@ -230,7 +278,7 @@ describe("coord install — two-mode footprint", () => {
       "esac", ""
     ].join("\n"), { mode: 0o755 });
     writeFileSync(join(bin, "claude"), '#!/usr/bin/env bash\necho "harness GH_TOKEN=$GH_TOKEN GITHUB_TOKEN=${GITHUB_TOKEN:-}"\n', { mode: 0o755 });
-    const launch = (mode: string) => spawnSync("bash", [join(clone, "start-claude.sh")], {
+    const launch = (mode: string) => spawnSync("bash", [launcher], {
       cwd: clone, encoding: "utf8",
       env: { ...process.env, HOME: join(fixture.workspaceRoot, "home"), PATH: `${bin}:${process.env.PATH ?? ""}`, COORD_NODE: join(bin, "node"),
         FAKE_GH: mode, GH_TOKEN: "ambient", GITHUB_TOKEN: "ambient", COORD_ISSUE: "" }
@@ -252,9 +300,11 @@ describe("coord install — two-mode footprint", () => {
   });
 
   it("refuses a selected GitHub account on an SSH origin before creating any clone", () => {
-    const fixture = gitRepo();
+    useFakeGit();
+    const { workspaceRoot, productRoot } = tempProject();
+    const fixture = { workspaceRoot, productRoot, coordRoot: join(workspaceRoot, "runtime") };
     expect(() => installOnce(fixture, { origin: "git@github.com:example/myserver.git", githubAccount: "acct" }))
       .toThrow("needs an https://github.com/");
-    expect(existsSync(join(fixture.workspaceRoot, "myserver-claude"))).toBe(false);
+    expect(existsSync(join(workspaceRoot, "myserver-claude"))).toBe(false);
   });
 });

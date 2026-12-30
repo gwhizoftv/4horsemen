@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { git, repoRoot } from "./support/workspaceFixture.js";
+import { git, headOf, repoRoot } from "./support/workspaceFixture.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -85,26 +85,45 @@ const toolFixture = (): BootstrapFixture => {
   };
 };
 
-const fixture = (): BootstrapFixture => {
-  const input = toolFixture();
-  const { source, origin } = input;
-  mkdirSync(source);
-  execFileSync("git", ["init", "-q", "--bare", origin]);
-  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: source });
-  git(source, "config", "user.name", "Bootstrap fixture");
-  git(source, "config", "user.email", "fixture@example.com");
+/** What the bootstrap needs from a coord checkout. */
+const writeSource = (source: string): void => {
+  mkdirSync(join(source, "scripts/lib"), { recursive: true });
   writeFileSync(join(source, "package.json"), "{\"name\":\"bootstrap-fixture\"}\n");
   writeFileSync(join(source, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
   writeFileSync(join(source, ".gitignore"), "dist/\n");
-  writeFileSync(join(source, "coord"), "#!/bin/sh\nexit 0\n");
-  chmodSync(join(source, "coord"), 0o755);
-  mkdirSync(join(source, "scripts/lib"), { recursive: true });
+  writeFileSync(join(source, "coord"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(source, "scripts/lib/node-runtime.sh"), readFileSync(join(repoRoot, "scripts/lib/node-runtime.sh")), { mode: 0o755 });
-  git(source, "add", ".gitignore", "package.json", "pnpm-lock.yaml", "coord", "scripts/lib/node-runtime.sh");
+};
+
+const fixture = (): BootstrapFixture => {
+  const input = toolFixture();
+  const { source, origin } = input;
+  writeSource(source);
+  git(source, "init", "-q", "-b", "main");
+  git(source, "add", ".");
   git(source, "commit", "-qm", "initial");
-  git(source, "remote", "add", "origin", origin);
-  git(source, "push", "-q", "-u", "origin", "main");
+  git(source, "clone", "-q", "--bare", source, origin);
   return input;
+};
+
+/** Its `git` copies the source folder and reports a clean, current main: for cases about tools, not checkouts. */
+const plainFixture = (): BootstrapFixture => {
+  const input = toolFixture();
+  writeSource(input.source);
+  unlinkSync(join(input.fakeBin, "git"));
+  writeFileSync(join(input.fakeBin, "git"), `#!/bin/sh
+set -eu
+if [ "$1" = clone ]; then /bin/cp -Rp "$4" "$5"; mkdir "$5/.git"; exit 0; fi
+[ "$1" = -C ] && cd "$2" && shift 2
+case "$*" in
+  "rev-parse --show-toplevel") pwd -P ;;
+  "rev-parse --absolute-git-dir") printf '%s/.git\\n' "$(pwd -P)" ;;
+  "branch --show-current") echo main ;;
+  "status --porcelain" | "fetch origin main" | "merge --ff-only origin/main") ;;
+  *) echo "unexpected git $*" >&2; exit 64 ;;
+esac
+`, { mode: 0o755 });
+  return { ...input, origin: input.source };
 };
 
 const bootstrap = (input: BootstrapFixture, args: readonly string[], env: NodeJS.ProcessEnv = input.env) =>
@@ -127,7 +146,7 @@ ${effect}
 
 describe("coord bootstrap", () => {
   it("builds from a pipe when pnpm is accepted but the separate gh and tmux offer is declined", () => {
-    const input = fixture();
+    const input = plainFixture();
     renameSync(join(input.fakeBin, "pnpm"), join(input.home, "pnpm"));
     for (const name of ["gh", "tmux"]) unlinkSync(join(input.fakeBin, name));
     fakeBrew(input, 'ln -s "$HOME/pnpm" "$HOME/bin/pnpm"\necho n >"$HOME/terminal"', "YeS");
@@ -173,7 +192,7 @@ describe("coord bootstrap", () => {
   });
 
   it("offers Node for an old PATH runtime and resolves the new Node even later on PATH", () => {
-    const input = fixture();
+    const input = plainFixture();
     writeFileSync(join(input.fakeBin, "node"), "#!/bin/sh\necho v24.0.0\n");
     writeFileSync(join(input.home, "node"), "#!/bin/sh\necho v26.1.0\n", { mode: 0o755 });
     fakeBrew(input, 'ln -s "$HOME/node" "$HOME/bin/node"', "y");
@@ -185,12 +204,10 @@ describe("coord bootstrap", () => {
   });
 
   it.each(["missing", "not executable"])("reports a checkout error without offering Node if the selector is %s", (state) => {
-    const input = fixture();
-    const selector = "scripts/lib/node-runtime.sh";
-    if (state === "missing") git(input.source, "rm", "-q", selector);
-    else git(input.source, "update-index", "--chmod=-x", selector);
-    git(input.source, "commit", "-qm", "break selector");
-    git(input.source, "push", "-q", "origin", "main");
+    const input = plainFixture();
+    const selector = join(input.source, "scripts/lib/node-runtime.sh");
+    if (state === "missing") rmSync(selector);
+    else chmodSync(selector, 0o644);
     fakeBrew(input, "exit 42");
     const result = bootstrap(input, ["--source", input.origin]);
     expect(result.status).toBe(1);
@@ -199,7 +216,7 @@ describe("coord bootstrap", () => {
   });
 
   it("stops before frozen install for the wrong effective pnpm major", () => {
-    const input = fixture();
+    const input = plainFixture();
     const result = bootstrap(input, ["--source", input.origin], { ...input.env, BOOTSTRAP_PNPM_VERSION: "11.0.0" });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("pnpm 12 is required");
@@ -207,11 +224,9 @@ describe("coord bootstrap", () => {
   });
 
   it("keeps selector diagnostics out of the Node path for overrides and nvm discovery", () => {
-    const input = fixture();
+    const input = plainFixture();
     const selector = join(input.source, "scripts/lib/node-runtime.sh");
     writeFileSync(selector, readFileSync(selector, "utf8").replace("#!/bin/sh", "#!/bin/sh\necho 'selector warning' >&2"));
-    git(input.source, "commit", "-qam", "emit selector diagnostic");
-    git(input.source, "push", "-q", "origin", "main");
     writeFileSync(join(input.fakeBin, "node"), "#!/bin/sh\necho v24.0.0\n");
     const node = join(input.home, ".nvm/versions/node/v26.10.0/bin/node");
     mkdirSync(join(node, ".."), { recursive: true });
@@ -271,28 +286,28 @@ describe("coord bootstrap", () => {
     writeFileSync(join(input.source, "version.txt"), "two\n");
     git(input.source, "add", "version.txt");
     git(input.source, "commit", "-qm", "advance");
-    git(input.source, "push", "-q", "origin", "main");
-    const advanced = git(input.source, "rev-parse", "HEAD");
+    git(input.source, "push", "-q", input.origin, "main");
+    const advanced = headOf(input.source);
     expect(bootstrap(input, ["--root", installRoot, "--source", input.origin, "--no-path"]).status).toBe(0);
-    expect(git(installRoot, "rev-parse", "HEAD")).toBe(advanced);
+    expect(headOf(installRoot)).toBe(advanced);
 
     writeFileSync(join(installRoot, "dirty.txt"), "keep me\n");
     writeFileSync(join(input.source, "version.txt"), "three\n");
     git(input.source, "add", "version.txt");
     git(input.source, "commit", "-qm", "advance again");
-    git(input.source, "push", "-q", "origin", "main");
-    const before = git(installRoot, "rev-parse", "HEAD");
+    git(input.source, "push", "-q", input.origin, "main");
+    const before = headOf(installRoot);
     const refused = bootstrap(input, ["--root", installRoot, "--source", input.origin, "--no-path"]);
     expect(refused.status).not.toBe(0);
     expect(refused.stderr).toContain("install root is dirty");
-    expect(git(installRoot, "rev-parse", "HEAD")).toBe(before);
+    expect(headOf(installRoot)).toBe(before);
     expect(readFileSync(join(installRoot, "dirty.txt"), "utf8")).toBe("keep me\n");
   });
 
   it("does not claim a pre-existing checkout and refuses foreign launchers", () => {
     const input = fixture();
     const developerRoot = join(input.root, "developer-install");
-    execFileSync("git", ["clone", "-q", "--branch", "main", input.origin, developerRoot]);
+    git(input.root, "clone", "-q", "--branch", "main", input.origin, developerRoot);
     expect(bootstrap(input, ["--root", developerRoot, "--source", input.origin, "--no-path"]).status).toBe(0);
     expect(existsSync(join(developerRoot, ".git", "coord-bootstrap.json"))).toBe(false);
 

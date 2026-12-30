@@ -61,6 +61,9 @@ export type RunVerificationInput = {
   pollMs?: number;
   /** How long to wait for another live runner of the same key before running anyway. */
   joinWaitMs?: number;
+  /** What a pin's checked-in inputs are, and whether a worktree still matches its pin. Git answers both by default. */
+  inputIdentity?: typeof computeInputIdentity;
+  isClean?: (worktree: string) => boolean;
 };
 
 export type RunVerificationResult =
@@ -334,6 +337,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
   const sleep = input.sleep ?? defaultSleep;
   const pollMs = input.pollMs ?? 1_000;
   const joinWaitMs = input.joinWaitMs ?? 30 * 60_000;
+  const { inputIdentity = computeInputIdentity, isClean = trackedInputsClean } = input;
   let environment = input.environment ?? { platform: process.platform, arch: process.arch, node: process.version, env: process.env };
   const inherited = environment.env;
   const results: CheckResult[] = [];
@@ -383,7 +387,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
     const mode = command.cache.inputs;
     let identity = identities.get(mode);
     if (identity === undefined) {
-      try { identity = computeInputIdentity(input.mirror.path, input.pin, mode); }
+      try { identity = inputIdentity(input.mirror.path, input.pin, mode); }
       catch (error) { return `not cached: ${error instanceof Error ? error.message : String(error)}`; }
       identities.set(mode, identity);
     }
@@ -427,7 +431,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
     // Every command below must leave tracked files as the pin has them, so a
     // later command, and any receipt it reuses or writes, always sees the pin.
     const canonicalWorktree = realpathSync(target);
-    if (!trackedInputsClean(target)) throw new Error(`Verification worktree for ${input.pin} does not match its pin.`);
+    if (!isClean(target)) throw new Error(`Verification worktree for ${input.pin} does not match its pin.`);
     // A generated install resolves its own pin (including root fallback). Resolve
     // the ordinary environment once, before the first ordinary check or probe.
     let needRootEnv = input.execution !== "baseline" && (!input.environment || existsSync(containedPath(target, ".nvmrc")));
@@ -444,7 +448,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
       const material = await keyFor(command);
       // Every command already left tracked files as the pin has them, so a
       // change here came from this command's probes: never reuse or run on it.
-      if (!trackedInputsClean(target)) {
+      if (!isClean(target)) {
         const logPath = containedPath(logs, `${randomUUID()}.log`);
         const probeList = (command.cache?.probes ?? []).map((argv) => argv.join(" ")).join(", ");
         writeFileSync(logPath, `coord: probes for ${command.name} (${probeList}) modified tracked files, so the pin's bytes are no longer what would be checked.\n`,
@@ -541,7 +545,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
             throw error;
           }
         }
-        const modified = !trackedInputsClean(target);
+        const modified = !isClean(target);
         progress(`${result.exitCode === 0 && !modified ? "[OK]" : "[ACTION]"} ${command.name}: ${result.exitCode === 0 && !modified ? "passed" : "failed"}${attempt > 1 ? "; diagnostic only, original failure remains" : ""} (log: ${logPath}).`);
         writeFileSync(logPath, `$ ${argv.join(" ")}\n--- stdout ---\n${result.stdout}\n--- stderr ---\n${result.stderr}\nexit ${result.exitCode}\n` +
           (modified ? "coord: this command modified tracked files, so the pin's bytes are not what was checked.\n" : ""), { mode: 0o600 });

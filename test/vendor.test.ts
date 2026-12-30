@@ -1,17 +1,15 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { installOnce, product, trackedProduct } from "./support/installFixture.js";
-import { git, tryGit, type LocalProduct } from "./support/workspaceFixture.js";
+import { vendorIntoProductTree } from "../src/hookSync.js";
+import { installOnce, product, tempProject } from "./support/installFixture.js";
+import { git, repoRoot, tryGit } from "./support/workspaceFixture.js";
 
 /**
  * `--write-product --vendor` is the one path that puts coordination's hook
  * bodies into a product's tracked tree, so it is the one path that could undo
  * the two-mode rule. These tests exist to keep it from doing so.
  */
-
-const vendorInstall = (fixture: LocalProduct) =>
-  installOnce(fixture, { home: null, writeProduct: true, vendor: true });
 
 describe("opt-in vendoring into the product tree", () => {
   it("leaves a human clone able to commit even with the committed hooks switched on", () => {
@@ -20,7 +18,7 @@ describe("opt-in vendoring into the product tree", () => {
     // coordination wiring, and a human clone has none. If it ever keyed on the
     // hooks' presence instead, this is the developer whose repository breaks.
     const fixture = product();
-    vendorInstall(fixture);
+    installOnce(fixture, { home: null, writeProduct: true, vendor: true });
     git(fixture.productRoot, "add", "-A");
     git(fixture.productRoot, "commit", "-qm", "adopt coordination");
     git(fixture.productRoot, "push", "-q", "origin", "main");
@@ -41,14 +39,15 @@ describe("opt-in vendoring into the product tree", () => {
     expect(`${committed.stdout}${committed.stderr}`).not.toContain("HOOK BLOCKED");
   });
 
-  it("refuses to replace a hook the product already tracks", () => {
-    const fixture = trackedProduct();
-    mkdirSync(join(fixture.productRoot, "githooks"), { recursive: true });
-    writeFileSync(join(fixture.productRoot, "githooks", "pre-commit"), "#!/bin/sh\n# the product's own\n");
-    git(fixture.productRoot, "add", "-A");
-    git(fixture.productRoot, "commit", "-qm", "product hooks");
+  it("refuses to replace a hook the product already maintains, and writes none of the others", () => {
+    const { productRoot } = tempProject();
+    const own = join(productRoot, "githooks", "pre-commit");
+    mkdirSync(join(productRoot, "githooks"));
+    writeFileSync(own, "#!/bin/sh\n# the product's own\n");
 
-    expect(() => vendorInstall(fixture)).toThrow(/Refusing to replace tracked product hooks/);
-    expect(readFileSync(join(fixture.productRoot, "githooks", "pre-commit"), "utf8")).toContain("the product's own");
+    expect(() => vendorIntoProductTree({ productRoot, installRoot: repoRoot, dryRun: false }))
+      .toThrow(/Refusing to replace tracked product hooks/);
+    expect(readFileSync(own, "utf8")).toContain("the product's own");
+    expect(readdirSync(join(productRoot, "githooks"))).toEqual(["pre-commit"]);
   });
 });

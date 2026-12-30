@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { trackedPath } from "./gitExec.js";
+import { trackedLookup, type TrackedLookup } from "./gitExec.js";
 import { assertNoSymlink } from "./paths.js";
 import { atomicWriteJson, isGrokSeat } from "./state.js";
 import { coordNodeCommand } from "./githubAuth.js";
@@ -220,7 +220,9 @@ export const syncAgentLifecycleHooks = (input: {
   agent: string;
   cliEntry: string;
   options: EffectOptions;
+  tracked?: TrackedLookup;
 }): AgentHookSyncOutcome => {
+  const lookup = input.tracked ?? trackedLookup(input.clone);
   const vendor = vendorForAgent(input.agent);
   const path = agentLifecycleHookPath(input.clone, input.agent);
   if (vendor === null || path === null) return { supported: false, path: null, changed: false };
@@ -231,9 +233,9 @@ export const syncAgentLifecycleHooks = (input: {
       }
     }
     // Grok also loads .cursor/hooks.json, so the old managed handlers would still run.
-    removeHooksFrom(input.clone, legacyCursorHookPath(input.clone), "cursor", input.options);
+    removeHooksFrom(input.clone, legacyCursorHookPath(input.clone), "cursor", input.options, lookup);
   }
-  const tracked = trackedPath(input.clone, path);
+  const tracked = lookup(path);
   if (tracked) {
     input.options.log(`Warning: ${trackedHookWarning(vendor, tracked)}\n`);
     return { supported: true, path, changed: false, tracked };
@@ -256,7 +258,9 @@ export const removeAgentLifecycleHooks = (input: {
   clone: string;
   agent: string;
   options: EffectOptions;
+  tracked?: TrackedLookup;
 }): AgentHookRemovalOutcome => {
+  const lookup = input.tracked ?? trackedLookup(input.clone);
   const vendor = vendorForAgent(input.agent);
   const path = agentLifecycleHookPath(input.clone, input.agent);
   if (vendor === null || path === null) return { path, changed: false, kept: false };
@@ -265,17 +269,17 @@ export const removeAgentLifecycleHooks = (input: {
     const files = [[legacyCursorHookPath(input.clone), "cursor"], [path, "grok"]] as const;
     const redirected = files.find(([file]) => isRedirected(input.clone, file))?.[0];
     const outcomes = files.filter(([file]) => !isRedirected(input.clone, file))
-      .map(([file, owner]) => removeHooksFrom(input.clone, file, owner, input.options));
+      .map(([file, owner]) => removeHooksFrom(input.clone, file, owner, input.options, lookup));
     if (redirected) return { path, changed: outcomes.some((outcome) => outcome.changed), kept: true, redirected };
     return outcomes[1]!;
   }
-  return removeHooksFrom(input.clone, path, vendor, input.options);
+  return removeHooksFrom(input.clone, path, vendor, input.options, lookup);
 };
 
 /** Remove only coord's marked handlers from one vendor file. */
-const removeHooksFrom = (clone: string, path: string, vendor: GuardVendor, options: EffectOptions): AgentHookRemovalOutcome => {
+const removeHooksFrom = (clone: string, path: string, vendor: GuardVendor, options: EffectOptions, lookup: TrackedLookup): AgentHookRemovalOutcome => {
   const input = { clone, options };
-  const tracked = trackedPath(input.clone, path);
+  const tracked = lookup(path);
   if (tracked) return { path, changed: false, kept: true, tracked };
   if (!existsSync(path)) return { path, changed: false, kept: false };
   const existing = readDocument(path);
@@ -339,12 +343,13 @@ export const inspectAgentLifecycleHooks = (input: {
   clone: string;
   agent: string;
   cliEntry: string;
+  tracked?: TrackedLookup;
 }): AgentHookInspection => {
   const vendor = vendorForAgent(input.agent);
   const path = agentLifecycleHookPath(input.clone, input.agent);
   if (vendor === null || path === null) return { kind: "unsupported", path: null };
   if (vendor === "grok" && isRedirected(input.clone, path)) return { kind: "modified", path };
-  const tracked = trackedPath(input.clone, path);
+  const tracked = (input.tracked ?? trackedLookup(input.clone))(path);
   if (tracked) return { kind: "tracked", path: tracked };
   if (!existsSync(path)) return { kind: "missing", path };
   let existing: JsonObject;

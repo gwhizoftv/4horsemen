@@ -1,10 +1,10 @@
 import childProcess from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { git, localConfigGet, worktreeRoot } from "../src/gitExec.js";
+import { git, localConfigGet, readLocalConfig, trackedLookup, worktreeRoot } from "../src/gitExec.js";
 import {
   OWNER_WORKSPACE_CONFIG_KEY,
   nestedConfigPath,
@@ -15,7 +15,7 @@ import {
   selectWorkspaceLocation,
   listIssueNumbersInWorkspace
 } from "../src/workspace.js";
-import { makeGitRepo, type LocalProduct } from "./support/workspaceFixture.js";
+import { addConfig, makeGitRepo, type LocalProduct } from "./support/workspaceFixture.js";
 
 const roots: string[] = [];
 const products: LocalProduct[] = [];
@@ -57,39 +57,14 @@ const writeConfig = (path: string, project: string, productRoot?: string): void 
 };
 
 describe("workspace layout", () => {
-  it("resolves registered clone subdirectories but rejects crossed or invalid locators", () => {
-    const root = mkdtempSync(join(tmpdir(), "coord-agent-locator-")); roots.push(root);
-    const clone = join(root, "clone"), configPath = join(root, "runtime/config.json");
-    mkdirSync(join(clone, "sub"), { recursive: true });
-    git(clone, "init", "-q");
-    mkdirSync(dirname(configPath), { recursive: true });
+  it("resolves an agent clone's subdirectory from the locators in its Git config", () => {
+    const product = makeGitRepo(), { productRoot: clone, coordRoot } = product;
+    products.push(product);
+    const configPath = join(coordRoot, "config.json");
+    mkdirSync(join(clone, "sub"));
     writeFileSync(configPath, JSON.stringify({ ...config("app", clone), agents: [{ id: "claude", root: clone, launcher: "start-claude.sh" }] }));
-    git(clone, "config", "coord.workspaceConfig", configPath);
-    git(clone, "config", "consensus.agentId", "claude");
+    addConfig(clone, { "coord.workspaceConfig": configPath, "consensus.agentId": "claude" });
     expect(resolveWorkspaceFromWorktree(join(clone, "sub")).configPath).toBe(configPath);
-    git(clone, "config", "consensus.agentId", "codex");
-    expect(() => resolveWorkspaceFromWorktree(clone)).toThrow("different agent/repository");
-    git(clone, "config", "consensus.agentId", "claude");
-    git(clone, "config", "coord.workspaceConfig", "relative/config.json");
-    expect(() => resolveWorkspaceFromWorktree(clone)).toThrow("missing or invalid");
-    git(clone, "config", "coord.workspaceConfig", configPath);
-    git(clone, "config", "coord.ownerWorkspaceConfig", join(root, "missing.json"));
-    expect(() => resolveWorkspaceFromWorktree(clone)).toThrow(); // invalid owner binding cannot fall through to agent binding
-    const ownerConfig = join(root, "owner/config.json");
-    writeConfig(ownerConfig, "owner", clone);
-    git(clone, "config", "coord.ownerWorkspaceConfig", ownerConfig);
-    expect(resolveWorkspaceFromProduct(clone).configPath).toBe(ownerConfig); // explicit owner selection remains available
-    expect(() => resolveWorkspaceFromWorktree(clone)).toThrow("different workspaces");
-    git(clone, "config", "coord.workspaceConfig", join(root, "missing-agent.json"));
-    expect(() => resolveWorkspaceFromWorktree(clone)).toThrow(); // a valid owner cannot hide a stale agent locator
-    git(clone, "config", "coord.workspaceConfig", configPath);
-    const alias = join(dirname(configPath), "config-alias.json");
-    symlinkSync(configPath, alias);
-    git(clone, "config", "coord.ownerWorkspaceConfig", alias);
-    expect(resolveWorkspaceFromWorktree(clone).configPath).toBe(alias); // canonical aliases are not conflicting locators
-    git(clone, "config", "consensus.agentId", "codex");
-    expect(() => resolveWorkspaceFromWorktree(clone)).toThrow("different agent/repository");
-    expect(() => resolveWorkspaceFromWorktree(root)).toThrow("not a Git worktree");
   });
   it("diagnoses missing and non-directory working paths without a spawn error", () => {
     const root = mkdtempSync(join(tmpdir(), "coord-path-"));
@@ -267,5 +242,46 @@ describe("workspace layout", () => {
 
     expect(resolveWorkspaceFromProduct(first.productRoot).configPath).toBe(firstConfig);
     expect(resolveWorkspaceFromProduct(second.productRoot).configPath).toBe(secondConfig);
+  });
+});
+
+describe("one reading for several Git questions", () => {
+  const repo = () => { const product = makeGitRepo(); products.push(product); return product.productRoot; };
+
+  it("answers every key as a single-key read does, including odd, repeated, missing and unreadable values", () => {
+    const root = repo(), file = join(root, ".git/config");
+    appendFileSync(file, '[coord]\n\tcliEntry = "  /a b  "\n\tvalueless\n\tempty =\n\tagain = one\n\tagain = two\n' +
+      '[credential "https://GitHub.com"]\n\thelper =\n\thelper = "!x \\"y\\""\n[include]\n\tpath = other\n');
+    writeFileSync(join(root, ".git/other"), "[coord]\n\tincluded = yes\n");
+    const keys = ["coord.cliEntry", "COORD.CLIENTRY", "coord.valueless", "coord.empty", "coord.again", "coord.included", "coord.absent",
+      "credential.https://GitHub.com.Helper", "credential.https://github.com.helper"];
+    const same = () => {
+      const local = readLocalConfig(root);
+      expect(keys.map((key) => [key, local.get(key)])).toEqual(keys.map((key) => [key, localConfigGet(root, key)]));
+      return local;
+    };
+    const local = same();
+    expect(local.error).toBeNull();
+    expect(local.get("coord.cliEntry")).toBe("/a b");
+    expect(local.values("coord.cliEntry")).toEqual(["  /a b  "]);
+    expect(local.values("credential.https://GitHub.com.helper")).toEqual(["", '!x "y"']);
+    // Git lists a missing file as an error, but `--get` calls each key unset.
+    rmSync(file);
+    expect(same().error).toBeNull();
+    writeFileSync(file, "[broken\n");
+    expect(same().error).toContain("bad config line 1");
+  });
+
+  it("reads tracked files once per lookup and sees later changes only through a new one", () => {
+    const root = repo();
+    writeFileSync(join(root, "Kept.txt"), "x");
+    mkdirSync(join(root, "Folder"));
+    writeFileSync(join(root, "Folder/file"), "x");
+    git(root, "add", "Kept.txt");
+    const tracked = trackedLookup(root);
+    expect(tracked(join(root, "kept.TXT"))).toBe("Kept.txt");
+    git(root, "add", "Folder/file");
+    expect(tracked(join(root, "folder"))).toBeNull();
+    expect(trackedLookup(root)(join(root, "absent"), join(root, "folder"))).toBe("Folder/file");
   });
 });

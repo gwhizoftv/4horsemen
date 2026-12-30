@@ -1,16 +1,25 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { initializeOperationalState } from "../src/state.js";
 import { containmentPolicy, recordContainmentProbe, guardShellRequest, shellGuardResponse, staticGitCalls } from "../src/shellGuard.js";
 import { effectOptions, writeGitWrapper } from "../src/setupWorkspace.js";
-import { git, makeGitRepo, makeLocalProduct, makeTempDirectory, repoRoot, type TempDirectory } from "./support/workspaceFixture.js";
+import { plainClone } from "./support/plainClones.js";
+import { addConfig, git, makeGitRepo, makeTempDirectory, repoRoot, type TempDirectory } from "./support/workspaceFixture.js";
+
+vi.mock("../src/gitExec.js", async (importOriginal) =>
+  (await import("./support/plainClones.js")).withPlainClones(await importOriginal()));
 
 const fixtures: TempDirectory[] = [];
 afterEach(() => { for (const fixture of fixtures.splice(0)) fixture.cleanup(); });
+const temporary = (): TempDirectory => {
+  const directory = makeTempDirectory();
+  fixtures.push(directory);
+  return directory;
+};
 const withWrapper = <T extends TempDirectory & { productRoot: string }>(product: T): T => {
   fixtures.push(product);
   writeGitWrapper({ installRoot: repoRoot, clone: product.productRoot, options: effectOptions(() => undefined, false) });
@@ -37,7 +46,9 @@ describe("native shell guard shared policy", () => {
   });
 
   it("reports the observed shim without creating lifecycle state or an unbound probe", () => {
-    const { productRoot: clone, coordRoot, workspaceRoot } = withWrapper(makeGitRepo());
+    const { workspaceRoot } = temporary();
+    const clone = join(workspaceRoot, "clone"), coordRoot = join(workspaceRoot, "coord");
+    for (const folder of [clone, coordRoot]) mkdirSync(folder);
     const origin = join(workspaceRoot, "unused.git");
     const configPath = join(coordRoot, "config.json");
     const agents = [{ id: "codex", root: clone, launcher: "start-codex.sh", delivery: "pull" as const }];
@@ -45,8 +56,7 @@ describe("native shell guard shared policy", () => {
     const shared = { agents, origin, profile: "solo" as const, baseBranch: "main", maxRevisionRounds: 3 as const,
       prPolicy: "owner-only" as const, checks: [{ name: "check", argv: ["true"] }], pollIntervalMs: 100 };
     writeFileSync(configPath, JSON.stringify({ ...shared, branch, project: "fixture", digestPaths: [] }));
-    git(clone, "config", "consensus.agentId", "codex");
-    git(clone, "config", "coord.workspaceConfig", configPath);
+    plainClone(clone, { "consensus.agentId": "codex", "coord.workspaceConfig": configPath });
     const paths = issueRuntimePaths(coordRoot, 1, join(workspaceRoot, "completes"));
     createIssueRuntime(paths, ["codex"]);
     initializeOperationalState(paths, {
@@ -67,43 +77,61 @@ describe("native shell guard shared policy", () => {
     expect(existsSync(join(clone, ".coord/containment-observation.json"))).toBe(false);
   });
 
-  it.each(vendors)("classifies literal commands through the real shim for %s", (vendor) => {
-    const f = withWrapper(makeLocalProduct("plain")), clone = f.productRoot, other = f.workspaceRoot;
-    const env = { ...process.env, COORD_ISSUE: "42", COORD_GIT_DELEGATE: "1" };
-    const check = (command: string | string[], allow: boolean, environment = env) => {
-      const result = guardShellRequest({ vendor, clone, raw: payload(vendor, command, clone), env: environment });
-      if (allow) expect(result, JSON.stringify(command)).toEqual(shellGuardResponse(vendor));
-      else expect(JSON.stringify(result), JSON.stringify(command)).toContain('"deny"');
-    };
+  it("finds the literal Git calls in a command and leaves dynamic text alone", () => {
+    const { workspaceRoot: root } = temporary();
+    const clone = join(root, "clone"), other = join(root, "other");
+    for (const folder of [clone, other]) mkdirSync(folder);
+    const redirects = (env: NodeJS.ProcessEnv) => Object.fromEntries(["GIT_DIR", "GIT_WORK_TREE"].flatMap((key) =>
+      env[key] === undefined ? [] : [[key, env[key]]]));
+    const found = (command: string | string[]) => staticGitCalls(command, realpathSync(clone), { COORD_ISSUE: "42" })
+      .map(({ argv, cwd, env }) => ({ argv: argv.join(" "), cwd, ...redirects(env) }));
+    const here = (argv: string, extra = {}) => [{ argv, cwd: realpathSync(clone), ...extra }];
+    for (const [command, argv] of [
+      ["git status", "status"], ["git --no-pager diff", "--no-pager diff"], ["/usr/bin/git status", "status"],
+      [`cd '${clone}' && git diff`, "diff"], ["bash -lc 'git status'", "status"], ['zsh -l -c "git diff"', "diff"],
+      ["env FOO=1 git status", "status"], ["COORD_GIT_DELEGATE=1 git status", "status"], ["command git status", "status"],
+      ["nohup git diff", "diff"], ["echo x | git -C . diff", "-C . diff"], ["echo x; git status > output 2>&1", "status"],
+      ["(git diff)", "diff"], ["git status & echo done", "status"], ["g'it' status", "status"],
+      [`(cd '${other}' && echo ok); git status`, "status"], ["env -u COORD_GIT_DELEGATE git status", "status"],
+      [`echo ok | cd '${other}'; git status`, "status"], ["2>/dev/null git status", "status"],
+      [["bash", "-lc", "git status"], "status"], [["git", "log", "-1"], "log -1"],
+      [`git -C '${other}' status`, `-C ${other} status`], ["git add file", "add file"], ["git commit -m x", "commit -m x"],
+      ["git push", "push"], ["git show HEAD:README.md", "show HEAD:README.md"],
+      // Only the literal command after the data or the substitution is known.
+      ["cat <<END\ngit status\nEND\ngit diff", "diff"], ["echo $(git status); git diff", "diff"],
+      ["echo `git status`; git diff", "diff"], ["echo $(printf x # )\n git status); git diff", "diff"]
+    ] as const) expect(found(command as string | string[]), JSON.stringify(command)).toEqual(here(argv));
+    expect(found(`GIT_WORK_TREE='${clone}' git status`)).toEqual(here("status", { GIT_WORK_TREE: clone }));
+    expect(found(`GIT_DIR='${other}/.git' git status`)).toEqual(here("status", { GIT_DIR: `${other}/.git` }));
+    expect(found(`cd '${other}' && git status`)).toEqual([{ argv: "status", cwd: realpathSync(other) }]);
     for (const command of [
-      "git status", "git --no-pager diff", "/usr/bin/git status", `cd '${clone}' && git diff`,
-      "bash -lc 'git status'", 'zsh -l -c "git diff"', "env FOO=1 git status",
-      "COORD_GIT_DELEGATE=1 git status", "command git status", "nohup git diff",
-      "echo x | git -C . diff", "echo x; git status > output 2>&1", "(git diff)",
-      `GIT_WORK_TREE='${clone}' git status`, "git status & echo done", "g'it' status",
-      `(cd '${other}' && echo ok); git status`, "env -u COORD_GIT_DELEGATE git status",
-      `echo ok | cd '${other}'; git status`, "2>/dev/null git status"
-    ]) check(command, false);
-    for (const command of [
-      `git -C '${other}' status`, `cd '${other}' && git status`, "git add file", "git commit -m x",
-      "git push", "git show HEAD:README.md", 'echo "git status"', "cat <<'END'\ngit status\nEND\n",
-      "cat <<-END\n\tgit status\n\tEND\n", "printf done", "$GIT status", "bash script.sh",
-      "echo $(git status)", "msg=$(git status)", "echo `git status`",
-      'echo "$(git status)"', "echo ${unused:-$(git status)}",
-      "echo $(printf '%s' ')'; git status)", "echo $(echo $(git status))",
-      "echo $(printf x # )\n git status)",
-      "git $ARGS", `GIT_DIR='${other}/.git' git status`, "cd '$UNKNOWN'; git status",
+      'echo "git status"', "cat <<'END'\ngit status\nEND\n", "cat <<-END\n\tgit status\n\tEND\n", "printf done",
+      "$GIT status", "bash script.sh", "echo $(git status)", "msg=$(git status)", "echo `git status`",
+      'echo "$(git status)"', "echo ${unused:-$(git status)}", "echo $(printf '%s' ')'; git status)",
+      "echo $(echo $(git status))", "echo $(printf x # )\n git status)", "git $ARGS", "cd '$UNKNOWN'; git status",
       `{ cd '${other}'; git status; }`
-    ]) check(command, true);
-    check("git status", true, { ...env, COORD_ISSUE: "" });
-    check(["bash", "-lc", "git status"], false);
-    check(["git", "log", "-1"], true);
-    check("cat <<END\ngit status\nEND\ngit diff", false);
-    check("echo $(git status); git diff", false);
-    check("echo `git status`; git diff", false);
-    check("echo $(printf x # )\n git status); git diff", false);
+    ]) expect(found(command), JSON.stringify(command)).toEqual([]);
+  });
+
+  it("asks the real shim about each kind of call, and answers in each vendor's own form", () => {
+    const f = withWrapper(makeGitRepo()), clone = f.productRoot, other = f.workspaceRoot;
+    const env = { ...process.env, COORD_ISSUE: "42", COORD_GIT_DELEGATE: "1" };
+    const check = (vendor: typeof vendors[number], command: string, allow: boolean, environment: NodeJS.ProcessEnv = env) => {
+      const result = guardShellRequest({ vendor, clone, raw: payload(vendor, command, clone), env: environment });
+      if (allow) expect(result, command).toEqual(shellGuardResponse(vendor));
+      else expect(JSON.stringify(result), command).toContain('"deny"');
+    };
+    for (const vendor of vendors) {
+      check(vendor, "git status", false);
+      check(vendor, "git add file", true);
+    }
+    for (const command of ["git --no-pager diff", "echo x | git -C . diff", `GIT_WORK_TREE='${clone}' git status`]) check("codex", command, false);
+    for (const command of [`git -C '${other}' status`, `cd '${other}' && git status`, `GIT_DIR='${other}/.git' git status`,
+      "git commit -m x", "git push", "git show HEAD:README.md", "git log -1"]) check("codex", command, true);
+    check("codex", "git status", true, { ...env, COORD_ISSUE: "" });
     // Allowed commands were classified, never executed (no staging/commit/push).
-    expect(git(clone, "log", "--format=%s")).toBe("initial");
+    expect(readdirSync(join(clone, ".git/refs/heads"))).toEqual([]);
+    expect(existsSync(join(clone, ".git/index"))).toBe(false);
   });
 
   it("distinguishes shell-local targeting assignments from exported and command-local values", () => {
@@ -131,16 +159,15 @@ describe("native shell guard shared policy", () => {
   });
 
   it("keeps the pinned-read materialization fallback and local HEAD reads", () => {
-    const f = withWrapper(makeLocalProduct("plain")), clone = f.productRoot;
+    const f = withWrapper(makeGitRepo()), clone = f.productRoot;
     const config = join(f.coordRoot, "config.json");
     writeFileSync(config, "{}");
-    git(clone, "config", "coord.workspaceConfig", config);
-    git(clone, "config", "consensus.agentId", "codex");
+    addConfig(clone, { "coord.workspaceConfig": config, "consensus.agentId": "codex" });
     const action = join(f.coordRoot, "issue-42", "agents", "codex", "action.md");
     mkdirSync(dirname(action), { recursive: true });
     const check = (command: string) => guardShellRequest({ vendor: "codex", clone,
       raw: payload("codex", command, clone), env: { ...process.env, COORD_ISSUE: "42" } });
-    const pinned = `git show ${git(clone, "rev-parse", "HEAD")}:README.md`;
+    const pinned = `git show ${"a".repeat(40)}:README.md`;
     expect(check(pinned)).toEqual({});
     writeFileSync(action, "## Bound input files\n");
     expect(JSON.stringify(check(pinned))).toContain('"deny"');
@@ -152,13 +179,12 @@ describe("native shell guard shared policy", () => {
   });
 
   it("treats manual mode and stale inherited issue bindings as owner work, not automation", () => {
-    const f = withWrapper(makeLocalProduct("plain")), clone = f.productRoot;
+    const f = withWrapper(makeGitRepo()), clone = f.productRoot;
     const nested = join(f.coordRoot, "workspaces", "app");
     const config = join(nested, "config.json");
     mkdirSync(nested, { recursive: true });
     writeFileSync(config, "{}");
-    git(clone, "config", "coord.workspaceConfig", config);
-    git(clone, "config", "consensus.agentId", "codex");
+    addConfig(clone, { "coord.workspaceConfig": config, "consensus.agentId": "codex" });
     const cursors = (root: string, completed: boolean, abandoned = false) => {
       mkdirSync(join(root, "issue-42"), { recursive: true });
       writeFileSync(join(root, "issue-42", "cursors.json"),
@@ -167,7 +193,7 @@ describe("native shell guard shared policy", () => {
     const status = (extra: NodeJS.ProcessEnv = {}, command = "git status") => guardShellRequest({ vendor: "codex", clone,
       raw: payload("codex", command, clone), env: { ...process.env, COORD_ISSUE: "42", ...extra } });
     const denied = (result: Record<string, unknown>) => JSON.stringify(result).includes('"deny"');
-    const pinned = `git show ${git(clone, "rev-parse", "HEAD")}:README.md`;
+    const pinned = `git show ${"a".repeat(40)}:README.md`;
     // Live under either the workspace directory or the outer nested runtime.
     for (const root of [nested, f.coordRoot]) {
       cursors(root, false);

@@ -43,7 +43,7 @@ describe("finalization verification", () => {
     });
   });
 
-  it("rejects product changes and rewritten history", () => {
+  it("rejects product changes, rewritten history and a missing commit", () => {
     const changed = fixture();
     writeFileSync(join(changed.root, "product.txt"), "changed\n");
     const changedSha = commit(changed.root, "not cleanup");
@@ -52,15 +52,10 @@ describe("finalization verification", () => {
       reason: "non-cleanup-change"
     });
 
-    const unrelated = fixture();
-    const otherRoot = mkdtempSync(join(tmpdir(), "coord-unrelated-"));
-    roots.push(otherRoot);
-    git(otherRoot, "init", "-q");
-    writeFileSync(join(otherRoot, "x"), "x");
-    const otherSha = commit(otherRoot, "other");
-    expect(verifyFinalization({ root: unrelated.root, issue: 1, consensusSha: unrelated.consensusSha, finalSha: otherSha })).toMatchObject({
-      ok: false,
-      reason: "missing-final"
-    });
+    const rejected = (finalSha: string) => verifyFinalization({ root: changed.root, issue: 1, consensusSha: changed.consensusSha, finalSha });
+    const rewritten = git(changed.root, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+      "commit-tree", `${changed.consensusSha}^{tree}`, "-m", "same files, no shared history");
+    expect(rejected(rewritten)).toMatchObject({ ok: false, reason: "history-rewrite" });
+    expect(rejected("f".repeat(40))).toMatchObject({ ok: false, reason: "missing-final" });
   });
 });

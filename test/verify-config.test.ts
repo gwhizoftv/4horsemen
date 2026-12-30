@@ -1,5 +1,5 @@
 import { dependencyOutputs, outputsIntact } from "../src/dependencyInstall.js";
-import { proposeDependencyInstall, discoverProjectChecks, chooseProjectChecks, parseCheckCommand, resolveProjectChecks, settingsForChecks } from "../src/projectChecks.js";
+import { proposeToolchainPolicy, proposeDependencyInstall, discoverProjectChecks, chooseProjectChecks, parseCheckCommand, resolveProjectChecks, settingsForChecks } from "../src/projectChecks.js";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, matchesGlob } from "node:path";
@@ -24,7 +24,7 @@ import {
 import { renderAgentsProtocolBlock } from "../src/agentsProtocol.js";
 import { applyManagedBlock, ManagedBlockError, removeManagedBlock } from "../src/productIgnore.js";
 import { startStateSchema, checkAmendmentSchema, themeNames, resolveOwnerUi, coordinatorConfigSchema, workspaceDeclarationSchema, type CoordinatorConfig } from "../src/state.js";
-import { git, makeGitRepo, makeLocalProduct, seedTrackingRef, repoRoot } from "./support/workspaceFixture.js";
+import { git, headOf, makeGitRepo, makeLocalProduct, seedTrackingRef, repoRoot } from "./support/workspaceFixture.js";
 import fastConfig from "../vitest.config.js";
 import systemConfig from "../vitest.system.config.js";
 import e2eConfig from "../vitest.e2e.config.js";
@@ -172,7 +172,7 @@ describe("installer proposals", () => {
     try {
       writeFileSync(join(root, marker), "# fixture\n");
       const test = { name: "test", argv: ["pytest", "-q"] };
-      expect(proposeProjectPolicy(root)).toEqual({
+      expect(proposeToolchainPolicy(root)).toEqual({
         toolchain: "python", verify: { precommit: [test], prepush: [] }, checks: [test],
         workflowCriticalPrefixes: ["src/", "tests/", "test/"],
         workflowCriticalFiles: ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "pytest.ini", "tox.ini",
@@ -194,7 +194,7 @@ describe("installer proposals", () => {
     const root = mkdtempSync(join(tmpdir(), "coord-flutter-"));
     try {
       writeFileSync(join(root, "pubspec.yaml"), String(manifest));
-      const proposal = proposeProjectPolicy(root);
+      const proposal = proposeToolchainPolicy(root);
       if (flutter) {
         const analyze = { name: "analyze", argv: ["flutter", "analyze", "--no-fatal-infos", "--no-fatal-warnings"] };
         const test = { name: "test", argv: ["flutter", "test"] };
@@ -218,30 +218,30 @@ describe("installer proposals", () => {
       writeFileSync(join(root, "pubspec.yaml"), "dependencies: {flutter: {sdk: flutter}}\n");
       writeFileSync(join(root, "go.mod"), "module example.com/x\n");
       writeFileSync(join(root, "Cargo.toml"), "[package]\n");
-      expect(proposeProjectPolicy(root).toolchain).toBe("cargo");
+      expect(proposeToolchainPolicy(root).toolchain).toBe("cargo");
       rmSync(join(root, "Cargo.toml"));
-      expect(proposeProjectPolicy(root).toolchain).toBe("go");
+      expect(proposeToolchainPolicy(root).toolchain).toBe("go");
       rmSync(join(root, "go.mod"));
       writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { test: "existing-test" } }));
-      expect(proposeProjectPolicy(root).checks?.[0]?.argv).toEqual(["npm", "run", "--silent", "test"]);
+      expect(proposeToolchainPolicy(root).checks?.[0]?.argv).toEqual(["npm", "run", "--silent", "test"]);
       writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { lint: "incidental-tool" } }));
-      expect(proposeProjectPolicy(root).toolchain).toBe("flutter");
+      expect(proposeToolchainPolicy(root).toolchain).toBe("flutter");
       rmSync(join(root, "pubspec.yaml"));
-      expect(proposeProjectPolicy(root)).toMatchObject({ toolchain: "npm", checks: undefined });
+      expect(proposeToolchainPolicy(root)).toMatchObject({ toolchain: "npm", checks: undefined });
       rmSync(join(root, "package.json"));
       writeFileSync(join(root, "Makefile"), "check:\n\ttrue\ntest:\n\ttrue\n");
-      expect(proposeProjectPolicy(root).checks?.[0]?.argv).toEqual(["make", "test"]);
+      expect(proposeToolchainPolicy(root).checks?.[0]?.argv).toEqual(["make", "test"]);
       writeFileSync(join(root, "pubspec.yaml"), "dependencies: {flutter: {sdk: flutter}}\n");
-      expect(proposeProjectPolicy(root).toolchain).toBe("make");
+      expect(proposeToolchainPolicy(root).toolchain).toBe("make");
       writeFileSync(join(root, "Makefile"), "check:\n\ttrue\n");
-      expect(proposeProjectPolicy(root).toolchain).toBe("flutter");
+      expect(proposeToolchainPolicy(root).toolchain).toBe("flutter");
       rmSync(join(root, "pubspec.yaml"));
-      expect(proposeProjectPolicy(root).toolchain).toBe("python");
+      expect(proposeToolchainPolicy(root).toolchain).toBe("python");
       const declared = workspaceDeclarationSchema.parse({ toolchain: "custom", verify: { precommit: [], prepush: [] },
         checks: [{ name: "custom", argv: ["make", "check"] }], workflowCriticalPrefixes: ["custom/"], workflowCriticalFiles: [] });
       const configured = buildWorkspaceConfig({ project: "fixture", origin: "https://example.com/fixture.git", baseBranch: "main",
         agents: ["codex"], profile: "solo", cloneRoot: "/clones", workspaceDir: "/runtime", completesRoot: "/completes",
-        declared, proposal: proposeProjectPolicy(root) }, undefined);
+        declared, proposal: proposeToolchainPolicy(root) }, undefined);
       expect(configured).toMatchObject(declared);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
@@ -297,14 +297,14 @@ describe("installer proposals", () => {
 
   it("proposes from the project's own tree, and proposes nothing it cannot recognise", () => {
     // The coordination repo is a pnpm project, so its own proposal says so.
-    const own = proposeProjectPolicy(repoRoot);
+    const own = proposeToolchainPolicy(repoRoot);
     expect(own.toolchain).toBe("pnpm");
     expect(own.verify?.precommit[0]?.argv).toEqual(["pnpm", "run", "check:fast"]);
     expect(own.verify?.prepush[0]?.argv).toEqual(["pnpm", "run", "test:e2e"]);
 
     // A directory with no recognisable ecosystem gets no proposal at all, so the
     // installer refuses rather than inventing checks nobody declared.
-    const unknown = proposeProjectPolicy(join(repoRoot, "test", "support"));
+    const unknown = proposeToolchainPolicy(join(repoRoot, "test", "support"));
     expect(unknown.verify).toBeUndefined();
     expect(unknown.checks).toBeUndefined();
   });
@@ -315,7 +315,7 @@ describe("installer proposals", () => {
     const root = mkdtempSync(join(tmpdir(), "coord-propose-"));
     try {
       writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { test: "echo ok" } }));
-      expect(proposeProjectPolicy(root).verify).toBeUndefined();
+      expect(proposeToolchainPolicy(root).verify).toBeUndefined();
       writeFileSync(join(root, "README.md"), "not in git\n");
       expect(proposeProjectPolicy(root).documentation).toBeUndefined();
     } finally {
@@ -325,7 +325,7 @@ describe("installer proposals", () => {
     const makeRoot = mkdtempSync(join(tmpdir(), "coord-propose-"));
     try {
       writeFileSync(join(makeRoot, "Makefile"), "test:\n\techo ok\n");
-      const proposal = proposeProjectPolicy(makeRoot);
+      const proposal = proposeToolchainPolicy(makeRoot);
       expect(proposal.toolchain).toBe("make");
       expect(proposal.verify).toBeUndefined();
     } finally {
@@ -337,7 +337,7 @@ describe("installer proposals", () => {
     const root = mkdtempSync(join(tmpdir(), "coord-propose-"));
     try {
       writeFileSync(join(root, "go.mod"), "module example.com/x\n");
-      const go = proposeProjectPolicy(root);
+      const go = proposeToolchainPolicy(root);
       expect(go.toolchain).toBe("go");
       expect(go.verify?.precommit[0]?.argv).toEqual(["go", "vet", "./..."]);
       expect(go.workflowCriticalFiles).toEqual(["go.mod", "go.sum"]);
@@ -348,7 +348,7 @@ describe("installer proposals", () => {
     const cargoRoot = mkdtempSync(join(tmpdir(), "coord-propose-"));
     try {
       writeFileSync(join(cargoRoot, "Cargo.toml"), "[package]\nname = \"x\"\n");
-      const cargo = proposeProjectPolicy(cargoRoot);
+      const cargo = proposeToolchainPolicy(cargoRoot);
       expect(cargo.toolchain).toBe("cargo");
       expect(cargo.checks?.[0]?.argv).toEqual(["cargo", "test"]);
     } finally {
@@ -497,7 +497,7 @@ describe("shared change classification", () => {
     const fixture = seedTrackingRef(makeLocalProduct("plain"));
     const root = fixture.productRoot;
     try {
-      const base = git(root, "rev-parse", "HEAD");
+      const base = headOf(root);
       mkdirSync(join(root, "docs"));
       writeFileSync(join(root, "README.md"), "updated\n");
       writeFileSync(join(root, "docs/tab\tand\nnewline.md"), "unusual docs name\n");
@@ -505,7 +505,7 @@ describe("shared change classification", () => {
       writeFileSync(join(root, "source.ts"), "unstaged product\n");
       expect(classifyChanges(inspectStagedChanges(root), policy).kind).toBe("documentation");
       git(root, "commit", "-qm", "docs");
-      const docPin = git(root, "rev-parse", "HEAD");
+      const docPin = headOf(root);
       const refs = `refs/heads/manual ${docPin} refs/heads/manual ${"0".repeat(40)}\n`;
       expect(classifyChanges(inspectOutgoingChanges(root, refs, "origin", "main"), policy).kind).toBe("documentation");
       expect(classifyChanges(inspectOutgoingChanges(root, refs, "missing", "main"), policy).kind).toBe("product");
@@ -514,7 +514,7 @@ describe("shared change classification", () => {
       git(root, "commit", "-qm", "product");
       // A later HEAD is irrelevant when Git supplies the earlier outgoing pin.
       expect(classifyChanges(inspectOutgoingChanges(root, refs, "origin", "main"), policy).kind).toBe("documentation");
-      const productPin = git(root, "rev-parse", "HEAD");
+      const productPin = headOf(root);
       const mixed = `${refs}refs/heads/other ${productPin} refs/heads/other ${base}\n`;
       expect(classifyChanges(inspectOutgoingChanges(root, mixed, "origin", "main"), policy).kind).toBe("product");
       expect(classifyChanges(inspectOutgoingChanges(root, "malformed", "origin", "main"), policy).kind).toBe("product");

@@ -4,8 +4,10 @@ import { delimiter, dirname, join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { describe, expect, it, vi } from "vitest";
 import { syncAgentTrust } from "../src/agentTrust.js";
-import { git, repoRoot, writeDeclaration } from "./support/workspaceFixture.js";
-import { product, tempProject, tempDirectory, gitRepo, localProduct, trackedProduct, installOnce } from "./support/installFixture.js";
+import { ensureBuilt, git, repoRoot, writeDeclaration } from "./support/workspaceFixture.js";
+import {
+  addConfig, generatedFiles, gitRepo, installOnce, localProduct, recordedEffects, tempDirectory, tempProject, useFakeGit
+} from "./support/installFixture.js";
 
 describe("coord install — two-mode footprint", () => {
   it("uses the selected pnpm in setup helpers without enabling Corepack, and keeps dry-run inert", () => {
@@ -38,7 +40,9 @@ describe("coord install — two-mode footprint", () => {
   });
 
   it("isolates its bootstrap Node PATH from the product environment", () => {
-    const fixture = trackedProduct();
+    useFakeGit();
+    const { workspaceRoot, productRoot } = tempProject();
+    const fixture = { workspaceRoot, productRoot, coordRoot: join(workspaceRoot, "runtime") };
     const oldBin = join(fixture.workspaceRoot, "old-node");
     mkdirSync(oldBin);
     writeFileSync(join(oldBin, "node"), "#!/bin/sh\necho v16.18.0\n", { mode: 0o700 });
@@ -55,7 +59,8 @@ describe("coord install — two-mode footprint", () => {
     });
     syncBuiltinESMExports();
     try {
-      installOnce(fixture, { bootstrap: true });
+      // Bootstrap runs first; this project has no origin, so nothing after it does.
+      expect(() => installOnce(fixture, { bootstrap: true })).toThrow(/has no 'origin' remote/);
       expect(commands).toEqual([["install", "--frozen-lockfile"], ["build"]]);
       expect(paths).toEqual(Array(2).fill(`${dirname(process.execPath)}${delimiter}${productPath}`));
       expect(process.env.PATH).toBe(productPath);
@@ -67,7 +72,7 @@ describe("coord install — two-mode footprint", () => {
   });
 
   it("persists parent trust for all vendors while preserving existing settings and repeat-install bytes", () => {
-    const fixture = product();
+    const fixture = tempProject();
     // Outside the product parent: a home inside it is never trusted as one.
     const home = join(tempDirectory().workspaceRoot, "home");
     const parent = realpathSync(fixture.workspaceRoot);
@@ -79,11 +84,15 @@ describe("coord install — two-mode footprint", () => {
     writeFileSync(codexConfig, `model = "owner-model"\n[projects.'${parent}'] # keep this table\ntrust_level = "untrusted"\nowner_setting = true\n`);
     writeFileSync(claudeConfig, JSON.stringify({ theme: "dark", projects: { [parent]: { allowedTools: ["Read"] } } }));
     writeFileSync(agyConfig, JSON.stringify({ model: "owner-model", allowNonWorkspaceAccess: false, trustedWorkspaces: ["/owner/notes"] }));
-    const agents = ["claude", "codex", "grok", "antigravity"];
-    const messages: string[] = [];
-    installOnce(fixture, { agents, home, log: (text) => messages.push(text) });
-    // Grok's trust is requested at launch for its one clone: disclosed here, never written.
-    expect(messages.join("")).toContain(`Selecting Grok trusts ${join(parent, "myserver-grok")}`);
+    const sync = () => {
+      const options = recordedEffects();
+      for (const agent of ["claude", "codex", "grok", "antigravity"]) {
+        syncAgentTrust({ agent, productRoot: fixture.productRoot, clone: join(parent, `myserver-${agent}`), home, options });
+      }
+      return options.changes;
+    };
+    expect(sync().filter((entry) => entry.includes("folder trust"))).not.toEqual([]);
+    // Grok's trust is requested at launch for its one clone, never written.
     for (const vendor of [".cursor", ".grok"]) expect(existsSync(join(home, vendor))).toBe(false);
     const codex = readFileSync(codexConfig, "utf8");
     expect(codex).toContain('model = "owner-model"');
@@ -98,13 +107,12 @@ describe("coord install — two-mode footprint", () => {
     });
     const paths = [codexConfig, claudeConfig, agyConfig];
     const bytes = paths.map((path) => readFileSync(path, "utf8"));
-    const repeated = installOnce(fixture, { agents, home });
-    expect(repeated.changes.filter((entry) => entry.includes("folder trust"))).toEqual([]);
+    expect(sync()).toEqual([]);
     expect(paths.map((path) => readFileSync(path, "utf8"))).toEqual(bytes);
-  }, 30_000);
+  });
 
   it("shares trust with setup scripts, respects vendor homes, and makes dry-run write nothing", () => {
-    const fixture = trackedProduct();
+    const fixture = gitRepo();
     const parent = realpathSync(fixture.workspaceRoot);
     const home = join(parent, "isolated-home");
     const options = { dryRun: true, log: () => undefined, changes: [] as string[] };
@@ -119,16 +127,17 @@ describe("coord install — two-mode footprint", () => {
     syncAgentTrust({ agent: "claude", productRoot: fixture.productRoot, clone: join(parent, "myserver-claude"), home,
       env: { CLAUDE_CONFIG_DIR: join(parent, "claude-config") }, options });
     expect(existsSync(join(parent, "claude-config/.claude.json"))).toBe(true);
-    // Execute the shared setup helper against an installed clone without
-    // running the rest of the legacy identity/MCP/permission setup.
-    const installed = installOnce(fixture, { agents: ["codex"], home: null });
+    // Execute the shared setup helper against a clone that names its install
+    // root, without the rest of the legacy identity/MCP/permission setup.
+    ensureBuilt();
+    addConfig(fixture.productRoot, { "coord.installRoot": repoRoot });
     const codexHome = join(parent, "codex-config");
     const productBin = join(parent, "product-node");
     mkdirSync(productBin);
     writeFileSync(join(productBin, "node"), "#!/bin/sh\n[ \"$1\" = --version ] || exit 99\necho v16.18.0\n", { mode: 0o700 });
     const setupTrust = (dryRun: boolean) => execFileSync("bash", ["-c",
       '. "$1"; AGENT_NAME=codex; MASTER_ROOT="$2"; CLONE_DIR="$3"; DRY_RUN="$4"; common_configure_trust',
-      "_", join(repoRoot, "scripts/setup_common.sh"), fixture.productRoot, installed.clones[0]!, String(dryRun)], {
+      "_", join(repoRoot, "scripts/setup_common.sh"), fixture.productRoot, fixture.productRoot, String(dryRun)], {
         env: { ...process.env, CODEX_HOME: codexHome, PATH: `${productBin}:/usr/bin:/bin`, COORD_NODE: process.execPath }, stdio: "pipe"
       });
     setupTrust(true);
@@ -218,7 +227,9 @@ describe("coord install — two-mode footprint", () => {
 
 describe("coord install — preflight before effects", () => {
   it("rejects a malformed or duplicated agent id before creating anything", () => {
-    const fixture = gitRepo();
+    useFakeGit();
+    const { workspaceRoot, productRoot } = tempProject();
+    const fixture = { workspaceRoot, productRoot, coordRoot: join(tempDirectory().workspaceRoot, "runtime") };
     expect(() => installOnce(fixture, { agents: ["../../escaped"] })).toThrow(/not a valid agent id/);
     expect(() => installOnce(fixture, { agents: ["claude", "claude"] })).toThrow(/more than once/);
     expect(() => installOnce(fixture, { agents: ["nosuchagent"] })).toThrow(/No launch command/);
@@ -228,7 +239,10 @@ describe("coord install — preflight before effects", () => {
   });
 
   it("keeps invalid declarations from leaving a wired clone behind", () => {
-    const fixture = localProduct("plain");
+    ensureBuilt();
+    useFakeGit({ "remote.origin.url": "/unused.git" });
+    const { workspaceRoot, productRoot } = tempProject();
+    const fixture = { workspaceRoot, productRoot, coordRoot: join(tempDirectory().workspaceRoot, "runtime") };
     expect(() => installOnce(fixture, { declarePath: writeDeclaration(fixture.workspaceRoot, { checks: [{ name: "invalid", argv: [] }] }, "bad-checks") })).toThrow(/Invalid --declare/);
     expect(existsSync(join(fixture.workspaceRoot, "myserver-claude"))).toBe(false);
   });
@@ -248,11 +262,20 @@ describe("coord install — preflight before effects", () => {
     expect(() => installOnce(wrongOrigin)).toThrow(/not of /);
   });
 
-  it("leaves no staging file in the clone during a dry run", () => {
-    const fixture = trackedProduct();
-    const result = installOnce(fixture);
-    const dry = installOnce(fixture, { dryRun: true });
-    expect(dry.changes).toEqual([]);
-    expect(readdirSync(result.clones[0] as string).filter((entry) => entry.includes("coord-tmp"))).toEqual([]);
+  it("leaves the clone exactly as it was during a dry run", () => {
+    const clone = join(tempDirectory().workspaceRoot, "myserver-claude");
+    const launcher = generatedFiles(clone, "claude");
+    const files = () => readdirSync(clone, { recursive: true, encoding: "utf8" }).sort();
+    const before = files();
+    const current = recordedEffects(true);
+    generatedFiles(clone, "claude", current);
+    expect(current.changes).toEqual([]);
+    // With work to report, the render is still staged outside the clone.
+    writeFileSync(launcher, "stale");
+    const pending = recordedEffects(true);
+    generatedFiles(clone, "claude", pending);
+    expect(pending.changes).toEqual([`write launcher ${launcher}`]);
+    expect(readFileSync(launcher, "utf8")).toBe("stale");
+    expect(files()).toEqual(before);
   });
 });

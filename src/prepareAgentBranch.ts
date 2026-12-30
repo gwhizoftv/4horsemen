@@ -74,6 +74,22 @@ const assertClonesReady = (results: readonly PrepareAgentIssueBranchResult[]): v
   }
 };
 
+/** Why uncommitted work blocks the issue branches, and what to do about it. */
+export const dirtyPrepareRefusal = (
+  dirty: readonly Pick<CloneReadinessSnapshot, "clone" | "dirtyLines">[], issue: number
+): string => {
+  // Untracked-only leftovers (a sandboxed package cache, say) are not work to
+  // commit; point at the command that discards them instead of "stash".
+  const untrackedOnly = dirty.every(({ dirtyLines }) => dirtyLines.every((line) => line.startsWith("?? ")));
+  const reset = `coord reset-clones ${issue} --force (preview with --dry-run)`;
+  return `Refusing to check out issue branches: uncommitted changes in ` +
+    `${dirty.map(({ clone, dirtyLines }) => `${clone} (${dirtyLines.map(statusPath).join(", ")})`).join("; ")}. ` +
+    (untrackedOnly
+      ? `These are untracked files only; if they are leftovers, discard them and return the clones to base with ${reset}. `
+      : `Commit/stash them, then retry; untracked-only leftovers can be discarded with ${reset}. `) +
+    "Nothing has been changed.";
+};
+
 /** Prepare the entire roster before launching any agent CLI. */
 export const prepareAgentIssueBranches = (input: {
   agents: readonly { id: string; root: string }[];
@@ -91,18 +107,7 @@ export const prepareAgentIssueBranches = (input: {
     ({ available, head, branch, dirtyLines }) => available && head !== branch && dirtyLines.length > 0
   );
   if (dirty.length > 0) {
-    // Untracked-only leftovers (a sandboxed package cache, say) are not work to
-    // commit; point at the command that discards them instead of "stash".
-    const untrackedOnly = dirty.every(({ dirtyLines }) => dirtyLines.every((line) => line.startsWith("?? ")));
-    const reset = `coord reset-clones ${input.issue} --force (preview with --dry-run)`;
-    throw new Error(
-      `Refusing to check out issue branches: uncommitted changes in ` +
-        `${dirty.map(({ clone, dirtyLines }) => `${clone} (${dirtyLines.map(statusPath).join(", ")})`).join("; ")}. ` +
-        (untrackedOnly
-          ? `These are untracked files only; if they are leftovers, discard them and return the clones to base with ${reset}. `
-          : `Commit/stash them, then retry; untracked-only leftovers can be discarded with ${reset}. `) +
-        "Nothing has been changed."
-    );
+    throw new Error(dirtyPrepareRefusal(dirty, input.issue));
   }
 
   const results: PrepareAgentIssueBranchResult[] = [];

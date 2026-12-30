@@ -29,7 +29,8 @@ import {
 import { sha256 } from "../src/hash.js";
 import { TmuxController } from "../src/tmux.js";
 import type { TerminalAdapter, TerminalBackend } from "../src/terminal.js";
-import { DOCTOR_CODES } from "../src/doctor.js";
+import { DOCTOR_CODES, type doctor, type DoctorReport } from "../src/doctor.js";
+import type { install, onboard } from "../src/install.js";
 import { OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
 import { assertGrokLaunchReady, checkGrokHost } from "../src/grokSandbox.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
@@ -37,7 +38,9 @@ import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
 import { effectOptions, writeAgentLauncher, writeGitWrapper } from "../src/setupWorkspace.js";
 import { ingestContainmentProbe } from "../src/shellGuard.js";
 import { renderGitHubIssueSnapshot } from "../src/githubIssue.js";
-import { ensureBuilt, git as fixtureGit, makeProduct, makeLocalProduct, seedTrackingRef, repoRoot, writeDeclaration, type LocalProduct } from "./support/workspaceFixture.js";
+import { plainClone } from "./support/plainClones.js";
+import { addConfig, configuredWorkspace, fakeGit, generatedFiles, gitRepo, localProduct, tempDirectory, tempProject } from "./support/installFixture.js";
+import { ensureBuilt, git as fixtureGit, makeLocalProduct, repoRoot, writeDeclaration, type LocalProduct } from "./support/workspaceFixture.js";
 import { createHash } from "node:crypto";
 import type { AcceptedResponse, BallotBatch } from "../src/state.js";
 
@@ -145,6 +148,10 @@ vi.mock("../src/grokSandbox.js", async (importOriginal) => {
     if (readFileSync(join(input.agent.root, input.agent.launcher), "utf8") !== STUB_LAUNCHER) actual.assertGrokLaunchReady(input);
   } };
 });
+
+// Nor are those folders repositories, so nothing need start Git to learn that.
+vi.mock("../src/gitExec.js", async (importOriginal) =>
+  (await import("./support/plainClones.js")).withPlainClones(await importOriginal()));
 
 const setup = () => {
   const root = mkdtempSync(join(tmpdir(), "coord-cli-"));
@@ -1119,16 +1126,6 @@ const successfulStartGit = async (argv: readonly string[]) => {
   if (argv.includes("rev-parse")) return { exitCode: 0, stdout: `${trustedSourceSha}\n`, stderr: "" };
   return { exitCode: 1, stdout: "", stderr: `unexpected command: ${argv.join(" ")}` };
 };
-const resolvableStartGit = async (argv: readonly string[], cwd: string) => {
-  // Only Git may reach the real executable fallback; never update host vendors.
-  if (argv[0] !== "git") return successfulStartGit(argv);
-  if (argv.includes("ls-remote")) {
-    return { exitCode: 0, stdout: `${baselineSha}\trefs/heads/main\n`, stderr: "" };
-  }
-  const [command, ...args] = argv;
-  if (command === undefined) return { exitCode: 1, stdout: "", stderr: "empty command" };
-  return { exitCode: 0, stdout: execFileSync(command, args, { cwd, encoding: "utf8" }), stderr: "" };
-};
 
 describe("issue agent selection", () => {
   it.each([
@@ -1235,10 +1232,6 @@ describe("fresh-start agent maintenance", () => {
     "stale launcher", "found as agent", "current"])("checks the Grok host on fresh start (%s)", async (scenario) => {
     const f = setup(), paths = issueRuntimePaths(f.runtime, 1);
     const clone = join(f.root, "clone-cursor"), bin = join(f.root, "vendor bin"), log = join(bin, "log");
-    if (scenario === "current" || scenario === "found as agent" || scenario === "stale launcher") {
-      fixtureGit(clone, "init", "-q", "-b", "issue-1/cursor");
-      fixtureGit(clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "--allow-empty", "-m", "base");
-    }
     mkdirSync(bin);
     symlinkSync(process.execPath, join(bin, "node"));
     const version = { "Cursor CLI": "2026.12.10-bbb5732", "Grok 1.x": "grok 1.0.4 [unified]", "Grok 3.x": "grok 3.0.0 [unified]",
@@ -1489,9 +1482,7 @@ esac
       'export VENDOR_INTERPRETER=coord\nexec /bin/sh "$@"\n', { mode: 0o700 });
     writeFileSync(join(nvm, "nvm.sh"), 'nvm() { export PATH="$PINNED_BIN:$PATH"; echo "nvm setup noise"; }\n');
     if (pinned) writeFileSync(join(clone, ".nvmrc"), "16\n");
-    fixtureGit(clone, "init", "-q", "-b", `issue-1/${id}`);
-    fixtureGit(clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "--allow-empty", "-m", "base");
-    fixtureGit(clone, "config", "coord.cliEntry", join(repoRoot, "dist/main.js"));
+    fakeGit(ownerBin, { "coord.cliEntry": join(repoRoot, "dist/main.js") });
     writeAgentLauncher({ installRoot: repoRoot, clone, agent: id, label: id, baseBranch: "main", options: effectOptions(() => undefined, false) });
     const config = JSON.parse(readFileSync(f.configPath, "utf8"));
     config.agents = [{ id, root: clone, launcher: `start-${id}.sh` }];
@@ -1538,15 +1529,14 @@ esac
       'const child = execFileSync("node", ["--version"], { encoding: "utf8" }).trim();\n' +
       'appendFileSync(process.env.VENDOR_LOG, JSON.stringify({ gc: typeof global.gc, preloaded: global.fixturePreloaded === true, child, args: process.argv.slice(2) }) + "\\n");\n' +
       'if (process.argv[2] === "--version") console.log("fixture-version");\n', { mode: 0o700 });
-    fixtureGit(clone, "init", "-q", "-b", "issue-1/claude");
-    fixtureGit(clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "--allow-empty", "-m", "base");
-    fixtureGit(clone, "config", "coord.cliEntry", join(repoRoot, "dist/main.js"));
+    const bin = join(f.root, "bin");
+    fakeGit(bin, { "coord.cliEntry": join(repoRoot, "dist/main.js") });
     writeAgentLauncher({ installRoot: repoRoot, clone, agent: "claude", label: "claude", baseBranch: "main", options: effectOptions(() => undefined, false) });
     const config = JSON.parse(readFileSync(f.configPath, "utf8"));
     config.agents = [{ id: "claude", root: clone, launcher: "start-claude.sh" }];
     writeFileSync(f.configPath, JSON.stringify(config));
     const env = { ...process.env, HOME: home, NVM_DIR: nvm, PINNED_BIN: pinnedBin, COORD_NODE: join(coordBin, "node"),
-      PATH: "/usr/bin:/bin", VENDOR_LOG: log, COORD_ISSUE: "" };
+      PATH: `${bin}:/usr/bin:/bin`, VENDOR_LOG: log, COORD_ISSUE: "" };
     const errors: string[] = [];
     expect(await runCli(["start", "1", "--config", f.configPath, "--coord-runtime", f.runtime], {
       makeRunLoop: fakeLoop, io: { env, stdout: () => undefined, stderr: (line) => errors.push(line) },
@@ -1682,7 +1672,8 @@ describe("CLI version", () => {
     }
   });
 
-  it("records actual-tool probe observations separately from emitted denials and detects changed policy", async () => {
+  /** A started issue whose Codex clone has the generated guard and shim, and a live session. */
+  const probedClone = async () => {
     const f = setup();
     // Runtime is outside the clones, with its config beside it as installed.
     mkdirSync(f.runtime);
@@ -1694,9 +1685,8 @@ describe("CLI version", () => {
       makeRunLoop: fakeLoop, processRunner: successfulStartGit, io: { stdout: () => undefined }
     })).toBe(0);
     const clone = join(f.root, "clone-codex");
-    fixtureGit(clone, "init", "-q");
-    fixtureGit(clone, "config", "consensus.agentId", "codex");
-    fixtureGit(clone, "config", "coord.workspaceConfig", configPath);
+    const local = { "consensus.agentId": "codex", "coord.workspaceConfig": configPath };
+    plainClone(clone, local);
     const options = effectOptions(() => undefined, false);
     writeGitWrapper({ installRoot: repoRoot, clone, options });
     syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry: join(repoRoot, "dist/main.js"), options });
@@ -1707,13 +1697,23 @@ describe("CLI version", () => {
     const io = { cwd: clone, env, stdout: (text: string) => output.push(text), stdin: () => JSON.stringify({
       tool_input: { command: "git status --porcelain" }, cwd: clone, session_id: "tool-session"
     }) };
+    return { clone, local, paths, env, output, io };
+  };
+
+  it("records no probe for a guard file Git tracks", async () => {
+    const { clone, local, output, io } = await probedClone();
+    fixtureGit(clone, "init", "-q");
+    addConfig(clone, local);
+    fixtureGit(clone, "commit", "-q", "--allow-empty", "-m", "base");
     fixtureGit(clone, "add", "-f", ".codex/hooks.json");
     expect(await runCli(["containment-probe", "--resolved-git", "/usr/bin/git", "--tool-result", "executed",
       "--vendor-version", "test-version", "--issue", "1"], { io })).toBe(0);
     expect(JSON.parse(output.join(""))).toMatchObject({ hook: "unverified", shim: "bypassed", pending: false });
     expect(existsSync(join(clone, ".coord/containment-observation.json"))).toBe(false);
-    output.length = 0;
-    fixtureGit(clone, "rm", "--cached", ".codex/hooks.json");
+  });
+
+  it("records actual-tool probe observations separately from emitted denials and detects changed policy", async () => {
+    const { clone, paths, env, output, io } = await probedClone();
     expect(await runCli(["git-guard", "--vendor", "codex", "--clone", clone], { io })).toBe(0);
     expect(output.join("")).toContain('"deny"');
     expect(readAgentLifecycle(paths).agents.codex?.containment?.probe).toBeNull();
@@ -1764,14 +1764,10 @@ describe("CLI version", () => {
 
 describe("CLI GitHub account selection", () => {
   const helperKey = "credential.https://github.com.helper";
-  /** A real clone already on its issue branch, wired to `account` as coord install would wire it. */
-  const wireClone = (clone: string, branch: string, account = "acct"): void => {
-    execFileSync("git", ["init", "-q", "-b", branch, clone]);
-    execFileSync("git", ["-C", clone, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base"]);
-    execFileSync("git", ["-C", clone, "config", "--local", "coord.githubAccount", account]);
-    execFileSync("git", ["-C", clone, "config", "--local", "--add", helperKey, ""]);
-    execFileSync("git", ["-C", clone, "config", "--local", "--add", helperKey, `!/usr/bin/env node '/coord/dist/main.js' auth git-credential --account ${account}`]);
-  };
+  const helper = "!/usr/bin/env node '/coord/dist/main.js' auth git-credential --account acct";
+  /** The config coord install would write to wire this clone to `acct`. */
+  const wireClone = (clone: string): string =>
+    plainClone(clone, { "coord.githubAccount": "acct", [helperKey]: ["", helper] });
   const selectAccount = (configPath: string): void => {
     writeFileSync(configPath, JSON.stringify({ ...JSON.parse(readFileSync(configPath, "utf8")) as object, github: { account: "acct" } }));
   };
@@ -1798,7 +1794,6 @@ describe("CLI GitHub account selection", () => {
   it("refuses to start before any GitHub or runtime effect when the selected account's credential is unavailable", async () => {
     const fixture = setup();
     selectAccount(fixture.configPath);
-    wireClone(join(fixture.root, "clone-codex"), "issue-1/codex");
     const calls: Call[] = [], errors: string[] = [], effects: string[] = [];
     expect(await start(fixture, accountRunner(calls, null), errors, effects)).toBe(2);
     expect(errors.join("")).toContain("GitHub authentication for acct is unavailable.\nRun: coord auth login");
@@ -1841,7 +1836,7 @@ describe("CLI GitHub account selection", () => {
   it("binds start's gh and git calls to the account, freezes it, and re-validates it on resume", async () => {
     const fixture = setup();
     selectAccount(fixture.configPath);
-    wireClone(join(fixture.root, "clone-codex"), "issue-1/codex");
+    wireClone(join(fixture.root, "clone-codex"));
     const calls: Call[] = [], errors: string[] = [], effects: string[] = [];
     expect(await start(fixture, accountRunner(calls), errors, effects)).toBe(0);
     expect(calls.find((call) => call.argv[1] === "issue")?.env?.GH_TOKEN).toBe("tok-acct");
@@ -1862,7 +1857,7 @@ describe("CLI GitHub account selection", () => {
   it("validates only the active roster's clones on resume", async () => {
     const fixture = setup();
     selectAccount(fixture.configPath);
-    for (const agent of ["codex", "claude", "cursor"]) wireClone(join(fixture.root, `clone-${agent}`), `issue-1/${agent}`);
+    for (const agent of ["codex", "claude", "cursor"]) wireClone(join(fixture.root, `clone-${agent}`));
     expect(await runCli(["start", "1", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
       io: { stdout: () => undefined }, processRunner: accountRunner([]),
       startEffects: async () => ({ cleanup: async () => undefined }), makeRunLoop: fakeLoop
@@ -1871,7 +1866,7 @@ describe("CLI GitHub account selection", () => {
     const run = () => runCli(["run", "--issue", "1", "--coord-runtime", fixture.runtime], {
       io: { stdout: () => undefined, stderr: () => undefined }, processRunner: accountRunner([]), makeRunLoop: fakeLoop
     });
-    execFileSync("git", ["-C", join(fixture.root, "clone-cursor"), "config", "--local", "--unset", "coord.githubAccount"]);
+    plainClone(join(fixture.root, "clone-cursor"), { [helperKey]: ["", helper] });
     expect(await run()).toBe(2);
     writeCursorsState(paths, cursorsStateSchema.parse({ ...readCursorsState(paths), activeRoster: ["codex", "claude"] }));
     expect(await run()).toBe(0);
@@ -1891,7 +1886,7 @@ describe("CLI GitHub account selection", () => {
     expect(unselected.out).toContain("--github-account");
 
     selectAccount(fixture.configPath);
-    for (const agent of ["codex", "claude", "cursor"]) wireClone(join(fixture.root, `clone-${agent}`), "main");
+    for (const agent of ["codex", "claude", "cursor"]) wireClone(join(fixture.root, `clone-${agent}`));
     const healthy = await status(accountRunner([]));
     expect(healthy.code).toBe(0);
     expect(healthy.out).toContain("GitHub account: acct\nRepository: example/fixture\n");
@@ -2239,36 +2234,24 @@ describe("CLI manual mode", () => {
 
 describe("CLI", () => {
   it("rejects invalid wipe product paths without changing repositories or runtime", async () => {
-    const product = makeProduct("plain");
-    productFixtures.push(product);
-    const clone = join(product.workspaceRoot, "clone-codex");
-    fixtureGit(product.workspaceRoot, "clone", "-q", product.originPath, clone);
-    fixtureGit(clone, "checkout", "-q", "-b", "issue-392/codex", "origin/main");
-    const configPath = join(product.coordRoot, "config.json");
-    writeFileSync(configPath, JSON.stringify({
-      project: "myserver", origin: product.originPath,
-      agents: [{ id: "codex", root: clone, launcher: "start-codex.sh" }],
-      checks: [{ name: "ok", argv: ["true"] }]
-    }));
-    fixtureGit(product.productRoot, "config", "--local", "coord.ownerWorkspaceConfig", configPath);
+    const product = gitRepo();
+    const { productRoot } = product;
+    const { configPath } = configuredWorkspace({ productRoot, coordRoot: product.coordRoot, agents: ["codex"] });
+    addConfig(productRoot, { [OWNER_WORKSPACE_CONFIG_KEY]: configPath });
     const paths = issueRuntimePaths(product.coordRoot, 392, join(product.workspaceRoot, "completes"));
     const drop = agentRuntimePaths(paths, "codex");
     mkdirSync(paths.issueRoot, { recursive: true });
     mkdirSync(drop.completeDir, { recursive: true });
     writeFileSync(paths.journal, "runtime sentinel\n");
     writeFileSync(drop.complete, "mailbox sentinel\n");
-    const files = [configPath, paths.journal, drop.complete];
-    for (const repo of [product.productRoot, clone]) {
-      writeFileSync(join(repo, "README.md"), "staged work\n");
-      fixtureGit(repo, "add", "README.md");
-      writeFileSync(join(repo, "README.md"), "unstaged work\n");
-      writeFileSync(join(repo, "untracked.txt"), "untracked work\n");
-      files.push(...[".git/HEAD", ".git/config", ".git/index", "README.md", "untracked.txt"].map((path) => join(repo, path)));
-    }
-    const snapshot = () => ({
-      files: files.map((path) => readFileSync(path)),
-      refs: [product.productRoot, clone, product.originPath].map((repo) => fixtureGit(repo, "show-ref"))
-    });
+    fixtureGit(productRoot, "commit", "-q", "--allow-empty", "-m", "base");
+    writeFileSync(join(productRoot, "README.md"), "staged work\n");
+    fixtureGit(productRoot, "add", "README.md");
+    writeFileSync(join(productRoot, "README.md"), "unstaged work\n");
+    writeFileSync(join(productRoot, "untracked.txt"), "untracked work\n");
+    const files = [configPath, paths.journal, drop.complete, ...[".git/HEAD", ".git/refs/heads/main", ".git/config", ".git/index",
+      "README.md", "untracked.txt"].map((path) => join(productRoot, path))];
+    const snapshot = () => files.map((path) => readFileSync(path));
     const before = snapshot();
     const missing = join(product.workspaceRoot, "coordinator");
     for (const flags of [["--product", "coordinator"], ["--product", missing], []]) {
@@ -2311,19 +2294,23 @@ describe("CLI", () => {
   it("starts from the exact origin baseline and exposes only the caller action", async () => {
     const fixture = setup();
     const output: string[] = [];
+    const asked: unknown[] = [];
     const result = await runCli(
       ["start", "1", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime],
       {
-        io: { cwd: process.cwd(), stdout: (message) => output.push(message) },
-        processRunner: resolvableStartGit,
+        io: { cwd: fixture.root, stdout: (message) => output.push(message) },
+        processRunner: async (argv, cwd) => {
+          if (argv.includes("rev-parse")) asked.push([argv, cwd]);
+          return successfulStartGit(argv);
+        },
         makeRunLoop: fakeLoop
       }
     );
     expect(result).toBe(0);
+    // The commit coord itself runs from, whatever directory the owner is in.
+    expect(asked).toEqual([[["git", "rev-parse", "--verify", "HEAD^{commit}"], repoRoot]]);
     const paths = issueRuntimePaths(fixture.runtime, 1);
-    const trustedSourceCommit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-    expect(readStartState(paths)).toMatchObject({ baselineSha, trustedSourceCommit });
-    expect(() => execFileSync("git", ["cat-file", "-e", `${trustedSourceCommit}^{commit}`])).not.toThrow();
+    expect(readStartState(paths)).toMatchObject({ baselineSha, trustedSourceCommit: trustedSourceSha });
     const start = readStartState(paths);
     const cursors = readCursorsState(paths);
     const runtime = agentRuntimePaths(paths, "codex");
@@ -2348,7 +2335,7 @@ describe("CLI", () => {
     expect(
       await runCli(
         ["start", "1", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime],
-        { processRunner: resolvableStartGit, makeRunLoop: fakeLoop }
+        { processRunner: successfulStartGit, makeRunLoop: fakeLoop }
       )
     ).toBe(0);
     const output: string[] = [];
@@ -2414,7 +2401,7 @@ describe("CLI", () => {
   it("resumes only the selected hold, audits budget resets, and reports remaining pauses", async () => {
     const fixture = setup();
     expect(await runCli(["start", "1", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime],
-      { processRunner: resolvableStartGit, makeRunLoop: fakeLoop })).toBe(0);
+      { processRunner: successfulStartGit, makeRunLoop: fakeLoop })).toBe(0);
     const paths = issueRuntimePaths(fixture.runtime, 1);
     const current = readCursorsState(paths);
     const actionId = actionIdFor("codex");
@@ -2452,7 +2439,7 @@ describe("CLI", () => {
   it("resolves scoped agent recovery under the lock and runs only on explicit request", async () => {
     const f = setup();
     await runCli(["start", "1", "--config", f.configPath, "--coord-runtime", f.runtime],
-      { processRunner: resolvableStartGit, makeRunLoop: fakeLoop });
+      { processRunner: successfulStartGit, makeRunLoop: fakeLoop });
     const paths = issueRuntimePaths(f.runtime, 1);
     const current = readCursorsState(paths);
     const holds = ["codex", "claude"].map((agent, index) => ({
@@ -2518,7 +2505,7 @@ describe("CLI", () => {
     expect(
       await runCli(
         ["start", "1", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime],
-        { processRunner: resolvableStartGit, makeRunLoop: fakeLoop }
+        { processRunner: successfulStartGit, makeRunLoop: fakeLoop }
       )
     ).toBe(0);
     const paths = issueRuntimePaths(fixture.runtime, 1);
@@ -2737,7 +2724,7 @@ describe("CLI", () => {
     expect(
       await runCli(
         ["start", "1", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime],
-        { processRunner: resolvableStartGit, makeRunLoop: fakeLoop }
+        { processRunner: successfulStartGit, makeRunLoop: fakeLoop }
       )
     ).toBe(0);
     const paths = issueRuntimePaths(fixture.runtime, 1);
@@ -2997,9 +2984,7 @@ describe("CLI", () => {
     writeAction(fixture.runtime, agentRuntimePaths(paths, "codex").action, order);
 
     const clone = join(fixture.root, "clone-codex");
-    execFileSync("git", ["init", "-q"], { cwd: clone });
-    execFileSync("git", ["config", "coord.workspaceConfig", runtimeConfig], { cwd: clone });
-    execFileSync("git", ["config", "consensus.agentId", "codex"], { cwd: clone });
+    plainClone(clone, { "coord.workspaceConfig": runtimeConfig, "consensus.agentId": "codex" });
 
     const chunks: string[] = [];
     expect(
@@ -3012,45 +2997,30 @@ describe("CLI", () => {
     expect(chunks.join("")).toContain("codex");
   });
 
+  /** A clone with one commit on main, switched to its issue branch. No remote: base falls back to the local main. */
+  const onIssueBranch = (clone: string): void => {
+    writeFileSync(join(clone, ".gitignore"), "/start-*.sh\n");
+    fixtureGit(clone, "init", "-q", "--initial-branch=main");
+    fixtureGit(clone, "add", ".gitignore");
+    fixtureGit(clone, "commit", "-qm", "initial");
+    fixtureGit(clone, "checkout", "-q", "-b", "issue-1/codex");
+  };
+
   it("detaches tmux/Terminal UI after a completed coord N run", async () => {
     const fixture = setup();
-    const product = join(fixture.root, "product");
-    const origin = join(fixture.root, "origin.git");
     const clone = join(fixture.root, "clone-codex");
-    rmSync(clone, { recursive: true, force: true });
-    mkdirSync(product);
-    execFileSync("git", ["init", "-q", "--initial-branch=main"], { cwd: product });
-    execFileSync("git", ["config", "user.name", "Fixture"], { cwd: product });
-    execFileSync("git", ["config", "user.email", "fixture@example.com"], { cwd: product });
-    writeFileSync(join(product, ".gitignore"), "/start-*.sh\n");
-    writeFileSync(join(product, "AGENTS.md"), "# product\n");
-    writeFileSync(join(product, "base.txt"), "base\n");
-    execFileSync("git", ["add", "."], { cwd: product });
-    execFileSync("git", ["commit", "-qm", "initial"], { cwd: product });
-    execFileSync("git", ["init", "-q", "--bare", origin]);
-    execFileSync("git", ["remote", "add", "origin", origin], { cwd: product });
-    execFileSync("git", ["push", "-q", "origin", "main"], { cwd: product });
-    execFileSync("git", ["clone", "-q", origin, clone]);
-    execFileSync("git", ["config", "user.name", "Fixture"], { cwd: clone });
-    execFileSync("git", ["config", "user.email", "fixture@example.com"], { cwd: clone });
-    writeFileSync(join(clone, "start-codex.sh"), "#!/usr/bin/env bash\n", { mode: 0o700 });
-
     await runCli(["start", "1", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
       processRunner: successfulStartGit,
       makeRunLoop: fakeLoop
     });
     const paths = issueRuntimePaths(fixture.runtime, 1);
+    onIssueBranch(clone);
     writeFileSync(join(clone, "published.txt"), "published\n");
-    execFileSync("git", ["add", "published.txt"], { cwd: clone });
-    execFileSync("git", ["commit", "-qm", "Codex: published"], { cwd: clone });
-    execFileSync("git", ["push", "-q", "-u", "origin", "issue-1/codex"], { cwd: clone });
-    const issueTip = execFileSync("git", ["rev-parse", "HEAD"], { cwd: clone, encoding: "utf8" }).trim();
-    const commitCount = execFileSync("git", ["rev-list", "--all", "--count"], {
-      cwd: clone,
-      encoding: "utf8"
-    }).trim();
+    fixtureGit(clone, "add", "published.txt");
+    fixtureGit(clone, "commit", "-qm", "Codex: published");
+    const commits = fixtureGit(clone, "log", "--all", "--format=%H %D").replace("HEAD -> ", "");
     writeFileSync(join(clone, "published.txt"), "unfinished\n");
-    execFileSync("git", ["add", "published.txt"], { cwd: clone });
+    fixtureGit(clone, "add", "published.txt");
     mkdirSync(join(clone, ".plans", "issue-1"), { recursive: true });
     writeFileSync(join(clone, ".plans", "issue-1", "plan.md"), "unfinished\n");
     const current = readCursorsState(paths);
@@ -3075,22 +3045,12 @@ describe("CLI", () => {
     expect(output.join("")).toContain("Issue 1 complete: killed");
     expect(output.join("")).toContain("Clone readiness: cleaned 1");
     expect(output.join("")).not.toContain("Tip: coord attach");
-    expect(execFileSync("git", ["status", "--porcelain"], { cwd: clone, encoding: "utf8" }).trim()).toBe("");
-    expect(execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: clone, encoding: "utf8" }).trim()).toBe(
-      "main"
-    );
-    expect(execFileSync("git", ["rev-parse", "issue-1/codex"], { cwd: clone, encoding: "utf8" }).trim()).toBe(
-      issueTip
-    );
-    expect(execFileSync("git", ["rev-list", "--all", "--count"], { cwd: clone, encoding: "utf8" }).trim()).toBe(
-      commitCount
-    );
+    expect(fixtureGit(clone, "status", "--short", "--branch")).toBe("## main");
+    // The issue branch keeps its commit, and cleanup made none.
+    expect(fixtureGit(clone, "log", "--all", "--format=%H %D").replace("HEAD -> ", "")).toBe(commits);
     expect(existsSync(join(clone, ".plans"))).toBe(false);
-    expect(
-      execFileSync("git", ["ls-remote", "origin", "refs/heads/issue-1/codex"], { cwd: clone, encoding: "utf8" })
-    ).toContain(issueTip);
 
-    execFileSync("git", ["checkout", "-q", "issue-1/codex"], { cwd: clone });
+    fixtureGit(clone, "checkout", "-q", "issue-1/codex");
     writeFileSync(join(clone, "new-work.txt"), "after cleanup\n");
     const runOutput: string[] = [];
     expect(
@@ -3104,7 +3064,7 @@ describe("CLI", () => {
     expect(fixtureGit(clone, "branch", "--show-current")).toBe("issue-1/codex");
     expect(readFileSync(join(clone, "new-work.txt"), "utf8")).toBe("after cleanup\n");
     rmSync(join(clone, "new-work.txt"));
-    execFileSync("git", ["checkout", "-q", "main"], { cwd: clone });
+    fixtureGit(clone, "checkout", "-q", "main");
 
     // Exercise distinct unfinished teardowns with refusal and checkout failure.
     mutateCursorsState(paths, state => ({ ...state, teardown: { exitCode: null } }));
@@ -3133,7 +3093,7 @@ describe("CLI", () => {
 
     rmSync(join(clone, "owner.txt"));
     mutateCursorsState(paths, state => ({ ...state, teardown: { exitCode: null } }));
-    execFileSync("git", ["checkout", "-q", "issue-1/codex"], { cwd: clone });
+    fixtureGit(clone, "checkout", "-q", "issue-1/codex");
     writeFileSync(join(clone, "late-wip.txt"), "discard before checkout failure\n");
     writeFileSync(
       join(clone, ".git", "hooks", "post-checkout"),
@@ -3156,39 +3116,18 @@ describe("CLI", () => {
     expect(failedCheckoutOutput.join("")).toContain("refused 1");
     expect(failedCheckoutErrors.join("")).toContain("coord reset-clones 1");
     expect(existsSync(join(clone, "late-wip.txt"))).toBe(false);
-    expect(execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: clone, encoding: "utf8" }).trim()).toBe(
-      "main"
-    );
+    expect(fixtureGit(clone, "branch", "--show-current")).toBe("main");
   });
 
   it("reset-clones makes agent clones base-ready without wiping runtime", async () => {
     const fixture = setup();
-    const product = join(fixture.root, "product");
-    const origin = join(fixture.root, "origin.git");
     const clone = join(fixture.root, "clone-codex");
-    rmSync(clone, { recursive: true, force: true });
-    mkdirSync(product);
-    execFileSync("git", ["init", "-q", "--initial-branch=main"], { cwd: product });
-    execFileSync("git", ["config", "user.name", "Fixture"], { cwd: product });
-    execFileSync("git", ["config", "user.email", "fixture@example.com"], { cwd: product });
-    writeFileSync(join(product, ".gitignore"), "/start-*.sh\n");
-    writeFileSync(join(product, "AGENTS.md"), "# product\n");
-    writeFileSync(join(product, "base.txt"), "base\n");
-    execFileSync("git", ["add", "."], { cwd: product });
-    execFileSync("git", ["commit", "-qm", "initial"], { cwd: product });
-    execFileSync("git", ["init", "-q", "--bare", origin]);
-    execFileSync("git", ["remote", "add", "origin", origin], { cwd: product });
-    execFileSync("git", ["push", "-q", "origin", "main"], { cwd: product });
-    execFileSync("git", ["clone", "-q", origin, clone]);
-    execFileSync("git", ["config", "user.name", "Fixture"], { cwd: clone });
-    execFileSync("git", ["config", "user.email", "fixture@example.com"], { cwd: clone });
-    writeFileSync(join(clone, "start-codex.sh"), "#!/usr/bin/env bash\n", { mode: 0o700 });
-
     await runCli(["start", "1", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime], {
       processRunner: successfulStartGit,
       makeRunLoop: fakeLoop
     });
     const paths = issueRuntimePaths(fixture.runtime, 1);
+    onIssueBranch(clone);
     writeFileSync(join(clone, "wip.txt"), "leftover\n");
     const owner = claimRunner(fixture.runtime, 1, "coordinator");
     try {
@@ -3213,9 +3152,7 @@ describe("CLI", () => {
     expect(output.join("")).toContain("Runtime left intact");
     expect(existsSync(paths.issueRoot)).toBe(true);
     expect(existsSync(join(clone, "wip.txt"))).toBe(false);
-    expect(execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: clone, encoding: "utf8" }).trim()).toBe(
-      "main"
-    );
+    expect(fixtureGit(clone, "branch", "--show-current")).toBe("main");
   });
 
   it("refuses to drop the final active agent", async () => {
@@ -3519,8 +3456,11 @@ describe("CLI", () => {
 });
 
 describe("Grok launch preparation", () => {
-  /** An upgraded Cursor participant with a generated launcher, its guard and a started issue. */
-  const launchFixture = async () => {
+  /**
+   * An upgraded Cursor participant with a generated launcher, its guard and a started issue.
+   * Its clone is a repository only for a case about what Git tracks or checks out.
+   */
+  const launchFixture = async ({ repository = false } = {}) => {
     ensureBuilt();
     const f = setup();
     const clone = join(f.root, "clone-cursor"), home = join(f.root, "home"), entry = join(repoRoot, "dist/main.js");
@@ -3531,17 +3471,18 @@ describe("Grok launch preparation", () => {
     const config = JSON.parse(readFileSync(f.configPath, "utf8")) as { agents: { root: string }[] };
     for (const agent of config.agents) agent.root = join(f.root, agent.root);
     writeFileSync(configPath, JSON.stringify(config));
-    fixtureGit(clone, "init", "-q", "-b", "issue-1/cursor");
-    fixtureGit(clone, "config", "consensus.agentId", "cursor");
-    fixtureGit(clone, "config", "coord.workspaceConfig", configPath);
-    fixtureGit(clone, "config", "coord.cliEntry", entry);
+    const local = { "consensus.agentId": "cursor", "coord.workspaceConfig": configPath, "coord.cliEntry": entry };
+    let baseline = baselineSha;
+    if (repository) {
+      fixtureGit(clone, "init", "-q", "-b", "issue-1/cursor");
+      addConfig(clone, local);
+      fixtureGit(clone, "commit", "-q", "--allow-empty", "-m", "base");
+      baseline = fixtureGit(clone, "rev-parse", "HEAD");
+      writeFileSync(join(clone, ".git/info/exclude"), ".coord/\n.grok/\nstart-cursor.sh\n");
+    } else plainClone(clone, local);
     const options = effectOptions(() => undefined, false);
     rmSync(join(clone, "start-cursor.sh"));
-    writeAgentLauncher({ installRoot: repoRoot, clone, agent: "cursor", label: "Cursor", baseBranch: "main", options });
-    fixtureGit(clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "--allow-empty", "-m", "base");
-    const baseline = fixtureGit(clone, "rev-parse", "HEAD");
-    writeFileSync(join(clone, ".git/info/exclude"), ".coord/\n.grok/\nstart-cursor.sh\n");
-    writeGitWrapper({ installRoot: repoRoot, clone, options });
+    generatedFiles(clone, "cursor", options);
     syncAgentLifecycleHooks({ clone, agent: "cursor", cliEntry: entry, options });
     const startEffects = vi.fn(async () => ({ cleanup: async () => undefined }));
     const manualUi = vi.fn(async () => { throw new Error("opened manual panes"); });
@@ -3605,19 +3546,16 @@ describe("Grok launch preparation", () => {
     expect(await f.launch()).toMatchObject({ code: 2, output: "", error: expect.stringContaining("no longer active") });
   });
 
+  const refusal = { code: 2, error: expect.stringMatching(/start-cursor\.sh is tracked by Git or was not generated by this coord.*coord install/) };
+
   it("never starts an issue through a launcher coord did not generate, and leaves it alone", async () => {
     const f = await launchFixture(), launcher = join(f.clone, "start-cursor.sh"), generated = readFileSync(launcher, "utf8");
-    const refusal = { code: 2, error: expect.stringMatching(/start-cursor\.sh is tracked by Git or was not generated by this coord.*coord install/) };
     const custom = "#!/bin/sh\nexec grok\n";
     writeFileSync(launcher, custom);
     expect(await f.start()).toMatchObject(refusal);
     expect(readFileSync(launcher, "utf8")).toBe(custom);
-    writeFileSync(launcher, generated);
-    fixtureGit(f.clone, "add", "-f", "start-cursor.sh");
-    expect(await f.start()).toMatchObject(refusal);
     expect(existsSync(f.paths.issueRoot)).toBe(false);
-    expect(fixtureGit(f.clone, "branch", "--show-current")).toBe("issue-1/cursor");
-    fixtureGit(f.clone, "rm", "-q", "--cached", "start-cursor.sh");
+    writeFileSync(launcher, generated);
     expect(await f.start()).toMatchObject({ code: 0 });
     // Replaced after the start: terminal repair and the launcher use the same check.
     writeFileSync(launcher, custom);
@@ -3626,11 +3564,14 @@ describe("Grok launch preparation", () => {
     expect(f.manualUi).not.toHaveBeenCalled();
   });
 
-  it("checks the launcher again after the issue branch replaced it", async () => {
-    const f = await launchFixture(), launcher = join(f.clone, "start-cursor.sh"), generated = readFileSync(launcher, "utf8");
-    writeFileSync(launcher, "#!/bin/sh\nexec grok\n");
+  it("refuses a launcher Git tracks, now or once the issue branch is checked out", async () => {
+    const f = await launchFixture({ repository: true }), launcher = join(f.clone, "start-cursor.sh"), generated = readFileSync(launcher, "utf8");
+    // Even one coord generated: a commit could replace it at any time.
     fixtureGit(f.clone, "add", "-f", "start-cursor.sh");
-    fixtureGit(f.clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "custom launcher");
+    expect(await f.start()).toMatchObject(refusal);
+    expect(fixtureGit(f.clone, "branch", "--show-current")).toBe("issue-1/cursor");
+    writeFileSync(launcher, "#!/bin/sh\nexec grok\n");
+    fixtureGit(f.clone, "commit", "-qam", "custom launcher");
     fixtureGit(f.clone, "checkout", "-q", "-b", "main", f.baseline);
     writeFileSync(launcher, generated, { mode: 0o755 });
     expect(await f.start()).toMatchObject({ code: 2, error: expect.stringMatching(/start-cursor\.sh is tracked by Git.*coord install/) });
@@ -3777,190 +3718,155 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     return { exitCode: 0, stdout: JSON.stringify({ default_branch: "main" }), stderr: "" };
   };
 
-  const installedWorkspace = () => {
-    ensureBuilt();
-    const product = seedTrackingRef(makeLocalProduct(), "https://github.com/example/myserver.git");
-    productFixtures.push(product);
-    const declarePath = writeDeclaration(product.workspaceRoot, {
-      checks: [{ name: "test", argv: ["true"] }],
-      verify: { precommit: [{ name: "ok", argv: ["true"] }], prepush: [] },
-      workflowCriticalPrefixes: ["cmd/"]
-    });
-    return { product, declarePath };
+  const origin = "https://github.com/example/myserver.git";
+  /** A product as setup first sees it: a folder with an origin, and a declaration to install from. */
+  const describedProduct = () => {
+    const { workspaceRoot, productRoot } = tempProject();
+    plainClone(productRoot, { "remote.origin.url": origin });
+    const coordRoot = tempDirectory().workspaceRoot;
+    return { productRoot, coordRoot, configPath: join(coordRoot, "config.json"), clone: join(workspaceRoot, "myserver-claude"),
+      declarePath: writeDeclaration(workspaceRoot, { checks: [{ name: "test", argv: ["true"] }] }) };
   };
-
-  const installArgs = (product: LocalProduct, declarePath: string): string[] => [
-    "install",
-    "--product",
-    product.productRoot,
-    "--coord-runtime",
-    product.coordRoot,
-    "--agents",
-    "claude",
-    "--profile",
-    "solo",
-    "--declare",
-    declarePath
+  type SetupCommand = "install" | "onboard";
+  const setupArgs = (command: SetupCommand, f: { productRoot: string; coordRoot: string; declarePath: string }): string[] => [
+    ...(command === "install" ? ["install", "--product", f.productRoot] : ["onboard", f.productRoot]),
+    "--coord-runtime", f.coordRoot, "--agents", "claude", "--profile", "solo", "--declare", f.declarePath
   ];
 
-  it.each(["onboard", "install"])("%s provisions Terminal profiles unless opted out or dry-running", async (command) => {
-    const { product, declarePath } = installedWorkspace();
-    const args = command === "install" ? installArgs(product, declarePath) : [
-      "onboard", product.productRoot, "--coord-runtime", product.coordRoot,
-      "--agents", "claude", "--profile", "solo", "--declare", declarePath
-    ];
-    const messages: string[] = [];
-    const terminalProfileHost = {
-      installed: vi.fn(() => new Set<string>()),
-      importProfile: vi.fn(() => ({ status: "installed" as const }))
+  /**
+   * The workspace install leaves behind, registered in its product and its one clone,
+   * for commands that read those settings. Neither folder is a repository.
+   */
+  const registeredWorkspace = (config: Parameters<typeof configuredWorkspace>[0] = {}) => {
+    const { productRoot } = tempProject();
+    const workspace = configuredWorkspace({ productRoot, ...config, config: { origin, ...config.config } });
+    const clone = workspace.clones[0]!;
+    generatedFiles(clone, "claude");
+    plainClone(productRoot, { "remote.origin.url": origin, [OWNER_WORKSPACE_CONFIG_KEY]: workspace.configPath });
+    plainClone(clone, { "consensus.agentId": "claude", "coord.workspaceConfig": workspace.configPath });
+    return { ...workspace, clone };
+  };
+
+  const healthy: DoctorReport = { configPath: "/workspace/config.json", findings: [], warnings: [], exitCode: 0 };
+  /**
+   * Setup and diagnosis that only record what the CLI asked for. The real commands run through
+   * the CLI in "accepts the boolean switches" below and in test/onboard.test.ts.
+   */
+  const recordedCommands = () => ({
+    install: vi.fn<typeof install>(() => undefined as never), // The CLI uses nothing it returns.
+    onboard: vi.fn<typeof onboard>(() => ({ doctor: healthy }) as ReturnType<typeof onboard>),
+    doctor: vi.fn<typeof doctor>(() => healthy)
+  });
+
+  it.each(["onboard", "install"] as const)("%s passes on its Terminal profile choice for this invocation only", async (command) => {
+    const f = describedProduct(), workspaceCommands = recordedCommands();
+    const terminalProfileHost = { installed: vi.fn(() => new Set<string>()), importProfile: vi.fn(() => ({ status: "installed" as const })) };
+    const run = async (...argv: string[]) => {
+      expect(await runCli(argv, { home: null, processRunner: defaultBranchRunner, terminalProfileHost, workspaceCommands,
+        io: { stdout: () => undefined } })).toBe(0);
     };
-    const dependencies = {
-      home: null, processRunner: defaultBranchRunner, terminalProfileHost,
-      io: { stdout: (message: string) => messages.push(message) }
-    };
-    const run = (...extra: string[]) => runCli([...args, ...extra], dependencies);
-    expect(await run("--no-terminal-profiles")).toBe(0);
-    expect(terminalProfileHost.installed).not.toHaveBeenCalled();
-    // The opt-out applies to setup, including onboard's own doctor, for this invocation only.
-    expect(await runCli(["doctor", "--product", product.productRoot, "--coord-runtime", product.coordRoot], dependencies)).toBe(0);
-    expect(terminalProfileHost.installed).toHaveBeenCalledTimes(1);
-    expect(messages.join("")).toContain('Missing Terminal profiles: "Claude 1"');
+    const asked = () => workspaceCommands[command].mock.lastCall?.[0];
+    await run(...setupArgs(command, f), "--no-terminal-profiles");
+    expect(asked()).toMatchObject({ terminalProfiles: false, terminalProfileHost });
+    await run("doctor", "--product", f.productRoot, "--coord-runtime", f.coordRoot);
+    expect(workspaceCommands.doctor.mock.lastCall?.[0].terminalProfileHost).toBe(terminalProfileHost);
     if (command === "install") {
-      expect(await run("--dry-run")).toBe(0);
-      expect(messages.join("")).toContain('Would install "Claude 1"');
+      await run(...setupArgs(command, f), "--dry-run");
+      expect(asked()).toMatchObject({ terminalProfiles: true, dryRun: true });
     }
-    expect(terminalProfileHost.importProfile).not.toHaveBeenCalled();
-    expect(await run()).toBe(0);
-    expect(terminalProfileHost.importProfile).toHaveBeenCalledExactlyOnceWith("Claude 1", expect.any(String));
+    await run(...setupArgs(command, f));
+    expect(asked()).toMatchObject({ terminalProfiles: true, terminalProfileHost, ...(command === "install" ? { dryRun: false } : {}) });
   });
 
-  it.each(["onboard", "install"])("%s succeeds when Terminal denies access", async (command) => {
-    const { product, declarePath } = installedWorkspace();
-    const args = command === "install" ? installArgs(product, declarePath) : [
-      "onboard", product.productRoot, "--coord-runtime", product.coordRoot,
-      "--agents", "claude", "--profile", "solo", "--declare", declarePath
-    ];
-    const messages: string[] = [];
-    expect(await runCli(args, {
-      home: null, processRunner: defaultBranchRunner, io: { stdout: (text) => messages.push(text) },
-      terminalProfileHost: { installed: () => new Set(), importProfile: () => ({ status: "skipped", reason: "Automation denied" }) }
-    })).toBe(0);
-    expect(messages.join("")).toMatch(/Warning: .*Automation denied/);
-    if (command === "onboard") {
-      expect(fixtureGit(product.productRoot, "config", "--local", "--get", OWNER_WORKSPACE_CONFIG_KEY))
-        .toBe(join(product.coordRoot, "config.json"));
-    }
-  });
-
-  it.each(["onboard", "install"])("%s honors an explicit branch without discovery", async (command) => {
-    const { product, declarePath } = installedWorkspace();
-    const argv = command === "install" ? installArgs(product, declarePath) : [
-      "onboard", product.productRoot, "--coord-runtime", product.coordRoot,
-      "--agents", "claude", "--profile", "solo", "--declare", declarePath
-    ];
-    expect(await runCli([...argv, "--base-branch", "main"], { home: null, io: { stdout: () => undefined },
+  it.each(["onboard", "install"] as const)("%s honors an explicit branch without discovery", async (command) => {
+    const f = describedProduct(), workspaceCommands = recordedCommands();
+    expect(await runCli([...setupArgs(command, f), "--base-branch", "release"], { home: null, workspaceCommands, io: { stdout: () => undefined },
       processRunner: async () => { throw new Error("explicit branch must skip discovery"); }
     })).toBe(0);
-    expect(readConfig(join(product.coordRoot, "config.json")).baseBranch).toBe("main");
-    expect(fixtureGit(join(product.workspaceRoot, "myserver-claude"), "config", "consensus.sharedBranch")).toBe("main");
+    expect(workspaceCommands[command]).toHaveBeenCalledOnce();
+    expect(workspaceCommands[command].mock.lastCall?.[0].baseBranch).toBe("release");
   });
 
-  it.each(["onboard", "install"])("%s leaves setup untouched after a failed lookup", async (command) => {
-    const { product, declarePath } = installedWorkspace();
-    const argv = command === "install" ? installArgs(product, declarePath) : [
-      "onboard", product.productRoot, "--coord-runtime", product.coordRoot,
-      "--agents", "claude", "--profile", "solo", "--declare", declarePath
-    ];
+  it.each(["onboard", "install"] as const)("%s leaves setup untouched after a failed lookup", async (command) => {
+    const f = describedProduct(), workspaceCommands = recordedCommands();
     const errors: string[] = [];
+    const run = (processRunner: ProcessRunner) => runCli(setupArgs(command, f), { home: null, workspaceCommands, processRunner,
+      io: { stdout: () => undefined, stderr: (text) => errors.push(text) } });
     const fail: ProcessRunner = async () => ({ exitCode: 124, stdout: "", stderr: "Timed out after 30000 ms" });
-    const quiet = { home: null, io: { stdout: () => undefined, stderr: (text: string) => errors.push(text) } };
-    expect(await runCli(argv, { ...quiet, processRunner: fail })).toBe(2);
-    const configPath = join(product.coordRoot, "config.json");
-    const clone = join(product.workspaceRoot, "myserver-claude");
-    expect(existsSync(configPath)).toBe(false);
-    expect(existsSync(clone)).toBe(false);
+    expect(await run(fail)).toBe(2);
     expect(errors.join("")).toContain("Timed out after 30000 ms");
     expect(errors.join("")).toContain("--base-branch");
-    expect(await runCli(argv, { ...quiet, processRunner: defaultBranchRunner })).toBe(0);
-    const before = [configPath, join(clone, ".git/config"), join(clone, "start-claude.sh")].map((path) => readFileSync(path, "utf8"));
-    expect(await runCli(argv, { ...quiet, processRunner: fail })).toBe(2);
-    expect([configPath, join(clone, ".git/config"), join(clone, "start-claude.sh")].map((path) => readFileSync(path, "utf8"))).toEqual(before);
+    expect(existsSync(f.configPath)).toBe(false);
+    expect(existsSync(f.clone)).toBe(false);
+    // Nor does it touch a workspace that is already installed.
+    configuredWorkspace({ productRoot: f.productRoot, coordRoot: f.coordRoot });
+    const before = readFileSync(f.configPath, "utf8");
+    expect(await run(fail)).toBe(2);
+    expect(readFileSync(f.configPath, "utf8")).toBe(before);
+    expect(workspaceCommands[command]).not.toHaveBeenCalled();
+    expect(await run(defaultBranchRunner)).toBe(0);
+    expect(workspaceCommands[command].mock.lastCall?.[0].baseBranch).toBe("main");
   });
 
-  it("uses the saved account and --origin for bounded discovery during a read-only dry-run", async () => {
-    const { product, declarePath } = installedWorkspace();
+  it("uses the saved account and --origin for bounded discovery during a dry-run", async () => {
+    const f = describedProduct(), workspaceCommands = recordedCommands();
+    configuredWorkspace({ productRoot: f.productRoot, coordRoot: f.coordRoot, config: { origin, githubAccount: "acct" } });
+    plainClone(f.productRoot, { "remote.origin.url": "https://github.com/unrelated/local.git" });
     const calls: Array<{ argv: readonly string[]; token: string | undefined; timeout: number | undefined }> = [];
-    let branch = "main";
     const gh: ProcessRunner = async (argv, _cwd, options) => {
       calls.push({ argv, token: options?.env?.GH_TOKEN, timeout: options?.timeoutMs });
-      if (argv[1] === "auth") return { exitCode: 0, stdout: "selected-token\n", stderr: "" };
-      return { exitCode: 0, stderr: "", stdout: argv.length === 3 ? JSON.stringify({ default_branch: branch }) :
-        argv[2] === "user" ? JSON.stringify({ login: "acct", id: 42 }) : "example/myserver\n" };
+      return { exitCode: 0, stderr: "", stdout: argv[1] === "auth" ? "selected-token\n" : JSON.stringify({ default_branch: "release/alpha" }) };
     };
     const output: string[] = [];
-    const dependencies = { home: null, processRunner: gh, io: { stdout: (text: string) => output.push(text) } };
-    expect(await runCli([...installArgs(product, declarePath), "--github-account", "acct"], dependencies)).toBe(0);
-    const configPath = join(product.coordRoot, "config.json");
-    const clone = join(product.workspaceRoot, "myserver-claude");
-    const configBefore = readFileSync(configPath, "utf8");
-    const cloneConfigBefore = readFileSync(join(clone, ".git/config"), "utf8");
-    fixtureGit(product.productRoot, "remote", "set-url", "origin", "https://github.com/unrelated/local.git");
-    fixtureGit(product.productRoot, "update-ref", "refs/remotes/origin/release/alpha", "HEAD");
-    branch = "release/alpha";
-    calls.length = 0;
-    const ambient = process.env.GH_TOKEN;
+    vi.stubEnv("GH_TOKEN", "wrong-account-token");
     try {
-      process.env.GH_TOKEN = "wrong-account-token";
-      expect(await runCli([...installArgs(product, declarePath), "--dry-run", "--origin", "https://github.com/example/myserver.git"], dependencies)).toBe(0);
-    } finally {
-      if (ambient === undefined) delete process.env.GH_TOKEN;
-      else process.env.GH_TOKEN = ambient;
-    }
+      expect(await runCli([...setupArgs("install", f), "--dry-run", "--origin", origin], { home: null, processRunner: gh, workspaceCommands,
+        io: { stdout: (text) => output.push(text) } })).toBe(0);
+    } finally { vi.unstubAllEnvs(); }
     expect(calls).toEqual([
       { argv: ["gh", "auth", "token", "--hostname", "github.com", "--user", "acct"], token: undefined, timeout: 30_000 },
       { argv: ["gh", "api", "repos/example/myserver"], token: "selected-token", timeout: 30_000 }
     ]);
     expect(output.join("")).toContain("Shared branch: release/alpha (GitHub default)");
-    expect(readFileSync(configPath, "utf8")).toBe(configBefore);
-    expect(readFileSync(join(clone, ".git/config"), "utf8")).toBe(cloneConfigBefore);
+    expect(workspaceCommands.install.mock.lastCall?.[0]).toMatchObject({ dryRun: true, origin, baseBranch: "release/alpha" });
   });
 
   it("accepts the boolean switches without swallowing the next option", async () => {
-    const { product, declarePath } = installedWorkspace();
+    // The real install, so the CLI's own wiring to it is exercised too.
+    const product = localProduct("plain");
+    const declarePath = writeDeclaration(product.workspaceRoot, { checks: [{ name: "test", argv: ["true"] }] });
+    const [command, ...rest] = setupArgs("install", { ...product, declarePath });
     const out: string[] = [];
-    const code = await runCli([...installArgs(product, declarePath), "--dry-run"], {
-      processRunner: defaultBranchRunner,
-      io: { stdout: (message) => out.push(message) }
-    });
-    expect(code).toBe(0);
+    expect(await runCli([command!, "--dry-run", ...rest], {
+      home: null, io: { stdout: (message) => out.push(message) },
+      processRunner: async () => { throw new Error("a local origin needs no lookup"); }
+    })).toBe(0);
     expect(out.join("")).toContain("would clone");
-    expect(existsSync(join(product.coordRoot, "workspaces"))).toBe(false);
+    expect(existsSync(join(product.workspaceRoot, "myserver-claude"))).toBe(false);
+    expect(existsSync(join(product.coordRoot, "config.json"))).toBe(false);
   });
 
   it("verifies a saved GitHub account before a repair install changes anything", async () => {
-    const { product, declarePath } = installedWorkspace();
+    const f = describedProduct(), workspaceCommands = recordedCommands();
+    configuredWorkspace({ productRoot: f.productRoot, coordRoot: f.coordRoot, config: { origin, githubAccount: "acct" } });
     const gh = (token: string | null): ProcessRunner => async (argv) => {
       if (argv[1] === "auth") return token === null ? { exitCode: 1, stdout: "", stderr: "no account" } : { exitCode: 0, stdout: `${token}\n`, stderr: "" };
-      if (argv.length === 3 && argv[1] === "api") return defaultBranchRunner(argv, product.productRoot);
+      if (argv.length === 3 && argv[1] === "api") return defaultBranchRunner(argv, f.productRoot);
       return { exitCode: 0, stdout: argv[2] === "user" ? JSON.stringify({ login: "acct", id: 42 }) : "example/myserver\n", stderr: "" };
     };
-    expect(await runCli([...installArgs(product, declarePath), "--github-account", "acct"], {
-      home: null, io: { stdout: () => undefined }, processRunner: gh("tok")
-    })).toBe(0);
-    const out: string[] = [], errors: string[] = [];
-    expect(await runCli(installArgs(product, declarePath), {
-      home: null, io: { stdout: (message) => out.push(message), stderr: (message) => errors.push(message) }, processRunner: gh(null)
-    })).toBe(2);
+    const errors: string[] = [];
+    const repair = (token: string | null) => runCli(setupArgs("install", f), { home: null, workspaceCommands, processRunner: gh(token),
+      io: { stdout: () => undefined, stderr: (message) => errors.push(message) } });
+    expect(await repair(null)).toBe(2);
     expect(errors.join("")).toContain("GitHub authentication for acct is unavailable.\nRun: coord auth login");
-    expect(out.join("")).not.toContain("clone already present");
+    expect(workspaceCommands.install).not.toHaveBeenCalled();
+    expect(await repair("tok")).toBe(0);
+    expect(workspaceCommands.install.mock.lastCall?.[0].githubProfile).toEqual({ login: "acct", id: 42 });
   });
 
   it("emits a config that coord start accepts unchanged", async () => {
-    const { product, declarePath } = installedWorkspace();
-    expect(await runCli(installArgs(product, declarePath), { home: null, processRunner: defaultBranchRunner, io: { stdout: () => undefined } })).toBe(0);
-
-    const configPath = join(product.coordRoot, "config.json");
-    const runtime = join(product.coordRoot, "runtime");
+    const { coordRoot, configPath } = registeredWorkspace();
+    const runtime = join(coordRoot, "runtime");
     const messages: string[] = [];
     const started = await runCli(
       ["start", "1", "--profile", "solo", "--config", configPath, "--coord-runtime", runtime],
@@ -4026,10 +3932,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
   });
 
   it("answers remote-host with one private line for manual, new, live and completed issues", async () => {
-    const { product, declarePath } = installedWorkspace();
-    const noop = () => undefined;
-    expect(await runCli(installArgs(product, declarePath), { home: null, processRunner: defaultBranchRunner, io: { stdout: noop } })).toBe(0);
-    fixtureGit(product.productRoot, "config", "--local", OWNER_WORKSPACE_CONFIG_KEY, join(product.coordRoot, "config.json"));
+    const product = registeredWorkspace();
     const paths = issueRuntimePaths(product.coordRoot, 1);
     const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
     const link = "http://127.0.0.1:41234/launch/" + "b".repeat(64);
@@ -4085,17 +3988,20 @@ describe("CLI — install, doctor, and the hook bridge", () => {
   });
 
   it("infers owner and registered clone context while retaining the frozen mailbox", async () => {
-    const { product, declarePath } = installedWorkspace();
-    expect(await runCli(installArgs(product, declarePath), { home: null, processRunner: defaultBranchRunner, io: { stdout: () => undefined } })).toBe(0);
-    execFileSync("git", ["config", "--local", "coord.ownerWorkspaceConfig", join(product.coordRoot, "config.json")], { cwd: product.productRoot });
+    // Real repositories: Git finds each root from a folder inside it.
+    const product = registeredWorkspace({ productRoot: gitRepo().productRoot });
+    addConfig(product.productRoot, { [OWNER_WORKSPACE_CONFIG_KEY]: product.configPath });
     expect(await runCli(["start", "89", "--product", product.productRoot], {
       io: { stdout: () => undefined }, processRunner: successfulStartGit, makeRunLoop: fakeLoop
     })).toBe(0);
     const paths = issueRuntimePaths(product.coordRoot, 89);
     const frozen = readStartState(paths).completesRoot;
-    const configPath = join(product.coordRoot, "config.json");
+    const { configPath, clone } = product;
     writeFileSync(configPath, JSON.stringify({ ...readConfig(configPath), completesRoot: join(product.workspaceRoot, "moved-mailbox") }));
-    for (const root of [product.productRoot, join(product.workspaceRoot, "myserver-claude")]) {
+    fixtureGit(clone, "init", "-q", "--initial-branch=issue-89/claude");
+    fixtureGit(clone, "commit", "-q", "--allow-empty", "-m", "base");
+    addConfig(clone, { "consensus.agentId": "claude", "coord.workspaceConfig": configPath });
+    for (const root of [product.productRoot, clone]) {
       const cwd = join(root, "nested"); mkdirSync(cwd, { recursive: true });
       const output: string[] = [];
       expect(await runCli(["status", "--issue", "89"], { io: { cwd, stdout: (text) => output.push(text) } })).toBe(0);
@@ -4109,7 +4015,6 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       expect(runs).toBe(1);
     }
     // Runtime-requiring commands infer it from an agent clone too, or from --config alone.
-    const clone = join(product.workspaceRoot, "myserver-claude");
     for (const argv of [["reset-clones", "89", "--dry-run"], ["detach", "89", "--dry-run"]]) {
       expect(await runCli(argv, { io: { cwd: clone, stdout: () => undefined } })).toBe(0);
     }
@@ -4122,13 +4027,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
   });
 
   it("resolves analytics through an onboarded product", async () => {
-    const { product, declarePath } = installedWorkspace();
-    expect(await runCli(installArgs(product, declarePath), { home: null, processRunner: defaultBranchRunner, io: { stdout: () => undefined } })).toBe(0);
-    execFileSync(
-      "git",
-      ["config", "--local", "coord.ownerWorkspaceConfig", join(product.coordRoot, "config.json")],
-      { cwd: product.productRoot }
-    );
+    const product = registeredWorkspace();
     expect(
       await runCli(["start", "89", "--product", product.productRoot], {
         processRunner: successfulStartGit,
@@ -4167,31 +4066,34 @@ describe("CLI — install, doctor, and the hook bridge", () => {
   });
 
   it("returns doctor's class-specific exit code", async () => {
-    const { product, declarePath } = installedWorkspace();
-    expect(await runCli(installArgs(product, declarePath), { home: null, processRunner: defaultBranchRunner, io: { stdout: () => undefined } })).toBe(0);
+    const f = registeredWorkspace(), workspaceCommands = recordedCommands();
+    const run = async (...argv: string[]) => {
+      const output: string[] = [], errors: string[] = [];
+      const code = await runCli(argv, { home: null, workspaceCommands, io: { cwd: f.productRoot,
+        stdout: (message) => output.push(message), stderr: (message) => errors.push(message) } });
+      return { code, output: output.join(""), errors: errors.join("") };
+    };
+    const doctorArgs = ["doctor", "--coord-runtime", f.coordRoot, "--product", f.productRoot];
+    expect(await run(...doctorArgs)).toEqual({ code: 0, output: expect.stringContaining("no findings"), errors: "" });
 
-    const doctorArgs = ["doctor", "--coord-runtime", product.coordRoot, "--product", product.productRoot];
-    expect(await runCli(doctorArgs, { home: null, io: { stdout: () => undefined } })).toBe(0);
-
-    rmSync(join(product.workspaceRoot, "myserver-claude", "start-claude.sh"));
-    const errors: string[] = [];
-    expect(await runCli(doctorArgs, { home: null, io: { stderr: (message) => errors.push(message) } })).toBe(DOCTOR_CODES.launcher);
-    expect(errors.join("")).toContain("launcher");
-    fixtureGit(product.productRoot, "config", "--local", OWNER_WORKSPACE_CONFIG_KEY, join(product.coordRoot, "config.json"));
+    workspaceCommands.doctor.mockReturnValue({ ...healthy, exitCode: DOCTOR_CODES.launcher, findings: [
+      { class: "launcher", code: DOCTOR_CODES.launcher, subject: "claude", message: "missing", remediation: "coord install" }] });
+    const broken = { code: DOCTOR_CODES.launcher, output: "", errors: expect.stringContaining("launcher: claude") };
+    expect(await run(...doctorArgs)).toEqual(broken);
+    // An installed workspace is diagnosed even when only its viewer was asked about.
     for (const args of [doctorArgs, ["doctor"]]) {
-      const output: string[] = [];
-      expect(await runCli([...args, "--owner-ui", "xterm"], { home: null, io: {
-        cwd: product.productRoot, stderr: message => output.push(message)
-      } })).toBe(DOCTOR_CODES.launcher);
-      expect(output.join("")).toContain("launcher");
-      expect(output.join("")).toContain("xterm:");
+      expect(await run(...args, "--owner-ui", "xterm")).toEqual(broken);
+      expect(workspaceCommands.doctor.mock.lastCall?.[0]).toMatchObject({ ownerUi: "xterm", coordRoot: f.coordRoot });
     }
   });
 
   it("serves the hook bridge from the workspace config", async () => {
-    const { product, declarePath } = installedWorkspace();
-    expect(await runCli(installArgs(product, declarePath), { home: null, processRunner: defaultBranchRunner, io: { stdout: () => undefined } })).toBe(0);
-    const clone = join(product.workspaceRoot, "myserver-claude");
+    const { productRoot: clone } = gitRepo();
+    const { configPath } = configuredWorkspace({ config: { cloneRoot: join(clone, ".."), project: "myserver",
+      declared: { checks: [{ name: "test", argv: ["true"] }], verify: { precommit: [{ name: "ok", argv: ["true"] }], prepush: [] },
+        workflowCriticalPrefixes: ["cmd/"] },
+      proposal: { workflowCriticalPrefixes: ["internal/"], workflowCriticalFiles: ["go.mod", "go.sum"] } } });
+    addConfig(clone, { "consensus.agentId": "claude", "coord.workspaceConfig": configPath });
 
     const scope: string[] = [];
     expect(await runCli(["hook-scope", "--clone", clone], { io: { stdout: (message) => scope.push(message) } })).toBe(0);
@@ -4316,8 +4218,7 @@ it("freezes local hooks for a running issue when saved settings change", async (
   const registered = config.agents[0].root;
   symlinkSync(f.root, ownerAlias);
   config.agents[0].root = join(ownerAlias, "clone-codex");
-  fixtureGit(registered, "init", "-q", "--initial-branch=main");
-  fixtureGit(registered, "remote", "add", "origin", config.origin);
+  plainClone(registered, { "remote.origin.url": config.origin });
   config.postComplete = [{ name: "grade", argv: ["./grade"] }];
   writeFileSync(configPath, JSON.stringify(config));
   const diagnostics: string[] = [];
@@ -4326,7 +4227,6 @@ it("freezes local hooks for a running issue when saved settings change", async (
   })).toBe(2);
   expect(diagnostics.join("")).toContain("needs the owner checkout");
   expect(existsSync(issueRuntimePaths(f.runtime, 1).start)).toBe(false);
-  rmSync(join(registered, ".git"), { recursive: true, force: true });
   config.agents[0].root = registered;
   config.postComplete = [{ name: "notify", argv: ["true"] }];
   config.verify = { precommit: [{ name: "old", argv: ["true"] }], prepush: [] };
@@ -4336,7 +4236,7 @@ it("freezes local hooks for a running issue when saved settings change", async (
   })).toBe(0);
   const clone = join(f.root, "clone-codex");
   fixtureGit(clone, "init", "-q", "--initial-branch=issue-1/codex");
-  fixtureGit(clone, "config", "consensus.agentId", "codex");
+  addConfig(clone, { "consensus.agentId": "codex" });
   const frozen = readStartState(issueRuntimePaths(f.runtime, 1));
   expect(frozen.verify).toEqual(config.verify);
   expect(frozen.postComplete).toEqual(config.postComplete);

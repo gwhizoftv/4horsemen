@@ -714,7 +714,8 @@ describe("effectful run loop", () => {
       null,
       () => []
     );
-    await new CoordinatorRunLoop(paths, { tmux, log: (message) => messages.push(message) }).initializeEffects();
+    const mirror = new BareMirror(paths.mirror, "/origin.git", async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" }));
+    await new CoordinatorRunLoop(paths, { tmux, mirror, log: (message) => messages.push(message) }).initializeEffects();
     expect(launched).toEqual(["claude", "codex"]);
     expect(messages.join("\n")).toContain("Opened 2 Terminal window(s)");
     expect(readFileSync(join(clone, "plan.md"), "utf8")).toBe("unfinished plan\n");

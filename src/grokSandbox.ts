@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { inspectAgentLifecycleHooks } from "./agentHookSync.js";
 import { assertGrokPolicy, grokHome, type GrokHost } from "./agentTrust.js";
-import { localConfigGet, trackedPath } from "./gitExec.js";
+import { localConfigGet, trackedLookup, type TrackedLookup } from "./gitExec.js";
 import { sha256 } from "./hash.js";
 import { CLI_ENTRY_KEY } from "./hookPolicy.js";
 import { agentRuntimePaths, assertNoSymlink, isPathInside, PathSafetyError, type IssueRuntimePaths } from "./paths.js";
@@ -83,10 +83,10 @@ const isManaged = (text: string): boolean => {
 };
 
 /** Refuses anything at the profile path that coord cannot prove it owns. */
-const readManagedProfile = (clone: string): string | null => {
+const readManagedProfile = (clone: string, tracked: TrackedLookup = trackedLookup(clone)): string | null => {
   const path = profilePath(clone);
   assertNoSymlink(clone, path);
-  if (trackedPath(clone, path)) throw new Error(`Git tracks ${path}. Remove it from the product so coord can prepare Grok's sandbox, then retry.`);
+  if (tracked(path)) throw new Error(`Git tracks ${path}. Remove it from the product so coord can prepare Grok's sandbox, then retry.`);
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (stat === undefined) return null;
   const text = stat.isFile() ? readFileSync(path, "utf8") : "";
@@ -117,10 +117,10 @@ export const prepareGrokProfile = (input: { paths: IssueRuntimePaths; agent: str
 };
 
 /** Returns the path when something coord does not own was left in place. */
-export const removeGrokProfile = (clone: string, options: EffectOptions): string | null => {
+export const removeGrokProfile = (clone: string, options: EffectOptions, tracked?: TrackedLookup): string | null => {
   const path = profilePath(clone);
   try {
-    if (readManagedProfile(clone) === null) return null;
+    if (readManagedProfile(clone, tracked) === null) return null;
   } catch { return path; }
   options.changes.push(`remove Grok sandbox profile from ${clone}`);
   options.log(`${options.dryRun ? "would remove" : "removed"} Grok sandbox profile ${path}\n`);
@@ -136,13 +136,14 @@ export const removeGrokProfile = (clone: string, options: EffectOptions): string
 /** Read-only checks shared by startup, repair and the launcher. */
 export const assertGrokLaunchReady = (input: { paths: IssueRuntimePaths; agent: AgentConfig; host: GrokHost }): void => {
   const clone = resolve(input.agent.root);
-  assertGrokLauncher(clone, join(clone, input.agent.launcher));
+  const tracked = trackedLookup(clone);
+  assertGrokLauncher(clone, join(clone, input.agent.launcher), tracked);
   const name = grokProfileName(input.paths, input.agent.id);
   assertGrokPolicy({ clone, profile: name, host: input.host });
   const repair = "Repair the clone with coord install, then run coord <issue>.";
-  const guard = inspectAgentLifecycleHooks({ clone, agent: input.agent.id, cliEntry: localConfigGet(clone, CLI_ENTRY_KEY) ?? coordCliEntry() });
+  const guard = inspectAgentLifecycleHooks({ clone, agent: input.agent.id, cliEntry: localConfigGet(clone, CLI_ENTRY_KEY) ?? coordCliEntry(), tracked });
   if (guard.kind === "tracked") throw new Error(`Git tracks ${guard.path}, so coord cannot install Grok's Git guard. Remove it from the product. ${repair}`);
-  if (guard.kind !== "current" || containmentPolicy(clone, input.agent.id) === null) {
+  if (guard.kind !== "current" || containmentPolicy(clone, input.agent.id, tracked) === null) {
     throw new Error(`Grok's Git guard is missing, disabled or changed in ${clone}. ${repair}`);
   }
   // The guard runs this file to decide; without it, every Git command would be allowed.
@@ -153,7 +154,7 @@ export const assertGrokLaunchReady = (input: { paths: IssueRuntimePaths; agent: 
   assertGrokLayout(input.paths, clone, input.host);
   // The first check of a fresh start runs before the runtime exists.
   if (existsSync(input.paths.issueRoot)) grokGrants(input.paths, input.agent.id);
-  readManagedProfile(clone);
+  readManagedProfile(clone, tracked);
 };
 
 /** Three names, two five-second probes each, found before and after the product Node pin. */

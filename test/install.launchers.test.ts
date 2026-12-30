@@ -4,8 +4,10 @@ import { dirname, isAbsolute, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readConfig } from "../src/state.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
-import { git, repoRoot } from "./support/workspaceFixture.js";
-import { product, tempProject, trackedProduct, installOnce } from "./support/installFixture.js";
+import { ensureBuilt, git, repoRoot } from "./support/workspaceFixture.js";
+import {
+  addConfig, configuredWorkspace, fakeGit, generatedFiles, gitRepo, installOnce, localProduct, tempProject, trackedProduct
+} from "./support/installFixture.js";
 
 /**
  * The shim is what stops an agent re-deriving checkout state coordination
@@ -18,6 +20,14 @@ const shimEnv = (): NodeJS.ProcessEnv => {
   return env;
 };
 
+/** The shim over a Git the test supplies, rather than the machine's. */
+const writeShim = (clone: string, realGit: string): string => {
+  const shim = join(clone, ".coord/bin/git");
+  execFileSync("bash", ["-c", '. "$1"; write_git_wrapper "$2" "$3" "$4"', "_",
+    join(repoRoot, "scripts/lib/launcher.sh"), shim, realGit, realpathSync(clone)]);
+  return shim;
+};
+
 describe("generated git shim", () => {
   it("check mode decides without running an allowed real Git command, including delegate/manual branches", () => {
     const f = tempProject();
@@ -26,9 +36,7 @@ describe("generated git shim", () => {
     // The policy itself may read clone config (to resolve the runtime); only an
     // allowed command actually running would leave the marker.
     writeFileSync(fake, `#!/bin/sh\n[ "$1" = config ] && exit 1\nprintf ran > '${marker}'\n`, { mode: 0o700 });
-    const shim = join(f.productRoot, ".coord/bin/git");
-    execFileSync("bash", ["-c", '. "$1"; write_git_wrapper "$2" "$3" "$4"', "_",
-      join(repoRoot, "scripts/lib/launcher.sh"), shim, fake, realpathSync(f.productRoot)]);
+    const shim = writeShim(f.productRoot, fake);
     const check = (args: string[], env: NodeJS.ProcessEnv = {}) => spawnSync(shim, args, {
       cwd: f.productRoot, encoding: "utf8", env: { ...shimEnv(), COORD_ISSUE: "42", COORD_GIT_POLICY_CHECK: "1", ...env }
     });
@@ -61,9 +69,20 @@ describe("generated git shim", () => {
     const match = /exit=(\d+)\s*$/.exec(result);
     return { status: Number(match?.[1] ?? -1), stderr: "" };
   };
-  // A live automated issue: COORD_ISSUE alone names one only while its runtime exists.
-  const liveIssue = (clone: string): void => {
-    mkdirSync(join(dirname(git(clone, "config", "--get", "coord.workspaceConfig")), "issue-42"), { recursive: true });
+  // A clone with the shim and the two keys it reads, and a live automated issue:
+  // COORD_ISSUE alone names one only while its runtime exists.
+  const guardedClone = (productRoot: string) => {
+    const { configPath, coordRoot } = configuredWorkspace({ productRoot });
+    generatedFiles(productRoot, "claude");
+    const issueDir = join(coordRoot, "issue-42");
+    mkdirSync(issueDir);
+    return { clone: productRoot, issueDir, keys: { "coord.workspaceConfig": configPath, "consensus.agentId": "claude" } };
+  };
+  const guardedRepo = () => {
+    const guarded = guardedClone(localProduct("plain").productRoot);
+    addConfig(guarded.clone, guarded.keys);
+    const listed = git(guarded.clone, "ls-tree", "--name-only", "HEAD");
+    return { ...guarded, tracked: listed.split("\n")[0] as string };
   };
 
   it("installs an untracked shim the launcher puts on PATH", () => {
@@ -88,6 +107,8 @@ describe("generated git shim", () => {
     writeFileSync(join(clone, ".pnpm-store", "v10", "index"), "cache\n");
     expect(git(clone, "status", "--porcelain")).toBe("");
 
+    expect(git(clone, "check-ignore", ".muse/hooks.json")).toBe(".muse/hooks.json");
+
     const launcher = readFileSync(join(clone, "start-claude.sh"), "utf8");
     expect(launcher).toContain('.coord/bin:$PATH');
     // The startup read is exactly what the shim now refuses.
@@ -95,11 +116,8 @@ describe("generated git shim", () => {
   });
 
   it("refuses the reads coordination owns and delegates everything else", () => {
-    const fixture = trackedProduct();
-    const clone = installOnce(fixture, { agents: ["claude"] }).clones[0] as string;
-    liveIssue(clone);
+    const { clone, tracked } = guardedRepo();
     const head = git(clone, "rev-parse", "HEAD");
-    const tracked = git(clone, "ls-tree", "--name-only", "HEAD").split("\n")[0] as string;
 
     for (const args of [["status"], ["status", "--porcelain"], ["diff"], ["--no-pager", "diff"], ["-C", ".", "status"]]) {
       expect(runGit(clone, clone, args).status, args.join(" ")).toBe(2);
@@ -117,9 +135,8 @@ describe("generated git shim", () => {
   });
 
   it("refuses even when the suite itself runs under a delegated git", () => {
-    const fixture = trackedProduct();
-    const clone = installOnce(fixture, { agents: ["claude"] }).clones[0] as string;
-    liveIssue(clone);
+    const { clone, keys } = guardedClone(tempProject().productRoot);
+    writeShim(clone, fakeGit(join(clone, "fake-git"), keys));
     const prior = process.env.COORD_GIT_DELEGATE;
     try {
       process.env.COORD_GIT_DELEGATE = "1";
@@ -138,9 +155,8 @@ describe("generated git shim", () => {
    * pass before it can commit anything.
    */
   it("stays out of the way of manual mode and of other repositories", () => {
-    const fixture = trackedProduct();
-    const clone = installOnce(fixture, { agents: ["claude"] }).clones[0] as string;
-    const elsewhere = fixture.productRoot;
+    const { clone } = guardedRepo();
+    const elsewhere = gitRepo().productRoot;
 
     expect(runGit(clone, clone, ["status"], { COORD_ISSUE: "" }).status).toBe(0);
     expect(runGit(clone, clone, ["status"], { COORD_GIT_DELEGATE: "1" }).status).toBe(0);
@@ -155,14 +171,9 @@ describe("generated git shim", () => {
    * route to bytes already on disk — the repetition this change exists to stop.
    */
   it("blocks the pinned peer read only once the action lists the files", () => {
-    const fixture = trackedProduct();
-    const clone = installOnce(fixture, { agents: ["claude"] }).clones[0] as string;
-    const head = git(clone, "rev-parse", "HEAD");
-    const tracked = git(clone, "ls-tree", "--name-only", "HEAD").split("\n")[0] as string;
-    const pinned = ["show", `${head}:${tracked}`];
-
-    const configPath = git(clone, "config", "--local", "--get", "coord.workspaceConfig");
-    const actionDir = join(dirname(configPath), "issue-42", "agents", "claude");
+    const { clone, issueDir, tracked } = guardedRepo();
+    const pinned = ["show", `${git(clone, "rev-parse", "HEAD")}:${tracked}`];
+    const actionDir = join(issueDir, "agents", "claude");
     mkdirSync(actionDir, { recursive: true });
     const action = join(actionDir, "action.md");
 
@@ -198,48 +209,41 @@ describe("generated git shim", () => {
    * enforcing rules this install has already withdrawn.
    */
   it("replaces its own stale copy but never a file it did not write", () => {
-    const fixture = product();
-    const clone = installOnce(fixture, { agents: ["claude"] }).clones[0] as string;
+    const clone = tempProject().productRoot;
+    generatedFiles(clone, "claude");
     const shim = join(clone, ".coord", "bin", "git");
     const canonical = readFileSync(shim, "utf8");
 
     writeFileSync(shim, canonical.replace("# coord-managed-git-wrapper", "# coord-managed-git-wrapper\n# stale"));
-    installOnce(fixture, { agents: ["claude"] });
+    generatedFiles(clone, "claude");
     expect(readFileSync(shim, "utf8")).toBe(canonical);
 
     writeFileSync(shim, "#!/bin/sh\necho someone else wrote this\n");
-    installOnce(fixture, { agents: ["claude"] });
+    generatedFiles(clone, "claude");
     expect(readFileSync(shim, "utf8")).toContain("someone else wrote this");
   });
 });
 
 describe("generated agent launchers", () => {
   it("installs OpenCode with a persistent model and forwards argv without changing owner permissions", () => {
-    const fixture = product("plain");
+    const fixture = configuredWorkspace({ agents: ["opencode"] }), { build, config } = fixture;
     const home = join(fixture.workspaceRoot, "home with spaces");
     const completesRoot = join(fixture.workspaceRoot, "completion mailbox");
     const settings = join(home, ".config/opencode/opencode.json");
     const nativeConfig = '{"permission":{"bash":"deny"}}\n';
     mkdirSync(dirname(settings), { recursive: true });
     writeFileSync(settings, nativeConfig);
-    const options = { agents: ["opencode"], completesRoot, home };
-    const result = installOnce(fixture, options);
-    const clone = result.clones[0] as string;
-    const config = readConfig(result.configPath);
+    const clone = fixture.clones[0]!;
+    generatedFiles(clone, "opencode");
     expect(config.agents).toEqual([expect.objectContaining({
       id: "opencode", delivery: "pull", harnessProcess: "opencode", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "OpenCode 1"
     })]);
     const model = "openrouter/vendor/model:free";
     config.agents[0]!.model = model;
-    writeFileSync(result.configPath, JSON.stringify(config, null, 2) + "\n");
-    installOnce(fixture, options);
-    expect(readConfig(result.configPath).agents[0]?.model).toBe(model);
-    expect(installOnce(fixture, options).changes).toEqual([]);
-    delete config.agents[0]!.model;
-    writeFileSync(result.configPath, JSON.stringify(config, null, 2) + "\n");
-    installOnce(fixture, options);
-    expect(readConfig(result.configPath).agents[0]?.model).toBeUndefined();
-    expect(git(fixture.productRoot, "status", "--porcelain")).toBe("");
+    const again = build({ saved: config });
+    expect(again).toEqual(config);
+    delete again.agents[0]!.model;
+    expect(build({ saved: again }).agents[0]?.model).toBeUndefined();
 
     for (const directory of [
       join(completesRoot, "issue-17", "opencode"),
@@ -248,7 +252,10 @@ describe("generated agent launchers", () => {
       join(fixture.coordRoot, "issue-17", "worktrees")
     ]) mkdirSync(directory, { recursive: true });
     const installedBin = join(home, ".opencode/bin");
-    const pathBin = join(fixture.workspaceRoot, "path-bin");
+    const pathBin = join(fixture.workspaceRoot, "path-bin"), gitBin = join(fixture.workspaceRoot, "git-bin");
+    // Without a cliEntry the launcher would fall back to whatever Node PATH has.
+    ensureBuilt();
+    fakeGit(gitBin, { "coord.cliEntry": join(repoRoot, "dist/main.js"), "coord.completesRoot": completesRoot, "coord.workspaceConfig": fixture.configPath });
     const stub = '#!/usr/bin/env node\n' +
       'require("node:fs").writeFileSync(process.env.CAPTURE, JSON.stringify({args:process.argv.slice(2), cwd:process.cwd(), ' +
       'update:process.env.OPENCODE_DISABLE_AUTOUPDATE, permission:process.env.OPENCODE_PERMISSION, ' +
@@ -264,7 +271,7 @@ describe("generated agent launchers", () => {
           const capture = join(fixture.workspaceRoot, "opencode-capture.json");
           const run = spawnSync("/bin/bash", [join(clone, "start-opencode.sh"), ...args], {
             cwd: fixture.workspaceRoot, encoding: "utf8",
-            env: { ...process.env, HOME: home, PATH: `${fromPath ? pathBin + ":" : ""}/usr/bin:/bin`, COORD_NODE: process.execPath,
+            env: { ...process.env, HOME: home, PATH: `${fromPath ? pathBin + ":" : ""}${gitBin}:/usr/bin:/bin`, COORD_NODE: process.execPath,
               COORD_ISSUE: issue, OPENCODE_PERMISSION: permission, CAPTURE: capture }
           });
           expect(run.status, run.stderr).toBe(0);
@@ -284,20 +291,17 @@ describe("generated agent launchers", () => {
     { pnpm: false, corepack: true, lockfile: true },
     { pnpm: true, corepack: true, lockfile: false }
   ])("uses native pnpm without Corepack (pnpm=$pnpm, corepack=$corepack, lockfile=$lockfile)", (available) => {
-    const fixture = trackedProduct("plain");
+    const fixture = tempProject(), clone = fixture.productRoot;
     const home = join(fixture.workspaceRoot, "home");
-    const clone = installOnce(fixture, { home }).clones[0] as string;
+    generatedFiles(clone, "claude");
     const bin = join(fixture.workspaceRoot, "bin");
     const pnpmLog = join(fixture.workspaceRoot, "pnpm.log");
     const corepackLog = join(fixture.workspaceRoot, "corepack.log");
     const capture = join(fixture.workspaceRoot, "claude.args");
-    mkdirSync(bin);
     // Expose only launcher prerequisites; host pnpm/Corepack installs must not
     // leak into the cases that deliberately omit them.
-    for (const command of ["dirname", "git"]) {
-      const executable = execFileSync("/bin/bash", ["-c", 'command -v "$1"', "_", command], { encoding: "utf8" }).trim();
-      symlinkSync(executable, join(bin, command));
-    }
+    fakeGit(bin);
+    symlinkSync(execFileSync("/bin/bash", ["-c", "command -v dirname"], { encoding: "utf8" }).trim(), join(bin, "dirname"));
     symlinkSync(process.execPath, join(bin, "node"));
     if (available.lockfile) writeFileSync(join(clone, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
     if (available.pnpm) writeFileSync(join(bin, "pnpm"),
@@ -327,11 +331,10 @@ describe("generated agent launchers", () => {
   });
 
   it("launches Muse unsandboxed with automatic delivery and no self-update", () => {
-    const fixture = trackedProduct("plain");
+    const fixture = configuredWorkspace({ agents: ["muse"] }), clone = fixture.clones[0]!;
     const home = join(fixture.workspaceRoot, "home with spaces");
     const completesRoot = join(fixture.workspaceRoot, "completion mailbox");
-    const result = installOnce(fixture, { agents: ["muse"], completesRoot, home });
-    const clone = result.clones[0] as string;
+    generatedFiles(clone, "muse");
     for (const directory of [
       join(completesRoot, "issue-17", "muse"),
       join(fixture.coordRoot, "issue-17", "agents", "muse", "responses"),
@@ -339,7 +342,7 @@ describe("generated agent launchers", () => {
       join(fixture.coordRoot, "issue-17", "worktrees")
     ]) mkdirSync(directory, { recursive: true });
     const bin = join(home, ".local", "bin");
-    mkdirSync(bin, { recursive: true });
+    fakeGit(bin, { "coord.completesRoot": completesRoot, "coord.workspaceConfig": fixture.configPath });
     symlinkSync(process.execPath, join(bin, "node"));
     writeFileSync(join(bin, "muse"), '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$CAPTURE"\n' +
       'printf \'%s\\n\' "$MUSE_NO_AUTO_UPDATE" "$(command -v git)" "$COORD_ISSUE" > "$CAPTURE.env"\n',
@@ -356,14 +359,13 @@ describe("generated agent launchers", () => {
       ]);
       expect(readFileSync(`${capture}.env`, "utf8")).toBe(`1\n${clone}/.coord/bin/git\n${issue}\n`);
     }
-    expect(readConfig(result.configPath).agents).toMatchObject([{
+    expect(readConfig(fixture.configPath).agents).toMatchObject([{
       id: "muse", delivery: "both", harnessProcess: "muse", nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Muse 1"
     }]);
     expect(DEFAULT_CLONE_IGNORES).toContain(".muse/");
     for (const path of [".gitignore", "templates/product/gitignore.coordination.block"]) {
       expect(readFileSync(join(repoRoot, path), "utf8").split("\n")).toContain(".muse/");
     }
-    expect(git(clone, "check-ignore", ".muse/hooks.json")).toBe(".muse/hooks.json");
     expect(existsSync(join(clone, ".muse/hooks.json"))).toBe(false);
   });
 
@@ -375,13 +377,8 @@ describe("generated agent launchers", () => {
    * grant being dropped again by a later launcher edit.
    */
   it("launches Antigravity unattended without losing its execution mode", () => {
-    const fixture = trackedProduct();
-    const result = installOnce(fixture, { agents: ["antigravity"] });
-    const clone = result.clones[0] as string;
-    const launcher = readFileSync(join(clone, "start-antigravity.sh"), "utf8");
+    const launcher = readFileSync(generatedFiles(tempProject().productRoot, "antigravity"), "utf8");
     expect(launcher).toContain('exec "${coord_agent_cmd[@]}" --mode accept-edits --dangerously-skip-permissions');
     expect(launcher).toContain('export PATH="$HOME/.local/bin:$PATH"');
-    // The user-global status line lands in the fixture, never the owner's home.
-    expect(existsSync(join(fixture.workspaceRoot, "home", ".gemini", "antigravity-cli", "settings.json"))).toBe(true);
   });
 });

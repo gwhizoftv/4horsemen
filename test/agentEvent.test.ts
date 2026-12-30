@@ -1,8 +1,7 @@
-import { execFileSync } from "node:child_process";
 import { readFileSync, statSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { extractPromptActionIdentity, handleAgentEvent, normalizeAgentEvent, normalizeCursorUsageEvent } from "../src/agentEvent.js";
 import {
   initializeAgentLifecycle, currentDisplayEvent,
@@ -16,6 +15,11 @@ import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { initializeOperationalState, mutateCursorsState, readJournal } from "../src/state.js";
 import { runCli } from "../src/cli.js";
 import { classifyClaudeFailure, classifyCursorStatus, parseClaudeRateLimits } from "../src/resourceEvidence.js";
+import { plainClone } from "./support/plainClones.js";
+import { addConfig, git } from "./support/workspaceFixture.js";
+
+vi.mock("../src/gitExec.js", async (importOriginal) =>
+  (await import("./support/plainClones.js")).withPlainClones(await importOriginal()));
 
 const actionId = "11111111-1111-4111-8111-111111111111";
 const digest = "a".repeat(64);
@@ -25,12 +29,12 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-const runtimeFixture = (agent: "codex" | "claude" | "cursor" | "antigravity") => {
+/** One case keeps a real clone; the rest are about what an event does once its clone is known. */
+const runtimeFixture = (agent: "codex" | "claude" | "cursor" | "antigravity", repository = false) => {
   const root = mkdtempSync(join(tmpdir(), "coord-agent-event-"));
   roots.push(root);
   const clone = join(root, "clone");
   mkdirSync(clone);
-  execFileSync("git", ["init", "-q"], { cwd: clone });
   const configPath = join(root, "config.json");
   const configuredAgent = { id: agent, root: clone, launcher: `start-${agent}.sh`, delivery: "both" as const };
   writeFileSync(
@@ -43,8 +47,11 @@ const runtimeFixture = (agent: "codex" | "claude" | "cursor" | "antigravity") =>
       checks: [{ name: "true", argv: ["true"] }]
     })}\n`
   );
-  execFileSync("git", ["config", "--local", "coord.workspaceConfig", configPath], { cwd: clone });
-  execFileSync("git", ["config", "--local", "consensus.agentId", agent], { cwd: clone });
+  const settings = { "coord.workspaceConfig": configPath, "consensus.agentId": agent };
+  if (repository) {
+    git(clone, "init", "-q");
+    addConfig(clone, settings);
+  } else plainClone(clone, settings);
   const paths = issueRuntimePaths(root, 86);
   createIssueRuntime(paths, [agent]);
   initializeOperationalState(paths, {
@@ -309,7 +316,7 @@ describe("vendor lifecycle event normalization", () => {
   });
 
   it("routes a hook through clone identity into the separate lifecycle state", () => {
-    const { clone, paths } = runtimeFixture("codex");
+    const { clone, paths } = runtimeFixture("codex", true);
     orderAgentAction(paths, "codex", actionId, digest);
     markActionInjected(paths, "codex", actionId, digest);
     const exactPrompt = `Read and execute coordinator action ${actionId} digest ${digest} at ${paths.issueRoot}/agents/codex/action.md`;

@@ -7,11 +7,12 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { syncAgentTrust } from "./agentTrust.js";
 import { ownsProductInstructions, writeProductAgentsProtocol } from "./agentsProtocol.js";
-import { git, localConfigGet, trackedPath, worktreeRoot } from "./gitExec.js";
+import { git, localConfigGet, readLocalConfig, trackedLookup, worktreeRoot } from "./gitExec.js";
 import { removeGrokProfile } from "./grokSandbox.js";
 import { WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import {
   canonicalSourceDigest,
+  hookLocation,
   installSourceCommit,
   removeCloneHooks,
   vendorIntoProductTree,
@@ -300,9 +301,9 @@ export const readPreviousConfig = (configPath: string): CoordinatorConfig | null
   existsSync(configPath) ? readConfig(configPath) : null;
 
 const requireWorktree = (path: string, description: string): string => {
-  const result = git(path, "rev-parse", "--show-toplevel");
-  if (result.exitCode !== 0) throw new Error(`${description} ${path} is not a git worktree.`);
-  return result.stdout.trim();
+  const root = worktreeRoot(path);
+  if (root === null) throw new Error(`${description} ${path} is not a git worktree.`);
+  return root;
 };
 
 const bootstrapCoordination = (installRoot: string, options: EffectOptions): void => {
@@ -327,7 +328,7 @@ const bootstrapCoordination = (installRoot: string, options: EffectOptions): voi
 };
 
 /** Describe the merged policy, including partial declarations, without recording a mutation. */
-const logProjectPolicy = (
+export const logProjectPolicy = (
   config: CoordinatorConfig,
   declared: WorkspaceDeclaration | null,
   options: EffectOptions,
@@ -579,6 +580,10 @@ export const install = (options: InstallOptions): InstallResult => {
       effects.log(`would then wire launcher, exclude, identity, and hooks in ${clone}\n`);
       continue;
     }
+    // Nothing below stages, commits or changes a key another step reads, so one
+    // reading of the config and of the tracked files serves the whole clone.
+    const local = readLocalConfig(clone);
+    const tracked = trackedLookup(clone);
     writeAgentLauncher({
       installRoot,
       clone,
@@ -586,7 +591,8 @@ export const install = (options: InstallOptions): InstallResult => {
       launcher: launcherName,
       label: agentLabel(agent),
       baseBranch,
-      options: effects
+      options: effects,
+      tracked
     });
     if (isGrokSeat(agent)) {
       effects.log(`Selecting Grok trusts ${clone} when coord starts an issue there: Grok loads that clone's project hooks and MCP servers. ` +
@@ -608,9 +614,10 @@ export const install = (options: InstallOptions): InstallResult => {
         githubAccount,
         githubProfile
       },
-      effects
+      effects,
+      local
     );
-    const lifecycle = syncAgentLifecycleHooks({ clone, agent, cliEntry, options: effects });
+    const lifecycle = syncAgentLifecycleHooks({ clone, agent, cliEntry, options: effects, tracked });
     syncAgentTrust({
       agent, productRoot, clone,
       home: options.home, options: effects
@@ -618,7 +625,7 @@ export const install = (options: InstallOptions): InstallResult => {
     if (agent === "claude" && !lifecycle.tracked) {
       const launcher = config.agents.find((candidate) => candidate.id === agent)?.launcher;
       syncClaudeStatusLine({
-        clone, cliEntry, options: effects,
+        clone, cliEntry, options: effects, tracked,
         home: options.home === undefined ? homedir() : options.home,
         ...(launcher === undefined ? {} : { launcher: join(clone, launcher) })
       });
@@ -631,7 +638,8 @@ export const install = (options: InstallOptions): InstallResult => {
       canonicalDigest,
       mode,
       dryRun: options.dryRun,
-      now: options.now
+      now: options.now,
+      location: hookLocation(clone, local)
     });
     if (hooks.clearedHooksPath) {
       effects.changes.push(`clear core.hooksPath in ${clone}`);
@@ -859,17 +867,19 @@ function uninstallClaimed(options: UninstallOptions, workspace: NonNullable<Retu
 
   // Verify every retained clone before unwiring any. Whole-clone deletion
   // uses the existing dirty-work preflight and needs no per-file cleanup.
+  const lookups = new Map(clonePaths.map(({ clone }) => [clone, trackedLookup(clone)]));
   if (!options.deleteClones) {
-    for (const { clone } of clonePaths) if (existsSync(clone)) trackedPath(clone);
+    for (const { clone } of clonePaths) if (existsSync(clone)) lookups.get(clone)!();
   }
   if (!options.wipeRuntime && config.github?.profile) configureExistingMirrorAuthor(workspace, undefined, effects);
   for (const { agent, clone } of clonePaths) {
     if (!existsSync(clone)) continue;
+    const tracked = lookups.get(clone)!;
     if (!options.deleteClones) {
-      const hooks = removeAgentLifecycleHooks({ clone, agent: agent.id, options: effects });
-      const tee = agent.id === "claude" && !hooks.tracked ? removeClaudeStatusLine({ clone, options: effects }) : null;
-      const tracked = hooks.tracked ?? tee?.tracked;
-      if (tracked) kept.push(`${clone}: Git tracks ${tracked}, so it was left in place`);
+      const hooks = removeAgentLifecycleHooks({ clone, agent: agent.id, options: effects, tracked });
+      const tee = agent.id === "claude" && !hooks.tracked ? removeClaudeStatusLine({ clone, options: effects, tracked }) : null;
+      const trackedFile = hooks.tracked ?? tee?.tracked;
+      if (trackedFile) kept.push(`${clone}: Git tracks ${trackedFile}, so it was left in place`);
       else if (hooks.redirected) kept.push(`${hooks.redirected} is reached through a symbolic link and was left in place`);
       else if (tee?.kept) kept.push(`${clone}: the Claude status line was changed after installation and was left in place`);
     }
@@ -887,20 +897,22 @@ function uninstallClaimed(options: UninstallOptions, workspace: NonNullable<Retu
     for (const file of removal.kept) {
       kept.push(`${clone}: ${file} was edited after installation and was left in place`);
     }
-    clearCloneIdentity(clone, effects);
-    clearCloneGitHubCredential(clone, effects);
+    const local = readLocalConfig(clone);
+    const wiring = options.deleteClones ? { ...effects, discarding: true } : effects;
+    clearCloneIdentity(clone, wiring, local);
+    clearCloneGitHubCredential(clone, wiring, local);
     clearCloneExclude(clone, effects);
     if (!options.deleteClones) {
-      const profile = isGrokSeat(agent.id) ? removeGrokProfile(clone, effects) : null;
+      const profile = isGrokSeat(agent.id) ? removeGrokProfile(clone, effects, tracked) : null;
       if (profile) kept.push(`${profile} is tracked, edited or unverifiable and was left in place`);
       const receipt = removeDependencyReceipt(clone, effects);
       if (receipt) kept.push(`${receipt} is not a verifiable coordination receipt and was left in place`);
-      const shim = removeGitWrapper(clone, effects);
+      const shim = removeGitWrapper(clone, effects, tracked);
       if (shim) kept.push(`${shim} is tracked, edited or unverifiable and was left in place`);
     }
     const launcher = join(clone, agent.launcher);
     if (isGrokSeat(agent.id) && existsSync(launcher) &&
-        (trackedPath(clone, launcher) || grokLauncherKind(readFileSync(launcher, "utf8")) === "custom")) {
+        (tracked(launcher) || grokLauncherKind(readFileSync(launcher, "utf8")) === "custom")) {
       kept.push(`${launcher} is tracked or not generated by coord and was left in place`);
     } else if (existsSync(launcher)) {
       effects.changes.push(`remove ${launcher}`);

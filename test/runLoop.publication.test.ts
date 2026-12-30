@@ -1,16 +1,18 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { git } from "./support/workspaceFixture.js";
+import { plainHistory, unknownRange } from "./support/plainHistory.js";
+import { git, headOf } from "./support/workspaceFixture.js";
 import { computeInputSetHash } from "../src/evidence.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentRuntimePaths } from "../src/paths.js";
-import { buildOrder, CoordinatorRunLoop, githubRepositoryFromOrigin } from "../src/runLoop.js";
+import { buildOrder, CoordinatorRunLoop, githubRepositoryFromOrigin, type ProcessRunner } from "../src/runLoop.js";
 import { cursorsStateSchema, readCursorsState, readJournal, readStartState, writeCursorsState } from "../src/state.js";
 import { setOwnerPause } from "../src/ownerControls.js";
 import { STEP_DEFINITIONS } from "../src/steps.js";
+import * as verification from "../src/verificationRunner.js";
 import { releaseLock, tryAcquireLock } from "../src/verificationReceipts.js";
 import { fixture, seedPendingPublication } from "./support/runLoopFixture.js";
 
@@ -112,6 +114,7 @@ describe("effectful run loop", () => {
     });
     let opens = 0;
     const failing = new CoordinatorRunLoop(paths, {
+      inspectRange: unknownRange,
       tmux: null,
       mirror,
       log: (message) => progress.push(message),
@@ -127,6 +130,7 @@ describe("effectful run loop", () => {
     expect(failed.accepted.some((submission) => submission.stepId === "R7.finalize")).toBe(true);
 
     const recovered = await new CoordinatorRunLoop(paths, {
+      inspectRange: unknownRange,
       tmux: null,
       mirror,
       log: (message) => progress.push(message),
@@ -178,7 +182,7 @@ describe("effectful run loop", () => {
     const mirror = new BareMirror(paths.mirror, start.origin, async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" }));
     const url = "https://github.com/example/project/pull/12";
     const messages: string[] = [];
-    const dependencies = { mirror, tmux: null, log: (line: string) => messages.push(line),
+    const dependencies = { inspectRange: unknownRange, mirror, tmux: null, log: (line: string) => messages.push(line),
       pullRequestOpener: async () => ({ url }), pullRequestMerger: vi.fn().mockRejectedValueOnce(new Error("merge failed")).mockResolvedValue(undefined) };
     const failed = await new CoordinatorRunLoop(paths, dependencies).runTick();
     expect(failed.publication.status).toBe("failed");
@@ -221,7 +225,7 @@ describe("effectful run loop", () => {
     writeFileSync(join(root, "grade"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     const postComplete = [{ name: "relative", argv: ["./grade"] }, { name: "absolute", argv: [process.execPath, "-e", "console.log('sent')"] }];
     writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), productRoot: join(root, "gone"), postComplete }));
-    const result = await new CoordinatorRunLoop(paths, { tmux: null, log: () => undefined }).runTick();
+    const result = await new CoordinatorRunLoop(paths, { inspectRange: unknownRange, tmux: null, log: () => undefined }).runTick();
     expect(result.postComplete).toMatchObject([
       { status: "failed", exitCode: null, error: expect.stringContaining("needs the frozen owner checkout") },
       { status: "succeeded", exitCode: 0 }
@@ -237,7 +241,7 @@ describe("effectful run loop", () => {
     let finish!: () => void;
     const child = new Promise<void>(resolve => { finish = resolve; });
     const processRunner = vi.fn(async () => { await child; return { exitCode: 0, stdout: "once", stderr: "" }; });
-    const makeLoop = () => new CoordinatorRunLoop(paths, { mirror, tmux: null, processRunner, log: () => undefined,
+    const makeLoop = () => new CoordinatorRunLoop(paths, { inspectRange: unknownRange, mirror, tmux: null, processRunner, log: () => undefined,
       pullRequestOpener: async () => ({ url: "https://github.com/example/project/pull/1" }) });
     const first = makeLoop().runTick();
     await vi.waitFor(() => expect(processRunner).toHaveBeenCalledTimes(1));
@@ -246,7 +250,7 @@ describe("effectful run loop", () => {
     expect((await makeLoop().runTick()).postComplete).toEqual(running.postComplete);
     const second = makeLoop().run();
     const controller = new AbortController();
-    const interruptedWait = new CoordinatorRunLoop(paths, { tmux: null, log: () => undefined,
+    const interruptedWait = new CoordinatorRunLoop(paths, { inspectRange: unknownRange, tmux: null, log: () => undefined,
       sleep: () => new Promise<void>(() => undefined) }).run(controller.signal);
     controller.abort();
     await interruptedWait;
@@ -280,7 +284,7 @@ describe("effectful run loop", () => {
       let claimed!: ReturnType<typeof readCursorsState>;
       let journal!: string;
       writeCursorsState(paths, { ...current, completed: true, publication: { ...current.publication, status: "completed", finalSha } });
-      await new CoordinatorRunLoop(paths, { tmux: null, log: () => undefined, processRunner: async (argv, _cwd, options) => {
+      await new CoordinatorRunLoop(paths, { inspectRange: unknownRange, tmux: null, log: () => undefined, processRunner: async (argv, _cwd, options) => {
         if (argv[0] === "grade") {
           options?.onSpawn?.(pid);
           claimed = readCursorsState(paths);
@@ -295,7 +299,7 @@ describe("effectful run loop", () => {
       expect(claimed.postComplete![0]!.processIdentity !== undefined).toBe(canInspect);
       const log = vi.fn();
       const runner = vi.fn(async () => ({ exitCode: 0, stdout: "notified", stderr: "" }));
-      const loop = new CoordinatorRunLoop(paths, { tmux: null, log, processRunner: runner });
+      const loop = new CoordinatorRunLoop(paths, { inspectRange: unknownRange, tmux: null, log, processRunner: runner });
       const pass = loop.run();
       await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining("live process group")));
       expect(runner).not.toHaveBeenCalled();
@@ -327,7 +331,7 @@ describe("effectful run loop", () => {
     writeFileSync(paths.start, JSON.stringify({ ...start, postComplete: [{ name: "grade", argv: ["grade"] }] }));
     const initial = readCursorsState(paths);
     const processRunner = vi.fn(async () => ({ exitCode: 0, stdout: "", stderr: "" }));
-    const loop = new CoordinatorRunLoop(paths, { tmux: null, processRunner, log: () => undefined });
+    const loop = new CoordinatorRunLoop(paths, { inspectRange: unknownRange, tmux: null, processRunner, log: () => undefined });
     writeCursorsState(paths, { ...initial, completed: true }); // No accepted finalization.
     expect((await loop.runTick()).postComplete).toBeUndefined();
     seedPendingPublication(paths);
@@ -353,6 +357,7 @@ describe("effectful run loop", () => {
     }));
     const opened: Array<{ draft: boolean; title: string; body: string }> = [];
     const result = await new CoordinatorRunLoop(paths, {
+      inspectRange: unknownRange,
       tmux: null,
       mirror,
       pullRequestOpener: async (input) => {
@@ -384,6 +389,7 @@ describe("effectful run loop", () => {
     }));
     let merges = 0;
     const result = await new CoordinatorRunLoop(paths, {
+      inspectRange: unknownRange,
       tmux: null,
       mirror,
       pullRequestOpener: async (input) => {
@@ -441,7 +447,7 @@ describe("effectful run loop", () => {
         revision: { agent: "codex", commitSha: sha("revision"), path: ".signals/issue-1/revision-ready-codex-round-1.json" } }, assignment: null, skipped } }));
     const github = { comments: [] as { id: number; login: string; body: string }[], fail: null as "lookup" | "response" | "merge" | null,
       events: [] as string[], opened: [] as { draft: boolean; body: string }[] };
-    const loop = () => new CoordinatorRunLoop(paths, { tmux: null, log: () => undefined, sleep: async () => undefined,
+    const loop = () => new CoordinatorRunLoop(paths, { inspectRange: unknownRange, tmux: null, log: () => undefined, sleep: async () => undefined,
       mirror: new BareMirror(paths.mirror, "https://github.com/example/project.git", async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" })),
       pullRequestOpener: async ({ draft, body }) => { github.events.push("open"); github.opened.push({ draft, body }); return { url: "https://github.com/example/project/pull/7" }; },
       pullRequestMerger: async () => { github.events.push("merge"); if (github.fail === "merge") throw new Error("protected branch"); },
@@ -540,6 +546,7 @@ describe("effectful run loop", () => {
       stderr: ""
     }));
     const result = await new CoordinatorRunLoop(paths, {
+      inspectRange: unknownRange,
       tmux: null,
       mirror,
       pullRequestOpener: async () => ({ url: "https://github.com/example/project/pull/4" }),
@@ -580,6 +587,7 @@ describe("effectful run loop", () => {
     };
     const messages: string[] = [];
     const result = await new CoordinatorRunLoop(paths, {
+      inspectRange: unknownRange,
       tmux: null,
       mirror,
       log: (message) => messages.push(message)
@@ -596,94 +604,127 @@ describe("effectful run loop", () => {
     expect(readJournal(paths).at(-1)?.type).toBe("publication-failed");
   });
 
-  it.each(["README.md", "source.ts", "missing-history"])("selects the final profile from the entire pinned issue range: %s", async (change) => {
+  /** An issue whose reviewed commit carries evidence that finalization then removes. */
+  const finalOrder = (paths: ReturnType<typeof fixture>["paths"], consensusSha: string, finalSha: string) => {
+    const start = readStartState(paths), cursors = readCursorsState(paths);
+    const order = { ...buildOrder(paths, start, cursors, "codex", "R7.finalize", null),
+      inputs: [{ agent: "codex", commitSha: consensusSha, path: ".signals/issue-1/revision-ready-codex.json", kind: "consensus" }] };
+    const observation = { agent: "codex", actionId: order.actionId, submissionSha: "e".repeat(40),
+      status: "satisfied" as const, outstanding: [], productPin: finalSha };
+    return { start, cursors, order, observation };
+  };
+
+  it("selects the final profile from the entire pinned issue range", async () => {
     const { root, paths } = fixture();
     const seed = join(root, "profile-seed");
     mkdirSync(seed);
     git(seed, "init", "-q");
-    writeFileSync(join(seed, "README.md"), "initial docs\n");
+    const commit = (file: string, text: string): string => {
+      writeFileSync(join(seed, file), text);
+      git(seed, "add", ".");
+      git(seed, "commit", "-qm", text);
+      return headOf(seed);
+    };
+    const signal = ".signals/issue-1/ready.json";
+    const cleanup = (): string => {
+      git(seed, "rm", "-q", signal);
+      git(seed, "commit", "-qm", "only evidence cleanup");
+      return headOf(seed);
+    };
     writeFileSync(join(seed, "source.ts"), "initial product\n");
-    git(seed, "add", ".");
-    git(seed, "commit", "-qm", "baseline");
-    const baselineSha = git(seed, "rev-parse", "HEAD");
+    const baselineSha = commit("README.md", "initial docs\n");
+    // The product change comes second, so its range from the baseline holds both.
+    const ranges = ["README.md", "source.ts"].map((file) => {
+      mkdirSync(join(seed, ".signals/issue-1"), { recursive: true });
+      writeFileSync(join(seed, signal), "{}\n");
+      return { consensusSha: commit(file, "changed\n"), finalSha: cleanup() };
+    });
+    const saved = readStartState(paths);
+    const run = vi.spyOn(verification, "runVerification").mockResolvedValue({ status: "passed", results: [] });
+    try {
+      for (const [{ consensusSha, finalSha }, baseline, checks] of [
+        [ranges[0]!, baselineSha, ["docs-check"]], [ranges[1]!, baselineSha, saved.checks[0]!.argv],
+        [ranges[0]!, "f".repeat(40), saved.checks[0]!.argv]
+      ] as const) {
+        writeFileSync(paths.start, JSON.stringify({ ...saved, baselineSha: baseline,
+          documentation: { paths: ["README.md"], verify: { precommit: [], prepush: [] }, checks: [{ name: "docs", argv: ["docs-check"] }] } }));
+        const { start, cursors, order, observation } = finalOrder(paths, consensusSha, finalSha);
+        const loop = new CoordinatorRunLoop(paths, { tmux: null, mirror: new BareMirror(join(seed, ".git"), seed) });
+        expect((await loop.verifyFinalizationChecks(start, order, observation, cursors)).status).toBe("satisfied");
+        expect(run.mock.lastCall![0]).toMatchObject({ pin: finalSha, commands: [{ argv: checks }] });
+      }
+      expect(run).toHaveBeenCalledTimes(3);
+    } finally { run.mockRestore(); }
+  });
+
+  /** The same issue without Git: a baseline, a reviewed commit and its cleanup. */
+  const plainFinalization = (options: Parameters<typeof fixture>[0] = {}) => {
+    const { root, paths } = fixture(options);
+    const seed = join(root, "final-seed");
+    const history = plainHistory(paths.mirror, seed);
     mkdirSync(join(seed, ".signals/issue-1"), { recursive: true });
-    writeFileSync(join(seed, ".signals/issue-1/ready.json"), "{}\n");
-    writeFileSync(join(seed, change === "missing-history" ? "README.md" : change), "changed\n");
-    git(seed, "add", ".");
-    git(seed, "commit", "-qm", "implementation and evidence");
-    const consensusSha = git(seed, "rev-parse", "HEAD");
+    writeFileSync(join(seed, "source.ts"), "initial product\n");
+    const baselineSha = history.commit();
+    writeFileSync(join(seed, "source.ts"), "changed\n");
+    writeFileSync(join(seed, ".signals/issue-1/revision-ready-codex.json"), "{}\n");
+    const consensusSha = history.commit();
     rmSync(join(seed, ".signals"), { recursive: true });
-    git(seed, "add", "-u");
-    git(seed, "commit", "-qm", "only evidence cleanup");
-    const finalSha = git(seed, "rev-parse", "HEAD");
-    git(root, "clone", "--bare", "-q", seed, paths.mirror);
-    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths),
-      baselineSha: change === "missing-history" ? "f".repeat(40) : baselineSha,
-      documentation: { paths: ["README.md"], verify: { precommit: [], prepush: [] },
-        checks: [{ name: "docs", argv: ["docs-check"] }] }
-    }));
-    const start = readStartState(paths);
-    const cursors = readCursorsState(paths);
-    const order = { ...buildOrder(paths, start, cursors, "codex", "R7.finalize", null),
-      inputs: [{ agent: "codex", commitSha: consensusSha, path: ".signals/issue-1/ready.json", kind: "consensus" }] };
-    const observation = { agent: "codex", actionId: order.actionId, submissionSha: finalSha,
-      status: "satisfied" as const, outstanding: [], productPin: finalSha };
+    const finalSha = history.commit();
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), baselineSha }));
+    return { paths, dependencies: { tmux: null, ...history.dependencies }, ...finalOrder(paths, consensusSha, finalSha) };
+  };
+
+  it("runs failed final checks again after a restart, and accepts only a run that passes", async () => {
+    const { paths, dependencies, start, cursors, order, observation } = plainFinalization();
     const calls: string[][] = [];
-    const dependencies = { tmux: null, mirror: new BareMirror(paths.mirror, seed),
-      processRunner: async (argv: readonly string[]) => { calls.push([...argv]); return { exitCode: 1, stdout: "", stderr: "failed" }; } };
-    const failed = await new CoordinatorRunLoop(paths, dependencies).verifyFinalizationChecks(start, order, observation, cursors);
-    expect(failed.status).toBe("rejected");
+    const verify = (processRunner: ProcessRunner) => new CoordinatorRunLoop(paths, { ...dependencies, processRunner })
+      .verifyFinalizationChecks(readStartState(paths), order, observation, cursors);
+    const fails: ProcessRunner = async (argv) => { calls.push([...argv]); return { exitCode: 1, stdout: "", stderr: "failed" }; };
+    expect((await verify(fails)).status).toBe("rejected");
     expect(readCursorsState(paths).publication.status).toBe("not-required");
     // A restart cannot turn a failure or an advisory record into successful verification.
-    const retried = await new CoordinatorRunLoop(paths, dependencies).verifyFinalizationChecks(readStartState(paths), order, observation, cursors);
-    expect(retried.status).toBe("rejected");
-    expect(calls).toHaveLength(change === "missing-history" ? 2 : 4);
-    expect(calls[0]).toEqual(change === "README.md" ? ["docs-check"] : start.checks[0]!.argv);
-    const passed = await new CoordinatorRunLoop(paths, { ...dependencies,
-      processRunner: async () => ({ exitCode: 0, stdout: "", stderr: "" }) }).verifyFinalizationChecks(start, order, observation, cursors);
-    expect(passed.status).toBe("satisfied");
-    expect(readJournal(paths).filter((event) => event.type === "verification-run").map((event) => event.details.exitCode)).toEqual([1, 1, 0]);
-    if (change === "README.md") {
-      const launchError = new Error("spawn docs-check ENOENT");
-      const before = readCursorsState(paths);
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const restarted = new CoordinatorRunLoop(paths, { ...dependencies,
-          processRunner: async () => { throw launchError; } });
-        await expect(restarted.verifyFinalizationChecks(start, order, observation, cursors)).rejects.toBe(launchError);
-      }
-      expect(readCursorsState(paths)).toEqual(before);
-      expect(readJournal(paths).filter((event) => event.type === "final-check")).toHaveLength(3);
-      expect(readJournal(paths).filter((event) => event.type === "verification-run").slice(-2))
-        .toEqual([expect.objectContaining({ details: expect.objectContaining({ error: String(launchError) }) }),
-          expect.objectContaining({ details: expect.objectContaining({ error: String(launchError) }) })]);
-      expect(readdirSync(paths.issueRoot).some((name) => name.startsWith(".verification-"))).toBe(false);
+    expect((await verify(fails)).status).toBe("rejected");
+    expect(calls).toEqual(Array(4).fill(start.checks[0]!.argv)); // the final commit and its baseline, twice
+    expect((await verify(async () => ({ exitCode: 0, stdout: "", stderr: "" }))).status).toBe("satisfied");
+    const runs = () => readJournal(paths).filter((event) => event.type === "verification-run");
+    expect(runs().map((event) => event.details.exitCode)).toEqual([1, 1, 0]);
+
+    const launchError = new Error("spawn docs-check ENOENT");
+    const before = readCursorsState(paths);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(verify(async () => { throw launchError; })).rejects.toBe(launchError);
     }
+    expect(readCursorsState(paths)).toEqual(before);
+    expect(readJournal(paths).filter((event) => event.type === "final-check")).toHaveLength(3);
+    expect(runs().slice(-2).map((event) => event.details.error)).toEqual([String(launchError), String(launchError)]);
+    expect(readdirSync(paths.issueRoot).some((name) => name.startsWith(".verification-"))).toBe(false);
+  });
+
+  it("reads a commit range once, but asks again after it could not be read", async () => {
+    const { paths, dependencies, start, cursors, order, observation } = plainFinalization();
+    const inspectRange = vi.fn(dependencies.inspectRange);
+    const loop = new CoordinatorRunLoop(paths, { ...dependencies, inspectRange, processRunner: async () => ({ exitCode: 0, stdout: "", stderr: "" }) });
+    const status = async () => (await loop.verifyFinalizationChecks(start, order, observation, cursors)).status;
+    // A final commit that has not been fetched yet is refused, then seen once it has.
+    inspectRange.mockReturnValueOnce({ ok: false, reason: "missing-tip", details: "" });
+    expect(await status()).toBe("rejected");
+    expect(await status()).toBe("satisfied");
+    const readings = inspectRange.mock.calls.length;
+    expect(await status()).toBe("satisfied");
+    expect(inspectRange).toHaveBeenCalledTimes(readings);
   });
 
   it("keeps failed final checks in verification and performs no publication effect", async () => {
-    const { root, paths } = fixture({ prPolicy: "coord-open-unmerged", origin: "https://github.com/example/project.git" });
-    const seed = join(root, "final-seed");
-    execFileSync("git", ["init", "-q", seed]);
-    mkdirSync(join(seed, ".signals/issue-1"), { recursive: true });
-    writeFileSync(join(seed, ".signals/issue-1/revision-ready-codex.json"), "{}\n");
-    execFileSync("git", ["-C", seed, "add", "."]);
-    execFileSync("git", ["-C", seed, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "revision"]);
-    const revisionSha = execFileSync("git", ["-C", seed, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-    rmSync(join(seed, ".signals/issue-1"), { recursive: true });
-    execFileSync("git", ["-C", seed, "add", "-A"]);
-    execFileSync("git", ["-C", seed, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "cleanup"]);
-    const finalSha = execFileSync("git", ["-C", seed, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-    execFileSync("git", ["clone", "--bare", "-q", seed, paths.mirror]);
-    const mirror = new BareMirror(paths.mirror, "https://github.com/example/project.git");
+    const { paths, dependencies, start, cursors, order, observation: submitted } = plainFinalization({ prPolicy: "coord-open-unmerged",
+      origin: "https://github.com/example/project.git" });
     let pushes = 0;
-    mirror.publishBranch = async () => {
+    dependencies.mirror.publishBranch = async () => {
       pushes += 1;
     };
     let opens = 0;
     let checkNowMs = Date.parse("2026-08-21T00:00:00.000Z");
     const loop = new CoordinatorRunLoop(paths, {
-      tmux: null,
-      mirror,
+      ...dependencies,
       now: () => {
         const value = new Date(checkNowMs).toISOString();
         checkNowMs += 2500;
@@ -695,33 +736,7 @@ describe("effectful run loop", () => {
         return { url: "https://github.com/example/project/pull/1" };
       }
     });
-    const start = readStartState(paths);
-    const cursors = readCursorsState(paths);
-    const baseOrder = buildOrder(paths, start, cursors, "codex", "R7.finalize", null);
-    const order = {
-      ...baseOrder,
-      inputs: [
-        {
-          agent: "codex",
-          commitSha: revisionSha,
-          path: ".signals/issue-1/revision-ready-codex.json",
-          kind: "consensus"
-        }
-      ]
-    };
-    const observation = await loop.verifyFinalizationChecks(
-      start,
-      order,
-      {
-        agent: "codex",
-        actionId: order.actionId,
-        submissionSha: "e".repeat(40),
-        status: "satisfied",
-        outstanding: [],
-        productPin: finalSha
-      },
-      cursors
-    );
+    const observation = await loop.verifyFinalizationChecks(start, order, submitted, cursors);
     expect(observation.status).toBe("rejected");
     expect(observation.outstanding.join(" ")).toContain("finalization check (tier: checks) check failed");
     // Which tier failed must be legible in the journal: the agent's own clone

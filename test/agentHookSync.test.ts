@@ -360,7 +360,25 @@ describe("Claude status-line tee", () => {
     return { ...base, home, received, owner, context, run, settled };
   };
 
-  it.each(["owner.txt", "pid", "payload"])("skips tracked %s and leaves a stale lock without a valid PID alone", name => {
+  const abandon = (lock: string): void => {
+    const stale = new Date(Date.now() - 300_000);
+    utimesSync(lock, stale, stale);
+  };
+
+  it.each(["owner.txt", "pid", "payload"])("leaves a stale lock without a valid PID alone when it holds %s", (name) => {
+    const f = teeFixture();
+    const paths = claudeStatusLinePaths(f.clone);
+    writeFileSync(join(f.home, ".claude/settings.json"), JSON.stringify({ statusLine: { command: "echo shown" } }));
+    syncClaudeStatusLine({ ...f.context, options: effectOptions(() => undefined, false) });
+    mkdirSync(paths.lock);
+    writeFileSync(join(paths.lock, name), "owned");
+    abandon(paths.lock);
+    expect(f.run("{}")).toMatchObject({ status: 0, stdout: "shown\n", stderr: "" });
+    expect(readFileSync(join(paths.lock, name), "utf8")).toBe("owned");
+    expect(existsSync(paths.wrapper)).toBe(true);
+  });
+
+  it("skips telemetry, not the lifecycle hooks, while the lock holds a tracked file", () => {
     const f = teeFixture();
     const paths = claudeStatusLinePaths(f.clone);
     const input = { ...f.context, options: effectOptions(() => undefined, false) };
@@ -368,17 +386,16 @@ describe("Claude status-line tee", () => {
     writeFileSync(join(f.home, ".claude/settings.json"), JSON.stringify({ statusLine: { command: "echo shown" } }));
     expect(syncClaudeStatusLine(input).changed).toBe(true);
     mkdirSync(paths.lock);
-    const child = join(paths.lock, name);
+    const child = join(paths.lock, "owner.txt");
     writeFileSync(child, "owned");
     git(f.clone, "add", "-f", "--", child);
-    const index = git(f.clone, "ls-files", "-sv");
-    expect(inspectClaudeStatusLine(input)).toMatchObject({ kind: "tracked", path: `.claude/coord-statusline.lock/${name}` });
+    const index = readFileSync(join(f.clone, ".git/index"));
+    expect(inspectClaudeStatusLine(input)).toMatchObject({ kind: "tracked", path: ".claude/coord-statusline.lock/owner.txt" });
     expect(syncClaudeStatusLine({ ...input, cliEntry: "updated" }).disabled).toContain("telemetry is skipped");
     expect(removeClaudeStatusLine(input).changed).toBe(false);
-    const stale = new Date(Date.now() - 300_000);
-    utimesSync(paths.lock, stale, stale);
+    abandon(paths.lock);
     expect(f.run("{}")).toMatchObject({ status: 0, stdout: "shown\n", stderr: "" });
-    expect(git(f.clone, "ls-files", "-sv")).toBe(index);
+    expect(readFileSync(join(f.clone, ".git/index"))).toEqual(index);
     expect(readFileSync(child, "utf8")).toBe("owned");
     expect(existsSync(paths.wrapper)).toBe(true);
     expect(syncAgentLifecycleHooks({ ...input, agent: "claude" }).changed).toBe(true);
@@ -393,8 +410,7 @@ describe("Claude status-line tee", () => {
     mkdirSync(paths.lock);
     writeFileSync(join(paths.lock, "pid"), "99999999");
     writeFileSync(join(paths.lock, "payload"), "stale");
-    const stale = new Date(Date.now() - 300_000);
-    utimesSync(paths.lock, stale, stale);
+    abandon(paths.lock);
     expect(f.run("{}").status).toBe(0);
     await f.settled();
     git(f.clone, "add", "-f", "--", paths.local);
@@ -405,7 +421,6 @@ describe("Claude status-line tee", () => {
 
   it("preserves owner input, output and settings without invoking Git on each refresh", async () => {
     const f = teeFixture();
-    git(f.clone, "init", "-q");
     writeFileSync(join(f.home, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: f.owner, padding: 2 } }));
     const local = claudeStatusLinePaths(f.clone).local;
     mkdirSync(dirname(local), { recursive: true });

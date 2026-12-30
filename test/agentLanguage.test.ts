@@ -1,9 +1,8 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { execSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAction } from "../src/action.js";
 import { computeInputSetHash, evaluateEvidence, type EvidenceMirror } from "../src/evidence.js";
 import {
@@ -28,6 +27,10 @@ import {
   writeCursorsState
 } from "../src/state.js";
 import { PRESERVATION_NOTE, roundForStep, STEP_DEFINITIONS, type WorkflowStepId } from "../src/steps.js";
+import { plainClone } from "./support/plainClones.js";
+
+vi.mock("../src/gitExec.js", async (importOriginal) =>
+  (await import("./support/plainClones.js")).withPlainClones(await importOriginal()));
 import { renderNudgeText } from "../src/tmux.js";
 
 const repoRoot = new URL("..", import.meta.url).pathname;
@@ -377,14 +380,9 @@ describe("agent-facing language", () => {
 
   it("keeps internal vocabulary out of every agent-facing prose file", () => {
     for (const relativePath of AGENT_FACING_PROSE_FILES) {
-      const raw =
-        relativePath === "AGENTS.md"
-          ? removeManagedBlock(
-              execSync("git show HEAD:AGENTS.md", { cwd: repoRoot, encoding: "utf8" }),
-              relativePath,
-              AGENTS_PROTOCOL_MARKERS
-            ).content
-          : readFileSync(join(repoRoot, relativePath), "utf8");
+      const file = readFileSync(join(repoRoot, relativePath), "utf8");
+      // An installed clone's copy also carries the generated protocol block.
+      const raw = relativePath === "AGENTS.md" ? removeManagedBlock(file, relativePath, AGENTS_PROTOCOL_MARKERS).content : file;
       expect(findAgentLanguageViolations(raw), relativePath).toEqual([]);
     }
   });
@@ -443,7 +441,7 @@ describe("agent-facing language", () => {
 
     const bareClone = mkdtempSync(join(tmpdir(), "coord-language-bare-"));
     roots.push(bareClone);
-    execSync("git init", { cwd: bareClone, stdio: "ignore" });
+    plainClone(bareClone);
     expect(() => resolveWorkspaceConfig(bareClone)).toThrow(HookPolicyError);
     try {
       resolveWorkspaceConfig(bareClone);

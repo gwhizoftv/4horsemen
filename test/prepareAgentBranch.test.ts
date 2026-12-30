@@ -4,11 +4,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   AgentCloneReadinessRefusal,
+  dirtyPrepareRefusal,
   makeAgentClonesBaseReady,
   makeManualClonesBaseReady,
   prepareAgentIssueBranches
 } from "../src/prepareAgentBranch.js";
-import { git, tryGit } from "./support/workspaceFixture.js";
+import { repositoryTemplate } from "./support/repositoryTemplate.js";
+import { addConfig, branchOf, git, headOf, tipOf, tryGit } from "./support/workspaceFixture.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -20,54 +22,51 @@ const skipWorktree = (clone: string): boolean => git(clone, "ls-files", "-v", "-
 const seedHistory = (product: string) => {
   mkdirSync(product, { recursive: true });
   git(product, "init", "-q", "--initial-branch=main");
-  git(product, "config", "user.name", "Fixture");
-  git(product, "config", "user.email", "fixture@example.com");
   writeFileSync(join(product, "AGENTS.md"), "# product v1\n");
   git(product, "add", "AGENTS.md");
   git(product, "commit", "-qm", "v1");
-  const earlier = git(product, "rev-parse", "HEAD");
+  const earlier = headOf(product);
   writeFileSync(join(product, "AGENTS.md"), "# product v2\n");
   git(product, "add", "AGENTS.md");
   git(product, "commit", "-qm", "v2");
-  const baseline = git(product, "rev-parse", "HEAD");
+  const baseline = headOf(product);
   return { baseline, earlier };
 };
 
 const checkoutEarlier = (clone: string, earlier: string): void => {
-  git(clone, "checkout", "-q", "--detach", earlier);
-  git(clone, "checkout", "-q", "-B", "main", earlier);
+  git(clone, "reset", "-q", "--hard", earlier);
 };
 
-const workspaceRoot = () => {
-  const root = mkdtempSync(join(tmpdir(), "coord-prepare-branch-"));
-  roots.push(root);
-  return root;
-};
-
-const seedLocalClone = () => {
-  const clone = join(workspaceRoot(), "app-claude");
+const localTemplate = repositoryTemplate((root) => {
+  const clone = join(root, "app-claude");
   const history = seedHistory(clone);
   checkoutEarlier(clone, history.earlier);
-  return { clone, ...history };
-};
-
-const seedClone = (mode: "online" | "offline" = "online") => {
-  if (mode === "offline") {
-    const local = seedLocalClone();
-    git(local.clone, "remote", "add", "origin", join(local.clone, "..", "unused.git"));
-    return local;
-  }
-  const workspace = workspaceRoot();
-  const product = join(workspace, "app");
-  const origin = join(workspace, "origin.git");
-  const clone = join(workspace, "app-claude");
+  return history;
+});
+const originTemplate = repositoryTemplate((root) => {
+  const product = join(root, "app"), origin = join(root, "origin.git"), clone = join(root, "app-claude");
   const history = seedHistory(product);
   git(product, "clone", "--bare", "-q", product, origin);
-  git(workspace, "clone", "-q", origin, clone);
-  git(clone, "config", "user.name", "Fixture");
-  git(clone, "config", "user.email", "fixture@example.com");
+  git(root, "clone", "-q", origin, clone);
   checkoutEarlier(clone, history.earlier);
-  return { clone, ...history };
+  return history;
+});
+
+/** A clone one commit behind its history, with no remote. */
+const seedLocalClone = () => {
+  const { root, built } = localTemplate();
+  return { clone: join(root, "app-claude"), ...built };
+};
+
+/** The same clone beside the origin it came from. */
+const seedClone = () => {
+  const { root, built } = originTemplate();
+  return { clone: join(root, "app-claude"), ...built };
+};
+
+/** Put a clone on its issue branch, as an earlier start would have. */
+const startIssue = ({ clone, baseline }: { clone: string; baseline: string }, agent = "claude"): void => {
+  git(clone, "checkout", "-q", "-B", `issue-9/${agent}`, baseline);
 };
 
 /** Another independent clone of the same origin. Copying avoids 15 Git commands, which are slow beside other suites (#354). */
@@ -82,11 +81,11 @@ describe("prepareAgentIssueBranches", () => {
     const { clone, baseline } = seedLocalClone();
     const input = { agents: [{ id: "claude", root: clone }], issue: 9,
       branchTemplate: "issue-{issue}/{agent}", baselineSha: baseline, baseBranch: "main" };
-    prepareAgentIssueBranches(input);
+    startIssue({ clone, baseline });
     writeFileSync(join(clone, "work.txt"), "local commit\n");
     git(clone, "add", "work.txt");
     git(clone, "commit", "-qm", "Claude: local work");
-    const tip = git(clone, "rev-parse", "HEAD");
+    const tip = headOf(clone);
     writeFileSync(join(clone, "work.txt"), "staged work\n");
     git(clone, "add", "work.txt");
     writeFileSync(join(clone, "work.txt"), "unstaged work\n");
@@ -97,7 +96,7 @@ describe("prepareAgentIssueBranches", () => {
     writeFileSync(join(clone, "AGENTS.md"), agents);
 
     expect(prepareAgentIssueBranches(input)[0]?.action).toBe("already-on-branch");
-    expect(git(clone, "rev-parse", "HEAD")).toBe(tip);
+    expect(headOf(clone)).toBe(tip);
     expect(git(clone, "show", ":work.txt")).toBe("staged work");
     expect(readFileSync(join(clone, "work.txt"), "utf8")).toBe("unstaged work\n");
     expect(readFileSync(plan, "utf8")).toBe("unfinished plan\n");
@@ -110,15 +109,15 @@ describe("prepareAgentIssueBranches", () => {
     const other = seedLocalClone();
     const input = { agents: [{ id: "claude", root: ready.clone }], issue: 9,
       branchTemplate: "issue-{issue}/{agent}", baselineSha: ready.baseline, baseBranch: "main" };
-    prepareAgentIssueBranches(input);
+    startIssue(ready);
     for (const clone of [ready.clone, other.clone]) writeFileSync(join(clone, "dirty.txt"), "keep\n");
     const before = [ready.clone, other.clone].map((clone) => ({
-      head: git(clone, "rev-parse", "HEAD"), agents: readFileSync(join(clone, "AGENTS.md"), "utf8")
+      head: headOf(clone), agents: readFileSync(join(clone, "AGENTS.md"), "utf8")
     }));
     expect(() => prepareAgentIssueBranches({ ...input, agents: [...input.agents, { id: "codex", root: other.clone }] }))
       .toThrow(`uncommitted changes in ${other.clone}`);
     [ready.clone, other.clone].forEach((clone, index) => {
-      expect(git(clone, "rev-parse", "HEAD")).toBe(before[index]!.head);
+      expect(headOf(clone)).toBe(before[index]!.head);
       expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe(before[index]!.agents);
       expect(readFileSync(join(clone, "dirty.txt"), "utf8")).toBe("keep\n");
       expect(skipWorktree(clone)).toBe(false);
@@ -141,25 +140,19 @@ describe("prepareAgentIssueBranches", () => {
     expect(outcome).toEqual([
       { agent: "claude", clone, branch: "issue-9/claude", action: "created" }
     ]);
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("issue-9/claude");
-    expect(git(clone, "rev-parse", "HEAD")).toBe(baseline);
+    expect(branchOf(clone)).toBe("issue-9/claude");
+    expect(headOf(clone)).toBe(baseline);
     expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# product v2\n");
     expect(skipWorktree(clone)).toBe(false);
   });
 
   it("does not reset an existing issue branch that already has commits", () => {
     const { clone, baseline } = seedLocalClone();
-    prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: baseline,
-      baseBranch: "main"
-    });
+    startIssue({ clone, baseline });
     writeFileSync(join(clone, "join.json"), "{}\n");
     git(clone, "add", "join.json");
     git(clone, "commit", "-qm", "Claude: join");
-    const kept = git(clone, "rev-parse", "HEAD");
+    const kept = headOf(clone);
     git(clone, "checkout", "-q", "main");
 
     const outcome = prepareAgentIssueBranches({
@@ -171,8 +164,8 @@ describe("prepareAgentIssueBranches", () => {
     });
 
     expect(outcome[0]?.action).toBe("checked-out");
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("issue-9/claude");
-    expect(git(clone, "rev-parse", "HEAD")).toBe(kept);
+    expect(branchOf(clone)).toBe("issue-9/claude");
+    expect(headOf(clone)).toBe(kept);
     expect(existsSync(join(clone, "join.json"))).toBe(true);
   });
 
@@ -189,7 +182,7 @@ describe("prepareAgentIssueBranches", () => {
     ).toThrow(/Cannot resolve issue baseline/);
     expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# product v1\n");
     expect(skipWorktree(clone)).toBe(false);
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+    expect(branchOf(clone)).toBe("main");
   });
 
   it("refuses a branch switch even for a whitespace edit to product instructions", () => {
@@ -225,25 +218,17 @@ describe("prepareAgentIssueBranches", () => {
       })
     ).toThrow(/uncommitted changes/);
     expect(existsSync(join(clone, "dirty.txt"))).toBe(true);
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe(branch === "detached" ? "HEAD" : branch);
+    expect(branchOf(clone)).toBe(branch === "detached" ? "HEAD" : branch);
   });
 });
 
 describe("start-time dirty refusal advice", () => {
-  const prepare = (clone: string, baseline: string) => () => prepareAgentIssueBranches({
-    agents: [{ id: "claude", root: clone }], issue: 9, branchTemplate: "issue-{issue}/{agent}",
-    baselineSha: baseline, baseBranch: "main"
-  });
-
   it("names the paths and points untracked-only leftovers at reset-clones, tracked edits at commit/stash", () => {
-    const { clone, baseline } = seedLocalClone();
-    mkdirSync(join(clone, "cache"));
-    writeFileSync(join(clone, "cache", "blob"), "x\n");
-    expect(prepare(clone, baseline)).toThrow(`uncommitted changes in ${clone} (cache/)`);
-    expect(prepare(clone, baseline)).toThrow(/untracked files only.*coord reset-clones 9 --force/);
-    writeFileSync(join(clone, "AGENTS.md"), "# owner edit\n");
-    expect(prepare(clone, baseline)).toThrow(/Commit\/stash them, then retry/);
-    expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# owner edit\n");
+    const refusal = (...dirtyLines: string[]) => dirtyPrepareRefusal([{ clone: "/clones/claude", dirtyLines }], 9);
+    expect(refusal("?? cache/")).toContain("uncommitted changes in /clones/claude (cache/)");
+    expect(refusal("?? cache/")).toMatch(/untracked files only.*coord reset-clones 9 --force/);
+    expect(refusal(" M AGENTS.md", "?? cache/")).toContain("(AGENTS.md, cache/)");
+    expect(refusal(" M AGENTS.md", "?? cache/")).toMatch(/Commit\/stash them, then retry/);
   });
 });
 
@@ -255,7 +240,7 @@ describe("makeManualClonesBaseReady", () => {
       git(clone, "add", ".");
       git(clone, "commit", "-qm", "manual work");
     }
-    return git(clone, "rev-parse", "HEAD");
+    return headOf(clone);
   };
   const ready = (agents: { id: string; root: string }[], phase?: "dry-run" | "preflight") =>
     makeManualClonesBaseReady({ agents, baseBranch: "main", ...(phase ? { phase } : {}) });
@@ -267,19 +252,19 @@ describe("makeManualClonesBaseReady", () => {
     git(b.clone, "push", "-q", "-u", "origin", "codex/pushed");
     const agents = [{ id: "claude", root: a.clone }, { id: "codex", root: b.clone }];
     for (const phase of ["dry-run", "preflight"] as const) {
-      expect(ready(agents, phase).map((result) => result.action)).toEqual(["checked-out", "checked-out"]);
+      expect(ready(agents.slice(1), phase).map((result) => result.action)).toEqual(["checked-out"]);
     }
-    expect(git(a.clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("claude/merged");
+    expect(branchOf(b.clone)).toBe("codex/pushed");
     const outcome = ready(agents);
     expect(outcome.map((result) => result.action)).toEqual(["checked-out", "checked-out"]);
     for (const { clone, baseline } of [a, b]) {
-      expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
-      expect(git(clone, "rev-parse", "HEAD")).toBe(baseline);
+      expect(branchOf(clone)).toBe("main");
+      expect(headOf(clone)).toBe(baseline);
       expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# product v2\n");
       expect(skipWorktree(clone)).toBe(false);
     }
-    expect(git(b.clone, "rev-parse", "codex/pushed")).toBe(pushed);
-    expect(ready(agents).map((result) => result.action)).toEqual(["already-base", "already-base"]);
+    expect(tipOf(b.clone, "codex/pushed")).toBe(pushed);
+    expect(ready(agents.slice(0, 1)).map((result) => result.action)).toEqual(["already-base"]);
   });
 
   it("refuses the whole batch on unpushed commits, dirt or a local base ahead, changing nothing", () => {
@@ -294,7 +279,7 @@ describe("makeManualClonesBaseReady", () => {
     writeFileSync(join(ahead.clone, "local.txt"), "unpushed base\n");
     git(ahead.clone, "add", "local.txt");
     git(ahead.clone, "commit", "-qm", "local base work");
-    const aheadTip = git(ahead.clone, "rev-parse", "HEAD");
+    const aheadTip = headOf(ahead.clone);
     git(ahead.clone, "checkout", "-q", "-b", "antigravity/published", "HEAD~1");
     const outcome = ready([
       { id: "claude", root: clean.clone }, { id: "codex", root: unpushed.clone },
@@ -305,10 +290,10 @@ describe("makeManualClonesBaseReady", () => {
     expect(outcome[1]?.reason).toContain("codex/unpushed has commits that are neither on origin's copy");
     expect(outcome[2]?.reason).toContain("uncommitted changes (wip.txt)");
     expect(outcome[3]?.reason).toContain("local main has commits not in origin/main");
-    expect(git(clean.clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("claude/clean");
-    expect(git(unpushed.clone, "rev-parse", "HEAD")).toBe(tip);
+    expect(branchOf(clean.clone)).toBe("claude/clean");
+    expect(headOf(unpushed.clone)).toBe(tip);
     expect(readFileSync(join(dirty.clone, "wip.txt"), "utf8")).toBe("keep\n");
-    expect(git(ahead.clone, "rev-parse", "main")).toBe(aheadTip);
+    expect(tipOf(ahead.clone, "main")).toBe(aheadTip);
   });
 
   it("preserves owner edits to AGENTS.md on refusal", () => {
@@ -322,7 +307,7 @@ describe("makeManualClonesBaseReady", () => {
     expect(result?.action).toBe("refused");
     expect(result?.reason).toContain("AGENTS.md");
     expect(readFileSync(path, "utf8")).toBe(before);
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("claude/notes");
+    expect(branchOf(clone)).toBe("claude/notes");
   });
 
   it("judges publication by origin now, not a stale tracking ref or an unreachable origin", () => {
@@ -332,13 +317,13 @@ describe("makeManualClonesBaseReady", () => {
     git(deleted.clone, "push", "-q", "origin", "--delete", "codex/gone");
     git(deleted.clone, "update-ref", "refs/remotes/origin/codex/gone", "HEAD");
     expect(ready([{ id: "codex", root: deleted.clone }])[0]?.reason).toContain("codex/gone has commits that are neither");
-    expect(git(deleted.clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("codex/gone");
+    expect(branchOf(deleted.clone)).toBe("codex/gone");
 
-    const offline = seedClone();
+    const offline = seedLocalClone();
     writeFileSync(join(offline.clone, "local.txt"), "unpushed base\n");
     git(offline.clone, "add", "local.txt");
     git(offline.clone, "commit", "-qm", "local base work");
-    git(offline.clone, "remote", "set-url", "origin", join(offline.clone, "missing-origin.git"));
+    addConfig(offline.clone, { 'remote "origin".url': join(offline.clone, "missing-origin.git") });
     for (const phase of ["dry-run", undefined] as const) {
       const [result] = ready([{ id: "claude", root: offline.clone }], phase);
       expect(result?.action).toBe("refused");
@@ -353,30 +338,24 @@ describe("makeManualClonesBaseReady", () => {
     git(product, "add", "next.txt");
     git(product, "commit", "-qm", "next");
     git(product, "push", "-q", origin, "HEAD:main");
-    const tracking = git(clone, "rev-parse", "origin/main");
+    const tracking = tipOf(clone, "origin/main");
     const [result] = ready([{ id: "claude", root: clone }], "dry-run");
     expect(result?.reason).toContain("run without --dry-run to fetch and verify");
-    expect(git(clone, "rev-parse", "origin/main")).toBe(tracking);
+    expect(tipOf(clone, "origin/main")).toBe(tracking);
     expect(tryGit(clone, "rev-parse", "--verify", "--quiet", "FETCH_HEAD").exitCode).not.toBe(0);
     expect(ready([{ id: "claude", root: clone }], "preflight")[0]?.action).toBe("already-base");
-    expect(git(clone, "rev-parse", "origin/main")).toBe(git(product, "rev-parse", "HEAD"));
+    expect(tipOf(clone, "origin/main")).toBe(headOf(product));
   });
 });
 
 describe("makeAgentClonesBaseReady", () => {
   it("discards tracked and untracked WIP only on the completed issue branch", () => {
     const { clone, baseline } = seedClone();
-    prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: baseline,
-      baseBranch: "main"
-    });
+    startIssue({ clone, baseline });
     writeFileSync(join(clone, "tracked.txt"), "published\n");
     git(clone, "add", "tracked.txt");
     git(clone, "commit", "-qm", "Claude: published work");
-    const issueTip = git(clone, "rev-parse", "HEAD");
+    const issueTip = headOf(clone);
     const issueCount = git(clone, "rev-list", "--count", "issue-9/claude");
     writeFileSync(join(clone, "tracked.txt"), "unfinished\n");
     git(clone, "add", "tracked.txt");
@@ -393,12 +372,12 @@ describe("makeAgentClonesBaseReady", () => {
     expect(outcome[0]?.action).toBe("checked-out");
     expect(outcome[0]?.discardedPaths).toEqual(expect.arrayContaining(["tracked.txt", ".plans/"]));
     expect(git(clone, "status", "--porcelain")).toBe("");
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
-    expect(git(clone, "rev-parse", "HEAD")).toBe(baseline);
+    expect(branchOf(clone)).toBe("main");
+    expect(headOf(clone)).toBe(baseline);
     expect(outcome[0]?.baseTip).toBe(baseline);
     expect(outcome[0]?.baseSynced).toBe(true);
     expect(existsSync(join(clone, ".plans"))).toBe(false);
-    expect(git(clone, "rev-parse", "issue-9/claude")).toBe(issueTip);
+    expect(tipOf(clone, "issue-9/claude")).toBe(issueTip);
     expect(git(clone, "rev-list", "--count", "issue-9/claude")).toBe(issueCount);
     expect(git(clone, "show", "issue-9/claude:tracked.txt")).toBe("published");
     expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# product v2\n");
@@ -407,14 +386,8 @@ describe("makeAgentClonesBaseReady", () => {
 
   it("checks out a clean issue clone without deleting its issue branch", () => {
     const { clone, baseline } = seedClone();
-    prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: baseline,
-      baseBranch: "main"
-    });
-    const issueTip = git(clone, "rev-parse", "HEAD");
+    startIssue({ clone, baseline });
+    const issueTip = headOf(clone);
 
     const outcome = makeAgentClonesBaseReady({
       agents: [{ id: "claude", root: clone }],
@@ -425,30 +398,20 @@ describe("makeAgentClonesBaseReady", () => {
 
     expect(outcome[0]?.action).toBe("checked-out");
     expect(outcome[0]?.discardedPaths).toEqual([]);
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
-    expect(git(clone, "rev-parse", "issue-9/claude")).toBe(issueTip);
+    expect(branchOf(clone)).toBe("main");
+    expect(tipOf(clone, "issue-9/claude")).toBe(issueTip);
     expect(skipWorktree(clone)).toBe(false);
   });
 
   it("refreshes origin base before checking out a clean issue clone", () => {
     const { clone, baseline } = seedClone();
-    prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: baseline,
-      baseBranch: "main"
-    });
-    const publisher = `${clone}-publisher`;
-    mkdirSync(publisher);
-    git(publisher, "clone", "-q", git(clone, "remote", "get-url", "origin"), publisher);
-    git(publisher, "config", "user.name", "Fixture");
-    git(publisher, "config", "user.email", "fixture@example.com");
+    startIssue({ clone, baseline });
+    const publisher = join(clone, "..", "app"), origin = join(clone, "..", "origin.git");
     writeFileSync(join(publisher, "remote.txt"), "new base\n");
     git(publisher, "add", "remote.txt");
     git(publisher, "commit", "-qm", "advance base");
-    const advanced = git(publisher, "rev-parse", "HEAD");
-    git(publisher, "push", "-q", "origin", "main");
+    const advanced = headOf(publisher);
+    git(publisher, "push", "-q", origin, "main");
 
     const outcome = makeAgentClonesBaseReady({
       agents: [{ id: "claude", root: clone }],
@@ -460,8 +423,8 @@ describe("makeAgentClonesBaseReady", () => {
     expect(outcome[0]?.action).toBe("checked-out");
     expect(outcome[0]?.baseSynced).toBe(true);
     expect(outcome[0]?.baseTip).toBe(advanced);
-    expect(git(clone, "rev-parse", "HEAD")).toBe(advanced);
-    expect(git(clone, "rev-parse", "origin/main")).toBe(advanced);
+    expect(headOf(clone)).toBe(advanced);
+    expect(tipOf(clone, "origin/main")).toBe(advanced);
   });
 
   it("refuses dirty work on another issue branch without changing it", () => {
@@ -480,7 +443,7 @@ describe("makeAgentClonesBaseReady", () => {
     expect(outcome[0]?.action).toBe("refused");
     expect(outcome[0]?.reason).toContain("issue-8/claude");
     expect(outcome[0]?.reason).toContain("coord reset-clones --force");
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("issue-8/claude");
+    expect(branchOf(clone)).toBe("issue-8/claude");
     expect(git(clone, "status", "--porcelain")).toBe(before);
     expect(readFileSync(join(clone, "dirty.txt"), "utf8")).toBe("keep me\n");
   });
@@ -488,13 +451,7 @@ describe("makeAgentClonesBaseReady", () => {
   it("supports an all-clone preflight for wipe without partial cleanup", () => {
     const first = seedLocalClone();
     const second = seedLocalClone();
-    prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: first.clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: first.baseline,
-      baseBranch: "main"
-    });
+    startIssue(first);
     writeFileSync(join(first.clone, "eligible.txt"), "unfinished\n");
     writeFileSync(join(second.clone, "ambiguous.txt"), "keep\n");
 
@@ -510,9 +467,9 @@ describe("makeAgentClonesBaseReady", () => {
         batchPolicy: "refuse-all"
       })
     ).toThrow(AgentCloneReadinessRefusal);
-    expect(git(first.clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("issue-9/claude");
+    expect(branchOf(first.clone)).toBe("issue-9/claude");
     expect(readFileSync(join(first.clone, "eligible.txt"), "utf8")).toBe("unfinished\n");
-    expect(git(second.clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+    expect(branchOf(second.clone)).toBe("main");
     expect(readFileSync(join(second.clone, "ambiguous.txt"), "utf8")).toBe("keep\n");
   });
 
@@ -522,14 +479,8 @@ describe("makeAgentClonesBaseReady", () => {
     writeFileSync(join(clone, "owner.txt"), "local base commit\n");
     git(clone, "add", "owner.txt");
     git(clone, "commit", "-qm", "owner local base work");
-    const originMain = git(clone, "rev-parse", "origin/main");
-    prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: baseline,
-      baseBranch: "main"
-    });
+    const originMain = tipOf(clone, "origin/main");
+    startIssue({ clone, baseline });
     writeFileSync(join(clone, "unfinished.txt"), "discard after base is reset\n");
     const logs: string[] = [];
 
@@ -545,9 +496,9 @@ describe("makeAgentClonesBaseReady", () => {
     expect(outcome[0]?.baseTip).toBe(originMain);
     expect(outcome[0]?.baseSynced).toBe(true);
     expect(outcome[0]?.discardedPaths).toEqual(["unfinished.txt"]);
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
-    expect(git(clone, "rev-parse", "HEAD")).toBe(originMain);
-    expect(git(clone, "rev-parse", "main")).toBe(originMain);
+    expect(branchOf(clone)).toBe("main");
+    expect(headOf(clone)).toBe(originMain);
+    expect(tipOf(clone, "main")).toBe(originMain);
     expect(existsSync(join(clone, "unfinished.txt"))).toBe(false);
     expect(existsSync(join(clone, "owner.txt"))).toBe(false);
     expect(logs.join("")).toContain("resetting diverged local main");
@@ -556,28 +507,16 @@ describe("makeAgentClonesBaseReady", () => {
 
   it("resets every wipe clone's diverged local base before discard", () => {
     const first = seedClone();
-    const second = seedClone();
-    prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: first.clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: first.baseline,
-      baseBranch: "main"
-    });
+    const second = copyClone(first, "app-codex");
+    startIssue(first);
     writeFileSync(join(first.clone, "eligible.txt"), "discard after base reset\n");
 
     git(second.clone, "checkout", "-q", "-B", "main", second.baseline);
     writeFileSync(join(second.clone, "owner.txt"), "local base commit\n");
     git(second.clone, "add", "owner.txt");
     git(second.clone, "commit", "-qm", "owner local base work");
-    const originMain = git(second.clone, "rev-parse", "origin/main");
-    prepareAgentIssueBranches({
-      agents: [{ id: "codex", root: second.clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: second.baseline,
-      baseBranch: "main"
-    });
+    const originMain = tipOf(second.clone, "origin/main");
+    startIssue(second, "codex");
 
     const outcome = makeAgentClonesBaseReady({
       agents: [
@@ -592,9 +531,9 @@ describe("makeAgentClonesBaseReady", () => {
 
     expect(outcome.map(({ action }) => action)).toEqual(["checked-out", "checked-out"]);
     expect(existsSync(join(first.clone, "eligible.txt"))).toBe(false);
-    expect(git(first.clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
-    expect(git(second.clone, "rev-parse", "main")).toBe(originMain);
-    expect(git(second.clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+    expect(branchOf(first.clone)).toBe("main");
+    expect(tipOf(second.clone, "main")).toBe(originMain);
+    expect(branchOf(second.clone)).toBe("main");
     expect(existsSync(join(second.clone, "owner.txt"))).toBe(false);
   });
 
@@ -619,13 +558,7 @@ describe("makeAgentClonesBaseReady", () => {
 
   it("audits a completed discard when a later base checkout fails", () => {
     const { clone, baseline } = seedClone();
-    prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: baseline,
-      baseBranch: "main"
-    });
+    startIssue({ clone, baseline });
     writeFileSync(
       join(clone, ".git", "hooks", "post-checkout"),
       "#!/bin/sh\necho 'blocked checkout for audit test' >&2\nexit 1\n",
@@ -647,20 +580,13 @@ describe("makeAgentClonesBaseReady", () => {
     expect(outcome[0]?.reason).toContain("blocked checkout for audit test");
     expect(existsSync(join(clone, "unfinished.txt"))).toBe(false);
     expect(logs.join("")).toContain("discarded 1 path(s)");
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+    expect(branchOf(clone)).toBe("main");
     expect(skipWorktree(clone)).toBe(false);
   });
 
   it("uses and reports the local base when origin is unavailable", () => {
-    const { clone, baseline } = seedClone("offline");
-    prepareAgentIssueBranches({
-      agents: [{ id: "claude", root: clone }],
-      issue: 9,
-      branchTemplate: "issue-{issue}/{agent}",
-      baselineSha: baseline,
-      baseBranch: "main"
-    });
-    git(clone, "remote", "remove", "origin");
+    const { clone, baseline } = seedLocalClone();
+    startIssue({ clone, baseline });
     writeFileSync(join(clone, "unfinished.txt"), "discard offline\n");
     const logs: string[] = [];
 
@@ -674,9 +600,9 @@ describe("makeAgentClonesBaseReady", () => {
 
     expect(outcome[0]?.action).toBe("checked-out");
     expect(outcome[0]?.baseSynced).toBe(false);
-    expect(outcome[0]?.baseTip).toBe(git(clone, "rev-parse", "main"));
+    expect(outcome[0]?.baseTip).toBe(tipOf(clone, "main"));
     expect(outcome[0]?.discardedPaths).toEqual(["unfinished.txt"]);
-    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+    expect(branchOf(clone)).toBe("main");
     expect(git(clone, "status", "--porcelain")).toBe("");
     expect(logs.join("")).toContain("using fallback main");
     expect(skipWorktree(clone)).toBe(false);

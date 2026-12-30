@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { git } from "./support/workspaceFixture.js";
 import { mutateAgentLifecycle, observeAgentLifecycle, readAgentLifecycle, recordDisplayEvent } from "../src/agentLifecycle.js";
 import { agentRuntimePaths } from "../src/paths.js";
-import { runArgv } from "../src/runLoop.js";
+import {  } from "../src/runLoop.js";
 import {
   mutateCursorsState,
   readCursorsState,
@@ -346,19 +346,25 @@ describe("vendor resource evidence and recovery", () => {
 });
 
 describe("ready-driven delivery and stall watchdog", () => {
-  const editingFixture = () => {
+  /** An idle agent whose clone is an empty folder. */
+  const watchedFixture = () => {
     const f = safetyFixture("antigravity");
     f.ui.quiet = true;
     const root = mkdtempSync(join(tmpdir(), "coord-watch-clone-"));
     roots.push(root);
+    const start = readStartState(f.paths);
+    writeFileSync(f.paths.start, JSON.stringify({ ...start, agents: [{ ...start.agents[0], root }] }));
+    return { ...f, root };
+  };
+
+  const editingFixture = () => {
+    const f = watchedFixture(), { root } = f;
     git(root, "init", "-q");
     writeFileSync(join(root, "work.txt"), "base\n");
     writeFileSync(join(root, ".gitignore"), ".coord/\nignored/\n");
     git(root, "add", "work.txt", ".gitignore");
     git(root, "commit", "-qm", "baseline");
-    const start = readStartState(f.paths);
-    writeFileSync(f.paths.start, JSON.stringify({ ...start, agents: [{ ...start.agents[0], root }] }));
-    return { ...f, root };
+    return f;
   };
 
   it("observes repeated edits, untracked files and index changes across restarts, then recovers after quiet", async () => {
@@ -392,15 +398,11 @@ describe("ready-driven delivery and stall watchdog", () => {
     expect(readJournal(f.paths).filter((event) => event.details.code === "stalled")).toHaveLength(1);
   });
 
-  // Building and committing 1,200 files competes with the other Git-heavy suites for the disk.
   it("recovers a lost prompt in a large clean clone", async () => {
     const f = editingFixture();
-    for (let index = 0; index < 1_200; index++) {
-      const dir = join(f.root, "src", "components", `module-${String(index).padStart(4, "0")}`);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "index.ts"), "export {};\n");
-    }
-    git(f.root, "add", "src");
+    // Long names, not many files, take the listing past what one observation may read.
+    for (let index = 0; index < 200; index++) writeFileSync(join(f.root, `${"module-".repeat(25)}${index}.ts`), "export {};\n");
+    git(f.root, "add", ".");
     git(f.root, "commit", "-qm", "large clean baseline");
     expect(Buffer.byteLength(git(f.root, "ls-files", "-z", "--cached"))).toBeGreaterThan(32 * 1024);
     await f.tick();
@@ -409,20 +411,27 @@ describe("ready-driven delivery and stall watchdog", () => {
     expect(f.ui.sends).toBe(2);
     expect(readJournal(f.paths).filter((event) => event.details.code === "stalled")).toHaveLength(1);
     expect(f.messages.join("\n")).not.toContain("clone activity could not be fully observed");
-  }, 30_000);
+  });
 
   it.each(["truncated", "failed"])("never declares quiet from %s file enumeration", async (kind) => {
-    const f = editingFixture();
-    const processRunner: RunLoopDependencies["processRunner"] = async (argv, cwd, options) => argv[1] === "ls-files"
-      ? { exitCode: kind === "failed" ? 124 : 0, stdout: kind === "truncated" ? "x".repeat(32 * 1024 - 1) + "\0" : "", stderr: "unavailable" }
-      : runArgv(argv, cwd, options);
+    const f = watchedFixture();
+    const index = join(f.root, ".git/index");
+    mkdirSync(join(index, ".."));
+    writeFileSync(index, "");
+    let listed = { exitCode: kind === "failed" ? 124 : 0, stdout: kind === "truncated" ? "x".repeat(32 * 1024 - 1) + "\0" : "", stderr: "unavailable" };
+    const processRunner: RunLoopDependencies["processRunner"] = async (argv) => {
+      if (argv[1] === "ls-files") return listed;
+      expect(argv.slice(0, 2)).toEqual(["git", "rev-parse"]);
+      return { exitCode: 0, stdout: `${index}\n`, stderr: "" };
+    };
     await f.makeLoop({ processRunner }).runTick();
     for (let minute = 0; minute < 3; minute++) { f.advance(60_000); await f.makeLoop({ processRunner }).runTick(); }
     expect(f.ui.sends).toBe(1);
     expect(readJournal(f.paths).some((event) => event.details.code === "stalled")).toBe(false);
-    f.advance(60_000); await f.tick(); // complete observation establishes a new baseline
+    listed = { exitCode: 0, stdout: "", stderr: "" };
+    f.advance(60_000); await f.makeLoop({ processRunner }).runTick(); // complete observation establishes a new baseline
     expect(f.ui.sends).toBe(1);
-    f.advance(60_000); await f.tick();
+    f.advance(60_000); await f.makeLoop({ processRunner }).runTick();
     expect(f.ui.sends).toBe(2);
   });
 

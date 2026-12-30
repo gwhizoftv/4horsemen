@@ -1,11 +1,13 @@
 import { existsSync, linkSync, mkdirSync, statSync, chmodSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { repairHelper } from "../src/xtermOwnerUi.js";
 import { DOCTOR_CODES, doctor, inspectStartupAgent, renderDoctorReport } from "../src/doctor.js";
-import { initializeOperationalState, readConfig, writeCursorsState, type StartState } from "../src/state.js";
+import { initializeOperationalState, readConfig, writeCursorsState, type StartState, type WorkspaceDeclaration } from "../src/state.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
-import { install } from "../src/install.js";
+import type { HookMode } from "../src/hookSync.js";
+import { changePlainClone, forgetPlainClone } from "./support/plainClones.js";
+import { addConfig, installOnce, intoRepository, plainInstall } from "./support/installFixture.js";
 import {
   declaredChecks,
   ensureBuilt,
@@ -15,9 +17,6 @@ import {
   seedTrackingRef,
   type TempDirectory,
   passingVerify,
-  repoRoot,
-  silence,
-  writeDeclaration,
   type LocalProduct
 } from "./support/workspaceFixture.js";
 
@@ -26,34 +25,20 @@ afterEach(() => {
   for (const fixture of fixtures.splice(0)) fixture.cleanup();
 });
 
-type Installed = { fixture: LocalProduct; clone: string; configPath: string };
+vi.mock("../src/gitExec.js", async (importOriginal) =>
+  (await import("./support/plainClones.js")).withPlainClones(await importOriginal()));
 
+/** A healthy workspace for a case to break. Its folders are not repositories; see `intoRepository`. */
 const installed = (
-  declaration: Record<string, unknown> = { checks: declaredChecks, verify: passingVerify },
-  kind: "go" | "plain" = "go",
-  agents: readonly string[] = ["claude"]
-): Installed => {
-  ensureBuilt();
-  const fixture = seedTrackingRef(makeLocalProduct(kind), "https://github.com/example/myserver.git");
-  fixtures.push(fixture);
-  const result = install({
-    home: null,
-    installRoot: repoRoot,
-    productRoot: fixture.productRoot,
-    coordRoot: fixture.coordRoot,
-    agents,
-    profile: "solo",
-    declarePath: writeDeclaration(fixture.workspaceRoot, declaration),
-    writeProduct: false,
-    vendor: false,
-    bootstrap: false,
-    dryRun: false,
-    log: silence().log
-  });
-  return { fixture, clone: result.clones[0] as string, configPath: result.configPath };
+  declared: WorkspaceDeclaration = { checks: declaredChecks, verify: passingVerify },
+  agents: string[] = ["claude"],
+  mode?: HookMode
+) => {
+  const workspace = plainInstall({ agents, declared, ...(mode === undefined ? {} : { mode }) });
+  return { ...workspace, fixture: workspace };
 };
 
-const report = (fixture: LocalProduct) => doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home: null });
+const report = (fixture: Pick<LocalProduct, "coordRoot" | "productRoot">) => doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home: null });
 
 it("checks the launcher pin once per clone with or without checks and sees a later install", () => {
   const { fixture, clone, configPath } = installed();
@@ -164,7 +149,7 @@ describe("coord doctor", () => {
         candidate: { checks: declaredChecks, covers: { prefixes: [], files: [] }, rules: [] } } } : {}),
       pollIntervalMs: 100
     });
-    git(clone, "checkout", "-qb", "issue-161/claude");
+    changePlainClone(clone, {}, { branch: "issue-161/claude" });
     editConfig(configPath, (saved) => {
       saved.checks = [];
       saved.dependencyInstall = { argv: ["missing-future-installer"] };
@@ -188,14 +173,14 @@ describe("coord doctor", () => {
     const agent = readConfig(configPath).agents[0]!;
     const start = { configPath, issue: 161, branchTemplate: "issue-{issue}/{agent}" } as StartState;
     expect(inspectStartupAgent(start, agent).join("\n")).toContain("Expected issue branch issue-161/claude");
-    git(clone, "checkout", "-b", "issue-161/claude");
+    changePlainClone(clone, {}, { branch: "issue-161/claude" });
     expect(inspectStartupAgent(start, agent)).toEqual([]);
     const hooks = join(clone, ".claude/settings.local.json");
     const doc = JSON.parse(readFileSync(hooks, "utf8")) as { hooks: Record<string, unknown> };
     delete doc.hooks.Stop;
     writeFileSync(hooks, JSON.stringify(doc));
     expect(inspectStartupAgent(start, agent).join("\n")).toMatch(/Stop|hook/i);
-    git(clone, "config", "consensus.agentId", "codex");
+    changePlainClone(clone, { "consensus.agentId": "codex" });
     expect(inspectStartupAgent(start, agent).join("\n")).toContain("consensus.agentId");
   });
   it("distinguishes a missing or disabled shim from a removed native guard", () => {
@@ -212,20 +197,26 @@ describe("coord doctor", () => {
     expect(report(fixture).findings).toContainEqual(expect.objectContaining({ class: "lifecycleHooks", message: expect.stringContaining("shell guard") }));
   });
   it("reports nothing on a healthy install", () => {
-    const { fixture } = installed();
+    // The one real install here. Every other case starts from `installed`, which must be as healthy.
+    ensureBuilt();
+    const fixture = seedTrackingRef(makeLocalProduct(), "https://github.com/example/myserver.git");
+    fixtures.push(fixture);
+    installOnce(fixture, { home: null });
     const trackingTip = git(fixture.productRoot, "rev-parse", "refs/remotes/origin/main");
     expect(trackingTip).toBe(git(fixture.productRoot, "rev-parse", "HEAD"));
     const result = report(fixture);
     expect(result.findings).toEqual([]);
     expect(result.exitCode).toBe(0);
     expect(renderDoctorReport(result)).toContain("no findings");
+    expect(report(installed().fixture)).toMatchObject({ findings: [], warnings: result.warnings, exitCode: 0 });
   });
 
   it("reports an outdated Grok launcher and a tracked Git guard with their remedies", () => {
-    const { fixture, clone } = installed(undefined, "go", ["grok"]);
+    const { fixture, clone } = installed(undefined, ["grok"]);
     expect(report(fixture).findings).toEqual([]);
     writeFileSync(join(clone, "start-grok.sh"), '#!/bin/bash\nlauncher_environment "cursor" "agent"\n');
     expect(report(fixture).findings).toEqual([expect.objectContaining({ class: "launcher", message: expect.stringContaining("retired Cursor CLI") })]);
+    intoRepository(fixture, clone, "grok");
     git(clone, "add", "-f", ".grok/hooks/coord.json");
     expect(report(fixture).findings).toContainEqual(expect.objectContaining({ class: "lifecycleHooks", message: expect.stringContaining("will not start Grok") }));
   });
@@ -242,8 +233,8 @@ describe("coord doctor", () => {
 
   it("reports missing hooks distinctly from a missing launcher", () => {
     const withoutHooks = installed();
-    rmSync(join(withoutHooks.clone, ".git", "hooks", "coord-hooks.json"));
-    rmSync(join(withoutHooks.clone, ".git", "hooks", "pre-commit"));
+    rmSync(join(withoutHooks.hooksDir, "coord-hooks.json"));
+    rmSync(join(withoutHooks.hooksDir, "pre-commit"));
     expect(report(withoutHooks.fixture).findings.map((item) => item.code)).toContain(DOCTOR_CODES.hooks);
 
     const withoutLauncher = installed();
@@ -278,7 +269,7 @@ describe("coord doctor", () => {
       if (agent === undefined) throw new Error("missing fixture agent");
       agent.id = "claude-a";
     });
-    git(clone, "config", "--local", "consensus.agentId", "claude-a");
+    changePlainClone(clone, { "consensus.agentId": "claude-a" });
 
     const lifecycle = report(fixture).findings.find((item) => item.class === "lifecycleHooks");
     expect(lifecycle?.message).toContain("no supported lifecycle-hook vendor mapping");
@@ -286,42 +277,39 @@ describe("coord doctor", () => {
   });
 
   it("accepts Muse's automatic delivery through its terminal adapter, without lifecycle hooks", () => {
-    const { fixture, configPath } = installed(undefined, "go", ["muse"]);
+    const { fixture, configPath } = installed(undefined, ["muse"]);
     expect(readConfig(configPath).agents).toMatchObject([{ id: "muse", delivery: "both" }]);
     expect(report(fixture)).toMatchObject({ findings: [], exitCode: 0 });
   });
 
   it("reports a missing or crossed agent identity", () => {
     const { fixture, clone } = installed();
-    git(clone, "config", "--local", "--unset", "consensus.agentId");
+    changePlainClone(clone, { "consensus.agentId": undefined });
     expect(report(fixture).findings.map((item) => item.code)).toContain(DOCTOR_CODES.identity);
 
-    git(clone, "config", "--local", "consensus.agentId", "codex");
+    changePlainClone(clone, { "consensus.agentId": "codex" });
     const crossed = report(fixture).findings.find((item) => item.class === "identity");
     expect(crossed?.message).toContain("'codex'");
   });
 
+  it("reports a clone wired to another workspace", () => {
+    const { fixture, clone, configPath } = installed();
+    changePlainClone(clone, { "coord.workspaceConfig": join(fixture.workspaceRoot, "other/config.json") });
+    expect(report(fixture).findings).toMatchObject([{ class: "startCompatibility", subject: clone,
+      message: expect.stringContaining(`does not point at ${configPath}`) }]);
+  });
+
+  it("reports hooks that a local core.hooksPath shadows", () => {
+    const { fixture, clone } = installed();
+    changePlainClone(clone, { "core.hooksPath": "elsewhere" });
+    expect(report(fixture).findings).toMatchObject([{ class: "hooks", subject: clone, message: expect.stringContaining("'elsewhere'") }]);
+  });
+
   it("reports a stale vendor stamp", () => {
-    // A genuine vendor install: the copies exist, so what makes them stale is
-    // the recorded source commit, not their absence.
-    ensureBuilt();
-    const fixture = seedTrackingRef(makeLocalProduct());
-    fixtures.push(fixture);
-    install({
-      home: null,
-      installRoot: repoRoot,
-      productRoot: fixture.productRoot,
-      coordRoot: fixture.coordRoot,
-      agents: ["claude"],
-      profile: "solo",
-      declarePath: writeDeclaration(fixture.workspaceRoot, { checks: declaredChecks, verify: passingVerify }),
-      writeProduct: false,
-      vendor: true,
-      bootstrap: false,
-      dryRun: false,
-      log: silence().log
-    });
-    const configPath = join(fixture.coordRoot, "config.json");
+    // The copies exist, so what makes them stale is the recorded source
+    // commit, not their absence.
+    const { fixture, configPath } = installed(undefined, ["claude"], "vendor");
+    expect(report(fixture).findings).toEqual([]);
     editConfig(configPath, (config) => {
       (config.coordination as Record<string, unknown>).commit = "a".repeat(40);
     });
@@ -350,7 +338,7 @@ describe("coord doctor", () => {
   });
 
   it("accepts intentional empty local checks but reports truly undeclared verify", () => {
-    const { fixture, configPath } = installed({ checks: declaredChecks }, "plain");
+    const { fixture, configPath } = installed({ checks: declaredChecks });
     expect(readConfig(configPath).verify).toEqual({ precommit: [], prepush: [] });
     expect(report(fixture).findings.map((item) => item.code)).not.toContain(DOCTOR_CODES.verifyUndeclared);
     editConfig(configPath, (config) => { delete config.verify; });
@@ -370,7 +358,7 @@ describe("coord doctor", () => {
   it("exits with the lowest code when several classes are wrong at once", () => {
     const { fixture, clone } = installed();
     rmSync(join(clone, "start-claude.sh"));
-    git(clone, "config", "--local", "--unset", "consensus.agentLabel");
+    changePlainClone(clone, { "consensus.agentLabel": undefined });
     const result = report(fixture);
     expect(result.findings.length).toBeGreaterThan(1);
     expect(result.exitCode).toBe(Math.min(...result.findings.map((item) => item.code)));
@@ -381,7 +369,7 @@ describe("coord doctor", () => {
 describe("coord doctor — broken clones and configs", () => {
   it("reports, rather than throws, when a clone is no longer a repository", () => {
     const { fixture, clone } = installed();
-    rmSync(join(clone, ".git"), { recursive: true, force: true });
+    forgetPlainClone(clone);
     const result = report(fixture);
     expect(result.findings.map((item) => item.code)).toContain(DOCTOR_CODES.cloneMissing);
     expect(result.findings.map((item) => item.class)).not.toContain("identity");
@@ -408,7 +396,8 @@ describe("coord doctor — broken clones and configs", () => {
   // clone found with it clear means that restore did not finish, and the only
   // other symptom is a confusing "uncommitted changes" refusal on the next start.
   it("reports a clone with an unreadable index and continues checking the other agents", () => {
-    const { fixture, clone, configPath } = installed(undefined, "plain", ["claude", "codex"]);
+    const { fixture, clone, configPath } = installed(undefined, ["claude", "codex"]);
+    intoRepository(fixture, clone, "claude");
     const other = readConfig(configPath).agents[1]!;
     writeFileSync(join(clone, ".git/index"), "broken");
     rmSync(resolve(dirname(configPath), other.root, other.launcher));
@@ -421,7 +410,7 @@ describe("coord doctor — broken clones and configs", () => {
     const { fixture, clone, configPath } = installed();
     const agent = { ...readConfig(configPath).agents[0]!, root: clone };
     const start = { configPath, issue: 295, branchTemplate: "issue-{issue}/{agent}" } as StartState;
-    git(clone, "checkout", "-b", "issue-295/claude");
+    intoRepository(fixture, clone, "claude", "issue-295/claude");
     const file = `.claude/${name}`;
     git(clone, "add", "-f", file);
     const result = report(fixture);
@@ -433,28 +422,28 @@ describe("coord doctor — broken clones and configs", () => {
     expect(warning).toContain(name === "settings.local.json" ? "Native hooks" : "status-line telemetry");
     expect(renderDoctorReport(result)).toContain(warning);
     expect(inspectStartupAgent(start, agent)).toContain(warning);
-    git(clone, "config", "consensus.agentId", "codex");
+    addConfig(clone, { "consensus.agentId": "codex" });
     expect(report(fixture)).toMatchObject({ exitCode: DOCTOR_CODES.identity, warnings: [warning],
       findings: expect.arrayContaining([expect.objectContaining({ class: "identity" })]) });
   });
 
   it("reports a clone redirected at a different install root", () => {
     const { fixture, clone } = installed();
-    git(clone, "config", "--local", "coord.installRoot", join(fixture.workspaceRoot, "another-checkout"));
+    changePlainClone(clone, { "coord.installRoot": join(fixture.workspaceRoot, "another-checkout") });
     expect(report(fixture).findings.map((item) => item.code)).toContain(DOCTOR_CODES.installDrift);
   });
 
   it("reports hooks that lost the execute bit", () => {
-    const { fixture, clone } = installed();
-    chmodSync(join(clone, ".git", "hooks", "pre-commit"), 0o644);
+    const { fixture, hooksDir } = installed();
+    chmodSync(join(hooksDir, "pre-commit"), 0o644);
     const findings = report(fixture).findings;
     expect(findings.map((item) => item.code)).toContain(DOCTOR_CODES.hooks);
     expect(findings.find((item) => item.class === "hooks")?.message).toContain("not executable");
   });
 
   it("reports a manifest that names a path it may not", () => {
-    const { fixture, clone } = installed();
-    const manifestFile = join(clone, ".git", "hooks", "coord-hooks.json");
+    const { fixture, hooksDir } = installed();
+    const manifestFile = join(hooksDir, "coord-hooks.json");
     const manifest = JSON.parse(readFileSync(manifestFile, "utf8")) as { files: Record<string, string> };
     manifest.files["../../../victim"] = "a".repeat(64);
     writeFileSync(manifestFile, JSON.stringify(manifest, null, 2));

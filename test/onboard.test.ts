@@ -5,12 +5,15 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli, type CliRunLoop } from "../src/cli.js";
 import { hermeticGitEnv } from "../src/mirror.js";
-import { localConfigGet } from "../src/gitExec.js";
-import { install, onboard, uninstall } from "../src/install.js";
+import { prepareDependencies } from "../src/dependencyInstall.js";
+import { localConfigGet, readLocalConfig } from "../src/gitExec.js";
+import { DEFAULT_AGENTS, logProjectPolicy, onboard, savedGitHubAccount, uninstall } from "../src/install.js";
 import { issueRuntimePaths } from "../src/paths.js";
-import { agentCloneDirectory, resolveRealGit } from "../src/setupWorkspace.js";
-import { readConfig, readCursorsState, readStartState } from "../src/state.js";
-import { nestedConfigPath, OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
+import { proposeToolchainPolicy, resolveProjectChecks } from "../src/projectChecks.js";
+import { agentCloneDirectory, clearCloneIdentity, configureCloneIdentity, resolveRealGit } from "../src/setupWorkspace.js";
+import { readConfig, readCursorsState, readStartState, workspaceDeclarationSchema } from "../src/state.js";
+import { nestedConfigPath, OWNER_WORKSPACE_CONFIG_KEY, recordOwnerWorkspace } from "../src/workspace.js";
+import { addConfig, configuredWorkspace, recordedEffects } from "./support/installFixture.js";
 import {
   ensureBuilt,
   git,
@@ -90,10 +93,8 @@ describe("coord onboard", () => {
     return runner(argv);
   };
 
-  it("reviews the root project from a subdirectory or alias and resets replaced verification before validation", async () => {
+  it("reviews the root project from a subdirectory and resets replaced verification before validation", async () => {
     const f = product("canonical", { "client/pnpm-lock.yaml": "nested" });
-    const alias = join(f.workspaceRoot, "alias");
-    symlinkSync(f.productRoot, alias);
     const verify = { precommit: [], prepush: [] };
     const declaration = writeDeclaration(f.workspaceRoot, {
       checks: [], verify,
@@ -113,7 +114,7 @@ describe("coord onboard", () => {
           "Enter a command and folder", "Approve"].includes(choice)) ?? null;
       } })).toBe(0);
     expect(answers).toEqual([]);
-    expect(await runCli(args(alias), options)).toBe(0);
+    expect(existsSync(join(f.workspaceRoot, "coord-runtime/workspaces"))).toBe(false);
     const saved = readConfig(join(f.workspaceRoot, "coord-runtime/config.json"));
     expect(saved.verification).toBeUndefined();
     expect(saved.checks).toEqual([{ name: "install", argv: ["true", "setup"], installCwd: "client" },
@@ -136,9 +137,9 @@ describe("coord onboard", () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
-  it("prepares both clones on approval and refreshes only stale checkouts before a fresh start", async () => {
+  it("prepares dependencies on approval and before a fresh start, but never for a started issue", async () => {
     const f = product("myserver", { "pnpm-lock.yaml": "first", "package.json": "{}", ".nvmrc": "18.1.0" });
-    const clones = ["claude", "codex"].map((id) => agentCloneDirectory(f.workspaceRoot, "myserver", id));
+    const clone = agentCloneDirectory(f.workspaceRoot, "myserver", "claude");
     const bin = join(f.workspaceRoot, "bin"), old = join(f.workspaceRoot, "old");
     mkdirSync(bin);
     mkdirSync(old);
@@ -147,16 +148,16 @@ describe("coord onboard", () => {
     writeFileSync(join(bin, "pnpm"), `#!/bin/sh
 set -e
 echo "$PWD $* $(node --version)" >> "$PWD/../calls"
+test -z "$INSTALL_FAILS"
 mkdir -p node_modules
 touch node_modules/ready .pnp.cjs
 `, { mode: 0o755 });
     const calls = () => readFileSync(join(f.workspaceRoot, "calls"), "utf8").trim().split("\n");
     const check = { name: "test", argv: ["test", "-f", "node_modules/ready"] };
     const declaration = writeDeclaration(f.workspaceRoot, { checks: [check], verify: { precommit: [check], prepush: [] } });
-    const args = ["onboard", f.productRoot, "--agents", "claude,codex", "--profile", "reviewed", "--declare", declaration];
+    const args = ["onboard", f.productRoot, "--agents", "claude", "--profile", "solo", "--declare", declaration];
     const { log } = silence();
-    const io = { stdout: log, stderr: log, cwd: f.productRoot };
-    const options = { home: null, processRunner: localRunner(f), io, makeRunLoop: fakeLoop };
+    const options = { home: null, processRunner: localRunner(f), io: { stdout: log, stderr: log, cwd: f.productRoot }, makeRunLoop: fakeLoop };
     const configPath = join(f.workspaceRoot, "coord-runtime/config.json");
     let approvals = 0;
     vi.stubEnv("NVM_DIR", bin);
@@ -164,8 +165,7 @@ touch node_modules/ready .pnp.cjs
     vi.stubEnv("PATH", [old, bin, process.env.PATH].join(":"));
     try {
       expect(await runCli(args, { ...options, ask: async () => null, choose: async () => null })).not.toBe(0);
-      expect(existsSync(configPath)).toBe(false);
-      expect(clones.some((clone) => existsSync(clone))).toBe(false);
+      expect([configPath, clone].map((path) => existsSync(path))).toEqual([false, false]);
       expect(await runCli(args, { ...options, ask: async () => null, choose: async (question, choices) => {
         if (question.includes("GitHub")) return null;
         expect(choices[0]).toContain('["pnpm","install","--frozen-lockfile"]');
@@ -173,52 +173,48 @@ touch node_modules/ready .pnp.cjs
         return choices[0]!;
       } })).toBe(0);
       expect(approvals).toBe(1);
-      expect(calls()).toEqual(clones.map((clone) => clone + " install --frozen-lockfile v18.1.0"));
+      expect(calls()).toEqual([clone + " install --frozen-lockfile v18.1.0"]);
       expect(existsSync(join(f.productRoot, "node_modules"))).toBe(false);
-      for (const clone of clones) {
-        git(clone, "remote", "set-url", "origin", f.productRoot);
-        expect(git(clone, "status", "--porcelain")).toBe("");
-        expect(runVerifyPhase({ clone, config: readConfig(configPath), phase: "precommit", log }).ok).toBe(true);
-      }
-      expect(await runCli(args, options)).toBe(0);
-      expect(calls()).toHaveLength(2);
-      const note = join(clones[0]!, "owner.txt");
+      git(clone, "remote", "set-url", "origin", f.productRoot);
+      expect(git(clone, "status", "--porcelain")).toBe("");
+      expect(runVerifyPhase({ clone, config: readConfig(configPath), phase: "precommit", log }).ok).toBe(true);
+
+      // Unfinished work stops the start before anything is installed.
+      const note = join(clone, "owner.txt");
       writeFileSync(note, "pending");
       expect(await runCli(["21"], options)).not.toBe(0);
       expect(readFileSync(note, "utf8")).toBe("pending");
       rmSync(note);
-      rmSync(join(clones[0]!, "node_modules"), { recursive: true });
+      rmSync(join(clone, "node_modules"), { recursive: true });
+      const paths = issueRuntimePaths(dirname(configPath), 21);
+      vi.stubEnv("INSTALL_FAILS", "1");
+      expect(await runCli(["21"], options)).not.toBe(0);
+      expect(existsSync(paths.issueRoot)).toBe(false);
+      vi.stubEnv("INSTALL_FAILS", "");
       expect(await runCli(["21"], options)).toBe(0);
-      expect(calls()).toHaveLength(3);
-      expect(calls()[2]).toBe(calls()[0]);
-      const frozen = readStartState(issueRuntimePaths(dirname(configPath), 21));
+      expect(calls()).toEqual(Array(3).fill(calls()[0]));
+      const frozen = readStartState(paths);
       expect(frozen.dependencyInstall).toEqual({ argv: ["pnpm", "install", "--frozen-lockfile"], cwd: "." });
       expect(frozen.checks).toEqual([{ name: "install", argv: ["pnpm", "install", "--frozen-lockfile"], installCwd: "." }, check]);
-      rmSync(join(clones[1]!, ".pnp.cjs"));
+      rmSync(join(clone, ".pnp.cjs"));
       expect(await runCli(["21"], options)).toBe(0);
       expect(calls()).toHaveLength(3);
-      writeFileSync(join(clones[1]!, ".pnp.cjs"), "");
-      writeFileSync(join(f.productRoot, "pnpm-lock.yaml"), "second");
-      git(f.productRoot, "commit", "-qam", "update shared lock");
-      expect(await runCli(["start", "22", "--product", f.productRoot], options)).toBe(0);
-      expect(calls().slice(3)).toEqual(calls().slice(0, 2));
+
+      // Withdrawing the approval keeps what is installed and stops installing.
       writeDeclaration(f.workspaceRoot, { dependencyInstall: null });
       expect(await runCli(args, options)).toBe(0);
       expect(readConfig(configPath)).toMatchObject({ dependencyInstall: null, checks: [check] });
-      writeFileSync(note, "unrelated");
-      expect(await runCli(["25"], options)).not.toBe(0);
-      expect(readFileSync(note, "utf8")).toBe("unrelated");
-      rmSync(note);
       expect(await runCli(["25"], options)).toBe(0);
       expect(readStartState(issueRuntimePaths(dirname(configPath), 25)).checks).toEqual([check]);
-      expect(calls()).toHaveLength(5);
-      for (const clone of clones) expect(existsSync(join(clone, "node_modules/ready"))).toBe(true);
+      expect(calls()).toHaveLength(3);
+      expect(existsSync(join(clone, "node_modules/ready"))).toBe(true);
       expect(git(f.productRoot, "status", "--porcelain")).toBe("");
     } finally { vi.unstubAllEnvs(); }
   }, 60_000);
 
-  it("registers a nested install, retries partial failures and protects tracked work", async () => {
-    const f = product("nested", {
+  it("installs in a nested folder only when stale, retries partial failures and protects tracked work", () => {
+    const f = makeLocalProduct("plain", "nested"), clone = f.productRoot;
+    addChecks(f, {
       ".gitignore": "client/vendor/\n", "client/.nvmrc": process.version,
       "client/setup": `#!/bin/sh
 set -e
@@ -233,109 +229,100 @@ case "$INSTALL_TEST" in
 esac
 `
     });
-    chmodSync(join(f.productRoot, "client/setup"), 0o755);
-    git(f.productRoot, "add", "client/setup");
-    git(f.productRoot, "commit", "-qm", "make setup executable");
-    git(f.productRoot, "update-ref", "refs/remotes/origin/main", "HEAD");
-    const clone = agentCloneDirectory(f.workspaceRoot, "nested", "claude");
-    const configPath = join(f.workspaceRoot, "coord-runtime/config.json");
-    const declarePath = writeDeclaration(f.workspaceRoot, {
-      checks: [{ name: "test", argv: ["true"] }], verify: { precommit: [], prepush: [] },
-      dependencyInstall: { argv: ["./setup"], cwd: "client", outputPath: "vendor" }
-    });
-    const log: string[] = [];
-    const output = (text: string) => { log.push(text); };
-    const options = { home: null, processRunner: localRunner(f), makeRunLoop: fakeLoop,
-      io: { cwd: f.productRoot, stdout: output, stderr: output } };
-    const onboardArgs = ["onboard", f.productRoot, "--agents", "claude", "--profile", "solo", "--declare", declarePath];
+    chmodSync(join(clone, "client/setup"), 0o755);
+    git(clone, "commit", "-qam", "make setup executable");
+    const effects = recordedEffects();
+    const prepare = () => prepareDependencies({ argv: ["./setup"], cwd: "client", outputPath: "vendor" }, [{ agent: "claude", clone }], effects);
     const calls = () => readFileSync(join(f.workspaceRoot, "calls"), "utf8").trim().split("\n");
-    const vendor = join(clone, "client/vendor");
+    const vendor = join(clone, "client/vendor"), readme = join(clone, "README.md"), pin = join(clone, "client/.nvmrc");
     const ambient = join(f.workspaceRoot, "ambient");
     mkdirSync(ambient);
     writeFileSync(join(ambient, "node"), "#!/bin/sh\necho v14.0.0\n", { mode: 0o755 });
     vi.stubEnv("PATH", ambient + ":" + process.env.PATH);
     try {
-      expect(await runCli(onboardArgs, options), log.join("")).toBe(0);
-      expect(localConfigGet(f.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(configPath);
-      git(clone, "remote", "set-url", "origin", f.productRoot);
-      expect(await runCli(onboardArgs, options)).toBe(0);
+      prepare();
+      prepare();
       expect(calls()).toEqual([process.version]);
-      writeFileSync(join(f.productRoot, "client/.nvmrc"), process.version + "\n");
-      git(f.productRoot, "commit", "-qam", "adjust pin file");
-      expect(await runCli(onboardArgs, options)).toBe(0);
+      expect(effects.lines.join("")).toContain("skipped (up to date)");
+      writeFileSync(pin, process.version + "\n");
+      git(clone, "commit", "-qam", "adjust pin file");
+      prepare();
       expect(calls()).toHaveLength(2);
+
       rmSync(vendor, { recursive: true });
       vi.stubEnv("INSTALL_TEST", "fail");
-      const paths = issueRuntimePaths(dirname(configPath), 23);
-      log.length = 0;
-      expect(await runCli(["23"], options)).not.toBe(0);
-      expect(log.join("")).toContain(clone);
-      expect(log.join("")).toContain("last-diagnostic");
-      expect(log.join("")).not.toMatch(/\[(31|0)m/);
-      expect(log.join("").length).toBeLessThan(16000);
-      expect(existsSync(paths.issueRoot)).toBe(false);
+      let failure = "";
+      try { prepare(); } catch (error) { failure = String(error); }
+      expect(failure).toContain(clone);
+      expect(failure).toContain("last-diagnostic");
+      expect(failure).not.toMatch(/\[(31|0)m/);
+      expect(failure.length).toBeLessThan(16000);
       expect(existsSync(join(vendor, "partial"))).toBe(true);
       vi.stubEnv("INSTALL_TEST", "");
-      expect(await runCli(["23"], options), log.join("")).toBe(0);
+      prepare();
       expect(calls()).toHaveLength(4);
-      const readme = join(clone, "README.md");
+
       const original = readFileSync(readme);
       rmSync(vendor, { recursive: true });
       for (const mode of ["mutate0", "mutate1"]) {
         vi.stubEnv("INSTALL_TEST", mode);
-        expect(await runCli(["24"], options)).not.toBe(0);
+        expect(prepare).toThrow(/modified tracked files/);
         expect(readFileSync(readme)).toEqual(original);
-        expect(readFileSync(join(clone, "client/.nvmrc"), "utf8")).toBe(process.version + "\n");
+        expect(readFileSync(pin, "utf8")).toBe(process.version + "\n");
         expect(git(clone, "status", "--porcelain")).toBe("?? client/generated.txt\n?? client/intent.txt");
         expect(readFileSync(join(clone, "client/generated.txt"), "utf8")).toBe("new\n");
         expect(readFileSync(join(clone, "client/intent.txt"), "utf8")).toBe("intent\n");
         rmSync(join(clone, "client/generated.txt"));
         rmSync(join(clone, "client/intent.txt"));
-        expect(git(clone, "status", "--porcelain")).toBe("");
       }
       writeFileSync(readme, "work");
-      expect(await runCli(["24"], options)).not.toBe(0);
+      expect(prepare).toThrow(/Commit or save tracked edits/);
       expect(readFileSync(readme, "utf8")).toBe("work");
       writeFileSync(readme, original);
       renameSync(join(clone, "client"), join(clone, "elsewhere"));
       symlinkSync("elsewhere", join(clone, "client"));
-      log.length = 0;
-      expect(await runCli(["24"], options)).not.toBe(0);
-      expect(log.join("")).toMatch(/symlink/);
+      expect(prepare).toThrow(/symlink/);
       expect(calls()).toHaveLength(6);
     } finally { vi.unstubAllEnvs(); }
-  }, 60_000);
+  });
 
   it("reports the actual tracked alias at install and doctor while both commands succeed", async () => {
     const alias = ".Claude/Settings.Local.JSON";
     const f = product("myserver", { [alias]: "owner content\n" });
     const output: string[] = [];
-    const options = { home: null, processRunner: runner, io: { stdout: (s: string) => output.push(s) } };
+    // Terminal refusing access is only a warning too, in onboard and in its own doctor.
+    const terminalProfileHost = { installed: () => new Set<string>(), importProfile: () => ({ status: "skipped" as const, reason: "Automation denied" }) };
+    const options = { home: null, processRunner: runner, terminalProfileHost, io: { stdout: (s: string) => output.push(s) } };
     const runtime = ["--coord-runtime", f.coordRoot];
     const declare = writeDeclaration(f.workspaceRoot, { checks: [], verify: { precommit: [], prepush: [] } });
     expect(await runCli(["onboard", f.productRoot, "--agents", "claude", "--profile", "solo",
       "--base-branch", "main", "--declare", declare, ...runtime], options)).toBe(0);
     expect(output.join("")).toContain(`Warning: claude: Git tracks ${alias}`);
+    expect(output.join("")).toMatch(/Warning: .*Automation denied/);
+    expect(localConfigGet(f.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(join(f.coordRoot, "config.json"));
     output.length = 0;
     expect(await runCli(["doctor", "--product", f.productRoot, ...runtime], options)).toBe(0);
     expect(output.join("")).toContain(alias);
     expect(output.join("")).toContain("Git hooks, action.md and coord next remain active");
   });
 
-  it("authors agent commits as the verified GitHub user and repairs the saved selection", async () => {
+  it("authors agent commits as the verified GitHub user and leaves the owner's own identity alone", async () => {
     const fixture = product();
     const profile = { login: "gwhizofss", id: 155764113 };
     const email = "155764113+gwhizofss@users.noreply.github.com";
     const declare = writeDeclaration(fixture.workspaceRoot, { checks: [], verify: { precommit: [], prepush: [] } });
     const argv = ["onboard", fixture.productRoot, "--agents", "claude", "--profile", "solo",
       "--base-branch", "main", "--coord-runtime", fixture.coordRoot, "--declare", declare];
-    const options = { home: null, io: { stdout: () => undefined }, processRunner: async (cmd: readonly string[]) => {
+    const terminalProfileHost = { installed: vi.fn(() => new Set<string>()), importProfile: vi.fn(() => ({ status: "installed" as const })) };
+    const options = { home: null, terminalProfileHost, io: { stdout: () => undefined }, processRunner: async (cmd: readonly string[]) => {
       if (cmd[1] === "auth") return { exitCode: 0, stdout: "test-token", stderr: "" };
       if (cmd[2] === "user") return { exitCode: 0, stdout: JSON.stringify(profile), stderr: "" };
       expect(cmd[2]).toBe("repos/acme/myserver");
       return { exitCode: 0, stdout: "acme/myserver", stderr: "" };
     } };
-    expect(await runCli([...argv, "--github-account", "Gwhizofss"], options)).toBe(0);
+    expect(await runCli([...argv, "--github-account", "Gwhizofss", "--no-terminal-profiles"], options)).toBe(0);
+    // Opting out covers onboard's own doctor too, so Terminal is never asked.
+    expect(terminalProfileHost.installed).not.toHaveBeenCalled();
     const clone = agentCloneDirectory(fixture.workspaceRoot, "myserver", "claude");
     expect(localConfigGet(clone, "user.name")).toBe(profile.login);
     expect(localConfigGet(clone, "user.email")).toBe(email);
@@ -345,21 +332,26 @@ esac
       expect(git(clone, "log", "-1", "--format=%an|%ae|%cn|%ce")).toBe([profile.login, email, profile.login, email].join("|"));
     };
     checkCommit();
+    expect(savedGitHubAccount(fixture.productRoot, fixture.coordRoot).account).toBe("Gwhizofss");
+    expect(readLocalConfig(fixture.productRoot).get("user.name")).toBe("Fixture");
+    expect(readLocalConfig(fixture.productRoot).get("user.email")).toBe("fixture@example.com");
+
+    // The same clone, repaired as a later onboarding would.
+    const effects = recordedEffects();
+    const repair = () => configureCloneIdentity(clone, { agent: "claude", label: "Claude", baseBranch: "main", remoteName: "origin",
+      installRoot: repoRoot, cliEntry: join(repoRoot, "dist/main.js"), workspaceConfig: join(fixture.coordRoot, "config.json"),
+      completesRoot: join(fixture.coordRoot, "../completes"), githubAccount: "Gwhizofss", githubProfile: profile }, effects);
     git(clone, "config", "--local", "user.email", "stale@example.com");
-    expect(await runCli(argv, options)).toBe(0);
+    repair();
     expect(localConfigGet(clone, "user.email")).toBe(email);
-    git(clone, "config", "extensions.worktreeConfig", "true");
-    git(clone, "config", "--worktree", "user.name", "Worktree Owner");
-    git(clone, "config", "--worktree", "user.email", "owner@example.com");
-    expect(await runCli(argv, options)).toBe(0);
+    addConfig(clone, { "extensions.worktreeConfig": "true" });
+    writeFileSync(join(clone, ".git/config.worktree"), "[user]\n\tname = Worktree Owner\n\temail = owner@example.com\n");
+    repair();
     checkCommit();
     expect(localConfigGet(clone, "user.email")).toBeNull();
-    uninstall({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, deleteClones: false, wipeRuntime: false,
-      deleteCoordination: false, force: false, dryRun: false, log: () => undefined });
-    expect(git(clone, "config", "--worktree", "user.name")).toBe("Worktree Owner");
-    expect(git(clone, "config", "--worktree", "user.email")).toBe("owner@example.com");
-    expect(localConfigGet(fixture.productRoot, "user.name")).toBe("Fixture");
-    expect(localConfigGet(fixture.productRoot, "user.email")).toBe("fixture@example.com");
+    clearCloneIdentity(clone, effects);
+    const owner = readLocalConfig(clone, "--worktree");
+    expect([owner.get("user.name"), owner.get("user.email")]).toEqual(["Worktree Owner", "owner@example.com"]);
   }, 30_000);
 
   it("discovers and refreshes a remote-tracking default without moving working branches", async () => {
@@ -375,9 +367,12 @@ esac
       expect(command).toEqual(["gh", "api", "repos/acme/myserver"]);
       return { exitCode: 0, stdout: JSON.stringify({ default_branch: branch }), stderr: "" };
     } };
-    expect(await runCli(argv, dependencies)).toBe(0);
+    // Only the first run names the runtime; the second must keep the registered one.
+    const runtime = join(fixture.workspaceRoot, "myserver-runtime");
+    expect(await runCli([...argv, "--coord-runtime", runtime], dependencies)).toBe(0);
     const clone = agentCloneDirectory(fixture.workspaceRoot, "myserver", "claude");
-    const configPath = join(fixture.workspaceRoot, "coord-runtime", "config.json");
+    const configPath = join(runtime, "config.json");
+    mkdirSync(join(runtime, "issue-7"));
     expect(readConfig(configPath).baseBranch).toBe("release/alpha");
     expect(localConfigGet(clone, "consensus.sharedBranch")).toBe("release/alpha");
     expect(git(clone, "branch", "--show-current")).toBe("release/alpha");
@@ -389,6 +384,10 @@ esac
     branch = "release/beta";
     expect(await runCli(argv, dependencies)).toBe(0);
     expect(readConfig(configPath).baseBranch).toBe("release/beta");
+    expect(existsSync(join(fixture.workspaceRoot, "coord-runtime"))).toBe(false);
+    expect(existsSync(join(runtime, "issue-7"))).toBe(true);
+    expect(localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(configPath);
+    expect(localConfigGet(clone, "coord.workspaceConfig")).toBe(configPath);
     expect(localConfigGet(clone, "consensus.sharedBranch")).toBe("release/beta");
     expect(readFileSync(join(clone, "start-claude.sh"), "utf8")).toContain("shared: release/beta");
     expect(git(clone, "branch", "--show-current")).toBe("claude/work");
@@ -399,23 +398,13 @@ esac
     expect(git(fixture.productRoot, "status", "--porcelain")).toBe("");
   });
 
-  it.each(["python", "flutter"])("onboards %s without declarations and reports the effective policy", async (language) => {
-    const files: Record<string, string> = language === "python"
-      ? { "pyproject.toml": "[tool.pytest.ini_options]\n" }
-      : { "pubspec.yaml": 'dependencies: {flutter: {sdk: "flutter"}}\n', "test/widget_test.dart": "// test context\n" };
-    const fixture = product(language, files);
-    const coordRoot = join(fixture.workspaceRoot, "coord-runtime");
-    const configPath = join(coordRoot, "config.json");
-    const clone = agentCloneDirectory(fixture.workspaceRoot, language, "claude");
+  it("onboards a Python project without declarations once its tools are available", async () => {
+    const fixture = product("python", { "pyproject.toml": "[tool.pytest.ini_options]\n" });
+    const configPath = join(fixture.workspaceRoot, "coord-runtime/config.json");
+    const clone = agentCloneDirectory(fixture.workspaceRoot, "python", "claude");
     const output: string[] = [];
     const log = (message: string) => output.push(message);
     const options = { installRoot: repoRoot, productRoot: fixture.productRoot, agents: ["claude"], profile: "solo", home: null, log };
-    const preview = writeDeclaration(fixture.workspaceRoot, { dependencyInstall: { argv: ["missing-installer"] } }, "preview");
-    install({ ...options, declarePath: preview, coordRoot, writeProduct: false, vendor: false, bootstrap: false, dryRun: true });
-    expect(output.join("")).toContain("would install if missing or stale");
-    expect(output.join("")).toContain("Proposed verification policy:");
-    expect(existsSync(configPath)).toBe(false);
-    expect(existsSync(clone)).toBe(false);
 
     const bin = join(fixture.workspaceRoot, "bin");
     mkdirSync(bin);
@@ -426,16 +415,15 @@ esac
     }
     symlinkSync(process.execPath, join(bin, "node"));
     symlinkSync("/bin/bash", join(bin, "bash"));
-    const executable = language === "python" ? "pytest" : "flutter";
-    const tool = join(bin, executable);
+    const tool = join(bin, "pytest");
     // Initially non-executable: the fixture PATH contains no real product tools.
     writeFileSync(tool, '#!/bin/sh\n: > "$0.called"\nexit 0\n', { mode: 0o644 });
-    const oldPath = process.env.PATH;
+    vi.stubEnv("PATH", bin);
     try {
-      process.env.PATH = bin;
       const unavailable = onboard(options);
-      expect(unavailable.doctor.findings).toContainEqual(expect.objectContaining({ class: "toolchain", subject: executable }));
+      expect(unavailable.doctor.findings).toContainEqual(expect.objectContaining({ class: "toolchain", subject: "pytest" }));
       expect(unavailable.doctor.exitCode).not.toBe(0);
+      // The owner checkout is registered only once doctor passes.
       expect(localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBeNull();
       // Keep re-onboarding local: a working agent branch is never fetched or reset.
       git(clone, "checkout", "-qb", "claude/manual");
@@ -443,77 +431,78 @@ esac
       output.length = 0;
       const argv = ["onboard", fixture.productRoot, "--agents", "claude", "--profile", "solo"];
       expect(await runCli(argv, { home: null, processRunner: runner, io: { stdout: log, stderr: log } })).toBe(0);
-      const configured = readConfig(configPath);
-      const checks = language === "python" ? [{ name: "test", argv: ["pytest", "-q"] }] : [
-        { name: "analyze", argv: ["flutter", "analyze", "--no-fatal-infos", "--no-fatal-warnings"] }, { name: "test", argv: ["flutter", "test"] }
-      ];
-      expect(configured.toolchain).toBe(language);
-      expect(configured.checks).toEqual(checks);
-      expect(configured.verify?.precommit).toEqual([]);
-      expect(configured.verify?.prepush).toEqual([]);
+      expect(readConfig(configPath)).toMatchObject({ toolchain: "python", checks: [{ name: "test", argv: ["pytest", "-q"] }],
+        verify: { precommit: [], prepush: [] } });
       expect(localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(realpathSync(configPath));
-      const summary = output.join("");
-      expect(summary).toContain(`toolchain (inferred): ${language}`);
-      for (const check of checks) expect(summary).toContain(`${check.name} ${JSON.stringify(check.argv)}`);
-      expect(summary).toContain("documentation-only (inferred)");
-      expect(summary).toContain("product dependencies are not installed");
-      expect(summary).toContain(language === "python" ? "no tests collected is a failure" : "warnings and informational diagnostics do not block");
+      expect(output.join("")).toContain("Effective verification policy:\n  toolchain (inferred): python");
+      expect(output.join("")).toContain("documentation-only (inferred)");
       expect(existsSync(`${tool}.called`)).toBe(false);
       expect(git(fixture.productRoot, "status", "--porcelain")).toBe("");
+    } finally { vi.unstubAllEnvs(); }
+  });
 
-      const declaration = writeDeclaration(fixture.workspaceRoot, {
-        verify: { precommit: [], prepush: [] }, workflowCriticalPrefixes: ["custom/"], workflowCriticalFiles: []
-      });
-      output.length = 0;
-      expect(await runCli([...argv, "--declare", declaration], { home: null, processRunner: runner, io: { stdout: log, stderr: log } })).toBe(0);
-      expect(readConfig(configPath).verify).toEqual({ precommit: [], prepush: [] });
-      expect(readConfig(configPath).checks).toEqual(checks);
-      expect(output.join("")).toContain("local precommit (declared): none");
-      expect(output.join("")).toContain('critical prefixes (declared): ["custom/"]');
-      expect(output.join("")).not.toContain("local precommit (inferred)");
-
-      if (language === "flutter") {
-        const strict = { name: "analyze", argv: ["flutter", "analyze", "--no-fatal-infos"] };
-        writeDeclaration(fixture.workspaceRoot, { checks: [strict] });
-        output.length = 0;
-        expect(await runCli([...argv, "--declare", declaration], { home: null, processRunner: runner, io: { stdout: log, stderr: log } })).toBe(0);
-        expect(readConfig(configPath).checks).toEqual([strict]);
-        expect(readConfig(configPath).verify?.precommit).toEqual([]);
-        expect(output.join("")).toContain("leaves analyzer warnings and errors fatal");
-        expect(output.join("")).not.toContain("leave only analyzer errors fatal");
-
-        // A plain strict finalization command must not inherit the relaxed precommit explanation.
-        writeDeclaration(fixture.workspaceRoot, { checks: [{ name: "analyze", argv: ["flutter", "analyze"] }] });
-        output.length = 0;
-        expect(await runCli([...argv, "--declare", declaration], { home: null, processRunner: runner, io: { stdout: log, stderr: log } })).toBe(0);
-        expect(readConfig(configPath).verify?.precommit).toEqual([]);
-        expect(output.join("")).toContain('finalization (declared): analyze ["flutter","analyze"]');
-        expect(output.join("")).not.toContain("informational diagnostics do not block");
-        expect(output.join("")).not.toContain("leave only analyzer errors fatal");
-        expect(existsSync(`${tool}.called`)).toBe(false);
-      }
-
-      if (language === "python") {
-        // Coordinator-mode labels must keep local, coordinated, candidate and final commands distinct.
-        const local = { name: "local", argv: ["node", "--version"] };
-        const final = { name: "final", argv: ["node", "--help"] };
-        writeDeclaration(fixture.workspaceRoot, { toolchain: "custom", verify: { precommit: [local], prepush: [] }, checks: [final],
-          verification: { mode: "coordinator", coordinated: { precommit: [], prepush: [local] },
-            candidate: { checks: [final], covers: { prefixes: ["src/"] }, rules: [] } } });
-        output.length = 0;
-        expect(await runCli([...argv, "--declare", declaration], { home: null, processRunner: runner, io: { stdout: log, stderr: log } })).toBe(0);
-        expect(readConfig(configPath).checks).toEqual([final]);
-        expect(output.join("")).toContain('local precommit (declared): local ["node","--version"]');
-        expect(output.join("")).toContain("coordinated precommit (declared): none");
-        expect(output.join("")).toContain('coordinated prepush (declared): local ["node","--version"]');
-        expect(output.join("")).toContain('candidate checks (declared): final ["node","--help"]');
-        expect(output.join("")).toContain('finalization (declared): final ["node","--help"]');
-        expect(output.join("")).not.toContain("pytest must be on PATH");
-      }
-    } finally {
-      if (oldPath === undefined) delete process.env.PATH;
-      else process.env.PATH = oldPath;
+  /** The report for a project's own files and an optional declaration, merged as install merges them. */
+  const policyReport = (files: Record<string, string>, declared: Record<string, unknown> | null = null, dryRun = false) => {
+    const { productRoot, build } = configuredWorkspace();
+    for (const [path, contents] of Object.entries(files)) {
+      mkdirSync(dirname(join(productRoot, path)), { recursive: true });
+      writeFileSync(join(productRoot, path), contents);
     }
+    const explicit = declared && workspaceDeclarationSchema.parse(declared);
+    const config = build({ declared: { ...explicit, ...resolveProjectChecks(productRoot, explicit, null) }, proposal: proposeToolchainPolicy(productRoot) });
+    const effects = recordedEffects(dryRun);
+    logProjectPolicy(config, explicit, effects, false);
+    expect(effects.changes).toEqual([]);
+    return { config, text: effects.lines.join("") };
+  };
+  const python = { "pyproject.toml": "[tool.pytest.ini_options]\n" };
+  const flutter = { "pubspec.yaml": 'dependencies: {flutter: {sdk: "flutter"}}\n', "test/widget_test.dart": "// test context\n" };
+
+  it.each([
+    ["python", python, [{ name: "test", argv: ["pytest", "-q"] }], "no tests collected is a failure"],
+    ["flutter", flutter, [{ name: "analyze", argv: ["flutter", "analyze", "--no-fatal-infos", "--no-fatal-warnings"] },
+      { name: "test", argv: ["flutter", "test"] }], "warnings and informational diagnostics do not block"]
+  ])("infers and reports the policy of a %s project, separately from what the owner declared", (language, files, checks, advice) => {
+    const inferred = policyReport(files);
+    expect(inferred.config).toMatchObject({ toolchain: language, checks, verify: { precommit: [], prepush: [] } });
+    expect(inferred.text).toContain("Effective verification policy:");
+    expect(inferred.text).toContain(`toolchain (inferred): ${language}`);
+    for (const check of checks) expect(inferred.text).toContain(`${check.name} ${JSON.stringify(check.argv)}`);
+    expect(inferred.text).toContain("product dependencies are not installed");
+    expect(inferred.text).toContain(advice);
+    expect(policyReport(files, null, true).text).toContain("Proposed verification policy:");
+
+    const declared = policyReport(files, { verify: { precommit: [], prepush: [] }, workflowCriticalPrefixes: ["custom/"], workflowCriticalFiles: [] });
+    expect(declared.config).toMatchObject({ checks, verify: { precommit: [], prepush: [] } });
+    expect(declared.text).toContain("local precommit (declared): none");
+    expect(declared.text).toContain('critical prefixes (declared): ["custom/"]');
+    expect(declared.text).not.toContain("local precommit (inferred)");
+  });
+
+  it("explains only the leniency that the effective Flutter commands really have", () => {
+    const strict = { name: "analyze", argv: ["flutter", "analyze", "--no-fatal-infos"] };
+    const infosOnly = policyReport(flutter, { checks: [strict] });
+    expect(infosOnly.config).toMatchObject({ checks: [strict], verify: { precommit: [] } });
+    expect(infosOnly.text).toContain("leaves analyzer warnings and errors fatal");
+    expect(infosOnly.text).not.toContain("leave only analyzer errors fatal");
+
+    // A plain strict finalization command must not inherit the relaxed explanation.
+    const plain = policyReport(flutter, { checks: [{ name: "analyze", argv: ["flutter", "analyze"] }] });
+    expect(plain.text).toContain('finalization (declared): analyze ["flutter","analyze"]');
+    expect(plain.text).not.toContain("informational diagnostics do not block");
+    expect(plain.text).not.toContain("leave only analyzer errors fatal");
+  });
+
+  it("keeps local, coordinated, candidate and final commands distinct", () => {
+    const local = { name: "local", argv: ["node", "--version"] }, final = { name: "final", argv: ["node", "--help"] };
+    const { config, text } = policyReport(python, { toolchain: "custom", verify: { precommit: [local], prepush: [] }, checks: [final],
+      verification: { mode: "coordinator", coordinated: { precommit: [], prepush: [local] },
+        candidate: { checks: [final], covers: { prefixes: ["src/"] }, rules: [] } } });
+    expect(config.checks).toEqual([final]);
+    for (const line of ['local precommit (declared): local ["node","--version"]', "coordinated precommit (declared): none",
+      'coordinated prepush (declared): local ["node","--version"]', 'candidate checks (declared): final ["node","--help"]',
+      'finalization (declared): final ["node","--help"]']) expect(text).toContain(line);
+    expect(text).not.toContain("pytest must be on PATH");
   });
 
   it("applies the happy-path defaults without changing the tracked product tree", async () => {
@@ -531,11 +520,17 @@ esac
     const home = join(outside.workspaceRoot, "home");
     mkdirSync(aliasParent);
     symlinkSync(fixture.productRoot, productAlias, "dir");
+    const verification = {
+      mode: "coordinator",
+      coordinated: { precommit: [], prepush: [] },
+      candidate: { checks: [{ name: "check", argv: ["pnpm", "run", "check"] }], covers: { files: [], prefixes: ["src/"] }, rules: [] }
+    };
+    writeFileSync(join(fixture.workspaceRoot, "policy.json"), JSON.stringify({ verification }));
     expect(
-      await runCli(["onboard", productAlias], {
+      await runCli(["onboard", productAlias, "--declare", "policy.json"], {
         home,
         processRunner: runner,
-        io: { stdout: (message) => output.push(message), stderr: (message) => output.push(message) }
+        io: { cwd: fixture.workspaceRoot, stdout: (message) => output.push(message), stderr: (message) => output.push(message) }
       })
     ).toBe(0);
 
@@ -543,17 +538,10 @@ esac
     const configPath = join(coordRoot, "config.json");
     expect(existsSync(configPath)).toBe(true);
     expect(existsSync(join(aliasParent, "coord-runtime"))).toBe(false);
-    expect(
-      await runCli(["onboard", fixture.productRoot], {
-        home,
-        processRunner: runner,
-        io: { stdout: (message) => output.push(message), stderr: (message) => output.push(message) }
-      })
-    ).toBe(0);
-    expect(existsSync(join(coordRoot, "workspaces"))).toBe(false);
     const config = JSON.parse(readFileSync(configPath, "utf8")) as {
       profile: string;
       digestPaths: string[];
+      verification: unknown;
       agents: Array<{ id: string; delivery: string; nudgeSubmit: string[] }>;
     };
     expect(config.agents.find((agent) => agent.id === "codex")?.nudgeSubmit).toEqual(["Enter"]);
@@ -561,27 +549,14 @@ esac
     expect(config.digestPaths).toEqual([]);
     expect(config.agents.map((agent) => agent.id)).toEqual(["codex", "claude", "grok", "antigravity", "muse"]);
     expect(config.agents.find((agent) => agent.id === "muse")).toMatchObject({ delivery: "both", nudgeSubmit: ["Enter"] });
-    const declaration = join(fixture.workspaceRoot, "policy.json");
-    const verification = {
-      mode: "coordinator",
-      coordinated: { precommit: [], prepush: [] },
-      candidate: { checks: [{ name: "check", argv: ["pnpm", "run", "check"] }], covers: { files: [], prefixes: ["src/"] }, rules: [] }
-    };
-    writeFileSync(declaration, JSON.stringify({ verification }));
-    expect(await runCli(["onboard", fixture.productRoot, "--declare", "policy.json"], {
-      home,
-      processRunner: runner,
-      io: { cwd: fixture.workspaceRoot, stdout: (message) => output.push(message), stderr: (message) => output.push(message) }
-    })).toBe(0);
-    expect(JSON.parse(readFileSync(configPath, "utf8")).verification).toMatchObject(verification);
+    expect(config.verification).toMatchObject(verification);
     const trust = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8"));
     expect(trust.projects[dirname(realpathSync(fixture.productRoot))].hasTrustDialogAccepted).toBe(true);
     expect(readFileSync(join(home, ".codex/config.toml"), "utf8"))
       .toContain(`[projects.${JSON.stringify(dirname(realpathSync(fixture.productRoot)))}]\ntrust_level = "trusted"`);
     expect(localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(realpathSync(configPath));
-    for (const key of ["coord.installRoot", "coord.cliEntry", "coord.workspaceConfig"]) {
-      expect(localConfigGet(fixture.productRoot, key)).toBeNull();
-    }
+    const owner = readLocalConfig(fixture.productRoot);
+    for (const key of ["coord.installRoot", "coord.cliEntry", "coord.workspaceConfig"]) expect(owner.get(key)).toBeNull();
     expect(git(fixture.productRoot, "status", "--porcelain")).toBe("");
     expect(output.join("")).toContain("no findings");
     expect(output.join("")).toContain("coord manual");
@@ -619,79 +594,33 @@ esac
     ).toBe(2);
     expect(errors.join("")).toContain("is not onboarded in this worktree");
     expect(existsSync(issueRuntimePaths(coordRoot, 10).issueRoot)).toBe(false);
-  }, 45_000); // two default onboardings each wire all five agent clones
+  }, 45_000); // the default onboarding wires all five agent clones
 
-  it("adds Muse on default re-onboarding while a started issue keeps its frozen roster", async () => {
+  it("keeps the selected profile and a started issue's frozen roster when an agent is added", async () => {
     const fixture = product();
-    const fourAgents = ["codex", "claude", "grok", "antigravity"];
-    const options = { installRoot: repoRoot, productRoot: fixture.productRoot, home: null, log: () => undefined };
-    const initial = onboard({ ...options, agents: fourAgents });
-    expect(initial.doctor.exitCode).toBe(0);
-    // The fixture is itself under a temporary directory.
-    const deps = { home: null, grokTempRoots: [], processRunner: runner, makeRunLoop: fakeLoop,
-      io: { cwd: fixture.productRoot, stdout: () => undefined } };
-    expect(await runCli(["9"], deps)).toBe(0);
-    const coordRoot = dirname(initial.install.configPath);
+    const quiet = { home: null, processRunner: runner, makeRunLoop: fakeLoop, io: { cwd: fixture.productRoot, stdout: () => undefined } };
+    const args = (agents: string) => ["onboard", fixture.productRoot, "--agents", agents, "--profile", "reviewed"];
+    expect(await runCli(args("claude"), quiet)).toBe(0);
+    expect(await runCli(["9"], quiet)).toBe(0);
+    const coordRoot = join(dirname(fixture.productRoot), "coord-runtime");
     const started = issueRuntimePaths(coordRoot, 9);
+    expect(readStartState(started)).toMatchObject({ profile: "reviewed", originalRoster: ["claude"] });
     const snapshot = readFileSync(started.start, "utf8");
 
-    const updated = onboard(options);
-    expect(updated.doctor.exitCode).toBe(0);
-    expect(readConfig(updated.install.configPath).agents.map((agent) => agent.id)).toEqual([...fourAgents, "muse"]);
+    expect(await runCli(args("claude,muse"), quiet)).toBe(0);
+    expect(readConfig(join(coordRoot, "config.json")).agents.map((agent) => agent.id)).toEqual(["claude", "muse"]);
     expect(existsSync(join(agentCloneDirectory(fixture.workspaceRoot, "myserver", "muse"), "start-muse.sh"))).toBe(true);
-    expect(await runCli(["9"], deps)).toBe(0);
-    expect(readFileSync(started.start, "utf8")).toBe(snapshot);
-    expect(await runCli(["10"], deps)).toBe(0);
-    expect(readStartState(issueRuntimePaths(coordRoot, 10)).originalRoster).toEqual([...fourAgents, "muse"]);
-  }, 60_000); // two onboardings wire four, then five agent clones
-
-  it("persists a selected profile and numeric dispatch resumes without refetching", async () => {
-    const fixture = product();
-    expect(
-      await runCli(["onboard", fixture.productRoot, "--agents", "claude", "--profile", "reviewed"], {
-        home: null,
-        processRunner: runner,
-        io: { stdout: () => undefined }
-      })
-    ).toBe(0);
-    const coordRoot = join(dirname(fixture.productRoot), "coord-runtime");
-    expect(
-      await runCli(["9"], {
-        processRunner: runner,
-        makeRunLoop: fakeLoop,
-        io: { cwd: fixture.productRoot, stdout: () => undefined }
-      })
-    ).toBe(0);
-    const paths = issueRuntimePaths(coordRoot, 9);
-    expect(readStartState(paths).profile).toBe("reviewed");
-
     let resumed = false;
-    expect(
-      await runCli(["9"], {
-        processRunner: async () => {
-          throw new Error("resume must not refetch or rebind the issue");
-        },
-        makeRunLoop: () => ({
-          initializeEffects: async () => undefined,
-          runTick: async () => readCursorsState(paths),
-          run: async () => {
-            resumed = true;
-          }
-        }),
-        io: { cwd: fixture.productRoot, stdout: () => undefined }
-      })
-    ).toBe(0);
+    expect(await runCli(["9"], {
+      ...quiet,
+      processRunner: async () => { throw new Error("resume must not refetch or rebind the issue"); },
+      makeRunLoop: (paths) => ({ ...fakeLoop(paths), run: async () => { resumed = true; } })
+    })).toBe(0);
     expect(resumed).toBe(true);
-
-    expect(
-      await runCli(["start", "10", "--product", fixture.productRoot], {
-        processRunner: runner,
-        makeRunLoop: fakeLoop,
-        io: { stdout: () => undefined }
-      })
-    ).toBe(0);
-    expect(readStartState(issueRuntimePaths(coordRoot, 10)).profile).toBe("reviewed");
-  });
+    expect(readFileSync(started.start, "utf8")).toBe(snapshot);
+    expect(await runCli(["start", "10", "--product", fixture.productRoot], quiet)).toBe(0);
+    expect(readStartState(issueRuntimePaths(coordRoot, 10))).toMatchObject({ profile: "reviewed", originalRoster: ["claude", "muse"] });
+  }, 30_000);
 
   it("isolates the same issue number for two products sharing an outer runtime", async () => {
     const first = product("alpha");
@@ -794,101 +723,51 @@ esac
     expect(localConfigGet(second.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBeNull();
   });
 
-  it("re-onboarding without --coord-runtime keeps the registered custom runtime", async () => {
-    const fixture = product();
-    const parent = dirname(fixture.productRoot);
-    const customRoot = join(parent, "myserver-runtime");
-    const solo = ["--agents", "claude", "--profile", "solo"];
-    const quiet = { home: null, processRunner: runner, io: { stdout: () => undefined } };
-    expect(await runCli(["onboard", fixture.productRoot, "--coord-runtime", customRoot, ...solo], quiet)).toBe(0);
-    const customConfig = join(customRoot, "config.json");
-    const clone = agentCloneDirectory(parent, "myserver", "claude");
-    expect(localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(customConfig);
-    const cloneLocator = localConfigGet(clone, "coord.workspaceConfig");
-    expect(cloneLocator).not.toBeNull();
-    mkdirSync(join(customRoot, "issue-7"));
+  it("finds the registered flat or nested runtime unless the owner names another", () => {
+    const { productRoot, workspaceRoot } = makeGitRepo("beta");
+    products.push({ workspaceRoot, cleanup: () => rmSync(workspaceRoot, { recursive: true, force: true }) });
+    const github = { githubAccount: "acct", githubProfile: { login: "acct", id: 42 } };
+    const register = (configPath: string) => recordOwnerWorkspace(productRoot, configPath);
+    expect(savedGitHubAccount(productRoot)).toMatchObject({ coordRoot: join(workspaceRoot, "coord-runtime"), config: null, account: null });
 
-    expect(await runCli(["onboard", fixture.productRoot, ...solo], quiet)).toBe(0);
-    expect(existsSync(join(parent, "coord-runtime"))).toBe(false);
-    expect(localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(customConfig);
-    expect(localConfigGet(clone, "coord.workspaceConfig")).toBe(cloneLocator);
-    expect(existsSync(customConfig)).toBe(true);
-    expect(existsSync(join(customRoot, "issue-7"))).toBe(true);
+    const custom = configuredWorkspace({ productRoot, config: github });
+    register(custom.configPath);
+    expect(savedGitHubAccount(productRoot)).toMatchObject({ coordRoot: custom.coordRoot, account: "acct" });
 
-    const otherRoot = join(parent, "other-runtime");
-    expect(await runCli(["onboard", fixture.productRoot, "--coord-runtime", otherRoot, ...solo], quiet)).toBe(0);
-    expect(localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(join(otherRoot, "config.json"));
+    const shared = configuredWorkspace();
+    const nested = configuredWorkspace({ productRoot, coordRoot: shared.coordRoot, configPath: nestedConfigPath(shared.coordRoot, "beta") });
+    register(nested.configPath);
+    expect(savedGitHubAccount(productRoot)).toMatchObject({ coordRoot: shared.coordRoot, config: { project: "beta" }, account: null });
+    expect(savedGitHubAccount(productRoot, custom.coordRoot)).toMatchObject({ coordRoot: custom.coordRoot, account: "acct" });
+
+    rmSync(nested.configPath);
+    expect(() => savedGitHubAccount(productRoot)).toThrow(/Pass --coord-runtime/);
   });
 
-  it("re-onboarding a registered nested workspace keeps the shared runtime", async () => {
-    const first = product("alpha");
-    const second = product("beta");
-    const sharedRoot = first.coordRoot;
-    const solo = ["--agents", "claude", "--profile", "solo"];
-    const quiet = { home: null, processRunner: runner, io: { stdout: () => undefined } };
-    for (const fixture of [first, second]) {
-      expect(await runCli(["onboard", fixture.productRoot, "--coord-runtime", sharedRoot, ...solo], quiet)).toBe(0);
-    }
-    const firstConfigBytes = readFileSync(join(sharedRoot, "config.json"), "utf8");
-    const nested = nestedConfigPath(sharedRoot, "beta");
-    expect(localConfigGet(second.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(nested);
-
-    expect(await runCli(["onboard", second.productRoot, ...solo], quiet)).toBe(0);
-    expect(localConfigGet(second.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(nested);
-    expect(existsSync(join(dirname(second.productRoot), "coord-runtime"))).toBe(false);
-    expect(readFileSync(join(sharedRoot, "config.json"), "utf8")).toBe(firstConfigBytes);
+  it("falls back to the default agents when none are named", () => {
+    const { productRoot, workspaceRoot, coordRoot } = product();
+    // Something else holds the first default agent's folder, so the install stops there.
+    const taken = join(workspaceRoot, `myserver-${DEFAULT_AGENTS[0]}`);
+    mkdirSync(taken);
+    writeFileSync(join(taken, "notes.txt"), "not a clone\n");
+    expect(() => onboard({ home: null, installRoot: repoRoot, productRoot, coordRoot, log: silence().log })).toThrow(taken);
   });
 
-  it("does not publish the owner locator when doctor fails", () => {
+  it("keeps the registered runtime and locator when a later re-onboard doctor check fails", () => {
     const fixture = product();
-    const originalPath = process.env.PATH;
-    try {
-      process.env.PATH = "/usr/bin:/bin";
-      const result = onboard({
-        home: null,
-        installRoot: repoRoot,
-        productRoot: fixture.productRoot,
-        agents: ["claude"],
-        profile: "solo",
-        log: silence().log
-      });
-      expect(result.doctor.exitCode).not.toBe(0);
-      expect(result.doctor.findings.map((finding) => finding.class)).toContain("toolchain");
-      expect(localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBeNull();
-    } finally {
-      process.env.PATH = originalPath;
-    }
-  });
-
-  it("keeps a valid locator when a later re-onboard doctor check fails", () => {
-    const fixture = product();
-    const first = onboard({
-      home: null,
-      installRoot: repoRoot,
-      productRoot: fixture.productRoot,
-      agents: ["claude"],
-      profile: "solo",
-      log: silence().log
-    });
+    const options = { home: null, installRoot: repoRoot, productRoot: fixture.productRoot, agents: ["claude"], profile: "solo", log: silence().log };
+    const first = onboard({ ...options, coordRoot: fixture.coordRoot });
     expect(first.doctor.exitCode).toBe(0);
     const locator = localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY);
-    expect(locator).not.toBeNull();
+    expect(locator).toBe(join(fixture.coordRoot, "config.json"));
 
-    const originalPath = process.env.PATH;
+    vi.stubEnv("PATH", "/usr/bin:/bin");
     try {
-      process.env.PATH = "/usr/bin:/bin";
-      const second = onboard({
-        home: null,
-        installRoot: repoRoot,
-        productRoot: fixture.productRoot,
-        agents: ["claude"],
-        profile: "solo",
-        log: silence().log
-      });
+      const second = onboard(options);
       expect(second.doctor.exitCode).not.toBe(0);
+      expect(second.doctor.findings.map((finding) => finding.class)).toContain("toolchain");
+      expect(second.install.configPath).toBe(locator);
       expect(localConfigGet(fixture.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(locator);
-    } finally {
-      process.env.PATH = originalPath;
-    }
+    } finally { vi.unstubAllEnvs(); }
   });
 });

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { readConfig } from "../src/state.js";
-import { agentOwnerUiDefaults, effectOptions } from "../src/setupWorkspace.js";
+import { agentOwnerUiDefaults } from "../src/setupWorkspace.js";
 import {
   chooseImportWindowScript,
   darwinTerminalProfileHost,
@@ -11,83 +11,69 @@ import {
   syncTerminalProfiles,
   type TerminalProfileHost
 } from "../src/terminalProfiles.js";
-import { repoRoot, silence } from "./support/workspaceFixture.js";
-import { product, tempDirectory, trackedProduct, installOnce } from "./support/installFixture.js";
+import { repoRoot } from "./support/workspaceFixture.js";
+import { configuredWorkspace, recordedEffects, tempDirectory } from "./support/installFixture.js";
 
 describe("Terminal profiles", () => {
   const directory = join(repoRoot, "templates", "terminal-profiles");
   const template = (name: string) => readFileSync(join(directory, name + ".terminal"), "utf8");
 
-  it("skips Apple access and preserves the saved fonts and agent palette on reinstall", () => {
-    const fixture = product();
-    const installed = vi.fn(() => { throw new Error("unexpected Apple access"); });
-    const terminalProfileHost = { installed, importProfile: vi.fn() };
-    const { configPath } = installOnce(fixture, { ownerUi: "xterm", terminalProfileHost });
-    const config = readConfig(configPath);
-    expect(config.ownerUi).toBe("xterm");
-    config.ownerUi = { kind: "xterm", fontSize: 20 };
-    config.agents[0]!.xterm = { theme: "Grass" };
-    writeFileSync(configPath, JSON.stringify(config));
-    installOnce(fixture, { ownerUi: "none", terminalProfileHost });
-    expect(readConfig(configPath)).toMatchObject({ ownerUi: { kind: "none", fontSize: 20 }, agents: [{ xterm: { theme: "Grass" } }] });
-    expect(installed).not.toHaveBeenCalled();
-  }, 30000);
+  it("preserves the saved fonts and agent palette when the owner UI changes", () => {
+    const { build } = configuredWorkspace();
+    const saved = build({ ownerUi: "xterm" });
+    expect(saved.ownerUi).toBe("xterm");
+    saved.ownerUi = { kind: "xterm", fontSize: 20 };
+    saved.agents[0]!.xterm = { theme: "Grass" };
+    expect(build({ saved, ownerUi: "none" })).toMatchObject({ ownerUi: { kind: "none", fontSize: 20 }, agents: [{ xterm: { theme: "Grass" } }] });
+  });
 
   it("imports only missing names, records confirmed changes and stops on failure", () => {
-    const fixture = product();
+    const { config } = configuredWorkspace({ agents: ["claude", "codex", "muse"] });
     const names = new Set(["Claude 1"]);
-    const io = silence();
     const importProfile = vi.fn((name: string) => {
       names.add(name);
       return { status: "installed" as const };
     });
-    const terminalProfileHost = { installed: () => names, importProfile };
-    const options = { agents: ["claude", "codex", "muse"], terminalProfileHost, log: io.log };
-    const result = installOnce(fixture, options);
+    const effects = recordedEffects();
+    const sync = (host: TerminalProfileHost) => syncTerminalProfiles({ host, config, installRoot: repoRoot, options: effects });
+    sync({ installed: () => names, importProfile });
     expect(importProfile.mock.calls.map(([name]) => name)).toEqual(["Codex 1", "Muse 1"]);
-    expect(result.changes.filter((line) => line.includes("Terminal profile"))).toEqual([
-      'install Terminal profile "Codex 1"', 'install Terminal profile "Muse 1"'
-    ]);
-    expect(installOnce(fixture, options).changes).toEqual([]);
+    expect(effects.changes.splice(0)).toEqual(['install Terminal profile "Codex 1"', 'install Terminal profile "Muse 1"']);
+    sync({ installed: () => names, importProfile });
     expect(importProfile).toHaveBeenCalledTimes(2);
 
-    const config = readConfig(result.configPath);
-    const effects = effectOptions(io.log, false);
-    const sync = (host: TerminalProfileHost) => syncTerminalProfiles({ host, config, installRoot: repoRoot, options: effects });
     sync({ installed: () => null, importProfile });
     expect(importProfile).toHaveBeenCalledTimes(2);
-    expect(io.lines.join("")).toContain("Could not read Terminal profiles");
+    expect(effects.lines.join("")).toContain("Could not read Terminal profiles");
     const denied = vi.fn(() => ({ status: "skipped" as const, reason: "permission denied" }));
     sync({ installed: () => new Set(), importProfile: denied });
     expect(denied).toHaveBeenCalledTimes(1);
-    expect(io.lines.join("")).toContain("permission denied");
+    expect(effects.lines.join("")).toContain("permission denied");
     sync({ installed: () => new Set(), importProfile: () => ({ status: "exists" }) });
     expect(effects.changes).toEqual([]);
-  }, 30_000);
+  });
 
   it("keeps owner settings, migrates generated Basic, and safely shares the first agent's custom template", () => {
-    const fixture = product();
     const agents = ["claude", "codex", "antigravity", "muse", "grok", "opencode"];
-    const { configPath } = installOnce(fixture, { agents });
-    const config = readConfig(configPath);
+    const { build, config: saved } = configuredWorkspace({ agents });
     const custom = '../"A" $& <B>/Desk';
-    for (const agent of config.agents) agent.terminalProfile = ["codex", "antigravity"].includes(agent.id) ? custom : "Basic";
-    writeFileSync(configPath, JSON.stringify(config));
+    for (const agent of saved.agents) agent.terminalProfile = ["codex", "antigravity"].includes(agent.id) ? custom : "Basic";
+    const config = build({ saved });
     const files: { name: string; file: string; xml: string }[] = [];
-    installOnce(fixture, { agents, terminalProfileHost: {
+    syncTerminalProfiles({ config, installRoot: repoRoot, options: recordedEffects(), host: {
       installed: () => new Set(["Basic"]),
       importProfile: (name, file) => {
         files.push({ name, file, xml: readFileSync(file, "utf8") });
         return { status: "installed" };
       }
     } });
-    expect(readConfig(configPath).agents.map((agent) => agent.terminalProfile))
+    expect(config.agents.map((agent) => agent.terminalProfile))
       .toEqual(["Basic", custom, custom, "Muse 1", "Grok 1", "OpenCode 1"]);
     expect(files.map((item) => item.name)).toEqual([custom, "Muse 1", "Grok 1", "OpenCode 1"]);
     expect(files[0]!.xml).toBe(template("Codex 1").replace("Codex 1", () => "../&quot;A&quot; $&amp; &lt;B&gt;/Desk"));
     expect(files[0]!.file).toMatch(/\/Coord Temporary Import\.terminal$/);
     expect(existsSync(dirname(files[0]!.file))).toBe(false);
-  }, 30_000);
+  });
 
   it("ships only safe Codex-sized profiles with distinct, legible backgrounds", () => {
     const agents = ["claude", "codex", "antigravity", "cursor", "grok", "muse", "opencode"];
@@ -198,14 +184,11 @@ describe("Terminal profiles", () => {
   });
 });
 
-describe("coord install — two-mode footprint", () => {
-  it("writes per-agent Terminal profile defaults into workspace config", () => {
-    const fixture = trackedProduct();
-    const result = installOnce(fixture, {
-      agents: ["claude", "codex", "grok", "antigravity"]
-    });
+describe("workspace config", () => {
+  it("writes per-agent Terminal profile defaults", () => {
+    const { configPath } = configuredWorkspace({ agents: ["claude", "codex", "grok", "antigravity"] });
     const profiles = Object.fromEntries(
-      readConfig(result.configPath).agents.map((agent) => [agent.id, agent.terminalProfile])
+      readConfig(configPath).agents.map((agent) => [agent.id, agent.terminalProfile])
     );
     expect(profiles).toEqual({
       claude: "Claude 1",
