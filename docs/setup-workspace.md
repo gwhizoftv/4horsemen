@@ -167,6 +167,11 @@ also runs the normal installation checks and preserves their exit codes. If the
 workspace already selects xterm, `coord doctor` includes the browser check.
 If a desktop, browser or native module is missing,
 use the printed manual commands. Startup continues with the agents in tmux.
+Once the browser page and **Coord** tab are up, a local interactive `coord 42`,
+`coord run` or `coord resume --run` prints a short handoff line and exits back
+to the shell while the coordinator and agents keep running (falling back to
+attaching the local terminal console if the browser cannot open, and still
+following the log when input or output is redirected).
 
 Set `ownerUi` in the workspace config or declaration. The string `"xterm"`
 uses the default monospace family and size 16 on a new installation. To set

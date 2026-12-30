@@ -485,6 +485,13 @@ coordinator shows its last output and a resume command. On completion,
 the page becomes a read-only report with the pull request link. You can
 reload this report after the session ends. Explicit detach, wipe, abandon
 or uninstall withdraws access. Manual mode has only agent tabs.
+In a local interactive terminal with effective `xterm` mode, once the
+browser page is confirmed open and the hosted coordinator claims
+ownership, `coord 42`, `coord run --issue 42` and `coord resume --issue 42 --run`
+print a short handoff line naming `coord attach 42` and `coord detach 42`
+and exit `0` back to the shell instead of attaching tmux. If the browser
+page cannot be confirmed, the command falls back to attaching the local
+coordinator console; redirected input or output still follows the log.
 
 Browser mode opens a single local page. Select a tab to type or paste into
 its tmux client. The status bar shows only the machine name, time and date
@@ -1131,12 +1138,18 @@ question, is idempotent for the same answer, and cannot create round 4.
 
 ### Foreground interactive controls
 
-With a terminal, `coord N`, `coord run` and `coord resume --run` attach
-to the same prompt as the Coord tab. Closing the terminal leaves work
-running. With redirected input or output the caller follows the log and
-forwards SIGINT and SIGTERM. Both return the coordinator's exit code when
-it stops. Owner CLI commands remain usable from another shell. Logs clear
-and redraw the current edit.
+In `terminal` or `none` mode (or when `xterm` fails to confirm a browser
+page), a TTY `coord N`, `coord run` or `coord resume --run` attaches to
+the same prompt as the Coord tab, and closing the terminal leaves work
+running. In local interactive `xterm` mode, once the browser page is
+confirmed and the hosted coordinator claims ownership, the launcher prints
+a Coord-tab handoff line and returns `0` to the shell (exit `0` means the
+coordinator is running, not that the issue finished); controls, owner
+questions and the final report appear in the browser **Coord** tab, and
+`coord attach N` / `coord detach N` reopen or stop it. With redirected
+input or output the caller follows the log, forwards SIGINT and SIGTERM,
+and returns the coordinator's exit code when it stops. Owner CLI commands
+remain usable from another shell. Logs clear and redraw the current edit.
 
 | Key | Operation |
 | --- | --- |

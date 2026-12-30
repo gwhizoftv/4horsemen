@@ -141,7 +141,7 @@ import { prepareAgentIssueBranches } from "./prepareAgentBranch.js";
 import { coordCliEntry, withGitHubAccount, type GitHubProfile } from "./githubAuth.js";
 import {
   defaultTerminalBackend, harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, WAKE_UP_TEXT,
-  issueTerminalWorkspace, type OwnerReminderOutcome, type PaneIdentity, type TerminalAdapter
+  issueTerminalWorkspace, type OpenOwnerAgentClientsResult, type OwnerReminderOutcome, type PaneIdentity, type TerminalAdapter
 } from "./terminal.js";
 import { sha256, sha256OfFile } from "./hash.js";
 
@@ -1539,7 +1539,7 @@ export class CoordinatorRunLoop {
   }
 
   /** Owner startup/attach may repair terminals while workflow delivery stays held. */
-  async restoreTerminals(beforeRepair?: () => Promise<void>): Promise<void> {
+  async restoreTerminals(beforeRepair?: () => Promise<void>): Promise<OpenOwnerAgentClientsResult | null> {
     const start = readStartState(this.paths);
     const snapshot = readCursorsState(this.paths);
     if (snapshot.completed || snapshot.abandoned) {
@@ -1554,41 +1554,41 @@ export class CoordinatorRunLoop {
         throw new StateConflictError("Issue finished or its roster changed during terminal recovery.");
       }
     };
-    if (this.terminal !== null) {
-      // A reviewer whose process ended is relaunched only by its review, which holds
-      // for the owner first and then proves the new session before sending anything.
-      const reviewer = snapshot.finalReview?.assignment?.agent;
-      const ended = reviewer !== undefined &&
-        (await this.terminal.identifyPane?.(this.terminal.target(start.issue, reviewer)))?.dead === true;
-      assertCurrent();
-      await this.terminal.ensureSession(start.issue, ended ? agents.filter((agent) => agent.id !== reviewer) : agents, assertCurrent, (agentId) => agentRuntimePaths(this.paths, agentId).terminalLogs,
-        { paths: this.paths, beforeRepair: async repairs => {
-          checkLaunchPins(repairs.map(agent => agent.root), this.launchEnv);
-          assertCurrent();
-          await beforeRepair?.();
-        }, prepare: async (agent) => {
-          assertGrokLaunchReady({ paths: this.paths, agent, host: { env: this.launchEnv } });
-          await checkGrokHost(agent.root, runArgv, this.launchEnv);
-        } });
-      assertCurrent();
-      const opened = this.skipOwnerViews ? null :
-        await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
-      assertCurrent();
-      for (const message of await this.terminal.confirmLaunch?.(start.issue, this.log) ?? []) this.log(message);
-      if (!opened) return;
-      assertCurrent();
-      if (opened.status === "opened" && opened.count > 0) {
-        this.log(opened.viewer === "xterm" ? `Connected ${opened.count} browser terminal(s).` :
-          `Opened ${opened.count} Terminal window(s), one per agent client.`);
-      } else if (opened.status === "already-open") {
-        this.log(`All ${opened.count} agent Terminal window(s) are already open.`);
-      } else if (opened.status !== "opened") {
-        this.log(opened.status === "failed"
-          ? `Could not open owner views (${opened.error}).${opened.commands.length > 0 ? " Attach manually:" : ""}`
-          : "Owner Terminal auto-open is unavailable on this platform. Attach manually:");
-        for (const command of opened.commands) this.log(`  ${command}`);
-      }
+    if (this.terminal === null) return null;
+    // A reviewer whose process ended is relaunched only by its review, which holds
+    // for the owner first and then proves the new session before sending anything.
+    const reviewer = snapshot.finalReview?.assignment?.agent;
+    const ended = reviewer !== undefined &&
+      (await this.terminal.identifyPane?.(this.terminal.target(start.issue, reviewer)))?.dead === true;
+    assertCurrent();
+    await this.terminal.ensureSession(start.issue, ended ? agents.filter((agent) => agent.id !== reviewer) : agents, assertCurrent, (agentId) => agentRuntimePaths(this.paths, agentId).terminalLogs,
+      { paths: this.paths, beforeRepair: async repairs => {
+        checkLaunchPins(repairs.map(agent => agent.root), this.launchEnv);
+        assertCurrent();
+        await beforeRepair?.();
+      }, prepare: async (agent) => {
+        assertGrokLaunchReady({ paths: this.paths, agent, host: { env: this.launchEnv } });
+        await checkGrokHost(agent.root, runArgv, this.launchEnv);
+      } });
+    assertCurrent();
+    const opened = this.skipOwnerViews ? null :
+      await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
+    assertCurrent();
+    for (const message of await this.terminal.confirmLaunch?.(start.issue, this.log) ?? []) this.log(message);
+    if (!opened) return null;
+    assertCurrent();
+    if (opened.status === "opened" && opened.count > 0) {
+      this.log(opened.viewer === "xterm" ? `Connected ${opened.count} browser terminal(s).` :
+        `Opened ${opened.count} Terminal window(s), one per agent client.`);
+    } else if (opened.status === "already-open") {
+      this.log(`All ${opened.count} agent Terminal window(s) are already open.`);
+    } else if (opened.status !== "opened") {
+      this.log(opened.status === "failed"
+        ? `Could not open owner views (${opened.error}).${opened.commands.length > 0 ? " Attach manually:" : ""}`
+        : "Owner Terminal auto-open is unavailable on this platform. Attach manually:");
+      for (const command of opened.commands) this.log(`  ${command}`);
     }
+    return opened;
   }
 
   private authority(cursors: CursorsState, allowCompleted = false): CursorsState {

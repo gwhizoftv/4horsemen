@@ -110,11 +110,11 @@ describe("owner reminders and advisory diagnostics", () => {
       }
     };
     terminal.confirmLaunch = async () => ["codex exited. Last output: bad launcher"];
-    await f.makeLoop({ terminal, skipOwnerViews: true }).restoreTerminals();
+    expect(await f.makeLoop({ terminal, skipOwnerViews: true }).restoreTerminals()).toBeNull();
     expect(deliveries.splice(0)).toEqual([["ensure", 1, ["codex"], paths.terminalLogs]]);
     expect(f.messages).toContain("codex exited. Last output: bad launcher");
     const loop = f.makeLoop({ terminal });
-    await loop.restoreTerminals();
+    expect(await loop.restoreTerminals()).toEqual({ status: "opened", count: 1 });
     const initial = await loop.runTick();
     const id = initial.agents.codex!.actionId!;
     const digest = createHash("sha256").update(readFileSync(paths.action)).digest("hex");
@@ -509,10 +509,18 @@ describe("runner waiting and initialization", () => {
         ? "$1\t11\t12\tcoord-1\t/tmp/server\n" : args[0] === "display-message" ? "0\tclaude\t0\t0\n" : views.reply(args)
     }), null, null, null, async () => undefined, null, null, null, "xterm", async () => { throw Error("private"); });
     const messages: string[] = [];
-    await new CoordinatorRunLoop(paths, { tmux, log: line => messages.push(line) }).restoreTerminals();
+    expect(await new CoordinatorRunLoop(paths, { tmux, log: line => messages.push(line) }).restoreTerminals())
+      .toMatchObject({ status: "failed", commands: [agentClientManualCommand("coord-1", "claude", "xterm", "/tmp/server"), agentClientManualCommand("coord-1", "codex", "xterm", "/tmp/server")] });
     expect(messages.join("\n")).toContain(agentClientManualCommand("coord-1", "claude", "xterm", "/tmp/server"));
     expect(messages.join("\n")).not.toContain("private");
     expect(readFileSync(paths.cursors, "utf8")).toBe(before);
+    const xtermOk = new TmuxController(async args => ({
+      exitCode: 0, stderr: "", stdout: args.at(-1)?.includes("socket_path")
+        ? "$1\t11\t12\tcoord-1\t/tmp/server\n" : args[0] === "display-message" ? "0\tclaude\t0\t0\n" : views.reply(args)
+    }), null, null, null, async () => undefined, null, null, null, "xterm", async () => []);
+    expect(await new CoordinatorRunLoop(paths, { tmux: xtermOk, log: () => undefined }).restoreTerminals())
+      .toEqual({ status: "opened", count: 2, viewer: "xterm" });
+    expect(await new CoordinatorRunLoop(paths, { tmux: null, log: () => undefined }).restoreTerminals()).toBeNull();
   });
 
   it.each(["unsupported", "failed", "unlisted", "already-open"])("keeps restoring during routine state changes and reports %s owner terminals", async (status) => {
@@ -527,7 +535,16 @@ describe("runner waiting and initialization", () => {
     }, null, status === "unsupported" ? null : async () => { throw new Error("Terminal refused"); }, null, async () => undefined);
     const messages: string[] = [];
     const loop = new CoordinatorRunLoop(paths, { tmux, log: (message) => messages.push(message) });
-    await expect(loop.restoreTerminals()).resolves.toBeUndefined();
+    const expected = status === "already-open"
+      ? { status: "already-open", count: 2 }
+      : status === "unsupported"
+        ? { status: "unsupported", commands: expect.any(Array) }
+        : {
+            status: "failed",
+            error: expect.stringContaining(status === "unlisted" ? "cannot tell which views are open" : "Terminal refused"),
+            commands: status === "unlisted" ? [] : expect.any(Array)
+          };
+    await expect(loop.restoreTerminals()).resolves.toEqual(expected);
     expect(readCursorsState(paths).stateRevision).toBeGreaterThan(before);
     if (status === "already-open") expect(messages.join("\n")).toContain("already open");
     else if (status === "unlisted") {

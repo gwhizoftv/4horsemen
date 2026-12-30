@@ -9,7 +9,7 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as wait } from "node:timers/promises";
 import { assertNoSymlink, containedPath, coordinatorDirectory, coordinatorLog, type IssueRuntimePaths } from "./paths.js";
 import { sha256 } from "./hash.js";
-import { atomicWriteJson, readCursorsState, readStartState, type CoordinatorConfig } from "./state.js";
+import { atomicWriteJson, readCursorsState, readStartState, StateConflictError, type CoordinatorConfig } from "./state.js";
 import { outstandingHooks } from "./postComplete.js";
 import { existingIssueRuntime, legacyRoot, matchingLegacyIssues } from "./workspace.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
@@ -332,10 +332,15 @@ export const stoppedConsole = (paths: IssueRuntimePaths) => {
     output: Buffer.from(output).subarray(-tailSize).toString() };
 };
 
+export type FollowHandoff = {
+  message: () => string | undefined;
+  completed: () => boolean;
+};
+
 /** Hold the reader open across teardown, even if a wipe follows immediately. */
 export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecord, output: (text: string) => void,
   attach: (() => Promise<void>) | undefined, paneExit: () => Promise<{ code: number; output: string }>,
-  restore?: () => Promise<void>) {
+  restore?: () => Promise<void>, handoff?: FollowHandoff) {
   const file = logPath(paths);
   const id = sha256(record.token);
   const current = openSync(file, "r");
@@ -350,6 +355,7 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
     if (!match || match[1] !== id) throw new Error("Coordinator changed before this caller could join. Retry the command.");
     return Number(match[2]);
   };
+  let buffered = Boolean(attach || handoff);
   const decoder = new StringDecoder("utf8");
   const chunk = Buffer.alloc(65536);
   let tail = "", position = 0;
@@ -367,12 +373,17 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
     }
     if (!text) return;
     tail = (tail + text).slice(-2 * limit);
-    if (!attach) output(text.replace(exitLine, ""));
+    if (!buffered) output(text.replace(exitLine, ""));
   };
   const drain = () => {
     const start = offset(current);
     if (start === undefined || position < start) readRemaining(previous, offset(previous));
     readRemaining(current, start);
+  };
+  const streamNow = () => {
+    if (!buffered) return;
+    buffered = false;
+    if (tail) output(tail.replace(exitLine, ""));
   };
   const forward = (signal: NodeJS.Signals) => {
     if (!liveRunner(record)) return;
@@ -394,26 +405,88 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
         return false;
       }
     };
-    drain();
-    for (const join of [restore, attach]) {
-      if (!join || exitLine.test(tail) || !fstatSync(current).nlink) continue;
-      try { await join(); }
-      catch (error) {
-        drain();
-        if (!exitLine.test(tail) && await alive() && !completing()) throw error;
-        break;
+    const isCurrentOwner = () => {
+      if (record.issue === null || !fstatSync(current).nlink) return false;
+      try {
+        return offset(current) !== undefined && ownsConsole(paths.coordRoot, record.issue, record);
+      } catch {
+        return false;
       }
-      drain();
-    }
-    if (attach) {
-      if (!exitLine.test(tail) && await alive() && !completing()) {
-        if (tail) printTail();
-        output(`Coordinator still running. Rejoin with coord ${record.issue}.\n`);
-        return 0;
+    };
+    const savedCompleted = () => {
+      if (!handoff || !isCurrentOwner()) return false;
+      try { return handoff.completed(); }
+      catch { return false; }
+    };
+    drain();
+    if (!handoff) {
+      for (const join of [restore, attach]) {
+        if (!join || exitLine.test(tail) || !fstatSync(current).nlink) continue;
+        try { await join(); }
+        catch (error) {
+          drain();
+          if (!exitLine.test(tail) && await alive() && !completing()) throw error;
+          break;
+        }
+        drain();
+      }
+      if (attach) {
+        if (!exitLine.test(tail) && await alive() && !completing()) {
+          if (tail) printTail();
+          output(`Coordinator still running. Rejoin with coord ${record.issue}.\n`);
+          return 0;
+        }
+      } else {
+        process.on("SIGTERM", forward);
+        process.on("SIGINT", forward);
       }
     } else {
-      process.on("SIGTERM", forward);
-      process.on("SIGINT", forward);
+      let restored = true;
+      if (restore && !exitLine.test(tail) && fstatSync(current).nlink) {
+        try { await restore(); }
+        catch (error) {
+          drain();
+          const live = await alive();
+          const done = exitLine.test(tail) || !live || completing() ||
+            (error instanceof StateConflictError && savedCompleted());
+          if (!done) throw error;
+          restored = false;
+        }
+        drain();
+      }
+      const live = !exitLine.test(tail) && await alive();
+      drain();
+      const finished = !live || exitLine.test(tail) || !fstatSync(current).nlink || completing() || savedCompleted();
+      if (finished) {
+        if (live && !exitLine.test(tail)) {
+          streamNow();
+          process.on("SIGTERM", forward);
+          process.on("SIGINT", forward);
+        }
+      } else if (restored && isCurrentOwner()) {
+        const message = handoff.message();
+        if (message !== undefined) {
+          output(message);
+          return 0;
+        }
+        if (attach) {
+          try { await attach(); }
+          catch (error) {
+            drain();
+            if (!exitLine.test(tail) && await alive() && !completing()) throw error;
+          }
+          drain();
+          if (!exitLine.test(tail) && await alive() && !completing()) {
+            if (tail) printTail();
+            output(`Coordinator still running. Rejoin with coord ${record.issue}.\n`);
+            return 0;
+          }
+        } else {
+          streamNow();
+          process.on("SIGTERM", forward);
+          process.on("SIGINT", forward);
+        }
+      }
     }
     while (!exitLine.test(tail) && await alive()) { await wait(150); drain(); }
     drain();
@@ -423,10 +496,10 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       const pane = await paneExit();
       if (fstatSync(current).nlink) fallback = pane;
     }
-    if (attach && tail) printTail();
+    if (buffered && tail) printTail();
     if (fallback?.output) {
       const crash = paneDiagnostic(tail, fallback.output);
-      if (crash) output((!attach && tail && !tail.endsWith("\n") ? "\n" : "") + crash + "\n");
+      if (crash) output((!buffered && tail && !tail.endsWith("\n") ? "\n" : "") + crash + "\n");
     }
     return code === undefined ? fallback?.code ?? 1 : Number(code);
   } finally {
