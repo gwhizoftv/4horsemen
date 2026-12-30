@@ -60,12 +60,26 @@ prompt with no dialog below it in two captures. In a layout without a box around
 prompt, any extra row below it could be an unsent draft, even one worded like a footer.
 Claude and Antigravity may therefore show only their one known footer row there, and
 Codex must show its dim placeholder, which disappears once anything is typed.
-Changed-screen exceptions do not apply here. A failed or incomplete
-inspection only delays the restart: it never counts as an exited CLI. Coord saves the
-attempt, and tmux then replaces the process only if the pane, window and process are
-still the ones it saw. The window is marked with that attempt only once the process has
-been replaced. If tmux refuses, coord tries again at most once a minute and, after five
-minutes, raises an `unobservable` hold.
+Changed-screen exceptions do not apply here.
+
+Your own status line is painted below Claude's box, so ordinary text there does not
+block: arrows, a row ending in `?`, or a branch such as `fix-enter-key`. A row blocks
+if it is a selected or numbered choice, `y/n`, a key hint such as `Enter to confirm`,
+`[Esc] Reject` or `↑/↓ Navigate`, a row starting with `allow`, `approve`, `confirm`,
+`deny` or `reject`, or a question such as `Do you want to proceed?`. Any other
+question blocks if `Yes`, `No` or `Cancel` stands on a row of its own below it. A
+status line worded like one of these still blocks.
+
+The wait message and `coord status` quote the row that blocks, so you can find and
+clear it. A quote from the prompt stops after 40 characters and any other after 120.
+Known secret formats are masked, but other text you typed is not. A running turn is
+not quoted, because its timer changes every second.
+
+A failed or incomplete inspection only delays the restart: it never counts as an
+exited CLI. Coord saves the attempt, and tmux then replaces the process only if the
+pane, window and process are still the ones it saw. The window is marked with that
+attempt only once the process has been replaced. If tmux refuses, coord tries again at
+most once a minute and, after five minutes, raises an `unobservable` hold.
 
 **After it**, Codex and Claude must report a different session ID and retire the
 earlier one. The new session must still be unused. The first send checks this
@@ -185,20 +199,26 @@ such dialog below.
 
 The vendor's own hint in the box counts as empty: Claude's dim suggestion and
 Antigravity's startup hint, in palette color 103 or, from CLI 1.6.5, bright black
-(SGR 90). Any other text is a draft, with one test for Antigravity below. The
+(SGR 90). Any other text is a draft, unless the Space test below clears it. The
 box ends only at a rule with the same column and width as the one above it, so an
 indented divider or marker belongs to the draft, and so does any other row in the
 box, indented or not. If no matching rule closes Claude's box, only an empty first
 row with nothing but a rule under it passes. The rule above Claude's prompt can hold
 a label.
 
-Antigravity may show a suggestion coord does not know. When its closed box has such
-text on the first row, coord presses Space once and reads the screen again, up to
-three times. If the box is now empty, delivery goes on. If not, the text is a draft:
-coord refuses with `antigravity-composer-not-ready` and sends nothing else. The Space
-stays, because removing it could delete something the owner has typed since. The same
-text is not tested again until it changes or the box is empty. This test costs no
-send and raises no hold.
+Any agent coord types into may show a suggestion it does not know. When the first row
+of an idle prompt has such text, coord presses Space once and reads the screen again, up
+to three times. If the prompt is now empty, delivery goes on. If not, the text is a draft: coord
+refuses with `<agent>-composer-not-ready` and sends nothing else, even if the text now
+names this action. The Space stays, because removing it could delete something the
+owner has typed since. The same text is not tested again until it changes or the prompt
+is empty. This test costs no send and raises no hold.
+
+The test can run at any handoff, resend or relaunch, not only at startup, so an
+unfinished draft can gain one space. Coord presses Space only if no turn is running, no
+dialog is open and the prompt is one it recognizes: a closed box for Claude and
+Antigravity, a prompt above a known footer for Codex, Muse's measured prompt, and
+Grok's focused box. In a Vim mode where Space is a command, Codex and Claude get no key.
 
 Any other Claude layout is refused unless its prompt is seen to be empty: a bare
 marker, or one with only the dim suggestion, and no indented row under it. A
@@ -244,8 +264,9 @@ has the keyboard. Coord then presses Space if the composer shows only Grok's
 empty composer, or one holding only Grok's own gray italic suggestion, which
 typing replaces.
 The screen is then read again, and Enter is pressed only if the composer holds
-exactly that message. If the same message was already waiting, only Enter is
-sent. Sign-in, trust and permission screens replace the composer, and Enter
+exactly that message. If the Space test cleared a suggestion in this same delivery,
+the message may start with that one space. If the same message was already waiting,
+only Enter is sent. Sign-in, trust and permission screens replace the composer, and Enter
 would answer them, so they block both keys. Owner sends skip these checks, but still
 press Space first when only the `Build anything` hint shows, and only Enter when the
 same message is already waiting. A refusal after the text was typed becomes a `delivery-uncertain` hold.
@@ -339,19 +360,19 @@ Prompt readiness (`PromptBlockedReason`):
 | `trust-dialog` | the harness is on its trust-this-folder prompt |
 | `claude-no-prompt` | no idle prompt is visible |
 | `claude-usage-wait` | Claude is waiting for a usage limit |
-| `claude-composer-not-ready` | Claude's prompt box holds text that is not this action's message |
+| `claude-composer-not-ready` | Claude's prompt box holds text that is not this action's message, and the Space test did not clear it or could not run |
 | `grok-turn-chrome` | a turn is in flight |
 | `grok-no-prompt` | Grok's composer is not visible; it may be waiting for sign-in, trust or a permission answer |
-| `grok-composer-not-ready` | the composer holds text that is not exactly this message |
+| `grok-composer-not-ready` | the composer holds text that is not exactly this message, and the Space test did not clear it or could not run |
 | `antigravity-turn-chrome` | a turn is in flight, shown by a spinner row, a live status word or `esc to cancel` |
 | `antigravity-verify-overlay` | the account-verify overlay is up and discards keys |
 | `antigravity-no-prompt` | splash, no prompt yet, or a menu below the prompt |
 | `antigravity-composer-not-ready` | Antigravity's prompt box holds text that is not this action's complete current message, and one Space did not clear it |
 | `codex-turn-chrome` | Codex's `Working (… esc to interrupt)` status line is up |
-| `codex-composer-not-ready` | draft text or an unrecognized layout prevented coord from confirming an empty Codex prompt |
+| `codex-composer-not-ready` | draft text or an unrecognized layout prevented coord from confirming an empty Codex prompt, and the Space test did not clear it or could not run |
 | `muse-turn-chrome` | Muse's busy line with its elapsed timer (`(3s · esc to interrupt)`, possibly shortened or clipped) is up; Enter would steer that turn |
 | `muse-no-prompt` | no Muse composer, or an unknown screen (splash, menu, dialog, missing or replaced status footer) |
-| `muse-composer-not-ready` | the Muse composer holds text other than this action's complete current prompt, or changed before the final recapture |
+| `muse-composer-not-ready` | the Muse composer holds text other than this action's complete current prompt that the Space test did not clear, or changed before the final recapture |
 
 In-flight status words (`Thinking`, `Working`, `Generating`, `Running`) match
 only at the start of a line, after whitespace or a spinner glyph, and only with

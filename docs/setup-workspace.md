@@ -519,7 +519,9 @@ wraps across lines. Matching hint words, SGR dim alone, and unknown colors do
 not establish an empty composer. Text after a foreground reset or a switch to
 another foreground color is an owner draft (`muse-composer-not-ready`), as is
 any other non-placeholder text, unless it is this action's complete current
-prompt, which is then submitted without retyping. If the composer changes
+prompt, which is then submitted without retyping. Coord first presses Space once
+in an idle composer with such text, because a suggestion clears and a draft does
+not. If the composer changes
 between the first check and the final recapture, delivery defers and decides
 again on the next poll. An unknown screen, including a missing or replaced
 footer, fails closed (`muse-no-prompt`). Delivery
