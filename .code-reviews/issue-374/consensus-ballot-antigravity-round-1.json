@@ -1,0 +1,15 @@
+{
+  "actionId": "443cc034-864d-4271-b11d-aec4afbbe7a7",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "97aa06dc84fc879bc361db93ba98a9438fbb27bc4005b10a9a92d8a8d322fc1d",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "protocolVersion": 2,
+  "rationale": "Revision ce757fc4 resolves every requested change cleanly: tmux send-keys -l escaping now preserves leading '-' and trailing ';' verbatim across batch, key-by-key, and if-shell review paths (verified with a standalone tmux 3.6 check), the Antigravity review Space probe enforces vendor foreground and catches review pane changes cleanly, post-send owner text verifies the reviewer launch token, coord start --pause points existing issues to coord pause, and the 2008-char interactive buffer cap preserves full 2,000-char /steer! guidance.",
+  "requiredChanges": [],
+  "responseSha256": "dbf917cd0d10570ff8d86afbb46f19c2b316b136da81f8ad6b91ca6c703471b5",
+  "revisionCommitSha": "ce757fc4c061a9b52edadbe3725ef7700acd344d",
+  "round": 1
+}

@@ -1,0 +1,15 @@
+{
+  "actionId": "1894a966-a0a8-473b-95c3-1e0233db4128",
+  "agent": "muse",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "97aa06dc84fc879bc361db93ba98a9438fbb27bc4005b10a9a92d8a8d322fc1d",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "protocolVersion": 2,
+  "rationale": "Revision ce757fc4 stores owner guidance unchanged in reminders() and makes delivery tmux-safe at the send-keys layer (a '--' guard for leading-dash text and an escaped trailing semicolon in typeText), with test cases covering '-foo', 'foo;' and both, so my one required repair from the comparison ballot is incorporated without altering the rest of the winning implementation.",
+  "requiredChanges": [],
+  "responseSha256": "42b388d6941f9b35df2745e0d714783ea2bb2dc1017d03c7473c28c5ff058c2a",
+  "revisionCommitSha": "ce757fc4c061a9b52edadbe3725ef7700acd344d",
+  "round": 1
+}

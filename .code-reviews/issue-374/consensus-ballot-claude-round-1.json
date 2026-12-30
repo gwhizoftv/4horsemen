@@ -1,0 +1,15 @@
+{
+  "actionId": "bee47e0b-5e6f-4645-b1b6-69d0961ef142",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "97aa06dc84fc879bc361db93ba98a9438fbb27bc4005b10a9a92d8a8d322fc1d",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "protocolVersion": 2,
+  "rationale": "This is my own revision, and I compared it with every ballot item: owner text is escaped for tmux rather than padded, with a real tmux test covering batch, key-by-key and guarded review delivery; the Space test in a review pane requires the vendor's process and reports a changed pane as busy without a key, charge or remembered attempt; a reviewer relaunch stops a check-in or steering text; `coord start <issue> --pause` points to `coord pause`; a 2,000-character `/steer!` line is kept whole; and the check-in wording is asserted apart from its constant. A forced nudge still sends when nothing is owed. During the revision action all six test files the issue changes passed in full (830 tests), with lint and typecheck, and the tests for the behaviour repairs failed on the previous source. The full suite was not run, and whether a lone Space clears a suggestion in a live Antigravity is still unconfirmed; if it does not, `n` still works.",
+  "requiredChanges": [],
+  "responseSha256": "38f50f5f2916ac8124f76f255514e3bc6ee2d8a68ad3138f0d648dd48c248275",
+  "revisionCommitSha": "ce757fc4c061a9b52edadbe3725ef7700acd344d",
+  "round": 1
+}

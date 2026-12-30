@@ -1,0 +1,15 @@
+{
+  "actionId": "07e6c9c0-be1e-4e23-b52e-4cc3318dea89",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "97aa06dc84fc879bc361db93ba98a9438fbb27bc4005b10a9a92d8a8d322fc1d",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "protocolVersion": 2,
+  "rationale": "Inspection of the revised code and tests confirms that forced n delivers a neutral wake-up without owed work, both paused starts protect owner input, immediate steering preserves literal text, and the bounded Antigravity probe reports gate changes while retaining review session checks.",
+  "requiredChanges": [],
+  "responseSha256": "76e840a99980603c2c519a8d627967b63c0b066bec921adf8d673914da513714",
+  "revisionCommitSha": "ce757fc4c061a9b52edadbe3725ef7700acd344d",
+  "round": 1
+}
