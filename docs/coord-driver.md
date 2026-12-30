@@ -740,10 +740,14 @@ vendor-ready prompt that does not contain the exact action UUID. Only that
 positive proof returns the action to `ordered`; elapsed time or a missing
 `complete` file alone never authorizes a duplicate.
 
-Grok panes report a versioned host such as `agent-host-2.0.`, which tmux may
-truncate. That name is required whatever `harnessProcess` an upgraded config still
-holds. Typed nudge text
-includes both the opaque `actionId` and the SHA-256 digest of the exact
+For Grok (including `cursor` in upgraded workspaces), coord accepts the
+versioned 2.x host, which tmux may truncate to `agent-host-2.0.`, or the exact
+command names `grok` and `bwrap`. On Linux, tmux may show `bwrap` because
+Bubblewrap runs Grok in a sandbox. These names apply regardless of the saved
+`harnessProcess`. Launch confirmation and automatic delivery still require a
+recognizable Grok prompt.
+
+Typed nudge text includes both the opaque `actionId` and the SHA-256 digest of the exact
 `action.md`. A delayed hook for an older rewrite therefore cannot accept the
 current action accidentally.
 Phase changes (R1.join → R2.plan, and later RN steps) always print.

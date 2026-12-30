@@ -1014,7 +1014,11 @@ describe("tmux boundary", () => {
     expect(await controller.confirmLaunch("manual")).toEqual([]);
   });
 
-  it.each(["cursor", "grok"])("confirms an upgraded %s launcher against the Grok host", async id => {
+  it.each([
+    ["cursor", "agent-host-2.0."],
+    ["grok", "agent-host-2.0."],
+    ["grok", "bwrap"]
+  ])("confirms an upgraded %s launcher with %s in the foreground", async (id, foreground) => {
     const root = mkdtempSync(join(tmpdir(), "coord-confirm-grok-"));
     roots.push(root);
     const agent = { ...ownerAgents(id)[0]!, root, harnessProcess: "agent" };
@@ -1024,7 +1028,7 @@ describe("tmux boundary", () => {
     const controller = new TmuxController(server.runner, null, null, null, async ms => { elapsed += ms; }, "grp");
     await controller.ensureSession("manual", [agent]);
     server.state.intercept = args => {
-      if (args[0] === "display-message") return ok(`coord-manual-grp\t${id}\t0\tagent-host-2.0.\t\t\t\n`);
+      if (args[0] === "display-message") return ok(`coord-manual-grp\t${id}\t0\t${foreground}\t\t\t\n`);
       if (args[0] === "capture-pane") return ok(grokPane(""));
     };
     const pending = vi.fn();
@@ -1277,6 +1281,10 @@ describe("tmux boundary", () => {
     // tmux truncates the versioned Grok host name.
     for (const name of ["agent-host-2.0.", "agent-host-2.0.25"]) expect(harnessLooksReady(name, "agent-host")).toBe(true);
     for (const name of ["agent-host", "agent-host-3.0.1", "node", "agent", "bash"]) expect(harnessLooksReady(name, "agent-host")).toBe(false);
+    for (const name of ["grok", "bwrap"]) {
+      expect(harnessLooksReady(name, "agent-host")).toBe(false);
+      expect(harnessLooksReady(name, "agent-host", "codex")).toBe(false);
+    }
     expect(harnessLooksReady("node", "agy")).toBe(true);
     expect(harnessLooksReady("antigravity", "agy")).toBe(true);
     expect(harnessLooksReady("agy", "agy")).toBe(true);
@@ -1605,6 +1613,18 @@ describe("tmux boundary", () => {
         .toMatchObject({ outcome: { status: "sent" }, keys: [message(), "Enter"] });
     });
 
+    it.each(["grok", "bwrap"])("delivers once with %s in the foreground", async foreground => {
+      expect(await deliver({ foreground })).toEqual({
+        outcome: { status: "sent", reason: "sent", stage: "complete" }, keys: [message(), "Enter"], reserved: 1
+      });
+    });
+
+    it("requires a Grok prompt even when Bubblewrap is in the foreground", async () => {
+      expect(await deliver({ foreground: "bwrap", screen: () => "user@host:~$ " })).toMatchObject({
+        outcome: { status: "busy", reason: "grok-no-prompt" }, keys: [], reserved: 0
+      });
+    });
+
     it("delivers beside the sidebar that Grok opens on wide terminals", async () => {
       for (const idle of ["", GROK_SUGGESTION]) {
         expect(await deliver({ screen: ({ typed }) => besideSidebar(typed ? grokPane(message()) : grokScreen([idle])) }))
@@ -1696,7 +1716,9 @@ describe("tmux boundary", () => {
       expect(await deliver({ remind: "owner text" })).toMatchObject({ outcome: { status: "sent" }, keys: ["owner text", "Enter"] });
       const waiting = unfocused(grokScreen([GROK_HINT]));
       expect((await deliver({ remind: "owner text", screen: ({ focused }) => focused ? undefined : waiting })).keys).toEqual(["Space", "owner text", "Enter"]);
-      for (const foreground of ["bash", "node", "agent"]) expect((await deliver({ foreground })).keys).toEqual([]);
+      for (const foreground of ["bash", "node", "agent", "bwrap-helper", "grok-old"]) {
+        expect(await deliver({ foreground })).toMatchObject({ outcome: { reason: "foreground-mismatch" }, keys: [], reserved: 0 });
+      }
     });
   });
 
