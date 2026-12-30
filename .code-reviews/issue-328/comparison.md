@@ -15,7 +15,6 @@ Notes (every rating under 4, plus decisive strengths; no implementation test sui
   Finding: Strength: all four implementations produced identical agent settings, identical reset/warning lines, and idempotent second builds on this corpus, so the core §1 migration behavior is equivalently delivered.
 - muse / Correctness / risk: src/codexQuota.ts:236
   Finding: Rule: a saved binding must be probed at the home `readCodexQuota` will accept, and the helper rejects a reply whose resolved home differs from the requested path. A hand-written saved `codexQuota.codexHome` containing a symlink (lexically canonical, so the schema accepts it) is passed to the reader unchanged, so the helper's reported real home mismatches and setup reports an identity failure instead of confirming the account. My shared quota check observed the symlinked path passed through uncanonicalized; only the codex implementation canonicalized it.
-  Repair: Canonicalize the saved home before the read, as for a newly discovered home.
 - muse / Regression / risk: src/runLoop.ts:1662
   Finding: Rule: hold creation is a hot path that should not gain an unbounded scan. `holdMutation`'s trigger now evaluates `codexUnconfirmed(agent)`, which reads and scans the whole issue journal on every candidate hold; on a long issue this adds a full journal read per hold creation. The effect is bounded by issue lifetime and existing code already reads the journal for phase logging, so this is a minor cost, not a behavior change.
 - muse / Test quality / observed: test/runLoop.recovery.test.ts:326
@@ -26,7 +25,6 @@ Notes (every rating under 4, plus decisive strengths; no implementation test sui
   Finding: Strength: the unconfirmed-account test is the most complete of the four at the run-loop boundary — it proves no hold, `terminal: null`, one read and one warning over 500 ticks, then an unrelated `harness-gone` hold and a simulated new action with a fresh read budget, still with one read and one warning.
 - claude / Correctness / risk: src/codexQuota.ts:232
   Finding: Rule: as in the muse note, a saved binding must be probed at a home the helper accepts. For a saved binding this implementation reads `saved.codexHome` after only a lexical/existence realpath check for the moved-home warning, so a symlinked saved home reaches the reader uncanonicalized and can fail the helper's resolved-home identity check. Newly discovered homes are canonicalized correctly, which bounds this to hand-written or pre-existing symlinked bindings.
-  Repair: Canonicalize the saved home before the read, as for a newly discovered home.
 - codex / Coverage / observed: test/runLoop.recovery.test.ts:349
   Finding: Strength: this is the only implementation besides antigravity whose recovery tests explicitly name the cross-boundary requirement ("does not restart unconfirmed binding checks on unrelated holds or later actions"), and it also canonicalizes the saved home before probing (observed in the shared quota check: the real path, not the symlink, was passed to the reader).
 - codex / Regression / risk: src/cli.ts:1172
@@ -37,7 +35,6 @@ Notes (every rating under 4, plus decisive strengths; no implementation test sui
   Finding: Strength: the setup tests are the most enumerated of the four — signed-in discovery with no `validatedVersion`, symlinked home canonicalization, an each-table of unusable accounts, missing/relative home and rejected reads, the `null` opt-out making no request, and confirmed replacement dropping `validatedVersion`.
 - antigravity / Correctness / risk: src/codexQuota.ts:353
   Finding: Rule: as in the muse and claude notes, a saved binding must be probed at a home the helper accepts. The saved-binding branch probes `input.saved.codexHome` directly; a symlinked saved home can therefore fail the helper's resolved-home identity check even though the newly-discovered-home branch canonicalizes correctly.
-  Repair: Canonicalize the saved home before the read, as for a newly discovered home.
 - antigravity / Regression / risk: src/cli.ts:1212
   Finding: Rule: `home: null` is the test/embedding isolation signal that other vendor setup honors by touching nothing under the owner's real home. Here, when `home` is null the Codex home falls back to the ambient `CODEX_HOME` from the process environment and quota setup still runs against it, so an embedding that asked for no home access can spawn a real Codex helper against the developer's login; the other three implementations skip quota setup entirely when `home` is null.
 - antigravity / Simplicity / risk: src/setupWorkspace.ts:302
