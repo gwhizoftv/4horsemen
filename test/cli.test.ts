@@ -25,9 +25,11 @@ import {
   mutateCursorsState,
   readJournal,
   readStartState,
+  StateConflictError,
   writeCursorsState
 } from "../src/state.js";
 import { sha256 } from "../src/hash.js";
+import { BareMirror } from "../src/mirror.js";
 import { TmuxController } from "../src/tmux.js";
 import type { TerminalAdapter, TerminalBackend } from "../src/terminal.js";
 import { DOCTOR_CODES, type doctor, type DoctorReport } from "../src/doctor.js";
@@ -493,6 +495,148 @@ it("joins a start without touching its clones and guards resume, wipe and uninst
     expect(page).toHaveBeenLastCalledWith(1, expect.any(Array), true);
     expect(hostConsole).toHaveBeenCalledTimes(1);
   } finally { owner?.release(); vi.unstubAllEnvs(); }
+});
+
+const xtermResume = async (opened: unknown) => {
+  const { paths, args } = await pausedSoloIssue();
+  let owner: ReturnType<typeof claimRunner> | undefined;
+  let log: ReturnType<typeof openRunnerLog> | undefined;
+  const followConsole = vi.fn(async () => undefined);
+  const restoreTerminals = vi.fn(async () => opened);
+  const terminal = Object.assign(new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup), {
+    hostConsole: async (issue: number, _argv: string[], env: NodeJS.ProcessEnv) => {
+      vi.stubEnv("TMUX_PANE", "%12");
+      owner = claimRunner(paths.coordRoot, issue, "coordinator", env.COORD_CLAIM_HANDOVER, token => {
+        log = openRunnerLog(paths, token);
+        log.write("controls banner\n");
+      });
+      return "%12";
+    },
+    followConsole,
+    consoleExit: async () => null
+  });
+  const input: TerminalInput = new PassThrough(), output: TerminalOutput = new PassThrough();
+  input.isTTY = output.isTTY = true;
+  input.setRawMode = raw => { input.isRaw = raw; };
+  const out: string[] = [];
+  const run = () => runCli(["1", "--owner-ui", "xterm", ...args], {
+    io: { stdout: (s: string) => out.push(s), stderr: (s: string) => out.push(s) },
+    processRunner: successfulStartGit,
+    terminal: { input, output },
+    terminalBackend: { ...defaultTerminalBackend, create: () => terminal },
+    makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: restoreTerminals as never })
+  });
+  return { paths, run, followConsole, restoreTerminals, out, release: () => { owner?.release(); vi.unstubAllEnvs(); } };
+};
+
+it("returns to the shell after a confirmed xterm handoff without attaching or replaying controls", async () => {
+  const f = await xtermResume({ status: "opened", count: 1, viewer: "xterm" });
+  try {
+    expect(await f.run()).toBe(0);
+    expect(f.restoreTerminals).toHaveBeenCalledOnce();
+    expect(f.followConsole).not.toHaveBeenCalled();
+    expect(f.out.join("")).toContain("browser Coord tab");
+    expect(f.out.join("")).not.toContain("controls banner");
+    expect(currentRunner(f.paths.coordRoot, 1)?.purpose).toBe("coordinator");
+  } finally { f.release(); }
+});
+
+it("carries the real defaultStartEffects result into a fresh xterm handoff", async () => {
+  const f = setup();
+  const paths = issueRuntimePaths(f.runtime, 1);
+  const mirror = vi.spyOn(BareMirror.prototype, "initialize").mockResolvedValue(undefined);
+  let owner: ReturnType<typeof claimRunner> | undefined;
+  const followConsole = vi.fn(async () => undefined);
+  const open = vi.fn(async () => ({ status: "opened", count: 1, viewer: "xterm" } as const));
+  const terminal = Object.assign(new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup), {
+    startSession: async () => undefined,
+    openOwnerAgentClients: open,
+    confirmLaunch: async () => ["launch warning"],
+    stopSession: async () => undefined,
+    hostConsole: async (issue: number, _argv: string[], env: NodeJS.ProcessEnv) => {
+      vi.stubEnv("TMUX_PANE", "%12");
+      owner = claimRunner(f.runtime, issue, "coordinator", env.COORD_CLAIM_HANDOVER,
+        token => { openRunnerLog(paths, token).write("controls banner\n"); });
+      return "%12";
+    },
+    followConsole,
+    consoleExit: async () => null
+  });
+  const input: TerminalInput = new PassThrough(), output: TerminalOutput = new PassThrough();
+  input.isTTY = output.isTTY = true;
+  input.setRawMode = raw => { input.isRaw = raw; };
+  const out: string[] = [];
+  try {
+    const code = await runCli(["1", "--profile", "solo", "--agents", "codex", "--pause", "--owner-ui", "xterm",
+      "--config", f.configPath, "--coord-runtime", f.runtime], {
+      io: { stdout: (s: string) => out.push(s), stderr: (s: string) => out.push(s) },
+      processRunner: successfulStartGit,
+      terminal: { input, output },
+      terminalBackend: { ...defaultTerminalBackend, create: () => terminal }
+    });
+    expect(code, out.join("")).toBe(0);
+    expect(open).toHaveBeenCalledOnce();
+    expect(followConsole).not.toHaveBeenCalled();
+    const text = out.join("");
+    expect(text.indexOf("launch warning")).toBeLessThan(text.indexOf("browser Coord tab"));
+    expect(currentRunner(f.runtime, 1)?.purpose).toBe("coordinator");
+  } finally { owner?.release(); mirror.mockRestore(); vi.unstubAllEnvs(); }
+});
+
+it("falls back to the local console when xterm opening is not confirmed", async () => {
+  const f = await xtermResume({ status: "failed", error: "no browser", commands: [] });
+  try {
+    expect(await f.run()).toBe(0);
+    expect(f.followConsole).toHaveBeenCalledOnce();
+  } finally { f.release(); }
+});
+
+it.each(["returns", "throws"])("drains a completed xterm rejoin with hooks outstanding when restore %s", async mode => {
+  const { paths } = await pausedSoloIssue();
+  const start = readStartState(paths);
+  writeFileSync(paths.start, JSON.stringify({ ...start, postComplete: [{ name: "hook", argv: ["true"] }] }));
+  const owner = claimRunner(paths.coordRoot, 1, "coordinator");
+  const log = openRunnerLog(paths, owner.row.token);
+  log.write("before restore\n");
+  let text = "";
+  const restore = async () => {
+    mutateCursorsState(paths, s => ({ ...s, completed: true }));
+    setTimeout(() => { log.write("teardown done\n"); log.finish(7); owner.release(); }, 250);
+    if (mode === "throws") throw new StateConflictError("Issue finished or its roster changed during terminal recovery.");
+  };
+  try {
+    const code = await followRunner(paths, owner.row, value => { text += value; }, undefined,
+      async () => ({ code: 1, output: "" }), restore,
+      { message: () => "Coordinator running in the browser Coord tab.\n",
+        completed: () => { try { return readCursorsState(paths).completed; } catch { return false; } } });
+    expect(code).toBe(7);
+    expect(text).toContain("teardown done");
+    expect(text).not.toContain("browser Coord tab");
+  } finally { owner.release(); }
+});
+
+it("suppresses buffered controls on confirmed handoff and flushes them once when unconfirmed without a console", async () => {
+  for (const [confirmed, expected] of [[true, 0], [false, 7]] as const) {
+    const { paths } = await pausedSoloIssue();
+    const owner = claimRunner(paths.coordRoot, 1, "coordinator");
+    const log = openRunnerLog(paths, owner.row.token);
+    log.write("controls banner\n");
+    let text = "";
+    const finish = setTimeout(() => { log.write("later line\n"); log.finish(7); owner.release(); }, 250);
+    try {
+      const code = await followRunner(paths, owner.row, value => { text += value; }, undefined,
+        async () => ({ code: 1, output: "" }), async () => undefined,
+        { message: () => confirmed ? "handoff line\n" : undefined,
+          completed: () => false });
+      expect(code).toBe(expected);
+      if (confirmed) {
+        expect(text).toBe("handoff line\n");
+      } else {
+        expect(text.match(/controls banner/g)).toHaveLength(1);
+        expect(text).toContain("later line");
+      }
+    } finally { clearTimeout(finish); owner.release(); }
+  }
 });
 
 const remoteRejoin = async () => {

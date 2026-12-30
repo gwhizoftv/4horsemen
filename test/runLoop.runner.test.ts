@@ -110,11 +110,11 @@ describe("owner reminders and advisory diagnostics", () => {
       }
     };
     terminal.confirmLaunch = async () => ["codex exited. Last output: bad launcher"];
-    await f.makeLoop({ terminal, skipOwnerViews: true }).restoreTerminals();
+    await expect(f.makeLoop({ terminal, skipOwnerViews: true }).restoreTerminals()).resolves.toBeNull();
     expect(deliveries.splice(0)).toEqual([["ensure", 1, ["codex"], paths.terminalLogs]]);
     expect(f.messages).toContain("codex exited. Last output: bad launcher");
     const loop = f.makeLoop({ terminal });
-    await loop.restoreTerminals();
+    await expect(loop.restoreTerminals()).resolves.toMatchObject({ status: "opened", count: 1 });
     const initial = await loop.runTick();
     const id = initial.agents.codex!.actionId!;
     const digest = createHash("sha256").update(readFileSync(paths.action)).digest("hex");
@@ -527,7 +527,9 @@ describe("runner waiting and initialization", () => {
     }, null, status === "unsupported" ? null : async () => { throw new Error("Terminal refused"); }, null, async () => undefined);
     const messages: string[] = [];
     const loop = new CoordinatorRunLoop(paths, { tmux, log: (message) => messages.push(message) });
-    await expect(loop.restoreTerminals()).resolves.toBeUndefined();
+    await expect(loop.restoreTerminals()).resolves.toMatchObject({
+      status: status === "unlisted" ? "failed" : status
+    });
     expect(readCursorsState(paths).stateRevision).toBeGreaterThan(before);
     if (status === "already-open") expect(messages.join("\n")).toContain("already open");
     else if (status === "unlisted") {

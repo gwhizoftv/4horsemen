@@ -168,6 +168,12 @@ workspace already selects xterm, `coord doctor` includes the browser check.
 If a desktop, browser or native module is missing,
 use the printed manual commands. Startup continues with the agents in tmux.
 
+Once the browser page and its Coord tab are up, a local `coord 42` or
+`coord run` returns to the shell; work continues in the page. Use
+`coord attach 42` to reopen the page and `coord detach 42` to stop it. If
+the page cannot be confirmed, the command attaches the console in the
+calling terminal instead.
+
 Set `ownerUi` in the workspace config or declaration. The string `"xterm"`
 uses the default monospace family and size 16 on a new installation. To set
 defaults and customize one agent, merge the corresponding fields below into

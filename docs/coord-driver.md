@@ -478,6 +478,14 @@ choice, fonts and roster in `start.json`. An attach or numeric resume override
 lasts for that invocation. Older issues use available workspace settings.
 See [setup](setup-workspace.md#browser-terminals) for themes and prerequisites.
 
+On a local interactive terminal, once the browser page is confirmed open
+and the hosted coordinator has claimed ownership, `coord N`, `coord run`
+and `coord resume --run` with xterm print a short handoff line naming the
+Coord tab, `coord attach N` and `coord detach N`, and return to the shell
+with exit 0; that 0 means the coordinator is running, not that the issue
+finished. If the page cannot be confirmed, the console attaches in the
+calling terminal instead.
+
 For an issue, the **Coord** tab connects to the coordinator's tmux
 `control` window, even when the issue started with `--owner-ui none`.
 Select a pending question in the header to answer it there. A stopped
@@ -1131,11 +1139,16 @@ question, is idempotent for the same answer, and cannot create round 4.
 
 ### Foreground interactive controls
 
-With a terminal, `coord N`, `coord run` and `coord resume --run` attach
-to the same prompt as the Coord tab. Closing the terminal leaves work
-running. With redirected input or output the caller follows the log and
-forwards SIGINT and SIGTERM. Both return the coordinator's exit code when
-it stops. Owner CLI commands remain usable from another shell. Logs clear
+With a terminal in `terminal` or `none` mode, or in xterm mode when the
+browser page cannot be confirmed, `coord N`, `coord run` and
+`coord resume --run` attach to the same prompt as the Coord tab. Closing
+the terminal leaves work running. In xterm mode with a confirmed page the
+caller instead returns to the shell as described under Browser views and
+attention; use the Coord tab for the keys below, `coord attach N` to
+reopen the page, and `coord detach N` to stop the coordinator. With
+redirected input or output the caller follows the log and forwards
+SIGINT and SIGTERM, and returns the coordinator's exit code when it
+stops. Owner CLI commands remain usable from another shell. Logs clear
 and redraw the current edit.
 
 | Key | Operation |
