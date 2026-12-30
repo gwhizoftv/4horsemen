@@ -1,0 +1,15 @@
+{
+  "actionId": "e2a21f48-cbdf-476a-9483-c1575c706ed4",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "00edfaed1938b23d60d95f31e604c0f371aa8456670639846e15b9923e853a85",
+  "issue": 355,
+  "issueSessionId": "issue-355:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "This revision closes gaps that I missed when I approved round 1. After a Space test, a Claude or Codex dialog that was still open on the next poll got the message typed into it; now coord refuses until the dialog goes. A suggestion that comes back after such a dialog is tested again, and `Ctrl+Enter to confirm` blocks a restart. I read the source, test and documentation changes and ran my own scripted screens on both revisions: all 165 earlier results are the same, and the new cases behave as described. Limits I do not think should block: Claude's mode hint cut inside its last word, as in `(shift+tab to cy…`, now delays a restart, and after a Space test a status row such as `enter: 4 files` that appears before the send delays delivery until it goes. Uncertainty: no test results are listed for this pin, I did not run its test file, and nothing was tried on a live CLI.",
+  "requiredChanges": [],
+  "responseSha256": "70d4fe1dc9bd8b93d88c7000db647989771e9acdec2e4698f35b6f0afcb7697d",
+  "revisionCommitSha": "ca79f4e494dd0f8088b23585b208e2929185c8a2",
+  "round": 2
+}
