@@ -1,0 +1,17 @@
+{
+  "protocolVersion": 1,
+  "issue": 355,
+  "issueSessionId": "issue-355:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "agent": "antigravity",
+  "inputSetHash": "28e98a0f02c96b3624a2690e23f2c436262296615b81756557df14d5893e93d1",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "6cfb2787ef4bfef0ca7e00ab6b407c65f7a036f2",
+  "scopeHash": "ad7bb4c1adb5558e8354502f4716b807a91f24029ad45ea60fa45fe859b3de14",
+  "approvedPaths": [
+    "docs/readiness-policy.md",
+    "docs/setup-workspace.md",
+    "src/terminal.ts",
+    "src/tmux.ts",
+    "test/tmux.test.ts"
+  ]
+}
