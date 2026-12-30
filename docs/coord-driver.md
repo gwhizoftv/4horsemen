@@ -364,6 +364,13 @@ coord start 42 \
 COORD_ISSUE=42 coord run --coord-runtime /absolute/owner/runtime
 ```
 
+Add `--pause` to `coord 42` or `coord start 42` when an agent may open with a trust,
+settings or other prompt that you want to answer first. The agents start and their
+windows open, but coord orders and types nothing. Press `p` or Space when they are
+ready. After `coord start`, use the printed `coord resume ... --run` command. This is
+the ordinary manual pause, so it applies only to a new issue; use `coord pause` on an
+existing one. Without the flag, work starts by itself.
+
 Fresh starts validate each selected launcher and check the Grok host, owner
 policy, sandbox layout and Git guard when Grok is on the roster. These checks run before GitHub lookup, branch
 preparation, mailbox creation and agent updates.
@@ -1137,11 +1144,11 @@ and redraw the current edit.
 | `p` / Space | Toggle manual pause, never release holds |
 | `a` | Reopen missing agent Terminal clients using the existing attach flow |
 | `d` | Numbered active-agent menu; Enter selects, a separate `y` confirms |
-| `n` | Send an owner reminder to any configured agent, or all agents, including during pauses and holds |
+| `n` | Send an owner reminder to any configured agent, or all agents, including during pauses and holds, whether or not it has an outstanding action |
 | `r` | Release a selected hold after inspection; a reminder-limit reset asks a separate `y/N` question |
 | `?` / `h` | Help |
 | Return | Newline and prompt redraw in hotkey mode; no state change |
-| `/` | Begin a `/steer <text>` line; Enter queues, Backspace edits, Esc cancels |
+| `/` | Begin a `/steer <text>` line to queue guidance, or `/steer! <text>` to send it now; Backspace edits, Esc cancels |
 | `q` | Quit outside an edit, stopping only the coordinator |
 
 Owner questions appear as numbered menus with only `allowedAnswers`. Select a
@@ -1160,15 +1167,21 @@ guidance, press `/` first. In an edit, `q` is ordinary text.
 on its next poll. The menu includes every configured agent, including busy,
 held, pull-configured, dropped and currently unassigned agents. Repeated selections
 are separate owner requests. Each request resolves the selected agent's assignment
-at dispatch: an outstanding action gets its current UUID and digest; a submission
-awaiting validation gets a message to preserve the submitted files and wait; an
-agent without executable work gets a neutral availability reminder. No action or
+at dispatch: an outstanding action gets its current UUID and digest; any other agent
+gets a short check-in that tells it to wait for its next assignment. No action or
 completion file is deleted, and no task is restarted.
+
+`/steer! <text>` opens the same menu and types your text instead. It is sent once and
+is not queued for the next cohort. Your text goes to the agent's prompt as written, so
+text that starts with `/` can run one of the agent's own commands.
 
 Owner delivery bypasses automatic readiness, spacing, send budgets, reservations,
 and manual pause/holds. It exits tmux copy mode before typing. Pane capture is
 only a best-effort hint for vim key selection; turn chrome, a composer draft,
-foreground mismatches and dialogs do not veto the owner's request. The existing
+foreground mismatches and dialogs do not veto the owner's request, for any agent.
+A forced send can therefore answer a dialog, be added to a draft or interrupt a turn;
+look at the agent's window first if that matters. A final reviewer is the one
+exception: see [final review sessions](readiness-policy.md#final-review-sessions). The existing
 vendor keys and short paste/submit timing remain in use. Each result names sent,
 failed or uncertain delivery and its actual cause, such as a missing pane or a
 tmux error. Sent means handed to the terminal, not acknowledged by the vendor.
@@ -1203,7 +1216,7 @@ ballots have their own snapshot and preserve the interrupted product cohort's
 advice for resumed work. Existing pre-feature in-flight work is not retrofitted.
 Git and response actions render this as advisory **Owner guidance**; it cannot
 expand the file map, alter pins or paths, or override checks or evidence rules.
-There is no external `coord steer` command or in-flight prompt injection.
+There is no external `coord steer` command. Only `/steer!` types into a running turn.
 
 Quit, Ctrl-C, EOF and termination restore terminal settings and stop waiting;
 an already-running workflow effect may finish before the runner exits. They do

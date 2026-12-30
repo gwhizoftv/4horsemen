@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { readAction, writeAction } from "../src/action.js";
@@ -37,7 +37,7 @@ import {
 } from "../src/state.js";
 import { STEP_DEFINITIONS } from "../src/steps.js";
 import type { TerminalAdapter } from "../src/terminal.js";
-import { TmuxController } from "../src/tmux.js";
+import { TmuxController, WAKE_UP_TEXT } from "../src/tmux.js";
 import { writeAgentResponse } from "../src/ballotResponse.js";
 import { canonicalBallotPath } from "../src/ballotPublication.js";
 import { applyOwnerAnswer, dropOwnerAgent, setOwnerPause, skipFinalReview } from "../src/ownerControls.js";
@@ -1319,7 +1319,7 @@ describe("independent final review", () => {
     orderAgentAction(paths, reviewer, earlier, "d".repeat(64), now());
     if (reported) observe("prompt-submitted", "old");
     const pane = { windowId: "@1", paneId: "%1", panePid: 100, dead: false, token: null as string | null };
-    const script = { crash: null as "before" | "after" | null, launches: 0, sends: [] as string[], unseen: false, reminders: 0,
+    const script = { crash: null as "before" | "after" | null, launches: 0, sends: [] as string[], unseen: false, reminders: 0, texts: [] as [string, string][], beforeText: null as (() => void) | null,
       /** Restart attempts that were saved, and whether tmux refuses to carry them out. */
       attempts: 0, refuse: false, screen: "", nudge: null as ((reserve: () => void) => object) | null };
     const terminal = {
@@ -1344,7 +1344,14 @@ describe("independent final review", () => {
         if (script.crash === "after") throw new Error("coordinator stopped");
         return { status: "restarted" };
       },
-      remind: async () => { script.reminders += 1; return { status: "sent", reason: "sent", stage: "complete" }; },
+      remind: async (_issue: number, agent: { id: string }, text: string, assert: () => void, onBegin: () => void) => {
+        onBegin();
+        // A relaunch between keys must stop the rest.
+        if (script.beforeText !== null) { script.beforeText(); assert(); }
+        if (agent.id === reviewer) script.reminders += 1;
+        script.texts.push([agent.id, text]);
+        return { status: "sent", reason: "sent", stage: "complete" };
+      },
       nudge: async (_issue: number, agent: { id: string }, _path: string, _assert: () => void, actionId: string, _digest: string, reserve: () => void) => {
         if (agent.id === reviewer && script.nudge !== null) return script.nudge(reserve);
         reserve();
@@ -1359,7 +1366,7 @@ describe("independent final review", () => {
     const runtime = agentRuntimePaths(paths, reviewer);
     const assignment = () => readCursorsState(paths).finalReview!.assignment!;
     const idle = () => { observe("stopped", "old"); recordAgentReady(paths, reviewer, earlier, now()); };
-    return { ...run, messages, tick, observe, idle, pane, script, runtime, assignment, now, advance: (ms: number) => { clock += ms; },
+    return { ...run, messages, loop, tick, observe, idle, pane, script, runtime, assignment, now, advance: (ms: number) => { clock += ms; },
       /** The owner presses `n` for the reviewer, which the next poll handles first. */
       remind: () => {
         const coordinator = loop();
@@ -1467,7 +1474,7 @@ describe("independent final review", () => {
     script.nudge = () => ({ status: "busy", reason: "owner-typing", stage: "gate" });
     await tick();
     expect(assignment().restart?.firstSend).toBeUndefined();
-    script.nudge = null;
+    // The automatic check still refuses the screen; the owner's copy does not ask it.
     const sent = await remind();
     expect(sent.actionSafety.antigravity?.sends).toBe(0);
     expect(assignment().restart?.firstSend?.digest).toBe(sent.agents.antigravity!.actionDigest);
@@ -1476,10 +1483,75 @@ describe("independent final review", () => {
       observe("status", "real", token);
     }
     await tick();
-    expect(script).toMatchObject({ reminders: 0, sends: [assignment().actionId] });
+    expect(script).toMatchObject({ reminders: 1, sends: [] });
+    expect(script.texts).toEqual([["antigravity", expect.stringContaining(assignment().actionId)]]);
     expect(readAgentLifecycle(paths).agents.antigravity).toMatchObject({
       sessionId: id ?? "real", sessionUsed: true, action: { delivery: "injected" }
     });
+  });
+
+  it("keeps owner text from a reviewer whose review is unsent, but not from the others", async () => {
+    const { paths, loop, script } = await restartedAgy();
+    const entry = () => readAgentLifecycle(paths).agents.antigravity;
+    const before = entry();
+    const coordinator = loop();
+    for (const text of [undefined, "use the smaller fix"]) {
+      for (const item of coordinator.reminders()) item.request(text);
+    }
+    await coordinator.runTick();
+    expect(script.texts).toEqual([["codex", WAKE_UP_TEXT], ["codex", "use the smaller fix"]]);
+    expect(entry()).toEqual(before);
+    expect(readJournal(paths).filter((event) => event.agent === "antigravity" && event.details.owner === true)).toMatchObject(
+      ["wake-up", "guidance"].map((messageKind) => ({ type: "nudge-deferred", details: { messageKind, outcome: "failed",
+        detail: expect.stringContaining("its final review has not been sent yet") } })));
+  });
+
+  it.each(["same", "before", "during"])("sends owner text after the review only to the launch it was given to (relaunch: %s)", async (relaunch) => {
+    const { paths, token, observe, tick, script, remind, loop, messages } = await restartedAgy();
+    observe("status", "real", token);
+    script.nudge = () => ({ status: "busy", reason: "owner-typing", stage: "gate" });
+    await tick(); await remind();
+    script.texts.length = 0;
+    const change = () => mutateCursorsState(paths, (state) => ({ ...state, finalReview: { ...state.finalReview!, assignment: {
+      ...state.finalReview!.assignment!, restart: { ...state.finalReview!.assignment!.restart!, token: randomUUID() } } } }));
+    if (relaunch === "before") change();
+    script.beforeText = relaunch === "during" ? change : null;
+    const coordinator = loop();
+    coordinator.reminders().find((item) => item.label === "antigravity")!.request("one more thing");
+    await coordinator.runTick();
+    expect(script.texts).toEqual(relaunch === "same" ? [["antigravity", "one more thing"]] : []);
+    if (relaunch !== "same") expect(messages.join("\n")).toContain("antigravity: guidance ");
+  });
+
+  it.each([undefined, "one more thing"])("keeps other owner text from a relaunched reviewer until its new launch gets the review (%s)", async (text) => {
+    const { paths, token, observe, tick, script, remind, loop, pane, release, runtime, assignment } = await restartedAgy();
+    observe("status", undefined, token);
+    script.nudge = () => ({ status: "busy", reason: "owner-typing", stage: "gate" });
+    await tick(); await remind();
+    pane.dead = true;
+    release((await tick()).holds[0]!);
+    await tick();
+    const relaunched = assignment().restart!;
+    expect(relaunched.token).not.toBe(token);
+    observe("status", undefined, relaunched.token);
+    // The first launch's delivery is still on record.
+    expect(readAgentLifecycle(paths).agents.antigravity!.action).toMatchObject({ actionId: assignment().actionId, delivery: "injected" });
+    script.texts.length = 0;
+    const ask = async (guidance?: string) => {
+      const coordinator = loop();
+      coordinator.reminders().find((item) => item.label === "antigravity")!.request(guidance);
+      await coordinator.runTick();
+    };
+    // Without its action file, `n` would be a check-in.
+    const action = readFileSync(runtime.action);
+    if (text === undefined) rmSync(runtime.action);
+    await ask(text);
+    expect(script.texts).toEqual([]);
+    expect(assignment().restart!.firstSend).toBeUndefined();
+    writeFileSync(runtime.action, action);
+    await ask();
+    expect(script.texts).toEqual([["antigravity", expect.stringContaining(assignment().actionId)]]);
+    expect(assignment().restart!.firstSend).toBeDefined();
   });
 
   it("keeps an uncertain first copy spent until a proven relaunch after exit", async () => {

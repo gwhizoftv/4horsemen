@@ -17,7 +17,7 @@ import {
   setPaused,
   releaseHold
 } from "../src/state.js";
-import { agentClientManualCommand, TmuxController, type OwnerTerminalLaunch } from "../src/tmux.js";
+import { agentClientManualCommand, renderNudgeText, TmuxController, WAKE_UP_TEXT, type OwnerTerminalLaunch } from "../src/tmux.js";
 import type { TerminalAdapter } from "../src/terminal.js";
 import { queueOwnerGuidance } from "../src/ownerControls.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -205,32 +205,37 @@ describe("owner reminders and advisory diagnostics", () => {
     expect(f.ui.sends).toBe(3);
   });
 
-  it("sends nothing for an owner selection before the first assignment, then delivers it automatically", async () => {
+  it("sends a check-in for an owner selection before the first assignment, then delivers it automatically", async () => {
     const f = safetyFixture("claude"), loop = f.makeLoop();
     loop.reminders()[0]!.request();
     await loop.runTick();
-    expect(f.ui.sends).toBe(0);
-    expect(f.messages).toContain("[OK] claude has no outstanding action; nothing sent.");
+    expect(f.ui.sentTexts).toEqual([WAKE_UP_TEXT]);
+    expect(f.messages).toContain("[OK] claude has no outstanding action; check-in sent; terminal delivery only.");
     expect(readAgentLifecycle(f.paths).agents.claude).toMatchObject({ action: { delivery: "ordered", injectedAt: null } });
     expect(readCursorsState(f.paths).actionSafety.claude!.sends).toBe(0);
     f.ui.foreground = "bash";
     await f.tick(); // A new runner retries, but still requires automatic pane readiness.
-    expect(f.ui.sends).toBe(0);
+    expect(f.ui.sends).toBe(1);
     f.ui.foreground = "harness";
     await f.tick();
-    expect(f.ui.sends).toBe(1);
+    expect(f.ui.sends).toBe(2);
     expect(f.ui.sentTexts.at(-1)).toContain(readCursorsState(f.paths).agents.claude!.actionId!);
     expect(readCursorsState(f.paths).actionSafety.claude!.sends).toBe(1);
   });
 
-  it("lists every configured agent and types nothing to agents with no outstanding action", async () => {
+  it("lists every configured agent and sends a check-in to a dropped one, even with unfinished work left in its action file", async () => {
     const { paths } = fixture();
+    await new CoordinatorRunLoop(paths, { tmux: null }).runTick();
+    const stale = agentRuntimePaths(paths, "claude").action, bytes = readFileSync(stale, "utf8");
+    const staleId = readCursorsState(paths).agents.claude!.actionId!;
+    expect(bytes).toContain(staleId);
     mutateCursorsState(paths, (state) => setPaused(dropAgent(state, "claude"), true));
+    const lifecycle = readAgentLifecycle(paths);
     const sent: string[] = [], messages: string[] = [];
     const tmux = new TmuxController(async (args) => {
       if (args[0] === "display-message") return { exitCode: 0,
         stdout: args.join(" ").includes("codex") ? "1\tbash\t0\t0" : "0\tharness\t0\t0", stderr: "" };
-      if (args[0] === "send-keys") sent.push(args.join(" "));
+      if (args.includes("-l")) sent.push(args[args.indexOf("-l") + 3]!);
       return { exitCode: 0, stdout: "", stderr: "" };
     }, undefined, undefined, undefined, async () => undefined);
     const loop = new CoordinatorRunLoop(paths, { tmux, log: (message) => messages.push(message) });
@@ -238,30 +243,86 @@ describe("owner reminders and advisory diagnostics", () => {
     expect(menu.map((item) => item.label)).toEqual(["claude", "codex"]);
     for (const item of menu) item.request();
     await loop.runTick();
-    expect(sent).toHaveLength(0);
-    expect(messages).toContain("[OK] claude has no outstanding action; nothing sent.");
-    expect(messages).toContain("[OK] codex has no outstanding action; nothing sent.");
-    expect(readJournal(paths).filter((event) => event.details.owner === true)).toEqual([
-      expect.objectContaining({ type: "nudge-deferred", agent: "claude", details: expect.objectContaining({ code: "no-owed-action", outcome: "skipped" }) }),
-      expect.objectContaining({ type: "nudge-deferred", agent: "codex", details: expect.objectContaining({ code: "no-owed-action", outcome: "skipped" }) })
+    expect(sent).toEqual([WAKE_UP_TEXT]);
+    // Checked apart from the constant: this text must never restart withdrawn work.
+    expect(sent[0]).toContain("Do not start or repeat an earlier action. Wait for the next coordinator assignment.");
+    expect(sent[0]).not.toContain("action.md");
+    expect(sent[0]).not.toContain(staleId);
+    expect(messages).toContain("[WARN] codex: reminder not sent; pane-dead.");
+    const owner = readJournal(paths).filter((event) => event.details.owner === true);
+    expect(owner).toEqual([
+      expect.objectContaining({ type: "nudged", agent: "claude", details: expect.objectContaining({ messageKind: "wake-up", outcome: "sent" }) }),
+      expect.objectContaining({ type: "nudge-deferred", agent: "codex", details: expect.objectContaining({ messageKind: "action", outcome: "failed", code: "pane-dead" }) })
     ]);
+    expect(owner[0]).not.toHaveProperty("actionId");
+    expect(readFileSync(stale, "utf8")).toBe(bytes);
+    expect(readAgentLifecycle(paths)).toEqual(lifecycle);
     expect(readCursorsState(paths).manualPaused).toBe(true);
   });
 
-  it.each(["missing-action", "accepted", "pending-completion"])(
-    "sends nothing to an agent with %s and preserves submitted evidence", async (scenario) => {
+  it("resends owed work and checks in with a finished agent in the same paused poll", async () => {
+    const { paths } = fixture();
+    await new CoordinatorRunLoop(paths, { tmux: null }).runTick();
+    const complete = agentRuntimePaths(paths, "codex").complete;
+    writeFileSync(complete, "d".repeat(40));
+    mutateCursorsState(paths, (state) => setPaused({ ...state, agents: { ...state.agents,
+      codex: { ...state.agents.codex!, status: "waiting-peer" } } }, true));
+    const before = readCursorsState(paths), lifecycle = readAgentLifecycle(paths), owed = before.agents.claude!;
+    const sent: [string, string][] = [];
+    const tmux = new TmuxController(async (args) => {
+      if (args.includes("-l")) sent.push([args[args.indexOf("-l") + 2]!, args[args.indexOf("-l") + 3]!]);
+      return { exitCode: 0, stdout: args[0] === "display-message" ? "0\tharness\t0\t0" : "", stderr: "" };
+    }, undefined, undefined, undefined, async () => undefined);
+    const loop = new CoordinatorRunLoop(paths, { tmux });
+    for (const item of loop.reminders()) item.request();
+    await loop.runTick();
+    expect(sent).toEqual([
+      [tmux.target(1, "claude"), renderNudgeText(agentRuntimePaths(paths, "claude").action, owed.actionId!, owed.actionDigest!, true)],
+      [tmux.target(1, "codex"), WAKE_UP_TEXT]
+    ]);
+    const owner = readJournal(paths).filter((event) => event.details.owner === true);
+    expect(owner).toMatchObject([
+      { type: "nudged", agent: "claude", actionId: owed.actionId, details: { messageKind: "action", actionDigest: owed.actionDigest } },
+      { type: "nudged", agent: "codex", details: { messageKind: "wake-up" } }
+    ]);
+    expect(owner[1]).not.toHaveProperty("actionId");
+    expect(readAgentLifecycle(paths).agents.codex).toEqual(lifecycle.agents.codex);
+    expect(readAgentLifecycle(paths).agents.claude!.action!.delivery).toBe("injected");
+    expect(readCursorsState(paths).actionSafety).toEqual(before.actionSafety);
+    expect(readFileSync(complete, "utf8")).toBe("d".repeat(40));
+  });
+
+  it("types owner guidance once while paused, in the order requested, without touching the workflow", async () => {
+    const f = safetyFixture("codex"), loop = f.makeLoop();
+    mutateCursorsState(f.paths, (state) => setPaused(state, true, f.now()));
+    const before = readCursorsState(f.paths), lifecycle = readAgentLifecycle(f.paths);
+    loop.reminders()[0]!.request("answer yes"); loop.reminders()[0]!.request();
+    await loop.runTick(); await loop.runTick();
+    expect(f.ui.sentTexts).toEqual(["answer yes", WAKE_UP_TEXT]);
+    const owner = readJournal(f.paths).filter((event) => event.details.owner === true);
+    expect(owner.map((event) => event.details.messageKind)).toEqual(["guidance", "wake-up"]);
+    expect(owner[0]).not.toHaveProperty("actionId");
+    expect(f.messages).toContain("[OK] Guidance sent to codex; terminal delivery only.");
+    expect(readCursorsState(f.paths)).toEqual(before);
+    expect(readAgentLifecycle(f.paths)).toEqual(lifecycle);
+  });
+
+  it.each(["missing-action", "mismatched-action", "accepted", "pending-completion"])(
+    "sends only a check-in to an agent with %s and preserves submitted evidence", async (scenario) => {
       const f = safetyFixture("codex"), loop = f.makeLoop();
       await loop.runTick(); f.advance(1); f.working();
       const runtime = agentRuntimePaths(f.paths, "codex");
       if (scenario === "missing-action") rmSync(runtime.action);
+      if (scenario === "mismatched-action") writeFileSync(runtime.action, readFileSync(runtime.action, "utf8").replaceAll(readCursorsState(f.paths).agents.codex!.actionId!, randomUUID()));
       if (scenario === "pending-completion") writeFileSync(runtime.complete, "d".repeat(40));
       mutateCursorsState(f.paths, (state) => setPaused(scenario === "accepted" ?
         { ...state, agents: { ...state.agents, codex: { ...state.agents.codex!, status: "waiting-peer" } } } : state, true, f.now()));
       const before = readCursorsState(f.paths), lifecycle = readAgentLifecycle(f.paths);
       loop.reminders()[0]!.request(); await loop.runTick();
-      expect(f.ui.sends).toBe(1);
-      expect(f.messages).toContain("[OK] codex has no outstanding action; nothing sent.");
+      expect(f.ui.sends).toBe(2);
+      expect(f.ui.sentTexts.at(-1)).toBe(WAKE_UP_TEXT);
       expect(readCursorsState(f.paths).agents).toEqual(before.agents);
+      expect(readCursorsState(f.paths).actionSafety).toEqual(before.actionSafety);
       expect(readAgentLifecycle(f.paths)).toEqual(lifecycle);
       if (scenario === "pending-completion") expect(readFileSync(runtime.complete, "utf8")).toBe("d".repeat(40));
     });
