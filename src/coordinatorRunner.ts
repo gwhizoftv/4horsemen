@@ -418,7 +418,9 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       try { await step(); }
       catch (error) {
         drain();
-        if (!exitLine.test(tail) && await alive() && !completing() && !(step === restore && completedConflict(error))) {
+        // Before a handoff, completion excuses only the conflict it causes in restoration.
+        const finishing = () => handoff && step === restore ? completedConflict(error) : completing();
+        if (!exitLine.test(tail) && await alive() && !finishing()) {
           // The run may have logged its exit and released its claim meanwhile.
           drain();
           if (!exitLine.test(tail)) throw error;

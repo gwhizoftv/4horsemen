@@ -1275,23 +1275,31 @@ it.each<{ name: string; before?: (f: LocalBrowser) => void; restoring?: (f: Loca
   } finally { f.end(); }
 });
 
-it.each<{ name: string; error: Error; restoring?: (f: LocalBrowser) => void }>([
+it.each<{ name: string; error: Error; hook?: false; restoring?: (f: LocalBrowser) => void }>([
   { name: "roster conflict", error: new StateConflictError("its roster changed") },
   // Completion must not hide an error that it did not cause.
-  { name: "other error during completion", error: new Error("disk full"), restoring: f => saveState(f, { completed: true }) },
+  { name: "other error, hook pending", error: new Error("disk full"), restoring: f => saveState(f, { completed: true }) },
+  { name: "other error, no hook pending", error: new Error("disk full"), hook: false, restoring: f => saveState(f, { completed: true }) },
   { name: "conflict after losing the claim", error: new StateConflictError("claim lost"), restoring: f => {
     saveState(f, { completed: true }); f.release();
   } }
-])("keeps live xterm restoration errors visible ($name)", async ({ error, restoring }) => {
+])("keeps live xterm restoration errors visible ($name)", async ({ error, hook = true, restoring }) => {
   const f = await localBrowser();
   f.claim();
-  pendingHook(f);
-  f.restore.mockImplementation(async () => { restoring?.(f); throw error; });
+  if (hook) pendingHook(f);
+  // A caller that wrongly follows teardown would report this success.
+  let timer: NodeJS.Timeout | undefined;
+  f.restore.mockImplementation(async () => {
+    restoring?.(f);
+    timer = setTimeout(() => f.finish(0), 300);
+    throw error;
+  });
   try {
     expect(await f.run()).toBe(2);
     expect(f.output()).toContain(error.message);
+    expect(f.output()).not.toContain("Coord tab");
     expect(f.followConsole).not.toHaveBeenCalled();
-  } finally { f.end(); }
+  } finally { clearTimeout(timer); f.end(); }
 });
 
 it("stops both manual and numeric launch at a missing pin and rechecks the caller's nvm", async () => {
