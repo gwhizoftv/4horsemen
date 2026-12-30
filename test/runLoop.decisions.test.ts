@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { readAction, writeAction } from "../src/action.js";
@@ -1521,6 +1521,37 @@ describe("independent final review", () => {
     await coordinator.runTick();
     expect(script.texts).toEqual(relaunch === "same" ? [["antigravity", "one more thing"]] : []);
     if (relaunch !== "same") expect(messages.join("\n")).toContain("antigravity: guidance ");
+  });
+
+  it.each([undefined, "one more thing"])("keeps other owner text from a relaunched reviewer until its new launch gets the review (%s)", async (text) => {
+    const { paths, token, observe, tick, script, remind, loop, pane, release, runtime, assignment } = await restartedAgy();
+    observe("status", undefined, token);
+    script.nudge = () => ({ status: "busy", reason: "owner-typing", stage: "gate" });
+    await tick(); await remind();
+    pane.dead = true;
+    release((await tick()).holds[0]!);
+    await tick();
+    const relaunched = assignment().restart!;
+    expect(relaunched.token).not.toBe(token);
+    observe("status", undefined, relaunched.token);
+    // The first launch's delivery is still on record.
+    expect(readAgentLifecycle(paths).agents.antigravity!.action).toMatchObject({ actionId: assignment().actionId, delivery: "injected" });
+    script.texts.length = 0;
+    const ask = async (guidance?: string) => {
+      const coordinator = loop();
+      coordinator.reminders().find((item) => item.label === "antigravity")!.request(guidance);
+      await coordinator.runTick();
+    };
+    // Without its action file, `n` would be a check-in.
+    const action = readFileSync(runtime.action);
+    if (text === undefined) rmSync(runtime.action);
+    await ask(text);
+    expect(script.texts).toEqual([]);
+    expect(assignment().restart!.firstSend).toBeUndefined();
+    writeFileSync(runtime.action, action);
+    await ask();
+    expect(script.texts).toEqual([["antigravity", expect.stringContaining(assignment().actionId)]]);
+    expect(assignment().restart!.firstSend).toBeDefined();
   });
 
   it("keeps an uncertain first copy spent until a proven relaunch after exit", async () => {

@@ -1336,7 +1336,9 @@ export class CoordinatorRunLoop {
     const review = cursors.finalReview?.assignment;
     if (review?.agent !== agent) return null;
     const action = readAgentLifecycle(this.paths).agents[agent]?.action;
-    const unsent = !agyRestart(review)?.firstSend && (action?.actionId !== review.actionId || action.delivery === "ordered");
+    // The lifecycle can still show the copy an exited Antigravity got, so ask whether this launch has one.
+    const unsent = agent === "antigravity" ? !agyRestart(review)?.firstSend
+      : action?.actionId !== review.actionId || action.delivery === "ordered";
     return unsent ? "its final review has not been sent yet, and other text would use up the new session"
       : this.reviewSendProblem(cursors, agent, review.actionId);
   }
