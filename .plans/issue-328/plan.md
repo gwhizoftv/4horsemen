@@ -1,6 +1,7 @@
 # Plan — issue 328: keep agent settings on re-onboarding, set up `codexQuota`
 
 Baseline: `1f678d1a8c08d38f74fbd9d20db5d522f48cfb62`. All line numbers refer to it.
+Revises `c07b40ab28bbc33e14c0a9fabacded858d309a3a`.
 
 ## Exact File List to be changed or deleted
 
@@ -48,8 +49,9 @@ No file is deleted.
    the issue's acceptance list requires `pull` to survive on those agents, and
    resetting it would let coord type into an agent the owner made manual.
 3. In `buildWorkspaceConfig`, resolve each `default` setting in this order:
-   - A safety rule wins: OpenCode `delivery` is `pull`; a Grok seat's
-     `nudgeSubmit` is `["Enter"]`.
+   - A safety rule wins: OpenCode `delivery` is `pull`; a Grok seat (`grok` or a
+     saved `cursor`) gets `nudgeSubmit` `["Enter"]` and `nudgePrelude` `[]`, the
+     only keys `resolveNudgeKeys` ever sends it.
    - An absent saved value gives the current default.
    - A saved value equal to a retired default gives the current default.
    - Any other saved value is kept.
@@ -70,19 +72,27 @@ No file is deleted.
 
 Add `setUpCodexQuota({ saved, home, read, confirm, log })`. It returns the
 binding to write, or `undefined` for "no change". It makes at most one `read`
-call, and never sets `validatedVersion`.
+call, and never sets `validatedVersion`. `home` is the agent's current home.
 
 | Saved value | Behavior |
 | --- | --- |
 | `null` | No call. Print that quota setup is off and how to turn it back on. |
-| absent | Canonicalize the agent's home with `realpathSync`, read once. On `ok` with an account ID, return `{ codexHome, accountId }` and print both. Otherwise print the reason, leave the setting out, continue. |
-| binding | Read the **saved** home once. Same account: silent, no change. Different account: name both and `confirm`; yes changes only `accountId`; no, or no terminal, keeps the saved value and warns. Failed read or no ID: keep, print the reason. |
+| absent | Canonicalize the agent's home with `realpathSync`, read once. On `ok` with a usable account ID, return `{ codexHome, accountId }` and print both. Otherwise print the reason, leave the setting out, continue. |
+| binding | Read the **saved** home once. Same account: no change. Different account: name both and `confirm`. Yes returns a **new** `{ codexHome, accountId }` with the saved home and **no** `validatedVersion`. No, or no terminal, keeps the whole saved binding and warns. Failed read or no usable ID: keep it all, print the reason. |
 
 - Canonicalizing matters: Codex reports its resolved home, and `readCodexQuota`
   rejects a reply for a different path, so a symlinked `~/.codex` would
   otherwise never be set up. A missing home, or a relative `CODEX_HOME` (which
   the agent would resolve from its own clone), is a printed reason, not an error.
+- With a saved binding, also compare its real path with the agent's current home.
+  If they differ, warn and name both, even when the saved account still matches.
+  Do not read the second home or change the binding. A symlink to the same
+  directory is not a difference.
 - The account ID comes only from `limits.accountId`. The login file is not read.
+- A usable ID is nonblank after trimming. `parseCodexRateLimits` lets whitespace
+  through but the config schema rejects it, which would abort setup. The check
+  runs before any prompt or save.
+- A `read` that rejects is handled like a failed read, with a one-line reason.
 
 ### `src/agentTrust.ts`
 
@@ -101,19 +111,26 @@ and quota setup cannot choose different homes.
 ### `src/cli.ts`
 
 - Add one async helper used by both `onboard` and `install`, run before the
-  synchronous setup call as GitHub and check selection already are:
+  synchronous setup call as GitHub and check selection already are. `install`
+  takes part because it is the setup command that accepts `--dry-run`, for which
+  the issue requires no call:
   - Muse on the roster with saved `pull`: ask through the existing `choose`.
     `null` (no terminal) leaves `museDelivery` unset.
   - Codex on the roster: call `setUpCodexQuota` with the existing `confirm`.
   - `--dry-run`: ask nothing and make no quota call; print that it was skipped.
 - `--no-codex-quota` on both commands saves `codexQuota: null` without a call, so
-  the owner can decline before the first read. Later onboarding remembers it.
+  the owner can decline before the first read. It also replaces an existing
+  binding, so one command stops all reads for later issues. Later onboarding
+  remembers it.
   Removing the `null` from `config.json` turns setup back on.
-- Add `codexQuota?: CodexQuotaReader` to `CliDependencies`. As with the prompts
-  here, there is no real reader when `VITEST` is set, so existing onboarding tests
-  that include Codex cannot reach a developer's login or the network. `home: null`
-  also skips the check. As in `syncAgentTrust`, an explicit `home` ignores the
-  ambient `CODEX_HOME`.
+- Add `codexQuota?: CodexQuotaReader` to `CliDependencies`, defaulting to
+  `readCodexQuota`. It is not switched off under Vitest, so a test may put a fake
+  `codex` on `PATH`. Existing tests stay away from a real login because:
+  - `home: null` skips the check;
+  - a home that does not exist is skipped before anything is started;
+  - an explicit `home` ignores the ambient `CODEX_HOME`, using only an `env` the
+    test passes itself;
+  - the one existing test with Codex on its roster gets an injected reader.
 - Update `booleanFlags` and the help text.
 
 ### `src/runLoop.ts`
@@ -129,8 +146,16 @@ and quota setup cannot choose different homes.
   - Both cases journal `resource-observation` with outcome
     `account-unconfirmed` and an `eventId` fixed per agent. `appendJournal`
     deduplicates by that ID.
-- `observeCodexQuota` logs one `WARNING` only when that event was not already in
-  the journal, so it appears once per issue, including after a restart.
+- That event is the issue-level unconfirmed state. A small private helper looks it
+  up in the journal; no cursor field is added. It is consulted only when needed,
+  not on every tick:
+  - `holdMutation` does not schedule a read when the event exists. Without this, a
+    later unrelated hold would start another helper, because `terminal` is null.
+  - `observeCodexQuota` clears a due `nextAt` instead of reading when it exists.
+  - `observeCodexQuota` logs one `WARNING` only when the event is new.
+
+  So reads and warnings stop for that agent for the rest of the issue, across new
+  actions and restarts. The next issue checks again.
 - Remove the `auth-account` case from the local `evidence` helper, now unused.
 - The stale-snapshot, reaping, budget and release branches are unchanged.
 
@@ -142,18 +167,22 @@ The missing-home check (line 392) skips a `null` setting.
 
 - Replace the statement at lines 433–436 that hand-edited policy is not retained.
   List the three groups, the printed resets and the Muse question.
-- Document automatic `codexQuota` setup, `--no-codex-quota` and `null`.
+- Document automatic `codexQuota` setup on both commands, `--no-codex-quota`,
+  `null`, the moved-home warning, and that accepting another account removes
+  `validatedVersion`.
 
 ### `docs/coord-driver.md`
 
 - Delivery section (line 629): saved per-agent values survive reinstalling.
-- Codex quota section (line 1338): discovery at onboarding only, the unconfirmed
-  account warning, and that `validatedVersion` is still set only by the owner.
+- Codex quota section (line 1338): discovery during `onboard` or `install` only,
+  the unconfirmed account warning, that reads stop for the rest of that issue, and
+  that `validatedVersion` is still set only by the owner.
 
 ### Tests changed
 
 `test/install.configuration.test.ts`, `test/codexQuota.test.ts`,
-`test/cli.test.ts`, `test/runLoop.recovery.test.ts`, `test/state.test.ts`.
+`test/cli.test.ts`, `test/onboard.test.ts`, `test/runLoop.recovery.test.ts`,
+`test/state.test.ts`.
 
 ## Exact file list to be created
 
@@ -169,7 +198,8 @@ Reused without behavior changes:
   without a terminal.
 - `savedGitHubAccount`: already returns the saved config before any effect.
 - `writeWorkspaceConfig`: locking, change detection and no-op second runs.
-- `appendJournal` event identity: "warn once" across restarts.
+- `appendJournal` event identity and `readJournal`: the issue-level unconfirmed
+  state, across actions and restarts.
 - Test fixtures `configuredWorkspace`, `fakeServer`, `quotaFixture`,
   `describedProduct` and `recordedCommands`.
 
@@ -182,15 +212,16 @@ Boundaries:
 
 ## Tests
 
-All cases join existing files. None needs a real Git repository, a clone, the
-network or a real Codex.
+All cases join existing files. None uses the network or a real Codex. Only the
+extended onboarding test uses a real repository, which it already creates.
 
 1. **`test/install.configuration.test.ts`**, using the pure `build({ saved })` of
    `configuredWorkspace`:
    - Table over all supported agents: `xterm`, a custom `terminalProfile` and
      custom nudge keys survive two builds, and the second build equals the first.
      Also `model` on Grok and OpenCode, and `codexQuota` (binding and `null`) on
-     Codex. Grok's `nudgeSubmit` and OpenCode's `delivery` stay forced.
+     Codex. OpenCode's `delivery` and both key settings on `grok` and a saved
+     `cursor` stay forced, with one reset line for each value replaced.
    - `delivery: "pull"` survives on Claude, Codex, Antigravity, Grok and a saved
      `cursor` seat.
    - Each retired default moves to the current one with exactly one line naming
@@ -202,36 +233,55 @@ network or a real Codex.
    - A signed-in account is added and printed, without `validatedVersion`; a
      second run with the result returns no change.
    - A symlinked home is saved as its real path.
-   - API key, signed out, null account ID, missing command and missing home each
-     add nothing and print a reason. A timed-out result uses a stub reader; the
-     real timeout already has a test.
+   - API key, signed out, null account ID, whitespace-only account ID, missing
+     command and missing home each add nothing and print a reason. Timed-out and
+     rejected reads use a stub reader; the real timeout already has a test.
+   - A saved binding is kept whole for a null or whitespace-only ID and for a
+     failed read, without a prompt.
    - A saved `null` makes no request.
-   - A different account: declined keeps the saved binding and warns; accepted
-     changes only `accountId`.
+   - A saved binding with `validatedVersion`: unchanged account and declined change
+     (which is also the answer without a terminal) keep it whole; an accepted
+     change saves only the home and new ID.
+   - A different current home warns, makes one request to the saved home and
+     changes nothing. A symlink to the saved home does not warn.
 3. **`test/cli.test.ts`**, beside the Terminal profile choice test, for both
    commands with `recordedCommands` and an injected reader:
    - The discovered binding reaches setup.
-   - `--no-codex-quota` passes `null` and makes no call; `install --dry-run` and
-     a roster without Codex make no call.
-   - `CODEX_HOME` from the CLI environment is used, otherwise `~/.codex`.
-4. **`test/runLoop.recovery.test.ts`**: replace "sends %s to the owner as an
+   - `--no-codex-quota` passes `null` and makes no call, also over a saved
+     binding. `install --dry-run` makes no call and asks nothing, with both a Muse
+     `pull` and a Codex seat saved. A roster without Codex makes no call.
+   - `CODEX_HOME` from the CLI environment is used, otherwise `~/.codex`; a
+     relative one is skipped with a reason.
+   - Owner edit during setup: with the real `install` and `onboard`, the injected
+     reader changes the saved agents before answering. Setup fails with the
+     "changed during onboarding" error, creates no clone and leaves the edit.
+     Repeat for `install` with the edit made during the Muse question.
+4. **`test/onboard.test.ts`**: extend the default-roster test, which already runs
+   the full CLI, with an existing temporary Codex home and an injected reader. The
+   binding is saved in `config.json` and printed. This also keeps that test away
+   from a real Codex.
+5. **`test/runLoop.recovery.test.ts`**: replace "sends %s to the owner as an
    account hold", which asserts the behavior the issue removes. The same three
    inputs now give no hold, an unpaused issue, `terminal: null`, one read over
-   500 ticks, and one warning, also after a new loop is created. Add one case: an
-   exhausted hold followed by a different-account read keeps its hold and
-   evidence, with no `hold-released` event.
-5. **`test/state.test.ts`**: extend the existing `codexQuota` case to accept `null`
+   500 ticks, and one warning, also after a new loop is created. Add two cases:
+   - After an unconfirmed read, an unrelated hold on the same action, then a new
+     action with its own hold, then a new loop: still one read and one warning,
+     no account hold, and the unrelated holds stay in place.
+   - An exhausted hold with a matching `validatedVersion`, followed by a
+     different-account read with otherwise clear limits, keeps its hold and
+     evidence, with no `hold-released` event.
+6. **`test/state.test.ts`**: extend the existing `codexQuota` case to accept `null`
    on Codex and reject it on another agent.
 
 The unassigned-setting acceptance example is covered by `satisfies` under
 `pnpm typecheck`; a runtime test would only repeat it.
 
-The implementer runs these five files in full, plus `pnpm lint` and
+The implementer runs these six files in full, plus `pnpm lint` and
 `pnpm typecheck`. The full suite belongs to the coordinator.
 
 ```sh
 pnpm exec vitest run --config vitest.config.ts test/codexQuota.test.ts test/runLoop.recovery.test.ts test/state.test.ts
-pnpm exec vitest run --config vitest.system.config.ts test/install.configuration.test.ts test/cli.test.ts
+pnpm exec vitest run --config vitest.system.config.ts test/install.configuration.test.ts test/cli.test.ts test/onboard.test.ts
 ```
 
 ## Alternatives Rejected
@@ -253,13 +303,24 @@ pnpm exec vitest run --config vitest.system.config.ts test/install.configuration
   account ID, which is unknown on first setup, and it would delay the first
   issue's own read by five minutes.
 - **Mark an unconfirmed account `terminal`.** It avoids the hold but leaves Codex
-  shown as `unknown` and blocks a later read after the owner switches back.
+  shown as `unknown` for the action, and it is lost when the next action starts.
+- **Allow a new read on each later hold.** It would notice an owner switching back,
+  but starts more helpers for an account already known to be wrong. The reviewers
+  preferred stopping for the issue, which also matches the issue text.
+- **A new cursor field for the unconfirmed state.** The journal event already
+  exists, survives restarts and is deduplicated.
+- **Limit discovery to `onboard`.** Then "no call on `--dry-run`" would have no
+  meaning, since only `install` accepts it, and `install` users would miss out.
+- **Disable the real reader under Vitest.** Safe, but it silently blocks tests that
+  put a fake `codex` on `PATH`; isolating the home is enough.
 
 ## Risks and Mitigations
 
 - **The agent may use another home.** A running tmux server or custom launcher can
   have a different `CODEX_HOME` than the onboarding shell. The chosen home is
-  printed, and an unconfirmed account now only warns.
+  printed, a later move is reported, and an unconfirmed account now only warns.
+- **Switching back to the saved account mid-issue does not restore quota
+  information** until the next issue. The docs say so.
 - **An owner value that equals a retired default is reset**, for example Claude
   with `Pro`. The issue asks for this; the printed line shows how to restore it,
   but the next onboarding would reset it again. The docs say so.
@@ -281,4 +342,47 @@ Three contained changes: a compiler-checked grouping that decides which agent
 settings survive setup, one optional quota read before setup writes anything, and
 a warning in place of a hold when the account is unconfirmed. They reuse the
 existing reader, prompts, config writer and journal, add no files, and leave
-started issues and the hold release rules unchanged.
+started issues and the hold release rules unchanged. The revision adds the
+reviewers' corrections without adding a file or a state field.
+
+## Review Dispositions
+
+Reviews: claude `003bb1d24d15045ea28fdb5eed399854ffd9ffb0`, codex
+`6482e19610583c9a7ab4439897b36d1b800d794a`, muse
+`06f39989babc20cfe32de865c6c8c50f1b8ccff4`, antigravity
+`44176fe700e0c9c7820ef895dd4830c96d588f5f`. Ballots:
+`65e3f6760d178e07d4e6da08f71dbf2b30352db8`.
+
+### Required changes
+
+| Change | Disposition |
+| --- | --- |
+| [ballot:codex#1] [ballot:claude#1] [ballot:antigravity#1] [ballot:muse#1] | Incorporated: an accepted account change saves a new binding without `validatedVersion`; every other outcome keeps the saved one whole. `src/codexQuota.ts` table; test 2. |
+| [ballot:codex#2] [ballot:claude#3] [ballot:antigravity#2] [ballot:muse#4] | Incorporated: an ID must be nonblank after trimming, checked before a prompt or save, and a rejected read is nonfatal. `src/codexQuota.ts`; test 2, with and without a binding. |
+| [ballot:codex#3] [ballot:claude#2] [ballot:antigravity#3] [ballot:muse#3] | Incorporated: one read of the saved home, plus a warning when the agent's real home differs. `src/codexQuota.ts`; test 2, including a symlink alias. |
+| [ballot:codex#4] [ballot:antigravity#4] [ballot:muse#2] | Incorporated: the journal event is issue-level state that stops scheduling, reads and repeated warnings, with `terminal` null when there is no resource hold. `src/runLoop.ts`; test 5. |
+| [ballot:claude#5] | Incorporated in the stricter form the other ballots ask for: a later hold in a new action causes no further read, rather than a limited number. Test 5. |
+| [ballot:antigravity#5] [ballot:claude#4] [ballot:muse#5] | Incorporated: Grok seats also get `nudgePrelude` `[]`, with a reset line. `src/setupWorkspace.ts` item 3; test 1. |
+| [ballot:codex#5] | Incorporated: both commands take part, with the reason stated. No read or prompt on dry-run, and opting out replaces an existing binding with `null`. `src/cli.ts`, docs; test 3. |
+| [ballot:codex#6] | Incorporated: the real reader is tested through `fakeServer` (test 2), existing CLI tests are isolated (`src/cli.ts`, test 4), and an owner edit during setup is tested (test 3). |
+| [ballot:claude#6] | Incorporated: test 3 covers an edit during the quota check and during the Muse question. |
+| [ballot:muse#6] | Incorporated: the Vitest switch is removed. Home isolation and an injected reader in the default-roster test replace it. `src/cli.ts`; test 4. |
+
+### Review findings about this plan
+
+| Finding | Disposition |
+| --- | --- |
+| claude C1 (moved home), C2 (`validatedVersion`) | Incorporated, as above. |
+| codex 1 (discovery only on `onboard`) | Rejected: only `install` accepts `--dry-run`, so the issue's dry-run rule assumes it takes part. Codex's later ballot asks to document this instead, which the plan does. Boundary: no discovery while an issue runs. |
+| codex 2 (blank ID), codex 3 (`validatedVersion`) | Incorporated, as above. |
+| muse 1 (`validatedVersion`) | Incorporated, as above. |
+| antigravity Claude-1 (later holds start reads) | Incorporated, as above. |
+| antigravity Claude-2 (`validatedVersion`) | Incorporated, as above. |
+| antigravity Claude-3a (Grok prelude) | Incorporated, as above. |
+| antigravity Claude-3b (Codex `["C-m"]` as an old default) | Rejected: coord shipped `["C-j"]` and `["C-j", "C-m"]` for Codex, never `["C-m"]` alone, so the issue's rule keeps it. Delivery is unaffected, because `resolveNudgeKeys` already sends Enter. No ballot requires it. |
+| antigravity Claude-4 (Vitest switch) | Incorporated, as above. |
+
+The remaining findings in these reviews concern the other plans. Where they
+describe a general requirement, this plan already meets it: full defaults history,
+symlinked and relative homes, one opt-out, once-per-issue warnings, no new files,
+and only the assigned test files.
