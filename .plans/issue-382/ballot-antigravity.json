@@ -1,0 +1,37 @@
+{
+  "actionId": "3831c462-61b1-480c-8b5d-7a79a58c6341",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "antigravity",
+  "inputSetHash": "89ca86bda874aa6b6880683e895e0d1afdc5d2c476c0841f7c1cf799a67d2079",
+  "issue": 382,
+  "issueSessionId": "issue-382:42a953b6bde7c09ef4820bd299033fd8337861f0",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "215b5c36998fdc644f3f9b7e094f8aa4b4483f70",
+      "path": ".plans/issue-382/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d855e709e567d022352ddeb7aebd019815e5133c",
+      "path": ".plans/issue-382/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Both plans satisfy all four-file scope and wording requirements for issue #382, and antigravity's plan additionally asserts whitespace-normalized adjacency, R6.final-fix preservation coverage, and retention of the shared mode and format-precedence rules in the existing test without adding fixtures or files.",
+  "requiredChanges": [],
+  "responseSha256": "bf0412077fc7fd4f6b784aab0bd08df735cef9bbcb783aa2eec39e618f078673",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "807d90d9a9e23b33b2495759fa06cfd809294c23",
+      "path": ".plans/issue-382/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d0154616ab67dc0821a776d221a5caa4eeaefe45",
+      "path": ".plans/issue-382/review.md"
+    }
+  ]
+}

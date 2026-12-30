@@ -1,0 +1,37 @@
+{
+  "actionId": "dd3a46ad-b504-4643-b740-6591266807b9",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "antigravity",
+  "inputSetHash": "89ca86bda874aa6b6880683e895e0d1afdc5d2c476c0841f7c1cf799a67d2079",
+  "issue": 382,
+  "issueSessionId": "issue-382:42a953b6bde7c09ef4820bd299033fd8337861f0",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "215b5c36998fdc644f3f9b7e094f8aa4b4483f70",
+      "path": ".plans/issue-382/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d855e709e567d022352ddeb7aebd019815e5133c",
+      "path": ".plans/issue-382/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The plan checks placement and unique occurrence across all five actions and both instruction documents while protecting the shared rules and format precedence in the same existing test.",
+  "requiredChanges": [],
+  "responseSha256": "3fa27a53296d6e32a68d1a8ff9915c2e63dc9bd9a0cc49f5cd210a090ff7b05c",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "807d90d9a9e23b33b2495759fa06cfd809294c23",
+      "path": ".plans/issue-382/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d0154616ab67dc0821a776d221a5caa4eeaefe45",
+      "path": ".plans/issue-382/review.md"
+    }
+  ]
+}
