@@ -1,0 +1,35 @@
+{
+  "actionId": "210730f4-1f1a-421f-806d-d59f6135b1fa",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "antigravity",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6cfb2787ef4bfef0ca7e00ab6b407c65f7a036f2",
+      "path": ".signals/issue-355/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "e0bc0857212844b67de85b223a687a37840f0818",
+      "path": ".signals/issue-355/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1358c3ccffe8ee39f8678af69e6fc6a4aa892913",
+      "path": ".signals/issue-355/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "528aefd8852f39de21f37ba1090e92b653300a69d2f376d45c1bceefaf22ecf6",
+  "issue": 355,
+  "issueSessionId": "issue-355:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "Antigravity holds the highest score (76.25 vs 75 for claude and 71.25 for codex) and was the only pin in uniform repro to pass every Claude status-line/dialog boundary and both Muse wrapped-placeholder clearing and continuation-draft zero-key checks, leaving four small, well-isolated repairs; no coordinator-recorded check results were listed for any pin, so this judgment rests on reading each worktree's code, tests, and docs plus uniform scratch repros.",
+  "requiredChanges": [
+    "In src/tmux.ts:1442 (idleScreenProblem), append the specific blocking row returned by promptProblem(text, \">\", \"antigravity\") on antigravity-no-prompt (omitting the generic fallback) so older unboxed Antigravity drafts such as \"Antigravity CLI\\n> my draft\\n? for shortcuts · Gemini\\n\" quote the draft line.",
+    "In src/tmux.ts:1382 (quoteRow), truncate by Unicode code points (Array.from(safe)) instead of UTF-16 .slice() so surrogate pairs like 🚀 at the 40/120-char boundary never split into lone surrogates, and include return alongside enter/esc(?:ape)? in CLAUDE_DIALOG_ROW at src/tmux.ts:279.",
+    "In src/tmux.ts:1497 (idleInput for Claude), also check visible -- NORMAL -- / -- VISUAL / Vim: Normal / Vim: Visual below Claude's box so Space is withheld even when .claude/settings.local.json sets editorMode: \"normal\", and in src/tmux.ts:1510 (idleInput for Codex), exclude bare ^(?:yes|no|cancel)(?:[,.]|$) on Codex's first row and dialogBelow(tail.footer) so unnumbered › Yes / No menus receive no Space.",
+    "In test/tmux.test.ts, move the masked secret token at line 2828 across the 40-char truncation cut, add tests covering unboxed Antigravity draft quoting, a dialog opening after Space clears a suggestion, Claude -- NORMAL -- under editorMode: \"normal\", and Codex › Yes / No above a known footer, and remove the unused onSpace option on deliver at line 1589 (or reuse deliver in lines 1664-1725)."
+  ],
+  "responseSha256": "e03c58ee7335cdc353f0a08bfec2c1023cff3e95c3d296b3d8e119e71b288830"
+}

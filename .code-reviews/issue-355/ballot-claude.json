@@ -1,0 +1,37 @@
+{
+  "actionId": "c5ac6812-92f6-4fd7-ab00-c8080003b0ac",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6cfb2787ef4bfef0ca7e00ab6b407c65f7a036f2",
+      "path": ".signals/issue-355/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "e0bc0857212844b67de85b223a687a37840f0818",
+      "path": ".signals/issue-355/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1358c3ccffe8ee39f8678af69e6fc6a4aa892913",
+      "path": ".signals/issue-355/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "528aefd8852f39de21f37ba1090e92b653300a69d2f376d45c1bceefaf22ecf6",
+  "issue": 355,
+  "issueSessionId": "issue-355:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "Codex has my highest complete score (83.75, against 78.75 for claude and 76.25 for antigravity), so this vote does not depart from it. It delivers the whole approved plan, quotes blocking rows that the other two leave out, and is the only one that kept Space out of the scripted Codex menu with unnumbered Yes and No rows. No implementation has a critical failure. Its weak point is the rule that tells a status line from a dialog, which is wrong in both directions for some rows, so I ask for that to be repaired. I tried the four rule changes together on a scratch copy of this pin with my own scripted screens: the listed status rows restarted, the listed dialogs waited, and the issue's screen and the other dialogs I tried did not change. Uncertainty: the coordinator lists no test results for any pin, I did not run any implementation's test files, nothing was tried on a live CLI, and no capture of the new Codex suggestion exists.",
+  "requiredChanges": [
+    "src/tmux.ts:277: a status line below Claude's closed box must not block a restart because it contains the word `space` or `tab`, or a branch ending in a key name. `disk space: 120GB free` and `tab: 3 of 5` now defer every restart and stop the Space test, though the original source restarted at both. `feat/esc: 3 files` also defers. Count only enter, return and esc as keys before `:` or `=`, and ignore a key name that follows `/` or `.`. Keep blocking `Enter = accept, Esc = reject`, `Space to toggle` and `[Enter] Accept  [Esc] Reject`.",
+    "src/tmux.ts:274: `allow`, `approve`, `confirm`, `deny` or `reject` should block only when alone or followed by a word, as section A of the plan says. A status line starting with `approve/login-flow`, `allow/cors-fix` or `confirm · Opus` now defers every restart. Keep blocking `Approve` and `Allow once`.",
+    "src/tmux.ts:286: a question must still block when the answers below it carry more text or share one row. `Continue?` above `Yes, continue` and `No, go back`, `Delete it?` above `No, keep it`, and `Continue?` above `Yes   No` now restart Claude over the dialog. The original source waited at all three. Accept text after a comma or full stop, and a row made only of yes, no and cancel.",
+    "src/tmux.ts:276 and 278: key instructions that blocked a restart before must still block. `Press ctrl+c to cancel`, `↓/↑ to move` and `↑/↓ to pick` below Claude's box now restart it. Accept a ctrl combination after `press`, the arrows in either order, and `to` followed by any word after the arrows. Token counts such as `175.9k↑ 354↓` and `↓2 ↑1 main` must still restart.",
+    "test/tmux.test.ts: add the rows above to the existing restart tables, with the status rows in the table that restarts and the dialog rows in the table that defers. No new file or fixture is needed.",
+    "test/tmux.test.ts:2779 and 2793: check that a running turn keeps the exact sentence `its screen shows a running turn`. The running-turn cases accept any string as the reason, so putting the ticking timer into the wait message would pass, although the plan forbids it."
+  ],
+  "responseSha256": "e16c7a444f0830dbc3ab000640fe87ec2eec66de900f7850f4b5237fb9d68a78"
+}

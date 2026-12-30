@@ -1,0 +1,36 @@
+{
+  "actionId": "c94abd49-ec63-4831-b1a4-132d35583b91",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6cfb2787ef4bfef0ca7e00ab6b407c65f7a036f2",
+      "path": ".signals/issue-355/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "e0bc0857212844b67de85b223a687a37840f0818",
+      "path": ".signals/issue-355/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1358c3ccffe8ee39f8678af69e6fc6a4aa892913",
+      "path": ".signals/issue-355/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "528aefd8852f39de21f37ba1090e92b653300a69d2f376d45c1bceefaf22ecf6",
+  "issue": 355,
+  "issueSessionId": "issue-355:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "Every pin requested replacement over a real menu and submitted an edited draft on retry in my scripted checks. All require repair. Codex had the highest complete score and is the safest starting point because it already kept Space out of the unnumbered Codex menu and a live Claude Normal footer despite stale Insert text, handled Muse’s wrapped placeholder and quoted the unboxed Antigravity draft. Its missed Enter instruction can be addressed locally while retaining those guards. The action supplied no coordinator check results, so I relied on the pinned code, test review and identical scripted checks. Live CLI behavior remains unverified.",
+  "requiredChanges": [
+    "In src/tmux.ts:270–278, recognize a standalone key followed by “to” and an action even when the verb is absent from KEY_ACTION. The rows “Run this command?”, “Run once”, “Skip”, “Enter to run” below Claude’s box allowed respawn and Space. Add scripted restart and zero-key nudge cases, also covering “Enter to close”. Keep the relaxed matcher local to the intended checks and preserve ordinary arrow and branch statuses.",
+    "Protect a draft seen changing during the Space check across subsequent nudge calls. In src/tmux.ts:2924–2963 the guard expires before the next poll, which submits “my notes about <current UUID>” with Escape and Enter. Track rejected input by target so an ID alone cannot authorize that edit on retry, including edits first seen on the final recapture. Test two polls on one controller with no text, submit keys or charges, and preserve submit-only recovery for genuine pending messages. Clear the protection when appropriate, including on an empty input.",
+    "At src/tmux.ts:2704–2716, recognize the probe’s own single-space insertion anywhere in the draft, including at an interior cursor. Preserve suppression for the observed result so a second poll of “edit ing” after probing “editing” sends no further Space. Keep genuine changed text eligible, never delete owner input, and cover the two polls with the existing scripted fixture.",
+    "At src/tmux.ts:273, exclude slash-delimited branch components from the yes/no control pattern. Add “repo · feature/y/n · main” to the ready cases and retain blocking for standalone y/n and yes/no choices.",
+    "Avoid parsing the identical successful capture twice in src/tmux.ts:2946–2951 and 2929. Reuse the empty-input proof from testSuggestion for that capture while retaining the pending-message and readiness checks and independently checking each fresh capture before typing."
+  ],
+  "responseSha256": "2cc3e1aac880b204f6d3af7f45f451787daf5040cd3d3db18b0760ae9b41c5a1"
+}
