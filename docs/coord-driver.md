@@ -478,6 +478,13 @@ choice, fonts and roster in `start.json`. An attach or numeric resume override
 lasts for that invocation. Older issues use available workspace settings.
 See [setup](setup-workspace.md#browser-terminals) for themes and prerequisites.
 
+With local interactive `xterm`, `coord N`, `coord run --issue N` and
+`coord resume --issue N --run` return to the shell once the browser page
+is open or verified and the hosted coordinator owns the session. Exit 0
+here confirms handoff. Check the **Coord** tab for progress and the final
+result. Use `coord attach N` to reopen the page or `coord detach N` to stop
+the session. Rejoining during teardown follows the remaining output.
+
 For an issue, the **Coord** tab connects to the coordinator's tmux
 `control` window, even when the issue started with `--owner-ui none`.
 Select a pending question in the header to answer it there. A stopped
@@ -1131,12 +1138,13 @@ question, is idempotent for the same answer, and cannot create round 4.
 
 ### Foreground interactive controls
 
-With a terminal, `coord N`, `coord run` and `coord resume --run` attach
-to the same prompt as the Coord tab. Closing the terminal leaves work
-running. With redirected input or output the caller follows the log and
-forwards SIGINT and SIGTERM. Both return the coordinator's exit code when
-it stops. Owner CLI commands remain usable from another shell. Logs clear
-and redraw the current edit.
+Use the controls below in the browser **Coord** tab after an `xterm`
+handoff. If the browser cannot open or reconnect, the launching terminal
+attaches to the coordinator prompt, just as it does for `terminal` and
+`none`. Closing that terminal leaves work running. With redirected input
+or output the caller follows the log, forwards SIGINT and SIGTERM, and
+returns the coordinator's exit code. Owner CLI commands remain usable
+from another shell. Logs clear and redraw the current edit.
 
 | Key | Operation |
 | --- | --- |

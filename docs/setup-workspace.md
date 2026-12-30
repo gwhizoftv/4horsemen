@@ -140,6 +140,14 @@ Other hosts default to manual tmux commands.
 
 ### Browser terminals
 
+With `xterm` selected, local interactive `coord N`, `coord run --issue N`
+and `coord resume --issue N --run` return to the shell after the browser
+page connects and the coordinator claims its pane. Use the **Coord** tab
+for controls and results. Run `coord attach N` to reopen the page or
+`coord detach N` to stop. If the page cannot connect, the terminal
+attaches to the console. Redirecting input or output keeps the launcher
+following the log until the coordinator exits.
+
 Use a local macOS or Ubuntu desktop with tmux and a default browser. The
 launcher uses `open` on macOS and `xdg-open` on Ubuntu. The page uses the
 local `@xterm/xterm` and `@xterm/addon-fit` packages. The driver uses `ws`

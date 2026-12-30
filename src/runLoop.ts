@@ -141,7 +141,7 @@ import { prepareAgentIssueBranches } from "./prepareAgentBranch.js";
 import { coordCliEntry, withGitHubAccount, type GitHubProfile } from "./githubAuth.js";
 import {
   defaultTerminalBackend, harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, WAKE_UP_TEXT,
-  issueTerminalWorkspace, type OwnerReminderOutcome, type PaneIdentity, type TerminalAdapter
+  issueTerminalWorkspace, type OpenOwnerAgentClientsResult, type OwnerReminderOutcome, type PaneIdentity, type TerminalAdapter
 } from "./terminal.js";
 import { sha256, sha256OfFile } from "./hash.js";
 
@@ -1539,7 +1539,7 @@ export class CoordinatorRunLoop {
   }
 
   /** Owner startup/attach may repair terminals while workflow delivery stays held. */
-  async restoreTerminals(beforeRepair?: () => Promise<void>): Promise<void> {
+  async restoreTerminals(beforeRepair?: () => Promise<void>): Promise<OpenOwnerAgentClientsResult | null> {
     const start = readStartState(this.paths);
     const snapshot = readCursorsState(this.paths);
     if (snapshot.completed || snapshot.abandoned) {
@@ -1575,7 +1575,7 @@ export class CoordinatorRunLoop {
         await this.terminal.openOwnerAgentClients(start.issue, agents, { onlyMissing: true, assertAuthority: assertCurrent });
       assertCurrent();
       for (const message of await this.terminal.confirmLaunch?.(start.issue, this.log) ?? []) this.log(message);
-      if (!opened) return;
+      if (!opened) return null;
       assertCurrent();
       if (opened.status === "opened" && opened.count > 0) {
         this.log(opened.viewer === "xterm" ? `Connected ${opened.count} browser terminal(s).` :
@@ -1588,7 +1588,9 @@ export class CoordinatorRunLoop {
           : "Owner Terminal auto-open is unavailable on this platform. Attach manually:");
         for (const command of opened.commands) this.log(`  ${command}`);
       }
+      return opened;
     }
+    return null;
   }
 
   private authority(cursors: CursorsState, allowCompleted = false): CursorsState {

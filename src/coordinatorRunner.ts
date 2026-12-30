@@ -9,7 +9,7 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as wait } from "node:timers/promises";
 import { assertNoSymlink, containedPath, coordinatorDirectory, coordinatorLog, type IssueRuntimePaths } from "./paths.js";
 import { sha256 } from "./hash.js";
-import { atomicWriteJson, readCursorsState, readStartState, type CoordinatorConfig } from "./state.js";
+import { atomicWriteJson, readCursorsState, readStartState, StateConflictError, type CoordinatorConfig } from "./state.js";
 import { outstandingHooks } from "./postComplete.js";
 import { existingIssueRuntime, legacyRoot, matchingLegacyIssues } from "./workspace.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
@@ -335,7 +335,9 @@ export const stoppedConsole = (paths: IssueRuntimePaths) => {
 /** Hold the reader open across teardown, even if a wipe follows immediately. */
 export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecord, output: (text: string) => void,
   attach: (() => Promise<void>) | undefined, paneExit: () => Promise<{ code: number; output: string }>,
-  restore?: () => Promise<void>) {
+  restore?: () => Promise<void>,
+  handoff?: { isCurrent(): boolean; completed(): boolean; message(): string | undefined }) {
+  let buffered = !!attach || !!handoff;
   const file = logPath(paths);
   const id = sha256(record.token);
   const current = openSync(file, "r");
@@ -367,7 +369,7 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
     }
     if (!text) return;
     tail = (tail + text).slice(-2 * limit);
-    if (!attach) output(text.replace(exitLine, ""));
+    if (!buffered) output(text.replace(exitLine, ""));
   };
   const drain = () => {
     const start = offset(current);
@@ -395,17 +397,42 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       }
     };
     drain();
-    for (const join of [restore, attach]) {
-      if (!join || exitLine.test(tail) || !fstatSync(current).nlink) continue;
-      try { await join(); }
+    const linked = () => !exitLine.test(tail) && !!fstatSync(current).nlink;
+    const join = async (operation: () => Promise<void>) => {
+      try { await operation(); }
       catch (error) {
         drain();
-        if (!exitLine.test(tail) && await alive() && !completing()) throw error;
-        break;
+        if (!exitLine.test(tail) && await alive()) {
+          if (!handoff) {
+            if (!completing()) throw error;
+          } else if (linked() && handoff.isCurrent() &&
+              (!(error instanceof StateConflictError) || !handoff.completed())) throw error;
+        }
+        return false;
       }
       drain();
+      return true;
+    };
+    const restored = !restore || (linked() && await join(restore));
+    let canAttach = restored;
+    if (handoff) {
+      // Restore can outlast the selected run. Saved completion takes precedence
+      // even while post-completion hooks keep the coordinator alive.
+      const live = linked() && await alive();
+      drain();
+      canAttach = restored && live && linked() && handoff.isCurrent() && !handoff.completed();
+      const message = canAttach && handoff.message();
+      if (message) {
+        output(message);
+        return 0;
+      }
+      if (!canAttach || !attach) {
+        buffered = false;
+        if (tail) output(tail.replace(exitLine, ""));
+      }
     }
-    if (attach) {
+    if (canAttach && attach && linked()) await join(attach);
+    if (buffered) {
       if (!exitLine.test(tail) && await alive() && !completing()) {
         if (tail) printTail();
         output(`Coordinator still running. Rejoin with coord ${record.issue}.\n`);
@@ -423,10 +450,10 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       const pane = await paneExit();
       if (fstatSync(current).nlink) fallback = pane;
     }
-    if (attach && tail) printTail();
+    if (buffered && tail) printTail();
     if (fallback?.output) {
       const crash = paneDiagnostic(tail, fallback.output);
-      if (crash) output((!attach && tail && !tail.endsWith("\n") ? "\n" : "") + crash + "\n");
+      if (crash) output((!buffered && tail && !tail.endsWith("\n") ? "\n" : "") + crash + "\n");
     }
     return code === undefined ? fallback?.code ?? 1 : Number(code);
   } finally {

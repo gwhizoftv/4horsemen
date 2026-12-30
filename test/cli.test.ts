@@ -1,3 +1,4 @@
+import { BareMirror } from "../src/mirror.js";
 import { claimRunner, currentRunner, liveRunner, observeRunner, ownsConsole, openRunnerLog, followRunner, stoppedConsole } from "../src/coordinatorRunner.js";
 import * as runners from "../src/coordinatorRunner.js";
 import { defaultTerminalBackend } from "../src/terminal.js";
@@ -25,7 +26,7 @@ import {
   mutateCursorsState,
   readJournal,
   readStartState,
-  writeCursorsState
+  StateConflictError, writeCursorsState
 } from "../src/state.js";
 import { sha256 } from "../src/hash.js";
 import { TmuxController } from "../src/tmux.js";
@@ -494,6 +495,103 @@ it("joins a start without touching its clones and guards resume, wipe and uninst
     expect(hostConsole).toHaveBeenCalledTimes(1);
   } finally { owner?.release(); vi.unstubAllEnvs(); }
 });
+
+function browserConsole(paths: ReturnType<typeof issueRuntimePaths>) {
+  const input: TerminalInput = new PassThrough(), output: TerminalOutput = new PassThrough();
+  input.isTTY = output.isTTY = true;
+  const io = { stdout: vi.fn(), stderr: vi.fn() };
+  const followConsole = vi.fn(async () => {});
+  let owner: ReturnType<typeof claimRunner> | undefined;
+  const claim = (token?: string) => {
+    vi.stubEnv("TMUX_PANE", "%12");
+    owner = claimRunner(paths.coordRoot, 1, "coordinator", token);
+    return openRunnerLog(paths, owner.row.token);
+  };
+  const hostConsole = vi.fn(async (_issue: number, _argv: string[], env: NodeJS.ProcessEnv) => {
+    claim(env.COORD_CLAIM_HANDOVER);
+    return "%12";
+  });
+  const adapter = Object.assign(new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup), {
+    hostConsole, followConsole, startSession: async () => {}, confirmLaunch: async () => ["launch warning"],
+    openOwnerAgentClients: vi.fn(async () => ({ status: "opened", count: 1, viewer: "xterm" } as const))
+  });
+  const options = { terminal: { input, output }, io, processRunner: successfulStartGit,
+    terminalBackend: { ...defaultTerminalBackend, create: () => adapter } };
+  return { options, claim, adapter, followConsole, hostConsole, text: () => io.stdout.mock.calls.flat().join(""),
+    cleanup: () => { owner?.release(); vi.unstubAllEnvs(); } };
+}
+
+it("hands a fresh numeric launch to the browser through default start effects", async () => {
+  const f = setup();
+  const b = browserConsole(issueRuntimePaths(f.runtime, 1));
+  const mirror = vi.spyOn(BareMirror.prototype, "initialize").mockResolvedValue(undefined);
+  try {
+    const code = await runCli(["1", "--pause", "--profile", "solo", "--config", f.configPath,
+      "--coord-runtime", f.runtime, "--owner-ui", "xterm"], b.options);
+    expect(code, JSON.stringify(b.options.io.stderr.mock.calls)).toBe(0);
+    expect(b.adapter.openOwnerAgentClients).toHaveBeenCalledTimes(1);
+    expect(b.text()).toMatch(/launch warning.*browser Coord tab.*coord attach 1.*coord detach 1/s);
+    expect(b.followConsole).not.toHaveBeenCalled();
+    expect(currentRunner(f.runtime, 1)?.purpose).toBe("coordinator");
+  } finally { mirror.mockRestore(); b.cleanup(); }
+});
+
+it.each(["run", "resume", "live", "failed", "unsupported", "none", "terminal", "stdin", "stdout",
+  "no adapter", "stream", "completed", "conflict", "teardown", "exit", "error", "crash"])(
+  "handles local browser console on %s", async mode => {
+    const { paths } = await pausedSoloIssue();
+    const b = browserConsole(paths);
+    const { options, adapter, followConsole, hostConsole } = b;
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), ownerUi: { kind: "xterm" },
+      postComplete: [{ name: "grade", argv: ["grade"] }] }));
+    const complete = () => mutateCursorsState(paths, state => ({ ...state, completed: true }));
+    const starting = ["run", "resume", "crash"].includes(mode);
+    const log = starting ? undefined : b.claim();
+    log?.write("Controls: status\n");
+    if (mode === "stdin") options.terminal.input.isTTY = false;
+    if (mode === "stdout") options.terminal.output.isTTY = false;
+    if (mode === "no adapter" || mode === "stream") Object.assign(adapter, { followConsole: undefined });
+    if (mode === "crash") {
+      hostConsole.mockResolvedValue("%12");
+      Object.assign(adapter, { consoleExit: async () => ({ code: 7, output: "early crash" }) });
+    }
+    const finish = () => { log!.write("final output\n"); log!.finish(7); };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (mode === "teardown") { complete(); timer = setTimeout(finish, 100); }
+    const restoreTerminals = vi.fn(async () => {
+      if (mode === "error") throw new Error("repair failed");
+      if (mode === "exit") finish();
+      if (["completed", "conflict"].includes(mode)) complete();
+      if (["completed", "conflict", "stdin", "stdout", "stream"].includes(mode)) timer = setTimeout(finish, 100);
+      if (mode === "conflict") throw new StateConflictError("Issue finished or its roster changed during terminal recovery.");
+      if (mode === "unsupported") return { status: "unsupported", commands: [] } as const;
+      if (mode === "failed" || mode === "stream") return { status: "failed", commands: [], error: "offline" } as const;
+      return { status: "opened", count: 1, viewer: "xterm" } as const;
+    });
+    const argv = mode === "resume" ? ["resume", "--issue", "1", "--run"] : ["run", "--issue", "1"];
+    if (mode === "none" || mode === "terminal") argv.push("--owner-ui", mode);
+    try {
+      const code = await runCli([...argv, "--coord-runtime", paths.coordRoot], {
+        ...options, makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals })
+      });
+      const errors = options.io.stderr.mock.calls.flat().join("");
+      const success = ["run", "resume", "live", "no adapter"].includes(mode);
+      const fallback = ["failed", "unsupported", "none", "terminal"].includes(mode);
+      expect(code, errors).toBe(success || fallback ? 0 : mode === "error" ? 2 : 7);
+      expect(restoreTerminals).toHaveBeenCalledTimes(mode === "teardown" ? 0 : 1);
+      expect(hostConsole).toHaveBeenCalledTimes(starting ? 1 : 0);
+      expect(followConsole).toHaveBeenCalledTimes(fallback ? 1 : 0);
+      expect(b.text().includes("browser Coord tab")).toBe(success);
+      if (success) expect(b.text()).not.toContain("Controls:");
+      if (fallback) expect(followConsole).toHaveBeenCalledWith(1, "%12", expect.any(Function));
+      if (mode === "error") expect(errors).toContain("repair failed");
+      if (mode === "crash") expect(errors).toContain("early crash");
+      else if (code === 7) {
+        expect(b.text().match(/Controls:/g)).toHaveLength(1);
+        expect(b.text().match(/final output/g)).toHaveLength(1);
+      }
+    } finally { clearTimeout(timer); b.cleanup(); }
+  });
 
 const remoteRejoin = async () => {
   const { paths, args } = await pausedSoloIssue();
@@ -1062,7 +1160,8 @@ it("restores recent output before the live rejoin hint and reports live attachme
   } finally { owner.release(); }
 });
 
-it.each([true, false])("never follows a successor during restoration or on first read (finished %s)", async finished => {
+it.each([[true, false], [false, false], [true, true]] as const)(
+  "never follows a successor during restoration or on first read (finished %s, browser %s)", async (finished, browser) => {
   const { paths, owner, log, dead } = runnerFixture();
   let output = "";
   const write = (s: string) => { output += s; };
@@ -1078,7 +1177,8 @@ it.each([true, false])("never follows a successor during restoration or on first
     other.finish(0);
     successor.release();
   };
-  expect(await followRunner(paths, dead, write, attach, pane, replace)).toBe(finished ? 7 : 1);
+  const handoff = browser ? { isCurrent: () => false, completed: () => false, message: () => "wrong run" } : undefined;
+  expect(await followRunner(paths, dead, write, attach, pane, replace, handoff)).toBe(finished ? 7 : 1);
   expect(output).toBe("original\n");
   for (const client of [attach, undefined])
     await expect(followRunner(paths, dead, write, client, pane)).rejects.toThrow("Coordinator changed");
