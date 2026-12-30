@@ -1,0 +1,71 @@
+{
+  "actionId": "cb90de89-9b83-4f8d-9c9a-174ab8a02a5c",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "4d8ac048d429fa61d27f32199e65b6d3b6bef2715716bae9416644f8f909f120",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "fc42b2341c2164fb7e24ce3370e723853093db39",
+      "path": ".plans/issue-377/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d8b8638fbcd1aad7ebe978307a7719739977a621",
+      "path": ".plans/issue-377/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "b5ac31e8b8164c86443f6cec4dc7d9ca9702b866",
+      "path": ".plans/issue-377/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "3d83ff972357abf6ad95d1b7f223ad3e6da80f9a",
+      "path": ".plans/issue-377/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "fe270eee98f8ed0eb55d17fb610dc42a481e4ce6",
+      "path": ".plans/issue-377/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan best satisfies issue 377 by confirming openOwnerAgentClients before local TTY xterm handoff, keeping live restoration inside followRunner with existing log-pinning and fallback semantics intact, naming the correct Vitest configs, and needing only three targeted clarifications on the pending-hook completion race, real defaultStartEffects test coverage, and drain buffering.",
+  "requiredChanges": [
+    "Specify the concrete mechanism in followRunner (or its xterm restore/handoff path) so a same-run completed state during restore — including when postComplete hooks are still outstanding and completing() is false — suppresses both browser handoff and followConsole and drains through teardown/exit instead of rethrowing restoreTerminals's StateConflictError, while preserving propagation of unrelated restore errors, and cover this with a pending-hook test.",
+    "Add at least one fresh-start CLI test in test/cli.test.ts that executes real defaultStartEffects (with BareMirror.prototype.initialize and the terminal adapter stubbed rather than injecting startEffects alongside fakeLoop) so returning openOwnerAgentClients's result through defaultStartEffects -> startIssue -> runIssue is exercised end-to-end.",
+    "Ensure followRunner's initial drain does not write coordinator logs or the hotkey banner to output while the optional handoff callback is pending (either require attach alongside handoff or buffer until handoff decides and flush tail if degrading to non-attach streaming)."
+  ],
+  "responseSha256": "a6e7c763ecbe0e7c3608ef3d6de150d28690bbafb69993a97542d8f42202414a",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5e00fc396b2b6614b603ae69ca6b40520685f0ee",
+      "path": ".plans/issue-377/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d14e412f41fead8fa4ab84feda1979475830f021",
+      "path": ".plans/issue-377/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d853facd0fadc68fcc57957cc097de80f7fe88ad",
+      "path": ".plans/issue-377/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "a633d61bc218a4054f554925b1c6005209052aef",
+      "path": ".plans/issue-377/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "e3b7de9f42b72e4a0e76846cea0180edb0595d7a",
+      "path": ".plans/issue-377/review.md"
+    }
+  ]
+}

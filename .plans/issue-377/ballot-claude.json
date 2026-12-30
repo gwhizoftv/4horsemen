@@ -1,0 +1,72 @@
+{
+  "actionId": "f4ab1a69-4687-425d-93ce-819243327dcf",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "4d8ac048d429fa61d27f32199e65b6d3b6bef2715716bae9416644f8f909f120",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "fc42b2341c2164fb7e24ce3370e723853093db39",
+      "path": ".plans/issue-377/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d8b8638fbcd1aad7ebe978307a7719739977a621",
+      "path": ".plans/issue-377/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "b5ac31e8b8164c86443f6cec4dc7d9ca9702b866",
+      "path": ".plans/issue-377/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "3d83ff972357abf6ad95d1b7f223ad3e6da80f9a",
+      "path": ".plans/issue-377/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "fe270eee98f8ed0eb55d17fb610dc42a481e4ce6",
+      "path": ".plans/issue-377/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan exits only on a confirmed browser page, keeps restoration inside followRunner so the joined run's log stays open, falls back to the terminal console otherwise, limits completed-run handling to xterm, and names test commands that run both changed files, so it needs only clarifications and one stronger test.",
+  "requiredChanges": [
+    "Add one fresh-start CLI test that runs through the real defaultStartEffects, with BareMirror.prototype.initialize and the terminal adapter stubbed and openOwnerAgentClients returning { status: \"opened\", viewer: \"xterm\" }. Assert the handoff line, exit 0 and no followConsole. The returned field is optional, so a test that injects startEffects still passes if defaultStartEffects drops the result, and a real coord N would attach tmux again.",
+    "Name the exact change that drains teardown when an xterm rejoin's issue completes during restore. completing() in followRunner is false while post-completion hooks are outstanding, so today the restore conflict is rethrown and the command exits 2. On the handoff path only, once saved state shows this same run completed, skip both handoff and attach and follow to its exit code. Ignore only the completion conflict; other restore errors must still propagate. Terminal and none modes keep their current behavior.",
+    "Make the completion-during-restore tests include a pending post-completion hook, once with restoration throwing its completion conflict and once with restoration succeeding on a confirmed page. Both must return the coordinator's final teardown exit code, with no handoff line and no followConsole. Without a pending hook, the existing completing() check already covers the race and the tests would not exercise the fix.",
+    "State how followRunner buffers output when the handoff callback is supplied but no attach callback is available. Today readRemaining writes to output whenever attach is undefined, so the first drain would print the log and hotkey banner before the handoff decision. The simplest fix is to supply the handoff callback only when the existing attach callback is also available."
+  ],
+  "responseSha256": "cdef7420efcd7c1b8f857f553d61c0161c54670c4b533ea89025a7694967f188",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5e00fc396b2b6614b603ae69ca6b40520685f0ee",
+      "path": ".plans/issue-377/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d14e412f41fead8fa4ab84feda1979475830f021",
+      "path": ".plans/issue-377/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d853facd0fadc68fcc57957cc097de80f7fe88ad",
+      "path": ".plans/issue-377/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "a633d61bc218a4054f554925b1c6005209052aef",
+      "path": ".plans/issue-377/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "e3b7de9f42b72e4a0e76846cea0180edb0595d7a",
+      "path": ".plans/issue-377/review.md"
+    }
+  ]
+}

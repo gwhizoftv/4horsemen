@@ -1,0 +1,71 @@
+{
+  "actionId": "d6c14f5c-f30e-4ef3-af9c-184cc89e05fc",
+  "agent": "grok",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "4d8ac048d429fa61d27f32199e65b6d3b6bef2715716bae9416644f8f909f120",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "fc42b2341c2164fb7e24ce3370e723853093db39",
+      "path": ".plans/issue-377/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d8b8638fbcd1aad7ebe978307a7719739977a621",
+      "path": ".plans/issue-377/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "b5ac31e8b8164c86443f6cec4dc7d9ca9702b866",
+      "path": ".plans/issue-377/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "3d83ff972357abf6ad95d1b7f223ad3e6da80f9a",
+      "path": ".plans/issue-377/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "fe270eee98f8ed0eb55d17fb610dc42a481e4ce6",
+      "path": ".plans/issue-377/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex keeps join restore inside followRunner, confirms the xterm viewer, and falls back when the browser is unconfirmed, but the selected plan still needs the outstanding-hook restore race, completion-before-handoff check, and a defaultStartEffects fresh-start test spelled out before implementation.",
+  "requiredChanges": [
+    "Specify the followRunner restore-error path so a live xterm rejoin whose same run completed still drains teardown when restoreTerminals throws, including while post-completion hooks are outstanding and completing() is false.",
+    "Before printing the xterm handoff line, check same-run completion first so a completed issue cannot be announced as still running in the browser Coord tab.",
+    "Add one fresh-start CLI test that executes defaultStartEffects and the real openOwnerAgentClients result path, not only injected startEffects."
+  ],
+  "responseSha256": "b38eb6b0bccc6910a584e53e9c932f670be88ecedb20efb884f452dc77b1c47d",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5e00fc396b2b6614b603ae69ca6b40520685f0ee",
+      "path": ".plans/issue-377/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d14e412f41fead8fa4ab84feda1979475830f021",
+      "path": ".plans/issue-377/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d853facd0fadc68fcc57957cc097de80f7fe88ad",
+      "path": ".plans/issue-377/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "a633d61bc218a4054f554925b1c6005209052aef",
+      "path": ".plans/issue-377/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "e3b7de9f42b72e4a0e76846cea0180edb0595d7a",
+      "path": ".plans/issue-377/review.md"
+    }
+  ]
+}
