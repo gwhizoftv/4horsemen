@@ -1,0 +1,46 @@
+{
+  "actionId": "a46e6889-b164-4673-a728-faa0d94719f0",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "antigravity",
+  "inputSetHash": "349fd5466dfabdfd60f1ef6fd5dc5916a657160dac73865ca3cdecf18e09ad84",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a06391de49112eeef88d4e438d38d499f8bd02f5",
+      "path": ".plans/issue-338/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c00b87b54835a1d74db3621fd1cc3f49d2307fac",
+      "path": ".plans/issue-338/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Antigravity provides the stronger starting point for session-bound guard evidence, stored Copilot login, local doctor checks and owner controls, subject to revisions for containment, delivery and recovery.",
+  "requiredChanges": [
+    "Export COPILOT_DISABLE_LOGIN_SHELL_ENV=1 and test that the Git and gh wrappers and selected account survive shell startup without reintroducing workspace credentials into Copilot authentication.",
+    "Specify enforceable least-privilege grants for built-in tools and shell children on both platforms. Avoid blanket shell approval combined with writable added paths. Path-specific write rules do not govern shell commands. Demonstrate denied writes to disposable coordinator files and inputs plus successful reads and own response writes, and fail closed when enforcement is unavailable.",
+    "Check effective Claude and Copilot hook sources including untracked settings at install, launch and repair. Preserve product files and require exclusive active native preToolUse plus the shim. Block with remediation if the native guard cannot coexist safely instead of silently degrading to shim-only operation.",
+    "Use split, freshly gated automatic sends with exact pending text verification before Enter. Never let hook idle override unknown layouts. Test a permission dialog or changed draft arriving after text and preserve the existing explicit owner reminder contract.",
+    "Freeze a concrete owner-selected or reliably resolved model and installed version before dispatch, forwarding that model on repair. Handle missing evidence explicitly, avoid hard-coded model defaults, and test a changed preference on relaunch.",
+    "Keep doctor local and synchronous, distinguish missing login from unverifiable credential state, and test stale account metadata. A historic username or provider URL alone cannot prove sign-in.",
+    "Bind trust ownership to the canonical settings file and clone, preserving owner trust across COPILOT_HOME changes, or use manual approval of only the clone. Test removal under changed settings.",
+    "Scope new deselection cleanup to Copilot. Preserve unrelated seat lifecycles and defer new final-review eligibility unless reliable session replacement is demonstrated end to end."
+  ],
+  "responseSha256": "3d57a96160b945471c8905159af5948512a4c35005705b228893eaad81697d6c",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6488ac29c4082f7dbc5da29a58a9521a3935ff0d",
+      "path": ".plans/issue-338/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2ac719e610d3508cf04b8b2c73c1a6ba1f489b06",
+      "path": ".plans/issue-338/review.md"
+    }
+  ]
+}

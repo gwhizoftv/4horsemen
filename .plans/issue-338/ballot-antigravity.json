@@ -1,0 +1,45 @@
+{
+  "actionId": "774d7c58-f134-4d1a-a8e2-762a5911b98b",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "antigravity",
+  "inputSetHash": "349fd5466dfabdfd60f1ef6fd5dc5916a657160dac73865ca3cdecf18e09ad84",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a06391de49112eeef88d4e438d38d499f8bd02f5",
+      "path": ".plans/issue-338/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "c00b87b54835a1d74db3621fd1cc3f49d2307fac",
+      "path": ".plans/issue-338/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Antigravity's plan preserves copilot login alongside workspace GitHub account isolation, wires full lifecycle hooks required for containment-probe corroboration and status projection, keeps doctor synchronous and remind() unrestricted, and needs only targeted revisions to tighten launcher env/permissions, split-send gating, trust provenance, and scope.",
+  "requiredChanges": [
+    "Export COPILOT_DISABLE_LOGIN_SHELL_ENV=1 in scripts/lib/launcher.sh for copilot so login-shell profile capture cannot shadow .coord/bin on PATH or re-inject GH_TOKEN/GITHUB_TOKEN.",
+    "Use the split send path in TmuxController.typeAndSubmit() for copilot with fresh pane/composer checks before each key, require wholePromptPending before sending Enter, and remove hookIdle() layout-drift override so an unrecognized screen or a permission prompt arriving after text never receives Enter.",
+    "Do not pass --add-dir \"$coord_agent_dir\" with --allow-tool=shell; keep --add-dir scoped to coord_drop, coord_responses, inputs, and worktrees (matching other agents), grant explicit read rules for action.md and protocol.md, and document/verify Copilot's shell vs file-tool boundary on read-only paths.",
+    "Bind Copilot folder-trust provenance in clone-local config to both the canonical $COPILOT_HOME/config.json path and canonical clone path so uninstall or agent removal never modifies a different COPILOT_HOME.",
+    "Limit removed-agent unwiring during install() to copilot seats only, and leave src/finalReview.ts (SESSION_REPORTING_SEATS) unchanged in this issue.",
+    "Keep start.agents[].model as the single source of truth for the frozen starting model forwarded on launch and dead-pane repair (resolving any saved Copilot default before launch when omitted rather than maintaining a second diverging field), and report a failed/null version probe explicitly.",
+    "Check both tracked and untracked .claude/settings.json, .claude/settings.local.json, and .github/copilot/settings.json for overlapping Claude hooks or disableAllHooks: true so product Claude hooks and coord's own never both run."
+  ],
+  "responseSha256": "ac3e8387070fc298edf759ce62b481a47b0a528becf96336e0a08d0a703ac11c",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6488ac29c4082f7dbc5da29a58a9521a3935ff0d",
+      "path": ".plans/issue-338/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2ac719e610d3508cf04b8b2c73c1a6ba1f489b06",
+      "path": ".plans/issue-338/review.md"
+    }
+  ]
+}
