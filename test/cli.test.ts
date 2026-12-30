@@ -1064,12 +1064,20 @@ it("restores recent output before the live rejoin hint and reports live attachme
   } finally { owner.release(); }
 });
 
-it.each([true, false])("never follows a successor during restoration or on first read (finished %s)", async finished => {
+it.each([
+  { finished: true, withHandoff: false },
+  { finished: false, withHandoff: false },
+  { finished: true, withHandoff: true },
+  { finished: false, withHandoff: true }
+])("never follows a successor during restoration or on first read (finished $finished, handoff $withHandoff)", async ({ finished, withHandoff }) => {
   const { paths, owner, log, dead } = runnerFixture();
   let output = "";
   const write = (s: string) => { output += s; };
   const attach = vi.fn(async () => {});
   const pane = vi.fn(async () => ({ code: 0, output: "successor" }));
+  const handoff = withHandoff
+    ? { message: () => "Coordinator running in the browser Coord tab.\n", completed: () => false }
+    : undefined;
   const replace = async () => {
     log.write("original\n");
     if (finished) log.finish(7);
@@ -1080,13 +1088,14 @@ it.each([true, false])("never follows a successor during restoration or on first
     other.finish(0);
     successor.release();
   };
-  expect(await followRunner(paths, dead, write, attach, pane, replace)).toBe(finished ? 7 : 1);
+  expect(await followRunner(paths, dead, write, attach, pane, replace, handoff)).toBe(finished ? 7 : 1);
   expect(output).toBe("original\n");
   for (const client of [attach, undefined])
-    await expect(followRunner(paths, dead, write, client, pane)).rejects.toThrow("Coordinator changed");
+    await expect(followRunner(paths, dead, write, client, pane, undefined, handoff)).rejects.toThrow("Coordinator changed");
   expect(attach).not.toHaveBeenCalled();
   expect(pane).not.toHaveBeenCalled();
   expect(output).not.toContain("successor");
+  expect(output).not.toContain("browser Coord tab");
 });
 
 it("stops both manual and numeric launch at a missing pin and rechecks the caller's nvm", async () => {
