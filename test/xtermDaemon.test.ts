@@ -53,6 +53,7 @@ type PageOptions = {
   notices?: string[];
   permission?: { value: string };
   clipboard?: { writeText?: (text: string) => Promise<void> } | null;
+  finished?: { report: string };
 };
 
 const createBrowserPage = async ({
@@ -60,7 +61,8 @@ const createBrowserPage = async ({
   storage = new Map<string, string>(),
   notices = [],
   permission = { value: "default" },
-  clipboard = null
+  clipboard = null,
+  finished
 }: PageOptions = {}) => {
   class Notification {
     static get permission() { return permission.value; }
@@ -233,7 +235,8 @@ const createBrowserPage = async ({
         : {
           key,
           agents: (key === "manual" ? agents : [...agents, { id: "control" }]).map(a => ({ id: a.id, theme: "Basic" })),
-          generation: "one"
+          generation: "one",
+          finished
         }
     }),
     setTimeout: setTimer,
@@ -345,6 +348,94 @@ it("keeps a hidden terminal's banner and alert across focus, uncertainty and rel
   expect(duplicate.get("count").textContent).toContain("another tab");
   expect(duplicate.retries).toHaveLength(0);
   expect(duplicate.terminals.every(t => t.options.disableStdin)).toBe(true);
+});
+
+it("says what each agent is doing, and lists alerts before the states worth a look", async () => {
+  const notices: string[] = [];
+  const page = await createBrowserPage({ notices, permission: { value: "granted" } });
+  const { get, document, message } = page;
+  const tab = () => get("tabs").children[1]!.children[0]!;
+  const listed = () => get("attention").children.map(entry => entry.textContent);
+  const base = { id: "claude", status: "working", step: "coding" as string | null, reason: null as string | null, resetsAt: null as string | null,
+    reasons: [] as string[], cleared: [] as string[] };
+  const show = (sample: Partial<typeof base>) => message({ available: true, heading: "Round 4: implementing",
+    samples: [{ ...base, id: "codex", step: "plan review" }, { ...base, ...sample }] });
+  page.verifyTerm("codex");
+  page.verifyTerm("claude");
+  expect([tab().textContent, listed()]).toEqual(["no data", ["codex · no data", "claude · no data"]]);
+  await get("notify").onclick!();
+
+  show({});
+  const clear = get("icon").href;
+  for (const [sample, text, header] of [
+    [{}, "coding", null], [{ status: "assigned" }, "coding", null], [{ status: "idle" }, "idle", null],
+    [{ status: "not started" }, "coding · not started", null], [{ status: "checking" }, "coding · checking", null],
+    [{ status: "stopped" }, "coding · stopped", "claude · stopped"],
+    [{ status: "stopped", reason: "billing" }, "coding · stopped: billing", "claude · stopped: billing"],
+    [{ status: "quiet" }, "coding · quiet", "claude · quiet"], [{ status: "on hold" }, "coding · on hold", "claude · on hold"],
+    [{ status: "no data", step: null }, "no data", "claude · no data"],
+    [{ status: "working", step: null }, "working", null], [{ status: "", step: null }, "", null] // Manual pages have no steps.
+  ] as const) {
+    show(sample);
+    expect([tab().textContent, listed()]).toEqual([text, header === null ? [] : [header]]);
+    expect(document.title.startsWith("(?) ")).toBe(header !== null);
+    expect(get("icon").href === clear).toBe(header === null);
+  }
+  expect(notices).toEqual([]);
+
+  show({ status: "blocked-permission", reasons: ["blocked-permission"] });
+  expect([tab().textContent, listed()]).toEqual(["blocked-permission · coding", ["claude · blocked-permission"]]);
+  const limit = { status: "out-of-allowance", reasons: ["out-of-allowance"] };
+  show({ ...limit, cleared: ["blocked-permission"] });
+  expect([tab().textContent, listed()]).toEqual(["usage limit · coding", ["claude · usage limit"]]);
+  show({ ...limit, resetsAt: new Date().toISOString() });
+  expect(tab().textContent).toMatch(/^usage limit, resets \d{1,2}:\d{2}.* · coding$/);
+  const stopped = { ...limit, status: "stopped", reason: "usage limit" };
+  show({ ...stopped, resetsAt: new Date(Date.now() + 3 * 86_400_000).toISOString() });
+  expect(tab().textContent).toMatch(/^coding · stopped: usage limit, resets (?!\d{1,2}:\d{2}).*\d{1,2}:\d{2}/); // Another day, so the date too.
+  show({ status: "checking" }); // Hides the limit without clearing it.
+  expect([tab().textContent, listed()]).toEqual(["coding · checking", []]);
+  show(stopped);
+  expect(tab().textContent).toBe("coding · stopped: usage limit");
+  expect(notices).toEqual(["claude · blocked-permission", "claude · usage limit"]);
+
+  page.sockets[0]!.onclose({ code: 1006 });
+  expect([tab().textContent, listed()]).toEqual(["no data · reconnecting", ["codex · no data", "claude · no data"]]);
+});
+
+it("keeps the page heading on the issue's round, and only while that is known", async () => {
+  const live = await createBrowserPage();
+  const heading = (page = live) => page.get("title").textContent;
+  const show = (text: string | null, available = true) => live.message({ available, heading: text, samples: [] });
+  expect(heading()).toBe("Issue #42");
+  show("Round 3: voting on the plan");
+  expect(heading()).toBe("Issue #42 · Round 3: voting on the plan");
+  show("Round 4: implementing");
+  expect(heading()).toBe("Issue #42 · Round 4: implementing");
+  show(null, false);
+  expect(heading()).toBe("Issue #42");
+  show("finished");
+  expect(heading()).toBe("Issue #42 · finished");
+  live.sockets[0]!.onclose({ code: 1006 });
+  expect(heading()).toBe("Issue #42");
+
+  const done = await createBrowserPage({ finished: { report: "Done" } });
+  expect(heading(done)).toBe("Issue #42 · finished");
+  done.message({ available: false, samples: [] });
+  expect(heading(done)).toBe("Issue #42");
+  done.message({ available: true, heading: "finished", samples: [] });
+  expect(heading(done)).toBe("Issue #42 · finished");
+  done.sockets[0]!.onclose({ code: 1006 });
+  expect(heading(done)).toBe("Issue #42");
+  expect(done.get("report").textContent).toBe("Done");
+
+  const closed = await createBrowserPage();
+  closed.message({ available: true, heading: "Round 4: implementing", samples: [] });
+  closed.sockets[0]!.onclose({ code: 4001 });
+  expect(heading(closed)).toBe("Issue #42");
+  const manual = await createBrowserPage({ key: "manual" });
+  manual.message({ available: true, heading: null, samples: [] });
+  expect(heading(manual)).toBe("Manual");
 });
 
 const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");

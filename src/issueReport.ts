@@ -1,7 +1,7 @@
 import { NO_CHECKS } from "./projectChecks.js";
 import { finalAuthority, finalReviewEnabled, finalReviewOutcome, selectFinalReviewer } from "./finalReview.js";
 import { currentFinalRetry, isGrokSeat, type BallotBatch, type CursorsState, type StartState } from "./state.js";
-import { coordMergesPullRequest, describeWorkflowStep, type WorkflowStepId } from "./steps.js";
+import { coordMergesPullRequest, describeWorkflowStep, roundForStep, type WorkflowStepId } from "./steps.js";
 import { containmentCoverage } from "./agentLifecycle.js";
 import { containmentPolicy } from "./shellGuard.js";
 import { shellQuote } from "./agentHookSync.js";
@@ -50,6 +50,23 @@ const stageNames: Record<WorkflowStepId, string> = {
   "R5.compare": "reviewing implementations", "R5.compare-ballot": "choosing an implementation",
   "R6.revise": "revising", "R6.ballot": "reviewing the revision", "R6.follow-up": "filing follow-up issues",
   "R6.final-review": "reviewing the final change", "R6.final-fix": "answering the final review", "R7.finalize": "finalizing"
+};
+
+/** One or two words per step for an agent's browser tab. */
+export const stepLabels: Record<WorkflowStepId, string> = {
+  "R1.join": "plan", "R2.plan": "plan", "R3.plan-revise": "plan",
+  "R3.review": "plan review", "R3.plan-ballot": "plan review", "R3.plan-verify": "plan review", "R4.amend-ballot": "plan review",
+  "R4.implement": "coding", "R6.revise": "coding", "R6.final-fix": "coding",
+  "R5.compare": "code review", "R5.compare-ballot": "code review", "R6.ballot": "code review", "R6.final-review": "code review",
+  "R6.follow-up": "finishing", "R7.finalize": "finishing"
+};
+
+/** Where the whole issue is, shown beside its number. A cursor's own round is a "pass", to keep it apart from Round N. */
+export const roundHeading = ({ completed, issueCursor: { stepId, round } }: Pick<CursorsState, "completed" | "issueCursor">): string => {
+  // The cursor stays at R7.finalize after an issue completes.
+  if (completed) return "finished";
+  const pass = roundForStep(stepId, round) ?? 1;
+  return `Round ${stepId.slice(1, stepId.indexOf("."))}: ${stageNames[stepId]}${pass > 1 ? ` (pass ${pass})` : ""}`;
 };
 
 export const holdDescription = (reason: CursorsState["holds"][number]["reason"]): string => ({

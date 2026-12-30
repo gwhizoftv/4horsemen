@@ -591,7 +591,8 @@ export const applyLifecycleObservation = (
     return agentLifecycleEntrySchema.parse({ ...entry, sessionUsed: true, idleEvidence: { ...entry.idleEvidence, turnEndedAt: null }, toolActivity: {
       sequence: sequence + 1,
       pending: observation.kind === "tool-start" ? pending + 1 : Math.max(0, pending - 1),
-      at: now
+      // The watchdog counts every call. Only one that names its session proves who is working.
+      at: incomingSession === null ? entry.toolActivity.at : now
     } });
   }
 
@@ -624,7 +625,12 @@ export const applyLifecycleObservation = (
 
   // A tool call cannot outlive its turn or process, even when its end hook never fired.
   const endsTools = ["stopped", "failed", "session-start", "session-end"].includes(observation.kind);
-  const toolActivity = endsTools || sessionChanged ? { ...entry.toolActivity, pending: 0 } : entry.toolActivity;
+  const toolActivity = {
+    ...entry.toolActivity,
+    ...(endsTools || sessionChanged ? { pending: 0 } : {}),
+    // Earlier calls belong to another session, or to none.
+    ...(newSession ? { at: null } : {})
+  };
   // Evidence belongs to one session. A first Stop may name the session that wrote
   // ready; any other first sighting could be a restarted process.
   const idleEvidence = sessionChanged || observation.kind === "session-start" || observation.kind === "session-end" ||

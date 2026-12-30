@@ -128,6 +128,16 @@ describe("agent lifecycle policy", () => {
       expect(ended.toolActivity).toMatchObject({ sequence: 6, pending: 0 });
     }
     expect(applyLifecycleObservation(current, { ...start, sessionId: "old" }, later)).toBe(current);
+
+    // Only a call that names its session dates that session's work. The watchdog still counts the rest.
+    const much = "2026-12-30T12:00:00.000Z";
+    const open = applyLifecycleObservation(current, start, later);
+    const unnamed = applyLifecycleObservation(open, { kind: "tool-activity", eventName: "PostToolUse" }, much);
+    expect(unnamed.toolActivity).toEqual({ sequence: 7, pending: 0, at: later });
+    const next = applyLifecycleObservation(unnamed, { kind: "session-start", eventName: "SessionStart", sessionId: "next" }, much);
+    expect(next.toolActivity).toEqual({ sequence: 7, pending: 0, at: null });
+    const first = applyLifecycleObservation(applyLifecycleObservation(entry(), start, later), { kind: "session-start", eventName: "SessionStart", sessionId: "s" }, much);
+    expect(first.toolActivity).toEqual({ sequence: 1, pending: 0, at: null });
   });
 
   it("marks only a newly established session fresh, until a prompt is submitted", () => {
