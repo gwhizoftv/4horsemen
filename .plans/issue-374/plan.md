@@ -1,7 +1,8 @@
 # Plan: issue 374, owner input before and during a run
 
-Revised after the plan ballots. The selected plan was
-`6bc3aebfd21effa260364f2deb586e9c65313de7`.
+Revised after the plan ballots and the first verification round. The selected plan was
+`6bc3aebfd21effa260364f2deb586e9c65313de7`; its first revision was
+`2ddd9bad8d6c7c945449ab0037d2f985f77368c2`.
 
 ## Evidence and Diagnosis
 
@@ -62,9 +63,10 @@ In `TmuxController.nudge`, act only if all of these hold:
 
 Then:
 
-1. Remember the box text for the target, with trailing whitespace removed.
-2. Run `injectionGate` again and send `Space` through `sendKey`, passing
+1. Run `injectionGate` again and send `Space` through `sendKey`, passing
    `options.review` so a review pane keeps its identity check.
+2. Once the Space is sent, remember the box text from before it for the target, with
+   trailing whitespace removed. A refused gate does not count as a test.
 3. Wait `NUDGE_AFTER_TEXT_MS` and recapture, up to three times, until `proofRefusal`
    passes. If it does, continue into the existing 2.5-second wait, recapture and send.
    The Space stays. `wholePromptPending` ignores whitespace, so later checks still match.
@@ -82,17 +84,23 @@ tested on the next poll.
 
 Screen contents never veto `n`, for any agent.
 
-- **An action is owed:** resend it, as now.
-- **Nothing is owed:** send a wake-up instead of skipping. This covers the time before
-  the first action, waiting for peers, a submission awaiting validation, pauses and holds.
-  The text is built beside `renderNudgeText`:
+- **An action is verifiably owed:** resend it, as now. The agent is active, its cursor is
+  `ordered`, no completion is present, and `action.md` matches the cursor.
+- **Anything else:** send a neutral wake-up instead of skipping. This covers the time
+  before the first action, waiting for peers, a submission awaiting validation, a dropped
+  agent, pauses and holds. The text is a constant beside `renderNudgeText`:
 
-  > If `<path>` exists and you have not already completed that action, read and execute it.
-  > Otherwise wait for the next coordinator action.
+  > Owner check-in from the coordinator: there is no action for you to start now. Do not
+  > start or repeat an earlier action. Wait for the next coordinator assignment.
 
-  It is true whether the file is missing, new or already done. It does not call
-  `markActionInjected`, spend credit, create an action or touch `complete`. It is journaled
-  with `messageKind: "wake-up"` and no `actionId`.
+  It names no file. A dropped agent can still have an unfinished `action.md`, so the
+  file's existence is not proof that its work is wanted. The wake-up does not call
+  `markActionInjected`, spend credit, create an action or touch `complete`. It is
+  journaled with `messageKind: "wake-up"` and no `actionId`.
+- **A mismatched or unreadable `action.md`** also gets the wake-up. Today
+  `ownerReminderMessage` throws, so `n` sends nothing. It will return `null` instead. An
+  owed resend whose assignment changes during delivery is still stopped, because the
+  authority check compares the message again.
 - **Grok:** `remind` stops using `deliverGrok` and takes the common path. It keeps two
   conveniences that are not vetoes: Space first if `grokAwaitsFocus`, and Enter alone if
   `grokComposerHolds` this exact text. Automatic Grok sends keep every check.
@@ -203,33 +211,43 @@ All cases join existing files and use fake terminals. None needs a new Git fixtu
 
 6. Change the three existing "sends nothing" tests to expect the wake-up: before the first
    action, for all agents while paused with one pane dead, and for a missing action, an
-   accepted action and a pending completion. Keep their checks that cursors, lifecycle,
-   credit and `complete` do not change. The first action still follows automatically.
-7. Steering text is typed once while paused and with no owed action, without changing
+   accepted action and a pending completion. Add a mismatched `action.md` to that last
+   group. Keep their checks that cursors, lifecycle, credit and `complete` do not change.
+   The first action still follows automatically.
+7. In the paused all-agents test, the dropped agent also has an unfinished stale
+   `action.md`. It receives exactly the wake-up, with no path or action ID, and the file is
+   unchanged.
+8. Add one paused all-agents case with two live panes in the same poll: one agent has an
+   owed action, and the other has submitted and is waiting for peers with its completion
+   file present. Expect one resend carrying the owed action ID and digest, and one wake-up.
+   Their journal entries are `messageKind: "action"` with the `actionId`, and `"wake-up"`
+   without one. The wake-up leaves that agent's lifecycle entry unchanged. Automatic credit
+   for both agents and the completion bytes are unchanged.
+9. Steering text is typed once while paused and with no owed action, without changing
    credit, holds or delivery state. A steer followed by `n` keeps that order.
 
 `test/runLoop.decisions.test.ts`
 
-8. Change "guards the first owner copy": while automatic `nudge` refuses, the owner's `n`
-   goes through `remind`, records `firstSend`, spends no credit and is not repeated. The
-   `remind` stub must call `onBegin`. The "blocks an unproven or used Antigravity launch"
-   cases must still pass unchanged.
-9. A wake-up and steering text are refused for a reviewer whose review is unsent, its
-   session stays unused, and another selected agent still receives the message.
+10. Change "guards the first owner copy": while automatic `nudge` refuses, the owner's `n`
+    goes through `remind`, records `firstSend`, spends no credit and is not repeated. The
+    `remind` stub must call `onBegin`. The "blocks an unproven or used Antigravity launch"
+    cases must still pass unchanged.
+11. A wake-up and steering text are refused for a reviewer whose review is unsent, its
+    session stays unused, and another selected agent still receives the message.
 
 `test/runLoop.workflow.test.ts`
 
-10. The case near line 882 expects "nothing sent" when a completion arrives first. It has
+12. The case near line 882 expects "nothing sent" when a completion arrives first. It has
     no terminal, so it now expects the `terminal-unavailable` report.
 
 `test/interactive.test.ts`
 
-11. `/steer! text` opens the menu and passes the text to one agent or all, without calling
+13. `/steer! text` opens the menu and passes the text to one agent or all, without calling
     `steer`. A blank `/steer!` shows usage. `/steer text` still only queues.
 
 `test/cli.test.ts`
 
-12. Both start forms with `--pause` are paused before `startEffects` runs, skip the first
+14. Both start forms with `--pause` are paused before `startEffects` runs, skip the first
     tick and print how to continue. After release, the normal loop runs. An existing issue
     refuses the flag. The existing unflagged tests cover the automatic start.
 
@@ -256,7 +274,8 @@ pnpm typecheck
 - **Make plain `/steer` immediate.** It would interrupt working agents, and each would get
   the text twice.
 - **Use `renderNudgeText` as the wake-up.** Its text tells the agent to execute a file that
-  may be missing or already done.
+  may be missing, finished or withdrawn. Adding "if it exists and is unfinished" does not
+  help a dropped agent.
 - **Drop the final-review session checks for `n`.** They protect which session does the
   review.
 
@@ -292,39 +311,50 @@ All ballots are from commit `0e2cc250642cb8f2e3b06604360496ba5cf87ff9`.
 
 | Change | Disposition |
 | --- | --- |
-| [ballot:codex#1] | Incorporated in C: owed action or a wake-up that is safe for a missing or finished file. |
-| [ballot:codex#2] | Incorporated in tests 6 and 10, the file list, and the forced-input warning in help and docs. |
-| [ballot:codex#3] | Incorporated in E and test 12. |
+| [ballot:codex#1] | Incorporated in C with tests 6 and 7: a verified owed action is resent, and anything else gets a wake-up that names no file. |
+| [ballot:codex#2] | Incorporated in tests 6, 8 and 12, the file list, and the forced-input warning in help and docs. |
+| [ballot:codex#3] | Incorporated in E and test 14. |
 | [ballot:codex#4] | Incorporated in B and tests 2 to 4. |
-| [ballot:codex#5] | Incorporated in C and D, with tests 8 and 9. |
+| [ballot:codex#5] | Incorporated in C and D, with tests 10 and 11. |
 | [ballot:claude#1] | Incorporated in C and test 6. |
-| [ballot:claude#2] | Incorporated in C: the wake-up text and its journal entry. |
+| [ballot:claude#2] | Incorporated in C with tests 6 to 8, with one wording change. It asked for text that runs the file if it exists and is unfinished. That is unsafe for a dropped agent, so the text no longer mentions the file. The journal entry is as requested. |
 | [ballot:claude#3] | Incorporated in E, with the flag named `--pause` because two other ballots chose that name. |
 | [ballot:claude#4] | Incorporated in B step 4 and test 3. |
 | [ballot:claude#5] | Incorporated in B: trimmed text per target, cleared when the box is empty. |
 | [ballot:claude#6] | Incorporated in B's conditions and test 4. |
 | [ballot:claude#7] | Incorporated in A and test 1. |
-| [ballot:claude#8] | Incorporated in C and D, with tests 5, 8 and 9. |
-| [ballot:claude#9] | Incorporated in D, with tests 7 and 11. |
-| [ballot:claude#10] | Incorporated in the file list and tests 6, 10 and 12. |
+| [ballot:claude#8] | Incorporated in C and D, with tests 5, 10 and 11. |
+| [ballot:claude#9] | Incorporated in D, with tests 9 and 13. |
+| [ballot:claude#10] | Incorporated in the file list and tests 6, 12 and 14. |
 | [ballot:claude#11] | Incorporated in tests 2 to 4. |
 | [ballot:claude#12] | Incorporated in the test commands. |
 | [ballot:claude#13] | Incorporated in the file list, Risks, and Reuse and Scope. |
 | [ballot:grok#1] | Incorporated in C and test 6. |
-| [ballot:grok#2] | Incorporated in E and test 12. `initialCursors` is unchanged. |
+| [ballot:grok#2] | Incorporated in E and test 14. `initialCursors` is unchanged. |
 | [ballot:grok#3] | Incorporated in A and B, with tests 1 to 3. |
-| [ballot:grok#4] | Incorporated in D, with tests 9 and 11. |
+| [ballot:grok#4] | Incorporated in D, with tests 11 and 13. |
 | [ballot:grok#5] | Incorporated in C and D, with test 5. |
-| [ballot:grok#6] | Incorporated in the file list and tests 6 and 10. |
-| [ballot:antigravity#1] | Incorporated in E and test 12, including the skipped first tick. |
-| [ballot:antigravity#2] | Incorporated in C, using its assignment-independent option, with tests 6 and 10. |
+| [ballot:grok#6] | Incorporated in the file list and tests 6 and 12. |
+| [ballot:antigravity#1] | Incorporated in E and test 14, including the skipped first tick. |
+| [ballot:antigravity#2] | Incorporated in C, using its assignment-independent check-in, with tests 6 to 8 and 12. |
 | [ballot:antigravity#3] | Incorporated in B and test 3. |
 | [ballot:antigravity#4] | Incorporated in B's conditions and test 4. |
-| [ballot:muse#1] | Incorporated in C and test 6, except the wording. `renderNudgeText` with `resend` still tells the agent to execute a file that may not exist, so the wake-up text is used. |
-| [ballot:muse#2] | Incorporated in E and test 12. |
+| [ballot:muse#1] | Incorporated in C and test 6, except the wording. `renderNudgeText` with `resend` still tells the agent to execute a file that may be missing or withdrawn, so the neutral wake-up is used. |
+| [ballot:muse#2] | Incorporated in E and test 14. |
 | [ballot:muse#3] | Incorporated in B and test 3. |
-| [ballot:muse#4] | Partly incorporated. All the named session checks, `orderAgentAction`, `reserveReviewPrompt` and the steering refusal stay (C, D, tests 8 and 9). The empty-composer check before `n` is rejected: it is the veto that refused the owner in 328 sequence 370, and the issue accepts a damaged prompt. A used session is still blocked by `reviewSendProblem`. Automatic review sends keep the check. |
+| [ballot:muse#4] | Partly incorporated. All the named session checks, `orderAgentAction`, `reserveReviewPrompt` and the steering refusal stay (C, D, tests 10 and 11). The empty-composer check before `n` is rejected: it is the veto that refused the owner in 328 sequence 370, and the issue accepts a damaged prompt. A used session is still blocked by `reviewSendProblem`. Automatic review sends keep the check. |
 | [ballot:muse#5] | Incorporated in the test commands, with the workflow file added. |
+
+### Verification round 1
+
+Ballots are from commit `6a0808f334a06e3d68210e372b3ab3e5161fb469`. Antigravity, claude, grok
+and muse approved with no required changes. Claude's note about when to record a tested text
+is in B step 2.
+
+| Change | Disposition |
+| --- | --- |
+| [verification-1:codex#1] | Incorporated in C: `n` still always sends, the wake-up is independent of `action.md`, and only verified owed work gets the executable resend. Test 7 covers a dropped agent with an unfinished stale file. The wording change is explained at `ballot:claude#2`. |
+| [verification-1:codex#2] | Incorporated in test 8: two live agents in one paused poll, with every requested assertion. |
 
 ### Review findings about this plan
 
@@ -333,7 +363,7 @@ All ballots are from commit `0e2cc250642cb8f2e3b06604360496ba5cf87ff9`.
   a safe fallback text, explicit forcing and the CLI test config are in C, D and Tests.
 - **muse `8e5450a09f3c21be24526645dc54bc5c28fa671a`:** Finding 7 (start window) is in E.
   Finding 8 (composer check on the first review copy) is rejected for the reason given at
-  `ballot:muse#4`; test 8 covers the boundary. Finding 13 names other plans but also applies
+  `ballot:muse#4`; test 10 covers the boundary. Finding 13 names other plans but also applies
   here. It is rejected because the owner decides when to force a send; the consequence will
   be documented, and automatic Grok sends keep every check (test 5). Finding 14 supports A.
 - **claude `7a26f5626f4f7201b1a4bc7fbb39a0a400b30556`:** Finding 1 (forced `n`) is in C.
