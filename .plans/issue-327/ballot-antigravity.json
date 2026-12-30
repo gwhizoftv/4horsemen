@@ -1,0 +1,57 @@
+{
+  "actionId": "7a87f980-2369-4500-b6b7-e6d668e6d314",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "942fc241f6428572f02d3d69de1d98b9ee36ecbccc0874955661964fda21e293",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "69fb498556d40d9bc787bac729dce87663cbabc8",
+      "path": ".plans/issue-327/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "455e785048e307194bc80ba857db25aa2668b5ed",
+      "path": ".plans/issue-327/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1fd17036558995d64d8210c5d7a209be566df200",
+      "path": ".plans/issue-327/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan has the cleanest zero-schema-churn design, exact file scope, and real Antigravity/Codex screen evidence, needing only targeted rule fixes for verifying priority, injected stops, prompt/failure ordering, watchdog quiet recovery, and anonymous tool attribution.",
+  "requiredChanges": [
+    "Give explicit cursor.status === \"verifying\" priority over ready receipts (Row 5), usage-limit alerts (Row 3), stopped (Row 6), and paused-issue on hold (Row 7), so a verifying submission always renders <step> · checking (while keeping independent gone, blocked-permission, and needs-decision alerts above it) and does not report out-of-allowance as cleared while its underlying limit evidence is still present.",
+    "Scope Submitted strictly to cursor.status === \"verifying\", or if keeping queued-submission handling before verification starts, read from the stored mailbox via withStoredMailbox and validate a current, mode-appropriate completion marker (response <actionId> or 40-hex commit SHA) rather than raw existsSync(complete).",
+    "Allow injected turns (including Antigravity, which emits no prompt-submitted hook) to reach stopped when a turn end or failure occurs after injectedAt without requiring a prior tool call, while keeping post-order tool-activity pickup for undelivered ordered actions.",
+    "Include non-action prompt-submitted (lastEventAt) in newer-activity checks so owner follow-up prompts supersede prior stops, failures, and interrupts, and require lastFailure.evidence.observedAt >= stopEventAt so an older StopFailure cannot label a later normal Stop.",
+    "In src/agentLifecycle.ts, clear toolActivity.at on new/replaced sessions and prevent session-less (sessionId === undefined) tool events from proving work for an already-bound session without dropping sequence and pending updates needed by the stall watchdog.",
+    "In Row 9 (quiet recovery), exclude unavailable: watchdog fingerprints (written on failed capture or clone inspection) so a single failed observation never permanently clears quiet, and add a test for failed capture followed by real progress.",
+    "Gate usage-limit alerts on !verifying && !live?.busy, and preserve exact future resetsAt formatting (resets <time>) for confirmed Codex codexQuota holds even when no separate Stop hook or screen banner is present.",
+    "Preserve waiting on ownerPaneFacts and retain braille-spinner/warning prefixes (⠧ Usage limit reached · ...) and un-prefixed Out of credits / You've hit your usage limit. forms alongside Antigravity's Quota limit reached and Codex's Your workspace is out of credits.",
+    "Resolve the disconnected-finished heading behavior by dropping the · finished suffix on lost connection (!connected) as well as revoked (while keeping the finished report visible on 1006 disconnect), and test reload plus disconnect on a finished page."
+  ],
+  "responseSha256": "892148659e84c81be294c4bcc0b7ab56bf3ffa5f9667ff03128b19ed58afe25c",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "de49cdc111a3f07f737b4d472d3c00e125a73e11",
+      "path": ".plans/issue-327/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "4711b0f3b9d2071efbbeacb3bfcf89c470f448c1",
+      "path": ".plans/issue-327/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "03b2fa256f8467487b4b51bb678adbd56c3a16f4",
+      "path": ".plans/issue-327/review.md"
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "actionId": "b7c3e2eb-873d-4a13-83a8-beca588a1c7c",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "942fc241f6428572f02d3d69de1d98b9ee36ecbccc0874955661964fda21e293",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "69fb498556d40d9bc787bac729dce87663cbabc8",
+      "path": ".plans/issue-327/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "455e785048e307194bc80ba857db25aa2668b5ed",
+      "path": ".plans/issue-327/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1fd17036558995d64d8210c5d7a209be566df200",
+      "path": ".plans/issue-327/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude’s plan combines concrete vendor messages, retained turn evidence and queued-submission handling with a precise file map and focused tests that reuse the existing observer and browser fixtures.",
+  "requiredChanges": [
+    "Give an explicit verifying cursor priority over ready, stop, wait, delivery hold, pause and usage-limit inference. Show checking without a problem entry through verification, including with a consumed current ready receipt. Preserve independent live permission and gone alerts. Test verification followed by a same-ID correction with a new digest and fresh work.",
+    "Reserve checking for verification. A queued submission may prevent a false stopped label while another agent is being checked, but file existence alone cannot prove checking or completion. Use the stored mailbox root and a safe, read-only check scoped to the current order and submission mode, including response ID. Ignore malformed, stale and unrelated markers. Test a queued peer and a wrong-action marker with a custom mailbox.",
+    "Keep tool timestamps attributable to a known current session. Clear inherited activity on first binding and replacement, and prevent anonymous tools from advancing the display timestamp. Preserve pending counts, sequence, session use and watchdog behavior. Exercise an identified tool start followed by an anonymous end.",
+    "Accept an applicable current-session Stop or failure after injection even when there was no acceptance or tool hook, as with Antigravity. Preserve the stop through a later status render using the retained turn end. For unsent orders require genuine post-order pickup and exclude the previous action’s ready handoff.",
+    "Count a newer ordinary prompt even without an action UUID as superseding prior stops, failures, interrupts and waits. Require any reason to belong to the latest applicable ending, including on reread or later turns. Test failure, owner prompt, then ordinary Stop without tools. Expect the step alone after the prompt and a bare stop at the end.",
+    "Keep quota alert evidence separate from proof of stopping. A bound, confirmed Codex hold alone can alert with its exact future reset, but stopped requires an applicable end or active screen message and a non-busy terminal outside verification. Suppressing display during checking must not clear an unresolved episode. Test one notification through verification and reissue.",
+    "Distinguish a successful watchdog observation of resumed work from unavailable captures or clone checks. Both can set checkedAt equal to quietSince. Exclude unavailable fingerprints from progress evidence and test a hookless agent reported quiet, an unavailable check, then real activity.",
+    "Preserve live spinner, framed and warning forms and existing out-of-credits messages in ownerPaneFacts alongside the captured Antigravity menu and Codex workspace wording. Pair positives with explanations and old messages above resumed output. Keep pane readiness and busy detection unchanged.",
+    "Show only the issue number on connection loss, unavailable state or revocation even if a finished report is retained. Test completion followed by a disconnected feed, then restore finished on a valid reconnect."
+  ],
+  "responseSha256": "4906a18ca6f122a6df15eb5c56bd787f4167a40340013d2c84eb5bedf205979b",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "de49cdc111a3f07f737b4d472d3c00e125a73e11",
+      "path": ".plans/issue-327/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "4711b0f3b9d2071efbbeacb3bfcf89c470f448c1",
+      "path": ".plans/issue-327/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "03b2fa256f8467487b4b51bb678adbd56c3a16f4",
+      "path": ".plans/issue-327/review.md"
+    }
+  ]
+}

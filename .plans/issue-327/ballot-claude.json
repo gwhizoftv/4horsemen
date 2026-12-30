@@ -1,0 +1,56 @@
+{
+  "actionId": "f5ccb08a-70a7-4e76-9df3-58d0fec1be87",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "942fc241f6428572f02d3d69de1d98b9ee36ecbccc0874955661964fda21e293",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "69fb498556d40d9bc787bac729dce87663cbabc8",
+      "path": ".plans/issue-327/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "455e785048e307194bc80ba857db25aa2668b5ed",
+      "path": ".plans/issue-327/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1fd17036558995d64d8210c5d7a209be566df200",
+      "path": ".plans/issue-327/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "I chose my own plan because it needs the smallest stored-state change, is the only one that recognises Antigravity's real limit screen, and handles stops, reread steps and hookless agents with one explicit order of rules, but its order is wrong for a submission being checked and the peer reviews exposed other real gaps, so I support it only with the listed changes, all of which fit its existing file list.",
+  "requiredChanges": [
+    "Checking comes first. In 'Which state wins', test a 'verifying' cursor right after gone, visible permission menu and owner question, before usage limit, finished, stopped and on hold. It always shows '<step> · checking', even with a current ready receipt, an ended turn or a paused issue. As written, row 5 shows 'idle' because agents write ready while the check runs. Judgement call 2 no longer applies. Test 'verifying' with a current ready receipt, and in a paused issue.",
+    "Usage limit while checking. While the cursor is 'verifying', a usage limit raises no alert and is not in the header, but it is also not reported as cleared while its evidence remains. If the check fails and the limit is still there, the owner is not notified a second time. Test that sequence.",
+    "Drop the completion-marker rule. 'Submitted' means only that the cursor is 'verifying', as the issue defines it. Do not read the marker file from the projection: the daemon builds default mailbox paths, a leftover or malformed marker would hide a real stop, and past runs show no case that needs it. Remove its test row, its reuse entry and the matching rejected alternative.",
+    "A stop reason must belong to the latest ending. Use lastFailure only if it is no older than the latest prompt, stop or session end, as well as newer than the assignment. A typed prompt without an action ID leaves the old failure and acceptance time in place, so a later normal Stop would inherit 'server error'. Test: failure, plain prompt, normal Stop gives a bare 'stopped'.",
+    "A failed observation is not a resume. In row 9, ignore a watch record whose fingerprint starts with 'unavailable:', because a failed or blank capture also sets quietSince equal to checkedAt. Keep 'quiet' in that case. Test a failed capture followed by a real change, including for an agent without tool hooks.",
+    "Tool events without a session ID are not proof of work. In applyLifecycleObservation, when the entry has a session and the event names none, keep updating sequence and pending for the quiet watchdog but leave toolActivity.at unchanged. No new stored field. Test an identified tool start followed by a tool end without an ID: pending returns to 0 and the time does not move.",
+    "Show 'finished' in the heading only while the page is connected. The issue gives the issue number alone when the connection is lost, so judgement call 3 is withdrawn. Keep the finished report itself visible, as today. Test completion followed by a lost connection.",
+    "Keep terminal decoration in the limit-message rule. Claude's whole-line form must still match after an optional box border, spinner or existing marker (⎿, ⚠), such as '⠧ Usage limit reached · continuing automatically at 3:45pm', which test/tmux.test.ts lists and ownerPaneFacts misses today. A '●' line stays agent text and must not match. Add both to the limit-message cases."
+  ],
+  "responseSha256": "5cfc9ac82a340b8eb58d50cbd482937f6f93ec42bf2ab81f57a3156a2f22477b",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "de49cdc111a3f07f737b4d472d3c00e125a73e11",
+      "path": ".plans/issue-327/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "4711b0f3b9d2071efbbeacb3bfcf89c470f448c1",
+      "path": ".plans/issue-327/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "03b2fa256f8467487b4b51bb678adbd56c3a16f4",
+      "path": ".plans/issue-327/review.md"
+    }
+  ]
+}
