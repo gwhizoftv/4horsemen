@@ -12,6 +12,58 @@ import {
   uninstallOnce, useFakeGit
 } from "./support/installFixture.js";
 
+describe("agent settings on reinstall", () => {
+  it.each(["codex", "claude", "cursor", "grok", "antigravity", "muse", "opencode"])("keeps %s overrides across two builds", id => {
+    const { config, build } = configuredWorkspace({ agents: [id] });
+    const grok = id === "cursor" || id === "grok";
+    const agent = config.agents[0]!;
+    Object.assign(agent, { root: "stale", delivery: "pull", xterm: { theme: "Grass" }, terminalProfile: "Custom",
+      nudgePrelude: ["Custom"], nudgeSubmit: ["C-x"], harnessProcess: "custom" });
+    if (grok || id === "opencode") agent.model = "vendor/model";
+    if (id === "codex") agent.codexQuota = { accountId: "account", codexHome: "/custom", validatedVersion: "1.2.3" };
+    const log = vi.fn();
+    const saved = build({ saved: config, log });
+    expect(saved.agents[0]).toEqual({ ...agent, root: expect.not.stringMatching(/^stale$/),
+      ...(grok && { nudgePrelude: [], nudgeSubmit: ["Enter"] }) });
+    expect(log).toHaveBeenCalledTimes(grok ? 2 : id === "muse" ? 1 : 0);
+    log.mockClear();
+    expect(build({ saved, log, agentSettings: { reviewed: saved.agents, museDelivery: "pull" } })).toEqual(saved);
+    expect(log).not.toHaveBeenCalled();
+    if (id === "muse") {
+      expect(build({ saved, log, agentSettings: { reviewed: saved.agents, museDelivery: "both" } }).agents[0]?.delivery).toBe("both");
+      expect(log).toHaveBeenCalledWith(expect.stringMatching(/pull.*both/));
+    }
+    if (id === "codex") {
+      const disabled = build({ saved, agentSettings: { reviewed: saved.agents, codexQuota: null } });
+      expect(build({ saved: disabled }).agents[0]?.codexQuota).toBeNull();
+    }
+  });
+
+  it.each([
+    ["claude", { delivery: "nudge", terminalProfile: "Pro", nudgeSubmit: ["Enter"] }],
+    ["claude", { nudgeSubmit: ["C-m"] }],
+    ["codex", { terminalProfile: "Grass", nudgeSubmit: ["C-j"] }],
+    ["codex", { nudgeSubmit: ["C-j", "C-m"] }],
+    ["cursor", { harnessProcess: "cursor", terminalProfile: "Ocean", nudgeSubmit: ["C-m"] }],
+    ["cursor", { harnessProcess: "agent", nudgeSubmit: ["Escape", "Enter"] }],
+    ["antigravity", { harnessProcess: "antigravity", terminalProfile: "Red Sands", nudgeSubmit: ["Escape", "Enter"] }],
+    ["antigravity", { nudgeSubmit: ["C-m"] }],
+    ["grok", { terminalProfile: "Basic" }], ["muse", { terminalProfile: "Basic" }],
+    ["opencode", { terminalProfile: "Basic", delivery: "both" }],
+    ["custom", { nudgeSubmit: ["Enter"] }], ["custom", { nudgeSubmit: ["C-m"] }]
+  ] as const)("reports retired defaults on %s", (id, old) => {
+    const { config, build } = configuredWorkspace({ agents: [id] });
+    const log = vi.fn();
+    const saved = { ...config, agents: [Object.assign({ ...config.agents[0]! }, old)] };
+    expect(build({ saved, log })).toEqual(config);
+    expect(log).toHaveBeenCalledTimes(Object.keys(old).length);
+    for (const [key, value] of Object.entries(old)) {
+      const current = config.agents[0]![key as keyof CoordinatorConfig["agents"][number]];
+      expect(log).toHaveBeenCalledWith(expect.stringContaining(`${key} ${JSON.stringify(value)} -> ${JSON.stringify(current)}`));
+    }
+  });
+});
+
 describe("coord install — idempotence", () => {
   it("makes no changes on a second run", () => {
     const fixture = product();

@@ -3758,6 +3758,57 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     doctor: vi.fn<typeof doctor>(() => healthy)
   });
 
+  it.each(["onboard", "install"] as const)("%s reviews agent settings before setup", async command => {
+    const f = describedProduct(), workspaceCommands = recordedCommands();
+    const home = tempDirectory().workspaceRoot;
+    const codexHome = join(home, ".codex");
+    mkdirSync(codexHome);
+    const codexQuota = vi.fn(async () => ({ status: "ok" as const, reaped: true as const,
+      helper: { userAgent: null, codexHome }, limits: { accountId: "account", buckets: [], ordinaryUsageAllowed: true } }));
+    const choose = vi.fn(async () => "Use both");
+    const args = setupArgs(command, f).map(value => value === "claude" ? "codex" : value);
+    const run = (argv: string[], env = {}) => runCli(argv, { home, processRunner: defaultBranchRunner,
+      workspaceCommands, codexQuota, choose: command === "install" ? choose : undefined, io: { env, stdout: () => undefined } });
+    const asked = () => workspaceCommands[command].mock.lastCall?.[0].agentSettings;
+    expect(await run(args)).toBe(0);
+    expect(asked()?.codexQuota).toEqual({ codexHome: realpathSync(codexHome), accountId: "account" });
+    expect(await run(args, { CODEX_HOME: home })).toBe(0);
+    expect(codexQuota).toHaveBeenLastCalledWith({ codexHome: realpathSync(home) });
+    expect(await run(args, { CODEX_HOME: "relative" })).toBe(0);
+    expect(await run(setupArgs(command, f))).toBe(0);
+    const w = configuredWorkspace({ ...f, agents: ["codex", "muse"], config: { origin, profile: "reviewed" } });
+    w.config.agents[0]!.codexQuota = { codexHome, accountId: "saved" };
+    w.config.agents[1]!.delivery = "pull";
+    w.save(w.config);
+    expect(await run([...args, "--no-codex-quota"])).toBe(0);
+    expect(asked()?.codexQuota).toBeNull();
+    if (command === "install") {
+      choose.mockClear();
+      expect(await run([...args.map(v => v === "codex" ? "codex,muse" : v), "--dry-run"])).toBe(0);
+      expect(choose).not.toHaveBeenCalled();
+    }
+    expect(codexQuota).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["onboard", "install", "muse"] as const)("rejects stale %s decisions before wiring clones", async mode => {
+    const f = describedProduct(), id = mode === "muse" ? "muse" : "codex";
+    const w = configuredWorkspace({ ...f, agents: [id], config: { origin } });
+    w.config.agents[0]!.delivery = "pull";
+    w.save(w.config);
+    const edit = () => { w.config.agents[0]!.terminalProfile = "edited"; w.save(w.config); };
+    const errors: string[] = [];
+    const args = setupArgs(mode === "onboard" ? mode : "install", f).map(v => v === "claude" ? id : v);
+    expect(await runCli(args, {
+      processRunner: defaultBranchRunner, home: f.coordRoot,
+      io: { env: { CODEX_HOME: f.coordRoot }, stdout: () => undefined, stderr: line => errors.push(line) },
+      choose: mode === "muse" ? async question => { if (question.includes("Muse")) edit(); return null; } : undefined,
+      codexQuota: async () => { edit(); return { status: "failed", error: "offline", reaped: true }; }
+    })).toBe(2);
+    expect(errors.join("")).toContain("changed during onboarding");
+    expect(readFileSync(f.configPath, "utf8")).toContain("edited");
+    expect(existsSync(w.clones[0]!)).toBe(false);
+  });
+
   it.each(["onboard", "install"] as const)("%s passes on its Terminal profile choice for this invocation only", async (command) => {
     const f = describedProduct(), workspaceCommands = recordedCommands();
     const terminalProfileHost = { installed: vi.fn(() => new Set<string>()), importProfile: vi.fn(() => ({ status: "installed" as const })) };

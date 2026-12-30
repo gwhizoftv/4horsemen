@@ -292,6 +292,8 @@ describe("operational state", () => {
     };
     expect(coordinatorConfigSchema.parse(config).agents[0]?.codexQuota).toEqual({ codexHome: "/home/o/.codex", accountId: "acct" });
     const withBinding = (agent: Record<string, unknown>) => ({ ...config, agents: [{ ...config.agents[0], ...agent }] });
+    expect(coordinatorConfigSchema.parse(withBinding({ codexQuota: null })).agents[0]?.codexQuota).toBeNull();
+    expect(() => coordinatorConfigSchema.parse(withBinding({ id: "claude", codexQuota: null }))).toThrow(/only valid on the codex agent/);
     expect(() => coordinatorConfigSchema.parse(withBinding({ codexQuota: { codexHome: "relative/.codex", accountId: "acct" } }))).toThrow();
     expect(() => coordinatorConfigSchema.parse(withBinding({ codexQuota: { codexHome: "/home/o/../o/.codex", accountId: "acct" } }))).toThrow();
     expect(() => coordinatorConfigSchema.parse(withBinding({ codexQuota: { codexHome: "/home/o/.codex", accountId: " " } }))).toThrow();

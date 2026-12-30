@@ -1657,9 +1657,10 @@ export class CoordinatorRunLoop {
     // Recover the same hold if the append survived but cursor replacement did not.
     hold = { ...hold, id: String(event.details.id), observedAt: event.at };
     if (!current.paused) appendJournal(this.paths, { type: "paused", details: { hold: hold.id, eventId: `pause:${hold.id}` } }, now);
-    const bound = start.agents.find((candidate) => candidate.id === agent)?.codexQuota !== undefined;
+    const bound = start.agents.find((candidate) => candidate.id === agent)?.codexQuota != null;
     const resource = safety.resource;
-    const trigger = bound && reason !== "vendor-failure" && resource.terminal === null && resource.nextAt === null;
+    const trigger = bound && reason !== "vendor-failure" && resource.terminal === null && resource.nextAt === null &&
+      !this.unconfirmedAccount(agent);
     return {
       hold,
       state: {
@@ -1932,7 +1933,7 @@ export class CoordinatorRunLoop {
   }
 
   private codexBinding(start: StartState, agent: string): NonNullable<StartState["agents"][number]["codexQuota"]> | undefined {
-    return agent === "codex" ? start.agents.find((candidate) => candidate.id === agent)?.codexQuota : undefined;
+    return agent === "codex" ? start.agents.find((candidate) => candidate.id === agent)?.codexQuota ?? undefined : undefined;
   }
 
   private setResource(
@@ -2032,6 +2033,11 @@ export class CoordinatorRunLoop {
    * The start is reserved durably, under the binding exclusion, before spawn;
    * the result applies only under the latest revision.
    */
+  private unconfirmedAccount(agent: string): boolean {
+    return readJournal(this.paths).some(event => event.type === "resource-observation" &&
+      event.details.eventId === `account-unconfirmed:${agent}`);
+  }
+
   private async observeCodexQuota(
     start: StartState, cursors: CursorsState, agent: string, binding: NonNullable<StartState["agents"][number]["codexQuota"]>
   ): Promise<CursorsState> {
@@ -2039,6 +2045,9 @@ export class CoordinatorRunLoop {
     const now = this.now();
     if (resource.terminal !== null || resource.nextAt === null || Date.parse(now) < Date.parse(resource.nextAt)) return cursors;
     const actionId = cursors.actionSafety[agent]!.actionId;
+    if (this.unconfirmedAccount(agent)) {
+      return this.mutate(cursors, current => this.setResource(current, agent, { nextAt: null }));
+    }
     const bindingPaths = resourceBindingPaths(this.paths.coordRoot, binding.codexHome, binding.accountId);
     const terminate = (state: CursorsState, reason: string): CursorsState => this.mutate(state, (current) => {
       appendJournal(this.paths, { type: "resource-observation", agent, actionId,
@@ -2082,15 +2091,21 @@ export class CoordinatorRunLoop {
     // So do a rebinding and any lifecycle change for the agent (session, turn, stop). The lifecycle
     // lock is held from that check through the cursor mutation, so no hook event can land in between.
     let applied = latest;
+    let staleRead = true;
     mutateAgentLifecycle(this.paths, (lifecycleAfter) => {
       const stale = lifecycleAfter.stateRevision !== lifecycle.stateRevision ||
         (lifecycleAfter.agents[agent]?.sessionId ?? null) !== session ||
         JSON.stringify(this.codexBinding(readStartState(this.paths), agent)) !== JSON.stringify(binding);
+      staleRead = stale;
       const later = this.now();
       applied = this.mutate(latest, (current) =>
         this.applyCodexResult(start, current, agent, binding.accountId, binding.validatedVersion, result, stale, later));
       return lifecycleAfter;
     });
+    if (result.reaped && !staleRead && (result.status === "identity" ||
+        (result.status === "ok" && result.limits.accountId !== binding.accountId))) {
+      this.log("[WARN] Codex account could not be confirmed. Continuing without quota information for this issue.");
+    }
     return applied;
   }
 
@@ -2116,7 +2131,7 @@ export class CoordinatorRunLoop {
           `vendor-failure:${safety.holdGeneration}:codex:${actionId}`, { evidence, resetsAt }, now).state;
     };
     const evidence = (failureClass: ResourceEvidence["failureClass"], windows: ResourceEvidence["windows"], detail: string | null): ResourceEvidence =>
-      ({ vendor: "codex", failureClass, classConfidence: failureClass === "auth-account" ? "reported" : "confirmed",
+      ({ vendor: "codex", failureClass, classConfidence: "confirmed",
         windows, detail, episodeId: `${actionId}:codex`, observedAt: now });
 
     if (!result.reaped) terminal("the quota helper was not proved reaped");
@@ -2133,8 +2148,9 @@ export class CoordinatorRunLoop {
       // Never infer identity from another field or the coordinator's own default account.
       const detail = result.status === "identity" ? "the bound CODEX_HOME has no ChatGPT account"
         : result.limits.accountId === null ? "the limits carried no account id" : "the limits belong to a different account";
-      holdOn(evidence("auth-account", [], detail), null);
-      terminal("the bound Codex account could not be confirmed");
+      appendJournal(this.paths, { type: "resource-observation", agent, actionId,
+        details: { outcome: "account-unconfirmed", reason: detail, eventId: `account-unconfirmed:${agent}` } }, now);
+      resource = { ...resource, nextAt: null, failures: 0, terminal: existing ? detail : null };
     } else {
       // Only an owner-validated CLI version, answering for the bound home, may release automatically.
       const validated = validatedVersion !== undefined && result.helper.codexHome !== null &&

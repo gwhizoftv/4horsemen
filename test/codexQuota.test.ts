@@ -1,8 +1,8 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, symlinkSync, realpathSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { BINDING_SPACING_MS, finishBinding, readBindingRecord, readCodexQuota, reserveBinding } from "../src/codexQuota.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BINDING_SPACING_MS, finishBinding, setUpCodexQuota, readBindingRecord, readCodexQuota, reserveBinding } from "../src/codexQuota.js";
 import { resourceBindingPaths } from "../src/paths.js";
 import { assessCodexLimits, codexClearsBlockers, codexHelperVersion, parseCodexRateLimits } from "../src/resourceEvidence.js";
 
@@ -94,6 +94,67 @@ const fakeServer = (mode: Record<string, unknown>) => {
 };
 
 const limits = response({ codex: bucket("codex", window(40, 2), window(100, 50, 10_080), { rateLimitReachedType: "rate_limit_reached" }) });
+
+describe("Codex quota setup", () => {
+  it("uses the canonical agent home, checks the saved home once and requires new validation after switching", async () => {
+    const server = fakeServer({ limits });
+    const alias = join(server.codexHome, "alias");
+    symlinkSync(server.codexHome, alias, "dir");
+    const read = vi.fn(({ codexHome }: { codexHome: string }) => readCodexQuota({ codexHome, command: server.command }));
+    const confirm = vi.fn(async () => false), log = vi.fn();
+    const setup = { read, confirm, log, home: alias };
+    const binding = { codexHome: realpathSync(alias), accountId: "acct-1" };
+    expect(await setUpCodexQuota(setup)).toEqual(binding);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("acct-1"));
+    log.mockClear();
+    const saved = { ...binding, validatedVersion: "1.2.3" };
+    expect(await setUpCodexQuota({ ...setup, saved })).toBeUndefined();
+    expect(log).not.toHaveBeenCalled();
+    expect(await setUpCodexQuota({ ...setup, saved, home: tmpdir() })).toBeUndefined();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("differs"));
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenLastCalledWith({ codexHome: binding.codexHome });
+    const changed = { ...saved, accountId: "old" };
+    expect(await setUpCodexQuota({ ...setup, saved: changed })).toBeUndefined();
+    expect(changed.validatedVersion).toBe("1.2.3");
+    confirm.mockResolvedValueOnce(true);
+    expect(await setUpCodexQuota({ ...setup, saved: changed })).toEqual(binding);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    await setUpCodexQuota({ ...setup, saved: null });
+    await setUpCodexQuota({ ...setup, home: join(alias, "missing") });
+    expect(read).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([{ account: null }, { account: { type: "apiKey" } }, { limits: { ...limits, accountId: null } },
+    { limits: { ...limits, accountId: "  " } }])("skips unusable identity %j", async mode => {
+    const server = fakeServer({ limits, ...mode });
+    const home = server.codexHome;
+    const log = vi.fn(), confirm = vi.fn();
+    for (const saved of [undefined, { codexHome: home, accountId: "old", validatedVersion: "1.2.3" }]) {
+      expect(await setUpCodexQuota({ saved, home, log, confirm, read: input =>
+        readCodexQuota({ ...input, command: server.command }) })).toBeUndefined();
+    }
+    expect(confirm).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(2);
+  });
+
+  it("continues on missing, timed-out and rejected helpers", async () => {
+    const home = fakeServer({ limits }).codexHome;
+    const log = vi.fn(), confirm = vi.fn();
+    for (const read of [
+      () => readCodexQuota({ codexHome: home, command: join(home, "missing") }),
+      async () => ({ status: "failed" as const, reaped: true, error: "timed out" }),
+      async () => { throw new Error("private"); }
+    ]) {
+      for (const saved of [undefined, { codexHome: home, accountId: "old" }]) {
+        expect(await setUpCodexQuota({ home, log, confirm, read, saved })).toBeUndefined();
+      }
+    }
+    expect(log).toHaveBeenCalledTimes(6);
+    expect(log.mock.calls.flat().join("")).not.toContain("private");
+    expect(confirm).not.toHaveBeenCalled();
+  });
+});
 
 describe("Codex App Server quota reads", () => {
   it("issues only the read-only allowlist over fragmented frames and reaps the helper", async () => {

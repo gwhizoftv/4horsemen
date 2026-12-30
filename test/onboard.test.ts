@@ -526,8 +526,11 @@ esac
       candidate: { checks: [{ name: "check", argv: ["pnpm", "run", "check"] }], covers: { files: [], prefixes: ["src/"] }, rules: [] }
     };
     writeFileSync(join(fixture.workspaceRoot, "policy.json"), JSON.stringify({ verification }));
+    mkdirSync(join(home, ".codex"), { recursive: true });
     expect(
       await runCli(["onboard", productAlias, "--declare", "policy.json"], {
+        codexQuota: async ({ codexHome }) => ({ status: "ok", reaped: true, helper: { codexHome, userAgent: null },
+          limits: { accountId: "fixture-account", buckets: [], ordinaryUsageAllowed: true } }),
         home,
         processRunner: runner,
         io: { cwd: fixture.workspaceRoot, stdout: (message) => output.push(message), stderr: (message) => output.push(message) }
@@ -544,6 +547,10 @@ esac
       verification: unknown;
       agents: Array<{ id: string; delivery: string; nudgeSubmit: string[] }>;
     };
+    expect(config.agents.find(agent => agent.id === "codex")).toMatchObject({
+      codexQuota: { accountId: "fixture-account", codexHome: realpathSync(join(home, ".codex")) }
+    });
+    expect(output.join("")).toContain("fixture-account");
     expect(config.agents.find((agent) => agent.id === "codex")?.nudgeSubmit).toEqual(["Enter"]);
     expect(config.profile).toBe("consensus");
     expect(config.digestPaths).toEqual([]);

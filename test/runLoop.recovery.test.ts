@@ -54,6 +54,17 @@ const quotaFixture = (results: CodexQuotaResult[], during?: () => void, validate
   return { ...f, reads };
 };
 
+/** Replace the agent's current action with a new one, as the coordinator does after accepting the previous. */
+const nextAction = (f: ReturnType<typeof safetyFixture>, vendor: string): { previous: string; next: string } => {
+  const runtime = agentRuntimePaths(f.paths, vendor);
+  const previous = readCursorsState(f.paths).agents[vendor]!.actionId!;
+  const next = randomUUID();
+  mutateCursorsState(f.paths, (state) => ({ ...state, agents: { ...state.agents,
+    [vendor]: { ...state.agents[vendor]!, actionId: next, lastAcceptedActionId: previous } } }));
+  writeFileSync(runtime.action, readFileSync(runtime.action, "utf8").replaceAll(previous, next));
+  return { previous, next };
+};
+
 describe("vendor resource evidence and recovery", () => {
   const claudeFailure = (f: ReturnType<typeof safetyFixture>, error: string, details: string | null, fiveHour: number) => {
     observeAgentLifecycle(f.paths, "claude", { kind: "telemetry", eventName: "status-line", sessionId: "session",
@@ -323,13 +334,49 @@ describe("vendor resource evidence and recovery", () => {
     ["a different account", codexLimits(20, 50, { accountId: "acct-2" })],
     ["no account id", codexLimits(20, 50, { accountId: null })],
     ["a non-ChatGPT account", { status: "identity" as const, error: "api key", reaped: true }]
-  ])("sends %s to the owner as an account hold without further reads", async (_label, result) => {
+  ])("warns once and continues without quota for %s", async (_label, result) => {
     const f = quotaFixture([result]);
     await f.tick();
-    const held = await f.tick();
-    expect(held.holds[0]).toMatchObject({ reason: "vendor-failure", evidence: { failureClass: "auth-account" } });
+    const active = await f.tick();
+    expect(active.holds).toEqual([]);
+    expect(active.paused).toBe(false);
+    expect(active.actionSafety.codex?.resource).toMatchObject({ terminal: null, nextAt: null, inFlight: null });
     for (let i = 0; i < 500; i++) { f.advance(600_000); await f.tick(); }
     expect(f.reads).toHaveLength(1);
+    expect(f.messages.filter(message => message.includes("Codex account could not be confirmed"))).toHaveLength(1);
+  });
+
+  it("does not restart unconfirmed binding checks on unrelated holds or later actions", async () => {
+    const f = quotaFixture([codexLimits(20, 50, { accountId: null })]);
+    await f.tick();
+    await f.tick();
+    for (let i = 0; i < 2; i++) {
+      f.ui.dead = true;
+      f.advance(600_000);
+      await f.tick();
+      const held = await f.tick();
+      expect(held.holds.map(h => h.reason)).toEqual(["harness-gone"]);
+      expect(held.actionSafety.codex?.resource.nextAt).toBeNull();
+      if (!i) {
+        f.ui.dead = false;
+        writeCursorsState(f.paths, releaseHold(held, held.holds[0]!.id, false, f.now()));
+        nextAction(f, "codex");
+        await f.tick();
+      }
+    }
+    expect(f.reads).toHaveLength(1);
+    expect(f.messages.filter(message => message.includes("Codex account could not be confirmed"))).toHaveLength(1);
+  });
+
+  it("preserves exhausted hold evidence on an otherwise clear reply for another account", async () => {
+    const f = quotaFixture([codexLimits(100, 50), codexLimits(20, 50, { accountId: "other" })]);
+    await f.tick();
+    const held = await f.tick();
+    expect(held.holds).toHaveLength(1);
+    f.advance(hoursFromBase(50) * 1000 + 30_000 - Date.parse(f.now()));
+    expect((await f.tick()).holds).toEqual(held.holds);
+    expect(f.reads).toHaveLength(2);
+    expect(readJournal(f.paths).some(event => event.type === "hold-released")).toBe(false);
   });
 
   it("never starts a second helper over one that was not proved reaped", async () => {
@@ -452,17 +499,6 @@ describe("ready-driven delivery and stall watchdog", () => {
     f.advance(60_000); await f.tick();
     expect(f.ui.sends).toBe(2);
   });
-
-  /** Replace the agent's current action with a new one, as the coordinator does after accepting the previous. */
-  const nextAction = (f: ReturnType<typeof safetyFixture>, vendor: string): { previous: string; next: string } => {
-    const runtime = agentRuntimePaths(f.paths, vendor);
-    const previous = readCursorsState(f.paths).agents[vendor]!.actionId!;
-    const next = randomUUID();
-    mutateCursorsState(f.paths, (state) => ({ ...state, agents: { ...state.agents,
-      [vendor]: { ...state.agents[vendor]!, actionId: next, lastAcceptedActionId: previous } } }));
-    writeFileSync(runtime.action, readFileSync(runtime.action, "utf8").replaceAll(previous, next));
-    return { previous, next };
-  };
 
   it.each([
     { vendor: "codex", chrome: "• Working (3m 2s • esc to interrupt)\n› \n? for shortcuts" }

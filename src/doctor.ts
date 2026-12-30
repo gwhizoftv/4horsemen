@@ -389,7 +389,7 @@ const checkClone = (input: {
           "Holds keep an unknown reset and owner release; resolve the reported ambiguity to enable telemetry."));
     }
   }
-  if (input.agent.codexQuota !== undefined && !existsSync(input.agent.codexQuota.codexHome)) {
+  if (input.agent.codexQuota != null && !existsSync(input.agent.codexQuota.codexHome)) {
     findings.push(finding("resourceTelemetry", clone, "The configured codexQuota home does not exist, so quota reads cannot confirm the bound account.",
       "Point codexQuota.codexHome at the agent's CODEX_HOME, or remove the binding."));
   }
