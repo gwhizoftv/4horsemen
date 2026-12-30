@@ -1,0 +1,19 @@
+{
+  "actionId": "1c1d8b0d-c852-4ef4-a0ed-27a9c7c00cec",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "9f9423ef1b3925579b0ae003d6ffd7bd7b5906f8e8f7c9c8a83c72d3661e37c9",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "protocolVersion": 2,
+  "rationale": "The revised plan incorporates every required change—including opt-in --pause startup, action-independent forced n with a safe wake-up, non-BSpace trimmed-cache Space probing alongside SGR 90 hint recognition, separate /steer! on the shared owner queue, final-review session guards, and accurate file maps and Vitest commands—with convincing dispositions for all 33 ballot items and all five reviews.",
+  "requiredChanges": [],
+  "responseSha256": "4df0879e77270b2372fcfda021b448b243a606ad6c362587c94e9896d7e77e1f",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "2ddd9bad8d6c7c945449ab0037d2f985f77368c2",
+    "path": ".plans/issue-374/plan.md"
+  },
+  "round": 1
+}

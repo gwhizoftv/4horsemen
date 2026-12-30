@@ -1,0 +1,19 @@
+{
+  "actionId": "b7626af4-cfa4-4528-8446-d45416b3547f",
+  "agent": "muse",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "9f9423ef1b3925579b0ae003d6ffd7bd7b5906f8e8f7c9c8a83c72d3661e37c9",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "protocolVersion": 2,
+  "rationale": "The revision incorporates every ballot change in design, file map and tests, and its two reasoned departures (an assignment-independent wake-up text instead of renderNudgeText, and no empty-composer veto on the owner's first review copy while session checks stay) are convincing against the issue and the 328 evidence.",
+  "requiredChanges": [],
+  "responseSha256": "74089c921dad61465529577f22554997a68adee07a63a100d77f587a94532974",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "2ddd9bad8d6c7c945449ab0037d2f985f77368c2",
+    "path": ".plans/issue-374/plan.md"
+  },
+  "round": 1
+}

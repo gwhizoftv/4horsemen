@@ -1,0 +1,22 @@
+{
+  "actionId": "fa67bc7a-fde3-4603-b0ec-5859f7a133bd",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "9f9423ef1b3925579b0ae003d6ffd7bd7b5906f8e8f7c9c8a83c72d3661e37c9",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "protocolVersion": 2,
+  "rationale": "Section C still treats an existing unfinished file as authority even for a dropped agent, and test 6 lacks the requested mixed assignment coverage.",
+  "requiredChanges": [
+    "[ballot:codex#1] Revise C and the related dispositions including [ballot:claude#2]. Keep forced n delivery even when nothing is owed, but make that wake-up independent of action.md. At src/runLoop.ts:1323 a dropped agent can have a leftover unfinished file yet no valid order. The proposed existence and completion checks tell it to execute withdrawn work. Send a neutral check-in asking it to wait for a valid assignment, and use the executable resend only for verified owed work. Explain the wording adjustment and test a dropped agent with an unfinished stale file.",
+    "[ballot:codex#2] Extend test 6 in test/runLoop.runner.test.ts with a paused all-agent request covering two live targets in the same poll, one with an owed action and one without. The existing dead-pane case has no owed action on either side. Assert one bound resend and one neutral wake-up, distinct journal kinds, no injection bookkeeping for the wake-up and unchanged automatic credit and completion evidence."
+  ],
+  "responseSha256": "c050d6c114cd072f4dc40c912567da0f17f549d2e408e879f57591dae53cd220",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "2ddd9bad8d6c7c945449ab0037d2f985f77368c2",
+    "path": ".plans/issue-374/plan.md"
+  },
+  "round": 1
+}

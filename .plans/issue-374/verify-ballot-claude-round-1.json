@@ -1,0 +1,19 @@
+{
+  "actionId": "06349e17-2398-49d0-ba7a-49690119c876",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "9f9423ef1b3925579b0ae003d6ffd7bd7b5906f8e8f7c9c8a83c72d3661e37c9",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "protocolVersion": 2,
+  "rationale": "The revision carries every required change into its design, file map and tests, and its one rejected point, an empty-prompt check before the owner's first review nudge, would restore the veto that refused the owner in issue 328; implementers should record text as tested only once the Space has actually been sent, as section B's 'already been tested' condition intends.",
+  "requiredChanges": [],
+  "responseSha256": "7e99c4d3786dc59c44b6ff69aa3df2f100efe385565f3484fd78b43289372c26",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "2ddd9bad8d6c7c945449ab0037d2f985f77368c2",
+    "path": ".plans/issue-374/plan.md"
+  },
+  "round": 1
+}
