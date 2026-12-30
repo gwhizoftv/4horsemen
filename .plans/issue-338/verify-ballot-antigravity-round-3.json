@@ -1,0 +1,19 @@
+{
+  "actionId": "67a459c9-9b63-4a2a-b634-70a7e844643f",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "e13b24519cd2610b4f9f4d6b82d7174cba0ed90b0ceac3a71bdf13b117506aca",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "Revision 3 incorporates all 22 ballot and verification requirements, including managed content verification and read-only protection of enforcement files, opt-in coord next --protocol fallback without widening --add-dir, and strict Linux/macOS child-process isolation blocking peer-response reads and sibling-clone writes with matching test coverage.",
+  "requiredChanges": [],
+  "responseSha256": "9cde33dc951bc3aa3100c344f641e085f643d56db5da12617f885c66cba2c68a",
+  "revisedPlan": {
+    "agent": "antigravity",
+    "commitSha": "574c184861ff8eadc61d4ff5ebd2f8eaa02eae94",
+    "path": ".plans/issue-338/plan.md"
+  },
+  "round": 3
+}

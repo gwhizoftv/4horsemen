@@ -1,0 +1,19 @@
+{
+  "actionId": "5b69a612-2496-4c51-b78f-69bebd6b1803",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "e13b24519cd2610b4f9f4d6b82d7174cba0ed90b0ceac3a71bdf13b117506aca",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "The revised design and focused tests address all 22 changes and the selected-plan findings, including managed-file integrity, separate protocol retrieval, peer isolation, frozen model selection and pre-repair checks, with live acceptance still required on both hosts.",
+  "requiredChanges": [],
+  "responseSha256": "d261e26474727a549527b24af16c9e2613d6bf3f0d7fd215b1921443baaa34b9",
+  "revisedPlan": {
+    "agent": "antigravity",
+    "commitSha": "574c184861ff8eadc61d4ff5ebd2f8eaa02eae94",
+    "path": ".plans/issue-338/plan.md"
+  },
+  "round": 3
+}
