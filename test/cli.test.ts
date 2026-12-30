@@ -523,14 +523,16 @@ function browserConsole(paths: ReturnType<typeof issueRuntimePaths>) {
 
 it("hands a fresh numeric launch to the browser through default start effects", async () => {
   const f = setup();
+  writeFileSync(f.configPath, JSON.stringify({ ...readConfig(f.configPath), ownerUi: "xterm" }));
   const b = browserConsole(issueRuntimePaths(f.runtime, 1));
   const mirror = vi.spyOn(BareMirror.prototype, "initialize").mockResolvedValue(undefined);
   try {
     const code = await runCli(["1", "--pause", "--profile", "solo", "--config", f.configPath,
-      "--coord-runtime", f.runtime, "--owner-ui", "xterm"], b.options);
+      "--coord-runtime", f.runtime], b.options);
     expect(code, JSON.stringify(b.options.io.stderr.mock.calls)).toBe(0);
     expect(b.adapter.openOwnerAgentClients).toHaveBeenCalledTimes(1);
     expect(b.text()).toMatch(/launch warning.*browser Coord tab.*coord attach 1.*coord detach 1/s);
+    expect(b.text()).not.toContain("Controls:");
     expect(b.followConsole).not.toHaveBeenCalled();
     expect(currentRunner(f.runtime, 1)?.purpose).toBe("coordinator");
   } finally { mirror.mockRestore(); b.cleanup(); }
@@ -539,10 +541,10 @@ it("hands a fresh numeric launch to the browser through default start effects", 
 it.each(["run", "resume", "live", "failed", "unsupported", "none", "terminal", "stdin", "stdout",
   "no adapter", "stream", "completed", "conflict", "teardown", "exit", "error", "crash"])(
   "handles local browser console on %s", async mode => {
-    const { paths } = await pausedSoloIssue();
+    const { paths, fixture } = await pausedSoloIssue();
     const b = browserConsole(paths);
     const { options, adapter, followConsole, hostConsole } = b;
-    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), ownerUi: { kind: "xterm" },
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), ownerUi: mode === "run" ? "none" : "xterm",
       postComplete: [{ name: "grade", argv: ["grade"] }] }));
     const complete = () => mutateCursorsState(paths, state => ({ ...state, completed: true }));
     const starting = ["run", "resume", "crash"].includes(mode);
@@ -564,11 +566,13 @@ it.each(["run", "resume", "live", "failed", "unsupported", "none", "terminal", "
       if (["completed", "conflict"].includes(mode)) complete();
       if (["completed", "conflict", "stdin", "stdout", "stream"].includes(mode)) timer = setTimeout(finish, 100);
       if (mode === "conflict") throw new StateConflictError("Issue finished or its roster changed during terminal recovery.");
-      if (mode === "unsupported") return { status: "unsupported", commands: [] } as const;
-      if (mode === "failed" || mode === "stream") return { status: "failed", commands: [], error: "offline" } as const;
-      return { status: "opened", count: 1, viewer: "xterm" } as const;
+      if (mode === "unsupported" || mode === "stream") return { status: "unsupported", commands: [] } as const;
+      if (mode === "failed") return { status: "failed", commands: [], error: "offline" } as const;
+      return { status: "opened", count: mode === "live" ? 0 : 1, viewer: "xterm" } as const;
     });
-    const argv = mode === "resume" ? ["resume", "--issue", "1", "--run"] : ["run", "--issue", "1"];
+    const argv = mode === "live" ? ["1", "--config", fixture.configPath]
+      : mode === "resume" ? ["resume", "--issue", "1", "--run"] : ["run", "--issue", "1"];
+    if (mode === "run") argv.push("--owner-ui", "xterm");
     if (mode === "none" || mode === "terminal") argv.push("--owner-ui", mode);
     try {
       const code = await runCli([...argv, "--coord-runtime", paths.coordRoot], {
@@ -582,7 +586,10 @@ it.each(["run", "resume", "live", "failed", "unsupported", "none", "terminal", "
       expect(hostConsole).toHaveBeenCalledTimes(starting ? 1 : 0);
       expect(followConsole).toHaveBeenCalledTimes(fallback ? 1 : 0);
       expect(b.text().includes("browser Coord tab")).toBe(success);
-      if (success) expect(b.text()).not.toContain("Controls:");
+      if (success) {
+        expect(b.text()).not.toContain("Controls:");
+        expect(currentRunner(paths.coordRoot, 1)?.purpose).toBe("coordinator");
+      }
       if (fallback) expect(followConsole).toHaveBeenCalledWith(1, "%12", expect.any(Function));
       if (mode === "error") expect(errors).toContain("repair failed");
       if (mode === "crash") expect(errors).toContain("early crash");

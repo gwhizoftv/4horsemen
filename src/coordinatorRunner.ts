@@ -403,10 +403,13 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       catch (error) {
         drain();
         if (!exitLine.test(tail) && await alive()) {
-          if (!handoff) {
-            if (!completing()) throw error;
-          } else if (linked() && handoff.isCurrent() &&
-              (!(error instanceof StateConflictError) || !handoff.completed())) throw error;
+          if (handoff && operation === restore) {
+            // Only recovery can report a completion conflict. A fallback
+            // console attachment still uses the ordinary teardown rules.
+            drain();
+            if (!linked() || !handoff.isCurrent()) return false;
+            if (!(error instanceof StateConflictError) || !handoff.completed()) throw error;
+          } else if (!completing()) throw error;
         }
         return false;
       }
