@@ -1,127 +1,160 @@
-# Plan: issue 374, Antigravity's startup suggestion and forced owner input
+# Plan: issue 374, owner input before and during a run
+
+Revised after the plan ballots. The selected plan was
+`6bc3aebfd21effa260364f2deb586e9c65313de7`.
 
 ## Evidence and Diagnosis
 
-The issue makes three requests. Each was checked against baseline `551f7dc8` and
-the saved runtime of issues 328 and 340 (Antigravity CLI 1.6.5).
+Checked against baseline `551f7dc8` and the saved runtime of issues 328 and 340
+(Antigravity CLI 1.6.5).
 
-**1. The suggestion is mistaken for a draft.** Both runs journaled
-`nudge-deferred` with `antigravity-composer-not-ready` for the first action
-(328 sequence 27, 340 sequence 17). 328 did so again when the CLI restarted for
-the final review (sequence 369). The terminal logs show what was painted:
+**1. The startup suggestion is mistaken for a draft.** Both runs journaled
+`antigravity-composer-not-ready` for the first action (328 sequence 27, 340 sequence
+17). 328 did so again when the CLI restarted for the final review (sequence 369). The
+terminal logs show:
 
 ```text
 ESC[94m>ESC[m ESC[90mAccept-edits mode: file edits auto-approved (shift+tab to cycle)ESC[m
 ```
 
-`composerLineEmpty` (`src/tmux.ts:125`) recognizes this hint only in palette
-colour `38;5;103`. The same words are now painted in bright black, `90`, and the
-code clears `foreground` for every `90`-`97`. So the hint reads as typed text.
+`composerLineEmpty` (`src/tmux.ts:125`) recognizes this hint only in colour
+`38;5;103`. It is now painted in `90`. A check of the built 0.0.139 `nudge` with a fake
+terminal sent the action for `38;5;103` and refused the same text in `90`.
 
-The logs also support the owner's Space idea. The first typed key is followed by
-`ESC[K`, which erases the whole hint, and typed text has the default colour.
-A lone Space was not observed, only printable keys (`r` and `I`).
+The logs also show the first typed key followed by `ESC[K`, which erases the hint, and
+typed text in the default colour. Only printable keys were observed, not a lone Space.
 
-**2. `n` is not always forced.** It goes through automatic screen checks in two cases:
+**2. `n` can send nothing.**
 
-- The first copy of a final review to a restarted Antigravity calls `nudge`
-  instead of `remind` (`src/runLoop.ts:1383`). In 328 the owner's own `n` was
-  refused there with `antigravity-composer-not-ready` (sequence 370).
-- Grok reminders use `deliverGrok`, which keeps every automatic check
-  (`src/tmux.ts:2622`).
+- It skips an agent that has no outstanding action. The owner has ruled this out: "we
+  shouldn't require an outstanding action on a forced nudge".
+- The first copy of a final review to a restarted Antigravity uses `nudge`, with its
+  screen checks (`src/runLoop.ts:1383`). In 328 the owner's `n` was refused there
+  (sequence 370).
+- Grok reminders use `deliverGrok`, with every automatic check (`src/tmux.ts:2622`).
 
 **3. `/steer` cannot be forced.** It only queues text for the next cohort.
 
-Typing directly into an agent's window before its first action already works.
-Coord refuses trust dialogs and drafts without charge and retries on later polls.
-So no start barrier is needed.
+**4. The owner cannot reserve time before the first send.** `startIssue` runs its first
+tick before the owner's controls open (`src/cli.ts:1826`). A prompt that looks ready is
+sent its action before the owner can pause. My first plan wrongly said no hold was needed.
 
 ## Proposed Behaviour
 
 ### A. Recognize the current hint
 
-In `composerLineEmpty`, record `90` as the foreground instead of clearing it. For
-Antigravity, accept `5;103` or `90` as placeholder colours. Other vendors compare
-against their own exact values, so they are unaffected. This one function also
-serves `idleScreenProblem`, so the final-review restart and its first send are fixed.
+`composerLineEmpty` records `90` as the foreground instead of clearing it. For
+Antigravity, `5;103` and `90` are placeholder colours. Other vendors compare against
+their own values and are unaffected. `idleScreenProblem` uses the same function, so the
+restart before a final review is fixed too.
 
 ### B. Test unknown text with one Space
 
-This covers the next restyling, and a hint that wraps in a narrow window. In
-`TmuxController.nudge`, act only if all of these hold:
+In `TmuxController.nudge`, act only if all of these hold:
 
-- the agent is Antigravity;
-- the first check refused with `antigravity-composer-not-ready`;
-- `ruledComposer` finds the closed box, so the turn, trust, verify and dialog
-  checks in `harnessPromptReadiness` have already passed;
-- this same box text has not already failed the test.
+- the agent is Antigravity, and the first check refused with
+  `antigravity-composer-not-ready`;
+- `ruledComposer` finds the closed box, so the turn, trust, verify and dialog checks have
+  already passed;
+- the first row of the box is not empty by `composerLineEmpty`. A draft that starts on a
+  lower row gets no key;
+- this text has not already been tested for this target.
 
 Then:
 
-1. Run `injectionGate` again and send `Space` through `sendKey`, passing
+1. Remember the box text for the target, with trailing whitespace removed.
+2. Run `injectionGate` again and send `Space` through `sendKey`, passing
    `options.review` so a review pane keeps its identity check.
-2. Wait `NUDGE_AFTER_TEXT_MS` and recapture, up to three times, until `proofRefusal`
-   passes.
-3. If it passes, continue into the existing 2.5-second wait, recapture and send.
-   The Space stays in the box. `wholePromptPending` ignores whitespace, so
-   submit-only recovery and the review's check before Enter still match.
-4. Otherwise the text is a real draft. Run the gate again, send `BSpace` to remove
-   the Space, remember the box text for that target, and return the original refusal.
+3. Wait `NUDGE_AFTER_TEXT_MS` and recapture, up to three times, until `proofRefusal`
+   passes. If it does, continue into the existing 2.5-second wait, recapture and send.
+   The Space stays. `wholePromptPending` ignores whitespace, so later checks still match.
+4. Otherwise return the original refusal. Leave the Space and send no other key. There is
+   no `BSpace`, because the owner may have typed since.
 
-The memory is a private `Map` from target to box text. Without it, coord would
-press two keys in the owner's draft on every poll. It is not saved: a restarted
-coord may test once more. Neither key submits anything, so neither calls
-`reserveSend`, like the existing Space that focuses Grok.
+The memory is a private `Map`, cleared for a target once its box reads as empty. The
+trailing whitespace rule stops the leftover Space from making an old draft look new. The
+test never calls `reserveSend`, so it cannot spend a send or raise a hold.
 
-If the owner types at that moment, a character may be lost. The issue accepts this.
+A suggestion that first appears during the 2.5-second wait is refused as today, and
+tested on the next poll.
 
-### C. `n` always reaches the terminal
+### C. `n` always types
 
-- **Grok:** `remind` stops using `deliverGrok` and takes the same path as other
-  vendors. It keeps two conveniences that are not vetoes: Space first if
-  `grokAwaitsFocus`, and Enter alone if `grokComposerHolds` this exact text.
-  Automatic Grok sends keep every check.
-- **First review copy:** `sendOwnerReminder` drops the `nudge` branch. It still calls
-  `orderAgentAction` first, then `remind` with the review pane. `begin` still
-  records `firstSend`, so coord never sends that copy again by itself.
+Screen contents never veto `n`, for any agent.
 
-`reviewSendProblem` and `reviewTerminalProblem` stay. They do not judge whether the
-prompt is safe. They stop a review reaching the wrong or an already used session.
+- **An action is owed:** resend it, as now.
+- **Nothing is owed:** send a wake-up instead of skipping. This covers the time before
+  the first action, waiting for peers, a submission awaiting validation, pauses and holds.
+  The text is built beside `renderNudgeText`:
+
+  > If `<path>` exists and you have not already completed that action, read and execute it.
+  > Otherwise wait for the next coordinator action.
+
+  It is true whether the file is missing, new or already done. It does not call
+  `markActionInjected`, spend credit, create an action or touch `complete`. It is journaled
+  with `messageKind: "wake-up"` and no `actionId`.
+- **Grok:** `remind` stops using `deliverGrok` and takes the common path. It keeps two
+  conveniences that are not vetoes: Space first if `grokAwaitsFocus`, and Enter alone if
+  `grokComposerHolds` this exact text. Automatic Grok sends keep every check.
+- **First review copy:** `sendOwnerReminder` calls `remind` with the review pane instead of
+  `nudge`. It still calls `orderAgentAction` first, and `begin` still records `firstSend`
+  through `reserveReviewPrompt`, so coord never repeats that copy by itself.
+
+`reviewSendProblem`, `reviewTerminalProblem` and the pane identity check in `sendKey`
+stay. They decide which session may receive a review, not whether a prompt is safe.
 
 ### D. `/steer! <text>` sends now
 
-`/steer <text>` keeps its queue. `/steer! <text>` opens the menu that `n` uses
-(each agent, or all) and types the text on the next poll, including during turns,
-pauses and holds.
+`/steer <text>` still only queues. `/steer! <text>` opens the menu that `n` uses (each
+agent, or all) and types the text on the next poll, including during turns, pauses and
+holds. It never queues, so no text arrives twice.
 
-- `reminders()` items become `request(text?: string)`, and queued requests carry the
-  optional text.
-- With text, `sendOwnerReminder` needs no owed action. Its authority check covers the
-  issue session, the agent's configuration, and that the issue is still open. It does
-  not compare the assignment, because the text does not depend on it.
-- It never calls `markActionInjected` or `reserveReviewPrompt`, and spends no credit.
-- The journal reuses `nudged` and `nudge-deferred` with `messageKind: "guidance"` and
-  the text, without `actionId`. Analytics skip events that have no `actionId`, so
-  response times are unaffected.
-- **One refusal:** an agent whose assigned final review has not been sent yet. Text
-  would mark that new session as used and block its review. The message says to press
-  `n` first. Once the review is sent, the checks kept in C apply.
+- `reminders()` items become `request(text?: string)`. `n` and `/steer!` share the
+  existing `ownerReminders` queue, so requests keep the owner's order.
+- The text needs no owed action and changes no action, credit or guidance state. It is
+  journaled with `messageKind: "guidance"` and no `actionId`.
+
+For a wake-up or steering text, the authority check covers the issue session, the agent's
+configuration and that the issue is open. It does not compare the assignment, because the
+message does not depend on it. Analytics skip events without an `actionId`.
+
+**One refusal.** A wake-up or steering text is not sent to an agent whose assigned final
+review has not been sent yet. It would mark the new session as used and block the review.
+Coord logs the reason and still sends to the other selected agents. After the review has
+been sent, `reviewSendProblem` and `reviewTerminalProblem` apply.
+
+### E. `--pause` holds a fresh start
+
+`coord <issue> --pause` and `coord start <issue> --pause` start the issue under the
+existing manual pause:
+
+1. `startIssue` calls `setOwnerPause(paths, true)` after the state and lifecycle files are
+   initialized and before `startEffects`, inside the existing rollback.
+2. Agents launch and their windows open as usual. `reportStartup` runs, but the first
+   `runTick` is skipped, so nothing is ordered or typed.
+3. Coord prints that the owner can type in any agent window, then press `p` or Space.
+   For `coord start`, it prints the `coord resume --issue N --run` command.
+
+For an issue that already exists, the flag is refused with a pointer to `coord pause`.
+Without the flag, starts stay automatic. Paused ticks stay observation-only, and `n` and
+`/steer!` work during the hold because `runTick` handles them before it checks the pause.
 
 ## Exact File List to be changed or deleted
 
-- `src/tmux.ts`: hint colour (A), Space test (B), Grok owner path (C).
-- `src/runLoop.ts`: first review copy (C); optional text in `reminders` and
-  `sendOwnerReminder` (D).
+- `src/tmux.ts`: hint colour (A), Space test (B), wake-up text and Grok owner path (C).
+- `src/runLoop.ts`: wake-up and first review copy (C), optional text (D).
 - `src/interactive.ts`: parse `/steer!`, share the agent menu with `n`, update help.
-- `src/cli.ts`: the `reminders` type and help text.
+- `src/cli.ts`: `--pause`, the `reminders` type and help text.
 - `src/terminal.ts`: the `nudge` and `remind` contract comments.
 - `test/tmux.test.ts`
 - `test/runLoop.runner.test.ts`
 - `test/runLoop.decisions.test.ts`
+- `test/runLoop.workflow.test.ts`
 - `test/interactive.test.ts`
-- `docs/readiness-policy.md`: hint colours, the Space test, and the removed Grok and
-  first-review exceptions.
-- `docs/coord-driver.md`: controls table and the `/steer` section.
+- `test/cli.test.ts`
+- `docs/readiness-policy.md`: the hint colours, Space test, wake-up, `--pause`, and the
+  removed Grok and first-review exceptions.
+- `docs/coord-driver.md`: start options, controls table and the `n` and `/steer` sections.
 
 No file is deleted.
 
@@ -134,16 +167,18 @@ None.
 - **Screen parsing:** `composerLineEmpty`, `ruledComposer`, `harnessPromptReadiness`,
   `proofRefusal`, `grokAwaitsFocus`, `grokComposerHolds`.
 - **Sending:** `injectionGate`, `sendKey`, `typeAndSubmit`, `resolveNudgeKeys`,
-  `NUDGE_AFTER_TEXT_MS`.
+  `renderNudgeText`, `NUDGE_AFTER_TEXT_MS`.
 - **Owner requests:** the `ownerReminders` queue, `ownerAttemptsThisTick`,
   `orderAgentAction`, `reserveReviewPrompt`, `reviewSendProblem`,
   `reviewTerminalProblem`, and the `n` menu with its "All agents" entry.
-- **Test helpers:** `agyPane` and the issue 294 `nudge` helper, the Grok `deliver`
-  helper, `safetyFixture`, `restartedAgy`, and the console `fixture`.
+- **Start hold:** `setOwnerPause`, `booleanFlags`, and the existing paused path in `run`.
+- **Test helpers:** `agyPane`, the issue 294 `nudge` helper, the Grok `deliver` helper,
+  `safetyFixture`, `restartedAgy`, the console `fixture`, and the injected `startEffects`
+  and `makeRunLoop` in the CLI tests.
 
-There are no new files, dependencies, saved state, configuration or journal event
-types. Polling, send budgets, holds, reservations and queued guidance keep their
-current behaviour.
+There are no new files, dependencies, saved fields, configuration or journal event types.
+`initialCursors`, polling, send budgets, holds, reservations and queued guidance are
+unchanged. `coord remote` options and `@agent` parsing are out of scope.
 
 ## Tests
 
@@ -151,81 +186,164 @@ All cases join existing files and use fake terminals. None needs a new Git fixtu
 
 `test/tmux.test.ts`
 
-1. Add the measured `ESC[90m` hint to "handles an Antigravity box holding %s",
-   expecting a full send with no Space. Add typed text after that hint, expecting a
-   refusal. The first fails today.
-2. Unknown suggestion: a stateful pane clears its box on Space. Expect `Space`, the
-   text, `Enter`, and one reservation. Fails today.
-3. Real draft: the pane keeps its text. Expect `Space`, `BSpace`, the original refusal
-   and no reservation. A second call on the same controller sends no keys; changed
-   text is tested again.
-4. The existing trust, verify, running-turn and menu cases must still send no keys.
-   Existing draft cases that expect no keys now expect `Space`, `BSpace`.
-5. Grok: change the owner halves of the existing cases. A draft, a running turn and a
-   permission screen no longer stop `remind`. Keep the unfocused and already-waiting
-   cases. The automatic halves stay as they are.
-
-`test/runLoop.decisions.test.ts`
-
-6. Change "guards the first owner copy" so automatic `nudge` keeps refusing while the
-   owner's `n` goes through `remind`, records `firstSend`, spends no automatic credit
-   and is not repeated by coord. The `remind` stub must call `onBegin`. The existing
-   "blocks an unproven or used Antigravity launch" cases must still pass unchanged.
-7. `/steer!` text to a reviewer whose review is unsent is refused and leaves the
-   session unused.
+1. The measured `90` hint sends with no Space, and typed text after it is still refused.
+   Add the hint to the idle panes that `restartPane` may replace. Both fail today.
+2. An unknown suggestion that clears on Space gives `Space`, the text, `Enter` and one
+   reservation. Fails today. Repeat for a first review send.
+3. A real draft gets one `Space`, the original refusal and no reservation. A second poll
+   showing the same draft plus the Space sends nothing. If the owner types between the
+   Space and the recapture, no further key is sent.
+4. Existing cases for trust, verify, running turns, menus and drafts with an empty first
+   row still send no keys. Existing single-line draft cases now expect one `Space`. The
+   review `if-shell` mock must tell `Space` from `Enter`.
+5. Grok: a draft, a running turn and a permission screen no longer stop `remind`. Keep the
+   unfocused and already-waiting cases. The automatic cases stay as they are.
 
 `test/runLoop.runner.test.ts`
 
-8. A request with text is typed exactly once while paused and with no owed action.
-   Send credit, holds and the action's delivery state do not change, and the journal
-   entry has `messageKind: "guidance"` and no `actionId`.
+6. Change the three existing "sends nothing" tests to expect the wake-up: before the first
+   action, for all agents while paused with one pane dead, and for a missing action, an
+   accepted action and a pending completion. Keep their checks that cursors, lifecycle,
+   credit and `complete` do not change. The first action still follows automatically.
+7. Steering text is typed once while paused and with no owed action, without changing
+   credit, holds or delivery state. A steer followed by `n` keeps that order.
+
+`test/runLoop.decisions.test.ts`
+
+8. Change "guards the first owner copy": while automatic `nudge` refuses, the owner's `n`
+   goes through `remind`, records `firstSend`, spends no credit and is not repeated. The
+   `remind` stub must call `onBegin`. The "blocks an unproven or used Antigravity launch"
+   cases must still pass unchanged.
+9. A wake-up and steering text are refused for a reviewer whose review is unsent, its
+   session stays unused, and another selected agent still receives the message.
+
+`test/runLoop.workflow.test.ts`
+
+10. The case near line 882 expects "nothing sent" when a completion arrives first. It has
+    no terminal, so it now expects the `terminal-unavailable` report.
 
 `test/interactive.test.ts`
 
-9. `/steer! text` opens the menu and passes the text to the chosen agent, or to all,
-   without calling `steer`. `/steer text` still only queues.
+11. `/steer! text` opens the menu and passes the text to one agent or all, without calling
+    `steer`. A blank `/steer!` shows usage. `/steer text` still only queues.
 
-The implementer runs the four changed files in full:
+`test/cli.test.ts`
+
+12. Both start forms with `--pause` are paused before `startEffects` runs, skip the first
+    tick and print how to continue. After release, the normal loop runs. An existing issue
+    refuses the flag. The existing unflagged tests cover the automatic start.
+
+Run every changed file in full, then lint and types:
 
 ```sh
-pnpm exec vitest run --config vitest.config.ts test/tmux.test.ts test/interactive.test.ts test/runLoop.runner.test.ts test/runLoop.decisions.test.ts
+pnpm exec vitest run --config vitest.config.ts test/tmux.test.ts test/interactive.test.ts test/runLoop.runner.test.ts test/runLoop.decisions.test.ts test/runLoop.workflow.test.ts
+pnpm exec vitest run --config vitest.system.config.ts test/cli.test.ts
+pnpm lint
+pnpm typecheck
 ```
-
-Also run `pnpm lint` and `pnpm typecheck`.
 
 ## Alternatives Rejected
 
-- **Colour fix only.** It is the smallest fix for today's screen, but the next colour
-  change would stop the first action again.
-- **Space test only.** It would press an extra key on every normal start, and would not
-  fix the final-review restart check, which must not type.
-- **Match the hint's words.** An owner can type the same words. An existing test
-  protects that case.
-- **Ask the owner to confirm before every run.** It would stop unattended starts, and
-  typing in the agent's window already works while coord waits.
-- **Make `/steer` immediate.** It would remove the queue that gives every agent in a
-  cohort the same guidance.
-- **Drop the final-review session checks for `n`.** Those protect which session does
-  the review, not the prompt.
+- **Colour fix only.** The next colour change would stop the first action again.
+- **Space test only.** It adds a key to every normal start, and the check before a review
+  restart may not type.
+- **Match the hint's words.** An owner can type the same words. An existing test protects
+  that case.
+- **Pause every fresh start.** Unattended starts would wait forever, and many fixtures
+  expect a running issue.
+- **Publish the first action during the pause.** It breaks the observation-only pause, and
+  the wake-up removes the reason for it.
+- **Make plain `/steer` immediate.** It would interrupt working agents, and each would get
+  the text twice.
+- **Use `renderNudgeText` as the wake-up.** Its text tells the agent to execute a file that
+  may be missing or already done.
+- **Drop the final-review session checks for `n`.** They protect which session does the
+  review.
 
 ## Risks and Mitigations
 
-- **A lone Space may not clear a future suggestion.** Coord then removes the Space and
-  refuses as it does today. The owner can still press `n`.
-- **The Space test touches a real draft.** It runs once per distinct text, adds and
-  removes one character at the cursor, and never presses Enter.
-- **`90` could be used for typed text later.** Logs show typed text in the default
-  colour, and mixed content is still a draft because every visible part must be a
-  placeholder.
-- **A forced send can answer a dialog, join a draft or interrupt a turn.** Claude's
-  submit keys include Escape, and Enter can approve a Grok permission. The issue
-  leaves this to the owner. Help and docs will say so.
-- **A forced first review copy may be lost on a splash screen.** `firstSend` stops an
-  automatic repeat, but the owner can press `n` again.
+- **A lone Space may not clear a future suggestion.** Coord then refuses as it does today,
+  and `n` still works.
+- **The Space test touches a real draft.** It adds at most one space per distinct text and
+  never presses Enter. The issue accepts this. An owner who pauses while typing can get
+  one space for each distinct text a poll sees.
+- **`90` could later be used for typed text.** Logs show typed text in the default colour,
+  and mixed content is still a draft.
+- **A forced send can answer a dialog, join a draft or interrupt a turn.** Claude's submit
+  keys include Escape, and Enter can approve a Grok permission. The issue leaves this to
+  the owner. Help and docs will say so plainly.
+- **A forced first review copy can join a draft or be lost on a splash screen.** The owner
+  can press `n` again. `firstSend` only stops automatic repeats.
+- **A held start can be forgotten.** It happens only on request, and both the start message
+  and `coord status` show the pause.
 
 ## Conclusion
 
-Recognize the hint's new colour, test unknown Antigravity text with one reversible
-Space, let `n` bypass screen checks for every agent, and add `/steer!` for immediate
-guidance. This covers the three requests with no new files or saved state, and keeps
-automatic draft protection and the final-review session checks.
+Recognize the hint's new colour, test unknown Antigravity text with one harmless Space,
+make `n` always type, add `/steer!` for immediate guidance, and add an opt-in `--pause`
+for fresh starts. This covers the issue and the owner's correction with no new files or
+saved fields, and keeps automatic draft protection and the final-review session checks.
+
+## Review Dispositions
+
+All ballots are from commit `0e2cc250642cb8f2e3b06604360496ba5cf87ff9`.
+
+### Required changes
+
+| Change | Disposition |
+| --- | --- |
+| [ballot:codex#1] | Incorporated in C: owed action or a wake-up that is safe for a missing or finished file. |
+| [ballot:codex#2] | Incorporated in tests 6 and 10, the file list, and the forced-input warning in help and docs. |
+| [ballot:codex#3] | Incorporated in E and test 12. |
+| [ballot:codex#4] | Incorporated in B and tests 2 to 4. |
+| [ballot:codex#5] | Incorporated in C and D, with tests 8 and 9. |
+| [ballot:claude#1] | Incorporated in C and test 6. |
+| [ballot:claude#2] | Incorporated in C: the wake-up text and its journal entry. |
+| [ballot:claude#3] | Incorporated in E, with the flag named `--pause` because two other ballots chose that name. |
+| [ballot:claude#4] | Incorporated in B step 4 and test 3. |
+| [ballot:claude#5] | Incorporated in B: trimmed text per target, cleared when the box is empty. |
+| [ballot:claude#6] | Incorporated in B's conditions and test 4. |
+| [ballot:claude#7] | Incorporated in A and test 1. |
+| [ballot:claude#8] | Incorporated in C and D, with tests 5, 8 and 9. |
+| [ballot:claude#9] | Incorporated in D, with tests 7 and 11. |
+| [ballot:claude#10] | Incorporated in the file list and tests 6, 10 and 12. |
+| [ballot:claude#11] | Incorporated in tests 2 to 4. |
+| [ballot:claude#12] | Incorporated in the test commands. |
+| [ballot:claude#13] | Incorporated in the file list, Risks, and Reuse and Scope. |
+| [ballot:grok#1] | Incorporated in C and test 6. |
+| [ballot:grok#2] | Incorporated in E and test 12. `initialCursors` is unchanged. |
+| [ballot:grok#3] | Incorporated in A and B, with tests 1 to 3. |
+| [ballot:grok#4] | Incorporated in D, with tests 9 and 11. |
+| [ballot:grok#5] | Incorporated in C and D, with test 5. |
+| [ballot:grok#6] | Incorporated in the file list and tests 6 and 10. |
+| [ballot:antigravity#1] | Incorporated in E and test 12, including the skipped first tick. |
+| [ballot:antigravity#2] | Incorporated in C, using its assignment-independent option, with tests 6 and 10. |
+| [ballot:antigravity#3] | Incorporated in B and test 3. |
+| [ballot:antigravity#4] | Incorporated in B's conditions and test 4. |
+| [ballot:muse#1] | Incorporated in C and test 6, except the wording. `renderNudgeText` with `resend` still tells the agent to execute a file that may not exist, so the wake-up text is used. |
+| [ballot:muse#2] | Incorporated in E and test 12. |
+| [ballot:muse#3] | Incorporated in B and test 3. |
+| [ballot:muse#4] | Partly incorporated. All the named session checks, `orderAgentAction`, `reserveReviewPrompt` and the steering refusal stay (C, D, tests 8 and 9). The empty-composer check before `n` is rejected: it is the veto that refused the owner in 328 sequence 370, and the issue accepts a damaged prompt. A used session is still blocked by `reviewSendProblem`. Automatic review sends keep the check. |
+| [ballot:muse#5] | Incorporated in the test commands, with the workflow file added. |
+
+### Review findings about this plan
+
+- **codex `1efe2e183e65da1c6e53e740df8acb57d50a3f04`:** R1 (forced `n`) is in C. R3 (start
+  order) is in E. R5 (`BSpace`) is in B. R2, R4 and R6 concern other plans. Their points on
+  a safe fallback text, explicit forcing and the CLI test config are in C, D and Tests.
+- **muse `8e5450a09f3c21be24526645dc54bc5c28fa671a`:** Finding 7 (start window) is in E.
+  Finding 8 (composer check on the first review copy) is rejected for the reason given at
+  `ballot:muse#4`; test 8 covers the boundary. Finding 13 names other plans but also applies
+  here. It is rejected because the owner decides when to force a send; the consequence will
+  be documented, and automatic Grok sends keep every check (test 5). Finding 14 supports A.
+- **claude `7a26f5626f4f7201b1a4bc7fbb39a0a400b30556`:** Finding 1 (forced `n`) is in C.
+  Finding 16 (start hold) is in E. The points on steering an unsent reviewer, a safe
+  message and repeated tests are in D, C and B.
+- **grok `38dfaa287c1ebfd6ea15edc9ee5cde9372b8318f`:** The start window finding is in E as an
+  opt-in flag. Holding every start is rejected because unattended starts would stall. The
+  finding on `n` without an owed action is in C.
+- **antigravity `9463873313aeef125424153273feeb2382d740f3`:** Finding 1 (start hold) is in E for
+  the two local commands. The `coord remote` option is deferred: the issue does not ask for
+  it, and `coord start N --pause` can be run on the host before connecting. Finding 2 (forced
+  `n`) is in C. Finding 3 (`BSpace`) is in B. Finding 4 (review mock and empty first row) is
+  in B and test 4.
