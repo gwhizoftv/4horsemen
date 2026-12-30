@@ -238,7 +238,7 @@ const walkFiles = (directory: string): string[] => {
 describe("agent-facing language", () => {
   it("protects working architecture in design, review and build instructions", () => {
     const rendered = renderEveryStep(fixture());
-    for (const step of ["R2.plan", "R3.review", "R3.plan-ballot", "R3.plan-revise", "R4.implement", "R5.compare", "R6.revise"] as const) {
+    for (const step of ["R2.plan", "R3.review", "R3.plan-ballot", "R3.plan-revise", "R4.implement", "R5.compare", "R6.revise", "R6.final-fix"] as const) {
       expect(rendered.get(step), step).toContain(PRESERVATION_NOTE);
       expect(rendered.get(step)?.match(/Preserve existing working mechanisms/g), step).toHaveLength(1);
     }
@@ -248,13 +248,27 @@ describe("agent-facing language", () => {
     const guidance = "Use the least expensive test fixture that exercises the behavior under test. " +
       "Create real Git repositories, remotes and agent clones only when the behavior being tested depends on them. " +
       "Preserve realistic integration coverage.";
-    const occurrences = (text: string) => text.replace(/\s+/g, " ").split(guidance).length - 1;
+    const iterationGuidance = "Use the minimum number of loops, iterations, retries and simulated events necessary to verify the behavior under test. " +
+      "Justify higher counts with a specific failure mode or explicit stress-testing requirement. " +
+      "When modifying an existing test, reassess whether its iteration counts are still necessary.";
+    const normalize = (text: string) => text.replace(/\s+/g, " ");
+    const occurrences = (text: string, phrase: string) => normalize(text).split(phrase).length - 1;
+    const checkGuidance = (text: string, label: string) => {
+      expect(occurrences(text, guidance), label).toBe(1);
+      expect(occurrences(text, iterationGuidance), label).toBe(1);
+      expect(occurrences(text, `${guidance} ${iterationGuidance}`), label).toBe(1);
+    };
     const workingFile = readFileSync(join(repoRoot, "AGENTS.md"), "utf8");
-    const ownerGuidance = removeManagedBlock(workingFile, "AGENTS.md", AGENTS_PROTOCOL_MARKERS).content;
-    expect(occurrences(ownerGuidance), "AGENTS.md").toBe(1);
-    expect(occurrences(protocol), "agent protocol").toBe(1);
-    for (const step of ["R2.plan", "R3.plan-revise", "R4.implement", "R6.revise"] as const) {
-      expect(occurrences(rendered.get(step) ?? ""), step).toBe(1);
+    const ownerGuidance = normalize(removeManagedBlock(workingFile, "AGENTS.md", AGENTS_PROTOCOL_MARKERS).content);
+    expect(ownerGuidance).not.toMatch(/skip-worktree|clone-local protocol/i);
+    expect(ownerGuidance).toContain("For automated actions, read the `protocol.md` that coord publishes beside `action.md`.");
+    expect(ownerGuidance).toContain("Identity, commit-prefix, verification, hook, no-main, no-peer, and no-force rules apply in both modes.");
+    expect(ownerGuidance).toContain("If this file and `action.md` disagree on format, `action.md` wins.");
+
+    checkGuidance(ownerGuidance, "AGENTS.md");
+    checkGuidance(protocol, "agent protocol");
+    for (const step of ["R2.plan", "R3.plan-revise", "R4.implement", "R6.revise", "R6.final-fix"] as const) {
+      checkGuidance(rendered.get(step) ?? "", step);
     }
   });
 
