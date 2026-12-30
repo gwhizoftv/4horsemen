@@ -1,0 +1,26 @@
+{
+  "actionId": "9aeeb415-1b18-43ee-afe0-b83a24ae17aa",
+  "agent": "codex",
+  "artifact": "amendment-ballot",
+  "disposition": "approve",
+  "inputSetHash": "8e6107e17326184c2bb1bcff65d20a3810625c8617fa2d00a6651b7261e7a48f",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "574c184861ff8eadc61d4ff5ebd2f8eaa02eae94",
+      "path": ".plans/issue-338/plan.md"
+    }
+  ],
+  "priorApprovals": [],
+  "protocolVersion": 2,
+  "rationale": "Because the approved sandbox hides cursors.json, src/hookPolicy.ts must preserve frozen verification and required-artifact enforcement using restricted seat data, and test/hookSync.test.ts provides the existing integration fixture to verify both gates under that restriction.",
+  "request": {
+    "agent": "codex",
+    "commitSha": "970f6ba49353707385903169ae84af801f468445",
+    "path": ".signals/issue-338/implementation-ready-codex.json"
+  },
+  "responseSha256": "d128df64eb8814abcd7cadf588fd62af4cec02a6021b7ce7084cd1658054027a",
+  "sequence": 1
+}
