@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
 import { agentRuntimePaths, coordinatorLog, defaultCompletesRoot, issueRuntimePaths } from "../src/paths.js";
+import { BareMirror } from "../src/mirror.js";
 import { buildOrder, CoordinatorRunLoop, computeImplementationSelectionDerived, computePlanSelectionDerived, runArgv, type ProcessRunner } from "../src/runLoop.js";
 import { issueCommand } from "../src/issueReport.js";
 import type { TerminalInput, TerminalOutput } from "../src/interactive.js";
@@ -25,6 +26,7 @@ import {
   mutateCursorsState,
   readJournal,
   readStartState,
+  StateConflictError,
   writeCursorsState
 } from "../src/state.js";
 import { sha256 } from "../src/hash.js";
@@ -4339,3 +4341,307 @@ it("freezes local hooks for a running issue when saved settings change", async (
   expect(readStartState(issueRuntimePaths(f.runtime, 2)).postComplete).toEqual(config.postComplete);
   expect(readStartState(issueRuntimePaths(f.runtime, 1)).postComplete).toEqual(frozen.postComplete);
 });
+
+const ttyStreams = (tty: boolean) => {
+  const input: TerminalInput = new PassThrough();
+  const output: TerminalOutput = new PassThrough();
+  input.isTTY = output.isTTY = tty;
+  return { input, output };
+};
+
+const xtermOpen = { status: "opened" as const, count: 1, viewer: "xterm" as const };
+
+it("returns the local shell after a confirmed xterm fresh start through defaultStartEffects", async () => {
+  const f = setup();
+  const args = ["1", "--profile", "solo", "--owner-ui", "xterm", "--config", f.configPath, "--coord-runtime", f.runtime];
+  const paths = issueRuntimePaths(f.runtime, 1);
+  const output: string[] = [];
+  let owner: ReturnType<typeof claimRunner> | undefined;
+  const openOwnerAgentClients = vi.fn(async () => xtermOpen);
+  const followConsole = vi.fn(async () => undefined);
+  const hostConsole = vi.fn(async (issue: number, _argv: string[], env: NodeJS.ProcessEnv) => {
+    vi.stubEnv("TMUX_PANE", "%12");
+    owner = claimRunner(f.runtime, issue, "coordinator", env.COORD_CLAIM_HANDOVER, token => {
+      const log = openRunnerLog(paths, token);
+      log.write("Controls: s status · p/Space manual pause\n");
+    });
+    return "%12";
+  });
+  const initialize = vi.spyOn(BareMirror.prototype, "initialize").mockResolvedValue();
+  const reportStartup = vi.spyOn(CoordinatorRunLoop.prototype, "reportStartup").mockResolvedValue();
+  const runTick = vi.spyOn(CoordinatorRunLoop.prototype, "runTick").mockImplementation(async function (this: CoordinatorRunLoop) {
+    return readCursorsState(this.paths);
+  });
+  const terminalBackend = { ...defaultTerminalBackend, create: () => Object.assign(
+    new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup), {
+      startSession: async () => undefined,
+      stopSession: async () => undefined,
+      openOwnerAgentClients,
+      confirmLaunch: async (_issue: number, pending?: (message: string) => void) => {
+        pending?.("[WARN] launch pending");
+        return [];
+      },
+      hostConsole, followConsole, consoleExit: async () => null
+    }) };
+  try {
+    expect(await runCli(args, {
+      terminalBackend, processRunner: successfulStartGit, terminal: ttyStreams(true),
+      io: { stdout: text => output.push(text), stderr: text => output.push(text) }
+    })).toBe(0);
+    const text = output.join("");
+    expect(openOwnerAgentClients).toHaveBeenCalledTimes(1);
+    expect(text.indexOf("[WARN] launch pending")).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf("[WARN] launch pending")).toBeLessThan(text.indexOf("browser Coord tab"));
+    expect(text).toContain("coord detach 1");
+    expect(text).toContain("coord attach 1");
+    expect(text).not.toContain("Controls:");
+    expect(followConsole).not.toHaveBeenCalled();
+    expect(currentRunner(f.runtime, 1)?.token).toBe(owner!.row.token);
+  } finally {
+    initialize.mockRestore(); reportStartup.mockRestore(); runTick.mockRestore();
+    owner?.release(); vi.unstubAllEnvs();
+  }
+});
+
+const hostedIssue = async (live: boolean) => {
+  const started = await pausedSoloIssue();
+  writeFileSync(started.paths.start, JSON.stringify({ ...readStartState(started.paths), ownerUi: { kind: "xterm" } }));
+  let owner: ReturnType<typeof claimRunner> | undefined;
+  let log: ReturnType<typeof openRunnerLog> | undefined;
+  if (live) {
+    owner = claimRunner(started.paths.coordRoot, 1, "coordinator");
+    log = openRunnerLog(started.paths, owner.row.token);
+    log.write("Controls: s status\n");
+  }
+  const followConsole = vi.fn(async () => undefined);
+  const hostConsole = vi.fn(async (issue: number, _argv: string[], env: NodeJS.ProcessEnv) => {
+    vi.stubEnv("TMUX_PANE", "%12");
+    owner = claimRunner(started.paths.coordRoot, issue, "coordinator", env.COORD_CLAIM_HANDOVER, token => {
+      log = openRunnerLog(started.paths, token);
+      log.write("Controls: s status\n");
+    });
+    return "%12";
+  });
+  return { ...started, followConsole, hostConsole, owner: () => owner, log: () => log,
+    release: () => { owner?.release(); vi.unstubAllEnvs(); } };
+
+};
+
+it.each([
+  { name: "stopped", argv: (hosted: { args: string[] }) => ["1", ...hosted.args], live: false },
+  { name: "saved", argv: (hosted: { args: string[] }) => ["1", ...hosted.args], live: true },
+  { name: "explicit", argv: (hosted: { args: string[] }) => ["1", "--owner-ui", "xterm", ...hosted.args], live: true },
+  { name: "resume", argv: (hosted: { args: string[]; paths: { coordRoot: string } }) =>
+    ["resume", "--issue", "1", "--run", "--coord-runtime", hosted.paths.coordRoot], live: false }
+])("hands off a confirmed xterm $name without attaching the console", async ({ argv, live }) => {
+  const hosted = await hostedIssue(live);
+  const restore = vi.fn(async () => xtermOpen);
+  const output: string[] = [];
+  const terminalBackend = { ...defaultTerminalBackend, create: () => Object.assign(
+    new TmuxController(undefined, null, null, null, undefined, hosted.paths.terminalGroup),
+    { hostConsole: hosted.hostConsole, followConsole: hosted.followConsole, consoleExit: async () => null }) };
+  try {
+    expect(await runCli(argv(hosted), {
+      terminalBackend, processRunner: successfulStartGit, terminal: ttyStreams(true),
+      io: { stdout: text => output.push(text), stderr: text => output.push(text) },
+      makeRunLoop: () => ({ ...fakeLoop(hosted.paths), restoreTerminals: restore })
+    })).toBe(0);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(hosted.hostConsole).toHaveBeenCalledTimes(live ? 0 : 1);
+    expect(hosted.followConsole).not.toHaveBeenCalled();
+    expect(output.join("")).toContain("browser Coord tab");
+    expect(output.join("")).toContain("coord detach 1");
+    expect(output.join("")).not.toContain("Controls:");
+    expect(hosted.owner()).toBeTruthy();
+  } finally { hosted.release(); }
+});
+
+it.each(["failed", "unsupported", "none", "terminal", "stdin", "stdout"] as const)(
+  "falls back or follows the log when xterm handoff is unavailable (%s)", async mode => {
+    const hosted = await hostedIssue(true);
+    const restore = vi.fn(async () => mode === "failed"
+      ? { status: "failed" as const, error: "browser missing", commands: [] }
+      : mode === "unsupported" ? { status: "unsupported" as const, commands: [] }
+      : xtermOpen);
+    const output: string[] = [];
+    const tty = mode !== "stdin" && mode !== "stdout";
+    const streams = ttyStreams(true);
+    if (mode === "stdin") streams.input.isTTY = false;
+    if (mode === "stdout") streams.output.isTTY = false;
+    const terminalBackend = { ...defaultTerminalBackend, create: () => Object.assign(
+      new TmuxController(undefined, null, null, null, undefined, hosted.paths.terminalGroup),
+      { hostConsole: hosted.hostConsole, followConsole: hosted.followConsole, consoleExit: async () => null }) };
+    const timeout = setTimeout(() => { hosted.log()?.finish(7); hosted.owner()?.release(); }, 400);
+    try {
+      const extra = mode === "none" || mode === "terminal" ? ["--owner-ui", mode] : [];
+      const code = await runCli(["1", ...extra, ...hosted.args], {
+        terminalBackend, processRunner: successfulStartGit, terminal: streams,
+        io: { stdout: text => output.push(text), stderr: text => output.push(text) },
+        makeRunLoop: () => ({ ...fakeLoop(hosted.paths), restoreTerminals: restore })
+      });
+      if (mode === "failed" || mode === "unsupported" || mode === "none" || mode === "terminal") {
+        expect(hosted.followConsole).toHaveBeenCalledTimes(1);
+        expect(output.join("")).not.toContain("browser Coord tab");
+      } else {
+        expect(code).toBe(7);
+        expect(hosted.followConsole).not.toHaveBeenCalled();
+        expect(output.join("")).toContain("Controls:");
+      }
+    } finally { clearTimeout(timeout); hosted.release(); }
+  });
+
+it("reports a hosted console exit before claim without an xterm success hint", async () => {
+  const hosted = await hostedIssue(false);
+  const restore = vi.fn(async () => xtermOpen);
+  const output: string[] = [];
+  const hostConsole = vi.fn(async () => "%12");
+  const terminalBackend = { ...defaultTerminalBackend, create: () => Object.assign(
+    new TmuxController(undefined, null, null, null, undefined, hosted.paths.terminalGroup),
+    { hostConsole, followConsole: hosted.followConsole, consoleExit: async () => ({ code: 9, output: "pane died" }) }) };
+  try {
+    expect(await runCli(["1", ...hosted.args], {
+      terminalBackend, processRunner: successfulStartGit, terminal: ttyStreams(true),
+      io: { stdout: text => output.push(text), stderr: text => output.push(text) },
+      makeRunLoop: () => ({ ...fakeLoop(hosted.paths), restoreTerminals: restore })
+    })).toBe(9);
+    expect(output.join("")).toContain("Coordinator exited (9)");
+    expect(output.join("")).not.toContain("browser Coord tab");
+    expect(hosted.followConsole).not.toHaveBeenCalled();
+  } finally { hosted.release(); }
+});
+
+it.each(["opened", "unsupported"] as const)("buffers xterm follower output when no console adapter exists (%s)", async status => {
+  const hosted = await hostedIssue(true);
+  const restore = vi.fn(async () => status === "opened" ? xtermOpen : { status: "unsupported" as const, commands: [] });
+  const output: string[] = [];
+  const terminalBackend = { ...defaultTerminalBackend, create: () => Object.assign(
+    new TmuxController(undefined, null, null, null, undefined, hosted.paths.terminalGroup),
+    { hostConsole: hosted.hostConsole, followConsole: undefined, consoleExit: async () => null }) };
+  const timeout = setTimeout(() => {
+    hosted.log()?.write("later line\n");
+    hosted.log()?.finish(7);
+    hosted.owner()?.release();
+  }, 300);
+  try {
+    const code = await runCli(["1", ...hosted.args], {
+      terminalBackend, processRunner: successfulStartGit, terminal: ttyStreams(true),
+      io: { stdout: text => output.push(text), stderr: text => output.push(text) },
+      makeRunLoop: () => ({ ...fakeLoop(hosted.paths), restoreTerminals: restore })
+    });
+    const text = output.join("");
+    if (status === "opened") {
+      expect(code).toBe(0);
+      expect(text).toContain("browser Coord tab");
+      expect(text).not.toContain("Controls:");
+    } else {
+      expect(code).toBe(7);
+      expect(text.split("Controls: s status").length).toBe(2);
+      expect(text.split("later line").length).toBe(2);
+    }
+  } finally { clearTimeout(timeout); hosted.release(); }
+});
+
+it.each(["confirmed", "conflict"] as const)("drains xterm teardown when completion races restore with pending hooks (%s)", async mode => {
+  const hosted = await hostedIssue(true);
+  writeFileSync(hosted.paths.start, JSON.stringify({
+    ...readStartState(hosted.paths), ownerUi: { kind: "xterm" },
+    postComplete: [{ name: "grade", argv: ["grade"] }]
+  }));
+  const restore = vi.fn(async () => {
+    mutateCursorsState(hosted.paths, state => ({ ...state, completed: true, postComplete: [
+      { name: "grade", status: "running", pid: null, logPath: null, exitCode: null, error: null }
+    ] }));
+    if (mode === "conflict") throw new StateConflictError("Issue finished or its roster changed during terminal recovery.");
+    return xtermOpen;
+  });
+  const output: string[] = [];
+  const terminalBackend = { ...defaultTerminalBackend, create: () => Object.assign(
+    new TmuxController(undefined, null, null, null, undefined, hosted.paths.terminalGroup),
+    { hostConsole: hosted.hostConsole, followConsole: hosted.followConsole, consoleExit: async () => null }) };
+  const timeout = setTimeout(() => {
+    hosted.log()?.write("teardown done\n");
+    hosted.log()?.finish(7);
+    hosted.owner()?.release();
+  }, 300);
+  try {
+    expect(await runCli(["1", ...hosted.args], {
+      terminalBackend, processRunner: successfulStartGit, terminal: ttyStreams(true),
+      io: { stdout: text => output.push(text), stderr: text => output.push(text) },
+      makeRunLoop: () => ({ ...fakeLoop(hosted.paths), restoreTerminals: restore })
+    })).toBe(7);
+    expect(output.join("")).toContain("teardown done");
+    expect(output.join("")).not.toContain("browser Coord tab");
+    expect(hosted.followConsole).not.toHaveBeenCalled();
+  } finally { clearTimeout(timeout); hosted.release(); }
+});
+
+it("keeps unrelated live restore errors visible on an xterm rejoin", async () => {
+  const hosted = await hostedIssue(true);
+  const restore = vi.fn(async () => { throw new Error("manual session conflict"); });
+  const terminalBackend = { ...defaultTerminalBackend, create: () => Object.assign(
+    new TmuxController(undefined, null, null, null, undefined, hosted.paths.terminalGroup),
+    { hostConsole: hosted.hostConsole, followConsole: hosted.followConsole, consoleExit: async () => null }) };
+  try {
+    expect(await runCli(["1", ...hosted.args], {
+      terminalBackend, processRunner: successfulStartGit, terminal: ttyStreams(true),
+      io: { stdout: () => undefined, stderr: () => undefined },
+      makeRunLoop: () => ({ ...fakeLoop(hosted.paths), restoreTerminals: restore })
+    })).toBe(2);
+  } finally { hosted.release(); }
+});
+
+it("reports the selected xterm run when the coordinator exits during restore", async () => {
+  const hosted = await hostedIssue(true);
+  const restore = vi.fn(async () => {
+    hosted.log()?.write("original crash\n");
+    hosted.log()?.finish(7);
+    hosted.owner()?.release();
+    const successor = claimRunner(hosted.paths.coordRoot, 1, "coordinator");
+    const other = openRunnerLog(hosted.paths, successor.row.token);
+    other.write("successor\n");
+    other.finish(0);
+    successor.release();
+    return xtermOpen;
+  });
+  const output: string[] = [];
+  const terminalBackend = { ...defaultTerminalBackend, create: () => Object.assign(
+    new TmuxController(undefined, null, null, null, undefined, hosted.paths.terminalGroup),
+    { hostConsole: hosted.hostConsole, followConsole: hosted.followConsole, consoleExit: async () => ({ code: 0, output: "successor" }) }) };
+  try {
+    expect(await runCli(["1", ...hosted.args], {
+      terminalBackend, processRunner: successfulStartGit, terminal: ttyStreams(true),
+      io: { stdout: text => output.push(text), stderr: text => output.push(text) },
+      makeRunLoop: () => ({ ...fakeLoop(hosted.paths), restoreTerminals: restore })
+    })).toBe(7);
+    expect(output.join("")).toContain("original crash");
+    expect(output.join("")).not.toContain("successor");
+    expect(output.join("")).not.toContain("browser Coord tab");
+    expect(hosted.followConsole).not.toHaveBeenCalled();
+  } finally { hosted.release(); }
+});
+
+it("drains a completed joined xterm run through teardown without attaching", async () => {
+  const hosted = await hostedIssue(true);
+  mutateCursorsState(hosted.paths, state => ({ ...state, completed: true }));
+  const output: string[] = [];
+  const terminalBackend = { ...defaultTerminalBackend, create: () => Object.assign(
+    new TmuxController(undefined, null, null, null, undefined, hosted.paths.terminalGroup),
+    { hostConsole: hosted.hostConsole, followConsole: hosted.followConsole, consoleExit: async () => null }) };
+  const timeout = setTimeout(() => {
+    hosted.log()?.write("completed teardown\n");
+    hosted.log()?.finish(7);
+    hosted.owner()?.release();
+  }, 300);
+  try {
+    expect(await runCli(["1", ...hosted.args], {
+      terminalBackend, processRunner: successfulStartGit, terminal: ttyStreams(true),
+      io: { stdout: text => output.push(text), stderr: text => output.push(text) },
+      makeRunLoop: () => ({ ...fakeLoop(hosted.paths), restoreTerminals: async () => xtermOpen })
+    })).toBe(7);
+    expect(output.join("")).toContain("completed teardown");
+    expect(output.join("")).not.toContain("browser Coord tab");
+    expect(hosted.followConsole).not.toHaveBeenCalled();
+  } finally { clearTimeout(timeout); hosted.release(); }
+});
+
+

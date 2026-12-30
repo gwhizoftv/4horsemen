@@ -159,6 +159,12 @@ cd /path/to/repo
 coord 42
 ```
 
+On a local interactive terminal, a confirmed browser page lets `coord 42`
+return immediately. Use the **Coord** tab for controls and reports,
+`coord detach 42` to stop the issue, and `coord attach 42` to reopen the
+views. If the browser cannot be confirmed, the launching terminal keeps
+the local console. Redirected input or output still follows the log.
+
 The standalone check works before any clone exists. Pass `--coord-runtime`
 with the effective workspace directory to include daemon health. The check
 binds an ephemeral loopback port and runs a short PTY command. It leaves

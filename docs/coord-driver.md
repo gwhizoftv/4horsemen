@@ -480,11 +480,18 @@ See [setup](setup-workspace.md#browser-terminals) for themes and prerequisites.
 
 For an issue, the **Coord** tab connects to the coordinator's tmux
 `control` window, even when the issue started with `--owner-ui none`.
-Select a pending question in the header to answer it there. A stopped
-coordinator shows its last output and a resume command. On completion,
-the page becomes a read-only report with the pull request link. You can
-reload this report after the session ends. Explicit detach, wipe, abandon
-or uninstall withdraws access. Manual mode has only agent tabs.
+On a local interactive terminal, once that browser viewer is confirmed
+and the hosted coordinator is live, `coord N`, `coord run` and
+`coord resume --run` print one status line naming the **Coord** tab,
+`coord detach N` and `coord attach N`, then return `0`. The launching
+shell is free; controls and reports stay in the browser. If the browser
+cannot be confirmed, the caller falls back to the local console. Redirected
+input or output keeps following the log. Select a pending question in the
+header to answer it there. A stopped coordinator shows its last output
+and a resume command. On completion, the page becomes a read-only report
+with the pull request link. You can reload this report after the session
+ends. Explicit detach, wipe, abandon or uninstall withdraws access. Manual
+mode has only agent tabs.
 
 Browser mode opens a single local page. Select a tab to type or paste into
 its tmux client. The status bar shows only the machine name, time and date
@@ -1132,11 +1139,14 @@ question, is idempotent for the same answer, and cannot create round 4.
 ### Foreground interactive controls
 
 With a terminal, `coord N`, `coord run` and `coord resume --run` attach
-to the same prompt as the Coord tab. Closing the terminal leaves work
-running. With redirected input or output the caller follows the log and
-forwards SIGINT and SIGTERM. Both return the coordinator's exit code when
-it stops. Owner CLI commands remain usable from another shell. Logs clear
-and redraw the current edit.
+to the same prompt as the Coord tab, except a confirmed local xterm
+handoff, which returns the shell after the status line. Closing the
+terminal leaves work running. Reopen the views with `coord attach N` or
+stop the issue with `coord detach N`. If the browser page is missing,
+the same commands attach the local console. With redirected input or
+output the caller follows the log and forwards SIGINT and SIGTERM. Both
+return the coordinator's exit code when it stops. Owner CLI commands
+remain usable from another shell. Logs clear and redraw the current edit.
 
 | Key | Operation |
 | --- | --- |

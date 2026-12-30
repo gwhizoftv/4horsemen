@@ -9,7 +9,7 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as wait } from "node:timers/promises";
 import { assertNoSymlink, containedPath, coordinatorDirectory, coordinatorLog, type IssueRuntimePaths } from "./paths.js";
 import { sha256 } from "./hash.js";
-import { atomicWriteJson, readCursorsState, readStartState, type CoordinatorConfig } from "./state.js";
+import { atomicWriteJson, readCursorsState, readStartState, StateConflictError, type CoordinatorConfig } from "./state.js";
 import { outstandingHooks } from "./postComplete.js";
 import { existingIssueRuntime, legacyRoot, matchingLegacyIssues } from "./workspace.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
@@ -332,10 +332,15 @@ export const stoppedConsole = (paths: IssueRuntimePaths) => {
     output: Buffer.from(output).subarray(-tailSize).toString() };
 };
 
+export type FollowHandoff = {
+  message: () => string | undefined;
+  completed: () => boolean;
+};
+
 /** Hold the reader open across teardown, even if a wipe follows immediately. */
 export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecord, output: (text: string) => void,
   attach: (() => Promise<void>) | undefined, paneExit: () => Promise<{ code: number; output: string }>,
-  restore?: () => Promise<void>) {
+  restore?: () => Promise<void>, handoff?: FollowHandoff) {
   const file = logPath(paths);
   const id = sha256(record.token);
   const current = openSync(file, "r");
@@ -353,6 +358,8 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
   const decoder = new StringDecoder("utf8");
   const chunk = Buffer.alloc(65536);
   let tail = "", position = 0;
+  let buffering = !!(attach || handoff);
+  let attached = !!attach;
   const readRemaining = (fd: number, start: number | undefined) => {
     if (start === undefined) return;
     let text = "";
@@ -367,12 +374,16 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
     }
     if (!text) return;
     tail = (tail + text).slice(-2 * limit);
-    if (!attach) output(text.replace(exitLine, ""));
+    if (!buffering) output(text.replace(exitLine, ""));
   };
   const drain = () => {
     const start = offset(current);
     if (start === undefined || position < start) readRemaining(previous, offset(previous));
     readRemaining(current, start);
+  };
+  const flushBuffered = () => {
+    if (tail) output(tail.replace(exitLine, ""));
+    buffering = false;
   };
   const forward = (signal: NodeJS.Signals) => {
     if (!liveRunner(record)) return;
@@ -394,18 +405,55 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
         return false;
       }
     };
+    const linked = () => !!fstatSync(current).nlink;
+    const savedComplete = () => {
+      if (!handoff || !linked()) return false;
+      try {
+        offset(current);
+        return handoff.completed();
+      } catch {
+        return false;
+      }
+    };
     drain();
-    for (const join of [restore, attach]) {
-      if (!join || exitLine.test(tail) || !fstatSync(current).nlink) continue;
-      try { await join(); }
+    let restoreFailed = false;
+    if (restore && !exitLine.test(tail) && linked()) {
+      try { await restore(); }
       catch (error) {
         drain();
-        if (!exitLine.test(tail) && await alive() && !completing()) throw error;
-        break;
+        const exited = exitLine.test(tail) || !linked();
+        if (handoff) {
+          if (!exited && await alive()) {
+            if (!(error instanceof StateConflictError && savedComplete())) throw error;
+          }
+        } else if (!exitLine.test(tail) && await alive() && !completing()) throw error;
+        restoreFailed = true;
       }
       drain();
     }
-    if (attach) {
+    if (handoff) {
+      if (!exitLine.test(tail) && linked() && await alive()) drain();
+      if (savedComplete() && !exitLine.test(tail) && linked()) {
+        attached = false;
+        flushBuffered();
+      } else if (!exitLine.test(tail) && linked() && await alive()) {
+        const line = handoff.message();
+        if (line) {
+          output(line.endsWith("\n") ? line : line + "\n");
+          return 0;
+        }
+        if (!attached) flushBuffered();
+      } else if (!attached) flushBuffered();
+    }
+    if (attached && attach && !restoreFailed && !exitLine.test(tail) && linked()) {
+      try { await attach(); }
+      catch (error) {
+        drain();
+        if (!exitLine.test(tail) && await alive() && !completing()) throw error;
+      }
+      drain();
+    }
+    if (attached) {
       if (!exitLine.test(tail) && await alive() && !completing()) {
         if (tail) printTail();
         output(`Coordinator still running. Rejoin with coord ${record.issue}.\n`);
@@ -423,10 +471,10 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       const pane = await paneExit();
       if (fstatSync(current).nlink) fallback = pane;
     }
-    if (attach && tail) printTail();
+    if (attached && tail) printTail();
     if (fallback?.output) {
       const crash = paneDiagnostic(tail, fallback.output);
-      if (crash) output((!attach && tail && !tail.endsWith("\n") ? "\n" : "") + crash + "\n");
+      if (crash) output((!attached && tail && !tail.endsWith("\n") ? "\n" : "") + crash + "\n");
     }
     return code === undefined ? fallback?.code ?? 1 : Number(code);
   } finally {
