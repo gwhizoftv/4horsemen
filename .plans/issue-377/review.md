@@ -5,6 +5,7 @@ Reviewed bound peer plans:
 - `grok` (`3d83ff972357abf6ad95d1b7f223ad3e6da80f9a`)
 - `muse` (`fe270eee98f8ed0eb55d17fb610dc42a481e4ce6`)
 - `claude` (`d8b8638fbcd1aad7ebe978307a7719739977a621`)
+- `antigravity` (`fc42b2341c2164fb7e24ce3370e723853093db39`)
 
 ## Findings
 
@@ -79,6 +80,18 @@ Reviewed bound peer plans:
    - **Correction**: Handle `StateConflictError` on a completed run cleanly without treating it as a fatal error or attaching `followConsole`.
 
 - **Scope, reuse, and tests**: Concise, well-scoped, zero new files, explicitly handles `commands.attach` void wrapping and `CliRunLoop.restoreTerminals` `| void` compatibility, uses the right Vitest configs (`pnpm test:system test/cli.test.ts` and `pnpm test:fast test/runLoop.runner.test.ts`), and keeps `followRunner` owning log descriptors across `restore()`.
+
+### Plan from `antigravity` (`fc42b2341c2164fb7e24ce3370e723853093db39`)
+
+1. **Test runner command omits `vitest.system.config.ts` for `test/cli.test.ts` (`Tests`)**
+   - **Rule**: The test command named in the plan must use the Vitest config that actually includes each modified test file (`vitest.config.ts` explicitly excludes `test/cli.test.ts`, which belongs to `vitest.system.config.ts`).
+   - **Failure**: Running `pnpm vitest run test/runLoop.runner.test.ts test/cli.test.ts` uses the default `vitest.config.ts`, which skips `test/cli.test.ts` instead of executing it.
+   - **Correction**: Run `pnpm test:fast test/runLoop.runner.test.ts` and `pnpm test:system test/cli.test.ts`.
+
+2. **Fresh-start test coverage of `defaultStartEffects` and `StateConflictError` during restore with outstanding hooks (`Tests`, `Risks and Mitigations`)**
+   - **Rule**: Fresh-start tests must exercise real `defaultStartEffects` (which `src/cli.ts:1162-1166` skips when `makeRunLoop` is injected without `startEffects`), and a live-rejoin `restore()` that throws `StateConflictError` because the issue completed while `postComplete` hooks are still running must not exit `2`.
+   - **Failure**: Relying only on `makeRunLoop: fakeLoop` with injected `startEffects` would miss a bug in `defaultStartEffects` returning `ownerViews`; and if `completed` flips to `true` with outstanding hooks during `restore()`, `followRunner`'s `completing()` returns `false` and rethrows `StateConflictError`.
+   - **Correction**: Add a fresh-start case exercising real `defaultStartEffects` (stubbing `BareMirror.prototype.initialize` and the terminal adapter) and handle `StateConflictError` on a completed run cleanly during live-rejoin `restore()`.
 
 ## Conclusion
 
