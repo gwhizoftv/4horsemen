@@ -1,0 +1,19 @@
+{
+  "actionId": "39a829ca-daf5-4f49-bcc8-e7ee3c0814a9",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "83a96b1f201ca7b0b62b2829d88fc6afafb4f5f4cfe579d1c98c4542011127dd",
+  "issue": 355,
+  "issueSessionId": "issue-355:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "On revision f23c29cf065c8673b8dd781640adda0c53731f8d my scripted checks confirmed protection for an edited draft containing the action ID but reproduced delivery into persistent dialogs, replacement over modified Enter instructions and suppression of a suggestion that had already cleared.",
+  "requiredChanges": [
+    "src/tmux.ts:2946, 2980–2982 and 3019. A dialog that stopped delivery after Space must keep blocking keys while it remains visible. With one controller I showed a Claude suggestion, an empty box, then the existing Overwrite/Cancel dialog. Poll one stopped after Space. On poll two with the identical dialog, the local tested flag was gone and the empty box passed, spending one reservation and sending literal text through Enter. I reproduced the same result with Codex showing an empty box and “? for shortcuts · Enter to select”. Check the visible dialog before accepting the input on retry and at the final recapture. Extend test/tmux.test.ts:2052 using nudgePoll for both vendors. Across both polls expect only the original Space and zero reservations.",
+    "src/tmux.ts:279–280. Keep modified key instructions below a closed Claude box as dialog evidence. The new exclusion of ‘+’ hides “Ctrl+Enter to confirm” and “Shift+Enter to confirm”. With “Run this command?”, “Run once”, “Skip” and either hint, my scripted restart reached respawn-pane and a separate nudge over sample text sent Space. Plain “Enter to confirm” correctly blocked both. Narrow the exception for the ordinary “shift+tab to cycle” status and cover a modified Enter hint in the restart and zero-key nudge tables.",
+    "src/tmux.ts:2704, 2717, 2725 and 3034. Forget the tested suggestion text when the input is observed empty, even if a later gate or recapture defers the send. I showed a suggestion, an empty box after Space, an intervening dialog at the last capture, then the same suggestion again with the dialog gone. The next poll sent no Space and the old text remains suppressed indefinitely. Keep the protection against an edit acquiring the action ID through the final recapture and later polls independently of that stale text. Add a scripted retry where the returned suggestion clears on its own Space and delivery spends exactly one reservation."
+  ],
+  "responseSha256": "5106e0dd405a3379670b3cae757d6f0c20c62265bb72cb28c11171a516b5340a",
+  "revisionCommitSha": "f23c29cf065c8673b8dd781640adda0c53731f8d",
+  "round": 1
+}
