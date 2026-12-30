@@ -1,0 +1,19 @@
+{
+  "actionId": "09a00f0e-6818-4bbf-9e9e-4a33ccb7634c",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "bcb992d967eafc1f8462f5ddd5e37e2d7de97d392fc5c95dbdbb03a76241b0d9",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "The revised plan incorporates every required change and review finding across design, file map, tests, and dispositions, including COPILOT_DISABLE_LOGIN_SHELL_ENV=1, least-privilege scoped tool/shell rules with preToolUse write protection, fail-closed Claude/Copilot hook exclusivity, split freshly gated sends preserving remind(), frozen single-source model and required version capture, local doctor credential diagnostics, provenance-bound trust cleanup, and Copilot-only deselection scope.",
+  "requiredChanges": [],
+  "responseSha256": "4c551abf4fb001c3e15b4af7b570b0cfae1d574050561a4441130b710cc0a2e5",
+  "revisedPlan": {
+    "agent": "antigravity",
+    "commitSha": "7ff258877aaf35ca2d3ab69bd7530dd89b264ffe",
+    "path": ".plans/issue-338/plan.md"
+  },
+  "round": 1
+}

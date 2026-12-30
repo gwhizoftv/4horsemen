@@ -1,0 +1,24 @@
+{
+  "actionId": "406e4a22-3445-4aea-b26e-4db56126aa0b",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "bcb992d967eafc1f8462f5ddd5e37e2d7de97d392fc5c95dbdbb03a76241b0d9",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "The revised plan addresses delivery timing, login isolation, trust provenance and cleanup, but still permits unconfined child writes and unpinned models and misplaces the recovery preflight.",
+  "requiredChanges": [
+    "[ballot:codex#2] Sections 1 and 15 still auto-approve entire verification executables such as pnpm. A normal project check can write a protected input internally without any literal mutation in the intercepted command. Specify enforceable child-process boundaries on both hosts and withhold unattended execution where unavailable. Test an actual check child against disposable coordinator files and inputs plus successful reads and own response writes. Resolve the read-rule fallback without widening the agent directory grant contrary to [ballot:antigravity#3].",
+    "[ballot:codex#5] Sections 19 and 20 and test 14 explicitly permit unpinned starts, and the model regex accepts auto. Require a concrete resolved model before issue dispatch or stop with configuration guidance, test absent and auto selections, and keep the frozen choice through repair. Update the disposition and reporting accordingly.",
+    "[ballot:codex#3] Section 19 assigns ensureSession repair preflight to src/cli.ts although the issue repair callbacks live in src/runLoop.ts restoreTerminals (1564 onward) and section 18 only adds messages. Specify the actual repair integration and test a conflict introduced after start that blocks repair before pane replacement. Add the owning recovery test to the file map.",
+    "[ballot:codex#3] Section 11 does not reject overlapping foreign preToolUse handlers in untracked .github/copilot/settings.local.json and exempts coord-marked Claude handlers even where they cannot be safely removed. Preserve unrelated owner entries, block overlapping effective handlers that cannot be safely removed, and test these cases alongside the tracked and untracked conflict cases."
+  ],
+  "responseSha256": "968dbd6803e9686622b6b2499dfb1bb51d5d1a1bba27da393dc49779e1db0a93",
+  "revisedPlan": {
+    "agent": "antigravity",
+    "commitSha": "7ff258877aaf35ca2d3ab69bd7530dd89b264ffe",
+    "path": ".plans/issue-338/plan.md"
+  },
+  "round": 1
+}
