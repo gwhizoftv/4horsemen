@@ -1137,7 +1137,8 @@ and redraw the current edit.
 | `p` / Space | Toggle manual pause, never release holds |
 | `a` | Reopen missing agent Terminal clients using the existing attach flow |
 | `d` | Numbered active-agent menu; Enter selects, a separate `y` confirms |
-| `n` | Send an owner reminder to any configured agent, or all agents, including during pauses and holds |
+| `n` | Send an owner reminder to any configured agent, or all agents, including during pauses and holds; an agent with no outstanding action receives a neutral wake-up |
+| `/steer! <text>` (after pressing `/`) | Type that text into selected agent terminals on the next poll; never queued as cohort guidance |
 | `r` | Release a selected hold after inspection; a reminder-limit reset asks a separate `y/N` question |
 | `?` / `h` | Help |
 | Return | Newline and prompt redraw in hotkey mode; no state change |
@@ -1160,15 +1161,26 @@ guidance, press `/` first. In an edit, `q` is ordinary text.
 on its next poll. The menu includes every configured agent, including busy,
 held, pull-configured, dropped and currently unassigned agents. Repeated selections
 are separate owner requests. Each request resolves the selected agent's assignment
-at dispatch: an outstanding action gets its current UUID and digest; a submission
-awaiting validation gets a message to preserve the submitted files and wait; an
-agent without executable work gets a neutral availability reminder. No action or
+at dispatch: a verifiably outstanding action (ordered, no completion, matching
+`action.md`) is resent with its current UUID and digest; anything else — no
+assignment, waiting for peers, a submission awaiting validation, a dropped
+agent, or a mismatched action file — receives a neutral wake-up that names no
+file and tells the agent not to start or repeat work, journaled as
+`messageKind: "wake-up"` with no action ID. `/steer! <text>` shares this menu
+and queue, so owner requests keep their order, and types the owner's text
+instead, journaled as `messageKind: "guidance"`; it is never also queued, so
+no text arrives twice. A wake-up or steering text is refused only for an agent
+whose assigned final review has not been sent yet, since it would use up that
+session; the other selected agents still receive theirs. No action or
 completion file is deleted, and no task is restarted.
 
 Owner delivery bypasses automatic readiness, spacing, send budgets, reservations,
-and manual pause/holds. It exits tmux copy mode before typing. Pane capture is
+and manual pause/holds, for every vendor including Grok (automatic Grok sends
+keep every check). It exits tmux copy mode before typing. Pane capture is
 only a best-effort hint for vim key selection; turn chrome, a composer draft,
-foreground mismatches and dialogs do not veto the owner's request. The existing
+foreground mismatches and dialogs do not veto the owner's request, so a forced
+send can answer a dialog, join a draft or interrupt a running turn — the owner
+judges when that is safe. The existing
 vendor keys and short paste/submit timing remain in use. Each result names sent,
 failed or uncertain delivery and its actual cause, such as a missing pane or a
 tmux error. Sent means handed to the terminal, not acknowledged by the vendor.
@@ -1203,7 +1215,16 @@ ballots have their own snapshot and preserve the interrupted product cohort's
 advice for resumed work. Existing pre-feature in-flight work is not retrofitted.
 Git and response actions render this as advisory **Owner guidance**; it cannot
 expand the file map, alter pins or paths, or override checks or evidence rules.
-There is no external `coord steer` command or in-flight prompt injection.
+There is no external `coord steer` command. The separate `/steer! <text>` form
+is the in-flight variant: it types its text into selected agent terminals on
+the next poll and never enters this queue.
+
+A fresh start can be held for owner typing with `coord <issue> --pause` or
+`coord start <issue> --pause`. The issue is created under the manual pause,
+agent terminals launch, and the first tick is skipped, so nothing is ordered
+or typed until the owner presses `p`/Space or runs `coord resume`. The flag
+is refused for an existing issue (use `coord pause` there), and starts without
+it stay automatic.
 
 Quit, Ctrl-C, EOF and termination restore terminal settings and stop waiting;
 an already-running workflow effect may finish before the runner exits. They do

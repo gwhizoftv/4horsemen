@@ -294,6 +294,30 @@ it("validates the UI before workspace resolution, probes an empty host and freez
   expect(readStartState(issueRuntimePaths(fixture.runtime, 1)).ownerUi).toMatchObject({ kind: "xterm", fontSize: 16 });
 });
 
+it.each(["numeric", "start"])("holds a fresh %s start with --pause until the owner releases it", async (mode) => {
+  const f = setup();
+  const output: string[] = [];
+  const io = { stdout: (s: string) => output.push(s), stderr: (s: string) => output.push(s) };
+  let ticks = 0;
+  const countingLoop = (paths: ReturnType<typeof issueRuntimePaths>): CliRunLoop => ({
+    initializeEffects: async () => undefined,
+    runTick: async () => { ticks += 1; return readCursorsState(paths); },
+    run: async () => undefined
+  });
+  const args = [...(mode === "start" ? ["start"] : []), "1", "--profile", "solo", "--pause",
+    "--config", f.configPath, "--coord-runtime", f.runtime];
+  expect(await runCli(args, { io, processRunner: successfulStartGit, makeRunLoop: countingLoop })).toBe(0);
+  const paths = issueRuntimePaths(f.runtime, 1);
+  expect(readCursorsState(paths)).toMatchObject({ manualPaused: true, paused: true });
+  expect(ticks).toBe(0);
+  expect(output.join("")).toContain("started paused");
+  expect(output.join("")).toContain("coord resume --issue 1 --run");
+  // The flag is refused for an issue that already exists, with a pointer to coord pause.
+  expect(await runCli(["1", "--pause", "--config", f.configPath, "--coord-runtime", f.runtime],
+    { io, processRunner: successfulStartGit, makeRunLoop: countingLoop })).toBe(2);
+  expect(output.join("")).toContain("Use coord pause --issue 1");
+});
+
 const legacyWorkspace = () => {
   const f = setup();
   const workspace = join(f.runtime, "workspaces", "fixture");

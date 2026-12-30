@@ -12,7 +12,7 @@ import {
 } from "./tmux.js";
 
 export {
-  harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, resolveAgentLauncher
+  harnessPromptReadiness, OWNER_WAKEUP_TEXT, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, resolveAgentLauncher
 } from "./tmux.js";
 
 export type SessionKey = number | "manual";
@@ -159,6 +159,8 @@ export interface TerminalAdapter {
    * Recheck authority across waits and before further writes. Call reserveSend once,
    * just before the first write. A partial send must surface as mid-send or throw so the loop
    * can keep the reservation and hold uncertain delivery. Sent only means injection.
+   * Antigravity alone may first send one unreserved Space to test whether unrecognized
+   * composer text is a clearing startup suggestion, at most once per unchanged text.
    */
   nudge(
     issue: number, agent: AgentConfig, actionPath: string, assertAuthority?: () => void,
@@ -168,11 +170,12 @@ export interface TerminalAdapter {
 
   /**
    * Owner requests require liveness and authority across waits and before remaining keys.
-   * Grok (including the Cursor alias) keeps every automatic gate. Other reminders leave
-   * scrollback and bypass foreground, prompt and composer vetoes, using capture for keys only.
-   * Call onBegin immediately before the first message write without spending automatic credit.
-   * Fail before typing, report uncertainty after partial delivery and preserve a successful
-   * final submit even when completion races its return.
+   * Every vendor, Grok (including the Cursor alias) included, leaves scrollback and bypasses
+   * foreground, prompt, composer and turn vetoes, using capture for keys only; Grok keeps only
+   * its focus-Space and exact-waiting-text conveniences, which are not vetoes. Automatic Grok
+   * delivery keeps every gate. Call onBegin immediately before the first message write without
+   * spending automatic credit. Fail before typing, report uncertainty after partial delivery
+   * and preserve a successful final submit even when completion races its return.
    */
   remind(
     issue: number, agent: AgentConfig, text: string, assertAuthority?: () => void, onBegin?: () => void, review?: ReviewPane

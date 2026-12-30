@@ -879,7 +879,7 @@ describe("effectful run loop", () => {
       await fetchStarted;
       expect(progress.join("\n")).toContain("completion marker received; checking the submission");
       expect(progress.join("\n")).not.toContain("validated and accepted");
-      expect(progress.join("\n")).toContain("codex has no outstanding action; nothing sent.");
+      expect(progress.join("\n")).toContain("[WARN] codex: wake-up not sent; terminal-unavailable.");
       mutateCursorsState(paths, (current) => {
         if (control === "pause") return setPaused(current, true);
         if (control === "drop") return dropAgent(current, "claude");

@@ -1344,7 +1344,9 @@ describe("independent final review", () => {
         if (script.crash === "after") throw new Error("coordinator stopped");
         return { status: "restarted" };
       },
-      remind: async () => { script.reminders += 1; return { status: "sent", reason: "sent", stage: "complete" }; },
+      remind: async (_issue: number, _agent: unknown, _text: string, _assert: () => void, onBegin?: () => void) => {
+        script.reminders += 1; onBegin?.(); return { status: "sent", reason: "sent", stage: "complete" };
+      },
       nudge: async (_issue: number, agent: { id: string }, _path: string, _assert: () => void, actionId: string, _digest: string, reserve: () => void) => {
         if (agent.id === reviewer && script.nudge !== null) return script.nudge(reserve);
         reserve();
@@ -1360,10 +1362,10 @@ describe("independent final review", () => {
     const assignment = () => readCursorsState(paths).finalReview!.assignment!;
     const idle = () => { observe("stopped", "old"); recordAgentReady(paths, reviewer, earlier, now()); };
     return { ...run, messages, tick, observe, idle, pane, script, runtime, assignment, now, advance: (ms: number) => { clock += ms; },
-      /** The owner presses `n` for the reviewer, which the next poll handles first. */
-      remind: () => {
+      /** The owner presses `n` for the reviewer, which the next poll handles first. With text, it is a `/steer!` request. */
+      remind: (text?: string) => {
         const coordinator = loop();
-        coordinator.reminders().find((entry) => entry.label === reviewer)!.request();
+        coordinator.reminders().find((entry) => entry.label === reviewer)!.request(text);
         clock += 1000;
         return coordinator.runTick();
       },
@@ -1476,10 +1478,22 @@ describe("independent final review", () => {
       observe("status", "real", token);
     }
     await tick();
-    expect(script).toMatchObject({ reminders: 0, sends: [assignment().actionId] });
+    // The first owner copy now goes through remind (which records firstSend via onBegin), so no automatic copy follows.
+    expect(script).toMatchObject({ reminders: 1, sends: [] });
     expect(readAgentLifecycle(paths).agents.antigravity).toMatchObject({
       sessionId: id ?? "real", sessionUsed: true, action: { delivery: "injected" }
     });
+  });
+
+  it("refuses steering text for a reviewer whose review is unsent", async () => {
+    const { paths, token, observe, tick, script, remind } = await restartedAgy();
+    observe("status", undefined, token);
+    script.nudge = () => ({ status: "busy", reason: "owner-typing", stage: "gate" });
+    await tick();
+    await remind("check in please");
+    expect(script).toMatchObject({ reminders: 0, sends: [] });
+    expect(readJournal(paths)).toContainEqual(expect.objectContaining({ type: "nudge-deferred", agent: "antigravity",
+      details: expect.objectContaining({ code: "final-review-unsent", messageKind: "guidance" }) }));
   });
 
   it("keeps an uncertain first copy spent until a proven relaunch after exit", async () => {

@@ -132,7 +132,7 @@ const composerLineEmpty = (rawLine: string, vendor: "codex" | "claude" | "antigr
     const sgr = new RegExp(`^${esc}\\[([0-9;]*)m$`).exec(part);
     if (sgr === null) {
       const placeholder = vendor === "codex" || vendor === "claude" ? dim
-        : vendor === "antigravity" ? foreground === "5;103"
+        : vendor === "antigravity" ? foreground === "5;103" || foreground === "90"
           : vendor === "muse" ? foreground === "2;103;108;116"
             : italic && foreground === "2;88;88;88";
       if (!placeholder) visible += stripAnsi(part);
@@ -151,6 +151,7 @@ const composerLineEmpty = (rawLine: string, vendor: "codex" | "claude" | "antigr
       else if (code === "23") italic = false;
       else if (code === "0") { dim = false; italic = false; foreground = null; }
       else if (code === "22") dim = false;
+      else if (code === "90") foreground = "90";
       else if (code === "39" || /^(?:3[0-7]|9[0-7])$/.test(code ?? "")) foreground = null;
     }
   }
@@ -738,6 +739,9 @@ export const NUDGE_BEFORE_ANTIGRAVITY_MS = 2500;
 
 /** The resend prefix precedes the identity: the prompt parser reads `at <path>` to end of line. */
 export const RESEND_PREFIX = "If you already wrote complete for this action, only write its ready file. ";
+
+/** Neutral owner check-in when no action is verifiably owed; it names no file, so a dropped or finished agent is never told to execute withdrawn work. */
+export const OWNER_WAKEUP_TEXT = "Owner check-in from the coordinator: there is no action for you to start now. Do not start or repeat an earlier action. Wait for the next coordinator assignment.";
 
 export const renderNudgeText = (actionPath: string, actionId?: string, actionDigest?: string, resend = false): string =>
   (resend ? RESEND_PREFIX : "") + (actionId === undefined
@@ -1377,6 +1381,8 @@ export class TmuxController implements TerminalAdapter {
     private readonly headless?: (key: SessionKey, primary: PrimaryIdentity | null, agents: readonly AgentConfig[]) => Promise<string>
   ) {}
 
+  /** Antigravity composer texts already Space-tested per target, trimmed of trailing whitespace, so an unchanged draft is probed at most once. */
+  private readonly antigravityProbedDrafts = new Map<string, string>();
   private readonly launched = new Map<string, AgentConfig>();
   private readonly captures = new Map<string, ReturnType<typeof startupPipe>>();
   private manualCapture = false;
@@ -2618,12 +2624,6 @@ export class TmuxController implements TerminalAdapter {
     try {
       const target = this.target(issue, agent.id);
       assertAuthority();
-      if (isGrokSeat(agent.id)) {
-        const outcome = await this.deliverGrok(target, agent, text, [text], assertAuthority, () => { onBegin(); began = true; });
-        if (outcome.status === "sent") return { status: "sent", reason: "sent", stage: "complete" };
-        return { status: began ? "uncertain" : "failed", reason: outcome.reason, stage: began ? "mid-send" : "gate",
-          ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) };
-      }
       const pane = await this.inspectPane(target);
       assertAuthority();
       if (!pane.alive) return { status: "failed", reason: "pane-dead", stage: "gate" };
@@ -2636,9 +2636,21 @@ export class TmuxController implements TerminalAdapter {
       let paneText = "";
       try { paneText = await this.capturePane(target); } catch { /* Use configured keys. */ }
       assertAuthority();
+      // Grok conveniences that are not vetoes: focus an unfocused empty composer, and submit an identical waiting text with Enter alone.
+      if (isGrokSeat(agent.id) && grokAwaitsFocus(paneText)) {
+        if (!began) { onBegin(); began = true; }
+        const focused = await this.sendKey(target, ["send-keys", "-t", target, "Space"], review);
+        assertAuthority();
+        if (focused.exitCode !== 0) throw new Error(`tmux send-keys failed: ${focused.stderr}`);
+        await this.sleep(NUDGE_AFTER_TEXT_MS);
+        assertAuthority();
+        try { paneText = await this.capturePane(target); } catch { /* Keep the earlier hint. */ }
+        assertAuthority();
+      }
+      const grokSubmitOnly = isGrokSeat(agent.id) && grokComposerHolds(paneText, [text]);
       const { prelude, submit } = resolveNudgeKeys(agent, paneText);
       const preludeKeys = agent.id === "codex" && !codexVimNormal(codexTail(paneText)) ? [] : prelude;
-      await this.typeAndSubmit(target, agent, text, preludeKeys, submit, async (args) => {
+      await this.typeAndSubmit(target, agent, grokSubmitOnly ? null : text, preludeKeys, submit, async (args) => {
         assertAuthority();
         if (!began) { onBegin(); began = true; }
         const result = await this.sendKey(target, args, review);
@@ -2745,10 +2757,45 @@ export class TmuxController implements TerminalAdapter {
       overridden = refused;
       return null;
     };
+    // One harmless Space tests whether Antigravity's unrecognized composer text is a startup suggestion that clears, or a real draft that stays.
+    const probeAntigravity = async (text: string, refused: NudgeOutcome): Promise<{ text: string; refused: NudgeOutcome | null }> => {
+      if (agent.id !== "antigravity" || refused.reason !== "antigravity-composer-not-ready") return { text, refused };
+      const box = ruledComposer(text, ">");
+      if (box === null || box.rows.length !== 1 || composerLineEmpty(box.rows[0]!.raw, "antigravity")) return { text, refused };
+      const draftKey = box.rows.map((row) => row.plain).join("\n").trimEnd();
+      if (this.antigravityProbedDrafts.get(target) === draftKey) return { text, refused };
+      const gate = await this.injectionGate(target, agent, assertAuthority);
+      if (gate.status !== "ok") return { text, refused: { status: gate.status, reason: gate.reason, stage: "gate",
+        ...(gate.detail === undefined ? {} : { detail: gate.detail }) } };
+      const sent = await this.sendKey(target, ["send-keys", "-t", target, "Space"], options.review);
+      assertAuthority();
+      if (sent.exitCode !== 0) return { text, refused };
+      this.antigravityProbedDrafts.set(target, draftKey);
+      let latest = text;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await this.sleep(NUDGE_AFTER_TEXT_MS);
+        assertAuthority();
+        latest = await this.capturePane(target);
+        assertAuthority();
+        if (proofRefusal(latest, "prompt") === null) {
+          const cleared = ruledComposer(latest, ">");
+          if (cleared !== null && cleared.rows.length === 1 && composerLineEmpty(cleared.rows[0]!.raw, "antigravity")) {
+            this.antigravityProbedDrafts.delete(target);
+          }
+          return { text: latest, refused: null };
+        }
+      }
+      return { text: latest, refused };
+    };
     let paneText = await this.capturePane(target);
     assertAuthority();
-    const refused = proofRefusal(paneText, "prompt");
-    if (refused !== null) return refused;
+    let refused = proofRefusal(paneText, "prompt");
+    if (refused !== null) {
+      const probed = await probeAntigravity(paneText, refused);
+      paneText = probed.text;
+      refused = probed.refused;
+      if (refused !== null) return refused;
+    }
     if (agent.id === "antigravity") {
       await this.sleep(NUDGE_BEFORE_ANTIGRAVITY_MS);
       assertAuthority();

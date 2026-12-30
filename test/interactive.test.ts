@@ -84,6 +84,20 @@ describe("foreground owner terminal", () => {
     await f.send("n");
     expect(f.printed()).toContain("No configured agent is available to remind.");
   });
+  it("opens the reminder menu for /steer! and passes its text without queueing guidance", async () => {
+    const f = fixture();
+    const request = vi.fn((text?: string) => `queued ${text}`);
+    Object.assign(f.commands, { reminders: () => [{ label: "codex", request }] });
+    await f.send("/"); await f.send("steer! check the trust prompt"); await f.send("\r");
+    expect(f.printed()).toContain("to receive that text now:");
+    expect(f.commands.steer).not.toHaveBeenCalled();
+    await f.send("1"); await f.send("\r");
+    expect(request).toHaveBeenCalledWith("check the trust prompt");
+    expect(f.printed()).toContain("queued check the trust prompt");
+    await f.send("/"); await f.send("steer!"); await f.send("\r");
+    expect(f.printed()).toContain("Usage: /steer! <nonblank single-line text>");
+    expect(request).toHaveBeenCalledOnce();
+  });
   it("does not touch input in non-TTY mode", () => {
     const f = fixture(false);
     expect(f.session).toBeNull();

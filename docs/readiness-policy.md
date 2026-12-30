@@ -16,14 +16,31 @@ refusal codes. Explicit owner reminders follow the separate contract below.
 
 The interactive `n` command lists every configured agent and sends each selected
 owner reminder on the next poll, even during a manual pause or hold. An agent
-that owes work (an ordered action whose `complete` is missing) is resent its
-current action with the resend prefix below. An agent that owes nothing is sent
-nothing; the run loop logs that and journals `nudge-deferred` with
-`code: "no-owed-action"`. Owner sends bypass automatic prompt, composer,
-foreground, spacing, budget and reservation gates. The one
-exception is a final review, which goes only to its [confirmed
-session](#final-review-sessions). Copy mode is cancelled before typing; capture is optional and used only to choose vim keys. Configured
+that owes work (an ordered action whose `complete` is missing, with a matching
+`action.md`) is resent its current action with the resend prefix below. Any
+other agent — before its first action, waiting for peers, with a submission
+awaiting validation, dropped, or with a mismatched action file — receives a
+neutral wake-up that names no file and tells it not to start or repeat work,
+journaled with `messageKind: "wake-up"` and no action ID. `/steer! <text>`
+shares the same menu and queue and types the owner's text instead, journaled
+with `messageKind: "guidance"`; plain `/steer` still only queues cohort
+guidance. Owner sends bypass automatic prompt, composer, foreground, spacing,
+budget and reservation gates for every vendor, Grok included; a forced send
+can answer a dialog, join a draft or interrupt a running turn, and the owner
+judges when that is safe. A wake-up or steering text is refused only for an
+agent whose assigned final review has not been sent yet, because it would use
+up that session. The first copy of a final review goes only to its [confirmed
+session](#final-review-sessions), ordered and recorded as before but typed
+through the owner path. Copy mode is cancelled before typing; capture is optional and used only to choose vim keys. Configured
 pull-only delivery does not prevent an explicit owner send.
+
+A fresh start can be held with `--pause` (`coord <issue> --pause` or
+`coord start <issue> --pause`): the issue starts under the existing manual
+pause, terminals launch, and no first tick runs until the owner releases the
+pause with `p`/Space or `coord resume`, so the owner can type trust or
+settings answers in any agent window first. Without the flag, starts stay
+automatic, and paused ticks stay observation-only apart from the owner sends
+above.
 
 Every selection has a unique request ID and a journal outcome: `nudged` for
 successful terminal injection and `nudge-deferred` for failures, uncertainty or
@@ -174,7 +191,14 @@ older layout without rules needs an empty `>` row, a visible vendor name and no
 such dialog below.
 
 The vendor's own hint in the box counts as empty: Claude's dim suggestion and
-Antigravity's startup hint in palette color 103. Any other text is a draft. The
+Antigravity's startup hint in palette color 103 or bright black (90). Any other text is a draft.
+When Antigravity's ruled box holds other unrecognized text, coord sends one
+Space before refusing: if the text clears, it was a startup suggestion and the
+send proceeds; if it stays, it is a draft and the original refusal stands. The
+Space is sent before any reservation, so it costs no send credit and raises no
+hold, no further key follows a failed test, and the same unchanged text is
+never tested twice. Drafts whose first row is empty, dialogs, menus, running
+turns and the unboxed layout get no Space. The
 box ends only at a rule with the same column and width as the one above it, so an
 indented divider or marker belongs to the draft, and so does any other row in the
 box, indented or not. If no matching rule closes Claude's box, only an empty first
@@ -227,8 +251,10 @@ typing replaces.
 The screen is then read again, and Enter is pressed only if the composer holds
 exactly that message. If the same message was already waiting, only Enter is
 sent. Sign-in, trust and permission screens replace the composer, and Enter
-would answer them, so they block both keys. Owner reminders pass the same
-checks. A refusal after the text was typed becomes a `delivery-uncertain` hold.
+would answer them, so they block both automatic keys. Owner reminders do not
+pass these checks: they type through the common path, keeping only the
+focus-Space and already-waiting conveniences, so a forced Grok send can answer
+such a screen — which is the owner's decision, stated in the help. A refusal after the text was typed becomes a `delivery-uncertain` hold.
 
 ### Changed CLI screens
 
