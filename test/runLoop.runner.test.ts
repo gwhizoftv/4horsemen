@@ -227,6 +227,8 @@ describe("owner reminders and advisory diagnostics", () => {
     const { paths } = fixture();
     await new CoordinatorRunLoop(paths, { tmux: null }).runTick();
     const stale = agentRuntimePaths(paths, "claude").action, bytes = readFileSync(stale, "utf8");
+    const staleId = readCursorsState(paths).agents.claude!.actionId!;
+    expect(bytes).toContain(staleId);
     mutateCursorsState(paths, (state) => setPaused(dropAgent(state, "claude"), true));
     const lifecycle = readAgentLifecycle(paths);
     const sent: string[] = [], messages: string[] = [];
@@ -242,6 +244,10 @@ describe("owner reminders and advisory diagnostics", () => {
     for (const item of menu) item.request();
     await loop.runTick();
     expect(sent).toEqual([WAKE_UP_TEXT]);
+    // Checked apart from the constant: this text must never restart withdrawn work.
+    expect(sent[0]).toContain("Do not start or repeat an earlier action. Wait for the next coordinator assignment.");
+    expect(sent[0]).not.toContain("action.md");
+    expect(sent[0]).not.toContain(staleId);
     expect(messages).toContain("[WARN] codex: reminder not sent; pane-dead.");
     const owner = readJournal(paths).filter((event) => event.details.owner === true);
     expect(owner).toEqual([
@@ -290,10 +296,9 @@ describe("owner reminders and advisory diagnostics", () => {
     const f = safetyFixture("codex"), loop = f.makeLoop();
     mutateCursorsState(f.paths, (state) => setPaused(state, true, f.now()));
     const before = readCursorsState(f.paths), lifecycle = readAgentLifecycle(f.paths);
-    // tmux would read the leading dash as an option and drop the last semicolon.
-    loop.reminders()[0]!.request("- answer yes;"); loop.reminders()[0]!.request();
+    loop.reminders()[0]!.request("answer yes"); loop.reminders()[0]!.request();
     await loop.runTick(); await loop.runTick();
-    expect(f.ui.sentTexts).toEqual([" - answer yes; ", WAKE_UP_TEXT]);
+    expect(f.ui.sentTexts).toEqual(["answer yes", WAKE_UP_TEXT]);
     const owner = readJournal(f.paths).filter((event) => event.details.owner === true);
     expect(owner.map((event) => event.details.messageKind)).toEqual(["guidance", "wake-up"]);
     expect(owner[0]).not.toHaveProperty("actionId");

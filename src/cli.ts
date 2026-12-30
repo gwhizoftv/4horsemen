@@ -317,6 +317,9 @@ const booleanFlags: Record<string, readonly string[]> = {
 
 const flagIsSet = (parsed: ParsedArgs, name: string): boolean => parsed.flags.get(name) === "true";
 
+const pauseNeedsNewIssue = (issue: number, coordRoot: string): Error =>
+  new Error(`--pause is only for a new issue, and issue ${issue} already exists. Use ${issueCommand("pause", issue, coordRoot)}.`);
+
 const requireFlag = (parsed: ParsedArgs, name: string): string => {
   const value = parsed.flags.get(name);
   if (value === undefined || value === "") throw new Error(`--${name} is required.`);
@@ -1904,9 +1907,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       recheck(existing);
       if (existing !== null) {
         resolveSafeCoordRoot({ coordRoot: existing.coordRoot, agentRoots, create: false });
-        if (flagIsSet(parsed, "pause")) {
-          throw new Error(`--pause is only for a new issue, and issue ${issue} already exists. Use ${issueCommand("pause", issue, existing.coordRoot)}.`);
-        }
+        if (flagIsSet(parsed, "pause")) throw pauseNeedsNewIssue(issue, existing.coordRoot);
         if (parsed.flags.has("agents")) {
           const selected = issueAgents.roster;
           const saved = readStartState(existing).originalRoster;
@@ -2285,6 +2286,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const guard = claimWorkspace(resolution, issue, "start");
       claim = guard;
       if (guard.existing) {
+        if (flagIsSet(parsed, "pause")) throw pauseNeedsNewIssue(issue, guard.existing.coordRoot);
         throw new Error(`Runtime state already exists for issue ${issue}. Use coord ${issue} to resume or abandon it explicitly.`);
       }
       recheck();

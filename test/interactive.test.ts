@@ -98,10 +98,16 @@ describe("foreground owner terminal", () => {
     expect(codex).toHaveBeenLastCalledWith("stop and wait");
     await steer("steer! read the issue", "3");
     for (const request of [claude, codex]) expect(request).toHaveBeenLastCalledWith("read the issue");
+    // The longest accepted text is kept whole, typed or pasted.
+    const longest = "x".repeat(2000);
+    for (const line of [`steer! ${longest}`, `\x1b[200~steer! ${longest}\x1b[201~`]) {
+      await steer(line, "2");
+      expect(codex).toHaveBeenLastCalledWith(longest);
+    }
     expect(f.commands.steer).not.toHaveBeenCalled();
     await f.send("/"); await f.send("steer!  "); await f.send("\r");
     expect(f.printed()).toContain("Usage: /steer");
-    expect(codex).toHaveBeenCalledTimes(2);
+    expect(codex).toHaveBeenCalledTimes(4);
   });
 
   it("does not touch input in non-TTY mode", () => {

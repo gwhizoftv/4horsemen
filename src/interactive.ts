@@ -186,7 +186,7 @@ export const startInteractiveSession = (options: {
       } else if (value === "\x7f" || value === "\b") {
         buffer = Array.from(buffer).slice(0, -1).join(""); draw();
       } else if (!/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value) && (mode === "line" || /^\d$/.test(value))) {
-        if (buffer.length + value.length <= 2007) buffer += value;
+        if (buffer.length + value.length <= 2008) buffer += value;
         draw();
       }
       return;
@@ -253,13 +253,13 @@ export const startInteractiveSession = (options: {
           else nested++;
         } else if (escape === "\x1b[201~" && nested > 0) nested--;
         else if (escape === "\x1b[201~" && paste !== null) {
-          if (mode === "line") buffer = (buffer + paste.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ")).slice(0, 2007);
+          if (mode === "line") buffer = (buffer + paste.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ")).slice(0, 2008);
           paste = null; draw();
         }
         escape = ""; clearTimeout(escapeTimer);
         continue;
       }
-      if (paste !== null) { if (paste.length < 2007) paste += char; continue; }
+      if (paste !== null) { if (paste.length < 2008) paste += char; continue; }
       // Even a plain multi-line paste (or an escape-bearing chunk) must not
       // submit an edit and execute the remaining bytes as quick controls.
       if (multiple && (mode === "keys" || mode === "confirm")) continue;

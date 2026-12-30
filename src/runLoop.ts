@@ -1309,9 +1309,7 @@ export class CoordinatorRunLoop {
   /** The owner selects an agent; its current assignment is resolved at dispatch. `guidance` is typed instead of a reminder. */
   reminders(): readonly { label: string; request(guidance?: string): string }[] {
     return readStartState(this.paths).agents.map(({ id: agent }) => ({ label: agent, request: (guidance) => {
-      this.ownerReminders.push({ agent, requestId: randomUUID(),
-        // tmux reads a leading `-` as an option and a final `;` as its command separator.
-        ...(guidance === undefined ? {} : { guidance: guidance.replace(/^-/, " -").replace(/;$/, "; ") }) });
+      this.ownerReminders.push({ agent, requestId: randomUUID(), guidance });
       return `${guidance === undefined ? "Reminder" : "Guidance"} requested for ${agent}; queued for direct terminal delivery on the next poll.`;
     } }));
   }
@@ -1358,9 +1356,11 @@ export class CoordinatorRunLoop {
       owed = guidance === undefined ? this.ownerReminderMessage(cursors, agent) : null;
       messageKind = guidance !== undefined ? "guidance" : owed === null ? "wake-up" : "action";
       const action = owed;
-      const assigned = cursors.finalReview?.assignment;
-      const review = action !== null ? this.reviewAssignment(cursors, agent, action.actionId)
-        : assigned?.agent === agent ? assigned : null;
+      const reviewIn = (state: CursorsState): FinalReviewAssignment | null => {
+        const assigned = state.finalReview?.assignment;
+        return action !== null ? this.reviewAssignment(state, agent, action.actionId) : assigned?.agent === agent ? assigned : null;
+      };
+      const review = reviewIn(cursors);
       const launch = agyRestart(review);
       const assertOwnerAuthority = (): void => {
         const latestStart = readStartState(this.paths);
@@ -1373,9 +1373,9 @@ export class CoordinatorRunLoop {
         const blocked = began ? null : action !== null ? this.reviewSendProblem(current, agent, action.actionId) : this.reviewTextProblem(current, agent);
         if (blocked !== null) throw new StateConflictError(action !== null ? `The final review cannot be sent yet: ${blocked}.`
           : `The final reviewer cannot be sent other text: ${blocked}.`);
-        // A wake-up or guidance does not depend on the assignment.
-        if (action !== null && (agyRestart(this.reviewAssignment(current, agent, action.actionId))?.token !== launch?.token ||
-            JSON.stringify(this.ownerReminderMessage(current, agent)) !== JSON.stringify(action))) {
+        // A wake-up or guidance does not depend on the assignment, only on the reviewer's launch.
+        if (agyRestart(reviewIn(current))?.token !== launch?.token ||
+            (action !== null && JSON.stringify(this.ownerReminderMessage(current, agent)) !== JSON.stringify(action))) {
           throw new StateConflictError("The reminder's assignment or submission changed during delivery.");
         }
       };

@@ -1277,6 +1277,12 @@ const parseClients = (stdout: string): TmuxClient[] => outputRows(stdout, /^([^:
 const sessionIs = (id: string, attached: boolean): string =>
   `#{&&:#{==:#{session_id},${id}},#{${attached ? "!=" : "=="}:#{session_attached},0}}`;
 
+/** `send-keys` reads a leading `-` as an option, and a final `;` in any tmux argument ends the command. */
+const typeText = (target: string, text: string): string[] =>
+  ["send-keys", "-l", "-t", target, ...(text.startsWith("-") ? ["--"] : []), text.replace(/;$/, "\\;")];
+
+const REVIEW_PANE_CHANGED = "Review pane changed during delivery";
+
 /** Quote one word for tmux's own command parser, which joins adjacent quoted parts as a shell does. */
 const commandString = (commands: readonly string[][]): string =>
   commands.map((args) => args.map(shellQuote).join(" ")).join(" ; ");
@@ -2606,8 +2612,9 @@ export class TmuxController implements TerminalAdapter {
     const same = allOf(`#{==:#{pane_id},${review.paneId}}`, `#{==:#{window_id},${review.windowId}}`,
       `#{==:#{@coord-launch},${review.token}.#{pane_pid}}`, "#{==:#{pane_dead},0}", "#{==:#{pane_in_mode},0}", "#{==:#{pane_input_off},0}");
     const result = await this.runner(["if-shell", "-F", "-t", target, same,
-      commandString([[...args], ["display-message", "-p", "-t", target, "coord-sent"]])]);
-    if (result.exitCode === 0 && !result.stdout.includes("coord-sent")) throw new Error("Review pane changed during delivery");
+      // Quoting already protects a final `;` here, so its escape would be typed.
+      commandString([args.map((arg) => arg.replace(/\\;$/, ";")), ["display-message", "-p", "-t", target, "coord-sent"]])]);
+    if (result.exitCode === 0 && !result.stdout.includes("coord-sent")) throw new Error(REVIEW_PANE_CHANGED);
     return result;
   }
 
@@ -2767,7 +2774,15 @@ export class TmuxController implements TerminalAdapter {
           this.spaceTested.get(target) === boxed) return refused;
       const gate = await this.injectionGate(target, agent, assertAuthority);
       if (gate.status !== "ok") return { status: gate.status, reason: gate.reason, stage: "gate", ...(gate.detail === undefined ? {} : { detail: gate.detail }) };
-      const pressed = await this.sendKey(target, ["send-keys", "-t", target, "Space"], options.review);
+      if (options.review && !vendorForeground(gate)) return { status: "busy", reason: "foreground-mismatch", stage: "gate" };
+      let pressed: TmuxResult;
+      try {
+        pressed = await this.sendKey(target, ["send-keys", "-t", target, "Space"], options.review);
+      } catch (error) {
+        // tmux compared the pane before the key, so nothing was typed.
+        if (error instanceof Error && error.message === REVIEW_PANE_CHANGED) return { status: "busy", reason: "pane-unknown", stage: "prompt" };
+        throw error;
+      }
       assertAuthority();
       if (pressed.exitCode !== 0) throw new Error(`tmux send-keys failed: ${pressed.stderr}`);
       this.spaceTested.set(target, boxed);
@@ -2856,7 +2871,7 @@ export class TmuxController implements TerminalAdapter {
         if (refused !== null) return refused;
       }
       if (text !== null) {
-        const refused = await send(["send-keys", "-l", "-t", target, text]);
+        const refused = await send(typeText(target, text));
         if (refused !== null) return refused;
       }
       await this.sleep(NUDGE_AFTER_TEXT_MS);
@@ -2877,7 +2892,7 @@ export class TmuxController implements TerminalAdapter {
           ["run-shell", `sleep ${NUDGE_AFTER_PRELUDE_MS / 1000}`]
         ]),
         // If a prelude key lands in the composer anyway, keep it apart from the prompt.
-        ...(text === null ? [] : [["send-keys", "-l", "-t", target, preludeKeys.length > 0 ? ` ${text}` : text]]),
+        ...(text === null ? [] : [typeText(target, preludeKeys.length > 0 ? ` ${text}` : text)]),
         ...submit.flatMap((key, index) => [
           ["run-shell", `sleep ${(index === 0 ? NUDGE_AFTER_TEXT_MS : NUDGE_BETWEEN_SUBMIT_MS) / 1000}`],
           ["send-keys", "-t", target, key]

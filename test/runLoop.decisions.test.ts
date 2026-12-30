@@ -1319,7 +1319,7 @@ describe("independent final review", () => {
     orderAgentAction(paths, reviewer, earlier, "d".repeat(64), now());
     if (reported) observe("prompt-submitted", "old");
     const pane = { windowId: "@1", paneId: "%1", panePid: 100, dead: false, token: null as string | null };
-    const script = { crash: null as "before" | "after" | null, launches: 0, sends: [] as string[], unseen: false, reminders: 0, texts: [] as [string, string][],
+    const script = { crash: null as "before" | "after" | null, launches: 0, sends: [] as string[], unseen: false, reminders: 0, texts: [] as [string, string][], beforeText: null as (() => void) | null,
       /** Restart attempts that were saved, and whether tmux refuses to carry them out. */
       attempts: 0, refuse: false, screen: "", nudge: null as ((reserve: () => void) => object) | null };
     const terminal = {
@@ -1344,8 +1344,10 @@ describe("independent final review", () => {
         if (script.crash === "after") throw new Error("coordinator stopped");
         return { status: "restarted" };
       },
-      remind: async (_issue: number, agent: { id: string }, text: string, _assert: () => void, onBegin: () => void) => {
+      remind: async (_issue: number, agent: { id: string }, text: string, assert: () => void, onBegin: () => void) => {
         onBegin();
+        // A relaunch between keys must stop the rest.
+        if (script.beforeText !== null) { script.beforeText(); assert(); }
         if (agent.id === reviewer) script.reminders += 1;
         script.texts.push([agent.id, text]);
         return { status: "sent", reason: "sent", stage: "complete" };
@@ -1502,6 +1504,23 @@ describe("independent final review", () => {
     expect(readJournal(paths).filter((event) => event.agent === "antigravity" && event.details.owner === true)).toMatchObject(
       ["wake-up", "guidance"].map((messageKind) => ({ type: "nudge-deferred", details: { messageKind, outcome: "failed",
         detail: expect.stringContaining("its final review has not been sent yet") } })));
+  });
+
+  it.each(["same", "before", "during"])("sends owner text after the review only to the launch it was given to (relaunch: %s)", async (relaunch) => {
+    const { paths, token, observe, tick, script, remind, loop, messages } = await restartedAgy();
+    observe("status", "real", token);
+    script.nudge = () => ({ status: "busy", reason: "owner-typing", stage: "gate" });
+    await tick(); await remind();
+    script.texts.length = 0;
+    const change = () => mutateCursorsState(paths, (state) => ({ ...state, finalReview: { ...state.finalReview!, assignment: {
+      ...state.finalReview!.assignment!, restart: { ...state.finalReview!.assignment!.restart!, token: randomUUID() } } } }));
+    if (relaunch === "before") change();
+    script.beforeText = relaunch === "during" ? change : null;
+    const coordinator = loop();
+    coordinator.reminders().find((item) => item.label === "antigravity")!.request("one more thing");
+    await coordinator.runTick();
+    expect(script.texts).toEqual(relaunch === "same" ? [["antigravity", "one more thing"]] : []);
+    if (relaunch !== "same") expect(messages.join("\n")).toContain("antigravity: guidance ");
   });
 
   it("keeps an uncertain first copy spent until a proven relaunch after exit", async () => {

@@ -297,7 +297,7 @@ it.each(["start 1", "1"])("holds a fresh `coord %s --pause` before anything is o
   // The flag cannot pause an issue that already exists.
   events.length = 0;
   expect(await runCli([...command.split(" "), ...args], dependencies)).toBe(2);
-  expect(out.at(-1)).toContain("already exists");
+  expect(out.at(-1)).toContain(issueCommand("pause", 1, f.runtime));
   expect(await runCli(["resume", "--issue", "1", "--coord-runtime", f.runtime, "--run"], dependencies)).toBe(0);
   expect(readCursorsState(paths)).toMatchObject({ manualPaused: false, paused: false });
   expect(events).toEqual(["run"]);

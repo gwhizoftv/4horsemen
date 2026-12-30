@@ -1951,18 +1951,18 @@ describe("tmux boundary", () => {
       }, null, null, null, noopSleep);
       let gateCloses = true;
       const reserve = vi.fn();
-      const poll = async () => (await controller.nudge(1, { id: "antigravity", root: "/clone", launcher: "x", delivery: "both", harnessProcess: "agy" },
-        path, undefined, action, digest, reserve)).reason;
+      const poll = () => controller.nudge(1, { id: "antigravity", root: "/clone", launcher: "x", delivery: "both", harnessProcess: "agy" },
+        path, undefined, action, digest, reserve);
       // A pane that enters copy mode first gets no key, and its text still counts as untested.
-      expect(await poll()).toBe("owner-typing");
+      expect(await poll()).toEqual({ status: "busy", reason: "owner-typing", stage: "gate" });
       expect(keys).toEqual([]);
       gateCloses = false; mode = 0;
-      for (let polls = 0; polls < 3; polls += 1) expect(await poll()).toBe("antigravity-composer-not-ready");
+      for (let polls = 0; polls < 3; polls += 1) expect(await poll()).toMatchObject({ reason: "antigravity-composer-not-ready" });
       expect(keys).toEqual(["Space"]);
       // The owner types right after the next test: nothing removes what they wrote.
       shown = "> another draft";
       onSpace = () => { shown += " more"; };
-      expect(await poll()).toBe("antigravity-composer-not-ready");
+      expect(await poll()).toMatchObject({ reason: "antigravity-composer-not-ready" });
       expect(keys).toEqual(["Space", "Space"]);
       expect(reserve).not.toHaveBeenCalled();
     });
@@ -2748,6 +2748,55 @@ describe("restarting a final reviewer in place", () => {
       : change === "unknown suggestion" ? ["Space", "text", "Enter"] : ["text"]);
     expect(result.stage).toBe(change === "complete" || change === "unknown suggestion" ? "complete" : change === "owner draft" ? "prompt" : "mid-send");
     expect(reserve).toHaveBeenCalledTimes(change === "owner draft" ? 0 : 1);
+  });
+
+  it.each([["pane-unknown", "prompt"], ["foreground-mismatch", "gate"]])("reports %s without a charge when a review pane changes before the Space test", async (reason, stage) => {
+    let keys = 0;
+    const controller = new TmuxController(async (args) => {
+      if (args[0] === "display-message") return ok(`0\t${reason === "pane-unknown" ? "agy" : "bash"}\t0\t0\n`);
+      if (args[0] === "capture-pane") return ok(agyPane("> Try asking about your code"));
+      if (args[0] !== "if-shell") throw new Error("unguarded send");
+      keys += 1;
+      return ok(); // tmux found another pane and typed nothing.
+    }, null, null, null, noopSleep);
+    const reserve = vi.fn();
+    // With no process configured, only the review requires the vendor's own.
+    const agent = { ...reviewer("agy", undefined, "antigravity"), harnessProcess: undefined };
+    for (let polls = 1; polls <= 2; polls += 1) {
+      expect(await controller.nudge(1, agent, "/action", undefined, randomUUID(), "d".repeat(64), reserve,
+        { review: { ...seen, token: randomUUID() } })).toMatchObject({ status: "busy", reason, stage });
+      // The text was not tested, so the next poll tries again.
+      expect(keys).toBe(reason === "pane-unknown" ? polls : 0);
+    }
+    expect(reserve).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(!tmuxInstalled)("types owner text exactly, through tmux's option and command parsing", async () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-literal-"));
+    const socket = `coord-literal-${process.pid}-${Date.now()}`;
+    const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input);
+    const controller = new TmuxController(runner, null, null, null, noopSleep);
+    const texts = ["-foo", "foo;", "- both\\;", ";"];
+    try {
+      // Muse is sent as one tmux batch, Antigravity key by key, and a reviewer through a guarded command string.
+      for (const [id, reviewed] of [["muse", false], ["antigravity", false], ["antigravity", true]] as const) {
+        const target = controller.target(1, id), got = join(root, `${id}-${reviewed}`);
+        const [session, window] = target.split(":") as [string, string];
+        expect((await runner(["new-session", "-d", "-s", session, "-n", window.replace(/\.\d+$/, ""), `cat > '${got}'`])).exitCode).toBe(0);
+        await expect.poll(() => existsSync(got)).toBe(true);
+        let review: { windowId: string; paneId: string; panePid: number; dead: boolean; token: string } | undefined;
+        if (reviewed) {
+          const pane = (await controller.identifyPane(target))!, token = randomUUID();
+          await runner(["set-option", "-p", "-t", target, "@coord-launch", `${token}.${pane.panePid}`]);
+          review = { ...pane, token };
+        }
+        for (const text of texts) {
+          expect(await controller.remind(1, { id, root, launcher: "x", delivery: "both" }, text, undefined, undefined, review)).toMatchObject({ status: "sent" });
+        }
+        await expect.poll(() => readFileSync(got, "utf8")).toBe(texts.map((text) => `${text}\n`).join(""));
+        await runner(["kill-session", "-t", session]);
+      }
+    } finally { await runner(["kill-server"]); rmSync(root, { recursive: true, force: true }); }
   });
 
   it.skipIf(!tmuxInstalled)("scopes Antigravity's review token to the respawned process, even in the same pane", async () => {
