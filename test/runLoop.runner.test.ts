@@ -90,7 +90,7 @@ describe("owner reminders and advisory diagnostics", () => {
         options!.assertAuthority!();
         expect(options!.onlyMissing).toBe(true);
         deliveries.push(["restore", issue, agents[0]!.id]);
-        return { status: "opened", count: 1 };
+        return { status: "opened", count: 1, viewer: "xterm" };
       },
       target: (issue, agent) => `alternate/${issue}/${agent}`,
       inspectPane: async () => ({ alive: true, foreground: "harness", ownerTyping: false, inputOff: false }),
@@ -110,11 +110,11 @@ describe("owner reminders and advisory diagnostics", () => {
       }
     };
     terminal.confirmLaunch = async () => ["codex exited. Last output: bad launcher"];
-    await f.makeLoop({ terminal, skipOwnerViews: true }).restoreTerminals();
+    expect(await f.makeLoop({ terminal, skipOwnerViews: true }).restoreTerminals()).toBeNull();
     expect(deliveries.splice(0)).toEqual([["ensure", 1, ["codex"], paths.terminalLogs]]);
     expect(f.messages).toContain("codex exited. Last output: bad launcher");
     const loop = f.makeLoop({ terminal });
-    await loop.restoreTerminals();
+    expect(await loop.restoreTerminals()).toEqual({ status: "opened", count: 1, viewer: "xterm" });
     const initial = await loop.runTick();
     const id = initial.agents.codex!.actionId!;
     const digest = createHash("sha256").update(readFileSync(paths.action)).digest("hex");
@@ -527,7 +527,7 @@ describe("runner waiting and initialization", () => {
     }, null, status === "unsupported" ? null : async () => { throw new Error("Terminal refused"); }, null, async () => undefined);
     const messages: string[] = [];
     const loop = new CoordinatorRunLoop(paths, { tmux, log: (message) => messages.push(message) });
-    await expect(loop.restoreTerminals()).resolves.toBeUndefined();
+    await expect(loop.restoreTerminals()).resolves.toMatchObject({ status: status === "unlisted" ? "failed" : status });
     expect(readCursorsState(paths).stateRevision).toBeGreaterThan(before);
     if (status === "already-open") expect(messages.join("\n")).toContain("already open");
     else if (status === "unlisted") {

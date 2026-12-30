@@ -3,7 +3,7 @@ import * as runners from "../src/coordinatorRunner.js";
 import { defaultTerminalBackend } from "../src/terminal.js";
 import { resolveHookBinding } from "../src/hookPolicy.js";
 import { activateCheckAdditions, recordCheckAddition, persistCheckAdditions } from "../src/checkAmendments.js";
-import { coordinatorConfigSchema } from "../src/state.js";
+import { coordinatorConfigSchema, StateConflictError } from "../src/state.js";
 import childProcess, { execFileSync, spawnSync, spawn } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import fs, { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -29,7 +29,8 @@ import {
 } from "../src/state.js";
 import { sha256 } from "../src/hash.js";
 import { TmuxController } from "../src/tmux.js";
-import type { TerminalAdapter, TerminalBackend } from "../src/terminal.js";
+import { BareMirror } from "../src/mirror.js";
+import type { OpenOwnerAgentClientsResult, TerminalAdapter, TerminalBackend } from "../src/terminal.js";
 import { DOCTOR_CODES, type doctor, type DoctorReport } from "../src/doctor.js";
 import type { install, onboard } from "../src/install.js";
 import { OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
@@ -1062,12 +1063,14 @@ it("restores recent output before the live rejoin hint and reports live attachme
   } finally { owner.release(); }
 });
 
-it.each([true, false])("never follows a successor during restoration or on first read (finished %s)", async finished => {
+it.each([[true, false], [false, false], [true, true], [false, true]])("never follows a successor during restoration or on first read (finished %s, handoff %s)", async (finished, browser) => {
   const { paths, owner, log, dead } = runnerFixture();
   let output = "";
   const write = (s: string) => { output += s; };
   const attach = vi.fn(async () => {});
   const pane = vi.fn(async () => ({ code: 0, output: "successor" }));
+  const message = vi.fn(() => "handed off");
+  const handoff = browser ? { message, owned: () => true, completed: () => false } : undefined;
   const replace = async () => {
     log.write("original\n");
     if (finished) log.finish(7);
@@ -1078,13 +1081,225 @@ it.each([true, false])("never follows a successor during restoration or on first
     other.finish(0);
     successor.release();
   };
-  expect(await followRunner(paths, dead, write, attach, pane, replace)).toBe(finished ? 7 : 1);
+  expect(await followRunner(paths, dead, write, attach, pane, replace, handoff)).toBe(finished ? 7 : 1);
   expect(output).toBe("original\n");
   for (const client of [attach, undefined])
-    await expect(followRunner(paths, dead, write, client, pane)).rejects.toThrow("Coordinator changed");
+    await expect(followRunner(paths, dead, write, client, pane, undefined, handoff)).rejects.toThrow("Coordinator changed");
   expect(attach).not.toHaveBeenCalled();
   expect(pane).not.toHaveBeenCalled();
+  expect(message).not.toHaveBeenCalled();
   expect(output).not.toContain("successor");
+});
+
+const confirmedPage = { status: "opened", count: 1, viewer: "xterm" } as const;
+const ttyStreams = (stdin = true, stdout = true) => {
+  const input: TerminalInput = new PassThrough(), output: TerminalOutput = new PassThrough();
+  input.isTTY = stdin;
+  output.isTTY = stdout;
+  return { input, output };
+};
+
+/** A saved xterm issue whose coordinator is claimed in this process instead of tmux. */
+const localBrowser = async () => {
+  const { paths, args } = await pausedSoloIssue();
+  writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), ownerUi: "xterm" }));
+  let text = "", owner: ReturnType<typeof claimRunner> | undefined, log: ReturnType<typeof openRunnerLog> | undefined;
+  const claim = (handover?: string) => {
+    vi.stubEnv("TMUX_PANE", "%12");
+    owner = claimRunner(paths.coordRoot, 1, "coordinator", handover, token => { log = openRunnerLog(paths, token); });
+    log!.write("Controls: q quit\n");
+    return "%12";
+  };
+  const finish = (code: number) => { log!.write("last output\n"); log!.finish(code); owner!.release(); };
+  const hostConsole = vi.fn(async (_issue: number, _argv: string[], env: NodeJS.ProcessEnv) => claim(env.COORD_CLAIM_HANDOVER));
+  const followConsole = vi.fn<NonNullable<TerminalAdapter["followConsole"]>>().mockResolvedValue();
+  const terminal: TerminalAdapter = Object.assign(new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup), {
+    hostConsole, followConsole, consoleExit: async () => null
+  });
+  const restore = vi.fn<NonNullable<CliRunLoop["restoreTerminals"]>>().mockResolvedValue(confirmedPage);
+  const run = (argv = ["1", ...args], streams = ttyStreams()) => runCli(argv, {
+    terminal: streams, processRunner: successfulStartGit, sessionExists: async () => false,
+    io: { stdout: value => { text += value; }, stderr: value => { text += value; } },
+    terminalBackend: { ...defaultTerminalBackend, create: () => terminal },
+    makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: restore })
+  });
+  return { paths, args, terminal, hostConsole, followConsole, restore, run, claim, finish,
+    release: () => owner!.release(), finishSoon: () => setTimeout(() => finish(7), 300), output: () => text, write: (value: string) => log!.write(value),
+    end: () => { owner?.release(); vi.unstubAllEnvs(); } };
+};
+const handoffLine = "Coordinator running in the browser Coord tab. Stop it with coord detach 1. Reopen the page with coord attach 1.\n";
+
+it("returns a fresh xterm launch to the shell through the default start effects", async () => {
+  const f = setup();
+  const paths = issueRuntimePaths(f.runtime, 1);
+  const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
+  const mirror = vi.spyOn(BareMirror.prototype, "initialize").mockResolvedValue();
+  vi.spyOn(terminal, "startSession").mockResolvedValue();
+  vi.spyOn(terminal, "confirmLaunch").mockResolvedValue(["codex is slow"]);
+  const open = vi.spyOn(terminal, "openOwnerAgentClients").mockResolvedValue(confirmedPage);
+  const follow = vi.spyOn(terminal, "followConsole").mockResolvedValue();
+  let owner: ReturnType<typeof claimRunner> | undefined;
+  vi.spyOn(terminal, "hostConsole").mockImplementation(async (issue, _argv, env) => {
+    vi.stubEnv("TMUX_PANE", "%12");
+    owner = claimRunner(f.runtime, issue, "coordinator", env.COORD_CLAIM_HANDOVER,
+      token => openRunnerLog(paths, token).write("Controls: q quit\n"));
+    return "%12";
+  });
+  let text = "";
+  try {
+    // Injecting a run loop would also replace the start effects under test.
+    expect(await runCli(["1", "--profile", "solo", "--pause", "--owner-ui", "xterm", "--config", f.configPath, "--coord-runtime", f.runtime], {
+      terminal: ttyStreams(), processRunner: successfulStartGit, sessionExists: async () => false,
+      io: { stdout: value => { text += value; }, stderr: value => { text += value; } },
+      terminalBackend: { ...defaultTerminalBackend, create: () => terminal }
+    }), text).toBe(0);
+    expect(open).toHaveBeenCalledOnce();
+    expect(follow).not.toHaveBeenCalled();
+    expect(text).toMatch(/codex is slow\n[^]*Coord tab/);
+    expect(text.endsWith(handoffLine)).toBe(true);
+    expect(text).not.toContain("Controls:");
+    expect(currentRunner(f.runtime, 1)?.token).toBe(owner!.row.token);
+  } finally { mirror.mockRestore(); owner?.release(); vi.unstubAllEnvs(); }
+});
+
+it.each([
+  { name: "numeric" },
+  { name: "run", argv: ["run", "--issue", "1"] },
+  { name: "resume", argv: ["resume", "--issue", "1", "--run"] },
+  { name: "rejoin", joined: true },
+  { name: "rejoin without a console", joined: true, console: false },
+  { name: "xterm from the workspace config", saved: undefined, configured: "xterm" },
+  { name: "xterm flag over a saved terminal", saved: "terminal", flag: ["--owner-ui", "xterm"] },
+  { name: "rejoin reusing an open page", joined: true, page: { ...confirmedPage, count: 0 } }
+])("returns to the shell once the browser is confirmed ($name)", async scenario => {
+  const { argv, joined = false, console = true, configured, flag = [], page = confirmedPage } = scenario;
+  const f = await localBrowser();
+  if ("saved" in scenario) {
+    const start = readStartState(f.paths);
+    writeFileSync(f.paths.start, JSON.stringify({ ...start, ownerUi: scenario.saved }));
+    writeFileSync(start.configPath, JSON.stringify({ ...JSON.parse(readFileSync(start.configPath, "utf8")), ownerUi: configured }));
+  }
+  f.restore.mockResolvedValue(page);
+  if (joined) f.claim();
+  if (!console) f.terminal.followConsole = undefined;
+  try {
+    expect(await f.run(argv ? [...argv, "--coord-runtime", f.paths.coordRoot] : ["1", ...f.args, ...flag]), f.output()).toBe(0);
+    expect(f.restore).toHaveBeenCalledOnce();
+    expect(f.hostConsole).toHaveBeenCalledTimes(joined ? 0 : 1);
+    expect(f.followConsole).not.toHaveBeenCalled();
+    expect(f.output().endsWith(handoffLine)).toBe(true);
+    expect(f.output()).not.toMatch(/Controls:|still running/);
+    expect(currentRunner(f.paths.coordRoot, 1)?.purpose).toBe("coordinator");
+  } finally { f.end(); }
+});
+
+it.each<{ name: string; page: OpenOwnerAgentClientsResult; flag?: string[] }>([
+  { name: "failed", page: { status: "failed", error: "no browser", commands: [] } },
+  { name: "unsupported", page: { status: "unsupported", commands: [] } },
+  { name: "none", page: { status: "opened", count: 1 }, flag: ["--owner-ui", "none"] },
+  { name: "terminal", page: { status: "opened", count: 1 }, flag: ["--owner-ui", "terminal"] }
+])("attaches the local console without a confirmed browser ($name)", async ({ page, flag = [] }) => {
+  const f = await localBrowser();
+  f.restore.mockResolvedValue(page);
+  try {
+    for (const calls of [1, 2]) {
+      expect(await f.run(["1", ...f.args, ...flag]), f.output()).toBe(0);
+      expect(f.followConsole).toHaveBeenCalledTimes(calls);
+    }
+    expect(f.hostConsole).toHaveBeenCalledOnce();
+    expect(f.followConsole).toHaveBeenLastCalledWith(1, "%12", expect.any(Function));
+    expect(f.output()).not.toContain("Coord tab");
+  } finally { f.end(); }
+});
+
+it.each([
+  { name: "stdin redirected", streams: ttyStreams(false, true) },
+  { name: "stdout redirected", streams: ttyStreams(true, false) },
+  { name: "no console", streams: ttyStreams(), console: false }
+])("follows the xterm log when it cannot hand off or attach ($name)", async ({ streams, console = true }) => {
+  const f = await localBrowser();
+  f.claim();
+  if (!console) {
+    f.terminal.followConsole = undefined;
+    f.restore.mockResolvedValue({ status: "unsupported", commands: [] });
+  }
+  const timer = f.finishSoon();
+  try {
+    expect(await f.run(undefined, streams)).toBe(7);
+    expect(f.output()).toBe("Controls: q quit\nlast output\n");
+    expect(f.followConsole).not.toHaveBeenCalled();
+  } finally { clearTimeout(timer); f.end(); }
+});
+
+it("prints a coordinator crash before its claim instead of handing off", async () => {
+  const f = await localBrowser();
+  f.hostConsole.mockResolvedValue("%12");
+  f.terminal.consoleExit = async () => ({ code: 9, output: "bad launcher" });
+  try {
+    expect(await f.run()).toBe(9);
+    expect(f.output()).toContain("Coordinator exited (9).\nbad launcher");
+    expect(f.output()).not.toContain("Coord tab");
+    expect(f.followConsole).not.toHaveBeenCalled();
+  } finally { f.end(); }
+});
+
+type LocalBrowser = Awaited<ReturnType<typeof localBrowser>>;
+const saveState = (f: LocalBrowser, change: { completed: true } | { abandoned: true }) =>
+  mutateCursorsState(f.paths, s => ({ ...s, ...change }));
+/** A pending hook keeps a completed coordinator alive and its teardown unfinished. */
+const pendingHook = (f: LocalBrowser) =>
+  writeFileSync(f.paths.start, JSON.stringify({ ...readStartState(f.paths), postComplete: [{ name: "grade", argv: ["grade"] }] }));
+
+it.each<{ name: string; before?: (f: LocalBrowser) => void; restoring?: (f: LocalBrowser) => void }>([
+  { name: "completes, page confirmed", before: pendingHook, restoring: f => { saveState(f, { completed: true }); f.finishSoon(); } },
+  { name: "completes, restoration conflicts", before: pendingHook, restoring: f => {
+    saveState(f, { completed: true }); f.finishSoon();
+    throw new StateConflictError("Issue finished");
+  } },
+  { name: "completed before the rejoin", before: f => { pendingHook(f); saveState(f, { completed: true }); f.finishSoon(); } },
+  { name: "is abandoned", restoring: f => { saveState(f, { abandoned: true }); f.finishSoon(); } },
+  { name: "exits", restoring: f => f.finish(7) },
+  { name: "is replaced", restoring: f => { f.finish(7); f.claim(); f.write("successor\n"); } },
+  // The process stays alive and its log linked, so only the lost claim blocks the handoff.
+  { name: "releases its claim before exiting", restoring: f => { f.release(); f.finishSoon(); } }
+])("reports the joined run's exit when it ends as the browser opens ($name)", async ({ before, restoring }) => {
+  const f = await localBrowser();
+  f.claim();
+  before?.(f);
+  f.restore.mockImplementation(async () => { restoring?.(f); return confirmedPage; });
+  try {
+    expect(await f.run(), f.output()).toBe(7);
+    expect(f.output()).toBe("Controls: q quit\nlast output\n");
+    expect(f.restore).toHaveBeenCalledTimes(restoring ? 1 : 0);
+    expect(f.followConsole).not.toHaveBeenCalled();
+  } finally { f.end(); }
+});
+
+it.each<{ name: string; error: Error; hook?: false; restoring?: (f: LocalBrowser) => void }>([
+  { name: "roster conflict", error: new StateConflictError("its roster changed") },
+  // Completion must not hide an error that it did not cause.
+  { name: "other error, hook pending", error: new Error("disk full"), restoring: f => saveState(f, { completed: true }) },
+  { name: "other error, no hook pending", error: new Error("disk full"), hook: false, restoring: f => saveState(f, { completed: true }) },
+  { name: "conflict after losing the claim", error: new StateConflictError("claim lost"), restoring: f => {
+    saveState(f, { completed: true }); f.release();
+  } }
+])("keeps live xterm restoration errors visible ($name)", async ({ error, hook = true, restoring }) => {
+  const f = await localBrowser();
+  f.claim();
+  if (hook) pendingHook(f);
+  // A caller that wrongly follows teardown would report this success.
+  let timer: NodeJS.Timeout | undefined;
+  f.restore.mockImplementation(async () => {
+    restoring?.(f);
+    timer = setTimeout(() => f.finish(0), 300);
+    throw error;
+  });
+  try {
+    expect(await f.run()).toBe(2);
+    expect(f.output()).toContain(error.message);
+    expect(f.output()).not.toContain("Coord tab");
+    expect(f.followConsole).not.toHaveBeenCalled();
+  } finally { clearTimeout(timer); f.end(); }
 });
 
 it("stops both manual and numeric launch at a missing pin and rechecks the caller's nvm", async () => {

@@ -159,6 +159,10 @@ cd /path/to/repo
 coord 42
 ```
 
+`coord 42` returns to the shell once the browser page is open. Use the page's
+**Coord** tab from then on. If the page cannot be confirmed, the coordinator
+console opens in the calling terminal.
+
 The standalone check works before any clone exists. Pass `--coord-runtime`
 with the effective workspace directory to include daemon health. The check
 binds an ephemeral loopback port and runs a short PTY command. It leaves

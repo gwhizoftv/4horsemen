@@ -486,6 +486,12 @@ the page becomes a read-only report with the pull request link. You can
 reload this report after the session ends. Explicit detach, wipe, abandon
 or uninstall withdraws access. Manual mode has only agent tabs.
 
+From a local terminal, `coord 42`, `coord run` and `coord resume --run` return
+to the shell once the page is confirmed open and the coordinator is running.
+Use the **Coord** tab for its controls and output. `coord detach 42` stops the
+coordinator, and `coord attach 42` reopens the page. If the page cannot be
+confirmed, the coordinator console opens in the calling terminal instead.
+
 Browser mode opens a single local page. Select a tab to type or paste into
 its tmux client. The status bar shows only the machine name, time and date
 on the left. The first connected page keeps control if you open a second copy.
@@ -1131,12 +1137,15 @@ question, is idempotent for the same answer, and cannot create round 4.
 
 ### Foreground interactive controls
 
-With a terminal, `coord N`, `coord run` and `coord resume --run` attach
-to the same prompt as the Coord tab. Closing the terminal leaves work
-running. With redirected input or output the caller follows the log and
-forwards SIGINT and SIGTERM. Both return the coordinator's exit code when
-it stops. Owner CLI commands remain usable from another shell. Logs clear
-and redraw the current edit.
+With `--owner-ui terminal` or `none`, `coord N`, `coord run` and
+`coord resume --run` attach the calling terminal to the same prompt as the
+Coord tab. In `xterm` mode they do so only if the browser page cannot be
+confirmed. Otherwise they return 0 once the page is open, which means the
+coordinator is running, not that the issue finished. Closing the terminal
+leaves work running. With redirected input or output the caller follows the
+log and forwards SIGINT and SIGTERM in every mode. Attached and redirected
+callers return the coordinator's exit code when it stops. Owner CLI commands
+remain usable from another shell. Logs clear and redraw the current edit.
 
 | Key | Operation |
 | --- | --- |

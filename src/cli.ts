@@ -43,7 +43,7 @@ import { hookVerificationRecorder } from "./verificationLog.js";
 import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, readPreviousConfig, readDeclaration, uninstall } from "./install.js";
 import { setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
-import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, openRunnerLog, followRunner, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
+import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, openRunnerLog, followRunner, ownsConsole, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
 import { remote, remoteRequest } from "./remote.js";
 import { issueIdentity, startIdentity, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
@@ -129,11 +129,13 @@ export type CliRunLoop = {
   run(signal?: AbortSignal): Promise<void>;
   reminders?(): readonly { label: string; request(guidance?: string): string }[];
   reportStartup?(): Promise<void>;
-  restoreTerminals?(beforeRepair?: () => Promise<void>): Promise<void>;
+  restoreTerminals?(beforeRepair?: () => Promise<void>): Promise<OpenOwnerAgentClientsResult | null | void>;
 };
 
 /** The commands that set up or diagnose a workspace, each a long series of Git processes. */
 const workspaceCommands = { install, onboard, doctor };
+
+type StartedEffects = { cleanup: () => Promise<void>; opened?: OpenOwnerAgentClientsResult };
 
 export type CliDependencies = {
   codexQuota?: CodexQuotaReader;
@@ -156,7 +158,7 @@ export type CliDependencies = {
     githubProfile?: GitHubProfile;
     agents: CoordinatorConfig["agents"];
     log?: (message: string) => void;
-  }) => Promise<{ cleanup: () => Promise<void> }>;
+  }) => Promise<StartedEffects>;
   /** Test/embedding override for the commands that set up or diagnose a workspace. */
   workspaceCommands?: Partial<typeof workspaceCommands>;
   /** Test/embedding override for owner-driven manual launch. */
@@ -1006,16 +1008,20 @@ const defaultStartEffects = (backend: TerminalBackend, headless: boolean): NonNu
   const terminal = backend.create(issueTerminalWorkspace(input.paths));
   await terminal.startSession(input.issue, input.agents, (agentId) => agentRuntimePaths(input.paths, agentId).terminalLogs,
     { paths: input.paths });
+  let opened: OpenOwnerAgentClientsResult | undefined;
   try {
     const log = input.log ?? defaultIo.stdout;
-    if (!headless) reportOwnerAgentClients(await terminal.openOwnerAgentClients(input.issue, input.agents), log);
+    if (!headless) {
+      opened = await terminal.openOwnerAgentClients(input.issue, input.agents);
+      reportOwnerAgentClients(opened, log);
+    }
     const report = (message: string) => log(message + "\n");
     for (const problem of await terminal.confirmLaunch?.(input.issue, report) ?? []) report(problem);
   } catch (error) {
     await terminal.stopSession(input.issue);
     throw error;
   }
-  return { cleanup: () => terminal.stopSession(input.issue) };
+  return { cleanup: () => terminal.stopSession(input.issue), opened };
 };
 
 class LaunchFailure extends Error {}
@@ -1394,14 +1400,14 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
 
   const assertIssueCanRun = (paths: IssueRuntimePaths) => assertNoManualSession(issueWorkspace(paths));
 
-  const attachIssue = async (paths: IssueRuntimePaths, mode: "attach" | "resume" | "join" = "attach"): Promise<void> => {
+  const attachIssue = async (paths: IssueRuntimePaths, mode: "attach" | "resume" | "join" = "attach") => {
     await assertIssueCanRun(paths);
     // A new coordinator needs GitHub even if all panes survived. Reopening
     // existing views only needs access when we actually launch an agent.
     if (mode === "resume") await preflightIssueGitHub(paths);
     const loop = dependencies.makeRunLoop?.(paths) ?? defaultMakeRunLoop(paths, mode === "attach");
     if (loop.restoreTerminals === undefined) throw new Error("This runner does not support terminal recovery.");
-    await loop.restoreTerminals(mode === "resume" ? undefined : () => preflightIssueGitHub(paths));
+    return await loop.restoreTerminals(mode === "resume" ? undefined : () => preflightIssueGitHub(paths));
   };
 
   /** A loop handed over by startIssue was already validated against the account. */
@@ -1436,7 +1442,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
             const state = setOwnerPause(paths, "toggle");
             return `Manual pause ${state.manualPaused ? "enabled" : "cleared"}; ${state.holds.length} active hold(s).`;
           },
-          attach: () => attachIssue(paths),
+          attach: async () => { await attachIssue(paths); },
           agents: () => readCursorsState(paths).activeRoster,
           drop: (agent) => { dropOwnerAgent(paths, agent); },
           holds: () => readCursorsState(paths).holds,
@@ -1498,7 +1504,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
   };
 
-  const runIssue = async (paths: IssueRuntimePaths, resolution?: StartResolution, started?: CliRunLoop): Promise<number> => {
+  const runIssue = async (paths: IssueRuntimePaths, resolution?: StartResolution, started?: CliRunLoop,
+    opened?: OpenOwnerAgentClientsResult | null | void): Promise<number> => {
     const { issue, coordRoot } = paths;
     const state = readCursorsState(paths);
     if (reply && state.abandoned) throw new Error("This issue was abandoned. There is no active page.");
@@ -1510,7 +1517,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       exit = await runForeground(paths, started);
       return exit;
     }
-    const terminal = terminalBackend.create(issueTerminalWorkspace(paths, ownerUi));
+    const view = issueTerminalWorkspace(paths, ownerUi);
+    const terminal = terminalBackend.create(view);
     const start = readStartState(paths);
     const currentState = () => {
       const latest = readCursorsState(paths);
@@ -1600,7 +1608,9 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     if (!terminal.hostConsole && !reply && !joined) return runForeground(paths, started);
     // When joining locally, open the selected run's log before asynchronous
     // restoration. That run can finish and be replaced while the views open.
-    let restore = !started && !state.completed ? () => attachIssue(paths, joined ? "join" : "resume") : undefined;
+    let restore = !started && !state.completed ? async () => {
+      opened = await attachIssue(paths, joined ? "join" : "resume");
+    } : undefined;
     if (restore && (!joined || reply)) {
       try { await restore(); }
       catch (error) { return linkAfterCompletion(error); }
@@ -1632,9 +1642,16 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     const record = joined;
     const { input, output } = dependencies.terminal ?? { input: process.stdin, output: process.stdout };
     const tty = input.isTTY && output.isTTY;
-    return followRunner(paths, record, io.stdout, tty && terminal.followConsole && record.pane
+    const browser = tty && view.settings?.kind === "xterm";
+    return followRunner(paths, record, io.stdout, tty && !(browser && state.completed) && terminal.followConsole && record.pane
       ? () => terminal.followConsole!(issue, record.pane!, () => currentRunner(coordRoot, issue)?.token === record.token)
-      : undefined, paneExit, restore);
+      : undefined, paneExit, restore, browser && !state.completed ? {
+        message: () => opened?.status === "opened" && opened.viewer === "xterm"
+          ? `Coordinator running in the browser Coord tab. Stop it with coord detach ${issue}. Reopen the page with coord attach ${issue}.\n`
+          : undefined,
+        owned: () => ownsConsole(coordRoot, issue, record),
+        completed: () => currentState().completed
+      } : undefined);
   };
 
   const assertNoAutomatedSession = async (resolution: StartResolution): Promise<void> => {
@@ -1669,7 +1686,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
 
   const startIssue = async (
     issue: number, resolution: StartResolution, { agents, roster }: ReturnType<typeof resolveIssueAgents>, paused: boolean
-  ): Promise<{ paths: IssueRuntimePaths; loop: CliRunLoop }> => {
+  ): Promise<{ paths: IssueRuntimePaths; loop: CliRunLoop; opened?: OpenOwnerAgentClientsResult }> => {
     const { configPath, config, profile } = resolution;
     if (profile === "solo" && roster.length > 1) {
       throw new Error("The solo profile requires one agent. Pass a single ID to --agents or choose --profile reviewed or --profile consensus.");
@@ -1762,7 +1779,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     // Do this before resumable state exists: attach/recovery must not launch a
     // pane while a fresh-start updater is still replacing its executable.
     const agentVersions = await updateAgentVersions(roster, runner, io);
-    let effects: { cleanup: () => Promise<void> } | null = null;
+    let effects: StartedEffects | null = null;
     createIssueRuntime(paths, roster.map((agent) => agent.id));
     try {
       atomicWriteJson(paths.coordRoot, paths.issueSnapshot, snapshot);
@@ -1845,7 +1862,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       io.stdout("Paused before the first action. Type in any agent window to answer its startup prompts, then " +
         (argv[0] === "start" ? `begin with ${issueCommand("resume", issue, paths.coordRoot)} --run\n` : "press p or Space in the coord console to begin.\n"));
     }
-    return { paths, loop: initialLoop };
+    return { paths, loop: initialLoop, opened: effects.opened };
   };
   const [command, ...rest] = argv;
   if (command === "owner-ui") return viewerCommand(rest[0], rest[1]);
@@ -1918,7 +1935,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         return await runIssue(existing, resolution);
       }
       const started = await startIssue(issue, resolution, issueAgents, flagIsSet(parsed, "pause"));
-      return await runIssue(started.paths, resolution, started.loop);
+      return await runIssue(started.paths, resolution, started.loop, started.opened);
     }
 
     if (command === "manual") {

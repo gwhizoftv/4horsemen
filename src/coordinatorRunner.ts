@@ -9,7 +9,7 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as wait } from "node:timers/promises";
 import { assertNoSymlink, containedPath, coordinatorDirectory, coordinatorLog, type IssueRuntimePaths } from "./paths.js";
 import { sha256 } from "./hash.js";
-import { atomicWriteJson, readCursorsState, readStartState, type CoordinatorConfig } from "./state.js";
+import { atomicWriteJson, readCursorsState, readStartState, StateConflictError, type CoordinatorConfig } from "./state.js";
 import { outstandingHooks } from "./postComplete.js";
 import { existingIssueRuntime, legacyRoot, matchingLegacyIssues } from "./workspace.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
@@ -332,10 +332,20 @@ export const stoppedConsole = (paths: IssueRuntimePaths) => {
     output: Buffer.from(output).subarray(-tailSize).toString() };
 };
 
+/** Lets a caller leave a live run once another view is confirmed to be showing it. */
+export type RunnerHandoff = {
+  /** The line to leave behind, or undefined when no other view is confirmed. */
+  message: () => string | undefined;
+  /** Whether this exact run still holds its claim. */
+  owned: () => boolean;
+  /** Whether this run's issue is saved as completed, even with hooks outstanding. */
+  completed: () => boolean;
+};
+
 /** Hold the reader open across teardown, even if a wipe follows immediately. */
 export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecord, output: (text: string) => void,
   attach: (() => Promise<void>) | undefined, paneExit: () => Promise<{ code: number; output: string }>,
-  restore?: () => Promise<void>) {
+  restore?: () => Promise<void>, handoff?: RunnerHandoff) {
   const file = logPath(paths);
   const id = sha256(record.token);
   const current = openSync(file, "r");
@@ -353,6 +363,7 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
   const decoder = new StringDecoder("utf8");
   const chunk = Buffer.alloc(65536);
   let tail = "", position = 0;
+  let buffered = !!(attach || handoff);
   const readRemaining = (fd: number, start: number | undefined) => {
     if (start === undefined) return;
     let text = "";
@@ -367,7 +378,7 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
     }
     if (!text) return;
     tail = (tail + text).slice(-2 * limit);
-    if (!attach) output(text.replace(exitLine, ""));
+    if (!buffered) output(text.replace(exitLine, ""));
   };
   const drain = () => {
     const start = offset(current);
@@ -394,19 +405,54 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
         return false;
       }
     };
-    drain();
-    for (const join of [restore, attach]) {
-      if (!join || exitLine.test(tail) || !fstatSync(current).nlink) continue;
-      try { await join(); }
+    const ended = () => exitLine.test(tail) || !fstatSync(current).nlink;
+    // The saved state is unreadable once the issue is abandoned or replaced.
+    const savedCompletion = (unreadable: boolean) => {
+      try { return handoff!.completed(); }
+      catch { return unreadable; }
+    };
+    const completedConflict = (error: unknown) =>
+      !!handoff && error instanceof StateConflictError && handoff.owned() && savedCompletion(false);
+    const join = async (step?: () => Promise<void>) => {
+      if (!step || ended()) return true;
+      try { await step(); }
       catch (error) {
         drain();
-        if (!exitLine.test(tail) && await alive() && !completing()) throw error;
-        break;
+        // Before a handoff, completion excuses only the conflict it causes in restoration.
+        const finishing = () => handoff && step === restore ? completedConflict(error) : completing();
+        if (!exitLine.test(tail) && await alive() && !finishing()) {
+          // The run may have logged its exit and released its claim meanwhile.
+          drain();
+          if (!exitLine.test(tail)) throw error;
+        }
+        return false;
       }
       drain();
+      return true;
+    };
+    drain();
+    let joinable = await join(restore);
+    if (handoff) {
+      const running = await alive();
+      drain();
+      if (!running || ended() || !handoff.owned()) joinable = false;
+      else {
+        const completed = savedCompletion(true);
+        const message = completed ? undefined : handoff.message();
+        if (message !== undefined) {
+          output(message);
+          return 0;
+        }
+        if (completed || !attach) {
+          // Follow the log from here, starting with the text held back so far.
+          joinable = buffered = false;
+          if (tail) output(tail.replace(exitLine, ""));
+        }
+      }
     }
-    if (attach) {
-      if (!exitLine.test(tail) && await alive() && !completing()) {
+    if (joinable) await join(attach);
+    if (buffered) {
+      if ((joinable || !handoff) && !exitLine.test(tail) && await alive() && !completing()) {
         if (tail) printTail();
         output(`Coordinator still running. Rejoin with coord ${record.issue}.\n`);
         return 0;
@@ -423,10 +469,10 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       const pane = await paneExit();
       if (fstatSync(current).nlink) fallback = pane;
     }
-    if (attach && tail) printTail();
+    if (buffered && tail) printTail();
     if (fallback?.output) {
       const crash = paneDiagnostic(tail, fallback.output);
-      if (crash) output((!attach && tail && !tail.endsWith("\n") ? "\n" : "") + crash + "\n");
+      if (crash) output((!buffered && tail && !tail.endsWith("\n") ? "\n" : "") + crash + "\n");
     }
     return code === undefined ? fallback?.code ?? 1 : Number(code);
   } finally {
