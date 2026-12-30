@@ -48,10 +48,19 @@ it("reads a live limit message only as a whole line with nothing newer below it"
   const limit = (text: string) => ownerPaneFacts(text, "claude").exhausted;
   for (const live of [agyQuota, "⎿  You've hit your limit · resets 3pm\n❯ ", "You've hit your Opus limit · resets 3:45pm",
     "⠧ Usage limit reached · continuing automatically at 3:45pm\n❯ ", "│ Usage limit reached · continuing automatically at 3:45pm │",
+    "Usage limit reached again · set to continue automatically at 3:45pm", "You've hit your channel's monthly spend limit.",
+    "⎿  You've hit your monthly spend limit. See Usage in Settings or switch models to continue this chat.\n❯ ",
     "■ You've hit your usage limit.", "• Explored\n■ You've hit your usage limit. Try again at 3:05 PM.\n› ",
-    "■ Your workspace is out of credits. Add credits to continue.\n› ", "■ You hit your spend cap. Ask an admin.\n› ", "Out of credits",
-    "⎿  You've hit your limit · resets 3pm\n✻ Cooked for 5m 12s\n❯ "]) expect(limit(live), live).toBe(true);
+    "■ You've hit your usage limit for GPT-5.3-Codex. Switch to another model now, or try again later.\n› ",
+    "■ Your workspace is out of credits. Add credits to continue.\n› ", "Out of credits",
+    "■ You hit your spend cap set in your workspace. Increase your spend cap to continue.\n› ",
+    "■ You hit your spend cap set by the owner of your workspace. Ask an owner to increase your spend cap to continue.\n› ",
+    "⎿  You've hit your limit · resets 3pm\n✻ Cooked for 5m 12s\n❯ ", "⎿  You've hit your limit · resets 3pm\n✻ Baked for 41s\n❯ "])
+    expect(limit(live), live).toBe(true);
   for (const other of ["● Usage limit reached is the text Claude prints\n❯ ", "● It says:\n  You've hit your usage limit. Claude prints that when\n❯ ",
+    "■ Your workspace is out of credits is the text to test.", "You've hit your quota test case without triggering a usage limit.",
+    ...["✻ Reading (3s · esc to interrupt)", "✽ Reading files (12s · 1.2k tokens)", "⠧ Reading (1m 3s · esc to interrupt)"]
+      .map(row => `⎿  You've hit your limit · resets 3pm\n❯ continue\n${row}\n❯ `),
     "quoted Usage limit reached", "Usage limit reached\nUsage limit reset · continuing automatically\n❯",
     "⎿  You've hit your limit · resets 3pm\n❯ continue\n● Resuming the work.\n❯ ", "⎿  You've hit your limit · resets 3pm\n❯ continue\n· Baking… (2s)\n❯ ",
     "■ You've hit your usage limit.\n› continue\n• Explored\n  └ Read a.ts\n› "]) expect(limit(other), other).toBe(false);
@@ -327,8 +336,25 @@ it("shows a submission being checked, then a returned step the agent has not see
   pause(late.cursors);
   expect(late.tab()).toBe("on hold");
   pause(late.cursors, false);
+  // Its prompt arrives before the send is recorded, which is when that ready is cleared.
+  late.see(39, { ...events.prompt, actionId, actionDigest: "b".repeat(64) });
+  expect(late.tab()).toBe("working");
   late.send(40);
   expect(late.tab()).toBe("assigned");
+});
+
+it("shows only the step while a submission waits its turn, for an agent without hooks", () => {
+  const f = assigned("grok", "");
+  const queued = (pane = idle) => f.sample({ pane, queued: true }).status;
+  expect([f.tab(), queued()]).toEqual(["not started", "assigned"]);
+  pause(f.cursors);
+  expect([f.tab(), queued()]).toEqual(["on hold", "assigned"]);
+  pause(f.cursors, false);
+  updateActionWatch(f.paths, "grok", actionId, digest, { waitReportedAt: at(140) }, at(140));
+  expect([f.tab(), queued()]).toEqual(["quiet", "assigned"]);
+  expect(queued({ ...idle, permission: true })).toBe("blocked-permission");
+  f.cursor.status = "verifying";
+  expect(queued()).toBe("checking");
 });
 
 it("does not call a submission that waits its turn stopped, and trusts only a marker for this order", async () => {
@@ -370,6 +396,10 @@ it("says stopped only for an ending that belongs to a step the agent has", () =>
   const agy = assigned("antigravity");
   agy.send(20); agy.see(22, events.stop); agy.see(23, events.render); // The render replaces the last event.
   expect(agy.tab()).toBe("stopped");
+  observeAgentLifecycle(agy.paths, "antigravity", { ...events.tool, eventName: "PostInvocation" }, at(24)); // Names no session.
+  expect(agy.tab()).toBe("stopped");
+  agy.see(25, events.tool);
+  expect(agy.tab()).toBe("working");
 
   const later = assigned();
   later.send(20);
@@ -391,7 +421,7 @@ it("says stopped only for an ending that belongs to a step the agent has", () =>
 });
 
 it("gives a reason only from evidence about the latest ending", () => {
-  const fail = (error: string, detail: string | null = null, limits?: { resetsAt: string | null }) => {
+  const fail = (error: string, detail: string | null = null, limits?: { resetsAt: string | null; usedPercent?: number }) => {
     const f = assigned();
     f.see(12, events.tool); // Found by rereading, so the failure names no action.
     if (limits) f.see(13, { kind: "telemetry", eventName: "statusline", rateLimits: { sevenDay: null, fiveHour: { source: "claude-statusline",
@@ -413,13 +443,19 @@ it("gives a reason only from evidence about the latest ending", () => {
   expect(fail("rate_limit", null, { resetsAt: null }).sample()).toMatchObject({ reason: "usage limit", resetsAt: null, reasons: ["out-of-allowance"] });
   expect(fail("rate_limit", "Opus limit reached", { resetsAt: at(5000) }).sample()).toMatchObject({ reason: "usage limit", resetsAt: null });
 
-  const f = fail("server_error");
-  f.see(16, events.prompt); // The owner retries without an action ID.
-  expect(f.tab()).toBe("working");
-  f.see(18, failed("server_error")); // Recorded as the same episode, with its first time.
-  expect(f.tab()).toBe("stopped: server error");
-  f.see(20, events.prompt); f.see(22, events.stop);
-  expect(f.tab()).toBe("stopped");
+  expect(fail("rate_limit", null, { resetsAt: at(5000), usedPercent: 40 }).sample())
+    .toMatchObject({ status: "stopped", reason: "rate limited", resetsAt: null, reasons: [] });
+
+  for (const [error, expected] of [["server_error", { reason: "server error", resetsAt: null, reasons: [] }],
+    ["rate_limit", { reason: "usage limit", resetsAt: at(5000), reasons: ["out-of-allowance"] }]] as const) {
+    const f = fail(error, null, { resetsAt: at(5000) });
+    f.see(16, events.prompt); // The owner retries without an action ID.
+    expect(f.tab()).toBe("working");
+    f.see(18, failed(error)); // Recorded as the same episode, with its first time.
+    expect(f.sample()).toMatchObject({ status: "stopped", ...expected });
+    f.see(20, events.prompt); f.see(22, events.stop);
+    expect(f.tab()).toBe("stopped");
+  }
 });
 
 it("keeps one quota alert with its reset time, and says stopped only once the agent has", () => {

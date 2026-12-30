@@ -128,8 +128,9 @@ export const agentLifecycleEntrySchema = z
     }).strict().optional(),
     /** A consumed ready receipt: the agent is idle after this action and may be sent the next one. */
     ready: z.object({ actionId: z.string().uuid(), at: timestampSchema }).strict().nullable().default(null),
-    /** Signals seen since the last send that this session is idle: its ready receipt and its turn's Stop. */
-    idleEvidence: z.object({ readyAt: timestampSchema.nullable(), turnEndedAt: timestampSchema.nullable() })
+    /** Signals seen since the last send that this session is idle: its ready receipt and its turn's Stop.
+     * After a tool call that named no session, that Stop still happened but no longer proves the session idle. */
+    idleEvidence: z.object({ readyAt: timestampSchema.nullable(), turnEndedAt: timestampSchema.nullable(), unnamedTool: z.boolean().optional() })
       .strict().default({ readyAt: null, turnEndedAt: null }),
     /** Tool hooks seen; `pending` counts tool starts without a matching end in the current turn. */
     toolActivity: z.object({
@@ -588,7 +589,8 @@ export const applyLifecycleObservation = (
   // Tool hooks are watchdog activity only: they never touch delivery or health.
   if (observation.kind === "tool-start" || observation.kind === "tool-activity") {
     const { sequence, pending } = entry.toolActivity;
-    return agentLifecycleEntrySchema.parse({ ...entry, sessionUsed: true, idleEvidence: { ...entry.idleEvidence, turnEndedAt: null }, toolActivity: {
+    const idleEvidence = { ...entry.idleEvidence, ...(incomingSession === null ? { unnamedTool: true } : { turnEndedAt: null }) };
+    return agentLifecycleEntrySchema.parse({ ...entry, sessionUsed: true, idleEvidence, toolActivity: {
       sequence: sequence + 1,
       pending: observation.kind === "tool-start" ? pending + 1 : Math.max(0, pending - 1),
       // The watchdog counts every call. Only one that names its session proves who is working.
@@ -636,7 +638,7 @@ export const applyLifecycleObservation = (
   const idleEvidence = sessionChanged || observation.kind === "session-start" || observation.kind === "session-end" ||
     (newSession && observation.kind !== "stopped") ? NO_IDLE_EVIDENCE
     : observation.kind === "stopped" && incomingSession !== null
-      ? { ...entry.idleEvidence, turnEndedAt: entry.idleEvidence.turnEndedAt ?? now }
+      ? { readyAt: entry.idleEvidence.readyAt, turnEndedAt: (entry.idleEvidence.unnamedTool ? null : entry.idleEvidence.turnEndedAt) ?? now }
       : observation.kind === "prompt-submitted" || observation.kind === "failed"
         ? { ...entry.idleEvidence, turnEndedAt: null } : entry.idleEvidence;
   const lastFailure = observation.failure === undefined
@@ -672,8 +674,8 @@ export const hookIdleSince = (
   if (entry === undefined || cursor === undefined || entry.sessionId === null ||
     entry.freshSession || entry.health !== "healthy" ||
     entry.toolActivity.pending > 0 || entry.ready === null) return null;
-  const { action, idleEvidence: { readyAt, turnEndedAt } } = entry;
-  if (readyAt === null || turnEndedAt === null || action === null || action.actionId !== cursor.actionId ||
+  const { action, idleEvidence: { readyAt, turnEndedAt, unnamedTool } } = entry;
+  if (readyAt === null || turnEndedAt === null || unnamedTool || action === null || action.actionId !== cursor.actionId ||
     action.delivery !== "ordered" || action.workflowCompleteAt !== null ||
     (entry.ready.actionId !== cursor.actionId && entry.ready.actionId !== cursor.lastAcceptedActionId)) return null;
   return Date.parse(readyAt) > Date.parse(turnEndedAt) ? readyAt : turnEndedAt;
@@ -694,7 +696,7 @@ export const sessionReplacementProblem = (
   if (entry === undefined || entry.sessionId === null) return "its CLI has not reported which session is running; check its hook setup";
   if (sessionUnused(entry)) return null;
   if (entry.toolActivity.pending > 0) return "it still has a tool running";
-  if (entry.idleEvidence.turnEndedAt === null) return "its last turn has not finished";
+  if (entry.idleEvidence.turnEndedAt === null || entry.idleEvidence.unnamedTool) return "its last turn has not finished";
   // Work the coordinator withdrew gets no receipt; its finished turn is the evidence.
   const withdrawn = entry.action !== null && entry.action.actionId !== lastAcceptedActionId;
   return withdrawn || lastAcceptedActionId === null || entry.ready?.actionId === lastAcceptedActionId ? null

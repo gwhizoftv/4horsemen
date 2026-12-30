@@ -207,6 +207,7 @@ async function start() {
       byId("panels").hidden = true;
       byId("result").hidden = false;
       byId("report").textContent = finished.report;
+      byId("icon").href = "data:,"; // As the page loads it: an alert or "?" was about the agents.
       const link = byId("pull");
       if (/^https:\/\/[^\s]+$/i.test(finished.url)) {
         link.href = finished.url;

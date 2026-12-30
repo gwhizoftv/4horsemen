@@ -520,7 +520,7 @@ Each agent tab says what that agent is doing:
 
 | Tab | Meaning |
 | --- | --- |
-| `plan`, `plan review`, `coding`, `code review` or `finishing` | The step the agent has. Shown alone when nothing looks wrong, including while you type in that terminal or a quota reading is missing |
+| `plan`, `plan review`, `coding`, `code review` or `finishing` | The step the agent has. Shown alone when nothing looks wrong, including while you type in that terminal, a quota reading is missing or its submission waits for coord to check another agent's |
 | `idle` | The agent finished its step and is waiting for the others |
 | `<step> · not started` | Coord has not delivered the step, and the agent has not picked it up |
 | `<step> · checking` | Coord is checking the agent's submission |

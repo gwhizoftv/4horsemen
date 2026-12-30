@@ -758,16 +758,16 @@ export type GateOutcome = {
   detail?: string;
 };
 
-/** An agent's usage-limit message, as a whole line. An explanation of one runs on into
- * another sentence, which only Codex's ■ banner may do. */
+/** An agent's usage-limit message, as a whole line. An explanation of one runs on, so further
+ * text counts only where the vendor itself adds it: after a "·", or after a full first sentence. */
 const LIMIT_LINES = [
-  /^(?:[⎿⚠■·✢✳✶✻✽\u2800-\u28ff]\ufe0f?\s*)?(?:usage limit reached|you(?:'ve|’ve| have) hit your [^.]*limit|(?:you(?:'re|’re| are) )?out of credits)(?:\.|\s+·\s.*)?$/i,
-  /^■\s*(?:you(?:'ve|’ve| have) hit your usage limit|your workspace is out of credits|you hit your spend cap)\b/i,
+  /^(?:[⎿⚠■·✢✳✶✻✽\u2800-\u28ff]\ufe0f?\s*)?(?:usage limit reached(?: again)?|you(?:'ve|’ve| have) hit your (?:[\w'’-]+ ){0,3}limit|(?:you(?:'re|’re| are) )?out of credits)(?:\.(?:\s+see usage in settings\b.*)?|\s+·\s.*)?$/i,
+  /^■\s*(?:you(?:'ve|’ve| have) hit your usage limit(?: for \S+)?|your workspace is out of credits|you hit your spend cap set (?:in|by the owner of) your workspace)\.(?:\s|$)/i,
   /^quota limit reached\s+\([^)]+\)$/i
 ];
 /** Below a limit message, these show that it no longer applies: a reset or resume notice, newer agent output, or a
- * running spinner. Claude's "✻ Cooked for 5m" only closes the turn that hit the limit. */
-const LIMIT_OVER = /^(?:[⎿⚠■\u2800-\u28ff]\s*)?(?:usage limit reset|your usage limit has reset|continuing (?:automatically|shortly))|^[●⏺•]|^[·✢✳✶✻✽\u2800-\u28ff]\s.*(?:…|\.\.\.)/i;
+ * running spinner, by its "…" or its "(3s" timer. Claude's "✻ Cooked for 5m" only closes the turn that hit the limit. */
+const LIMIT_OVER = /^(?:[⎿⚠■\u2800-\u28ff]\s*)?(?:usage limit reset|your usage limit has reset|continuing (?:automatically|shortly))|^[●⏺•]|^[·✢✳✶✻✽\u2800-\u28ff]\s.*(?:…|\.\.\.|\(\d+[smh]\b)/i;
 
 /** Observation only. A selection cursor and a current question must coexist
  * at the screen tail. This classifier never grants permission to type. */

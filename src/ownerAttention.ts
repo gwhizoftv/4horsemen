@@ -80,8 +80,9 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
   const ended = endedAt > 0 && endedAt >= Math.max(assignedAt, progressAt);
   // Writing ready can finish just after the next order, or after a failed check
   // returned this one. That call and the end of its turn are not a pickup.
-  const handoff = !evidence?.queued && !!entry?.ready && ended;
-  const pickedUp = sent || (toolAt > assignedAt && !handoff);
+  const handoff = !!entry?.ready && ended;
+  // An agent without tool hooks proves it only by submitting.
+  const pickedUp = sent || !!evidence?.queued || (toolAt > assignedAt && !handoff);
 
   const unexpired = (quota: ResourceEvidence, resetsAt: string | null) => (!resetsAt || stamp(resetsAt) > now) &&
     (!quota.windows.length || quota.windows.some(w => !w.resetsAt || stamp(w.resetsAt) > now));
@@ -127,7 +128,8 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
   if (limited && !verifying) return stopped ? result("stopped", "usage limit") : result("out-of-allowance");
   if (reasons[0]) return result(reasons[0]);
   if (verifying) return result("checking");
-  const ready = entry?.ready?.actionId === cursor.actionId && stamp(entry?.ready?.at) > assignedAt && (sent || evidence.queued);
+  const ready = entry?.ready?.actionId === cursor.actionId && (sent || evidence.queued) &&
+    stamp(entry?.ready?.at) > Math.max(assignedAt, stamp(order?.acceptedAt));
   if (ready || order?.workflowCompleteAt || (!cursor.actionId && ["idle", "waiting-peer", "complete"].includes(cursor.status)))
     return result(quotaUnknown ? "assigned" : "idle");
   if (stopped) return result("stopped", interruptAt === endedAt ? "interrupted" : failureReason);
@@ -137,7 +139,7 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
   const watch = order?.watch;
   const resumed = progressAt > stamp(order?.waitReportedAt) ||
     (watch && watch.checkedAt === watch.quietSince && !watch.fingerprint.startsWith("unavailable:"));
-  if (order?.waitReportedAt && !resumed) return result("quiet");
+  if (order?.waitReportedAt && !resumed && !evidence.queued) return result("quiet");
   if (!pickedUp && !live?.busy) return result("not started");
   return result(live?.busy || (progressAt >= assignedAt && progressAt > Math.max(endedAt, stamp(evidence.event?.at))) ? "working" : "assigned");
 };

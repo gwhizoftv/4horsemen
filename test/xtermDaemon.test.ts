@@ -388,11 +388,15 @@ it("says what each agent is doing, and lists alerts before the states worth a lo
   const limit = { status: "out-of-allowance", reasons: ["out-of-allowance"] };
   show({ ...limit, cleared: ["blocked-permission"] });
   expect([tab().textContent, listed()]).toEqual(["usage limit · coding", ["claude · usage limit"]]);
-  show({ ...limit, resetsAt: new Date().toISOString() });
-  expect(tab().textContent).toMatch(/^usage limit, resets \d{1,2}:\d{2}.* · coding$/);
+  // In the viewer's own format: some locales write 5.14, not 5:14.
+  const time = { hour: "numeric", minute: "2-digit" } as const;
+  const today = new Date();
+  const later = new Date(Date.now() + 3 * 86_400_000);
+  show({ ...limit, resetsAt: today.toISOString() });
+  expect(tab().textContent).toBe(`usage limit, resets ${today.toLocaleTimeString([], time)} · coding`);
   const stopped = { ...limit, status: "stopped", reason: "usage limit" };
-  show({ ...stopped, resetsAt: new Date(Date.now() + 3 * 86_400_000).toISOString() });
-  expect(tab().textContent).toMatch(/^coding · stopped: usage limit, resets (?!\d{1,2}:\d{2}).*\d{1,2}:\d{2}/); // Another day, so the date too.
+  show({ ...stopped, resetsAt: later.toISOString() }); // Another day, so the date too.
+  expect(tab().textContent).toBe(`coding · stopped: usage limit, resets ${later.toLocaleString([], { month: "short", day: "numeric", ...time })}`);
   show({ status: "checking" }); // Hides the limit without clearing it.
   expect([tab().textContent, listed()]).toEqual(["coding · checking", []]);
   show(stopped);
@@ -428,6 +432,13 @@ it("keeps the page heading on the issue's round, and only while that is known", 
   done.sockets[0]!.onclose({ code: 1006 });
   expect(heading(done)).toBe("Issue #42");
   expect(done.get("report").textContent).toBe("Done");
+
+  const unread = await createBrowserPage();
+  unread.message({ available: false, samples: [] });
+  expect([unread.get("attention").children.length, unread.document.title.startsWith("(?) ")]).toEqual([2, true]);
+  expect(decodeURIComponent(unread.get("icon").href)).toContain(">?<");
+  unread.message({ available: true, heading: "finished", samples: [], finished: { report: "Done" } });
+  expect([unread.get("attention").children.length, unread.get("icon").href, unread.get("report").textContent]).toEqual([0, "data:,", "Done"]);
 
   const closed = await createBrowserPage();
   closed.message({ available: true, heading: "Round 4: implementing", samples: [] });

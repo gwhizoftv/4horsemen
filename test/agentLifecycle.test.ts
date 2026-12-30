@@ -8,6 +8,7 @@ import {
   agentLifecycleStateSchema,
   containmentCoverage,
   hookIdleSince,
+  sessionReplacementProblem,
   initialAgentLifecycle, existingLifecycle, recordDisplayEvent,
   initializeAgentLifecycle,
   markActionInjected,
@@ -138,6 +139,14 @@ describe("agent lifecycle policy", () => {
     expect(next.toolActivity).toEqual({ sequence: 7, pending: 0, at: null });
     const first = applyLifecycleObservation(applyLifecycleObservation(entry(), start, later), { kind: "session-start", eventName: "SessionStart", sessionId: "s" }, much);
     expect(first.toolActivity).toEqual({ sequence: 1, pending: 0, at: null });
+    // It leaves the last ending on record, but that no longer proves the session idle: Antigravity starts a turn this way.
+    const stopped = applyLifecycleObservation(current, { kind: "stopped", eventName: "Stop", sessionId: "s" }, later);
+    const after = applyLifecycleObservation(stopped, { kind: "tool-activity", eventName: "PostInvocation" }, much);
+    expect(after).toMatchObject({ sessionUsed: true, idleEvidence: { turnEndedAt: later }, toolActivity: { sequence: 6, pending: 0, at: later } });
+    expect([stopped, after].map(state => sessionReplacementProblem(state, null))).toEqual([null, "its last turn has not finished"]);
+    expect(applyLifecycleObservation(after, end, much).idleEvidence.turnEndedAt).toBeNull();
+    const again = applyLifecycleObservation(after, { kind: "stopped", eventName: "Stop", sessionId: "s" }, much);
+    expect([again.idleEvidence.turnEndedAt, sessionReplacementProblem(again, null)]).toEqual([much, null]);
   });
 
   it("marks only a newly established session fresh, until a prompt is submitted", () => {
@@ -343,6 +352,8 @@ describe("agent lifecycle policy", () => {
     { name: "a Stop without a session", steps: ["ready", "stopped"], idle: false, unnamed: true },
     { name: "a first status render that names the session", steps: ["ready", "status s1", "stopped s1"], idle: false, unnamed: true },
     { name: "a later tool", steps: ["ready", "stopped s1", "tool-activity s1"], idle: false },
+    { name: "a later tool that names no session", steps: ["ready", "stopped s1", "tool-activity"], idle: false },
+    { name: "a new Stop after that tool", steps: ["ready", "stopped s1", "tool-activity", "stopped s1"], idle: true },
     { name: "a later prompt", steps: ["ready", "stopped s1", "prompt-submitted s1"], idle: false },
     { name: "a send", steps: ["ready", "stopped s1", "send"], idle: false },
     { name: "a replaced session's receipt", steps: ["ready", "status s2", "stopped s2"], idle: false },
