@@ -406,17 +406,23 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       }
     };
     const ended = () => exitLine.test(tail) || !fstatSync(current).nlink;
-    const completedConflict = (error: unknown) => {
-      if (!handoff || !(error instanceof StateConflictError)) return false;
-      try { return handoff.completed(); }
-      catch { return false; }
+    // The saved state is unreadable once the issue is abandoned or replaced.
+    const savedCompletion = (unreadable: boolean) => {
+      try { return handoff!.completed(); }
+      catch { return unreadable; }
     };
+    const completedConflict = (error: unknown) =>
+      !!handoff && error instanceof StateConflictError && handoff.owned() && savedCompletion(false);
     const join = async (step?: () => Promise<void>) => {
       if (!step || ended()) return true;
       try { await step(); }
       catch (error) {
         drain();
-        if (!exitLine.test(tail) && await alive() && !completing() && !completedConflict(error)) throw error;
+        if (!exitLine.test(tail) && await alive() && !completing() && !(step === restore && completedConflict(error))) {
+          // The run may have logged its exit and released its claim meanwhile.
+          drain();
+          if (!exitLine.test(tail)) throw error;
+        }
         return false;
       }
       drain();
@@ -429,7 +435,7 @@ export async function followRunner(paths: IssueRuntimePaths, record: RunnerRecor
       drain();
       if (!running || ended() || !handoff.owned()) joinable = false;
       else {
-        const completed = handoff.completed();
+        const completed = savedCompletion(true);
         const message = completed ? undefined : handoff.message();
         if (message !== undefined) {
           output(message);

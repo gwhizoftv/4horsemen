@@ -1144,8 +1144,8 @@ confirmed. Otherwise they return 0 once the page is open, which means the
 coordinator is running, not that the issue finished. Closing the terminal
 leaves work running. With redirected input or output the caller follows the
 log and forwards SIGINT and SIGTERM in every mode. Attached and redirected
-callers return the coordinator's exit code when it stops. Owner CLI commands remain usable from another shell. Logs clear
-and redraw the current edit.
+callers return the coordinator's exit code when it stops. Owner CLI commands
+remain usable from another shell. Logs clear and redraw the current edit.
 
 | Key | Operation |
 | --- | --- |
