@@ -253,7 +253,9 @@ async function start() {
         view.term.options.disableStdin = true;
         continue;
       }
-      const sample = connected && snapshot?.samples.find(item => item.id === id);
+      const found = connected && snapshot?.samples.find(item => item.id === id);
+      // Without issue state, only an alert read from the terminal still holds.
+      const sample = found && (snapshot.available || found.reasons.length) ? found : null;
       const status = sample ? sample.status : "no data";
       const reasons = sample?.reasons || [];
       const { label, text } = describe({ ...sample, status, reasons });

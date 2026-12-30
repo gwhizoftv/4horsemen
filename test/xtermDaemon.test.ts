@@ -403,6 +403,11 @@ it("says what each agent is doing, and lists alerts before the states worth a lo
   expect(tab().textContent).toBe("coding · stopped: usage limit");
   expect(notices).toEqual(["claude · blocked-permission", "claude · usage limit"]);
 
+  // Issue state cannot be read, but the terminal still can.
+  message({ available: false, samples: [{ ...base, id: "codex" }, { ...base, status: "blocked-permission", step: null, reasons: ["blocked-permission"] }] });
+  expect([get("tabs").children[0]!.children[0]!.textContent, tab().textContent]).toEqual(["no data", "blocked-permission"]);
+  expect(listed()).toEqual(["claude · blocked-permission", "codex · no data"]);
+
   page.sockets[0]!.onclose({ code: 1006 });
   expect([tab().textContent, listed()]).toEqual(["no data · reconnecting", ["codex · no data", "claude · no data"]]);
 });

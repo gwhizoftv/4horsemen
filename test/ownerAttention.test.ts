@@ -78,7 +78,7 @@ it.each(["codex", "claude"])("requires fresh progress after a %s permission call
     cursors, entry: agent, bound: false, event: currentDisplayEvent(f.paths, id, agent)
   }).status;
   expect(status(entry)).toBe("assigned"); // The step alone, not proven.
-  expect(status(entry, { ...idle, busy: true })).toBe("working");
+  expect(status(entry, { ...idle, busy: true })).toBe("assigned"); // Busy does not answer it.
   f.advance(1);
   const resumed = observeAgentLifecycle(f.paths, id, {
     kind: "tool-activity", eventName: "PostToolUse", sessionId: "session"
@@ -310,6 +310,10 @@ it("shows a submission being checked, then a returned step the agent has not see
   f.send(20); f.see(21, events.tool); f.see(22, events.stop);
   recordAgentReady(f.paths, "claude", actionId, at(23));
   expect(f.tab()).toBe("idle");
+  f.see(24, events.tool);
+  expect(f.tab()).toBe("working");
+  f.see(25, events.stop);
+  expect(f.tab()).toBe("idle");
   f.cursor.status = "verifying";
   const limit = { ...idle, exhausted: true };
   for (const paused of [false, true]) {
@@ -388,6 +392,12 @@ it("does not call a submission that waits its turn stopped, and trusts only a ma
   const typing = await read();
   expect(typing.samples[0]).toMatchObject({ step: "coding", status: "working", reasons: [] });
   expect(typing).toMatchObject({ available: true, heading: "Round 1: checking agent readiness" });
+
+  // The next order is on the cursor, but not yet in the lifecycle record.
+  Object.assign(f.cursor, { actionId: actionIdFor("claude", 5), actionDigest: "c".repeat(64), updatedAt: at(16) });
+  f.see(17, events.tool); f.see(19, events.stop);
+  expect(await status(sha, "git", 18)).toBe("assigned");
+  expect(await status(sha, "git", 15)).toBe("stopped");
   writeFileSync(f.paths.cursors, "{");
   expect(await read()).toMatchObject({ available: false, heading: null, samples: [{ step: null, status: "no data" }] });
 });
@@ -421,11 +431,13 @@ it("says stopped only for an ending that belongs to a step the agent has", () =>
 });
 
 it("gives a reason only from evidence about the latest ending", () => {
-  const fail = (error: string, detail: string | null = null, limits?: { resetsAt: string | null; usedPercent?: number }) => {
+  const reading = (limits: { resetsAt: string | null; usedPercent?: number }) => ({ kind: "telemetry", eventName: "statusline",
+    rateLimits: { sevenDay: null, fiveHour: { source: "claude-statusline", limitId: "five_hour", window: "five_hour", usedPercent: 100,
+      windowDurationMins: 300, ...limits } } }) as const satisfies LifecycleObservation;
+  const fail = (error: string, detail: string | null = null, limits?: Parameters<typeof reading>[0]) => {
     const f = assigned();
     f.see(12, events.tool); // Found by rereading, so the failure names no action.
-    if (limits) f.see(13, { kind: "telemetry", eventName: "statusline", rateLimits: { sevenDay: null, fiveHour: { source: "claude-statusline",
-      limitId: "five_hour", window: "five_hour", usedPercent: 100, windowDurationMins: 300, ...limits } } });
+    if (limits) f.see(13, reading(limits));
     f.see(14, failed(error, detail));
     expect(readAgentLifecycle(f.paths).agents.claude!.lastFailure!.actionId).toBeNull();
     return f;
@@ -451,10 +463,24 @@ it("gives a reason only from evidence about the latest ending", () => {
     const f = fail(error, null, { resetsAt: at(5000) });
     f.see(16, events.prompt); // The owner retries without an action ID.
     expect(f.tab()).toBe("working");
-    f.see(18, failed(error)); // Recorded as the same episode, with its first time.
+    f.see(18, failed(error)); // The same episode.
     expect(f.sample()).toMatchObject({ status: "stopped", ...expected });
     f.see(20, events.prompt); f.see(22, events.stop);
     expect(f.tab()).toBe("stopped");
+  }
+
+  // A retry in the same episode has its own evidence: a new window after the first reset, or a one-model limit before it.
+  for (const [retry, detail, resetsAt] of [[120, null, at(5000)], [16, "Opus limit reached", null]] as const) {
+    const f = fail("rate_limit", null, { resetsAt: at(100) });
+    f.see(retry, events.prompt);
+    if (resetsAt) f.see(retry + 1, reading({ resetsAt }));
+    f.see(retry + 2, failed("rate_limit", detail));
+    const latest = { status: "stopped", reason: "usage limit", resetsAt, reasons: ["out-of-allowance"] };
+    expect(f.sample({}, retry + 3)).toMatchObject(latest);
+    const recorded = readAgentLifecycle(f.paths).agents.claude!.lastFailure;
+    f.see(retry + 3, failed("rate_limit", "reworded")); // A duplicate callback.
+    expect(readAgentLifecycle(f.paths).agents.claude!.lastFailure).toEqual(recorded);
+    expect(f.sample({}, retry + 4)).toMatchObject(latest);
   }
 });
 
@@ -480,8 +506,10 @@ it("clears quiet on a real change but not on a failed observation, for an agent 
   expect(f.tab()).toBe("assigned");
   const watch = (checked: number, quietSince: number, fingerprint: string) => updateActionWatch(f.paths, "grok", actionId, digest,
     { waitReportedAt: at(140), watch: { checkedAt: at(checked), quietSince: at(quietSince), fingerprint } }, at(checked));
-  watch(140, 80, "same");
-  expect(f.tab()).toBe("quiet");
+  for (const [checked, since] of [[140, 80], [100, 100]] as const) { // The second is older than the report.
+    watch(checked, since, "same");
+    expect(f.tab()).toBe("quiet");
+  }
   watch(200, 200, `unavailable:${at(200)}`);
   expect(f.tab()).toBe("quiet");
   watch(260, 260, "changed");

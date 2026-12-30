@@ -516,9 +516,9 @@ const applyTelemetry = (
 const recordFailure = (
   entry: AgentLifecycleEntry,
   failure: ObservedFailure,
-  context: { action: LifecycleAction | null; sessionId: string | null; turnId: string | null; now: string }
+  context: { action: LifecycleAction | null; sessionId: string | null; turnId: string | null; eventName: string; now: string }
 ): LifecycleFailure => {
-  const { action, sessionId, turnId, now } = context;
+  const { action, sessionId, turnId, eventName, now } = context;
   const correlated =
     action !== null &&
     action.workflowCompleteAt === null &&
@@ -543,8 +543,12 @@ const recordFailure = (
       resetsAt: null };
   const actionId = correlated ? action.actionId : null;
   const episodeId = `${actionId ?? "advisory"}:${sessionId ?? "none"}:${turnId ?? action?.turnId ?? "none"}:${classification.failureClass}`;
-  // A duplicate delivery of the same episode keeps its original observation.
-  if (entry.lastFailure?.evidence.episodeId === episodeId) return entry.lastFailure;
+  // A duplicate delivery of the same episode keeps its original observation. A retry that names no turn shares the
+  // episode, so it is held only once, but activity since the first failure shows that its evidence is new.
+  const previous = entry.lastFailure;
+  const retried = turnId === null && previous !== null && (entry.lastEvent !== eventName ||
+    Date.parse(entry.toolActivity.at ?? "") > Date.parse(previous.evidence.observedAt));
+  if (previous?.evidence.episodeId === episodeId && !retried) return previous;
   return lifecycleFailureSchema.parse({
     evidence: {
       vendor: failure.vendor,
@@ -643,7 +647,7 @@ export const applyLifecycleObservation = (
         ? { ...entry.idleEvidence, turnEndedAt: null } : entry.idleEvidence;
   const lastFailure = observation.failure === undefined
     ? entry.lastFailure
-    : recordFailure(entry, observation.failure, { action, sessionId, turnId: observation.turnId ?? null, now });
+    : recordFailure(entry, observation.failure, { action, sessionId, turnId: observation.turnId ?? null, eventName: observation.eventName, now });
   return agentLifecycleEntrySchema.parse({
     ...entry,
     lastFailure,

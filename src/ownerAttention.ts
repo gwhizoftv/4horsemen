@@ -88,7 +88,7 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
     (!quota.windows.length || quota.windows.some(w => !w.resetsAt || stamp(w.resetsAt) > now));
   const exhausted = holds.find(({ evidence: quota, resetsAt }) => quota?.classConfidence === "confirmed" &&
     (quota.failureClass === "billing" || (quota.failureClass === "usage-window" && unexpired(quota, resetsAt))));
-  // A repeated failure keeps its first observation time, but the last event is
+  // A duplicate failure keeps its first observation time, but the last event is
   // still that failure. A step found by rereading records no action ID.
   const last = entry?.lastFailure;
   const failedAt = last ? Math.max(stamp(last.evidence.observedAt), /^stopfailure$/i.test(entry?.lastEvent ?? "") ? stamp(entry?.lastEventAt) : 0) : 0;
@@ -97,7 +97,9 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
     (last.evidence.failureClass !== "usage-window" || unexpired(last.evidence, last.resetsAt)) ? last : null;
   const failureReason = failure ? failureReasons[failure.evidence.failureClass] ?? null : null;
   const limited = !!(live?.exhausted && !live.busy) || !!exhausted || failure?.evidence.failureClass === "usage-window";
-  const resetsAt = limited ? [exhausted?.resetsAt, failure?.resetsAt].find(at => stamp(at) > now) ?? null : null;
+  // A current failure is newer than the hold, and may have no exact time.
+  const reset = failure?.evidence.failureClass === "usage-window" ? failure.resetsAt : exhausted?.resetsAt;
+  const resetsAt = limited && stamp(reset) > now ? reset ?? null : null;
 
   const reasons: Block[] = [];
   if (pane === "dead" || holds.some(h => h.reason === "harness-gone")) reasons.push("gone");
@@ -128,8 +130,9 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
   if (limited && !verifying) return stopped ? result("stopped", "usage limit") : result("out-of-allowance");
   if (reasons[0]) return result(reasons[0]);
   if (verifying) return result("checking");
-  const ready = entry?.ready?.actionId === cursor.actionId && (sent || evidence.queued) &&
-    stamp(entry?.ready?.at) > Math.max(assignedAt, stamp(order?.acceptedAt));
+  // Work after ready is work, until its turn ends: writing ready is itself a call that finishes later.
+  const readyAt = entry?.ready?.actionId === cursor.actionId && (sent || evidence.queued) ? stamp(entry?.ready?.at) : 0;
+  const ready = readyAt > Math.max(assignedAt, stamp(order?.acceptedAt)) && (readyAt >= progressAt || ended);
   if (ready || order?.workflowCompleteAt || (!cursor.actionId && ["idle", "waiting-peer", "complete"].includes(cursor.status)))
     return result(quotaUnknown ? "assigned" : "idle");
   if (stopped) return result("stopped", interruptAt === endedAt ? "interrupted" : failureReason);
@@ -138,20 +141,23 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
   // starts its quiet time again; so does a failed capture, which proves nothing.
   const watch = order?.watch;
   const resumed = progressAt > stamp(order?.waitReportedAt) ||
-    (watch && watch.checkedAt === watch.quietSince && !watch.fingerprint.startsWith("unavailable:"));
+    (watch && stamp(watch.checkedAt) > stamp(order?.waitReportedAt) && watch.checkedAt === watch.quietSince && !watch.fingerprint.startsWith("unavailable:"));
   if (order?.waitReportedAt && !resumed && !evidence.queued) return result("quiet");
   if (!pickedUp && !live?.busy) return result("not started");
-  return result(live?.busy || (progressAt >= assignedAt && progressAt > Math.max(endedAt, stamp(evidence.event?.at))) ? "working" : "assigned");
+  // A busy screen does not show that a permission request was answered.
+  const asked = evidence.event?.kind === "permission" && stamp(evidence.event.at) > progressAt;
+  return result((live?.busy && !asked) || (progressAt >= assignedAt && progressAt > Math.max(endedAt, stamp(evidence.event?.at))) ? "working" : "assigned");
 };
 
 /** While coord checks one agent's work, another's finished submission can wait unread. */
 const submissionQueued = (mailbox: IssueRuntimePaths, id: string, cursors: CursorsState, entry?: AgentLifecycleEntry): boolean => {
   const cursor = cursors.agents[id];
+  if (!cursor?.actionId || !["ordered", "intent"].includes(cursor.status)) return false;
+  // The lifecycle record can lag behind a new order.
   const action = entry?.action;
-  if (!cursor?.actionId || !["ordered", "intent"].includes(cursor.status) ||
-      action?.actionId !== cursor.actionId || action.actionDigest !== cursor.actionDigest) return false;
+  const orderedAt = action?.actionId === cursor.actionId && action.actionDigest === cursor.actionDigest ? action.orderedAt : cursor.updatedAt;
   const receipt = readReceipt(agentRuntimePaths(mailbox, id).complete, mailbox.completesRoot);
-  if (!receipt || receipt.mtimeMs < stamp(action.orderedAt)) return false;
+  if (!receipt || receipt.mtimeMs < stamp(orderedAt)) return false;
   const marker = parseCompletion(receipt.raw);
   return marker.status === "valid" && (marker.kind === "response"
     ? cursor.submissionMode === "response" && marker.actionId === cursor.actionId : cursor.submissionMode === "git");
