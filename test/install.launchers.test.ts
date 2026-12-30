@@ -616,6 +616,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     writeFileSync(join(inputs, "plan.md"), "bound-plan\n");
     writeFileSync(join(agentDir, "action.md"), "bound-action\n");
     writeFileSync(join(agentDir, "protocol.md"), "bound-protocol\n");
+    writeFileSync(join(agentDir, "hook-seat.json"), '{"formatVersion":1}\n');
     writeFileSync(join(issueRoot, "cursors.json"), '{"stateRevision":1}\n');
     writeFileSync(join(peerResponses, "ballot.json"), '{"secret":"codex-ballot"}\n');
 
@@ -653,11 +654,12 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     const runInSandbox = (script: string, extraEnv: NodeJS.ProcessEnv = {}) =>
       spawnSync(copilotBash, ["-c", script], { cwd: clone, encoding: "utf8", env: { ...env, ...extraEnv } });
 
-    // Denied writes: inputs, action.md, protocol.md, cursors.json, peer drop, sibling clone, enforcement files.
+    // Denied writes: inputs, action.md, protocol.md, hook-seat.json, cursors.json, peer drop, sibling clone, enforcement files.
     const deniedWriteTargets = [
       join(inputs, "plan.md"),
       join(agentDir, "action.md"),
       join(agentDir, "protocol.md"),
+      join(agentDir, "hook-seat.json"),
       join(issueRoot, "cursors.json"),
       join(peerDrop, "complete"),
       join(siblingClone, "tamper.txt"),
@@ -680,12 +682,12 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     expect(peerRead.status).not.toBe(0);
     expect(peerRead.stdout).not.toContain("codex-ballot");
 
-    // Allowed reads: action.md, protocol.md, inputs/plan.md.
+    // Allowed reads: action.md, protocol.md, hook-seat.json, inputs/plan.md.
     const okReads = runInSandbox(
-      `cat ${JSON.stringify(join(agentDir, "action.md"))} ${JSON.stringify(join(agentDir, "protocol.md"))} ${JSON.stringify(join(inputs, "plan.md"))}`
+      `cat ${JSON.stringify(join(agentDir, "action.md"))} ${JSON.stringify(join(agentDir, "protocol.md"))} ${JSON.stringify(join(agentDir, "hook-seat.json"))} ${JSON.stringify(join(inputs, "plan.md"))}`
     );
     expect(okReads.status, okReads.stderr).toBe(0);
-    expect(okReads.stdout).toBe("bound-action\nbound-protocol\nbound-plan\n");
+    expect(okReads.stdout).toBe("bound-action\nbound-protocol\n{\"formatVersion\":1}\nbound-plan\n");
 
     // Allowed writes: ordinary clone file, containment-observation.json, own response, own complete mailbox.
     const okWrites = runInSandbox([

@@ -10,7 +10,7 @@ import {
 } from "../src/hookSync.js";
 import { agentRuntimePaths, createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { configureCloneIdentity } from "../src/setupWorkspace.js";
-import { initializeOperationalState, mutateCursorsState, readConfig, type VerifyConfig, type WorkspaceDeclaration } from "../src/state.js";
+import { hookSeatSnapshotPath, initializeOperationalState, mutateCursorsState, readConfig, type VerifyConfig, type WorkspaceDeclaration } from "../src/state.js";
 import { workspaceLocationFromConfig } from "../src/workspace.js";
 import { changePlainClone } from "./support/plainClones.js";
 import {
@@ -486,6 +486,99 @@ describe("coordinator verification binding", () => {
     blocked(tryGit(clone, "commit", "-m", "Claude: late"), "issue 1 is no longer active");
     writeFileSync(paths.cursors, "{ corrupt");
     blocked(tryGit(clone, "commit", "-m", "Claude: broken runtime"), "runtime state unavailable");
+  });
+
+  it("preserves frozen verification and required-artifact gates for sandboxed Copilot when cursors.json is hidden, and fails closed on stale seat evidence", () => {
+    const { clone, configPath, fixture } = wiredToOrigin(localFails, "go", { verification });
+    const config = readConfig(configPath);
+    config.agents = [{ id: "copilot", root: clone, launcher: "start-copilot.sh", delivery: "both", model: "gpt-5.4" }];
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+    addConfig(clone, { "consensus.agentId": "copilot", "consensus.agentLabel": "Copilot" });
+
+    const paths = issueRuntimePaths(workspaceLocationFromConfig(configPath).workspaceRoot, 1);
+    createIssueRuntime(paths, ["copilot"]);
+    initializeOperationalState(paths, {
+      issue: 1,
+      issueSessionId: `issue-1:${"a".repeat(40)}`,
+      baselineSha: "a".repeat(40),
+      profile: "solo",
+      originalRoster: ["copilot"],
+      branchTemplate: "issue-{issue}/{agent}",
+      baseBranch: "main",
+      maxRevisionRounds: 3,
+      prPolicy: "owner-only",
+      automationDigest: "b".repeat(64),
+      automationDigestScheme: "sha256-length-prefixed-v1",
+      automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }],
+      trustedSourceCommit: "c".repeat(40),
+      origin: config.origin,
+      coordRoot: paths.coordRoot,
+      configPath,
+      checks: config.checks,
+      pollIntervalMs: 1000,
+      agents: [{ id: "copilot", root: clone, launcher: "start-copilot.sh", delivery: "both", model: "gpt-5.4" }],
+      verification: config.verification,
+      verify: config.verify,
+      verificationDigest: "d".repeat(64)
+    });
+
+    const actionId = randomUUID();
+    const required = ".plans/issue-1/review.md";
+    const actionRaw = `---\nactionId: ${actionId}\nagent: copilot\nsubmissionMode: git\nrequiredPath: ${required}\n---\nPublish review.\n`;
+    writeFileSync(agentRuntimePaths(paths, "copilot").action, actionRaw);
+    mutateCursorsState(paths, (state) => ({
+      ...state,
+      agents: {
+        ...state.agents,
+        copilot: {
+          ...state.agents.copilot!,
+          status: "ordered",
+          actionId,
+          stepId: "R3.review",
+          submissionMode: "git",
+          actionDigest: createHash("sha256").update(actionRaw).digest("hex")
+        }
+      }
+    }));
+
+    // Hide cursors.json (as Copilot's OS sandbox does) while leaving the coordinator-owned per-seat snapshot readable.
+    rmSync(paths.cursors);
+    expect(existsSync(paths.cursors)).toBe(false);
+    const seatFile = hookSeatSnapshotPath(paths, "copilot");
+    expect(existsSync(seatFile)).toBe(true);
+
+    // Frozen/coordinated checks still win over failing local check lists.
+    stageWork(clone, "issue-1/copilot");
+    expect(resolveHookBinding({ clone, configPath, phase: "precommit" })).toMatchObject({ bound: true, issue: 1 });
+    const committed = tryGit(clone, "commit", "-m", "Copilot: work");
+    expect(committed.exitCode, committed.stderr).toBe(0);
+    expect(committed.stdout + committed.stderr).toContain("coordinator-bound issue 1");
+
+    // Missing required artifact still blocks the push.
+    const early = tryGit(clone, "push", "origin", "issue-1/copilot");
+    expect(early.exitCode).not.toBe(0);
+    expect(early.stderr).toContain("HOOK BLOCKED");
+    expect(early.stderr).toContain(required);
+
+    // Valid publication succeeds once required artifact is committed.
+    mkdirSync(join(clone, required, ".."), { recursive: true });
+    writeFileSync(join(clone, required), "review\n");
+    git(clone, "add", required);
+    git(clone, "commit", "-qm", "Copilot: review");
+    const pushed = tryGit(clone, "push", "origin", "issue-1/copilot");
+    expect(pushed.exitCode, pushed.stderr).toBe(0);
+    expect(readFileSync(join(fixture.originPath, "refs/heads/issue-1/copilot"), "utf8").trim()).toBe(tip(clone, "issue-1/copilot"));
+
+    // Stale or missing seat evidence fails closed and cannot authorize commit or push.
+    const refs = pushing(tip(clone, "issue-1/copilot"), "issue-1/copilot");
+    const validSeat = JSON.parse(readFileSync(seatFile, "utf8")) as Record<string, unknown>;
+    writeFileSync(seatFile, `${JSON.stringify({ ...validSeat, issueSessionId: `issue-1:${"f".repeat(40)}` }, null, 2)}\n`);
+    expect(() => resolveHookBinding({ clone, configPath, phase: "precommit" })).toThrow(/HOOK BLOCKED/);
+    expect(() => assertRequiredArtifact({ clone, configPath, refs })).toThrow(/HOOK BLOCKED/);
+
+    rmSync(seatFile);
+    expect(() => resolveHookBinding({ clone, configPath, phase: "precommit" })).toThrow(/HOOK BLOCKED/);
+    expect(() => assertRequiredArtifact({ clone, configPath, refs })).toThrow(/HOOK BLOCKED/);
   });
 });
 

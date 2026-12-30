@@ -502,6 +502,7 @@ launcher_prepare_copilot() {
       "--deny-tool=write(${esc_worktrees}/**)"
       "--deny-tool=write(${esc_agent_dir}/action.md)"
       "--deny-tool=write(${esc_agent_dir}/protocol.md)"
+      "--deny-tool=write(${esc_agent_dir}/hook-seat.json)"
       "--deny-tool=write(${esc_agent_dir}/owner-observation.json)"
       "--deny-tool=write(${esc_clone}/.coord/bin/**)"
       "--deny-tool=write(${esc_clone}/.coord/copilot-sandbox.sb)"
@@ -691,7 +692,8 @@ if [[ "$os_name" == Linux ]]; then
     "$inputs" \
     "$worktrees" \
     "$agent_dir/action.md" \
-    "$agent_dir/protocol.md"; do
+    "$agent_dir/protocol.md" \
+    "$agent_dir/hook-seat.json"; do
     if [[ -e "$ro_path" ]]; then
       bwrap_args+=(--ro-bind "$ro_path" "$ro_path")
     fi

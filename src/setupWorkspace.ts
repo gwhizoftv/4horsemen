@@ -1079,6 +1079,7 @@ export const renderCopilotMacSandboxProfile = (paths: CopilotSandboxPaths): stri
     `  (subpath ${seatbeltString(paths.worktrees)})`,
     `  (literal ${seatbeltString(join(paths.agentDir, "action.md"))})`,
     `  (literal ${seatbeltString(join(paths.agentDir, "protocol.md"))})`,
+    `  (literal ${seatbeltString(join(paths.agentDir, "hook-seat.json"))})`,
     `  (subpath ${seatbeltString(paths.responses)})`,
     `  (subpath ${seatbeltString(paths.drop)}))`,
     ""

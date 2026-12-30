@@ -39,7 +39,7 @@ import {
 import { githubLoginSchema, githubProfileSchema } from "./githubAuth.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
 import { sha256 } from "./hash.js";
-import { assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
+import { assertNoSymlink, agentRuntimePaths, containedPath, type IssueRuntimePaths } from "./paths.js";
 import { resourceEvidenceSchema } from "./resourceEvidence.js";
 import {
   DEFAULT_MAX_REVISION_ROUNDS,
@@ -1411,6 +1411,61 @@ export const initialCursors = (start: StartState, now = new Date().toISOString()
   });
 };
 
+export const hookSeatSnapshotSchema = z
+  .object({
+    formatVersion: z.literal(1),
+    issue: issueSchema,
+    issueSessionId: issueSessionIdSchema,
+    agent: agentIdSchema,
+    clone: z.string().min(1),
+    active: z.boolean(),
+    stepId: stepIdSchema.nullable(),
+    actionId: actionIdSchema.nullable(),
+    actionDigest: digestSchema.nullable(),
+    submissionMode: z.enum(["git", "response"]).nullable()
+  })
+  .strict();
+
+export type HookSeatSnapshot = z.infer<typeof hookSeatSnapshotSchema>;
+
+export const hookSeatSnapshotPath = (paths: IssueRuntimePaths, agent: string): string =>
+  containedPath(agentRuntimePaths(paths, agent).root, "hook-seat.json");
+
+const writeCopilotHookSeatSnapshot = (paths: IssueRuntimePaths, start: StartState, cursors: CursorsState): void => {
+  const seat = start.agents.find((entry) => entry.id === "copilot");
+  if (seat === undefined) return;
+  const agentRoot = agentRuntimePaths(paths, "copilot").root;
+  if (!existsSync(agentRoot)) return;
+  const cursor = cursors.agents.copilot;
+  const snapshot = hookSeatSnapshotSchema.parse({
+    formatVersion: 1,
+    issue: start.issue,
+    issueSessionId: start.issueSessionId,
+    agent: "copilot",
+    clone: resolve(dirname(start.configPath), seat.root),
+    active: !cursors.completed && !cursors.abandoned && cursors.activeRoster.includes("copilot"),
+    stepId: cursor?.stepId ?? null,
+    actionId: cursor?.actionId ?? null,
+    actionDigest: cursor?.actionDigest ?? null,
+    submissionMode: cursor?.submissionMode ?? null
+  });
+  atomicWriteJson(paths.coordRoot, hookSeatSnapshotPath(paths, "copilot"), snapshot);
+};
+
+export const readHookSeatSnapshot = (paths: IssueRuntimePaths, agent: string): HookSeatSnapshot => {
+  const path = hookSeatSnapshotPath(paths, agent);
+  assertNoSymlink(paths.coordRoot, path);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+  } catch (error) {
+    throw new Error(`Cannot parse ${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const result = hookSeatSnapshotSchema.safeParse(parsed);
+  if (!result.success) throw new Error(`Invalid ${path}: ${z.prettifyError(result.error)}`);
+  return result.data;
+};
+
 export const initializeOperationalState = (
   paths: IssueRuntimePaths,
   input: StartStateInput,
@@ -1428,6 +1483,7 @@ export const initializeOperationalState = (
   const cursors = initialCursors(start, now);
   atomicWriteJson(paths.coordRoot, paths.start, start);
   atomicWriteJson(paths.coordRoot, paths.cursors, cursors);
+  writeCopilotHookSeatSnapshot(paths, start, cursors);
   appendJournal(paths, { type: "started", details: { issue: start.issue, profile: start.profile } }, now);
   return { start, cursors };
 };
@@ -1673,7 +1729,15 @@ export const appendJournal = (
 };
 
 export const writeCursorsState = (paths: IssueRuntimePaths, cursors: CursorsState): void => {
-  atomicWriteJson(paths.coordRoot, paths.cursors, cursorsStateSchema.parse(cursors));
+  const validated = cursorsStateSchema.parse(cursors);
+  atomicWriteJson(paths.coordRoot, paths.cursors, validated);
+  if (validated.agents.copilot !== undefined && existsSync(paths.start)) {
+    try {
+      writeCopilotHookSeatSnapshot(paths, readStartState(paths), validated);
+    } catch {
+      // Do not mask an already-persisted cursor write if start.json is unavailable in a partial test fixture.
+    }
+  }
 };
 
 export class StateConflictError extends Error {

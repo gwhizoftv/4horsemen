@@ -3,7 +3,7 @@ import { NodePinError, verificationEnvironment } from "./verificationEnvironment
 import { NO_CHECKS } from "./projectChecks.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
-import { delimiter, isAbsolute, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, resolve } from "node:path";
 import { git, localConfigGet } from "./gitExec.js";
 import { agentRuntimePaths, assertNoSymlink, containedPath, issueRuntimePaths } from "./paths.js";
 import { parseAction } from "./action.js";
@@ -11,6 +11,7 @@ import { sha256 } from "./hash.js";
 import {
   readConfig,
   readCursorsState,
+  readHookSeatSnapshot,
   readStartState,
   type CheckCommand,
   type CoordinatorConfig,
@@ -162,6 +163,75 @@ export type HookBinding = { bound: true; issue: number; ownerHooks?: Pick<StartS
  * neither completed nor abandoned, and the agent is still on the roster. Any
  * other answer, including unreadable runtime state, keeps the local lists.
  */
+type SeatGateState = {
+  active: boolean;
+  cursor: {
+    stepId: ReturnType<typeof readHookSeatSnapshot>["stepId"];
+    actionId: string | null;
+    actionDigest: string | null;
+    submissionMode: "git" | "response" | null;
+  } | null;
+};
+
+/**
+ * Resolve active membership and current action metadata for Git hooks.
+ * Non-sandboxed callers read cursors.json directly; sandboxed Copilot hooks
+ * (where cursors.json is hidden) read the coordinator-owned per-seat snapshot
+ * and fail closed if that seat evidence is missing or stale.
+ */
+const resolveSeatGateState = (
+  paths: ReturnType<typeof issueRuntimePaths>,
+  start: StartState,
+  agent: string,
+  clone: string
+): SeatGateState => {
+  try {
+    const cursors = readCursorsState(paths);
+    const cursor = cursors.agents[agent];
+    return {
+      active: !cursors.completed && !cursors.abandoned && cursors.activeRoster.includes(agent),
+      cursor: cursor === undefined ? null : {
+        stepId: cursor.stepId,
+        actionId: cursor.actionId,
+        actionDigest: cursor.actionDigest,
+        submissionMode: cursor.submissionMode
+      }
+    };
+  } catch (error) {
+    if (agent !== "copilot") throw error;
+    const expectedClone = start.agents.find((entry) => entry.id === agent && resolve(dirname(start.configPath), entry.root) === resolve(clone));
+    if (expectedClone === undefined) throw error;
+    let seat: ReturnType<typeof readHookSeatSnapshot>;
+    try {
+      seat = readHookSeatSnapshot(paths, agent);
+    } catch (seatError) {
+      throw new HookPolicyError(
+        `HOOK BLOCKED: Copilot seat state is unavailable (${seatError instanceof Error ? seatError.message : String(seatError)}); ` +
+          "cannot verify frozen issue policy or required artifact."
+      );
+    }
+    if (
+      seat.issue !== start.issue ||
+      seat.issueSessionId !== start.issueSessionId ||
+      seat.agent !== agent ||
+      resolve(seat.clone) !== resolve(clone)
+    ) {
+      throw new HookPolicyError(
+        `HOOK BLOCKED: Copilot seat state does not match issue ${start.issue} (${start.issueSessionId}) for ${clone}.`
+      );
+    }
+    return {
+      active: seat.active,
+      cursor: {
+        stepId: seat.stepId,
+        actionId: seat.actionId,
+        actionDigest: seat.actionDigest,
+        submissionMode: seat.submissionMode
+      }
+    };
+  }
+};
+
 export const resolveHookBinding = (input: {
   clone: string;
   configPath: string;
@@ -188,19 +258,19 @@ export const resolveHookBinding = (input: {
     const issue = Number(match[1]);
     const paths = issueRuntimePaths(workspaceLocationFromConfig(input.configPath).workspaceRoot, issue);
     const start = readStartState(paths);
-    const cursors = readCursorsState(paths);
-    if (!start.agents.some((entry) => entry.id === agent && resolve(entry.root) === resolve(input.clone))) {
+    if (!start.agents.some((entry) => entry.id === agent && resolve(dirname(start.configPath), entry.root) === resolve(input.clone))) {
       return { bound: false, reason: `issue ${issue} does not run this clone` };
     }
+    const seat = resolveSeatGateState(paths, start, agent, input.clone);
     const coordinated = start.verification?.mode === "coordinator" ? start.verification.coordinated : start.verify;
     if (coordinated === undefined) return { bound: false, reason: `issue ${issue} is not in coordinator verification mode` };
-    if (cursors.completed || cursors.abandoned) return { bound: false, reason: `issue ${issue} is no longer active` };
-    if (!cursors.activeRoster.includes(agent)) return { bound: false, reason: `${agent} is not on issue ${issue}'s active roster` };
+    if (!seat.active) return { bound: false, reason: `issue ${issue} is no longer active for ${agent}` };
     return { bound: true, issue, ownerHooks: { postComplete: start.postComplete, productRoot: start.productRoot, configPath: start.configPath },
       commands: coordinated, kind: start.verification?.mode === "coordinator" ? "coordinated" : "frozen",
       policy: { checks: start.checks, verification: start.verification, documentation: start.documentation,
         workflowCriticalFiles: start.workflowCriticalFiles ?? [], workflowCriticalPrefixes: start.workflowCriticalPrefixes ?? [] } };
   } catch (error) {
+    if (error instanceof HookPolicyError) throw error;
     return { bound: false, reason: `runtime state unavailable (${error instanceof Error ? error.message.split("\n")[0] : String(error)})` };
   }
 };
@@ -219,18 +289,19 @@ export const assertRequiredArtifact = (input: { clone: string; configPath: strin
     if (branch === null || branch[2] !== agent || tip === "0".repeat(40)) continue;
     const paths = issueRuntimePaths(workspaceLocationFromConfig(input.configPath).workspaceRoot, Number(branch[1]));
     let start: ReturnType<typeof readStartState>;
-    let cursors: ReturnType<typeof readCursorsState>;
+    let seat: SeatGateState;
     try {
       start = readStartState(paths);
-      cursors = readCursorsState(paths);
-    } catch {
+      if (!start.agents.some((entry) => entry.id === agent && resolve(dirname(start.configPath), entry.root) === resolve(input.clone))) continue;
+      seat = resolveSeatGateState(paths, start, agent, input.clone);
+    } catch (error) {
+      if (error instanceof HookPolicyError) throw error;
       // Without a readable run, retain the hook's existing local verification.
       // Once an action is established below, inspection failures still refuse.
       continue;
     }
-    if (cursors.completed || cursors.abandoned || !cursors.activeRoster.includes(agent) ||
-      !start.agents.some((entry) => entry.id === agent && resolve(entry.root) === resolve(input.clone))) continue;
-    const cursor = cursors.agents[agent];
+    if (!seat.active) continue;
+    const cursor = seat.cursor;
     if (cursor?.actionId == null || cursor.submissionMode === "response") continue;
     const fail: (message: string) => never = (message) => {
       throw new HookPolicyError(`HOOK BLOCKED: action ${cursor.actionId}: ${message}. ` +
@@ -257,7 +328,7 @@ export const assertRequiredArtifact = (input: { clone: string; configPath: strin
       const tree = inspect("ls-tree", "-z", tip!, "--", required);
       const index = inspect("ls-files", "--stage", "-z", "--", required);
       if (tree === "" && index === "" && file === undefined &&
-        isProductWorkStep(cursor.stepId)) {
+        cursor.stepId !== null && isProductWorkStep(cursor.stepId)) {
         const changes = inspectOutgoingChanges(input.clone, line,
           localConfigGet(input.clone, "consensus.remoteName") ?? "origin",
           localConfigGet(input.clone, "consensus.sharedBranch") ?? "main");
