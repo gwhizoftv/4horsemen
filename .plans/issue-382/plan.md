@@ -116,3 +116,12 @@ pnpm exec vitest run --config vitest.config.ts test/agentLanguage.test.ts
 ## Conclusion
 
 This plan updates the exact four files specified by issue #382 (`AGENTS.md`, `templates/product/AGENTS.protocol.md`, `src/steps.ts`, and `test/agentLanguage.test.ts`) with no new files and no runtime behavior changes. It removes both obsolete `skip-worktree` references from `AGENTS.md`, aligns automated protocol guidance with sibling `protocol.md` delivery, adds the exact test-iteration discipline wording immediately after the existing fixture guidance across all required surfaces, and extends `test/agentLanguage.test.ts` to cover the new rules and `R6.final-fix`.
+
+## Review Dispositions
+
+Revised from selected plan `215b5c36998fdc644f3f9b7e094f8aa4b4483f70` with bound ballots at `c7ba91174f4cdb369e79ec2dcb348b24889d5eb4`.
+
+- **Bound required changes (`c7ba91174f4cdb369e79ec2dcb348b24889d5eb4`):** None (`requiredChanges: []` on both the codex and antigravity ballots).
+- **Review from codex (`d0154616ab67dc0821a776d221a5caa4eeaefe45`):** Reported no findings against this plan (`215b5c36998fdc644f3f9b7e094f8aa4b4483f70`) and approved it. Disposition: **no changes required**; verified that all four files, exact wording, adjacency/occurrence assertions, `R6.final-fix` coverage, and the test command remain intact.
+- **Review from antigravity (`807d90d9a9e23b33b2495759fa06cfd809294c23`):** Contained no findings against this plan (both non-blocking findings targeted the peer codex plan). Disposition: **already satisfied** — whitespace-normalized adjacency checks alongside independent occurrence counts, `R6.final-fix` inclusion in both loops, and `AGENTS.md` shared-rule and format-precedence retention assertions are already specified in `## Exact File List to be changed or deleted` and `## Tests`.
+
