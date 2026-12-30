@@ -1,0 +1,19 @@
+{
+  "actionId": "6172282b-b58a-4f67-9f59-a506cb46cbcf",
+  "agent": "muse",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "494b47ff5527ff09fff0ce7f3944a2c25c7f22199adb20bc9656cae0260073d0",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "protocolVersion": 2,
+  "rationale": "Revision cdaa9b2a keeps every previously approved incorporation and now satisfies verification-1 codex items 1 and 2 with a file-independent neutral wake-up sent only outside verified owed work, a dropped-agent stale-file test, a mixed owed/waiting paused all-agents test, and recording probed text only after the Space is actually sent.",
+  "requiredChanges": [],
+  "responseSha256": "1c98a8d024c43ce6b6302e7bd021e032d293365ffb9955e91868e23c1039120c",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "cdaa9b2a9cb4cb40753f7e6eca62cd1cdf91be83",
+    "path": ".plans/issue-374/plan.md"
+  },
+  "round": 2
+}

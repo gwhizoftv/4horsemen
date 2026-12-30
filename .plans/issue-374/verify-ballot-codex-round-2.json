@@ -1,0 +1,19 @@
+{
+  "actionId": "2e0a47e0-80f4-44f7-92fa-96901bda0b83",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "494b47ff5527ff09fff0ce7f3944a2c25c7f22199adb20bc9656cae0260073d0",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "protocolVersion": 2,
+  "rationale": "The revised plan resolves all 35 items with justified dispositions, including a neutral wake-up for unverified work, stale-file and mixed-target tests, opt-in startup pause, bounded non-destructive probing and preserved review session checks.",
+  "requiredChanges": [],
+  "responseSha256": "3752e1c6b57b181aecfb781143392299017f6a43c1ea1fd3c2bce54709022df0",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "cdaa9b2a9cb4cb40753f7e6eca62cd1cdf91be83",
+    "path": ".plans/issue-374/plan.md"
+  },
+  "round": 2
+}

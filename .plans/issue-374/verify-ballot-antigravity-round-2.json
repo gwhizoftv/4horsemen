@@ -1,0 +1,19 @@
+{
+  "actionId": "d51bf86c-4eaf-4b26-8400-b96e3f7b0b4b",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "494b47ff5527ff09fff0ce7f3944a2c25c7f22199adb20bc9656cae0260073d0",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "protocolVersion": 2,
+  "rationale": "The round-2 revised plan cleanly satisfies both verification-1 changes with a file-independent neutral wake-up (covering dropped/mismatched-action cases in test 7), mixed two-agent paused all-agent coverage in test 8, and post-send Space-probe caching, while keeping all 33 prior ballot items and all five review dispositions intact.",
+  "requiredChanges": [],
+  "responseSha256": "c86e301e81055658946c73664e86075b72aaf6eb6b9638f620f9d58fe5b2b176",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "cdaa9b2a9cb4cb40753f7e6eca62cd1cdf91be83",
+    "path": ".plans/issue-374/plan.md"
+  },
+  "round": 2
+}

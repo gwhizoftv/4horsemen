@@ -1,0 +1,19 @@
+{
+  "actionId": "926947e6-a3e2-42d2-9640-97b28257ac10",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "494b47ff5527ff09fff0ce7f3944a2c25c7f22199adb20bc9656cae0260073d0",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "protocolVersion": 2,
+  "rationale": "The revision keeps forced n sending in every case, replaces the file-dependent wake-up with a neutral one covered by a dropped agent holding a stale unfinished file, adds the mixed owed and unowed all-agents test with every requested assertion, and leaves the other required changes and dispositions intact.",
+  "requiredChanges": [],
+  "responseSha256": "11b6e5d9f2b9bdfd4b667b169615e023e44dfd7f528cd3eb133b65a369caafe8",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "cdaa9b2a9cb4cb40753f7e6eca62cd1cdf91be83",
+    "path": ".plans/issue-374/plan.md"
+  },
+  "round": 2
+}

@@ -1,0 +1,19 @@
+{
+  "actionId": "be2ed5e8-e7d7-41d2-b33b-2ef5d1ea83b9",
+  "agent": "grok",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "494b47ff5527ff09fff0ce7f3944a2c25c7f22199adb20bc9656cae0260073d0",
+  "issue": 374,
+  "issueSessionId": "issue-374:551f7dc8a97ac791eb0537639a296a7009bcbf20",
+  "protocolVersion": 2,
+  "rationale": "Claude revision cdaa9b2a keeps every original ballot change and review disposition, and it incorporates verification-1:codex#1 and #2 by sending a file-independent wake-up except for verified owed work, testing a dropped agent with a stale action.md, and covering mixed owed and unowed live agents in one paused poll.",
+  "requiredChanges": [],
+  "responseSha256": "5f9ca9034ae0adc0a25899da263c43deee7d5c1f44ab1a7ce93864ad2ec21b4c",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "cdaa9b2a9cb4cb40753f7e6eca62cd1cdf91be83",
+    "path": ".plans/issue-374/plan.md"
+  },
+  "round": 2
+}
