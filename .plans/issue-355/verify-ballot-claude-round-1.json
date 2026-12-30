@@ -1,0 +1,19 @@
+{
+  "actionId": "2a8cc89c-782d-43f7-86e4-94502ce3db68",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "2944ca281bf30f06a46f838fa174793ea672903c35fd9ac3daacb6187706c286",
+  "issue": 355,
+  "issueSessionId": "issue-355:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "The revision answers all 25 required changes and every review finding in its design, file list and tests, and its one partial rejection, hiding draft text completely, is justified because the issue requires the blocking row to be quoted, while secrets are masked before the quote is shortened and control characters are removed.",
+  "requiredChanges": [],
+  "responseSha256": "c94414a152215bd943dc908073bb0bdbff06a962d7fc81b7af7f89fea5c9fc11",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "49d6477f879dfdd0d84d9f99a6b6e5879dc9e531",
+    "path": ".plans/issue-355/plan.md"
+  },
+  "round": 1
+}

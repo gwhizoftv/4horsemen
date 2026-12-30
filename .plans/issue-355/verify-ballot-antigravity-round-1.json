@@ -1,0 +1,19 @@
+{
+  "actionId": "eab179fd-7f3f-4d19-9a83-503275deef15",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "2944ca281bf30f06a46f838fa174793ea672903c35fd9ac3daacb6187706c286",
+  "issue": 355,
+  "issueSessionId": "issue-355:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "Claude's revised plan incorporates every required change across all 25 ballot IDs and three reviews—including turn/dialog/menu guards in idleInput, Grok border normalization and unconditional spaceTested clearing, post-Space affirmative emptiness, expanded CLAUDE_DIALOG_ROW with adjacent Yes/No handling, secret-masked and spacing-preserving wait quotes for early and prompt vetoes without quoting ticking turn timers, and the src/terminal.ts and doc updates—with a convincing justification for quoting shortened masked draft rows.",
+  "requiredChanges": [],
+  "responseSha256": "1e9e59a33a838a26ab8b9fd508c132e9b6760fe1a9a96f0ad69db84facd44e80",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "49d6477f879dfdd0d84d9f99a6b6e5879dc9e531",
+    "path": ".plans/issue-355/plan.md"
+  },
+  "round": 1
+}

@@ -1,0 +1,23 @@
+{
+  "actionId": "94e4bfd8-6ee9-42b8-95c0-acef17dcfb20",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "2944ca281bf30f06a46f838fa174793ea672903c35fd9ac3daacb6187706c286",
+  "issue": 355,
+  "issueSessionId": "issue-355:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "The five-file scope and all 25 disposition entries are present, but the remaining gaps can permit input over a choice, relax Grok’s exact message check on another delivery, or leave a static restart blocker unidentified.",
+  "requiredChanges": [
+    "[ballot:claude#4] [ballot:antigravity#4] Section A and test 6 cover only bare Yes or No after a question. The three rows “Overwrite existing file?”, “Overwrite”, “Cancel” below a closed Claude box have no listed cue, so both restart and the Space check can proceed over a real choice. Recognize an explicit question followed by an unmarked action and cancel pair while still allowing ordinary status rows ending in ?. Include that screen in the scripted veto cases.",
+    "[ballot:claude#9] [ballot:codex#5] Limit Grok’s one-leading-space allowance to the delivery whose suggestion probe cleared the input. The extension at line 237 treats a later empty capture of the same target as proof, but spaceTested also records a failed probe on a real draft. If the owner clears it or a different action takes over, an unrelated delivery could submit edited text. Remove that extension or specify how a late repaint is bound to the same delivery and invalidated on changed input, action or pane. Cover the stale-probe case alongside test 4.",
+    "[ballot:antigravity#5] [ballot:codex#2] Section B omits the static antigravity-verify-overlay return at src/tmux.ts:636–637. “Verifying your account” above an otherwise empty box bypasses the prompt checks, so the owner would still see only the refusal code. Quote the actual matching overlay row using the same bounded, masked formatting and add it to test 2 using the existing agyPane fixture."
+  ],
+  "responseSha256": "6cf2565d8257dd51ec418a216e995c3b7adad10b5450a7feca8f8475a8999da4",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "49d6477f879dfdd0d84d9f99a6b6e5879dc9e531",
+    "path": ".plans/issue-355/plan.md"
+  },
+  "round": 1
+}
