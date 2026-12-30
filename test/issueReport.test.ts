@@ -365,6 +365,7 @@ it.each([
   ["R4.implement", null, false, "Round 4: implementing"],
   ["R4.implement", 3, false, "Round 4: implementing"], // A leftover round on a step that does not repeat.
   ["R6.revise", 1, false, "Round 6: revising"],
+  ["R6.follow-up", 3, false, "Round 6: filing follow-up issues"],
   ["R3.plan-revise", 2, false, "Round 3: revising the plan (pass 2)"],
   ["R7.finalize", null, true, "finished"]
 ] as const)("words the page heading for %s, round %s, completed %s", (stepId, round, completed, heading) => {

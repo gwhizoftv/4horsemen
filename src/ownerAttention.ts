@@ -78,9 +78,15 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
   const endedAt = session ? Math.max(interruptAt, stamp(entry?.idleEvidence.turnEndedAt),
     /^(stop|stopfailure|sessionend|session-end|failed|turnfailed)$/i.test(entry?.lastEvent ?? "") ? stamp(entry?.lastEventAt) : 0) : 0;
   const ended = endedAt > 0 && endedAt >= Math.max(assignedAt, progressAt);
+  // A duplicate failure keeps its first observation time, but the last event is
+  // still that failure. A step found by rereading records no action ID.
+  const last = entry?.lastFailure;
+  const failedAt = last ? Math.max(stamp(last.evidence.observedAt), /^stopfailure$/i.test(entry?.lastEvent ?? "") ? stamp(entry?.lastEventAt) : 0) : 0;
   // Writing ready can finish just after the next order, or after a failed check
-  // returned this one. That call and the end of its turn are not a pickup.
-  const handoff = !!entry?.ready && ended;
+  // returned this one. That call and the normal end of its turn are not a pickup.
+  // Coord keeps a receipt until it next sends a step, so check that this one is current.
+  const handoff = ended && endedAt > Math.max(interruptAt, failedAt) && !!entry?.ready && entry.idleEvidence.readyAt !== null &&
+    !entry.idleEvidence.prompted && [cursor?.actionId, cursor?.lastAcceptedActionId].includes(entry.ready.actionId);
   // An agent without tool hooks proves it only by submitting.
   const pickedUp = sent || !!evidence?.queued || (toolAt > assignedAt && !handoff);
 
@@ -88,10 +94,6 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
     (!quota.windows.length || quota.windows.some(w => !w.resetsAt || stamp(w.resetsAt) > now));
   const exhausted = holds.find(({ evidence: quota, resetsAt }) => quota?.classConfidence === "confirmed" &&
     (quota.failureClass === "billing" || (quota.failureClass === "usage-window" && unexpired(quota, resetsAt))));
-  // A duplicate failure keeps its first observation time, but the last event is
-  // still that failure. A step found by rereading records no action ID.
-  const last = entry?.lastFailure;
-  const failedAt = last ? Math.max(stamp(last.evidence.observedAt), /^stopfailure$/i.test(entry?.lastEvent ?? "") ? stamp(entry?.lastEventAt) : 0) : 0;
   const failure = last && session && last.sessionId === session && (last.actionId === null || last.actionId === cursor?.actionId) &&
     failedAt >= Math.max(assignedAt, progressAt, endedAt) &&
     (last.evidence.failureClass !== "usage-window" || unexpired(last.evidence, last.resetsAt)) ? last : null;
@@ -124,10 +126,11 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
     ({ id, status, step, reason, resetsAt: verifying ? null : resetsAt, reasons, cleared });
 
   if (reasons[0] === "gone" || reasons[0] === "blocked-permission") return result(reasons[0]);
-  if (evidence === undefined) return limited ? result("stopped", "usage limit") : result(live?.busy ? "working" : "");
-  if (!evidence || !cursor || !evidence.cursors.activeRoster.includes(id)) return result("no data");
-  const stopped = ((pickedUp && ended) || !!live?.exhausted) && !live?.busy && !verifying && !evidence.queued;
+  // Like those alerts, a limit outlives unreadable issue state, so name it before "no data".
+  const stopped = ((pickedUp && ended) || !!live?.exhausted) && !live?.busy && !verifying && !evidence?.queued;
   if (limited && !verifying) return stopped ? result("stopped", "usage limit") : result("out-of-allowance");
+  if (evidence === undefined) return result(live?.busy ? "working" : "");
+  if (!evidence || !cursor || !evidence.cursors.activeRoster.includes(id)) return result("no data");
   if (reasons[0]) return result(reasons[0]);
   if (verifying) return result("checking");
   // Work after ready is work, until its turn ends: writing ready is itself a call that finishes later.

@@ -129,8 +129,10 @@ export const agentLifecycleEntrySchema = z
     /** A consumed ready receipt: the agent is idle after this action and may be sent the next one. */
     ready: z.object({ actionId: z.string().uuid(), at: timestampSchema }).strict().nullable().default(null),
     /** Signals seen since the last send that this session is idle: its ready receipt and its turn's Stop.
-     * After a tool call that named no session, that Stop still happened but no longer proves the session idle. */
-    idleEvidence: z.object({ readyAt: timestampSchema.nullable(), turnEndedAt: timestampSchema.nullable(), unnamedTool: z.boolean().optional() })
+     * After a tool call that named no session, that Stop still happened but no longer proves the session idle.
+     * `prompted`: a prompt has come since that receipt, so later work is not part of the turn that wrote it. */
+    idleEvidence: z.object({ readyAt: timestampSchema.nullable(), turnEndedAt: timestampSchema.nullable(),
+      unnamedTool: z.boolean().optional(), prompted: z.boolean().optional() })
       .strict().default({ readyAt: null, turnEndedAt: null }),
     /** Tool hooks seen; `pending` counts tool starts without a matching end in the current turn. */
     toolActivity: z.object({
@@ -433,7 +435,7 @@ export const recordAgentReady = (
     const recorded = current?.ready?.actionId === actionId;
     if (current === undefined || (recorded && current.idleEvidence.readyAt !== null)) return state;
     return replaceEntry(state, agent, { ...current, ready: recorded ? current.ready : { actionId, at: now },
-      idleEvidence: { ...current.idleEvidence, readyAt: now } }, now);
+      idleEvidence: { ...current.idleEvidence, readyAt: now, prompted: false } }, now);
   });
 
 /** Durable stall-watchdog bookkeeping for the current action only. */
@@ -642,9 +644,9 @@ export const applyLifecycleObservation = (
   const idleEvidence = sessionChanged || observation.kind === "session-start" || observation.kind === "session-end" ||
     (newSession && observation.kind !== "stopped") ? NO_IDLE_EVIDENCE
     : observation.kind === "stopped" && incomingSession !== null
-      ? { readyAt: entry.idleEvidence.readyAt, turnEndedAt: (entry.idleEvidence.unnamedTool ? null : entry.idleEvidence.turnEndedAt) ?? now }
-      : observation.kind === "prompt-submitted" || observation.kind === "failed"
-        ? { ...entry.idleEvidence, turnEndedAt: null } : entry.idleEvidence;
+      ? { ...entry.idleEvidence, unnamedTool: false, turnEndedAt: (entry.idleEvidence.unnamedTool ? null : entry.idleEvidence.turnEndedAt) ?? now }
+      : observation.kind === "prompt-submitted" ? { ...entry.idleEvidence, turnEndedAt: null, prompted: true }
+      : observation.kind === "failed" ? { ...entry.idleEvidence, turnEndedAt: null } : entry.idleEvidence;
   const lastFailure = observation.failure === undefined
     ? entry.lastFailure
     : recordFailure(entry, observation.failure, { action, sessionId, turnId: observation.turnId ?? null, eventName: observation.eventName, now });

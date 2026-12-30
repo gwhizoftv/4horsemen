@@ -65,7 +65,8 @@ export const stepLabels: Record<WorkflowStepId, string> = {
 export const roundHeading = ({ completed, issueCursor: { stepId, round } }: Pick<CursorsState, "completed" | "issueCursor">): string => {
   // The cursor stays at R7.finalize after an issue completes.
   if (completed) return "finished";
-  const pass = roundForStep(stepId, round) ?? 1;
+  // Follow-up issues are filed once. That step's round is the revision limit that led to it.
+  const pass = stepId === "R6.follow-up" ? 1 : roundForStep(stepId, round) ?? 1;
   return `Round ${stepId.slice(1, stepId.indexOf("."))}: ${stageNames[stepId]}${pass > 1 ? ` (pass ${pass})` : ""}`;
 };
 

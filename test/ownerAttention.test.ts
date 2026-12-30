@@ -62,6 +62,7 @@ it("reads a live limit message only as a whole line with nothing newer below it"
     ...["✻ Reading (3s · esc to interrupt)", "✽ Reading files (12s · 1.2k tokens)", "⠧ Reading (1m 3s · esc to interrupt)"]
       .map(row => `⎿  You've hit your limit · resets 3pm\n❯ continue\n${row}\n❯ `),
     "quoted Usage limit reached", "Usage limit reached\nUsage limit reset · continuing automatically\n❯",
+    "Usage limit reached\n⚠️ Usage limit reset · continuing automatically\n❯ ",
     "⎿  You've hit your limit · resets 3pm\n❯ continue\n● Resuming the work.\n❯ ", "⎿  You've hit your limit · resets 3pm\n❯ continue\n· Baking… (2s)\n❯ ",
     "■ You've hit your usage limit.\n› continue\n• Explored\n  └ Read a.ts\n› "]) expect(limit(other), other).toBe(false);
 });
@@ -418,12 +419,35 @@ it("says stopped only for an ending that belongs to a step the agent has", () =>
   later.see(24, { ...failed("billing_error"), turnId: "two" });
   expect(later.tab()).toBe("stopped: billing");
 
-  const handoff = assigned();
-  recordAgentReady(handoff.paths, "claude", actionIdFor("claude", 2), at(9));
+  const ready = (accepted = 2) => {
+    const f = assigned();
+    f.cursor.lastAcceptedActionId = actionIdFor("claude", accepted);
+    f.see(8, events.prompt);
+    recordAgentReady(f.paths, "claude", actionIdFor("claude", 2), at(9));
+    return f;
+  };
+  const handoff = ready();
   handoff.see(11, events.tool); handoff.see(12, events.stop); // Writing ready finished after the next order.
   expect(handoff.tab()).toBe("not started");
   pause(handoff.cursors);
   expect(handoff.tab()).toBe("on hold");
+  // Any other ending is not that turn's, or did not end it normally.
+  const older = ready(3);
+  older.see(11, events.tool); older.see(12, events.stop);
+  expect(older.tab()).toBe("stopped");
+  const replaced = ready();
+  replaced.see(10, events.start, "next"); replaced.see(11, events.tool, "next"); replaced.see(12, events.stop, "next");
+  expect(replaced.tab()).toBe("stopped");
+  const prompted = ready();
+  prompted.see(10, events.prompt); prompted.see(11, events.tool); prompted.see(12, events.stop);
+  expect(prompted.tab()).toBe("stopped");
+  const broken = ready();
+  broken.see(11, events.tool); broken.see(12, failed("billing_error"));
+  expect(broken.tab()).toBe("stopped: billing");
+  const interrupted = ready();
+  interrupted.see(11, events.tool);
+  expect(recordDisplayEvent(interrupted.paths, "claude", "interrupt", "s", undefined, at(12))).toBe(true);
+  expect(interrupted.tab()).toBe("stopped: interrupted");
 
   const early = assigned();
   Object.assign(early.cursor, { status: "idle", actionId: actionIdFor("claude", 3), actionDigest: null, stepId: "R6.final-review" });
@@ -498,6 +522,14 @@ it("keeps one quota alert with its reset time, and says stopped only once the ag
   f.cursors.holds[0]!.evidence = null;
   f.see(23, events.tool);
   expect(f.sample()).toMatchObject({ status: "on hold", reasons: [], resetsAt: null });
+
+  // A limit on screen outlives the issue state, and the tab names the same alert.
+  const limit = { ...idle, exhausted: true };
+  const unknown = [null, { cursors: { ...f.cursors, agents: {} }, bound: false }, { cursors: { ...f.cursors, activeRoster: ["claude"] }, bound: false }];
+  for (const evidence of unknown) {
+    expect(projectOwner("codex", limit, evidence)).toMatchObject({ status: "stopped", reason: "usage limit", reasons: ["out-of-allowance"] });
+    expect(projectOwner("codex", idle, evidence)).toMatchObject({ status: "no data", reason: null, reasons: [] });
+  }
 });
 
 it("clears quiet on a real change but not on a failed observation, for an agent without hooks", () => {

@@ -527,7 +527,7 @@ Each agent tab says what that agent is doing:
 | `<step> · stopped` | The agent's turn ended before it finished the step, or its own usage-limit message is on screen. A reason follows only when it is known: `usage limit`, `billing`, `signed out`, `context full`, `rate limited`, `server error` or `interrupted` |
 | `<step> · quiet` | Coord reported the agent quiet, but nothing proves it stopped |
 | `<step> · on hold` | Coord is holding delivery |
-| `no data` | Issue state cannot be read, or the page lost its connection |
+| `no data` | Issue state cannot be read, or the page lost its connection. An alert that the terminal shows takes its place when only the issue state is missing |
 
 An alert comes first, followed by the step: `blocked-permission · coding`. A
 live approval or trust menu shows `blocked-permission`. Respond in the agent's

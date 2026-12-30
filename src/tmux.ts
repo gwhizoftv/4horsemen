@@ -767,7 +767,7 @@ const LIMIT_LINES = [
 ];
 /** Below a limit message, these show that it no longer applies: a reset or resume notice, newer agent output, or a
  * running spinner, by its "…" or its "(3s" timer. Claude's "✻ Cooked for 5m" only closes the turn that hit the limit. */
-const LIMIT_OVER = /^(?:[⎿⚠■\u2800-\u28ff]\s*)?(?:usage limit reset|your usage limit has reset|continuing (?:automatically|shortly))|^[●⏺•]|^[·✢✳✶✻✽\u2800-\u28ff]\s.*(?:…|\.\.\.|\(\d+[smh]\b)/i;
+const LIMIT_OVER = /^(?:[⎿⚠■\u2800-\u28ff]\ufe0f?\s*)?(?:usage limit reset|your usage limit has reset|continuing (?:automatically|shortly))|^[●⏺•]|^[·✢✳✶✻✽\u2800-\u28ff]\s.*(?:…|\.\.\.|\(\d+[smh]\b)/i;
 
 /** Observation only. A selection cursor and a current question must coexist
  * at the screen tail. This classifier never grants permission to type. */
