@@ -1,0 +1,15 @@
+{
+  "actionId": "bb5ccb49-eb98-4d04-a7e5-839d377523e5",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "b22bb244fd0752ebad294989ffdf65d5511b1337c8598888343fa35f70689b09",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "I approve my own revision e6b23ace: each required change in the three ballots is either made here or was already met at 77cc4e12. In the revision action I ran the four changed test files (111 tests), typecheck and lint, all clean. Keeping the recorded end of a turn after a sessionless tool call could have loosened the checks for typing into a refused screen and for replacing a session, so I kept those checks as strict as before; 90,000 random comparisons with the previous code found no difference, and the same comparison fails when that guard is removed. For this ballot I probed the new rule that a ready receipt must be newer than the acceptance: pasting the same prompt again after ready can show stopped only while nothing is queued and coord has not accepted the step, which is accurate. I left two review findings unchanged because neither was a required change: a queued marker is not recognised in the brief gap before the lifecycle record catches up with a new order, and a watchdog check older than the quiet report cannot occur because both are recorded with the same time. The limit wording comes from the installed programs, not from captured screens. I have not run the full suite.",
+  "requiredChanges": [],
+  "responseSha256": "3d15af38516b6ec25093b25b4e8e27d4f576c2dbf06f12831f05b68d0ec28b74",
+  "revisionCommitSha": "e6b23ace9f37aadf5fa261d5e52f1c150a25fe83",
+  "round": 1
+}

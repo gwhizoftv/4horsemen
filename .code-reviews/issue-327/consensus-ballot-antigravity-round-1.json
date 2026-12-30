@@ -1,0 +1,21 @@
+{
+  "actionId": "68767adc-238e-4ae5-826b-8d99aa531774",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "b22bb244fd0752ebad294989ffdf65d5511b1337c8598888343fa35f70689b09",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "Revision e6b23ace cleanly fixed the queued-unsent, repeated-failure, limit-prose, and anonymous-tool idle-evidence defects, but five concrete observed edge-case bugs remain in watch timestamp comparison, lagging-lifecycle queued submissions, client available:false sample gating, ready-vs-progress ordering, and permission-callback busy handling.",
+  "requiredChanges": [
+    "In src/ownerAttention.ts:133, require stamp(watch.checkedAt) > stamp(order.waitReportedAt) before watch.checkedAt === watch.quietSince clears \"quiet\", and add a test with a stale watch older than waitReportedAt so it stays \"quiet\".",
+    "In src/ownerAttention.ts:141-145 (submissionQueued), fall back to cursor.updatedAt when lifecycle.action does not yet match cursor.actionId/actionDigest instead of returning false, and add a test verifying ownerSnapshot returns \"assigned\" rather than \"stopped\" when a fresh valid completion marker exists before lifecycle.action catches up.",
+    "In templates/xterm/client.js:236, gate snapshot.samples lookup on snapshot?.available (const sample = connected && snapshot?.available && snapshot.samples.find(...)), and add a test in test/xtermDaemon.test.ts sending { available: false, samples: [{ id: \"codex\", status: \"working\", step: \"coding\", reasons: [] }] } to verify tabs show \"no data\" and the header lists them.",
+    "In src/ownerAttention.ts:127, compare stamp(entry?.ready?.at) > Math.max(assignedAt, progressAt) (not only acceptedAt) so newer tool or prompt activity after a ready receipt on a sent step without acceptedAt shows \"working\" rather than \"idle\", and add a focused test.",
+    "In src/ownerAttention.ts:136 and test/ownerAttention.test.ts:65, keep a pending permission display callback newer than progressAt from showing green \"working\" solely from live?.busy (preserving the baseline invariant that fresh progress is required after a permission callback)."
+  ],
+  "responseSha256": "fc382b6a114a97e5d3e5fdf1db68afdcb3771e728db411878e07387ed4ac1d0e",
+  "revisionCommitSha": "e6b23ace9f37aadf5fa261d5e52f1c150a25fe83",
+  "round": 1
+}

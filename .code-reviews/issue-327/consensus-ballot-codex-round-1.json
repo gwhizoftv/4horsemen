@@ -1,0 +1,17 @@
+{
+  "actionId": "ebe6baa4-d875-4401-920f-8f01f0a0442f",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "b22bb244fd0752ebad294989ffdf65d5511b1337c8598888343fa35f70689b09",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "Focused checks against e6b23ace9f37aadf5fa261d5e52f1c150a25fe83 reproduced stale usage evidence across retries that can hide a current alert or display an unsupported reset time, and the action supplied no suite results.",
+  "requiredChanges": [
+    "src/agentLifecycle.ts:545–547 and src/ownerAttention.ts:93–100. The usage alert and exact reset must describe the current failure, even when Claude omits a turn ID. On a reread step I reproduced a 100% reading and rate_limit with an 11:00 reset, then a plain prompt after 11:00, fresh 100% telemetry resetting at 16:00 and another rate_limit. The tab returned bare stopped with no alert because the new event time was paired with the expired first episode. Retrying before 11:00 with an Opus-only failure instead borrowed the 11:00 reset. Preserve the latest classification and deadline for display across retries while keeping true duplicate callbacks and coordinator hold handling idempotent. Cover both transitions in test/ownerAttention.test.ts, expecting one usage alert with the new deadline in the first case and a usage alert without a time for Opus."
+  ],
+  "responseSha256": "2219eeea1463eaa79fbe9e4e2a22d0a5c8fb31767ad4967725fc0b2b93e0eaa8",
+  "revisionCommitSha": "e6b23ace9f37aadf5fa261d5e52f1c150a25fe83",
+  "round": 1
+}
