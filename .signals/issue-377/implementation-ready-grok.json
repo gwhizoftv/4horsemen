@@ -1,0 +1,20 @@
+{
+  "protocolVersion": 1,
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "agent": "grok",
+  "inputSetHash": "93a57edd66be6cb2e18a74db227d067a90e791d0cd93d130e3a6dba4a29709a0",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "5bf41a8d9a5393ec53b4193dd52de6838d6576f5",
+  "scopeHash": "a35a2fde56952375bfda19e8f0856c6f4a3d661fbe7f8a496414c17b50b9f2a5",
+  "approvedPaths": [
+    "BareMirror.prototype.initialize",
+    "docs/coord-driver.md",
+    "docs/setup-workspace.md",
+    "src/cli.ts",
+    "src/coordinatorRunner.ts",
+    "src/runLoop.ts",
+    "test/cli.test.ts",
+    "test/runLoop.runner.test.ts"
+  ]
+}
