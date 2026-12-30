@@ -1,0 +1,19 @@
+{
+  "actionId": "232d1c91-63d0-42ec-88bd-5b4c89ff5286",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "43cf43116b36380675f0758d99b6871f998d8b45fefff70bbabd3a3b0e21be34",
+  "issue": 327,
+  "issueSessionId": "issue-327:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "All 32 change IDs are answered in the design, tests and dispositions, the file map is exactly the 12 intended files, and a scratch model of the state rules broke none of the issue's rules over about 130,000 random events of the kinds each vendor sends; the one gap it found, an Antigravity tool event without a session ID clearing a stop, has no known occurrence, falls back safely to the step alone and then 'quiet', and could only be closed by changing evidence that delivery uses.",
+  "requiredChanges": [],
+  "responseSha256": "d96694aeaa73a09007bb3ae83317b3701fb2dcf74f7eef0c016cff2fbbaf97dc",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "81d977f096138449424253a87cb09cb3f7910348",
+    "path": ".plans/issue-327/plan.md"
+  },
+  "round": 2
+}
