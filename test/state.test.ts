@@ -84,6 +84,10 @@ describe("operational state", () => {
     const legacy = readStartState(paths);
     const agent = { id: "opencode", root: "/clones/opencode", launcher: "start-opencode.sh" };
     const config = { project: "p", origin: "file:///origin.git", branch: "issue-{issue}/{agent}", checks: [], agents: [agent] };
+    const copilot = { id: "copilot", root: "/clones/copilot", launcher: "start-copilot.sh", terminalProfile: "Copilot 1" };
+    expect(coordinatorConfigSchema.parse({ ...config, agents: [{ ...copilot, model: "gpt-5" }] }).agents[0]?.model).toBe("gpt-5");
+    for (const model of ["", "AUTO", "-flag", "two words"])
+      expect(coordinatorConfigSchema.safeParse({ ...config, agents: [{ ...copilot, model }] }).success).toBe(false);
     for (const model of [undefined, "anthropic/claude-sonnet-4", "openrouter/deepseek/deepseek-chat:free", "openrouter/vendor/model:nitro"]) {
       const parsed = coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, model }] });
       expect(parsed.agents[0]).toMatchObject({ id: "opencode", delivery: "pull", model });
@@ -99,7 +103,7 @@ describe("operational state", () => {
       expect(() => startStateSchema.parse({ ...legacy, agents: [{ ...agent, delivery }] })).toThrow(/requires pull delivery/);
     }
     expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, id: "claude", model: "provider/model" }] }))
-      .toThrow(/only supported on the opencode and grok agents/);
+      .toThrow(/only supported on the opencode, grok and copilot agents/);
     expect(startStateSchema.parse(legacy)).toEqual(legacy);
   });
 

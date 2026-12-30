@@ -354,6 +354,9 @@ export const renderIssueReport = (
     lines.push("Evidence publication: published");
   }
 
+  for (const agent of start.agents) {
+    if (agent.model) lines.push(`  ${agent.id}: starting model ${agent.model}, version ${start.agentVersions?.[agent.id] ?? "unknown"}`);
+  }
   if (lifecycle !== undefined) {
     for (const agent of start.agents) {
       const entry = lifecycle.agents[agent.id];

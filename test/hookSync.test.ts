@@ -319,30 +319,30 @@ describe("coordinator verification binding", () => {
     candidate: { checks: [{ name: "candidate", argv: ["true"] }], covers: { prefixes: ["cmd/"], files: [] }, rules: [] }
   };
   /** An active issue-1 run for this clone, with the installed policy frozen into start.json. */
-  const activeRun = (clone: string, configPath: string) => {
+  const activeRun = (clone: string, configPath: string, agent = "claude") => {
     const config = readConfig(configPath);
     const paths = issueRuntimePaths(workspaceLocationFromConfig(configPath).workspaceRoot, 1);
-    createIssueRuntime(paths, ["claude"]);
+    createIssueRuntime(paths, [agent]);
     initializeOperationalState(paths, {
       issue: 1, issueSessionId: `issue-1:${"a".repeat(40)}`, baselineSha: "a".repeat(40), profile: "solo",
-      originalRoster: ["claude"], branchTemplate: "issue-{issue}/{agent}", baseBranch: "main", maxRevisionRounds: 3,
+      originalRoster: [agent], branchTemplate: "issue-{issue}/{agent}", baseBranch: "main", maxRevisionRounds: 3,
       prPolicy: "owner-only", automationDigest: "b".repeat(64), automationDigestScheme: "sha256-length-prefixed-v1",
       automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }], trustedSourceCommit: "c".repeat(40),
       origin: config.origin, coordRoot: paths.coordRoot, configPath, checks: config.checks, pollIntervalMs: 1000,
-      agents: [{ id: "claude", root: clone, launcher: "start-claude.sh", delivery: "pull" }],
+      agents: [{ id: agent, root: clone, launcher: `start-${agent}.sh`, delivery: "pull" }],
       verification: config.verification, verify: config.verify, verificationDigest: "d".repeat(64)
     });
     return paths;
   };
 
-  const currentArtifact = (paths: ReturnType<typeof activeRun>, stepId: "R3.review" | "R4.implement" | "R6.revise" = "R3.review") => {
+  const currentArtifact = (paths: ReturnType<typeof activeRun>, stepId: "R3.review" | "R4.implement" | "R6.revise" = "R3.review", agent = "claude") => {
     const actionId = randomUUID();
     const required = stepId === "R3.review" ? ".plans/issue-1/review.md" : `.signals/issue-1/${stepId}-claude.json`;
-    const raw = `---\nactionId: ${actionId}\nagent: claude\nsubmissionMode: git\nrequiredPath: ${required}\n---\nPublish artifact.\n`;
-    const action = agentRuntimePaths(paths, "claude").action;
+    const raw = `---\nactionId: ${actionId}\nagent: ${agent}\nsubmissionMode: git\nrequiredPath: ${required}\n---\nPublish artifact.\n`;
+    const action = agentRuntimePaths(paths, agent).action;
     writeFileSync(action, raw);
     mutateCursorsState(paths, (state) => ({ ...state, agents: { ...state.agents,
-      claude: { ...state.agents.claude!, status: "ordered", actionId, stepId, submissionMode: "git",
+      [agent]: { ...state.agents[agent]!, status: "ordered", actionId, stepId, submissionMode: "git",
         actionDigest: createHash("sha256").update(raw).digest("hex") } } }));
     return { required, action, raw };
   };
@@ -351,6 +351,31 @@ describe("coordinator verification binding", () => {
   const tip = (clone: string, branch = "issue-1/claude"): string => readFileSync(join(clone, ".git/refs/heads", branch), "utf8").trim();
   /** The line Git gives pre-push for a branch origin does not have yet. */
   const pushing = (commit: string, branch = "issue-1/claude"): string => `${commit} ${commit} refs/heads/${branch} ${"0".repeat(40)}\n`;
+
+  it("keeps Copilot verification and publication gates with hidden cursors", () => {
+    const { clone, configPath } = wired(localFails, "go", { verification });
+    git(clone, "config", "consensus.agentId", "copilot");
+    git(clone, "config", "consensus.agentLabel", "Copilot");
+    const paths = activeRun(clone, configPath, "copilot");
+    const branch = "issue-1/copilot";
+    stageWork(clone, branch);
+    const { required, action } = currentArtifact(paths, "R3.review", "copilot");
+    rmSync(paths.cursors);
+    vi.stubEnv("COORD_COPILOT_RUNTIME", paths.coordRoot);
+    try {
+      expect(resolveHookBinding({ clone, configPath, phase: "precommit" })).toMatchObject({ bound: true, kind: "coordinated" });
+      git(clone, "commit", "-qm", "Copilot: product");
+      const push = () => assertRequiredArtifact({ clone, configPath, refs: pushing(tip(clone, branch), branch) });
+      expect(push).toThrow(/required artifact/);
+      mkdirSync(join(clone, required, ".."), { recursive: true });
+      writeFileSync(join(clone, required), "review\n");
+      git(clone, "add", required);
+      git(clone, "commit", "-qm", "Copilot: review");
+      push();
+      writeFileSync(action, "changed");
+      expect(push).toThrow(/binding/);
+    } finally { vi.unstubAllEnvs(); }
+  });
 
   it("guards the pushed artifact tree, index and working file", () => {
     const { clone, configPath } = wired();

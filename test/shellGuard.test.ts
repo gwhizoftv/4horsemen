@@ -25,8 +25,9 @@ const withWrapper = <T extends TempDirectory & { productRoot: string }>(product:
   writeGitWrapper({ installRoot: repoRoot, clone: product.productRoot, options: effectOptions(() => undefined, false) });
   return product;
 };
-const vendors = ["claude", "codex", "cursor", "antigravity", "grok"] as const;
+const vendors = ["claude", "codex", "cursor", "antigravity", "grok", "copilot"] as const;
 const payload = (vendor: typeof vendors[number], command: string | string[], cwd: string) =>
+  vendor === "copilot" ? { toolArgs: JSON.stringify({ command, cwd }), sessionId: "session" } :
   vendor === "cursor" ? { command, cwd, conversation_id: "session", cursor_version: "test" }
     : vendor === "antigravity" ? { toolCall: { args: { CommandLine: command, Cwd: cwd } }, conversationId: "session" }
       : { tool_input: { command }, cwd, session_id: "session" };
@@ -222,4 +223,12 @@ describe("native shell guard shared policy", () => {
     expect(readFileSync(join(f.productRoot, ".coord/bin/git"), "utf8")).toContain("COORD_GIT_POLICY_CHECK");
     expect(staticGitCalls("cd /missing/coord-test; git status", f.productRoot, {})).toEqual([]);
   });
+});
+
+it("refuses malformed Copilot shell requests and protected writes", () => {
+  const guard = (toolArgs: unknown) => guardShellRequest({ vendor: "copilot", clone: "/clone", raw: { toolArgs },
+    env: { COORD_ISSUE: "1", COORD_COPILOT_RUNTIME: "/runtime", COORD_COPILOT_RESPONSES: "/runtime/responses" } });
+  expect(guard("{")).toMatchObject({ permissionDecision: "deny" });
+  expect(guard({ command: "touch /runtime/action.md" })).toMatchObject({ permissionDecision: "deny" });
+  expect(guard({ command: "touch /runtime/responses/mine" })).toEqual({});
 });

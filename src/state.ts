@@ -240,7 +240,7 @@ const fonts = {
   fontSize: z.number().int().min(6).max(72).optional()
 };
 export const themeNames = ["Basic", "Grass", "Pro", "Ocean", "Red Sands", "Claude 1", "Codex 1", "Cursor 1",
-  "Gemini 1", "Grok 1", "Muse 1", "OpenCode 1"] as const;
+  "Gemini 1", "Grok 1", "Muse 1", "OpenCode 1", "Copilot 1"] as const;
 const ownerUiSchema = z.union([ownerUiKindSchema, z.object({ kind: ownerUiKindSchema, ...fonts }).strict()]);
 export type OwnerUi = z.infer<typeof ownerUiSchema>;
 export const uiSettings = (ui?: OwnerUi) => typeof ui === "string" ? { kind: ui } : ui;
@@ -291,12 +291,15 @@ export const agentConfigSchema = z
   })
   .strict()
   .superRefine((agent, ctx) => {
-    if (agent.model !== undefined && agent.id !== "opencode" && !isGrokSeat(agent.id)) {
-      ctx.addIssue({ code: "custom", path: ["model"], message: "model is only supported on the opencode and grok agents" });
+    if (agent.model !== undefined && agent.id !== "copilot" && agent.id !== "opencode" && !isGrokSeat(agent.id)) {
+      ctx.addIssue({ code: "custom", path: ["model"], message: "model is only supported on the opencode, grok and copilot agents" });
     }
     if (agent.model !== undefined && agent.id === "opencode" && !PROVIDER_MODEL.test(agent.model)) {
       ctx.addIssue({ code: "custom", path: ["model"],
         message: "model must be provider/model without empty segments, whitespace or control characters" });
+    }
+    if (agent.id === "copilot" && agent.model?.toLowerCase() === "auto") {
+      ctx.addIssue({ code: "custom", path: ["model"], message: "Choose a concrete Copilot model instead of auto" });
     }
     if (agent.id === "opencode" && agent.delivery !== "pull") {
       ctx.addIssue({ code: "custom", path: ["delivery"],
@@ -1323,14 +1326,14 @@ const parseFile = <T>(path: string, schema: z.ZodType<T>, value = readJsonFile(p
   return result.data;
 };
 
-export const atomicWriteJson = (root: string, path: string, value: unknown): void => {
+export const atomicWriteJson = (root: string, path: string, value: unknown, header = ""): void => {
   const safePath = containedPath(root, relative(root, path));
   mkdirSync(dirname(safePath), { recursive: true, mode: 0o700 });
   assertNoSymlink(root, dirname(safePath));
   const temporary = containedPath(dirname(safePath), `.${randomUUID()}.tmp`);
   const handle = openSync(temporary, "wx", 0o600);
   try {
-    writeFileSync(handle, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    writeFileSync(handle, `${header}${JSON.stringify(value, null, 2)}\n`, "utf8");
     fsyncSync(handle);
   } finally {
     closeSync(handle);
@@ -1423,7 +1426,7 @@ export const initializeOperationalState = (
   });
   const cursors = initialCursors(start, now);
   atomicWriteJson(paths.coordRoot, paths.start, start);
-  atomicWriteJson(paths.coordRoot, paths.cursors, cursors);
+  writeCursorsState(paths, cursors);
   appendJournal(paths, { type: "started", details: { issue: start.issue, profile: start.profile } }, now);
   return { start, cursors };
 };
@@ -1669,7 +1672,23 @@ export const appendJournal = (
 };
 
 export const writeCursorsState = (paths: IssueRuntimePaths, cursors: CursorsState): void => {
-  atomicWriteJson(paths.coordRoot, paths.cursors, cursorsStateSchema.parse(cursors));
+  const state = cursorsStateSchema.parse(cursors);
+  const seat = state.agents.copilot;
+  if (seat) {
+    // Invalidate before changing authority. A failed publication must fail closed.
+    const view = containedPath(paths.agents, "copilot/hook-binding.json");
+    if (existsSync(view)) {
+      assertNoSymlink(paths.coordRoot, view);
+      unlinkSync(view);
+    }
+    atomicWriteJson(paths.coordRoot, paths.cursors, state);
+    const { actionId, actionDigest, submissionMode, stepId } = seat;
+    atomicWriteJson(paths.coordRoot, view, {
+      issueSessionId: readStartState(paths).issueSessionId,
+      active: !state.completed && !state.abandoned && state.activeRoster.includes("copilot"),
+      actionId, actionDigest, submissionMode, stepId
+    });
+  } else atomicWriteJson(paths.coordRoot, paths.cursors, state);
 };
 
 export class StateConflictError extends Error {

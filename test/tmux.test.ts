@@ -3839,3 +3839,28 @@ describe("explicit owner reminder transport", () => {
     if (failure === "authority-change") expect(result.detail).toBe("task changed");
   });
 });
+
+it("gates Copilot text and Enter on separate current captures", async () => {
+  const agent = { id: "copilot", root: "/clone", launcher: "start-copilot.sh", delivery: "both" as const, harnessProcess: "copilot" };
+  const path = "/runtime/action.md", id = randomUUID(), digest = "a".repeat(64);
+  const msg = renderNudgeText(path, id, digest);
+  const screen = (draft: string) => `────────────────────\n❯ ${draft}\n────────────────────\nInteractive · Manual Approval`;
+  const send = async (before: string, after = screen(msg)) => {
+    const keys: string[] = [];
+    const tmux = new TmuxController(async args => {
+      if (args[0] === "display-message") return ok("0\tcopilot\t0\t0");
+      if (args[0] === "capture-pane") return ok(keys.length ? after : before);
+      if (args[0] === "send-keys") keys.push(args.at(-1)!);
+      return ok();
+    }, null, null, null, noopSleep);
+    await tmux.nudge(1, agent, path, () => {}, id, digest, () => {}, { hookIdle: () => true });
+    return keys;
+  };
+  expect(await send(screen(""))).toEqual([msg, "Enter"]);
+  expect(await send(screen(msg))).toEqual(["Enter"]);
+  expect(await send(screen("draft"))).toEqual([]);
+  expect(await send("unknown")).toEqual([]);
+  expect(await send("Working · esc to cancel\n" + screen(""))).toEqual([]);
+  expect(await send(screen(""), "Yes, and don't ask again")).toEqual([msg]);
+  expect(await send(screen(""), screen(msg + " draft"))).toEqual([msg]);
+});

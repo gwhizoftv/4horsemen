@@ -528,3 +528,11 @@ describe("vendor lifecycle event normalization", () => {
     expect(readAgentLifecycle(paths).agents.cursor).toMatchObject({ lastEvent: null, toolActivity: { sequence: 1, pending: 0 } });
   });
 });
+
+it("correlates Copilot camelCase events, permission lifecycle and nested error diagnostics", () => {
+  const event = (name: string) => normalizeAgentEvent("copilot", { prompt, sessionId: "s", error: { message: "Session limit reached" } }, name);
+  expect(event("userPromptSubmitted")).toMatchObject({ kind: "prompt-submitted", sessionId: "s", actionId, actionDigest: digest });
+  expect(event("errorOccurred")).toMatchObject({ kind: "failed", failure: { vendor: "copilot", errorDetails: "Session limit reached" } });
+  expect(["sessionStart", "preToolUse", "postToolUse", "agentStop", "sessionEnd"].map(e => event(e)?.kind))
+    .toEqual(["session-start", "tool-start", "tool-activity", "stopped", "session-end"]);
+});

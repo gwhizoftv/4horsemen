@@ -3234,6 +3234,12 @@ describe("CLI", () => {
     ).toBe(0);
     expect(chunks.join("")).toContain(order.actionId);
     expect(chunks.join("")).toContain("codex");
+    writeFileSync(agentRuntimePaths(paths, "codex").protocol, "protocol only");
+    chunks.length = 0;
+    expect(await runCli(["next", "--issue", "1", "--protocol"], {
+      io: { cwd: clone, stdout: message => chunks.push(message) }
+    })).toBe(0);
+    expect(chunks.join("")).toBe("protocol only");
   });
 
   /** A clone with one commit on main, switched to its issue branch. No remote: base falls back to the local main. */

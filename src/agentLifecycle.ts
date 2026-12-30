@@ -3,6 +3,7 @@ import { z } from "zod";
 import { digestSchema, agentIdSchema } from "./protocol.js";
 import { agentRuntimePaths, assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
 import {
+  classifyCopilotFailure,
   classifyClaudeFailure,
   classifyCursorStatus,
   DIAGNOSTIC_MAX_BYTES,
@@ -167,7 +168,7 @@ export type AgentLifecycleState = z.infer<typeof agentLifecycleStateSchema>;
 export type LifecycleFailure = z.infer<typeof lifecycleFailureSchema>;
 
 /** Raw vendor failure fields, sanitized before persistence. */
-export type ObservedFailure = FailureFields & { vendor: "claude" | "cursor"; status?: string };
+export type ObservedFailure = FailureFields & { vendor: "claude" | "cursor" | "copilot"; status?: string };
 
 export type LifecycleObservation = {
   /** `tool-start` opens a tool call and `tool-activity` closes one (or reports other activity); neither is a turn boundary. */
@@ -540,6 +541,7 @@ const recordFailure = (
   };
   const classification: Classification = failure.vendor === "claude"
     ? classifyClaudeFailure(fields, telemetry, { sessionId, now })
+    : failure.vendor === "copilot" ? classifyCopilotFailure(fields)
     : { failureClass: classifyCursorStatus(failure.status), classConfidence: "reported", windows: [],
       detail: redactDiagnostic([failure.status, fields.error, fields.errorDetails].filter((part) => part !== null && part !== undefined).join(" | ")),
       resetsAt: null };

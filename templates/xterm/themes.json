@@ -70,5 +70,11 @@
     "foreground": "#dff7ec",
     "cursor": "#74e3b3",
     "selectionBackground": "#74e3b366"
+  },
+  "Copilot 1": {
+    "background": "#3d367a",
+    "foreground": "#ffffff",
+    "cursor": "#79c0ff",
+    "selectionBackground": "#79c0ff66"
   }
 }

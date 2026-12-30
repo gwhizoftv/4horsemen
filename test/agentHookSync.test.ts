@@ -502,3 +502,26 @@ describe("Claude status-line tee", () => {
     expect(json(local).statusLine).toEqual({ type: "command", command: "mine" });
   });
 });
+
+it("installs exclusive Copilot handlers and keeps owner settings on conflict", () => {
+  const { clone, cliEntry } = fixture();
+  const input = { clone, cliEntry, agent: "copilot", tracked: () => null, options: effectOptions(() => {}, false) };
+  const path = agentLifecycleHookPath(clone, "copilot")!;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, '{"theme":"mine"}');
+  expect(syncAgentLifecycleHooks(input).changed).toBe(true);
+  expect(inspectAgentLifecycleHooks(input).kind).toBe("current");
+  expect(readFileSync(path, "utf8")).toContain("git-guard --vendor copilot");
+  const foreign = { type: "command", bash: "echo owner" };
+  const hooks = json(path).hooks as Record<string, unknown[]>;
+  hooks.preToolUse!.push(foreign);
+  writeFileSync(path, JSON.stringify({ ...json(path), hooks }));
+  expect(inspectAgentLifecycleHooks(input).kind).toBe("modified");
+  syncAgentLifecycleHooks(input);
+  expect(json(path)).toEqual({ theme: "mine", hooks: { preToolUse: [foreign] } });
+  writeFileSync(path, "{}");
+  const claude = join(clone, ".claude/settings.json");
+  mkdirSync(dirname(claude));
+  writeFileSync(claude, '{"hooks":{"Stop":[{}]}}');
+  expect(inspectAgentLifecycleHooks(input).path).toBe(claude);
+});

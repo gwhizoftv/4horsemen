@@ -76,7 +76,7 @@ describe("Terminal profiles", () => {
   });
 
   it("ships only safe Codex-sized profiles with distinct, legible backgrounds", () => {
-    const agents = ["claude", "codex", "antigravity", "cursor", "grok", "muse", "opencode"];
+    const agents = ["claude", "codex", "antigravity", "cursor", "grok", "muse", "opencode", "copilot"];
     const names = agents.map((agent) => agentOwnerUiDefaults(agent).terminalProfile);
     expect(readdirSync(directory).sort()).toEqual(names.map((name) => name + ".terminal").sort());
     const decode = (xml: string, key: string) => {

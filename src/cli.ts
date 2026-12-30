@@ -10,7 +10,9 @@ import { fileURLToPath } from "node:url";
 import { readAction } from "./action.js";
 import { guardVendorSchema, handleAgentEvent, lifecycleVendorSchema } from "./agentEvent.js";
 import { readCodexQuota, setUpCodexQuota, type CodexQuotaReader } from "./codexQuota.js";
-import { agentCodexHome, type GrokHost } from "./agentTrust.js";
+import { assertCopilotLaunchReady } from "./agentHookSync.js";
+import { copilotLaunchSettings } from "./setupWorkspace.js";
+import { copilotModel, agentCodexHome, type GrokHost } from "./agentTrust.js";
 import { assertGrokLaunchReady, checkGrokHost, prepareGrokProfile } from "./grokSandbox.js";
 import { guardShellRequest, recordContainmentProbe, shellGuardResponse } from "./shellGuard.js";
 import { buildAnalytics, finalReviewForRun, renderAnalytics, renderElections, renderFinalReviews, type FinalReviewAnalytics } from "./analytics.js";
@@ -76,7 +78,7 @@ import {
   atomicWriteJson,
   cursorsStateSchema,
   initializeOperationalState, ownerUiKindSchema, resolveOwnerUi, type OwnerUiKind, type ViewerSettings,
-  isGrokSeat,
+  agentConfigSchema, isGrokSeat,
   mutateCursorsState,
   savedAgentId,
   readAnalyticsRuntime,
@@ -200,6 +202,7 @@ const agentExecutables = new Map([
   ["codex", { executable: "codex", update: true }],
   ["claude", { executable: "claude", update: true }],
   ["antigravity", { executable: "agy", update: true }],
+  ["copilot", { executable: "copilot", update: false }],
   ["muse", { executable: "muse", update: false }],
   ["opencode", { executable: "opencode", update: false }]
 ]);
@@ -306,6 +309,7 @@ const parseArgs = (args: readonly string[], booleans: readonly string[] = [], an
  * absorbing the next flag.
  */
 const booleanFlags: Record<string, readonly string[]> = {
+  next: ["protocol"],
   start: ["pause"],
   resume: ["reset-nudge-budget", "run"],
   install: ["write-product", "vendor", "bootstrap-coordination", "dry-run", "no-terminal-profiles", "no-codex-quota"],
@@ -368,7 +372,7 @@ Usage:
   coord status --issue <issue> [--product <path> | --coord-runtime <path>]
   coord analytics --issue <issue> [--product <path> | --coord-runtime <path>]
   coord analytics --issues <n,n,...> [--product <path> | --coord-runtime <path> ...]
-  coord next --issue <issue> [--product <path> | --coord-runtime <path>] [--agent <agent>]
+  coord next --issue <issue> [--protocol] [--product <path> | --coord-runtime <path>] [--agent <agent>]
   coord answer <question-id> <retry|revise|abandon> --issue <issue> [--product <path> | --coord-runtime <path>]
   coord drop <agent> --issue <issue> [--product <path> | --coord-runtime <path>]
   coord skip-final-review --issue <issue> [--product <path> | --coord-runtime <path>]
@@ -386,8 +390,8 @@ Usage:
 Called by the agent-clone hooks, not by operators:
   coord hook-verify --clone <path> --phase <precommit|prepush>
   coord hook-scope --clone <path>
-  coord agent-event --vendor <codex|claude|cursor|antigravity> [--clone <path>] [--event <name>]
-  coord git-guard --vendor <codex|claude|cursor|antigravity> --clone <path>
+  coord agent-event --vendor <codex|claude|cursor|antigravity|copilot> [--clone <path>] [--event <name>]
+  coord git-guard --vendor <codex|claude|cursor|antigravity|copilot> --clone <path>
   coord auth git-credential --account <login> <get|store|erase>
   coord containment-probe --resolved-git <tool-shell-command-v-result> [--tool-result hook-denied|shim-refused|executed|unknown] [--vendor-version <version>] [--clone <path>] [--issue <n>]
 
@@ -749,7 +753,7 @@ const prepareIssueStart = (parsed: ParsedArgs, io: CliIo) => {
  * binding, then write the sandbox profile an issue needs. Prints one record per
  * line; the launcher treats them as data. Invalid issue state always fails.
  */
-const prepareGrokLaunch = (requestedClone: string, io: CliIo, host: GrokHost): string => {
+const prepareHarnessLaunch = (requestedClone: string, io: CliIo, host: GrokHost, copilot: boolean): string => {
   const clone = realpathSync(requestedClone);
   const configPath = localConfigGet(clone, WORKSPACE_CONFIG_KEY);
   if (configPath === null || worktreeRoot(clone) !== clone) throw new Error(`${clone} is not a registered agent clone. Run coord install.`);
@@ -761,10 +765,11 @@ const prepareGrokLaunch = (requestedClone: string, io: CliIo, host: GrokHost): s
     return agent.id === id && existsSync(root) && realpathSync(root) === clone;
   };
   const registered = config.agents.find(owns);
-  if (registered === undefined || !isGrokSeat(registered.id)) {
-    throw new Error(`${clone} is not the Grok clone registered in ${workspace.configPath}. Run coord install.`);
+  if (registered === undefined || (copilot ? registered.id !== "copilot" : !isGrokSeat(registered.id))) {
+    throw new Error(`${clone} is not the ${copilot ? "Copilot" : "Grok"} clone registered in ${workspace.configPath}. Run coord install.`);
   }
   const model = (agent: { model?: string }): string => agent.model === undefined ? "" : `model=${agent.model}\n`;
+  if (copilot && (!io.env.COORD_ISSUE || io.env.COORD_MANUAL === "1")) return `model=${registered.model ?? ""}\n`;
   const supplied = ["COORD_GROK_RUNTIME", "COORD_GROK_COMPLETE", "COORD_GROK_RESPONSES"].map((name) => io.env[name] || undefined);
   if (!io.env.COORD_ISSUE) {
     if (supplied.some((value) => value !== undefined)) throw new Error("Issue locations were supplied without COORD_ISSUE.");
@@ -791,6 +796,18 @@ const prepareGrokLaunch = (requestedClone: string, io: CliIo, host: GrokHost): s
   const expected = agentRuntimePaths(paths, agent.id);
   if (runtime !== undefined && (resolve(complete!) !== expected.completeDir || resolve(responses!) !== expected.responsesDir)) {
     throw new Error(`The supplied locations do not match the saved state of issue ${issue}.`);
+  }
+  if (copilot) {
+    if (!agent.model || !start.agentVersions?.copilot) throw new Error("Missing frozen Copilot model or version");
+    assertCopilotLaunchReady(clone, agent.launcher, start.baseBranch);
+    const commands: string[] = [];
+    const collect = (value: unknown): void => {
+      if (typeof value !== "object" || value === null) return;
+      if ("argv" in value && Array.isArray(value.argv) && typeof value.argv[0] === "string") commands.push(value.argv[0]);
+      else for (const child of Object.values(value)) collect(child);
+    };
+    collect([start.checks, start.verify, start.verification, start.dependencyInstall]);
+    return [`model=${agent.model}`, ...copilotLaunchSettings(paths, clone, configPath, commands)].join("\n") + "\n";
   }
   assertGrokLaunchReady({ paths, agent, host });
   return `profile=${prepareGrokProfile({ paths, agent: agent.id, clone, host })}\n${model(agent)}`;
@@ -1694,6 +1711,14 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     if (roster.length === 0) throw new Error(`Profile ${profile} requires at least one configured agent.`);
     await assertNoManualSession(resolution);
     for (const agent of roster) resolveAgentLauncher(agent);
+    const copilot = roster.find(a => a.id === "copilot");
+    if (copilot) {
+      const model = copilot.model ?? copilotModel(io.env.HOME ?? homedir(), io.env);
+      if (!model || model.toLowerCase() === "auto" || !agentConfigSchema.safeParse({ ...copilot, model }).success)
+        throw new Error("Set a concrete Copilot agents[].model in config.json or COPILOT_MODEL from /model. Choose a distinct model.");
+      copilot.model = model;
+      io.stdout(`Copilot starting model: ${model}. Check for overlap with other reviewers.\n`);
+    }
     const grok = roster.find((agent) => isGrokSeat(agent.id));
     if (grok) await checkGrokHost(grok.root, runner, io.env);
     const postComplete = config.postComplete ?? [];
@@ -1778,7 +1803,9 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
 
     // Do this before resumable state exists: attach/recovery must not launch a
     // pane while a fresh-start updater is still replacing its executable.
+    if (copilot) assertCopilotLaunchReady(copilot.root, copilot.launcher, config.baseBranch);
     const agentVersions = await updateAgentVersions(roster, runner, io);
+    if (copilot && !agentVersions.copilot) throw new Error("Cannot record Copilot version. Check copilot --version.");
     let effects: StartedEffects | null = null;
     createIssueRuntime(paths, roster.map((agent) => agent.id));
     try {
@@ -2182,11 +2209,11 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       return report.exitCode;
     }
 
-    if (command === "grok-launch") {
+    if (command === "grok-launch" || command === "copilot-launch") {
       // Called by the generated Grok launcher, never by owners.
       allowedFlags(parsed, ["clone"]);
       if (parsed.positionals.length !== 0) throw new Error("grok-launch takes no positional arguments.");
-      io.stdout(prepareGrokLaunch(resolve(io.cwd, requireFlag(parsed, "clone")), io, grokHost));
+      io.stdout(prepareHarnessLaunch(resolve(io.cwd, requireFlag(parsed, "clone")), io, grokHost, command === "copilot-launch"));
       return 0;
     }
 
@@ -2201,6 +2228,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         response = guardShellRequest({ vendor: vendor.data, clone: resolve(io.cwd, requireFlag(parsed, "clone")),
           raw: JSON.parse(payload) as unknown, env: io.env, warn: (message) => io.stderr(`coord git-guard: ${message}\n`) });
       } catch (error) {
+        if (vendor.success && vendor.data === "copilot") response = shellGuardResponse("copilot", "Cannot validate shell request");
         io.stderr(`coord git-guard: ${error instanceof Error ? error.message : String(error)}\n`);
       }
       // Claude/Codex no-objection is empty stdout; the other vendors require
@@ -2524,7 +2552,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
 
     if (command === "next") {
-      allowedFlags(parsed, ["issue", "coord-runtime", "product", "agent"]);
+      allowedFlags(parsed, ["protocol", "issue", "coord-runtime", "product", "agent"]);
       if (parsed.positionals.length !== 0) throw new Error("next takes no positional arguments.");
       const { paths, agent } = nextContext(parsed, io);
       const start = readStartState(paths);
@@ -2536,7 +2564,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       }
       const action = readAction(actionPath);
       if (action.agent !== agent) throw new Error("Action identity does not match the caller.");
-      io.stdout(readFileSync(actionPath, "utf8"));
+      io.stdout(readFileSync(parsed.flags.has("protocol") ? agentRuntimePaths(paths, agent).protocol : actionPath, "utf8"));
       return 0;
     }
 

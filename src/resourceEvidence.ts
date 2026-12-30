@@ -38,7 +38,7 @@ export const DIAGNOSTIC_MAX_BYTES = 2048;
 
 export const resourceEvidenceSchema = z
   .object({
-    vendor: z.enum(["claude", "codex", "cursor"]),
+    vendor: z.enum(["claude", "codex", "cursor", "copilot"]),
     failureClass: failureClassSchema,
     /** `reported`: a vendor failure type alone. `confirmed`: corroborated by matching window evidence. */
     classConfidence: z.enum(["reported", "confirmed"]),
@@ -184,6 +184,17 @@ export const classifyClaudeFailure = (
 };
 
 /** Cursor exposes no quota fields: only explicit cancellation is classified. */
+export const classifyCopilotFailure = (fields: FailureFields): Classification => {
+  const detail = detailOf(fields);
+  const text = detail ?? "";
+  const failureClass = /unauthorized|authentication|401|copilot login/i.test(text) ? "auth-account"
+    : /context (window|length)|token limit/i.test(text) ? "context-overflow"
+    : /billing|subscription|allowance/i.test(text) ? "billing"
+    : /session limit reached|rate limit|quota|ai credits?|plan: 100% used/i.test(text) ? "usage-window"
+    : /network|server error|\b5\d\d\b/i.test(text) ? "transport" : "unknown";
+  return { failureClass, detail, windows: [], classConfidence: "reported", resetsAt: null };
+};
+
 export const classifyCursorStatus = (status: string | undefined): FailureClass =>
   status === "aborted" ? "cancelled" : "unknown";
 

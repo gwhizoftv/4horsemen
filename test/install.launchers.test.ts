@@ -2,7 +2,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { readConfig } from "../src/state.js";
+import { agentRuntimePaths, issueRuntimePaths, createIssueRuntime } from "../src/paths.js";
+import { initializeOperationalState, readConfig } from "../src/state.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
 import { ensureBuilt, git, repoRoot } from "./support/workspaceFixture.js";
 import {
@@ -381,4 +382,57 @@ describe("generated agent launchers", () => {
     expect(launcher).toContain('exec "${coord_agent_cmd[@]}" --mode accept-edits --dangerously-skip-permissions');
     expect(launcher).toContain('export PATH="$HOME/.local/bin:$PATH"');
   });
+});
+
+it("runs Copilot checks under the host sandbox with only its own receipt paths writable", () => {
+  const f = trackedProduct();
+  const { configPath, clones } = installOnce(f, { agents: ["copilot"] });
+  const clone = realpathSync(clones[0]!);
+  const config = readConfig(configPath);
+  const paths = issueRuntimePaths(dirname(configPath), 1, config.completesRoot);
+  createIssueRuntime(paths, ["copilot", "codex"]);
+  initializeOperationalState(paths, {
+    issue: 1, issueSessionId: `issue-1:${"a".repeat(40)}`, baselineSha: "a".repeat(40), profile: "solo",
+    originalRoster: ["copilot"], branchTemplate: "issue-{issue}/{agent}", baseBranch: "main", maxRevisionRounds: 3,
+    prPolicy: "owner-only", automationDigest: "b".repeat(64), automationDigestScheme: "sha256-length-prefixed-v1",
+    automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }], trustedSourceCommit: "c".repeat(40),
+    origin: config.origin, coordRoot: paths.coordRoot, configPath, checks: config.checks, pollIntervalMs: 1000,
+    agents: [{ ...config.agents[0]!, root: clone, model: "test-model" }], agentVersions: { copilot: "1.0.129" }
+  });
+  const seat = agentRuntimePaths(paths, "copilot");
+  const peer = join(agentRuntimePaths(paths, "codex").responsesDir, "private");
+  const input = join(paths.issueInputsRoot, "plan.md");
+  const sibling = join(f.productRoot, "private");
+  for (const path of [seat.action, seat.protocol, input, peer, sibling]) writeFileSync(path, "data");
+  const home = join(f.workspaceRoot, "home");
+  const bin = join(home, ".local/bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "copilot"), `#!/bin/bash
+set -eu
+[[ "$COPILOT_AUTO_UPDATE" == false && "$COPILOT_DISABLE_LOGIN_SHELL_ENV" == 1 ]]
+[[ -z "\${GH_TOKEN:-}\${GITHUB_TOKEN:-}\${COPILOT_ALLOW_ALL:-}" ]]
+printf '%s\\n' "$@"
+exec "$COPILOT_BASH_PATH" -c 'node check.cjs'
+`, { mode: 0o755 });
+  const locked = [input, seat.action, seat.protocol, sibling, ...[".coord/bin/git", ".coord/bin/copilot-bash",
+    ".github/copilot/settings.local.json", "start-copilot.sh", ".git/hooks/pre-commit",
+    ...(process.platform === "darwin" ? [".coord/copilot-sandbox.sb"] : [])].map(file => join(clone, file))];
+  writeFileSync(join(clone, "check.cjs"), `
+const fs = require("node:fs"), assert = require("node:assert");
+for (const path of ${JSON.stringify(locked)}) assert.throws(() => fs.appendFileSync(path, "x"), path);
+assert.throws(() => fs.readFileSync(${JSON.stringify(peer)}));
+for (const path of ${JSON.stringify([seat.action, seat.protocol, input])}) assert.equal(fs.readFileSync(path, "utf8"), "data");
+for (const path of ${JSON.stringify(["ordinary", ".coord/containment-observation.json", join(seat.responsesDir, "mine"), seat.complete])})
+  fs.writeFileSync(path, "ok");
+`);
+  const run = () => spawnSync(join(clone, "start-copilot.sh"), ["--model", "test-model"], { cwd: clone, encoding: "utf8",
+    env: { ...process.env, HOME: home, COORD_ISSUE: "1", COORD_MANUAL: "", GH_TOKEN: "workspace", COPILOT_ALLOW_ALL: "true" } });
+  const result = run();
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("--no-auto-update");
+  expect(result.stdout).toContain("--deny-tool=write(");
+  expect(result.stdout).not.toContain("--allow-all");
+  expect(readFileSync(seat.complete, "utf8")).toBe("ok");
+  writeFileSync(join(clone, ".coord/bin/copilot-bash"), "changed");
+  expect(run().status).not.toBe(0);
 });

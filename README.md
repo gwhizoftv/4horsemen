@@ -16,6 +16,11 @@ and Meta's Muse Code in separate Git clones, coordinates their plans, plan revie
 the exact commits they submit before publishing a pull request. You choose the
 agents, the project's checks, and when to intervene.
 
+[GitHub Copilot CLI](docs/setup-workspace.md#github-copilot-cli) is opt-in.
+Install with `npm install -g @github/copilot`, run `copilot login`, select a concrete
+model and include `copilot` in `--agents`. Automated sessions require a working
+host sandbox. Live consensus validation on both supported hosts is pending.
+
 ## How it works
 
 <p align="center">

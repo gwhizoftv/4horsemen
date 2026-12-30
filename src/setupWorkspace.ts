@@ -30,7 +30,8 @@ import {
   gitCredentialHelperCommand
 } from "./githubAuth.js";
 import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
-import { isPathInside } from "./paths.js";
+import { sha256 } from "./hash.js";
+import { assertNoSymlink, agentRuntimePaths, type IssueRuntimePaths, isPathInside } from "./paths.js";
 import { DEFAULT_CLONE_IGNORES, IGNORE_BLOCK_MARKERS, writeManagedIgnoreFile, clearManagedIgnoreFile } from "./productIgnore.js";
 import {
   atomicWriteJson,
@@ -66,7 +67,7 @@ export const agentHarnessProcess = (agent: string): string => {
  * without lifecycle hooks; progress comes from their ready receipts.
  */
 export const hasTerminalDeliveryAdapter = (agent: string): boolean =>
-  ["claude", "codex", "antigravity", "muse"].includes(agent) || isGrokSeat(agent);
+  ["claude", "codex", "antigravity", "muse", "copilot"].includes(agent) || isGrokSeat(agent);
 
 /**
  * Default per-agent owner UI for nudges and macOS Terminal windows.
@@ -92,6 +93,7 @@ export const agentOwnerUiDefaults = (
       return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Grok 1" };
     case "muse":
       return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Muse 1" };
+    case "copilot": return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Copilot 1" };
     case "opencode":
       return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "OpenCode 1" };
     default:
@@ -150,6 +152,7 @@ const KNOWN_AGENT_LABELS: Record<string, string> = {
   cursor: "Cursor",
   antigravity: "Antigravity",
   gemini: "Gemini",
+  copilot: "Copilot",
   opencode: "OpenCode"
 };
 
@@ -217,6 +220,7 @@ function previousAgentDefaults(id: string): Partial<Record<keyof AgentConfig, un
     case "antigravity": return { harnessProcess: ["antigravity"], nudgeSubmit: [["C-m"], ["Escape", "Enter"]], terminalProfile: ["Red Sands"] };
     case "grok":
     case "muse":
+    case "copilot":
     case "opencode": return { terminalProfile: ["Basic"] };
     default: return { nudgeSubmit: [["Enter"], ["C-m"]] };
   }
@@ -609,6 +613,12 @@ export const writeAgentLauncher = (input: {
   const rendered = readFileSync(staging, "utf8");
   rmSync(stagingDir, { recursive: true, force: true });
 
+  if (input.agent === "copilot") {
+    assertNoSymlink(input.clone, target);
+    if ((input.tracked ?? trackedLookup(input.clone))(target) || (existsSync(target) &&
+        (!lstatSync(target).isFile() || readFileSync(target, "utf8") !== rendered || !(lstatSync(target).mode & 0o111))))
+      throw new Error(`Preserving tracked or changed ${target}. Move it aside and rerun coord install.`);
+  }
   if (existsSync(target) && readFileSync(target, "utf8") === rendered) {
     input.options.log(`launcher already current at ${target}\n`);
     return;
@@ -680,7 +690,7 @@ export const resolveRealGit = (): string => {
   return resolved;
 };
 
-const renderGitWrapper = (installRoot: string, clone: string): string => {
+const renderGitWrapper = (installRoot: string, clone: string, renderer = "write_git_wrapper"): string => {
   const library = join(installRoot, "scripts", "lib", "launcher.sh");
   if (!existsSync(library)) {
     throw new Error(`Launcher template ${library} is missing from the coordination install.`);
@@ -696,7 +706,7 @@ const renderGitWrapper = (installRoot: string, clone: string): string => {
   try {
     const render = spawnSync(
       "bash",
-      ["-c", '. "$1"; write_git_wrapper "$2" "$3" "$4"', "_", library, staging, realGit, cloneRoot],
+      ["-c", ' . "$1"; "$5" "$2" "$3" "$4"', "_", library, staging, realGit, cloneRoot, renderer],
       { encoding: "utf8" }
     );
     if ((render.status ?? 1) !== 0) {
@@ -1024,3 +1034,101 @@ export const assertContainment = (input: {
 };
 
 export const productName = (productRoot: string): string => basename(resolve(productRoot));
+
+const copilotProfile = ".coord/copilot-sandbox.sb";
+const protectedCloneFiles = [".coord/bin", copilotProfile, ".github/copilot/settings.local.json", "start-copilot.sh", ".git/hooks"];
+
+export function copilotWrappers(clone: string, mode: "install" | "check" | "remove",
+  options: EffectOptions, installRoot = dirname(dirname(coordCliEntry()))) {
+  const tracked = trackedLookup(clone);
+  for (const [name, renderer] of [["git", "write_git_wrapper"], ["gh", "write_gh_wrapper"],
+    ["copilot-bash", "write_copilot_bash_wrapper"]] as const) {
+    const file = join(clone, ".coord/bin", name);
+    const rendered = renderGitWrapper(installRoot, clone, renderer);
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    try {
+      assertNoSymlink(clone, file);
+      if (tracked(file) || (stat && (!stat.isFile() || !(stat.mode & 0o111) || readFileSync(file, "utf8") !== rendered)))
+        throw new Error(`Unmanaged or modified ${file}. Move it aside and rerun coord install.`);
+    } catch (error) {
+      if (mode !== "remove") throw error;
+      options.log(`Kept ${file}\n`);
+      continue;
+    }
+    if (mode === "check" && !stat) throw new Error(`Missing ${file}. Run coord install.`);
+    if (mode === "remove" && stat) act(options, `remove ${file}`, () => unlinkSync(file));
+    if (mode === "install" && !stat) act(options, `write ${file}`, () => {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, rendered, { flag: "wx", mode: 0o755 });
+    });
+  }
+  const profile = join(clone, copilotProfile);
+  if (mode !== "install" && existsSync(profile)) {
+    try {
+      assertNoSymlink(clone, profile);
+      if (tracked(profile) || !lstatSync(profile).isFile() ||
+          sha256(readFileSync(profile)) !== localConfigGet(clone, "coord.copilotProfileHash")) throw new Error(`Unmanaged or modified ${profile}`);
+      if (mode === "remove") act(options, `remove ${profile}`, () => {
+        unlinkSync(profile);
+        localConfigUnset(clone, "coord.copilotProfileHash");
+      });
+    } catch (error) {
+      if (mode !== "remove") throw error;
+      options.log(`Kept ${profile}\n`);
+    }
+  }
+}
+
+export function assertCopilotLauncher(clone: string, launcher: string, baseBranch: string) {
+  const options = effectOptions(() => {}, true);
+  writeAgentLauncher({ agent: "copilot", clone, launcher, baseBranch, label: agentLabel("copilot"), options,
+    installRoot: dirname(dirname(coordCliEntry())) });
+  if (options.changes.length) throw new Error(`Missing Copilot launcher in ${clone}. Run coord install.`);
+}
+
+export function checkCopilotSandboxHost() {
+  const mac = process.platform === "darwin";
+  const binary = mac ? "/usr/bin/sandbox-exec" : "/usr/bin/bwrap";
+  const args = mac ? ["-p", "(version 1)(allow default)", "/usr/bin/true"]
+    : ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "/bin/true"];
+  if (spawnSync(binary, args, { timeout: 5000 }).status !== 0)
+    throw new Error(`Copilot requires working ${binary}. Check installation and OS sandbox permissions.`);
+}
+
+export function copilotLaunchSettings(paths: IssueRuntimePaths, clone: string, config: string, commands: string[]) {
+  const seat = agentRuntimePaths(paths, "copilot");
+  const dirs = { RUNTIME: paths.coordRoot, MAILBOX: paths.completesRoot, CLONE: clone, CONFIG: config,
+    RESPONSES: seat.responsesDir, DROP: seat.completeDir, ISSUE: paths.issueRoot };
+  const lines = Object.entries(dirs).map(([key, path]) => `${key}=${path}`);
+  const added = [seat.completeDir, seat.responsesDir, paths.issueInputsRoot, paths.issueWorktreesRoot];
+  const protectedFiles = protectedCloneFiles.map(rel => join(clone, rel));
+  const escaped = (path: string) => path.replace(/[*?[]/g, char => `[${char}]`);
+  for (const path of added) if (existsSync(path)) lines.push(`arg=--add-dir=${path}`);
+  for (const path of [clone, ...added]) lines.push(`arg=--allow-tool=read(${escaped(path)}/**)`);
+  for (const path of [clone, seat.completeDir, seat.responsesDir]) lines.push(`arg=--allow-tool=write(${escaped(path)}/**)`);
+  for (const path of [seat.action, seat.protocol]) lines.push(`arg=--allow-tool=read(${escaped(path)})`);
+  for (const path of [seat.action, seat.protocol, join(seat.root, "owner-observation.json"), ...protectedFiles,
+    paths.issueInputsRoot, paths.issueWorktreesRoot]) {
+    lines.push(`arg=--deny-tool=write(${escaped(path)})`, `arg=--deny-tool=write(${escaped(path)}/**)`);
+  }
+  for (const name of new Set(["git", "gh", "coord", ...commands])) {
+    if (/^[a-zA-Z0-9_-]+$/.test(name) && !/^(?:sh|bash|zsh|dash|fish|ksh|env|sudo|pwsh)$/i.test(name))
+      lines.push(`arg=--allow-tool=shell(${name}:*)`);
+  }
+  if (lines.some(line => /[\r\n]/.test(line))) throw new Error("Invalid Copilot path");
+  if (process.platform === "darwin") {
+    const profile = join(clone, copilotProfile);
+    assertNoSymlink(clone, profile);
+    const rule = (access: string, files: string[]) => `(${access} ${files.map(f => `(subpath ${JSON.stringify(f)})`).join(" ")})`;
+    const body = ["(version 1)", "(allow default)", "(deny file-write*)",
+      rule("allow file-write*", [clone, seat.completeDir, seat.responsesDir]), rule("deny file-write*", protectedFiles),
+      rule("deny file-read-data", [paths.coordRoot, paths.completesRoot]),
+      rule("allow file-read-data", [config, paths.start, paths.agentLifecycle, seat.action, seat.protocol,
+        join(seat.root, "hook-binding.json"), ...added])].join("\n");
+    mkdirSync(join(clone, ".coord/tmp"), { recursive: true });
+    writeFileSync(profile, body, { mode: 0o600 });
+    localConfigSet(clone, "coord.copilotProfileHash", sha256(body));
+  }
+  return lines;
+}
+

@@ -10,7 +10,7 @@ import { parseAction } from "./action.js";
 import { sha256 } from "./hash.js";
 import {
   readConfig,
-  readCursorsState,
+  readCursorsState, agentCursorSchema,
   readStartState,
   type CheckCommand,
   type CoordinatorConfig,
@@ -162,6 +162,26 @@ export type HookBinding = { bound: true; issue: number; ownerHooks?: Pick<StartS
  * neither completed nor abandoned, and the agent is still on the roster. Any
  * other answer, including unreadable runtime state, keeps the local lists.
  */
+type HookCursor = Pick<ReturnType<typeof readCursorsState>, "activeRoster" | "completed" | "abandoned"> & {
+  agents: Record<string, Pick<import("./state.js").AgentCursor, "actionId" | "actionDigest" | "submissionMode" | "stepId">>;
+};
+
+const hookCursor = (paths: ReturnType<typeof issueRuntimePaths>, start: StartState, agent: string, clone: string): HookCursor => {
+  if (agent !== "copilot" || !process.env.COORD_COPILOT_RUNTIME) return readCursorsState(paths);
+  const seat = agentRuntimePaths(paths, agent);
+  const view = JSON.parse(readFileSync(containedPath(seat.root, "hook-binding.json"), "utf8"));
+  const cursor = agentCursorSchema.pick({ actionId: true, actionDigest: true, stepId: true, submissionMode: true }).parse({
+    actionId: view.actionId, actionDigest: view.actionDigest, stepId: view.stepId, submissionMode: view.submissionMode
+  });
+  const raw = readFileSync(seat.action, "utf8");
+  const action = parseAction(raw);
+  if (view.active !== true || view.issueSessionId !== start.issueSessionId || start.issue !== paths.issue ||
+      !start.agents.some(a => a.id === agent && resolve(a.root) === resolve(clone)) ||
+      action.agent !== agent || action.actionId !== cursor.actionId || action.submissionMode !== cursor.submissionMode ||
+      cursor.submissionMode !== "git" || sha256(raw) !== cursor.actionDigest) throw new HookPolicyError("Invalid Copilot hook binding");
+  return { completed: false, abandoned: false, activeRoster: [agent], agents: { [agent]: cursor } };
+};
+
 export const resolveHookBinding = (input: {
   clone: string;
   configPath: string;
@@ -188,7 +208,7 @@ export const resolveHookBinding = (input: {
     const issue = Number(match[1]);
     const paths = issueRuntimePaths(workspaceLocationFromConfig(input.configPath).workspaceRoot, issue);
     const start = readStartState(paths);
-    const cursors = readCursorsState(paths);
+    const cursors = hookCursor(paths, start, agent, input.clone);
     if (!start.agents.some((entry) => entry.id === agent && resolve(entry.root) === resolve(input.clone))) {
       return { bound: false, reason: `issue ${issue} does not run this clone` };
     }
@@ -201,6 +221,8 @@ export const resolveHookBinding = (input: {
       policy: { checks: start.checks, verification: start.verification, documentation: start.documentation,
         workflowCriticalFiles: start.workflowCriticalFiles ?? [], workflowCriticalPrefixes: start.workflowCriticalPrefixes ?? [] } };
   } catch (error) {
+    if (process.env.COORD_COPILOT_RUNTIME && localConfigGet(input.clone, "consensus.agentId") === "copilot")
+      throw new HookPolicyError("Copilot hook binding unavailable or stale. Check the current action.");
     return { bound: false, reason: `runtime state unavailable (${error instanceof Error ? error.message.split("\n")[0] : String(error)})` };
   }
 };
@@ -219,11 +241,12 @@ export const assertRequiredArtifact = (input: { clone: string; configPath: strin
     if (branch === null || branch[2] !== agent || tip === "0".repeat(40)) continue;
     const paths = issueRuntimePaths(workspaceLocationFromConfig(input.configPath).workspaceRoot, Number(branch[1]));
     let start: ReturnType<typeof readStartState>;
-    let cursors: ReturnType<typeof readCursorsState>;
+    let cursors: HookCursor;
     try {
       start = readStartState(paths);
-      cursors = readCursorsState(paths);
+      cursors = hookCursor(paths, start, agent, input.clone);
     } catch {
+      if (agent === "copilot" && process.env.COORD_COPILOT_RUNTIME) throw new HookPolicyError("Invalid Copilot push binding");
       // Without a readable run, retain the hook's existing local verification.
       // Once an action is established below, inspection failures still refuse.
       continue;

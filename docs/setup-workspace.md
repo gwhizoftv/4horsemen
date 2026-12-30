@@ -189,7 +189,7 @@ your existing config, retaining that agent's existing launcher and root.
 
 Font sizes are integers from 6 through 72. Each agent inherits any omitted
 font field independently. Choose Basic, Grass, Pro, Ocean, Red Sands, Claude 1,
-Codex 1, Cursor 1, Gemini 1, Grok 1, Muse 1 or OpenCode 1. An omitted theme
+Codex 1, Cursor 1, Gemini 1, Grok 1, Muse 1, Copilot 1 or OpenCode 1. An omitted theme
 uses a matching `terminalProfile` name, then the agent default. Custom Apple
 profile names still work in Terminal mode. Only Terminal mode syncs profiles
 or checks Apple preferences.
@@ -561,6 +561,65 @@ hooks:
   a steering notice.
 - **Containment:** Muse's own `git status --porcelain` request was refused by
   the PATH Git shim.
+
+### GitHub Copilot CLI
+
+Copilot is optional. Install the standalone CLI or use npm, then sign in
+with an account that has Copilot access.
+
+```sh
+npm install -g @github/copilot
+copilot login
+coord onboard /path/to/app --agents codex,claude,copilot
+```
+
+Use `/model` in Copilot to find an available identifier. Set the Copilot
+agent's `model` in workspace config.json before starting an issue. If omitted,
+coord checks `COPILOT_MODEL` and then the model in
+`$COPILOT_HOME/settings.json` (default home `~/.copilot`). Missing and
+`auto` choices block issue start. Choose a different model from the other
+reviewers where possible. The issue records the requested model and CLI
+version. Repairs reuse that model. The launcher disables CLI and plugin
+auto-updates. Update between issues and avoid changing models mid-issue.
+
+The launcher clears GitHub account token variables before starting Copilot.
+An explicit `COPILOT_GITHUB_TOKEN` takes precedence over saved login.
+Git and the generated gh wrapper use the workspace account for repository
+operations. Run `coord doctor` with the workspace's usual options. Doctor
+checks local login metadata and cannot verify a keychain token offline.
+If login fails, run `copilot login` again.
+
+Setup trusts only the Copilot clone and records newly added trust for cleanup.
+Review the clone before onboarding. Resolve conflicting Claude or Copilot hooks
+before starting. Coord preserves product settings and refuses overlapping
+hooks. Check `/env` for the native preToolUse guard. A Git shim also checks
+commands in automated sessions. Both guards recognize a bounded set of commands.
+
+On Ubuntu install `bubblewrap` and ensure `/usr/bin/bwrap` can create a mount
+namespace. On macOS the launcher requires `/usr/bin/sandbox-exec`. A failed
+host check blocks automated launch. Copilot shell commands and their children
+can write the clone, private temporary storage, their own responses and
+completion directory. Coordinator inputs and enforcement files are protected.
+Direct file tools have scoped grants. Command hooks run separately to record
+lifecycle events. Project tools needing writable home caches may require
+cache paths inside the clone. Use `coord next --issue N` for the current action
+and `coord next --issue N --protocol` for its protocol if direct reads prompt.
+
+The page and Apple Terminal use **Copilot 1**. Automatic delivery requires
+a known idle prompt. Clear or submit drafts yourself and answer any trust
+or permission dialog. Explicit owner reminders bypass automatic delivery
+checks. If the pane exits during work, use `coord attach N` to repair it.
+Removing Copilot on reinstall or uninstalling preserves owner files. If you
+changed Copilot homes, review trust in the original home manually.
+
+| Live consensus through PR | Status |
+| --- | --- |
+| macOS | Pending |
+| Ubuntu 24.04 | Pending |
+
+The adapter targets CLI 1.0.129. Verify draft and permission protection,
+native Git refusal and shim resolution, sandbox access, mid-action recovery
+and cleanup in each live run. Unrecognized layouts can delay delivery.
 
 ### OpenCode and OpenRouter
 

@@ -547,3 +547,8 @@ it("clears quiet on a real change but not on a failed observation, for an agent 
   watch(260, 260, "changed");
   expect(f.tab()).toBe("assigned");
 });
+
+it("recognizes Copilot permission controls and allowance notices", () => {
+  expect(ownerPaneFacts("❯ Yes, and don't ask again\nNo, and tell Copilot what to do differently\n↑/↓ to navigate · enter to select · esc to cancel", "copilot").permission).toBe(true);
+  expect(ownerPaneFacts("Session limit reached", "copilot").exhausted).toBe(true);
+});

@@ -342,6 +342,22 @@ const museComposer = (paneText: string): PaneLine[] | null => {
     ? null : lines.slice(composerAt, ruleAt);
 };
 
+const copilotMenu = (text: string) => /(?:yes, and don't ask again|no, and tell copilot|enter to select\s*·\s*esc to cancel)/i.test(stripAnsi(text).split("\n").slice(-10).join("\n"));
+
+const copilotComposer = (text: string) => {
+  const box = ruledComposer(text, "❯");
+  if (!box || !box.below.length || box.below.length > 2 || dialogBelow(box.below) || copilotMenu(text)) return null;
+  return box.below.every(line => /\b(?:Interactive|Plan|Autopilot|Manual Approval|open sidebar)\b|\/ commands|\? help|@ files\/sessions/i.test(line.plain)) ? box.rows : null;
+};
+
+const copilotMatches = (text: string, expected: readonly string[] | null) => {
+  const rows = copilotComposer(text);
+  if (!rows) return false;
+  if (!expected) return rows.length === 1 && composerLineEmpty(rows[0]!.raw, "claude");
+  const typed = rows.map(row => row.plain).join("").replace(/^❯/, "").replace(/\s+/g, "");
+  return expected.some(message => message.replace(/\s+/g, "") === typed);
+};
+
 const museComposerEmpty = (paneText: string): boolean => {
   const composer = museComposer(paneText);
   return composer !== null && composerLineEmpty(composer.map((line) => line.raw).join("\n"), "muse");
@@ -592,6 +608,8 @@ export const paneHasBusyIndicator = (paneText: string, agentId: string): boolean
   }).filter((line) => line.trim() !== "").slice(-8).join("\n");
   switch (agentId) {
     case "codex": return codexTurnChrome(live);
+    case "copilot": return inFlightStatusLine(live, "Thinking|Working|Running|Generating|Compacting|Retrying") ||
+      /esc to (?:cancel|interrupt)|^\s*[\u2801-\u28ff]\s+/im.test(live);
     case "muse": return museTurnChrome(live);
     case "antigravity": return inFlightStatusLine(live, "Generating|Running|Working|Thinking") || antigravityTurnChrome(paneText);
     default: return false;
@@ -611,6 +629,13 @@ export const harnessPromptReadiness = (
 ): PromptReadiness => {
   const plain = stripAnsi(paneText);
   const ready = (): PromptReadiness => ({ ready: true, reason: "vendor-prompt" });
+  if (agentId === "copilot") {
+    if (/confirm folder trust|do you trust the files in this folder\?/i.test(plain.split("\n").slice(-10).join("\n")))
+      return { ready: false, reason: "trust-dialog" };
+    if (copilotMenu(paneText)) return { ready: false, reason: "copilot-no-prompt" };
+    if (paneHasBusyIndicator(paneText, agentId)) return { ready: false, reason: "copilot-turn-chrome" };
+    return copilotComposer(paneText) ? ready() : { ready: false, reason: "copilot-no-prompt" };
+  }
   // Grok needs positive evidence of its own composer, whatever the transcript says.
   if (isGrokSeat(agentId) && grokComposer(paneText) !== null) {
     return grokTurnChrome(paneText) ? { ready: false, reason: "grok-turn-chrome" } : ready();
@@ -692,7 +717,7 @@ export const resolveNudgeKeys = (
     return { prelude: agent.nudgePrelude ?? defaults.nudgePrelude, submit: agent.nudgeSubmit ?? defaults.nudgeSubmit };
   }
   // Saved Cursor vim keys must not reach Grok: Escape interrupts its turn.
-  if (isGrokSeat(agent.id)) return { prelude: [], submit: ["Enter"] };
+  if (agent.id === "copilot" || isGrokSeat(agent.id)) return { prelude: [], submit: ["Enter"] };
   const defaults = agentOwnerUiDefaults(agent.id);
   const configuredPrelude = agent.nudgePrelude ?? defaults.nudgePrelude;
   const prelude = configuredPrelude.length > 0 ? configuredPrelude
@@ -790,9 +815,10 @@ export const ownerPaneFacts = (text: string, id: string) => {
     /^(?:[❯›▶➤→>]\s*)?(?:\d+[.)]\s*)?(?:no\b|deny|reject|cancel|don't allow)|esc to (?:cancel|deny|reject)/im.test(controls) &&
     !/^[❯›>](?![ \t]*(?:\d+[.)][ \t]*)?(?:yes|allow|approve|proceed|no\b|deny|reject|accept)\b).*$/im.test(controls);
   const trust = readiness.reason === "trust-dialog" && !/^[❯›>]([ \t]*$|[ \t]+[^\d])/m.test(tail) && /^(?:⚠️?\s*)?(?:workspace trust required|do you trust (?:the contents of this directory|this folder)|trust this (?:workspace|folder))\??$/im.test(tail);
-  const isLimit = (line: string) => LIMIT_LINES.some(pattern => pattern.test(line));
+  const isLimit = (line: string) => LIMIT_LINES.some(pattern => pattern.test(line)) ||
+    (id === "copilot" && /^(?:Plan: 100% used|Session limit reached|You've hit the rate limit for this model|You've reached your weekly rate limit)\.?$/i.test(line));
   const latest = tail.split("\n").reverse().find(line => isLimit(line) || LIMIT_OVER.test(line));
-  return { permission: permission || trust, busy: paneHasBusyIndicator(text, id),
+  return { permission: permission || trust || (id === "copilot" && (copilotMenu(text) || readiness.reason === "trust-dialog")), busy: paneHasBusyIndicator(text, id),
     exhausted: latest !== undefined && isLimit(latest),
     waiting: readiness.reason === "claude-usage-wait" };
 };
@@ -2252,10 +2278,10 @@ export class TmuxController implements TerminalAdapter {
       if (!repairs.length) return;
       await recovery?.beforeRepair?.(repairs);
       assertAuthority();
-      const grok = repairs.find(agent => isGrokSeat(agent.id));
-      if (grok && recovery?.prepare) {
-        resolveAgentLauncher(grok);
-        await recovery.prepare(grok);
+      for (const agent of repairs) {
+        if (!recovery?.prepare || !(agent.id === "copilot" || isGrokSeat(agent.id))) continue;
+        resolveAgentLauncher(agent);
+        await recovery.prepare(agent);
         assertAuthority();
       }
     };
@@ -2430,7 +2456,7 @@ export class TmuxController implements TerminalAdapter {
     const runtime = grok && isGrokSeat(agent.id) ? agentRuntimePaths(grok.paths, agent.id) : null;
     const context = runtime === null ? [] : ["env", `COORD_GROK_RUNTIME=${grok!.paths.coordRoot}`,
       `COORD_GROK_COMPLETE=${runtime.completeDir}`, `COORD_GROK_RESPONSES=${runtime.responsesDir}`];
-    const command = agent.id === "opencode" || isGrokSeat(agent.id)
+    const command = agent.id === "copilot" || agent.id === "opencode" || isGrokSeat(agent.id)
       ? [...context, launcher, ...(agent.model === undefined ? [] : ["--model", agent.model])].map(shellQuote).join(" ")
       : launcher;
     return [
@@ -2548,7 +2574,7 @@ export class TmuxController implements TerminalAdapter {
    * messages Enter may submit afterwards. Painting can lag the text, so an
    * unfinished composer is read again briefly; any other screen refuses at once.
    */
-  private async grokRefusal(
+  private async splitSendRefusal(
     target: string, agent: AgentConfig, expected: readonly string[] | null, stage: "prompt" | "mid-send", assertAuthority: () => void
   ): Promise<NudgeOutcome | null> {
     for (let attempt = 0; ; attempt += 1) {
@@ -2560,30 +2586,31 @@ export class TmuxController implements TerminalAdapter {
       if (stripAnsi(text).trim() === "") return { status: "busy", reason: "pane-capture-unavailable", stage };
       const readiness = harnessPromptReadiness(text, agent.id);
       if (!readiness.ready) return { status: "busy", reason: readiness.reason, stage };
-      if (expected === null ? grokComposerEmpty(text) : grokComposerHolds(text, expected)) return null;
-      if (stage === "prompt" || attempt === 5) return { status: "busy", reason: "grok-composer-not-ready", stage };
+      if (agent.id === "copilot" ? copilotMatches(text, expected) : expected === null ? grokComposerEmpty(text) : grokComposerHolds(text, expected)) return null;
+      if (stage === "prompt" || attempt === 5) return { status: "busy", reason: agent.id === "copilot" ? "copilot-composer-not-ready" : "grok-composer-not-ready", stage };
       await this.sleep(NUDGE_AFTER_TEXT_MS);
       assertAuthority();
     }
   }
 
   /** One guarded Grok delivery: type into an empty composer, or submit the same message already there. */
-  private async deliverGrok(
+  private async deliverSplitPrompt(
     target: string, agent: AgentConfig, message: string, accepts: readonly string[], assertAuthority: () => void, onBegin: () => void
   ): Promise<NudgeOutcome> {
     // Space only moves the keyboard to the box. The checks below still decide what is typed.
-    if (grokAwaitsFocus(await this.capturePane(target)) && (await this.injectionGate(target, agent, assertAuthority)).status === "ok") {
+    if (isGrokSeat(agent.id) && grokAwaitsFocus(await this.capturePane(target)) && (await this.injectionGate(target, agent, assertAuthority)).status === "ok") {
       const focused = await this.runner(["send-keys", "-t", target, "Space"]);
       assertAuthority();
       if (focused.exitCode !== 0) throw new Error(`tmux send-keys failed: ${focused.stderr}`);
       await this.sleep(NUDGE_AFTER_TEXT_MS);
       assertAuthority();
     }
-    const submitOnly = grokComposerHolds(await this.capturePane(target), accepts);
+    const pane = await this.capturePane(target);
+    const submitOnly = agent.id === "copilot" ? copilotMatches(pane, accepts) : grokComposerHolds(pane, accepts);
     assertAuthority();
     let began = false;
     const refused = await this.typeAndSubmit(target, agent, submitOnly ? null : message, [], ["Enter"], async (args) => {
-      const refusal = await this.grokRefusal(target, agent, submitOnly ? accepts : began ? [message] : null,
+      const refusal = await this.splitSendRefusal(target, agent, submitOnly ? accepts : began ? [message] : null,
         began ? "mid-send" : "prompt", assertAuthority);
       if (refusal !== null) return refusal;
       if (!began) { onBegin(); began = true; }
@@ -2703,9 +2730,9 @@ export class TmuxController implements TerminalAdapter {
     if (initial.status !== "ok") {
       return { status: initial.status, reason: initial.reason, stage: "gate", ...(initial.detail === undefined ? {} : { detail: initial.detail }) };
     }
-    if (isGrokSeat(agent.id)) {
+    if (agent.id === "copilot" || isGrokSeat(agent.id)) {
       const messages = [false, true].map((resend) => renderNudgeText(actionPath, actionId, actionDigest, resend));
-      return this.deliverGrok(target, agent, messages[options.resend === true ? 1 : 0]!, actionId === undefined ? [] : messages,
+      return this.deliverSplitPrompt(target, agent, messages[options.resend === true ? 1 : 0]!, actionId === undefined ? [] : messages,
         assertAuthority, reserveSend);
     }
     // Hook evidence may excuse changed status text only while the vendor's own
@@ -2877,7 +2904,7 @@ export class TmuxController implements TerminalAdapter {
     target: string, agent: AgentConfig, text: string | null, preludeKeys: readonly string[], submit: readonly string[],
     send: (args: readonly string[]) => Promise<NudgeOutcome | null>, assertAuthority: () => void
   ): Promise<NudgeOutcome | null> {
-    if (agent.id === "antigravity" || isGrokSeat(agent.id)) {
+    if (agent.id === "antigravity" || agent.id === "copilot" || isGrokSeat(agent.id)) {
       // Preserve AGY's working delivery, which has no prompt-submit callback.
       // Grok is split too: its screen is checked again between text and Enter.
       for (const key of preludeKeys) {

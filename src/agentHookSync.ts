@@ -1,10 +1,10 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { trackedLookup, type TrackedLookup } from "./gitExec.js";
+import { localConfigGet, trackedLookup, type TrackedLookup } from "./gitExec.js";
 import { assertNoSymlink } from "./paths.js";
 import { atomicWriteJson, isGrokSeat } from "./state.js";
 import { coordNodeCommand } from "./githubAuth.js";
-import type { EffectOptions } from "./setupWorkspace.js";
+import { assertCopilotLauncher, copilotWrappers, checkCopilotSandboxHost, effectOptions, type EffectOptions } from "./setupWorkspace.js";
 import type { GuardVendor, LifecycleVendor } from "./agentEvent.js";
 
 export const AGENT_LIFECYCLE_HOOK_MARKER = "coord-managed-agent-lifecycle-v1";
@@ -15,12 +15,13 @@ const CLAUDE_EDITOR_MODE_MARKER = "COORD_CLAUDE_EDITOR_MODE=normal";
 
 /** Either id of the Grok seat uses Grok's guard; `cursor` hooks are only ever removed. */
 const vendorForAgent = (agent: string): Exclude<GuardVendor, "cursor"> | null =>
-  agent === "codex" || agent === "claude" || agent === "antigravity" ? agent : isGrokSeat(agent) ? "grok" : null;
+  agent === "copilot" || agent === "codex" || agent === "claude" || agent === "antigravity" ? agent : isGrokSeat(agent) ? "grok" : null;
 
 const legacyCursorHookPath = (clone: string): string => join(clone, ".cursor", "hooks.json");
 
 export const agentLifecycleHookPath = (clone: string, agent: string): string | null => {
   switch (vendorForAgent(agent)) {
+    case "copilot": return join(clone, ".github/copilot/settings.local.json");
     case "codex":
       return join(clone, ".codex", "hooks.json");
     case "claude":
@@ -51,6 +52,7 @@ export type JsonObject = Record<string, unknown>;
 /** No Node startup for plainly unrelated shell requests. Escaped JSON goes to
  * the decoder too (e.g. g\\u0069t), never to the substring fast path. */
 export const renderShellGuardHookCommand = (cliEntry: string, clone: string, vendor: GuardVendor): string => {
+  if (vendor === "copilot") return `COORD_AGENT_LIFECYCLE_HOOK=${AGENT_LIFECYCLE_HOOK_MARKER} ${coordNodeCommand(cliEntry)} ${shellQuote(resolve(cliEntry))} git-guard --vendor copilot --clone ${shellQuote(resolve(clone))}`;
   const allow = vendor === "cursor" ? '{"permission":"allow"}' : vendor === "antigravity" ? '{"decision":"allow"}' : '';
   const script = `payload=$(cat); case "$payload" in *git*|*\\\\*|*\\'*) printf '%s' "$payload" | ${coordNodeCommand(cliEntry)} ${shellQuote(resolve(cliEntry))} git-guard --vendor ${vendor} --clone ${shellQuote(resolve(clone))} ;; *) ${allow ? `printf '%s\\n' ${shellQuote(allow)}` : ':'} ;; esac`;
   return `COORD_AGENT_LIFECYCLE_HOOK=${AGENT_LIFECYCLE_HOOK_MARKER} /bin/sh -c ${shellQuote(script)}`;
@@ -62,7 +64,7 @@ export const hasManagedGuard = (document: unknown, agent: string): boolean => {
   if (!isObject(document)) return false;
   const hooks = agent === "antigravity" ? document[ANTIGRAVITY_HOOK_NAME] : document.hooks;
   if (!isObject(hooks)) return false;
-  const entries = hooks.PreToolUse;
+  const entries = agent === "copilot" ? hooks.preToolUse : hooks.PreToolUse;
   const vendor = vendorForAgent(agent);
   if (!Array.isArray(entries)) return false;
   const managed = (handler: unknown): boolean => {
@@ -70,6 +72,7 @@ export const hasManagedGuard = (document: unknown, agent: string): boolean => {
     return !!command && command.startsWith(`COORD_AGENT_LIFECYCLE_HOOK=${AGENT_LIFECYCLE_HOOK_MARKER} `) &&
       command.includes(` git-guard --vendor ${vendor} `);
   };
+  if (vendor === "copilot") return entries.some(managed);
   return entries.some(entry => isObject(entry) && Array.isArray(entry.hooks) && entry.hooks.some(managed));
 };
 
@@ -93,7 +96,7 @@ const hooksObject = (document: JsonObject, path: string): JsonObject => {
 };
 
 const commandOf = (value: unknown): string | null =>
-  isObject(value) && typeof value.command === "string" ? value.command : null;
+  isObject(value) && typeof value.command === "string" ? value.command : isObject(value) && typeof value.bash === "string" ? value.bash : null;
 
 const ownsClaudeEditorMode = (document: JsonObject, path: string): boolean =>
   eventArray(hooksObject(document, path), "SessionStart", path).some((entry) =>
@@ -135,6 +138,33 @@ export const cursorManagedEvents = ["sessionStart", "beforeSubmitPrompt", "stop"
   "postToolUse", "postToolUseFailure", "afterAgentResponse", "beforeShellExecution"] as const;
 const antigravityEvents = ["PreInvocation", "PostInvocation", "Stop"] as const;
 
+const copilotEvents = ["sessionStart", "sessionEnd", "userPromptSubmitted", "preToolUse", "postToolUse", "agentStop", "errorOccurred", "permissionRequest"];
+const editorMarker = "COORD_COPILOT_EDITOR_MODE=normal ";
+const ownsCopilotMode = (doc: JsonObject) => isObject(doc.hooks) && Array.isArray(doc.hooks.sessionStart) &&
+  doc.hooks.sessionStart.some(entry => commandOf(entry)?.startsWith(editorMarker));
+
+const copilotConflict = (clone: string, lookup: TrackedLookup, local: string): string | null => {
+  const dir = join(clone, ".github/hooks");
+  if (isRedirected(clone, dir)) return dir;
+  if (existsSync(dir)) {
+    const file = readdirSync(dir).find(name => /\.json$/i.test(name));
+    if (file) return join(dir, file);
+  }
+  for (const file of [join(clone, ".claude/settings.json"), join(clone, ".claude/settings.local.json"), join(clone, ".github/copilot/settings.json"), local]) {
+    const tracked = lookup(file);
+    if (isRedirected(clone, file) || (tracked && (file === local || !existsSync(file)))) return file;
+    try {
+      const doc = readDocument(file);
+      if (doc.disableAllHooks === true) return file;
+      for (const entries of Object.values(hooksObject(doc, file))) {
+        if (!Array.isArray(entries) || entries.some(entry => file !== local ||
+          !commandOf(entry)?.includes("COORD_AGENT_LIFECYCLE_HOOK=" + AGENT_LIFECYCLE_HOOK_MARKER))) return file;
+      }
+    } catch { return file; }
+  }
+  return null;
+};
+
 const plannedDocument = (input: {
   path: string;
   clone: string;
@@ -142,6 +172,19 @@ const plannedDocument = (input: {
   vendor: Exclude<GuardVendor, "cursor">;
   existing: JsonObject;
 }): JsonObject => {
+  if (input.vendor === "copilot") {
+    const managed = !Object.hasOwn(input.existing, "editorMode") || ownsCopilotMode(input.existing);
+    const hooks: JsonObject = {};
+    for (const event of copilotEvents) {
+      const prefix = managed && event === "sessionStart" ? editorMarker : "";
+      hooks[event] = [
+        ...(event === "preToolUse" ? [{ type: "command", matcher: "bash|powershell", timeoutSec: 10,
+          bash: renderShellGuardHookCommand(input.cliEntry, input.clone, "copilot") }] : []),
+        { type: "command", timeoutSec: 5, bash: prefix + renderAgentLifecycleHookCommand(input.cliEntry, input.clone, "copilot", event) }
+      ];
+    }
+    return { ...input.existing, hooks, ...(managed ? { editorMode: "normal" } : {}) };
+  }
   if (input.vendor === "codex" || input.vendor === "claude" || input.vendor === "grok") {
     const { vendor } = input;
     const managesEditorMode = input.vendor === "claude" &&
@@ -226,6 +269,21 @@ export const syncAgentLifecycleHooks = (input: {
   const vendor = vendorForAgent(input.agent);
   const path = agentLifecycleHookPath(input.clone, input.agent);
   if (vendor === null || path === null) return { supported: false, path: null, changed: false };
+  if (vendor === "copilot") {
+    const stale = join(input.clone, ".claude/settings.local.json");
+    if (!lookup(stale) && !isRedirected(input.clone, stale) && existsSync(stale)) {
+      const handlers = Object.values(hooksObject(readDocument(stale), stale)).flat();
+      if (handlers.length && handlers.every(entry => isObject(entry) && Array.isArray(entry.hooks) &&
+        entry.hooks.every(handler => commandOf(handler)?.includes(AGENT_LIFECYCLE_HOOK_MARKER))))
+        removeHooksFrom(input.clone, stale, "claude", input.options, lookup);
+    }
+    const conflict = copilotConflict(input.clone, lookup, path);
+    if (conflict) {
+      if (!isRedirected(input.clone, path)) removeHooksFrom(input.clone, path, vendor, input.options, lookup);
+      input.options.log(`Copilot blocked by conflicting hooks at ${conflict}. Resolve the conflict and rerun coord install.\n`);
+      return { supported: true, path, changed: false };
+    }
+  }
   if (vendor === "grok") {
     for (const file of [legacyCursorHookPath(input.clone), path]) {
       if (isRedirected(input.clone, file)) {
@@ -278,6 +336,7 @@ export const removeAgentLifecycleHooks = (input: {
 
 /** Remove only coord's marked handlers from one vendor file. */
 const removeHooksFrom = (clone: string, path: string, vendor: GuardVendor, options: EffectOptions, lookup: TrackedLookup): AgentHookRemovalOutcome => {
+  if (vendor === "copilot" && isRedirected(clone, path)) return { path, changed: false, kept: true, redirected: path };
   const input = { clone, options };
   const tracked = lookup(path);
   if (tracked) return { path, changed: false, kept: true, tracked };
@@ -287,11 +346,11 @@ const removeHooksFrom = (clone: string, path: string, vendor: GuardVendor, optio
   let found = false;
   if (vendor !== "antigravity") {
     const hooks = { ...hooksObject(existing, path) };
-    const events = vendor === "cursor" ? cursorManagedEvents : nestedEvents[vendor];
+    const events = vendor === "copilot" ? copilotEvents : vendor === "cursor" ? cursorManagedEvents : nestedEvents[vendor];
     for (const event of events) {
       const values = eventArray(hooks, event, path);
       const kept = values.flatMap((entry) => {
-        if (vendor === "cursor") {
+        if (vendor === "cursor" || vendor === "copilot") {
           const managed = commandOf(entry)?.includes(AGENT_LIFECYCLE_HOOK_MARKER) === true;
           if (managed) found = true;
           return managed ? [] : [entry];
@@ -325,6 +384,7 @@ const removeHooksFrom = (clone: string, path: string, vendor: GuardVendor, optio
     }
   }
   if (!found) return { path, changed: false, kept: false };
+  if (vendor === "copilot" && next.editorMode === "normal" && ownsCopilotMode(existing)) delete next.editorMode;
   if (vendor === "claude" && next.editorMode === "normal" && ownsClaudeEditorMode(existing, path)) {
     delete next.editorMode;
   }
@@ -348,6 +408,10 @@ export const inspectAgentLifecycleHooks = (input: {
   const vendor = vendorForAgent(input.agent);
   const path = agentLifecycleHookPath(input.clone, input.agent);
   if (vendor === null || path === null) return { kind: "unsupported", path: null };
+  if (vendor === "copilot") {
+    const conflict = copilotConflict(input.clone, input.tracked ?? trackedLookup(input.clone), path);
+    if (conflict) return { kind: "modified", path: conflict };
+  }
   if (vendor === "grok" && isRedirected(input.clone, path)) return { kind: "modified", path };
   const tracked = (input.tracked ?? trackedLookup(input.clone))(path);
   if (tracked) return { kind: "tracked", path: tracked };
@@ -506,3 +570,14 @@ export const removeAntigravityStatusLine = (input: {
   }
   return { changed: true, kept: false };
 };
+
+export function assertCopilotLaunchReady(clone: string, launcher: string, branch: string) {
+  const cliEntry = localConfigGet(clone, "coord.cliEntry");
+  if (!cliEntry) throw new Error("Missing coord.cliEntry. Run coord install.");
+  const hooks = inspectAgentLifecycleHooks({ clone, agent: "copilot", cliEntry });
+  if (hooks.kind !== "current") throw new Error(`Missing or conflicting Copilot hooks at ${hooks.path}. Resolve and re-run coord install.`);
+  assertCopilotLauncher(clone, launcher, branch);
+  copilotWrappers(clone, "check", effectOptions(() => {}, true));
+  checkCopilotSandboxHost();
+}
+

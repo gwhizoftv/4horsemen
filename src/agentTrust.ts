@@ -1,4 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { localConfigGet, localConfigSet, localConfigUnset } from "./gitExec.js";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { isObject, readDocument } from "./agentHookSync.js";
@@ -55,7 +56,7 @@ export const syncAgentTrust = (input: {
   env?: NodeJS.ProcessEnv;
   options: EffectOptions;
 }): void => {
-  if (input.home === null || !["claude", "codex", "antigravity"].includes(input.agent)) return;
+  if (input.home === null || !["claude", "codex", "antigravity", "copilot"].includes(input.agent)) return;
   const home = resolve(input.home ?? homedir());
   const env = input.env ?? (input.home === undefined ? process.env : {});
   const canonical = (path: string) => existsSync(path) ? realpathSync(path) : resolve(path);
@@ -78,6 +79,10 @@ export const syncAgentTrust = (input: {
     }
   };
   switch (input.agent) {
+    case "copilot": {
+      updateCopilotTrust(clone, home, env, input.options, false);
+      return;
+    }
     case "codex": {
       const path = join(agentCodexHome(home, env), "config.toml");
       const before = existsSync(path) ? readFileSync(path, "utf8") : "";
@@ -201,3 +206,67 @@ export const assertGrokPolicy = (input: { clone: string; profile: string; host: 
     if (!entry.some((line) => /^\s*trusted\s*=\s*true\s*(?:#.*)?$/.test(line))) refuse(store, "records that this clone is not trusted");
   }
 };
+
+const copilotHome = (home: string, env: NodeJS.ProcessEnv) => resolve(env.COPILOT_HOME || join(home, ".copilot"));
+
+function copilotJson(path: string) {
+  const text = existsSync(path) ? readFileSync(path, "utf8") : "{}";
+  const header = /^(?:\s*\/\/[^\n]*\n)*/.exec(text)![0];
+  const doc: unknown = JSON.parse(text.slice(header.length));
+  if (!isObject(doc)) throw new Error(`Invalid Copilot settings at ${path}`);
+  return { header, doc };
+}
+
+export function copilotModel(home: string, env: NodeJS.ProcessEnv) {
+  const model = env.COPILOT_MODEL || copilotJson(join(copilotHome(home, env), "settings.json")).doc.model;
+  return typeof model === "string" ? model : undefined;
+}
+
+export function inspectCopilotAuth(home: string, env: NodeJS.ProcessEnv) {
+  if (env.COPILOT_GITHUB_TOKEN?.trim()) return "token";
+  try {
+    if (env.COPILOT_PROVIDER_BASE_URL) {
+      const host = new URL(env.COPILOT_PROVIDER_BASE_URL).hostname;
+      return ["localhost", "127.0.0.1", "[::1]"].includes(host) || env.COPILOT_PROVIDER_API_KEY ||
+        env.COPILOT_PROVIDER_BEARER_TOKEN || env.COPILOT_PROVIDER_API_KEY_COMMAND ? "provider" : "missing";
+    }
+    const root = copilotHome(home, env);
+    const { doc } = copilotJson(join(root, "config.json"));
+    const last = doc.last_logged_in_user ?? doc.lastLoggedInUser;
+    const users = doc.logged_in_users ?? doc.loggedInUsers;
+    const login = (v: unknown) => isObject(v) ? v.login ?? v.user : v;
+    const active = Array.isArray(users) && users.find(u => login(u) && (!last || login(u) === login(last)));
+    if (!active) return last ? "stale" : "missing";
+    if (copilotJson(join(root, "settings.json")).doc.storeTokenPlaintext === true) {
+      return isObject(doc.copilot_tokens) && Object.entries(doc.copilot_tokens).some(([key, value]) =>
+        key.split(/[:/]/).includes(String(login(active))) && typeof value === "string" && value.trim()) ? "token" : "stale";
+    }
+    return "saved-unverified";
+  } catch { return "stale"; }
+}
+
+export function updateCopilotTrust(clone: string, home: string, env: NodeJS.ProcessEnv, options: EffectOptions, remove: boolean) {
+  const key = "coord.copilotTrust";
+  const receipt = localConfigGet(clone, key);
+  if (remove && !receipt) return;
+  const dir = copilotHome(home, env);
+  const configPath = join(existsSync(dir) ? realpathSync(dir) : dir, "config.json");
+  const identity = JSON.stringify({ configPath, clone: realpathSync(clone) });
+  if (receipt && receipt !== identity) {
+    options.log("Kept Copilot trust because the registered home or clone changed. Review folder trust manually.\n");
+    return;
+  }
+  if (lstatSync(configPath, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`Resolve symlink at ${configPath} before syncing trust`);
+  const { doc, header } = copilotJson(configPath);
+  const folders = doc.trustedFolders ?? [];
+  if (!Array.isArray(folders) || !folders.every(v => typeof v === "string")) throw new Error(`Repair trustedFolders in ${configPath}`);
+  const root = realpathSync(clone);
+  if (folders.includes(root) === remove) {
+    options.changes.push(`${remove ? "remove" : "add"} Copilot trust for ${root}`);
+    if (options.dryRun) return;
+    doc.trustedFolders = remove ? folders.filter(v => v !== root) : [...folders, root];
+    atomicWriteJson(dirname(configPath), configPath, doc, header);
+    if (!remove) localConfigSet(clone, key, identity);
+  }
+  if (remove && !options.dryRun) localConfigUnset(clone, key);
+}

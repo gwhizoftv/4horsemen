@@ -378,3 +378,9 @@ it("reports empty checks and pending future entry points without fabricating a p
   expect(report).toContain("Pending future check: Native suite has not merged");
   expect(report).not.toContain("Added checks verified");
 });
+
+it("reports the frozen Copilot starting model", () => {
+  const run = start("owner-only");
+  run.agents = [{ ...run.agents[0]!, id: "copilot", model: "my-model" }];
+  expect(renderIssueReport(run, complete())).toContain("copilot: starting model my-model");
+});

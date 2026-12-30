@@ -1,3 +1,5 @@
+import { inspectCopilotAuth } from "./agentTrust.js";
+import { assertCopilotLaunchReady } from "./agentHookSync.js";
 import { missingNodePins } from "./verificationEnvironment.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -353,7 +355,7 @@ const checkClone = (input: {
           "lifecycleHooks",
           clone,
           `Agent '${input.agent.id}' has nudge delivery enabled but no supported lifecycle-hook vendor mapping or terminal delivery adapter.`,
-          "Use a supported agent id (claude, codex, grok, antigravity, or muse), or set delivery to pull so automatic nudging is not promised."
+          "Use a supported agent id (claude, codex, grok, antigravity, copilot, or muse), or set delivery to pull so automatic nudging is not promised."
         )
       );
     } else if (lifecycle.kind === "missing") {
@@ -580,6 +582,22 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
       "Open Terminal and rerun coord onboard or coord install. Recently imported profiles may take a moment to appear.");
   }
   const findings = [
+    ...config.agents.filter(agent => agent.id === "copilot").flatMap(agent => {
+      const clone = cloneOf(configPath, agent.root);
+      const home = options.home ?? env.HOME ?? homedir();
+      const problems: DoctorFinding[] = [];
+      if (!resolvesExecutable("copilot", clone, { ...env, PATH: join(home, ".local/bin") + ":" + (env.PATH ?? "") }))
+        problems.push(finding("toolchain", "copilot", "GitHub Copilot CLI is missing.", "Install @github/copilot and run copilot login."));
+      else if (options.home !== null) {
+        const auth = inspectCopilotAuth(home, env);
+        if (auth === "saved-unverified") warnings.push("Copilot saved login found. Keychain access cannot be verified offline. Run copilot login if needed.");
+        if (auth === "stale" || auth === "missing")
+          problems.push(finding("toolchain", "copilot", `Copilot login is ${auth}.`, "Run copilot login or set COPILOT_GITHUB_TOKEN."));
+      }
+      try { assertCopilotLaunchReady(clone, agent.launcher, config.baseBranch); }
+      catch (err) { problems.push(finding("toolchain", clone, String(err), "Resolve the reported conflict and rerun coord install.")); }
+      return problems;
+    }),
     ...checkInstallRoot(config),
     ...config.agents.flatMap((agent) => checkClone({
       config, configPath, agent, installDigest, warnings, home: options.home === undefined ? homedir() : options.home

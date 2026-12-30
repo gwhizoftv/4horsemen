@@ -812,3 +812,18 @@ describe("ready-driven delivery and stall watchdog", () => {
     });
   });
 });
+
+it("refuses Copilot repair after a conflicting Claude hook appears", async () => {
+  const f = safetyFixture("copilot");
+  const start = readStartState(f.paths);
+  const agent = start.agents[0]!;
+  agent.root = join(f.paths.coordRoot, "repair-clone");
+  mkdirSync(join(agent.root, ".claude"), { recursive: true });
+  git(agent.root, "init", "-q");
+  git(agent.root, "config", "coord.cliEntry", "/coord/dist/main.js");
+  writeFileSync(join(agent.root, agent.launcher), "#!/bin/bash\n", { mode: 0o755 });
+  writeFileSync(f.paths.start, JSON.stringify(start));
+  writeFileSync(join(agent.root, ".claude/settings.json"), '{"hooks":{"Stop":[{}]}}');
+  f.ui.dead = true;
+  await expect(f.makeLoop().restoreTerminals()).rejects.toThrow(/\.claude\/settings.json/);
+});

@@ -32,6 +32,7 @@ export const containmentPolicy = (
 };
 
 export const shellGuardResponse = (vendor: GuardVendor, reason?: string): Record<string, unknown> => {
+  if (vendor === "copilot") return reason ? { permissionDecision: "deny", permissionDecisionReason: reason } : {};
   if (vendor === "cursor") return reason === undefined ? { permission: "allow" }
     : { permission: "deny", user_message: reason, agent_message: reason };
   if (vendor === "antigravity") return reason === undefined ? { decision: "allow" } : { decision: "deny", reason };
@@ -43,14 +44,18 @@ export const shellGuardResponse = (vendor: GuardVendor, reason?: string): Record
 export const normalizeShellRequest = (vendor: GuardVendor, value: unknown, clone: string) => {
   const raw = object(value);
   if (!raw) return null;
-  const tool = object(raw.tool_input) ?? {};
+  let tool = object(raw.tool_input) ?? {};
+  if (vendor === "copilot" && raw.toolArgs !== undefined) {
+    try { tool = object(typeof raw.toolArgs === "string" ? JSON.parse(raw.toolArgs) : raw.toolArgs) ?? {}; }
+    catch { return null; }
+  }
   const args = object(object(raw.toolCall)?.args) ?? {};
-  const command: unknown = vendor === "cursor" ? raw.command : vendor === "antigravity" ? args.CommandLine : tool.command;
+  const command: unknown = vendor === "cursor" ? raw.command : vendor === "antigravity" ? args.CommandLine : vendor === "copilot" ? tool.command ?? tool.cmd : tool.command;
   if (typeof command !== "string" && !(Array.isArray(command) && command.every((part) => typeof part === "string"))) return null;
   return {
     command: command as string | string[],
     cwd: stringField(args, "Cwd") ?? stringField(tool, "cwd") ?? stringField(raw, "cwd") ?? clone,
-    sessionId: stringField(raw, "session_id", "conversation_id", "conversationId") ?? null,
+    sessionId: stringField(raw, "session_id", "sessionId", "conversation_id", "conversationId") ?? null,
     vendorVersion: stringField(raw, "cursor_version", "version", "cli_version") ?? "unknown"
   };
 };
@@ -284,6 +289,21 @@ export const guardShellRequest = (input: {
   vendor: GuardVendor; clone: string; raw: unknown; env: NodeJS.ProcessEnv; warn?: (message: string) => void;
 }): Record<string, unknown> => {
   const request = normalizeShellRequest(input.vendor, input.raw, input.clone);
+  if (input.vendor === "copilot") {
+    if (!request) return shellGuardResponse(input.vendor, "Cannot validate Copilot shell arguments");
+    const cmd = Array.isArray(request.command) ? request.command.join(" ") : request.command;
+    if (/(?:>|\b(?:tee|cp|mv|rm|touch|truncate|chmod|ln|install|sed -i)\s)/.test(cmd)) {
+      const allowed = [input.env.COORD_COPILOT_RESPONSES, input.env.COORD_COPILOT_DROP];
+      const roots = [input.env.COORD_COPILOT_RUNTIME, input.env.COORD_COPILOT_MAILBOX];
+      for (const word of cmd.split(/[\s>'";|]+/)) {
+        const path = resolve(request.cwd, word);
+        const under = (root?: string) => !!root && (path === root || path.startsWith(root + "/"));
+        if ((roots.some(under) && !allowed.some(under)) || [".coord/bin", ".coord/copilot-sandbox.sb", ".git/hooks",
+          ".github/copilot/settings.local.json", "start-copilot.sh"].some(rel => under(join(input.clone, rel))))
+          return shellGuardResponse(input.vendor, "Coordinator path is read-only");
+      }
+    }
+  }
   if (!request || !/^[1-9][0-9]*$/.test(input.env.COORD_ISSUE ?? "")) return shellGuardResponse(input.vendor);
   const deadline = Date.now() + 5000;
   for (const call of staticGitCalls(request.command, request.cwd, input.env)) {

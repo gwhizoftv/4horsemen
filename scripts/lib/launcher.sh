@@ -36,9 +36,10 @@ launcher_environment() {
   if [[ -n "$coord_agent_node" ]]; then
     search="$(dirname "$coord_agent_node"):$search"
   fi
-  if [[ "$1" == claude || "$1" == antigravity || "$1" == muse ]]; then
+  if [[ "$1" == claude || "$1" == antigravity || "$1" == muse || "$1" == copilot ]]; then
     search="$HOME/.local/bin:$search"
   fi
+  if [[ "$1" == copilot ]]; then export COPILOT_AUTO_UPDATE=false COPILOT_DISABLE_LOGIN_SHELL_ENV=1; fi
   if [[ "$1" == opencode ]]; then
     search="$search:$HOME/.opencode/bin"
     export OPENCODE_DISABLE_AUTOUPDATE=1
@@ -60,7 +61,7 @@ launcher_environment() {
     nvm use
     echo "Node: $(node --version)"
   fi
-  if [[ "$1" == antigravity || "$1" == muse ]]; then
+  if [[ "$1" == antigravity || "$1" == muse || "$1" == copilot ]]; then
     export PATH="$HOME/.local/bin:$PATH"
   fi
   if [[ "$1" == muse ]]; then
@@ -214,7 +215,7 @@ launcher_executable() {
   case "$1" in
     cursor|grok) printf 'grok\n' ;;
     antigravity) printf 'agy\n' ;;
-    claude|codex|gemini|muse|opencode) printf '%s\n' "$1" ;;
+    claude|codex|gemini|muse|copilot|opencode) printf '%s\n' "$1" ;;
     *) return 1 ;;
   esac
 }
@@ -270,6 +271,9 @@ launcher_command() {
       # No mailbox grant: gemini is not a configured coordination harness and
       # has no completion receipt to write.
       printf 'exec "${coord_agent_cmd[@]}"\n'
+      ;;
+    copilot)
+      printf 'exec "${coord_agent_cmd[@]}" --no-auto-update ${coord_copilot_args[@]+"${coord_copilot_args[@]}"}\n'
       ;;
     opencode)
       # Interactive, pull-only participant. --model is supplied by tmux or the
@@ -598,7 +602,11 @@ write_launcher() {
   command="$(launcher_command "$agent")" || return 1
   executable="$(launcher_executable "$agent")" || return 1
   setup="launcher_environment \"$agent\" \"$executable\""
-  if [[ "$agent" == cursor || "$agent" == grok ]]; then
+  if [[ "$agent" == copilot ]]; then
+    setup="$(declare -f launcher_prepare_copilot)
+$setup"
+    prepare='launcher_prepare_copilot "$@"'
+  elif [[ "$agent" == cursor || "$agent" == grok ]]; then
     setup="# coord-grok-launcher-v1
 $(declare -f launcher_find_grok launcher_select_grok launcher_probe launcher_check_grok launcher_prepare_grok)
 $setup"
@@ -747,4 +755,85 @@ $command
 EOF
 
   chmod +x "$path"
+}
+
+# Parse only data records emitted by copilot-launch. Never evaluate CLI output.
+launcher_prepare_copilot() {
+  local plan key value entry model=""
+  coord_copilot_args=()
+  if [[ $# != 0 && ( $# != 2 || "$1" != --model || -z "${2:-}" ) ]]; then return 1; fi
+  unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN COPILOT_ALLOW_ALL COPILOT_BASH_PATH
+  entry="$(git config --local --get coord.cliEntry)"
+  plan="$("$coord_agent_node" "$entry" copilot-launch --clone "$PWD")" || return 1
+  while IFS='=' read -r key value; do
+    case "$key" in
+      model) model="$value" ;;
+      arg) coord_copilot_args+=("$value") ;;
+      RUNTIME|MAILBOX|RESPONSES|DROP|CONFIG|ISSUE|CLONE) export "COORD_COPILOT_$key=$value" ;;
+      *) return 1 ;;
+    esac
+  done <<< "$plan"
+  if [[ -n "${COORD_ISSUE:-}" && "${COORD_MANUAL:-}" != 1 ]]; then
+    [[ -n "$model" && -n "${COORD_COPILOT_CLONE:-}" && ( $# == 0 || "$model" == "$2" ) ]] || return 1
+    export COPILOT_BASH_PATH="$COORD_COPILOT_CLONE/.coord/bin/copilot-bash"
+  elif [[ $# == 2 ]]; then model="$2"; fi
+  if [[ -n "$model" ]]; then coord_copilot_args+=(--model "$model"); fi
+}
+
+write_gh_wrapper() {
+  cat > "$1" <<'GH'
+#!/bin/bash
+# coord-managed-gh-wrapper
+set -eu
+bin="$(cd "$(dirname "$0")" && pwd -P)"
+real="$(PATH="${PATH#"$bin:"}" type -P gh)"
+[[ -n "$real" && "$real" != "$0" ]] || exit 126
+account="$(git -C "$bin/../.." config --local --get coord.githubAccount || true)"
+if [[ -n "$account" && "${COORD_GH_DELEGATE:-}" != 1 ]]; then
+  for arg in "$@"; do
+    [[ "$arg" == -* ]] && continue
+    [[ "$arg" == auth ]] && exec "$real" "$@"
+    break
+  done
+  unset GH_TOKEN GITHUB_TOKEN
+  GH_TOKEN="$("$real" auth token --hostname github.com --user "$account")"
+  [[ -n "$GH_TOKEN" ]] || exit 126
+  export GH_TOKEN GH_PROMPT_DISABLED=1
+fi
+exec "$real" "$@"
+GH
+}
+
+write_copilot_bash_wrapper() {
+  cat > "$1" <<'BASH'
+#!/bin/bash
+# coord-managed-copilot-bash-wrapper
+set -eu
+if [[ "${COPILOT_HOOK_DEPTH:-}" == 1 && -z "${COPILOT_AGENT_SESSION_ID:-}" ]]; then
+  exec /bin/bash "$@"
+fi
+clone="${COORD_COPILOT_CLONE:?}"
+issue="${COORD_COPILOT_ISSUE:?}"
+seat="$issue/agents/copilot"
+if [[ "$OSTYPE" == darwin* ]]; then
+  export TMPDIR="$clone/.coord/tmp"
+  exec /usr/bin/sandbox-exec -f "$clone/.coord/copilot-sandbox.sb" /bin/bash "$@"
+fi
+opts=(--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp
+  --tmpfs "${COORD_COPILOT_RUNTIME:?}" --tmpfs "${COORD_COPILOT_MAILBOX:?}")
+for path in "${COORD_COPILOT_CONFIG:?}" "$issue/start.json" "$seat/hook-binding.json"; do
+  opts+=(--ro-bind "$path" "$path")
+done
+for path in "$issue/agent-lifecycle.json" "$issue/inputs" "$issue/worktrees" "$seat/action.md" "$seat/protocol.md"; do
+  if [[ -e "$path" ]]; then opts+=(--ro-bind "$path" "$path"); fi
+done
+for path in "$clone" "${COORD_COPILOT_RESPONSES:?}" "${COORD_COPILOT_DROP:?}"; do
+  opts+=(--bind "$path" "$path")
+done
+for path in "$clone/.coord/bin" "$clone/.github/copilot/settings.local.json" "$clone/start-copilot.sh" "$clone/.git/hooks"; do
+  opts+=(--ro-bind "$path" "$path")
+done
+opts+=(--remount-ro "$COORD_COPILOT_RUNTIME" --remount-ro "$COORD_COPILOT_MAILBOX")
+exec /usr/bin/bwrap "${opts[@]}" -- /bin/bash "$@"
+BASH
 }

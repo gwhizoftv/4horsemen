@@ -15,7 +15,7 @@ import { runsGrokLauncher } from "./setupWorkspace.js";
 import { appendJournal, isGrokSeat, readCursorsState, readStartState } from "./state.js";
 import { listIssueNumbersInWorkspace, workspaceLocationFromConfig } from "./workspace.js";
 
-export const lifecycleVendorSchema = z.enum(["codex", "claude", "cursor", "antigravity"]);
+export const lifecycleVendorSchema = z.enum(["codex", "claude", "cursor", "antigravity", "copilot"]);
 export type LifecycleVendor = z.infer<typeof lifecycleVendorSchema>;
 
 /** Grok runs coord's shell guard but reports no lifecycle events. */
@@ -98,8 +98,8 @@ export const normalizeAgentEvent = (
     return null;
   }
 
-  if (vendor === "claude") {
-    const sessionId = stringField(raw, "session_id");
+  if (vendor === "claude" || vendor === "copilot") {
+    const sessionId = stringField(raw, "session_id", "sessionId");
     const turnId = stringField(raw, "turn_id", "prompt_id");
     const common = {
       eventName,
@@ -108,14 +108,17 @@ export const normalizeAgentEvent = (
     };
     if (normalizedName === "sessionstart") return { kind: "session-start", ...common };
     if (normalizedName === "sessionend") return { kind: "session-end", ...common };
-    if (normalizedName === "userpromptsubmit") {
-      return {
-        kind: "prompt-submitted",
-        ...common,
-        ...(action === null
-          ? {}
-          : { actionId: action.actionId, actionDigest: action.actionDigest, actionPath: action.actionPath })
-      };
+    if (normalizedName === "userpromptsubmit" || normalizedName === "userpromptsubmitted") {
+      return { kind: "prompt-submitted", ...common, ...(action === null ? {} :
+        { actionId: action.actionId, actionDigest: action.actionDigest, actionPath: action.actionPath }) };
+    }
+    if (vendor === "copilot" && normalizedName === "agentstop") return { kind: "stopped", ...common };
+    if (vendor === "copilot" && normalizedName === "erroroccurred") {
+      const nested = object(raw.error) ?? {};
+      return { kind: "failed", ...common, failure: { vendor,
+        error: stringField(raw, "error", "errorType", "code") ?? stringField(nested, "name") ?? null,
+        errorDetails: stringField(raw, "message", "errorMessage", "details") ?? stringField(nested, "message") ?? null,
+        lastAssistantMessage: null } };
     }
     if (normalizedName === "stopfailure") {
       // Actual StopFailure fields only; no invented error_type/error_message aliases.
@@ -298,7 +301,7 @@ export const handleAgentEvent = (input: HandleAgentEventInput): HandleAgentEvent
     (Number.isInteger(envIssue) && envIssue > 0 ? envIssue : undefined) ??
     issueFromRaw(raw);
   const name = eventNameOf(raw, input.explicitEvent).toLowerCase();
-  if ((input.vendor === "claude" || input.vendor === "codex") &&
+  if ((input.vendor === "claude" || input.vendor === "codex" || input.vendor === "copilot") &&
       (name === "permissionrequest" || name === "interrupt")) {
     const ignored = { observed: false, issue: issue ?? null, agent, state: null };
     if (issue == null || configuredAgent !== agent || input.vendor !== agent ||
@@ -310,7 +313,7 @@ export const handleAgentEvent = (input: HandleAgentEventInput): HandleAgentEvent
     if (start.issue !== issue || !seat || resolve(dirname(start.configPath), seat.root) !== clone ||
         !cursors.activeRoster.includes(agent) || cursors.completed || cursors.abandoned) return ignored;
     const observed = recordDisplayEvent(paths, agent, name === "interrupt" ? "interrupt" : "permission",
-      stringField(raw, "session_id"), stringField(raw, "turn_id", "prompt_id"), input.now ?? new Date().toISOString());
+      stringField(raw, "session_id", "sessionId"), stringField(raw, "turn_id", "prompt_id"), input.now ?? new Date().toISOString());
     return { ...ignored, observed };
   }
   if (issue === null || issue === undefined) {

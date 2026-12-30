@@ -296,3 +296,20 @@ describe("coord uninstall — scope", () => {
     expect(existsSync(join(otherWorkspace, "owner-ui"))).toBe(true);
   });
 });
+
+it("keeps an edited Copilot wrapper and trust in a different home", () => {
+  const f = trackedProduct();
+  const clone = installOnce(f, { agents: ["copilot"] }).clones[0]!;
+  const home = join(f.workspaceRoot, "other-home");
+  const config = join(home, ".copilot/config.json");
+  mkdirSync(dirname(config), { recursive: true });
+  const text = JSON.stringify({ trustedFolders: [clone] });
+  writeFileSync(config, text);
+  const wrapper = join(clone, ".coord/bin/gh");
+  writeFileSync(wrapper, "owner");
+  uninstallOnce(f, { home });
+  expect(readFileSync(config, "utf8")).toBe(text);
+  expect(readFileSync(wrapper, "utf8")).toBe("owner");
+  for (const path of [".coord/bin/git", ".coord/bin/copilot-bash", "start-copilot.sh", ".github/copilot/settings.local.json"])
+    expect(existsSync(join(clone, path))).toBe(false);
+});

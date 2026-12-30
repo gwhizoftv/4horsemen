@@ -13,13 +13,13 @@ import {
 } from "./support/installFixture.js";
 
 describe("agent settings on reinstall", () => {
-  it.each(["codex", "claude", "cursor", "grok", "antigravity", "muse", "opencode"])("keeps %s overrides across two builds", id => {
+  it.each(["codex", "claude", "cursor", "grok", "antigravity", "muse", "opencode", "copilot"])("keeps %s overrides across two builds", id => {
     const { config, build } = configuredWorkspace({ agents: [id] });
     const grok = id === "cursor" || id === "grok";
     const agent = config.agents[0]!;
     Object.assign(agent, { root: "stale", delivery: "pull", xterm: { theme: "Grass" }, terminalProfile: "Custom",
       nudgePrelude: ["Custom"], nudgeSubmit: ["C-x"], harnessProcess: "custom" });
-    if (grok || id === "opencode") agent.model = "vendor/model";
+    if (grok || id === "copilot" || id === "opencode") agent.model = "vendor/model";
     if (id === "codex") agent.codexQuota = { accountId: "account", codexHome: "/custom", validatedVersion: "1.2.3" };
     const log = vi.fn();
     const saved = build({ saved: config, log });

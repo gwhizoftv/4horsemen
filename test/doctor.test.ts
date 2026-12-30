@@ -450,3 +450,19 @@ describe("coord doctor — broken clones and configs", () => {
     expect(report(fixture).findings.map((item) => item.code)).toContain(DOCTOR_CODES.hooks);
   });
 });
+
+it("checks Copilot login offline without treating workspace credentials as sign-in", () => {
+  const { fixture, workspaceRoot } = installed(undefined, ["copilot"]);
+  const home = join(workspaceRoot, "copilot-home");
+  const bin = join(home, ".local/bin");
+  mkdirSync(bin, { recursive: true });
+  const check = (token = "") => doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home,
+    env: { PATH: bin, GH_TOKEN: "workspace", COPILOT_GITHUB_TOKEN: token } }).findings.filter(f => f.subject === "copilot");
+  expect(check()[0]?.message).toContain("missing");
+  writeFileSync(join(bin, "copilot"), "#!/bin/sh", { mode: 0o755 });
+  expect(check()[0]?.remediation).toContain("copilot login");
+  mkdirSync(join(home, ".copilot"));
+  writeFileSync(join(home, ".copilot/config.json"), '{"last_logged_in_user":"old","logged_in_users":[]}');
+  expect(check()[0]?.message).toContain("stale");
+  expect(check("copilot")).toEqual([]);
+});

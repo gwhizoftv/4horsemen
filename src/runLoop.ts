@@ -131,6 +131,7 @@ import {
   type WorkflowStepId
 } from "./steps.js";
 import { containmentPolicy, ingestContainmentProbe } from "./shellGuard.js";
+import { assertCopilotLaunchReady } from "./agentHookSync.js";
 import { assertGrokLaunchReady, checkGrokHost } from "./grokSandbox.js";
 import { finalRetryMessage, currentScrollbackWait, holdRecoveryCommand, holdDescription, issueCommand, renderIssueReport, scrollbackWaitMessage } from "./issueReport.js";
 import { inspectStartupAgent } from "./doctor.js";
@@ -1192,6 +1193,9 @@ const DEFERRAL_RATIONALE: Readonly<Record<string, string>> = {
   "trust-dialog": "the application is waiting for you to answer its folder-trust prompt; inspect its terminal",
   "claude-no-prompt": "no idle indication is visible in the pane",
   "claude-usage-wait": "Claude is waiting for a usage limit; coordinator input is blocked",
+  "copilot-turn-chrome": "Copilot is working",
+  "copilot-no-prompt": "inspect Copilot for a login, trust or permission prompt or an unknown layout",
+  "copilot-composer-not-ready": "clear or send your Copilot draft to resume delivery",
   "grok-turn-chrome": "the agent is still working; no intervention needed",
   "grok-no-prompt": "no idle Grok prompt box is visible; it may be waiting for you to sign in or answer a trust or permission prompt, so inspect its terminal",
   "grok-composer-not-ready": "the Grok prompt box holds text that is not this action's message; clear or send it to resume delivery",
@@ -1567,6 +1571,7 @@ export class CoordinatorRunLoop {
           assertCurrent();
           await beforeRepair?.();
         }, prepare: async (agent) => {
+          if (agent.id === "copilot") return assertCopilotLaunchReady(agent.root, agent.launcher, start.baseBranch);
           assertGrokLaunchReady({ paths: this.paths, agent, host: { env: this.launchEnv } });
           await checkGrokHost(agent.root, runArgv, this.launchEnv);
         } });

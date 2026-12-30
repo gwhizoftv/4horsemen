@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { syncAgentTrust } from "../src/agentTrust.js";
 import { ensureBuilt, git, repoRoot, writeDeclaration } from "./support/workspaceFixture.js";
 import {
-  addConfig, generatedFiles, gitRepo, installOnce, localProduct, recordedEffects, tempDirectory, tempProject, useFakeGit
+  trackedProduct, addConfig, generatedFiles, gitRepo, installOnce, localProduct, recordedEffects, tempDirectory, tempProject, useFakeGit
 } from "./support/installFixture.js";
 
 describe("coord install — two-mode footprint", () => {
@@ -278,4 +278,16 @@ describe("coord install — preflight before effects", () => {
     expect(readFileSync(launcher, "utf8")).toBe("stale");
     expect(files()).toEqual(before);
   });
+});
+
+it("trusts only the Copilot clone and preserves the owner's config header", () => {
+  const f = trackedProduct();
+  const path = join(f.workspaceRoot, "home/.copilot/config.json");
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, '// owner\n{"theme":"mine","trustedFolders":["/other"]}');
+  const clone = installOnce(f, { agents: ["copilot"] }).clones[0]!;
+  const text = readFileSync(path, "utf8");
+  expect(text.startsWith("// owner\n")).toBe(true);
+  expect(JSON.parse(text.slice(9))).toEqual({ theme: "mine", trustedFolders: ["/other", realpathSync(clone)] });
+  expect(JSON.parse(git(clone, "config", "coord.copilotTrust"))).toMatchObject({ configPath: realpathSync(path) });
 });
