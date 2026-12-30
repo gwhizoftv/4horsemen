@@ -9,3 +9,4 @@ directory_tree.md
 .gemini/
 .agents/
 .muse/
+/.github/copilot/settings.local.json

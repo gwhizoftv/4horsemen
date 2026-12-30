@@ -1,16 +1,20 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { object, stringField, type GuardVendor } from "./agentEvent.js";
 import { agentLifecycleHookPath, hasManagedGuard } from "./agentHookSync.js";
 import { containmentCoverage, containmentSchema, readAgentLifecycle, recordContainmentEvidence } from "./agentLifecycle.js";
 import { localConfigGet, trackedLookup } from "./gitExec.js";
 import { sha256 } from "./hash.js";
 import { resolveWorkspaceConfig } from "./hookPolicy.js";
-import { assertNoSymlink, issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
-import { GIT_WRAPPER_RELATIVE_PATH } from "./setupWorkspace.js";
+import { agentRuntimePaths, assertNoSymlink, isPathInside, issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
+import {
+  COMPLETES_ROOT_KEY,
+  COPILOT_SANDBOX_PROFILE_RELATIVE_PATH,
+  GIT_WRAPPER_RELATIVE_PATH
+} from "./setupWorkspace.js";
 import { appendJournal, atomicWriteJson, readStartState } from "./state.js";
-import { workspaceLocationFromConfig } from "./workspace.js";
+import { withStoredMailbox, workspaceLocationFromConfig } from "./workspace.js";
 
 // Increment when recognition or response semantics change. Configuration and
 // shim bytes also participate, so an install/reconfiguration invalidates probes.
@@ -35,6 +39,7 @@ export const shellGuardResponse = (vendor: GuardVendor, reason?: string): Record
   if (vendor === "cursor") return reason === undefined ? { permission: "allow" }
     : { permission: "deny", user_message: reason, agent_message: reason };
   if (vendor === "antigravity") return reason === undefined ? { decision: "allow" } : { decision: "deny", reason };
+  if (vendor === "copilot") return reason === undefined ? {} : { permissionDecision: "deny", permissionDecisionReason: reason };
   return reason === undefined ? {} : { hookSpecificOutput: {
     hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason
   } };
@@ -43,11 +48,49 @@ export const shellGuardResponse = (vendor: GuardVendor, reason?: string): Record
 export const normalizeShellRequest = (vendor: GuardVendor, value: unknown, clone: string) => {
   const raw = object(value);
   if (!raw) return null;
+  if (vendor === "copilot") {
+    const sessionId = stringField(raw, "sessionId", "session_id") ?? null;
+    const vendorVersion = stringField(raw, "version", "cli_version") ?? "unknown";
+    const baseCwd = stringField(raw, "cwd") ?? clone;
+    let parsedArgs: Record<string, unknown> | null = null;
+    if (typeof raw.toolArgs === "string") {
+      try {
+        parsedArgs = object(JSON.parse(raw.toolArgs) as unknown);
+      } catch {
+        return { malformed: true as const, command: "" as string | string[], cwd: baseCwd, sessionId, vendorVersion };
+      }
+      if (parsedArgs === null) {
+        return { malformed: true as const, command: "" as string | string[], cwd: baseCwd, sessionId, vendorVersion };
+      }
+    } else if (raw.toolArgs !== undefined) {
+      parsedArgs = object(raw.toolArgs);
+      if (parsedArgs === null) {
+        return { malformed: true as const, command: "" as string | string[], cwd: baseCwd, sessionId, vendorVersion };
+      }
+    } else {
+      parsedArgs = object(raw.tool_input);
+      if (parsedArgs === null) {
+        return { malformed: true as const, command: "" as string | string[], cwd: baseCwd, sessionId, vendorVersion };
+      }
+    }
+    const command: unknown = parsedArgs.command ?? parsedArgs.cmd;
+    if (typeof command !== "string" && !(Array.isArray(command) && command.every((part) => typeof part === "string"))) {
+      return { malformed: true as const, command: "" as string | string[], cwd: baseCwd, sessionId, vendorVersion };
+    }
+    return {
+      malformed: false as const,
+      command: command as string | string[],
+      cwd: stringField(parsedArgs, "cwd") ?? baseCwd,
+      sessionId,
+      vendorVersion
+    };
+  }
   const tool = object(raw.tool_input) ?? {};
   const args = object(object(raw.toolCall)?.args) ?? {};
   const command: unknown = vendor === "cursor" ? raw.command : vendor === "antigravity" ? args.CommandLine : tool.command;
   if (typeof command !== "string" && !(Array.isArray(command) && command.every((part) => typeof part === "string"))) return null;
   return {
+    malformed: false as const,
     command: command as string | string[],
     cwd: stringField(args, "Cwd") ?? stringField(tool, "cwd") ?? stringField(raw, "cwd") ?? clone,
     sessionId: stringField(raw, "session_id", "conversation_id", "conversationId") ?? null,
@@ -280,11 +323,156 @@ const runtimeFor = (clone: string, environment: NodeJS.ProcessEnv, explicitIssue
   return { paths, agent };
 };
 
+const canonicalOrResolve = (target: string): string => {
+  const abs = resolve(target);
+  if (existsSync(abs)) {
+    try { return realpathSync(abs); } catch { return abs; }
+  }
+  const parent = dirname(abs);
+  if (parent !== abs && existsSync(parent)) {
+    try { return join(realpathSync(parent), basename(abs)); } catch { return abs; }
+  }
+  return abs;
+};
+
+const copilotProtectedWriteDenial = (
+  command: string | string[],
+  cwd: string,
+  clone: string,
+  env: NodeJS.ProcessEnv
+): string | null => {
+  const canonicalClone = canonicalOrResolve(clone);
+  const enforcementPaths = [
+    join(canonicalClone, ".coord", "bin"),
+    join(canonicalClone, COPILOT_SANDBOX_PROFILE_RELATIVE_PATH),
+    join(canonicalClone, ".github", "copilot", "settings.local.json"),
+    join(canonicalClone, "start-copilot.sh"),
+    join(canonicalClone, ".git", "hooks")
+  ];
+  let coordRoot: string | null = null;
+  let completesRoot: string | null = null;
+  let allowedResponses: string | null = null;
+  let allowedDrop: string | null = null;
+  try {
+    const { paths, agent } = runtimeFor(clone, env);
+    const full = withStoredMailbox(paths);
+    coordRoot = canonicalOrResolve(full.coordRoot);
+    completesRoot = canonicalOrResolve(full.completesRoot);
+    const runtime = agentRuntimePaths(full, agent);
+    allowedResponses = canonicalOrResolve(runtime.responsesDir);
+    allowedDrop = canonicalOrResolve(runtime.completeDir);
+  } catch {
+    const rawCompletes = localConfigGet(clone, COMPLETES_ROOT_KEY);
+    if (rawCompletes) completesRoot = canonicalOrResolve(rawCompletes);
+  }
+
+  const isDeniedTarget = (rawPath: string): string | null => {
+    if (rawPath === "" || rawPath === "/dev/null" || rawPath.startsWith("/dev/fd/")) return null;
+    const candidate = canonicalOrResolve(resolve(cwd, rawPath));
+    for (const protectedPath of enforcementPaths) {
+      if (candidate === protectedPath || isPathInside(protectedPath, candidate)) {
+        return `Shell write to protected enforcement path '${rawPath}' is denied during automated issues.`;
+      }
+    }
+    if (coordRoot !== null && (candidate === coordRoot || isPathInside(coordRoot, candidate))) {
+      if (allowedResponses === null || !(candidate === allowedResponses || isPathInside(allowedResponses, candidate))) {
+        return `Shell write to protected coordinator path '${rawPath}' is denied during automated issues.`;
+      }
+    }
+    if (completesRoot !== null && (candidate === completesRoot || isPathInside(completesRoot, candidate))) {
+      if (allowedDrop === null || !(candidate === allowedDrop || isPathInside(allowedDrop, candidate))) {
+        return `Shell write to protected completion mailbox path '${rawPath}' is denied during automated issues.`;
+      }
+    }
+    return null;
+  };
+
+  const tokens = typeof command === "string" ? lex(command) : command.map((text) => ({ text, literal: true }));
+  let currentDir = cwd;
+  let segment: Word[] = [];
+  const checkSegment = (): string | null => {
+    const words = segment;
+    segment = [];
+    let n = 0;
+    while (words[n]?.literal && /^[A-Za-z_][A-Za-z_0-9]*=/.test(words[n]?.text ?? "")) n += 1;
+    while (words[n]?.literal && ["env", "command", "exec", "nohup", "time"].includes(basename(words[n]?.text ?? ""))) {
+      n += 1;
+      while (words[n]?.text.startsWith("-")) n += 1;
+      while (words[n]?.literal && /^[A-Za-z_][A-Za-z_0-9]*=/.test(words[n]?.text ?? "")) n += 1;
+    }
+    const head = words[n++];
+    if (!head?.literal) return null;
+    const name = basename(head.text);
+    const args = words.slice(n);
+    if (name === "cd" || name === "pushd") {
+      const target = args[0]?.text === "--" ? args[1] : args[0];
+      if (target?.literal) {
+        try {
+          const next = realpathSync(resolve(currentDir, target.text));
+          if (statSync(next).isDirectory()) currentDir = next;
+        } catch { /* ignore */ }
+      }
+      return null;
+    }
+    if (["rm", "mv", "cp", "tee", "chmod", "chown", "ln", "touch", "truncate", "install", "unlink", "mkdir", "rmdir"].includes(name)) {
+      const operands = args.filter((w) => w.literal && !w.text.startsWith("-")).map((w) => w.text);
+      const targets = (name === "cp" || name === "mv" || name === "ln" || name === "install") && operands.length >= 2
+        ? [operands[operands.length - 1]!]
+        : operands;
+      for (const target of targets) {
+        const denial = isDeniedTarget(target);
+        if (denial !== null) return denial;
+      }
+    } else if (name === "dd") {
+      for (const arg of args) {
+        if (arg.literal && arg.text.startsWith("of=")) {
+          const denial = isDeniedTarget(arg.text.slice(3));
+          if (denial !== null) return denial;
+        }
+      }
+    } else if (name === "sed" && args.some((arg) => arg.literal && (arg.text === "-i" || arg.text.startsWith("-i")))) {
+      const operands = args.filter((w) => w.literal && !w.text.startsWith("-")).map((w) => w.text);
+      for (const target of operands.slice(1)) {
+        const denial = isDeniedTarget(target);
+        if (denial !== null) return denial;
+      }
+    }
+    return null;
+  };
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i] as Word;
+    if (!token.operator) {
+      segment.push(token);
+      continue;
+    }
+    if (/^(?:>|>>|<>)$/.test(token.text)) {
+      if (/^\d+$/.test(segment.at(-1)?.text ?? "")) segment.pop();
+      const target = tokens[i + 1];
+      if (target?.literal) {
+        const denial = isDeniedTarget(target.text);
+        if (denial !== null) return denial;
+      }
+      i += 1;
+    } else if (/^[<>]/.test(token.text)) {
+      if (/^\d+$/.test(segment.at(-1)?.text ?? "")) segment.pop();
+      i += 1;
+    } else {
+      const denial = checkSegment();
+      if (denial !== null) return denial;
+    }
+  }
+  return checkSegment();
+};
+
 export const guardShellRequest = (input: {
   vendor: GuardVendor; clone: string; raw: unknown; env: NodeJS.ProcessEnv; warn?: (message: string) => void;
 }): Record<string, unknown> => {
   const request = normalizeShellRequest(input.vendor, input.raw, input.clone);
   if (!request || !/^[1-9][0-9]*$/.test(input.env.COORD_ISSUE ?? "")) return shellGuardResponse(input.vendor);
+  if (input.vendor === "copilot" && request.malformed) {
+    return shellGuardResponse("copilot", "Copilot shell tool arguments could not be parsed; failing closed.");
+  }
   const deadline = Date.now() + 5000;
   for (const call of staticGitCalls(request.command, request.cwd, input.env)) {
     const remaining = deadline - Date.now();
@@ -315,6 +503,10 @@ export const guardShellRequest = (input: {
       }
     } catch { input.warn?.("denial could not be recorded; do not infer verified coverage"); }
     return shellGuardResponse(input.vendor, reason);
+  }
+  if (input.vendor === "copilot") {
+    const protectedDenial = copilotProtectedWriteDenial(request.command, request.cwd, input.clone, input.env);
+    if (protectedDenial !== null) return shellGuardResponse("copilot", protectedDenial);
   }
   return shellGuardResponse(input.vendor);
 };

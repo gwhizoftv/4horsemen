@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFil
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ownsProductInstructions, writeProductAgentsProtocol } from "../src/agentsProtocol.js";
-import { readDeclaration } from "../src/install.js";
+import { DEFAULT_AGENTS, readDeclaration } from "../src/install.js";
 import { resolveProjectChecks } from "../src/projectChecks.js";
 import { readConfig, type CoordinatorConfig } from "../src/state.js";
 import { git, passingVerify, repoRoot, tryGit, writeDeclaration } from "./support/workspaceFixture.js";
@@ -13,13 +13,13 @@ import {
 } from "./support/installFixture.js";
 
 describe("agent settings on reinstall", () => {
-  it.each(["codex", "claude", "cursor", "grok", "antigravity", "muse", "opencode"])("keeps %s overrides across two builds", id => {
+  it.each(["codex", "claude", "cursor", "grok", "antigravity", "muse", "opencode", "copilot"])("keeps %s overrides across two builds", id => {
     const { config, build } = configuredWorkspace({ agents: [id] });
     const grok = id === "cursor" || id === "grok";
     const agent = config.agents[0]!;
     Object.assign(agent, { root: "stale", delivery: "pull", xterm: { theme: "Grass" }, terminalProfile: "Custom",
       nudgePrelude: ["Custom"], nudgeSubmit: ["C-x"], harnessProcess: "custom" });
-    if (grok || id === "opencode") agent.model = "vendor/model";
+    if (grok || id === "opencode" || id === "copilot") agent.model = id === "copilot" ? "gpt-5.4" : "vendor/model";
     if (id === "codex") agent.codexQuota = { accountId: "account", codexHome: "/custom", validatedVersion: "1.2.3" };
     const log = vi.fn();
     const saved = build({ saved: config, log });
@@ -59,6 +59,7 @@ describe("agent settings on reinstall", () => {
     ["antigravity", { nudgeSubmit: ["C-m"] }],
     ["grok", { terminalProfile: "Basic" }], ["muse", { terminalProfile: "Basic" }],
     ["opencode", { terminalProfile: "Basic", delivery: "both" }],
+    ["copilot", { terminalProfile: "Basic" }],
     ["custom", { nudgeSubmit: ["Enter"] }], ["custom", { nudgeSubmit: ["C-m"] }]
   ] as const)("reports retired defaults on %s", (id, old) => {
     const { config, build } = configuredWorkspace({ agents: [id] });
@@ -70,6 +71,21 @@ describe("agent settings on reinstall", () => {
       const current = config.agents[0]![key as keyof CoordinatorConfig["agents"][number]];
       expect(log).toHaveBeenCalledWith(expect.stringContaining(`${key} ${JSON.stringify(value)} -> ${JSON.stringify(current)}`));
     }
+  });
+
+  it("keeps DEFAULT_AGENTS unchanged and gives opt-in copilot its defaults while preserving model", () => {
+    expect(DEFAULT_AGENTS).not.toContain("copilot");
+    const { config, build } = configuredWorkspace({ agents: ["copilot"] });
+    expect(config.agents[0]).toMatchObject({
+      id: "copilot",
+      delivery: "both",
+      harnessProcess: "copilot",
+      nudgePrelude: [],
+      nudgeSubmit: ["Enter"],
+      terminalProfile: "Copilot 1"
+    });
+    const saved = { ...config, agents: [{ ...config.agents[0]!, model: "gpt-5.4" }] };
+    expect(build({ saved }).agents[0]?.model).toBe("gpt-5.4");
   });
 });
 

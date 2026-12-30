@@ -222,4 +222,181 @@ describe("native shell guard shared policy", () => {
     expect(readFileSync(join(f.productRoot, ".coord/bin/git"), "utf8")).toContain("COORD_GIT_POLICY_CHECK");
     expect(staticGitCalls("cd /missing/coord-test; git status", f.productRoot, {})).toEqual([]);
   });
+
+  it("enforces Copilot preToolUse payloads (string and object toolArgs), fails closed on malformed args, blocks protected writes, and corroborates probe", () => {
+    const dir = temporary();
+    const clone = join(dir.workspaceRoot, "app-copilot");
+    const coordRoot = join(dir.workspaceRoot, "coord-runtime");
+    const completesRoot = join(dir.workspaceRoot, "completes");
+    mkdirSync(clone, { recursive: true });
+    mkdirSync(coordRoot, { recursive: true });
+    mkdirSync(completesRoot, { recursive: true });
+    const configPath = join(coordRoot, "config.json");
+    writeFileSync(configPath, JSON.stringify({
+      project: "app",
+      origin: "https://github.com/example/app.git",
+      agents: [{ id: "copilot", root: clone, launcher: "start-copilot.sh" }],
+      branch: "issue-{issue}/{agent}",
+      checks: [],
+      completesRoot
+    }));
+    git(clone, "init", "-q");
+    addConfig(clone, {
+      "consensus.agentId": "copilot",
+      "coord.workspaceConfig": configPath,
+      "coord.completesRoot": completesRoot
+    });
+    writeGitWrapper({ installRoot: repoRoot, clone, options: effectOptions(() => undefined, false) });
+    syncAgentLifecycleHooks({
+      clone,
+      agent: "copilot",
+      cliEntry: join(repoRoot, "dist/main.js"),
+      options: effectOptions(() => undefined, false)
+    });
+    const policy = containmentPolicy(clone, "copilot");
+    expect(policy?.binding).toMatch(/^[a-f0-9]{64}$/);
+
+    const paths = issueRuntimePaths(coordRoot, 42, completesRoot);
+    createIssueRuntime(paths, ["copilot"]);
+    initializeOperationalState(paths, {
+      issue: 42,
+      issueSessionId: `issue-42:${"a".repeat(40)}`,
+      baselineSha: "a".repeat(40),
+      profile: "solo",
+      originalRoster: ["copilot"],
+      branchTemplate: "issue-{issue}/{agent}",
+      baseBranch: "main",
+      maxRevisionRounds: 3,
+      prPolicy: "owner-only",
+      automationDigest: "b".repeat(64),
+      automationDigestScheme: "sha256-length-prefixed-v1",
+      automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }],
+      trustedSourceCommit: "c".repeat(40),
+      origin: "https://github.com/example/app.git",
+      coordRoot,
+      configPath,
+      agents: [{ id: "copilot", root: clone, launcher: "start-copilot.sh", delivery: "both", model: "gpt-5.4" }],
+      checks: [],
+      workflowCriticalPrefixes: [],
+      workflowCriticalFiles: [],
+      pollIntervalMs: 1000
+    });
+    mkdirSync(join(paths.issueRoot, "agents/copilot/responses"), { recursive: true });
+    mkdirSync(join(paths.issueRoot, "inputs"), { recursive: true });
+    writeFileSync(join(paths.issueRoot, "agents/copilot/action.md"), "## Bound input files\n");
+    const env: NodeJS.ProcessEnv = { ...process.env, COORD_ISSUE: "42" };
+    delete env.COORD_GIT_DELEGATE;
+
+    // JSON-string toolArgs: blocked git status returns top-level permissionDecision: deny.
+    expect(guardShellRequest({
+      vendor: "copilot",
+      clone,
+      env,
+      raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: JSON.stringify({ command: "git status --porcelain" }) }
+    })).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("git status") });
+
+    // Object toolArgs: blocked git diff and pinned git show return deny; allowed command returns {}.
+    expect(guardShellRequest({
+      vendor: "copilot",
+      clone,
+      env,
+      raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: "git diff" } }
+    })).toMatchObject({ permissionDecision: "deny" });
+    expect(guardShellRequest({
+      vendor: "copilot",
+      clone,
+      env,
+      raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: `git show ${"a".repeat(40)}:plan.md` } }
+    })).toMatchObject({ permissionDecision: "deny" });
+    expect(guardShellRequest({
+      vendor: "copilot",
+      clone,
+      env,
+      raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: "git log -1" } }
+    })).toEqual({});
+
+    // Malformed / unparseable toolArgs fails closed.
+    expect(guardShellRequest({
+      vendor: "copilot",
+      clone,
+      env,
+      raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: "{broken json" }
+    })).toMatchObject({ permissionDecision: "deny" });
+
+    // Defense-in-depth shell write denial on protected coordinator & enforcement paths, while allowing reads & own writes.
+    expect(guardShellRequest({
+      vendor: "copilot",
+      clone,
+      env,
+      raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: `echo bad > ${join(paths.issueRoot, "inputs/plan.md")}` } }
+    })).toMatchObject({ permissionDecision: "deny" });
+    expect(guardShellRequest({
+      vendor: "copilot",
+      clone,
+      env,
+      raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: "echo bad > start-copilot.sh" } }
+    })).toMatchObject({ permissionDecision: "deny" });
+    expect(guardShellRequest({
+      vendor: "copilot",
+      clone,
+      env,
+      raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: `cat ${join(paths.issueRoot, "agents/copilot/action.md")}` } }
+    })).toEqual({});
+    expect(guardShellRequest({
+      vendor: "copilot",
+      clone,
+      env,
+      raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: `echo ok > ${join(paths.issueRoot, "agents/copilot/responses/r.json")}` } }
+    })).toEqual({});
+    expect(guardShellRequest({
+      vendor: "copilot",
+      clone,
+      env,
+      raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: "echo ok > src-file.txt" } }
+    })).toEqual({});
+
+    // Probe corroboration works when sessionId matches hookDenial.
+    const lifecyclePath = paths.agentLifecycle;
+    writeFileSync(lifecyclePath, JSON.stringify({
+      formatVersion: 1,
+      stateRevision: 1,
+      updatedAt: "2026-09-22T12:00:00.000Z",
+      agents: {
+        copilot: {
+          action: null,
+          sessionId: "cop-1",
+          retiredSessionIds: [],
+          freshSession: true,
+          ready: null,
+          idleEvidence: { readyAt: null, turnEndedAt: null },
+          toolActivity: { sequence: 0, pending: 0, at: null },
+          health: "healthy",
+          degradedCause: null,
+          lastEvent: "sessionStart",
+          lastEventAt: "2026-09-22T12:00:00.000Z",
+          hookReceipt: null,
+          lastFailure: null,
+          claudeRateLimits: null,
+          containment: null,
+          updatedAt: "2026-09-22T12:00:00.000Z"
+        }
+      }
+    }));
+    // Trigger probe denial with active lifecycle session so hookDenial is recorded.
+    expect(guardShellRequest({
+      vendor: "copilot",
+      clone,
+      env,
+      raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: JSON.stringify({ command: "git status --porcelain" }) }
+    })).toMatchObject({ permissionDecision: "deny" });
+    const probed = recordContainmentProbe({
+      clone,
+      env,
+      issue: 42,
+      resolvedGit: join(clone, ".coord/bin/git"),
+      toolResult: "hook-denied",
+      vendorVersion: "1.0.129"
+    });
+    expect(probed).toMatchObject({ hook: "active", shim: "unverified", pending: true });
+  });
 });

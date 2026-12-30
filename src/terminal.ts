@@ -44,6 +44,9 @@ export type PromptBlockedReason =
   | "muse-turn-chrome"
   | "muse-no-prompt"
   | "muse-composer-not-ready"
+  | "copilot-turn-chrome"
+  | "copilot-no-prompt"
+  | "copilot-composer-not-ready"
   | "pane-capture-unavailable";
 
 /** Why the pane gate refused. A closed union, like `PromptBlockedReason`. */

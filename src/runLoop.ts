@@ -131,6 +131,7 @@ import {
   type WorkflowStepId
 } from "./steps.js";
 import { containmentPolicy, ingestContainmentProbe } from "./shellGuard.js";
+import { assertCopilotLaunchReady } from "./agentHookSync.js";
 import { assertGrokLaunchReady, checkGrokHost } from "./grokSandbox.js";
 import { finalRetryMessage, currentScrollbackWait, holdRecoveryCommand, holdDescription, issueCommand, renderIssueReport, scrollbackWaitMessage } from "./issueReport.js";
 import { inspectStartupAgent } from "./doctor.js";
@@ -1205,6 +1206,9 @@ const DEFERRAL_RATIONALE: Readonly<Record<string, string>> = {
   "muse-turn-chrome": "the agent is still working; no intervention needed",
   "muse-no-prompt": "no idle Muse prompt is visible in the pane",
   "muse-composer-not-ready": "the Muse prompt box holds text that is not this action's message",
+  "copilot-turn-chrome": "the agent is still working; no intervention needed",
+  "copilot-no-prompt": "no idle Copilot prompt box is visible; it may be waiting for sign-in, folder trust, or a permission prompt, so inspect its terminal",
+  "copilot-composer-not-ready": "the Copilot prompt box holds text that is not this action's message; clear or send it to resume delivery",
   "pane-capture-unavailable": "coord cannot read the terminal to check whether input is safe; inspect the agent terminal"
 };
 
@@ -1567,6 +1571,10 @@ export class CoordinatorRunLoop {
           assertCurrent();
           await beforeRepair?.();
         }, prepare: async (agent) => {
+          if (agent.id === "copilot") {
+            assertCopilotLaunchReady({ paths: this.paths, agent, baseBranch: start.baseBranch, env: this.launchEnv });
+            return;
+          }
           assertGrokLaunchReady({ paths: this.paths, agent, host: { env: this.launchEnv } });
           await checkGrokHost(agent.root, runArgv, this.launchEnv);
         } });

@@ -547,3 +547,46 @@ it("clears quiet on a real change but not on a failed observation, for an agent 
   watch(260, 260, "changed");
   expect(f.tab()).toBe("assigned");
 });
+
+it("projects Copilot working, idle, blocked-permission, out-of-allowance, gone, and unknown states", () => {
+  const f = assigned("copilot", "cop-s1");
+  f.send(20);
+  // Unknown / assigned before activity.
+  expect(f.sample().status).toBe("assigned");
+  expect(projectOwner("copilot", idle, null).status).toBe("no data");
+
+  // Working via userPromptSubmitted / preToolUse.
+  f.see(21, { kind: "prompt-submitted", eventName: "userPromptSubmitted", sessionId: "cop-s1", actionId, actionDigest: digest });
+  expect(f.sample().status).toBe("working");
+
+  // Blocked permission from permissionRequest display event + permission pane facts.
+  expect(recordDisplayEvent(f.paths, "copilot", "permission", "cop-s1", undefined, at(22))).toBe(true);
+  expect(f.sample({ pane: idle }).status).toBe("assigned");
+  const permPane = ownerPaneFacts(
+    "Do you want to run bash?\n❯ 1. Yes\n  2. No, and tell Copilot what to do differently\n",
+    "copilot"
+  );
+  expect(f.sample({ pane: permPane }).status).toBe("blocked-permission");
+
+  // Out of allowance from Copilot errorOccurred and from pane limit line.
+  f.see(25, {
+    kind: "failed",
+    eventName: "errorOccurred",
+    sessionId: "cop-s1",
+    failure: { vendor: "copilot", error: "RateLimitError", errorDetails: "You've hit your session rate limit.", lastAssistantMessage: null }
+  });
+  expect(f.sample().reasons).toContain("out-of-allowance");
+  expect(projectOwner("copilot", ownerPaneFacts("Plan: 100% used\n", "copilot"), {
+    cursors: f.cursors,
+    entry: readAgentLifecycle(f.paths).agents.copilot!,
+    bound: false
+  }).reasons).toContain("out-of-allowance");
+
+  // Gone on dead pane.
+  expect(f.sample({ pane: "dead" }).status).toBe("gone");
+
+  // Idle after agentStop + ready receipt.
+  f.see(30, { kind: "stopped", eventName: "agentStop", sessionId: "cop-s1" });
+  const entry = { ...readAgentLifecycle(f.paths).agents.copilot!, ready: { actionId, at: at(31) } };
+  expect(projectOwner("copilot", idle, { cursors: f.cursors, entry, bound: false }).status).toBe("idle");
+});

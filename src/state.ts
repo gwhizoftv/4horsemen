@@ -240,7 +240,7 @@ const fonts = {
   fontSize: z.number().int().min(6).max(72).optional()
 };
 export const themeNames = ["Basic", "Grass", "Pro", "Ocean", "Red Sands", "Claude 1", "Codex 1", "Cursor 1",
-  "Gemini 1", "Grok 1", "Muse 1", "OpenCode 1"] as const;
+  "Gemini 1", "Grok 1", "Muse 1", "OpenCode 1", "Copilot 1"] as const;
 const ownerUiSchema = z.union([ownerUiKindSchema, z.object({ kind: ownerUiKindSchema, ...fonts }).strict()]);
 export type OwnerUi = z.infer<typeof ownerUiSchema>;
 export const uiSettings = (ui?: OwnerUi) => typeof ui === "string" ? { kind: ui } : ui;
@@ -291,8 +291,12 @@ export const agentConfigSchema = z
   })
   .strict()
   .superRefine((agent, ctx) => {
-    if (agent.model !== undefined && agent.id !== "opencode" && !isGrokSeat(agent.id)) {
-      ctx.addIssue({ code: "custom", path: ["model"], message: "model is only supported on the opencode and grok agents" });
+    if (agent.model !== undefined && agent.id !== "opencode" && !isGrokSeat(agent.id) && agent.id !== "copilot") {
+      ctx.addIssue({ code: "custom", path: ["model"], message: "model is only supported on the opencode, grok, and copilot agents" });
+    }
+    if (agent.model !== undefined && agent.id === "copilot" && agent.model.toLowerCase() === "auto") {
+      ctx.addIssue({ code: "custom", path: ["model"],
+        message: "copilot requires a concrete model id, not 'auto'; choose one from Copilot's /model list" });
     }
     if (agent.model !== undefined && agent.id === "opencode" && !PROVIDER_MODEL.test(agent.model)) {
       ctx.addIssue({ code: "custom", path: ["model"],

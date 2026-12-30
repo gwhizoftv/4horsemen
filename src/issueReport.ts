@@ -224,6 +224,12 @@ export const renderIssueReport = (
     `Final commit (PR head): ${pin ?? "(none)"}`,
     `Published branch: ${branch ?? "(not pushed yet)"}`
   ];
+  const startingModels = start.agents
+    .filter((agent) => agent.model !== undefined)
+    .map((agent) => `${agent.id}=${agent.model}`);
+  if (startingModels.length > 0) {
+    lines.push(`Starting models: ${startingModels.join(", ")}`);
+  }
   const retry = currentFinalRetry(cursors);
   if (retry && retry.issueSessionId === start.issueSessionId && retry.baselineSha === start.baselineSha) {
     lines.push(finalRetryMessage(start, retry, cursors.manualPaused));

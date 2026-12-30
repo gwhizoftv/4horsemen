@@ -36,12 +36,16 @@ launcher_environment() {
   if [[ -n "$coord_agent_node" ]]; then
     search="$(dirname "$coord_agent_node"):$search"
   fi
-  if [[ "$1" == claude || "$1" == antigravity || "$1" == muse ]]; then
+  if [[ "$1" == claude || "$1" == antigravity || "$1" == muse || "$1" == copilot ]]; then
     search="$HOME/.local/bin:$search"
   fi
   if [[ "$1" == opencode ]]; then
     search="$search:$HOME/.opencode/bin"
     export OPENCODE_DISABLE_AUTOUPDATE=1
+  fi
+  if [[ "$1" == copilot ]]; then
+    export COPILOT_AUTO_UPDATE=false
+    export COPILOT_DISABLE_LOGIN_SHELL_ENV=1
   fi
   if [[ "$1" == cursor || "$1" == grok ]]; then
     coord_grok_found=()
@@ -60,7 +64,7 @@ launcher_environment() {
     nvm use
     echo "Node: $(node --version)"
   fi
-  if [[ "$1" == antigravity || "$1" == muse ]]; then
+  if [[ "$1" == antigravity || "$1" == muse || "$1" == copilot ]]; then
     export PATH="$HOME/.local/bin:$PATH"
   fi
   if [[ "$1" == muse ]]; then
@@ -214,7 +218,7 @@ launcher_executable() {
   case "$1" in
     cursor|grok) printf 'grok\n' ;;
     antigravity) printf 'agy\n' ;;
-    claude|codex|gemini|muse|opencode) printf '%s\n' "$1" ;;
+    claude|codex|copilot|gemini|muse|opencode) printf '%s\n' "$1" ;;
     *) return 1 ;;
   esac
 }
@@ -293,6 +297,12 @@ launcher_command() {
       # Inline mode is the terminal layout src/tmux.ts recognizes.
       printf 'exec "${coord_agent_cmd[@]}" ${coord_grok_args[@]+"${coord_grok_args[@]}"} --no-alt-screen ${coord_grok_model[@]+"${coord_grok_model[@]}"}\n'
       ;;
+    copilot)
+      # launcher_prepare_copilot sets narrow least-privilege rules and the OS
+      # child-process sandbox in automated issue mode, and leaves manual mode
+      # interactive. Never pass --allow-all or blanket shell grants.
+      printf 'exec "${coord_agent_cmd[@]}" --no-auto-update ${coord_copilot_args[@]+"${coord_copilot_args[@]}"} ${coord_copilot_model[@]+"${coord_copilot_model[@]}"}\n'
+      ;;
     *)
       return 1
       ;;
@@ -356,6 +366,375 @@ launcher_prepare_grok() {
   if [[ "${coord_github_status:-}" == 0 ]]; then
     export COORD_GROK_GITHUB_ACCOUNT="$coord_github_account"
   fi
+}
+
+# Escape *, ? and [ for Copilot's path-rule glob syntax (portable to Bash 3.2).
+launcher_copilot_glob_escape() {
+  local s="$1" out="" i ch
+  for (( i = 0; i < ${#s}; i++ )); do
+    ch="${s:i:1}"
+    case "$ch" in
+      '['|'*'|'?') out+="[$ch]" ;;
+      *) out+="$ch" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+# launcher_prepare_copilot [--model <id>]
+#
+# Validate launch readiness, strip workspace repo GitHub tokens so Copilot uses
+# its own login, and configure least-privilege tool rules + OS child sandboxing
+# for automated issues. Fails closed on any verification error.
+launcher_prepare_copilot() {
+  local entry plan line model="" supplied=""
+  local clone="" coord_root="" completes_root="" workspace_config="" issue_root=""
+  local agent_dir="" inputs="" worktrees="" responses="" drop="" sandbox_profile=""
+  local allow_shells=() cmd
+  coord_copilot_args=()
+  coord_copilot_model=()
+  if [[ $# -gt 0 ]]; then
+    if [[ $# -ne 2 || "$1" != --model || -z "$2" ]]; then
+      echo "ERROR: this launcher accepts only --model <id>." >&2
+      return 1
+    fi
+    supplied="$2"
+  fi
+  unset COPILOT_ALLOW_ALL
+  # Sign-in isolation: Copilot uses its own `copilot login` (or explicit
+  # COPILOT_GITHUB_TOKEN), never the workspace's repo GitHub account token.
+  unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+  if [[ "${COORD_MANUAL:-}" == 1 ]]; then
+    unset COORD_ISSUE
+  fi
+  entry="$(git config --local --get coord.cliEntry 2>/dev/null || true)"
+  if [[ -z "$entry" || -z "$coord_agent_node" ]]; then
+    if [[ "${COORD_ISSUE:-}" =~ ^[1-9][0-9]*$ ]]; then
+      echo "ERROR: this clone has no coordinator installation, so issue ${COORD_ISSUE:-?} cannot be verified. Re-run coord install." >&2
+      return 1
+    fi
+    model="$supplied"
+  else
+    if ! plan="$("$coord_agent_node" "$entry" copilot-launch --clone "$PWD")"; then
+      echo "ERROR: Copilot was not started. Resolve the problem above, then run coord <issue> or coord attach <issue> in the owner checkout." >&2
+      return 1
+    fi
+    while IFS= read -r line; do
+      [[ -z "$line" ]] && continue
+      case "$line" in
+        manual) ;;
+        model=*) model="${line#model=}" ;;
+        clone=*) clone="${line#clone=}" ;;
+        coord_root=*) coord_root="${line#coord_root=}" ;;
+        completes_root=*) completes_root="${line#completes_root=}" ;;
+        workspace_config=*) workspace_config="${line#workspace_config=}" ;;
+        issue_root=*) issue_root="${line#issue_root=}" ;;
+        agent_dir=*) agent_dir="${line#agent_dir=}" ;;
+        inputs=*) inputs="${line#inputs=}" ;;
+        worktrees=*) worktrees="${line#worktrees=}" ;;
+        responses=*) responses="${line#responses=}" ;;
+        drop=*) drop="${line#drop=}" ;;
+        sandbox_profile=*) sandbox_profile="${line#sandbox_profile=}" ;;
+        allow_shell=*) allow_shells+=("${line#allow_shell=}") ;;
+        *) echo "ERROR: unexpected Copilot launch preparation output." >&2; return 1 ;;
+      esac
+    done <<< "$plan"
+    if [[ -n "$supplied" && -n "$model" && "$supplied" != "$model" ]]; then
+      echo "ERROR: the supplied model does not match the saved model for this launch." >&2
+      return 1
+    fi
+    if [[ -n "$supplied" && -z "$model" ]]; then
+      model="$supplied"
+    fi
+  fi
+
+  if [[ "${COORD_ISSUE:-}" =~ ^[1-9][0-9]*$ && "${COORD_MANUAL:-}" != 1 ]]; then
+    if [[ -z "$model" || -z "$clone" || -z "$coord_root" || -z "$completes_root" || -z "$workspace_config" || \
+          -z "$issue_root" || -z "$agent_dir" || -z "$inputs" || -z "$worktrees" || -z "$responses" || -z "$drop" ]]; then
+      echo "ERROR: Copilot launch preparation returned incomplete issue context for issue $COORD_ISSUE." >&2
+      return 1
+    fi
+    if [[ "$(uname -s)" == Darwin && -z "$sandbox_profile" ]]; then
+      echo "ERROR: no macOS sandbox profile was prepared for Copilot issue $COORD_ISSUE." >&2
+      return 1
+    fi
+    export COPILOT_BASH_PATH="$clone/.coord/bin/copilot-bash"
+    export COORD_COPILOT_SANDBOX_CLONE="$clone"
+    export COORD_COPILOT_SANDBOX_COORD_ROOT="$coord_root"
+    export COORD_COPILOT_SANDBOX_COMPLETES_ROOT="$completes_root"
+    export COORD_COPILOT_SANDBOX_WORKSPACE_CONFIG="$workspace_config"
+    export COORD_COPILOT_SANDBOX_ISSUE_ROOT="$issue_root"
+    export COORD_COPILOT_SANDBOX_AGENT_DIR="$agent_dir"
+    export COORD_COPILOT_SANDBOX_INPUTS="$inputs"
+    export COORD_COPILOT_SANDBOX_WORKTREES="$worktrees"
+    export COORD_COPILOT_SANDBOX_RESPONSES="$responses"
+    export COORD_COPILOT_SANDBOX_DROP="$drop"
+    if [[ -n "$sandbox_profile" ]]; then
+      export COORD_COPILOT_SANDBOX_PROFILE="$sandbox_profile"
+    else
+      unset COORD_COPILOT_SANDBOX_PROFILE
+    fi
+
+    local esc_clone esc_drop esc_responses esc_inputs esc_worktrees esc_agent_dir
+    esc_clone="$(launcher_copilot_glob_escape "$clone")"
+    esc_drop="$(launcher_copilot_glob_escape "$drop")"
+    esc_responses="$(launcher_copilot_glob_escape "$responses")"
+    esc_inputs="$(launcher_copilot_glob_escape "$inputs")"
+    esc_worktrees="$(launcher_copilot_glob_escape "$worktrees")"
+    esc_agent_dir="$(launcher_copilot_glob_escape "$agent_dir")"
+
+    coord_copilot_args=(
+      --add-dir "$drop"
+      --add-dir "$responses"
+      --add-dir "$inputs"
+      --add-dir "$worktrees"
+      "--allow-tool=read(${esc_clone}/**)"
+      "--allow-tool=read(${esc_drop}/**)"
+      "--allow-tool=read(${esc_responses}/**)"
+      "--allow-tool=read(${esc_inputs}/**)"
+      "--allow-tool=read(${esc_worktrees}/**)"
+      "--allow-tool=read(${esc_agent_dir}/action.md)"
+      "--allow-tool=read(${esc_agent_dir}/protocol.md)"
+      "--allow-tool=write(${esc_clone}/**)"
+      "--allow-tool=write(${esc_drop}/**)"
+      "--allow-tool=write(${esc_responses}/**)"
+      "--deny-tool=write(${esc_inputs}/**)"
+      "--deny-tool=write(${esc_worktrees}/**)"
+      "--deny-tool=write(${esc_agent_dir}/action.md)"
+      "--deny-tool=write(${esc_agent_dir}/protocol.md)"
+      "--deny-tool=write(${esc_agent_dir}/owner-observation.json)"
+      "--deny-tool=write(${esc_clone}/.coord/bin/**)"
+      "--deny-tool=write(${esc_clone}/.coord/copilot-sandbox.sb)"
+      "--deny-tool=write(${esc_clone}/.github/copilot/settings.local.json)"
+      "--deny-tool=write(${esc_clone}/start-copilot.sh)"
+      "--deny-tool=write(${esc_clone}/.git/hooks/**)"
+      "--allow-tool=shell(git:*)"
+      "--allow-tool=shell(coord:*)"
+      "--allow-tool=shell(gh:*)"
+    )
+    for cmd in ${allow_shells[@]+"${allow_shells[@]}"}; do
+      [[ -n "$cmd" ]] && coord_copilot_args+=("--allow-tool=shell(${cmd}:*)")
+    done
+  else
+    unset COPILOT_BASH_PATH \
+      COORD_COPILOT_SANDBOX_CLONE \
+      COORD_COPILOT_SANDBOX_COORD_ROOT \
+      COORD_COPILOT_SANDBOX_COMPLETES_ROOT \
+      COORD_COPILOT_SANDBOX_WORKSPACE_CONFIG \
+      COORD_COPILOT_SANDBOX_ISSUE_ROOT \
+      COORD_COPILOT_SANDBOX_AGENT_DIR \
+      COORD_COPILOT_SANDBOX_INPUTS \
+      COORD_COPILOT_SANDBOX_WORKTREES \
+      COORD_COPILOT_SANDBOX_RESPONSES \
+      COORD_COPILOT_SANDBOX_DROP \
+      COORD_COPILOT_SANDBOX_PROFILE
+  fi
+
+  if [[ -n "$model" ]]; then
+    coord_copilot_model=(--model "$model")
+  fi
+}
+
+# write_gh_wrapper <path> <real-git> <clone-root>
+#
+# Emits `.coord/bin/gh` for Copilot clones so repo `gh` commands use the
+# workspace's selected GitHub account on demand while Copilot's own process
+# environment remains free of GH_TOKEN/GITHUB_TOKEN.
+write_gh_wrapper() {
+  local path="$1" real_git="$2" clone="$3" dir
+
+  dir="$(dirname "$path")"
+  mkdir -p "$dir" || return 1
+
+  cat > "$path" <<EOF
+#!/usr/bin/env bash
+# coord-managed-gh-wrapper
+# Generated per clone and never tracked. Template: scripts/lib/launcher.sh.
+# Regenerated by \`coord install\`; edits are overwritten.
+set -uo pipefail
+REAL_GIT="$real_git"
+COORD_CLONE="$clone"
+EOF
+
+  cat >> "$path" <<'COORD_GH_WRAPPER'
+
+clean_path=""
+IFS=: read -r -a path_parts <<< "${PATH:-}"
+for entry in ${path_parts[@]+"${path_parts[@]}"}; do
+  [[ -z "$entry" ]] && continue
+  case "$entry" in
+    */.coord/bin|*/.coord/bin/) continue ;;
+  esac
+  clean_path="${clean_path:+$clean_path:}$entry"
+done
+REAL_GH="$(PATH="$clean_path" type -P gh 2>/dev/null || true)"
+if [[ -z "$REAL_GH" || ! -x "$REAL_GH" ]]; then
+  echo "coord: real gh was not found on PATH." >&2
+  exit 127
+fi
+
+if [[ "${COORD_GH_DELEGATE:-}" == 1 ]]; then
+  exec "$REAL_GH" "$@"
+fi
+
+# Pass `gh auth` through untouched so credential management stays direct.
+sub=""
+for arg in "$@"; do
+  case "$arg" in
+    -*) ;;
+    *) sub="$arg"; break ;;
+  esac
+done
+if [[ "$sub" == auth ]]; then
+  exec env COORD_GH_DELEGATE=1 "$REAL_GH" "$@"
+fi
+
+account=""
+if [[ -x "$REAL_GIT" ]]; then
+  account="$("$REAL_GIT" -C "$COORD_CLONE" config --local --get coord.githubAccount 2>/dev/null || true)"
+fi
+if [[ -z "$account" ]]; then
+  exec env COORD_GH_DELEGATE=1 "$REAL_GH" "$@"
+fi
+
+if ! token="$(env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN \
+    COORD_GH_DELEGATE=1 "$REAL_GH" auth token --hostname github.com --user "$account" 2>/dev/null)" || [[ -z "$token" ]]; then
+  echo "GitHub authentication for $account is unavailable." >&2
+  echo "Run: coord auth login" >&2
+  exit 1
+fi
+exec env COORD_GH_DELEGATE=1 GH_TOKEN="$token" GH_PROMPT_DISABLED=1 "$REAL_GH" "$@"
+COORD_GH_WRAPPER
+
+  chmod +x "$path"
+}
+
+# write_copilot_bash_wrapper <path> <real-bash>
+#
+# Emits `.coord/bin/copilot-bash` used via COPILOT_BASH_PATH during automated
+# Copilot issues. Command hooks (COPILOT_HOOK_DEPTH set, COPILOT_AGENT_SESSION_ID
+# unset) run directly so hooks can record lifecycle state; every agent shell
+# invocation and all its children run inside an OS-enforced least-privilege
+# sandbox (bwrap on Linux, sandbox-exec on macOS).
+write_copilot_bash_wrapper() {
+  local path="$1" real_bash="$2" dir
+
+  dir="$(dirname "$path")"
+  mkdir -p "$dir" || return 1
+
+  cat > "$path" <<EOF
+#!/usr/bin/env bash
+# coord-managed-copilot-bash-wrapper
+# Generated per clone and never tracked. Template: scripts/lib/launcher.sh.
+# Regenerated by \`coord install\`; edits are overwritten.
+set -uo pipefail
+REAL_BASH="$real_bash"
+EOF
+
+  cat >> "$path" <<'COORD_COPILOT_BASH_WRAPPER'
+
+if [[ ! -x "$REAL_BASH" ]]; then
+  echo "coord: real bash is missing at $REAL_BASH; re-run coord install for this clone." >&2
+  exit 127
+fi
+
+# Genuine Copilot command hook invocation: allow lifecycle and git-guard hooks
+# to update coordinator state directly.
+if [[ -n "${COPILOT_HOOK_DEPTH:-}" && -z "${COPILOT_AGENT_SESSION_ID:-}" ]]; then
+  exec "$REAL_BASH" "$@"
+fi
+
+clone="${COORD_COPILOT_SANDBOX_CLONE:-}"
+coord_root="${COORD_COPILOT_SANDBOX_COORD_ROOT:-}"
+completes_root="${COORD_COPILOT_SANDBOX_COMPLETES_ROOT:-}"
+workspace_config="${COORD_COPILOT_SANDBOX_WORKSPACE_CONFIG:-}"
+issue_root="${COORD_COPILOT_SANDBOX_ISSUE_ROOT:-}"
+agent_dir="${COORD_COPILOT_SANDBOX_AGENT_DIR:-}"
+inputs="${COORD_COPILOT_SANDBOX_INPUTS:-}"
+worktrees="${COORD_COPILOT_SANDBOX_WORKTREES:-}"
+responses="${COORD_COPILOT_SANDBOX_RESPONSES:-}"
+drop="${COORD_COPILOT_SANDBOX_DROP:-}"
+sandbox_profile="${COORD_COPILOT_SANDBOX_PROFILE:-}"
+
+if [[ -z "$clone" || -z "$coord_root" || -z "$completes_root" || -z "$workspace_config" || \
+      -z "$issue_root" || -z "$agent_dir" || -z "$inputs" || -z "$worktrees" || \
+      -z "$responses" || -z "$drop" ]]; then
+  echo "coord: Copilot sandbox environment is incomplete; refusing uncontained shell execution." >&2
+  exit 126
+fi
+
+mkdir -p "$clone/.coord/tmp" 2>/dev/null || true
+
+os_name="$(uname -s)"
+if [[ "$os_name" == Linux ]]; then
+  bwrap_bin="$(command -v bwrap 2>/dev/null || true)"
+  if [[ -z "$bwrap_bin" && -x /usr/bin/bwrap ]]; then
+    bwrap_bin="/usr/bin/bwrap"
+  fi
+  if [[ -z "$bwrap_bin" || ! -x "$bwrap_bin" ]]; then
+    echo "coord: bubblewrap (bwrap) is unavailable; refusing uncontained Copilot shell execution." >&2
+    exit 126
+  fi
+
+  bwrap_args=(--ro-bind / / --dev /dev --proc /proc)
+  case "$clone:$coord_root:$completes_root" in
+    /tmp/*|*:/tmp/*) ;;
+    *) bwrap_args+=(--tmpfs /tmp) ;;
+  esac
+  bwrap_args+=(--tmpfs "$coord_root" --tmpfs "$completes_root")
+
+  # Authorized read-only files/directories under coord_root.
+  for ro_path in \
+    "$workspace_config" \
+    "$issue_root/start.json" \
+    "$issue_root/agent-lifecycle.json" \
+    "$inputs" \
+    "$worktrees" \
+    "$agent_dir/action.md" \
+    "$agent_dir/protocol.md"; do
+    if [[ -e "$ro_path" ]]; then
+      bwrap_args+=(--ro-bind "$ro_path" "$ro_path")
+    fi
+  done
+
+  # Authorized writable directories: own responses, own drop, and own clone.
+  bwrap_args+=(
+    --bind "$responses" "$responses"
+    --bind "$drop" "$drop"
+    --bind "$clone" "$clone"
+  )
+
+  # Protect enforcement files inside the writable clone from child modification.
+  for ro_clone_path in \
+    "$clone/.coord/bin" \
+    "$clone/.coord/copilot-sandbox.sb" \
+    "$clone/.github/copilot/settings.local.json" \
+    "$clone/start-copilot.sh" \
+    "$clone/.git/hooks"; do
+    if [[ -e "$ro_clone_path" ]]; then
+      bwrap_args+=(--ro-bind "$ro_clone_path" "$ro_clone_path")
+    fi
+  done
+
+  bwrap_args+=(
+    --remount-ro "$coord_root"
+    --remount-ro "$completes_root"
+    --setenv TMPDIR "$clone/.coord/tmp"
+  )
+  exec "$bwrap_bin" "${bwrap_args[@]}" -- "$REAL_BASH" "$@"
+elif [[ "$os_name" == Darwin ]]; then
+  if [[ ! -x /usr/bin/sandbox-exec || -z "$sandbox_profile" || ! -f "$sandbox_profile" ]]; then
+    echo "coord: macOS sandbox-exec or Copilot sandbox profile is unavailable; refusing uncontained shell execution." >&2
+    exit 126
+  fi
+  exec /usr/bin/sandbox-exec -f "$sandbox_profile" env TMPDIR="$clone/.coord/tmp" "$REAL_BASH" "$@"
+else
+  echo "coord: unsupported platform '$os_name' for Copilot OS shell sandbox; refusing uncontained execution." >&2
+  exit 126
+fi
+COORD_COPILOT_BASH_WRAPPER
+
+  chmod +x "$path"
 }
 
 # write_git_wrapper <path> <real-git> <clone-root>
@@ -603,6 +982,11 @@ write_launcher() {
 $(declare -f launcher_find_grok launcher_select_grok launcher_probe launcher_check_grok launcher_prepare_grok)
 $setup"
     prepare='launcher_prepare_grok "$@"'
+  elif [[ "$agent" == copilot ]]; then
+    setup="# coord-copilot-launcher-v1
+$(declare -f launcher_copilot_glob_escape launcher_prepare_copilot)
+$setup"
+    prepare='launcher_prepare_copilot "$@"'
   fi
 
   # cd by script location, not by a baked-in absolute path: a clone that moves

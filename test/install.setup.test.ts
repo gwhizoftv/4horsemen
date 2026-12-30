@@ -4,7 +4,7 @@ import { delimiter, dirname, join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { describe, expect, it, vi } from "vitest";
 import { syncAgentTrust } from "../src/agentTrust.js";
-import { ensureBuilt, git, repoRoot, writeDeclaration } from "./support/workspaceFixture.js";
+import { ensureBuilt, git, repoRoot, tryGit, writeDeclaration } from "./support/workspaceFixture.js";
 import {
   addConfig, generatedFiles, gitRepo, installOnce, localProduct, recordedEffects, tempDirectory, tempProject, useFakeGit
 } from "./support/installFixture.js";
@@ -212,7 +212,9 @@ describe("coord install — two-mode footprint", () => {
   it.each([
     ["claude", ".claude.json", '{"projects": []}'],
     ["antigravity", ".gemini/antigravity-cli/settings.json", '{"trustedWorkspaces": "invalid"}'],
-    ["claude", ".claude.json", "not JSON"]
+    ["claude", ".claude.json", "not JSON"],
+    ["copilot", ".copilot/config.json", '{"trustedFolders": "invalid"}'],
+    ["copilot", ".copilot/config.json", "// comment\nnot JSON"]
   ])("refuses malformed %s trust settings without replacing them", (agent, relative, contents) => {
     const fixture = tempProject();
     const home = join(fixture.workspaceRoot, "home");
@@ -222,6 +224,50 @@ describe("coord install — two-mode footprint", () => {
     expect(() => syncAgentTrust({ agent, productRoot: fixture.productRoot, clone: fixture.productRoot, home,
       options: { dryRun: false, log: () => undefined, changes: [] } })).toThrow();
     expect(readFileSync(path, "utf8")).toBe(contents);
+  });
+
+  it("trusts only the canonical Copilot clone in JSONC config.json and records provenance only when added", () => {
+    const fixture = gitRepo();
+    const home = join(tempDirectory().workspaceRoot, "home");
+    const copilotHome = join(home, "custom-copilot");
+    const configPath = join(copilotHome, "config.json");
+    const clone = join(fixture.workspaceRoot, "myserver-copilot");
+    git(fixture.workspaceRoot, "clone", "-q", fixture.productRoot, clone);
+    const canonicalClone = realpathSync(clone);
+    const ownerFolder = "/owner/existing/folder";
+    mkdirSync(copilotHome, { recursive: true });
+    const header = "// User settings belong in settings.json.\n// This file is managed automatically.\n";
+    writeFileSync(configPath, `${header}${JSON.stringify({ banner: "never", trustedFolders: [ownerFolder] }, null, 2)}\n`);
+
+    const env = { COPILOT_HOME: copilotHome };
+    const first = recordedEffects();
+    syncAgentTrust({ agent: "copilot", productRoot: fixture.productRoot, clone, home, env, options: first });
+    expect(first.changes).toHaveLength(1);
+    const raw = readFileSync(configPath, "utf8");
+    expect(raw.startsWith(header)).toBe(true);
+    const parsed = JSON.parse(raw.slice(header.length)) as { banner: string; trustedFolders: string[] };
+    expect(parsed.banner).toBe("never");
+    expect(parsed.trustedFolders).toEqual([ownerFolder, canonicalClone]);
+    expect(parsed.trustedFolders).not.toContain(realpathSync(fixture.workspaceRoot));
+    expect(JSON.parse(git(clone, "config", "--local", "--get", "coord.copilotTrust"))).toEqual({
+      configPath: realpathSync(configPath),
+      clone: canonicalClone
+    });
+
+    // Repeat install is a no-op.
+    const second = recordedEffects();
+    syncAgentTrust({ agent: "copilot", productRoot: fixture.productRoot, clone, home, env, options: second });
+    expect(second.changes).toEqual([]);
+
+    // Pre-existing owner trust for the clone records no coord provenance.
+    const preTrusted = join(fixture.workspaceRoot, "myserver-copilot-owner");
+    git(fixture.workspaceRoot, "clone", "-q", fixture.productRoot, preTrusted);
+    const canonicalPre = realpathSync(preTrusted);
+    writeFileSync(configPath, `${header}${JSON.stringify({ trustedFolders: [canonicalPre] }, null, 2)}\n`);
+    const third = recordedEffects();
+    syncAgentTrust({ agent: "copilot", productRoot: fixture.productRoot, clone: preTrusted, home, env, options: third });
+    expect(third.changes).toEqual([]);
+    expect(tryGit(preTrusted, "config", "--local", "--get", "coord.copilotTrust").exitCode).not.toBe(0);
   });
 });
 

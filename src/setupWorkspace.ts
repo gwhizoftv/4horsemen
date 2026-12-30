@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { lstatSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { sha256 } from "./hash.js";
 import { proposeToolchainPolicy, withInstallCheck } from "./projectChecks.js";
 import { dependencyExcludes, retainedDependencyExclude } from "./dependencyInstall.js";
 import {
@@ -30,7 +32,7 @@ import {
   gitCredentialHelperCommand
 } from "./githubAuth.js";
 import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
-import { isPathInside } from "./paths.js";
+import { assertNoSymlink, isPathInside } from "./paths.js";
 import { DEFAULT_CLONE_IGNORES, IGNORE_BLOCK_MARKERS, writeManagedIgnoreFile, clearManagedIgnoreFile } from "./productIgnore.js";
 import {
   atomicWriteJson,
@@ -66,7 +68,7 @@ export const agentHarnessProcess = (agent: string): string => {
  * without lifecycle hooks; progress comes from their ready receipts.
  */
 export const hasTerminalDeliveryAdapter = (agent: string): boolean =>
-  ["claude", "codex", "antigravity", "muse"].includes(agent) || isGrokSeat(agent);
+  ["claude", "codex", "antigravity", "muse", "copilot"].includes(agent) || isGrokSeat(agent);
 
 /**
  * Default per-agent owner UI for nudges and macOS Terminal windows.
@@ -94,6 +96,8 @@ export const agentOwnerUiDefaults = (
       return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Muse 1" };
     case "opencode":
       return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "OpenCode 1" };
+    case "copilot":
+      return { nudgePrelude: [], nudgeSubmit: ["Enter"], terminalProfile: "Copilot 1" };
     default:
       return { nudgePrelude: [], nudgeSubmit: ["Escape", "Enter"], terminalProfile: "Basic" };
   }
@@ -149,6 +153,7 @@ const KNOWN_AGENT_LABELS: Record<string, string> = {
   codex: "Codex",
   cursor: "Cursor",
   antigravity: "Antigravity",
+  copilot: "Copilot",
   gemini: "Gemini",
   opencode: "OpenCode"
 };
@@ -217,7 +222,8 @@ function previousAgentDefaults(id: string): Partial<Record<keyof AgentConfig, un
     case "antigravity": return { harnessProcess: ["antigravity"], nudgeSubmit: [["C-m"], ["Escape", "Enter"]], terminalProfile: ["Red Sands"] };
     case "grok":
     case "muse":
-    case "opencode": return { terminalProfile: ["Basic"] };
+    case "opencode":
+    case "copilot": return { terminalProfile: ["Basic"] };
     default: return { nudgeSubmit: [["Enter"], ["C-m"]] };
   }
 }
@@ -562,6 +568,31 @@ const syncAgentClone = (input: {
  * a second copy of it drifted from the first within a day the last time this
  * project kept two.
  */
+const renderAgentLauncher = (installRoot: string, agent: string, label: string, baseBranch: string): string => {
+  const library = join(installRoot, "scripts", "lib", "launcher.sh");
+  if (!existsSync(library)) {
+    throw new Error(`Launcher template ${library} is missing from the coordination install.`);
+  }
+  const stagingDir = mkdtempSync(join(tmpdir(), "coord-launcher-"));
+  const staging = join(stagingDir, `start-${agent}.sh`);
+  try {
+    const render = spawnSync(
+      "bash",
+      ["-c", '. "$1"; write_launcher "$2" "$3" "$4" "$5"', "_", library, staging, agent, label, baseBranch],
+      { encoding: "utf8" }
+    );
+    if ((render.status ?? 1) !== 0) {
+      throw new Error(
+        `No launch command is defined for agent '${agent}'. Add one to launcher_command() in ${library}. ` +
+          `${render.stderr ?? ""}`.trim()
+      );
+    }
+    return readFileSync(staging, "utf8");
+  } finally {
+    rmSync(stagingDir, { recursive: true, force: true });
+  }
+};
+
 export const writeAgentLauncher = (input: {
   installRoot: string;
   clone: string;
@@ -573,43 +604,22 @@ export const writeAgentLauncher = (input: {
   options: EffectOptions;
   tracked?: TrackedLookup;
 }): void => {
-  const library = join(input.installRoot, "scripts", "lib", "launcher.sh");
-  if (!existsSync(library)) {
-    throw new Error(`Launcher template ${library} is missing from the coordination install.`);
-  }
   const target = join(input.clone, input.launcher ?? `start-${input.agent}.sh`);
-  if (isGrokSeat(input.agent) && lstatSync(target, { throwIfNoEntry: false })) {
+  if ((isGrokSeat(input.agent) || input.agent === "copilot") && lstatSync(target, { throwIfNoEntry: false })) {
     const foreign = !lstatSync(target).isFile() ? "is not a regular file"
       : (input.tracked ?? trackedLookup(input.clone))(target) ? "is tracked by Git"
-        : grokLauncherKind(readFileSync(target, "utf8")) === "custom" ? "is not a coord-generated launcher" : null;
+        : isGrokSeat(input.agent) && grokLauncherKind(readFileSync(target, "utf8")) === "custom" ? "is not a coord-generated launcher"
+          : input.agent === "copilot" && !readFileSync(target, "utf8").includes(COPILOT_LAUNCHER_MARKER) ? "is not a coord-generated launcher"
+            : null;
     if (foreign !== null) {
-      input.options.log(`kept ${target}: it ${foreign}. Move it aside and re-run to use coord's Grok launcher.\n`);
+      const label = input.agent === "copilot" ? "Copilot" : "Grok";
+      input.options.log(`kept ${target}: it ${foreign}. Move it aside and re-run to use coord's ${label} launcher.\n`);
       return;
     }
   }
-  // Render through the template first and compare, so re-running the installer
-  // to repair something else is not reported as a launcher change.
-  // Staged outside the worktree: rendering inside it made `--dry-run` write a
-  // file, and a crash between render and cleanup left a dotfile the managed
-  // exclude does not match, which then made the clone dirty.
-  const stagingDir = mkdtempSync(join(tmpdir(), "coord-launcher-"));
-  const staging = join(stagingDir, `start-${input.agent}.sh`);
-  const render = spawnSync(
-    "bash",
-    ["-c", '. "$1"; write_launcher "$2" "$3" "$4" "$5"', "_", library, staging, input.agent, input.label, input.baseBranch],
-    { encoding: "utf8" }
-  );
-  if ((render.status ?? 1) !== 0) {
-    rmSync(stagingDir, { recursive: true, force: true });
-    throw new Error(
-      `No launch command is defined for agent '${input.agent}'. Add one to launcher_command() in ${library}. ` +
-        `${render.stderr ?? ""}`.trim()
-    );
-  }
-  const rendered = readFileSync(staging, "utf8");
-  rmSync(stagingDir, { recursive: true, force: true });
+  const rendered = renderAgentLauncher(input.installRoot, input.agent, input.label, input.baseBranch);
 
-  if (existsSync(target) && readFileSync(target, "utf8") === rendered) {
+  if (existsSync(target) && readFileSync(target, "utf8") === rendered && (lstatSync(target).mode & 0o111) !== 0) {
     input.options.log(`launcher already current at ${target}\n`);
     return;
   }
@@ -621,6 +631,7 @@ export const writeAgentLauncher = (input: {
 
 /** What write_launcher stamps into the Grok launcher, under either agent id. */
 const GROK_LAUNCHER_MARKER = "# coord-grok-launcher-v1";
+export const COPILOT_LAUNCHER_MARKER = "# coord-copilot-launcher-v1";
 
 /** `stale` launchers were generated by an earlier coord and would start the retired Cursor CLI. */
 export const grokLauncherKind = (script: string): "current" | "stale" | "custom" =>
@@ -770,6 +781,408 @@ export const removeGitWrapper = (clone: string, options: EffectOptions, tracked:
     }
   });
   return null;
+};
+
+export const GH_WRAPPER_RELATIVE_PATH = ".coord/bin/gh";
+export const GH_WRAPPER_MARKER = "# coord-managed-gh-wrapper";
+export const COPILOT_BASH_WRAPPER_RELATIVE_PATH = ".coord/bin/copilot-bash";
+export const COPILOT_BASH_WRAPPER_MARKER = "# coord-managed-copilot-bash-wrapper";
+export const COPILOT_SANDBOX_PROFILE_RELATIVE_PATH = ".coord/copilot-sandbox.sb";
+export const COPILOT_SANDBOX_PROFILE_MARKER = "# coord-managed-copilot-sandbox-v1 sha256=";
+
+let realBashCache: string | null = null;
+
+export const resolveRealBash = (): string => {
+  if (realBashCache !== null) return realBashCache;
+  const path = (process.env.PATH ?? "")
+    .split(":")
+    .filter((entry) => entry !== "" && !entry.endsWith("/.coord/bin") && basename(dirname(entry)) !== ".coord")
+    .join(":");
+  const found = spawnSync("/usr/bin/env", ["sh", "-c", "command -v bash"], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: path }
+  });
+  const resolved = (found.stdout ?? "").trim();
+  if ((found.status ?? 1) !== 0 || resolved === "" || !resolved.startsWith("/")) {
+    throw new Error("Cannot resolve an absolute path to bash for Copilot's sandbox wrapper.");
+  }
+  realBashCache = resolved;
+  return resolved;
+};
+
+const renderGhWrapper = (installRoot: string, clone: string): string => {
+  const library = join(installRoot, "scripts", "lib", "launcher.sh");
+  if (!existsSync(library)) {
+    throw new Error(`Launcher template ${library} is missing from the coordination install.`);
+  }
+  const cloneRoot = realpathSync(clone);
+  const realGit = resolveRealGit();
+  const stagingDir = mkdtempSync(join(tmpdir(), "coord-ghwrapper-"));
+  const staging = join(stagingDir, "gh");
+  try {
+    const render = spawnSync(
+      "bash",
+      ["-c", '. "$1"; write_gh_wrapper "$2" "$3" "$4"', "_", library, staging, realGit, cloneRoot],
+      { encoding: "utf8" }
+    );
+    if ((render.status ?? 1) !== 0) {
+      throw new Error(`Cannot render the gh wrapper from ${library}. ${render.stderr ?? ""}`.trim());
+    }
+    return readFileSync(staging, "utf8");
+  } finally {
+    rmSync(stagingDir, { recursive: true, force: true });
+  }
+};
+
+export const writeGhWrapper = (input: {
+  installRoot: string;
+  clone: string;
+  options: EffectOptions;
+}): void => {
+  const target = join(input.clone, GH_WRAPPER_RELATIVE_PATH);
+  const rendered = renderGhWrapper(input.installRoot, input.clone);
+  if (existsSync(target)) {
+    const existing = readFileSync(target, "utf8");
+    if (existing === rendered && (lstatSync(target).mode & 0o111) !== 0) {
+      input.options.log(`gh wrapper already current at ${target}\n`);
+      return;
+    }
+    if (!existing.includes(GH_WRAPPER_MARKER)) {
+      input.options.log(
+        `refusing to replace ${target}: it is not a coordination-generated gh wrapper; move it aside and re-run\n`
+      );
+      return;
+    }
+  }
+  act(input.options, `write gh wrapper ${target}`, () => {
+    mkdirSync(dirname(target), { recursive: true, mode: 0o755 });
+    writeFileSync(target, rendered, "utf8");
+    chmodSync(target, 0o755);
+  });
+};
+
+export const removeGhWrapper = (clone: string, options: EffectOptions, tracked: TrackedLookup = trackedLookup(clone)): string | null => {
+  const path = join(clone, GH_WRAPPER_RELATIVE_PATH);
+  try {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return null;
+    if (!stat.isFile() || realpathSync(path) !== join(realpathSync(clone), GH_WRAPPER_RELATIVE_PATH) ||
+        tracked(path)) return path;
+    const existing = readFileSync(path);
+    if (!existing.includes(GH_WRAPPER_MARKER) ||
+        !existing.equals(Buffer.from(renderGhWrapper(dirname(dirname(coordCliEntry())), clone)))) return path;
+  } catch {
+    return path;
+  }
+  act(options, `remove gh wrapper ${path}`, () => {
+    unlinkSync(path);
+    for (const dir of [dirname(path), dirname(dirname(path))]) {
+      try { rmdirSync(dir); } catch { break; }
+    }
+  });
+  return null;
+};
+
+const renderCopilotBashWrapper = (installRoot: string): string => {
+  const library = join(installRoot, "scripts", "lib", "launcher.sh");
+  if (!existsSync(library)) {
+    throw new Error(`Launcher template ${library} is missing from the coordination install.`);
+  }
+  const realBash = resolveRealBash();
+  const stagingDir = mkdtempSync(join(tmpdir(), "coord-copilot-bash-"));
+  const staging = join(stagingDir, "copilot-bash");
+  try {
+    const render = spawnSync(
+      "bash",
+      ["-c", '. "$1"; write_copilot_bash_wrapper "$2" "$3"', "_", library, staging, realBash],
+      { encoding: "utf8" }
+    );
+    if ((render.status ?? 1) !== 0) {
+      throw new Error(`Cannot render the Copilot bash wrapper from ${library}. ${render.stderr ?? ""}`.trim());
+    }
+    return readFileSync(staging, "utf8");
+  } finally {
+    rmSync(stagingDir, { recursive: true, force: true });
+  }
+};
+
+export const writeCopilotBashWrapper = (input: {
+  installRoot: string;
+  clone: string;
+  options: EffectOptions;
+}): void => {
+  const target = join(input.clone, COPILOT_BASH_WRAPPER_RELATIVE_PATH);
+  const rendered = renderCopilotBashWrapper(input.installRoot);
+  if (existsSync(target)) {
+    const existing = readFileSync(target, "utf8");
+    if (existing === rendered && (lstatSync(target).mode & 0o111) !== 0) {
+      input.options.log(`Copilot bash wrapper already current at ${target}\n`);
+      return;
+    }
+    if (!existing.includes(COPILOT_BASH_WRAPPER_MARKER)) {
+      input.options.log(
+        `refusing to replace ${target}: it is not a coordination-generated Copilot bash wrapper; move it aside and re-run\n`
+      );
+      return;
+    }
+  }
+  act(input.options, `write Copilot bash wrapper ${target}`, () => {
+    mkdirSync(dirname(target), { recursive: true, mode: 0o755 });
+    writeFileSync(target, rendered, "utf8");
+    chmodSync(target, 0o755);
+  });
+};
+
+export const removeCopilotBashWrapper = (clone: string, options: EffectOptions, tracked: TrackedLookup = trackedLookup(clone)): string | null => {
+  const path = join(clone, COPILOT_BASH_WRAPPER_RELATIVE_PATH);
+  try {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return null;
+    if (!stat.isFile() || realpathSync(path) !== join(realpathSync(clone), COPILOT_BASH_WRAPPER_RELATIVE_PATH) ||
+        tracked(path)) return path;
+    const existing = readFileSync(path);
+    if (!existing.includes(COPILOT_BASH_WRAPPER_MARKER) ||
+        !existing.equals(Buffer.from(renderCopilotBashWrapper(dirname(dirname(coordCliEntry())))))) return path;
+  } catch {
+    return path;
+  }
+  act(options, `remove Copilot bash wrapper ${path}`, () => {
+    unlinkSync(path);
+    for (const dir of [dirname(path), dirname(dirname(path))]) {
+      try { rmdirSync(dir); } catch { break; }
+    }
+  });
+  return null;
+};
+
+const assertManagedExecutableFile = (input: {
+  clone: string;
+  relativePath: string;
+  label: string;
+  marker: string;
+  expected: string;
+  tracked: TrackedLookup;
+}): void => {
+  const path = join(input.clone, input.relativePath);
+  const repair = "Repair the clone with coord install, then retry.";
+  assertNoSymlink(input.clone, path);
+  if (input.tracked(path)) {
+    throw new Error(`${input.label} ${path} is tracked by Git, so its enforcement cannot be trusted. Remove it from Git and run coord install.`);
+  }
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat || !stat.isFile()) {
+    throw new Error(`${input.label} ${path} is missing or not a regular file. ${repair}`);
+  }
+  if ((stat.mode & 0o111) === 0) {
+    throw new Error(`${input.label} ${path} is not executable. ${repair}`);
+  }
+  const actual = readFileSync(path, "utf8");
+  if (!actual.includes(input.marker) || actual !== input.expected) {
+    throw new Error(`${input.label} ${path} was edited or does not match coord's canonical render. ${repair}`);
+  }
+};
+
+export const assertManagedGitWrapper = (installRoot: string, clone: string, tracked: TrackedLookup = trackedLookup(clone)): void =>
+  assertManagedExecutableFile({
+    clone,
+    relativePath: GIT_WRAPPER_RELATIVE_PATH,
+    label: "Coordinator Git shim",
+    marker: GIT_WRAPPER_MARKER,
+    expected: renderGitWrapper(installRoot, clone),
+    tracked
+  });
+
+export const assertManagedGhWrapper = (installRoot: string, clone: string, tracked: TrackedLookup = trackedLookup(clone)): void =>
+  assertManagedExecutableFile({
+    clone,
+    relativePath: GH_WRAPPER_RELATIVE_PATH,
+    label: "Coordinator gh wrapper",
+    marker: GH_WRAPPER_MARKER,
+    expected: renderGhWrapper(installRoot, clone),
+    tracked
+  });
+
+export const assertManagedCopilotBashWrapper = (installRoot: string, clone: string, tracked: TrackedLookup = trackedLookup(clone)): void =>
+  assertManagedExecutableFile({
+    clone,
+    relativePath: COPILOT_BASH_WRAPPER_RELATIVE_PATH,
+    label: "Copilot sandbox bash wrapper",
+    marker: COPILOT_BASH_WRAPPER_MARKER,
+    expected: renderCopilotBashWrapper(installRoot),
+    tracked
+  });
+
+export const assertManagedCopilotLauncher = (input: {
+  installRoot: string;
+  clone: string;
+  launcher: string;
+  baseBranch: string;
+  tracked?: TrackedLookup;
+}): void =>
+  assertManagedExecutableFile({
+    clone: input.clone,
+    relativePath: input.launcher,
+    label: "Copilot launcher",
+    marker: COPILOT_LAUNCHER_MARKER,
+    expected: renderAgentLauncher(input.installRoot, "copilot", agentLabel("copilot"), input.baseBranch),
+    tracked: input.tracked ?? trackedLookup(input.clone)
+  });
+
+export type CopilotSandboxPaths = {
+  clone: string;
+  coordRoot: string;
+  completesRoot: string;
+  workspaceConfig: string;
+  issueRoot: string;
+  agentDir: string;
+  inputs: string;
+  worktrees: string;
+  responses: string;
+  drop: string;
+};
+
+const seatbeltString = (value: string): string => {
+  if (/[\p{Cc}]/u.test(value)) {
+    throw new Error(`Copilot sandbox profile cannot encode control characters in path ${JSON.stringify(value)}.`);
+  }
+  return JSON.stringify(value);
+};
+
+export const renderCopilotMacSandboxProfile = (paths: CopilotSandboxPaths): string => {
+  const cloneTmp = join(paths.clone, ".coord", "tmp");
+  const body = [
+    "(version 1)",
+    "(allow default)",
+    "(deny file-write*)",
+    `(allow file-write*`,
+    `  (subpath ${seatbeltString(paths.clone)})`,
+    `  (subpath ${seatbeltString(paths.responses)})`,
+    `  (subpath ${seatbeltString(paths.drop)})`,
+    `  (subpath ${seatbeltString(cloneTmp)})`,
+    `  (literal "/dev/null")`,
+    `  (literal "/dev/tty")`,
+    `  (regex #"^/dev/fd/"))`,
+    `(deny file-write*`,
+    `  (subpath ${seatbeltString(join(paths.clone, ".coord", "bin"))})`,
+    `  (literal ${seatbeltString(join(paths.clone, COPILOT_SANDBOX_PROFILE_RELATIVE_PATH))})`,
+    `  (literal ${seatbeltString(join(paths.clone, ".github", "copilot", "settings.local.json"))})`,
+    `  (literal ${seatbeltString(join(paths.clone, "start-copilot.sh"))})`,
+    `  (subpath ${seatbeltString(join(paths.clone, ".git", "hooks"))}))`,
+    `(deny file-read-data`,
+    `  (subpath ${seatbeltString(paths.coordRoot)})`,
+    `  (subpath ${seatbeltString(paths.completesRoot)}))`,
+    `(allow file-read-data`,
+    `  (literal ${seatbeltString(paths.workspaceConfig)})`,
+    `  (literal ${seatbeltString(join(paths.issueRoot, "start.json"))})`,
+    `  (literal ${seatbeltString(join(paths.issueRoot, "agent-lifecycle.json"))})`,
+    `  (subpath ${seatbeltString(paths.inputs)})`,
+    `  (subpath ${seatbeltString(paths.worktrees)})`,
+    `  (literal ${seatbeltString(join(paths.agentDir, "action.md"))})`,
+    `  (literal ${seatbeltString(join(paths.agentDir, "protocol.md"))})`,
+    `  (subpath ${seatbeltString(paths.responses)})`,
+    `  (subpath ${seatbeltString(paths.drop)}))`,
+    ""
+  ].join("\n");
+  return `${COPILOT_SANDBOX_PROFILE_MARKER}${sha256(body)}\n${body}`;
+};
+
+export const isManagedCopilotMacSandboxProfile = (text: string): boolean => {
+  const end = text.indexOf("\n");
+  return text.startsWith(COPILOT_SANDBOX_PROFILE_MARKER) && end > 0 &&
+    text.slice(COPILOT_SANDBOX_PROFILE_MARKER.length, end) === sha256(text.slice(end + 1));
+};
+
+export const assertManagedCopilotMacSandboxProfile = (clone: string, tracked: TrackedLookup = trackedLookup(clone)): string | null => {
+  const path = join(clone, COPILOT_SANDBOX_PROFILE_RELATIVE_PATH);
+  assertNoSymlink(clone, path);
+  if (tracked(path)) {
+    throw new Error(`Git tracks ${path}. Remove it from Git so coord can manage Copilot's macOS sandbox profile.`);
+  }
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return null;
+  const text = stat.isFile() ? readFileSync(path, "utf8") : "";
+  if (!isManagedCopilotMacSandboxProfile(text)) {
+    throw new Error(`${path} was not written by coord or was edited. Move it aside and retry.`);
+  }
+  return text;
+};
+
+export const writeCopilotMacSandboxProfile = (
+  clone: string,
+  paths: CopilotSandboxPaths,
+  tracked: TrackedLookup = trackedLookup(clone)
+): string => {
+  const existing = assertManagedCopilotMacSandboxProfile(clone, tracked);
+  const text = renderCopilotMacSandboxProfile(paths);
+  const path = join(clone, COPILOT_SANDBOX_PROFILE_RELATIVE_PATH);
+  mkdirSync(join(clone, ".coord", "tmp"), { recursive: true, mode: 0o700 });
+  if (existing === text) return path;
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  if (existing === null) {
+    writeFileSync(path, text, { flag: "wx", mode: 0o600 });
+  } else {
+    const staged = `${path}.${randomUUID()}.tmp`;
+    writeFileSync(staged, text, { flag: "wx", mode: 0o600 });
+    try {
+      renameSync(staged, path);
+    } finally {
+      rmSync(staged, { force: true });
+    }
+  }
+  return path;
+};
+
+export const removeCopilotMacSandboxProfile = (
+  clone: string,
+  options: EffectOptions,
+  tracked: TrackedLookup = trackedLookup(clone)
+): string | null => {
+  const path = join(clone, COPILOT_SANDBOX_PROFILE_RELATIVE_PATH);
+  try {
+    if (assertManagedCopilotMacSandboxProfile(clone, tracked) === null) return null;
+  } catch {
+    return path;
+  }
+  act(options, `remove Copilot sandbox profile ${path}`, () => {
+    unlinkSync(path);
+    for (const dir of [join(clone, ".coord", "tmp"), dirname(path)]) {
+      try { rmdirSync(dir); } catch { /* leave non-empty directories alone */ }
+    }
+  });
+  return null;
+};
+
+export const checkCopilotSandboxHost = (env: NodeJS.ProcessEnv = process.env, osPlatform: NodeJS.Platform = process.platform): void => {
+  if (osPlatform === "linux") {
+    const probe = spawnSync(
+      "bwrap",
+      ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "/bin/true"],
+      { encoding: "utf8", env, timeout: 5_000 }
+    );
+    if ((probe.status ?? 1) !== 0) {
+      const detail = (probe.stderr || probe.error?.message || `exit ${probe.status ?? 1}`).trim();
+      throw new Error(
+        `Copilot child-process sandbox requires working bubblewrap (bwrap) on Linux (${detail}). ` +
+          "Install bubblewrap (e.g. sudo apt install bubblewrap) and ensure it can mount a read-only root."
+      );
+    }
+    return;
+  }
+  if (osPlatform === "darwin") {
+    const probe = spawnSync(
+      "/usr/bin/sandbox-exec",
+      ["-p", "(version 1)(allow default)", "/usr/bin/true"],
+      { encoding: "utf8", env, timeout: 5_000 }
+    );
+    if ((probe.status ?? 1) !== 0) {
+      const detail = (probe.stderr || probe.error?.message || `exit ${probe.status ?? 1}`).trim();
+      throw new Error(
+        `Copilot child-process sandbox requires working /usr/bin/sandbox-exec on macOS (${detail}).`
+      );
+    }
+    return;
+  }
+  throw new Error(`Copilot child-process sandbox is only supported on Linux (bwrap) and macOS (sandbox-exec); unsupported platform '${osPlatform}'.`);
 };
 
 export const writeCloneExclude = (clone: string, options: EffectOptions, installCwd?: string): void => {

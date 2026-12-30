@@ -295,4 +295,104 @@ describe("coord uninstall — scope", () => {
     expect(existsSync(join(first.coordRoot, "owner-ui"))).toBe(false);
     expect(existsSync(join(otherWorkspace, "owner-ui"))).toBe(true);
   });
+
+  it("unwires only coord-added Copilot state on uninstall and on Copilot deselection, honoring trust provenance", () => {
+    const fixture = trackedProduct();
+    const home = join(fixture.workspaceRoot, "home");
+    const copilotHome = join(home, "copilot-home");
+    mkdirSync(copilotHome, { recursive: true });
+    const header = "// User settings belong in settings.json.\n";
+    const ownerTrust = "/owner/kept/repo";
+    writeFileSync(join(copilotHome, "config.json"), `${header}${JSON.stringify({ trustedFolders: [ownerTrust] }, null, 2)}\n`);
+    const declarePath = writeDeclaration(fixture.workspaceRoot, { checks: declaredChecks, verify: passingVerify }, "copilot-uninstall");
+    const env = { ...process.env, COPILOT_HOME: copilotHome };
+
+    const installed = install({
+      home,
+      env,
+      installRoot: repoRoot,
+      productRoot: fixture.productRoot,
+      coordRoot: fixture.coordRoot,
+      agents: ["claude", "codex", "copilot"],
+      profile: "consensus",
+      declarePath,
+      writeProduct: false,
+      vendor: false,
+      bootstrap: false,
+      dryRun: false,
+      log: silence().log
+    });
+    const [claudeClone, codexClone, copilotClone] = installed.clones as [string, string, string];
+    const copilotSettingsPath = join(copilotClone, ".github/copilot/settings.local.json");
+    const copilotSettings = JSON.parse(readFileSync(copilotSettingsPath, "utf8")) as Record<string, unknown>;
+    copilotSettings.banner = "never";
+    writeFileSync(copilotSettingsPath, `${JSON.stringify(copilotSettings, null, 2)}\n`);
+    writeFileSync(join(copilotClone, "owner-note.txt"), "keep me\n");
+
+    expect(existsSync(join(copilotClone, ".coord/bin/gh"))).toBe(true);
+    expect(existsSync(join(copilotClone, ".coord/bin/copilot-bash"))).toBe(true);
+    expect(existsSync(join(copilotClone, "start-copilot.sh"))).toBe(true);
+
+    // Re-install omitting both codex and copilot: only copilot is unwired; codex stays wired.
+    install({
+      home,
+      env,
+      installRoot: repoRoot,
+      productRoot: fixture.productRoot,
+      coordRoot: fixture.coordRoot,
+      agents: ["claude"],
+      profile: "solo",
+      declarePath,
+      writeProduct: false,
+      vendor: false,
+      bootstrap: false,
+      dryRun: false,
+      log: silence().log
+    });
+
+    expect(existsSync(copilotClone)).toBe(true);
+    expect(readFileSync(join(copilotClone, "owner-note.txt"), "utf8")).toBe("keep me\n");
+    expect(existsSync(join(copilotClone, "start-copilot.sh"))).toBe(false);
+    expect(existsSync(join(copilotClone, ".coord/bin/gh"))).toBe(false);
+    expect(existsSync(join(copilotClone, ".coord/bin/copilot-bash"))).toBe(false);
+    expect(existsSync(join(copilotClone, ".coord/bin/git"))).toBe(false);
+    expect(existsSync(join(copilotClone, ".git/hooks/pre-commit"))).toBe(false);
+    // Owner setting in settings.local.json survives while coord hooks and coord editorMode are removed.
+    expect(JSON.parse(readFileSync(copilotSettingsPath, "utf8"))).toEqual({ banner: "never" });
+    // Coord-added clone trust is removed while owner trust and JSONC header stay.
+    const afterTrustRaw = readFileSync(join(copilotHome, "config.json"), "utf8");
+    expect(afterTrustRaw.startsWith(header)).toBe(true);
+    expect(JSON.parse(afterTrustRaw.slice(header.length)).trustedFolders).toEqual([ownerTrust]);
+    // Non-Copilot omitted seat (codex) keeps its wiring unchanged.
+    expect(existsSync(join(codexClone, "start-codex.sh"))).toBe(true);
+    expect(existsSync(join(claudeClone, "start-claude.sh"))).toBe(true);
+
+    // Re-install with copilot, then uninstall with a DIFFERENT COPILOT_HOME and an edited wrapper.
+    install({
+      home,
+      env,
+      installRoot: repoRoot,
+      productRoot: fixture.productRoot,
+      coordRoot: fixture.coordRoot,
+      agents: ["copilot"],
+      profile: "solo",
+      declarePath,
+      writeProduct: false,
+      vendor: false,
+      bootstrap: false,
+      dryRun: false,
+      log: silence().log
+    });
+    const otherCopilotHome = join(home, "other-copilot-home");
+    mkdirSync(otherCopilotHome, { recursive: true });
+    writeFileSync(join(otherCopilotHome, "config.json"), `${JSON.stringify({ trustedFolders: [copilotClone] }, null, 2)}\n`);
+    writeFileSync(join(copilotClone, ".coord/bin/gh"), "#!/bin/sh\necho owner-custom\n", { mode: 0o755 });
+
+    const uninstalled = uninstallOnce(fixture, { home, env: { ...process.env, COPILOT_HOME: otherCopilotHome } });
+    expect(uninstalled.kept.join("\n")).toContain("differs from active");
+    expect(uninstalled.kept.join("\n")).toContain(".coord/bin/gh");
+    // New COPILOT_HOME was never modified, and edited .coord/bin/gh was preserved.
+    expect(JSON.parse(readFileSync(join(otherCopilotHome, "config.json"), "utf8")).trustedFolders).toEqual([copilotClone]);
+    expect(readFileSync(join(copilotClone, ".coord/bin/gh"), "utf8")).toContain("owner-custom");
+  });
 });

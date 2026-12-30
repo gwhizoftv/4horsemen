@@ -5,16 +5,25 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   AGENT_LIFECYCLE_HOOK_MARKER,
   agentLifecycleHookPath,
+  assertCopilotLaunchReady,
+  copilotManagedEvents,
   cursorManagedEvents,
   inspectAgentLifecycleHooks,
+  inspectCopilotHookConflicts,
   removeAgentLifecycleHooks,
   renderShellGuardHookCommand,
   removeAntigravityStatusLine,
   syncAgentLifecycleHooks,
   syncAntigravityStatusLine
 } from "../src/agentHookSync.js";
-import { effectOptions } from "../src/setupWorkspace.js";
-import { git } from "./support/workspaceFixture.js";
+import {
+  effectOptions,
+  writeAgentLauncher,
+  writeCopilotBashWrapper,
+  writeGhWrapper,
+  writeGitWrapper
+} from "../src/setupWorkspace.js";
+import { git, repoRoot } from "./support/workspaceFixture.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync } from "node:fs";
 import {
@@ -332,6 +341,114 @@ describe("agent lifecycle hook synchronization", () => {
       kept: true
     });
     expect(readFileSync(settings, "utf8")).toContain("owner-new");
+  });
+
+  it("syncs, inspects, and removes Copilot hooks while enforcing exclusive hook ownership and managed wrappers", () => {
+    const { root, clone } = fixture();
+    git(clone, "init", "-q");
+    const cliEntry = join(repoRoot, "dist/main.js");
+    const opts = () => effectOptions(() => undefined, false);
+    const localPath = agentLifecycleHookPath(clone, "copilot")!;
+    mkdirSync(dirname(localPath), { recursive: true });
+    writeFileSync(localPath, `${JSON.stringify({ banner: "never" }, null, 2)}\n`);
+
+    // Tracked .claude/settings.json WITHOUT hooks or disableAllHooks allows Copilot hooks cleanly.
+    mkdirSync(join(clone, ".claude"), { recursive: true });
+    writeFileSync(join(clone, ".claude/settings.json"), `${JSON.stringify({ theme: "dark" })}\n`);
+    git(clone, "add", "-f", ".claude/settings.json");
+
+    // Stale untracked coord-only .claude/settings.local.json is safely cleaned while keeping unrelated owner keys.
+    syncAgentLifecycleHooks({ clone, agent: "claude", cliEntry, options: opts() });
+    const claudeLocal = join(clone, ".claude/settings.local.json");
+    const claudeDoc = json(claudeLocal);
+    claudeDoc.customSetting = true;
+    writeFileSync(claudeLocal, `${JSON.stringify(claudeDoc, null, 2)}\n`);
+
+    const synced = syncAgentLifecycleHooks({ clone, agent: "copilot", cliEntry, options: opts() });
+    expect(synced).toMatchObject({ supported: true, changed: true, path: localPath });
+    expect(synced.conflict).toBeUndefined();
+    expect(json(claudeLocal)).toEqual({ customSetting: true });
+
+    const doc = json(localPath);
+    expect(doc.banner).toBe("never");
+    expect(doc.editorMode).toBe("normal");
+    const hooks = doc.hooks as Record<string, Array<Record<string, unknown>>>;
+    expect(Object.keys(hooks).sort()).toEqual([...copilotManagedEvents].sort());
+    expect(hooks.preToolUse!.some((entry) => entry.matcher === "bash|powershell" && String(entry.bash).includes("git-guard --vendor copilot"))).toBe(true);
+    expect(inspectAgentLifecycleHooks({ clone, agent: "copilot", cliEntry }).kind).toBe("current");
+
+    // Wire managed launcher & wrappers so assertCopilotLaunchReady passes cleanly.
+    writeAgentLauncher({ installRoot: repoRoot, clone, agent: "copilot", label: "Copilot", baseBranch: "main", options: opts() });
+    writeGitWrapper({ installRoot: repoRoot, clone, options: opts() });
+    writeGhWrapper({ installRoot: repoRoot, clone, options: opts() });
+    writeCopilotBashWrapper({ installRoot: repoRoot, clone, options: opts() });
+    const agent = { id: "copilot", root: clone, launcher: "start-copilot.sh" };
+    expect(() => assertCopilotLaunchReady({ agent, cliEntry, installRoot: repoRoot, baseBranch: "main" })).not.toThrow();
+
+    // Tampered copilot-bash, git, gh, launcher, or macOS sandbox profile is refused.
+    for (const rel of [".coord/bin/copilot-bash", ".coord/bin/git", ".coord/bin/gh", "start-copilot.sh"]) {
+      const file = join(clone, rel);
+      const original = readFileSync(file, "utf8");
+      writeFileSync(file, `${original}\n# tampered\n`, { mode: 0o755 });
+      expect(() => assertCopilotLaunchReady({ agent, cliEntry, installRoot: repoRoot, baseBranch: "main" }), rel).toThrow();
+      writeFileSync(file, original, { mode: 0o755 });
+    }
+    writeFileSync(join(clone, ".coord/copilot-sandbox.sb"), "(version 1)(allow default)\n");
+    expect(() => assertCopilotLaunchReady({ agent, cliEntry, installRoot: repoRoot, baseBranch: "main" })).toThrow(/not written by coord/);
+    rmSync(join(clone, ".coord/copilot-sandbox.sb"));
+
+    // Foreign preToolUse handler inside untracked .github/copilot/settings.local.json is a conflict and preserved untouched.
+    const withForeign = json(localPath);
+    (withForeign.hooks as Record<string, unknown[]>).preToolUse!.push({ type: "command", bash: "echo owner-guard" });
+    writeFileSync(localPath, `${JSON.stringify(withForeign, null, 2)}\n`);
+    expect(inspectCopilotHookConflicts(clone)).toMatchObject({ path: localPath });
+    expect(inspectAgentLifecycleHooks({ clone, agent: "copilot", cliEntry })).toMatchObject({ kind: "conflict", path: localPath });
+    expect(() => assertCopilotLaunchReady({ agent, cliEntry, installRoot: repoRoot, baseBranch: "main" })).toThrow(/conflicting/);
+    // Sync strips coord handlers on conflict while preserving owner handler and banner.
+    const blocked = syncAgentLifecycleHooks({ clone, agent: "copilot", cliEntry, options: opts() });
+    expect(blocked.conflict?.path).toBe(localPath);
+    expect(readFileSync(localPath, "utf8")).toContain("owner-guard");
+    expect(readFileSync(localPath, "utf8")).not.toContain(AGENT_LIFECYCLE_HOOK_MARKER);
+
+    // Restore clean Copilot local settings, then test external conflict sources.
+    writeFileSync(localPath, `${JSON.stringify({ banner: "never" })}\n`);
+    syncAgentLifecycleHooks({ clone, agent: "copilot", cliEntry, options: opts() });
+
+    // 1. Tracked .claude/settings.json with foreign hooks.
+    writeFileSync(join(clone, ".claude/settings.json"), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command: "true" }] }] } }));
+    expect(inspectCopilotHookConflicts(clone)?.path).toContain(".claude/settings.json");
+    expect(() => assertCopilotLaunchReady({ agent, cliEntry, installRoot: repoRoot, baseBranch: "main" })).toThrow(/conflicting/);
+    writeFileSync(join(clone, ".claude/settings.json"), '{"theme":"dark"}\n');
+
+    // 2. Tracked .claude/settings.local.json with coord-marked Claude handlers cannot be safely removed and conflicts.
+    syncAgentLifecycleHooks({ clone, agent: "claude", cliEntry, options: opts() });
+    git(clone, "add", "-f", ".claude/settings.local.json");
+    expect(inspectCopilotHookConflicts(clone)?.path).toContain(".claude/settings.local.json");
+    git(clone, "rm", "-q", "-f", "--cached", ".claude/settings.local.json");
+    rmSync(join(clone, ".claude/settings.local.json"));
+
+    // 3. Symlinked .claude/settings.local.json with coord-marked Claude handlers cannot be safely removed and conflicts.
+    const outside = join(root, "outside-claude.json");
+    writeFileSync(outside, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: `echo ${AGENT_LIFECYCLE_HOOK_MARKER}` }] }] } }));
+    symlinkSync(outside, join(clone, ".claude/settings.local.json"));
+    expect(inspectCopilotHookConflicts(clone)?.path).toContain(".claude/settings.local.json");
+    rmSync(join(clone, ".claude/settings.local.json"));
+
+    // 4. .github/copilot/settings.json with disableAllHooks or hooks.
+    writeFileSync(join(clone, ".github/copilot/settings.json"), JSON.stringify({ disableAllHooks: true }));
+    expect(inspectCopilotHookConflicts(clone)?.path).toContain(".github/copilot/settings.json");
+    rmSync(join(clone, ".github/copilot/settings.json"));
+
+    // 5. .github/hooks/*.json.
+    mkdirSync(join(clone, ".github/hooks"), { recursive: true });
+    writeFileSync(join(clone, ".github/hooks/product.json"), '{"hooks":{}}\n');
+    expect(inspectCopilotHookConflicts(clone)?.path).toContain(".github/hooks/product.json");
+    rmSync(join(clone, ".github/hooks"), { recursive: true, force: true });
+
+    // Clean removal removes coord hooks & coord editorMode while keeping owner banner.
+    const removed = removeAgentLifecycleHooks({ clone, agent: "copilot", options: opts() });
+    expect(removed).toEqual({ path: localPath, changed: true, kept: false });
+    expect(json(localPath)).toEqual({ banner: "never" });
   });
 });
 

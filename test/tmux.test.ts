@@ -14,6 +14,7 @@ import {
   harnessLooksReady,
   harnessPromptReadiness,
   nudgePreludeKeys,
+  ownerPaneFacts,
   paneActivityDigest,
   paneHasBusyIndicator,
   pendingPromptInComposer,
@@ -3837,5 +3838,169 @@ describe("explicit owner reminder transport", () => {
     if (failure === "inspection-error") expect(result.detail).toBe("inspection unavailable");
     if (failure === "send-error") expect(result.detail).toContain("target disappeared");
     if (failure === "authority-change") expect(result.detail).toBe("task changed");
+  });
+});
+
+describe("Copilot CLI terminal adapter", () => {
+  const rule = "─".repeat(60);
+  const footer = "← open sidebar · Interactive · Manual Approval · / commands · ? help     gpt-5.4";
+  const copilotPane = (content = "", above = "") => `${above ? `${above}\n` : ""}${rule}\n❯${content ? ` ${content}` : ""}\n${rule}\n${footer}\n`;
+  const actionId = "11111111-2222-4333-8444-555555555555";
+  const digest = "a".repeat(64);
+  const actionPath = "/runtime/issue-338/agents/copilot/action.md";
+  const fullPrompt = renderNudgeText(actionPath, actionId, digest);
+  const copilotAgent = {
+    id: "copilot",
+    root: "/clone-copilot",
+    launcher: "start-copilot.sh",
+    delivery: "both" as const,
+    harnessProcess: "copilot",
+    model: "gpt-5.4"
+  };
+
+  it("delivers via split send when idle and empty, never sends Escape, and rechecks before Enter", async () => {
+    const calls: string[][] = [];
+    let pasted = false;
+    const controller = new TmuxController(async (args) => {
+      calls.push([...args]);
+      if (args[0] === "display-message") return ok("0\tcopilot\t0\t0\n");
+      if (args[0] === "capture-pane") return ok(pasted ? copilotPane(fullPrompt) : copilotPane());
+      if (args[0] === "send-keys" && args.includes("-l")) pasted = true;
+      return ok();
+    }, null, null, null, noopSleep);
+
+    expect(resolveNudgeKeys({ ...copilotAgent, nudgePrelude: ["Escape", "i"], nudgeSubmit: ["Escape", "Enter"] }))
+      .toEqual({ prelude: ["i"], submit: ["Enter"] });
+    expect(vimInsertPrelude("", "copilot")).toEqual([]);
+
+    const outcome = await controller.nudge(338, copilotAgent, actionPath, () => undefined, actionId, digest);
+    expect(outcome).toEqual({ status: "sent", reason: "sent", stage: "complete" });
+    const sendCalls = calls.filter((args) => args[0] === "send-keys");
+    expect(sendCalls).toHaveLength(2);
+    expect(sendCalls[0]).toContain("-l");
+    expect(sendCalls[1]).toEqual(["send-keys", "-t", "coord-338:copilot.0", "Enter"]);
+    expect(sendCalls.flat()).not.toContain("Escape");
+  });
+
+  it("refuses owner draft, folder trust, permission prompt, busy chrome, and unrecognized layouts even when hookIdle is true", async () => {
+    const cases: Array<[string, string, string]> = [
+      ["owner draft", copilotPane("owner typing a draft"), "copilot-composer-not-ready"],
+      ["folder trust", "Confirm folder trust\nDo you trust the files in this folder?\n❯ 1. Yes, proceed\n", "trust-dialog"],
+      ["permission prompt", "Do you want to run bash?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No, and tell Copilot what to do differently\n↑/↓ to navigate · enter to select · esc to cancel\n", "copilot-no-prompt"],
+      ["busy turn chrome", copilotPane("", "⠋ Thinking... (esc to cancel)"), "copilot-turn-chrome"],
+      ["unrecognized layout", "Some brand new Copilot UI without a composer\n", "copilot-no-prompt"]
+    ];
+    for (const [label, screen, expectedReason] of cases) {
+      const calls: string[][] = [];
+      const controller = new TmuxController(async (args) => {
+        calls.push([...args]);
+        if (args[0] === "display-message") return ok("0\tcopilot\t0\t0\n");
+        if (args[0] === "capture-pane") return ok(screen);
+        return ok();
+      }, null, null, null, noopSleep);
+      const outcome = await controller.nudge(338, copilotAgent, actionPath, () => undefined, actionId, digest, () => undefined, {
+        hookIdle: () => true
+      });
+      expect(outcome, label).toMatchObject({ status: "busy", reason: expectedReason });
+      expect(calls.some((args) => args[0] === "send-keys"), label).toBe(false);
+    }
+  });
+
+  it("aborts mid-send without Enter if a permission prompt or draft change intervenes after typing", async () => {
+    for (const intervened of [
+      "Do you want to run bash?\n❯ 1. Yes\n  2. No, and tell Copilot what to do differently\n",
+      copilotPane("owner changed the text")
+    ]) {
+      const calls: string[][] = [];
+      let typed = false;
+      const controller = new TmuxController(async (args) => {
+        calls.push([...args]);
+        if (args[0] === "display-message") return ok("0\tcopilot\t0\t0\n");
+        if (args[0] === "capture-pane") return ok(typed ? intervened : copilotPane());
+        if (args[0] === "send-keys" && args.includes("-l")) typed = true;
+        return ok();
+      }, null, null, null, noopSleep);
+      const outcome = await controller.nudge(338, copilotAgent, actionPath, () => undefined, actionId, digest);
+      expect(outcome.status).toBe("busy");
+      expect(outcome.stage).toBe("mid-send");
+      const sendCalls = calls.filter((args) => args[0] === "send-keys");
+      expect(sendCalls).toHaveLength(1);
+      expect(sendCalls[0]).toContain("-l");
+    }
+  });
+
+  it("submits pending exact prompt without re-typing, and keeps remind() bypassing screen vetoes", async () => {
+    const calls: string[][] = [];
+    const controller = new TmuxController(async (args) => {
+      calls.push([...args]);
+      if (args[0] === "display-message") return ok("0\tcopilot\t0\t0\n");
+      if (args[0] === "capture-pane") return ok(copilotPane(fullPrompt));
+      return ok();
+    }, null, null, null, noopSleep);
+    const pending = await controller.nudge(338, copilotAgent, actionPath, () => undefined, actionId, digest);
+    expect(pending).toEqual({ status: "sent", reason: "sent", stage: "complete", detail: "pending-prompt-submitted" });
+    expect(calls.filter((args) => args[0] === "send-keys")).toEqual([["send-keys", "-t", "coord-338:copilot.0", "Enter"]]);
+
+    // remind() bypasses draft/dialog vetoes.
+    const remindCalls: string[][] = [];
+    const remindController = new TmuxController(async (args) => {
+      remindCalls.push([...args]);
+      if (args[0] === "display-message") return ok("0\tbash\t0\t0\n");
+      if (args[0] === "capture-pane") return ok("Confirm folder trust\n❯ owner draft\n");
+      return ok();
+    }, null, null, null, noopSleep);
+    expect(await remindController.remind(338, copilotAgent, "owner steering message")).toEqual({
+      status: "sent",
+      reason: "sent",
+      stage: "complete"
+    });
+    expect(remindCalls.filter((args) => args[0] === "send-keys")).toHaveLength(2);
+  });
+
+  it("passes frozen --model literally and runs recovery.prepare(copilot) before dead-pane respawn", async () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-tmux-copilot-"));
+    try {
+      const launcher = join(root, "start-copilot.sh");
+      writeFileSync(launcher, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      const agent = { ...copilotAgent, root };
+      const prepared: string[] = [];
+      const calls: string[][] = [];
+      const controller = new TmuxController(async (args) => {
+        calls.push([...args]);
+        if (args[0] === "has-session") return ok();
+        if (args[0] === "list-windows") return ok("control\ncopilot\n");
+        if (args[0] === "display-message") return ok("1\tcopilot\t0\t0\n");
+        return ok();
+      }, null, null, null, noopSleep);
+
+      await controller.ensureSession(338, [agent], () => undefined, undefined, {
+        paths: issueRuntimePaths(join(root, "runtime"), 338),
+        prepare: async (candidate) => { prepared.push(candidate.id); }
+      });
+      expect(prepared).toEqual(["copilot"]);
+      const respawn = calls.find((args) => args.includes("respawn-pane") && args.some((part) => part.includes("--model")));
+      expect(respawn?.join(" ")).toContain("--model");
+      expect(respawn?.join(" ")).toContain("gpt-5.4");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts ownerPaneFacts for Copilot permission prompt, trust dialog, busy chrome, and usage limits", () => {
+    expect(ownerPaneFacts(
+      "Do you want to run bash?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No, and tell Copilot what to do differently\n",
+      "copilot"
+    ).permission).toBe(true);
+    expect(ownerPaneFacts("Confirm folder trust\nDo you trust the files in this folder?\n", "copilot").permission).toBe(true);
+    expect(ownerPaneFacts(copilotPane("", "⠋ Thinking..."), "copilot").busy).toBe(true);
+    for (const line of [
+      "Plan: 100% used",
+      "You've hit the rate limit for this model.",
+      "You've hit your session rate limit.",
+      "You've reached your weekly rate limit.",
+      "Session limit reached"
+    ]) {
+      expect(ownerPaneFacts(`${line}\n`, "copilot").exhausted, line).toBe(true);
+    }
   });
 });

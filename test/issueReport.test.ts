@@ -378,3 +378,13 @@ it("reports empty checks and pending future entry points without fabricating a p
   expect(report).toContain("Pending future check: Native suite has not merged");
   expect(report).not.toContain("Added checks verified");
 });
+
+it("displays Copilot's concrete frozen starting model in the issue report", () => {
+  const base = start("owner-only");
+  const withCopilot = {
+    ...base,
+    agents: [...base.agents, { id: "copilot", root: "/c-copilot", launcher: "start-copilot.sh", delivery: "both" as const, model: "gpt-5.4" }]
+  };
+  const report = renderIssueReport(withCopilot, complete());
+  expect(report).toContain("Starting models: copilot=gpt-5.4");
+});
