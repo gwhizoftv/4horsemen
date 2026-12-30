@@ -1,0 +1,15 @@
+{
+  "actionId": "6fea0e02-43c2-4a22-9752-ff18e71d70dd",
+  "agent": "grok",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "26378a1fc22be9ad2eb3afd60a0db38e52f6066da177dd2824d8675530b82ec3",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "Claude revision 6fa2d76951d87e2a98a60d5ad45b75a888e06017 keeps the confirmed xterm handoff and now lets a live xterm restore hide only an owned same-run completion conflict, so an unrelated disk-full error stays visible even with no pending hook while ordinary attach and non-handoff callers still use completing().",
+  "requiredChanges": [],
+  "responseSha256": "0110fa15af7a96beffc9c294c67a2aa9430c9dac9a5501ecba3f4f33c95ce9f0",
+  "revisionCommitSha": "6fa2d76951d87e2a98a60d5ad45b75a888e06017",
+  "round": 2
+}

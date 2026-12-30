@@ -1,0 +1,15 @@
+{
+  "actionId": "c96a2d14-9b38-401f-b416-30f496ffc97c",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "26378a1fc22be9ad2eb3afd60a0db38e52f6066da177dd2824d8675530b82ec3",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "This is my own revision, and at the pin it meets both round-1 requests: a live xterm restoration now excuses only a StateConflictError backed by the same run's claim and saved completion, attach and callers without a handoff keep the existing completing() rule, and the disk-full error is tested with and without a pending hook against a later successful exit. The accepted tradeoff is that if teardown closes tmux during a rejoin and restoration fails with an ordinary tmux error, coord exits 2 with that error although the issue succeeded; the approved plan's rule to preserve unrelated errors calls for this. While preparing the revision I ran both changed test files in full (238 and 57 passed), typecheck and lint, and confirmed the new case fails on the previous follower; I ran no tests for this ballot, no coordinator check results are listed, and it has not been tried with a real browser and tmux session.",
+  "requiredChanges": [],
+  "responseSha256": "5941c5abd566d611a8db8efc55fc5208b63ef48a949d09d1db7b2b0f88d1e349",
+  "revisionCommitSha": "6fa2d76951d87e2a98a60d5ad45b75a888e06017",
+  "round": 2
+}

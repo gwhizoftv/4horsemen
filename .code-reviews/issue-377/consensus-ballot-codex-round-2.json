@@ -1,0 +1,15 @@
+{
+  "actionId": "6f0223a2-30d4-4dc7-92e3-db58230528cd",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "26378a1fc22be9ad2eb3afd60a0db38e52f6066da177dd2824d8675530b82ec3",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "The revision limits suppression of live xterm restoration errors to an owned completion conflict and tests that unrelated failures remain visible with or without pending hooks even when teardown later succeeds.",
+  "requiredChanges": [],
+  "responseSha256": "48d6994e60c1ced093be676c61c0d8dd0404e8dc30290330e448ce5834ccd416",
+  "revisionCommitSha": "6fa2d76951d87e2a98a60d5ad45b75a888e06017",
+  "round": 2
+}

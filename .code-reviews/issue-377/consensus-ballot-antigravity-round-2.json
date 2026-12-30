@@ -1,0 +1,15 @@
+{
+  "actionId": "b2ff480c-454e-4c2c-aad2-f7e96ac703e0",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "26378a1fc22be9ad2eb3afd60a0db38e52f6066da177dd2824d8675530b82ec3",
+  "issue": 377,
+  "issueSessionId": "issue-377:2246bc5b59974247b4406963790548aaf5036ca7",
+  "protocolVersion": 2,
+  "rationale": "Claude's round-2 revision cleanly ensures that before an xterm handoff only restoration's corroborated completion StateConflictError is excused while non-conflict errors propagate even without pending hooks, backed by explicit test coverage and keeping all other paths and approved-file bounds intact.",
+  "requiredChanges": [],
+  "responseSha256": "e19c890bd37725a786fe948093dad22725eeed65bf12d05789afbeadca2ad24f",
+  "revisionCommitSha": "6fa2d76951d87e2a98a60d5ad45b75a888e06017",
+  "round": 2
+}
