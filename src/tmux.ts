@@ -60,11 +60,14 @@ export const stripAnsi = (text: string): string => {
 // Upgraded Grok seats can still name the retired Cursor process in config.
 const configuredHarness = (agent: AgentConfig) => isGrokSeat(agent.id) ? agentHarnessProcess(agent.id) : agent.harnessProcess;
 
-/** True when the pane looks ready for a short action paste. */
-export const harnessLooksReady = (foreground: string, expected?: string): boolean => {
+/** Checks the foreground command. Prompt readiness is checked separately. */
+export const harnessLooksReady = (foreground: string, expected?: string, agentId?: string): boolean => {
   if (expected === undefined || expected === "") return true;
-  // Grok reports its versioned host, which tmux may truncate: `agent-host-2.0.`.
-  if (expected === "agent-host") return /^agent-host-2\.[\w.-]*$/.test(foreground);
+  if (expected === "agent-host") {
+    // tmux may show the truncated 2.x host, Grok itself or its Linux Bubblewrap wrapper.
+    return /^agent-host-2\.[\w.-]*$/.test(foreground) ||
+      (agentId !== undefined && isGrokSeat(agentId) && (foreground === "grok" || foreground === "bwrap"));
+  }
   if (foreground === expected) return true;
   // Claude Code sometimes reports its version string as the pane command.
   if (expected === "claude" && /^\d+(?:\.\d+)*$/.test(foreground)) return true;
@@ -1441,7 +1444,7 @@ export class TmuxController implements TerminalAdapter {
       // A process name alone can be a launcher, or a CLI about to exit.
       // Only a recognizable prompt may shorten the observation period.
       if (alive && hasTerminalDeliveryAdapter(agent.id) &&
-          harnessLooksReady(program, configuredHarness(agent) || agentHarnessProcess(agent.id))) {
+          harnessLooksReady(program, configuredHarness(agent) || agentHarnessProcess(agent.id), agent.id)) {
         const screen = await this.capturePane(target).catch(() => "");
         ready = harnessPromptReadiness(screen, agent.id).ready &&
           (agent.id !== "codex" || codexTail(screen) !== null);
@@ -2527,7 +2530,7 @@ export class TmuxController implements TerminalAdapter {
     if (!pane.alive) return pane.unknown ? { status: "busy", reason: "pane-unknown" } : { status: "gone", reason: "pane-dead" };
     if (pane.ownerTyping) return { status: "busy", reason: "owner-typing" };
     if (pane.inputOff) return { status: "busy", reason: "input-off" };
-    if (!harnessLooksReady(pane.foreground, configuredHarness(agent))) {
+    if (!harnessLooksReady(pane.foreground, configuredHarness(agent), agent.id)) {
       return { status: "busy", reason: "foreground-mismatch", detail: pane.foreground };
     }
     return { status: "ok", reason: "ok", detail: pane.foreground };
