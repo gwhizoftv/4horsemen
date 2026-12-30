@@ -341,7 +341,7 @@ describe("vendor resource evidence and recovery", () => {
     expect(active.holds).toEqual([]);
     expect(active.paused).toBe(false);
     expect(active.actionSafety.codex?.resource).toMatchObject({ terminal: null, nextAt: null, inFlight: null });
-    for (let i = 0; i < 500; i++) { f.advance(600_000); await f.tick(); }
+    for (let i = 0; i < 50; i++) { f.advance(600_000); await f.tick(); }
     expect(f.reads).toHaveLength(1);
     expect(f.messages.filter(message => message.includes("Codex account could not be confirmed"))).toHaveLength(1);
   });

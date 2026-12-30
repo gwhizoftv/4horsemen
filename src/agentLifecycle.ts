@@ -128,8 +128,11 @@ export const agentLifecycleEntrySchema = z
     }).strict().optional(),
     /** A consumed ready receipt: the agent is idle after this action and may be sent the next one. */
     ready: z.object({ actionId: z.string().uuid(), at: timestampSchema }).strict().nullable().default(null),
-    /** Signals seen since the last send that this session is idle: its ready receipt and its turn's Stop. */
-    idleEvidence: z.object({ readyAt: timestampSchema.nullable(), turnEndedAt: timestampSchema.nullable() })
+    /** Signals seen since the last send that this session is idle: its ready receipt and its turn's Stop.
+     * After a tool call that named no session, that Stop still happened but no longer proves the session idle.
+     * `prompted`: a prompt has come since that receipt, so later work is not part of the turn that wrote it. */
+    idleEvidence: z.object({ readyAt: timestampSchema.nullable(), turnEndedAt: timestampSchema.nullable(),
+      unnamedTool: z.boolean().optional(), prompted: z.boolean().optional() })
       .strict().default({ readyAt: null, turnEndedAt: null }),
     /** Tool hooks seen; `pending` counts tool starts without a matching end in the current turn. */
     toolActivity: z.object({
@@ -432,7 +435,7 @@ export const recordAgentReady = (
     const recorded = current?.ready?.actionId === actionId;
     if (current === undefined || (recorded && current.idleEvidence.readyAt !== null)) return state;
     return replaceEntry(state, agent, { ...current, ready: recorded ? current.ready : { actionId, at: now },
-      idleEvidence: { ...current.idleEvidence, readyAt: now } }, now);
+      idleEvidence: { ...current.idleEvidence, readyAt: now, prompted: false } }, now);
   });
 
 /** Durable stall-watchdog bookkeeping for the current action only. */
@@ -515,9 +518,9 @@ const applyTelemetry = (
 const recordFailure = (
   entry: AgentLifecycleEntry,
   failure: ObservedFailure,
-  context: { action: LifecycleAction | null; sessionId: string | null; turnId: string | null; now: string }
+  context: { action: LifecycleAction | null; sessionId: string | null; turnId: string | null; eventName: string; now: string }
 ): LifecycleFailure => {
-  const { action, sessionId, turnId, now } = context;
+  const { action, sessionId, turnId, eventName, now } = context;
   const correlated =
     action !== null &&
     action.workflowCompleteAt === null &&
@@ -542,8 +545,12 @@ const recordFailure = (
       resetsAt: null };
   const actionId = correlated ? action.actionId : null;
   const episodeId = `${actionId ?? "advisory"}:${sessionId ?? "none"}:${turnId ?? action?.turnId ?? "none"}:${classification.failureClass}`;
-  // A duplicate delivery of the same episode keeps its original observation.
-  if (entry.lastFailure?.evidence.episodeId === episodeId) return entry.lastFailure;
+  // A duplicate delivery of the same episode keeps its original observation. A retry that names no turn shares the
+  // episode, so it is held only once, but activity since the first failure shows that its evidence is new.
+  const previous = entry.lastFailure;
+  const retried = turnId === null && previous !== null && (entry.lastEvent !== eventName ||
+    Date.parse(entry.toolActivity.at ?? "") > Date.parse(previous.evidence.observedAt));
+  if (previous?.evidence.episodeId === episodeId && !retried) return previous;
   return lifecycleFailureSchema.parse({
     evidence: {
       vendor: failure.vendor,
@@ -588,10 +595,12 @@ export const applyLifecycleObservation = (
   // Tool hooks are watchdog activity only: they never touch delivery or health.
   if (observation.kind === "tool-start" || observation.kind === "tool-activity") {
     const { sequence, pending } = entry.toolActivity;
-    return agentLifecycleEntrySchema.parse({ ...entry, sessionUsed: true, idleEvidence: { ...entry.idleEvidence, turnEndedAt: null }, toolActivity: {
+    const idleEvidence = { ...entry.idleEvidence, ...(incomingSession === null ? { unnamedTool: true } : { turnEndedAt: null }) };
+    return agentLifecycleEntrySchema.parse({ ...entry, sessionUsed: true, idleEvidence, toolActivity: {
       sequence: sequence + 1,
       pending: observation.kind === "tool-start" ? pending + 1 : Math.max(0, pending - 1),
-      at: now
+      // The watchdog counts every call. Only one that names its session proves who is working.
+      at: incomingSession === null ? entry.toolActivity.at : now
     } });
   }
 
@@ -624,18 +633,23 @@ export const applyLifecycleObservation = (
 
   // A tool call cannot outlive its turn or process, even when its end hook never fired.
   const endsTools = ["stopped", "failed", "session-start", "session-end"].includes(observation.kind);
-  const toolActivity = endsTools || sessionChanged ? { ...entry.toolActivity, pending: 0 } : entry.toolActivity;
+  const toolActivity = {
+    ...entry.toolActivity,
+    ...(endsTools || sessionChanged ? { pending: 0 } : {}),
+    // Earlier calls belong to another session, or to none.
+    ...(newSession ? { at: null } : {})
+  };
   // Evidence belongs to one session. A first Stop may name the session that wrote
   // ready; any other first sighting could be a restarted process.
   const idleEvidence = sessionChanged || observation.kind === "session-start" || observation.kind === "session-end" ||
     (newSession && observation.kind !== "stopped") ? NO_IDLE_EVIDENCE
     : observation.kind === "stopped" && incomingSession !== null
-      ? { ...entry.idleEvidence, turnEndedAt: entry.idleEvidence.turnEndedAt ?? now }
-      : observation.kind === "prompt-submitted" || observation.kind === "failed"
-        ? { ...entry.idleEvidence, turnEndedAt: null } : entry.idleEvidence;
+      ? { ...entry.idleEvidence, unnamedTool: false, turnEndedAt: (entry.idleEvidence.unnamedTool ? null : entry.idleEvidence.turnEndedAt) ?? now }
+      : observation.kind === "prompt-submitted" ? { ...entry.idleEvidence, turnEndedAt: null, prompted: true }
+      : observation.kind === "failed" ? { ...entry.idleEvidence, turnEndedAt: null } : entry.idleEvidence;
   const lastFailure = observation.failure === undefined
     ? entry.lastFailure
-    : recordFailure(entry, observation.failure, { action, sessionId, turnId: observation.turnId ?? null, now });
+    : recordFailure(entry, observation.failure, { action, sessionId, turnId: observation.turnId ?? null, eventName: observation.eventName, now });
   return agentLifecycleEntrySchema.parse({
     ...entry,
     lastFailure,
@@ -666,8 +680,8 @@ export const hookIdleSince = (
   if (entry === undefined || cursor === undefined || entry.sessionId === null ||
     entry.freshSession || entry.health !== "healthy" ||
     entry.toolActivity.pending > 0 || entry.ready === null) return null;
-  const { action, idleEvidence: { readyAt, turnEndedAt } } = entry;
-  if (readyAt === null || turnEndedAt === null || action === null || action.actionId !== cursor.actionId ||
+  const { action, idleEvidence: { readyAt, turnEndedAt, unnamedTool } } = entry;
+  if (readyAt === null || turnEndedAt === null || unnamedTool || action === null || action.actionId !== cursor.actionId ||
     action.delivery !== "ordered" || action.workflowCompleteAt !== null ||
     (entry.ready.actionId !== cursor.actionId && entry.ready.actionId !== cursor.lastAcceptedActionId)) return null;
   return Date.parse(readyAt) > Date.parse(turnEndedAt) ? readyAt : turnEndedAt;
@@ -688,7 +702,7 @@ export const sessionReplacementProblem = (
   if (entry === undefined || entry.sessionId === null) return "its CLI has not reported which session is running; check its hook setup";
   if (sessionUnused(entry)) return null;
   if (entry.toolActivity.pending > 0) return "it still has a tool running";
-  if (entry.idleEvidence.turnEndedAt === null) return "its last turn has not finished";
+  if (entry.idleEvidence.turnEndedAt === null || entry.idleEvidence.unnamedTool) return "its last turn has not finished";
   // Work the coordinator withdrew gets no receipt; its finished turn is the evidence.
   const withdrawn = entry.action !== null && entry.action.actionId !== lastAcceptedActionId;
   return withdrawn || lastAcceptedActionId === null || entry.ready?.actionId === lastAcceptedActionId ? null

@@ -516,21 +516,49 @@ agent window. Re-enter any discarded text after reconnection. If an agent
 leaves the issue, its tab closes to input while the other tabs stay live.
 After detach, open a fresh page with `coord attach 42` or `coord manual`.
 
-The header lists active attention reasons and unknowns. Click an agent
-entry to focus it. A pending owner question appears once, scoped to the
-issue if no unique author or reviser is available. Use the existing owner
-decision flow to answer it. A live approval or trust menu shows
-`blocked-permission`. Respond in the agent's own interface. Confirmed
-exhaustion shows `out-of-allowance` and an exited harness shows `gone`.
-Activity can show `working`, a ready or completed assignment can show `idle`.
-A stopped or stalled turn, missing evidence or a permission callback without
-a visible menu can leave status `unknown`. After approval, fresh tool activity
-on the accepted action can restore `working`. No callback answers a prompt.
+The page heading says where the whole issue is, such as
+`Issue #345 · Round 3: revising the plan (pass 2)`. The round number comes from
+the step, and a pass appears only when a step repeats. A completed issue shows
+`finished`. The heading shows the issue number alone when the page is closed or
+disconnected, or when issue state cannot be read.
+
+Each agent tab says what that agent is doing:
+
+| Tab | Meaning |
+| --- | --- |
+| `plan`, `plan review`, `coding`, `code review` or `finishing` | The step the agent has. Shown alone when nothing looks wrong, including while you type in that terminal, a quota reading is missing or its submission waits for coord to check another agent's |
+| `idle` | The agent finished its step and is waiting for the others |
+| `<step> · not started` | Coord has not delivered the step, and the agent has not picked it up |
+| `<step> · checking` | Coord is checking the agent's submission |
+| `<step> · stopped` | The agent's turn ended before it finished the step, or its own usage-limit message is on screen. A reason follows only when it is known: `usage limit`, `billing`, `signed out`, `context full`, `rate limited`, `server error` or `interrupted` |
+| `<step> · quiet` | Coord reported the agent quiet, but nothing proves it stopped |
+| `<step> · on hold` | Coord is holding delivery |
+| `no data` | Issue state cannot be read, or the page lost its connection. An alert that the terminal shows takes its place when only the issue state is missing |
+
+An alert comes first, followed by the step: `blocked-permission · coding`. A
+live approval or trust menu shows `blocked-permission`. Respond in the agent's
+own interface. An exited harness shows `gone`. A usage limit is also an alert.
+It shows `coding · stopped: usage limit, resets 3:45 PM` once the agent has
+stopped, or `usage limit · coding` before that. The time appears only when the
+provider gave an exact one, in the browser's time zone. No callback answers a
+prompt.
+
+An agent that ends its turn while its own checks run in the background shows
+`stopped` until it submits or runs another tool. Agents that report no turn
+endings show `quiet` instead, unless a limit message is on screen.
+
+The header lists every alert, then agents that are `stopped`, `quiet`,
+`on hold` or `no data`. Only alerts are counted and notify. Click an agent entry
+to focus it. A pending owner question appears once, scoped to the issue if no
+unique author or reviser is available. Use the existing owner decision flow to
+answer it.
 
 The daemon polls every two seconds. The banner, title and icon work without
 notifications. **Enable alerts** asks the browser for permission and alerts
 on new episodes. Reloading or focusing a tab does not resolve a condition.
-Manual sessions rely only on pane evidence.
+Manual sessions have no steps and rely only on pane evidence. A tab shows
+`working` when its terminal is visibly busy, an alert when there is one, and
+nothing otherwise.
 
 The daemon binds an ephemeral port on `127.0.0.1`. The private `owner-ui/`
 directory under the effective workspace runtime holds `daemon.json` with

@@ -11,11 +11,26 @@ const load = async path => {
   if (!response.ok) throw new Error();
   return response.json();
 };
+// States listed in the header without an alert.
+const NOTICES = ["stopped", "quiet", "on hold", "no data"];
+// The viewer's own clock: coord remote can show this page in another time zone.
+const clock = at => {
+  const date = new Date(at);
+  const day = date.toDateString() === new Date().toDateString() ? {} : { month: "short", day: "numeric" };
+  return date.toLocaleString([], { ...day, hour: "numeric", minute: "2-digit" });
+};
+const describe = ({ status, step, reason, resetsAt, reasons }) => {
+  const resets = resetsAt ? ", resets " + clock(resetsAt) : "";
+  const label = status === "out-of-allowance" ? "usage limit" + resets
+    : status === "stopped" && reason ? "stopped: " + reason + resets : status;
+  const words = status === "working" || status === "assigned" ? [step || (status === "working" ? status : "")]
+    : status === "idle" || status === "no data" ? [label] : reasons.includes(status) ? [label, step] : [step, label];
+  return { label, text: words.filter(Boolean).join(" · ") };
+};
 
 async function start() {
   const [{ key, generation, agents, finished: result }, themes] = await Promise.all([load("config"), load("themes.json")]);
   const title = key === "manual" ? "Manual" : "Issue #" + key;
-  byId("title").textContent = title;
   const views = new Map();
   const connection = path => new WebSocket("ws://" + location.host + location.pathname + path);
   const notify = byId("notify");
@@ -181,6 +196,9 @@ async function start() {
   }
   function render() {
     const list = byId("attention");
+    // A finished report outlives its feed. Where the issue is does not.
+    const place = connected && !revoked && snapshot?.available !== false && (finished ? "finished" : snapshot?.heading);
+    byId("title").textContent = title + (place && key !== "manual" ? " · " + place : "");
     if (finished && !revoked) {
       byId("count").textContent = finished.status || "Complete";
       document.title = title + " · " + byId("count").textContent;
@@ -189,6 +207,7 @@ async function start() {
       byId("panels").hidden = true;
       byId("result").hidden = false;
       byId("report").textContent = finished.report;
+      byId("icon").href = "data:,"; // As the page loads it: an alert or "?" was about the agents.
       const link = byId("pull");
       if (/^https:\/\/[^\s]+$/i.test(finished.url)) {
         link.href = finished.url;
@@ -213,7 +232,7 @@ async function start() {
       return;
     }
     const urgent = new Map();
-    const unknown = [];
+    const notices = [];
     const question = snapshot?.question;
     if (question) urgent.set("question/" + question.id, { id: views.has("control") ? "control" : question.agent, label: "needs-decision" });
     for (const [id, view] of views) {
@@ -230,20 +249,24 @@ async function start() {
       }
       if (dropped.has(id)) {
         view.chip.textContent = "left issue";
-        view.chip.className = "unknown";
+        view.chip.className = "notice";
         view.term.options.disableStdin = true;
         continue;
       }
-      const sample = connected && snapshot?.samples.find(item => item.id === id);
-      const state = sample?.status || "unknown";
+      const found = connected && snapshot?.samples.find(item => item.id === id);
+      // Without issue state, only an alert read from the terminal still holds.
+      const sample = found && (snapshot.available || found.reasons.length) ? found : null;
+      const status = sample ? sample.status : "no data";
       const reasons = sample?.reasons || [];
+      const { label, text } = describe({ ...sample, status, reasons });
       for (const reason of reasons) {
-        if (reason !== "needs-decision") urgent.set(id + "/" + reason, { id, label: reason });
+        if (reason !== "needs-decision") urgent.set(id + "/" + reason, { id, label: reason === "out-of-allowance" ? "usage limit" : reason });
       }
-      if (state === "unknown") unknown.push(id);
+      const notice = !reasons.length && NOTICES.includes(status);
+      if (notice) notices.push({ id, label });
       for (const reason of sample?.cleared || []) episodes.delete(id + "/" + reason);
-      view.chip.textContent = state + (view.verified ? "" : " · reconnecting");
-      view.chip.className = reasons.length ? "urgent" : state;
+      view.chip.textContent = [text, view.verified ? "" : "reconnecting"].filter(Boolean).join(" · ");
+      view.chip.className = reasons.length ? "urgent" : notice ? "notice" : status === "working" ? "working" : "";
     }
     if (connected && snapshot?.available) {
       for (const episode of episodes) {
@@ -253,11 +276,11 @@ async function start() {
     const n = urgent.size;
     const count = n + " need" + (n === 1 ? "s" : "") + " attention";
     byId("count").textContent = count;
-    document.title = `${n ? "(" + n + ") " : unknown.length ? "(?) " : ""}${title} · Coord`;
-    const color = n ? "#ffaf45" : unknown.length ? "#9caec2" : "#74dfb8";
+    document.title = `${n ? "(" + n + ") " : notices.length ? "(?) " : ""}${title} · Coord`;
+    const color = n ? "#ffaf45" : notices.length ? "#9caec2" : "#74dfb8";
     byId("icon").href = "data:image/svg+xml," + encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="${color}"/><text x="16" y="23" text-anchor="middle" font-size="20">${n || (unknown.length ? "?" : "✓")}</text></svg>`);
-    const signature = JSON.stringify([[...urgent], unknown]);
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="${color}"/><text x="16" y="23" text-anchor="middle" font-size="20">${n || (notices.length ? "?" : "✓")}</text></svg>`);
+    const signature = JSON.stringify([[...urgent], notices]);
     const changed = list.dataset.signature !== signature;
     if (changed) { list.replaceChildren(); list.dataset.signature = signature; }
     for (const [episode, { id, label }] of urgent) {
@@ -272,7 +295,11 @@ async function start() {
       }
       episodes.add(episode);
     }
-    if (changed && unknown.length) element("span", list, "Unknown · " + unknown.join(", ")).className = "unknown";
+    if (changed) for (const { id, label } of notices) {
+      const entry = element("button", list, id + " · " + label);
+      entry.className = "notice";
+      entry.onclick = () => reveal(id);
+    }
     if (connected && snapshot?.available) seeded = true;
     save();
   }
@@ -282,7 +309,7 @@ async function start() {
     const theme = themes[agent.theme];
     const tab = element("button", byId("tabs"), id === "control" ? "Coord" : id);
     tab.setAttribute("role", "tab");
-    const chip = element("span", tab, "unknown");
+    const chip = element("span", tab);
     const panel = element("article", byId("panels"));
     panel.id = "panel-" + id;
     panel.setAttribute("role", "tabpanel");
