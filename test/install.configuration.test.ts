@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ownsProductInstructions, writeProductAgentsProtocol } from "../src/agentsProtocol.js";
 import { readDeclaration } from "../src/install.js";
 import { resolveProjectChecks } from "../src/projectChecks.js";
+import type { AgentSettingChoices } from "../src/setupWorkspace.js";
 import { readConfig, type CoordinatorConfig } from "../src/state.js";
 import { git, passingVerify, repoRoot, tryGit, writeDeclaration } from "./support/workspaceFixture.js";
 import {
@@ -222,4 +223,90 @@ it("preserves chosen timing on reinstall and refuses malformed saved settings", 
   writeFileSync(fixture.configPath, "{");
   expect(() => installOnce(fixture, { origin: "/unused.git", declarePath: undefined })).toThrow(/JSON|parse/i);
   expect(existsSync(fixture.clones[0]!)).toBe(false);
+});
+
+describe("saved agent settings on reinstall", () => {
+  const every = ["claude", "codex", "antigravity", "grok", "muse", "opencode"];
+  type Saved = Partial<CoordinatorConfig["agents"][number]>;
+  /** One agent's settings after setup runs over `saved`, and what setup printed about them. */
+  const reinstall = (id: string, saved: Saved, agentSettings?: AgentSettingChoices) => {
+    const lines: string[] = [];
+    const { build, config } = configuredWorkspace({ agents: [id] });
+    const before = { ...config, agents: [{ ...config.agents[0]!, ...saved }] };
+    const after = build({ saved: before, agentSettings, log: (line) => lines.push(line) });
+    return { agent: after.agents[0]!, lines, before, after, build };
+  };
+
+  it.each([...every, "cursor"])("keeps the owner's settings for %s through repeated setup", (id) => {
+    const grok = id === "grok" || id === "cursor";
+    const saved: Saved = {
+      xterm: { theme: "Ocean", fontSize: 20 }, terminalProfile: "Mine", harnessProcess: "wrapper",
+      ...(grok ? {} : { nudgePrelude: ["C-a"], nudgeSubmit: ["C-s"] }),
+      ...(grok ? { model: "grok-4" } : id === "opencode" ? { model: "vendor/model" } : { delivery: "pull" as const }),
+      ...(id === "codex" ? { codexQuota: { codexHome: "/home/o/.codex", accountId: "acct", validatedVersion: "0.156.1" } } : {})
+    };
+    const { agent, after, build, lines } = reinstall(id, { ...saved, root: "/moved/away" }, { reviewed: null, museDelivery: "pull" });
+    expect(agent).toMatchObject(saved);
+    expect(agent.root).not.toBe("/moved/away");
+    expect(lines).toEqual([]);
+    expect(build({ saved: after, agentSettings: { reviewed: null, museDelivery: "pull" } })).toEqual(after);
+  });
+
+  it.each(["claude", "codex", "antigravity", "grok", "cursor"])("keeps manual delivery on %s", (id) => {
+    expect(reinstall(id, { delivery: "pull" })).toMatchObject({ agent: { delivery: "pull" }, lines: [] });
+  });
+
+  it.each<[string, Saved, Saved]>([
+    ["claude", { delivery: "nudge" }, { delivery: "both" }],
+    ["claude", { nudgeSubmit: ["Enter"] }, { nudgeSubmit: ["Escape", "Enter"] }],
+    ["claude", { nudgeSubmit: ["C-m"] }, { nudgeSubmit: ["Escape", "Enter"] }],
+    ["claude", { terminalProfile: "Pro" }, { terminalProfile: "Claude 1" }],
+    ["codex", { nudgeSubmit: ["C-j"] }, { nudgeSubmit: ["Enter"] }],
+    ["codex", { nudgeSubmit: ["C-j", "C-m"] }, { nudgeSubmit: ["Enter"] }],
+    ["codex", { terminalProfile: "Grass" }, { terminalProfile: "Codex 1" }],
+    ["cursor", { harnessProcess: "cursor" }, { harnessProcess: "agent-host" }],
+    ["cursor", { harnessProcess: "agent" }, { harnessProcess: "agent-host" }],
+    ["cursor", { terminalProfile: "Ocean" }, { terminalProfile: "Cursor 1" }],
+    ["antigravity", { harnessProcess: "antigravity" }, { harnessProcess: "agy" }],
+    ["antigravity", { nudgeSubmit: ["C-m"] }, { nudgeSubmit: ["Enter"] }],
+    ["antigravity", { nudgeSubmit: ["Escape", "Enter"] }, { nudgeSubmit: ["Enter"] }],
+    ["antigravity", { terminalProfile: "Red Sands" }, { terminalProfile: "Gemini 1" }],
+    ["grok", { terminalProfile: "Basic" }, { terminalProfile: "Grok 1" }],
+    ["muse", { terminalProfile: "Basic" }, { terminalProfile: "Muse 1" }],
+    ["opencode", { terminalProfile: "Basic" }, { terminalProfile: "OpenCode 1" }],
+    // Not old defaults: values the agent's terminal cannot take safely.
+    ["grok", { nudgeSubmit: ["Escape", "Enter"] }, { nudgeSubmit: ["Enter"] }],
+    ["cursor", { nudgePrelude: ["a"] }, { nudgePrelude: [] }]
+  ])("replaces %s %j and says so once", (id, saved, expected) => {
+    const { agent, lines, after, build } = reinstall(id, saved);
+    const key = Object.keys(saved)[0] as keyof Saved;
+    expect(agent).toMatchObject(expected);
+    expect(lines).toEqual([expect.stringContaining(`Agent ${id}: ${key} ${JSON.stringify(saved[key])} -> ${JSON.stringify(expected[key])} (`)]);
+    const again: string[] = [];
+    expect(build({ saved: after, log: (line) => again.push(line) })).toEqual(after);
+    expect(again).toEqual([]);
+  });
+
+  it("keeps an old default of one agent as another agent's own choice, and OpenCode on pull", () => {
+    expect(reinstall("claude", { terminalProfile: "Grass" })).toMatchObject({ agent: { terminalProfile: "Grass" }, lines: [] });
+    expect(reinstall("opencode", { delivery: "both" }).agent.delivery).toBe("pull");
+  });
+
+  it("changes Muse's ambiguous pull only on the owner's answer", () => {
+    const unanswered = reinstall("muse", { delivery: "pull" });
+    expect(unanswered.agent.delivery).toBe("pull");
+    expect(unanswered.lines).toEqual([expect.stringContaining("WARNING: Agent muse")]);
+    expect(reinstall("muse", { delivery: "pull" }, { reviewed: null, museDelivery: "pull" })).toMatchObject({ agent: { delivery: "pull" }, lines: [] });
+    const changed = reinstall("muse", { delivery: "pull" }, { reviewed: null, museDelivery: "both" });
+    expect(changed.agent.delivery).toBe("both");
+    expect(changed.lines).toEqual(['Agent muse: delivery "pull" -> "both" (your choice)\n']);
+  });
+
+  it("keeps the Codex opt-out, and applies a new quota decision only to Codex", () => {
+    const codexQuota = { codexHome: "/home/o/.codex", accountId: "acct" };
+    expect(reinstall("codex", { codexQuota: null }).agent.codexQuota).toBeNull();
+    expect(reinstall("codex", {}, { reviewed: null, codexQuota }).agent.codexQuota).toEqual(codexQuota);
+    expect(reinstall("codex", { codexQuota }, { reviewed: null, codexQuota: null }).agent.codexQuota).toBeNull();
+    expect(reinstall("claude", {}, { reviewed: null, codexQuota }).agent).not.toHaveProperty("codexQuota");
+  });
 });

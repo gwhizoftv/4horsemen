@@ -7,6 +7,7 @@ import { mutateAgentLifecycle, observeAgentLifecycle, readAgentLifecycle, record
 import { agentRuntimePaths } from "../src/paths.js";
 import {  } from "../src/runLoop.js";
 import {
+  emptyResourceObservation,
   mutateCursorsState,
   readCursorsState,
   readJournal,
@@ -323,13 +324,45 @@ describe("vendor resource evidence and recovery", () => {
     ["a different account", codexLimits(20, 50, { accountId: "acct-2" })],
     ["no account id", codexLimits(20, 50, { accountId: null })],
     ["a non-ChatGPT account", { status: "identity" as const, error: "api key", reaped: true }]
-  ])("sends %s to the owner as an account hold without further reads", async (_label, result) => {
+  ])("warns once about %s and continues without quota information", async (_label, result) => {
+    const warnings = () => f.messages.filter((message) => message.includes("could not be confirmed"));
     const f = quotaFixture([result]);
     await f.tick();
+    const after = await f.tick();
+    expect(after).toMatchObject({ holds: [], paused: false, actionSafety: { codex: { resource: { terminal: null, nextAt: null, inFlight: null } } } });
+    // The agent is working, so only quota handling can act on these ticks.
+    f.working();
+    for (let i = 0; i < 500; i++) { f.advance(1_000); await f.tick(); }
+    expect(readCursorsState(f.paths).holds).toEqual([]);
+    expect([f.reads.length, warnings().length]).toEqual([1, 1]);
+
+    // A later hold normally triggers a read. Here it must not, in this action or the next.
+    f.ui.dead = true;
+    f.advance(60_000);
+    expect((await f.tick()).holds.map((hold) => hold.reason)).toEqual(["harness-gone"]);
+    for (let i = 0; i < 20; i++) { f.advance(600_000); await f.tick(); }
+    // What a new action starts with: no holds and a fresh read budget.
+    mutateCursorsState(f.paths, (current) => ({ ...current, paused: false, holds: [], actionSafety: { ...current.actionSafety,
+      codex: { ...current.actionSafety.codex!, holdGeneration: 1, resource: emptyResourceObservation() } } }));
+    f.advance(60_000);
+    expect((await f.tick()).holds.map((hold) => hold.reason)).toEqual(["harness-gone"]);
+    for (let i = 0; i < 20; i++) { f.advance(600_000); await f.tick(); }
+    expect([f.reads.length, warnings().length]).toEqual([1, 1]);
+    expect(readCursorsState(f.paths).holds.map((hold) => hold.reason)).toEqual(["harness-gone"]);
+  });
+
+  it("keeps an existing hold and its evidence when the account can no longer be confirmed", async () => {
+    const f = quotaFixture([codexLimits(100, 50), codexLimits(30, 200, { accountId: "acct-2" })]);
+    await f.tick();
     const held = await f.tick();
-    expect(held.holds[0]).toMatchObject({ reason: "vendor-failure", evidence: { failureClass: "auth-account" } });
-    for (let i = 0; i < 500; i++) { f.advance(600_000); await f.tick(); }
-    expect(f.reads).toHaveLength(1);
+    expect(held.holds).toHaveLength(1);
+    f.advance(hoursFromBase(50) * 1000 + 30_000 - Date.parse(f.now()));
+    const after = await f.tick();
+    expect(f.reads).toHaveLength(2);
+    expect(after.holds).toEqual(held.holds);
+    expect(after.paused).toBe(true);
+    expect(after.actionSafety.codex?.resource.terminal).toBe("the bound Codex account could not be confirmed");
+    expect(readJournal(f.paths).filter((event) => event.type === "hold-released" || event.type === "hold-updated")).toEqual([]);
   });
 
   it("never starts a second helper over one that was not proved reaped", async () => {

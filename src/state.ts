@@ -269,8 +269,8 @@ export const agentConfigSchema = z
     terminalProfile: z.string().min(1).optional(),
     xterm: z.object({ ...fonts, theme: z.enum(themeNames).optional() }).strict().optional(),
     /**
-     * Owner-confirmed Codex quota binding (#140). Explicit configuration is the
-     * confirmation: the coordinator never discovers a home or account itself.
+     * Codex quota binding (#140). Onboarding adds and shows it (#328); a running
+     * issue never discovers or changes it. Null means the owner turned it off.
      */
     codexQuota: z
       .object({
@@ -287,6 +287,7 @@ export const agentConfigSchema = z
         validatedVersion: z.string().regex(/^\d+\.\d+\.\d+$/).optional()
       })
       .strict()
+      .nullable()
       .optional()
   })
   .strict()

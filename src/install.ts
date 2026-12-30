@@ -52,6 +52,7 @@ import {
   writeCloneExclude,
   writeWorkspaceConfig,
   type AgentSeat,
+  type AgentSettingChoices,
   type EffectOptions,
   type Logger
 } from "./setupWorkspace.js";
@@ -145,6 +146,8 @@ export type InstallOptions = {
    */
   githubAccount?: string;
   githubProfile?: GitHubProfile;
+  /** Agent decisions made before this synchronous setup; refused if the saved agents have changed since. */
+  agentSettings?: AgentSettingChoices;
 };
 
 export type InstallResult = {
@@ -429,6 +432,9 @@ export const install = (options: InstallOptions): InstallResult => {
   // A saved clone can live outside the default clone root, so containment
   // must check the directories this install will actually wire.
   const previous = readPreviousConfig(workspace.configPath);
+  if (options.agentSettings && JSON.stringify(options.agentSettings.reviewed) !== JSON.stringify(previous?.agents ?? null)) {
+    throw new Error(`Agent settings changed during onboarding: ${workspace.configPath}. Run the command again to review them.`);
+  }
   const seats = resolveAgentSeats({ agents: requestedAgents, project, cloneRoot, origin, previous,
     configPath: workspace.configPath, log: options.log });
   const agents = seats.map((seat) => seat.id);
@@ -554,7 +560,9 @@ export const install = (options: InstallOptions): InstallResult => {
       proposal,
       completesRoot,
       githubAccount,
-      githubProfile
+      githubProfile,
+      agentSettings: options.agentSettings,
+      log: effects.log
     },
     stamp
   );
@@ -1054,6 +1062,7 @@ export type OnboardOptions = {
   githubAccount?: string;
   githubProfile?: GitHubProfile;
   baseBranch?: string;
+  agentSettings?: AgentSettingChoices;
 };
 
 export type OnboardResult = { install: InstallResult; doctor: DoctorReport };
@@ -1106,6 +1115,7 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     checkSettings: options.checkSettings,
     reviewedInstall: options.reviewedInstall,
     replaceCheckSettings: options.replaceCheckSettings,
+    agentSettings: options.agentSettings,
     agents: options.agents ?? DEFAULT_AGENTS,
     profile: options.profile ?? "consensus",
     writeProduct: false,

@@ -627,7 +627,9 @@ a clone that needs to switch blocks the batch. Git checks out the existing
 issue branch or creates it at the baseline. Agents stay on the prepared branch.
 
 Nudge delivery uses literal `send-keys -l` (not paste-buffer — some TUIs such
-as Antigravity ignore paste). Every onboarded agent defaults to `delivery: both`.
+as Antigravity ignore paste). Onboarded agents default to `delivery: both`, except
+OpenCode, which always uses `pull`. Your own per-agent values are
+[kept when you run setup again](setup-workspace.md#agent-settings-when-you-run-setup-again).
 Per-agent config controls owner UI:
 
 - `nudgePrelude` — tmux key names sent before the text (Codex default: `i` for
@@ -1335,9 +1337,11 @@ clock text such as "resets 3:45pm" is never parsed.
   Model-family limits, stale telemetry and spend restrictions keep
   `reset unknown`. `autoContinueAtUsageLimit` and launcher arguments are never
   changed.
-- **Codex.** Quota reads happen only with an explicit per-agent binding:
+- **Codex.** Quota reads happen only with a saved account:
   `"codexQuota": { "codexHome": "/abs/path", "accountId": "..." }` on the
-  `codex` agent. Each read is one `codex app-server --listen stdio://` helper
+  `codex` agent. `coord onboard` and `coord install`
+  [add it for you](setup-workspace.md#codex-quota-information); `null` turns it
+  off. A running issue never finds or changes the account. Each read is one `codex app-server --listen stdio://` helper
   that runs `account/read` and `account/rateLimits/read` and nothing else. It
   has a 10 s lifetime and a 256 KiB output cap, and it is always reaped.
   Reads are triggered only by the initial binding check, by a new hold for
@@ -1347,8 +1351,16 @@ clock text such as "resets 3:45pm" is never parsed.
   - after a failed read there are two retries (at +5 then +10 minutes);
   - each action gets six starts in total, and neither restarts nor your
     acknowledgments replenish them.
+  These limits apply to issues. Setup makes its own single read.
+
+  If a read cannot confirm the saved account, for example after you switch Codex
+  accounts, coord warns once and the issue continues without Codex quota
+  information. It makes no more quota reads for that issue, even if you switch
+  back. It adds no hold, and an existing hold stays until you release it. Run
+  `coord onboard` to update the account for later issues.
+
   Automatic release is off unless the binding names the Codex CLI version you
-  validated live: `"validatedVersion": "0.156.1"`. Even then, it needs a
+  validated live: `"validatedVersion": "0.156.1"`. Only you set this. Even then, it needs a
   fresh read in which every bucket explicitly reports no restriction and every
   previously blocked window is back below its limit with the same duration.
   The helper must report that version and the bound home, and the account must

@@ -42,7 +42,9 @@ import { plainClone } from "./support/plainClones.js";
 import { addConfig, configuredWorkspace, fakeGit, generatedFiles, gitRepo, localProduct, tempDirectory, tempProject } from "./support/installFixture.js";
 import { ensureBuilt, git as fixtureGit, makeLocalProduct, repoRoot, writeDeclaration, type LocalProduct } from "./support/workspaceFixture.js";
 import { createHash } from "node:crypto";
-import type { AcceptedResponse, BallotBatch } from "../src/state.js";
+import type { CodexQuotaReader, CodexQuotaResult } from "../src/codexQuota.js";
+import { parseCodexRateLimits } from "../src/resourceEvidence.js";
+import type { AcceptedResponse, BallotBatch, CoordinatorConfig } from "../src/state.js";
 
 const roots: string[] = [];
 const productFixtures: LocalProduct[] = [];
@@ -3776,6 +3778,79 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     }
     await run(...setupArgs(command, f));
     expect(asked()).toMatchObject({ terminalProfiles: true, terminalProfileHost, ...(command === "install" ? { dryRun: false } : {}) });
+  });
+
+  describe("agent decisions before setup", () => {
+    const reply = (accountId: string): CodexQuotaResult => ({ status: "ok", reaped: true, helper: { userAgent: null, codexHome: null },
+      limits: { ...parseCodexRateLimits({ ordinaryUsageAllowed: true, rateLimits: { limitId: "codex", primary: null, secondary: null }, accountId }) } });
+    // An injected choice also lets onboard offer GitHub accounts; there are none here.
+    const setupRunner: ProcessRunner = async (argv, cwd) =>
+      argv[1] === "auth" ? { exitCode: 1, stdout: "", stderr: "no account" } : defaultBranchRunner(argv, cwd);
+    /** A product with a saved workspace for `agents`, and a Codex home for the scripted reader. */
+    const decided = (agents: string[], saved: Partial<CoordinatorConfig["agents"][number]> = {}) => {
+      const f = describedProduct(), workspace = configuredWorkspace({ productRoot: f.productRoot, coordRoot: f.coordRoot, agents, config: { origin } });
+      Object.assign(workspace.config.agents[0]!, saved);
+      workspace.save(workspace.config);
+      const home = join(f.coordRoot, "home"), codexHome = join(home, ".codex"), out: string[] = [];
+      mkdirSync(codexHome, { recursive: true });
+      const read = vi.fn<CodexQuotaReader>(async () => reply("acct-1"));
+      const choose = vi.fn<(question: string, choices: readonly string[]) => Promise<string | null>>(async () => null);
+      const run = (command: SetupCommand, flags: string[] = [], options: Parameters<typeof runCli>[1] = {}) =>
+        runCli([...setupArgs(command, f).map((arg) => arg === "claude" ? agents.join(",") : arg), ...flags], {
+          home, codexQuota: read, choose, processRunner: setupRunner, io: { stdout: (text) => out.push(text), stderr: (text) => out.push(text) }, ...options });
+      return { ...f, workspace, home, codexHome: realpathSync(codexHome), read, choose, out, run };
+    };
+
+    it.each(["onboard", "install"] as const)("%s passes on the discovered account, the opt-out and the Muse answer", async (command) => {
+      const f = decided(["muse", "codex"], { delivery: "pull" }), workspaceCommands = recordedCommands();
+      const asked = () => workspaceCommands[command].mock.lastCall?.[0].agentSettings;
+      expect(await f.run(command, [], { workspaceCommands })).toBe(0);
+      const reviewed = readConfig(f.configPath).agents;
+      expect(asked()).toEqual({ reviewed, codexQuota: { codexHome: f.codexHome, accountId: "acct-1" } });
+      f.choose.mockImplementation(async (_question, choices) => choices[1]!);
+      expect(await f.run(command, ["--no-codex-quota"], { workspaceCommands })).toBe(0);
+      expect(asked()).toEqual({ reviewed, codexQuota: null, museDelivery: "both" });
+      expect(f.read).toHaveBeenCalledTimes(1);
+      if (command === "install") {
+        f.choose.mockClear();
+        expect(await f.run(command, ["--dry-run"], { workspaceCommands })).toBe(0);
+        expect(asked()).toEqual({ reviewed });
+        expect([f.choose.mock.calls.length, f.read.mock.calls.length]).toEqual([0, 1]);
+      }
+    });
+
+    it("reads the home Codex uses, and none without Codex on the roster", async () => {
+      const f = decided(["codex"]), workspaceCommands = recordedCommands(), other = join(f.coordRoot, "other");
+      mkdirSync(other);
+      const env = (CODEX_HOME: string) => ({ workspaceCommands, io: { env: { CODEX_HOME }, stdout: (text: string) => f.out.push(text) } });
+      await f.run("install", [], env(other));
+      expect(f.read.mock.lastCall?.[0]).toEqual({ codexHome: realpathSync(other) });
+      await f.run("install", [], env("relative"));
+      expect(f.out.join("")).toContain("CODEX_HOME must be an absolute path");
+      await decided(["claude"]).run("install", [], { workspaceCommands, codexQuota: f.read });
+      expect(f.read).toHaveBeenCalledTimes(1);
+    });
+
+    it("turns off a saved binding with one flag", async () => {
+      const f = decided(["codex"], { codexQuota: { codexHome: "/saved/.codex", accountId: "acct-1" } }), workspaceCommands = recordedCommands();
+      expect(await f.run("onboard", ["--no-codex-quota"], { workspaceCommands })).toBe(0);
+      expect(workspaceCommands.onboard.mock.lastCall?.[0].agentSettings?.codexQuota).toBeNull();
+      expect(f.read).not.toHaveBeenCalled();
+    });
+
+    it.each<[SetupCommand, "read" | "choose"]>([["onboard", "read"], ["install", "read"], ["install", "choose"]])(
+      "%s refuses to overwrite an owner edit made during its %s", async (command, during) => {
+        const f = decided(["muse", "codex"], { delivery: "pull" });
+        const edited = { ...f.workspace.config, agents: f.workspace.config.agents.map((agent) =>
+          agent.id === "codex" ? { ...agent, codexQuota: null } : agent) };
+        if (during === "read") f.read.mockImplementation(async () => { f.workspace.save(edited); return reply("acct-1"); });
+        else f.choose.mockImplementation(async (_question, choices) => { f.workspace.save(edited); return choices[1]!; });
+        // The real setup command, which must stop before it touches a clone.
+        expect(await f.run(command)).not.toBe(0);
+        expect(f.out.join("")).toContain("Agent settings changed during onboarding");
+        expect(readConfig(f.configPath).agents).toEqual(coordinatorConfigSchema.parse(edited).agents);
+        expect(f.workspace.clones.filter((clone) => existsSync(clone))).toEqual([]);
+      });
   });
 
   it.each(["onboard", "install"] as const)("%s honors an explicit branch without discovery", async (command) => {

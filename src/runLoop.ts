@@ -1236,6 +1236,7 @@ const UNKNOWN_DEFERRAL_LIMIT = 8;
 const DEADLINE_RECHECK_MS = 30_000;
 const RESOURCE_RETRY_DELAYS_MS = [300_000, 600_000];
 const RESOURCE_MAX_STARTS = 6;
+const codexUnconfirmedEvent = (agent: string): string => `codex-account-unconfirmed:${agent}`;
 
 type Hold = CursorsState["holds"][number];
 /** How long coord may be unable to identify a reviewer's terminal or session before the owner is asked to look. */
@@ -1657,9 +1658,9 @@ export class CoordinatorRunLoop {
     // Recover the same hold if the append survived but cursor replacement did not.
     hold = { ...hold, id: String(event.details.id), observedAt: event.at };
     if (!current.paused) appendJournal(this.paths, { type: "paused", details: { hold: hold.id, eventId: `pause:${hold.id}` } }, now);
-    const bound = start.agents.find((candidate) => candidate.id === agent)?.codexQuota !== undefined;
     const resource = safety.resource;
-    const trigger = bound && reason !== "vendor-failure" && resource.terminal === null && resource.nextAt === null;
+    const trigger = this.codexBinding(start, agent) !== undefined && reason !== "vendor-failure" &&
+      resource.terminal === null && resource.nextAt === null && !this.codexAccountUnconfirmed(agent);
     return {
       hold,
       state: {
@@ -1932,7 +1933,13 @@ export class CoordinatorRunLoop {
   }
 
   private codexBinding(start: StartState, agent: string): NonNullable<StartState["agents"][number]["codexQuota"]> | undefined {
-    return agent === "codex" ? start.agents.find((candidate) => candidate.id === agent)?.codexQuota : undefined;
+    return agent === "codex" ? start.agents.find((candidate) => candidate.id === agent)?.codexQuota ?? undefined : undefined;
+  }
+
+  /** Once per issue: a read could not confirm the bound account, so the issue continues without quota information. */
+  private codexAccountUnconfirmed(agent: string): boolean {
+    const eventId = codexUnconfirmedEvent(agent);
+    return readJournal(this.paths).some((event) => event.type === "resource-observation" && event.details.eventId === eventId);
   }
 
   private setResource(
@@ -2038,6 +2045,7 @@ export class CoordinatorRunLoop {
     let resource = cursors.actionSafety[agent]!.resource;
     const now = this.now();
     if (resource.terminal !== null || resource.nextAt === null || Date.parse(now) < Date.parse(resource.nextAt)) return cursors;
+    if (this.codexAccountUnconfirmed(agent)) return this.mutate(cursors, (current) => this.setResource(current, agent, { nextAt: null }));
     const actionId = cursors.actionSafety[agent]!.actionId;
     const bindingPaths = resourceBindingPaths(this.paths.coordRoot, binding.codexHome, binding.accountId);
     const terminate = (state: CursorsState, reason: string): CursorsState => this.mutate(state, (current) => {
@@ -2091,6 +2099,10 @@ export class CoordinatorRunLoop {
         this.applyCodexResult(start, current, agent, binding.accountId, binding.validatedVersion, result, stale, later));
       return lifecycleAfter;
     });
+    if (this.codexAccountUnconfirmed(agent)) {
+      this.log(`[WARN] Issue ${start.issue}: the saved Codex account could not be confirmed, so this issue continues without Codex quota information. ` +
+        "Existing holds are unchanged. Run coord onboard to review the account for later issues.");
+    }
     return applied;
   }
 
@@ -2115,9 +2127,8 @@ export class CoordinatorRunLoop {
         : this.holdMutation(start, state, agent, "vendor-failure",
           `vendor-failure:${safety.holdGeneration}:codex:${actionId}`, { evidence, resetsAt }, now).state;
     };
-    const evidence = (failureClass: ResourceEvidence["failureClass"], windows: ResourceEvidence["windows"], detail: string | null): ResourceEvidence =>
-      ({ vendor: "codex", failureClass, classConfidence: failureClass === "auth-account" ? "reported" : "confirmed",
-        windows, detail, episodeId: `${actionId}:codex`, observedAt: now });
+    const evidence = (failureClass: ResourceEvidence["failureClass"], windows: ResourceEvidence["windows"]): ResourceEvidence =>
+      ({ vendor: "codex", failureClass, classConfidence: "confirmed", windows, detail: null, episodeId: `${actionId}:codex`, observedAt: now });
 
     if (!result.reaped) terminal("the quota helper was not proved reaped");
     else if (result.status === "failed") {
@@ -2130,11 +2141,13 @@ export class CoordinatorRunLoop {
       // The snapshot predates the change: it can neither hold nor release. Retry under the binding spacing.
       resource = { ...resource, nextAt: now };
     } else if (result.status === "identity" || result.limits.accountId !== accountId) {
-      // Never infer identity from another field or the coordinator's own default account.
-      const detail = result.status === "identity" ? "the bound CODEX_HOME has no ChatGPT account"
+      // Never infer identity from another field or the coordinator's own default account. Neither
+      // hold nor release on it: an existing hold keeps its evidence and waits for the owner.
+      const reason = result.status === "identity" ? result.error
         : result.limits.accountId === null ? "the limits carried no account id" : "the limits belong to a different account";
-      holdOn(evidence("auth-account", [], detail), null);
-      terminal("the bound Codex account could not be confirmed");
+      appendJournal(this.paths, { type: "resource-observation", agent, actionId,
+        details: { outcome: "account-unconfirmed", reason, eventId: codexUnconfirmedEvent(agent) } }, now);
+      if (existing !== undefined) terminal("the bound Codex account could not be confirmed");
     } else {
       // Only an owner-validated CLI version, answering for the bound home, may release automatically.
       const validated = validatedVersion !== undefined && result.helper.codexHome !== null &&
@@ -2148,7 +2161,7 @@ export class CoordinatorRunLoop {
           ? mergeCodexBlockers(prior, result.limits, classification.windows) : classification.windows;
         const overflow = blockers.length > RESOURCE_WINDOW_LIMIT;
         const deadline = classification.failureClass === "usage-window" && !overflow ? latestDeadline(blockers, now) : null;
-        holdOn(evidence(classification.failureClass, blockers.slice(0, RESOURCE_WINDOW_LIMIT), null), deadline);
+        holdOn(evidence(classification.failureClass, blockers.slice(0, RESOURCE_WINDOW_LIMIT)), deadline);
         if (overflow) terminal("more blocked windows than can be tracked");
         else if (deadline !== null && !base.consumedDeadlines.includes(deadline)) {
           // Consumed when scheduled: each epoch authorizes exactly one recheck.

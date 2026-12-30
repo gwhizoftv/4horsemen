@@ -38,6 +38,7 @@ import {
   readConfig,
   coordinatorConfigSchema, uiSettings, type OwnerUiKind,
   isGrokSeat,
+  type AgentConfig,
   type CheckCommand,
   type CoordinatorConfig,
   type WorkspaceDeclaration
@@ -97,6 +98,59 @@ export const agentOwnerUiDefaults = (
       return { nudgePrelude: [], nudgeSubmit: ["Escape", "Enter"], terminalProfile: "Basic" };
   }
 };
+
+/**
+ * What setup does with each saved agent setting. `owner`: always kept. `default`:
+ * kept unless it is a default coord shipped earlier. `derived`: always rebuilt.
+ * A new setting does not compile until it is assigned a group.
+ */
+const AGENT_SETTING_GROUPS = {
+  id: "derived", root: "derived", launcher: "derived",
+  codexQuota: "owner", model: "owner", xterm: "owner",
+  delivery: "default", nudgePrelude: "default", nudgeSubmit: "default", harnessProcess: "default", terminalProfile: "default"
+} as const satisfies Record<keyof AgentConfig, "derived" | "owner" | "default">;
+type SettingIn<Group> = { [Key in keyof AgentConfig]-?: (typeof AGENT_SETTING_GROUPS)[Key] extends Group ? Key : never }[keyof AgentConfig];
+type OwnerSetting = SettingIn<"owner">;
+type DefaultSetting = SettingIn<"default">;
+type DefaultSettings = Required<Pick<AgentConfig, DefaultSetting>>;
+const settingsIn = <Group extends "owner" | "default">(group: Group) =>
+  (Object.keys(AGENT_SETTING_GROUPS) as (keyof AgentConfig)[]).filter((key) => AGENT_SETTING_GROUPS[key] === group) as SettingIn<Group>[];
+
+const currentAgentDefaults = (agent: string): DefaultSettings => ({
+  // Agents also receive a short action path through the driver.
+  delivery: agent === "opencode" ? "pull" : "both",
+  harnessProcess: agentHarnessProcess(agent),
+  ...agentOwnerUiDefaults(agent)
+});
+
+/**
+ * Defaults earlier versions wrote for each agent; add the old value here when a
+ * default changes. `pull` was also the default for codex, antigravity and cursor
+ * on 2026-08-11 only. It is left out on purpose: resetting it would let coord type
+ * into an agent the owner made manual. Muse's `pull` is asked about instead.
+ */
+const previousAgentDefaults = (agent: string): { [Key in DefaultSetting]?: readonly DefaultSettings[Key][] } => {
+  switch (agent) {
+    case "claude":
+      return { delivery: ["nudge"], nudgeSubmit: [["Enter"], ["C-m"]], terminalProfile: ["Pro"] };
+    case "codex":
+      return { nudgeSubmit: [["C-j"], ["C-j", "C-m"]], terminalProfile: ["Grass"] };
+    case "cursor":
+      return { harnessProcess: ["cursor", "agent"], nudgeSubmit: [["C-m"], ["Escape", "Enter"]], terminalProfile: ["Ocean"] };
+    case "antigravity":
+      return { harnessProcess: ["antigravity"], nudgeSubmit: [["C-m"], ["Escape", "Enter"]], terminalProfile: ["Red Sands"] };
+    case "grok":
+    case "muse":
+    case "opencode":
+      return { terminalProfile: ["Basic"] };
+    default:
+      return { nudgeSubmit: [["Enter"], ["C-m"]] };
+  }
+};
+
+/** Settings no saved value may change, because the agent's terminal cannot take another one safely. */
+const requiredAgentSettings = (agent: string): readonly DefaultSetting[] =>
+  agent === "opencode" ? ["delivery"] : isGrokSeat(agent) ? ["nudgePrelude", "nudgeSubmit"] : [];
 
 /** @deprecated Prefer agentOwnerUiDefaults. */
 export const agentNudgeKeyDefaults = (
@@ -194,6 +248,15 @@ export const proposeProjectPolicy = (productRoot: string): ProjectPolicyProposal
 
 // ------------------------------------------------------------------ config --
 
+/** What the owner decided before setup, and the saved agents those decisions were made about. */
+export type AgentSettingChoices = {
+  reviewed: CoordinatorConfig["agents"] | null;
+  /** Replaces the saved binding; null turns quota reads off. Absent keeps what is saved. */
+  codexQuota?: AgentConfig["codexQuota"];
+  /** The answer for a saved Muse `pull`, which may be the old default or the owner's choice. */
+  museDelivery?: "pull" | "both";
+};
+
 export type WorkspaceConfigInput = {
   ownerUi?: OwnerUiKind;
   project: string;
@@ -218,6 +281,40 @@ export type WorkspaceConfigInput = {
   /** Selected GitHub account name; absent or null for ambient credentials. */
   githubAccount?: string | null;
   githubProfile?: GitHubProfile;
+  agentSettings?: AgentSettingChoices;
+  /** Told about each saved agent setting that is replaced. */
+  log?: Logger;
+};
+
+/** One agent's settings after setup: the owner's values over the current defaults. */
+const mergeAgentSettings = (
+  agent: string, saved: AgentConfig | undefined, choices: AgentSettingChoices | undefined, log: Logger
+): DefaultSettings & Pick<AgentConfig, OwnerSetting> => {
+  const settings: DefaultSettings & Pick<AgentConfig, OwnerSetting> = currentAgentDefaults(agent);
+  const previous = previousAgentDefaults(agent), required = requiredAgentSettings(agent);
+  const keepOwner = <Key extends OwnerSetting>(key: Key): void => {
+    if (saved?.[key] !== undefined) Object.assign(settings, { [key]: saved[key] });
+  };
+  const keepUnlessDefault = (key: DefaultSetting): void => {
+    const value = saved?.[key], current = settings[key];
+    const same = (other: unknown): boolean => JSON.stringify(other) === JSON.stringify(value);
+    if (value === undefined || same(current)) return;
+    let reason = "current coord default";
+    if (required.includes(key)) reason = "required for this agent";
+    else if (agent === "muse" && key === "delivery" && value === "pull") {
+      if (choices?.museDelivery === undefined) {
+        log("WARNING: Agent muse: keeping delivery \"pull\", so coord does not type into its terminal. " +
+          "It may be an old coord default; set \"both\" in config.json for automatic delivery.\n");
+      }
+      if (choices?.museDelivery !== "both") { Object.assign(settings, { [key]: value }); return; }
+      reason = "your choice";
+    } else if (!previous[key]?.some(same)) { Object.assign(settings, { [key]: value }); return; }
+    log(`Agent ${agent}: ${key} ${JSON.stringify(value)} -> ${JSON.stringify(current)} (${reason})\n`);
+  };
+  settingsIn("owner").forEach(keepOwner);
+  settingsIn("default").forEach(keepUnlessDefault);
+  if (agent === "codex" && choices?.codexQuota !== undefined) settings.codexQuota = choices.codexQuota;
+  return settings;
 };
 
 /**
@@ -249,21 +346,12 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     agents: input.agents.map((agent) => {
       const saved = input.saved?.agents.find((item) => item.id === agent);
       const seat = input.seats?.find((item) => item.id === agent);
-      const ui = agentOwnerUiDefaults(agent);
-      // Only these three seats used to generate Basic. Elsewhere it is an owner override.
-      const migrateBasic = saved?.terminalProfile === "Basic" && ["grok", "muse", "opencode"].includes(agent);
-      if (saved?.terminalProfile !== undefined && !migrateBasic) ui.terminalProfile = saved.terminalProfile;
       return {
         id: agent,
         // Config-relative, so a workspace directory can be moved with its clones.
         root: relativeFrom(input.workspaceDir, seat?.clone ?? agentCloneDirectory(input.cloneRoot, input.project, agent)),
         launcher: seat?.launcher ?? `start-${agent}.sh`,
-        // Agents also receive a short action path through the driver.
-        delivery: agent === "opencode" ? "pull" : (isGrokSeat(agent) && saved?.delivery) || "both",
-        harnessProcess: agentHarnessProcess(agent),
-        ...(agent === "opencode" || isGrokSeat(agent) ? { model: saved?.model } : {}),
-        ...(saved?.xterm && { xterm: saved.xterm }),
-        ...ui
+        ...mergeAgentSettings(agent, saved, input.agentSettings, input.log ?? (() => undefined))
       };
     }),
     branch: declared.branch ?? "issue-{issue}/{agent}",

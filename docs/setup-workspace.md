@@ -431,9 +431,56 @@ is missing, fetch it before retrying, for example
 Setup leaves the owner's checkout and agents' working branches in place.
 
 Both `onboard` and `install` accept `--declare /path/to/policy.json` for
-verification, caching, documentation and other policy overrides. Keep that
-declaration and pass it again when reinstalling: setup regenerates `config.json`
-from the declaration and current proposals, so hand-edited policy is not retained.
+verification, caching, documentation and other policy overrides. Setup rebuilds
+`config.json` from the declaration, then your saved workspace settings, then the
+current proposals, so saved policy is kept unless the declaration replaces it.
+
+### Agent settings when you run setup again
+
+`onboard` and `install` treat each agent's saved settings in one of three ways:
+
+| Settings | When you run setup again |
+| --- | --- |
+| `codexQuota`, `model`, `xterm` | Always kept |
+| `delivery`, `nudgePrelude`, `nudgeSubmit`, `harnessProcess`, `terminalProfile` | Kept, unless the value is a default from an earlier coord version. Those move to the current default. |
+| `root` | Always rebuilt |
+
+Setup prints one line for each value it replaces, with the old and new values. A
+value you chose yourself is also replaced if it matches one of that agent's old
+defaults, such as the `Pro` profile on Claude. Use a different value to keep it.
+
+- **Manual delivery.** `"delivery": "pull"` is kept, so coord does not start typing
+  into an agent you set to manual. For Muse, `pull` was once the default, so setup
+  asks which you want. Without a terminal it keeps `pull` and prints a warning.
+- **Fixed settings.** OpenCode always uses `pull`. Grok always submits with plain
+  Enter and no keys before the text.
+- **Agents you leave out.** Settings are kept only for agents named in `--agents`.
+
+Started issues keep the settings they were started with.
+
+### Codex quota information
+
+With Codex on the roster, `onboard` and `install` ask the installed Codex once
+which account it is signed in to. They save that account and its home as
+`codexQuota` and print both. This lets coord confirm Codex usage limits and reset
+times; see [the driver guide](coord-driver.md#vendor-quota-evidence-and-resource-holds).
+
+- Setup uses `CODEX_HOME` if it is set, otherwise `~/.codex`. `CODEX_HOME` must be
+  an absolute path. The check is read-only, takes at most 10 seconds and does not
+  read Codex's login file.
+- If Codex is missing, signed out, uses an API key or does not answer, setup prints
+  the reason and continues without it.
+- If a different account is signed in later, setup asks before changing the saved
+  one. Without a terminal it keeps the saved account and prints a warning. Accepting
+  the change removes `validatedVersion`, so automatic resume is off until you set it
+  again. Setup never sets it for you.
+- If Codex now uses a different home from the saved one, setup warns and changes
+  nothing. Edit `codexQuota` if the agent has moved.
+- `install --dry-run` does not check.
+
+To turn this off, pass `--no-codex-quota` to either command, or set
+`"codexQuota": null` on the `codex` agent. This also removes a saved account, and
+later setup leaves it off. Remove the `null` to turn it on again.
 
 To run an evaluator or send a notification after issue completion, add an ordered
 `postComplete` list to the owner’s workspace config or supply a declaration such as
@@ -687,7 +734,7 @@ keys on that product. The locator is untracked and does not appear in a fresh
 human clone.
 
 Overrides kept on the simple command include `--coord-runtime`, `--clone-root`,
-`--agents`, `--profile`, and `--no-terminal-profiles`. Use advanced install for policy declarations,
+`--agents`, `--profile`, `--no-terminal-profiles` and `--no-codex-quota`. Use advanced install for policy declarations,
 vendoring, tracked product changes, origin/base overrides, or dry runs.
 
 ### macOS Terminal profiles
@@ -707,10 +754,10 @@ Other platforms skip this step automatically.
 To use your own profile, set the agent's `terminalProfile` in the workspace
 `config.json` and rerun setup. If the name is missing, setup uses the matching
 bundled profile or copies the first agent's colors for a shared custom name.
-Setup keeps saved names except for the old generated `Basic` on Grok, Muse and
-OpenCode. Those become `Grok 1`, `Muse 1` and `OpenCode 1`. To keep the Basic
-look on those agents, duplicate Basic in Terminal under another name and use
-that name. Running issues keep their original settings.
+Setup keeps saved names except for each agent's old default: `Pro` on Claude,
+`Grass` on Codex, `Ocean` on Cursor, `Red Sands` on Antigravity, and `Basic` on
+Grok, Muse and OpenCode. Those become the current name, such as `Claude 1`. To keep
+an old look, duplicate that profile in Terminal under another name and use that name. Running issues keep their original settings.
 
 macOS may ask for permission to control Terminal. Each import can briefly open
 a window. Setup closes only a single new, one-tab window with the imported
@@ -738,6 +785,7 @@ coord install \
   # --clone-root <dir>         # default: the product's parent directory
   # --declare <file.json>      # declare verify / checks / critical paths explicitly
   # --no-terminal-profiles    # skip macOS Terminal profile setup
+  # --no-codex-quota          # turn off Codex quota information for this workspace
   # --dry-run
 ```
 

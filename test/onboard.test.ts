@@ -9,6 +9,7 @@ import { prepareDependencies } from "../src/dependencyInstall.js";
 import { localConfigGet, readLocalConfig } from "../src/gitExec.js";
 import { DEFAULT_AGENTS, logProjectPolicy, onboard, savedGitHubAccount, uninstall } from "../src/install.js";
 import { issueRuntimePaths } from "../src/paths.js";
+import { parseCodexRateLimits } from "../src/resourceEvidence.js";
 import { proposeToolchainPolicy, resolveProjectChecks } from "../src/projectChecks.js";
 import { agentCloneDirectory, clearCloneIdentity, configureCloneIdentity, resolveRealGit } from "../src/setupWorkspace.js";
 import { readConfig, readCursorsState, readStartState, workspaceDeclarationSchema } from "../src/state.js";
@@ -520,6 +521,8 @@ esac
     const home = join(outside.workspaceRoot, "home");
     mkdirSync(aliasParent);
     symlinkSync(fixture.productRoot, productAlias, "dir");
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    const limits = parseCodexRateLimits({ ordinaryUsageAllowed: true, rateLimits: { limitId: "codex", primary: null, secondary: null }, accountId: "acct-1" });
     const verification = {
       mode: "coordinator",
       coordinated: { precommit: [], prepush: [] },
@@ -530,6 +533,7 @@ esac
       await runCli(["onboard", productAlias, "--declare", "policy.json"], {
         home,
         processRunner: runner,
+        codexQuota: async () => ({ status: "ok", limits, helper: { userAgent: null, codexHome: null }, reaped: true }),
         io: { cwd: fixture.workspaceRoot, stdout: (message) => output.push(message), stderr: (message) => output.push(message) }
       })
     ).toBe(0);
@@ -545,6 +549,9 @@ esac
       agents: Array<{ id: string; delivery: string; nudgeSubmit: string[] }>;
     };
     expect(config.agents.find((agent) => agent.id === "codex")?.nudgeSubmit).toEqual(["Enter"]);
+    const codexHome = realpathSync(join(home, ".codex"));
+    expect(readConfig(configPath).agents[0]?.codexQuota).toEqual({ codexHome, accountId: "acct-1" });
+    expect(output.join("")).toContain(`Codex quota: added home ${codexHome}, account acct-1.`);
     expect(config.profile).toBe("consensus");
     expect(config.digestPaths).toEqual([]);
     expect(config.agents.map((agent) => agent.id)).toEqual(["codex", "claude", "grok", "antigravity", "muse"]);

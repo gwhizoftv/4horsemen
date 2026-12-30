@@ -1,8 +1,10 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { BINDING_SPACING_MS, finishBinding, readBindingRecord, readCodexQuota, reserveBinding } from "../src/codexQuota.js";
+import {
+  BINDING_SPACING_MS, finishBinding, readBindingRecord, readCodexQuota, reserveBinding, setUpCodexQuota, type CodexQuotaReader
+} from "../src/codexQuota.js";
 import { resourceBindingPaths } from "../src/paths.js";
 import { assessCodexLimits, codexClearsBlockers, codexHelperVersion, parseCodexRateLimits } from "../src/resourceEvidence.js";
 
@@ -167,6 +169,94 @@ describe("Codex App Server quota reads", () => {
   it("reports a helper that cannot start as reaped", async () => {
     const result = await readCodexQuota({ codexHome: tmpdir(), command: join(tmpdir(), "coord-no-such-codex") });
     expect(result).toMatchObject({ status: "failed", reaped: true });
+  });
+});
+
+describe("Codex quota setup", () => {
+  type Saved = Parameters<typeof setUpCodexQuota>[0]["saved"];
+  /** Setup through the real reader and the fake App Server, unless the case scripts the read itself. */
+  const setUp = async (server: { codexHome: string; command: string }, saved: Saved, options: {
+    home?: string; accept?: boolean; read?: CodexQuotaReader } = {}) => {
+    const lines: string[] = [], questions: string[] = [];
+    const binding = await setUpCodexQuota({ saved, home: options.home ?? server.codexHome,
+      read: options.read ?? ((input) => readCodexQuota({ ...input, command: server.command })),
+      confirm: async (question) => { questions.push(question); return options.accept ?? false; },
+      log: (line) => lines.push(line) });
+    return { binding, output: lines.join(""), questions };
+  };
+  const signedIn = (accountId: string | null = "acct-1") => fakeServer({ limits: { ...limits, accountId } });
+  const READS = ["initialize", "initialized", "account/read", "account/rateLimits/read", "account/read"];
+
+  it("adds the signed-in account of the real home once, without validating a version", async () => {
+    const server = signedIn(), home = realpathSync(server.codexHome);
+    const link = join(mkdtempSync(join(tmpdir(), "coord-codex-link-")), "codex");
+    roots.push(join(link, ".."));
+    symlinkSync(home, link);
+    // Codex answers with its resolved home, so an unresolved link would be refused.
+    const first = await setUp({ ...server, codexHome: home }, undefined, { home: link });
+    expect(first.binding).toEqual({ codexHome: home, accountId: "acct-1" });
+    expect(first.output).toContain(`added home ${home}, account acct-1`);
+    expect(server.requests()).toEqual(READS);
+    expect(await setUp(server, first.binding, { home: link })).toEqual({ binding: undefined, output: "", questions: [] });
+  });
+
+  const saved = (home: string) => ({ codexHome: home, accountId: "acct-1", validatedVersion: "0.156.1" });
+  it.each<[string, Record<string, unknown>, RegExp]>([
+    ["an API key", { account: { type: "apiKey" } }, /no ChatGPT account/],
+    ["a signed-out Codex", { account: null }, /no ChatGPT account/],
+    ["no account ID", { limits: { ...limits, accountId: null } }, /returned no account ID/],
+    ["a blank account ID", { limits: { ...limits, accountId: "  " } }, /returned no account ID/]
+  ])("continues without a change for %s", async (_label, mode, reason) => {
+    const server = fakeServer({ limits, ...mode });
+    for (const before of [undefined, saved(server.codexHome)]) {
+      const result = await setUp(server, before);
+      expect(result).toMatchObject({ binding: undefined, questions: [] });
+      expect(result.output).toMatch(reason);
+      expect(result.output.trimEnd().split("\n")).toHaveLength(1);
+    }
+  });
+
+  it("continues with a reason when Codex is missing, slow, broken or has no usable home", async () => {
+    const server = signedIn(), missing = join(server.codexHome, "missing");
+    const never: CodexQuotaReader = async () => { throw new Error("must not read"); };
+    const cases: [Parameters<typeof setUp>[2], Saved, RegExp][] = [
+      [{ read: (input) => readCodexQuota({ ...input, command: missing }) }, undefined, /not set up: helper failed to start/],
+      [{ read: async () => ({ status: "failed", error: "helper timed out", reaped: true }) }, undefined, /not set up: helper timed out/],
+      [{ read: async () => { throw new Error("broken pipe\nstack"); } }, saved(server.codexHome), /unchecked: broken pipe\.\n$/],
+      [{ home: missing, read: never }, undefined, /there is no Codex home at/],
+      [{ home: "relative/.codex", read: never }, undefined, /must be an absolute path/],
+      [{ read: never }, saved(missing), /there is no Codex home at/]
+    ];
+    for (const [options, before, reason] of cases) {
+      const result = await setUp(server, before, options);
+      expect(result).toMatchObject({ binding: undefined, questions: [] });
+      expect(result.output).toMatch(reason);
+    }
+    expect(server.requests()).toEqual([]);
+  });
+
+  it("does nothing after the owner turned it off", async () => {
+    const server = signedIn();
+    const result = await setUp(server, null);
+    expect(result.binding).toBeUndefined();
+    expect(result.output).toContain("turned off");
+    expect(server.requests()).toEqual([]);
+  });
+
+  it("replaces a different account only when the owner agrees, without its validated version", async () => {
+    const server = signedIn("acct-2"), before = saved(server.codexHome);
+    const declined = await setUp(server, before);
+    expect(declined).toMatchObject({ binding: undefined, questions: [expect.stringContaining("acct-2")] });
+    expect(declined.output).toMatch(/WARNING: .*acct-2.*acct-1[\s\S]*keeping saved account acct-1/);
+    expect((await setUp(server, before, { accept: true })).binding).toEqual({ codexHome: server.codexHome, accountId: "acct-2" });
+  });
+
+  it("warns when Codex has moved to another home, reading only the saved one", async () => {
+    const server = signedIn(), other = signedIn("acct-2");
+    const result = await setUp(server, saved(server.codexHome), { home: other.codexHome });
+    expect(result).toMatchObject({ binding: undefined, questions: [] });
+    expect(result.output).toContain(`the saved home is ${server.codexHome}, but Codex now uses ${realpathSync(other.codexHome)}`);
+    expect([server.requests(), other.requests()]).toEqual([READS, []]);
   });
 });
 

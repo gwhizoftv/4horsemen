@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
-import { resolve } from "node:path";
-import { closeSync, existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
+import { closeSync, existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import type { ResourceBindingPaths } from "./paths.js";
 import { CodexLimitsFormatError, parseCodexRateLimits, type CodexLimits } from "./resourceEvidence.js";
-import { acquireExclusiveLock, atomicWriteJson } from "./state.js";
+import { acquireExclusiveLock, atomicWriteJson, type AgentConfig } from "./state.js";
 
 /**
  * One-shot, read-only Codex App Server quota read (#140). The helper lives at
@@ -193,6 +193,63 @@ export const readCodexQuota = (options: CodexQuotaOptions): Promise<CodexQuotaRe
     timers.push(setTimeout(() => finish({ status: "failed", error: "helper timed out" }), Math.max(0, timeoutMs - SHUTDOWN_RESERVE_MS)));
     send({ id: 1, method: "initialize", params: { clientInfo: { name: "coord", title: null, version: "1" }, capabilities: null } });
   });
+
+// ---- setup ----------------------------------------------------------------------
+
+/**
+ * Find or check the Codex quota binding during onboarding (#328), with at most
+ * one read. Returns the binding to save, or undefined to leave the config as it
+ * is. Every problem is printed and none is fatal. `home` is the Codex home the
+ * agent uses now. `validatedVersion` is never set: it is the owner's to add.
+ */
+export const setUpCodexQuota = async (input: {
+  saved: AgentConfig["codexQuota"];
+  home: string;
+  read: CodexQuotaReader;
+  confirm: (question: string) => Promise<boolean>;
+  log: (message: string) => void;
+}): Promise<NonNullable<AgentConfig["codexQuota"]> | undefined> => {
+  const { saved, home } = input;
+  const say = (message: string): void => input.log(`Codex quota: ${message}\n`);
+  if (saved === null) {
+    say("turned off. To set it up again, remove \"codexQuota\": null from the codex agent in config.json.");
+    return undefined;
+  }
+  // Codex reports its resolved home, and a relative one would depend on the agent's own folder.
+  const real = (path: string): string | null => isAbsolute(path) && existsSync(path) ? realpathSync(path) : null;
+  const current = real(home);
+  if (saved !== undefined && current !== null && current !== (real(saved.codexHome) ?? saved.codexHome)) {
+    say(`WARNING: the saved home is ${saved.codexHome}, but Codex now uses ${current}. ` +
+      "Nothing was changed; edit codexQuota in config.json if the agent has moved.");
+  }
+  const outcome = saved === undefined ? "not set up" : "keeping the saved account unchecked";
+  const codexHome = saved === undefined ? current : real(saved.codexHome) && saved.codexHome;
+  if (codexHome === null) {
+    const path = saved?.codexHome ?? home;
+    say(`${outcome}: ${isAbsolute(path) ? `there is no Codex home at ${path}` : `CODEX_HOME must be an absolute path, not ${path}`}.`);
+    return undefined;
+  }
+  const result = await input.read({ codexHome }).catch((error: unknown) =>
+    ({ status: "failed" as const, error: error instanceof Error ? error.message : String(error) }));
+  // The config schema rejects a blank ID, so it must not get that far.
+  const accountId = result.status === "ok" ? result.limits.accountId?.trim() : undefined;
+  if (!accountId) {
+    say(`${outcome}: ${result.status === "ok" ? "Codex returned no account ID" : result.error.split("\n", 1)[0]}.`);
+    return undefined;
+  }
+  if (saved === undefined) {
+    say(`added home ${codexHome}, account ${accountId}.`);
+    return { codexHome, accountId };
+  }
+  if (accountId === saved.accountId) return undefined;
+  say(`WARNING: ${codexHome} is signed in to account ${accountId}, but ${saved.accountId} is saved.`);
+  if (!(await input.confirm(`Use Codex account ${accountId} for quota information instead?`))) {
+    say(`keeping saved account ${saved.accountId}. Issues will run without Codex quota information while the accounts differ.`);
+    return undefined;
+  }
+  say(`changed to account ${accountId}.${saved.validatedVersion === undefined ? "" : " Automatic resume is off until you set validatedVersion again."}`);
+  return { codexHome, accountId };
+};
 
 // ---- per-binding exclusion ----------------------------------------------------
 
