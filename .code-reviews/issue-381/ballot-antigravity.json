@@ -1,0 +1,43 @@
+{
+  "actionId": "08be4ee7-09e6-440a-80b1-4a9eda1a4587",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "0f1a38a74c187c57ab52cda3e787571b548ce4f9",
+      "path": ".signals/issue-381/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "4fa024a612de430caefd729b2ded27ee6e5b39b2",
+      "path": ".signals/issue-381/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "e318d08ec6c56e328717dd757a5709bb449d8f5d",
+      "path": ".signals/issue-381/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "68f6ca4a9495296e7f099eef2bc231e28bf4436a",
+      "path": ".signals/issue-381/implementation-ready-grok.json"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "817625668908a0932f2d90a6b5aaa4bd4397c881",
+      "path": ".signals/issue-381/implementation-ready-muse.json"
+    }
+  ],
+  "inputSetHash": "c5629da3824f4e86cb9e4958783b04666f9e69b1e0fb678c4c6254bcfa106236",
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "protocolVersion": 2,
+  "rationale": "Although antigravity scored slightly higher on raw points (97.5 vs 96.25) due to broader test assertions, claude has the cleanest and safest product implementation: a compact extracted updateCoord helper, early --update-from missing-root validation before missing_tools, and a temporary SIGINT handler so Ctrl-C still removes the private temporary clone directory. No coordinator verification results were recorded for any pin yet, so final build and suite verification remains coordinator-owned.",
+  "requiredChanges": [
+    "In test/cli.test.ts, assert that packageVersion(repoRoot) is included in the coord update success output alongside the short commit SHA transition.",
+    "In test/bootstrap.test.ts, add pre-clone refusal assertions for invalid --update-from arguments (conflicting --source, relative path, and missing --root) alongside the option-like --source check."
+  ],
+  "responseSha256": "f2e4a05ef187ba3cfb14c96bc1b4467bc1db63afd013fd0d64631566538ba5bf"
+}

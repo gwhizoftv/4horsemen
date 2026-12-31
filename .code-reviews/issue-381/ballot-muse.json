@@ -1,0 +1,42 @@
+{
+  "actionId": "2ee651ad-24b9-41d3-96bc-8b5b3ffd1ab7",
+  "agent": "muse",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "0f1a38a74c187c57ab52cda3e787571b548ce4f9",
+      "path": ".signals/issue-381/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "4fa024a612de430caefd729b2ded27ee6e5b39b2",
+      "path": ".signals/issue-381/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "e318d08ec6c56e328717dd757a5709bb449d8f5d",
+      "path": ".signals/issue-381/implementation-ready-codex.json"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "68f6ca4a9495296e7f099eef2bc231e28bf4436a",
+      "path": ".signals/issue-381/implementation-ready-grok.json"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "817625668908a0932f2d90a6b5aaa4bd4397c881",
+      "path": ".signals/issue-381/implementation-ready-muse.json"
+    }
+  ],
+  "inputSetHash": "c5629da3824f4e86cb9e4958783b04666f9e69b1e0fb678c4c6254bcfa106236",
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "protocolVersion": 2,
+  "rationale": "This choice follows my published comparison directly with no departure: claude earned the highest complete score (97.5 of 100, no unknowns and no critical failure), helped by returning clone and bootstrap statuses and by cleaning up its temporary directory even on SIGINT. My remaining uncertainty is that I judged test quality by reading the code and tests plus one identical bootstrap validation check against all five implementations, without running any implementation's suite, as the action requires.",
+  "requiredChanges": [
+    "Consolidate the overlapping source-classification patterns at isRemoteSource in src/cli.ts (around line 656) into one positively defined remote check (scheme:// or SCP-style, with file: handled first) so a future source form cannot be added to one pattern and missed by the other, keeping the existing CLI table tests passing."
+  ],
+  "responseSha256": "509fd68e1c38f36fcf1cface68a10039e51bfcb755a1bd8120016e3d5bc396e9"
+}
