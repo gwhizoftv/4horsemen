@@ -1,0 +1,52 @@
+{
+  "actionId": "01579143-0c76-4fe7-bd1f-52bbfba0245e",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "0d8482ea48a8c73999a46a3f7b1f960931d7c540b4afd13489b71d8599a8358a",
+  "issue": 386,
+  "issueSessionId": "issue-386:235a6e12d938e9a1245cde5f3696053a58757e9f",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b5fc45db9d0b8ed8b640396c91c9d9ba6b160d1e",
+      "path": ".plans/issue-386/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "df7a3bbfdef41ad26b09802f7d900f4f3c0321ac",
+      "path": ".plans/issue-386/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ff62fd9913151c70d32bdb079cf8d7cf66c9d037",
+      "path": ".plans/issue-386/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The claude plan is the smallest one that makes an older server refuse --agents instead of silently starting every agent, keeps roster rules in the server's existing validator, treats an empty remotes list separately from an unknown name, and preserves saved remotes on reinstall; its remaining gaps are small corrections, while codex ignores the list on older servers and antigravity adds a duplicate validator, declaration support and separate workspace detection that the issue does not need.",
+  "requiredChanges": [
+    "Saved repository paths: strip only a leading ~/ from a path read from the remotes config, and never the desktop HOME prefix. Keep the existing HOME stripping for the explicit three-argument form. Cover it in the saved-remote test with an absolute saved path that starts with the desktop HOME and must arrive unchanged.",
+    "remote-host roster test: configure claude then codex and select codex, so the test fails if remote-host decodes the list but does not pass it to runCli. The fixture profile is solo and already defaults to claude. Also generate the codex clone's launcher, because the test's manual step resolves every configured agent's launcher.",
+    "Two-argument form when no workspace config can be found: include the three-argument usage together with the original workspace error, so the user learns that the repository argument is required. Cover it with one case that never calls ssh.",
+    "Config schema: reject NUL characters in remotes[].repository, matching the check that request() in src/remote.ts already applies."
+  ],
+  "responseSha256": "fca89210022766a7b6d9754badd1ea44a0f8f9ed3d3c8972c1366a456aafdd9f",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "dc531020031db4e304b213b94f873af84ca6cb32",
+      "path": ".plans/issue-386/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "29ba7a1e9f53b8dfe42c5b63fd24ba5f56343c3e",
+      "path": ".plans/issue-386/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ccbe36746a631691bf1c5aa45f2573d3b449dd06",
+      "path": ".plans/issue-386/review.md"
+    }
+  ]
+}

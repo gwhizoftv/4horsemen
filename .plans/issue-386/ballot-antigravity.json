@@ -1,0 +1,52 @@
+{
+  "actionId": "a9d76c41-e0e8-4dcc-8d45-fe14f34dd34d",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "0d8482ea48a8c73999a46a3f7b1f960931d7c540b4afd13489b71d8599a8358a",
+  "issue": 386,
+  "issueSessionId": "issue-386:235a6e12d938e9a1245cde5f3696053a58757e9f",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b5fc45db9d0b8ed8b640396c91c9d9ba6b160d1e",
+      "path": ".plans/issue-386/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "df7a3bbfdef41ad26b09802f7d900f4f3c0321ac",
+      "path": ".plans/issue-386/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ff62fd9913151c70d32bdb079cf8d7cf66c9d037",
+      "path": ".plans/issue-386/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan keeps the tightest scope and single server-side roster validator while failing closed on older servers via a second remote-host word, updating all four docs/example files, and needing only four small fixes for saved absolute paths, NUL validation, non-worktree usage guidance, and the remote-host test assertion.",
+  "requiredChanges": [
+    "For paths loaded from config.json remotes, strip only a leading '~/' rather than the desktop $HOME prefix, and test a literal absolute server path matching desktop HOME.",
+    "In src/state.ts, reject NUL characters ('\\0') in remotes[].repository so config schema validation matches src/remote.ts.",
+    "When the two-argument coord remote form fails workspace lookup outside an onboarded repository, include the three-argument usage alongside the error so omitting <repository> remains actionable.",
+    "In test/cli.test.ts's remote-host test, register ['claude', 'codex'], call generatedFiles for the codex clone, and pass 'codex' (not the solo default 'claude') so the test fails if remote-host drops --agents."
+  ],
+  "responseSha256": "81d1ce1b6927694b5d50b6c56e415cfb53a0cc29be7d58d57d42b685356b755a",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "dc531020031db4e304b213b94f873af84ca6cb32",
+      "path": ".plans/issue-386/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "29ba7a1e9f53b8dfe42c5b63fd24ba5f56343c3e",
+      "path": ".plans/issue-386/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ccbe36746a631691bf1c5aa45f2573d3b449dd06",
+      "path": ".plans/issue-386/review.md"
+    }
+  ]
+}

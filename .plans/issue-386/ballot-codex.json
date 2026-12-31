@@ -1,0 +1,52 @@
+{
+  "actionId": "eaf4e1a8-a894-466b-9ed8-ab4ed2a4b95b",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "0d8482ea48a8c73999a46a3f7b1f960931d7c540b4afd13489b71d8599a8358a",
+  "issue": 386,
+  "issueSessionId": "issue-386:235a6e12d938e9a1245cde5f3696053a58757e9f",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b5fc45db9d0b8ed8b640396c91c9d9ba6b160d1e",
+      "path": ".plans/issue-386/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "df7a3bbfdef41ad26b09802f7d900f4f3c0321ac",
+      "path": ".plans/issue-386/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ff62fd9913151c70d32bdb079cf8d7cf66c9d037",
+      "path": ".plans/issue-386/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's second encoded argument prevents older servers from silently dropping a roster selection while preserving server-side validation and the existing tunnel lifecycle.",
+  "requiredChanges": [
+    "Preserve absolute saved repository paths even when they begin with desktop HOME, stripping only a leading ~/ for saved paths. Keep existing expansion handling for explicit arguments. Document this distinction and assert the literal HOME-prefixed absolute path in the named lookup test.",
+    "Configure the solo remote-host fixture with Claude first and Codex second, create the second launcher's files with generatedFiles for manual startup, request codex and assert originalRoster contains only codex so dropped forwarding fails the test.",
+    "Include explicit three-argument usage when named lookup cannot locate an onboarded workspace, preserving the underlying diagnostic and valid --product guidance.",
+    "Reject NUL characters in saved repository, host and name fields during config validation and cover malformed input in the existing config test."
+  ],
+  "responseSha256": "23d512c2618de065de31f56e7a9eb13c081798fcdc8aeab509b3cd232c5de1be",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "dc531020031db4e304b213b94f873af84ca6cb32",
+      "path": ".plans/issue-386/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "29ba7a1e9f53b8dfe42c5b63fd24ba5f56343c3e",
+      "path": ".plans/issue-386/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "ccbe36746a631691bf1c5aa45f2573d3b449dd06",
+      "path": ".plans/issue-386/review.md"
+    }
+  ]
+}
