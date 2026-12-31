@@ -98,6 +98,49 @@ the managed `$HOME/.local/bin/coord` symlink unless `--no-path` is set.
 `main` checkout; it refuses dirty, diverged, non-worktree, or foreign launcher
 paths without resetting or deleting anything.
 
+### Updating the running install
+
+After this command exists, run `coord update` from any directory. It refreshes
+the checkout that contains the running `coord` (the running install root), not
+`COORD_INSTALL_ROOT` when those differ. `--no-path` keeps the existing launcher
+untouched. Update between coordinator runs so the next invocation loads the new
+build.
+
+Source selection uses Git, not `gh` login. A non-file `scheme://` origin or
+SCP-style `[user@]host:path` origin is used directly, including a remote fork.
+`file:` URLs, absolute or relative filesystem origins, and a missing origin fall
+back to `COORD_SOURCE` when that variable is set, otherwise to
+`https://github.com/gwhizoftv/4horsemen.git`. Local fork owners must set
+`COORD_SOURCE` to their trusted upstream. Update never consults a temporary
+clone's own Git configuration and never rewrites the saved origin.
+
+The install must be a clean `main` worktree. Update clones `main` into a private
+temporary directory, runs that checkout's bootstrap with `--update-from` against
+the running root, then removes only that temporary directory. The chosen
+upstream supplies executable code, so use a trusted remote and credential
+helpers. Update prints only the source category (`origin`, `COORD_SOURCE`, or
+`public default`) and the before/after commit IDs.
+
+Older installations need one manual upgrade with the current bootstrap before
+`coord update` is available.
+
+If the launcher cannot start, recover from a clean shell with the same trusted
+source selection and the absolute install root. Set `SOURCE` privately to the
+chosen URL or absolute path and `ROOT` to the running installation. Do not print
+credentials or reset local work:
+
+```sh
+(
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  git clone --branch main -- "$SOURCE" "$dir/src"
+  sh "$ROOT/scripts/bootstrap.sh" --root "$ROOT" --update-from "$dir/src" --no-path
+)
+```
+
+If a build fails after HEAD has advanced, correct the reported prerequisite and
+rerun `coord update`.
+
 Only a checkout created by bootstrap receives ownership metadata under its
 `.git/` directory. Building a developer checkout never makes uninstall the
 owner of that checkout.

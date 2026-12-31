@@ -302,6 +302,37 @@ describe("coord bootstrap", () => {
     expect(refused.stderr).toContain("install root is dirty");
     expect(headOf(installRoot)).toBe(before);
     expect(readFileSync(join(installRoot, "dirty.txt"), "utf8")).toBe("keep me\n");
+
+    unlinkSync(join(installRoot, "dirty.txt"));
+    writeFileSync(join(input.source, "version.txt"), "four\n");
+    git(input.source, "add", "version.txt");
+    git(input.source, "commit", "-qm", "advance without pushing");
+    const recovered = headOf(input.source);
+    const missingOrigin = join(input.root, "missing-origin");
+    git(installRoot, "remote", "set-url", "origin", missingOrigin);
+    writeFileSync(join(installRoot, "dirty.txt"), "keep me\n");
+    const dirtyRecovery = bootstrap(input, [
+      "--root", installRoot, "--update-from", input.source, "--no-path"
+    ]);
+    expect(dirtyRecovery.status).not.toBe(0);
+    expect(dirtyRecovery.stderr).toContain("install root is dirty");
+    expect(headOf(installRoot)).toBe(before);
+    unlinkSync(join(installRoot, "dirty.txt"));
+    const recoveredRun = bootstrap(input, [
+      "--root", installRoot, "--update-from", input.source, "--no-path"
+    ]);
+    expect(recoveredRun.status, recoveredRun.stderr).toBe(0);
+    expect(headOf(installRoot)).toBe(recovered);
+    expect(git(installRoot, "config", "--local", "--get", "remote.origin.url")).toBe(missingOrigin);
+  });
+
+  it("rejects an option-like --source before cloning", () => {
+    const input = plainFixture();
+    const root = join(input.root, "install");
+    const result = bootstrap(input, ["--root", root, "--source", "-evil", "--no-path"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("--source requires a Git URL or local repository");
+    expect(existsSync(root)).toBe(false);
   });
 
   it("does not claim a pre-existing checkout and refuses foreign launchers", () => {
