@@ -3880,6 +3880,48 @@ describe("Copilot CLI terminal adapter", () => {
     expect(sendCalls[0]).toContain("-l");
     expect(sendCalls[1]).toEqual(["send-keys", "-t", "coord-338:copilot.0", "Enter"]);
     expect(sendCalls.flat()).not.toContain("Escape");
+
+    // Replay measured 110-column Copilot 1.0.129 idle-to-typed footer transition with physically wrapped prompt.
+    const rule110 = "─".repeat(110);
+    const idle110 = `${rule110}\n❯\n${rule110}\n← open sidebar · Interactive · Manual Approval · / commands · ? help · tab next tab                    test\n`;
+    const typed110 = [
+      rule110,
+      `❯ Read and execute coordinator action ${actionId} digest`,
+      `  ${digest} at`,
+      `  ${actionPath}`,
+      rule110,
+      "Interactive · Manual Approval · @ files/sessions · # issues",
+      ""
+    ].join("\n");
+    const replayCalls: string[][] = [];
+    let replayTyped = false;
+    const replayController = new TmuxController(async (args) => {
+      replayCalls.push([...args]);
+      if (args[0] === "display-message") return ok("0\tcopilot\t0\t0\n");
+      if (args[0] === "capture-pane") return ok(replayTyped ? typed110 : idle110);
+      if (args[0] === "send-keys" && args.includes("-l")) replayTyped = true;
+      return ok();
+    }, null, null, null, noopSleep);
+    expect(await replayController.nudge(338, copilotAgent, actionPath, () => undefined, actionId, digest))
+      .toEqual({ status: "sent", reason: "sent", stage: "complete" });
+    expect(replayCalls.filter((args) => args[0] === "send-keys")).toEqual([
+      ["send-keys", "-l", "-t", "coord-338:copilot.0", fullPrompt],
+      ["send-keys", "-t", "coord-338:copilot.0", "Enter"]
+    ]);
+
+    // Exact pending wrapped prompt on the measured typed footer submits with Enter alone.
+    const pendingCalls: string[][] = [];
+    const pendingController = new TmuxController(async (args) => {
+      pendingCalls.push([...args]);
+      if (args[0] === "display-message") return ok("0\tcopilot\t0\t0\n");
+      if (args[0] === "capture-pane") return ok(typed110);
+      return ok();
+    }, null, null, null, noopSleep);
+    expect(await pendingController.nudge(338, copilotAgent, actionPath, () => undefined, actionId, digest))
+      .toEqual({ status: "sent", reason: "sent", stage: "complete", detail: "pending-prompt-submitted" });
+    expect(pendingCalls.filter((args) => args[0] === "send-keys")).toEqual([
+      ["send-keys", "-t", "coord-338:copilot.0", "Enter"]
+    ]);
   });
 
   it("refuses owner draft, edited action path, ambiguous newline edits, unknown footers, folder trust, permission prompt, busy chrome, and unrecognized layouts even when hookIdle is true", async () => {

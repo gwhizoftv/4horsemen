@@ -550,7 +550,7 @@ const grokComposerHolds = (paneText: string, messages: readonly string[]): boole
 
 /** Measured Copilot CLI 1.0.129 footer structure below its closed `❯` composer box. */
 const COPILOT_MODE_SEGMENT = /^(?:Interactive|Plan|Autopilot)(?:\s+mode)?$/i;
-const COPILOT_CONTROL_SEGMENT = /^(?:Manual Approval|Allow All|(?:[←→]\s*)?(?:ctrl\+o\s+)?open sidebar|shift\+tab\s+(?:to\s+)?switch mode|\/\s*commands|\?\s*help(?:\s{2,}\S.*)?|@\s*files\/sessions(?:\s{2,}\S.*)?)$/i;
+const COPILOT_CONTROL_SEGMENT = /^(?:Manual Approval|Allow All|(?:[←→]\s*)?(?:ctrl\+o\s+)?(?:open|close) sidebar|shift\+tab\s+(?:to\s+)?switch mode|\/\s*commands|\?\s*help|@\s*files\/sessions|#\s*issues|tab\s+next tab)$/i;
 const COPILOT_STATUS_LINE = /^(?:(?:~|\/|\.\.?\/)\S.*(?:\[[^\]]+\]|\s[·|•]\s)|[\w./-]+\s+\[[^\]]+\])/;
 
 const isCopilotControlBar = (plain: string): boolean => {
@@ -558,7 +558,10 @@ const isCopilotControlBar = (plain: string): boolean => {
   if (segments.length < 2) return false;
   let hasMode = false;
   let hasControl = false;
-  for (const segment of segments) {
+  for (let index = 0; index < segments.length; index += 1) {
+    const raw = segments[index]!;
+    // On the final segment only, Copilot CLI may right-align a single model id after >=2 spaces.
+    const segment = index === segments.length - 1 ? raw.replace(/\s{2,}[A-Za-z0-9][^\s]*$/, "") : raw;
     if (COPILOT_MODE_SEGMENT.test(segment)) hasMode = true;
     else if (COPILOT_CONTROL_SEGMENT.test(segment)) hasControl = true;
     else return false;
