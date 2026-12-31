@@ -378,3 +378,81 @@ it("reports empty checks and pending future entry points without fabricating a p
   expect(report).toContain("Pending future check: Native suite has not merged");
   expect(report).not.toContain("Added checks verified");
 });
+
+it("reports a persisted baseline-failed review verification pause without finalRetry and clears once superseded", () => {
+  const run = { ...start("coord-open-unmerged"), reviewVerification: true };
+  const targetPin = "d".repeat(40);
+  const policyDigest = "e".repeat(64);
+  const submissionSha = "f".repeat(40);
+  const failedRecord = {
+    issueSessionId: run.issueSessionId,
+    baselineSha: run.baselineSha,
+    round: 1,
+    productPin: targetPin,
+    policyDigest,
+    submissionSha,
+    status: "baseline-failed" as const,
+    command: "pnpm run check",
+    exitCode: 1,
+    receiptId: null,
+    logPath: "/runtime/issue-1/verification-logs/target.log",
+    failure: "check failed with exit 1",
+    excerpt: "[stderr] FAIL  test/shared.test.ts > target excerpt",
+    baselineExcerpt: "[stderr] FAIL  test/shared.test.ts > baseline excerpt",
+    baselineLog: "/runtime/issue-1/verification-logs/baseline.log",
+    evidencePath: `/runtime/issue-1/inputs/review-verification/round-1-${targetPin}-${policyDigest.slice(0, 12)}.json`,
+    results: [{ name: "check", argv: ["pnpm", "run", "check"], exitCode: 1, logPath: "/runtime/issue-1/verification-logs/target.log" }],
+    updatedAt: "2026-08-11T12:00:00.000Z"
+  };
+  const paused = cursorsStateSchema.parse({
+    ...initialCursors(run, "2026-08-11T12:00:00.000Z"),
+    issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round: 1 },
+    paused: true,
+    manualPaused: true,
+    reviewVerification: {
+      current: { kind: "revision", round: 1, productPin: targetPin, policyDigest, submissionSha },
+      records: [failedRecord]
+    }
+  });
+  const pausedReport = renderIssueReport(run, paused);
+  expect(pausedReport).toContain("Check pnpm run check failed on both the review target and frozen baseline.");
+  expect(pausedReport).toContain(`Review target ${targetPin}: [stderr] FAIL  test/shared.test.ts > target excerpt (log: /runtime/issue-1/verification-logs/target.log)`);
+  expect(pausedReport).toContain(`Baseline ${run.baselineSha}: [stderr] FAIL  test/shared.test.ts > baseline excerpt (log: /runtime/issue-1/verification-logs/baseline.log)`);
+  expect(pausedReport).toContain("coord resume --issue 1 --coord-runtime '/runtime'");
+
+  const resumedReport = renderIssueReport(run, { ...paused, paused: false, manualPaused: false });
+  expect(resumedReport).toContain("Review verification of the review target is pending.");
+  expect(resumedReport).not.toContain("Repair the shared failure");
+
+  const nextPin = "1".repeat(40);
+  const superseded = cursorsStateSchema.parse({
+    ...paused,
+    paused: false,
+    manualPaused: false,
+    reviewVerification: {
+      current: { kind: "revision", round: 2, productPin: nextPin, policyDigest, submissionSha: "2".repeat(40) },
+      records: [
+        failedRecord,
+        {
+          ...failedRecord,
+          round: 2,
+          productPin: nextPin,
+          submissionSha: "2".repeat(40),
+          status: "pending",
+          command: null,
+          exitCode: null,
+          logPath: null,
+          failure: null,
+          excerpt: null,
+          baselineExcerpt: undefined,
+          baselineLog: undefined,
+          results: []
+        }
+      ]
+    }
+  });
+  const supersededReport = renderIssueReport(run, superseded);
+  expect(supersededReport).not.toContain(targetPin);
+  expect(supersededReport).not.toContain("/runtime/issue-1/verification-logs/target.log");
+  expect(supersededReport).not.toContain("Repair the shared failure");
+});

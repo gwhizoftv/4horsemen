@@ -6,6 +6,7 @@ import { plainHistory } from "./support/plainHistory.js";
 import { git, headOf } from "./support/workspaceFixture.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentRuntimePaths } from "../src/paths.js";
+import { markActionInjected, orderAgentAction } from "../src/agentLifecycle.js";
 import { buildOrder, CoordinatorRunLoop, decideFinalizationChecks, type RunLoopDependencies } from "../src/runLoop.js";
 import * as checkAmendments from "../src/checkAmendments.js";
 import { sha256 } from "../src/hash.js";
@@ -777,6 +778,313 @@ describe("coordinator verification gates", () => {
     const compare = buildOrder(paths, readStartState(paths), cursors, "claude", "R5.compare", null);
     expect(compare.candidateResults).toEqual([{ agent: "codex", commitSha: implementationPin, results: [result] }]);
   });
+
+  it("runs proposed checks during R6.ballot review and reuses matching receipts across R7 cleanup", async () => {
+    const gate = gateFixture("local");
+    const proposal = {
+      implementationCommitSha: gate.implementationPin,
+      commands: [{ name: "extra", argv: ["extra"] }],
+      entryPointPaths: ["src/a.ts"],
+      description: "Extra regression check"
+    };
+    const start = { ...readStartState(gate.paths), reviewVerification: true,
+      agents: readStartState(gate.paths).agents.slice(0, 2) };
+    writeFileSync(gate.paths.start, JSON.stringify(start));
+    const now = start.createdAt;
+    const base = readCursorsState(gate.paths);
+    const activeRoster = ["claude", "codex"];
+    const implSub = {
+      stepId: "R4.implement" as const, agent: "codex", round: null, submissionSha: gate.implementationPin,
+      productPin: gate.implementationPin, path: ".signals/issue-1/implementation-ready-codex.json",
+      acceptedAt: now, checkProposal: proposal
+    };
+    const revSub = {
+      stepId: "R6.revise" as const, agent: "codex", round: 1, submissionSha: gate.consensusSha,
+      productPin: gate.consensusSha, path: ".signals/issue-1/revision-ready-codex-round-1.json", acceptedAt: now
+    };
+    writeCursorsState(gate.paths, cursorsStateSchema.parse({
+      ...base,
+      activeRoster,
+      issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round: 1 },
+      derived: {
+        ...base.derived,
+        implementationSelection: {
+          kind: "implementation-selection", algorithm: "plurality-active-roster-v1",
+          inputSetHash: "b".repeat(64), activeRoster,
+          inputs: [{ kind: "implementation", agent: "codex", submissionSha: implSub.submissionSha, path: implSub.path, productPin: gate.implementationPin }],
+          decisionId: `implementation-selection:${"b".repeat(64)}`, supersedes: null, decidedAt: now,
+          winner: "codex", implementationPin: gate.implementationPin, reviser: "codex"
+        }
+      },
+      accepted: [implSub, revSub]
+    }));
+
+    const afterReview = await gate.loop().runTick();
+    expect(gate.calls.filter((call) => call !== "probe")).toEqual(["install", "lint", "build", "e2e", "extra"]);
+    const record = afterReview.reviewVerification?.records[0];
+    expect(record).toMatchObject({ status: "passed", productPin: gate.consensusSha, exitCode: 0, command: "extra" });
+    const projected = JSON.parse(readFileSync(record!.evidencePath, "utf8")) as { status: string; commands: Array<{ name: string; receiptId: string | null }> };
+    expect(projected.status).toBe("passed");
+    expect(projected.commands.find((c) => c.name === "e2e")?.receiptId).toBeTruthy();
+
+    // Finalization with evidence-only cleanup resolves the same policy digest and reuses lint + e2e receipts.
+    const finalOrder = {
+      ...buildOrder(gate.paths, start, afterReview, "codex", "R7.finalize", null),
+      inputs: [{ agent: "codex", commitSha: gate.consensusSha, path: revSub.path, kind: "consensus" }]
+    };
+    const finalObs = {
+      agent: "codex", actionId: finalOrder.actionId, submissionSha: gate.finalSha,
+      status: "satisfied" as const, outstanding: [], productPin: gate.finalSha
+    };
+    const amended = await gate.loop()["prepareCheckAmendment"](start, finalOrder, finalObs, afterReview);
+    expect(amended.checkAmendments?.[0]?.policyDigest).toBe(record!.policyDigest);
+    gate.calls.length = 0;
+    const final = await gate.loop().verifyFinalizationChecks(start, finalOrder, finalObs, amended);
+    expect(final.status).toBe("satisfied");
+    expect(final.checkResults?.find((r) => r.name === "lint")).toMatchObject({ reused: true });
+    expect(final.checkResults?.find((r) => r.name === "e2e")).toMatchObject({ reused: true });
+    expect(gate.calls.filter((call) => call !== "probe")).toEqual(["install", "build", "extra"]);
+  });
+
+  it("defers ballot verification until nudge delivery, routes failures to revision, recovers exports, handles waiting, and reuses passes", async () => {
+    const { root, paths } = fixture({ roster: ["claude", "codex"] });
+    const seed = join(root, "review-seed");
+    mkdirSync(join(seed, "src"), { recursive: true });
+    const plain = plainHistory(paths.mirror, seed);
+    Object.assign(plain.dependencies.mirror!, { readBlob: async () => null, changedPaths: async () => ["src/a.ts"] });
+    writeFileSync(join(seed, "src/a.ts"), "baseline\n");
+    const baselineSha = plain.commit();
+    writeFileSync(join(seed, "src/a.ts"), "rev1\n");
+    const pin1 = plain.commit();
+    writeFileSync(join(seed, "src/a.ts"), "rev2\n");
+    const pin2 = plain.commit();
+
+    const start = {
+      ...readStartState(paths),
+      baselineSha,
+      finalReviewer: "claude",
+      reviewVerification: true,
+      checks: [{ name: "check", argv: ["check"] }],
+      agents: readStartState(paths).agents.map((agent) => ({ ...agent, delivery: "both" as const }))
+    };
+    writeFileSync(paths.start, JSON.stringify(start));
+    const now = start.createdAt;
+    const base = readCursorsState(paths);
+    const implSub = {
+      stepId: "R4.implement" as const, agent: "codex", round: null, submissionSha: pin1,
+      productPin: pin1, path: ".signals/issue-1/implementation-ready-codex.json", acceptedAt: now
+    };
+    const rev1 = {
+      stepId: "R6.revise" as const, agent: "codex", round: 1, submissionSha: "1".repeat(40),
+      productPin: pin1, path: ".signals/issue-1/revision-ready-codex-round-1.json", acceptedAt: now
+    };
+    writeCursorsState(paths, cursorsStateSchema.parse({
+      ...base,
+      issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round: 1 },
+      derived: {
+        ...base.derived,
+        implementationSelection: {
+          kind: "implementation-selection", algorithm: "plurality-active-roster-v1",
+          inputSetHash: "b".repeat(64), activeRoster: ["claude", "codex"],
+          inputs: [{ kind: "implementation", agent: "codex", submissionSha: implSub.submissionSha, path: implSub.path, productPin: pin1 }],
+          decisionId: `implementation-selection:${"b".repeat(64)}`, supersedes: null, decidedAt: now,
+          winner: "codex", implementationPin: pin1, reviser: "codex"
+        }
+      },
+      accepted: [implSub, rev1]
+    }));
+
+    const runs: string[] = [];
+    let outcome: "fail" | "pass" = "fail";
+    const processRunner = async (_argv: readonly string[], cwd: string) => {
+      const content = readFileSync(join(cwd, "src/a.ts"), "utf8").trim();
+      runs.push(content);
+      if (content === "baseline") return { exitCode: 0, stdout: "ok", stderr: "" };
+      return outcome === "fail"
+        ? { exitCode: 1, stdout: "", stderr: "AssertionError: rev1 broken" }
+        : { exitCode: 0, stdout: "ok", stderr: "" };
+    };
+    const deferredTerminal = {
+      target: (_issue: number, agent: string) => agent,
+      inspectPane: async () => null,
+      capturePane: async () => "",
+      sendNudge: async () => ({ status: "deferred" as const, reason: "claude-no-prompt" as const, stage: "ready" as const })
+    } as unknown as NonNullable<RunLoopDependencies["terminal"]>;
+    const makeLoop = (terminal: RunLoopDependencies["terminal"]) =>
+      new CoordinatorRunLoop(paths, { ...plain.dependencies, terminal, processRunner, log: () => undefined });
+
+    // Deferred delivery creates orders and pending JSON but delays running checks.
+    const deferred = await makeLoop(deferredTerminal).runTick();
+    expect(runs).toEqual([]);
+    const pendingRecord = deferred.reviewVerification?.records[0];
+    expect(pendingRecord?.status).toBe("pending");
+    expect(JSON.parse(readFileSync(pendingRecord!.evidencePath, "utf8")).status).toBe("pending");
+    expect(readFileSync(agentRuntimePaths(paths, "claude").action, "utf8")).toContain(JSON.stringify(pendingRecord!.evidencePath));
+
+    // Once all nudge/both orders are delivered, verification runs and records the failure.
+    for (const agent of ["claude", "codex"]) {
+      const cursor = deferred.agents[agent]!;
+      orderAgentAction(paths, agent, cursor.actionId!, cursor.actionDigest!, now);
+      markActionInjected(paths, agent, cursor.actionId!, cursor.actionDigest!, now);
+    }
+    const failed = await makeLoop(deferredTerminal).runTick();
+    expect(runs).toEqual(["rev1", "baseline"]);
+    expect(failed.reviewVerification?.records[0]).toMatchObject({ status: "failed", exitCode: 1 });
+    expect(JSON.parse(readFileSync(pendingRecord!.evidencePath, "utf8"))).toMatchObject({ status: "failed", exitCode: 1 });
+
+    // Missing projection file is recovered from cursor state without rerunning checks.
+    rmSync(pendingRecord!.evidencePath);
+    await makeLoop(deferredTerminal).runTick();
+    expect(runs).toEqual(["rev1", "baseline"]);
+    expect(existsSync(pendingRecord!.evidencePath)).toBe(true);
+
+    // Unanimous approvals still advance to R6.revise round 2 carrying the failure details and evidence path.
+    const responses = ["claude", "codex"].map((agent) => {
+      const cursor = failed.agents[agent]!;
+      return {
+        stepId: "R6.ballot" as const, agent, actionId: cursor.actionId!, round: 1,
+        responseSha256: sha256(`approve-${agent}`), disposition: "approve" as const,
+        rationale: "Looks fine.", path: `.code-reviews/issue-1/consensus-ballot-${agent}-round-1.json`,
+        acceptedAt: now
+      };
+    });
+    writeCursorsState(paths, cursorsStateSchema.parse({
+      ...failed,
+      acceptedResponses: responses,
+      ballotBatches: [{
+        batchId: randomUUID(), kind: "consensus-ballot-batch", round: 1, inputSetHash: "c".repeat(64),
+        activeRoster: ["claude", "codex"],
+        responses: responses.map(({ agent, actionId, responseSha256 }) => ({ agent, actionId, responseSha256 })),
+        paths: responses.map(({ path }) => path),
+        branch: "issue-1/coordinator-evidence", parentSha: baselineSha, commitSha: pin1,
+        status: "published", attempts: 1, error: null, supersedes: null, createdAt: now, updatedAt: now
+      }]
+    }));
+    const revised = await makeLoop(null).runTick();
+    expect(revised.issueCursor).toMatchObject({ stepId: "R6.revise", round: 2 });
+    const reviseAction = readFileSync(agentRuntimePaths(paths, "codex").action, "utf8");
+    expect(reviseAction).toContain("Status: failed");
+    expect(reviseAction).toContain("AssertionError: rev1 broken");
+    expect(reviseAction).toContain(JSON.stringify(pendingRecord!.evidencePath));
+
+    // Waiting runner leaves pending without duplicate work, then corrected pin2 passes and is reused.
+    const rev2 = {
+      stepId: "R6.revise" as const, agent: "codex", round: 2, submissionSha: "2".repeat(40),
+      productPin: pin2, path: ".signals/issue-1/revision-ready-codex-round-2.json", acceptedAt: now
+    };
+    writeCursorsState(paths, cursorsStateSchema.parse({
+      ...revised,
+      issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round: 2 },
+      accepted: [...revised.accepted, rev2],
+      agents: {
+        claude: { ...revised.agents.claude!, stepId: "R6.ballot", actionId: null, actionDigest: null, status: "idle" },
+        codex: { ...revised.agents.codex!, stepId: "R6.ballot", actionId: null, actionDigest: null, status: "idle" }
+      }
+    }));
+    const waitSpy = vi.spyOn(verification, "runVerification").mockResolvedValueOnce({ status: "waiting", results: [], waitingFor: "check" });
+    onTestFinished(() => { waitSpy.mockRestore(); });
+    const waitingState = await makeLoop(null).runTick();
+    expect(waitingState.reviewVerification?.records.find((r) => r.productPin === pin2)?.status).toBe("pending");
+
+    outcome = "pass";
+    runs.length = 0;
+    const passedState = await makeLoop(null).runTick();
+    expect(runs).toEqual(["rev2"]);
+    expect(passedState.reviewVerification?.records.find((r) => r.productPin === pin2)?.status).toBe("passed");
+    await makeLoop(null).runTick();
+    expect(runs).toEqual(["rev2"]);
+  });
+
+  it("rejects failing capped revisions and final fixes before acceptance, pauses on shared baseline failure, and records ENOENT as exit 127", async () => {
+    const { root, paths } = fixture({ roster: ["claude", "codex"] });
+    const seed = join(root, "terminal-seed");
+    mkdirSync(join(seed, "src"), { recursive: true });
+    const plain = plainHistory(paths.mirror, seed);
+    Object.assign(plain.dependencies.mirror!, { readBlob: async () => null, changedPaths: async () => ["src/a.ts"] });
+    writeFileSync(join(seed, "src/a.ts"), "baseline\n");
+    const baselineSha = plain.commit();
+    writeFileSync(join(seed, "src/a.ts"), "bad\n");
+    const badPin = plain.commit();
+    writeFileSync(join(seed, "src/a.ts"), "good\n");
+    const goodPin = plain.commit();
+
+    const start = {
+      ...readStartState(paths),
+      baselineSha,
+      reviewVerification: true,
+      checks: [{ name: "check", argv: ["check"] }]
+    };
+    writeFileSync(paths.start, JSON.stringify(start));
+    const loopWith = (processRunner: RunLoopDependencies["processRunner"]) =>
+      new CoordinatorRunLoop(paths, { ...plain.dependencies, tmux: null, processRunner, log: () => undefined });
+
+    // 1. Capped R6.revise round 3 fails product check -> rejected & reissued in place; corrected pin passes.
+    const r3Order = buildOrder(paths, start, readCursorsState(paths), "codex", "R6.revise", 3);
+    const badObs = { agent: "codex", actionId: r3Order.actionId, submissionSha: "3".repeat(40), status: "satisfied" as const, outstanding: [], productPin: badPin };
+    const failedPre = await loopWith(async (_argv, cwd) => {
+      const text = readFileSync(join(cwd, "src/a.ts"), "utf8").trim();
+      return text === "baseline" ? { exitCode: 0, stdout: "", stderr: "" } : { exitCode: 1, stdout: "", stderr: "TypeError: bad capped pin" };
+    })["verifyPreAcceptanceFullChecks"](start, r3Order, badObs, readCursorsState(paths));
+    expect(failedPre.observation.status).toBe("rejected");
+    expect(failedPre.observation.outstanding[0]).toContain("TypeError: bad capped pin");
+
+    const goodObs = { ...badObs, submissionSha: "4".repeat(40), productPin: goodPin };
+    const passedPre = await loopWith(async () => ({ exitCode: 0, stdout: "ok", stderr: "" }))["verifyPreAcceptanceFullChecks"](
+      start, r3Order, goodObs, readCursorsState(paths)
+    );
+    expect(passedPre.observation.status).toBe("satisfied");
+    expect(passedPre.cursors.reviewVerification?.records.find((r) => r.productPin === goodPin)?.status).toBe("passed");
+
+    // 2. Final fix failing -> rejected before acceptance; unchanged passing pin reuses prior pass with 0 runs.
+    const fixOrder = buildOrder(paths, start, passedPre.cursors, "codex", "R6.final-fix", 1);
+    const fixFailed = await loopWith(async (_argv, cwd) => {
+      const text = readFileSync(join(cwd, "src/a.ts"), "utf8").trim();
+      return text === "baseline" ? { exitCode: 0, stdout: "", stderr: "" } : { exitCode: 1, stdout: "", stderr: "TypeError: bad fix" };
+    })["verifyPreAcceptanceFullChecks"](start, fixOrder, { ...badObs, actionId: fixOrder.actionId }, passedPre.cursors);
+    expect(fixFailed.observation.status).toBe("rejected");
+
+    let calls = 0;
+    const fixReused = await loopWith(async () => { calls += 1; return { exitCode: 0, stdout: "", stderr: "" }; })["verifyPreAcceptanceFullChecks"](
+      start, fixOrder, { ...goodObs, actionId: fixOrder.actionId }, passedPre.cursors
+    );
+    expect(fixReused.observation.status).toBe("satisfied");
+    expect(calls).toBe(0);
+
+    // 3. Shared baseline failure pauses via setPaused with persisted baseline-failed, then clears after resume.
+    const sharedPaused = await loopWith(async () => ({ exitCode: 1, stdout: "", stderr: "TypeError: shared env failure" }))["verifyPreAcceptanceFullChecks"](
+      start, r3Order, { ...badObs, submissionSha: "5".repeat(40) }, readCursorsState(paths)
+    );
+    expect(sharedPaused.pausedCursors?.paused).toBe(true);
+    expect(sharedPaused.pausedCursors?.reviewVerification?.records.at(-1)).toMatchObject({
+      status: "baseline-failed",
+      productPin: badPin,
+      baselineExcerpt: "[stderr] TypeError: shared env failure"
+    });
+    setOwnerPause(paths, false);
+    const afterResume = await loopWith(async () => ({ exitCode: 0, stdout: "fixed", stderr: "" }))["verifyPreAcceptanceFullChecks"](
+      start, r3Order, { ...badObs, submissionSha: "5".repeat(40) }, readCursorsState(paths)
+    );
+    expect(afterResume.observation.status).toBe("satisfied");
+    expect(afterResume.cursors.reviewVerification?.records.find((r) => r.productPin === badPin)).toMatchObject({
+      status: "passed",
+      failure: null,
+      excerpt: null
+    });
+
+    // 4. Missing executable (ENOENT) in review phase records exit 127 without throwing.
+    const enoentStart = { ...start, checks: [{ name: "missing", argv: ["missing-tool"] }] };
+    writeFileSync(paths.start, JSON.stringify(enoentStart));
+    const enoentResult = await loopWith(async () => {
+      const error = Object.assign(new Error("spawn missing-tool ENOENT"), { code: "ENOENT", path: "missing-tool" });
+      throw error;
+    })["verifyPreAcceptanceFullChecks"](enoentStart, r3Order, { ...badObs, submissionSha: "6".repeat(40) }, readCursorsState(paths));
+    expect(enoentResult.pausedCursors?.paused).toBe(true);
+    expect(enoentResult.pausedCursors?.reviewVerification?.records.at(-1)).toMatchObject({
+      status: "baseline-failed",
+      exitCode: 127
+    });
+    expect(readJournal(paths).filter((event) => event.type === "final-check")).toHaveLength(0);
+  });
 });
 
 describe("advisory verification ingestion", () => {
@@ -838,6 +1146,7 @@ describe("advisory verification ingestion", () => {
     for (const changed of [
       { ...row, issueSessionId: null }, { ...row, issueSessionId: "stale" },
       { ...row, measurement: { ...measurement, trigger: "coordinator" } },
+      { ...row, measurement: { ...measurement, phase: "review" } },
       { ...row, measurement: { ...measurement, startedAt: "2000-01-01T00:00:00.000Z", completedAt: "2000-01-01T00:00:00.000Z" } },
       { ...row, measurement: { ...measurement, startedAt: "2099-01-01T00:00:00.000Z", completedAt: "2099-01-01T00:00:00.000Z" } },
       { ...row, measurement: { ...measurement, startedAt: now } },

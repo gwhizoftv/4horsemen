@@ -549,6 +549,12 @@ export const startStateSchema = z
      * keeps the earlier sequence through every recovery.
      */
     finalReviewer: agentIdSchema.optional(),
+    /**
+     * Frozen for new consensus issues: coord runs the full declared check suite
+     * for each selected revision before consensus and for every final fix.
+     * Deliberately has no read-time default so pre-upgrade runs keep their sequence.
+     */
+    reviewVerification: z.boolean().optional(),
     automationDigest: digestSchema,
     automationDigestScheme: z.literal("sha256-length-prefixed-v1"),
     automationDigestSources: z
@@ -785,6 +791,61 @@ export const derivedStateSchema = z
   })
   .strict();
 
+export const checkResultSchema = z
+  .object({
+    name: z.string().min(1),
+    argv: z.array(z.string()).min(1),
+    exitCode: z.number().int(),
+    reused: z.boolean().optional(),
+    joined: z.boolean().optional(),
+    receiptId: z.string().min(1).optional(),
+    logPath: z.string().min(1).optional(),
+    attempts: z.number().int().min(1).optional()
+  })
+  .strict();
+
+export const reviewVerificationTargetSchema = z
+  .object({
+    kind: z.enum(["revision", "final-review", "capped-revision", "final-fix"]),
+    round: z.number().int().min(1),
+    productPin: gitShaSchema,
+    policyDigest: digestSchema,
+    submissionSha: gitShaSchema,
+    actionId: actionIdSchema.optional()
+  })
+  .strict();
+
+export const reviewVerificationRecordSchema = z
+  .object({
+    issueSessionId: issueSessionIdSchema,
+    baselineSha: gitShaSchema,
+    round: z.number().int().min(1),
+    productPin: gitShaSchema,
+    policyDigest: digestSchema,
+    submissionSha: gitShaSchema,
+    actionId: actionIdSchema.optional(),
+    status: z.enum(["pending", "passed", "failed", "baseline-failed"]),
+    command: z.string().min(1).nullable(),
+    exitCode: z.number().int().nullable(),
+    receiptId: z.string().min(1).nullable(),
+    logPath: z.string().min(1).nullable(),
+    failure: z.string().min(1).nullable(),
+    excerpt: z.string().nullable(),
+    baselineExcerpt: z.string().nullable().optional(),
+    baselineLog: z.string().min(1).nullable().optional(),
+    evidencePath: z.string().min(1),
+    results: z.array(checkResultSchema),
+    updatedAt: timestampSchema
+  })
+  .strict();
+
+export const reviewVerificationStateSchema = z
+  .object({
+    current: reviewVerificationTargetSchema.nullable(),
+    records: z.array(reviewVerificationRecordSchema)
+  })
+  .strict();
+
 export const acceptedSubmissionSchema = z
   .object({
     stepId: stepIdSchema,
@@ -800,22 +861,7 @@ export const acceptedSubmissionSchema = z
     disposition: z.enum(["approve", "revise", "escalate"]).optional(),
     approvedPaths: z.array(z.string().min(1)).optional(),
     choice: agentIdSchema.optional(),
-    checkResults: z
-      .array(
-        z
-          .object({
-            name: z.string().min(1),
-            argv: z.array(z.string()).min(1),
-            exitCode: z.number().int(),
-            reused: z.boolean().optional(),
-            joined: z.boolean().optional(),
-            receiptId: z.string().min(1).optional(),
-            logPath: z.string().min(1).optional(),
-            attempts: z.number().int().min(1).optional()
-          })
-          .strict()
-      )
-      .optional(),
+    checkResults: z.array(checkResultSchema).optional(),
     path: z.string().min(1),
     acceptedAt: timestampSchema
   })
@@ -1048,6 +1094,8 @@ export const cursorsStateSchema = z
     pendingAmendment: pendingAmendmentSchema.nullable().default(null),
     amendments: z.array(amendmentDecisionSchema).default([]),
     checkAmendments: z.array(checkAmendmentSchema).optional(),
+    /** Present once an enabled run binds or records selected-revision verification. */
+    reviewVerification: reviewVerificationStateSchema.optional(),
     /** Present once an enabled run concludes its consensus or records a skip. */
     finalReview: finalReviewStateSchema.optional(),
     postComplete: z.array(postCompleteRecordSchema).optional(),
@@ -1151,6 +1199,7 @@ const journalEventTypeSchema = z.enum([
   "baseline-check",
   "verification-run",
   "candidate-check",
+  "review-verification",
   "verification-reused",
   "verification-joined",
   "post-complete-hook",
@@ -1214,6 +1263,59 @@ export type DerivedState = z.infer<typeof derivedStateSchema>;
 export type FinalAuthority = z.infer<typeof finalAuthoritySchema>;
 export type FinalReviewAssignment = z.infer<typeof finalReviewAssignmentSchema>;
 export type FinalReviewState = z.infer<typeof finalReviewStateSchema>;
+export type ReviewVerificationTarget = z.infer<typeof reviewVerificationTargetSchema>;
+export type ReviewVerificationRecord = z.infer<typeof reviewVerificationRecordSchema>;
+export type ReviewVerificationState = z.infer<typeof reviewVerificationStateSchema>;
+
+export const reviewVerificationEnabled = (start: Pick<StartState, "profile" | "reviewVerification">): boolean =>
+  start.profile === "consensus" && start.reviewVerification === true;
+
+export const matchingReviewVerification = (
+  start: Pick<StartState, "issueSessionId" | "baselineSha">,
+  cursors: Pick<CursorsState, "reviewVerification">,
+  filter: {
+    productPin: string;
+    policyDigest?: string;
+    submissionSha?: string;
+    round?: number;
+    actionId?: string;
+    status?: ReviewVerificationRecord["status"];
+  }
+): ReviewVerificationRecord | undefined => {
+  const records = cursors.reviewVerification?.records;
+  if (!records?.length) return undefined;
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const entry = records[index]!;
+    if (entry.issueSessionId !== start.issueSessionId || entry.baselineSha !== start.baselineSha) continue;
+    if (entry.productPin !== filter.productPin) continue;
+    if (filter.policyDigest !== undefined && entry.policyDigest !== filter.policyDigest) continue;
+    if (filter.submissionSha !== undefined && entry.submissionSha !== filter.submissionSha) continue;
+    if (filter.round !== undefined && entry.round !== filter.round) continue;
+    if (filter.actionId !== undefined && entry.actionId !== filter.actionId) continue;
+    if (filter.status !== undefined && entry.status !== filter.status) continue;
+    return entry;
+  }
+  return undefined;
+};
+
+export const currentReviewVerification = (
+  start: Pick<StartState, "issueSessionId" | "baselineSha">,
+  cursors: Pick<CursorsState, "reviewVerification">
+): ReviewVerificationRecord | undefined => {
+  const current = cursors.reviewVerification?.current;
+  if (!current) return undefined;
+  return matchingReviewVerification(start, cursors, {
+    productPin: current.productPin,
+    policyDigest: current.policyDigest,
+    submissionSha: current.submissionSha,
+    round: current.round,
+    ...(current.actionId === undefined ? {} : { actionId: current.actionId })
+  }) ?? matchingReviewVerification(start, cursors, {
+    productPin: current.productPin,
+    policyDigest: current.policyDigest,
+    status: "passed"
+  });
+};
 // Preserve source compatibility for clients constructing pre-amendment state;
 // durable reads still validate and fill the new defaults with the schema.
 type AmendmentStateKeys = "amendmentSequence" | "pendingAmendment" | "amendments" | "amendmentRetirements" | "ownerGuidance";

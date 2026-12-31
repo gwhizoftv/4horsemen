@@ -535,4 +535,71 @@ describe("advisory action sections", () => {
     });
     expect(raw).not.toContain("## Changed paths for the bound pins");
   });
+
+  it("renders coordinator review verification evidence for reviewers, revisers, and isolated final reviewers", () => {
+    const pin = "6".repeat(40);
+    const evidencePath = `/external/coord/issue-1/inputs/review-verification/round-1-${pin}-${"a".repeat(12)}.json`;
+    const baseEvidence = {
+      productPin: pin,
+      policyDigest: "a".repeat(64),
+      evidencePath,
+      command: "pnpm run check",
+      exitCode: 0,
+      receiptId: "b".repeat(64),
+      logPath: "/external/coord/issue-1/verification-logs/check.log",
+      failure: null,
+      excerpt: null,
+      results: [{ name: "check", argv: ["pnpm", "run", "check"], exitCode: 0, receiptId: "b".repeat(64), logPath: "/external/coord/issue-1/verification-logs/check.log" }]
+    };
+
+    const ballot = renderAction({
+      ...order("/external/coord"),
+      stepId: "R6.ballot",
+      evidenceId: "consensus-response-accepted",
+      submissionMode: "response",
+      requiredPath: "",
+      responsePath: "/external/coord/issue-1/agents/codex/responses/b2337d85-6617-4e9f-8ace-901453764aa4.json",
+      reviewVerification: { ...baseEvidence, role: "reviewer", status: "pending", command: null, exitCode: null, receiptId: null, logPath: null, results: [] }
+    });
+    expect(ballot).toContain("## Coordinator verification evidence");
+    expect(ballot).toContain(`- Evidence file: ${JSON.stringify(evidencePath)}`);
+    expect(ballot).toContain("Status: pending");
+    expect(ballot).toContain("Read the terminal result from that file before submitting your ballot");
+
+    const revise = renderAction({
+      ...order("/external/coord"),
+      stepId: "R6.revise",
+      evidenceId: "revision-pinned",
+      requiredPath: ".signals/issue-1/revision-ready-codex-round-2.json",
+      reviewVerification: {
+        ...baseEvidence,
+        role: "reviser",
+        status: "failed",
+        exitCode: 1,
+        receiptId: null,
+        failure: "check failed with exit 1",
+        excerpt: "[stderr] FAIL  test/a.test.ts",
+        results: [{ name: "check", argv: ["pnpm", "run", "check"], exitCode: 1, logPath: "/external/coord/issue-1/verification-logs/check.log" }]
+      }
+    });
+    expect(revise).toContain("Status: failed");
+    expect(revise).toContain("Failure: check failed with exit 1");
+    expect(revise).toContain("[stderr] FAIL  test/a.test.ts");
+    expect(revise).toContain("Fix the reported verification failure in addition to any review feedback");
+
+    const finalReview = renderAction({
+      ...order("/external/coord"),
+      agent: "antigravity",
+      stepId: "R6.final-review",
+      evidenceId: "final-review-published",
+      requiredPath: ".code-reviews/issue-1/final-review-antigravity-round-1.md",
+      inputs: [{ agent: "codex", commitSha: pin, path: ".", kind: "review-target" }],
+      reviewVerification: { ...baseEvidence, role: "final-reviewer", status: "passed" }
+    });
+    expect(finalReview).toContain("## Coordinator verification evidence");
+    expect(finalReview).toContain(`Receipt: \`${"b".repeat(64)}\``);
+    expect(finalReview).toContain("record a blocking finding for corrections without running the suite yourself");
+    const section = finalReview.slice(finalReview.indexOf("## Coordinator verification evidence"), finalReview.indexOf("## Verification responsibilities"));
+    expect(section).not.toMatch(/codex|claude|cursor|ballot|comparison/i);
+  });
 });

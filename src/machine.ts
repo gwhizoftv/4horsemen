@@ -1,6 +1,12 @@
 import { ballotBatchKindForStep } from "./ballotPublication.js";
 import { finalAuthority, nextFinalReview } from "./finalReview.js";
-import type { CursorsState, StartState } from "./state.js";
+import {
+  matchingReviewVerification,
+  reviewVerificationEnabled,
+  type CursorsState,
+  type ReviewVerificationRecord,
+  type StartState
+} from "./state.js";
 import {
   STEP_DEFINITIONS,
   isBallotStep,
@@ -118,6 +124,62 @@ const pendingFollowUps = (cursors: CursorsState): string[] => {
   return (conclusion?.objectors ?? []).filter((agent) => !cursors.accepted.some((submission) =>
     submission.stepId === "R6.follow-up" && submission.round === conclusion!.round && submission.agent === agent &&
     submission.followUp?.revisionCommitSha === conclusion!.consensusPin));
+};
+
+/** Bound full-suite verification record for the current R6.ballot revision, or undefined when missing/mismatched. */
+const activeRevisionVerification = (
+  start: StartState,
+  cursors: CursorsState,
+  round: number
+): ReviewVerificationRecord | undefined => {
+  const reviser = cursors.derived.implementationSelection?.reviser;
+  const revision = cursors.accepted.find((submission) =>
+    submission.stepId === "R6.revise" && submission.round === round &&
+    submission.agent === reviser && submission.productPin !== undefined
+  );
+  if (revision?.productPin === undefined) return undefined;
+  const current = cursors.reviewVerification?.current;
+  if (
+    current?.kind === "revision" &&
+    current.round === round &&
+    current.productPin === revision.productPin &&
+    current.submissionSha === revision.submissionSha
+  ) {
+    return matchingReviewVerification(start, cursors, {
+      productPin: current.productPin,
+      policyDigest: current.policyDigest,
+      submissionSha: current.submissionSha,
+      round
+    }) ?? matchingReviewVerification(start, cursors, {
+      productPin: current.productPin,
+      policyDigest: current.policyDigest,
+      status: "passed"
+    });
+  }
+  // Post-drop ballot replay keeps the agreed consensus pin verified without re-binding.
+  if (
+    cursors.derived.consensus?.round === round &&
+    cursors.derived.consensus.consensusPin === revision.productPin
+  ) {
+    return matchingReviewVerification(start, cursors, {
+      productPin: revision.productPin,
+      status: "passed"
+    });
+  }
+  return undefined;
+};
+
+/** Matching passing verification for an R6.final-review / final-fix pin before R7.finalize. */
+const verifiedFinalPin = (start: StartState, cursors: CursorsState, pin: string): ReviewVerificationRecord | undefined => {
+  const current = cursors.reviewVerification?.current;
+  if (current?.productPin === pin) {
+    return matchingReviewVerification(start, cursors, {
+      productPin: pin,
+      policyDigest: current.policyDigest,
+      status: "passed"
+    });
+  }
+  return matchingReviewVerification(start, cursors, { productPin: pin, status: "passed" });
 };
 
 /**
@@ -268,6 +330,9 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
     const owed = nextFinalReview(start, cursors);
     const next = postConsensusStep(start, cursors);
     if (next?.stepId !== stepId || next.round !== round || owed === null || owed.type === "finalize" || owed.type === "wait") {
+      if (reviewVerificationEnabled(start) && owed?.type === "finalize" && verifiedFinalPin(start, cursors, owed.pin) === undefined) {
+        return [{ type: "wait", reason: `waiting for coordinator verification of ${owed.pin.slice(0, 12)}` }];
+      }
       return enterPostConsensus(start, cursors);
     }
     const cursor = cursors.agents[owed.agent];
@@ -381,30 +446,41 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
       const ballots = cursors.acceptedResponses.filter(
         (response) => response.stepId === current && response.round === round && participants.includes(response.agent)
       );
-      if ((round ?? 1) === start.maxRevisionRounds) {
-        if (needsConsensusDerive(cursors, round!)) return [{ type: "derive-consensus", round: round! }];
-        return cursors.derived.consensus?.algorithm === "revision-limit-active-roster-v1"
-          ? [{ type: "advance-step", from: current, to: "R6.follow-up", round }]
-          : enterPostConsensus(start, cursors);
-      }
-      if (ballots.some((ballot) => ballot.disposition === "escalate")) {
-        const currentRound = round ?? 1;
+      const currentRound = round ?? 1;
+      if (currentRound < start.maxRevisionRounds && ballots.some((ballot) => ballot.disposition === "escalate")) {
         return [
           {
             type: "owner-action-required",
             reason: `consensus ballot round ${currentRound} requested escalation`,
             kind: "ballot-escalation",
             round: currentRound,
-            allowedAnswers:
-              currentRound < start.maxRevisionRounds ? ["retry", "revise", "abandon"] : ["retry", "abandon"]
+            allowedAnswers: ["retry", "revise", "abandon"]
           }
         ];
       }
-      if (ballots.some((ballot) => ballot.disposition === "revise")) {
-        return [{ type: "advance-step", from: current, to: "R6.revise", round: (round ?? 1) + 1 }];
+      if (reviewVerificationEnabled(start)) {
+        const verification = activeRevisionVerification(start, cursors, currentRound);
+        if (verification === undefined || verification.status === "pending" || verification.status === "baseline-failed") {
+          return [{ type: "wait", reason: `waiting for coordinator verification of revision round ${currentRound}` }];
+        }
+        if (verification.status === "failed") {
+          if (currentRound < start.maxRevisionRounds) {
+            return [{ type: "advance-step", from: current, to: "R6.revise", round: currentRound + 1 }];
+          }
+          return [{ type: "wait", reason: `coordinator verification failed on revision round ${currentRound}` }];
+        }
       }
-      if (needsConsensusDerive(cursors, round ?? 1)) {
-        return [{ type: "derive-consensus", round: round ?? 1 }];
+      if (currentRound === start.maxRevisionRounds) {
+        if (needsConsensusDerive(cursors, round!)) return [{ type: "derive-consensus", round: round! }];
+        return cursors.derived.consensus?.algorithm === "revision-limit-active-roster-v1"
+          ? [{ type: "advance-step", from: current, to: "R6.follow-up", round }]
+          : enterPostConsensus(start, cursors);
+      }
+      if (ballots.some((ballot) => ballot.disposition === "revise")) {
+        return [{ type: "advance-step", from: current, to: "R6.revise", round: currentRound + 1 }];
+      }
+      if (needsConsensusDerive(cursors, currentRound)) {
+        return [{ type: "derive-consensus", round: currentRound }];
       }
       return enterPostConsensus(start, cursors);
     }

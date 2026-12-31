@@ -86,6 +86,7 @@ describe("four-agent coordinator canary", () => {
         maxRevisionRounds: 3,
         prPolicy: "owner-only",
         finalReviewer: "antigravity",
+        reviewVerification: true,
         automationDigest: "b".repeat(64),
         automationDigestScheme: "sha256-length-prefixed-v1",
         automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }],
@@ -720,7 +721,11 @@ Implement the selected product files.
         branch: "issue-1/cursor-final",
         url: "https://github.com/example/fixture/pull/1"
       });
-      expect(checkArgv).toEqual([["node", "-e", "process.exit(0)"]]);
+      expect(checkArgv).toEqual([
+        ["node", "-e", "process.exit(0)"],
+        ["node", "-e", "process.exit(0)"],
+        ["node", "-e", "process.exit(0)"]
+      ]);
       expect(final.accepted.find((submission) => submission.stepId === "R7.finalize")?.productPin).toBe(finalSha);
       expect(git(cursorClone, "show", `${finalSha}:src/revision.txt`)).toBe("revision one, reviewed");
       expect(final.finalReview?.comment).toEqual({ finalSha, id: 11, warning: null });

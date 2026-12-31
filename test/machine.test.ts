@@ -667,4 +667,146 @@ describe("pure workflow machine", () => {
       }
     ]);
   });
+
+  it("gates R6.ballot consensus and R6.final-review finalization on matching review verification", () => {
+    const enabledStart = startStateSchema.parse({ ...start, finalReviewer: "antigravity", reviewVerification: true });
+    const pin = gitSha("rev-1");
+    const revSha = gitSha("rev-1-signal");
+    const policyDigest = "f".repeat(64);
+    const makeRecord = (
+      status: "pending" | "passed" | "failed" | "baseline-failed",
+      overrides: Partial<{ round: number; productPin: string; submissionSha: string }> = {}
+    ) => ({
+      issueSessionId: enabledStart.issueSessionId,
+      baselineSha: enabledStart.baselineSha,
+      round: overrides.round ?? 1,
+      productPin: overrides.productPin ?? pin,
+      policyDigest,
+      submissionSha: overrides.submissionSha ?? revSha,
+      status,
+      command: status === "pending" ? null : "pnpm check",
+      exitCode: status === "pending" ? null : status === "passed" ? 0 : 1,
+      receiptId: status === "passed" ? "a".repeat(64) : null,
+      logPath: status === "pending" ? null : "/runtime/logs/check.log",
+      failure: status === "failed" || status === "baseline-failed" ? "check failed with exit 1" : null,
+      excerpt: status === "failed" || status === "baseline-failed" ? "[stderr] FAIL" : null,
+      evidencePath: `/runtime/inputs/review-verification/round-${overrides.round ?? 1}-${overrides.productPin ?? pin}-${policyDigest.slice(0, 12)}.json`,
+      results: [],
+      updatedAt: now
+    });
+    const ballotState = (
+      round: number,
+      reviseAgent: string | null,
+      escalateAgent: string | null,
+      reviewVerification?: CursorsState["reviewVerification"]
+    ) => {
+      const base = initialCursors(enabledStart, now);
+      return cursorsStateSchema.parse({
+        ...base,
+        issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round },
+        derived: { ...base.derived, implementationSelection: implementationDerived },
+        accepted: [{
+          stepId: "R6.revise",
+          agent: "codex",
+          round,
+          submissionSha: revSha,
+          productPin: pin,
+          path: `.signals/issue-1/revision-ready-codex-round-${round}.json`,
+          acceptedAt: now
+        }],
+        acceptedResponses: consensusResponses(round, reviseAgent, escalateAgent),
+        ballotBatches: [consensusBatch(round)],
+        ...(reviewVerification === undefined ? {} : { reviewVerification })
+      });
+    };
+
+    const currentTarget = (round = 1, productPin = pin) => ({
+      kind: "revision" as const,
+      round,
+      productPin,
+      policyDigest,
+      submissionSha: revSha
+    });
+
+    // Missing, stale, pending, or baseline-failed waits even with unanimous approvals or revise votes.
+    for (const rv of [
+      undefined,
+      { current: currentTarget(1, gitSha("other")), records: [makeRecord("passed", { productPin: gitSha("other") })] },
+      { current: currentTarget(), records: [makeRecord("pending")] },
+      { current: currentTarget(), records: [makeRecord("baseline-failed")] }
+    ]) {
+      expect(decide({ start: enabledStart, cursors: ballotState(1, null, null, rv) })[0]?.type).toBe("wait");
+      expect(decide({ start: enabledStart, cursors: ballotState(1, "claude", null, rv) })[0]?.type).toBe("wait");
+    }
+
+    // Failure forces R6.revise round 2 even on unanimous approval, while escalation keeps priority.
+    const failedRv = { current: currentTarget(), records: [makeRecord("failed")] };
+    expect(decide({ start: enabledStart, cursors: ballotState(1, null, null, failedRv) })).toEqual([
+      { type: "advance-step", from: "R6.ballot", to: "R6.revise", round: 2 }
+    ]);
+    expect(decide({ start: enabledStart, cursors: ballotState(1, null, "claude", failedRv) })).toMatchObject([
+      { type: "owner-action-required", kind: "ballot-escalation", round: 1 }
+    ]);
+
+    // Matching pass enables ordinary and capped consensus; failed capped ballot cannot derive consensus.
+    const passedRv = { current: currentTarget(), records: [makeRecord("passed")] };
+    expect(decide({ start: enabledStart, cursors: ballotState(1, null, null, passedRv) })).toEqual([
+      { type: "derive-consensus", round: 1 }
+    ]);
+    expect(decide({
+      start: enabledStart,
+      cursors: ballotState(3, null, null, { current: currentTarget(3), records: [makeRecord("failed", { round: 3 })] })
+    })[0]?.type).toBe("wait");
+    expect(decide({
+      start: enabledStart,
+      cursors: ballotState(3, null, null, { current: currentTarget(3), records: [makeRecord("passed", { round: 3 })] })
+    })).toEqual([{ type: "derive-consensus", round: 3 }]);
+
+    // Legacy runs without reviewVerification keep prior behavior.
+    expect(decide({ start, cursors: ballotState(1, null, null) })).toEqual([{ type: "derive-consensus", round: 1 }]);
+
+    // Independent final review and skipped final review require a matching pass before R7.finalize.
+    const consensus = {
+      kind: "consensus" as const,
+      algorithm: "unanimous-active-roster-v1" as const,
+      inputSetHash: "f".repeat(64),
+      activeRoster: roster,
+      inputs: implementationDerived.inputs,
+      decisionId: `consensus:${"f".repeat(64)}:r1`,
+      supersedes: null,
+      decidedAt: now,
+      round: 1,
+      consensusPin: pin
+    };
+    const base = initialCursors(enabledStart, now);
+    const skippedReview = cursorsStateSchema.parse({
+      ...base,
+      issueCursor: { stepId: "R6.final-review", gateId: "gate-6-consensus", round: 1 },
+      derived: { ...base.derived, implementationSelection: implementationDerived, consensus },
+      acceptedResponses: consensusResponses(1, null),
+      ballotBatches: [consensusBatch(1)],
+      finalReview: {
+        authority: {
+          consensus,
+          author: "codex",
+          plans: [],
+          verification: null,
+          revision: { agent: "codex", commitSha: revSha, path: ".signals/issue-1/revision-ready-codex-round-1.json" }
+        },
+        assignment: null,
+        skipped: { by: "owner", reason: "the owner skipped it", at: now }
+      }
+    });
+    expect(decide({ start: enabledStart, cursors: skippedReview })[0]?.type).toBe("wait");
+    expect(decide({
+      start: enabledStart,
+      cursors: {
+        ...skippedReview,
+        reviewVerification: {
+          current: { kind: "final-review", round: 1, productPin: pin, policyDigest, submissionSha: revSha },
+          records: [makeRecord("passed")]
+        }
+      }
+    })).toEqual([{ type: "advance-step", from: "R6.final-review", to: "R7.finalize", round: null }]);
+  });
 });

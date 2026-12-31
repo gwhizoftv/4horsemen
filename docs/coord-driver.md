@@ -129,10 +129,71 @@ on the accepted submission; comparison, ballot and revision actions list each
 bound pin's results under `## Coordinator check results for the bound pins`, so
 every reviewer reads one execution.
 
+### Selected-revision verification before consensus
+
+For new `consensus` issues, `coord start` freezes `reviewVerification: true` in
+`start.json` (in both `local` and `coordinator` verification modes). Pre-upgrade
+issues without this field, as well as `solo` and `reviewed` profiles, keep their
+original sequence through recovery.
+
+Coord runs the full finalization check selection (`selectVerification` with the
+`"finalization"` profile, `start.checks`, and any pending `checkProposal`
+additions resolved with the same policy digest as `R7.finalize`) in the `"review"`
+phase:
+
+- **Ordinary `R6.ballot` rounds (`round < maxRevisionRounds`)**: Before writing
+  ballot orders, coord binds the selected revision (`productPin`, `policyDigest`,
+  submission SHA, round) and atomically writes a pending JSON projection under
+  `<issue-root>/inputs/review-verification/`. Each voter's order cites this stable
+  path under `## Coordinator verification evidence` so the file can update to
+  `passed` or `failed` without changing `actionDigest`. After all ballot orders
+  exist and every `nudge`/`both` voter still owing a vote has been delivered its
+  current action, coord awaits the full suite inside the tick while external agent
+  processes review concurrently. Accepted ballots remain immutable; once the
+  ballot batch is published, consensus requires a matching `passed` record, and a
+  product failure routes once to the next `R6.revise` round with diagnostics (even
+  on unanimous approval, preserving escalation priority).
+- **Terminal submissions (last allowed `R6.revise` round and every `R6.final-fix`)**:
+  Coord runs the same full selection before accepting the submission so a product
+  failure reissues that same action in place while product code can still change.
+  A passing result is bound to the pin and reused at the capped ballot or next
+  `R6.final-review`.
+- **Independent final review (`R6.final-review`)**: Receives the matching passing
+  projection for its target pin (free of voter identities or prior opinions). If a
+  target lacks a pass, coord runs the full gate after review delivery and holds
+  acceptance until settlement, requiring a blocking finding on failure or pausing
+  for owner intervention if no reviewer is available (including after a skip).
+- **Shared baseline failures and missing executables**: In the `"review"` phase,
+  a missing executable (`ENOENT`) records exit code `127` with its log instead of
+  stopping the coordinator. On any review failure, coord runs the same eligible
+  frozen-baseline diagnostic and signature comparison as finalization; a matching
+  baseline failure persists `baseline-failed`, pauses via `setPaused` without
+  consuming a revision round, and shows both excerpts, both log paths, and the
+  `coord resume` command in `coord status`. After `coord resume`, coord resets the
+  record to `pending` and rechecks the same target.
+
 Finalization keeps the consensus-to-final pin check and the baseline
 classification, then runs each declared final component. A component with a
 trusted receipt for equivalent inputs is skipped (`verification-reused`); every
-other component runs. With no receipts, the full declared gate runs.
+other component runs. With no receipts, the full declared gate runs. To reuse a
+passing review-phase check after `R7.finalize` removes current-issue coordination
+files, declare an explicit `cache` entry with `"inputs": "tree-excluding-evidence"`
+on the check command, for example:
+
+```json
+{
+  "name": "check",
+  "argv": ["pnpm", "run", "check"],
+  "cache": {
+    "inputs": "tree-excluding-evidence",
+    "dependencies": ["node_modules"],
+    "probes": [["node", "--version"], ["pnpm", "--version"]]
+  }
+}
+```
+
+Uncached commands, changed product/test/dependency/policy/environment inputs, and
+missing or failed receipts always run again at finalization.
 
 If a final check fails the same way on the approved commit and the issue's
 starting commit, coord pauses for the owner. For Vitest, coord compares the

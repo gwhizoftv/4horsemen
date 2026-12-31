@@ -434,6 +434,22 @@ export type InternalOrder = {
   /** Optional: orders built before coordinator verification render as local mode. */
   verificationMode?: "local" | "coordinator";
   candidateResults?: readonly CandidateResults[];
+  reviewVerification?: ReviewVerificationView;
+};
+
+export type ReviewVerificationView = {
+  role: "reviewer" | "reviser" | "final-reviewer";
+  productPin: string;
+  policyDigest: string;
+  status: "pending" | "passed" | "failed" | "baseline-failed";
+  evidencePath: string;
+  command: string | null;
+  exitCode: number | null;
+  receiptId: string | null;
+  logPath: string | null;
+  failure: string | null;
+  excerpt: string | null;
+  results: readonly CheckResult[];
 };
 
 export type CheckResult = {

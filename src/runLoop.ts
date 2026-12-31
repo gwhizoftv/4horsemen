@@ -77,14 +77,18 @@ import {
   RESOURCE_WINDOW_LIMIT,
   type ResourceEvidence
 } from "./resourceEvidence.js";
-import { finalAuthority, finalReviewChain, finalReviewEnabled, finalReviewInputs, finalReviewOutcome, inputFromSubmission, nextFinalReview, savedPlans,
+import { blockersOf, finalAuthority, finalReviewChain, finalReviewEnabled, finalReviewInputs, finalReviewOutcome, inputFromSubmission, nextFinalReview, savedPlans,
   selectFinalReviewer, withCheckProposals } from "./finalReview.js";
 import { decide, postConsensusStep } from "./machine.js";
 import {
   appendJournal,
+  atomicWriteJson,
   bindOwnerGuidance,
+  currentReviewVerification,
+  matchingReviewVerification,
   ownerGuidanceFor,
   resetOwnerGuidance,
+  reviewVerificationEnabled,
   suspendOwnerGuidance,
   cursorsStateSchema,
   emptyResourceObservation,
@@ -100,6 +104,7 @@ import {
   StateConflictError,
   type AcceptedResponse,
   type AcceptedSubmission,
+  type AdoptedCheck,
   type BallotBatch,
   type CheckCommand,
   type ConsensusDerived,
@@ -110,6 +115,8 @@ import {
   type FinalReviewAssignment,
   type ImplementationSelectionDerived,
   type PlanSelectionDerived,
+  type ReviewVerificationRecord,
+  type ReviewVerificationTarget,
   type StartState,
   isGrokSeat
 } from "./state.js";
@@ -124,15 +131,26 @@ import {
   type BoundInput,
   type CandidateResults,
   type ChangeScopeEntry,
+  type CheckResult,
   type MaterializedInputs,
   type EvidenceObservation,
   type InternalOrder,
   type MachineDecision,
+  type ReviewVerificationView,
   type WorkflowStepId
 } from "./steps.js";
 import { containmentPolicy, ingestContainmentProbe } from "./shellGuard.js";
 import { assertGrokLaunchReady, checkGrokHost } from "./grokSandbox.js";
-import { finalRetryMessage, currentScrollbackWait, holdRecoveryCommand, holdDescription, issueCommand, renderIssueReport, scrollbackWaitMessage } from "./issueReport.js";
+import {
+  finalRetryMessage,
+  reviewVerificationFailureMessage,
+  currentScrollbackWait,
+  holdRecoveryCommand,
+  holdDescription,
+  issueCommand,
+  renderIssueReport,
+  scrollbackWaitMessage
+} from "./issueReport.js";
 import { inspectStartupAgent } from "./doctor.js";
 import { assessFollowUpIssue, finalReviewMarker, followUpKey, formatFinalizationPullRequest, githubRepositoryFromOrigin, publishFinalReviewComment,
   readGitHubIssueSnapshot, renderFinalReviewComment } from "./githubIssue.js";
@@ -1005,6 +1023,158 @@ const skippedBaselineReason = (checked: FailedCheck, selectedCommandCount: numbe
   }
 };
 
+const sameBaselineFailure = (
+  checked: FailedCheck,
+  baseline: RunVerificationResult | undefined
+): boolean =>
+  baseline?.status === "failed" && !baseline.modified &&
+  baseline.results.length === checked.results.length &&
+  Boolean(checked.signature) && baseline.signature === checked.signature;
+
+const reviewVerificationEvidencePath = (
+  paths: IssueRuntimePaths,
+  round: number,
+  productPin: string,
+  policyDigest: string
+): string => {
+  if (!Number.isInteger(round) || round < 1) throw new Error(`Invalid review verification round ${round}.`);
+  if (!/^[0-9a-f]{40}$/.test(productPin)) throw new Error(`Invalid review verification pin ${productPin}.`);
+  if (!/^[0-9a-f]{64}$/.test(policyDigest)) throw new Error(`Invalid review verification policy digest ${policyDigest}.`);
+  return containedPath(
+    paths.issueInputsRoot,
+    "review-verification",
+    `round-${round}-${productPin}-${policyDigest.slice(0, 12)}.json`
+  );
+};
+
+const exportReviewVerification = (
+  paths: IssueRuntimePaths,
+  start: Pick<StartState, "issue" | "issueSessionId">,
+  record: ReviewVerificationRecord
+): void => {
+  atomicWriteJson(paths.coordRoot, record.evidencePath, {
+    issue: start.issue,
+    issueSessionId: start.issueSessionId,
+    round: record.round,
+    productPin: record.productPin,
+    policyDigest: record.policyDigest,
+    status: record.status,
+    command: record.command,
+    exitCode: record.exitCode,
+    receiptId: record.receiptId,
+    logPath: record.logPath,
+    failure: record.failure,
+    excerpt: record.excerpt,
+    baselineSha: record.baselineSha,
+    baselineExcerpt: record.baselineExcerpt ?? null,
+    baselineLog: record.baselineLog ?? null,
+    commands: record.results.map((result) => ({
+      name: result.name,
+      argv: [...result.argv],
+      command: result.argv.join(" "),
+      exitCode: result.exitCode,
+      status: result.exitCode === 0 ? "passed" : "failed",
+      reused: result.reused === true,
+      joined: result.joined === true,
+      receiptId: result.receiptId ?? null,
+      logPath: result.logPath ?? null
+    })),
+    updatedAt: record.updatedAt
+  });
+};
+
+const upsertReviewVerification = (
+  cursors: CursorsState,
+  target: ReviewVerificationTarget | null,
+  record: ReviewVerificationRecord
+): CursorsState["reviewVerification"] => {
+  const existing = cursors.reviewVerification?.records ?? [];
+  const filtered = existing.filter((entry) => {
+    const sameKey = entry.issueSessionId === record.issueSessionId &&
+      entry.baselineSha === record.baselineSha &&
+      entry.productPin === record.productPin &&
+      entry.policyDigest === record.policyDigest;
+    if (!sameKey) return true;
+    const sameBinding = entry.submissionSha === record.submissionSha &&
+      entry.round === record.round &&
+      entry.actionId === record.actionId;
+    if (sameBinding) return false;
+    // Replacing a prior non-terminal or matching pin record on pass clears stale errors.
+    if (record.status === "passed" && (entry.status === "pending" || entry.status === "baseline-failed")) return false;
+    return true;
+  });
+  return {
+    current: target ?? cursors.reviewVerification?.current ?? null,
+    records: [...filtered, record]
+  };
+};
+
+const sameReviewTarget = (
+  left: ReviewVerificationTarget | null | undefined,
+  right: ReviewVerificationTarget
+): boolean =>
+  left !== null && left !== undefined &&
+  left.kind === right.kind &&
+  left.round === right.round &&
+  left.productPin === right.productPin &&
+  left.policyDigest === right.policyDigest &&
+  left.submissionSha === right.submissionSha &&
+  left.actionId === right.actionId;
+
+const toReviewVerificationView = (
+  role: ReviewVerificationView["role"],
+  record: ReviewVerificationRecord
+): ReviewVerificationView => ({
+  role,
+  productPin: record.productPin,
+  policyDigest: record.policyDigest,
+  status: record.status,
+  evidencePath: record.evidencePath,
+  command: record.command,
+  exitCode: record.exitCode,
+  receiptId: record.receiptId,
+  logPath: record.logPath,
+  failure: record.failure,
+  excerpt: record.excerpt,
+  results: record.results.map((result) => ({ ...result, argv: [...result.argv] }))
+});
+
+const reviewVerificationViewFor = (
+  start: StartState,
+  cursors: CursorsState,
+  stepId: WorkflowStepId,
+  round: number | null,
+  inputs: readonly BoundInput[]
+): ReviewVerificationView | undefined => {
+  if (!reviewVerificationEnabled(start)) return undefined;
+  const current = cursors.reviewVerification?.current;
+  if (stepId === "R6.ballot") {
+    const pin = inputs.find((input) => input.kind === "revision")?.commitSha;
+    if (pin === undefined) return undefined;
+    const record = current?.kind === "revision" && current.productPin === pin && current.round === (round ?? 1)
+      ? currentReviewVerification(start, cursors)
+      : matchingReviewVerification(start, cursors, { productPin: pin, round: round ?? 1 }) ??
+        matchingReviewVerification(start, cursors, { productPin: pin });
+    return record === undefined ? undefined : toReviewVerificationView("reviewer", record);
+  }
+  if (stepId === "R6.final-review") {
+    const pin = inputs.find((input) => input.kind === REVIEW_TARGET_KIND)?.commitSha;
+    if (pin === undefined) return undefined;
+    const record = current?.productPin === pin
+      ? currentReviewVerification(start, cursors)
+      : matchingReviewVerification(start, cursors, { productPin: pin, status: "passed" }) ??
+        matchingReviewVerification(start, cursors, { productPin: pin });
+    return record === undefined ? undefined : toReviewVerificationView("final-reviewer", record);
+  }
+  if ((stepId === "R6.revise" && (round ?? 1) > 1) || stepId === "R6.final-fix") {
+    const pin = inputs.find((input) => input.kind === "prior-revision")?.commitSha;
+    if (pin === undefined) return undefined;
+    const record = matchingReviewVerification(start, cursors, { productPin: pin, status: "failed" });
+    return record === undefined ? undefined : toReviewVerificationView("reviser", record);
+  }
+  return undefined;
+};
+
 /** Only a retry carrying finalRetry pauses the issue. A waiting check retries on the next tick. */
 export const decideFinalizationChecks = (input: {
   start: Pick<StartState, "issueSessionId" | "baselineSha">;
@@ -1035,8 +1205,7 @@ export const decideFinalizationChecks = (input: {
     finalSha, baselineSha, policyDigest, command: checked.failed.name,
     candidateExcerpt: checked.excerpt, candidateLog: checked.failed.logPath!
   };
-  if (baseline?.status === "failed" && !baseline.modified && baseline.results.length === checked.results.length &&
-      checked.signature && baseline.signature === checked.signature) {
+  if (baseline?.status === "failed" && sameBaselineFailure(checked, baseline)) {
     const finalRetry = { ...common, baselineExcerpt: baseline.excerpt, baselineLog: baseline.failed.logPath! };
     return { ...observation, status: "retry", outstanding: [summary], finalRetry };
   }
@@ -1080,6 +1249,7 @@ export const buildOrder = (
   const correction = outstanding.length === 0 ? "" : `\n\nCorrect these outstanding items:\n${outstanding.map((item) => `- ${item}`).join("\n")}`;
   const inputs = deriveBoundInputs(start, cursors, stepId, round);
   const candidateResults = candidateResultsFor(cursors, inputs);
+  const reviewVerification = reviewVerificationViewFor(start, cursors, stepId, round, inputs);
   const planChoices = acceptedAt(cursors, "R2.plan").map((submission) => submission.agent);
   const implementationChoices = acceptedAt(cursors, "R4.implement").map((submission) => submission.agent);
   const approvedPaths =
@@ -1164,6 +1334,7 @@ export const buildOrder = (
     ...(materialized === undefined ? {} : { materialized }),
     ...(start.verification?.mode === "coordinator" ? { verificationMode: "coordinator" as const } : {}),
     ...(candidateResults.length === 0 ? {} : { candidateResults }),
+    ...(reviewVerification === undefined ? {} : { reviewVerification }),
     activeRoster: [...cursors.activeRoster],
     eligibleChoices
   };
@@ -2324,6 +2495,9 @@ export class CoordinatorRunLoop {
   ): Promise<CursorsState> {
     const cursor = cursors.agents[agent];
     if (cursor === undefined) throw new Error(`Unknown agent ${agent}.`);
+    if (reviewVerificationEnabled(start) && (stepId === "R6.ballot" || stepId === "R6.final-review")) {
+      cursors = await this.ensureReviewTargetBound(start, cursors, stepId, round ?? 1);
+    }
     // Export the bound artifacts before the action naming them is published, so
     // an agent that reads the action the instant it lands finds every listed
     // path already there.
@@ -3681,27 +3855,77 @@ export class CoordinatorRunLoop {
       : { ...observation, status: result.status, outstanding: result.outstanding };
   }
 
+  private async resolveCheckAdditions(
+    start: StartState,
+    cursors: CursorsState,
+    author: string,
+    targetPin: string,
+    incoming?: { stepId: WorkflowStepId; agent: string; productPin: string; checkProposal?: CheckProposal }
+  ): Promise<AdoptedCheck[]> {
+    if (incoming === undefined) {
+      const recorded = cursors.checkAmendments?.find((entry) => entry.authorizedPin === targetPin);
+      if (recorded !== undefined) return [...recorded.additions];
+    }
+    const pending = new Map<string, CheckProposal>();
+    const sources: Array<{ stepId: WorkflowStepId; agent: string; productPin?: string; checkProposal?: CheckProposal }> =
+      incoming === undefined ? cursors.accepted : [...cursors.accepted, incoming];
+    for (const submission of sources) {
+      const proposal = submission.checkProposal;
+      if (!proposal || !submission.productPin ||
+        (submission.stepId === "R4.implement" ? submission.agent !== (cursors.derived.implementationSelection?.winner ?? author) :
+          !isProductWorkStep(submission.stepId) || submission.agent !== author)) continue;
+      if (await this.mirror.isAncestor(submission.productPin, targetPin)) {
+        pending.set([...proposal.entryPointPaths].sort().join("\0"), proposal);
+      }
+    }
+    this.authority(cursors);
+    const additions = [...new Map((cursors.checkAmendments ?? []).flatMap((entry) => entry.additions).map((entry) => [entry.id, entry])).values()];
+    for (const proposal of pending.values()) {
+      const addition = recordCheckAddition(this.mirror.path, start.issue, proposal);
+      if (!additions.some((entry) => entry.id === addition.id)) additions.push(addition);
+    }
+    return additions;
+  }
+
+  private async resolveFullVerificationPlan(
+    start: StartState,
+    cursors: CursorsState,
+    author: string,
+    checkedPin: string,
+    proposalTargetPin = checkedPin,
+    incoming?: { stepId: WorkflowStepId; agent: string; productPin: string; checkProposal?: CheckProposal }
+  ) {
+    const selected = selectVerification(this.rangeChanges(start.baselineSha, checkedPin), start, "finalization", start.checks);
+    const additions = await this.resolveCheckAdditions(start, cursors, author, proposalTargetPin, incoming);
+    const commands = amendedChecks(start, selected.commands, additions);
+    const policyDigest = effectiveCheckDigest(start, commands, additions);
+    return { selected, additions, commands, policyDigest };
+  }
+
+  private async checkMatchingBaseline(
+    start: StartState,
+    order: Pick<InternalOrder, "agent" | "actionId">,
+    cursors: CursorsState,
+    phase: "review" | "finalization",
+    selected: { kind: "coordination" | "documentation" | "product"; reason: string; inputIdentity: string; commands: readonly CheckCommand[] },
+    commands: readonly CheckCommand[],
+    policyDigest: string,
+    checked: FailedCheck
+  ): Promise<RunVerificationResult | undefined> {
+    if (skippedBaselineReason(checked, selected.commands.length) !== undefined) return undefined;
+    if (!(await this.mirror.commitExists(start.baselineSha))) return undefined;
+    return this.runGateVerification(start, order, cursors, phase, start.baselineSha, selected,
+      commands.slice(0, checked.results.length), policyDigest, { execution: "baseline", environment: checked.environment });
+  }
+
   private async prepareCheckAmendment(start: StartState, order: InternalOrder, observation: EvidenceObservation, cursors: CursorsState): Promise<CursorsState> {
     if (observation.status !== "satisfied" || order.stepId !== "R7.finalize" || !observation.productPin) return cursors;
     const authorizedPin = order.inputs.find((input) => input.kind === "consensus")?.commitSha;
     if (!authorizedPin || (cursors.checkAmendments ?? []).some((entry) => entry.authorizedPin === authorizedPin)) return cursors;
     const final = verifyFinalization({ root: this.mirror.path, inspect: this.inspectRange, issue: start.issue, consensusSha: authorizedPin, finalSha: observation.productPin });
     if (!final.ok) return cursors;
-    const pending = new Map<string, CheckProposal>();
-    for (const submission of cursors.accepted) {
-      const proposal = submission.checkProposal;
-      if (!proposal || !submission.productPin ||
-        (submission.stepId === "R4.implement" ? submission.agent !== (cursors.derived.implementationSelection?.winner ?? order.agent) :
-          !isProductWorkStep(submission.stepId) || submission.agent !== order.agent)) continue;
-      if (await this.mirror.isAncestor(submission.productPin, authorizedPin)) pending.set([...proposal.entryPointPaths].sort().join("\0"), proposal);
-    }
-    this.authority(cursors);
-    if (!pending.size) return cursors;
-    const additions = [...new Map((cursors.checkAmendments ?? []).flatMap((entry) => entry.additions).map((entry) => [entry.id, entry])).values()];
-    for (const proposal of pending.values()) {
-      const addition = recordCheckAddition(this.mirror.path, start.issue, proposal);
-      if (!additions.some((entry) => entry.id === addition.id)) additions.push(addition);
-    }
+    const additions = await this.resolveCheckAdditions(start, cursors, order.agent, authorizedPin);
+    if (!additions.length) return cursors;
     const selected = selectVerification(this.rangeChanges(start.baselineSha, observation.productPin), start, "finalization", start.checks);
     const commands = amendedChecks(start, selected.commands, additions);
     const policyDigest = effectiveCheckDigest(start, commands, additions);
@@ -3771,12 +3995,9 @@ export class CoordinatorRunLoop {
     const checked = await this.runGateVerification(start, order, cursors, "finalization", observation.productPin, selected,
       commands, policyDigest, retry ? { execution: "fresh" } : {});
     const selectedCommandCount = selected.commands.length;
-    let baseline: RunVerificationResult | undefined;
-    if (checked.status === "failed" && !skippedBaselineReason(checked, selectedCommandCount) &&
-        await this.mirror.commitExists(start.baselineSha)) {
-      baseline = await this.runGateVerification(start, order, cursors, "finalization", start.baselineSha, selected,
-        commands.slice(0, checked.results.length), policyDigest, { execution: "baseline", environment: checked.environment });
-    }
+    const baseline = checked.status === "failed"
+      ? await this.checkMatchingBaseline(start, order, cursors, "finalization", selected, commands, policyDigest, checked)
+      : undefined;
     const result = decideFinalizationChecks({
       start, order, observation: { ...observation, productPin: observation.productPin }, consensusSha, policyDigest,
       selectedCommandCount, checked, baseline, previous: cursors.finalFailure
@@ -3825,11 +4046,625 @@ export class CoordinatorRunLoop {
     return { ...observation, checkResults: verified.results };
   }
 
-  private async runGateVerification(
+  private async ensureReviewTargetBound(
+    start: StartState,
+    cursors: CursorsState,
+    stepId: "R6.ballot" | "R6.final-review",
+    round: number
+  ): Promise<CursorsState> {
+    if (!reviewVerificationEnabled(start)) return cursors;
+    let author: string | undefined;
+    let productPin: string | undefined;
+    let submissionSha: string | undefined;
+    let kind: ReviewVerificationTarget["kind"];
+    if (stepId === "R6.ballot") {
+      author = cursors.derived.implementationSelection?.reviser;
+      const revision = acceptedAt(cursors, "R6.revise", true, round).find((entry) => entry.agent === author);
+      productPin = revision?.productPin;
+      submissionSha = revision?.submissionSha;
+      kind = "revision";
+    } else {
+      const authority = finalAuthority(cursors);
+      const chain = finalReviewChain(start, cursors);
+      if (authority === null || chain === null || chain.inconsistent !== null) return cursors;
+      author = authority.author;
+      productPin = chain.pin;
+      submissionSha = chain.rounds.filter((entry) => entry.fix !== null).at(-1)?.fix?.submissionSha ?? authority.revision.commitSha;
+      kind = "final-review";
+    }
+    if (author === undefined || productPin === undefined || submissionSha === undefined) return cursors;
+    const plan = await this.resolveFullVerificationPlan(start, cursors, author, productPin);
+    this.authority(cursors);
+    const target: ReviewVerificationTarget = { kind, round, productPin, policyDigest: plan.policyDigest, submissionSha };
+    const existingBound = sameReviewTarget(cursors.reviewVerification?.current, target)
+      ? currentReviewVerification(start, cursors)
+      : undefined;
+    if (existingBound !== undefined) {
+      if (!existsSync(existingBound.evidencePath)) exportReviewVerification(this.paths, start, existingBound);
+      return cursors;
+    }
+    const priorPass = matchingReviewVerification(start, cursors, {
+      productPin,
+      policyDigest: plan.policyDigest,
+      status: "passed"
+    });
+    const priorExact = matchingReviewVerification(start, cursors, {
+      productPin,
+      policyDigest: plan.policyDigest,
+      submissionSha,
+      round
+    });
+    const evidencePath = priorExact?.evidencePath ??
+      reviewVerificationEvidencePath(this.paths, round, productPin, plan.policyDigest);
+    const now = this.now();
+    const record: ReviewVerificationRecord = priorPass !== undefined
+      ? {
+          ...priorPass,
+          round,
+          submissionSha,
+          actionId: undefined,
+          evidencePath,
+          updatedAt: priorPass.updatedAt
+        }
+      : priorExact ?? {
+          issueSessionId: start.issueSessionId,
+          baselineSha: start.baselineSha,
+          round,
+          productPin,
+          policyDigest: plan.policyDigest,
+          submissionSha,
+          status: "pending",
+          command: null,
+          exitCode: null,
+          receiptId: null,
+          logPath: null,
+          failure: null,
+          excerpt: null,
+          evidencePath,
+          results: [],
+          updatedAt: now
+        };
+    const next = this.mutate(cursors, (current) => ({
+      ...current,
+      reviewVerification: upsertReviewVerification(current, target, record),
+      updatedAt: now
+    }));
+    exportReviewVerification(this.paths, start, record);
+    return next;
+  }
+
+  private reviewOrdersDelivered(
+    start: StartState,
+    cursors: CursorsState,
+    stepId: "R6.ballot" | "R6.final-review",
+    round: number
+  ): boolean {
+    let pendingAgents: string[];
+    if (stepId === "R6.ballot") {
+      pendingAgents = cursors.activeRoster.filter((agent) =>
+        !cursors.acceptedResponses.some((response) =>
+          response.stepId === "R6.ballot" && response.round === round && response.agent === agent));
+    } else {
+      const owed = nextFinalReview(start, cursors);
+      if (owed?.type !== "review") return true;
+      pendingAgents = [owed.agent];
+    }
+    const lifecycle = readAgentLifecycle(this.paths);
+    for (const agent of pendingAgents) {
+      const cursor = cursors.agents[agent];
+      if (cursor === undefined || cursor.stepId !== stepId || cursor.actionId === null ||
+          cursor.actionDigest === null || cursor.status === "idle") {
+        return false;
+      }
+      if (cursor.status === "intent" || cursor.status === "verifying" ||
+          readCompletion(agentRuntimePaths(this.paths, agent).complete).status !== "missing") {
+        continue;
+      }
+      const config = start.agents.find((entry) => entry.id === agent);
+      if (this.terminal !== null && (config?.delivery === "nudge" || config?.delivery === "both")) {
+        const action = lifecycle.agents[agent]?.action;
+        if (action?.actionId !== cursor.actionId || action.actionDigest !== cursor.actionDigest ||
+            action.delivery === "ordered") {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  private async runFullReviewSuite(
+    start: StartState,
+    order: Pick<InternalOrder, "agent" | "actionId">,
+    cursors: CursorsState,
+    pin: string,
+    plan: Awaited<ReturnType<CoordinatorRunLoop["resolveFullVerificationPlan"]>>
+  ): Promise<
+    | { status: "waiting"; waitingFor: string }
+    | { status: "passed"; results: CheckResult[]; command: string | null; exitCode: number; receiptId: string | null; logPath: string | null }
+    | { status: "failed"; results: CheckResult[]; command: string; exitCode: number; logPath: string | null; failure: string; excerpt: string; note: string | null }
+    | { status: "baseline-failed"; results: CheckResult[]; command: string; exitCode: number; logPath: string | null; failure: string; excerpt: string; baselineExcerpt: string; baselineLog: string | null; note: string | null }
+  > {
+    const verified = await this.runGateVerification(
+      start, order, cursors, "review", pin, plan.selected, plan.commands, plan.policyDigest
+    );
+    this.authority(cursors);
+    if (verified.status === "waiting") return { status: "waiting", waitingFor: verified.waitingFor };
+    if (verified.status === "passed") {
+      const primary = verified.results.at(-1);
+      return {
+        status: "passed",
+        results: verified.results,
+        command: primary === undefined ? null : primary.argv.join(" "),
+        exitCode: 0,
+        receiptId: primary?.receiptId ?? null,
+        logPath: primary?.logPath ?? null
+      };
+    }
+    const baseline = await this.checkMatchingBaseline(
+      start, order, cursors, "review", plan.selected, plan.commands, plan.policyDigest, verified
+    );
+    this.authority(cursors);
+    if (baseline?.status === "waiting") return { status: "waiting", waitingFor: baseline.waitingFor };
+    if (baseline?.status === "failed" && sameBaselineFailure(verified, baseline)) {
+      return {
+        status: "baseline-failed",
+        results: verified.results,
+        command: verified.failed.argv.join(" "),
+        exitCode: verified.failed.exitCode,
+        logPath: verified.failed.logPath ?? null,
+        failure: verified.failure,
+        excerpt: verified.excerpt,
+        baselineExcerpt: baseline.excerpt,
+        baselineLog: baseline.failed.logPath ?? null,
+        note: verified.note
+      };
+    }
+    return {
+      status: "failed",
+      results: verified.results,
+      command: verified.failed.argv.join(" "),
+      exitCode: verified.failed.exitCode,
+      logPath: verified.failed.logPath ?? null,
+      failure: verified.failure,
+      excerpt: verified.excerpt,
+      note: verified.note
+    };
+  }
+
+  private async maybeRunReviewVerification(start: StartState, cursors: CursorsState): Promise<CursorsState> {
+    if (!reviewVerificationEnabled(start) || cursors.paused || cursors.abandoned || cursors.completed || cursors.ownerQuestion !== null) {
+      return cursors;
+    }
+    const step = cursors.issueCursor.stepId;
+    let mode: "R6.ballot" | "R6.final-review";
+    let round: number;
+    let author: string | undefined;
+    let pauseIfNoReviewer = false;
+    if (step === "R6.ballot") {
+      if (cursors.derived.consensus !== null) return cursors;
+      mode = "R6.ballot";
+      round = cursors.issueCursor.round ?? 1;
+      author = cursors.derived.implementationSelection?.reviser;
+    } else if ((step === "R6.final-review" || step === "R6.final-fix") && finalReviewEnabled(start)) {
+      const owed = nextFinalReview(start, cursors);
+      if (owed?.type !== "review" && owed?.type !== "finalize") return cursors;
+      mode = "R6.final-review";
+      round = owed.type === "review" ? owed.round : Math.max(1, finalReviewChain(start, cursors)?.rounds.at(-1)?.round ?? 1);
+      author = finalAuthority(cursors)?.author;
+      pauseIfNoReviewer = owed.type === "finalize";
+    } else {
+      return cursors;
+    }
+    if (author === undefined) return cursors;
+
+    cursors = await this.ensureReviewTargetBound(start, cursors, mode, round);
+    const target = cursors.reviewVerification?.current;
+    let record = currentReviewVerification(start, cursors);
+    if (target == null || record === undefined) return cursors;
+    if (!existsSync(record.evidencePath)) exportReviewVerification(this.paths, start, record);
+
+    if (record.status === "baseline-failed") {
+      const resetAt = this.now();
+      const reset: ReviewVerificationRecord = {
+        ...record,
+        status: "pending",
+        command: null,
+        exitCode: null,
+        receiptId: null,
+        logPath: null,
+        failure: null,
+        excerpt: null,
+        baselineExcerpt: undefined,
+        baselineLog: undefined,
+        results: [],
+        updatedAt: resetAt
+      };
+      cursors = this.mutate(cursors, (current) => ({
+        ...current,
+        reviewVerification: upsertReviewVerification(current, target, reset),
+        updatedAt: resetAt
+      }));
+      exportReviewVerification(this.paths, start, reset);
+      record = reset;
+    }
+
+    if (record.status === "passed") return cursors;
+    if (record.status === "failed") {
+      if (pauseIfNoReviewer) {
+        const pausedAt = this.now();
+        const paused = this.mutate(cursors, (current) => {
+          appendJournal(this.paths, { type: "paused", agent: author, details: {
+            reason: "review-verification-failed-no-reviewer", productPin: record.productPin, command: record.command, logPath: record.logPath
+          } }, pausedAt);
+          return setPaused(current, true, pausedAt);
+        });
+        this.log(`[ACTION] Review verification failed for ${record.productPin} with no reviewer available: ${record.failure ?? record.command ?? "failed"} (evidence: ${record.evidencePath}).`);
+        return paused;
+      }
+      return cursors;
+    }
+
+    if (!pauseIfNoReviewer && !this.reviewOrdersDelivered(start, cursors, mode, round)) {
+      return cursors;
+    }
+
+    const plan = await this.resolveFullVerificationPlan(start, cursors, author, target.productPin);
+    this.authority(cursors);
+    const runnerOrder = { agent: author, actionId: cursors.agents[author]?.actionId ?? this.actionId() };
+    const outcome = await this.runFullReviewSuite(start, runnerOrder, cursors, target.productPin, plan);
+    if (outcome.status === "waiting") return cursors;
+
+    const settledAt = this.now();
+    const settled: ReviewVerificationRecord = outcome.status === "passed"
+      ? {
+          issueSessionId: start.issueSessionId,
+          baselineSha: start.baselineSha,
+          round: target.round,
+          productPin: target.productPin,
+          policyDigest: target.policyDigest,
+          submissionSha: target.submissionSha,
+          status: "passed",
+          command: outcome.command,
+          exitCode: outcome.exitCode,
+          receiptId: outcome.receiptId,
+          logPath: outcome.logPath,
+          failure: null,
+          excerpt: null,
+          evidencePath: record.evidencePath,
+          results: outcome.results.map((entry) => ({ ...entry, argv: [...entry.argv] })),
+          updatedAt: settledAt
+        }
+      : {
+          issueSessionId: start.issueSessionId,
+          baselineSha: start.baselineSha,
+          round: target.round,
+          productPin: target.productPin,
+          policyDigest: target.policyDigest,
+          submissionSha: target.submissionSha,
+          status: outcome.status,
+          command: outcome.command,
+          exitCode: outcome.exitCode,
+          receiptId: null,
+          logPath: outcome.logPath,
+          failure: outcome.note === null ? outcome.failure : `${outcome.failure}; ${outcome.note}`,
+          excerpt: outcome.excerpt,
+          ...(outcome.status === "baseline-failed" ? { baselineExcerpt: outcome.baselineExcerpt, baselineLog: outcome.baselineLog } : {}),
+          evidencePath: record.evidencePath,
+          results: outcome.results.map((entry) => ({ ...entry, argv: [...entry.argv] })),
+          updatedAt: settledAt
+        };
+    const next = this.mutate(cursors, (current) => {
+      if (!sameReviewTarget(current.reviewVerification?.current, target)) {
+        throw new StateConflictError("Review verification target changed before settlement.");
+      }
+      appendJournal(this.paths, {
+        type: "review-verification",
+        agent: author,
+        details: {
+          stepId: mode,
+          round: target.round,
+          pin: target.productPin,
+          policyDigest: target.policyDigest,
+          status: settled.status,
+          command: settled.command,
+          exitCode: settled.exitCode,
+          receiptId: settled.receiptId,
+          logPath: settled.logPath,
+          evidencePath: settled.evidencePath
+        }
+      }, settledAt);
+      const updated = {
+        ...current,
+        reviewVerification: upsertReviewVerification(current, target, settled),
+        updatedAt: settledAt
+      };
+      if (settled.status === "baseline-failed" || (settled.status === "failed" && pauseIfNoReviewer)) {
+        appendJournal(this.paths, {
+          type: "paused",
+          agent: author,
+          details: { reason: settled.status, productPin: settled.productPin, command: settled.command, logPath: settled.logPath }
+        }, settledAt);
+        return setPaused(updated, true, settledAt);
+      }
+      return updated;
+    });
+    exportReviewVerification(this.paths, start, settled);
+    if (settled.status === "baseline-failed") {
+      this.log(reviewVerificationFailureMessage(start, settled, true));
+    } else if (settled.status === "failed" && pauseIfNoReviewer) {
+      this.log(`[ACTION] Review verification failed for ${settled.productPin} with no reviewer available: ${settled.failure ?? settled.command ?? "failed"} (evidence: ${settled.evidencePath}).`);
+    }
+    return next;
+  }
+
+  private async verifyPreAcceptanceFullChecks(
     start: StartState,
     order: InternalOrder,
+    observation: EvidenceObservation,
+    cursors: CursorsState
+  ): Promise<{ cursors: CursorsState; observation: EvidenceObservation; pausedCursors?: CursorsState }> {
+    if (!reviewVerificationEnabled(start) || observation.status !== "satisfied" || observation.productPin === undefined) {
+      return { cursors, observation };
+    }
+    const isCappedRevision = order.stepId === "R6.revise" && order.round === start.maxRevisionRounds;
+    const isFinalFix = order.stepId === "R6.final-fix";
+    if (!isCappedRevision && !isFinalFix) return { cursors, observation };
+
+    const pin = observation.productPin;
+    const round = order.round ?? 1;
+    const kind: ReviewVerificationTarget["kind"] = isFinalFix ? "final-fix" : "capped-revision";
+    const plan = await this.resolveFullVerificationPlan(start, cursors, order.agent, pin, pin, {
+      stepId: order.stepId,
+      agent: order.agent,
+      productPin: pin,
+      checkProposal: observation.checkProposal
+    });
+    this.authority(cursors);
+    const target: ReviewVerificationTarget = {
+      kind,
+      round,
+      productPin: pin,
+      policyDigest: plan.policyDigest,
+      submissionSha: observation.submissionSha,
+      actionId: order.actionId
+    };
+    const evidencePath = reviewVerificationEvidencePath(this.paths, round, pin, plan.policyDigest);
+    const existingPass = matchingReviewVerification(start, cursors, {
+      productPin: pin,
+      policyDigest: plan.policyDigest,
+      status: "passed"
+    });
+    if (existingPass !== undefined) {
+      const now = this.now();
+      const reusedRecord: ReviewVerificationRecord = {
+        ...existingPass,
+        round,
+        submissionSha: observation.submissionSha,
+        actionId: order.actionId,
+        evidencePath: existingPass.evidencePath,
+        updatedAt: existingPass.updatedAt
+      };
+      const next = this.mutate(cursors, (current) => ({
+        ...current,
+        reviewVerification: upsertReviewVerification(current, target, reusedRecord),
+        updatedAt: now
+      }));
+      if (!existsSync(reusedRecord.evidencePath)) exportReviewVerification(this.paths, start, reusedRecord);
+      return { cursors: next, observation };
+    }
+
+    const outcome = await this.runFullReviewSuite(start, order, cursors, pin, plan);
+    if (outcome.status === "waiting") {
+      return { cursors, observation: waitingObservation(observation, outcome.waitingFor) };
+    }
+    const settledAt = this.now();
+    if (outcome.status === "passed") {
+      const record: ReviewVerificationRecord = {
+        issueSessionId: start.issueSessionId,
+        baselineSha: start.baselineSha,
+        round,
+        productPin: pin,
+        policyDigest: plan.policyDigest,
+        submissionSha: observation.submissionSha,
+        actionId: order.actionId,
+        status: "passed",
+        command: outcome.command,
+        exitCode: outcome.exitCode,
+        receiptId: outcome.receiptId,
+        logPath: outcome.logPath,
+        failure: null,
+        excerpt: null,
+        evidencePath,
+        results: outcome.results.map((entry) => ({ ...entry, argv: [...entry.argv] })),
+        updatedAt: settledAt
+      };
+      const next = this.mutate(cursors, (current) => {
+        appendJournal(this.paths, {
+          type: "review-verification",
+          agent: order.agent,
+          actionId: order.actionId,
+          submissionSha: observation.submissionSha,
+          details: {
+            stepId: order.stepId,
+            round,
+            pin,
+            policyDigest: plan.policyDigest,
+            status: "passed",
+            command: record.command,
+            exitCode: 0,
+            receiptId: record.receiptId,
+            logPath: record.logPath,
+            evidencePath
+          }
+        }, settledAt);
+        return {
+          ...current,
+          reviewVerification: upsertReviewVerification(current, target, record),
+          updatedAt: settledAt
+        };
+      });
+      exportReviewVerification(this.paths, start, record);
+      return { cursors: next, observation };
+    }
+    if (outcome.status === "baseline-failed") {
+      const record: ReviewVerificationRecord = {
+        issueSessionId: start.issueSessionId,
+        baselineSha: start.baselineSha,
+        round,
+        productPin: pin,
+        policyDigest: plan.policyDigest,
+        submissionSha: observation.submissionSha,
+        actionId: order.actionId,
+        status: "baseline-failed",
+        command: outcome.command,
+        exitCode: outcome.exitCode,
+        receiptId: null,
+        logPath: outcome.logPath,
+        failure: outcome.note === null ? outcome.failure : `${outcome.failure}; ${outcome.note}`,
+        excerpt: outcome.excerpt,
+        baselineExcerpt: outcome.baselineExcerpt,
+        baselineLog: outcome.baselineLog,
+        evidencePath,
+        results: outcome.results.map((entry) => ({ ...entry, argv: [...entry.argv] })),
+        updatedAt: settledAt
+      };
+      const paused = this.mutate(cursors, (current) => {
+        appendJournal(this.paths, {
+          type: "review-verification",
+          agent: order.agent,
+          actionId: order.actionId,
+          submissionSha: observation.submissionSha,
+          details: {
+            stepId: order.stepId,
+            round,
+            pin,
+            policyDigest: plan.policyDigest,
+            status: "baseline-failed",
+            command: record.command,
+            exitCode: record.exitCode,
+            logPath: record.logPath,
+            baselineLog: record.baselineLog,
+            evidencePath
+          }
+        }, settledAt);
+        appendJournal(this.paths, {
+          type: "paused",
+          agent: order.agent,
+          actionId: order.actionId,
+          details: { reason: "baseline-failed", productPin: pin, command: record.command, logPath: record.logPath }
+        }, settledAt);
+        return setPaused({
+          ...current,
+          reviewVerification: upsertReviewVerification(current, target, record),
+          updatedAt: settledAt
+        }, true, settledAt);
+      });
+      exportReviewVerification(this.paths, start, record);
+      this.log(reviewVerificationFailureMessage(start, record, true));
+      return { cursors: paused, observation, pausedCursors: paused };
+    }
+
+    const failedRecord: ReviewVerificationRecord = {
+      issueSessionId: start.issueSessionId,
+      baselineSha: start.baselineSha,
+      round,
+      productPin: pin,
+      policyDigest: plan.policyDigest,
+      submissionSha: observation.submissionSha,
+      actionId: order.actionId,
+      status: "failed",
+      command: outcome.command,
+      exitCode: outcome.exitCode,
+      receiptId: null,
+      logPath: outcome.logPath,
+      failure: outcome.note === null ? outcome.failure : `${outcome.failure}; ${outcome.note}`,
+      excerpt: outcome.excerpt,
+      evidencePath,
+      results: outcome.results.map((entry) => ({ ...entry, argv: [...entry.argv] })),
+      updatedAt: settledAt
+    };
+    exportReviewVerification(this.paths, start, failedRecord);
+    appendJournal(this.paths, {
+      type: "review-verification",
+      agent: order.agent,
+      actionId: order.actionId,
+      submissionSha: observation.submissionSha,
+      details: {
+        stepId: order.stepId,
+        round,
+        pin,
+        policyDigest: plan.policyDigest,
+        status: "failed",
+        command: failedRecord.command,
+        exitCode: failedRecord.exitCode,
+        logPath: failedRecord.logPath,
+        evidencePath
+      }
+    }, settledAt);
+    return {
+      cursors,
+      observation: {
+        ...observation,
+        status: "rejected",
+        outstanding: [
+          `review check ${outcome.failure}${outcome.excerpt ? `: ${outcome.excerpt}` : ""}` +
+          `${outcome.logPath ? ` (log: ${outcome.logPath})` : ""}${outcome.note === null ? "" : `; ${outcome.note}`}` +
+          ` (evidence: ${evidencePath})`
+        ]
+      }
+    };
+  }
+
+  private async checkFinalReviewVerification(
+    start: StartState,
+    order: InternalOrder,
+    observation: EvidenceObservation,
+    cursors: CursorsState
+  ): Promise<EvidenceObservation> {
+    if (!reviewVerificationEnabled(start) || order.stepId !== "R6.final-review" ||
+        observation.status !== "satisfied" || observation.finalReview === undefined) {
+      return observation;
+    }
+    const author = finalAuthority(cursors)?.author;
+    if (author === undefined) return observation;
+    const pin = observation.finalReview.reviewedSha;
+    const plan = await this.resolveFullVerificationPlan(start, cursors, author, pin);
+    this.authority(cursors);
+    const record = matchingReviewVerification(start, cursors, {
+      productPin: pin,
+      policyDigest: plan.policyDigest,
+      status: "passed"
+    }) ?? matchingReviewVerification(start, cursors, {
+      productPin: pin,
+      policyDigest: plan.policyDigest
+    });
+    if (record === undefined || record.status === "pending" || record.status === "baseline-failed") {
+      return {
+        ...observation,
+        status: "retry",
+        outstanding: [`waiting for coordinator verification of reviewed commit ${pin.slice(0, 12)} to finish`]
+      };
+    }
+    if (record.status === "failed" && blockersOf(observation.finalReview).length === 0) {
+      return {
+        ...observation,
+        status: "rejected",
+        outstanding: [
+          `Coordinator verification failed on ${pin.slice(0, 12)} (${record.command ?? "check"} exit ${record.exitCode ?? 1}): ` +
+          `${record.failure ?? "failed"}${record.excerpt ? `\n${record.excerpt}` : ""}` +
+          `${record.logPath ? ` (log: ${record.logPath})` : ""} (evidence: ${record.evidencePath}). ` +
+          "Evaluate the reported failure and record a blocking finding instead of clearing the review."
+        ]
+      };
+    }
+    return observation;
+  }
+
+  private async runGateVerification(
+    start: StartState,
+    order: Pick<InternalOrder, "agent" | "actionId">,
     cursors: CursorsState,
-    phase: "candidate" | "finalization",
+    phase: "candidate" | "review" | "finalization",
     pin: string,
     classification: { kind: "coordination" | "documentation" | "product"; reason: string; inputIdentity: string },
     commands: readonly CheckCommand[],
@@ -4103,13 +4938,41 @@ export class CoordinatorRunLoop {
     );
   }
 
-  private applyDerivedConsensus(start: StartState, cursors: CursorsState, round: number): CursorsState {
+  private async applyDerivedConsensus(start: StartState, cursors: CursorsState, round: number): Promise<CursorsState> {
     const record = computeConsensusDerived(cursors, round, this.now());
     const capped = record?.algorithm === "revision-limit-active-roster-v1";
+    let requiredPolicyDigest: string | undefined;
+    if (reviewVerificationEnabled(start) && record !== null) {
+      const author = cursors.derived.implementationSelection?.reviser ??
+        record.inputs.find((entry) => entry.kind === "revision")?.agent;
+      if (author === undefined) throw new StateConflictError("Cannot verify consensus pin without its authorized author.");
+      const plan = await this.resolveFullVerificationPlan(start, cursors, author, record.consensusPin);
+      this.authority(cursors);
+      requiredPolicyDigest = plan.policyDigest;
+      if (matchingReviewVerification(start, cursors, {
+        productPin: record.consensusPin,
+        policyDigest: requiredPolicyDigest,
+        status: "passed"
+      }) === undefined) {
+        throw new StateConflictError(`Consensus pin ${record.consensusPin} lacks a passing coordinator review verification.`);
+      }
+    }
     return this.persistDerivedDecision(
       cursors,
       "consensus",
-      (current, now, supersedes) => computeConsensusDerived(current, round, now, supersedes),
+      (current, now, supersedes) => {
+        const derived = computeConsensusDerived(current, round, now, supersedes);
+        if (derived !== null && requiredPolicyDigest !== undefined) {
+          if (matchingReviewVerification(start, current, {
+            productPin: derived.consensusPin,
+            policyDigest: requiredPolicyDigest,
+            status: "passed"
+          }) === undefined) {
+            throw new StateConflictError(`Consensus pin ${derived.consensusPin} lacks a passing coordinator review verification.`);
+          }
+        }
+        return derived;
+      },
       (persisted) => {
         const next = capped ? { stepId: "R6.follow-up" as const, round } : postConsensusStep(start, persisted);
         return next === null ? null : { type: "advance-step", from: "R6.ballot", to: next.stepId, round: next.round };
@@ -4156,7 +5019,7 @@ export class CoordinatorRunLoop {
       } else if (decision.type === "derive-implementation-selection") {
         next = this.applyDerivedImplementationSelection(next);
       } else if (decision.type === "derive-consensus") {
-        next = this.applyDerivedConsensus(start, next, decision.round);
+        next = await this.applyDerivedConsensus(start, next, decision.round);
       } else if (decision.type === "advance-step") {
         next = this.advance(next, decision);
       } else if (decision.type === "retire-terminal-question") {
@@ -4468,6 +5331,13 @@ export class CoordinatorRunLoop {
       this.authority(cursors);
       observation = await this.verifyCandidateChecks(start, order, observation, cursors);
       this.authority(cursors);
+      const preAccepted = await this.verifyPreAcceptanceFullChecks(start, order, observation, cursors);
+      if (preAccepted.pausedCursors !== undefined) return preAccepted.pausedCursors;
+      cursors = preAccepted.cursors;
+      observation = preAccepted.observation;
+      this.authority(cursors);
+      observation = await this.checkFinalReviewVerification(start, order, observation, cursors);
+      this.authority(cursors);
       observations.push(observation);
       }
 
@@ -4508,6 +5378,8 @@ export class CoordinatorRunLoop {
         }
         if (decisions.every((decision) => decision.type === "owner-action-required")) break;
       }
+      cursors = await this.maybeRunReviewVerification(start, cursors);
+      if (cursors.paused) return cursors;
       const waiting = cursors.activeRoster
         .map((agent) => {
           const cursor = cursors.agents[agent];

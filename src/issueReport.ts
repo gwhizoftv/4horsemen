@@ -1,6 +1,14 @@
 import { NO_CHECKS } from "./projectChecks.js";
 import { finalAuthority, finalReviewEnabled, finalReviewOutcome, selectFinalReviewer } from "./finalReview.js";
-import { currentFinalRetry, isGrokSeat, type BallotBatch, type CursorsState, type StartState } from "./state.js";
+import {
+  currentFinalRetry,
+  currentReviewVerification,
+  isGrokSeat,
+  type BallotBatch,
+  type CursorsState,
+  type ReviewVerificationRecord,
+  type StartState
+} from "./state.js";
 import { coordMergesPullRequest, describeWorkflowStep, roundForStep, type WorkflowStepId } from "./steps.js";
 import { containmentCoverage } from "./agentLifecycle.js";
 import { containmentPolicy } from "./shellGuard.js";
@@ -41,6 +49,20 @@ export const finalRetryMessage = (start: StartState, retry: NonNullable<CursorsS
   `Baseline ${retry.baselineSha}: ${retry.baselineExcerpt} (log: ${retry.baselineLog})\n` +
   (manualPaused ? `Repair the shared failure and run ${issueCommand("resume", start.issue, start.coordRoot)} to verify the approved commit again.`
     : "Final verification of the approved commit is pending.");
+};
+
+export const reviewVerificationFailureMessage = (
+  start: StartState,
+  record: ReviewVerificationRecord,
+  manualPaused: boolean
+): string => {
+  const command = record.command ?? "verification";
+  return `Check ${command} failed on both the review target and frozen baseline.\n` +
+    `Review target ${record.productPin}: ${record.excerpt ?? record.failure ?? "failed"}${record.logPath ? ` (log: ${record.logPath})` : ""}\n` +
+    `Baseline ${record.baselineSha}: ${record.baselineExcerpt ?? "failed"}${record.baselineLog ? ` (log: ${record.baselineLog})` : ""}\n` +
+    (manualPaused
+      ? `Repair the shared failure and run ${issueCommand("resume", start.issue, start.coordRoot)} to verify the review target again.`
+      : "Review verification of the review target is pending.");
 };
 
 const stageNames: Record<WorkflowStepId, string> = {
@@ -227,6 +249,10 @@ export const renderIssueReport = (
   const retry = currentFinalRetry(cursors);
   if (retry && retry.issueSessionId === start.issueSessionId && retry.baselineSha === start.baselineSha) {
     lines.push(finalRetryMessage(start, retry, cursors.manualPaused));
+  }
+  const reviewFailure = !cursors.completed && !cursors.abandoned ? currentReviewVerification(start, cursors) : undefined;
+  if (reviewFailure?.status === "baseline-failed") {
+    lines.push(reviewVerificationFailureMessage(start, reviewFailure, cursors.manualPaused));
   }
   const amendment = cursors.checkAmendments?.at(-1);
   if ((amendment?.commands ?? start.checks).length === 0) lines.push(NO_CHECKS);

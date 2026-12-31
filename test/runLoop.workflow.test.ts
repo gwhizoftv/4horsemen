@@ -978,9 +978,17 @@ describe("effectful run loop", () => {
     writeFileSync(agentRuntimePaths(paths, "claude").ready, `ready ${actionId}\n`);
 
     const progress: string[] = [];
-    const loop = new CoordinatorRunLoop(paths, { tmux: null, log: (message) => progress.push(message) });
+    writeFileSync(paths.start, JSON.stringify({ ...start, reviewVerification: true }));
+    let verifyCalls = 0;
+    const loop = new CoordinatorRunLoop(paths, {
+      tmux: null,
+      processRunner: async () => { verifyCalls += 1; return { exitCode: 0, stdout: "", stderr: "" }; },
+      log: (message) => progress.push(message)
+    });
     loop.reminders().find((item) => item.label === "claude")!.request();
     const after = await loop.runTick();
+    expect(verifyCalls).toBe(0);
+    expect(after.reviewVerification).toBeUndefined();
     expect(progress.findIndex((message) => message.includes("completion marker received")))
       .toBeLessThan(progress.findIndex((message) => message.includes("private response validated and accepted")));
     expect(progress.join("\n")).not.toMatch(/approve|The revision is ready/);

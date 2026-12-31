@@ -189,6 +189,37 @@ const candidateResultsSection = (results: InternalOrder["candidateResults"] = []
     `${PATH_ENCODING_NOTE}\n\n` + lines.join("\n");
 };
 
+const reviewVerificationSection = (rv: InternalOrder["reviewVerification"]): string => {
+  if (rv === undefined || !shaPattern.test(rv.productPin)) return "";
+  const lines: string[] = [
+    `- Evidence file: ${encodePath(rv.evidencePath)}`,
+    `Product pin: \`${rv.productPin}\``,
+    `Status: ${rv.status}`
+  ];
+  if (rv.command !== null) lines.push(`Command: \`${rv.command}\``);
+  if (rv.exitCode !== null) lines.push(`Exit code: ${rv.exitCode}`);
+  if (rv.receiptId !== null) lines.push(`Receipt: \`${rv.receiptId}\``);
+  if (rv.logPath !== null) lines.push(`Log: ${encodePath(rv.logPath)}`);
+  if (rv.failure !== null) lines.push(`Failure: ${rv.failure}`);
+  if (rv.excerpt !== null && rv.excerpt !== "") lines.push(`Excerpt:\n\`\`\`text\n${rv.excerpt}\n\`\`\``);
+  for (const result of rv.results) {
+    lines.push(
+      `Check \`${result.name}\`: exit ${result.exitCode} ` +
+      `(${result.reused === true ? "reused" : result.joined === true ? "joined" : "ran"})` +
+      (result.receiptId === undefined ? "" : ` receipt \`${result.receiptId}\``) +
+      (result.logPath === undefined ? "" : ` log ${encodePath(result.logPath)}`)
+    );
+  }
+  const guidance = rv.role === "reviser"
+    ? "Coordinator full verification failed on the prior revision above. Fix the reported verification failure in addition to any review feedback before pinning your revised commit."
+    : rv.role === "final-reviewer"
+      ? "Coord runs the full declared verification suite for the commit under review and updates the evidence file above. Read the terminal result from that file, evaluate any reported failure, and record a blocking finding for corrections without running the suite yourself. A pending or missing result is not a pass."
+      : "Coord runs the full declared verification suite for this revision and updates the evidence file above. Read the terminal result from that file before submitting your ballot, evaluate any reported failure, and request corrections without running the suite yourself. A pending or missing result is not a pass.";
+  return "\n\n## Coordinator verification evidence\n\n" +
+    `${guidance} ${PATH_ENCODING_NOTE.replace("relative to the repository root", "absolute")}\n\n` +
+    lines.join("\n");
+};
+
 const WIDER_RUN_NOTE =
   "Only when this issue is about the tests themselves may its approved plan explicitly ask for a wider run.";
 
@@ -223,7 +254,8 @@ const verificationSection = (order: InternalOrder): string => {
       ? REVIEW_TESTS_RULE + " "
       : "Reviewers read existing verification results for unchanged implementations and run additional tests only to investigate a finding; missing results are not a pass. ";
   }
-  return candidateResultsSection(order.candidateResults) + "\n\n## Verification responsibilities\n\n" + responsibility +
+  return candidateResultsSection(order.candidateResults) + reviewVerificationSection(order.reviewVerification) +
+    "\n\n## Verification responsibilities\n\n" + responsibility +
     coordinatorVerificationNote(order) + "\n\n" + reviewer +
     "Hooks classify the staged index and outgoing ranges: allowlisted documentation uses the declared docs profile; mixed or unknown changes retain product checks. " +
     "The coordinator validates artifacts, pins, and evidence, and owns any configured final checks at the approved pin against the frozen issue baseline. " +
