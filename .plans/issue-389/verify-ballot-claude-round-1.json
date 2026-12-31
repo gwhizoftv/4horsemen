@@ -1,0 +1,22 @@
+{
+  "actionId": "2ad32e8f-1685-4c6a-8859-5e95dcf055bd",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "af158f4dc75714fc37eeed31bfdf68fb3ccac1d79503e7cddd1623047abcdb72",
+  "issue": 389,
+  "issueSessionId": "issue-389:29834a4ad561593894a3ae8794d3f40f30a1abe4",
+  "protocolVersion": 2,
+  "rationale": "The revised design resolves all nineteen ballot items and the review findings, but its file map omits the only existing test of startIssue's frozen settings and the report code needed to explain the new baseline-failure pause to the owner.",
+  "requiredChanges": [
+    "Add test/cli.test.ts to the file map and extend its existing case 'freezes the final reviewer preference at start...' to assert that startIssue saves reviewVerification true for a consensus issue and omits it for solo. test/integration.test.ts builds its state with initializeOperationalState and never calls startIssue, so its planned frozen-flag assertion only checks fixture input. As written, an implementation could omit the src/cli.ts change, leave the feature off for every real issue, and still pass every listed test.",
+    "Add src/issueReport.ts and test/issueReport.test.ts to the file map. When the current target's record is baseline-failed, renderIssueReport must show the command, both excerpts and logs, and the coord resume command, reusing the finalRetryMessage wording where practical. Section 5 pauses through setPaused without finalRetry, and the report explains check failures only from finalRetry. An owner who runs coord status or restarts coord would therefore see only a generic manual pause, could resume without repairing anything, and would hit the same pause again. Add one focused report case."
+  ],
+  "responseSha256": "3930f7da10bb95626ca1eee15a6b676218f8137a92d332b35f6f4a2bb2c4fb77",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "b52ac598311abf1fd28703856e7b4df1db5bc9ea",
+    "path": ".plans/issue-389/plan.md"
+  },
+  "round": 1
+}

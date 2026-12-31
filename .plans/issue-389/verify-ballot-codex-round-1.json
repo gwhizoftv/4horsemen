@@ -1,0 +1,19 @@
+{
+  "actionId": "1199820c-bc95-4332-8fd4-a049a89e1b5d",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "af158f4dc75714fc37eeed31bfdf68fb3ccac1d79503e7cddd1623047abcdb72",
+  "issue": 389,
+  "issueSessionId": "issue-389:29834a4ad561593894a3ae8794d3f40f30a1abe4",
+  "protocolVersion": 2,
+  "rationale": "The revised design, file map and tests address all 19 changes and review findings by preserving delivery overlap and sealed ballots, keeping terminal failures repairable, and sharing policy resolution and receipt validation with finalization.",
+  "requiredChanges": [],
+  "responseSha256": "5ce3a9a29be90cd8e6bae1bd22ad6c7efc6cb0b8773888cfcc39be8774b54b47",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "b52ac598311abf1fd28703856e7b4df1db5bc9ea",
+    "path": ".plans/issue-389/plan.md"
+  },
+  "round": 1
+}
