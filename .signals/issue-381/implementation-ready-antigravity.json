@@ -1,0 +1,17 @@
+{
+  "protocolVersion": 1,
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "agent": "antigravity",
+  "inputSetHash": "2c8ac97617cd59667254b01dc819741f76ff7e7b4dcd6c96a5b4a5915e548607",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "0f1a38a74c187c57ab52cda3e787571b548ce4f9",
+  "scopeHash": "f89f849d3bfccd01228939688d93a636ee0302d03eda5b7e40346d203d3a8ea4",
+  "approvedPaths": [
+    "docs/setup-workspace.md",
+    "scripts/bootstrap.sh",
+    "src/cli.ts",
+    "test/bootstrap.test.ts",
+    "test/cli.test.ts"
+  ]
+}
