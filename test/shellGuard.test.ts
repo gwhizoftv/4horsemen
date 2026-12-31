@@ -1,11 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
+import { observeAgentLifecycle, recordContainmentEvidence } from "../src/agentLifecycle.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { initializeOperationalState } from "../src/state.js";
-import { containmentPolicy, recordContainmentProbe, guardShellRequest, shellGuardResponse, staticGitCalls } from "../src/shellGuard.js";
+import {
+  containmentPolicy, ingestContainmentProbe, reusableGuards, recordContainmentProbe, guardShellRequest,
+  shellGuardResponse, staticGitCalls
+} from "../src/shellGuard.js";
 import { effectOptions, writeGitWrapper } from "../src/setupWorkspace.js";
 import { plainClone } from "./support/plainClones.js";
 import { addConfig, git, makeGitRepo, makeTempDirectory, repoRoot, type TempDirectory } from "./support/workspaceFixture.js";
@@ -45,7 +49,7 @@ describe("native shell guard shared policy", () => {
     expect(containmentPolicy(clone, "codex")).toBeNull();
   });
 
-  it("reports the observed shim without creating lifecycle state or an unbound probe", () => {
+  const guardIssue = () => {
     const { workspaceRoot } = temporary();
     const clone = join(workspaceRoot, "clone"), coordRoot = join(workspaceRoot, "coord");
     for (const folder of [clone, coordRoot]) mkdirSync(folder);
@@ -59,22 +63,95 @@ describe("native shell guard shared policy", () => {
     plainClone(clone, { "consensus.agentId": "codex", "coord.workspaceConfig": configPath });
     const paths = issueRuntimePaths(coordRoot, 1, join(workspaceRoot, "completes"));
     createIssueRuntime(paths, ["codex"]);
-    initializeOperationalState(paths, {
+    const { start } = initializeOperationalState(paths, {
       ...shared, configPath, coordRoot, branchTemplate: branch, issue: 1, originalRoster: ["codex"],
       issueSessionId: `issue-1:${"a".repeat(40)}`, baselineSha: "a".repeat(40), trustedSourceCommit: "a".repeat(40),
       automationDigest: "b".repeat(64), automationDigestScheme: "sha256-length-prefixed-v1",
       automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }]
     });
+    const options = effectOptions(() => undefined, false);
+    writeGitWrapper({ installRoot: repoRoot, clone, options });
+    const installHooks = () => syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry: join(repoRoot, "dist/main.js"), options });
+    return { clone, paths, start, installHooks };
+  };
+
+  it("reports the observed shim without creating lifecycle state or an unbound probe", () => {
+    const { clone, paths, installHooks } = guardIssue();
     const probe = (toolResult: "shim-refused" | "executed" | "unknown") => recordContainmentProbe({
       clone, env: { COORD_ISSUE: "1" }, resolvedGit: join(clone, ".coord/bin/git"), vendorVersion: "test", toolResult
     });
     expect(probe("shim-refused")).toMatchObject({ hook: "unverified", shim: "active", pending: false, reason: /policy/ });
     expect(probe("executed")).toMatchObject({ hook: "unverified", shim: "bypassed", pending: false });
-    syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry: join(repoRoot, "dist/main.js"),
-      options: effectOptions(() => undefined, false) });
+    installHooks();
     expect(probe("unknown")).toMatchObject({ hook: "unverified", shim: "unverified", pending: false, reason: /session/ });
     expect(existsSync(paths.agentLifecycle)).toBe(false);
     expect(existsSync(join(clone, ".coord/containment-observation.json"))).toBe(false);
+  });
+
+  it("keeps only corroborated first-session results and expires them from the denial", () => {
+    const { clone, paths, start, installHooks } = guardIssue();
+    installHooks();
+    const policy = containmentPolicy(clone, "codex")!;
+    const file = join(paths.coordRoot, "verified-guards.json");
+    const saved = () => JSON.parse(readFileSync(file, "utf8"));
+    const day = 86_400_000, denied = Date.UTC(2025, 0, 1);
+    const at = (ms: number) => new Date(ms).toISOString();
+    const record = { issue: 1, version: "v1", binding: policy.binding, verifiedAt: at(denied) };
+    const peer = { ...record, issue: 313 };
+    writeFileSync(file, JSON.stringify({ claude: peer }));
+    const session = (sessionId: string, time: number) => {
+      observeAgentLifecycle(paths, "codex", { kind: "session-start", eventName: "SessionStart", sessionId }, at(time));
+      recordContainmentEvidence(paths, "codex", { hookDenial: { ...policy, sessionId, probe: true, at: at(time) } }, at(time));
+    };
+    let time = denied + day;
+    const ingest = (sessionId: string, version: string | null, toolResult = "hook-denied") => {
+      writeFileSync(paths.start, JSON.stringify({ ...start, agentVersions: { codex: version } }));
+      const probe = { ...policy, sessionId, at: at(time++), toolResult, vendorVersion: "agent-version",
+        resolvedGit: "/usr/bin/git", issueEnv: true, shim: "bypassed" };
+      writeFileSync(join(clone, ".coord/containment-observation.json"),
+        JSON.stringify({ issueSessionId: start.issueSessionId, agent: "codex", probe }));
+      ingestContainmentProbe(paths, clone, "codex");
+    };
+    session("first", denied);
+    ingest("first", "v1");
+    expect(saved()).toEqual({ codex: record, claude: peer });
+    const match = (version: string | null = "v1", now = denied + 7 * day) =>
+      reusableGuards(paths.coordRoot, start.agents, { codex: version }, now).codex;
+    expect(match()).toEqual(record);
+    expect(match("v1", denied + 7 * day + 1)).toBeUndefined();
+    expect(match("v1", denied - 1)).toBeUndefined();
+    expect(match("v2")).toBeUndefined();
+    for (const version of [null, "unknown"]) {
+      expect(match(version)).toBeUndefined();
+      ingest("first", version);
+      expect(saved().codex).toEqual(record);
+    }
+    session("replacement", time);
+    ingest("replacement", "v1");
+    expect(saved().codex).toEqual(record);
+    ingest("replacement", null, "unknown");
+    ingest("replacement", "v1");
+    expect(saved()).toEqual({ claude: peer });
+    expect(match()).toBeUndefined();
+
+    const valid = JSON.stringify({ codex: record });
+    writeFileSync(file, "{");
+    expect(match()).toBeUndefined();
+    writeFileSync(file, valid.padEnd(16 * 1024 + 1));
+    expect(match()).toBeUndefined();
+    const target = join(paths.coordRoot, "target");
+    writeFileSync(target, valid);
+    rmSync(file);
+    symlinkSync(target, file);
+    expect(match()).toBeUndefined();
+    rmSync(file);
+    writeFileSync(file, valid);
+    const shim = join(clone, ".coord/bin/git");
+    chmodSync(shim, 0o644);
+    expect(match()).toBeUndefined();
+    chmodSync(shim, 0o755);
+    writeFileSync(shim, "other policy");
+    expect(match()).toBeUndefined();
   });
 
   it("finds the literal Git calls in a command and leaves dynamic text alone", () => {

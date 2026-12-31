@@ -13,7 +13,7 @@ import {
   type Classification,
   type FailureFields
 } from "./resourceEvidence.js";
-import { acquireExclusiveLock, atomicWriteJson, readCursorsState, readStartState, type FinalReviewAssignment } from "./state.js";
+import { acquireExclusiveLock, atomicWriteJson, readCursorsState, readStartState, type FinalReviewAssignment, type VerifiedGuard } from "./state.js";
 
 /** Independent from the workflow runtime format: hook traffic is not workflow authority. */
 export const AGENT_LIFECYCLE_FORMAT_VERSION = 1;
@@ -41,11 +41,18 @@ export const containmentSchema = z.object({
 });
 export type Containment = z.infer<typeof containmentSchema>;
 
-export const containmentCoverage = (entry: AgentLifecycleEntry | undefined, binding?: string | null): {
+export const containmentCoverage = (entry: AgentLifecycleEntry | undefined, binding?: string | null, reused?: VerifiedGuard): {
   hook: "active" | "inactive" | "unverified";
   shim: "active" | "bypassed" | "unverified";
+  reused?: VerifiedGuard;
 } => {
   const probe = entry?.containment?.probe;
+  // Only the original process was launched with the version observed at start.
+  // A fresh tool result always wins, and shim resolution is session-specific.
+  if (!probe && reused && entry?.sessionId && entry.retiredSessionIds.length === 0 &&
+      (binding === undefined || binding === reused.binding)) {
+    return { hook: "active", shim: "unverified", reused };
+  }
   if (!probe || probe.sessionId !== entry?.sessionId || (binding !== undefined && probe.binding !== binding)) {
     return { hook: "unverified", shim: "unverified" };
   }
