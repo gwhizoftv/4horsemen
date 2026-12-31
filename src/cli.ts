@@ -9,7 +9,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAction } from "./action.js";
 import { guardVendorSchema, handleAgentEvent, lifecycleVendorSchema } from "./agentEvent.js";
-import { assertCopilotLaunchReady } from "./agentHookSync.js";
+import { assertCopilotHookExclusivity, assertCopilotLaunchReady } from "./copilotSandbox.js";
 import { readCodexQuota, setUpCodexQuota, type CodexQuotaReader } from "./codexQuota.js";
 import { agentCodexHome, copilotConfiguredModel, type GrokHost } from "./agentTrust.js";
 import { assertGrokLaunchReady, checkGrokHost, prepareGrokProfile } from "./grokSandbox.js";
@@ -887,11 +887,27 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
     throw new Error(`${clone} is not the Copilot clone registered in ${workspace.configPath}. Run coord install.`);
   }
   const modelLine = (agent: { model?: string }): string => agent.model === undefined ? "" : `model=${agent.model}\n`;
+  // Hook exclusivity applies in manual mode too: Copilot must never load product
+  // Claude hooks alongside coord's hooks, while issue-only permissions stay separate.
+  assertCopilotHookExclusivity(clone);
+  const supplied = ["COORD_COPILOT_RUNTIME", "COORD_COPILOT_COMPLETE", "COORD_COPILOT_RESPONSES"].map((name) => io.env[name] || undefined);
   if (!io.env.COORD_ISSUE || io.env.COORD_MANUAL === "1") {
+    if (!io.env.COORD_ISSUE && io.env.COORD_MANUAL !== "1" && supplied.some((value) => value !== undefined)) {
+      throw new Error("Issue locations were supplied without COORD_ISSUE.");
+    }
     return `manual\n${modelLine(registered)}`;
   }
   const issue = parseIssue(io.env.COORD_ISSUE);
-  const paths = existingIssueRuntime({ configPath: workspace.configPath, config, runtimeRoot: workspace.workspaceRoot }, issue);
+  if (supplied.some((value) => value === undefined) && supplied.some((value) => value !== undefined)) {
+    throw new Error(`The saved locations for issue ${issue} were only partly supplied.`);
+  }
+  const [runtimeRoot, complete, responses] = supplied;
+  const paths = runtimeRoot === undefined
+    ? existingIssueRuntime({ configPath: workspace.configPath, config, runtimeRoot: workspace.workspaceRoot }, issue)
+    : (() => {
+        const candidate = issueRuntimePaths(runtimeRoot, issue);
+        return existsSync(candidate.start) ? withStoredMailbox(candidate) : null;
+      })();
   if (paths === null || !matchesConfig(paths, workspace.configPath)) {
     throw new Error(`No runtime state for issue ${issue} belongs to ${workspace.configPath}.`);
   }
@@ -902,6 +918,10 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
   if (cursors.completed || cursors.abandoned || !cursors.activeRoster.includes(agent.id)) {
     throw new Error(`Agent ${agent.id} is no longer active in issue ${issue}.`);
   }
+  const expected = agentRuntimePaths(paths, agent.id);
+  if (runtimeRoot !== undefined && (resolve(complete!) !== expected.completeDir || resolve(responses!) !== expected.responsesDir)) {
+    throw new Error(`The supplied locations do not match the saved state of issue ${issue}.`);
+  }
   if (!agent.model || agent.model.toLowerCase() === "auto" || !COPILOT_MODEL_PATTERN.test(agent.model)) {
     throw new Error(`Issue ${issue} does not have a valid frozen concrete model for Copilot.`);
   }
@@ -909,6 +929,7 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
   const canonical = (target: string): string => existsSync(target) ? realpathSync(target) : resolve(target);
   const full = withStoredMailbox(paths);
   const runtime = agentRuntimePaths(full, agent.id);
+  const launcherPath = canonical(resolve(clone, agent.launcher));
   const sandboxPaths = {
     clone,
     coordRoot: canonical(full.coordRoot),
@@ -919,7 +940,8 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
     inputs: canonical(join(full.issueRoot, "inputs")),
     worktrees: canonical(join(full.issueRoot, "worktrees")),
     responses: canonical(runtime.responsesDir),
-    drop: canonical(runtime.completeDir)
+    drop: canonical(runtime.completeDir),
+    launcher: agent.launcher
   };
   mkdirSync(join(clone, ".coord", "tmp"), { recursive: true, mode: 0o700 });
   const sandboxProfile = process.platform === "darwin"
@@ -937,6 +959,7 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
     `worktrees=${sandboxPaths.worktrees}`,
     `responses=${sandboxPaths.responses}`,
     `drop=${sandboxPaths.drop}`,
+    `launcher=${launcherPath}`,
     ...(sandboxProfile ? [`sandbox_profile=${sandboxProfile}`] : []),
     ...declaredCopilotShellExecutables(start).map((cmd) => `allow_shell=${cmd}`)
   ];
@@ -2106,9 +2129,11 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       checkLaunchPins(agents.map(agent => agent.root), io.env);
       for (const agent of agents) resolveAgentLauncher(agent);
       const grok = agents.find((agent) => isGrokSeat(agent.id));
+      const copilot = agents.find((agent) => agent.id === "copilot");
       const identity = workspaceUiIdentity(workspaceRoot);
       await assertNoAutomatedSession({ ...resolution, runtimeRoot: workspaceRoot });
       if (grok) await checkGrokHost(grok.root, runner, io.env);
+      if (copilot) assertCopilotHookExclusivity(copilot.root);
       const opened = await manualUi({ ...identity, root: workspaceRoot, settings: resolveOwnerUi(resolution.config.ownerUi, ownerUi), agents, log: io.stdout });
       if (reply) return 0;
       reportOwnerAgentClients(opened, io.stdout);
@@ -2208,6 +2233,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
           : {}),
         ...(parsed.flags.has("clone-root") ? { cloneRoot: resolve(io.cwd, requireFlag(parsed, "clone-root")) } : {}),
         ...(dependencies.home === undefined ? {} : { home: dependencies.home }),
+        env: io.env,
         log: io.stdout
       });
       (result.doctor.exitCode === 0 ? io.stdout : io.stderr)(renderDoctorReport(result.doctor));
@@ -2276,6 +2302,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         bootstrap: flagIsSet(parsed, "bootstrap-coordination"),
         dryRun: flagIsSet(parsed, "dry-run"),
         ...(dependencies.home === undefined ? {} : { home: dependencies.home }),
+        env: io.env,
         log: io.stdout
       });
       return 0;
@@ -2295,6 +2322,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         force: flagIsSet(parsed, "force"),
         dryRun: flagIsSet(parsed, "dry-run"),
         ...(dependencies.home === undefined ? {} : { home: dependencies.home }),
+        env: io.env,
         log: io.stdout
       });
       return 0;

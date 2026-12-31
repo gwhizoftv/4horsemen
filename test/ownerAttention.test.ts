@@ -577,12 +577,49 @@ it("projects Copilot working, idle, blocked-permission, out-of-allowance, gone, 
     sessionId: "cop-s1",
     failure: { vendor: "copilot", error: "RateLimitError", errorDetails: "You've hit your session rate limit.", lastAssistantMessage: null }
   });
-  expect(f.sample().reasons).toContain("out-of-allowance");
+  expect(f.sample()).toMatchObject({ status: "stopped", reason: "usage limit", reasons: ["out-of-allowance"] });
   expect(projectOwner("copilot", ownerPaneFacts("Plan: 100% used\n", "copilot"), {
     cursors: f.cursors,
     entry: readAgentLifecycle(f.paths).agents.copilot!,
     bound: false
   }).reasons).toContain("out-of-allowance");
+
+  // Other Copilot errorOccurred classes project stopped with their classified reason, including repeated episodes.
+  for (const [error, errorDetails, expectedReason] of [
+    ["AuthError", "Unauthorized: token expired (401)", "signed out"],
+    ["BillingError", "Payment required (402)", "billing"],
+    ["ContextError", "Prompt is too long for context window", "context full"],
+    ["TransportError", "Bad gateway (502)", "server error"]
+  ] as const) {
+    const failedRun = assigned("copilot", "cop-err");
+    failedRun.send(20);
+    failedRun.see(21, { kind: "prompt-submitted", eventName: "userPromptSubmitted", sessionId: "cop-err", actionId, actionDigest: digest });
+    failedRun.see(22, {
+      kind: "failed",
+      eventName: "errorOccurred",
+      sessionId: "cop-err",
+      failure: { vendor: "copilot", error, errorDetails, lastAssistantMessage: null }
+    });
+    expect(failedRun.sample(), expectedReason).toMatchObject({ status: "stopped", reason: expectedReason });
+    // Duplicate errorOccurred delivery keeps original observation while advancing lastEventAt/failedAt.
+    failedRun.see(24, {
+      kind: "failed",
+      eventName: "errorOccurred",
+      sessionId: "cop-err",
+      failure: { vendor: "copilot", error, errorDetails, lastAssistantMessage: null }
+    });
+    expect(failedRun.sample(), `${expectedReason} duplicate`).toMatchObject({ status: "stopped", reason: expectedReason });
+    // Owner retry followed by another errorOccurred projects stopped with the reason again.
+    failedRun.see(26, { kind: "prompt-submitted", eventName: "userPromptSubmitted", sessionId: "cop-err" });
+    expect(failedRun.sample().status).toBe("working");
+    failedRun.see(28, {
+      kind: "failed",
+      eventName: "errorOccurred",
+      sessionId: "cop-err",
+      failure: { vendor: "copilot", error, errorDetails, lastAssistantMessage: null }
+    });
+    expect(failedRun.sample(), `${expectedReason} retry`).toMatchObject({ status: "stopped", reason: expectedReason });
+  }
 
   // Gone on dead pane.
   expect(f.sample({ pane: "dead" }).status).toBe("gone");

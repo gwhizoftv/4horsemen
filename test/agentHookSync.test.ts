@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   AGENT_LIFECYCLE_HOOK_MARKER,
   agentLifecycleHookPath,
-  assertCopilotLaunchReady,
   copilotManagedEvents,
   cursorManagedEvents,
   inspectAgentLifecycleHooks,
@@ -16,6 +15,7 @@ import {
   syncAgentLifecycleHooks,
   syncAntigravityStatusLine
 } from "../src/agentHookSync.js";
+import { assertCopilotHookExclusivity, assertCopilotLaunchReady } from "../src/copilotSandbox.js";
 import {
   effectOptions,
   writeAgentLauncher,
@@ -23,7 +23,7 @@ import {
   writeGhWrapper,
   writeGitWrapper
 } from "../src/setupWorkspace.js";
-import { git, repoRoot } from "./support/workspaceFixture.js";
+import { ensureBuilt, git, repoRoot } from "./support/workspaceFixture.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync } from "node:fs";
 import {
@@ -417,8 +417,10 @@ describe("agent lifecycle hook synchronization", () => {
     // 1. Tracked .claude/settings.json with foreign hooks.
     writeFileSync(join(clone, ".claude/settings.json"), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command: "true" }] }] } }));
     expect(inspectCopilotHookConflicts(clone)?.path).toContain(".claude/settings.json");
+    expect(() => assertCopilotHookExclusivity(clone)).toThrow(/conflicting/);
     expect(() => assertCopilotLaunchReady({ agent, cliEntry, installRoot: repoRoot, baseBranch: "main" })).toThrow(/conflicting/);
     writeFileSync(join(clone, ".claude/settings.json"), '{"theme":"dark"}\n');
+    expect(() => assertCopilotHookExclusivity(clone)).not.toThrow();
 
     // 2. Tracked .claude/settings.local.json with coord-marked Claude handlers cannot be safely removed and conflicts.
     syncAgentLifecycleHooks({ clone, agent: "claude", cliEntry, options: opts() });
@@ -449,6 +451,17 @@ describe("agent lifecycle hook synchronization", () => {
     const removed = removeAgentLifecycleHooks({ clone, agent: "copilot", options: opts() });
     expect(removed).toEqual({ path: localPath, changed: true, kept: false });
     expect(json(localPath)).toEqual({ banner: "never" });
+  });
+
+  it("keeps built ESM entrypoints free of top-level circular initialization crashes", () => {
+    ensureBuilt();
+    for (const moduleName of ["hookPolicy.js", "shellGuard.js", "doctor.js", "copilotSandbox.js"]) {
+      const modulePath = join(repoRoot, "dist", moduleName);
+      const res = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(modulePath)})`], {
+        encoding: "utf8"
+      });
+      expect(res.status, `${moduleName}: ${res.stderr}`).toBe(0);
+    }
   });
 });
 

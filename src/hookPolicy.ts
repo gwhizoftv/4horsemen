@@ -179,6 +179,17 @@ type SeatGateState = {
  * (where cursors.json is hidden) read the coordinator-owned per-seat snapshot
  * and fail closed if that seat evidence is missing or stale.
  */
+const errorCodeOf = (error: unknown): string | undefined => {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current !== null && typeof current === "object"; depth += 1) {
+    if ("code" in current && typeof (current as { code?: unknown }).code === "string") {
+      return (current as { code: string }).code;
+    }
+    current = "cause" in current ? (current as { cause?: unknown }).cause : undefined;
+  }
+  return undefined;
+};
+
 const resolveSeatGateState = (
   paths: ReturnType<typeof issueRuntimePaths>,
   start: StartState,
@@ -198,7 +209,8 @@ const resolveSeatGateState = (
       }
     };
   } catch (error) {
-    if (agent !== "copilot") throw error;
+    const code = errorCodeOf(error);
+    if (agent !== "copilot" || (code !== "ENOENT" && code !== "EACCES" && code !== "EPERM")) throw error;
     const expectedClone = start.agents.find((entry) => entry.id === agent && resolve(dirname(start.configPath), entry.root) === resolve(clone));
     if (expectedClone === undefined) throw error;
     let seat: ReturnType<typeof readHookSeatSnapshot>;

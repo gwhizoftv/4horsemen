@@ -367,7 +367,69 @@ describe("coord uninstall — scope", () => {
     expect(existsSync(join(codexClone, "start-codex.sh"))).toBe(true);
     expect(existsSync(join(claudeClone, "start-claude.sh"))).toBe(true);
 
-    // Re-install with copilot, then uninstall with a DIFFERENT COPILOT_HOME and an edited wrapper.
+    // Re-install with copilot, then verify owner edits to start-copilot.sh survive reinstall, deselection, and uninstall.
+    install({
+      home,
+      env,
+      installRoot: repoRoot,
+      productRoot: fixture.productRoot,
+      coordRoot: fixture.coordRoot,
+      agents: ["copilot"],
+      profile: "solo",
+      declarePath,
+      writeProduct: false,
+      vendor: false,
+      bootstrap: false,
+      dryRun: false,
+      log: silence().log
+    });
+    const copilotLauncher = join(copilotClone, "start-copilot.sh");
+    const editedLauncher = `${readFileSync(copilotLauncher, "utf8")}# owner custom edit\n`;
+    writeFileSync(copilotLauncher, editedLauncher, { mode: 0o755 });
+
+    // Reinstall with Copilot preserves the owner-edited launcher rather than overwriting it.
+    const reinstallLogs: string[] = [];
+    install({
+      home,
+      env,
+      installRoot: repoRoot,
+      productRoot: fixture.productRoot,
+      coordRoot: fixture.coordRoot,
+      agents: ["copilot"],
+      profile: "solo",
+      declarePath,
+      writeProduct: false,
+      vendor: false,
+      bootstrap: false,
+      dryRun: false,
+      log: (msg) => reinstallLogs.push(msg)
+    });
+    expect(readFileSync(copilotLauncher, "utf8")).toBe(editedLauncher);
+    expect(reinstallLogs.join("")).toContain(`kept ${copilotLauncher}`);
+
+    // Deselecting Copilot preserves the owner-edited launcher and reports it as kept.
+    const deselectLogs: string[] = [];
+    install({
+      home,
+      env,
+      installRoot: repoRoot,
+      productRoot: fixture.productRoot,
+      coordRoot: fixture.coordRoot,
+      agents: ["claude"],
+      profile: "solo",
+      declarePath,
+      writeProduct: false,
+      vendor: false,
+      bootstrap: false,
+      dryRun: false,
+      log: (msg) => deselectLogs.push(msg)
+    });
+    expect(existsSync(copilotLauncher)).toBe(true);
+    expect(readFileSync(copilotLauncher, "utf8")).toBe(editedLauncher);
+    expect(deselectLogs.join("")).toContain("kept:");
+    expect(deselectLogs.join("")).toContain("start-copilot.sh");
+
+    // Re-install with copilot, then uninstall with a DIFFERENT COPILOT_HOME, an edited wrapper, and the edited launcher.
     install({
       home,
       env,
@@ -391,8 +453,10 @@ describe("coord uninstall — scope", () => {
     const uninstalled = uninstallOnce(fixture, { home, env: { ...process.env, COPILOT_HOME: otherCopilotHome } });
     expect(uninstalled.kept.join("\n")).toContain("differs from active");
     expect(uninstalled.kept.join("\n")).toContain(".coord/bin/gh");
-    // New COPILOT_HOME was never modified, and edited .coord/bin/gh was preserved.
+    expect(uninstalled.kept.join("\n")).toContain("start-copilot.sh");
+    // New COPILOT_HOME was never modified, and edited .coord/bin/gh + edited start-copilot.sh were preserved.
     expect(JSON.parse(readFileSync(join(otherCopilotHome, "config.json"), "utf8")).trustedFolders).toEqual([copilotClone]);
     expect(readFileSync(join(copilotClone, ".coord/bin/gh"), "utf8")).toContain("owner-custom");
+    expect(readFileSync(copilotLauncher, "utf8")).toBe(editedLauncher);
   });
 });

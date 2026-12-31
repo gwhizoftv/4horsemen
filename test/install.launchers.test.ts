@@ -5,7 +5,10 @@ import { describe, expect, it } from "vitest";
 import { readConfig } from "../src/state.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
 import {
+  checkCopilotSandboxHost,
+  COPILOT_SANDBOX_PROFILE_MARKER,
   effectOptions,
+  renderCopilotMacSandboxProfile,
   writeCopilotBashWrapper,
   writeCopilotMacSandboxProfile,
   writeGhWrapper
@@ -434,9 +437,14 @@ const lines = [
   "worktrees=" + ${JSON.stringify(realpathSync(worktrees))},
   "responses=" + ${JSON.stringify(realpathSync(responses))},
   "drop=" + ${JSON.stringify(realpathSync(drop))},
+  "launcher=" + (process.env.CUSTOM_LAUNCHER || ${JSON.stringify(join(realpathSync(clone), "start-copilot.sh"))}),
   ...(process.platform === "darwin" ? ["sandbox_profile=" + ${JSON.stringify(join(realpathSync(clone), ".coord/copilot-sandbox.sb"))}] : []),
   "allow_shell=pnpm"
 ];
+if (process.env.EXPECT_RUNTIME && process.env.COORD_COPILOT_RUNTIME !== process.env.EXPECT_RUNTIME) {
+  console.error("missing COORD_COPILOT_RUNTIME");
+  process.exit(1);
+}
 console.log(lines.join("\\n"));
 `
     );
@@ -472,6 +480,10 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
   githubToken: process.env.GITHUB_TOKEN ?? null,
   copilotToken: process.env.COPILOT_GITHUB_TOKEN ?? null,
   bashPath: process.env.COPILOT_BASH_PATH ?? null,
+  agentSessionId: process.env.COPILOT_AGENT_SESSION_ID ?? null,
+  hookDepth: process.env.COPILOT_HOOK_DEPTH ?? null,
+  copilotRuntime: process.env.COORD_COPILOT_RUNTIME ?? null,
+  sandboxLauncher: process.env.COORD_COPILOT_SANDBOX_LAUNCHER ?? null,
   gitWhich: cp.execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(),
   ghWhich: cp.execFileSync("/bin/sh", ["-c", "command -v gh"], { encoding: "utf8" }).trim()
 }));
@@ -486,16 +498,27 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
       COORD_NODE: join(stubBin, "node"),
       CAPTURE: capture,
       COPILOT_ALLOW_ALL: "1",
+      COPILOT_AGENT_SESSION_ID: "outer-session",
+      COPILOT_HOOK_DEPTH: "1",
       COPILOT_GITHUB_TOKEN: "copilot-own-token",
       GH_TOKEN: "ambient-gh-token",
       GITHUB_TOKEN: "ambient-github-token"
     };
 
-    // Issue mode launch: scoped grants, glob-escaped paths, no --allow-all, stripped repo tokens.
+    // Generated launcher surfaces the read-only --protocol fallback in its banner.
+    expect(readFileSync(join(clone, "start-copilot.sh"), "utf8")).toContain("coord next --issue <n> --protocol");
+
+    // Issue mode launch: scoped grants, glob-escaped paths, no --allow-all, stripped repo tokens & outer Copilot session vars.
     const issueRun = spawnSync("/bin/bash", [join(clone, "start-copilot.sh"), "--model", "gpt-5.4"], {
       cwd: clone,
       encoding: "utf8",
-      env: { ...baseEnv, COORD_ISSUE: "17", COORD_MANUAL: "" }
+      env: {
+        ...baseEnv,
+        COORD_ISSUE: "17",
+        COORD_MANUAL: "",
+        COORD_COPILOT_RUNTIME: realpathSync(fixture.coordRoot),
+        EXPECT_RUNTIME: realpathSync(fixture.coordRoot)
+      }
     });
     expect(issueRun.status, issueRun.stderr).toBe(0);
     const data = JSON.parse(readFileSync(capture, "utf8")) as {
@@ -507,12 +530,20 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
       githubToken: string | null;
       copilotToken: string | null;
       bashPath: string | null;
+      agentSessionId: string | null;
+      hookDepth: string | null;
+      copilotRuntime: string | null;
+      sandboxLauncher: string | null;
       gitWhich: string;
       ghWhich: string;
     };
     expect(data.autoUpdate).toBe("false");
     expect(data.disableLoginEnv).toBe("1");
     expect(data.allowAll).toBeNull();
+    expect(data.agentSessionId).toBeNull();
+    expect(data.hookDepth).toBeNull();
+    expect(data.copilotRuntime).toBeNull();
+    expect(data.sandboxLauncher).toBe(join(realpathSync(clone), "start-copilot.sh"));
     expect(data.ghToken).toBeNull();
     expect(data.githubToken).toBeNull();
     expect(data.copilotToken).toBe("copilot-own-token");
@@ -538,6 +569,18 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     expect(data.args.some((arg) => arg.includes("--deny-tool=write(") && arg.includes("start-copilot.sh"))).toBe(true);
     expect(data.args.some((arg) => arg.includes("--deny-tool=write(") && arg.includes(".github/copilot/settings.local.json"))).toBe(true);
     expect(data.args.some((arg) => arg.includes("--deny-tool=write(") && arg.includes("owner-observation.json"))).toBe(true);
+
+    // Custom configured launcher path is denied via --deny-tool and exported to copilot-bash.
+    const customLauncher = join(realpathSync(clone), "custom-copilot.sh");
+    const customRun = spawnSync("/bin/bash", [join(clone, "start-copilot.sh"), "--model", "gpt-5.4"], {
+      cwd: clone,
+      encoding: "utf8",
+      env: { ...baseEnv, COORD_ISSUE: "17", COORD_MANUAL: "", CUSTOM_LAUNCHER: customLauncher }
+    });
+    expect(customRun.status, customRun.stderr).toBe(0);
+    const customData = JSON.parse(readFileSync(capture, "utf8")) as typeof data;
+    expect(customData.sandboxLauncher).toBe(customLauncher);
+    expect(customData.args.some((arg) => arg.includes("--deny-tool=write(") && arg.includes("custom-copilot.sh"))).toBe(true);
 
     // Manual mode: no issue grants, no COPILOT_BASH_PATH.
     const manualRun = spawnSync("/bin/bash", [join(clone, "start-copilot.sh"), "--model", "gpt-5.4"], {
@@ -630,9 +673,23 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
       inputs,
       worktrees,
       responses: ownResponses,
-      drop: ownDrop
+      drop: ownDrop,
+      launcher: "custom-copilot.sh"
     };
+    writeFileSync(join(clone, "custom-copilot.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const renderedMac = renderCopilotMacSandboxProfile(sandboxPaths);
+    expect(renderedMac.startsWith(COPILOT_SANDBOX_PROFILE_MARKER)).toBe(true);
+    expect(COPILOT_SANDBOX_PROFILE_MARKER.startsWith(";")).toBe(true);
+    expect(renderedMac).toContain("custom-copilot.sh");
+    expect(() => checkCopilotSandboxHost()).not.toThrow();
+
     const profilePath = process.platform === "darwin" ? writeCopilotMacSandboxProfile(clone, sandboxPaths, () => null) : "";
+    if (process.platform === "darwin") {
+      const directProfileCheck = spawnSync("/usr/bin/sandbox-exec", ["-f", profilePath, "/bin/bash", "-c", "true"], {
+        encoding: "utf8"
+      });
+      expect(directProfileCheck.status, directProfileCheck.stderr).toBe(0);
+    }
     const copilotBash = join(clone, ".coord/bin/copilot-bash");
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -647,6 +704,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
       COORD_COPILOT_SANDBOX_WORKTREES: sandboxPaths.worktrees,
       COORD_COPILOT_SANDBOX_RESPONSES: sandboxPaths.responses,
       COORD_COPILOT_SANDBOX_DROP: sandboxPaths.drop,
+      COORD_COPILOT_SANDBOX_LAUNCHER: join(clone, "custom-copilot.sh"),
       ...(profilePath ? { COORD_COPILOT_SANDBOX_PROFILE: profilePath } : {})
     };
     delete env.COPILOT_HOOK_DEPTH;
@@ -666,7 +724,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
       join(clone, ".coord/bin/copilot-bash"),
       join(clone, ".coord/bin/git"),
       join(clone, ".github/copilot/settings.local.json"),
-      join(clone, "start-copilot.sh"),
+      join(clone, "custom-copilot.sh"),
       join(clone, ".git/hooks/pre-commit"),
       ...(profilePath ? [profilePath] : [])
     ];
@@ -674,6 +732,20 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
       const res = runInSandbox(`echo hacked > ${JSON.stringify(target)}`);
       expect(res.status, `expected OS write denial for ${target}`).not.toBe(0);
     }
+    // Displacing enforcement files directly or via ancestor directories is denied.
+    for (const displacement of [
+      `mv ${JSON.stringify(join(clone, ".coord"))} ${JSON.stringify(join(clone, ".coord.bak"))}`,
+      `mv ${JSON.stringify(join(clone, ".github/copilot"))} ${JSON.stringify(join(clone, ".github/copilot.bak"))}`,
+      `mv ${JSON.stringify(join(clone, ".github"))} ${JSON.stringify(join(clone, ".github.bak"))}`,
+      `mv ${JSON.stringify(join(clone, ".git"))} ${JSON.stringify(join(clone, ".git.bak"))}`,
+      `mv ${JSON.stringify(join(clone, "custom-copilot.sh"))} ${JSON.stringify(join(clone, "custom-copilot.sh.bak"))}`
+    ]) {
+      const res = runInSandbox(displacement);
+      expect(res.status, `expected OS displacement denial for ${displacement}`).not.toBe(0);
+    }
+    expect(existsSync(join(clone, ".coord/bin/git"))).toBe(true);
+    expect(existsSync(join(clone, ".github/copilot/settings.local.json"))).toBe(true);
+    expect(existsSync(join(clone, "custom-copilot.sh"))).toBe(true);
     expect(existsSync(join(siblingClone, "tamper.txt"))).toBe(false);
     expect(readFileSync(join(inputs, "plan.md"), "utf8")).toBe("bound-plan\n");
 

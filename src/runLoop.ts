@@ -131,7 +131,7 @@ import {
   type WorkflowStepId
 } from "./steps.js";
 import { containmentPolicy, ingestContainmentProbe } from "./shellGuard.js";
-import { assertCopilotLaunchReady } from "./agentHookSync.js";
+import { assertCopilotLaunchReady } from "./copilotSandbox.js";
 import { assertGrokLaunchReady, checkGrokHost } from "./grokSandbox.js";
 import { finalRetryMessage, currentScrollbackWait, holdRecoveryCommand, holdDescription, issueCommand, renderIssueReport, scrollbackWaitMessage } from "./issueReport.js";
 import { inspectStartupAgent } from "./doctor.js";

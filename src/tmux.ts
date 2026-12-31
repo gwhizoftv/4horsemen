@@ -75,6 +75,8 @@ export const harnessLooksReady = (foreground: string, expected?: string, agentId
   if (expected === "agy" && (foreground === "agy" || foreground === "antigravity" || foreground === "node")) {
     return true;
   }
+  // Copilot CLI installed via npm (`@github/copilot`) may show `node` as foreground command.
+  if (expected === "copilot" && foreground === "node") return true;
   // Muse reports its versioned binary: `muse-bin-1.4.10`, or `muse-bin-1.4.7-R6101.1`.
   if (expected === "muse" && /^muse-bin-\d[\w.-]*$/.test(foreground)) return true;
   return false;
@@ -372,6 +374,24 @@ const museTurnChrome = (paneText: string): boolean => {
  * - mid-word wrap: the previous row filled the box (`prevCols >= width - 1`)
  * - wrapped rows stay within `width` and continuation lines use standard indent (0 or 2).
  */
+const delimWrapOverflow = (prevRaw: string, rest: string, prevCols: number, width: number): boolean => {
+  if (/[/\\\-_.:]$/.test(prevRaw)) {
+    const delim = prevRaw.slice(-1);
+    const nextSeg = delim === "/" || delim === "\\"
+      ? (rest.match(/^[^\s/\\]+[/\\]?/)?.[0] ?? "")
+      : (rest.match(/^[^\s/\\\-_.:]+[/\\\-_.:]?/)?.[0] ?? "");
+    return nextSeg !== "" && prevCols + nextSeg.length >= width - 2;
+  }
+  if (/^[/\\\-_.:]/.test(rest)) {
+    const delim = rest.slice(0, 1);
+    const nextSeg = delim === "/" || delim === "\\"
+      ? (rest.match(/^[/\\][^\s/\\]*/)?.[0] ?? "")
+      : (rest.match(/^[/\\\-_.:][^\s/\\\-_.:]*/)?.[0] ?? "");
+    return nextSeg !== "" && prevCols + nextSeg.length >= width - 2;
+  }
+  return false;
+};
+
 const rowsHoldPrompt = (
   rows: readonly PaneLine[] | undefined,
   messages: readonly string[],
@@ -394,7 +414,7 @@ const rowsHoldPrompt = (
           if (consumedSpace) {
             const nextWord = rest.slice(1).match(/^\S+/)?.[0] ?? "";
             if (nextWord === "" || prevCols + 1 + nextWord.length <= wrapBounds.width) return false;
-          } else if (prevCols < wrapBounds.width - 1) {
+          } else if (prevCols < wrapBounds.width - 1 && !delimWrapOverflow(prevRaw, rest, prevCols, wrapBounds.width)) {
             return false;
           }
         }
@@ -550,18 +570,19 @@ const grokComposerHolds = (paneText: string, messages: readonly string[]): boole
 
 /** Measured Copilot CLI 1.0.129 footer structure below its closed `❯` composer box. */
 const COPILOT_MODE_SEGMENT = /^(?:Interactive|Plan|Autopilot)(?:\s+mode)?$/i;
-const COPILOT_CONTROL_SEGMENT = /^(?:Manual Approval|Allow All|(?:[←→]\s*)?(?:ctrl\+o\s+)?(?:open|close) sidebar|shift\+tab\s+(?:to\s+)?switch mode|\/\s*commands|\?\s*help|@\s*files\/sessions|#\s*issues|tab\s+next tab)$/i;
+const COPILOT_CONTROL_SEGMENT = /^(?:Manual Approval|Assisted Approval|Allow All|(?:[←→]\s*)?(?:ctrl\+o\s+)?(?:open|close|use) sidebar|shift\+tab\s+(?:to\s+)?switch mode|\/\s*commands|\?\s*help|@\s*files\/sessions|#\s*issues|tab\s+next tab)$/i;
+const COPILOT_RIGHT_MODEL_SUFFIX = /\s{2,}[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\s+\([A-Za-z0-9._/+ -]{1,24}\))?(?:\s*[·|•]\s*\d+(?:\.\d+)?x)?$/;
 const COPILOT_STATUS_LINE = /^(?:(?:~|\/|\.\.?\/)\S.*(?:\[[^\]]+\]|\s[·|•]\s)|[\w./-]+\s+\[[^\]]+\])/;
 
 const isCopilotControlBar = (plain: string): boolean => {
-  const segments = plain.split(/\s*[·|•]\s*/).map((part) => part.trim()).filter(Boolean);
+  // Strip any right-aligned model column (including effort and multiplier suffix, e.g. `claude-opus-4.6 · 3x`)
+  // before splitting control segments on `·|•`.
+  const withoutModel = plain.replace(COPILOT_RIGHT_MODEL_SUFFIX, "");
+  const segments = withoutModel.split(/\s*[·|•]\s*/).map((part) => part.trim()).filter(Boolean);
   if (segments.length < 2) return false;
   let hasMode = false;
   let hasControl = false;
-  for (let index = 0; index < segments.length; index += 1) {
-    const raw = segments[index]!;
-    // On the final segment only, Copilot CLI may right-align a single model id after >=2 spaces.
-    const segment = index === segments.length - 1 ? raw.replace(/\s{2,}[A-Za-z0-9][^\s]*$/, "") : raw;
+  for (const segment of segments) {
     if (COPILOT_MODE_SEGMENT.test(segment)) hasMode = true;
     else if (COPILOT_CONTROL_SEGMENT.test(segment)) hasControl = true;
     else return false;
@@ -596,11 +617,14 @@ const copilotTurnChrome = (paneText: string): boolean => {
   const cutoff = box !== null && box.rows[0] !== undefined
     ? Math.max(0, box.rows[0].row - 1)
     : lines.length;
-  let fenced = false;
-  const live = lines.slice(0, cutoff).filter((line) => {
-    if (/^\s*(?:```|~~~)/.test(line)) { fenced = !fenced; return false; }
-    return !fenced && !/^\s*[-*>`]/.test(line);
-  }).filter((line) => line.trim() !== "").slice(-8);
+  // A pane capture can begin mid-code-block when the opening fence scrolled offscreen.
+  // Live turn chrome always renders below the last visible fence.
+  const beforeComposer = lines.slice(0, cutoff);
+  const lastFence = beforeComposer.map((line) => /^\s*(?:```|~~~)/.test(line)).lastIndexOf(true);
+  const live = beforeComposer
+    .slice(lastFence + 1)
+    .filter((line) => !/^\s*[-*>`]/.test(line) && line.trim() !== "")
+    .slice(-8);
   const liveText = live.join("\n");
   const nonMenuText = live.filter((line) => !/(?:to navigate|enter to select|to confirm)/i.test(line)).join("\n");
   return /esc to (?:cancel|interrupt)/i.test(nonMenuText) ||
@@ -909,7 +933,7 @@ export const ownerPaneFacts = (text: string, id: string) => {
   const copilotPermission = id === "copilot" && selected !== undefined &&
     /(?:yes,\s+and don't ask again|no,\s+and tell copilot what to do differently|enter to select\s*·\s*esc to cancel)/i.test(tail) &&
     !/^[❯›>](?![ \t]*(?:\d+[.)][ \t]*)?(?:yes|allow|approve|proceed|no\b|deny|reject|accept)\b).*$/im.test(tail.slice(selected.index));
-  const trust = readiness.reason === "trust-dialog" && !/^[❯›>]([ \t]*$|[ \t]+[^\d])/m.test(tail) && /^(?:⚠️?\s*)?(?:workspace trust required|confirm folder trust|do you trust (?:the contents of this directory|the files in this folder|this folder)|trust this (?:workspace|folder))\??$/im.test(tail);
+  const trust = readiness.reason === "trust-dialog" && !/^[❯›>](?:[ \t]*$|[ \t]+(?!(?:\d+[.)]?(?:[ \t]|$)|(?:yes|no)\b)))/im.test(tail) && /^(?:⚠️?\s*)?(?:workspace trust required|confirm folder trust|do you trust (?:the contents of this directory|the files in this folder|this folder)|trust this (?:workspace|folder))\??$/im.test(tail);
   const isLimit = (line: string) =>
     LIMIT_LINES.some(pattern => pattern.test(line)) ||
     (id === "copilot" && COPILOT_LIMIT_LINES.some(pattern => pattern.test(line)));
@@ -2551,9 +2575,12 @@ export class TmuxController implements TerminalAdapter {
     const log = logDir === undefined ? null : newTerminalLog(logDir);
     const session = target.slice(0, target.indexOf(":"));
     // Only this pane receives the saved locations; the launcher unsets them again.
-    const runtime = grok && isGrokSeat(agent.id) ? agentRuntimePaths(grok.paths, agent.id) : null;
-    const context = runtime === null ? [] : ["env", `COORD_GROK_RUNTIME=${grok!.paths.coordRoot}`,
-      `COORD_GROK_COMPLETE=${runtime.completeDir}`, `COORD_GROK_RESPONSES=${runtime.responsesDir}`];
+    const runtime = grok && (isGrokSeat(agent.id) || agent.id === "copilot") ? agentRuntimePaths(grok.paths, agent.id) : null;
+    const context = runtime === null ? [] : isGrokSeat(agent.id)
+      ? ["env", `COORD_GROK_RUNTIME=${grok!.paths.coordRoot}`,
+          `COORD_GROK_COMPLETE=${runtime.completeDir}`, `COORD_GROK_RESPONSES=${runtime.responsesDir}`]
+      : ["env", `COORD_COPILOT_RUNTIME=${grok!.paths.coordRoot}`,
+          `COORD_COPILOT_COMPLETE=${runtime.completeDir}`, `COORD_COPILOT_RESPONSES=${runtime.responsesDir}`];
     const command = agent.id === "opencode" || isGrokSeat(agent.id) || agent.id === "copilot"
       ? [...context, launcher, ...(agent.model === undefined ? [] : ["--model", agent.model])].map(shellQuote).join(" ")
       : launcher;

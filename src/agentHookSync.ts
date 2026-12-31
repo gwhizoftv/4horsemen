@@ -1,20 +1,10 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { localConfigGet, trackedLookup, type TrackedLookup } from "./gitExec.js";
-import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY } from "./hookPolicy.js";
-import { assertNoSymlink, type IssueRuntimePaths } from "./paths.js";
-import { atomicWriteJson, isGrokSeat, type AgentConfig } from "./state.js";
-import { coordCliEntry, coordNodeCommand } from "./githubAuth.js";
-import {
-  assertManagedCopilotBashWrapper,
-  assertManagedCopilotLauncher,
-  assertManagedCopilotMacSandboxProfile,
-  assertManagedGhWrapper,
-  assertManagedGitWrapper,
-  checkCopilotSandboxHost,
-  type EffectOptions
-} from "./setupWorkspace.js";
-import { containmentPolicy } from "./shellGuard.js";
+import { trackedLookup, type TrackedLookup } from "./gitExec.js";
+import { assertNoSymlink } from "./paths.js";
+import { atomicWriteJson, isGrokSeat } from "./state.js";
+import { coordNodeCommand } from "./githubAuth.js";
+import type { EffectOptions } from "./setupWorkspace.js";
 import type { GuardVendor, LifecycleVendor } from "./agentEvent.js";
 
 export const AGENT_LIFECYCLE_HOOK_MARKER = "coord-managed-agent-lifecycle-v1";
@@ -649,55 +639,6 @@ export const inspectAgentLifecycleHooks = (input: {
   } catch {
     return { kind: "modified", path };
   }
-};
-
-/**
- * Fail-closed readiness check shared by `coord start`, `restoreTerminals()`,
- * and `coord copilot-launch`. Verifies hook exclusivity, managed enforcement
- * files, and the host OS child-process sandbox.
- */
-export const assertCopilotLaunchReady = (input: {
-  paths?: IssueRuntimePaths;
-  agent: Pick<AgentConfig, "id" | "root" | "launcher">;
-  cliEntry?: string;
-  installRoot?: string;
-  baseBranch?: string;
-  env?: NodeJS.ProcessEnv;
-  osPlatform?: NodeJS.Platform;
-}): void => {
-  const clone = resolve(input.agent.root);
-  const tracked = trackedLookup(clone);
-  const cliEntry = input.cliEntry ?? localConfigGet(clone, CLI_ENTRY_KEY) ?? coordCliEntry();
-  const installRoot = input.installRoot ?? localConfigGet(clone, INSTALL_ROOT_KEY) ?? dirname(dirname(resolve(cliEntry)));
-  const baseBranch = input.baseBranch ?? localConfigGet(clone, "consensus.sharedBranch") ?? "main";
-  const repair = "Repair the clone with coord install, then retry.";
-
-  const conflict = inspectCopilotHookConflicts(clone, tracked);
-  if (conflict !== null) {
-    throw new Error(
-      `Copilot was not started for ${clone}: conflicting hook source ${conflict.path} (${conflict.reason}). ` +
-        "Remove or disable conflicting repository hooks, then re-run coord install."
-    );
-  }
-  const guard = inspectAgentLifecycleHooks({ clone, agent: input.agent.id, cliEntry, tracked });
-  if (guard.kind === "tracked") {
-    throw new Error(
-      `Git tracks ${guard.path}, so coord cannot install Copilot's native guard and will not start Copilot here. ` +
-        `Remove it from Git, then run coord install.`
-    );
-  }
-  if (guard.kind === "conflict") {
-    throw new Error(`Copilot was not started for ${clone}: ${guard.reason} Remove the conflicting hooks, then run coord install.`);
-  }
-  if (guard.kind !== "current" || containmentPolicy(clone, input.agent.id, tracked) === null) {
-    throw new Error(`Copilot's native hooks or Git guard are missing, disabled, or changed in ${clone}. ${repair}`);
-  }
-  assertManagedCopilotLauncher({ installRoot, clone, launcher: input.agent.launcher, baseBranch, tracked });
-  assertManagedGitWrapper(installRoot, clone, tracked);
-  assertManagedGhWrapper(installRoot, clone, tracked);
-  assertManagedCopilotBashWrapper(installRoot, clone, tracked);
-  assertManagedCopilotMacSandboxProfile(clone, tracked);
-  checkCopilotSandboxHost(input.env, input.osPlatform);
 };
 
 // Antigravity exposes queue depth only through its one user-global status-line

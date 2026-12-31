@@ -389,7 +389,7 @@ launcher_copilot_glob_escape() {
 launcher_prepare_copilot() {
   local entry plan line model="" supplied=""
   local clone="" coord_root="" completes_root="" workspace_config="" issue_root=""
-  local agent_dir="" inputs="" worktrees="" responses="" drop="" sandbox_profile=""
+  local agent_dir="" inputs="" worktrees="" responses="" drop="" sandbox_profile="" launcher_path=""
   local allow_shells=() cmd
   coord_copilot_args=()
   coord_copilot_model=()
@@ -401,15 +401,18 @@ launcher_prepare_copilot() {
     supplied="$2"
   fi
   unset COPILOT_ALLOW_ALL
+  # Clear inherited outer Copilot shell markers so copilot-bash's hook bypass
+  # reflects only the Copilot process this launcher starts.
+  unset COPILOT_AGENT_SESSION_ID COPILOT_HOOK_DEPTH
   # Sign-in isolation: Copilot uses its own `copilot login` (or explicit
   # COPILOT_GITHUB_TOKEN), never the workspace's repo GitHub account token.
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
   if [[ "${COORD_MANUAL:-}" == 1 ]]; then
-    unset COORD_ISSUE
+    unset COORD_ISSUE COORD_COPILOT_RUNTIME COORD_COPILOT_COMPLETE COORD_COPILOT_RESPONSES
   fi
   entry="$(git config --local --get coord.cliEntry 2>/dev/null || true)"
   if [[ -z "$entry" || -z "$coord_agent_node" ]]; then
-    if [[ "${COORD_ISSUE:-}" =~ ^[1-9][0-9]*$ ]]; then
+    if [[ "${COORD_ISSUE:-}" =~ ^[1-9][0-9]*$ || -n "${COORD_COPILOT_RUNTIME:-}${COORD_COPILOT_COMPLETE:-}${COORD_COPILOT_RESPONSES:-}" ]]; then
       echo "ERROR: this clone has no coordinator installation, so issue ${COORD_ISSUE:-?} cannot be verified. Re-run coord install." >&2
       return 1
     fi
@@ -434,6 +437,7 @@ launcher_prepare_copilot() {
         worktrees=*) worktrees="${line#worktrees=}" ;;
         responses=*) responses="${line#responses=}" ;;
         drop=*) drop="${line#drop=}" ;;
+        launcher=*) launcher_path="${line#launcher=}" ;;
         sandbox_profile=*) sandbox_profile="${line#sandbox_profile=}" ;;
         allow_shell=*) allow_shells+=("${line#allow_shell=}") ;;
         *) echo "ERROR: unexpected Copilot launch preparation output." >&2; return 1 ;;
@@ -447,12 +451,16 @@ launcher_prepare_copilot() {
       model="$supplied"
     fi
   fi
+  unset COORD_COPILOT_RUNTIME COORD_COPILOT_COMPLETE COORD_COPILOT_RESPONSES
 
   if [[ "${COORD_ISSUE:-}" =~ ^[1-9][0-9]*$ && "${COORD_MANUAL:-}" != 1 ]]; then
     if [[ -z "$model" || -z "$clone" || -z "$coord_root" || -z "$completes_root" || -z "$workspace_config" || \
           -z "$issue_root" || -z "$agent_dir" || -z "$inputs" || -z "$worktrees" || -z "$responses" || -z "$drop" ]]; then
       echo "ERROR: Copilot launch preparation returned incomplete issue context for issue $COORD_ISSUE." >&2
       return 1
+    fi
+    if [[ -z "$launcher_path" ]]; then
+      launcher_path="$clone/start-copilot.sh"
     fi
     if [[ "$(uname -s)" == Darwin && -z "$sandbox_profile" ]]; then
       echo "ERROR: no macOS sandbox profile was prepared for Copilot issue $COORD_ISSUE." >&2
@@ -469,19 +477,21 @@ launcher_prepare_copilot() {
     export COORD_COPILOT_SANDBOX_WORKTREES="$worktrees"
     export COORD_COPILOT_SANDBOX_RESPONSES="$responses"
     export COORD_COPILOT_SANDBOX_DROP="$drop"
+    export COORD_COPILOT_SANDBOX_LAUNCHER="$launcher_path"
     if [[ -n "$sandbox_profile" ]]; then
       export COORD_COPILOT_SANDBOX_PROFILE="$sandbox_profile"
     else
       unset COORD_COPILOT_SANDBOX_PROFILE
     fi
 
-    local esc_clone esc_drop esc_responses esc_inputs esc_worktrees esc_agent_dir
+    local esc_clone esc_drop esc_responses esc_inputs esc_worktrees esc_agent_dir esc_launcher
     esc_clone="$(launcher_copilot_glob_escape "$clone")"
     esc_drop="$(launcher_copilot_glob_escape "$drop")"
     esc_responses="$(launcher_copilot_glob_escape "$responses")"
     esc_inputs="$(launcher_copilot_glob_escape "$inputs")"
     esc_worktrees="$(launcher_copilot_glob_escape "$worktrees")"
     esc_agent_dir="$(launcher_copilot_glob_escape "$agent_dir")"
+    esc_launcher="$(launcher_copilot_glob_escape "$launcher_path")"
 
     coord_copilot_args=(
       --add-dir "$drop"
@@ -507,7 +517,7 @@ launcher_prepare_copilot() {
       "--deny-tool=write(${esc_clone}/.coord/bin/**)"
       "--deny-tool=write(${esc_clone}/.coord/copilot-sandbox.sb)"
       "--deny-tool=write(${esc_clone}/.github/copilot/settings.local.json)"
-      "--deny-tool=write(${esc_clone}/start-copilot.sh)"
+      "--deny-tool=write(${esc_launcher})"
       "--deny-tool=write(${esc_clone}/.git/hooks/**)"
       "--allow-tool=shell(git:*)"
       "--allow-tool=shell(coord:*)"
@@ -528,6 +538,7 @@ launcher_prepare_copilot() {
       COORD_COPILOT_SANDBOX_WORKTREES \
       COORD_COPILOT_SANDBOX_RESPONSES \
       COORD_COPILOT_SANDBOX_DROP \
+      COORD_COPILOT_SANDBOX_LAUNCHER \
       COORD_COPILOT_SANDBOX_PROFILE
   fi
 
@@ -655,6 +666,7 @@ inputs="${COORD_COPILOT_SANDBOX_INPUTS:-}"
 worktrees="${COORD_COPILOT_SANDBOX_WORKTREES:-}"
 responses="${COORD_COPILOT_SANDBOX_RESPONSES:-}"
 drop="${COORD_COPILOT_SANDBOX_DROP:-}"
+launcher_path="${COORD_COPILOT_SANDBOX_LAUNCHER:-$clone/start-copilot.sh}"
 sandbox_profile="${COORD_COPILOT_SANDBOX_PROFILE:-}"
 
 if [[ -z "$clone" || -z "$coord_root" || -z "$completes_root" || -z "$workspace_config" || \
@@ -711,7 +723,7 @@ if [[ "$os_name" == Linux ]]; then
     "$clone/.coord/bin" \
     "$clone/.coord/copilot-sandbox.sb" \
     "$clone/.github/copilot/settings.local.json" \
-    "$clone/start-copilot.sh" \
+    "$launcher_path" \
     "$clone/.git/hooks"; do
     if [[ -e "$ro_clone_path" ]]; then
       bwrap_args+=(--ro-bind "$ro_clone_path" "$ro_clone_path")
@@ -958,6 +970,18 @@ COORD_GIT_WRAPPER
   chmod +x "$path"
 }
 
+launcher_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 | awk '{print $NF}'
+  else
+    return 1
+  fi
+}
+
 # write_launcher <path> <agent> <label> <shared-branch>
 #
 # Writes an executable launcher, or returns 1 for an agent with no known launch
@@ -985,8 +1009,7 @@ $(declare -f launcher_find_grok launcher_select_grok launcher_probe launcher_che
 $setup"
     prepare='launcher_prepare_grok "$@"'
   elif [[ "$agent" == copilot ]]; then
-    setup="# coord-copilot-launcher-v1
-$(declare -f launcher_copilot_glob_escape launcher_prepare_copilot)
+    setup="$(declare -f launcher_copilot_glob_escape launcher_prepare_copilot)
 $setup"
     prepare='launcher_prepare_copilot "$@"'
   fi
@@ -1116,6 +1139,7 @@ fi
 echo "=== $label agent | branches issue-<n>/$agent or $agent/<name> | shared: $shared ==="
 echo "Automated issue mode: fetch your coordinator action with:"
 echo "  coord next --issue <n>"
+echo "  coord next --issue <n> --protocol   (if direct file reads of protocol.md are unavailable)"
 echo "(uses this clone's coord.workspaceConfig + consensus.agentId)."
 echo "Owner-driven manual mode: wait for the owner's chat task, then work on"
 echo "  $agent/<name>"
@@ -1131,6 +1155,18 @@ fi
 
 $command
 EOF
+
+  if [[ "$agent" == copilot ]]; then
+    local body_file="${path}.body.$$" digest
+    mv "$path" "$body_file" || return 1
+    digest="$(launcher_sha256 < "$body_file")" || { rm -f "$body_file"; return 1; }
+    {
+      head -n 1 "$body_file"
+      printf '# coord-copilot-launcher-v1 sha256=%s\n' "$digest"
+      tail -n +2 "$body_file"
+    } > "$path" || { rm -f "$body_file"; return 1; }
+    rm -f "$body_file"
+  fi
 
   chmod +x "$path"
 }

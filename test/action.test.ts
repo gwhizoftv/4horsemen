@@ -126,6 +126,7 @@ describe("agent actions", () => {
     const raw = renderAction(input);
     const opening = parseAction(raw).body.split(input.task)[0]!;
     for (const rule of [input.branch, input.commitPrefix, input.protocolPath, "restart or compaction",
+      "coord next --issue 1 --protocol",
       "Report conflicts", "Read bound files directly", "git status", "git diff", "git show <sha>:<path>", "only for that missing input", "reread this action",
       "ready <actionId>", submissionMode === "git" ? "push successfully" : "No Git writes"]) {
       expect(opening).toContain(rule);
