@@ -839,6 +839,13 @@ describe("coordinator verification gates", () => {
       const correction = readFileSync(agentRuntimePaths(run.paths, "codex").action, "utf8");
       expect(correction).toContain("## Failed full checks to correct");
       expect(correction).toContain("suite broke");
+      // The author is not sent a failure that the same commit has since passed, or one from another session.
+      const { reviewVerification } = cursors;
+      const passed = { ...reviewVerification!.records[0]!, policyDigest: "f".repeat(64), status: "passed" as const };
+      for (const stale of [{ records: [...reviewVerification!.records, passed] }, { issueSessionId: `issue-1:${"f".repeat(40)}` }]) {
+        expect(buildOrder(run.paths, readStartState(run.paths), { ...cursors, reviewVerification: { ...reviewVerification!, ...stale } },
+          "codex", "R6.revise", 2).reviewEvidence).toBeUndefined();
+      }
 
       Object.assign(run.suite, { product: true, runs: 0 });
       run.patch({ issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round: 2 }, agents: run.idle,
@@ -938,7 +945,7 @@ describe("coordinator verification gates", () => {
       expect(run.report()).not.toContain("frozen baseline");
     });
 
-    it("checks a skipped final review's commit and asks the owner when nobody is left to correct it", async () => {
+    it("asks the owner when a final review is skipped after its commit failed, and checks it again after a resume", async () => {
       const run = reviewFixture("R6.final-review", 1);
       const revision = run.revision(1, run.implementationPin);
       const { activeRoster, updatedAt } = readCursorsState(run.paths);
@@ -947,10 +954,18 @@ describe("coordinator verification gates", () => {
         decisionId: `consensus:${"c".repeat(64)}:r1`, supersedes: null, decidedAt: updatedAt, round: 1, consensusPin: revision.productPin };
       run.patch({ accepted: [revision], derived: { ...readCursorsState(run.paths).derived, consensus },
         finalReview: { authority: { consensus, author: "codex", plans: [], verification: null,
-          revision: { agent: "codex", commitSha: revision.submissionSha, path: revision.path } }, assignment: null,
-        skipped: { by: "owner", reason: "the owner skipped it", at: updatedAt } } });
+          revision: { agent: "codex", commitSha: revision.submissionSha, path: revision.path } }, assignment: null, skipped: null } });
       Object.assign(run.suite, { product: false });
+      // The checks fail while the reviewer, who could still block the commit, has its order.
+      run.patch({ agents: { ...run.idle, claude: { ...run.idle.claude, stepId: "R6.final-review", actionId: actionIdFor("claude"), status: "verifying" } } });
+      expect(await run.loop()["verifyReviewTarget"](readStartState(run.paths), readCursorsState(run.paths)))
+        .toMatchObject({ paused: false, reviewVerification: { records: [{ status: "failed" }] } });
+      run.patch({ agents: run.idle, finalReview: { ...readCursorsState(run.paths).finalReview, skipped: { by: "owner", reason: "the owner skipped it", at: updatedAt } } });
+      expect((await run.tick()).manualPaused).toBe(true);
+      expect(run.suite.runs).toBe(1);
+      setOwnerPause(run.paths, false);
       const cursors = await run.tick();
+      expect(run.suite.runs).toBe(2);
       expect(cursors).toMatchObject({ manualPaused: true, issueCursor: { stepId: "R6.final-review" } });
       expect(run.report()).toContain("no revision or review is left to correct it");
 
@@ -961,6 +976,14 @@ describe("coordinator verification gates", () => {
           findings: [{ id: "F1", severity, path: "src/a.ts", line: 1, rule: "Rule.", failure: "Failure." }] } });
       expect(review("minor")).toMatchObject({ status: "rejected", outstanding: [expect.stringContaining("Report this as a blocking finding")] });
       expect(review("blocking").status).toBe("satisfied");
+
+      // A pass saved while the commit was on the ballot is carried over, not run again.
+      const { reviewVerification } = cursors;
+      run.patch({ paused: false, manualPaused: false, reviewVerification: { ...reviewVerification!,
+        binding: { ...reviewVerification!.binding, stepId: "R6.ballot" }, records: [{ ...reviewVerification!.records[0]!, awaitingOwner: undefined, status: "passed" }] } });
+      const carried = await run.loop()["verifyReviewTarget"](readStartState(run.paths), readCursorsState(run.paths));
+      expect(carried.reviewVerification).toMatchObject({ binding: { stepId: "R6.final-review" }, records: [{ status: "passed" }] });
+      expect(run.suite.runs).toBe(2);
     });
   });
 

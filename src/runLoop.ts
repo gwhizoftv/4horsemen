@@ -1192,7 +1192,6 @@ export const buildOrder = (
   };
 };
 
-/** One stable file per checked commit and policy, so a result that settles later never changes a delivered order. */
 /** One file per commit, so the path in a delivered order stays right if the commit's checks are resolved again. */
 const reviewEvidencePath = (paths: IssueRuntimePaths, record: Pick<ReviewVerificationRecord, "productPin">): string =>
   containedPath(paths.issueInputsRoot, `review-verification-${record.productPin}.json`);
@@ -1206,10 +1205,14 @@ const reviewEvidenceFor = (
     return record && { productPin: record.productPin, path: reviewEvidencePath(paths, record) };
   }
   if (!start.reviewVerification || (stepId !== "R6.revise" && stepId !== "R6.final-fix")) return undefined;
-  const record = cursors.reviewVerification?.records.filter((entry) => entry.status === "failed" &&
+  const saved = cursors.reviewVerification;
+  if (saved?.issueSessionId !== start.issueSessionId || saved.baselineSha !== start.baselineSha) return undefined;
+  // Only the commit's latest result counts: it may have passed since, under a corrected check proposal.
+  const record = saved.records.filter((entry) =>
     inputs.some((input) => input.kind === "prior-revision" && input.commitSha === entry.productPin)).at(-1);
-  const result = record?.checkResults.at(-1);
-  return record && { productPin: record.productPin, path: reviewEvidencePath(paths, record), failed: {
+  if (record?.status !== "failed") return undefined;
+  const result = record.checkResults.at(-1);
+  return { productPin: record.productPin, path: reviewEvidencePath(paths, record), failed: {
     command: result?.name ?? null, exitCode: result?.exitCode ?? null, failure: record.failure ?? "", excerpt: record.excerpt ?? "",
     logPath: result?.logPath ?? null } };
 };
@@ -4044,8 +4047,14 @@ export class CoordinatorRunLoop {
   private async verifyReviewTarget(start: StartState, cursors: CursorsState): Promise<CursorsState> {
     if (cursors.paused || cursors.ownerQuestion !== null) return cursors;
     const target = this.reviewTarget(start, cursors);
-    if (target === null || reviewVerificationStatus(start, cursors, target.binding.productPin) !== "pending") return cursors;
+    if (target === null) return cursors;
     const { agent, productPin } = target.binding;
+    const status = reviewVerificationStatus(start, cursors, productPin);
+    // The review that could have answered this failure is gone, for example skipped since the checks ran.
+    if (status === "failed" && !target.correctable) {
+      return this.settleReview(start, cursors, currentReviewVerification(start, cursors)!.record, false);
+    }
+    if (status !== "pending") return cursors;
     cursors = await this.bindReviewTarget(start, cursors);
     if (!this.reviewersHaveOrders(start, cursors)) return cursors;
     const policy = await this.reviewPolicy(start, cursors, agent, productPin);
@@ -4053,8 +4062,9 @@ export class CoordinatorRunLoop {
     // The result belongs to the policy that ran, which a proposal problem that has since cleared would change.
     if (currentReviewVerification(start, cursors)?.binding.policyDigest !== policy.policyDigest) {
       cursors = this.bindReview(start, cursors, { ...target.binding, policyDigest: policy.policyDigest });
-      if (reviewVerificationStatus(start, cursors, productPin) === "passed") return cursors;
     }
+    // Binding can carry over an earlier pass.
+    if (reviewVerificationStatus(start, cursors, productPin) === "passed") return cursors;
     const outcome = await this.runReviewChecks(start, { agent }, cursors, productPin, policy);
     this.authority(cursors);
     return outcome === null ? cursors : this.settleReview(start, cursors, outcome, target.correctable);
