@@ -8,30 +8,41 @@ import { shellQuote } from "./agentHookSync.js";
 import type { CliIo } from "./cli.js";
 import { launchBrowser, linkPort, privateLaunch } from "./xtermOwnerUi.js";
 
-function request(key: string, product: string) {
+export const remoteUsage = "Usage: coord remote <ssh-host> <issue|manual> <repository> [--agents <a,b,c>]\n" +
+  "       coord remote <remote-name> <issue|manual> [--agents <a,b,c>] [--product <local-path>]";
+
+function request(key: string, product: string, agents?: string) {
   if (typeof key !== "string" || !/^(manual|[1-9]\d*)$/.test(key)) throw new Error("Expected an issue number or manual.");
   if (typeof product !== "string" || !product || product.includes("\0")) throw new Error("Expected a repository on the host.");
-  return { key, product };
+  if (agents !== undefined && typeof agents !== "string") throw new Error("Expected a list of agents.");
+  if (agents !== undefined && key === "manual") throw new Error("--agents needs an issue number. Manual mode opens every configured agent.");
+  return { key, product, agents };
 }
 
+const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+const decode = (word: string) => JSON.parse(Buffer.from(word, "base64url").toString());
+
 export function remoteRequest(args: string[]) {
-  if (args.length !== 1 || !/^[\w-]+$/.test(args[0])) throw new Error("Invalid remote request");
-  const { key, product } = JSON.parse(Buffer.from(args[0], "base64url").toString());
-  return request(key, product);
+  if (args.length < 1 || args.length > 2 || !args.every(word => /^[\w-]+$/.test(word))) throw new Error("Invalid remote request");
+  const { key, product } = decode(args[0]);
+  return request(key, product, args.length === 2 ? decode(args[1]) : undefined);
 }
 
 const marker = "coord-remote-started";
 const missing = "coord-remote-missing";
 const install = "curl -fsSL https://raw.githubusercontent.com/gwhizoftv/4horsemen/main/scripts/bootstrap.sh | sh";
 
-export async function remote(args: string[], io: CliIo) {
+export async function remote(args: string[], io: CliIo, { agents, saved }: { agents?: string; saved?: boolean } = {}) {
   const [host, key, path] = args;
-  if (args.length !== 3 || !host || /^-|\s/.test(host)) throw new Error("Usage: coord remote <ssh-host> <issue|manual> <repository>");
+  if (args.length !== 3 || !host || /^-|\s/.test(host)) throw new Error(remoteUsage);
   const home = (io.env.HOME ?? homedir()).replace(/\/+$/, "") + "/";
   // Tilde expansion can retain the slash in HOME and add another one.
   // A leading slash in the remainder would select the server filesystem root.
-  const product = home !== "/" && path.startsWith(home) ? path.slice(home.length).replace(/^\/+/, "") : path.replace(/^~\/+/, "");
-  const word = Buffer.from(JSON.stringify(request(key, product))).toString("base64url");
+  // No shell expands a saved path, so its absolute form already names the server.
+  const product = !saved && home !== "/" && path.startsWith(home) ? path.slice(home.length).replace(/^\/+/, "") : path.replace(/^~\/+/, "");
+  // Older servers ignore extra JSON fields but refuse a second word, so they cannot start agents left off the list.
+  request(key, product, agents);
+  const words = encode({ key, product }) + (agents === undefined ? "" : " " + encode(agents));
   const dir = mkdtempSync(join(tmpdir(), "coord-view-"));
   const socket = join(dir, "ssh");
   const abort = new AbortController();
@@ -78,7 +89,7 @@ export async function remote(args: string[], io: CliIo) {
     const fallback = login ? "" : 'p=$(tmux show-environment -g PATH 2>/dev/null); p=${p#PATH=}; PATH="$HOME/.local/bin:${p:+$p:}$PATH"; export PATH; ';
     // Only signal startup after lookup. Once remote-host runs, even its exit 127 must never cause a retry.
     const script = `${fallback}command -v coord >/dev/null || { echo ${missing} >&2; exit 127; }; ` +
-      `echo ${marker} >&2; exec coord remote-host ${word}`;
+      `echo ${marker} >&2; exec coord remote-host ${words}`;
     const command = "exec sh -c " + shellQuote(script);
     return ssh(["-S", socket, host, login ? 'exec "$SHELL" -lic ' + shellQuote(command) : command], login ? "login" : "fallback");
   };
@@ -94,7 +105,7 @@ export async function remote(args: string[], io: CliIo) {
     if (!result.ok || !links.length) {
       if (result.status === 255) throw new Error(connectionError);
       if (result.stderr.slice(result.stderr.indexOf(marker) + marker.length).trim() &&
-          !/unknown command ['"]?remote-host/i.test(result.stderr)) return 1;
+          !/unknown command ['"]?remote-host|invalid remote request/i.test(result.stderr)) return 1;
       throw new Error(`Cannot start coord on ${host}. Check the repository and update coord on ${host}.`);
     }
     const url = links.length === 1 && links[0].startsWith("coord-link: ") ? links[0].slice(12) : "";

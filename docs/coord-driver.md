@@ -109,6 +109,9 @@ Start from `config.example.json`:
 - `checks[]`: explicit argv arrays executed in a clean worktree at the final
   pin; no shell is invoked
 - `pollIntervalMs`: bounded completion-file polling interval
+- `remotes[]`: optional saved `coord remote` destinations, each with a `name`,
+  an SSH `host` and the `repository` path on that server. See
+  [remote viewing](setup-workspace.md#view-agents-from-another-computer)
 
 Any `{worktree}` token in one check argument is replaced with the verification
 worktree path. Expansion never creates shell text.
@@ -324,7 +327,8 @@ For example, use `coord 42 --agents claude,codex,antigravity` or
 workspace config and may appear only once in the list. Empty entries are errors.
 With the solo profile, pass a single ID. If you omit `--agents`, solo uses the
 first configured agent and the reviewed and consensus profiles use all configured
-agents in config order.
+agents in config order. `coord remote` accepts the same option for an issue and
+passes the list to the server.
 
 To continue an existing issue, run `coord 42` or repeat the numeric command
 with the original list in the same order. Coord resumes with the saved active

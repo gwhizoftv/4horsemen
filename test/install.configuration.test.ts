@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ownsProductInstructions, writeProductAgentsProtocol } from "../src/agentsProtocol.js";
 import { readDeclaration } from "../src/install.js";
 import { resolveProjectChecks } from "../src/projectChecks.js";
-import { readConfig, type CoordinatorConfig } from "../src/state.js";
+import { coordinatorConfigSchema, readConfig, type CoordinatorConfig } from "../src/state.js";
 import { git, passingVerify, repoRoot, tryGit, writeDeclaration } from "./support/workspaceFixture.js";
 import {
   configuredWorkspace, fakeGit, generatedFiles, gitRepo, installOnce, localProduct, product, recordedEffects, tempProject, trackedProduct,
@@ -137,6 +137,16 @@ describe("coord install — emitted config", () => {
     expect(first.postComplete).toEqual(postComplete);
     expect(build({ declared: null, saved: first }).postComplete).toEqual(postComplete);
     expect(build({ declared: declare([]), saved: first }).postComplete).toEqual([]);
+  });
+
+  it("starts with no remotes, keeps saved ones and refuses unusable entries", () => {
+    const { config, build } = configuredWorkspace();
+    expect(config.remotes).toEqual([]);
+    const remote = { name: "aws", host: "my-server", repository: "~/work/my app" };
+    expect(build({ saved: { ...config, remotes: [remote] } }).remotes).toEqual([remote]);
+    const parse = (...remotes: unknown[]) => coordinatorConfigSchema.safeParse({ ...config, remotes }).success;
+    expect(parse(remote, { ...remote, host: "other" })).toBe(false);
+    for (const key of ["name", "host", "repository"]) expect(parse({ ...remote, [key]: "a\0b" }), key).toBe(false);
   });
 
   it("accepts intentional empty final checks for a new workspace", () => {

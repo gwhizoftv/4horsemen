@@ -28,6 +28,7 @@ import {
   writeCursorsState
 } from "../src/state.js";
 import { sha256 } from "../src/hash.js";
+import { remoteRequest } from "../src/remote.js";
 import { TmuxController } from "../src/tmux.js";
 import { BareMirror } from "../src/mirror.js";
 import type { OpenOwnerAgentClientsResult, TerminalAdapter, TerminalBackend } from "../src/terminal.js";
@@ -4232,7 +4233,8 @@ describe("CLI — install, doctor, and the hook bridge", () => {
   });
 
   it("answers remote-host with one private line for manual, new, live and completed issues", async () => {
-    const product = registeredWorkspace();
+    const product = registeredWorkspace({ agents: ["claude", "codex"] });
+    generatedFiles(product.clones[1]!, "codex");
     const paths = issueRuntimePaths(product.coordRoot, 1);
     const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
     const link = "http://127.0.0.1:41234/launch/" + "b".repeat(64);
@@ -4254,10 +4256,11 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       child = claimRunner(product.coordRoot, issue, "coordinator", env.COORD_CLAIM_HANDOVER, token => openRunnerLog(paths, token));
       return "%32";
     });
-    const launch = async (key: string) => {
+    const launch = async (key: string, agents?: string) => {
       const output: string[] = [], diagnostics: string[] = [];
-      const word = Buffer.from(JSON.stringify({ key, product: product.productRoot })).toString("base64url");
-      const result = await runCli(["remote-host", word], {
+      const words = [{ key, product: product.productRoot }, ...(agents ? [agents] : [])]
+        .map(value => Buffer.from(JSON.stringify(value)).toString("base64url"));
+      const result = await runCli(["remote-host", ...words], {
         terminalBackend: { ...defaultTerminalBackend, create: () => terminal }, processRunner: successfulStartGit,
         makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: async () => undefined }),
         io: { stdout: s => {
@@ -4274,8 +4277,10 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       await launch("manual");
       await launch("manual");
       expect(host).not.toHaveBeenCalled();
-      await launch("1");
+      await launch("1", "codex");
       expect(disconnected).toBe(true);
+      // Solo would start claude, the first configured agent, if the list were lost.
+      expect(readStartState(paths).originalRoster).toEqual(["codex"]);
       expect(currentRunner(product.coordRoot, 1)?.token).toBe(child!.row.token);
       disconnected = false;
       await launch("1");
@@ -4285,6 +4290,41 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       expect(host).toHaveBeenCalledTimes(1);
       expect(open).not.toHaveBeenCalled();
     } finally { child?.release(); vi.unstubAllEnvs(); }
+  });
+
+  it("opens a saved remote by name and explains names it cannot use", async () => {
+    const workspace = registeredWorkspace();
+    const home = tempDirectory().workspaceRoot, log = join(home, "ssh.log");
+    // Accept the tunnel, then record the remote command and refuse it.
+    writeFileSync(join(home, "ssh"), `#!/bin/sh
+printf '%s\\n' "$*" >>"${log}"
+case " $* " in *" -M "*|*" -O "*) exit 0 ;; esac
+exit 255
+`, { mode: 0o755 });
+    const run = async (args: string[], cwd = workspace.productRoot) => {
+      const errors: string[] = [];
+      const code = await runCli(["remote", ...args], {
+        io: { cwd, env: { HOME: home, PATH: `${home}:/usr/bin:/bin` }, stdout: () => undefined, stderr: text => errors.push(text) }
+      });
+      return { code, error: errors.join("") };
+    };
+    const usage = "Usage: coord remote <ssh-host> <issue|manual> <repository>";
+    const empty = await run(["aws", "42"]);
+    expect(empty.error).toContain('No remotes are configured, so "aws" needs');
+    expect(empty.error).toContain(usage);
+    // This server path only looks like the desktop's home directory.
+    const repository = join(home, "app");
+    workspace.save({ ...workspace.config, remotes: [{ name: "aws", host: "my-server", repository }] });
+    expect(await run(["other", "42"])).toEqual({ code: 2, error: 'coord: remote "other" is not configured.\n' });
+    const outside = await run(["aws", "42"], home);
+    expect(outside.error).toContain("is not a Git worktree");
+    expect(outside.error).toContain(usage);
+    expect((await run(["aws", "manual", "--agents", "claude"])).error).toContain("--agents needs an issue number");
+    expect(existsSync(log)).toBe(false);
+    expect((await run(["aws", "42", "--product", workspace.productRoot], home)).code).toBe(1);
+    const calls = readFileSync(log, "utf8");
+    expect(calls).toContain("ExitOnForwardFailure=yes my-server");
+    expect(remoteRequest([calls.match(/coord remote-host ([\w-]+)/)![1]!])).toEqual({ key: "42", product: repository });
   });
 
   it("infers owner and registered clone context while retaining the frozen mailbox", async () => {

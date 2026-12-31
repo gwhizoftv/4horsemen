@@ -221,6 +221,39 @@ spaces. The first command starts or joins issue 42. Select **Coord** for
 status, pause, guidance and questions. The second command opens a manual
 session with agent tabs only. Close the issue session before using manual mode.
 
+To choose the agents for one issue, add `--agents` with IDs configured on the
+server, in the order they should run. The server applies the same rules as
+`coord 42 --agents`. Manual mode opens every agent and refuses the option.
+
+```sh
+coord remote my-server 42 ~/work/my-app --agents codex,claude
+```
+
+Both machines need a coord version that supports this option. An older server
+refuses the request instead of starting every agent.
+
+To avoid repeating the server and path, add them to `remotes` in the
+`config.json` of an onboarded workspace on your desktop. The list is empty by
+default, and reinstalling keeps your entries.
+
+```json
+"remotes": [
+  { "name": "aws", "host": "my-server", "repository": "~/work/my-app" }
+]
+```
+
+`host` is the name in your SSH config. Run the short form from that repository
+or one of its agent clones, or pass `--product` with its local path.
+
+```sh
+coord remote aws 42 --agents codex,claude
+coord remote aws manual --product ~/work/my-app
+```
+
+A saved `repository` is always a path on the server. Start it with `~/` for the
+server home. An absolute path is used exactly as written, even if it matches
+your desktop home directory.
+
 After publication, the page shows the pull request and updates as hooks and
 cleanup finish. If the coordinator stopped, repeating `coord remote` resumes
 unfinished hooks, retries a missing final review comment and completes pending

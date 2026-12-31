@@ -353,6 +353,9 @@ export const postCompleteRecordSchema = z.object({
 }).strict();
 export type PostCompleteRecord = z.infer<typeof postCompleteRecordSchema>;
 
+const remoteText = z.string().min(1).refine((value) => !value.includes("\0"), "must not contain NUL");
+const remoteWord = remoteText.refine((value) => !/^-|\s/.test(value), "must not contain spaces or start with a dash");
+
 export const coordinatorConfigSchema = z
   .object({
     ownerUi: ownerUiSchema.optional(),
@@ -408,6 +411,8 @@ export const coordinatorConfigSchema = z
     github: z.object({ account: githubLoginSchema, profile: githubProfileSchema.optional() }).strict()
       .refine(({ account, profile }) => !profile || profile.login.toLowerCase() === account.toLowerCase(),
         "GitHub author profile must match the selected account").optional(),
+    /** Saved `coord remote` destinations: an SSH config name and a repository path on that server. */
+    remotes: z.array(z.object({ name: remoteWord, host: remoteWord, repository: remoteText }).strict()).default([]),
     coordination: installStampSchema.optional()
   })
   .strict()
@@ -426,6 +431,9 @@ export const coordinatorConfigSchema = z
     }
     if (new Set(config.contextPaths).size !== config.contextPaths.length) {
       context.addIssue({ code: "custom", message: "context paths must be unique", path: ["contextPaths"] });
+    }
+    if (new Set(config.remotes.map((remote) => remote.name)).size !== config.remotes.length) {
+      context.addIssue({ code: "custom", message: "remote names must be unique", path: ["remotes"] });
     }
     refineVerificationPolicy(config.verification, config.checks, context);
   });
