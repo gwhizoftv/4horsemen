@@ -1,0 +1,33 @@
+{
+  "actionId": "48a38cc9-4c99-4f00-9379-359bd79caaff",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5a65c4fb2d83c81d0ac14dae6ce45e38e04cf4cb",
+      "path": ".signals/issue-386/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a2e06d71b3b7fff8e9172adcc8fd8723486fcb85",
+      "path": ".signals/issue-386/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "aba279f14dbcba42f1ac67f6ad70cf9dbecad112",
+      "path": ".signals/issue-386/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "b4ec8de988e73bd2c3778995e6082bddc550533a5dfcfae1ee25438cc227dd8e",
+  "issue": 386,
+  "issueSessionId": "issue-386:235a6e12d938e9a1245cde5f3696053a58757e9f",
+  "protocolVersion": 2,
+  "rationale": "Claude ties for my highest complete comparison score (96.25) with the cleanest code structure, preserved error cause, idiomatic CLI and README documentation, and stronger saved-remote test assertions than Codex (which discards exit codes and omits --product); no coordinator check results were recorded for any pin, leaving live execution unverified until coordinator verification.",
+  "requiredChanges": [
+    "In test/remoteView.test.ts, pass --agents on the 'coord: Invalid remote request' failure row so the two-word older-server refusal path is exercised end-to-end, and in test/cli.test.ts also cover a saved '~/' repository path and --agents with a saved remote.",
+    "In src/remote.ts, reject NUL characters in agents (matching product and src/state.ts) and guard decode(args[0]) against non-object JSON before destructuring."
+  ],
+  "responseSha256": "7d824ed30ebbf59620509f5fb331780902ef7b4b808c0098afa73c31dac098e3"
+}

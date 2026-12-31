@@ -1,0 +1,33 @@
+{
+  "actionId": "f821b2d6-67a3-441e-9e5a-d05b082ca199",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "antigravity",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5a65c4fb2d83c81d0ac14dae6ce45e38e04cf4cb",
+      "path": ".signals/issue-386/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a2e06d71b3b7fff8e9172adcc8fd8723486fcb85",
+      "path": ".signals/issue-386/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "aba279f14dbcba42f1ac67f6ad70cf9dbecad112",
+      "path": ".signals/issue-386/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "b4ec8de988e73bd2c3778995e6082bddc550533a5dfcfae1ee25438cc227dd8e",
+  "issue": 386,
+  "issueSessionId": "issue-386:235a6e12d938e9a1245cde5f3696053a58757e9f",
+  "protocolVersion": 2,
+  "rationale": "This is my highest-scoring implementation. All three pins behaved the same in my probe apart from message wording, so tests and simplicity decide it: antigravity alone tests a saved ~/ path, --product with a saved remote, and a saved path together with a forwarded list, which are the documented uses the other two leave partly untested. Its extra code is small and safe to remove, so the two required changes are cleanup, not behavior fixes. My margin is narrow at 97.5 against 96.25 for claude and codex, no coordinator check results were listed, and starting an issue on a real server was judged from the code and tests rather than run.",
+  "requiredChanges": [
+    "src/cli.ts, two-argument coord remote lookup: remove the load wrapper and the config ??= fallback. Read the remotes with one readConfig call on the configPath that locateWorkspace returns, keeping the current error text and usage.",
+    "src/state.ts: remove the exported RemoteConfig type, which nothing uses, and stop exporting remoteConfigSchema, which is used only in that file."
+  ],
+  "responseSha256": "ce0d544d155078cb1e2d62adfc221d99adcc649ee306b7b14be6692858d413d6"
+}

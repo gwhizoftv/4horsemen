@@ -1,0 +1,32 @@
+{
+  "actionId": "3a17934e-c7d2-4f83-aec7-d7269fdb3571",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "antigravity",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5a65c4fb2d83c81d0ac14dae6ce45e38e04cf4cb",
+      "path": ".signals/issue-386/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "a2e06d71b3b7fff8e9172adcc8fd8723486fcb85",
+      "path": ".signals/issue-386/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "aba279f14dbcba42f1ac67f6ad70cf9dbecad112",
+      "path": ".signals/issue-386/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "b4ec8de988e73bd2c3778995e6082bddc550533a5dfcfae1ee25438cc227dd8e",
+  "issue": 386,
+  "issueSessionId": "issue-386:235a6e12d938e9a1245cde5f3696053a58757e9f",
+  "protocolVersion": 2,
+  "rationale": "Antigravity earned the highest complete score because its named launch test verifies the requested roster and absolute server path together, and its separate --product case checks saved tilde expansion. The lookup callback depends on current locator read order, but I found no current misrouting. No coordinator check results were supplied, so I relied on the pinned source, test assertions and the isolated parser reproduction shared by all three candidates.",
+  "requiredChanges": [
+    "Preserve the legacy explicit three-argument invocation for relative repository names like --archive in src/cli.ts while retaining missing-value errors for --agents and --product. Add a focused fake SSH regression assertion that the decoded repository is exactly --archive."
+  ],
+  "responseSha256": "1a30ee37247a90f4b370a5fa9a92e1f484d76f1188ebbb59609199e02bc504aa"
+}
