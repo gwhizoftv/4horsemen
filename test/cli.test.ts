@@ -33,7 +33,7 @@ import { TmuxController } from "../src/tmux.js";
 import { BareMirror } from "../src/mirror.js";
 import type { OpenOwnerAgentClientsResult, TerminalAdapter, TerminalBackend } from "../src/terminal.js";
 import { DOCTOR_CODES, type doctor, type DoctorReport } from "../src/doctor.js";
-import type { install, onboard } from "../src/install.js";
+import { packageVersion, type install, type onboard } from "../src/install.js";
 import { OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
 import { assertGrokLaunchReady, checkGrokHost } from "../src/grokSandbox.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
@@ -4232,6 +4232,8 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     const old = "a".repeat(40), next = "b".repeat(40);
     const output: string[] = [], steps: string[] = [];
     let head = old, directory = "";
+    // Without its own listener, Ctrl-C would end coord before it removes the clone.
+    const listeners = process.listenerCount("SIGINT");
     const checkEnv = (env?: NodeJS.ProcessEnv) => {
       expect(env).toMatchObject({ GH_TOKEN: "token", GITHUB_TOKEN: "token" });
       for (const key of ["GIT_DIR", "GIT_CONFIG_COUNT", "CDPATH"]) expect(env).not.toHaveProperty(key);
@@ -4242,6 +4244,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
         steps.push("clone");
         directory = at;
         expect(existsSync(directory)).toBe(true);
+        expect(process.listenerCount("SIGINT")).toBe(listeners + 1);
         expect(argv).toEqual(["git", "clone", "--branch", "main", "--", source, join(directory, "src")]);
         return { exitCode: cloneStatus, stdout: "", stderr: "fatal: sentinel-secret" };
       }
@@ -4255,6 +4258,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       checkEnv(env);
       expect(at).toBe(directory);
       expect(existsSync(directory)).toBe(true);
+      expect(process.listenerCount("SIGINT")).toBe(listeners + 1);
       expect(argv).toEqual(["sh", join(directory, "src/scripts/bootstrap.sh"), "--root", repoRoot,
         "--update-from", join(directory, "src"), "--no-path"]);
       if (advances) head = next;
@@ -4267,13 +4271,17 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     } } })).toBe(cloneStatus || bootstrapStatus);
     expect(steps).toEqual(cloneStatus === 0 ? ["clone", "bootstrap"] : ["clone"]);
     expect(existsSync(directory)).toBe(false);
+    expect(process.listenerCount("SIGINT")).toBe(listeners);
     const text = output.join("");
     expect(text).toContain(category);
     expect(text).not.toContain("sentinel-secret");
     if (cloneStatus !== 0 || bootstrapStatus !== 0) {
       expect(text).toContain(`exited ${cloneStatus || bootstrapStatus}`);
       expect(text).not.toMatch(/Updated coord|up to date/);
-    } else expect(text).toContain(advances ? "Updated coord from aaaaaaaa to bbbbbbbb" : "already up to date at aaaaaaaa");
+    } else {
+      expect(text).toContain(advances ? "Updated coord from aaaaaaaa to bbbbbbbb" : "already up to date at aaaaaaaa");
+      expect(text).toContain(packageVersion(repoRoot));
+    }
   });
 
   it("rejects update arguments before running anything", async () => {

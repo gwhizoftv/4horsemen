@@ -652,9 +652,11 @@ const defaultInteractive = (argv: readonly string[], cwd: string): Promise<numbe
 
 const PUBLIC_COORD_SOURCE = "https://github.com/gwhizoftv/4horsemen.git";
 const isFileUrl = (source: string): boolean => /^file:/i.test(source);
-/** A URL or SCP-style address. Local paths and file: URLs may name an old staging clone. */
-const isRemoteSource = (source: string): boolean =>
-  !isFileUrl(source) && (/^[a-z][a-z0-9+.-]*:\/\//i.test(source) || /^[^/:]+:(?!:)/.test(source));
+/**
+ * A URL or SCP-style address: both have a colon before any slash. Local paths
+ * and file: URLs may name an old staging clone.
+ */
+const isRemoteSource = (source: string): boolean => !isFileUrl(source) && /^[^/:]+:(?!:)/.test(source);
 
 /**
  * Update the running installation with the bootstrap from a fresh clone of main.

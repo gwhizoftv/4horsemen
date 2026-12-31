@@ -314,13 +314,20 @@ describe("coord bootstrap", () => {
     expect(git(installRoot, "remote", "get-url", "origin").trim()).toBe(missing);
   });
 
-  it("rejects an option-like source before cloning", () => {
+  it("rejects invalid sources and update checkouts before cloning", () => {
     const input = plainFixture();
     const root = join(input.root, "install");
-    const result = bootstrap(input, ["--root", root, "--source", "--upload-pack=x"]);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("--source must not be empty or begin with");
-    expect(existsSync(root)).toBe(false);
+    for (const [args, message] of [
+      [["--source", "--upload-pack=x"], "--source must not be empty or begin with"],
+      [["--update-from", "relative/checkout"], "requires an absolute path"],
+      [["--update-from", input.source, "--source", input.origin], "cannot be combined with --source"],
+      [["--update-from", input.source], "requires an existing install"]
+    ] as const) {
+      const result = bootstrap(input, ["--root", root, ...args]);
+      expect(result.status, message).toBe(1);
+      expect(result.stderr).toContain(message);
+      expect(existsSync(root), message).toBe(false);
+    }
   });
 
   it("does not claim a pre-existing checkout and refuses foreign launchers", () => {
