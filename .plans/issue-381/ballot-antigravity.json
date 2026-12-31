@@ -1,0 +1,73 @@
+{
+  "actionId": "68040eb0-04d8-4bbf-b3b2-fb880c87c863",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "6135eb2970fc2eb34c4f8c18f4b1a81c76e9dc860e069418de733bb3c6e19f22",
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "8d41f36a83dfa3e9c0f90b36fbae741e91848dc2",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "aa7facb45349e45d3990faf464d8d635d833e2c2",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "e83046e29e11b9d11491328fd93b1f90be529939",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "a7bce656d8c9a95780191cb94bd28d3b736722e5",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "3853da7b1faa0aa0dd085072ea078d1b2ef3ab96",
+      "path": ".plans/issue-381/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the smallest complete design that reuses scripts/bootstrap.sh, fixes --source on existing installs, preserves fork origins and launchers with no new files, and needs only small targeted hardening for local-origin detection, credential redaction, Git env isolation, and SHA-based update reporting.",
+  "requiredChanges": [
+    "Classify non-local origins positively (remote schemes excluding file:, plus SCP user@host:path) instead of relying only on path.isAbsolute so file: URLs and relative local paths are also treated as local, and cover a file: URL in the test/cli.test.ts table.",
+    "In scripts/bootstrap.sh, reject option-like --source values beginning with '-' before passing them to git fetch, and redirect cd output to /dev/null when resolving a directory path so CDPATH cannot produce multi-line fetch targets.",
+    "Redact or avoid printing raw origin and COORD_SOURCE URLs in stdout, stderr, and retry diagnostics so embedded credentials never leak, and assert a sentinel credential is absent from captured output.",
+    "Spawn scripts/bootstrap.sh with io.env scrubbed of Git redirector variables (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_CONFIG*) instead of defaultInteractive (which ignores io.env, strips GH_TOKEN via withoutAmbientTokens, and leaves GIT_DIR/GIT_WORK_TREE intact).",
+    "Compare HEAD commit SHAs before and after bootstrap rather than packageVersion alone so commits on main without a version bump are not falsely reported as up to date."
+  ],
+  "responseSha256": "bda0f427c4a015bea951013aa8fa37be14df426ebf06a9cc5a23279cf262a6ab",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "918c9da8c91172b77c62ead9275a6f0b829a2d10",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "90a3fe90a77bf36034dd533a8fe09f90448c42b3",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "dff9ec10edfffc727d672f9301bb3c4cfc078752",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "476cbb2725ac7194515ba67a8d0c3ffa16cfafb4",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "3c8c3568c103a9972d2ca970ec26e9d8ab8d679e",
+      "path": ".plans/issue-381/review.md"
+    }
+  ]
+}

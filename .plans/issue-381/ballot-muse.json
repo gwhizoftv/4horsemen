@@ -1,0 +1,71 @@
+{
+  "actionId": "5b1e2461-7cc8-4a54-b515-0ae6095f6dc5",
+  "agent": "muse",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "6135eb2970fc2eb34c4f8c18f4b1a81c76e9dc860e069418de733bb3c6e19f22",
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "8d41f36a83dfa3e9c0f90b36fbae741e91848dc2",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "aa7facb45349e45d3990faf464d8d635d833e2c2",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "e83046e29e11b9d11491328fd93b1f90be529939",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "a7bce656d8c9a95780191cb94bd28d3b736722e5",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "3853da7b1faa0aa0dd085072ea078d1b2ef3ab96",
+      "path": ".plans/issue-381/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's fresh-clone plus --update-from design is the only plan that runs the newest bootstrap and fast-forwards an existing install independently of a stale or deleted temporary-clone origin, and it needs only clone-tool and source-selection fixes rather than a new mechanism.",
+  "requiredChanges": [
+    "Replace `gh repo clone gwhizoftv/4horsemen` through CliDependencies.interactive/defaultInteractive with a plain `git clone --branch main` run in the caller's environment scrubbed of GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and GIT_CONFIG* (hermeticGitEnv semantics), so public installs without gh or with only GH_TOKEN can update and ambient Git redirectors cannot retarget the install root.",
+    "Resolve the clone source from the running install instead of always using the official repository: use a non-local remote.origin.url (https, ssh or SCP-style) as-is for forks, and only when origin is missing or a local path use that local clone's own remote.origin.url if it is a remote URL, else COORD_SOURCE, else https://github.com/gwhizoftv/4horsemen.git, without ever rewriting remote.origin.url.",
+    "Keep the fresh-clone bootstrap with --root <coordinatorSourceRoot> --update-from <fresh-clone> --no-path and finally-cleanup of the private temporary directory, and add a test asserting the git clone argv and source selection for remote-origin, local-origin and missing-origin installs."
+  ],
+  "responseSha256": "dc965b49e96163d6d9b353389d7e8c3710f7895b001f92bfc208cb004fc4da05",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "918c9da8c91172b77c62ead9275a6f0b829a2d10",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "90a3fe90a77bf36034dd533a8fe09f90448c42b3",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "dff9ec10edfffc727d672f9301bb3c4cfc078752",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "476cbb2725ac7194515ba67a8d0c3ffa16cfafb4",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "3c8c3568c103a9972d2ca970ec26e9d8ab8d679e",
+      "path": ".plans/issue-381/review.md"
+    }
+  ]
+}

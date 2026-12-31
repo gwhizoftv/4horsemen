@@ -1,0 +1,74 @@
+{
+  "actionId": "6de6cc25-bb34-43a1-8e67-743fe446cdd7",
+  "agent": "grok",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "6135eb2970fc2eb34c4f8c18f4b1a81c76e9dc860e069418de733bb3c6e19f22",
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "8d41f36a83dfa3e9c0f90b36fbae741e91848dc2",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "aa7facb45349e45d3990faf464d8d635d833e2c2",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "e83046e29e11b9d11491328fd93b1f90be529939",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "a7bce656d8c9a95780191cb94bd28d3b736722e5",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "3853da7b1faa0aa0dd085072ea078d1b2ef3ab96",
+      "path": ".plans/issue-381/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex already clones current main, runs that clone's bootstrap, and fast-forwards the running install from the clone even when origin is a missing temporary path, which is the issue workflow; the remaining defects are the gh clone, token-stripping spawn, and hardcoded official source.",
+  "requiredChanges": [
+    "Replace `gh repo clone gwhizoftv/4horsemen` with `git clone --branch main` so a public install can update without GitHub CLI, matching bootstrap.",
+    "Do not spawn the clone or bootstrap through `defaultInteractive`; that helper strips `GH_TOKEN`/`GITHUB_TOKEN` and ignores `io.env`. Use the caller environment and scrub Git redirectors such as `GIT_DIR` and `GIT_WORK_TREE`.",
+    "Clone from the install's remote `origin` URL when `origin` is a Git URL. Use `COORD_SOURCE` or `https://github.com/gwhizoftv/4horsemen.git` only when `origin` is missing or is a local path, including a deleted or stale `/tmp/4horsemen-src`.",
+    "Keep `--update-from` so an existing install fast-forwards from the fresh clone rather than from `origin`, and do not rewrite `remote.origin.url`.",
+    "Add a real-Git test that an install whose `origin` is a deleted or stale local clone still advances to the newly cloned `main`.",
+    "Do not print credential-bearing origin or source URLs in help, success output, or retry diagnostics."
+  ],
+  "responseSha256": "0f71b1d737c840b7f18eb33576488aec6928a16ce379f96cb6ecf68863fa7540",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "918c9da8c91172b77c62ead9275a6f0b829a2d10",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "90a3fe90a77bf36034dd533a8fe09f90448c42b3",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "dff9ec10edfffc727d672f9301bb3c4cfc078752",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "476cbb2725ac7194515ba67a8d0c3ffa16cfafb4",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "3c8c3568c103a9972d2ca970ec26e9d8ab8d679e",
+      "path": ".plans/issue-381/review.md"
+    }
+  ]
+}

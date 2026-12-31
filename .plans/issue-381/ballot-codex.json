@@ -1,0 +1,74 @@
+{
+  "actionId": "c86bb8dc-8226-4530-8503-1f413d7c132e",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "6135eb2970fc2eb34c4f8c18f4b1a81c76e9dc860e069418de733bb3c6e19f22",
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "8d41f36a83dfa3e9c0f90b36fbae741e91848dc2",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "aa7facb45349e45d3990faf464d8d635d833e2c2",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "e83046e29e11b9d11491328fd93b1f90be529939",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "a7bce656d8c9a95780191cb94bd28d3b736722e5",
+      "path": ".plans/issue-381/plan.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "3853da7b1faa0aa0dd085072ea078d1b2ef3ab96",
+      "path": ".plans/issue-381/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude directly tests that an explicit source advances a stale install while preserving ordinary origin updates, reusing bootstrap and both existing test suites without new modules or permanent remote changes.",
+  "requiredChanges": [
+    "Keep credentials out of progress, errors and retry instructions. Use source categories and a variable reference in place of raw URLs. Check captured diagnostics with a sentinel credential.",
+    "Handle file: URLs and relative local paths alongside absolute local origins, preserve HTTPS and SCP-style fork origins, and document the one-run COORD_SOURCE override for local forks. Cover file: in the injected CLI test.",
+    "Reject empty or option-like explicit sources before Git invocation. Resolve relative local sources from the caller with CDPATH disabled before changing directories.",
+    "Run bootstrap with Git repository redirects removed from the CLI environment using hermeticGitEnv so ambient Git settings cannot select another checkout. Preserve existing unrelated interactive command behavior.",
+    "Use a neutral success message with the resulting version or compare HEAD before and after. Equal package versions alone cannot establish that no commits landed.",
+    "Address installer changes on the first update. At minimum, give a direct retry using the newly installed bootstrap after a post-fast-forward failure, preserving root, source selection and --no-path even if coord can no longer start."
+  ],
+  "responseSha256": "8ecf6cba36b96589d3026d86dbde46b65eeabc8f52b3c47efa6767a0312dba53",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "918c9da8c91172b77c62ead9275a6f0b829a2d10",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "90a3fe90a77bf36034dd533a8fe09f90448c42b3",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "dff9ec10edfffc727d672f9301bb3c4cfc078752",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "grok",
+      "commitSha": "476cbb2725ac7194515ba67a8d0c3ffa16cfafb4",
+      "path": ".plans/issue-381/review.md"
+    },
+    {
+      "agent": "muse",
+      "commitSha": "3c8c3568c103a9972d2ca970ec26e9d8ab8d679e",
+      "path": ".plans/issue-381/review.md"
+    }
+  ]
+}
