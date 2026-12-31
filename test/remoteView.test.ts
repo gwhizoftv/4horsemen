@@ -133,6 +133,12 @@ it.each(["/", ""])("preserves absolute server paths when client HOME is %j", asy
   expect(remoteRequest(view.read("args").trim().split(":").slice(2))).toEqual({ key: "42", product: repository });
 });
 
+it("preserves a dash-prefixed relative repository in the explicit three-argument form", async () => {
+  const view = fixture();
+  await view.run({ STATUS: "1" }, "--archive");
+  expect(remoteRequest(view.read("args").trim().split(":").slice(2))).toEqual({ key: "42", product: "--archive" });
+});
+
 it("keeps the tunnel interruptible while the desktop opener stays in the foreground", async () => {
   const view = fixture();
   const { code, output } = await view.run({ LINGER: "1" });
@@ -185,7 +191,8 @@ it.each([
   [{ STATUS: "1", DIAGNOSTIC: "Run coord onboard /path" }, "coord onboard /path"]
 ] as const)("opens nothing on failure %s", async (env, message) => {
   const view = fixture();
-  const { code, output } = await view.run(env);
+  const extra = "DIAGNOSTIC" in env && env.DIAGNOSTIC === "coord: Invalid remote request" ? ["--agents", "codex"] : [];
+  const { code, output } = await view.run(env, undefined, extra);
   expect(code).toBe(1);
   expect(output).toContain(message);
   if ("STATUS" in env && env.STATUS === "127") {

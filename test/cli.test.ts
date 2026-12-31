@@ -4235,7 +4235,6 @@ describe("CLI — install, doctor, and the hook bridge", () => {
   it("answers remote-host with one private line for manual, new, live and completed issues", async () => {
     const product = registeredWorkspace({ agents: ["claude", "codex"] });
     generatedFiles(product.clones[1]!, "codex");
-    plainClone(product.clones[1]!, { "consensus.agentId": "codex", "coord.workspaceConfig": product.configPath });
     const paths = issueRuntimePaths(product.coordRoot, 1);
     const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
     const link = "http://127.0.0.1:41234/launch/" + "b".repeat(64);
@@ -4362,6 +4361,14 @@ exit 1
     const manualAgents = await run(["remote", "aws", "manual", "--agents", "claude"]);
     expect(manualAgents.code).toBe(2);
     expect(manualAgents.stderr).toContain("--agents cannot be used with manual.");
+
+    const missingAgents = await run(["remote", "aws", "42", "--agents"]);
+    expect(missingAgents.code).toBe(2);
+    expect(missingAgents.stderr).toContain("Option --agents requires a value.");
+
+    const missingProduct = await run(["remote", "aws", "42", "--product"]);
+    expect(missingProduct.code).toBe(2);
+    expect(missingProduct.stderr).toContain("Option --product requires a value.");
 
     const outside = await run(["remote", "aws", "42"], sandbox);
     expect(outside.code).toBe(2);

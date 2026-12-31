@@ -1884,6 +1884,31 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   }
 
   try {
+    if (command === "remote") {
+      if (rest.length === 3 && !rest[0]!.startsWith("-") && !rest[1]!.startsWith("-") &&
+          rest[2] !== "--agents" && rest[2] !== "--product") {
+        return await remote(rest, io);
+      }
+      const parsed = parseArgs(rest);
+      allowedFlags(parsed, parsed.positionals.length === 2 ? ["agents", "product"] : ["agents"]);
+      const agents = parsed.flags.get("agents");
+      if (parsed.positionals.length === 3) return await remote(parsed.positionals, io, { agents });
+      if (parsed.positionals.length !== 2) throw new Error(remoteUsage);
+      const [name, key] = parsed.positionals as [string, string];
+      let remotes: CoordinatorConfig["remotes"];
+      try {
+        remotes = readConfig(locateWorkspace(parsed, io, readConfig).configPath).remotes;
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`${detail}\n${remoteUsage}`, { cause: error });
+      }
+      if (remotes.length === 0) {
+        throw new Error(`No remotes are configured, so "${name}" needs an SSH host and a repository.\n${remoteUsage}`);
+      }
+      const entry = remotes.find((candidate) => candidate.name === name);
+      if (entry === undefined) throw new Error(`remote "${name}" is not configured.`);
+      return await remote([entry.host, key, entry.repository], io, { agents, saved: true });
+    }
     if (command === "remote-host") {
       const { key, product, agents } = remoteRequest(rest);
       const cwd = resolve(io.env.HOME ?? homedir(), product);
@@ -1913,32 +1938,6 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
     const analyticsRoots: string[] = [];
     const parsed = parseArgs(rest, booleanFlags[/^[0-9]+$/.test(command) ? "start" : command] ?? [], command === "analytics" ? analyticsRoots : undefined);
-
-    if (command === "remote") {
-      allowedFlags(parsed, parsed.positionals.length === 2 ? ["agents", "product"] : ["agents"]);
-      const agents = parsed.flags.get("agents");
-      if (parsed.positionals.length === 3) return await remote(parsed.positionals, io, { agents });
-      if (parsed.positionals.length !== 2) throw new Error(remoteUsage);
-      const [name, key] = parsed.positionals as [string, string];
-      let config: CoordinatorConfig | undefined;
-      const load = (path: string): CoordinatorConfig => {
-        config = readConfig(path);
-        return config;
-      };
-      try {
-        const workspace = locateWorkspace(parsed, io, load);
-        config ??= readConfig(workspace.configPath);
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
-        throw new Error(`${detail}\n${remoteUsage}`);
-      }
-      if (config.remotes.length === 0) {
-        throw new Error(`No remotes are configured, so "${name}" needs an SSH host and a repository.\n${remoteUsage}`);
-      }
-      const entry = config.remotes.find((candidate) => candidate.name === name);
-      if (entry === undefined) throw new Error(`remote "${name}" is not configured.`);
-      return await remote([entry.host, key, entry.repository], io, { agents, saved: true });
-    }
 
     if (parsed.flags.has("owner-ui")) {
       const selected = ownerUiKindSchema.safeParse(parsed.flags.get("owner-ui"));

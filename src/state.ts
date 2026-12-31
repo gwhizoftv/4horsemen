@@ -358,14 +358,13 @@ const remoteTokenSchema = (field: string) => z
   .min(1)
   .refine((value) => !/^-|\s|\0/.test(value), `${field} must not start with '-', contain whitespace, or contain NUL`);
 
-export const remoteConfigSchema = z
+const remoteConfigSchema = z
   .object({
     name: remoteTokenSchema("remote name"),
     host: remoteTokenSchema("remote host"),
     repository: z.string().min(1).refine((value) => !value.includes("\0"), "remote repository must not contain NUL")
   })
   .strict();
-export type RemoteConfig = z.infer<typeof remoteConfigSchema>;
 
 export const coordinatorConfigSchema = z
   .object({

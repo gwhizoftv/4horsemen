@@ -14,7 +14,7 @@ export const remoteUsage =
 
 export type RemoteOptions = { agents?: string; saved?: boolean };
 
-function request(key: string, product: string, agents?: string) {
+function request(key: unknown, product: unknown, agents?: unknown) {
   if (typeof key !== "string" || !/^(manual|[1-9]\d*)$/.test(key)) throw new Error("Expected an issue number or manual.");
   if (typeof product !== "string" || !product || product.includes("\0")) throw new Error("Expected a repository on the host.");
   if (agents !== undefined) {
@@ -33,7 +33,7 @@ export function remoteRequest(args: string[]) {
   const { key, product } = parsed as { key: unknown; product: unknown };
   const agents = args.length === 2 ? JSON.parse(Buffer.from(args[1]!, "base64url").toString()) as unknown : undefined;
   if (args.length === 2 && typeof agents !== "string") throw new Error("Invalid remote request");
-  return request(key as string, product as string, agents as string | undefined);
+  return request(key, product, agents);
 }
 
 const marker = "coord-remote-started";
