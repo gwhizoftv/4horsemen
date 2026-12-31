@@ -1,6 +1,7 @@
 # Issue 386: choose agents and saved remotes in `coord remote`
 
 Baseline: `235a6e12d938e9a1245cde5f3696053a58757e9f`.
+Revises the plan at `df7a3bbfdef41ad26b09802f7d900f4f3c0321ac`.
 
 ## Behavior
 
@@ -9,7 +10,8 @@ Baseline: `235a6e12d938e9a1245cde5f3696053a58757e9f`.
 | `coord remote <ssh-host> <issue\|manual> <repository>` | Unchanged. Reads no local config. |
 | `coord remote <remote-name> <issue\|manual>` | Uses the `host` and `repository` saved under that name in the local workspace config. |
 | Either form with `--agents a,b,c` | The server runs `coord <issue> --agents a,b,c`. |
-| Two arguments, `remotes` empty | Prints the usage error, because all three arguments are needed. |
+| Two arguments, `remotes` empty | `No remotes are configured, so "<name>" needs an SSH host and a repository.` followed by the usage. |
+| Two arguments, no workspace config found | The existing lookup error, followed by the usage. |
 | Two arguments, name absent from a nonempty list | `remote "<name>" is not configured.` |
 | `--agents` with `manual` | Refused before any SSH connection. Local manual mode has no `--agents` either. |
 
@@ -24,8 +26,13 @@ The config section is an array, empty by default:
 ]
 ```
 
-`host` is the SSH config name. `repository` is the path on the server and gets
-the same home-directory handling as the current argument.
+`host` is the SSH config name. `repository` is the path on the server.
+
+The two forms treat paths differently for one reason. The desktop shell may have
+expanded `~` in a typed argument, so the three-argument form keeps turning a
+path under the desktop HOME into one relative to the server home. Nothing
+expands a path in JSON, so a saved path only loses a leading `~/`. A saved
+absolute path is sent unchanged, even when it starts with the desktop HOME.
 
 The local config is found the way other owner commands find it: from the
 current onboarded repository or agent clone, or from `--product <local path>`.
@@ -39,13 +46,17 @@ Changed (none deleted):
    default `[]`, of strict `{ name, host, repository }` objects. `name` and
    `host` must be nonempty, contain no whitespace and not start with `-`, the
    rule `remote()` already applies to a host. `repository` must be nonempty.
+   All three reject NUL characters, as `request()` already does for the path.
    Reject duplicate names in the existing `superRefine`.
 2. `src/setupWorkspace.ts`: `buildWorkspaceConfig` lists every key it writes,
    so add `remotes: input.saved?.remotes`. Without it, a reinstall would erase
    the owner's remotes.
 3. `src/remote.ts`:
-   - `remote(args, io, agents?)` keeps its three-value `args`. The usage text
-     names both forms and `--agents`.
+   - `remote(args, io, options?)` keeps its three-value `args`. `options` is
+     `{ agents?: string; saved?: boolean }`. When `saved` is true, skip the
+     desktop HOME stripping and keep the existing `~/` stripping.
+   - Export the usage text, which names both forms and `--agents`, so
+     `src/cli.ts` prints the same text.
    - `request()` rejects `agents` that is not a string, and `agents` with
      `manual`.
    - When `agents` is defined, including `""`, send it as a **second** encoded
@@ -61,8 +72,10 @@ Changed (none deleted):
 4. `src/cli.ts`:
    - The `remote` branch uses `parseArgs` and `allowedFlags`. For two
      positionals it reads `remotes` through `locateWorkspace` and `readConfig`,
-     then passes the saved host and repository to `remote()`. If the list is
-     empty it passes the two positionals on, and `remote()` prints its usage.
+     then passes the saved host and repository to `remote()` with `saved: true`.
+   - If that lookup throws, rethrow its message followed by the usage. The
+     message's advice to pass `--product` is valid here, because this form
+     accepts it. An empty list prints its own message and the usage.
    - The `remote-host` branch adds `"--agents", agents` to its existing
      `runCli` call when `agents` is defined.
    - Update the `coord remote` lines in `help` and `commandDescriptions`.
@@ -73,8 +86,8 @@ Changed (none deleted):
 9. `README.md`: mention `--agents` and the short form beside the existing
    `coord remote` example.
 10. `docs/setup-workspace.md`: in "View agents from another computer", document
-    the `remotes` section, the short form, `--agents`, and that both machines
-    need this version for `--agents`.
+    the `remotes` section, the short form, `--agents`, how saved and typed paths
+    differ, and that both machines need this version for `--agents`.
 11. `docs/coord-driver.md`: add `remotes` to the config field list, and note
     `coord remote` beside the existing `--agents` paragraph.
 
@@ -117,21 +130,31 @@ All cases join existing files. Each fails on the baseline.
      `coord: Invalid remote request` with status 2, and the output says to
      update coord on the host.
 2. `test/cli.test.ts`
-   - Extend `answers remote-host with one private line...`: register two agents
-     and have the launch that starts issue 1 send `claude` as the second word.
-     Expect `originalRoster` to equal `["claude"]`. On the baseline the
-     two-word request is refused.
+   - Extend `answers remote-host with one private line...`: register
+     `["claude", "codex"]`, in that order, and have the launch that starts
+     issue 1 send `codex` as the second word. Expect `originalRoster` to equal
+     `["codex"]`. The fixture's profile is `solo`, which defaults to `claude`, so
+     the test fails if the list is decoded but not passed on. Call
+     `generatedFiles` for the codex clone, because the `manual` step resolves
+     every configured agent's launcher. On the baseline the two-word request is
+     refused.
    - Add one test for saved remotes, using `registeredWorkspace()` and a small
      fake `ssh` on `PATH` that logs its arguments and fails the remote command.
-     With one saved remote, the short form reaches the saved host and the
-     logged word decodes to the saved repository and issue. An unknown name
-     prints `remote "other" is not configured.` With no remotes, the short form
-     prints the usage. `manual --agents claude` is refused. The last three
-     never call `ssh`.
+     - One saved remote whose `repository` is an absolute path starting with the
+       desktop HOME: the short form reaches the saved host, and the logged word
+       decodes to the issue and that exact path.
+     - An unknown name prints `remote "other" is not configured.`
+     - With no remotes, the short form prints the empty-list message and usage.
+     - From a folder that is not a repository, it prints the lookup error and
+       the usage.
+     - `manual --agents claude` is refused.
+
+     The last four never call `ssh`. The existing HOME tests in
+     `test/remoteView.test.ts` stay unchanged and cover typed paths.
 3. `test/install.configuration.test.ts`
    - Add one test beside the `postComplete` preservation test: a fresh build
-     has `remotes: []`, a rebuild from a saved config keeps its remotes, and a
-     duplicate name is rejected by the schema.
+     has `remotes: []`, a rebuild from a saved config keeps its remotes, and the
+     schema rejects a duplicate name and a NUL in each of the three fields.
 
 Commands for the implementer, each file in full:
 
@@ -159,6 +182,10 @@ No loops, retries or real SSH connections are added.
   the issue describes a list and `agents` is already a list with an `id`.
 - **A per-user remotes file.** The issue asks for the runtime `config.json`.
 - **Validate agent IDs on the desktop.** Only the server knows its own roster.
+- **Treat saved and typed paths alike.** A saved `/home/alice/app` would open
+  under a different server home when the desktop HOME is `/home/alice`.
+- **Accept `--config` and `--coord-runtime` in the short form.** The issue does
+  not ask for them, and `--product` already covers use from another folder.
 
 ## Risks and Mitigations
 
@@ -173,8 +200,9 @@ No loops, retries or real SSH connections are added.
   remotes changes it for issues started later. Running issues keep the digest
   saved at start.
 - **Desktop without an onboarded repository.** The short form has no config to
-  read and reports the existing worktree error. The three-argument form still
-  works anywhere.
+  read. Its error includes the three-argument usage, which works anywhere.
+- **A wrong path from a saved remote.** A saved path keeps its meaning on every
+  desktop. The server reports `No repository at ...` if it does not exist.
 - **Editing remotes while a start is waiting.** The existing check can report
   `Workspace changed. Retry the command.` No state is lost.
 
@@ -184,3 +212,47 @@ No loops, retries or real SSH connections are added.
 server's existing numeric command, and a two-argument form backed by a
 `remotes` list in the workspace config. The tunnel and the three-argument form
 do not change, and an older server refuses a list instead of ignoring it.
+
+## Review Dispositions
+
+### Required changes
+
+All three ballots ask for the same four changes. All are incorporated.
+
+| Change | IDs | Where |
+| --- | --- | --- |
+| Saved paths lose only a leading `~/`. Typed paths keep the current handling. | [ballot:antigravity#1] [ballot:claude#1] [ballot:codex#1] | Behavior; `src/remote.ts` (`saved`); `src/cli.ts`; `docs/setup-workspace.md`; saved-remote test with a HOME-prefixed absolute path |
+| Reject NUL characters in the config. | [ballot:antigravity#2] [ballot:claude#4] [ballot:codex#4] | `src/state.ts`, for `name`, `host` and `repository` as codex asked; `test/install.configuration.test.ts` |
+| Show the three-argument usage with the workspace lookup error. | [ballot:antigravity#3] [ballot:claude#3] [ballot:codex#3] | Behavior; `src/cli.ts`; the test case run from a folder that is not a repository |
+| Make the roster test select `codex`, after `claude`, with its launcher generated. | [ballot:antigravity#4] [ballot:claude#2] [ballot:codex#2] | `test/cli.test.ts`, the `remote-host` case |
+
+### Review from codex, `ccbe36746a631691bf1c5aa45f2573d3b449dd06`
+
+- Finding 1, saved path handling: incorporated, as above.
+- Finding 2, roster test: incorporated, as above.
+- Findings 3 and 4 concern the other plans. This plan already sends a second
+  word that older servers refuse, has no `--declare` support, and leaves roster
+  rules to the server.
+- Conclusion, show both the name and the usage for an empty list: incorporated
+  in the empty-list message, and tested.
+
+### Review from claude, `29ba7a1e9f53b8dfe42c5b63fd24ba5f56343c3e`
+
+- C1, roster test: incorporated. C2, missing usage: incorporated. C3, saved
+  paths: incorporated.
+- X1 to X3 and A1 to A4 concern the other plans. None of the choices they object
+  to is adopted here.
+
+### Review from antigravity, `dc531020031db4e304b213b94f873af84ca6cb32`
+
+- Claude finding 1, saved paths: incorporated.
+- Claude finding 2(b), usage outside a repository: incorporated.
+- Claude finding 2(a), accept `--config`: rejected. The issue does not ask for
+  it, no ballot requires it, and `--product` selects a workspace from any
+  folder. `allowedFlags` refuses it by name.
+- Claude finding 3, NUL characters: incorporated.
+- Claude finding 4, roster test: incorporated.
+- Cross-plan notes: the field is named `repository` in the schema, tests and
+  docs. `docs/coord-driver.md` stays in the file list.
+- The five codex findings concern the other plan. This plan already separates an
+  empty list from an unknown name, and uses a fake `ssh` instead of a module spy.
