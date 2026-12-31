@@ -4231,8 +4231,37 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     expect(calls).toEqual(["diagnose", "tick"]); // start-only still diagnoses before its first tick
   });
 
+  it("resolves a saved SSH destination and reports missing destinations before connecting", async () => {
+    const f = registeredWorkspace();
+    const home = f.workspaceRoot;
+    const repository = join(home, "absolute server path");
+    const log = join(home, "calls");
+    writeFileSync(join(home, "ssh"), `#!/bin/sh
+echo "$*" >> "$HOME/calls"
+[ "$1" = -f ] && exit 0
+exit 1
+`, { mode: 0o755 });
+    const invoke = async (args: string[], cwd = f.productRoot) => {
+      let output = "";
+      await runCli(["remote", ...args], { io: { cwd, env: { HOME: home, PATH: home }, stderr: s => output += s } });
+      return output;
+    };
+    expect(await invoke(["lab", "42"])).toMatch(/No remotes are configured.*\nUsage: coord remote <ssh-host>/);
+    expect(await invoke(["lab", "42"], home)).toMatch(/not a Git worktree.*\nUsage: coord remote <ssh-host>/);
+    f.save({ ...f.config, remotes: [{ name: "lab", host: "server", repository }] });
+    expect(await invoke(["other", "42"])).toContain('remote "other" is not configured.');
+    expect(await invoke(["lab", "manual", "--agents", "codex"])).toContain("--agents requires an issue");
+    expect(existsSync(log)).toBe(false);
+    await invoke(["lab", "42"]);
+    const calls = readFileSync(log, "utf8");
+    expect(calls).toContain(" server ");
+    const word = calls.match(/exec coord remote-host ([\w-]+)/)![1];
+    expect(JSON.parse(Buffer.from(word, "base64url").toString())).toEqual({ key: "42", product: repository });
+  });
+
   it("answers remote-host with one private line for manual, new, live and completed issues", async () => {
-    const product = registeredWorkspace();
+    const product = registeredWorkspace({ agents: ["claude", "codex"] });
+    generatedFiles(product.clones[1]!, "codex");
     const paths = issueRuntimePaths(product.coordRoot, 1);
     const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
     const link = "http://127.0.0.1:41234/launch/" + "b".repeat(64);
@@ -4254,10 +4283,10 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       child = claimRunner(product.coordRoot, issue, "coordinator", env.COORD_CLAIM_HANDOVER, token => openRunnerLog(paths, token));
       return "%32";
     });
-    const launch = async (key: string) => {
+    const launch = async (key: string, agents?: string) => {
       const output: string[] = [], diagnostics: string[] = [];
       const word = Buffer.from(JSON.stringify({ key, product: product.productRoot })).toString("base64url");
-      const result = await runCli(["remote-host", word], {
+      const result = await runCli(["remote-host", word, ...(agents ? [Buffer.from(JSON.stringify(agents)).toString("base64url")] : [])], {
         terminalBackend: { ...defaultTerminalBackend, create: () => terminal }, processRunner: successfulStartGit,
         makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: async () => undefined }),
         io: { stdout: s => {
@@ -4274,7 +4303,8 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       await launch("manual");
       await launch("manual");
       expect(host).not.toHaveBeenCalled();
-      await launch("1");
+      await launch("1", "codex");
+      expect(readStartState(paths).originalRoster).toEqual(["codex"]);
       expect(disconnected).toBe(true);
       expect(currentRunner(product.coordRoot, 1)?.token).toBe(child!.row.token);
       disconnected = false;

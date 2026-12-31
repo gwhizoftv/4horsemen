@@ -90,6 +90,8 @@ Start from `config.example.json`:
 - `branch`: must contain `{issue}` and `{agent}`
 - `profile`: persisted default (`solo`, `reviewed`, or `consensus`) used by
   product-resolved start and `coord N`
+- `remotes` defaults to `[]`. Each [saved destination](setup-workspace.md#view-agents-from-another-computer)
+  has a local `name`, SSH `host` and server `repository` path.
 - `maxRevisionRounds`: fixed at 3 or less; no round 4 is possible
 - `finalReviewer`: optional agent preferred for the independent final review in
   the `consensus` profile; defaults to `antigravity`. A saved workspace
@@ -325,6 +327,9 @@ workspace config and may appear only once in the list. Empty entries are errors.
 With the solo profile, pass a single ID. If you omit `--agents`, solo uses the
 first configured agent and the reviewed and consensus profiles use all configured
 agents in config order.
+
+For a saved destination, `coord remote lab 42 --agents claude,codex,antigravity`
+uses the server's configured agents and the same roster rules.
 
 To continue an existing issue, run `coord 42` or repeat the numeric command
 with the original list in the same order. Coord resumes with the saved active

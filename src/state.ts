@@ -353,9 +353,16 @@ export const postCompleteRecordSchema = z.object({
 }).strict();
 export type PostCompleteRecord = z.infer<typeof postCompleteRecordSchema>;
 
+const remoteName = z.string().min(1).refine(value => !/^-|\s/.test(value) && !value.includes("\0"), "Invalid remote name or SSH host");
+
 export const coordinatorConfigSchema = z
   .object({
     ownerUi: ownerUiSchema.optional(),
+    remotes: z.array(z.object({
+      name: remoteName,
+      host: remoteName,
+      repository: z.string().min(1).refine(path => !path.includes("\0"), "Repository cannot contain NUL")
+    }).strict()).default([]),
     project: z.string().min(1),
     origin: z.string().min(1),
     agents: z.array(agentConfigSchema).min(1),
@@ -412,6 +419,11 @@ export const coordinatorConfigSchema = z
   })
   .strict()
   .superRefine((config, context) => {
+    const names = new Set<string>();
+    for (const [index, { name }] of config.remotes.entries()) {
+      if (names.has(name)) context.addIssue({ code: "custom", message: "Duplicate remote name", path: ["remotes", index, "name"] });
+      names.add(name);
+    }
     const ids = config.agents.map((agent) => agent.id);
     for (const [index, agent] of config.agents.entries()) {
       if (agent.codexQuota !== undefined && agent.id !== "codex") {

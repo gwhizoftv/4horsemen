@@ -204,7 +204,9 @@ Select `--owner-ui none` for those commands on either platform. Native Windows
 is unsupported. See [browser setup](docs/setup-workspace.md#browser-terminals)
 and [recovery](docs/coord-driver.md#browser-views-and-attention).
 To start or join an issue on an onboarded server, run
-`coord remote my-server 42 ~/work/my-app` on your desktop. Use `manual` in
+`coord remote my-server 42 ~/work/my-app` on your desktop. With a saved destination, use
+`coord remote lab 42 --agents claude,codex` to select agents for that issue.
+Use `manual` without `--agents` in
 place of the number for manual work. Keep the [SSH tunnel](docs/setup-workspace.md#view-agents-from-another-computer)
 open while viewing. Quitting the tunnel leaves work running on the server.
 

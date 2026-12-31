@@ -221,6 +221,33 @@ spaces. The first command starts or joins issue 42. Select **Coord** for
 status, pause, guidance and questions. The second command opens a manual
 session with agent tabs only. Close the issue session before using manual mode.
 
+To choose agents for a single issue, update coord on both machines and append
+`--agents claude,codex` to either issue command. The server checks the IDs
+and order against its own workspace. When joining an issue, omit the option
+or repeat its original roster. Manual sessions do not accept `--agents`.
+
+To save a destination, edit the desktop workspace's runtime `config.json`.
+The `remotes` array defaults to `[]`, which requires the full host and path
+form above. For example, set this field in the existing config.
+
+```json
+{
+  "remotes": [
+    { "name": "lab", "host": "my-server", "repository": "~/work/my-app" }
+  ]
+}
+```
+
+Use a unique name and the host alias from your SSH config. In a saved path,
+`~/` refers to the server home. Absolute paths stay absolute even under the
+desktop home directory. Run from the onboarded desktop checkout or agent
+clone, or supply `--product <local-checkout>` to select that workspace.
+
+```sh
+coord remote lab 42 --agents claude,codex
+coord remote lab manual
+```
+
 After publication, the page shows the pull request and updates as hooks and
 cleanup finish. If the coordinator stopped, repeating `coord remote` resumes
 unfinished hooks, retries a missing final review comment and completes pending

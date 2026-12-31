@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ownsProductInstructions, writeProductAgentsProtocol } from "../src/agentsProtocol.js";
 import { readDeclaration } from "../src/install.js";
 import { resolveProjectChecks } from "../src/projectChecks.js";
-import { readConfig, type CoordinatorConfig } from "../src/state.js";
+import { coordinatorConfigSchema, readConfig, type CoordinatorConfig } from "../src/state.js";
 import { git, passingVerify, repoRoot, tryGit, writeDeclaration } from "./support/workspaceFixture.js";
 import {
   configuredWorkspace, fakeGit, generatedFiles, gitRepo, installOnce, localProduct, product, recordedEffects, tempProject, trackedProduct,
@@ -123,6 +123,18 @@ describe("coord install — emitted config", () => {
     );
     expect(existsSync(join(fixture.coordRoot, "config.json"))).toBe(false);
     expect(existsSync(join(fixture.workspaceRoot, "myserver-claude"))).toBe(false);
+  });
+
+  it("defaults to no remotes and preserves validated destinations across setup", () => {
+    const { config, build } = configuredWorkspace();
+    expect(config.remotes).toEqual([]);
+    const remote = { name: "lab", host: "server", repository: "~/work/app" };
+    const parse = (...remotes: typeof remote[]) => coordinatorConfigSchema.parse({ ...config, remotes });
+    expect(build({ saved: parse(remote) }).remotes).toEqual([remote]);
+    expect(() => parse(remote, remote)).toThrow(/Duplicate remote name/);
+    for (const field of Object.keys(remote)) {
+      expect(() => parse({ ...remote, [field]: "bad\0value" })).toThrow();
+    }
   });
 
   it("declares, preserves and explicitly clears the owner's post-completion hooks", () => {

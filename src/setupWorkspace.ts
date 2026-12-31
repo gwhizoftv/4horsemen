@@ -302,6 +302,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     ...(kind && { ownerUi: appearance.fontSize || appearance.fontFamily ? { ...appearance, kind } : kind }),
     project: input.project,
     origin: input.origin,
+    remotes: input.saved?.remotes,
     agents: input.agents.map((agent) => {
       const saved = input.saved?.agents.find((item) => item.id === agent);
       const seat = input.seats?.find((item) => item.id === agent);

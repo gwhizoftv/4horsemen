@@ -44,7 +44,7 @@ case " $* " in
 esac
 cd "$HOME" && exec /bin/bash -c "\${!#}"`);
   script("tmux", "exit 1");
-  script("../.local/bin/coord", `echo "$STARTUP:$1:$2" >>"$HOME/args"
+  script("../.local/bin/coord", `echo "$STARTUP:$1:$2\${3:+:$3}" >>"$HOME/args"
 echo "$DIAGNOSTIC" >&2
 if [ -n "$PROGRESS" ]; then
   for i in {1..100}; do [ -f "$HOME/seen" ] && break; sleep .02; done
@@ -65,10 +65,10 @@ if [ -n "$LINGER" ]; then
   echo exited >>"$HOME/open.log"
 fi`);
   const read = (name: string) => existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "";
-  const run = async (env: NodeJS.ProcessEnv = {}, repository?: string) => {
+  const run = async (env: NodeJS.ProcessEnv = {}, repository?: string, agents?: string) => {
     if (env.MISSING) rmSync(join(home, ".local/bin/coord"));
     const path = repository ?? (env.SKIP_PATH ? "~/" + product : env.EXPANDED ? env.HOME + "/" + product : join(home, product));
-    const child = spawn(process.execPath, [ensureBuilt(), "remote", "coord-aws", "42", path],
+    const child = spawn(process.execPath, [ensureBuilt(), "remote", "coord-aws", "42", path, ...(agents ? ["--agents", agents] : [])],
       { cwd: home, env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, SHELL: join(bin, "shell"), REPLY: "coord-link: " + link, ...env } });
     let output = "";
     child.stdout.on("data", data => {
@@ -94,13 +94,15 @@ fi`);
 
 it.each([false, true])("keeps a private loopback tunnel across noisy login or fallback (fallback %s)", async fallback => {
   const view = fixture();
-  const { code, output } = await view.run(fallback ? { EARLY: "1" } : { RECONNECT: "1" });
+  const agents = "codex, claude";
+  const { code, output } = await view.run(fallback ? { EARLY: "1" } : { RECONNECT: "1" }, undefined, agents);
   expect(code, output).toBe(143);
   const starts = view.read("args").trim().split("\n");
   expect(starts).toHaveLength(1);
   const args = starts[0]!.split(":");
   expect(args.slice(0, 2)).toEqual([fallback ? "" : "1", "remote-host"]);
-  expect(remoteRequest(args.slice(2))).toEqual({ key: "42", product });
+  expect(args).toHaveLength(4);
+  expect(remoteRequest(args.slice(2))).toEqual({ key: "42", product, agents });
   expect(view.read("ssh.log")).toContain("-O forward -L 127.0.0.1:41234:127.0.0.1:41234 coord-aws");
   expect(view.read("opened.html")).toContain(`0;url=${link}"`);
   expect(view.read("ssh.log")).toContain("-O exit coord-aws");
@@ -180,11 +182,12 @@ it.each([
   [{ FAIL: "255" }, "ssh coord-aws"],
   [{ MISSING: "1" }, "Install coord on coord-aws"],
   [{ STATUS: "127", DIAGNOSTIC: "Manual mode is active" }, "coord-aws: Manual mode is active"],
+  [{ STATUS: "2", REPLY: "", DIAGNOSTIC: "coord: Invalid remote request" }, "update coord on coord-aws"],
   [{ STATUS: "2", REPLY: "" }, "update coord on coord-aws"],
   [{ STATUS: "1", DIAGNOSTIC: "Run coord onboard /path" }, "coord onboard /path"]
 ] as const)("opens nothing on failure %s", async (env, message) => {
   const view = fixture();
-  const { code, output } = await view.run(env);
+  const { code, output } = await view.run(env, undefined, "DIAGNOSTIC" in env && env.DIAGNOSTIC === "coord: Invalid remote request" ? "codex" : undefined);
   expect(code).toBe(1);
   expect(output).toContain(message);
   if ("STATUS" in env && env.STATUS === "127") {

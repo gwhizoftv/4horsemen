@@ -1,4 +1,5 @@
 {
+  "remotes": [],
   "project": "4horsemen",
   "ownerUi": { "kind": "xterm", "fontFamily": "monospace", "fontSize": 16 },
   "origin": "https://github.com/example/4horsemen.git",
