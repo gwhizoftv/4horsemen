@@ -1,5 +1,5 @@
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { describe, expect, it, vi } from "vitest";
@@ -268,6 +268,23 @@ describe("coord install — two-mode footprint", () => {
     syncAgentTrust({ agent: "copilot", productRoot: fixture.productRoot, clone: preTrusted, home, env, options: third });
     expect(third.changes).toEqual([]);
     expect(tryGit(preTrusted, "config", "--local", "--get", "coord.copilotTrust").exitCode).not.toBe(0);
+
+    // Symlinked config.json is refused rather than replaced with a regular file.
+    const linkedHome = join(home, "linked-copilot");
+    const targetFile = join(home, "dotfiles-copilot.json");
+    mkdirSync(linkedHome, { recursive: true });
+    writeFileSync(targetFile, '{"trustedFolders":[]}\n');
+    const linkPath = join(linkedHome, "config.json");
+    symlinkSync(targetFile, linkPath);
+    expect(() => syncAgentTrust({
+      agent: "copilot",
+      productRoot: fixture.productRoot,
+      clone,
+      home,
+      env: { COPILOT_HOME: linkedHome },
+      options: recordedEffects()
+    })).toThrow(/symlinked Copilot config/i);
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
   });
 });
 

@@ -1732,11 +1732,7 @@ export const writeCursorsState = (paths: IssueRuntimePaths, cursors: CursorsStat
   const validated = cursorsStateSchema.parse(cursors);
   atomicWriteJson(paths.coordRoot, paths.cursors, validated);
   if (validated.agents.copilot !== undefined && existsSync(paths.start)) {
-    try {
-      writeCopilotHookSeatSnapshot(paths, readStartState(paths), validated);
-    } catch {
-      // Do not mask an already-persisted cursor write if start.json is unavailable in a partial test fixture.
-    }
+    writeCopilotHookSeatSnapshot(paths, readStartState(paths), validated);
   }
 };
 

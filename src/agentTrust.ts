@@ -42,7 +42,14 @@ export const readCopilotConfigJsonc = (path: string): CopilotConfigJsonc => {
   return { prefix, data: parsed };
 };
 
+const assertCopilotConfigNotSymlink = (path: string): void => {
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`Refusing to modify symlinked Copilot config ${path}.`);
+  }
+};
+
 const writeCopilotConfigJsonc = (path: string, prefix: string, data: JsonObject): void => {
+  assertCopilotConfigNotSymlink(path);
   const dir = dirname(path);
   mkdirSync(dir, { recursive: true });
   const staged = `${path}.${randomUUID()}.tmp`;
@@ -286,6 +293,7 @@ export const syncAgentTrust = (input: {
       const path = join(copilotHome, "config.json");
       let parsed: CopilotConfigJsonc;
       try {
+        assertCopilotConfigNotSymlink(path);
         parsed = readCopilotConfigJsonc(path);
       } catch (error) {
         throw new Error(
@@ -341,7 +349,11 @@ export const removeAgentTrust = (input: {
   const home = resolve(input.home ?? homedir());
   const env = input.env ?? (input.home === undefined ? process.env : {});
   const canonical = (path: string) => existsSync(path) ? realpathSync(path) : resolve(path);
-  const activeConfigPath = canonical(join(agentCopilotHome(home, env), "config.json"));
+  const rawConfigPath = join(agentCopilotHome(home, env), "config.json");
+  if (lstatSync(rawConfigPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    return { changed: false, kept: `Copilot config ${rawConfigPath} is a symbolic link; folder trust was left in place` };
+  }
+  const activeConfigPath = canonical(rawConfigPath);
   if (recorded.configPath !== activeConfigPath) {
     return {
       changed: false,

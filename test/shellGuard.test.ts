@@ -340,6 +340,18 @@ describe("native shell guard shared policy", () => {
       vendor: "copilot",
       clone,
       env,
+      raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: "cd .coord/bin && rm git" } }
+    })).toMatchObject({ permissionDecision: "deny" });
+    expect(guardShellRequest({
+      vendor: "copilot",
+      clone,
+      env,
+      raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: `cp ${join(paths.issueRoot, "inputs/plan.md")} ./notes.md` } }
+    })).toEqual({});
+    expect(guardShellRequest({
+      vendor: "copilot",
+      clone,
+      env,
       raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: `cat ${join(paths.issueRoot, "agents/copilot/action.md")}` } }
     })).toEqual({});
     expect(guardShellRequest({

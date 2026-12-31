@@ -366,9 +366,9 @@ const copilotProtectedWriteDenial = (
     if (rawCompletes) completesRoot = canonicalOrResolve(rawCompletes);
   }
 
-  const isDeniedTarget = (rawPath: string): string | null => {
+  const isDeniedTarget = (rawPath: string, baseDir: string): string | null => {
     if (rawPath === "" || rawPath === "/dev/null" || rawPath.startsWith("/dev/fd/")) return null;
-    const candidate = canonicalOrResolve(resolve(cwd, rawPath));
+    const candidate = canonicalOrResolve(resolve(baseDir, rawPath));
     for (const protectedPath of enforcementPaths) {
       if (candidate === protectedPath || isPathInside(protectedPath, candidate)) {
         return `Shell write to protected enforcement path '${rawPath}' is denied during automated issues.`;
@@ -420,20 +420,20 @@ const copilotProtectedWriteDenial = (
         ? [operands[operands.length - 1]!]
         : operands;
       for (const target of targets) {
-        const denial = isDeniedTarget(target);
+        const denial = isDeniedTarget(target, currentDir);
         if (denial !== null) return denial;
       }
     } else if (name === "dd") {
       for (const arg of args) {
         if (arg.literal && arg.text.startsWith("of=")) {
-          const denial = isDeniedTarget(arg.text.slice(3));
+          const denial = isDeniedTarget(arg.text.slice(3), currentDir);
           if (denial !== null) return denial;
         }
       }
     } else if (name === "sed" && args.some((arg) => arg.literal && (arg.text === "-i" || arg.text.startsWith("-i")))) {
       const operands = args.filter((w) => w.literal && !w.text.startsWith("-")).map((w) => w.text);
       for (const target of operands.slice(1)) {
-        const denial = isDeniedTarget(target);
+        const denial = isDeniedTarget(target, currentDir);
         if (denial !== null) return denial;
       }
     }
@@ -450,7 +450,7 @@ const copilotProtectedWriteDenial = (
       if (/^\d+$/.test(segment.at(-1)?.text ?? "")) segment.pop();
       const target = tokens[i + 1];
       if (target?.literal) {
-        const denial = isDeniedTarget(target.text);
+        const denial = isDeniedTarget(target.text, currentDir);
         if (denial !== null) return denial;
       }
       i += 1;

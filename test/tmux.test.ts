@@ -3882,9 +3882,15 @@ describe("Copilot CLI terminal adapter", () => {
     expect(sendCalls.flat()).not.toContain("Escape");
   });
 
-  it("refuses owner draft, folder trust, permission prompt, busy chrome, and unrecognized layouts even when hookIdle is true", async () => {
+  it("refuses owner draft, edited action path, unknown footers, folder trust, permission prompt, busy chrome, and unrecognized layouts even when hookIdle is true", async () => {
+    const editedPathPrompt = renderNudgeText("/run time/action.md", actionId, digest);
+    const customFooterPane = (content: string, customFooter: string) =>
+      `${rule}\n❯${content ? ` ${content}` : ""}\n${rule}\n${customFooter}\n`;
     const cases: Array<[string, string, string]> = [
       ["owner draft", copilotPane("owner typing a draft"), "copilot-composer-not-ready"],
+      ["edited action path", copilotPane(editedPathPrompt), "copilot-composer-not-ready"],
+      ["unknown lone footer keyword", customFooterPane("", "Plan migration failed"), "copilot-no-prompt"],
+      ["extra unknown footer row", customFooterPane("", `${footer}\nPlan migration failed`), "copilot-no-prompt"],
       ["folder trust", "Confirm folder trust\nDo you trust the files in this folder?\n❯ 1. Yes, proceed\n", "trust-dialog"],
       ["permission prompt", "Do you want to run bash?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No, and tell Copilot what to do differently\n↑/↓ to navigate · enter to select · esc to cancel\n", "copilot-no-prompt"],
       ["busy turn chrome", copilotPane("", "⠋ Thinking... (esc to cancel)"), "copilot-turn-chrome"],
@@ -3906,10 +3912,14 @@ describe("Copilot CLI terminal adapter", () => {
     }
   });
 
-  it("aborts mid-send without Enter if a permission prompt or draft change intervenes after typing", async () => {
+  it("aborts mid-send without Enter if a permission prompt, draft edit, edited path, or unknown footer intervenes after typing", async () => {
+    const editedPathPrompt = renderNudgeText("/run time/action.md", actionId, digest);
+    const badFooterAfterType = `${rule}\n❯ ${fullPrompt}\n${rule}\nPlan migration failed\n`;
     for (const intervened of [
       "Do you want to run bash?\n❯ 1. Yes\n  2. No, and tell Copilot what to do differently\n",
-      copilotPane("owner changed the text")
+      copilotPane("owner changed the text"),
+      copilotPane(editedPathPrompt),
+      badFooterAfterType
     ]) {
       const calls: string[][] = [];
       let typed = false;
@@ -3929,17 +3939,26 @@ describe("Copilot CLI terminal adapter", () => {
     }
   });
 
-  it("submits pending exact prompt without re-typing, and keeps remind() bypassing screen vetoes", async () => {
-    const calls: string[][] = [];
-    const controller = new TmuxController(async (args) => {
-      calls.push([...args]);
-      if (args[0] === "display-message") return ok("0\tcopilot\t0\t0\n");
-      if (args[0] === "capture-pane") return ok(copilotPane(fullPrompt));
-      return ok();
-    }, null, null, null, noopSleep);
-    const pending = await controller.nudge(338, copilotAgent, actionPath, () => undefined, actionId, digest);
-    expect(pending).toEqual({ status: "sent", reason: "sent", stage: "complete", detail: "pending-prompt-submitted" });
-    expect(calls.filter((args) => args[0] === "send-keys")).toEqual([["send-keys", "-t", "coord-338:copilot.0", "Enter"]]);
+  it("submits pending exact and visually wrapped prompts without re-typing, accepts valid 2-line footers, and keeps remind() bypassing screen vetoes", async () => {
+    const wrappedAtSpace = `${rule}\n❯ Read and execute coordinator action ${actionId}\n  digest ${digest} at ${actionPath}\n${rule}\n~/repo [main]\nInteractive · Manual Approval\n`;
+    const wrappedMidWord = `${rule}\n❯ Read and execute coordinator action ${actionId} digest ${digest} at /run\n  time/action.md\n${rule}\nInteractive · Manual Approval\n`;
+    const midWordPath = "/runtime/action.md";
+    for (const [screen, targetPath] of [
+      [copilotPane(fullPrompt), actionPath],
+      [wrappedAtSpace, actionPath],
+      [wrappedMidWord, midWordPath]
+    ] as const) {
+      const calls: string[][] = [];
+      const controller = new TmuxController(async (args) => {
+        calls.push([...args]);
+        if (args[0] === "display-message") return ok("0\tcopilot\t0\t0\n");
+        if (args[0] === "capture-pane") return ok(screen);
+        return ok();
+      }, null, null, null, noopSleep);
+      const pending = await controller.nudge(338, copilotAgent, targetPath, () => undefined, actionId, digest);
+      expect(pending).toEqual({ status: "sent", reason: "sent", stage: "complete", detail: "pending-prompt-submitted" });
+      expect(calls.filter((args) => args[0] === "send-keys")).toEqual([["send-keys", "-t", "coord-338:copilot.0", "Enter"]]);
+    }
 
     // remind() bypasses draft/dialog vetoes.
     const remindCalls: string[][] = [];
@@ -3988,7 +4007,7 @@ describe("Copilot CLI terminal adapter", () => {
 
   it("extracts ownerPaneFacts for Copilot permission prompt, trust dialog, busy chrome, and usage limits", () => {
     expect(ownerPaneFacts(
-      "Do you want to run bash?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No, and tell Copilot what to do differently\n",
+      "Allow Copilot to run this command?\n  npm test\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No, and tell Copilot what to do differently\n↑/↓ to navigate · enter to select · esc to cancel\n",
       "copilot"
     ).permission).toBe(true);
     expect(ownerPaneFacts("Confirm folder trust\nDo you trust the files in this folder?\n", "copilot").permission).toBe(true);
@@ -4002,5 +4021,8 @@ describe("Copilot CLI terminal adapter", () => {
     ]) {
       expect(ownerPaneFacts(`${line}\n`, "copilot").exhausted, line).toBe(true);
     }
+    expect(ownerPaneFacts("Plan: 100% used for the migration\n", "copilot").exhausted).toBe(false);
+    expect(ownerPaneFacts("Plan: 100% used for the migration\n", "codex").exhausted).toBe(false);
+    expect(ownerPaneFacts("Plan: 100% used\n", "codex").exhausted).toBe(false);
   });
 });

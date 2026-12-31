@@ -559,16 +559,18 @@ it("projects Copilot working, idle, blocked-permission, out-of-allowance, gone, 
   f.see(21, { kind: "prompt-submitted", eventName: "userPromptSubmitted", sessionId: "cop-s1", actionId, actionDigest: digest });
   expect(f.sample().status).toBe("working");
 
-  // Blocked permission from permissionRequest display event + permission pane facts.
+  // Blocked permission from permissionRequest display event + Copilot permission prompt wording.
   expect(recordDisplayEvent(f.paths, "copilot", "permission", "cop-s1", undefined, at(22))).toBe(true);
   expect(f.sample({ pane: idle }).status).toBe("assigned");
   const permPane = ownerPaneFacts(
-    "Do you want to run bash?\n❯ 1. Yes\n  2. No, and tell Copilot what to do differently\n",
+    "Allow Copilot to run this command?\n  npm test\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No, and tell Copilot what to do differently\n↑/↓ to navigate · enter to select · esc to cancel\n",
     "copilot"
   );
   expect(f.sample({ pane: permPane }).status).toBe("blocked-permission");
 
-  // Out of allowance from Copilot errorOccurred and from pane limit line.
+  // Out of allowance from Copilot errorOccurred and from complete Copilot pane limit line (not prose or other agents).
+  expect(ownerPaneFacts("Plan: 100% used for the migration\n", "copilot").exhausted).toBe(false);
+  expect(ownerPaneFacts("Plan: 100% used for the migration\n", "codex").exhausted).toBe(false);
   f.see(25, {
     kind: "failed",
     eventName: "errorOccurred",
