@@ -59,6 +59,60 @@ git clone https://github.com/gwhizoftv/4horsemen.git 4horsemen-src
 sh 4horsemen-src/scripts/bootstrap.sh --source "$PWD/4horsemen-src"
 ```
 
+### Updating an installed coord
+
+Run `coord update` from any directory between coordinator runs, then confirm
+with `coord --version`:
+
+```sh
+coord update
+coord --version
+```
+
+`coord update` updates the installation that launched it (even when invoked
+through a symlink or from a product directory, independent of
+`COORD_INSTALL_ROOT`), leaves `~/.local/bin/coord` and the checkout's saved
+`origin` unchanged, and needs only Git access (no `gh` login). It chooses the
+upstream source in this order:
+
+1. The running installation's `remote.origin.url` when it is a remote Git URL
+   (non-`file:` `scheme://...` or SCP-style `[user@]host:path`), keeping fork
+   installations on their fork.
+2. `COORD_SOURCE` when `origin` is absent, a filesystem path, or a `file:` URL
+   (for example an install originally bootstrapped from a temporary clone). Set
+   `COORD_SOURCE` explicitly if you update a local fork installation.
+3. The public default `https://github.com/gwhizoftv/4horsemen.git`.
+
+The command clones `main` into a private temporary directory, runs that fresh
+clone's `scripts/bootstrap.sh` with `--root <install-root> --update-from <clone>
+--no-path`, and always removes only its own temporary directory when done.
+The running installation must be a clean `main` Git worktree and meet
+bootstrap's Node >=26 and pnpm 12 build prerequisites; bootstrap refuses dirty,
+non-`main`, or diverged checkouts without resetting local work. Because this
+executes the upstream repository's bootstrap and build scripts with your
+permissions, use trusted remotes and credential helpers (or the inspect-first
+manual workflow above).
+
+Installations older than this command need one manual bootstrap rerun to
+acquire `coord update`. Update between runs rather than during an active
+coordinator; running processes keep already-loaded code and the next `coord`
+invocation uses the new build.
+
+If a build prerequisite fails after fast-forward and the `coord` launcher can
+no longer start, fix the reported prerequisite and recover from a clean shell
+without printing credentials or resetting local work (set `SOURCE` privately to
+your trusted URL or absolute path and `ROOT` to the absolute install root):
+
+```sh
+(
+  set -eu
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  git clone --branch main -- "$SOURCE" "$dir/src"
+  sh "$ROOT/scripts/bootstrap.sh" --root "$ROOT" --update-from "$dir/src" --no-path
+)
+```
+
 ### Installing missing tools
 
 Bootstrap checks the same six tools for every product language. If Homebrew

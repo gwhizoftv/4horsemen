@@ -2,10 +2,10 @@ import { activateCheckAdditions, matchesCheckActivation, persistCheckAdditions }
 import { prepareDependencies } from "./dependencyInstall.js";
 import { chooseProjectChecks, NO_CHECKS } from "./projectChecks.js";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { createInterface } from "node:readline/promises";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAction } from "./action.js";
 import { guardVendorSchema, handleAgentEvent, lifecycleVendorSchema } from "./agentEvent.js";
@@ -47,7 +47,7 @@ import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, op
 import { remote, remoteRequest, remoteUsage } from "./remote.js";
 import { issueIdentity, startIdentity, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
-import { BareMirror } from "./mirror.js";
+import { BareMirror, hermeticGitEnv } from "./mirror.js";
 import { localConfigGet, worktreeRoot } from "./gitExec.js";
 import { makeAgentClonesBaseReady, makeManualClonesBaseReady, prepareAgentIssueBranches, type CloneBaseReadyResult } from "./prepareAgentBranch.js";
 import {
@@ -177,8 +177,8 @@ export type CliDependencies = {
   /** Test/embedding override for an owner menu choice; the default returns null without a TTY. */
   choose?: (question: string, choices: readonly string[]) => Promise<string | null>;
   ask?: (question: string) => Promise<string | null>;
-  /** Test/embedding override for an owner-attended command sharing this terminal (gh auth login). */
-  interactive?: (argv: readonly string[], cwd: string) => Promise<number>;
+  /** Test/embedding override for an owner-attended command sharing this terminal (gh auth login, coord update bootstrap). */
+  interactive?: (argv: readonly string[], cwd: string, env?: NodeJS.ProcessEnv) => Promise<number>;
 };
 
 /** Upper bound for one lifecycle hook or status-line payload. */
@@ -351,6 +351,7 @@ const help = `Four Horsemen (coord) — owner-side workflow driver
 
 Usage:
   coord --version | -V | version
+  coord update
   coord onboard <repository> [--coord-runtime <path>] [--completes-root <path>] [--agents <a,b,c>] [--profile <p>] [--declare <file>]
                 [--github-account <login>] [--base-branch <branch>] [--no-terminal-profiles] [--no-codex-quota]
   coord <issue> [--product <path>] [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [--pause] [-v|--verbose]
@@ -413,6 +414,7 @@ for that agent; if ambiguous, use \`--hold\`. Nudge-loop release still requires
 \`--reset-nudge-budget\`. Resume is state-only unless \`--run\` is supplied:
 use \`coord resume --issue N --agent claude --run\` only for a stopped coordinator.
 \`coord --version\` prints the package version (pre-1.0: \`0.0.N\`, advanced by CI on merge to main).
+\`coord update\` updates this running coord installation on main from any directory using a fresh Git clone and that clone's bootstrap (leaving the launcher and saved origin unchanged). It uses a remote origin URL as-is; for local paths, file: URLs, or missing origin it uses COORD_SOURCE if set, otherwise the public default repository.
 \`coord status\` prints the chosen agent, final commit, published branch, evidence
 branch/tip and publication state, and PR URL. It never exposes ballot choices,
 dispositions, rationales, or pending response bytes.
@@ -506,6 +508,7 @@ const commandDescriptions: Record<string, string> = {
   "wipe-issue": "Delete issue runtime and matching remote branches; inspect --dry-run first. Example: coord wipe-issue 161 --dry-run.",
   "reset-clones": "Restore matching agent clones to the base branch without deleting issue runtime. Example: coord reset-clones 161 --dry-run.",
   version: "Print the installed coordinator package version without changing state. Example: coord --version.",
+  update: "Update this running coord installation on main from any directory (uses remote origin, or COORD_SOURCE / public default when origin is local or absent). Example: coord update.",
   "hook-verify": "Run the installed clone's declared Git verification phase; invoked by hooks, not an owner recovery command.",
   "hook-scope": "Read the clone's verification scope; invoked by hooks.",
   "agent-event": "Record a vendor hook callback supplied on stdin; this is not an owner command for marking work complete.",
@@ -632,14 +635,36 @@ const defaultChoose = async (question: string, choices: readonly string[]): Prom
   }
 };
 
-const defaultInteractive = (argv: readonly string[], cwd: string): Promise<number> =>
+const runInteractiveWithEnv = (argv: readonly string[], cwd: string, env: NodeJS.ProcessEnv): Promise<number> =>
   new Promise((resolvePromise, reject) => {
     const [command, ...args] = argv;
     if (command === undefined) { reject(new Error("Cannot run an empty argv.")); return; }
-    const child = spawn(command, args, { cwd, stdio: "inherit", env: withoutAmbientTokens() });
+    const child = spawn(command, args, { cwd, stdio: "inherit", env });
     child.once("error", reject);
     child.once("close", (code) => resolvePromise(code ?? 1));
   });
+
+const defaultInteractive = (argv: readonly string[], cwd: string): Promise<number> =>
+  runInteractiveWithEnv(argv, cwd, withoutAmbientTokens());
+
+const PUBLIC_UPDATE_SOURCE = "https://github.com/gwhizoftv/4horsemen.git";
+
+const updateChildEnv = (source: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const env = hermeticGitEnv(source);
+  for (const key of Object.keys(env)) {
+    if (key === "CDPATH" || key.startsWith("GIT_CONFIG")) delete env[key];
+  }
+  return env;
+};
+
+const isGitRemoteUrl = (value: string): boolean => {
+  if (/^file:/i.test(value)) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value)) return true;
+  return /^(?:[^/\\:@-][^/\\:@]*@[^/\\:@-][^/\\:@]*|[^/\\:@-][^/\\:@]+):.+$/.test(value);
+};
+
+const isGitUrlLike = (value: string): boolean =>
+  /^file:/i.test(value) || isGitRemoteUrl(value);
 
 const SIGN_IN_ANOTHER_ACCOUNT = "Sign in with another account";
 
@@ -1887,6 +1912,105 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   }
 
   try {
+    if (command === "update") {
+      if (rest.length !== 0) throw new Error("update takes no arguments.");
+      const updateEnv = updateChildEnv(io.env);
+      const readHead = async (stage: "before" | "after"): Promise<string> => {
+        let result;
+        try {
+          result = await runner(["git", "rev-parse", "--verify", "HEAD"], coordinatorSourceRoot, { env: updateEnv });
+        } catch {
+          throw new Error(`Update failed while reading install HEAD (${stage}).`);
+        }
+        if (result.exitCode !== 0) {
+          throw new Error(`Update failed while reading install HEAD (${stage}, exit ${result.exitCode}).`);
+        }
+        const sha = result.stdout.trim();
+        if (!gitShaSchema.safeParse(sha).success) {
+          throw new Error(`Update failed: invalid install HEAD (${stage}).`);
+        }
+        return sha;
+      };
+      const beforeHead = await readHead("before");
+      let originResult;
+      try {
+        originResult = await runner(
+          ["git", "config", "--local", "--get", "remote.origin.url"],
+          coordinatorSourceRoot,
+          { env: updateEnv }
+        );
+      } catch {
+        throw new Error("Update failed while reading install origin.");
+      }
+      if (originResult.exitCode !== 0 && originResult.exitCode !== 1) {
+        throw new Error(`Update failed while reading install origin (exit ${originResult.exitCode}).`);
+      }
+      const originValue = originResult.exitCode === 0 ? originResult.stdout.trim() : "";
+      let selectedSource: string;
+      let sourceCategory: "origin" | "COORD_SOURCE" | "public default";
+      if (originValue !== "" && isGitRemoteUrl(originValue)) {
+        selectedSource = originValue;
+        sourceCategory = "origin";
+      } else if (io.env.COORD_SOURCE !== undefined) {
+        const override = io.env.COORD_SOURCE.trim();
+        if (override === "" || override.startsWith("-")) {
+          throw new Error("COORD_SOURCE must be a non-empty Git URL or local path not starting with '-'.");
+        }
+        selectedSource = isGitUrlLike(override) ? override : resolve(io.cwd, override);
+        sourceCategory = "COORD_SOURCE";
+      } else {
+        selectedSource = PUBLIC_UPDATE_SOURCE;
+        sourceCategory = "public default";
+      }
+      if (selectedSource === "" || selectedSource.startsWith("-")) {
+        throw new Error("Selected update source is invalid.");
+      }
+      io.stdout(`Updating coord at ${coordinatorSourceRoot} from ${sourceCategory}...\n`);
+      const tempDir = resolve(mkdtempSync(join(tmpdir(), "coord-update-")));
+      const cloneDir = join(tempDir, "src");
+      const runBootstrap = dependencies.interactive ?? runInteractiveWithEnv;
+      try {
+        let cloneResult;
+        try {
+          cloneResult = await runner(
+            ["git", "clone", "--branch", "main", "--", selectedSource, cloneDir],
+            tempDir,
+            { env: updateEnv }
+          );
+        } catch {
+          throw new Error("Update failed during clone.");
+        }
+        if (cloneResult.exitCode !== 0) {
+          io.stderr(`coord: update failed during clone (exit ${cloneResult.exitCode}).\n`);
+          return cloneResult.exitCode;
+        }
+        let bootstrapCode: number;
+        try {
+          bootstrapCode = await runBootstrap(
+            ["sh", join(cloneDir, "scripts", "bootstrap.sh"), "--root", coordinatorSourceRoot, "--update-from", cloneDir, "--no-path"],
+            tempDir,
+            updateEnv
+          );
+        } catch {
+          throw new Error("Update failed during bootstrap.");
+        }
+        if (bootstrapCode !== 0) {
+          io.stderr(`coord: update failed during bootstrap (exit ${bootstrapCode}).\n`);
+          return bootstrapCode;
+        }
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+      const afterHead = await readHead("after");
+      const version = packageVersion(coordinatorSourceRoot);
+      if (beforeHead === afterHead) {
+        io.stdout(`coord is already up to date (${afterHead.slice(0, 12)}, version ${version}).\n`);
+      } else {
+        io.stdout(`Updated coord ${beforeHead.slice(0, 12)} -> ${afterHead.slice(0, 12)} (version ${version}). The next coord invocation uses the new build.\n`);
+      }
+      return 0;
+    }
+
     if (command === "remote") {
       if (rest.length === 3 && !rest[0]!.startsWith("-") && !rest[1]!.startsWith("-") &&
           rest[2] !== "--agents" && rest[2] !== "--product") {

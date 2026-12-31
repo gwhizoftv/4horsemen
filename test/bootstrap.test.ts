@@ -278,7 +278,7 @@ describe("coord bootstrap", () => {
     expect(git(installRoot, "status", "--porcelain")).toBe("");
   });
 
-  it("fast-forwards a clean checkout and refuses a dirty one without moving HEAD", () => {
+  it("fast-forwards a clean checkout, refuses a dirty one without moving HEAD, and recovers via --update-from when origin is missing", () => {
     const input = fixture();
     const installRoot = join(input.root, "install");
     expect(bootstrap(input, ["--root", installRoot, "--source", input.origin, "--no-path"]).status).toBe(0);
@@ -295,13 +295,36 @@ describe("coord bootstrap", () => {
     writeFileSync(join(input.source, "version.txt"), "three\n");
     git(input.source, "add", "version.txt");
     git(input.source, "commit", "-qm", "advance again");
-    git(input.source, "push", "-q", input.origin, "main");
+    const missingOrigin = join(input.root, "deleted-staging-src");
+    git(installRoot, "remote", "set-url", "origin", missingOrigin);
     const before = headOf(installRoot);
-    const refused = bootstrap(input, ["--root", installRoot, "--source", input.origin, "--no-path"]);
+    const refused = bootstrap(input, ["--root", installRoot, "--update-from", input.source, "--no-path"]);
     expect(refused.status).not.toBe(0);
     expect(refused.stderr).toContain("install root is dirty");
     expect(headOf(installRoot)).toBe(before);
     expect(readFileSync(join(installRoot, "dirty.txt"), "utf8")).toBe("keep me\n");
+
+    unlinkSync(join(installRoot, "dirty.txt"));
+    const recovered = bootstrap(input, ["--root", installRoot, "--update-from", input.source, "--no-path"]);
+    expect(recovered.status, recovered.stderr).toBe(0);
+    expect(headOf(installRoot)).toBe(headOf(input.source));
+    expect(git(installRoot, "config", "--local", "--get", "remote.origin.url")).toBe(missingOrigin);
+  });
+
+  it("rejects empty or option-like --source and invalid --update-from before cloning", () => {
+    const input = plainFixture();
+    const root = join(input.root, "install");
+    for (const args of [
+      ["--root", root, "--source", "--upload-pack=evil", "--no-path"],
+      ["--root", root, "--source", "", "--no-path"],
+      ["--root", root, "--update-from", "relative/path", "--no-path"],
+      ["--root", root, "--update-from", input.source, "--source", input.origin, "--no-path"],
+      ["--root", root, "--update-from", input.source, "--no-path"]
+    ]) {
+      const result = bootstrap(input, args);
+      expect(result.status, args.join(" ")).toBe(1);
+      expect(existsSync(root), args.join(" ")).toBe(false);
+    }
   });
 
   it("does not claim a pre-existing checkout and refuses foreign launchers", () => {

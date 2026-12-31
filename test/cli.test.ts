@@ -33,7 +33,7 @@ import { TmuxController } from "../src/tmux.js";
 import { BareMirror } from "../src/mirror.js";
 import type { OpenOwnerAgentClientsResult, TerminalAdapter, TerminalBackend } from "../src/terminal.js";
 import { DOCTOR_CODES, type doctor, type DoctorReport } from "../src/doctor.js";
-import type { install, onboard } from "../src/install.js";
+import { packageVersion, type install, type onboard } from "../src/install.js";
 import { OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
 import { assertGrokLaunchReady, checkGrokHost } from "../src/grokSandbox.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
@@ -4677,4 +4677,213 @@ it("freezes local hooks for a running issue when saved settings change", async (
   expect(readStartState(issueRuntimePaths(f.runtime, 2)).verify).toEqual(config.verify);
   expect(readStartState(issueRuntimePaths(f.runtime, 2)).postComplete).toEqual(config.postComplete);
   expect(readStartState(issueRuntimePaths(f.runtime, 1)).postComplete).toEqual(frozen.postComplete);
+});
+
+describe("coord update", () => {
+  const PUBLIC_SOURCE = "https://github.com/gwhizoftv/4horsemen.git";
+  const BEFORE_SHA = "a".repeat(40);
+  const AFTER_SHA = "b".repeat(40);
+  const SENTINEL = "secret-update-token-xyz";
+
+  it("serves update help and rejects extra arguments without spawning children", async () => {
+    const processRunner = vi.fn<ProcessRunner>();
+    const interactive = vi.fn<(argv: readonly string[], cwd: string, env?: NodeJS.ProcessEnv) => Promise<number>>();
+
+    for (const args of [["--help"], ["update", "--help"], ["help", "update"]]) {
+      const stdout: string[] = [];
+      const stderr: string[] = [];
+      expect(await runCli(args, {
+        processRunner,
+        interactive,
+        io: { stdout: (line) => stdout.push(line), stderr: (line) => stderr.push(line) }
+      })).toBe(0);
+      expect(stdout.join("")).toContain("coord update");
+      expect(stderr.join("")).toBe("");
+    }
+
+    for (const bad of [["update", "extra"], ["update", "--source", PUBLIC_SOURCE], ["update", "--bogus"]]) {
+      const stderr: string[] = [];
+      expect(await runCli(bad, {
+        processRunner,
+        interactive,
+        io: { stdout: () => undefined, stderr: (line) => stderr.push(line) }
+      })).toBe(2);
+      expect(stderr.join("")).toContain("update takes no arguments");
+    }
+
+    expect(processRunner).not.toHaveBeenCalled();
+    expect(interactive).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: "HTTPS fork with credential advances HEAD with unchanged version",
+      originExit: 0,
+      originUrl: `https://user:${SENTINEL}@github.com/fork/4horsemen.git`,
+      coordSource: undefined,
+      expectedSource: `https://user:${SENTINEL}@github.com/fork/4horsemen.git`,
+      expectedCategory: "origin",
+      cloneExit: 0,
+      bootstrapExit: 0,
+      afterSha: AFTER_SHA,
+      expectedExit: 0
+    },
+    {
+      name: "absolute /tmp/4horsemen-src falls back to public default and stops on clone failure",
+      originExit: 0,
+      originUrl: "/tmp/4horsemen-src",
+      coordSource: undefined,
+      expectedSource: PUBLIC_SOURCE,
+      expectedCategory: "public default",
+      cloneExit: 17,
+      bootstrapExit: 0,
+      afterSha: BEFORE_SHA,
+      expectedExit: 17
+    },
+    {
+      name: "file: origin uses relative COORD_SOURCE resolved against caller cwd and propagates bootstrap failure",
+      originExit: 0,
+      originUrl: "file:///tmp/4horsemen-src",
+      coordSource: "./relative-fork",
+      expectedSource: "RELATIVE",
+      expectedCategory: "COORD_SOURCE",
+      cloneExit: 0,
+      bootstrapExit: 23,
+      afterSha: BEFORE_SHA,
+      expectedExit: 23
+    },
+    {
+      name: "missing origin falls back to public default and reports unchanged HEAD",
+      originExit: 1,
+      originUrl: "",
+      coordSource: undefined,
+      expectedSource: PUBLIC_SOURCE,
+      expectedCategory: "public default",
+      cloneExit: 0,
+      bootstrapExit: 0,
+      afterSha: BEFORE_SHA,
+      expectedExit: 0
+    }
+  ])("$name", async (scenario) => {
+    const callerCwd = mkdtempSync(join(tmpdir(), "coord-update-cwd-"));
+    roots.push(callerCwd);
+    const expectedSource = scenario.expectedSource === "RELATIVE"
+      ? resolve(callerCwd, scenario.coordSource!)
+      : scenario.expectedSource;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const calls: string[] = [];
+    let headReads = 0;
+    let allocatedTempDir: string | null = null;
+    let tempExistedDuringBootstrap = false;
+
+    const assertSanitizedEnv = (env: NodeJS.ProcessEnv | undefined) => {
+      expect(env).toBeDefined();
+      expect(env?.GIT_DIR).toBeUndefined();
+      expect(env?.GIT_WORK_TREE).toBeUndefined();
+      expect(env?.GIT_CONFIG_GLOBAL).toBeUndefined();
+      expect(env?.CDPATH).toBeUndefined();
+      expect(env?.GH_TOKEN).toBe("gh-preserved-token");
+      expect(env?.GITHUB_TOKEN).toBe("github-preserved-token");
+    };
+
+    const processRunner = vi.fn<ProcessRunner>(async (argv, cwd, options) => {
+      assertSanitizedEnv(options?.env);
+      if (argv[0] === "git" && argv[1] === "rev-parse") {
+        calls.push(`head-${headReads}`);
+        expect(argv).toEqual(["git", "rev-parse", "--verify", "HEAD"]);
+        expect(cwd).toBe(repoRoot);
+        headReads += 1;
+        return { exitCode: 0, stdout: `${headReads === 1 ? BEFORE_SHA : scenario.afterSha}\n`, stderr: "" };
+      }
+      if (argv[0] === "git" && argv[1] === "config") {
+        calls.push("origin");
+        expect(argv).toEqual(["git", "config", "--local", "--get", "remote.origin.url"]);
+        expect(cwd).toBe(repoRoot);
+        return { exitCode: scenario.originExit, stdout: scenario.originUrl ? `${scenario.originUrl}\n` : "", stderr: "" };
+      }
+      if (argv[0] === "git" && argv[1] === "clone") {
+        calls.push("clone");
+        allocatedTempDir = cwd;
+        expect(existsSync(cwd)).toBe(true);
+        expect(argv).toEqual(["git", "clone", "--branch", "main", "--", expectedSource, join(cwd, "src")]);
+        return {
+          exitCode: scenario.cloneExit,
+          stdout: "",
+          stderr: `fatal: simulated clone output with ${SENTINEL}\n`
+        };
+      }
+      throw new Error(`Unexpected runner call: ${argv.join(" ")}`);
+    });
+
+    const interactive = vi.fn<(argv: readonly string[], cwd: string, env?: NodeJS.ProcessEnv) => Promise<number>>(
+      async (argv, cwd, env) => {
+        calls.push("bootstrap");
+        assertSanitizedEnv(env);
+        expect(cwd).toBe(allocatedTempDir);
+        tempExistedDuringBootstrap = existsSync(cwd);
+        const cloneDir = join(cwd, "src");
+        expect(argv).toEqual([
+          "sh",
+          join(cloneDir, "scripts", "bootstrap.sh"),
+          "--root",
+          repoRoot,
+          "--update-from",
+          cloneDir,
+          "--no-path"
+        ]);
+        return scenario.bootstrapExit;
+      }
+    );
+
+    const code = await runCli(["update"], {
+      processRunner,
+      interactive,
+      io: {
+        cwd: callerCwd,
+        env: {
+          PATH: process.env.PATH,
+          GIT_DIR: "/poison/git",
+          GIT_WORK_TREE: "/poison/work",
+          GIT_CONFIG_GLOBAL: "/poison/gitconfig",
+          CDPATH: "/poison/cdpath",
+          GH_TOKEN: "gh-preserved-token",
+          GITHUB_TOKEN: "github-preserved-token",
+          ...(scenario.coordSource === undefined ? {} : { COORD_SOURCE: scenario.coordSource })
+        },
+        stdout: (line) => stdout.push(line),
+        stderr: (line) => stderr.push(line)
+      }
+    });
+
+    expect(code).toBe(scenario.expectedExit);
+    expect(allocatedTempDir).not.toBeNull();
+    expect(existsSync(allocatedTempDir!)).toBe(false);
+
+    const combined = stdout.join("") + stderr.join("");
+    expect(combined).not.toContain(SENTINEL);
+    expect(combined).not.toContain(expectedSource);
+    expect(stdout.join("")).toContain(`from ${scenario.expectedCategory}`);
+
+    if (scenario.cloneExit !== 0) {
+      expect(calls).toEqual(["head-0", "origin", "clone"]);
+      expect(interactive).not.toHaveBeenCalled();
+      expect(stderr.join("")).toContain(`exit ${scenario.cloneExit}`);
+    } else if (scenario.bootstrapExit !== 0) {
+      expect(calls).toEqual(["head-0", "origin", "clone", "bootstrap"]);
+      expect(tempExistedDuringBootstrap).toBe(true);
+      expect(stderr.join("")).toContain(`exit ${scenario.bootstrapExit}`);
+    } else {
+      expect(calls).toEqual(["head-0", "origin", "clone", "bootstrap", "head-1"]);
+      expect(tempExistedDuringBootstrap).toBe(true);
+      const version = packageVersion(repoRoot);
+      expect(stdout.join("")).toContain(version);
+      if (scenario.afterSha === BEFORE_SHA) {
+        expect(stdout.join("")).toContain("already up to date");
+        expect(stdout.join("")).toContain(BEFORE_SHA.slice(0, 12));
+      } else {
+        expect(stdout.join("")).toContain(`${BEFORE_SHA.slice(0, 12)} -> ${AFTER_SHA.slice(0, 12)}`);
+      }
+    }
+  });
 });
