@@ -1794,6 +1794,171 @@ esac
   });
 });
 
+describe("coord update", () => {
+  type UpdateCall = { argv: string[]; cwd: string; env?: NodeJS.ProcessEnv };
+  const updateHarness = (input: {
+    origin: string | null; cloneExit?: number; cloneStderr?: string; bootstrapExit?: number;
+    before: string; after: string;
+  }) => {
+    const calls: UpdateCall[] = [];
+    const interactiveCalls: UpdateCall[] = [];
+    let headCalls = 0;
+    let directoryExistedDuringBootstrap = false;
+    const processRunner: ProcessRunner = async (argv, cwd, options) => {
+      calls.push({ argv: [...argv], cwd, env: options?.env });
+      if (argv[1] === "rev-parse") {
+        headCalls += 1;
+        return { exitCode: 0, stdout: `${headCalls === 1 ? input.before : input.after}\n`, stderr: "" };
+      }
+      if (argv[1] === "config") {
+        return input.origin === null
+          ? { exitCode: 1, stdout: "", stderr: "" }
+          : { exitCode: 0, stdout: `${input.origin}\n`, stderr: "" };
+      }
+      if (argv[1] === "clone") return { exitCode: input.cloneExit ?? 0, stdout: "", stderr: input.cloneStderr ?? "" };
+      throw new Error(`unexpected argv ${argv.join(" ")}`);
+    };
+    const interactive = vi.fn(async (argv: readonly string[], cwd: string, env?: NodeJS.ProcessEnv) => {
+      interactiveCalls.push({ argv: [...argv], cwd, env });
+      directoryExistedDuringBootstrap = existsSync(cwd);
+      return input.bootstrapExit ?? 0;
+    });
+    return {
+      calls, interactiveCalls, processRunner, interactive,
+      get directoryExistedDuringBootstrap() { return directoryExistedDuringBootstrap; },
+      tempDirectory: () => {
+        const clone = calls.find((call) => call.argv[1] === "clone");
+        if (clone === undefined) throw new Error("no clone call recorded");
+        return resolve(clone.argv.at(-1)!, "..");
+      }
+    };
+  };
+  const updateIo = (cwd: string, output: string[], errors: string[], env: NodeJS.ProcessEnv = {}) => ({
+    cwd,
+    stdout: (message: string) => output.push(message),
+    stderr: (message: string) => errors.push(message),
+    env: { GH_TOKEN: "caller-token", GIT_DIR: "/evil", CDPATH: "/evil", ...env }
+  });
+
+  it("clones a remote fork origin as-is and reports a SHA advance with an unchanged version", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "coord-update-cwd-")); roots.push(cwd);
+    const output: string[] = []; const errors: string[] = [];
+    const origin = "https://user:SENTINEL-CRED@fork.example/repo.git";
+    const harness = updateHarness({ origin, before: gitSha("before"), after: gitSha("after") });
+    const code = await runCli(["update"], {
+      io: updateIo(cwd, output, errors), processRunner: harness.processRunner, interactive: harness.interactive
+    });
+    expect(code).toBe(0);
+    const clone = harness.calls.find((call) => call.argv[1] === "clone")!;
+    expect(clone.argv.slice(0, 5)).toEqual(["git", "clone", "--branch", "main", "--"]);
+    expect(clone.argv[5]).toBe(origin);
+    expect(clone.cwd).toBe(harness.tempDirectory());
+    expect(clone.env?.GH_TOKEN).toBe("caller-token");
+    expect(clone.env?.GIT_DIR).toBeUndefined();
+    expect(clone.env?.CDPATH).toBeUndefined();
+    expect(harness.calls[0]!.cwd).toBe(repoRoot);
+    const bootstrap = harness.interactiveCalls[0]!;
+    const src = join(harness.tempDirectory(), "src");
+    expect(bootstrap.argv).toEqual(["sh", join(src, "scripts", "bootstrap.sh"), "--root", repoRoot, "--update-from", src, "--no-path"]);
+    expect(bootstrap.cwd).toBe(harness.tempDirectory());
+    expect(bootstrap.env?.GH_TOKEN).toBe("caller-token");
+    expect(bootstrap.env?.GIT_DIR).toBeUndefined();
+    expect(harness.directoryExistedDuringBootstrap).toBe(true);
+    expect(existsSync(harness.tempDirectory())).toBe(false);
+    const text = output.join("") + errors.join("");
+    expect(text).not.toContain("SENTINEL-CRED");
+    expect(text).not.toContain(origin);
+    expect(text).toContain("the install's origin");
+    expect(text).toContain(gitSha("before").slice(0, 12));
+    expect(text).toContain(gitSha("after").slice(0, 12));
+    expect(harness.calls.filter((call) => call.argv[1] === "rev-parse")).toHaveLength(2);
+  });
+
+  it("selects the public default for an absolute temporary origin and stops after a clone failure", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "coord-update-cwd-")); roots.push(cwd);
+    const output: string[] = []; const errors: string[] = [];
+    const harness = updateHarness({
+      origin: "/tmp/4horsemen-src", cloneExit: 43, cloneStderr: "SENTINEL-CRED failed",
+      before: gitSha("before"), after: gitSha("after")
+    });
+    const code = await runCli(["update"], {
+      io: updateIo(cwd, output, errors), processRunner: harness.processRunner, interactive: harness.interactive
+    });
+    expect(code).toBe(2);
+    const clone = harness.calls.find((call) => call.argv[1] === "clone")!;
+    expect(clone.argv[5]).toBe("https://github.com/gwhizoftv/4horsemen.git");
+    expect(harness.interactive).not.toHaveBeenCalled();
+    expect(existsSync(harness.tempDirectory())).toBe(false);
+    const text = output.join("") + errors.join("");
+    expect(text).not.toContain("SENTINEL-CRED");
+    expect(text).toContain("the public default");
+    expect(errors.join("")).toContain("git clone failed with status 43");
+  });
+
+  it("resolves a relative COORD_SOURCE against the caller cwd for a file: origin and propagates the bootstrap status", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "coord-update-cwd-")); roots.push(cwd);
+    const output: string[] = []; const errors: string[] = [];
+    const harness = updateHarness({
+      origin: "file:///tmp/4horsemen-src", bootstrapExit: 7,
+      before: gitSha("before"), after: gitSha("after")
+    });
+    const code = await runCli(["update"], {
+      io: updateIo(cwd, output, errors, { COORD_SOURCE: "relative-src" }),
+      processRunner: harness.processRunner, interactive: harness.interactive
+    });
+    expect(code).toBe(7);
+    const clone = harness.calls.find((call) => call.argv[1] === "clone")!;
+    expect(clone.argv[5]).toBe(resolve(cwd, "relative-src"));
+    expect(harness.interactive).toHaveBeenCalledOnce();
+    expect(existsSync(harness.tempDirectory())).toBe(false);
+    expect(output.join("")).toContain("COORD_SOURCE");
+    expect(output.join("")).not.toContain("Updated coord");
+  });
+
+  it("selects the public default for a missing origin and reports an unchanged HEAD as up to date", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "coord-update-cwd-")); roots.push(cwd);
+    const output: string[] = []; const errors: string[] = [];
+    const harness = updateHarness({ origin: null, before: gitSha("same"), after: gitSha("same") });
+    const code = await runCli(["update"], {
+      io: updateIo(cwd, output, errors), processRunner: harness.processRunner, interactive: harness.interactive
+    });
+    expect(code).toBe(0);
+    const clone = harness.calls.find((call) => call.argv[1] === "clone")!;
+    expect(clone.argv[5]).toBe("https://github.com/gwhizoftv/4horsemen.git");
+    expect(output.join("")).toContain("the public default");
+    expect(output.join("")).toContain("is up to date");
+    expect(output.join("")).toContain(gitSha("same").slice(0, 12));
+    expect(existsSync(harness.tempDirectory())).toBe(false);
+  });
+
+  it("serves update help and rejects extra arguments without spawning", async () => {
+    const output: string[] = [];
+    const forbidden = vi.fn(async () => { throw new Error("must not spawn"); });
+    for (const argv of [["update", "--help"], ["help", "update"]]) {
+      output.length = 0;
+      expect(await runCli(argv, {
+        io: { stdout: (message) => output.push(message) },
+        processRunner: forbidden as unknown as ProcessRunner,
+        interactive: forbidden
+      })).toBe(0);
+      expect(output.join("")).toContain("Example:");
+      expect(output.join("")).toContain("coord update");
+    }
+    const runner = vi.fn(async (): Promise<never> => { throw new Error("must not spawn"); });
+    const interactive = vi.fn(async () => 0);
+    expect(await runCli(["update", "extra"], {
+      io: { stdout: () => undefined, stderr: () => undefined },
+      processRunner: runner as unknown as ProcessRunner, interactive
+    })).toBe(2);
+    expect(await runCli(["update", "--bogus", "x"], {
+      io: { stdout: () => undefined, stderr: () => undefined },
+      processRunner: runner as unknown as ProcessRunner, interactive
+    })).toBe(2);
+    expect(runner).not.toHaveBeenCalled();
+    expect(interactive).not.toHaveBeenCalled();
+  });
+});
+
 describe("CLI version", () => {
   it("never touches the default terminal under Vitest, even when both host streams are TTYs", async () => {
     const f = setup();

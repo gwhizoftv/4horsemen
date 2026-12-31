@@ -102,6 +102,48 @@ Only a checkout created by bootstrap receives ownership metadata under its
 `.git/` directory. Building a developer checkout never makes uninstall the
 owner of that checkout.
 
+### Updating an existing install
+
+Once an installation has `coord update`, run it from any directory, ideally
+between coordinator runs:
+
+```sh
+coord update
+coord --version
+```
+
+`coord update` updates the installation that is running, regardless of the
+current directory or `COORD_INSTALL_ROOT`. It clones the selected source
+fresh into a private temporary directory, runs that clone's
+`scripts/bootstrap.sh` against the running install with `--no-path`, and
+removes only that temporary directory afterwards. The install must be a
+clean `main` checkout; bootstrap's dirty, diverged, and non-worktree
+refusals apply unchanged, the launcher is left alone (`--no-path`), and a build failure may leave
+`HEAD` advanced — fix the reported prerequisite and rerun `coord update`.
+The next `coord` invocation loads the new build.
+
+The source is chosen without ever rewriting the saved `origin`, and only
+its category is printed, never the URL itself:
+
+| Saved `origin` | Source used |
+| --- | --- |
+| Remote URL (`https://`, `ssh://`, or SCP-style `user@host:path`) | That origin as-is, so fork installs stay on their fork |
+| Local path, `file:` URL, or missing | `COORD_SOURCE` when set, otherwise `https://github.com/gwhizoftv/4horsemen.git` |
+
+This is what replaces the old manual sequence of deleting and recreating a
+temporary clone such as `/tmp/4horsemen-src`: an install created from such a
+clone keeps that path as `origin`, but `coord update` no longer depends on
+it existing or being current. Owners of a local fork should set
+`COORD_SOURCE` to their trusted upstream explicitly. Cloning uses Git
+directly, so no `gh` sign-in is needed, and the command runs the code of the
+source it fetches — only run it from remotes you trust. Installations that
+predate `coord update` need one manual bootstrap rerun (above) to acquire
+it. If the launcher cannot start after a failed update, repeat the same
+selection manually from a clean shell: clone `main` from the chosen source
+into a fresh `mktemp -d` directory, then run that clone's bootstrap as
+`sh <clone>/scripts/bootstrap.sh --root <absolute-install-root> --update-from <clone> --no-path`,
+removing only that directory afterwards.
+
 Coord selects its own Node >=26 before loading driver code. It checks an explicit
 `COORD_NODE` first, then Node executables in PATH order, then the newest compatible
 installation under `${NVM_DIR:-$HOME/.nvm}/versions/node`. `COORD_NODE` must be an

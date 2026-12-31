@@ -302,6 +302,33 @@ describe("coord bootstrap", () => {
     expect(refused.stderr).toContain("install root is dirty");
     expect(headOf(installRoot)).toBe(before);
     expect(readFileSync(join(installRoot, "dirty.txt"), "utf8")).toBe("keep me\n");
+
+    // --update-from recovery: the new commit stays unpushed in the source and
+    // the install's origin points at a path that no longer exists.
+    writeFileSync(join(input.source, "version.txt"), "four\n");
+    git(input.source, "add", "version.txt");
+    git(input.source, "commit", "-qm", "advance from fresh clone");
+    const recovered = headOf(input.source);
+    const missingOrigin = join(input.root, "missing-origin");
+    git(installRoot, "remote", "set-url", "origin", missingOrigin);
+    const dirtyUpdate = bootstrap(input, ["--root", installRoot, "--update-from", input.source, "--no-path"]);
+    expect(dirtyUpdate.status).not.toBe(0);
+    expect(dirtyUpdate.stderr).toContain("install root is dirty");
+    expect(headOf(installRoot)).toBe(before);
+    rmSync(join(installRoot, "dirty.txt"));
+    const updated = bootstrap(input, ["--root", installRoot, "--update-from", input.source, "--no-path"]);
+    expect(updated.status, updated.stderr).toBe(0);
+    expect(headOf(installRoot)).toBe(recovered);
+    expect(git(installRoot, "config", "--local", "--get", "remote.origin.url")).toBe(missingOrigin);
+  });
+
+  it("rejects an option-like --source before cloning", () => {
+    const input = plainFixture();
+    const root = join(input.root, "install");
+    const result = bootstrap(input, ["--root", root, "--source", "--upload-pack=touch"]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("--source");
+    expect(existsSync(root)).toBe(false);
   });
 
   it("does not claim a pre-existing checkout and refuses foreign launchers", () => {

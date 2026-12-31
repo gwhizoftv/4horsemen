@@ -16,6 +16,9 @@ die() {
 default_root=${COORD_INSTALL_ROOT:-"$HOME/.local/share/coordination"}
 root=$default_root
 source_repo=${COORD_SOURCE:-https://github.com/gwhizoftv/4horsemen.git}
+source_explicit=false
+update_from=
+update_from_given=false
 install_path=true
 
 while [ "$#" -gt 0 ]; do
@@ -28,6 +31,13 @@ while [ "$#" -gt 0 ]; do
     --source)
       [ "$#" -ge 2 ] || die "--source requires a Git URL or local repository"
       source_repo=$2
+      source_explicit=true
+      shift 2
+      ;;
+    --update-from)
+      [ "$#" -ge 2 ] || die "--update-from requires a path"
+      update_from=$2
+      update_from_given=true
       shift 2
       ;;
     --no-path)
@@ -36,12 +46,17 @@ while [ "$#" -gt 0 ]; do
       ;;
     -h|--help)
       cat <<'EOF'
-Usage: bootstrap.sh [--root <path>] [--source <git-url-or-path>] [--no-path]
+Usage: bootstrap.sh [--root <path>] [--source <git-url-or-path>] [--update-from <path>] [--no-path]
 
 Defaults:
   --root   $COORD_INSTALL_ROOT or ~/.local/share/coordination
   --source $COORD_SOURCE or https://github.com/gwhizoftv/4horsemen.git
   PATH     install ~/.local/bin/coord unless --no-path is supplied
+
+--update-from <absolute-local-checkout> updates an existing install: it
+fetches main from that checkout instead of origin, then fast-forwards.
+It requires an existing clean main install at --root and cannot be
+combined with --source.
 
 Public install: curl -fsSL <public-raw-bootstrap-url> | sh
 Inspect-first alternative: clone with Git, then pass --source <local-path>.
@@ -57,6 +72,19 @@ EOF
     *) die "unknown option $1" ;;
   esac
 done
+
+if [ "$source_explicit" = true ]; then
+  case "$source_repo" in
+    ""|-*) die "--source requires a Git URL or local repository, not an empty or option-like value" ;;
+  esac
+  [ "$update_from_given" = false ] || die "--update-from cannot be combined with --source"
+fi
+if [ "$update_from_given" = true ]; then
+  case "$update_from" in
+    /*) [ -d "$update_from" ] || die "--update-from is not a directory: $update_from" ;;
+    *) die "--update-from requires a nonempty absolute local checkout path" ;;
+  esac
+fi
 
 missing_tools() {
   missing=
@@ -118,6 +146,10 @@ case "$root" in
   *) root=$(pwd)/$root ;;
 esac
 
+if [ -n "$update_from" ]; then
+  [ -e "$root" ] || die "--update-from requires an existing install at $root"
+fi
+
 created=false
 if [ ! -e "$root" ]; then
   mkdir -p "$(dirname "$root")"
@@ -133,9 +165,15 @@ else
     die "install root is dirty; commit, stash, or remove local changes before updating $root"
   branch=$(git -C "$root" branch --show-current)
   [ "$branch" = "main" ] || die "install root is on '$branch', not main; switch it deliberately before updating"
-  git -C "$root" fetch origin main
-  git -C "$root" merge --ff-only origin/main ||
-    die "install root cannot fast-forward to origin/main; reconcile it without reset or force"
+  if [ -n "$update_from" ]; then
+    git -C "$root" fetch "$update_from" refs/heads/main
+    git -C "$root" merge --ff-only FETCH_HEAD ||
+      die "install root cannot fast-forward to main from the update source; reconcile it without reset or force"
+  else
+    git -C "$root" fetch origin main
+    git -C "$root" merge --ff-only origin/main ||
+      die "install root cannot fast-forward to origin/main; reconcile it without reset or force"
+  fi
 fi
 
 git_dir=$(git -C "$root" rev-parse --absolute-git-dir)
