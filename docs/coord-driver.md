@@ -269,9 +269,12 @@ The coordinator prints each phase's start timestamp in UTC and its elapsed time
 in seconds when the phase ends, including the finalization phase. For example:
 
 ```text
-Issue 42: R1.join; started at 2026-10-12T16:00:00.000Z
-Issue 42: R1.join → R2.plan; R1.join took 65.250s; started at 2026-10-12T16:01:05.250Z
+Issue 42: R2.plan; started at 2026-10-12T16:00:00.000Z
+Issue 42: R2.plan → R3.review; R2.plan took 305.250s; started at 2026-10-12T16:05:05.250Z
 ```
+
+New issues start at the plan. An issue that an older coord left at the separate
+join step (`R1.join`) finishes it, then continues with the plan.
 
 Timing comes from the durable journal and includes waiting, pauses, and runner
 downtime. Resuming a run preserves the original phase start. Revision rounds
@@ -422,7 +425,8 @@ After all updates finish, start probes `--version` (five-second timeout plus the
 same cleanup allowance), prints a line per agent, and freezes the results in
 the `agentVersions` map in runtime `start.json`. A failed or empty version probe
 stops startup for Grok. For other agents it warns and records null, displayed
-as `unknown`. Older runs may omit the map.
+as `unknown`. Older runs may omit the map. Start also uses these versions to decide
+whether an agent must [check its Git guard again](#reusing-a-verified-git-guard).
 Attach, resume, numeric continuation, pane recovery, and manual mode do not
 update or replace this snapshot. It records the observed versions; it does not
 prevent an owner or an independent vendor updater from changing installations.
@@ -756,7 +760,7 @@ recognizable Grok prompt.
 Typed nudge text includes both the opaque `actionId` and the SHA-256 digest of the exact
 `action.md`. A delayed hook for an older rewrite therefore cannot accept the
 current action accidentally.
-Phase changes (R1.join → R2.plan, and later RN steps) always print.
+Phase changes (R2.plan → R3.review, and later RN steps) always print.
 Use `coord N -v` for tick-level nudge and roster logs.
 
 ### Agent-facing language boundary
@@ -848,7 +852,7 @@ COORD_AGENT=codex coord next --issue 42 --coord-runtime /path/to/runtime
   checks.
 - `reviewed`: all configured reviewers participate in plan selection, one
   designated implementer continues with solo final checks.
-- `consensus`: every active agent joins, plans, reviews, implements, compares,
+- `consensus`: every active agent plans, reviews, implements, compares,
   and ballots; one reviser prepares up to three rounds. An independent
   [final review](#final-review) follows.
 
@@ -1288,12 +1292,43 @@ Startup/resume inspect installed hook definitions, clone identity, wiring and
 issue branch read-only. Installed files and a matching tmux `COORD_ISSUE` do not
 prove an already-running child trusts hooks or inherited that environment. Until
 current-session activity and actual-tool containment observations exist, runtime
-trust remains “not yet verified”: inspect the trust prompt/hook setup and use
+trust remains “not yet verified”, unless coord can
+[reuse a recent result](#reusing-a-verified-git-guard): inspect the trust prompt/hook setup and use
 `coord doctor`, repairing/restarting through coord rather than inventing receipts.
 Repeated distinct turns without a matching Stop produce an advisory warning;
 when turn IDs are absent, completed actions are counted separately and labelled
 as actions. Matching current Stop/session replacement clears the episode; stale
 callbacks do not. These warnings neither grant readiness nor create holds.
+
+### Reusing a verified Git guard
+
+An agent's first action asks it to check that its shell tool really blocks the
+Git commands coord forbids. When that check passes, coord saves the agent's CLI
+version, a fingerprint of its guard, the issue and the time of the refusal in
+`verified-guards.json` in the runtime root. Only the coordinator writes this file.
+
+At `coord start`, an agent skips the check when all of these hold:
+
+- the CLI version coord just read is the same as the saved one;
+- the guard fingerprint is the same: guard rules, Git wrapper (including its
+  execute permission) and the clone's hook file;
+- the refusal is no more than 7 days old. Reusing a result does not renew it.
+
+Otherwise, including when the version or the file cannot be read, the first
+action asks for the check. The decision is saved as `guardReuse` in `start.json`
+and does not change during the issue.
+
+A later check that does not confirm the guard deletes that agent's saved result.
+A pass is not saved when coord has no usable version, or after the agent's session
+was replaced, because coord reads versions only at start.
+
+Reuse is always labelled. Startup prints `Git guard active, reused from issue 313`
+with the date and version. `coord status` shows
+`containment hook=active, reused from issue 313` once the agent has reported its
+first session. It returns to unverified if the session is replaced or the guard
+changes. The agent's own result in the current issue always takes precedence.
+
+To make every agent check again on the next issue, delete `verified-guards.json`.
 
 ### Delivery safety and unknown holds
 

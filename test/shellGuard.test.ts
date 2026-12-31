@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
+import { observeAgentLifecycle } from "../src/agentLifecycle.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { initializeOperationalState } from "../src/state.js";
-import { containmentPolicy, recordContainmentProbe, guardShellRequest, shellGuardResponse, staticGitCalls } from "../src/shellGuard.js";
+import { containmentPolicy, ingestContainmentProbe, recordContainmentProbe, reusableGuards, guardShellRequest, shellGuardResponse, staticGitCalls } from "../src/shellGuard.js";
 import { effectOptions, writeGitWrapper } from "../src/setupWorkspace.js";
 import { plainClone } from "./support/plainClones.js";
 import { addConfig, git, makeGitRepo, makeTempDirectory, repoRoot, type TempDirectory } from "./support/workspaceFixture.js";
@@ -31,6 +32,37 @@ const payload = (vendor: typeof vendors[number], command: string | string[], cwd
     : vendor === "antigravity" ? { toolCall: { args: { CommandLine: command, Cwd: cwd } }, conversationId: "session" }
       : { tool_input: { command }, cwd, session_id: "session" };
 
+/** Codex on issue 1, in an ordinary folder with the Git guard shim. */
+const issueClone = (version = "codex 1") => {
+  const { workspaceRoot } = temporary();
+  const clone = join(workspaceRoot, "clone"), coordRoot = join(workspaceRoot, "coord");
+  for (const folder of [clone, coordRoot]) mkdirSync(folder);
+  const origin = join(workspaceRoot, "unused.git");
+  const configPath = join(coordRoot, "config.json");
+  const agents = [{ id: "codex", root: clone, launcher: "start-codex.sh", delivery: "pull" as const }];
+  const branch = "issue-{issue}/{agent}";
+  const shared = { agents, origin, profile: "solo" as const, baseBranch: "main", maxRevisionRounds: 3 as const,
+    prPolicy: "owner-only" as const, checks: [{ name: "check", argv: ["true"] }], pollIntervalMs: 100 };
+  writeFileSync(configPath, JSON.stringify({ ...shared, branch, project: "fixture", digestPaths: [] }));
+  plainClone(clone, { "consensus.agentId": "codex", "coord.workspaceConfig": configPath });
+  const paths = issueRuntimePaths(coordRoot, 1, join(workspaceRoot, "completes"));
+  createIssueRuntime(paths, ["codex"]);
+  initializeOperationalState(paths, {
+    agentVersions: { codex: version },
+    ...shared, configPath, coordRoot, branchTemplate: branch, issue: 1, originalRoster: ["codex"],
+    issueSessionId: `issue-1:${"a".repeat(40)}`, baselineSha: "a".repeat(40), trustedSourceCommit: "a".repeat(40),
+    automationDigest: "b".repeat(64), automationDigestScheme: "sha256-length-prefixed-v1",
+    automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }]
+  });
+  return { clone, coordRoot, paths, agents };
+};
+
+const installGuard = (clone: string): void => {
+  const options = effectOptions(() => undefined, false);
+  writeGitWrapper({ installRoot: repoRoot, clone, options });
+  syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry: join(repoRoot, "dist/main.js"), options });
+};
+
 describe("native shell guard shared policy", () => {
   it("binds only untracked managed shell guards", () => {
     const { productRoot: clone } = withWrapper(makeGitRepo());
@@ -46,25 +78,7 @@ describe("native shell guard shared policy", () => {
   });
 
   it("reports the observed shim without creating lifecycle state or an unbound probe", () => {
-    const { workspaceRoot } = temporary();
-    const clone = join(workspaceRoot, "clone"), coordRoot = join(workspaceRoot, "coord");
-    for (const folder of [clone, coordRoot]) mkdirSync(folder);
-    const origin = join(workspaceRoot, "unused.git");
-    const configPath = join(coordRoot, "config.json");
-    const agents = [{ id: "codex", root: clone, launcher: "start-codex.sh", delivery: "pull" as const }];
-    const branch = "issue-{issue}/{agent}";
-    const shared = { agents, origin, profile: "solo" as const, baseBranch: "main", maxRevisionRounds: 3 as const,
-      prPolicy: "owner-only" as const, checks: [{ name: "check", argv: ["true"] }], pollIntervalMs: 100 };
-    writeFileSync(configPath, JSON.stringify({ ...shared, branch, project: "fixture", digestPaths: [] }));
-    plainClone(clone, { "consensus.agentId": "codex", "coord.workspaceConfig": configPath });
-    const paths = issueRuntimePaths(coordRoot, 1, join(workspaceRoot, "completes"));
-    createIssueRuntime(paths, ["codex"]);
-    initializeOperationalState(paths, {
-      ...shared, configPath, coordRoot, branchTemplate: branch, issue: 1, originalRoster: ["codex"],
-      issueSessionId: `issue-1:${"a".repeat(40)}`, baselineSha: "a".repeat(40), trustedSourceCommit: "a".repeat(40),
-      automationDigest: "b".repeat(64), automationDigestScheme: "sha256-length-prefixed-v1",
-      automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }]
-    });
+    const { clone, paths } = issueClone();
     const probe = (toolResult: "shim-refused" | "executed" | "unknown") => recordContainmentProbe({
       clone, env: { COORD_ISSUE: "1" }, resolvedGit: join(clone, ".coord/bin/git"), vendorVersion: "test", toolResult
     });
@@ -75,6 +89,73 @@ describe("native shell guard shared policy", () => {
     expect(probe("unknown")).toMatchObject({ hook: "unverified", shim: "unverified", pending: false, reason: /session/ });
     expect(existsSync(paths.agentLifecycle)).toBe(false);
     expect(existsSync(join(clone, ".coord/containment-observation.json"))).toBe(false);
+  });
+
+  it("saves only confirmed guard results, and reuses one only while its version, guard and date hold", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { clone, coordRoot, paths, agents } = issueClone();
+      installGuard(clone);
+      const day = 24 * 60 * 60_000, denied = Date.now(), saved = join(coordRoot, "verified-guards.json");
+      const peer = { issue: 9, version: "claude 1", binding: "c".repeat(64), verifiedAt: new Date(denied).toISOString() };
+      const guard = { issue: 1, version: "codex 1", binding: containmentPolicy(clone, "codex")!.binding, verifiedAt: peer.verifiedAt };
+      const session = (sessionId: string) => {
+        observeAgentLifecycle(paths, "codex", { kind: "session-start", eventName: "SessionStart", sessionId });
+        guardShellRequest({ vendor: "codex", clone, env: { ...process.env, COORD_ISSUE: "1" },
+          raw: { tool_input: { command: "git status --porcelain" }, cwd: clone, session_id: sessionId } });
+      };
+      const report = (toolResult: "hook-denied" | "unknown") => {
+        vi.setSystemTime(Date.now() + day);
+        recordContainmentProbe({ clone, env: { COORD_ISSUE: "1" }, resolvedGit: "/usr/bin/git", vendorVersion: "agent-reported", toolResult });
+        ingestContainmentProbe(paths, clone, "codex");
+        return JSON.parse(readFileSync(saved, "utf8")) as unknown;
+      };
+      writeFileSync(saved, JSON.stringify({ claude: peer }));
+      session("first");
+      // Dated by the refusal, not by the report a day later.
+      expect(report("hook-denied")).toEqual({ claude: peer, codex: guard });
+
+      const reusable = (version: string | null = "codex 1", days = 1) => reusableGuards(coordRoot, agents, { codex: version }, denied + days * day);
+      expect(reusable("codex 1", 7)).toEqual({ codex: guard });
+      for (const [version, days] of [["codex 2", 1], [null, 1], ["unknown", 1], ["codex 1", 7.01], ["codex 1", -1]] as const) {
+        expect(reusable(version, days)).toEqual({});
+      }
+      const shim = join(clone, ".coord/bin/git"), original = readFileSync(shim), text = readFileSync(saved);
+      chmodSync(shim, 0o644);
+      expect(reusable()).toEqual({});
+      chmodSync(shim, 0o755);
+      writeFileSync(shim, `${original.toString()}\n# updated policy\n`);
+      expect(reusable()).toEqual({});
+      writeFileSync(shim, original);
+      for (const unreadable of ["{", text.toString() + " ".repeat(16384)]) {
+        writeFileSync(saved, unreadable);
+        expect(reusable()).toEqual({});
+      }
+      rmSync(saved);
+      writeFileSync(join(coordRoot, "elsewhere.json"), text);
+      symlinkSync(join(coordRoot, "elsewhere.json"), saved);
+      expect(reusable()).toEqual({});
+      rmSync(saved);
+      writeFileSync(saved, text);
+      expect(reusable()).toEqual({ codex: guard });
+
+      // A pass that coord cannot tie to a version leaves the earlier result alone.
+      const start = readFileSync(paths.start, "utf8");
+      for (const version of ["null", '"unknown"']) {
+        writeFileSync(paths.start, start.replace('"codex 1"', version));
+        expect(report("hook-denied")).toEqual({ claude: peer, codex: guard });
+      }
+      // A failure still counts without a version.
+      expect(report("unknown")).toEqual({ claude: peer });
+      writeFileSync(paths.start, start);
+      expect(report("hook-denied")).toEqual({ claude: peer, codex: guard });
+
+      // Coord never read the version of a replacement session, so its pass is not saved. Its failure still counts.
+      session("second");
+      expect(report("hook-denied")).toEqual({ claude: peer, codex: guard });
+      expect(report("unknown")).toEqual({ claude: peer });
+      expect(report("hook-denied")).toEqual({ claude: peer });
+    } finally { vi.useRealTimers(); }
   });
 
   it("finds the literal Git calls in a command and leaves dynamic text alone", () => {

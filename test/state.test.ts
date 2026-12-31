@@ -307,7 +307,7 @@ describe("operational state", () => {
     const { paths } = initialize();
     expect(readStartState(paths)).toMatchObject({ formatVersion: 4, maxRevisionRounds: 3 });
     expect(readCursorsState(paths).activeRoster).toEqual(["claude", "codex"]);
-    expect(readJournal(paths).map((event) => event.type)).toEqual(["started"]);
+    expect(readJournal(paths)).toMatchObject([{ type: "started", details: { stepId: "R2.plan" } }]);
     appendJournal(paths, { type: "paused", details: {} }, "2026-08-11T10:01:00.000Z");
     expect(readJournal(paths).at(-1)?.sequence).toBe(1);
   });
@@ -354,6 +354,13 @@ describe("operational state", () => {
     expect(readStartState(paths).agentVersions).toEqual(agentVersions);
     for (const version of ["", "   ", 123, { version: "1.0" }]) {
       expect(startStateSchema.safeParse({ ...start, agentVersions: { codex: version } }).success).toBe(false);
+    }
+    const guard = { issue: 313, version: "codex 1", binding: "a".repeat(64), verifiedAt: start.createdAt };
+    const parsed = (guardReuse?: unknown) => startStateSchema.safeParse({ ...start, guardReuse });
+    expect(parsed().data?.guardReuse).toBeUndefined();
+    expect(parsed({ codex: guard }).data?.guardReuse).toEqual({ codex: guard });
+    for (const broken of [{ version: "unknown" }, { version: " " }, { binding: "short" }, { verifiedAt: undefined }]) {
+      expect(parsed({ codex: { ...guard, ...broken } }).success).toBe(false);
     }
   });
 

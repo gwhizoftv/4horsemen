@@ -12,7 +12,7 @@ import { guardVendorSchema, handleAgentEvent, lifecycleVendorSchema } from "./ag
 import { readCodexQuota, setUpCodexQuota, type CodexQuotaReader } from "./codexQuota.js";
 import { agentCodexHome, type GrokHost } from "./agentTrust.js";
 import { assertGrokLaunchReady, checkGrokHost, prepareGrokProfile } from "./grokSandbox.js";
-import { guardShellRequest, recordContainmentProbe, shellGuardResponse } from "./shellGuard.js";
+import { guardShellRequest, recordContainmentProbe, reusableGuards, shellGuardResponse } from "./shellGuard.js";
 import { buildAnalytics, finalReviewForRun, renderAnalytics, renderElections, renderFinalReviews, type FinalReviewAnalytics } from "./analytics.js";
 import { electionRows, type ElectionRow } from "./electionAnalytics.js";
 import { existingLifecycle, initializeAgentLifecycle, readAgentLifecycle } from "./agentLifecycle.js";
@@ -406,7 +406,7 @@ Use --no-terminal-profiles to skip Terminal access during setup.
 From an agent clone, \`coord next --issue N\` resolves the runtime via
 coord.workspaceConfig and the caller via consensus.agentId (or --agent / COORD_AGENT).
 Use \`-v\` / \`--verbose\` on \`coord N\`, start, or run for tick-level nudge logs.
-Phase changes (R1.join → R2.plan, …) always print.
+Phase changes (R2.plan → R3.review, …) always print.
 Pauses and holds keep the coordinator waiting without advancing work; Ctrl-C stops it.
 Plain \`coord resume\` clears only manual pause. \`--agent\` releases exactly one hold
 for that agent; if ambiguous, use \`--hold\`. Nudge-loop release still requires
@@ -1807,6 +1807,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         configPath,
         agents: roster,
         agentVersions,
+        guardReuse: reusableGuards(coordRoot, roster, agentVersions),
         checks: effective.checks,
         ...(config.dependencyInstall && { dependencyInstall: config.dependencyInstall }),
         ...(postComplete.length ? { postComplete, project: config.project, productRoot } : {}),

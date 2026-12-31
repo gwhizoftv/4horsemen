@@ -100,6 +100,14 @@ describe("agent lifecycle policy", () => {
       expect(ended.containment).toEqual(current.containment);
       expect(containmentCoverage(ended, digest)).toEqual({ hook: "active", shim: "unverified" });
     }
+    // An earlier issue's result counts only for the first session, on the same guard, until this session is probed.
+    const reuse = { issue: 313, version: "codex-cli 1.2.3", binding: digest, verifiedAt: now };
+    const unprobed = { ...entry(), sessionId: "s" };
+    expect(containmentCoverage(unprobed, digest, reuse)).toEqual({ hook: "active", shim: "unverified", reused: reuse });
+    for (const [other, binding] of [[unprobed, "b".repeat(64)], [unprobed, null], [entry(), digest], [restarted, digest],
+      [{ ...current, containment: { hookDenial: null, probe: { ...current.containment.probe, toolResult: "unknown" as const } } }, digest]] as const) {
+      expect(containmentCoverage(other, binding, reuse)).toMatchObject({ hook: "unverified" });
+    }
     const legacy = { ...entry(), containment: undefined };
     expect(agentLifecycleEntrySchema.parse(legacy).containment).toBeNull();
   });

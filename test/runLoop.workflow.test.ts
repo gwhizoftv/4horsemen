@@ -21,23 +21,22 @@ import { writeAgentResponse } from "../src/ballotResponse.js";
 import { applyOwnerAnswer, dropOwnerAgent } from "../src/ownerControls.js";
 import type { ConsensusBallotResponse } from "../src/protocol.js";
 import * as stateModule from "../src/state.js";
-import { actionIdFor, fixture, IDLE_PANE, safetyFixture } from "./support/runLoopFixture.js";
+import { ACCEPTED_PLAN, actionIdFor, beginAtJoin, fixture, IDLE_PANE, safetyFixture } from "./support/runLoopFixture.js";
 
 describe("effectful run loop", () => {
   // Muse sends no lifecycle callbacks: JOIN and each handoff rest on complete and ready alone.
   it.each(["claude", "muse"])("records %s ready before verification and sends the next action exactly once after acceptance", async (vendor) => {
     const f = safetyFixture(vendor);
+    beginAtJoin(f.paths); // An issue already joining when coord is upgraded still finishes the join.
     await f.tick(); f.advance(10);
     if (vendor !== "muse") f.working();
     const runtime = agentRuntimePaths(f.paths, vendor);
     const completedId = readCursorsState(f.paths).agents[vendor]!.actionId!;
     const start = readStartState(f.paths);
     let sha = "d".repeat(40);
-    const plan = ["Exact File List to be changed or deleted", "Exact file list to be created", "Reuse and Scope", "Tests",
-      "Alternatives Rejected", "Risks and Mitigations", "Conclusion"].map((heading) => `## ${heading}\n\n\`src/main.ts\`\n`).join("\n");
     const mirror = new BareMirror(f.paths.mirror, start.origin, async (args) => {
       if (args[2] === "rev-parse") return { exitCode: 0, stdout: Buffer.from(`${sha}\n`), stderr: "" };
-      if (args[2] === "show") return { exitCode: 0, stdout: Buffer.from(args[3]?.endsWith("plan.md") ? plan : JSON.stringify({
+      if (args[2] === "show") return { exitCode: 0, stdout: Buffer.from(args[3]?.endsWith("plan.md") ? ACCEPTED_PLAN : JSON.stringify({
         protocolVersion: 1, artifact: "participation-ready", issue: start.issue, issueSessionId: start.issueSessionId,
         agent: vendor, baselineSha: start.baselineSha, automationDigest: start.automationDigest
       })), stderr: "" };
@@ -53,7 +52,7 @@ describe("effectful run loop", () => {
     expect(readAgentLifecycle(f.paths).agents[vendor]!.ready).toEqual({ actionId: completedId, at: f.now() });
     expect(f.ui.sends).toBe(1);
     f.ui.foreground = "harness";
-    for (let tick = 0; tick < 5; tick++) { f.advance(1_000); await loop.runTick(); }
+    for (let tick = 0; tick < 2; tick++) { f.advance(1_000); await loop.runTick(); }
     const next = readCursorsState(f.paths).agents[vendor]!;
     expect(next.lastAcceptedActionId).toBe(completedId);
     expect(next.actionId).not.toBe(completedId);
@@ -68,7 +67,7 @@ describe("effectful run loop", () => {
     sha = "e".repeat(40);
     writeFileSync(runtime.complete, sha);
     writeFileSync(runtime.ready, `ready ${next.actionId}\n`);
-    for (let tick = 0; tick < 5; tick++) { f.advance(1_000); await loop.runTick(); }
+    for (let tick = 0; tick < 2; tick++) { f.advance(1_000); await loop.runTick(); }
     const third = readCursorsState(f.paths).agents[vendor]!;
     expect(third.lastAcceptedActionId).toBe(next.actionId);
     expect(f.ui.sends).toBe(3);
@@ -122,18 +121,16 @@ describe("effectful run loop", () => {
     const action = readAction(agentRuntimePaths(paths, "codex").action);
     expect(action.submissionMode).not.toBe("response");
     if (action.submissionMode !== "response") {
-      expect(action.requiredPath).toBe(".signals/issue-1/participation-ready-codex.json");
+      expect(action.requiredPath).toBe(".plans/issue-1/plan.md");
     }
-    expect(action.body).not.toContain("gate-1-join");
-    expect(action.body).toContain('"artifact": "participation-ready"');
-    expect(action.body).toContain("```json");
-    const start = readStartState(paths);
-    expect(action.body).toContain(`"baselineSha": "${start.baselineSha}"`);
-    expect(action.body).toContain(`"automationDigest": "${start.automationDigest}"`);
+    expect(action.body).not.toContain("gate-2-plans");
+    expect(action.body).toContain("## Reuse and Scope");
+    expect(action.body).toContain("coord containment-probe");
   });
 
   it("logs phase start timestamps and elapsed time once per transition", async () => {
     const { paths } = fixture();
+    beginAtJoin(paths);
     const startedAt = readStartState(paths).createdAt;
     const now = new Date(Date.parse(startedAt) + 65_250).toISOString();
     const messages: string[] = [];
@@ -890,7 +887,7 @@ describe("effectful run loop", () => {
       if (control === "pause") expect(after.paused).toBe(true);
       if (control === "abandon") expect(after.abandoned).toBe(true);
       if (control === "drop") expect(after.activeRoster).toEqual(["codex"]);
-      expect(after.accepted.some((submission) => submission.agent === "codex" && submission.stepId === "R1.join")).toBe(false);
+      expect(after.accepted.some((submission) => submission.agent === "codex" && submission.stepId === "R2.plan")).toBe(false);
       expect(readFileSync(completion, "utf8")).toBe(`${"d".repeat(40)}\n`);
       expect(commands).not.toContain("show");
     }

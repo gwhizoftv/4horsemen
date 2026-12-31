@@ -6,7 +6,7 @@ import { agentRuntimePaths } from "../src/paths.js";
 import { mutateCursorsState, readCursorsState, readJournal, readStartState, releaseHold, writeCursorsState } from "../src/state.js";
 import { renderIssueReport } from "../src/issueReport.js";
 import { randomUUID } from "node:crypto";
-import { safetyFixture } from "./support/runLoopFixture.js";
+import { ACCEPTED_PLAN, safetyFixture } from "./support/runLoopFixture.js";
 
 describe("durable delivery safety", () => {
   it("repeats a current scrollback wait every three minutes across restarts without sending or duplicating evidence", async () => {
@@ -452,16 +452,13 @@ describe("durable delivery safety", () => {
       const start = readStartState(f.paths);
       const mirror = new BareMirror(f.paths.mirror, start.origin, async (args) => {
         if (args[2] === "rev-parse") return { exitCode: 0, stdout: Buffer.from(`${sha}\n`), stderr: "" };
-        if (args[2] === "show") return { exitCode: 0, stdout: Buffer.from(JSON.stringify({
-          protocolVersion: 1, artifact: "participation-ready", issue: start.issue, issueSessionId: start.issueSessionId,
-          agent: vendor, baselineSha: start.baselineSha, automationDigest: start.automationDigest
-        })), stderr: "" };
+        if (args[2] === "show") return { exitCode: 0, stdout: Buffer.from(ACCEPTED_PLAN), stderr: "" };
         return { exitCode: 0, stdout: Buffer.alloc(0), stderr: "" };
       });
       writeFileSync(agentRuntimePaths(f.paths, vendor).complete, `${sha}\n`);
       const after = await f.makeLoop({ mirror }).runTick();
       expect(after.paused).toBe(false);
-      expect(after.accepted).toContainEqual(expect.objectContaining({ agent: vendor, stepId: "R1.join", submissionSha: sha }));
+      expect(after.accepted).toContainEqual(expect.objectContaining({ agent: vendor, stepId: "R2.plan", submissionSha: sha }));
       expect(readJournal(f.paths)).toContainEqual(expect.objectContaining({ type: "agent-lifecycle", agent: vendor,
         details: expect.objectContaining({ kind: "containment-coverage", hook: "unverified", shim: "unverified" }) }));
       expect(f.messages.join("\n")).toContain(`WARNING: ${vendor} containment hook=unverified shim=unverified`);

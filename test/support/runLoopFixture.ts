@@ -55,6 +55,16 @@ export const fixture = (options: { prPolicy?: "owner-only" | "coord-open-unmerge
   return { root, paths };
 };
 
+/** The smallest plan coord accepts. */
+export const ACCEPTED_PLAN = ["Exact File List to be changed or deleted", "Exact file list to be created", "Reuse and Scope", "Tests",
+  "Alternatives Rejected", "Risks and Mitigations", "Conclusion"].map((heading) => `## ${heading}\n\n\`src/main.ts\`\n`).join("\n");
+
+/** Put an issue where runs started before the join was folded into the plan still are. */
+export const beginAtJoin = (paths: ReturnType<typeof fixture>["paths"]): void => {
+  writeCursorsState(paths, cursorsStateSchema.parse({ ...readCursorsState(paths),
+    issueCursor: { stepId: "R1.join", gateId: "gate-1-join", round: null } }));
+};
+
 /** An idle prompt every vendor check accepts, including empty Claude, Antigravity and Codex composers. */
 export const IDLE_PANE = "Antigravity Gemini\n❯ \n> \n› \n? for shortcuts";
 /** Measured Muse Code 1.4.10 idle tail: voice-input rule, empty composer, rule and status footer. */

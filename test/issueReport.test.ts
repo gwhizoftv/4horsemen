@@ -1,9 +1,15 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
 import { computeInputSetHash } from "../src/evidence.js";
 import { completionStatus, renderIssueReport, roundHeading } from "../src/issueReport.js";
 import { applyLifecycleObservation, initialAgentLifecycle } from "../src/agentLifecycle.js";
+import { effectOptions, writeGitWrapper } from "../src/setupWorkspace.js";
+import { containmentPolicy } from "../src/shellGuard.js";
 import type { CursorsState, StartState } from "../src/state.js";
 import { cursorsStateSchema, initialCursors } from "../src/state.js";
+import { makeTempDirectory, repoRoot } from "./support/workspaceFixture.js";
 
 const pin = "f".repeat(40);
 const impl = "e".repeat(40);
@@ -254,6 +260,31 @@ describe("issue report", () => {
     text = renderIssueReport(start("coord-open-unmerged"), { ...complete(), completed: false }, lifecycle);
     expect(text).toContain("[WARN] Issue 1:");
     expect(text).toContain("containment hook=unverified");
+  });
+
+  it("names the issue a reused guard result came from while the installed guard still matches", () => {
+    const directory = makeTempDirectory();
+    try {
+      const root = directory.workspaceRoot, options = effectOptions(() => undefined, false);
+      writeGitWrapper({ installRoot: repoRoot, clone: root, options });
+      syncAgentLifecycleHooks({ clone: root, agent: "claude", cliEntry: join(repoRoot, "dist/main.js"), options });
+      const { binding } = containmentPolicy(root, "claude")!;
+      const reused: StartState = { ...start("coord-open-unmerged"), originalRoster: ["claude"],
+        agents: [{ id: "claude", root, launcher: "start-claude.sh", delivery: "pull" }],
+        guardReuse: { claude: { issue: 313, version: "2.1.358", binding, verifiedAt: "2026-08-13T00:00:00.000Z" } } };
+      const running = initialCursors(reused), unseen = initialAgentLifecycle(["claude"]);
+      const seen = { ...unseen, agents: { claude: { ...unseen.agents.claude!, sessionId: "s", health: "healthy" as const } } };
+      const status = renderIssueReport(reused, running, seen);
+      expect(status).toContain("containment hook=active, reused from issue 313 shim=unverified");
+      expect(status).not.toContain("[WARN]");
+      // Until the agent reports a session, nothing shows that its hooks run.
+      expect(renderIssueReport(reused, running, unseen)).toContain("containment hook=unverified");
+      writeFileSync(join(root, ".coord/bin/git"), "# changed", { flag: "a" });
+      const drifted = renderIssueReport(reused, running, seen);
+      expect(drifted).toContain("[WARN] Issue 1:");
+      expect(drifted).toContain("containment hook=unverified");
+      expect(renderIssueReport(reused, { ...running, completed: true }, seen)).toContain("reused from issue 313");
+    } finally { directory.cleanup(); }
   });
 
   it("says that Grok reports no activity, separately from its missing Git guard", () => {

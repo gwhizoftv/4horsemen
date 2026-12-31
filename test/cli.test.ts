@@ -1875,7 +1875,7 @@ describe("CLI version", () => {
     expect(code).toBe(0);
     expect(errors).toEqual([]);
     expect(runs).toBe(1); expect(ticks).toBe(0);
-    expect(printed).toContain("Active step: checking agent readiness (R1.join)");
+    expect(printed).toContain("Active step: writing plans (R2.plan)");
     expect(printed).toContain("Active roster: codex, claude, cursor");
     expect(printed).not.toContain("Clone readiness");
     expect(input.isRaw).toBe(false);
@@ -1950,6 +1950,29 @@ describe("CLI version", () => {
       "--vendor-version", "test-version", "--issue", "1"], { io })).toBe(0);
     expect(JSON.parse(output.join(""))).toMatchObject({ hook: "unverified", shim: "bypassed", pending: false });
     expect(existsSync(join(clone, ".coord/containment-observation.json"))).toBe(false);
+  });
+
+  it("saves a verified guard under coord's own version and offers it to the next issue", async () => {
+    const { clone, paths, env, io } = await probedClone();
+    const start = readStartState(paths);
+    expect(await runCli(["git-guard", "--vendor", "codex", "--clone", clone], { io })).toBe(0);
+    expect(await runCli(["containment-probe", "--resolved-git", "/usr/bin/git", "--tool-result", "hook-denied",
+      "--vendor-version", "agent-reported", "--issue", "1"], { io: { ...io, env } })).toBe(0);
+    expect(existsSync(join(paths.coordRoot, "verified-guards.json"))).toBe(false);
+    ingestContainmentProbe(paths, clone, "codex");
+    const next = issueRuntimePaths(paths.coordRoot, 2), errors: string[] = [];
+    const startNext = () => runCli(["start", "2", "--profile", "solo", "--config", start.configPath, "--coord-runtime", paths.coordRoot], {
+      makeRunLoop: fakeLoop, processRunner: successfulStartGit, io: { stdout: () => undefined, stderr: (text) => errors.push(text) }
+    });
+    // The first action is the plan, so a marker left by an earlier run must never reach it.
+    mkdirSync(next.completesIssueRoot, { recursive: true });
+    expect(await startNext()).not.toBe(0);
+    expect(errors.join("")).toContain("completion mailbox already exists for issue 2");
+    rmSync(next.completesIssueRoot, { recursive: true });
+    expect(await startNext()).toBe(0);
+    const { binding, at } = readAgentLifecycle(paths).agents.codex!.containment!.hookDenial!;
+    expect(readStartState(next).guardReuse)
+      .toEqual({ codex: { issue: 1, version: "codex fixture-version", binding, verifiedAt: at } });
   });
 
   it("records actual-tool probe observations separately from emitted denials and detects changed policy", async () => {

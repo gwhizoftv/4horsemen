@@ -363,10 +363,12 @@ describe("pure workflow machine", () => {
     }]);
   });
 
-  it("orders all four consensus participants at the join gate", () => {
-    const decisions = decide({ start, cursors: initialCursors(start, now) });
+  it.each(["R2.plan", "R1.join"] as const)("orders all four consensus participants at %s, where new and older issues begin", (stepId) => {
+    const initial = initialCursors(start, now);
+    expect(initial.issueCursor).toEqual({ stepId: "R2.plan", gateId: "gate-2-plans", round: null });
+    const decisions = decide({ start, cursors: { ...initial, issueCursor: { ...initial.issueCursor, stepId } } });
     expect(decisions).toEqual(
-      roster.map((agent) => ({ type: "prepare-action", agent, stepId: "R1.join", round: null }))
+      roster.map((agent) => ({ type: "prepare-action", agent, stepId, round: null }))
     );
   });
 

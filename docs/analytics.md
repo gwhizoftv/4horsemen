@@ -587,8 +587,9 @@ coord analytics --issue <n> --coord-runtime <path>
 The reader never changes workflow state, fetches Git, or writes vendor files.
 It reports four metrics:
 
-- **Phase count** — named workflow intervals, including the active `R1.join`
-  interval before the first `gate-advanced`. Revision rounds and retries remain
+- **Phase count** — named workflow intervals, including the active first
+  interval before the first `gate-advanced`: `R2.plan`, or `R1.join` for issues
+  started by an older coord. Revision rounds and retries remain
   distinct intervals. Actions prepared in each interval are shown separately.
 - **Time** — the run begins at `started.at`; completed phase intervals end at
   their `gate-advanced.at`. An unfinished final interval is labelled

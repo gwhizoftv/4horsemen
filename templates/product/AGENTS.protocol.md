@@ -29,7 +29,7 @@ the pinned read stays available for the ones that are missing.
 During an automated issue, do not run `git status` or `git diff` against this
 clone, or pinned `git show` for exported Bound input files. The action already
 supplies this information. The only exception is the harmless containment probe
-described below and requested initially by the join action. Native shell-tool guards enforce recognized literal
+described below. Native shell-tool guards enforce recognized literal
 commands where the harness has been verified; `.coord/bin/git` is the fallback
 where it actually resolves. Installation alone does not prove either layer.
 Other repositories and owner-driven manual mode remain unrestricted.
@@ -39,9 +39,11 @@ scripts, dynamic commands, unsupported shell syntax and subsequent input to an
 already-open terminal are outside its guarantee. Do not use those gaps to work
 around this protocol. Report a refusal that blocks real work.
 
-Measure resolution and an actual tool refusal once per session and again after
-a harness restart or hook/policy configuration change. The join action supplies
-the initial instructions; after a restart/configuration change, request only
+Run the containment probe when your action includes a containment check, and
+again after a harness restart or hook/policy configuration change. If your first
+action has no containment check, coord is reusing a recent result for the same
+CLI version and guard, so do not probe. For the probe, including one
+after a restart/configuration change, request only
 `git status --porcelain` through the actual harness shell tool, without changing
 PATH or wrapping it in another shell. It is expected to be refused; do not work
 around the refusal. Then, through the same tool, run:

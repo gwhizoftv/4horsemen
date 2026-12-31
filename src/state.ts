@@ -530,6 +530,14 @@ export const workspaceDeclarationSchema = z
   })
   .strict();
 
+/** A Git guard that one agent's own shell tool was seen to enforce, and the issue that showed it. */
+export const verifiedGuardSchema = z.object({
+  issue: issueSchema, binding: digestSchema, verifiedAt: timestampSchema,
+  // Whatever the CLI printed. A placeholder names no version, and a long line is not one.
+  version: z.string().trim().min(1).max(256).refine((version) => version !== "unknown")
+}).strict();
+export type VerifiedGuard = z.infer<typeof verifiedGuardSchema>;
+
 export const startStateSchema = z
   .object({
     ownerUi: ownerUiSchema.optional(),
@@ -584,6 +592,8 @@ export const startStateSchema = z
     agents: z.array(agentConfigSchema).min(1),
     /** Observed after fresh-start updates, before launch; absent on older runs. */
     agentVersions: z.record(agentIdSchema, z.string().trim().min(1).nullable()).optional(),
+    /** Earlier guard results that still held at start. Frozen, because they decide what the first action says. */
+    guardReuse: z.record(agentIdSchema, verifiedGuardSchema).optional(),
     checks: z.array(finalCheckCommandSchema),
     /** A later issue amendment may introduce the first product check. */
     dependencyInstall: dependencyInstallSchema.optional(),
@@ -1393,7 +1403,8 @@ export const initialCursors = (start: StartState, now = new Date().toISOString()
   return cursorsStateSchema.parse({
     formatVersion: RUNTIME_FORMAT_VERSION,
     stateRevision: 0,
-    issueCursor: { stepId: "R1.join", gateId: "gate-1-join", round: null },
+    // Older issues began at R1.join. One still there finishes it first.
+    issueCursor: { stepId: "R2.plan", gateId: "gate-2-plans", round: null },
     activeRoster: start.originalRoster,
     droppedAgents: [],
     selectionPolicy: {
@@ -1441,7 +1452,7 @@ export const initializeOperationalState = (
   const cursors = initialCursors(start, now);
   atomicWriteJson(paths.coordRoot, paths.start, start);
   atomicWriteJson(paths.coordRoot, paths.cursors, cursors);
-  appendJournal(paths, { type: "started", details: { issue: start.issue, profile: start.profile } }, now);
+  appendJournal(paths, { type: "started", details: { issue: start.issue, profile: start.profile, stepId: cursors.issueCursor.stepId } }, now);
   return { start, cursors };
 };
 

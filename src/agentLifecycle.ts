@@ -13,7 +13,7 @@ import {
   type Classification,
   type FailureFields
 } from "./resourceEvidence.js";
-import { acquireExclusiveLock, atomicWriteJson, readCursorsState, readStartState, type FinalReviewAssignment } from "./state.js";
+import { acquireExclusiveLock, atomicWriteJson, readCursorsState, readStartState, type FinalReviewAssignment, type VerifiedGuard } from "./state.js";
 
 /** Independent from the workflow runtime format: hook traffic is not workflow authority. */
 export const AGENT_LIFECYCLE_FORMAT_VERSION = 1;
@@ -41,11 +41,16 @@ export const containmentSchema = z.object({
 });
 export type Containment = z.infer<typeof containmentSchema>;
 
-export const containmentCoverage = (entry: AgentLifecycleEntry | undefined, binding?: string | null): {
+export const containmentCoverage = (entry: AgentLifecycleEntry | undefined, binding?: string | null, reuse?: VerifiedGuard): {
   hook: "active" | "inactive" | "unverified";
   shim: "active" | "bypassed" | "unverified";
+  /** The earlier issue's result this rests on; absent when this session was probed itself. */
+  reused?: VerifiedGuard;
 } => {
   const probe = entry?.containment?.probe;
+  // Only for the session coord started with the version it compared. Any probe here outranks it.
+  if (!probe && reuse && entry?.sessionId && entry.retiredSessionIds.length === 0 &&
+    (binding === undefined || binding === reuse.binding)) return { hook: "active", shim: "unverified", reused: reuse };
   if (!probe || probe.sessionId !== entry?.sessionId || (binding !== undefined && probe.binding !== binding)) {
     return { hook: "unverified", shim: "unverified" };
   }

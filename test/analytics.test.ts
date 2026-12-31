@@ -392,6 +392,9 @@ describe("analytics aggregation", () => {
       tokens: { input: 3, output: 5 }
     });
     expect(report.usage?.tokenTotal).toBeNull();
+    const planned = journal.map((event) => event.type === "started" ? { ...event, details: { ...event.details, stepId: "R2.plan" } } : event);
+    expect(buildAnalytics({ start, journal: planned, activeRoster: ["claude"], now: "2026-08-21T00:00:30.000Z", transcriptRoots: transcriptRoots() }).phases)
+      .toMatchObject([{ name: "R2.plan", state: "in-progress" }]);
   });
 
   it("pairs every retry response with the immediately preceding nudge", () => {

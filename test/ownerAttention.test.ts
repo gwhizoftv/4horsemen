@@ -11,7 +11,7 @@ import { CoordinatorRunLoop } from "../src/runLoop.js";
 import { readCursorsState, readStartState, writeCursorsState, type CursorsState } from "../src/state.js";
 import { ownerDecision, ownerSnapshot, projectOwner } from "../src/ownerAttention.js";
 import { ownerPaneFacts, TmuxController } from "../src/tmux.js";
-import { actionIdFor, fixture, safetyFixture, IDLE_PANE } from "./support/runLoopFixture.js";
+import { ACCEPTED_PLAN, actionIdFor, fixture, safetyFixture, IDLE_PANE } from "./support/runLoopFixture.js";
 
 const idle = ownerPaneFacts(IDLE_PANE, "codex");
 const menu = "Would you like to run the following command?\n  $ cat file\n› 1. Yes, proceed (y)\n  2. No (esc)";
@@ -124,12 +124,10 @@ it.each([
 
 it("shows an accepted agent as idle while its peer still owes work, even without a ready receipt", async () => {
   const { paths } = fixture();
-  const { issue, issueSessionId, baselineSha, automationDigest, origin } = readStartState(paths);
+  const { origin } = readStartState(paths);
   const sha = "d".repeat(40);
-  const join = { protocolVersion: 1, artifact: "participation-ready", issue, issueSessionId,
-    agent: "codex", baselineSha, automationDigest };
   const mirror = new BareMirror(paths.mirror, origin, async args => ({
-    exitCode: 0, stderr: "", stdout: Buffer.from(args[2] === "show" ? JSON.stringify(join) : args[2] === "rev-parse" ? sha : "")
+    exitCode: 0, stderr: "", stdout: Buffer.from(args[2] === "show" ? ACCEPTED_PLAN : args[2] === "rev-parse" ? sha : "")
   }));
   const loop = new CoordinatorRunLoop(paths, { tmux: null, mirror, log: () => undefined });
   const ordered = await loop.runTick();
@@ -392,7 +390,7 @@ it("does not call a submission that waits its turn stopped, and trusts only a ma
   screen.typing = 1;
   const typing = await read();
   expect(typing.samples[0]).toMatchObject({ step: "coding", status: "working", reasons: [] });
-  expect(typing).toMatchObject({ available: true, heading: "Round 1: checking agent readiness" });
+  expect(typing).toMatchObject({ available: true, heading: "Round 2: writing plans" });
 
   // The next order is on the cursor, but not yet in the lifecycle record.
   Object.assign(f.cursor, { actionId: actionIdFor("claude", 5), actionDigest: "c".repeat(64), updatedAt: at(16) });

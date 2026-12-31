@@ -218,20 +218,6 @@ describe("four-agent coordinator canary", () => {
         expect(readCursorsState(paths).issueCursor.stepId).toBe(stepId);
       };
 
-      expectStep("R1.join");
-      for (const agent of agents) {
-        const order = currentOrder(agent);
-        submit(
-          agent,
-          JSON.stringify({
-            ...commonArtifact(order, "participation-ready"),
-            baselineSha,
-            automationDigest: order.automationDigest
-          })
-        );
-      }
-      await loop.runTick();
-
       expectStep("R2.plan");
       expect(currentOrder("claude").task).toContain("smallest change that fully solves it");
       const plan = `# Implementation Plan
