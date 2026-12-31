@@ -1,0 +1,33 @@
+{
+  "actionId": "285c2d04-5a53-421b-957d-704d868c7645",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b64729cc95a4ff70998259c3faa0d150b85a9741",
+      "path": ".signals/issue-389/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "10352110bceee2f736898132c9884505a3dd943c",
+      "path": ".signals/issue-389/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "24ca53c06259e6555d018df07899657cc8ac429b",
+      "path": ".signals/issue-389/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "2fd5652d2367deb639fc6f80f9c5c20c5dce8e7037ad70b64711679b742c8ac5",
+  "issue": 389,
+  "issueSessionId": "issue-389:29834a4ad561593894a3ae8794d3f40f30a1abe4",
+  "protocolVersion": 2,
+  "rationale": "Claude matches the highest complete comparison score (91.25, judged from code and test inspection because no coordinator check results were recorded) with the cleanest live target binding, escalation priority, post-consensus/skip gating, resume recovery, immutable path-only reviewer orders, and full test coverage across every approved-plan boundary; only the two bounded guards in requiredChanges need repair.",
+  "requiredChanges": [
+    "In src/runLoop.ts (verifyBeforeAcceptance and bindReviewTarget), do not short-circuit on a prior passed record for the unamended base policyDigest when reviewPolicy returns problem !== null; reject an incoming capped R6.revise or R6.final-fix submission carrying an invalid or conflicting checkProposal (and fail verification for an accepted revision with an invalid proposal), and add a focused test where an unchanged previously-passing pin is submitted with an invalid checkProposal.",
+    "In src/runLoop.ts (bindReviewTarget), return early when cursors.ownerQuestion !== null so an open owner question neither launches verification nor mutates cursors.reviewVerification or writes a pending evidence projection."
+  ],
+  "responseSha256": "5ff7ea10be26337a474e8bce2899f0ac64d3eee3d00fef32c3fa5d454ca950b6"
+}

@@ -1,0 +1,33 @@
+{
+  "actionId": "061be5c6-df26-452c-92b5-d8cbb223025b",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b64729cc95a4ff70998259c3faa0d150b85a9741",
+      "path": ".signals/issue-389/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "10352110bceee2f736898132c9884505a3dd943c",
+      "path": ".signals/issue-389/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "24ca53c06259e6555d018df07899657cc8ac429b",
+      "path": ".signals/issue-389/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "2fd5652d2367deb639fc6f80f9c5c20c5dce8e7037ad70b64711679b742c8ac5",
+  "issue": 389,
+  "issueSessionId": "issue-389:29834a4ad561593894a3ae8794d3f40f30a1abe4",
+  "protocolVersion": 2,
+  "rationale": "Claude earned my highest complete score for preserving delivered orders, restoring evidence after interruptions and rechecking owner-blocked targets on resume. No coordinator check results were supplied, so I relied on the bound code and tests. The proposal error path still needs a targeted repair.",
+  "requiredChanges": [
+    "In src/runLoop.ts ensure a reviewPolicy problem takes precedence over any saved pass in bindReviewTarget and verifyBeforeAcceptance. A failed proposal lookup must never inherit the unamended policy pass or authorize consensus or fix acceptance. Route the failure to the author with diagnostics and bind a pass only under the successfully resolved policy.",
+    "Extend test/runLoop.verification.test.ts with a previously passing pin resubmitted unchanged as a final fix with a new proposal whose resolution fails. Assert the old pass cannot satisfy this submission and the author receives the proposal error."
+  ],
+  "responseSha256": "0c906568779ad25e8c4943da42755a5f336e290d41b4abafa1fef76b13fbfa1d"
+}

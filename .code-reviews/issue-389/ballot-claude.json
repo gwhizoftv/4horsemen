@@ -1,0 +1,34 @@
+{
+  "actionId": "c3275e46-2bec-4924-8d9c-efe065661bc1",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "b64729cc95a4ff70998259c3faa0d150b85a9741",
+      "path": ".signals/issue-389/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "10352110bceee2f736898132c9884505a3dd943c",
+      "path": ".signals/issue-389/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "24ca53c06259e6555d018df07899657cc8ac429b",
+      "path": ".signals/issue-389/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "2fd5652d2367deb639fc6f80f9c5c20c5dce8e7037ad70b64711679b742c8ac5",
+  "issue": 389,
+  "issueSessionId": "issue-389:29834a4ad561593894a3ae8794d3f40f30a1abe4",
+  "protocolVersion": 2,
+  "rationale": "Codex has the highest complete score in my comparison (87.5, against 85 for my own and 66.25 for Antigravity), so this vote does not depart from it. The 2.5-point lead over mine is small and rests on judgment: Codex meets the same requirements with less code and one gate, and rejects a conflicting check proposal before acceptance in every round, where mine spends a revision round on it. Mine rechecks every paused target after a resume and has more tests through full ticks, which is what the required changes ask Codex to add. I found no demonstrated critical failure in any implementation. Antigravity's delivered orders change when the check finishes, and from reading its code a conflicting proposal could stop the coordinator. No coordinator test results are recorded for any pin and I ran no implementation suites, so the comparison rests on reading the code and two small checks of my own.",
+  "requiredChanges": [
+    "src/runLoop.ts:3940: when the owner resumes after a failed check with no reviewer left, run the check again for the same commit. Today reviewGate finds the saved failed record and pauses again without running anything, so repairing an environmental cause never releases the issue. Pause again only if the new run fails.",
+    "test/runLoop.verification.test.ts: add a case that goes through runTick rather than calling reviewGate directly. Once the ballot orders are delivered, a failing check must record the failure and, with every vote approving, move to the next R6.revise round with the failure in the author's order.",
+    "test/runLoop.verification.test.ts: cover both final-review outcomes through runTick. A review without a blocking finding must be rejected when the reviewed commit's check failed, and a skipped review whose check failed must pause, then run the check again after a resume."
+  ],
+  "responseSha256": "bd74cee71263eb8f4bf55ecf6ef6e098b2c1f4ffd7c88493a1a653071b2cdce4"
+}
