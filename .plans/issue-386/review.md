@@ -1,0 +1,15 @@
+## Findings
+
+1. **Claude and Codex — repository normalization.** Both plans apply explicit argument home stripping to saved paths. A literal absolute server path in JSON must survive unchanged because no desktop shell expanded it. With desktop home `/home/alex`, server home `/srv/runner` and configured repository `/home/alex/app`, the client sends `app` and the server opens `/srv/runner/app`. This can launch the wrong project. Keep desktop home stripping specific to explicit arguments and retain the Antigravity distinction for configured paths. Cover this example in the named destination test.
+
+2. **Claude — Tests, remote-host roster.** The plan registers two agents and requests Claude. A forwarding test must distinguish the requested roster from the default. The existing `registeredWorkspace` uses `configuredWorkspace` with the solo profile and Claude first. If the decoder accepts the second word but the recursive CLI call drops the list, `resolveIssueAgents` still selects Claude and the proposed assertion passes. Specify the order as Claude then Codex and request Codex.
+
+3. **Codex — Risks and Mitigations, older servers.** The plan puts the selection inside the existing single word and relies on documentation. An explicit selection must either reach the issue command or prevent startup. The baseline decoder in `src/remote.ts` extracts only key and product from one word. An older server therefore launches its default roster and can consume quota for an excluded agent. Both peer plans address this with a second argument only for selected runs. Verify the older server refusal and update guidance.
+
+4. **Antigravity — Reuse and Scope, declaration and validation changes.** The plan adds a second configuration surface through `--declare` and repeats seat validation in the transport. The issue calls for workspace-local SSH settings and reuse of the issue command's roster rules. With `declared = { ...input.saved, ...input.declared }`, a declaration containing `remotes: []` erases a desktop's saved destinations on reinstall. Keep destinations in runtime settings, preserve them from saved config, and leave seat deduplication to `resolveIssueAgents`. This removes the extra declaration tests and duplicate seat cases. The separate locator precheck and additional runtime flags also add branches beyond the requested forms. Existing workspace resolution can report wiring failures directly.
+
+## Conclusion
+
+Revise before implementation. Claude's transport and Antigravity's handling of absolute paths work well together. Preserve the three-argument form without local lookup, and include both the missing name and explicit usage when the list is empty. All plans reuse the existing tunnel and issue lifecycle and require no new files. Claude and Codex keep tests focused on existing configuration, SSH and CLI fixtures. Antigravity's useful path and compatibility cases can stay in those fixtures with the extra surfaces removed.
+
+Reviewed the bound plans from Claude `df7a3bbfdef41ad26b09802f7d900f4f3c0321ac`, Antigravity `b5fc45db9d0b8ed8b640396c91c9d9ba6b160d1e` and Codex `ff62fd9913151c70d32bdb079cf8d7cf66c9d037`.
