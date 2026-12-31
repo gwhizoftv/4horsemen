@@ -1,0 +1,80 @@
+# Plan Review — Issue 381: Add `coord update` command
+
+## Findings
+
+### Codex (`e83046e29e11b9d11491328fd93b1f90be529939`)
+
+1. **Plan claim / section:** `Reuse and Scope` and `Exact File List to be changed or deleted` (`src/cli.ts`) — runs `gh repo clone gwhizoftv/4horsemen <dir>/src -- --branch main` via `CliDependencies.interactive` (`defaultInteractive`) with no source override or `origin` lookup.
+   - **Rule that must hold:** Self-updating `coord` must not require `gh` for public upstream installations (matching `scripts/bootstrap.sh` and `README.md`, which state bootstrap needs no `gh` and can build without `gh`), must respect a checkout's configured fork `origin`, and must not strip caller-supplied `GH_TOKEN` or ignore `io.env`.
+   - **Concrete failure:** (a) On a machine that installed `coord` without `gh` installed/authenticated—or where authentication is provided via `GH_TOKEN`—`gh repo clone` fails before `bootstrap.sh` runs (`defaultInteractive` in `src/cli.ts` explicitly passes `env: withoutAmbientTokens()`, which deletes `GH_TOKEN`/`GITHUB_TOKEN` and reads `process.env` instead of `io.env`). (b) On a checkout cloned from a fork, `coord update` ignores `origin`, fetches `gwhizoftv/4horsemen`, and either fails `--ff-only` or moves the install off its fork's `main`.
+   - **Smallest correction:** Resolve the update source from `origin` (falling back to `COORD_SOURCE` or `https://github.com/gwhizoftv/4horsemen.git` only when `origin` is missing or a local staging clone) and fetch with `git` using hermetic Git env rather than hardcoding `gh repo clone gwhizoftv/4horsemen` through `defaultInteractive`.
+
+2. **Plan claim / section:** `Reuse and Scope` (`defaultInteractive` spawning `sh <dir>/src/scripts/bootstrap.sh`) — inherits `process.env` (via `withoutAmbientTokens()`) without stripping Git repository-redirector variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG*`).
+   - **Rule that must hold:** Machine-level Git operations targeting `coordinatorSourceRoot` must be isolated from ambient Git redirector environment variables when invoked from another repository or hook environment.
+   - **Concrete failure:** If `GIT_DIR` or `GIT_WORK_TREE` is set in the caller's environment, `git -C "$root"` inside `scripts/bootstrap.sh` targets `GIT_DIR` instead of `coordinatorSourceRoot`, causing false cleanliness/branch checks or fast-forwarding the wrong repository.
+   - **Smallest correction:** Scrub Git redirector variables (as `hermeticGitEnv` does) in the child environment passed to Git and bootstrap.
+
+- **Scope, reuse, new files, and tests assessment (Codex):** Stays within issue scope, adds no new files, reuses `scripts/bootstrap.sh`, and proposes focused tests in `test/cli.test.ts` and `test/bootstrap.test.ts` (correctly noting the system Vitest config). The main drawbacks are hardcoding `gh repo clone gwhizoftv/4horsemen` and introducing a second `--update-from` flag in `scripts/bootstrap.sh` alongside `--source`.
+
+### Claude (`aa7facb45349e45d3990faf464d8d635d833e2c2`)
+
+1. **Plan claim / section:** `Proposed behavior` step 2 and `Reuse and Scope` (`isAbsolute` / `file:` local-origin check, and `COORD_SOURCE` handling).
+   - **Rule that must hold:** Local `origin` detection must catch relative local paths as well as absolute paths and `file:` URLs; `COORD_SOURCE` (when set) must behave consistently rather than working only when `origin` happens to be local; and a bootstrap-owned install cloned from a local staging clone of a fork should not silently jump to `gwhizoftv/4horsemen.git` if the staging clone still records its upstream fork URL.
+   - **Concrete failure:** If `remote.origin.url` is a relative local path (e.g. `../4horsemen-src`), `path.isAbsolute()` returns `false`, so `coord update` omits `--source` and `bootstrap.sh` tries to fetch from the stale/missing relative path. Separately, if a user with an HTTPS `origin` sets `COORD_SOURCE` to update from a mirror or fork, `coord update` ignores `COORD_SOURCE` because `--source` is only passed on local/missing origins, and `coord update` rejects a `--source` flag.
+   - **Smallest correction:** Classify remote URLs positively (`scheme://...` excluding `file://`, plus SCP `user@host:path`) so all local paths are handled, honor an explicit `COORD_SOURCE` (or `--source`), and when a local staging clone exists, check its own remote `origin` URL before falling back to `https://github.com/gwhizoftv/4horsemen.git`.
+
+2. **Plan claim / section:** `Proposed behavior` step 4 ("On success print `coord <old version> -> <new version>`, or `coord <version> is up to date` if the version did not change").
+   - **Rule that must hold:** Update reporting must distinguish whether `HEAD` actually advanced, not only whether `package.json`'s `version` string changed.
+   - **Concrete failure:** Because `package.json` is bumped asynchronously by the `version-bump-on-merge` workflow after merge to `main` (and forks may not run that workflow), updating across a commit that has not yet been version-bumped advances `HEAD` while leaving `packageVersion` unchanged; Claude's plan prints `coord <version> is up to date` despite having updated the checkout.
+   - **Smallest correction:** Compare `HEAD` commit SHAs before and after the update (and print both version and short SHA) rather than treating unchanged `packageVersion` as "up to date".
+
+3. **Plan claim / section:** `Proposed behavior` (`scripts/bootstrap.sh` snippet `git -C "$root" fetch "$fetch_from" main`) and `Reuse and Scope` (`defaultInteractive`).
+   - **Rule that must hold:** (a) Option-like `--source` / `COORD_SOURCE` values must not be interpreted as Git fetch flags. (b) Spawning `bootstrap.sh` must scrub ambient Git redirector variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG*`) and honor `io.env`, which `defaultInteractive` does not (`defaultInteractive` uses `withoutAmbientTokens()` from `process.env` and strips `GH_TOKEN`).
+   - **Concrete failure:** Passing a `--source` starting with `-` (e.g. via `COORD_SOURCE`) is parsed as a `git fetch` option instead of a repository; invoking `coord update` with `GIT_DIR` or `GIT_WORK_TREE` set redirects `git -C "$root"` in `bootstrap.sh` to the wrong repo; and `GH_TOKEN`-authenticated private forks lose their token under `defaultInteractive`.
+   - **Smallest correction:** Reject `--source` values beginning with `-` in `scripts/bootstrap.sh`, and spawn with `io.env` scrubbed of Git redirector variables rather than `defaultInteractive`.
+
+- **Scope, reuse, new files, and tests assessment (Claude):** Very tight scope, zero new files, strong reuse of `scripts/bootstrap.sh`, and focused minimal tests in `test/bootstrap.test.ts` and `test/cli.test.ts`. Note also that running the pre-merge `<root>/scripts/bootstrap.sh` means changes to `bootstrap.sh` itself take effect only on the following update (acknowledged in Claude's Risks section).
+
+### Grok (`a7bce656d8c9a95780191cb94bd28d3b736722e5`)
+
+1. **Plan claim / section:** `Reuse and Scope` (`src/update.ts` steps 2, 4, 5) and `Out of scope: changing scripts/bootstrap.sh` — clones `installRoot`'s `origin` into `<temp>/src` and runs `sh <temp>/src/scripts/bootstrap.sh --root <installRoot> --source <temp>/src` without modifying `scripts/bootstrap.sh`.
+   - **Rule that must hold:** `coord update` must actually pull new commits from GitHub on the issue author's existing installation, which was created via `sh /tmp/4horsemen-src/scripts/bootstrap.sh --source /tmp/4horsemen-src` and therefore has `remote.origin.url = /tmp/4horsemen-src`.
+   - **Concrete failure:** On that installation, step 2 reads `origin` as `/tmp/4horsemen-src`. Step 4 runs `git clone --branch main /tmp/4horsemen-src <temp>/src`, which immediately fails if `/tmp/4horsemen-src` was deleted (`rm -rf /tmp/4horse*` or reboot) or clones stale commits if `/tmp/4horsemen-src` still exists. Even if step 4 cloned GitHub instead, `scripts/bootstrap.sh` (unchanged in Grok's plan, as Grok notes) ignores `--source` for an existing `$root` and runs `git -C "$root" fetch origin main`, which still fetches the missing or stale `/tmp/4horsemen-src`. The issue's core failure remains unsolved.
+   - **Smallest correction:** Detect a local `origin` (missing or local staging clone) and fetch from its upstream remote URL / `https://github.com/gwhizoftv/4horsemen.git`, AND either make `scripts/bootstrap.sh` honor `--source` on existing checkouts or perform the fetch/fast-forward directly before building.
+
+2. **Plan claim / section:** `Reuse and Scope` step 5 — runs `sh <temp>/src/scripts/bootstrap.sh --root <installRoot> --source <temp>/src` without `--no-path`.
+   - **Rule that must hold:** Updating an already-running `coord` checkout must not fail because `~/.local/bin/coord` points to a different checkout or custom launcher, and must not create `~/.local/bin/coord` if the user originally installed with `--no-path`.
+   - **Concrete failure:** In `scripts/bootstrap.sh`, omitting `--no-path` checks `$HOME/.local/bin/coord` and aborts (`already exists and is not the managed link to <installRoot>/coord`) whenever the owner runs `./coord update` from a secondary checkout or uses a custom launcher, even after already fast-forwarding and rebuilding.
+   - **Smallest correction:** Pass `--no-path` when updating an existing installation.
+
+3. **Plan claim / section:** `Tests` — tests only a mocked process runner without any real-Git test and does not update `docs/repo-map.md` despite adding `src/update.ts`.
+   - **Rule that must hold:** Where fetch/fast-forward or `origin` handling is the core behavior, at least a lightweight integration check (or verified bootstrap test) should cover the actual Git path rather than mocking away every command; and adding a new source module should keep `docs/repo-map.md` accurate if docs are updated.
+   - **Concrete failure:** With `git clone` and `bootstrap.sh` both mocked, the plan's test suite passes even though the real `bootstrap.sh` ignores `--source` and fails on `/tmp/4horsemen-src` origins (Finding 1).
+   - **Smallest correction:** Add a lightweight real-Git test case covering an existing checkout with a stale/missing local origin, and fix Finding 1 so it passes.
+
+- **Scope, reuse, new files, and tests assessment (Grok):** Stays within issue scope and justifies `src/update.ts` / `test/update.test.ts`, but its core mechanism (cloning `origin` into `/tmp` and calling unchanged `bootstrap.sh --source`) fails on the exact setup described in issue #381.
+
+### Muse (`3853da7b1faa0aa0dd085072ea078d1b2ef3ab96`)
+
+1. **Plan claim / section:** `Exact File List to be changed or deleted` (`--source <git-url-or-path>` on `coord update`) and `Reuse and Scope` ("no change to `scripts/bootstrap.sh` behaviour", forwarding `--source` verbatim to `sh <root>/scripts/bootstrap.sh --root <root>`).
+   - **Rule that must hold:** `coord update` must update installs originally created with `bootstrap.sh --source /tmp/4horsemen-src` (whose `origin` is `/tmp/4horsemen-src`), and any CLI option exposed by `coord update` (`--source`) must take effect rather than being silently ignored.
+   - **Concrete failure:** `src/update.ts` requires `<root>/scripts/bootstrap.sh` to exist before invoking it, so `$root` always exists when `scripts/bootstrap.sh` runs. In the unchanged `scripts/bootstrap.sh`, the existing-root branch ignores `--source` completely and always executes `git -C "$root" fetch origin main`. Consequently, (a) on an install whose `origin` is `/tmp/4horsemen-src`, plain `coord update` fails when `/tmp/4horsemen-src` is gone or stays stale when it still exists; and (b) `coord update --source <url>` is a 100% silent no-op on every valid invocation.
+   - **Smallest correction:** Update `scripts/bootstrap.sh` to fetch from an explicit `--source` on existing checkouts (or perform the fetch/merge in `src/update.ts`) and handle local staging-clone `origin` paths.
+
+2. **Plan claim / section:** `Reuse and Scope` (`Behaviour of the new command` steps 1 & 3) — omits `--no-path` by default and spawns `bootstrap.sh` with `cwd: targetRoot` and the caller's environment unchanged.
+   - **Rule that must hold:** (a) Updating an existing checkout must not break or overwrite a non-default `~/.local/bin/coord` setup. (b) Relative `--source` paths supplied by the caller must resolve against the caller's `io.cwd`, not `targetRoot`. (c) Ambient `GIT_DIR`/`GIT_WORK_TREE` must not redirect `git -C "$root"` inside `bootstrap.sh`.
+   - **Concrete failure:** (a) Running `./coord update` from a checkout whose `~/.local/bin/coord` links elsewhere aborts in `bootstrap.sh` with a foreign-launcher error unless the user remembers `--no-path`. (b) Once `--source` is wired up, `coord update --source ./4horsemen-src` fails because `cwd` was switched to `targetRoot` before resolving `./4horsemen-src`. (c) Ambient `GIT_DIR`/`GIT_WORK_TREE` redirects `bootstrap.sh`'s Git checks away from `targetRoot`.
+   - **Smallest correction:** Pass `--no-path` by default (or drop `--no-path` and always pass it to `bootstrap.sh`), resolve relative local `--source` paths against `io.cwd`, and scrub Git redirector env vars before spawning.
+
+3. **Plan claim / section:** `Tests` ("Implementation runs each added/changed test file in full, plus `pnpm build`, `pnpm lint`, and `pnpm typecheck`") and `Exact File List to be changed or deleted` (`--root <path>`).
+   - **Rule that must hold:** Plans should stay minimal (avoid speculative options not requested by the issue, and keep test fixtures realistic enough to catch the `bootstrap.sh` `--source` bug) and respect verification boundaries (added/changed test files in full; coordinator owns build/lint/typecheck gates).
+   - **Concrete failure:** Because Muse's `test/update.test.ts` replaces `scripts/bootstrap.sh` with a fake script that only records argv, all tests pass even though real `scripts/bootstrap.sh` completely ignores `--source` (Finding 1). Adding `--root` also lets `coord update` mutate arbitrary unrelated directories rather than only updating itself.
+   - **Smallest correction:** Drop speculative `--root`, fix Finding 1, and add a real-Git check verifying that `--source` / stale-origin updates actually advance `HEAD`.
+
+- **Scope, reuse, new files, and tests assessment (Muse):** Attempts strong reuse of `scripts/bootstrap.sh`, but leaving `scripts/bootstrap.sh` unchanged makes both the default issue #381 workflow (stale/missing `/tmp/4horsemen-src` `origin`) and Muse's own `--source` flag fail silently or error out.
+
+## Conclusion
+
+- **Grok (`a7bce656d8c9a95780191cb94bd28d3b736722e5`)** and **Muse (`3853da7b1faa0aa0dd085072ea078d1b2ef3ab96`)** both have blocking design defects: leaving `scripts/bootstrap.sh` unchanged causes `bootstrap.sh` to ignore `--source` on existing checkouts and keep fetching `origin` (`/tmp/4horsemen-src`), which fails on the exact installation workflow reported in issue #381 (and makes Muse's `--source` flag a silent no-op). Both also omit `--no-path` by default, breaking non-default checkouts and custom launchers.
+- **Codex (`e83046e29e11b9d11491328fd93b1f90be529939`)** solves the stale-origin gap via `--update-from` and runs the newly fetched `bootstrap.sh`, but hardcoding `gh repo clone gwhizoftv/4horsemen` through `defaultInteractive` breaks no-`gh` public installs, `GH_TOKEN`-authenticated callers (stripped by `withoutAmbientTokens()`), and forks, while inheriting unscrubbed `GIT_DIR`/`GIT_WORK_TREE`.
+- **Claude (`aa7facb45349e45d3990faf464d8d635d833e2c2`)** is the strongest peer plan: minimal diff, no new files, fixes `scripts/bootstrap.sh --source` on existing checkouts, passes `--no-path`, and handles local origins without a redundant `/tmp` clone. It still needs fixes for relative local origins (`isAbsolute` misses them), commit-SHA vs `packageVersion` up-to-date detection, `defaultInteractive` stripping `GH_TOKEN` / not scrubbing `GIT_DIR`/`GIT_WORK_TREE`, option-like `--source` values, and honoring `COORD_SOURCE` consistently.
