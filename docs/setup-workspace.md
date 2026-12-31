@@ -138,6 +138,45 @@ for public bootstrap. Interactive operation also needs tmux, the configured
 harnesses and the product's own tools. macOS defaults to Terminal.app.
 Other hosts default to manual tmux commands.
 
+### Update coord
+
+Between runs, use `coord update` from any directory, then check `coord --version`.
+Older installations need one manual bootstrap from current main to acquire
+the command. The running installation must be a clean Git checkout on
+`main` that can fast-forward. Its saved origin and launcher stay unchanged.
+
+The command clones main with Git into a private temporary directory and
+runs that checkout's bootstrap against the running install. Public updates
+need no GitHub CLI login. Private forks need working Git credentials.
+Only use a trusted source because its installer runs as your user.
+
+- A remote origin such as HTTPS or SSH takes precedence.
+- For a missing origin, a filesystem path or a `file:` URL, coord uses
+  `COORD_SOURCE` if set, otherwise the public gwhizoftv/4horsemen repository.
+  This avoids relying on an old temporary clone. For a locally staged fork,
+  set its trusted upstream explicitly, for example
+  `COORD_SOURCE=git@github.com:your-org/4horsemen.git coord update`.
+  Relative paths resolve from the directory where you run the command.
+
+Coord removes its temporary directory on exit. The next invocation uses
+the rebuilt driver. If installation or build fails after the fast-forward,
+fix the reported prerequisite and rerun the update. If the launcher can
+no longer start, open a clean shell without Git environment overrides.
+Set `ROOT` to the absolute installation path and `SOURCE` to the same trusted
+upstream URL or absolute source path chosen above. Use Git credentials
+instead of embedding tokens in URLs. Run the advanced installer directly.
+
+```sh
+(
+  set -eu
+  : "${ROOT:?set ROOT}" "${SOURCE:?set SOURCE}"
+  dir=$(mktemp -d /tmp/coord-update.XXXXXXXX)
+  trap 'rm -rf "$dir"' EXIT
+  git clone --branch main -- "$SOURCE" "$dir/src"
+  sh "$ROOT/scripts/bootstrap.sh" --root "$ROOT" --update-from "$dir/src" --no-path
+)
+```
+
 ### Browser terminals
 
 Use a local macOS or Ubuntu desktop with tmux and a default browser. The

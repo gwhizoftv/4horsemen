@@ -2,8 +2,8 @@ import { activateCheckAdditions, matchesCheckActivation, persistCheckAdditions }
 import { prepareDependencies } from "./dependencyInstall.js";
 import { chooseProjectChecks, NO_CHECKS } from "./projectChecks.js";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,7 +47,7 @@ import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, op
 import { remote, remoteRequest, remoteUsage } from "./remote.js";
 import { issueIdentity, startIdentity, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
-import { BareMirror } from "./mirror.js";
+import { BareMirror, hermeticGitEnv } from "./mirror.js";
 import { localConfigGet, worktreeRoot } from "./gitExec.js";
 import { makeAgentClonesBaseReady, makeManualClonesBaseReady, prepareAgentIssueBranches, type CloneBaseReadyResult } from "./prepareAgentBranch.js";
 import {
@@ -178,7 +178,7 @@ export type CliDependencies = {
   choose?: (question: string, choices: readonly string[]) => Promise<string | null>;
   ask?: (question: string) => Promise<string | null>;
   /** Test/embedding override for an owner-attended command sharing this terminal (gh auth login). */
-  interactive?: (argv: readonly string[], cwd: string) => Promise<number>;
+  interactive?: (argv: readonly string[], cwd: string, env?: NodeJS.ProcessEnv) => Promise<number>;
 };
 
 /** Upper bound for one lifecycle hook or status-line payload. */
@@ -351,6 +351,7 @@ const help = `Four Horsemen (coord) — owner-side workflow driver
 
 Usage:
   coord --version | -V | version
+  coord update
   coord onboard <repository> [--coord-runtime <path>] [--completes-root <path>] [--agents <a,b,c>] [--profile <p>] [--declare <file>]
                 [--github-account <login>] [--base-branch <branch>] [--no-terminal-profiles] [--no-codex-quota]
   coord <issue> [--product <path>] [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [--pause] [-v|--verbose]
@@ -505,6 +506,7 @@ const commandDescriptions: Record<string, string> = {
   doctor: "Inspect installation wiring read-only, not live harness trust. Example: coord doctor --coord-runtime /runtime --product /repository.",
   "wipe-issue": "Delete issue runtime and matching remote branches; inspect --dry-run first. Example: coord wipe-issue 161 --dry-run.",
   "reset-clones": "Restore matching agent clones to the base branch without deleting issue runtime. Example: coord reset-clones 161 --dry-run.",
+  update: "Update the running installation from its remote origin. For local or missing origins use COORD_SOURCE or the public repository by default. Example: coord update.",
   version: "Print the installed coordinator package version without changing state. Example: coord --version.",
   "hook-verify": "Run the installed clone's declared Git verification phase; invoked by hooks, not an owner recovery command.",
   "hook-scope": "Read the clone's verification scope; invoked by hooks.",
@@ -632,14 +634,66 @@ const defaultChoose = async (question: string, choices: readonly string[]): Prom
   }
 };
 
-const defaultInteractive = (argv: readonly string[], cwd: string): Promise<number> =>
+const spawnInteractive = (argv: readonly string[], cwd: string, env: NodeJS.ProcessEnv): Promise<number> =>
   new Promise((resolvePromise, reject) => {
     const [command, ...args] = argv;
     if (command === undefined) { reject(new Error("Cannot run an empty argv.")); return; }
-    const child = spawn(command, args, { cwd, stdio: "inherit", env: withoutAmbientTokens() });
+    const child = spawn(command, args, { cwd, stdio: "inherit", env });
     child.once("error", reject);
     child.once("close", (code) => resolvePromise(code ?? 1));
   });
+
+const defaultInteractive = (argv: readonly string[], cwd: string): Promise<number> =>
+  spawnInteractive(argv, cwd, withoutAmbientTokens());
+
+const remoteSource = (source: string): boolean =>
+  !/^file:/i.test(source) && (/^[a-z][a-z0-9+.-]*:\/\//i.test(source) || /^[^/:\s]+:.+/.test(source));
+
+const updateCoord = async (io: CliIo, runner: ProcessRunner, interactive = spawnInteractive): Promise<number> => {
+  const root = coordinatorSourceRoot;
+  const env = hermeticGitEnv(io.env);
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("GIT_CONFIG") || key === "CDPATH") delete env[key];
+  }
+
+  // Git diagnostics and even spawn errors can include the full source URL.
+  const readGit = async (args: string[]): Promise<string> => {
+    const result = await runner(["git", ...args], root, { env }).catch(() => undefined);
+    if (args[0] === "config" && result?.exitCode === 1) return "";
+    if (result?.exitCode !== 0) throw new Error("Cannot read the coord installation's Git metadata.");
+    return result.stdout.trim();
+  };
+  const head = async () => gitShaSchema.parse(await readGit(["rev-parse", "--verify", "HEAD"]));
+  const before = await head();
+  const origin = await readGit(["config", "--local", "--get", "remote.origin.url"]);
+  const remote = remoteSource(origin);
+  const source = remote ? origin : env.COORD_SOURCE ?? "https://github.com/gwhizoftv/4horsemen.git";
+  if (!source.trim() || source.startsWith("-")) throw new Error("Invalid coord update source.");
+  const target = remoteSource(source) || /^file:/i.test(source) ? source : resolve(io.cwd, source);
+  const category = remote ? "origin" : env.COORD_SOURCE === undefined ? "public default" : "COORD_SOURCE";
+  io.stdout(`Updating coord from ${category}.\n`);
+
+  const dir = mkdtempSync(resolve(tmpdir(), "coord-update-"));
+  try {
+    const checkout = resolve(dir, "src");
+    const clone = await runner(["git", "clone", "--branch", "main", "--", target, checkout], dir, { env })
+      .catch(() => undefined);
+    if (clone?.exitCode !== 0) {
+      io.stderr(`coord update: clone failed (exit ${clone?.exitCode ?? 1}). Check Git access to ${category}.\n`);
+      return clone?.exitCode ?? 1;
+    }
+    const code = await interactive([
+      "sh", resolve(checkout, "scripts/bootstrap.sh"), "--root", root, "--update-from", checkout, "--no-path"
+    ], dir, env);
+    if (code !== 0) return code;
+    const after = await head();
+    const change = before === after ? "unchanged HEAD" : `${before.slice(0, 8)} ->`;
+    io.stdout(`coord ${packageVersion(root)} (${change} ${after.slice(0, 8)}). The next invocation uses this build.\n`);
+    return 0;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
 
 const SIGN_IN_ANOTHER_ACCOUNT = "Sign in with another account";
 
@@ -1887,6 +1941,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   }
 
   try {
+    if (command === "update") {
+      if (rest.length) throw new Error("coord update takes no arguments.");
+      return await updateCoord(io, runner, dependencies.interactive);
+    }
     if (command === "remote") {
       if (rest.length === 3 && !rest[0]!.startsWith("-") && !rest[1]!.startsWith("-") &&
           rest[2] !== "--agents" && rest[2] !== "--product") {

@@ -17,6 +17,8 @@ default_root=${COORD_INSTALL_ROOT:-"$HOME/.local/share/coordination"}
 root=$default_root
 source_repo=${COORD_SOURCE:-https://github.com/gwhizoftv/4horsemen.git}
 install_path=true
+update_from=
+source_given=false
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -27,7 +29,15 @@ while [ "$#" -gt 0 ]; do
       ;;
     --source)
       [ "$#" -ge 2 ] || die "--source requires a Git URL or local repository"
+      case "$2" in ''|-*) die "invalid --source" ;; esac
+      source_given=true
       source_repo=$2
+      shift 2
+      ;;
+    --update-from)
+      [ "$#" -ge 2 ] || die "--update-from requires an absolute checkout path"
+      case "$2" in /*) ;; *) die "--update-from requires an absolute checkout path" ;; esac
+      update_from=$2
       shift 2
       ;;
     --no-path)
@@ -36,7 +46,9 @@ while [ "$#" -gt 0 ]; do
       ;;
     -h|--help)
       cat <<'EOF'
-Usage: bootstrap.sh [--root <path>] [--source <git-url-or-path>] [--no-path]
+Usage: bootstrap.sh [--root <path>] [--source <git-url-or-path> | --update-from <absolute-checkout>] [--no-path]
+
+--update-from fetches main from a fresh local checkout for an existing install only.
 
 Defaults:
   --root   $COORD_INSTALL_ROOT or ~/.local/share/coordination
@@ -57,6 +69,11 @@ EOF
     *) die "unknown option $1" ;;
   esac
 done
+
+if [ -n "$update_from" ]; then
+  [ "$source_given" = false ] || die "--update-from conflicts with --source"
+  [ -d "$update_from" ] || die "--update-from requires a checkout directory"
+fi
 
 missing_tools() {
   missing=
@@ -120,6 +137,7 @@ esac
 
 created=false
 if [ ! -e "$root" ]; then
+  [ -z "$update_from" ] || die "--update-from requires an existing install"
   mkdir -p "$(dirname "$root")"
   git clone --branch main "$source_repo" "$root"
   created=true
@@ -133,9 +151,15 @@ else
     die "install root is dirty; commit, stash, or remove local changes before updating $root"
   branch=$(git -C "$root" branch --show-current)
   [ "$branch" = "main" ] || die "install root is on '$branch', not main; switch it deliberately before updating"
-  git -C "$root" fetch origin main
-  git -C "$root" merge --ff-only origin/main ||
-    die "install root cannot fast-forward to origin/main; reconcile it without reset or force"
+  if [ -n "$update_from" ]; then
+    git -C "$root" fetch "$update_from" refs/heads/main
+    git -C "$root" merge --ff-only FETCH_HEAD ||
+      die "install root cannot fast-forward to the selected main"
+  else
+    git -C "$root" fetch origin main
+    git -C "$root" merge --ff-only origin/main ||
+      die "install root cannot fast-forward to origin/main; reconcile it without reset or force"
+  fi
 fi
 
 git_dir=$(git -C "$root" rev-parse --absolute-git-dir)

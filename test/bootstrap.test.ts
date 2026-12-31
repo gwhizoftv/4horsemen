@@ -278,6 +278,10 @@ describe("coord bootstrap", () => {
     expect(git(installRoot, "status", "--porcelain")).toBe("");
   });
 
+  it("rejects an option-like source before cloning", () => {
+    expect(bootstrap(plainFixture(), ["--source", "--help"]).stderr).toContain("invalid --source");
+  });
+
   it("fast-forwards a clean checkout and refuses a dirty one without moving HEAD", () => {
     const input = fixture();
     const installRoot = join(input.root, "install");
@@ -295,13 +299,20 @@ describe("coord bootstrap", () => {
     writeFileSync(join(input.source, "version.txt"), "three\n");
     git(input.source, "add", "version.txt");
     git(input.source, "commit", "-qm", "advance again");
-    git(input.source, "push", "-q", input.origin, "main");
+    const missing = join(input.root, "removed-staging-clone");
+    git(installRoot, "remote", "set-url", "origin", missing);
+    const args = ["--root", installRoot, "--update-from", input.source, "--no-path"];
     const before = headOf(installRoot);
-    const refused = bootstrap(input, ["--root", installRoot, "--source", input.origin, "--no-path"]);
+    const refused = bootstrap(input, args);
     expect(refused.status).not.toBe(0);
     expect(refused.stderr).toContain("install root is dirty");
     expect(headOf(installRoot)).toBe(before);
     expect(readFileSync(join(installRoot, "dirty.txt"), "utf8")).toBe("keep me\n");
+    rmSync(join(installRoot, "dirty.txt"));
+    const updated = bootstrap(input, args);
+    expect(updated.status, updated.stderr).toBe(0);
+    expect(headOf(installRoot)).toBe(headOf(input.source));
+    expect(git(installRoot, "config", "remote.origin.url").trim()).toBe(missing);
   });
 
   it("does not claim a pre-existing checkout and refuses foreign launchers", () => {

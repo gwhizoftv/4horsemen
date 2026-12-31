@@ -57,6 +57,66 @@ afterEach(() => {
 const responseDigest = (seed: string): string => createHash("sha256").update(seed, "utf8").digest("hex");
 const gitSha = (seed: string): string =>
   createHash("sha256").update(`git:${seed}`, "utf8").digest("hex").slice(0, 40);
+describe("coord update", () => {
+  const upstream = "https://github.com/gwhizoftv/4horsemen.git";
+  const fork = "https://user:sentinel@example.org/fork.git";
+  it.each([
+    { origin: fork, source: fork, clone: 0, build: 0 },
+    { origin: "/tmp/4horsemen-src", source: upstream, clone: 7, build: 0 },
+    { origin: "file:///tmp/stale", source: "local fork", clone: 0, build: 9 },
+    { origin: "", source: upstream, clone: 0, build: 0 }
+  ])("selects the update source and cleans up for $origin", async ({ origin, source, clone, build }) => {
+    const cwd = tempDirectory().workspaceRoot;
+    const env: NodeJS.ProcessEnv = { GH_TOKEN: "sentinel", GIT_DIR: cwd, GIT_WORK_TREE: cwd,
+      GIT_INDEX_FILE: cwd, GIT_CONFIG_COUNT: "1", CDPATH: cwd };
+    if (origin.startsWith("file:")) env.COORD_SOURCE = source;
+    const output = vi.fn();
+    const before = gitSha("before");
+    const after = origin ? gitSha("after") : before;
+    let dir = "";
+    const interactive = vi.fn(async (argv: readonly string[], childCwd: string, childEnv?: NodeJS.ProcessEnv) => {
+      expect(childCwd).toBe(dir);
+      expect(existsSync(dir)).toBe(true);
+      expect(childEnv).toEqual({ GH_TOKEN: "sentinel", GIT_TERMINAL_PROMPT: "0", COORD_SOURCE: env.COORD_SOURCE });
+      expect(argv).toEqual(["sh", join(dir, "src/scripts/bootstrap.sh"), "--root", repoRoot,
+        "--update-from", join(dir, "src"), "--no-path"]);
+      return build;
+    });
+    const processRunner: ProcessRunner = async (argv, childCwd, options) => {
+      expect(options?.env).toEqual({ GH_TOKEN: "sentinel", GIT_TERMINAL_PROMPT: "0", COORD_SOURCE: env.COORD_SOURCE });
+      if (argv[1] === "clone") {
+        dir = childCwd;
+        expect(existsSync(dir)).toBe(true);
+        expect(argv).toEqual(["git", "clone", "--branch", "main", "--",
+          env.COORD_SOURCE ? resolve(cwd, source) : source, join(dir, "src")]);
+        return { exitCode: clone, stdout: "", stderr: "sentinel" };
+      }
+      expect(childCwd).toBe(repoRoot);
+      if (argv[1] === "config") return { exitCode: origin ? 0 : 1, stdout: origin, stderr: "" };
+      expect(argv).toEqual(["git", "rev-parse", "--verify", "HEAD"]);
+      return { exitCode: 0, stdout: interactive.mock.calls.length ? after : before, stderr: "" };
+    };
+    const code = await runCli(["update"], { io: { cwd, env, stdout: output, stderr: output }, processRunner, interactive });
+    expect(code).toBe(clone || build);
+    expect(interactive).toHaveBeenCalledTimes(clone ? 0 : 1);
+    expect(dir).toBeTruthy();
+    expect(existsSync(dir)).toBe(false);
+    const messages = output.mock.calls.flat().join("");
+    expect(messages).not.toContain("sentinel");
+    if (!code) expect(messages).toContain(origin ? before.slice(0, 8) + " -> " + after.slice(0, 8) : "unchanged HEAD");
+    else expect(messages).not.toContain("next invocation");
+  });
+
+  it("handles help and extra arguments before Git access", async () => {
+    const processRunner = vi.fn();
+    const io = { stdout: vi.fn(), stderr: vi.fn() };
+    expect(await runCli(["update", "--help"], { io, processRunner })).toBe(0);
+    expect(io.stdout).toHaveBeenCalledWith(expect.stringContaining("Example: coord update"));
+    expect(await runCli(["update", "extra"], { io, processRunner })).toBe(2);
+    expect(processRunner).not.toHaveBeenCalled();
+  });
+});
+
 const actionIdFor = (agent: string): string => {
   const nibble = (agent.charCodeAt(0) % 10).toString();
   return `10000000-0000-4000-8000-${`${nibble}0`.padStart(12, "0")}`;
