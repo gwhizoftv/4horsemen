@@ -1,0 +1,15 @@
+{
+  "actionId": "78772e23-d3ff-4712-b272-1ad7621b5086",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "7ce3016b6088e1648dc023f43b33c19e9e44fa5eef6d048e3f9bb5c5cb2748b6",
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "protocolVersion": 2,
+  "rationale": "Revision 23d4c512471c9b29a6543bbc6762a6fa03074168 resolves every ballot request: tests now check the SIGINT listener during and after the update, the reported version and invalid --update-from use, and one pattern classifies remote sources with the same results as before on 14 sample addresses. As its author I ran both changed test files, typecheck and lint, and all passed. The coordinator's full check result was still pending when I submitted, so this approval does not count it as a pass.",
+  "requiredChanges": [],
+  "responseSha256": "398292e79b821a778f41408ef5efb8aa0eba0fe59f8297933a5fb34f5f73fefd",
+  "revisionCommitSha": "23d4c512471c9b29a6543bbc6762a6fa03074168",
+  "round": 1
+}

@@ -1,0 +1,15 @@
+{
+  "actionId": "5c4e99f8-09cf-4f49-b816-4ac82ac15ef4",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "7ce3016b6088e1648dc023f43b33c19e9e44fa5eef6d048e3f9bb5c5cb2748b6",
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "protocolVersion": 2,
+  "rationale": "The revision uses the same fresh checkout for bootstrap and fast-forward, preserves the saved origin and launcher, and tests invalid sources, missing-origin recovery and cleanup across child failures, with coordinator verification still pending.",
+  "requiredChanges": [],
+  "responseSha256": "d3e875adfde530af48ab20e1f442d94164e8b4f28da3f120bb9cb6fdd1c58cb9",
+  "revisionCommitSha": "23d4c512471c9b29a6543bbc6762a6fa03074168",
+  "round": 1
+}

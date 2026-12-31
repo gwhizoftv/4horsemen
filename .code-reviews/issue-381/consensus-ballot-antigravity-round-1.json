@@ -1,0 +1,15 @@
+{
+  "actionId": "4c12144b-a7b1-433a-94ae-8e32164b819c",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "7ce3016b6088e1648dc023f43b33c19e9e44fa5eef6d048e3f9bb5c5cb2748b6",
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "protocolVersion": 2,
+  "rationale": "Claude's round-1 revision cleanly incorporates the requested packageVersion and SIGINT listener assertions in test/cli.test.ts and invalid --update-from pre-clone checks in test/bootstrap.test.ts while keeping src/cli.ts, scripts/bootstrap.sh, and docs/setup-workspace.md concise and faithful to the approved plan; coordinator full checks for 23d4c512471c9b29a6543bbc6762a6fa03074168 were still pending at submission time and remain coordinator-gated.",
+  "requiredChanges": [],
+  "responseSha256": "a75d7b78e2af41adbd15e570731c5a11481883dfd19a62dd6deaf1fe9d53b365",
+  "revisionCommitSha": "23d4c512471c9b29a6543bbc6762a6fa03074168",
+  "round": 1
+}
