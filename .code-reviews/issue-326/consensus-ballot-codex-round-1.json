@@ -1,0 +1,15 @@
+{
+  "actionId": "77e1042f-f9c4-48ed-a758-6767acbb3c1a",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "8d7c6bf46dfd67d39c877742d1f425f9e5c7167bb646af28636fa8015783344f",
+  "issue": 326,
+  "issueSessionId": "issue-326:85be1b409ef4ebdebb257097348aed5bc51dba7c",
+  "protocolVersion": 2,
+  "rationale": "The pinned revision clears an accepted failure even when the saved denial is dated later, preserves peer records and rejects stale reports, and the new assertions cover both the 30-second clock rollback and startup reuse with a missing lifecycle entry while live coverage still requires a reported session. The action supplies no coordinator check results.",
+  "requiredChanges": [],
+  "responseSha256": "b060b985a16947b11d4bbd78414b63777ba8265cae1c6575922a8b4ff169dcbf",
+  "revisionCommitSha": "08b574b2b8235255be34d44b772e4ac5f3b46e7a",
+  "round": 1
+}

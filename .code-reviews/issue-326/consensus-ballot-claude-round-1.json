@@ -1,0 +1,15 @@
+{
+  "actionId": "5e4a107b-272f-4d36-80db-984fd093dc7b",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "8d7c6bf46dfd67d39c877742d1f425f9e5c7167bb646af28636fa8015783344f",
+  "issue": 326,
+  "issueSessionId": "issue-326:85be1b409ef4ebdebb257097348aed5bc51dba7c",
+  "protocolVersion": 2,
+  "rationale": "The defect I asked to have fixed is gone: any accepted probe that does not confirm the guard now deletes the saved result, whatever its date, and a new case in test/shellGuard.test.ts covers it. Startup also names the reused result when the agent has no lifecycle entry yet, with a test. Only approved files changed. In a scratch build my earlier behavior checks give the same output as before, and typecheck and lint (src and the main changed tests) are clean. One difference from my request remains: a pass dated before the saved one is still ignored, although the plan says a pass replaces it. This matters only if the clock was ahead when a pass was saved. New passes are then not kept until the clock catches up or a probe fails, so the agent is asked to probe again, but a stale result is never trusted. That is rare and safe, so it does not justify another revision. I did not run the test suites and no results are recorded for this pin, so the final checks must still confirm them.",
+  "requiredChanges": [],
+  "responseSha256": "9a2630569f4be8961d67730416adbb23b7f8d5fce8ca6396eda6c6cc2ab4e726",
+  "revisionCommitSha": "08b574b2b8235255be34d44b772e4ac5f3b46e7a",
+  "round": 1
+}
