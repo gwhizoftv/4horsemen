@@ -1,0 +1,19 @@
+{
+  "actionId": "1834d902-6c88-4e69-b2bc-315f25705dca",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "3687be70a70c6c15875ede82f1933071e28745efa078d050ab914b7b664f44e4",
+  "issue": 326,
+  "issueSessionId": "issue-326:85be1b409ef4ebdebb257097348aed5bc51dba7c",
+  "protocolVersion": 2,
+  "rationale": "All 27 change IDs and the review findings about this plan are accounted for in the design, file map and tests, and rejecting codex#1 is justified because the join's check accepts an unchanged rerun anyway, old plans already pass after a valid join, and coord start refuses a leftover completion marker.",
+  "requiredChanges": [],
+  "responseSha256": "4366fef3f6235daee8ab7867ea8f2c88cd51d766913f1f8a77da62386d1f6c50",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "277a3a38ce0d6ed5b9499c4ae7f768d75e954fbe",
+    "path": ".plans/issue-326/plan.md"
+  },
+  "round": 2
+}
