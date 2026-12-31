@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { object, stringField, type GuardVendor } from "./agentEvent.js";
 import { agentLifecycleHookPath, hasManagedGuard } from "./agentHookSync.js";
@@ -7,14 +7,19 @@ import { containmentCoverage, containmentSchema, readAgentLifecycle, recordConta
 import { localConfigGet, trackedLookup } from "./gitExec.js";
 import { sha256 } from "./hash.js";
 import { resolveWorkspaceConfig } from "./hookPolicy.js";
-import { assertNoSymlink, issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
+import { assertNoSymlink, containedPath, issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
 import { GIT_WRAPPER_RELATIVE_PATH } from "./setupWorkspace.js";
-import { appendJournal, atomicWriteJson, readStartState } from "./state.js";
+import {
+  acquireExclusiveLock, appendJournal, atomicWriteJson, readStartState, verifiedGuardSchema, verifiedGuardsSchema,
+  type VerifiedGuard
+} from "./state.js";
 import { workspaceLocationFromConfig } from "./workspace.js";
 
 // Increment when recognition or response semantics change. Configuration and
 // shim bytes also participate, so an install/reconfiguration invalidates probes.
 const GUARD_REVISION = "shell-guard-v2";
+const MAX_GUARD_BYTES = 16 * 1024;
+const MAX_GUARD_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 // The tool sandbox can write its clone, not the owner's lifecycle/journal.
 // This bounded, advisory mailbox uses the already-ignored managed directory.
 const probeMailbox = (clone: string) => join(clone, ".coord", "containment-observation.json");
@@ -22,13 +27,67 @@ export const containmentPolicy = (
   clone: string, vendor: string, tracked = trackedLookup(clone)
 ): { policyRevision: string; binding: string } | null => {
   try {
-    const shim = readFileSync(join(clone, GIT_WRAPPER_RELATIVE_PATH));
+    const wrapper = join(clone, GIT_WRAPPER_RELATIVE_PATH);
+    const shim = sha256(readFileSync(wrapper));
+    // Preserve existing executable bindings and Grok's separate launch diagnostic.
+    let revision = GUARD_REVISION;
+    try { accessSync(wrapper, constants.X_OK); } catch { revision += "-not-executable"; }
     const path = agentLifecycleHookPath(clone, vendor);
     if (!path || tracked(path)) return null;
     const raw = readFileSync(path, "utf8");
     if (!hasManagedGuard(JSON.parse(raw), vendor)) return null;
-    return { policyRevision: sha256(shim).slice(0, 12), binding: sha256(`${GUARD_REVISION}\n${sha256(shim)}\n${raw}`) };
+    return { policyRevision: shim.slice(0, 12), binding: sha256(`${revision}\n${shim}\n${raw}`) };
   } catch { return null; }
+};
+
+const guardFile = (root: string) => containedPath(root, "verified-guards.json");
+
+const readGuards = (root: string): Record<string, VerifiedGuard> => {
+  const path = guardFile(root);
+  assertNoSymlink(root, path);
+  const stat = statSync(path, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size > MAX_GUARD_BYTES) return {};
+  const raw = readFileSync(path, "utf8");
+  try { return verifiedGuardsSchema.parse(JSON.parse(raw)); } catch { return {}; }
+};
+
+/** A start only takes a snapshot. Transient misses must not retire a prior success. */
+export const reusableGuards = (
+  root: string, agents: readonly { id: string; root: string }[], versions: Record<string, string | null>, now = Date.now()
+): Record<string, VerifiedGuard> => {
+  let saved: Record<string, VerifiedGuard>;
+  try { saved = readGuards(root); } catch { return {}; }
+  const hits: Record<string, VerifiedGuard> = {};
+  for (const agent of agents) {
+    const record = saved[agent.id];
+    if (!record || record.version !== versions[agent.id]) continue;
+    const age = now - Date.parse(record.verifiedAt);
+    if (age >= 0 && age <= MAX_GUARD_AGE_MS && containmentPolicy(agent.root, agent.id)?.binding === record.binding) {
+      hits[agent.id] = record;
+    }
+  }
+  return hits;
+};
+
+// Serialize only the owner file update, after lifecycle and journal locks are released.
+const updateGuard = (root: string, agent: string, record?: VerifiedGuard): void => {
+  const path = guardFile(root);
+  const lock = `${path}.lock`;
+  assertNoSymlink(root, lock);
+  const handle = acquireExclusiveLock(lock);
+  try {
+    const saved = readGuards(root);
+    const prior = saved[agent];
+    // Order competing successes by denial time. An accepted failure always invalidates reuse.
+    if (record && prior && Date.parse(prior.verifiedAt) > Date.parse(record.verifiedAt)) return;
+    if (record) saved[agent] = record;
+    else if (prior) delete saved[agent];
+    else return;
+    atomicWriteJson(root, path, saved);
+  } finally {
+    closeSync(handle);
+    unlinkSync(lock);
+  }
 };
 
 export const shellGuardResponse = (vendor: GuardVendor, reason?: string): Record<string, unknown> => {
@@ -355,18 +414,30 @@ export const ingestContainmentProbe = (paths: IssueRuntimePaths, clone: string, 
   try {
     assertNoSymlink(clone, path);
     const stat = statSync(path);
-    if (!stat.isFile() || stat.size > 16384) return;
+    if (!stat.isFile() || stat.size > MAX_GUARD_BYTES) return;
     const raw = object(JSON.parse(readFileSync(path, "utf8")) as unknown);
-    if (!raw || raw.agent !== agent || raw.issueSessionId !== readStartState(paths).issueSessionId) return;
+    const start = readStartState(paths);
+    if (!raw || raw.agent !== agent || raw.issueSessionId !== start.issueSessionId) return;
     const probe = containmentSchema.parse({ hookDenial: null, probe: raw.probe }).probe;
     const entry = readAgentLifecycle(paths).agents[agent];
     if (!probe || probe.sessionId !== entry?.sessionId || probe.at <= (entry.containment?.probe?.at ?? "") ||
       Date.parse(probe.at) > Date.now() + 60_000 || probe.binding !== containmentPolicy(clone, agent)?.binding) return;
     const state = recordContainmentEvidence(paths, agent, { probe });
-    const coverage = containmentCoverage(state.agents[agent], probe.binding);
+    const current = state.agents[agent];
+    if (current?.sessionId !== probe.sessionId || current.containment?.probe?.at !== probe.at) return;
+    const coverage = containmentCoverage(current, probe.binding);
     appendJournal(paths, { type: "agent-lifecycle", agent, details: {
       kind: "containment-coverage", ...probe, ...coverage, evidence: "agent-reported tool result",
       eventId: `containment-probe:${agent}:${probe.sessionId}:${probe.binding}:${probe.at}`
     } });
+    if (coverage.hook !== "active") {
+      updateGuard(paths.coordRoot, agent);
+    } else if (current.retiredSessionIds.length === 0) {
+      const record = verifiedGuardSchema.safeParse({
+        issue: start.issue, version: start.agentVersions?.[agent], binding: probe.binding,
+        verifiedAt: current.containment.hookDenial?.at
+      });
+      if (record.success) updateGuard(paths.coordRoot, agent, record.data);
+    }
   } catch { /* Advisory telemetry must not stop the workflow. */ }
 };

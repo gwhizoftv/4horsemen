@@ -234,7 +234,8 @@ export const renderIssueReport = (
     const entry = lifecycle.agents[id];
     const root = start.agents.find((agent) => agent.id === id)?.root;
     return entry === undefined || entry.health !== "healthy" ||
-      containmentCoverage(entry, root === undefined ? null : containmentPolicy(root, id)?.binding ?? null).hook !== "active";
+      containmentCoverage(entry, root === undefined ? null : containmentPolicy(root, id)?.binding ?? null,
+        start.guardReuse?.[id]).hook !== "active";
   });
   const cue = needsAction || result === "Needs attention" ? "[ACTION]" : uncertain ? "[WARN]" : result === "Complete" ? "[OK]" : "[WAIT]";
   // Labeled, not bare dashes: the report lands between log lines and the
@@ -387,7 +388,8 @@ export const renderIssueReport = (
       if (entry === undefined) { lines.push(`[WARN] Agent ${agent.id}: no activity report yet; inspect the terminal and hook setup.`); continue; }
       const alert = entry.degradedCause === null ? "" : `, alert=${entry.degradedCause}`;
       // Completed runs are judged by their in-run corroboration, not the clone's later policy bytes.
-      const coverage = containmentCoverage(entry, cursors.completed ? undefined : containmentPolicy(agent.root, agent.id)?.binding ?? null);
+      const coverage = containmentCoverage(entry, cursors.completed ? undefined : containmentPolicy(agent.root, agent.id)?.binding ?? null,
+        start.guardReuse?.[agent.id]);
       const probe = entry.containment?.probe;
       const delivery = { ordered: "task file published; not yet sent", injected: "task message sent",
         accepted: "agent acknowledged the task" };
@@ -396,7 +398,9 @@ export const renderIssueReport = (
       lines.push(
         `Agent ${agent.id}: ${entry.action === null ? "no current task" : delivery[entry.action.delivery]}` +
         `${entry.ready === null ? "" : "; ready for its next action"}${watchdog}; activity reports ${entry.health}${alert}` +
-        `, containment hook=${coverage.hook} shim=${coverage.shim}` +
+        `, containment hook=${coverage.hook}` +
+        (coverage.reused ? `, reused from issue ${coverage.reused.issue}` : "") +
+        ` shim=${coverage.shim}` +
         (entry.sessionId === null ? " (session identity unavailable)" : "") +
         (probe ? ` (agent-observed ${probe.at}, session=${probe.sessionId}, vendor=${probe.vendorVersion}, policy=${probe.policyRevision})` : "")
       );

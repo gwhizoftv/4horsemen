@@ -1,4 +1,7 @@
+import { chmodSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { fixture, seedGuardReuse } from "./support/runLoopFixture.js";
 import { computeInputSetHash } from "../src/evidence.js";
 import { completionStatus, renderIssueReport, roundHeading } from "../src/issueReport.js";
 import { applyLifecycleObservation, initialAgentLifecycle } from "../src/agentLifecycle.js";
@@ -11,6 +14,27 @@ const impl = "e".repeat(40);
 it("reports unknown runtime containment rather than inferring it from installation", () => {
   expect(renderIssueReport(start("owner-only"), complete(), initialAgentLifecycle(["cursor"])))
     .toContain("containment hook=unverified shim=unverified (session identity unavailable)");
+});
+
+it("shows reuse in live status only for a reported session and matching policy, preserving history", () => {
+  const { paths } = fixture({ roster: ["codex"] });
+  const { start: snapshot, clone } = seedGuardReuse(paths);
+  const cursors = initialCursors(snapshot);
+  const lifecycle = initialAgentLifecycle(["codex"]);
+  const report = () => renderIssueReport(snapshot, cursors, lifecycle);
+  const reused = "containment hook=active, reused from issue 313 shim=unverified";
+  expect(report()).toContain("hook=unverified");
+  lifecycle.agents.codex = applyLifecycleObservation(lifecycle.agents.codex!,
+    { kind: "session-start", eventName: "SessionStart", sessionId: "first" }, snapshot.createdAt);
+  const active = report();
+  expect(active).toContain(reused);
+  expect(active).not.toContain("[WARN]");
+  chmodSync(join(clone, ".coord/bin/git"), 0o644);
+  const changed = report();
+  expect(changed).toContain("[WARN] Issue 1:");
+  expect(changed).toContain("hook=unverified");
+  cursors.completed = true;
+  expect(report()).toContain(reused);
 });
 
 const start = (policy: StartState["prPolicy"]): StartState =>

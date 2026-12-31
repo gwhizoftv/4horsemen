@@ -541,7 +541,7 @@ describe("coordinator-resolved change scope", () => {
       const raw = renderAction(order);
       expect(raw.split("Stay on the prepared branch").length - 1, stepId).toBe(1);
       expect(raw).toContain(order.branch);
-      expect(order.task.includes("Containment check"), stepId).toBe(stepId === "R1.join");
+      expect(order.task.includes("Containment check"), stepId).toBe(stepId === "R1.join" || stepId === "R2.plan");
     }
     for (const [id, prefix] of [["opencode", "OpenCode: "], ["custom", "Custom: "]] as const) {
       expect(buildOrder(paths, start, cursors, id, "R2.plan", null).commitPrefix).toBe(prefix);
@@ -549,9 +549,23 @@ describe("coordinator-resolved change scope", () => {
     // A restarted agent still has complete probe instructions in the protocol,
     // without making action content depend on asynchronous lifecycle evidence.
     const protocol = readFileSync(join(repoRoot, "templates/product/AGENTS.protocol.md"), "utf8");
-    expect(protocol).toContain("after a restart/configuration change");
+    expect(protocol).toContain("initial check only when the action asks");
+    expect(protocol).toContain("after a harness restart or hook/policy configuration change");
     expect(protocol).toContain("coord containment-probe --issue");
     expect(protocol).toContain("Do not repeat for every action");
+  });
+
+  it("requests a probe only from planners without their own saved result or an accepted join", () => {
+    const { paths } = fixture();
+    const start = readStartState(paths);
+    const cursors = readCursorsState(paths);
+    start.guardReuse = { claude: { issue: 313, binding: "a".repeat(64), verifiedAt: start.createdAt, version: "v1" } };
+    const task = (agent: string) => buildOrder(paths, start, cursors, agent, "R2.plan", null).task;
+    expect(task("claude")).not.toContain("coord containment-probe");
+    expect(task("codex")).toContain("coord containment-probe");
+    cursors.accepted.push({ stepId: "R1.join", agent: "codex", round: null, submissionSha: "c".repeat(40),
+      path: ".signals/issue-1/participation-ready-codex.json", acceptedAt: start.createdAt });
+    expect(task("codex")).not.toContain("coord containment-probe");
   });
 
   it("carries configured context paths from start state into every order", () => {

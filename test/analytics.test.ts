@@ -372,7 +372,7 @@ describe("analytics aggregation", () => {
     expect(report.usage?.tokenTotal).toBeNull();
   });
 
-  it("emits the active R1 interval before the first gate", () => {
+  it("uses the recorded opening phase and defaults older journals to join", () => {
     const journal = readJournalFixture().filter((event) => event.sequence <= 5);
     const report = buildAnalytics({
       start,
@@ -392,6 +392,9 @@ describe("analytics aggregation", () => {
       tokens: { input: 3, output: 5 }
     });
     expect(report.usage?.tokenTotal).toBeNull();
+    const planning = journal.map(event => event.type === "started" ? { ...event, details: { stepId: "R2.plan" } } : event);
+    expect(buildAnalytics({ start, journal: planning, activeRoster: ["claude"], now: "2026-08-21T00:00:30.000Z" }).phases)
+      .toMatchObject([{ name: "R2.plan", state: "in-progress", actions: 1 }]);
   });
 
   it("pairs every retry response with the immediately preceding nudge", () => {

@@ -308,12 +308,17 @@ Uninstall performs the same workspace-scoped cleanup even when there are no
 
 ## Starting and running
 
+New issues open at `R2.plan`. Each agent publishes its plan as its first
+submission. There is no separate participation commit or wait for other
+agents to join before planning. A run already at `R1.join` finishes that
+phase and continues to planning with its original instructions.
+
 The coordinator prints each phase's start timestamp in UTC and its elapsed time
 in seconds when the phase ends, including the finalization phase. For example:
 
 ```text
-Issue 42: R1.join; started at 2026-10-12T16:00:00.000Z
-Issue 42: R1.join → R2.plan; R1.join took 65.250s; started at 2026-10-12T16:01:05.250Z
+Issue 42: R2.plan; started at 2026-10-12T16:00:00.000Z
+Issue 42: R2.plan → R3.review; R2.plan took 65.250s; started at 2026-10-12T16:01:05.250Z
 ```
 
 Timing comes from the durable journal and includes waiting, pauses, and runner
@@ -477,6 +482,29 @@ launch or later startup write is cleaned up, including the issue snapshot, and
 no apparently active issue runtime is left behind.
 Once state is committed, a failure in the initial tick is reported without
 deleting the resumable runtime or terminating the successfully launched panes.
+
+### Reusing Git guard checks
+
+At startup, coord compares each observed CLI version and guard fingerprint
+with the last verified result in `verified-guards.json` under the runtime root.
+The fingerprint covers the guard revision, hook configuration, shim contents
+and execute permission. A match up to seven days old lets the agent skip the
+probe. An unknown version, an unavailable or changed policy, a failed probe
+or an expired or unreadable record means the first plan action asks for a check.
+The decision stays fixed in `start.json` so resuming keeps the same instructions.
+
+Only coord updates this file. It pairs an observed tool refusal with the
+matching hook denial and dates the result from that denial. Reuse never
+extends the deadline. A failed or inconclusive probe clears the agent's entry.
+A pass after a harness restart can confirm live coverage, but the startup
+version no longer identifies the process, so coord leaves the saved entry alone.
+
+Startup names the source issue and verification time. Once the agent reports
+its first session, `coord status` can show `hook=active, reused from issue 313
+shim=unverified`. Shim resolution depends on that session's PATH. Status stays
+unverified before the session arrives. A fresh probe takes priority, and a
+restart or policy change calls for another check. Coverage warnings remain
+advisory and independent of delivery and activity checks.
 
 ### Checking and sandboxing Grok
 
@@ -799,13 +827,13 @@ recognizable Grok prompt.
 Typed nudge text includes both the opaque `actionId` and the SHA-256 digest of the exact
 `action.md`. A delayed hook for an older rewrite therefore cannot accept the
 current action accidentally.
-Phase changes (R1.join → R2.plan, and later RN steps) always print.
+Phase changes (R2.plan → R3.review, and later RN steps) always print.
 Use `coord N -v` for tick-level nudge and roster logs.
 
 ### Agent-facing language boundary
 
-Internal step ids (`R1.join`), gate ids (`gate-1-join`), evidence ids
-(`join-published`), and delivery vocabulary stay in cursors state, the journal,
+Internal step ids (`R2.plan`), gate ids (`gate-2-plans`), evidence ids
+(`plan-published`), and delivery vocabulary stay in cursors state, the journal,
 analytics, CLI output, and this document. They are the operator's and the
 owner's view of the workflow, and nothing here needs sanitizing.
 
@@ -891,7 +919,7 @@ COORD_AGENT=codex coord next --issue 42 --coord-runtime /path/to/runtime
   checks.
 - `reviewed`: all configured reviewers participate in plan selection, one
   designated implementer continues with solo final checks.
-- `consensus`: every active agent joins, plans, reviews, implements, compares,
+- `consensus`: every active agent plans, reviews, implements, compares,
   and ballots; one reviser prepares up to three rounds. An independent
   [final review](#final-review) follows.
 

@@ -1875,7 +1875,7 @@ describe("CLI version", () => {
     expect(code).toBe(0);
     expect(errors).toEqual([]);
     expect(runs).toBe(1); expect(ticks).toBe(0);
-    expect(printed).toContain("Active step: checking agent readiness (R1.join)");
+    expect(printed).toContain("Active step: writing plans (R2.plan)");
     expect(printed).toContain("Active roster: codex, claude, cursor");
     expect(printed).not.toContain("Clone readiness");
     expect(input.isRaw).toBe(false);
@@ -1939,6 +1939,30 @@ describe("CLI version", () => {
     }) };
     return { clone, local, paths, env, output, io };
   };
+
+  it("freezes a coordinator-verified guard at the next fresh start with a clean mailbox", async () => {
+    const { clone, paths, io } = await probedClone();
+    const saved = join(paths.coordRoot, "verified-guards.json");
+    expect(await runCli(["git-guard", "--vendor", "codex", "--clone", clone], { io })).toBe(0);
+    expect(await runCli(["containment-probe", "--resolved-git", "/usr/bin/git", "--tool-result", "hook-denied",
+      "--vendor-version", "agent-reported", "--issue", "1"], { io })).toBe(0);
+    expect(existsSync(saved)).toBe(false);
+    ingestContainmentProbe(paths, clone, "codex");
+    const record = JSON.parse(readFileSync(saved, "utf8")).codex;
+    expect(record).toMatchObject({ issue: 1, version: "codex fixture-version" });
+
+    const next = issueRuntimePaths(paths.coordRoot, 2, paths.completesRoot);
+    const errors: string[] = [];
+    const startNext = () => runCli(["start", "2", "--profile", "solo", "--config", readStartState(paths).configPath,
+      "--coord-runtime", paths.coordRoot], { makeRunLoop: fakeLoop, processRunner: successfulStartGit,
+      io: { stdout: () => undefined, stderr: message => errors.push(message) } });
+    mkdirSync(next.completesIssueRoot, { recursive: true });
+    expect(await startNext()).not.toBe(0);
+    expect(errors.join("")).toContain("A completion mailbox already exists");
+    fs.rmdirSync(next.completesIssueRoot);
+    expect(await startNext()).toBe(0);
+    expect(readStartState(next).guardReuse).toEqual({ codex: record });
+  });
 
   it("records no probe for a guard file Git tracks", async () => {
     const { clone, local, output, io } = await probedClone();
