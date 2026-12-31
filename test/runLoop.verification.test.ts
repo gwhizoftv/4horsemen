@@ -6,13 +6,14 @@ import { plainHistory } from "./support/plainHistory.js";
 import { git, headOf } from "./support/workspaceFixture.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentRuntimePaths } from "../src/paths.js";
-import { buildOrder, CoordinatorRunLoop, decideFinalizationChecks, type RunLoopDependencies } from "../src/runLoop.js";
+import { buildOrder, CoordinatorRunLoop, decideFinalizationChecks, terminalReviewResult, type RunLoopDependencies } from "../src/runLoop.js";
 import * as checkAmendments from "../src/checkAmendments.js";
 import { sha256 } from "../src/hash.js";
 import * as verification from "../src/verificationRunner.js";
 import { cursorsStateSchema, readCursorsState, readJournal, readStartState, replaceCursor, setPaused, writeCursorsState } from "../src/state.js";
 import { renderIssueReport } from "../src/issueReport.js";
 import { setOwnerPause } from "../src/ownerControls.js";
+import { markActionInjected, orderAgentAction } from "../src/agentLifecycle.js";
 import { randomUUID } from "node:crypto";
 import { hookVerificationRecorder, createVerificationIngestor, verificationMeasurement } from "../src/verificationLog.js";
 import * as stateModule from "../src/state.js";
@@ -668,7 +669,10 @@ describe("coordinator verification gates", () => {
     const observation = { agent: "codex", actionId: order.actionId, submissionSha: gate.finalSha, productPin: gate.finalSha, status: "satisfied" as const, outstanding: [] };
     const frozenBytes = readFileSync(gate.paths.start, "utf8");
     const loop = gate.loop();
+    const pending = await loop["resolveCheckAdditions"](start, cursors, order.agent,
+      profile === "consensus" ? gate.consensusSha : gate.implementationPin);
     cursors = await loop["prepareCheckAmendment"](start, order, observation, cursors);
+    expect(cursors.checkAmendments?.[0]?.additions).toEqual(pending);
     expect(cursors.checkAmendments).toHaveLength(1);
     const commands = dependencyInstall
       ? [{ name: "install", argv: ["setup"], installCwd: "src" }, ...proposal.commands] : proposal.commands;
@@ -720,6 +724,86 @@ describe("coordinator verification gates", () => {
     expect(gate.calls.filter((call) => call === "lint")).toHaveLength(2);
   });
 
+  it("publishes pending evidence, waits for delivery and routes the failure to the author", async () => {
+    const gate = gateFixture("local", plainHistory);
+    const { paths, consensusSha } = gate;
+    seedPendingPublication(paths);
+    const start = { ...readStartState(paths), reviewVerification: true as const };
+    start.agents = start.agents.map(agent => ({ ...agent, delivery: "both" }));
+    const state = readCursorsState(paths);
+    state.issueCursor = { stepId: "R6.ballot", gateId: "gate-6-consensus", round: 1 };
+    state.activeRoster = ["codex"];
+    state.accepted = [{ stepId: "R6.revise", round: 1, agent: "codex", path: "revision",
+      productPin: consensusSha, submissionSha: consensusSha, acceptedAt: state.updatedAt }];
+    const actionId = actionIdFor("codex");
+    state.agents.codex = { ...state.agents.codex!, actionId, stepId: "R6.ballot", status: "ordered" };
+    writeCursorsState(paths, state);
+    const action = agentRuntimePaths(paths, "codex").action;
+    writeFileSync(action, "review");
+    orderAgentAction(paths, "codex", actionId, sha256("review"), state.updatedAt);
+    const run = vi.fn(async (_argv: readonly string[], cwd: string) =>
+      ({ exitCode: isBaseline(cwd) ? 0 : 1, stdout: "", stderr: "product failure" }));
+    const loop = new CoordinatorRunLoop(paths, { ...gate.dependencies, terminal: {} as NonNullable<RunLoopDependencies["terminal"]>, processRunner: run });
+    const waiting = await loop["reviewGate"](start, state, true);
+    const path = buildOrder(paths, start, waiting, "codex", "R6.ballot", 1).reviewEvidence!.path;
+    const evidence = () => JSON.parse(readFileSync(path, "utf8"));
+    expect(evidence()).toMatchObject({ status: "pending", productPin: consensusSha });
+    expect(run).not.toHaveBeenCalled();
+    markActionInjected(paths, "codex", actionId, sha256("review"), state.updatedAt);
+    const busy = vi.spyOn(verification, "runVerification").mockResolvedValueOnce({ status: "waiting", results: [], waitingFor: "install" });
+    expect(await loop["reviewGate"](start, waiting, true)).toEqual(waiting);
+    busy.mockRestore();
+    const failed = await loop["reviewGate"](start, waiting, true);
+    expect(evidence()).toMatchObject({ status: "failed", command: "install", exitCode: 1 });
+    expect(buildOrder(paths, start, failed, "codex", "R6.revise", 2).reviewEvidence?.failure).toContain("product failure");
+    // A crash after the cursor write can leave the original pending projection.
+    writeFileSync(path, JSON.stringify({ status: "pending" }));
+    await gate.loop()["reviewGate"](start, failed, false);
+    expect(evidence().status).toBe("failed");
+    expect(gate.calls).toEqual([]);
+  });
+
+  it.each(["R6.revise", "R6.final-fix"] as const)("keeps a failing %s repairable at the cap", async stepId => {
+    const gate = gateFixture("local", plainHistory);
+    const start = { ...readStartState(gate.paths), reviewVerification: true as const };
+    const state = readCursorsState(gate.paths);
+    state.issueCursor = { stepId, gateId: "gate-6-consensus", round: 3 };
+    writeCursorsState(gate.paths, state);
+    const { observation } = gate.observe(stepId, gate.implementationPin);
+    const loop = new CoordinatorRunLoop(gate.paths, { ...gate.dependencies, processRunner: async (_argv, cwd) =>
+      ({ exitCode: isBaseline(cwd) ? 0 : 1, stdout: "", stderr: "regression" }) });
+    const failed = await loop["reviewGate"](start, state, true, observation);
+    expect(terminalReviewResult(failed, observation)).toMatchObject({ status: "rejected",
+      outstanding: [expect.stringContaining("regression")] });
+    if (stepId === "R6.revise") {
+      const corrected = gate.observe(stepId, gate.consensusSha).observation;
+      corrected.actionId = randomUUID();
+      const passed = await gate.loop()["reviewGate"](start, failed, true, corrected);
+      expect(terminalReviewResult(passed, corrected).status).toBe("satisfied");
+      expect(passed.issueCursor.round).toBe(3);
+    }
+  });
+
+  it("pauses on shared launch failure and rechecks the capped submission on resume", async () => {
+    const gate = gateFixture("local", plainHistory);
+    const start = { ...readStartState(gate.paths), reviewVerification: true as const };
+    const state = readCursorsState(gate.paths);
+    state.issueCursor = { stepId: "R6.revise", gateId: "gate-6-consensus", round: 3 };
+    writeCursorsState(gate.paths, state);
+    const { observation } = gate.observe("R6.revise", gate.consensusSha);
+    const loop = new CoordinatorRunLoop(gate.paths, { ...gate.dependencies, processRunner: async () => {
+      throw Object.assign(new Error("missing"), { code: "ENOENT", path: "install" });
+    } });
+    const paused = await loop["reviewGate"](start, state, true, observation);
+    expect(paused.manualPaused).toBe(true);
+    expect(paused.reviewChecks?.[0]).toMatchObject({ status: "baseline-failed", results: [{ exitCode: 127 }] });
+    const resumed = setPaused(paused, false);
+    writeCursorsState(gate.paths, resumed);
+    const passed = await gate.loop()["reviewGate"](start, resumed, true, observation);
+    expect(passed.reviewChecks?.[0]?.status).toBe("passed");
+    expect(passed.reviewChecks?.[0]?.failure).toBeUndefined();
+  });
+
   it("shares one execution across equivalent pins and finalization runs only what no receipt covers", async () => {
     const gate = gateFixture("coordinator");
     const implemented = gate.observe("R4.implement", gate.implementationPin);
@@ -738,6 +822,13 @@ describe("coordinator verification gates", () => {
     expect(gate.calls.filter((call) => call !== "probe")).toEqual(["install"]);
     expect(readJournal(gate.paths).filter((event) => event.type === "verification-reused")).toHaveLength(1);
 
+    const state = readCursorsState(gate.paths);
+    state.issueCursor = { stepId: "R6.revise", gateId: "gate-6-consensus", round: 3 };
+    writeCursorsState(gate.paths, state);
+    const reviewed = await gate.loop()["reviewGate"]({ ...readStartState(gate.paths), reviewVerification: true },
+      state, true, revised.observation);
+    expect(reviewed.reviewChecks?.[0]?.results.at(-1)?.receiptId).toBeTruthy();
+
     const finalOrder = { ...buildOrder(gate.paths, readStartState(gate.paths), readCursorsState(gate.paths), "codex", "R7.finalize", null),
       inputs: [{ agent: "codex", commitSha: gate.consensusSha, path: ".signals/issue-1/revision-ready-codex.json", kind: "consensus" }] };
     const finalObservation = { agent: "codex", actionId: finalOrder.actionId, submissionSha: gate.finalSha,
@@ -746,9 +837,9 @@ describe("coordinator verification gates", () => {
     const final = await gate.loop().verifyFinalizationChecks(readStartState(gate.paths), finalOrder, finalObservation,
       readCursorsState(gate.paths));
     expect(final.status).toBe("satisfied");
-    expect(gate.calls.filter((call) => call !== "probe")).toEqual(["install", "build", "e2e"]);
+    expect(gate.calls.filter((call) => call !== "probe")).toEqual(["install", "build"]);
     expect(readJournal(gate.paths).filter((event) => event.type === "final-check").map((event) => event.details.name))
-      .toEqual(["install", "build", "e2e"]);
+      .toEqual(["install", "build"]);
 
     // Without receipts the full declared gate runs.
     rmSync(join(gate.paths.coordRoot, "verification"), { recursive: true });
@@ -837,6 +928,7 @@ describe("advisory verification ingestion", () => {
     const ingest = createVerificationIngestor();
     for (const changed of [
       { ...row, issueSessionId: null }, { ...row, issueSessionId: "stale" },
+      { ...row, measurement: { ...measurement, phase: "review" } },
       { ...row, measurement: { ...measurement, trigger: "coordinator" } },
       { ...row, measurement: { ...measurement, startedAt: "2000-01-01T00:00:00.000Z", completedAt: "2000-01-01T00:00:00.000Z" } },
       { ...row, measurement: { ...measurement, startedAt: "2099-01-01T00:00:00.000Z", completedAt: "2099-01-01T00:00:00.000Z" } },

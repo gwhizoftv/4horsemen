@@ -86,6 +86,7 @@ describe("four-agent coordinator canary", () => {
         maxRevisionRounds: 3,
         prPolicy: "owner-only",
         finalReviewer: "antigravity",
+        reviewVerification: true,
         automationDigest: "b".repeat(64),
         automationDigestScheme: "sha256-length-prefixed-v1",
         automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }],
@@ -584,6 +585,8 @@ Implement the selected product files.
       await loop.runTick();
 
       expectStep("R6.ballot");
+      const evidencePath = currentOrder("cursor").reviewEvidence!.path;
+      expect(JSON.parse(readFileSync(evidencePath, "utf8"))).toMatchObject({ productPin: revisionPin, status: "passed" });
       for (const agent of activeAfterDrop) {
         respond(agent, {
           disposition: "approve",
@@ -666,7 +669,9 @@ Implement the selected product files.
       const repeat = await beginReview(2);
       expect(repeat.checkout).not.toBe(opening.checkout);
       expect(git(repeat.checkout, "rev-parse", "HEAD")).toBe(fixPin);
+      expect(opening.action).toContain(evidencePath);
       expect(repeat.diff).toContain("+revision one, reviewed");
+      expect(opening.action).toContain(evidencePath);
       expect(repeat.diff).toContain("+cursor product"); // the whole change, not only the fix
       expect(currentOrder("claude").inputs.map((input) => input.kind)).toEqual(["selected-plan", "review-target", "final-review", "final-fix"]);
       expect(repeat.action).toContain("final-fix from cursor");
@@ -720,7 +725,7 @@ Implement the selected product files.
         branch: "issue-1/cursor-final",
         url: "https://github.com/example/fixture/pull/1"
       });
-      expect(checkArgv).toEqual([["node", "-e", "process.exit(0)"]]);
+      expect(checkArgv).toEqual(Array(3).fill(["node", "-e", "process.exit(0)"]));
       expect(final.accepted.find((submission) => submission.stepId === "R7.finalize")?.productPin).toBe(finalSha);
       expect(git(cursorClone, "show", `${finalSha}:src/revision.txt`)).toBe("revision one, reviewed");
       expect(final.finalReview?.comment).toEqual({ finalSha, id: 11, warning: null });

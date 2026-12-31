@@ -1,6 +1,6 @@
 import { ballotBatchKindForStep } from "./ballotPublication.js";
 import { finalAuthority, nextFinalReview } from "./finalReview.js";
-import type { CursorsState, StartState } from "./state.js";
+import { ballotCheck, type CursorsState, type StartState } from "./state.js";
 import {
   STEP_DEFINITIONS,
   isBallotStep,
@@ -129,6 +129,11 @@ export const postConsensusStep = (
   start: StartState, cursors: CursorsState
 ): { stepId: WorkflowStepId; round: number | null } | null => {
   const next = nextFinalReview(start, cursors);
+  if (start.reviewVerification && next?.type === "finalize" && cursors.issueCursor.stepId === "R6.final-review") {
+    const record = cursors.reviewChecks?.filter(r => r.productPin === next.pin &&
+      r.issueSessionId === start.issueSessionId && r.baselineSha === start.baselineSha).at(-1);
+    if (record?.status !== "passed") return null;
+  }
   if (next === null || next.type === "finalize") return { stepId: "R7.finalize", round: null };
   if (next.type === "wait") return null;
   return { stepId: next.type === "review" ? "R6.final-review" : "R6.final-fix", round: next.round };
@@ -381,6 +386,11 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
       const ballots = cursors.acceptedResponses.filter(
         (response) => response.stepId === current && response.round === round && participants.includes(response.agent)
       );
+      const check = start.reviewVerification && !cursors.derived.consensus
+        ? ballotCheck(start, cursors, round ?? 1)?.status ?? "pending" : "passed";
+      if (check !== "passed" && (check !== "failed" || round === start.maxRevisionRounds)) {
+        return [{ type: "wait", reason: "waiting for selected revision checks" }];
+      }
       if ((round ?? 1) === start.maxRevisionRounds) {
         if (needsConsensusDerive(cursors, round!)) return [{ type: "derive-consensus", round: round! }];
         return cursors.derived.consensus?.algorithm === "revision-limit-active-roster-v1"
@@ -400,7 +410,7 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
           }
         ];
       }
-      if (ballots.some((ballot) => ballot.disposition === "revise")) {
+      if (check === "failed" || ballots.some((ballot) => ballot.disposition === "revise")) {
         return [{ type: "advance-step", from: current, to: "R6.revise", round: (round ?? 1) + 1 }];
       }
       if (needsConsensusDerive(cursors, round ?? 1)) {

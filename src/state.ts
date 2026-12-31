@@ -549,6 +549,7 @@ export const startStateSchema = z
      * keeps the earlier sequence through every recovery.
      */
     finalReviewer: agentIdSchema.optional(),
+    reviewVerification: z.literal(true).optional(),
     automationDigest: digestSchema,
     automationDigestScheme: z.literal("sha256-length-prefixed-v1"),
     automationDigestSources: z
@@ -1023,6 +1024,26 @@ const finalReviewStateSchema = z.object({
   }).strict().optional()
 }).strict();
 
+const reviewCheckSchema = z.object({
+  issueSessionId: issueSessionIdSchema, baselineSha: gitShaSchema,
+  productPin: gitShaSchema, policyDigest: digestSchema, submissionSha: gitShaSchema,
+  stepId: stepIdSchema, round: z.number().int().positive(), agent: agentIdSchema, actionId: actionIdSchema.optional(),
+  status: z.enum(["pending", "passed", "failed", "baseline-failed"]),
+  results: acceptedSubmissionSchema.shape.checkResults.unwrap(),
+  command: z.string().optional(), failure: z.string().optional(), excerpt: z.string().optional(),
+  logPath: z.string().optional(), baselineExcerpt: z.string().optional(), baselineLog: z.string().optional()
+}).strict();
+
+export type ReviewCheck = z.infer<typeof reviewCheckSchema>;
+
+export const ballotCheck = (start: StartState, state: CursorsState, round: number) => {
+  const revision = state.accepted.find(s => s.stepId === "R6.revise" && s.round === round &&
+    s.agent === state.derived.implementationSelection?.reviser);
+  return state.reviewChecks?.filter(r => r.issueSessionId === start.issueSessionId && r.baselineSha === start.baselineSha &&
+    r.round === round && r.productPin === revision?.productPin && r.submissionSha === revision?.submissionSha &&
+    (r.stepId === "R6.revise" || r.stepId === "R6.ballot")).at(-1);
+};
+
 export const cursorsStateSchema = z
   .object({
     formatVersion: z.literal(RUNTIME_FORMAT_VERSION),
@@ -1061,6 +1082,7 @@ export const cursorsStateSchema = z
     finalFailure: z.object({
       agent: agentIdSchema, actionId: actionIdSchema, finalSha: gitShaSchema, policyDigest: digestSchema, log: z.string()
     }).strict().optional(),
+    reviewChecks: z.array(reviewCheckSchema).optional(),
     finalRetry: z.object({
       issueSessionId: z.string(), actionId: actionIdSchema, agent: agentIdSchema, submissionSha: gitShaSchema,
       consensusSha: gitShaSchema, finalSha: gitShaSchema, baselineSha: gitShaSchema, policyDigest: digestSchema,

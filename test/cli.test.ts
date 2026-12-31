@@ -2603,6 +2603,8 @@ describe("CLI", () => {
     writeFileSync(fixture.configPath, JSON.stringify({ ...JSON.parse(readFileSync(fixture.configPath, "utf8")), finalReviewer: "codex" }));
     expect(await begin("3")).toBe(0);
     expect([saved(1), saved(2), saved(3)]).toEqual(["antigravity", undefined, "codex"]);
+    expect(readStartState(issueRuntimePaths(fixture.runtime, 1)).reviewVerification).toBe(true);
+    expect(readStartState(issueRuntimePaths(fixture.runtime, 2))).not.toHaveProperty("reviewVerification");
 
     const skip = (issue: string) => runCli(["skip-final-review", "--issue", issue, "--coord-runtime", fixture.runtime], deps);
     expect(await skip("2")).toBe(2);
@@ -3593,6 +3595,7 @@ describe("CLI", () => {
       makeRunLoop: fakeLoop
     });
     const paths = issueRuntimePaths(fixture.runtime, 1);
+    expect(readStartState(paths)).not.toHaveProperty("reviewVerification");
     const now = "2026-08-11T17:00:00.000Z";
     const current = readCursorsState(paths);
     writeCursorsState(

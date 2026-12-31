@@ -223,7 +223,14 @@ const verificationSection = (order: InternalOrder): string => {
       ? REVIEW_TESTS_RULE + " "
       : "Reviewers read existing verification results for unchanged implementations and run additional tests only to investigate a finding; missing results are not a pass. ";
   }
-  return candidateResultsSection(order.candidateResults) + "\n\n## Verification responsibilities\n\n" + responsibility +
+  const evidence = order.reviewEvidence;
+  const review = evidence === undefined ? "" :
+    "\n\n## Coordinator verification evidence\n\n" + encodePath(evidence.path) + "\n" +
+    (isProductWorkStep(order.stepId)
+      ? "Address the reported failure. " + (evidence.failure ?? "")
+      : "Coord runs the full checks. Review the code while they run, then read the terminal result before submitting. " +
+        "Evaluate failures and request corrections. Do not run the full suite yourself.");
+  return review + candidateResultsSection(order.candidateResults) + "\n\n## Verification responsibilities\n\n" + responsibility +
     coordinatorVerificationNote(order) + "\n\n" + reviewer +
     "Hooks classify the staged index and outgoing ranges: allowlisted documentation uses the declared docs profile; mixed or unknown changes retain product checks. " +
     "The coordinator validates artifacts, pins, and evidence, and owns any configured final checks at the approved pin against the frozen issue baseline. " +

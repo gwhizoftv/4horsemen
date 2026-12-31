@@ -1071,6 +1071,50 @@ approved overlays apply only while the exact selected plan set is unchanged.
 No-amendment format-4 issues load with empty history and keep their ordinary
 workflow; no new owner command is required.
 
+## Verification during review
+
+New consensus issues save `reviewVerification: true` at start in either hook mode.
+Existing runs without the flag keep their original sequence. Solo and reviewed
+issues keep their existing gates.
+
+Coord delivers the selected revision to the ballot reviewers, then runs the
+configured final checks in a worktree at that pin while they review. The
+selection includes applicable check proposals and uses the frozen baseline
+and documentation rules. Each order links to a JSON file that changes from
+pending to the result. Read it before voting and include any necessary
+corrections. Only coord runs the full suite.
+
+Consensus waits for a pass and the published votes. A product failure sends
+the author the command and log in the next revision, even if everyone approved.
+At the revision limit and for each final fix, coord checks before acceptance
+so the author can repair the same round. Independent review uses the matching
+result. When the frozen baseline fails the same way, coord pauses. Read both
+logs in `coord status`, repair the shared cause and use the displayed
+`coord resume` command to recheck without spending another round.
+
+Finalization checks the cleanup tree independently. An uncached command runs
+again. A command can reuse a successful receipt across evidence cleanup if its
+declared inputs exclude coordination files. For example, a project whose check
+reads only the tracked product, installed dependencies, CI setting and declared
+tool versions could configure this command.
+
+```json
+{
+  "name": "full",
+  "argv": ["pnpm", "run", "check"],
+  "cache": {
+    "inputs": "tree-excluding-evidence",
+    "dependencies": ["node_modules"],
+    "env": ["CI"],
+    "probes": [["pnpm", "--version"]]
+  }
+}
+```
+
+Changes to the product, tests, policy, dependencies or relevant environment
+require fresh verification, as does a missing or invalid receipt. Leave commands
+that depend on Git history, undeclared inputs or external services uncached.
+
 ## Concluding the third revision
 
 After the complete third-round ballot batch is published, both `revise` and

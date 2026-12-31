@@ -433,6 +433,7 @@ export type InternalOrder = {
   reviewFindings?: readonly FinalReviewFinding[];
   /** Optional: orders built before coordinator verification render as local mode. */
   verificationMode?: "local" | "coordinator";
+  reviewEvidence?: { path: string; failure?: string };
   candidateResults?: readonly CandidateResults[];
 };
 

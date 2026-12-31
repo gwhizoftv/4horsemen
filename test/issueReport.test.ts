@@ -39,6 +39,25 @@ const start = (policy: StartState["prPolicy"]): StartState =>
     createdAt: "2026-08-13T00:00:00.000Z"
   }) as StartState;
 
+it("explains a shared review pause until the action is superseded", () => {
+  const config = start("owner-only");
+  const base = initialCursors(config);
+  const actionId = "10000000-0000-4000-8000-000000000001";
+  const state = cursorsStateSchema.parse({ ...base, paused: true, manualPaused: true,
+    issueCursor: { stepId: "R6.revise", round: 3, gateId: "gate-6-consensus" },
+    agents: { cursor: { ...base.agents.cursor, actionId } },
+    reviewChecks: [{ issueSessionId: config.issueSessionId, baselineSha: config.baselineSha, productPin: pin,
+      submissionSha: impl, agent: "cursor", stepId: "R6.revise", round: 3, actionId, policyDigest: "a".repeat(64),
+      status: "baseline-failed", results: [], command: "check:full", excerpt: "target broke", logPath: "target.log",
+      baselineExcerpt: "baseline broke", baselineLog: "base.log" }] });
+  const report = renderIssueReport(config, state);
+  for (const text of ["check:full", pin, config.baselineSha, "target broke", "target.log", "baseline broke", "base.log", "coord resume"]) {
+    expect(report).toContain(text);
+  }
+  state.agents.cursor!.actionId = null;
+  expect(renderIssueReport(config, state)).not.toContain("target broke");
+});
+
 const complete = (overrides: Partial<CursorsState["publication"]> = {}): CursorsState =>
   ({
     formatVersion: 4,

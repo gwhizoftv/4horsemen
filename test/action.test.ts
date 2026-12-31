@@ -116,6 +116,12 @@ describe("verification instructions", () => {
     const raw = renderAction({ ...order("/runtime"), submissionMode: "response", stepId: "R6.ballot",
       requiredPath: "", responsePath: "/runtime/response.json" });
     expect(raw).toContain("do not run a product suite merely to cast a ballot");
+    const reviewEvidence = { path: "/inputs/result.json" };
+    const ballot = renderAction({ ...order("/runtime"), stepId: "R6.ballot", reviewEvidence });
+    expect(ballot).toContain(reviewEvidence.path);
+    expect(ballot).toContain("read the terminal result");
+    expect(renderAction({ ...order("/runtime"), stepId: "R6.revise", reviewEvidence: {
+      ...reviewEvidence, failure: "lint broke (log: lint.log)" } })).toContain("lint broke (log: lint.log)");
     expect(raw).toContain("Do not `git add`, `git commit`, or `git push`");
   });
 });

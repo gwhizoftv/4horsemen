@@ -898,7 +898,8 @@ describe("effectful run loop", () => {
 
   it("accepts an in-flight completion while an owner question remains open", async () => {
     const { paths } = fixture();
-    const start = readStartState(paths);
+    const start = { ...readStartState(paths), reviewVerification: true as const };
+    writeFileSync(paths.start, JSON.stringify(start));
     const current = readCursorsState(paths);
     const now = "2026-08-11T17:00:00.000Z";
     const actionId = "ce80f31a-6884-42cf-b0ff-b0fb27fc6cc8";
@@ -984,6 +985,7 @@ describe("effectful run loop", () => {
     expect(progress.findIndex((message) => message.includes("completion marker received")))
       .toBeLessThan(progress.findIndex((message) => message.includes("private response validated and accepted")));
     expect(progress.join("\n")).not.toMatch(/approve|The revision is ready/);
+    expect(after.reviewChecks).toBeUndefined();
     expect(after.ownerQuestion?.id).toBe("10000000-0000-4000-8000-000000000001");
     expect(after.acceptedResponses).toContainEqual(
       expect.objectContaining({

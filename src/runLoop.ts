@@ -82,6 +82,9 @@ import { finalAuthority, finalReviewChain, finalReviewEnabled, finalReviewInputs
 import { decide, postConsensusStep } from "./machine.js";
 import {
   appendJournal,
+  atomicWriteJson,
+  ballotCheck,
+  type ReviewCheck,
   bindOwnerGuidance,
   ownerGuidanceFor,
   resetOwnerGuidance,
@@ -989,6 +992,25 @@ export const resolveChangeScope = async (
   return scope;
 };
 
+const reviewPath = (paths: IssueRuntimePaths, record: ReviewCheck) =>
+  containedPath(paths.issueInputsRoot, "verification", record.productPin, record.policyDigest, record.submissionSha + ".json");
+
+const failureText = (record: ReviewCheck) =>
+  `Review check ${record.failure}: ${record.excerpt} (log: ${record.logPath})`;
+
+export const terminalReviewResult = (state: CursorsState, observation: EvidenceObservation): EvidenceObservation => {
+  const check = state.reviewChecks?.at(-1);
+  if (!check || check.submissionSha !== observation.submissionSha || check.actionId !== observation.actionId ||
+      check.productPin !== observation.productPin || check.status === "pending" || state.ownerQuestion ||
+      check.status === "baseline-failed") return waitingObservation(observation, "selected revision checks");
+  return check.status === "passed" ? observation :
+    { ...observation, status: "rejected", outstanding: [failureText(check)] };
+};
+
+const matchesBaseline = (checked: FailedCheck, baseline?: RunVerificationResult): boolean =>
+  baseline?.status === "failed" && !baseline.modified && baseline.results.length === checked.results.length &&
+  !!checked.signature && baseline.signature === checked.signature;
+
 /** Another live runner holds this input's verification: keep the submission and
  * re-evaluate it on a later tick instead of running the same key unlocked. */
 const waitingObservation = (observation: EvidenceObservation, command: string): EvidenceObservation => ({
@@ -1035,8 +1057,7 @@ export const decideFinalizationChecks = (input: {
     finalSha, baselineSha, policyDigest, command: checked.failed.name,
     candidateExcerpt: checked.excerpt, candidateLog: checked.failed.logPath!
   };
-  if (baseline?.status === "failed" && !baseline.modified && baseline.results.length === checked.results.length &&
-      checked.signature && baseline.signature === checked.signature) {
+  if (baseline?.status === "failed" && matchesBaseline(checked, baseline)) {
     const finalRetry = { ...common, baselineExcerpt: baseline.excerpt, baselineLog: baseline.failed.logPath! };
     return { ...observation, status: "retry", outstanding: [summary], finalRetry };
   }
@@ -1080,6 +1101,10 @@ export const buildOrder = (
   const correction = outstanding.length === 0 ? "" : `\n\nCorrect these outstanding items:\n${outstanding.map((item) => `- ${item}`).join("\n")}`;
   const inputs = deriveBoundInputs(start, cursors, stepId, round);
   const candidateResults = candidateResultsFor(cursors, inputs);
+  const target = inputs.find(input => input.kind === "review-target")?.commitSha;
+  const review = stepId === "R6.ballot" ? ballotCheck(start, cursors, round ?? 1)
+    : stepId === "R6.revise" ? ballotCheck(start, cursors, (round ?? 1) - 1)
+    : stepId === "R6.final-review" ? cursors.reviewChecks?.filter(r => r.productPin === target).at(-1) : undefined;
   const planChoices = acceptedAt(cursors, "R2.plan").map((submission) => submission.agent);
   const implementationChoices = acceptedAt(cursors, "R4.implement").map((submission) => submission.agent);
   const approvedPaths =
@@ -1163,6 +1188,10 @@ export const buildOrder = (
     ...(reviewFindings === undefined ? {} : { reviewFindings }),
     ...(materialized === undefined ? {} : { materialized }),
     ...(start.verification?.mode === "coordinator" ? { verificationMode: "coordinator" as const } : {}),
+    ...(review && (stepId !== "R6.revise" || review.status === "failed") ? {
+      reviewEvidence: { path: reviewPath(paths, review),
+        ...(stepId === "R6.revise" ? { failure: failureText(review) } : {}) }
+    } : {}),
     ...(candidateResults.length === 0 ? {} : { candidateResults }),
     activeRoster: [...cursors.activeRoster],
     eligibleChoices
@@ -3681,30 +3710,44 @@ export class CoordinatorRunLoop {
       : { ...observation, status: result.status, outstanding: result.outstanding };
   }
 
+  private async resolveCheckAdditions(start: StartState, cursors: CursorsState, author: string,
+    authorizedPin: string, incoming?: CheckProposal) {
+    const saved = cursors.checkAmendments?.find(entry => entry.authorizedPin === authorizedPin);
+    if (saved) return saved.additions;
+    const pending = new Map<string, CheckProposal>();
+    for (const submission of cursors.accepted) {
+      const proposal = submission.checkProposal;
+      if (!proposal || !submission.productPin ||
+        (submission.stepId === "R4.implement" ? submission.agent !== (cursors.derived.implementationSelection?.winner ?? author) :
+          !isProductWorkStep(submission.stepId) || submission.agent !== author)) continue;
+      if (await this.mirror.isAncestor(submission.productPin, authorizedPin)) pending.set([...proposal.entryPointPaths].sort().join("\0"), proposal);
+    }
+    this.authority(cursors);
+    if (incoming) pending.set([...incoming.entryPointPaths].sort().join("\0"), incoming);
+    if (!pending.size) return [];
+    const additions = [...new Map((cursors.checkAmendments ?? []).flatMap((entry) => entry.additions).map((entry) => [entry.id, entry])).values()];
+    for (const proposal of pending.values()) {
+      const addition = recordCheckAddition(this.mirror.path, start.issue, proposal);
+      if (!additions.some((entry) => entry.id === addition.id)) additions.push(addition);
+    }
+    return additions;
+  }
+
+  private fullPolicy(start: StartState, pin: string, additions?: Parameters<typeof amendedChecks>[2]) {
+    const selected = selectVerification(this.rangeChanges(start.baselineSha, pin), start, "finalization", start.checks);
+    const commands = amendedChecks(start, selected.commands, additions);
+    return { selected, commands, policyDigest: effectiveCheckDigest(start, commands, additions) };
+  }
+
   private async prepareCheckAmendment(start: StartState, order: InternalOrder, observation: EvidenceObservation, cursors: CursorsState): Promise<CursorsState> {
     if (observation.status !== "satisfied" || order.stepId !== "R7.finalize" || !observation.productPin) return cursors;
     const authorizedPin = order.inputs.find((input) => input.kind === "consensus")?.commitSha;
     if (!authorizedPin || (cursors.checkAmendments ?? []).some((entry) => entry.authorizedPin === authorizedPin)) return cursors;
     const final = verifyFinalization({ root: this.mirror.path, inspect: this.inspectRange, issue: start.issue, consensusSha: authorizedPin, finalSha: observation.productPin });
     if (!final.ok) return cursors;
-    const pending = new Map<string, CheckProposal>();
-    for (const submission of cursors.accepted) {
-      const proposal = submission.checkProposal;
-      if (!proposal || !submission.productPin ||
-        (submission.stepId === "R4.implement" ? submission.agent !== (cursors.derived.implementationSelection?.winner ?? order.agent) :
-          !isProductWorkStep(submission.stepId) || submission.agent !== order.agent)) continue;
-      if (await this.mirror.isAncestor(submission.productPin, authorizedPin)) pending.set([...proposal.entryPointPaths].sort().join("\0"), proposal);
-    }
-    this.authority(cursors);
-    if (!pending.size) return cursors;
-    const additions = [...new Map((cursors.checkAmendments ?? []).flatMap((entry) => entry.additions).map((entry) => [entry.id, entry])).values()];
-    for (const proposal of pending.values()) {
-      const addition = recordCheckAddition(this.mirror.path, start.issue, proposal);
-      if (!additions.some((entry) => entry.id === addition.id)) additions.push(addition);
-    }
-    const selected = selectVerification(this.rangeChanges(start.baselineSha, observation.productPin), start, "finalization", start.checks);
-    const commands = amendedChecks(start, selected.commands, additions);
-    const policyDigest = effectiveCheckDigest(start, commands, additions);
+    const additions = await this.resolveCheckAdditions(start, cursors, order.agent, authorizedPin);
+    if (!additions.length) return cursors;
+    const { commands, policyDigest } = this.fullPolicy(start, observation.productPin, additions);
     const amendment = { id: policyDigest, authorizedPin, additions, commands, policyDigest, recordedAt: this.now() };
     return this.mutate(cursors, (current) => {
       appendJournal(this.paths, { type: "check-amendment-recorded", details: { authorizedPin, policyDigest, commands } }, this.now());
@@ -3756,11 +3799,8 @@ export class CoordinatorRunLoop {
 
     // Evidence cleanup is the final commit, not the full issue change. Always
     // classify from the frozen issue baseline, never the cleanup's parent.
-    const selected = selectVerification(this.rangeChanges(start.baselineSha, observation.productPin),
-      start, "finalization", start.checks);
     const amendment = cursors.checkAmendments?.find((entry) => entry.authorizedPin === consensusSha);
-    const commands = amendedChecks(start, selected.commands, amendment?.additions);
-    const policyDigest = effectiveCheckDigest(start, commands, amendment?.additions);
+    const { selected, commands, policyDigest } = this.fullPolicy(start, observation.productPin, amendment?.additions);
     const retry = cursors.finalRetry;
     if (retry && (retry.issueSessionId !== start.issueSessionId || retry.agent !== order.agent ||
         retry.actionId !== order.actionId || retry.submissionSha !== observation.submissionSha ||
@@ -3771,12 +3811,7 @@ export class CoordinatorRunLoop {
     const checked = await this.runGateVerification(start, order, cursors, "finalization", observation.productPin, selected,
       commands, policyDigest, retry ? { execution: "fresh" } : {});
     const selectedCommandCount = selected.commands.length;
-    let baseline: RunVerificationResult | undefined;
-    if (checked.status === "failed" && !skippedBaselineReason(checked, selectedCommandCount) &&
-        await this.mirror.commitExists(start.baselineSha)) {
-      baseline = await this.runGateVerification(start, order, cursors, "finalization", start.baselineSha, selected,
-        commands.slice(0, checked.results.length), policyDigest, { execution: "baseline", environment: checked.environment });
-    }
+    const baseline = await this.diagnoseBaseline(start, order, cursors, "finalization", selected, commands, policyDigest, checked);
     const result = decideFinalizationChecks({
       start, order, observation: { ...observation, productPin: observation.productPin }, consensusSha, policyDigest,
       selectedCommandCount, checked, baseline, previous: cursors.finalFailure
@@ -3825,11 +3860,135 @@ export class CoordinatorRunLoop {
     return { ...observation, checkResults: verified.results };
   }
 
+  private readonly exportedReviews = new Map<string, ReviewCheck["status"]>();
+
+  private ensureReviewExport(start: StartState, record: ReviewCheck) {
+    const path = reviewPath(this.paths, record);
+    // Republish on first sight after a restart, including a crash between the
+    // cursor commit and replacing the pending file.
+    if (this.exportedReviews.get(path) !== record.status || !existsSync(path)) this.exportReview(start, record);
+  }
+
+  private exportReview(start: StartState, record: ReviewCheck) {
+    const last = record.results.at(-1);
+    atomicWriteJson(this.paths.issueRoot, reviewPath(this.paths, record), {
+      issue: start.issue, command: last?.name ?? null, exitCode: last?.exitCode ?? null,
+      logPath: last?.logPath ?? null, receiptId: last?.receiptId ?? null, failure: null, excerpt: null,
+      issueSessionId: record.issueSessionId, productPin: record.productPin, policyDigest: record.policyDigest,
+      round: record.round, status: record.status, commands: record.results,
+      ...(record.failure && { command: record.command, failure: record.failure, excerpt: record.excerpt,
+        logPath: record.logPath, baselineExcerpt: record.baselineExcerpt, baselineLog: record.baselineLog })
+    });
+    this.exportedReviews.set(reviewPath(this.paths, record), record.status);
+  }
+
+  private reviewDelivered(start: StartState, cursors: CursorsState, agents: string[]) {
+    const lifecycle = readAgentLifecycle(this.paths);
+    return agents.every(agent => {
+      const cursor = cursors.agents[agent];
+      if (cursors.acceptedResponses.some(r => r.stepId === cursors.issueCursor.stepId &&
+        r.round === cursors.issueCursor.round && r.agent === agent)) return true;
+      const path = agentRuntimePaths(this.paths, agent).action;
+      if (!cursor?.actionId || cursor.stepId !== cursors.issueCursor.stepId || cursor.status === "idle" || !existsSync(path)) return false;
+      const config = start.agents.find(a => a.id === agent);
+      if (!this.terminal || (config?.delivery !== "both" && config?.delivery !== "nudge")) return true;
+      const action = lifecycle.agents[agent]?.action;
+      return action?.actionId === cursor.actionId && action.actionDigest === sha256OfFile(path) && action.delivery !== "ordered";
+    });
+  }
+
+  // Preparation publishes a stable reference before orders. Execution stays in the
+  // tick, after delivery, so state cannot change underneath terminal automation.
+  private async reviewGate(start: StartState, state: CursorsState, execute: boolean, incoming?: EvidenceObservation) {
+    const { stepId, round } = state.issueCursor;
+    if (!start.reviewVerification || state.ownerQuestion || state.paused || state.completed || state.abandoned ||
+        !round || !stepId || state.holds.length) return state;
+    const ballot = stepId === "R6.ballot";
+    const independent = stepId === "R6.final-review";
+    if (!incoming && ((!ballot && !independent) || (ballot && state.derived.consensus))) return state;
+    const owed = independent ? nextFinalReview(start, state) : null;
+    if (independent && (!owed || owed.type === "fix" || owed.type === "wait")) return state;
+    const author = incoming?.agent ?? (ballot ? state.derived.implementationSelection?.reviser : finalAuthority(state)?.author);
+    const revision = ballot ? acceptedAt(state, "R6.revise", true, round).find(r => r.agent === author)
+      : state.accepted.filter(r => r.productPin && owed && "pin" in owed && r.productPin === owed.pin).at(-1);
+    const target = incoming ?? revision;
+    if (!target?.productPin || !author) return state;
+    const pin = target.productPin;
+    const agents = owed?.type === "review" ? [owed.agent] : state.activeRoster;
+    const agent = owed?.type === "review" ? owed.agent : author;
+    const actionId = incoming?.actionId ?? state.agents[agent]?.actionId ??
+      state.acceptedResponses.find(r => r.agent === agent && r.stepId === stepId && r.round === round)?.actionId;
+    const order = { agent, actionId };
+    // The preparation pass already checked the policy. Execution is only
+    // needed for outstanding work, once all review orders have been sent.
+    if (execute && !incoming && owed?.type !== "finalize") {
+      const bound = ballot ? ballotCheck(start, state, round) : state.reviewChecks?.filter(r => r.productPin === pin).at(-1);
+      if (bound?.status === "passed" || bound?.status === "failed") return state;
+      if (bound?.status === "pending" && !this.reviewDelivered(start, state, agents)) return state;
+    }
+    const additions = await this.resolveCheckAdditions(start, state, author, pin, incoming?.checkProposal);
+    const { selected, commands, policyDigest } = this.fullPolicy(start, pin, additions);
+    const records = state.reviewChecks ?? [];
+    const prior = records.filter(r => r.issueSessionId === start.issueSessionId && r.baselineSha === start.baselineSha &&
+      r.productPin === pin && r.policyDigest === policyDigest).at(-1);
+    const same = prior?.submissionSha === target.submissionSha && prior.round === round &&
+      (prior.stepId === stepId || (ballot && prior.stepId === "R6.revise" && prior.status === "passed")) &&
+      (!incoming || prior.actionId === incoming.actionId);
+    if (prior && ((prior.status === "passed" && (same || independent)) || (same && prior.status === "failed"))) {
+      this.ensureReviewExport(start, prior);
+      if (owed?.type === "finalize" && prior.status === "failed") {
+        this.log("[ACTION] No reviewer remains to report the failed check. " + failureText(prior));
+        return this.mutate(state, current => setPaused(current, true, this.now()));
+      }
+      return state;
+    }
+    const pending: ReviewCheck = { ...order, issueSessionId: start.issueSessionId, baselineSha: start.baselineSha,
+      stepId, round, submissionSha: target.submissionSha, productPin: pin, policyDigest, status: "pending", results: [] };
+    const save = (record: ReviewCheck) => {
+      const updated = this.mutate(state, current => {
+        const next = { ...current, reviewChecks: [...(current.reviewChecks ?? []).filter(r => r.submissionSha !== record.submissionSha ||
+          r.stepId !== stepId), record] };
+        if (record.status !== "baseline-failed") return next;
+        const now = this.now();
+        appendJournal(this.paths, { type: "paused", agent, actionId, details: { reviewCheck: record } }, now);
+        return setPaused(next, true, now);
+      });
+      this.exportReview(start, record);
+      return updated;
+    };
+    if (prior?.status === "passed") return save({ ...pending, status: "passed", results: prior.results });
+    if (!same || prior?.status !== "pending") state = save(pending);
+    else this.ensureReviewExport(start, pending);
+    if (!execute || (!incoming && owed?.type !== "finalize" && !this.reviewDelivered(start, state, agents))) return state;
+    const checked = await this.runGateVerification(start, order, state, "review", pin, selected, commands, policyDigest);
+    if (checked.status === "waiting") return state;
+    const results = checked.results.map(result => ({ ...result, argv: [...result.argv] }));
+    if (checked.status === "passed") return save({ ...pending, status: "passed", results });
+    const baseline = await this.diagnoseBaseline(start, order, state, "review", selected, commands, policyDigest, checked);
+    if (baseline?.status === "waiting") return state;
+    const shared = baseline?.status === "failed" && matchesBaseline(checked, baseline);
+    const failed: ReviewCheck = { ...pending, status: shared ? "baseline-failed" : "failed", results,
+      command: checked.failed.name, failure: checked.failure, excerpt: checked.excerpt, logPath: checked.failed.logPath,
+      ...(shared && { baselineExcerpt: baseline.excerpt, baselineLog: baseline.failed.logPath }) };
+    this.log(failureText(failed));
+    return save(failed);
+  }
+
+  private async diagnoseBaseline(start: StartState, order: Pick<ReviewCheck, "agent" | "actionId">, cursors: CursorsState,
+    phase: "review" | "finalization", selected: ReturnType<typeof selectVerification>, commands: readonly CheckCommand[],
+    policyDigest: string, checked: RunVerificationResult) {
+    if (checked.status === "failed" && !skippedBaselineReason(checked, selected.commands.length) &&
+        await this.mirror.commitExists(start.baselineSha)) {
+      return this.runGateVerification(start, order, cursors, phase, start.baselineSha, selected,
+        commands.slice(0, checked.results.length), policyDigest, { execution: "baseline", environment: checked.environment });
+    }
+  }
+
   private async runGateVerification(
     start: StartState,
-    order: InternalOrder,
+    order: Pick<ReviewCheck, "agent" | "actionId">,
     cursors: CursorsState,
-    phase: "candidate" | "finalization",
+    phase: "candidate" | "review" | "finalization",
     pin: string,
     classification: { kind: "coordination" | "documentation" | "product"; reason: string; inputIdentity: string },
     commands: readonly CheckCommand[],
@@ -4109,7 +4268,14 @@ export class CoordinatorRunLoop {
     return this.persistDerivedDecision(
       cursors,
       "consensus",
-      (current, now, supersedes) => computeConsensusDerived(current, round, now, supersedes),
+      (current, now, supersedes) => {
+        const derived = computeConsensusDerived(current, round, now, supersedes);
+        if (start.reviewVerification && derived && current.derived.consensus?.consensusPin !== derived.consensusPin) {
+          const check = ballotCheck(start, current, round);
+          if (check?.status !== "passed" || check.productPin !== derived.consensusPin) return null;
+        }
+        return derived;
+      },
       (persisted) => {
         const next = capped ? { stepId: "R6.follow-up" as const, round } : postConsensusStep(start, persisted);
         return next === null ? null : { type: "advance-step", from: "R6.ballot", to: next.stepId, round: next.round };
@@ -4268,6 +4434,8 @@ export class CoordinatorRunLoop {
       // this read. Keep that poll effect-free until initialization succeeds.
       if (options.observeOnly === true) return cursors;
       cursors = this.retireActions(cursors);
+      cursors = await this.reviewGate(start, cursors, false);
+      if (cursors.paused) return cursors;
       cursors = await this.superviseReview(start, cursors);
       if (cursors.paused) return cursors;
       const observations: EvidenceObservation[] = [];
@@ -4444,6 +4612,13 @@ export class CoordinatorRunLoop {
       this.authority(cursors);
       try {
         cursors = await this.prepareCheckAmendment(start, order, observation, cursors);
+        // Reject conflicting additions while the author can still replace a proposal.
+        if (start.reviewVerification && observation.status === "satisfied" && observation.productPin &&
+            (order.stepId === "R6.revise" || order.stepId === "R6.final-fix") &&
+            (observation.checkProposal || cursors.accepted.some(s => s.checkProposal))) {
+          const additions = await this.resolveCheckAdditions(start, cursors, agent, observation.productPin, observation.checkProposal);
+          this.fullPolicy(start, observation.productPin, additions);
+        }
       } catch (error) {
         if (error instanceof StateConflictError) throw error;
         observation = { ...observation, status: "rejected", outstanding: [`Cannot adopt check proposal: ${error instanceof Error ? error.message : String(error)}`] };
@@ -4467,6 +4642,20 @@ export class CoordinatorRunLoop {
       observation = final;
       this.authority(cursors);
       observation = await this.verifyCandidateChecks(start, order, observation, cursors);
+      if (start.reviewVerification && observation.status === "satisfied") {
+        if (observation.productPin && (order.stepId === "R6.final-fix" ||
+          (order.stepId === "R6.revise" && round === start.maxRevisionRounds))) {
+          cursors = await this.reviewGate(start, cursors, true, observation);
+          if (cursors.paused) return cursors;
+          observation = terminalReviewResult(cursors, observation);
+        } else if (order.stepId === "R6.final-review" && observation.finalReview) {
+          const check = cursors.reviewChecks?.filter(r => r.productPin === observation.finalReview?.reviewedSha).at(-1);
+          if (!check || check.status === "pending" || check.status === "baseline-failed") continue;
+          if (check.status === "failed" && !observation.finalReview.findings.some(f => f.severity === "blocking")) {
+            observation = { ...observation, status: "rejected", outstanding: [failureText(check), "Report a blocking finding."] };
+          }
+        }
+      }
       this.authority(cursors);
       observations.push(observation);
       }
@@ -4499,7 +4688,9 @@ export class CoordinatorRunLoop {
       for (let progress = 0; progress < 4; progress += 1) {
         const decisions = decide({ start, cursors }).filter((decision) => decision.type !== "wait");
         if (decisions.length === 0) break;
+        const previousStep = cursors.issueCursor.stepId;
         cursors = await this.applyDecisions(start, cursors, decisions);
+        if (previousStep !== cursors.issueCursor.stepId) cursors = await this.reviewGate(start, cursors, false);
         if (cursors.paused) return cursors;
         if (cursors.issueCursor.stepId === "R7.finalize" &&
           (cursors.publication.status === "pending" || cursors.publication.status === "failed")) {
@@ -4508,6 +4699,8 @@ export class CoordinatorRunLoop {
         }
         if (decisions.every((decision) => decision.type === "owner-action-required")) break;
       }
+      cursors = await this.reviewGate(start, cursors, true);
+      if (cursors.paused) return cursors;
       const waiting = cursors.activeRoster
         .map((agent) => {
           const cursor = cursors.agents[agent];

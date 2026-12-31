@@ -1,6 +1,6 @@
 import { NO_CHECKS } from "./projectChecks.js";
 import { finalAuthority, finalReviewEnabled, finalReviewOutcome, selectFinalReviewer } from "./finalReview.js";
-import { currentFinalRetry, isGrokSeat, type BallotBatch, type CursorsState, type StartState } from "./state.js";
+import { ballotCheck, currentFinalRetry, isGrokSeat, type BallotBatch, type CursorsState, type StartState } from "./state.js";
 import { coordMergesPullRequest, describeWorkflowStep, roundForStep, type WorkflowStepId } from "./steps.js";
 import { containmentCoverage } from "./agentLifecycle.js";
 import { containmentPolicy } from "./shellGuard.js";
@@ -224,6 +224,18 @@ export const renderIssueReport = (
     `Final commit (PR head): ${pin ?? "(none)"}`,
     `Published branch: ${branch ?? "(not pushed yet)"}`
   ];
+  const review = cursors.reviewChecks?.at(-1);
+  if (review?.status === "baseline-failed" && review.issueSessionId === start.issueSessionId &&
+      review.baselineSha === start.baselineSha && review.stepId === cursors.issueCursor.stepId &&
+      review.round === cursors.issueCursor.round && (review.stepId === "R6.ballot"
+        ? ballotCheck(start, cursors, review.round) === review
+        : cursors.agents[review.agent]?.actionId === review.actionId)) {
+    lines.push(`Check ${review.command} failed on both the review target and frozen baseline.\n` +
+      `Target ${review.productPin}: ${review.excerpt} (log: ${review.logPath})\n` +
+      `Baseline ${review.baselineSha}: ${review.baselineExcerpt} (log: ${review.baselineLog})\n` +
+      (cursors.manualPaused ? `Repair the shared failure and run ${issueCommand("resume", start.issue, start.coordRoot)}.`
+        : "Review verification is pending."));
+  }
   const retry = currentFinalRetry(cursors);
   if (retry && retry.issueSessionId === start.issueSessionId && retry.baselineSha === start.baselineSha) {
     lines.push(finalRetryMessage(start, retry, cursors.manualPaused));

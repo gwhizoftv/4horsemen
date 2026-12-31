@@ -1229,7 +1229,8 @@ describe("independent final review", () => {
 
   it.each([[1, false], [1, true], [3, false]])("keeps the approved plan, amendment and review history when the roster shrinks to two (agreed in round %s, fix accepted: %s)", async (round, answered) => {
     const run = agreedFixture(["claude", "codex", "antigravity"], round);
-    await run.tick();
+    expect(run.start().reviewVerification).toBeUndefined();
+    expect((await run.tick()).issueCursor.stepId).toBe("R6.final-review");
     run.block("claude", 1, pins.revision);
     const before = buildOrder(run.paths, run.start(), await run.tick(), "codex", "R6.final-fix", 1);
     expect(before.approvedPaths).toEqual(["src/a.ts", "test/a.test.ts"]);

@@ -242,6 +242,9 @@ describe("independent final review", () => {
     const at = (stepId: string, round: number) => ({ issueCursor: { stepId, gateId: "gate-6-consensus", round } });
     const [one, two, three] = ["one", "two", "three"].map(gitSha) as [string, string, string];
     expect(next([review(1, agreed, [finding("M1", "minor")])], at("R6.final-review", 1))).toMatchObject([{ to: "R7.finalize" }]);
+    // An accepted clean review with missing check evidence cannot finalize on recovery.
+    expect(next([review(1, agreed, [])], at("R6.final-review", 1), enabled({ reviewVerification: true })))
+      .toMatchObject([{ type: "wait" }]);
     const history: object[] = [review(1, agreed, [finding("B1")])];
     expect(next(history, at("R6.final-review", 1))).toMatchObject([{ to: "R6.final-fix", round: 1 }]);
     // A rejection alone also goes back to a reviewer, on the unchanged commit.
@@ -525,6 +528,30 @@ describe("pure workflow machine", () => {
     expect(decide({ start: reviewed, cursors })).toEqual([
       { type: "prepare-action", agent: "cursor", stepId: "R4.implement", round: null }
     ]);
+  });
+
+  it.each([1, 3])("requires a pass bound to the selected round %i before consensus", round => {
+    const config = { ...start, reviewVerification: true as const };
+    const base = initialCursors(config, now);
+    const revision = { ...accepted("R6.revise", implementationDerived.reviser, round), productPin: "d".repeat(40) };
+    const state = cursorsStateSchema.parse({ ...base, accepted: [revision],
+      issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round },
+      derived: { ...base.derived, implementationSelection: implementationDerived },
+      acceptedResponses: consensusResponses(round, null), ballotBatches: [consensusBatch(round)] });
+    const result = () => decide({ start: config, cursors: state })[0];
+    expect(result()?.type).toBe("wait");
+    const check = { ...revision, productPin: "e".repeat(40), issueSessionId: start.issueSessionId, round,
+      baselineSha: start.baselineSha, policyDigest: "a".repeat(64), status: "passed" as const, results: [], actionId: "review" };
+    state.reviewChecks = [check];
+    expect(result()?.type).toBe("wait");
+    check.productPin = revision.productPin;
+    expect(result()?.type).toBe("derive-consensus");
+    if (round === 1) {
+      state.reviewChecks = [{ ...check, status: "failed" }];
+      expect(result()).toMatchObject({ type: "advance-step", to: "R6.revise", round: 2 });
+      state.acceptedResponses = consensusResponses(round, null, "codex");
+      expect(result()?.type).toBe("owner-action-required");
+    }
   });
 
   it("advances revise dispositions through round three and types escalations", () => {
