@@ -1,0 +1,28 @@
+{
+  "protocolVersion": 1,
+  "issue": 355,
+  "issueSessionId": "issue-355:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "agent": "codex",
+  "inputSetHash": "4b921471dd2dc0a83e157a16ec380492c7676a60c741ed500406e054f4485dc2",
+  "artifact": "final-fix-ready",
+  "actionId": "a679529d-15fb-4320-ab80-978da7a5fe4d",
+  "round": 1,
+  "revisedBranchHead": "1d82184b686fa64da06a5ffcca7a4e2f92f793e3",
+  "scopeHash": "ad7bb4c1adb5558e8354502f4716b807a91f24029ad45ea60fa45fe859b3de14",
+  "basedOn": [
+    "ca79f4e494dd0f8088b23585b208e2929185c8a2"
+  ],
+  "reviewSubmissionSha": "af07fb79fb476b3466ddfa1ff2e90cb357f4c9f3",
+  "dispositions": [
+    {
+      "id": "dialog-period-lookahead",
+      "disposition": "fixed",
+      "explanation": "CHOICE_OR_KEY now accepts a sentence-ending period after a yes/no choice or a key named by “press” while still excluding path continuations such as y/n.txt. Scripted tests verify that these instructions defer both Claude restart checks and prevent Space in Claude and Codex. A separate status case verifies that filenames still allow restart."
+    },
+    {
+      "id": "unboxed-draft-quotes-marker",
+      "disposition": "fixed",
+      "explanation": "When an unboxed draft ends with a lone marker, promptProblem now finds the first row with draft text and counts its line number from the original prompt. If only empty markers remain, restart still defers without quoting a marker as text. Claude and Antigravity tests verify the line 2 quote on both captures."
+    }
+  ]
+}
