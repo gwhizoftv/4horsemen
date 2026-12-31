@@ -12,22 +12,29 @@ Evidence from this workspace's saved runtimes (read only):
 
 ### Design
 
-**1. Start at the plan.** `initialCursors` begins at step R2.plan, gate-2-plans. The R1.join step, its schema, scaffold and evidence check all stay, and so do the step sequences. An issue that is mid-join when coord is upgraded finishes the join and moves on as it does today. The owner's display starts at "Round 2: writing plans"; rounds are not renumbered. The evidence check for plans does not change.
+**1. Start at the plan.** `initialCursors` begins at step R2.plan, gate-2-plans. The R1.join step, its schema, scaffold and evidence check all stay, and so do the step sequences. An issue that is mid-join when coord is upgraded finishes the join and moves on as it does today. The owner's display starts at "Round 2: writing plans"; rounds are not renumbered.
+
+The evidence check for plans does not change, so one thing is lost. Today an agent must first commit a join that repeats this run's session and automation digest. Losing that is acceptable:
+
+- The values are coord's own, printed in the action for the agent to copy. Nothing else reads the agent's copy. The session is just the issue number and baseline, so a rerun with the same baseline, settings and issue text accepts even an old join.
+- A marker left by an earlier run cannot complete the first action. `coord start` already refuses to run while that issue's completion mailbox exists. So the agent must write the marker itself, in this run.
+- An agent on a reused branch can still submit its own old plan for the same issue. That is also true today, right after a valid join. Reviews and votes then judge that exact commit.
+- Old product work gets no easier to submit. As today, an implementation signal must name this run's session, and its commit must descend from this run's baseline. This also holds for the solo profile, which has no plan review.
 
 **2. Save good results.** Coord keeps one file, verified-guards.json, in the root of its runtime directory. Each agent has one record: `{ issue, version, binding, verifiedAt }`. Only `ingestContainmentProbe` writes it. That runs in the coordinator, and agents have no grant to the runtime root.
 
 | Accepted probe | Effect on the agent's record |
 | --- | --- |
-| Hook active, version known, first session of the issue | Replaced |
-| Hook active, but coord could not read the version, or the session was replaced | Unchanged |
-| Anything else (inactive or unverified) | Deleted |
+| Hook active, usable version, first session of the issue | Replaced |
+| Hook active, but coord has no usable version, or the session was replaced | Unchanged |
+| Anything else (inactive or unverified), with or without a version | Deleted |
 
-- The version is the one coord read at issue start, never the one the agent reported. Coord does not read it again after a restart, so a pass in a replacement session cannot be tied to a version.
+- The version is the one coord read at issue start, never the one the agent reported. It is usable only if it is present, not blank, not the literal "unknown", and at most 256 characters, because coord records whatever first line the CLI prints. `verifiedGuardSchema` holds this rule, so saving, matching and the frozen copy all share it. Coord does not read it again after a restart, so a pass in a replacement session cannot be tied to a version.
 - The date is that of the matching hook denial, not of the agent's later report, so repeating a report cannot extend the 7 days.
 - The write comes after the coverage journal event and inside the existing advisory error handling. A failed write cannot drop the event or stop the workflow.
 - Writes take the existing exclusive lock and change only that agent's record, because two issues can run in one workspace.
 
-**3. Compare once, at issue start.** After coord reads the CLI versions, `reusableGuards` returns the records whose version and current fingerprint both match and whose age is 0 to 7 days. An unknown version, a missing or changed fingerprint, or an unreadable file returns nothing, so the agent is asked to probe. This step only reads. A version timeout or an aborted start leaves earlier results in place.
+**3. Compare once, at issue start.** After coord reads the CLI versions, `reusableGuards` returns the records whose version and current fingerprint both match and whose age is 0 to 7 days. An unknown version, a missing or changed fingerprint, or a file that is unreadable or over 16 KB returns nothing, so the agent is asked to probe. This step only reads. A version timeout or an aborted start leaves earlier results in place.
 
 The fingerprint also changes when the shim is not executable. Today it covers the shim's bytes only, but in that state the hook cannot run the shim and lets the command through.
 
@@ -99,14 +106,15 @@ None. The saved-results file is runtime state, not a repository file.
 ## Reuse and Scope
 
 - Guard fingerprint: `containmentPolicy(...).binding` in `src/shellGuard.ts` already covers the guard revision, the shim bytes and the clone's hook file. It gains only the shim's execute permission. It keeps returning a policy for a non-executable shim, because Grok's launch check (`src/grokSandbox.ts`) relies on that to print its own "not executable" message.
-- Version: `updateAgentVersions` in `src/cli.ts` already reads it after updates and before launch, and freezes it in `agentVersions`. It records null when the version cannot be read, and the schema already refuses blank values.
+- Version: `updateAgentVersions` in `src/cli.ts` already reads it after updates and before launch, and freezes it in `agentVersions`. It records null when the version cannot be read, but it can also record a printed "unknown" or a long line, so the new schema refuses those.
 - Session replacement: the existing `retiredSessionIds` list. No lifecycle field is added.
+- Size limit: the same 16 KB that `ingestContainmentProbe` already applies to an agent's report.
 - State: `atomicWriteJson`, `acquireExclusiveLock`, `containedPath` and `assertNoSymlink`. The optional `guardReuse` field follows the `agentVersions` precedent, so older start files still parse.
 - Probe wording: `CONTAINMENT_PROBE_NOTE` in `src/steps.ts` is used unchanged, so that file does not change.
-- Test fixtures: the ordinary-folder issue already built inside one case of `test/shellGuard.test.ts` becomes a local helper that two cases share. `probedClone` in `test/cli.test.ts` has a real guard, shim and session. `safetyFixture` and `fixture` cover the run loop.
+- Test fixtures: the ordinary-folder issue already built inside one case of `test/shellGuard.test.ts` becomes a local helper that two cases share. `probedClone` in `test/cli.test.ts` has a real guard, shim and session. `safetyFixture` and `fixture` cover the run loop. `test/issueReport.test.ts` installs a real guard in a temporary folder with the existing setup functions, as the startup test does.
 - `test/support/runLoopFixture.ts` gains two small helpers: the smallest acceptable plan (moved out of the workflow test and now shared by three files) and one that puts an issue at the join.
 
-Out of scope: renumbering rounds, removing the join step, checking plans against the session or automation settings, getting Grok or Muse to verify, re-reading versions after a restart, and any change to which commands the guard blocks.
+Out of scope: renumbering rounds, removing the join step, checking plans against the session or automation digest, getting Grok or Muse to verify, re-reading versions after a restart, and any change to which commands the guard blocks.
 
 ## Tests
 
@@ -114,14 +122,14 @@ Each new assertion joins an existing file. The saving and matching rules are tes
 
 New behavior:
 
-- `test/shellGuard.test.ts`, one new case with a fixed clock and no real repository. Saving: a confirmed result is stored under coord's version and dated by the denial, and another agent's record is kept. A pass with an unknown version or in a replacement session changes nothing, and an inconclusive probe removes the record. Matching: no reuse for another version, an unknown version, an age over 7 days, a future date, a changed or non-executable shim, or a corrupt or symlinked file.
-- `test/cli.test.ts`, one new case on `probedClone`: the agent's own command does not write the file, ingestion does, and starting issue 2 freezes the record with coord's version.
-- `test/state.test.ts`: the started event of a newly created issue records R2.plan.
+- `test/shellGuard.test.ts`, one new case with a fixed clock and no real repository. Saving: a confirmed result is stored under coord's version and dated by the denial, and another agent's record is kept. A pass with a null or literal "unknown" version, or in a replacement session, changes nothing. An inconclusive probe removes the record, even without a version. Matching: no reuse for another version, a null or "unknown" version, an age over 7 days, a future date, a changed or non-executable shim, or a corrupt, oversized or symlinked file.
+- `test/cli.test.ts`, one new case on `probedClone`: the agent's own command does not write the file, ingestion does, and starting issue 2 freezes the record with coord's version. The same case checks that issue 2 refuses to start while an old completion mailbox exists. That already works but has no test, and it matters more now that the first action is the plan.
+- `test/state.test.ts`, two existing cases extended. The started event of a newly created issue records R2.plan. A start file without `guardReuse` still parses, a complete record parses, and one with a blank or "unknown" version, a bad fingerprint or no date is refused.
 - `test/machine.test.ts`: new issues begin at the plan, and an issue already at the join still orders the join.
 - `test/agentLifecycle.test.ts`: reuse counts only for the first session, on the same fingerprint, with no probe of its own.
 - `test/runLoop.inputs.test.ts`: the plan action asks for the probe by default. It does not when that agent has a reusable result or has already joined. A peer's result does not count.
 - `test/runLoop.runner.test.ts`: with no session reported yet, the startup line names the source issue and does not say "not yet verified".
-- `test/issueReport.test.ts`: status shows "active, reused from issue 313" with no warning for a completed issue. It shows unverified before a session is reported, and on a running issue whose guard no longer matches.
+- `test/issueReport.test.ts`, one new case on a running issue with a healthy first session and a real matching guard. Status shows "active, reused from issue 313" with the shim unverified, and no warning in the summary or for the agent. The same fixture shows unverified before a session is reported, a warning once the guard changes, and the reused result again after completion.
 - `test/analytics.test.ts`: the first interval is the plan for new journals and the join for older ones.
 
 Updated because they assumed the join comes first:
@@ -130,7 +138,7 @@ Updated because they assumed the join comes first:
 - `test/ownerAttention.test.ts`, `test/runLoop.runner.test.ts` (owner guidance case), `test/integration.test.ts` and the status text in `test/cli.test.ts`.
 - `test/runLoop.workflow.test.ts`: the phase-log and two-handoff cases now start at the join on purpose, which covers upgrading mid-join. Both five-tick loops in the two-handoff case drop to two ticks: one to deliver the action and one to catch a duplicate send.
 
-I prototyped this in a scratch copy, everything except the docs edits. Every changed test file passes there in full, as do typecheck and lint. Every new case, and most of the updated ones, was also run against the unmodified sources and fails there. In the saving case, I broke four rules one at a time (replacement session, denial date, unknown version, shim permission) and the test caught each one. I did not run the full suite.
+I prototyped this in a scratch copy, everything except the docs edits. Every changed test file passes there in full, as do typecheck and lint. Every new case, and most of the updated ones, was also run against the unmodified sources and fails there; within the CLI case, only the mailbox check already passes. I broke seven rules one at a time (replacement session, denial date, missing version, "unknown" version, shim permission, size limit, and reuse in the status summary) and a test caught each one. I did not run the full suite.
 
 The implementer runs each changed test file in full, plus `pnpm lint` and `pnpm typecheck`.
 
@@ -139,7 +147,7 @@ The implementer runs each changed test file in full, plus `pnpm lint` and `pnpm 
 - **Remove the join step entirely.** An issue that is mid-join during an upgrade would have saved state that no longer parses.
 - **Keep the join but make it a private response.** It saves only the commit and push, and still costs every agent a turn.
 - **Run the join and plan actions together.** Coord gives each agent one action at a time. Changing that is a new delivery model for an artifact that carries no information.
-- **Make the plan quote the participation values or the action ID.** Today a submitted plan is checked for being on the branch, its headings and its file map. It is not checked against the session, baseline or automation settings, even after a join, so folding the join does not weaken that check. The join only echoes values coord supplied. A new required reference would add a way to reject a sound plan and cost the agent another turn.
+- **Make the plan quote the participation values or the action ID.** This would catch an agent resubmitting its own old plan. That gap exists today even after a valid join, and later steps contain it (see design item 1). The new rule would add a way to reject a sound plan and cost the agent another turn, in a change meant to save one.
 - **Decide reuse while rendering the action.** The text could change during a task, for example when a permission is saved to the hook file, and coord would send the action again.
 - **Keep reuse in the lifecycle file.** It changes during a task, so the action text would have the same problem.
 - **Trust the agent's reported version.** The issue rules this out.
@@ -153,6 +161,7 @@ The implementer runs each changed test file in full, plus `pnpm lint` and `pnpm 
 - **A broken guard is noticed later.** The acceptance warning now comes when the plan is accepted, not after a one-minute join. With no saved result, startup still warns and the first action still asks for the probe. With one, status shows unverified until the agent reports a session.
 - **A saved result hides a real failure.** Any probe in the session outranks reuse, a probe that does not confirm the guard deletes the record, and 7 days is the limit.
 - **Saving fails.** The workflow continues. A lost good result costs one extra probe. A lost deletion could leave an old good result in place for at most the rest of its 7 days.
+- **An agent submits its own old plan on a reused branch.** It would be accepted as the plan, as it can be today. Reviewers see and vote on that exact commit, and implementation is still tied to this run's baseline. A solo run has no reviewers, so it could follow an outdated plan until the owner reviews the result.
 - **An agent fails to start.** The plan gate now shows it instead of the join gate. Dropping an agent there already works and is covered by the integration test.
 - **Uninstall.** With one workspace, a runtime wipe removes the whole runtime root, including the saved file. The file stays only when several workspaces share that root. Identical hooks reinstalled there could match it again, within the 7-day limit.
 
@@ -169,19 +178,30 @@ Reviews: claude `f93381c061399492dc45e7da658766cc2fcb2d5e`, antigravity `d73e874
 | Change | Outcome |
 | --- | --- |
 | [ballot:antigravity#1] [ballot:claude#1] [ballot:codex#5] Reporting before the first session | Incorporated in design item 5. Startup names the frozen record; status and acceptance need a reported, unreplaced session. The shim stays unverified and a denial alone changes nothing. Tested in the runner, issue report and lifecycle files. |
-| [ballot:antigravity#2] [ballot:claude#2] [ballot:codex#2] When the saved file changes | Incorporated in design items 2 and 3. Start only reads. An unknown version leaves the record unchanged, and a failed probe deletes it even then. The write is the last statement, after the journal event, inside the existing error handling, so a second try/catch is not needed. Coord records an unreadable version as null, never as "unknown". |
+| [ballot:antigravity#2] [ballot:claude#2] [ballot:codex#2] When the saved file changes | Incorporated in design items 2 and 3. Start only reads. A null, blank or literal "unknown" version leaves the record unchanged, and a failed probe deletes it even then. The write is the last statement, after the journal event, inside the existing error handling, so a second try/catch is not needed. My earlier claim that coord never records "unknown" was wrong and is removed. |
 | [ballot:antigravity#3] [ballot:codex#3] Passes after a session is replaced | Incorporated in design item 2. The new shell guard case restarts the session and passes (record unchanged), then fails (deleted), then passes again (still nothing saved), which is codex's A-then-B sequence. |
 | [ballot:antigravity#4] [ballot:claude#3] [ballot:codex#4] Non-executable shim | Incorporated in design item 3, as part of the fingerprint. Returning no policy, as my ballot suggested, replaced Grok's own launch message and failed an existing case in `test/cli.test.ts`. |
 | [ballot:antigravity#5] Date of the denial | Incorporated in design item 2 and tested with a report one day after the denial. |
-| [ballot:antigravity#6] [ballot:claude#4] [ballot:claude#5] Fast-tier tests | Incorporated, with one exception. Both files are in the map. The opening cursor is covered by the started event, which copies it, and by the machine test. Rejected: a size limit and its test. Only coord writes this file, with one short record per agent. |
+| [ballot:antigravity#6] [ballot:claude#4] [ballot:claude#5] Fast-tier tests | Incorporated in full. Both files are in the map, with record validation, the size limit and the started event. The opening cursor is covered by the started event, which copies it, and by the machine test. |
 | [ballot:claude#6] Tick loops (also asked in antigravity#6 and in codex's review) | Incorporated under Tests: two ticks each, passing for every agent in the prototype. |
-| [ballot:codex#6] Issue report and startup tests, no duplicate CLI scenarios | Incorporated. The CLI case now covers only the two-issue flow. |
+| [ballot:codex#6] Issue report and startup tests, no duplicate CLI scenarios | Incorporated. The issue report case covers pre-session, active reuse on a running issue, drift and completed history. The CLI case covers only the two-issue flow. |
 | [ballot:antigravity#7] [ballot:claude#8] Uninstall note | Incorporated in Risks. |
 | [ballot:claude#7] Why the plan carries no participation line | Incorporated in Alternatives Rejected. |
-| [ballot:codex#1] Reference the action ID in the plan | Rejected. The stale-plan case is real, but it exists today: after an accepted join, an old plan on a reused branch already passes, because `src/evidence.ts` checks a plan only for reachability, headings and file map. This issue is about time, and the new rule could cost an extra turn. Boundary: that check is unchanged, and `src/evidence.ts` is not in the file map. It can be proposed as its own issue. |
+| [ballot:codex#1] Reference the action ID in the plan | Rejected, with the loss now stated. Design item 1 says what the join check proved and what covers it; Risks gives the remaining case. Boundaries: `src/cli.ts:1724` refuses a leftover mailbox (now tested), and `src/evidence.ts` ties implementation to this run's session and baseline, as today. `src/evidence.ts` is not in the file map. Checking plans for staleness can be its own issue, since the gap is there today. |
+
+### Changes from the first check of this plan
+
+Codex and claude asked for a revision; antigravity approved without changes.
+
+| Change | Outcome |
+| --- | --- |
+| [verification-1:codex#1] Literal "unknown" version | Incorporated in design item 2, for saving and matching. Tested with null and "unknown": a pass keeps the earlier record, and a failed probe still removes it. |
+| [verification-1:codex#2] [verification-1:claude#1] Record validation and size limit | Incorporated. The state test covers a start file without the field, a valid record and invalid ones. The file is ignored over 16 KB and a version is limited to 256 characters, both in design items 2 and 3. The oversized file is tested. |
+| [verification-1:codex#3] [verification-1:claude#2] Reuse on a running issue | Incorporated in the issue report test, as codex asked. That is the fast tier, so I did not also extend the CLI case as my ballot suggested. |
+| [verification-1:codex#4] What replaces the run-level check | Explained, as the change allows, in design item 1 and Risks. The stale marker without a join is refused at start, and that refusal is now tested. |
 
 ### Review findings about this plan
 
 - **claude** L1 (unknown version) and L2 (uninstall): incorporated in design item 2 and in Risks.
 - **antigravity**, Claude findings 1 to 3 (startup contradiction, unknown version, fast-tier tests): incorporated as above. Its suggestion to count reuse before a session is reported was narrowed to the startup line, as its later ballot also asks, so broken hooks still warn.
-- **codex** findings 1 (version after a restart), 2 (executable shim) and 6 (startup before the handshake): incorporated as above. Finding 3 (participation check): rejected, for the reason given for codex#1. Its closing request to reassess the tick loops: incorporated.
+- **codex** findings 1 (version after a restart), 2 (executable shim) and 6 (startup before the handshake): incorporated as above. Finding 3 (participation check): rejected, for the reasons in design item 1. Its closing request to reassess the tick loops: incorporated.
