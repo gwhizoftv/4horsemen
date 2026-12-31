@@ -1,0 +1,14 @@
+{
+  "protocolVersion": 1,
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "agent": "antigravity",
+  "inputSetHash": "c57dc603b88d60911e73ab72d1586d26143503389061ca9232ee043bfac96b3e",
+  "artifact": "revision-ready",
+  "round": 3,
+  "revisedBranchHead": "630cdb7c347ed77a82a6929d2a38dbcfd0fb951b",
+  "scopeHash": "d51886b1b647bd04eae0f91165950ca4466c2b6718bb726ba90d17f5b8d728a4",
+  "basedOn": [
+    "92d4fc3af1b81e200e2ff8ae9765267e1d419545"
+  ]
+}
