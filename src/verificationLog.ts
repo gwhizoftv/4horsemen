@@ -11,7 +11,7 @@ import { workspaceLocationFromConfig } from "./workspace.js";
 export const verificationMeasurementSchema = z.object({
   measurementId: z.uuid(),
   trigger: z.enum(["hook", "coordinator"]),
-  phase: z.enum(["precommit", "prepush", "candidate", "finalization"]),
+  phase: z.enum(["precommit", "prepush", "candidate", "review", "finalization"]),
   inputIdentity: z.string().min(1),
   classification: z.enum(["coordination", "documentation", "product"]),
   reason: z.string(),
@@ -107,7 +107,7 @@ export const createVerificationIngestor = () => {
             const measurement = row.measurement;
             const from = Date.parse(measurement.startedAt), to = Date.parse(measurement.completedAt);
             if (row.agent !== agent || row.issueSessionId !== start.issueSessionId || measurement.trigger !== "hook" ||
-              entry.name !== `${measurement.measurementId}.json` || measurement.phase === "finalization" || measurement.phase === "candidate" ||
+              entry.name !== `${measurement.measurementId}.json` || ["finalization", "candidate", "review"].includes(measurement.phase) ||
               from < Date.parse(start.createdAt) - 60_000 || from > to || to > Date.parse(now) + 60_000 ||
               measurement.durationMs !== to - from) {
               unlinkSync(path);

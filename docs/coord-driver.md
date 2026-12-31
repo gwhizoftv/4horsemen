@@ -167,6 +167,47 @@ runner cannot stall this coordinator, and the key never has two live runners.
 inside the tick, as finalization always has, with authority re-checked between
 steps; while a suite runs, other agents' completions wait for the next tick.
 
+### Full checks before consensus
+
+New consensus issues save `reviewVerification: true` in `start.json`, in either
+verification mode. Coord then runs the full configured checks, the same policy
+finalization uses, on each selected revision while the agents review it. The
+competing implementations are not checked this way.
+
+Coord writes the ballot orders, waits until each reviewer has been sent its
+order, and then runs the checks inside the tick. Pull-only agents need only the
+published order. Every order names one results file under
+`<issue-root>/inputs/review-verification-<commit>-<policy>.json`. It says
+`pending` first and later `passed`, `failed` or `baseline-failed`, with the
+command, exit code, receipt, log and excerpt. The saved cursor state is the
+authority; coord rewrites the file from it. An open owner question, a pause or a
+hold delays the checks.
+
+Consensus needs both the published ballots and a pass for that exact commit and
+policy. A failure starts the next revision even if every vote approved. The votes
+stay as cast, and the author's order carries the failure. Escalations are still
+answered first.
+
+Nothing after the last allowed revision or a final fix could correct a failure,
+so coord checks those before accepting them and returns a failure to the author
+in the same round. A final review reuses the pass. If its commit has no result,
+coord checks it during the review, and the reviewer must report a failure as a
+blocking finding. Skipping the review does not skip the checks.
+
+If the starting commit fails the same way, coord pauses without using a round.
+`coord status` shows both logs. Repair the shared failure and run `coord resume`
+to check the same commit again. Coord also pauses if a commit fails when no agent
+is left to correct it.
+
+Finalization still runs its own gate and reuses only valid receipts, never the
+saved review status. A check without a `cache` declaration therefore runs in
+review and again at finalization. To reuse its result after evidence cleanup,
+declare `"cache": { "inputs": "tree-excluding-evidence", ... }` with the probes,
+environment and dependencies that affect it.
+
+Issues started before this feature have no `reviewVerification` and keep their
+earlier sequence, with the full checks at finalization only.
+
 ### Post-completion hooks
 
 Declare ordered owner commands in `postComplete`. After the final branch and

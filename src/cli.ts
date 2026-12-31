@@ -1795,7 +1795,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         baseBranch: config.baseBranch,
         maxRevisionRounds: config.maxRevisionRounds,
         // Only runs started with a frozen preference have a final review.
-        ...(profile === "consensus" ? { finalReviewer: config.finalReviewer ?? "antigravity" } : {}),
+        // Likewise for the full checks that must pass before consensus.
+        ...(profile === "consensus" ? { finalReviewer: config.finalReviewer ?? "antigravity", reviewVerification: true as const } : {}),
         prPolicy: config.prPolicy,
         automationDigest: digest.digest,
         automationDigestScheme: "sha256-length-prefixed-v1",

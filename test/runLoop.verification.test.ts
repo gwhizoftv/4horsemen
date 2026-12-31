@@ -77,7 +77,7 @@ describe("coordinator verification gates", () => {
       return { order, observation: { agent: "codex", actionId: order.actionId, submissionSha: productPin,
         status: "satisfied" as const, outstanding: [], productPin } };
     };
-    return { paths, seed, dependencies, calls, loop, observe, implementationPin, consensusSha, finalSha, fail: (name: string | null) => { failing = name; } };
+    return { paths, seed, dependencies, processRunner, calls, loop, observe, implementationPin, consensusSha, finalSha, fail: (name: string | null) => { failing = name; } };
   };
 
   const isBaseline = (worktree: string) => readFileSync(join(worktree, "src/a.ts"), "utf8") === "baseline\n";
@@ -755,6 +755,172 @@ describe("coordinator verification gates", () => {
     gate.calls.length = 0;
     await gate.loop().verifyFinalizationChecks(readStartState(gate.paths), finalOrder, finalObservation, readCursorsState(gate.paths));
     expect(gate.calls.filter((call) => call !== "probe")).toEqual(["install", "lint", "build", "e2e"]);
+
+    // A review of the agreed commit, proposed check included, has the same policy and receipts after cleanup.
+    const start = readStartState(gate.paths);
+    let cursors = readCursorsState(gate.paths);
+    writeCursorsState(gate.paths, { ...cursors, accepted: [{ stepId: "R4.implement", agent: "codex", round: null, submissionSha: gate.implementationPin,
+      productPin: gate.implementationPin, path: ".signals/issue-1/implementation-ready-codex.json", acceptedAt: cursors.updatedAt,
+      checkProposal: { implementationCommitSha: gate.implementationPin, commands: [{ name: "native", argv: ["native"] }],
+        entryPointPaths: ["src/a.ts"], description: "Native regression" } }] });
+    cursors = readCursorsState(gate.paths);
+    const loop = gate.loop();
+    const policy = await loop["reviewPolicy"](start, cursors, "codex", gate.consensusSha);
+    expect(await loop["runReviewChecks"](start, { agent: "codex" }, cursors, gate.consensusSha, policy)).toMatchObject({ status: "passed" });
+    gate.calls.length = 0;
+    cursors = await loop["prepareCheckAmendment"](start, finalOrder, finalObservation, cursors);
+    expect(await loop.verifyFinalizationChecks(start, finalOrder, finalObservation, cursors)).toMatchObject({ status: "satisfied", policyDigest: policy.policyDigest });
+    expect(gate.calls.filter((call) => call !== "probe")).toEqual(["install", "build", "native"]);
+  });
+
+  describe("full checks during review", () => {
+    /** An issue at one R6 step whose product comes from a plain history. */
+    const reviewFixture = (stepId: "R6.revise" | "R6.ballot" | "R6.final-review" | "R6.final-fix", round: number, delivery = "pull") => {
+      const gate = gateFixture("local", plainHistory);
+      const saved = readStartState(gate.paths);
+      writeFileSync(gate.paths.start, JSON.stringify({ ...saved, reviewVerification: true, finalReviewer: "claude", checks: [{ name: "suite", argv: ["suite"] }],
+        agents: saved.agents.map((agent) => agent.id === "claude" ? { ...agent, delivery } : agent) }));
+      const initial = readCursorsState(gate.paths);
+      seedPendingPublication(gate.paths, gate.finalSha);
+      const patch = (change: object) => writeCursorsState(gate.paths, cursorsStateSchema.parse({ ...readCursorsState(gate.paths), ...change }));
+      const revision = (at: number, productPin: string) => ({ stepId: "R6.revise", agent: "codex", round: at, submissionSha: productPin, productPin,
+        path: `.signals/issue-1/revision-ready-codex-round-${at}.json`, acceptedAt: initial.updatedAt });
+      patch({ issueCursor: { stepId, gateId: "gate-6-consensus", round }, accepted: [], publication: initial.publication, agents: initial.agents });
+      const suite = { product: true, baseline: true, missing: false, runs: 0, seen: [] as string[] };
+      const evidence = () => readdirSync(gate.paths.issueInputsRoot).filter((name) => name.startsWith("review-verification-"))
+        .map((name) => JSON.parse(readFileSync(join(gate.paths.issueInputsRoot, name), "utf8")));
+      const processRunner = async (argv: readonly string[], cwd: string) => {
+        const baseline = isBaseline(cwd);
+        if (!baseline) { suite.runs += 1; suite.seen.push(evidence().at(-1).status); }
+        if (suite.missing && !baseline) throw Object.assign(new Error("spawn suite ENOENT"), { code: "ENOENT", path: argv[0] });
+        const ok = baseline ? suite.baseline : suite.product;
+        return { exitCode: ok ? 0 : 1, stdout: "", stderr: ok ? "" : "Error: suite broke" };
+      };
+      gate.dependencies.mirror!.readBlob = async () => null; // Seeded ballots have no commit behind them.
+      const nudge = { busy: false };
+      const terminal = { target: () => "claude", inspectPane: async () => { throw new Error("no pane"); }, capturePane: async () => "", nudge: async (...args: unknown[]) => {
+        if (nudge.busy) return { status: "busy", reason: "claude-no-prompt", stage: "prompt" };
+        (args[6] as () => void)();
+        return { status: "sent" };
+      } };
+      const loop = () => new CoordinatorRunLoop(gate.paths, { ...gate.dependencies, processRunner, terminal: terminal as never, log: () => undefined });
+      return { ...gate, idle: initial.agents, patch, revision, suite, evidence, nudge, loop, tick: () => loop().runTick(),
+        report: () => renderIssueReport(readStartState(gate.paths), readCursorsState(gate.paths)) };
+    };
+
+    it("starts once every reviewer has its order, returns a failure to the author despite approvals, and reuses a pass", async () => {
+      const run = reviewFixture("R6.ballot", 1, "nudge");
+      run.patch({ accepted: [run.revision(1, run.implementationPin)] });
+      Object.assign(run.suite, { product: false });
+      run.nudge.busy = true;
+      await run.tick();
+      expect(run.suite.runs).toBe(0);
+      expect(run.evidence()).toMatchObject([{ status: "pending", productPin: run.implementationPin, command: null, exitCode: null }]);
+      const order = readFileSync(agentRuntimePaths(run.paths, "claude").action, "utf8");
+      expect(order).toContain("## Full check results for this review");
+
+      run.nudge.busy = false;
+      let cursors = await run.tick();
+      expect(run.suite).toMatchObject({ runs: 1, seen: ["pending"] });
+      expect(run.evidence()).toMatchObject([{ status: "failed", round: 1, command: "suite", exitCode: 1, receiptId: null, excerpt: expect.stringContaining("suite broke") }]);
+      expect(readFileSync(run.evidence()[0].logPath, "utf8")).toContain("suite broke");
+      expect(readFileSync(agentRuntimePaths(run.paths, "claude").action, "utf8")).toBe(order);
+
+      const votes = cursors.activeRoster.map((agent) => ({ stepId: "R6.ballot", agent, actionId: actionIdFor(agent), round: 1, responseSha256: sha256(agent),
+        disposition: "approve", rationale: "Approved.", path: "ballot.json", acceptedAt: cursors.updatedAt }));
+      run.patch({ acceptedResponses: votes, ballotBatches: [{ batchId: randomUUID(), kind: "consensus-ballot-batch", round: 1, inputSetHash: "a".repeat(64),
+        activeRoster: cursors.activeRoster, responses: votes.map(({ agent, actionId, responseSha256 }) => ({ agent, actionId, responseSha256 })), paths: ["ballot.json"],
+        branch: "evidence", parentSha: "a".repeat(40), commitSha: "b".repeat(40), status: "published", attempts: 1, error: null, supersedes: null,
+        createdAt: cursors.updatedAt, updatedAt: cursors.updatedAt }] });
+      cursors = await run.tick();
+      expect(cursors.issueCursor).toMatchObject({ stepId: "R6.revise", round: 2 });
+      expect(cursors.acceptedResponses).toEqual(votes);
+      const correction = readFileSync(agentRuntimePaths(run.paths, "codex").action, "utf8");
+      expect(correction).toContain("## Failed full checks to correct");
+      expect(correction).toContain("suite broke");
+
+      Object.assign(run.suite, { product: true, runs: 0 });
+      run.patch({ issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round: 2 }, agents: run.idle,
+        accepted: [run.revision(1, run.implementationPin), run.revision(2, run.consensusSha)] });
+      await run.tick();
+      expect(run.evidence().find((entry) => entry.productPin === run.consensusSha)).toMatchObject({ status: "passed", round: 2, exitCode: 0 });
+      rmSync(join(run.paths.issueInputsRoot, readdirSync(run.paths.issueInputsRoot).find((name) => name.includes(run.consensusSha))!));
+      cursors = run.loop()["recoverReview"](readStartState(run.paths), readCursorsState(run.paths));
+      expect(run.evidence().some((entry) => entry.productPin === run.consensusSha)).toBe(true);
+      await run.loop()["verifyReviewTarget"](readStartState(run.paths), cursors);
+      expect(run.suite.runs).toBe(1);
+
+      // Without its saved result the target is checked again, never assumed to have passed.
+      run.patch({ reviewVerification: undefined });
+      await run.loop()["verifyReviewTarget"](readStartState(run.paths), readCursorsState(run.paths));
+      expect(run.suite.runs).toBe(2);
+    });
+
+    it.each([["R6.revise", 3], ["R6.final-fix", 1]] as const)("checks %s round %s before acceptance, so its author can correct it", async (stepId, round) => {
+      const run = reviewFixture(stepId, round);
+      const submit = async (productPin: string) => {
+        const start = readStartState(run.paths);
+        const order = buildOrder(run.paths, start, readCursorsState(run.paths), "codex", stepId, round, actionIdFor("codex"));
+        run.patch({ agents: { ...readCursorsState(run.paths).agents, codex: { ...readCursorsState(run.paths).agents.codex, stepId,
+          actionId: order.actionId, submissionSha: productPin, status: "verifying" } } });
+        return run.loop()["verifyBeforeAcceptance"](start, order, { agent: "codex", actionId: order.actionId, submissionSha: productPin,
+          status: "satisfied", outstanding: [], productPin }, readCursorsState(run.paths));
+      };
+      Object.assign(run.suite, { missing: true });
+      const rejected = await submit(run.implementationPin);
+      expect(rejected.observation).toMatchObject({ status: "rejected", outstanding: [expect.stringMatching(/suite failed with exit 127.*Missing executable: suite.*log: /s)] });
+      expect(rejected.cursors.paused).toBe(false);
+      expect(readJournal(run.paths).filter((event) => event.type === "final-check")).toEqual([]);
+
+      Object.assign(run.suite, { missing: false });
+      const waiting = vi.spyOn(verification, "runVerification").mockResolvedValueOnce({ status: "waiting", results: [], waitingFor: "suite" });
+      expect((await submit(run.consensusSha)).observation.status).toBe("retry");
+      waiting.mockRestore();
+      expect((await submit(run.consensusSha)).observation.status).toBe("satisfied");
+      const { runs } = run.suite;
+      expect((await submit(run.consensusSha)).observation.status).toBe("satisfied");
+      expect(run.suite.runs).toBe(runs);
+    });
+
+    it("pauses when the starting commit fails the same way, and checks the same target again after a resume", async () => {
+      const run = reviewFixture("R6.ballot", 1);
+      run.patch({ accepted: [run.revision(1, run.implementationPin)] });
+      Object.assign(run.suite, { product: false, baseline: false });
+      expect(await run.tick()).toMatchObject({ manualPaused: true, issueCursor: { stepId: "R6.ballot", round: 1 } });
+      expect(run.evidence()).toMatchObject([{ status: "baseline-failed", baselineLog: expect.any(String) }]);
+      expect(run.report()).toContain("Check suite failed on both the review target and frozen baseline.");
+      Object.assign(run.suite, { product: true, baseline: true });
+      setOwnerPause(run.paths, false);
+      expect(run.report()).toContain("Verification of the review target is pending.");
+      expect((await run.tick()).paused).toBe(false);
+      expect(run.evidence()).toMatchObject([{ status: "passed", failure: null, baselineLog: null }]);
+      expect(run.report()).not.toContain("frozen baseline");
+    });
+
+    it("checks a skipped final review's commit and asks the owner when nobody is left to correct it", async () => {
+      const run = reviewFixture("R6.final-review", 1);
+      const revision = run.revision(1, run.implementationPin);
+      const { activeRoster, updatedAt } = readCursorsState(run.paths);
+      const consensus = { kind: "consensus", algorithm: "unanimous-active-roster-v1", inputSetHash: "c".repeat(64), activeRoster,
+        inputs: [{ kind: "revision", agent: "codex", submissionSha: revision.submissionSha, productPin: revision.productPin, path: revision.path }],
+        decisionId: `consensus:${"c".repeat(64)}:r1`, supersedes: null, decidedAt: updatedAt, round: 1, consensusPin: revision.productPin };
+      run.patch({ accepted: [revision], derived: { ...readCursorsState(run.paths).derived, consensus },
+        finalReview: { authority: { consensus, author: "codex", plans: [], verification: null,
+          revision: { agent: "codex", commitSha: revision.submissionSha, path: revision.path } }, assignment: null,
+        skipped: { by: "owner", reason: "the owner skipped it", at: updatedAt } } });
+      Object.assign(run.suite, { product: false });
+      const cursors = await run.tick();
+      expect(cursors).toMatchObject({ manualPaused: true, issueCursor: { stepId: "R6.final-review" } });
+      expect(run.report()).toContain("no revision or review is left to correct it");
+
+      // A reviewer who is still there must block that commit instead.
+      const review = (severity: "blocking" | "minor") => run.loop()["reviewAgainstChecks"](readStartState(run.paths), cursors, { agent: "claude",
+        actionId: actionIdFor("claude"), submissionSha: "e".repeat(40), status: "satisfied", outstanding: [], finalReview: { actionId: actionIdFor("claude"),
+          inputSetHash: "a".repeat(64), reviewedSha: run.implementationPin, verdict: "Reviewed.",
+          findings: [{ id: "F1", severity, path: "src/a.ts", line: 1, rule: "Rule.", failure: "Failure." }] } });
+      expect(review("minor")).toMatchObject({ status: "rejected", outstanding: [expect.stringContaining("Report this as a blocking finding")] });
+      expect(review("blocking").status).toBe("satisfied");
+    });
   });
 
   it("leaves local-mode submissions to the hooks and binds recorded results into later actions", async () => {
@@ -837,7 +1003,7 @@ describe("advisory verification ingestion", () => {
     const ingest = createVerificationIngestor();
     for (const changed of [
       { ...row, issueSessionId: null }, { ...row, issueSessionId: "stale" },
-      { ...row, measurement: { ...measurement, trigger: "coordinator" } },
+      { ...row, measurement: { ...measurement, trigger: "coordinator" } }, { ...row, measurement: { ...measurement, phase: "review" } },
       { ...row, measurement: { ...measurement, startedAt: "2000-01-01T00:00:00.000Z", completedAt: "2000-01-01T00:00:00.000Z" } },
       { ...row, measurement: { ...measurement, startedAt: "2099-01-01T00:00:00.000Z", completedAt: "2099-01-01T00:00:00.000Z" } },
       { ...row, measurement: { ...measurement, startedAt: now } },

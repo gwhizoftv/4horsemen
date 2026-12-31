@@ -549,6 +549,8 @@ export const startStateSchema = z
      * keeps the earlier sequence through every recovery.
      */
     finalReviewer: agentIdSchema.optional(),
+    /** Full checks must pass before consensus. Absent keeps the earlier sequence, also without a default. */
+    reviewVerification: z.literal(true).optional(),
     automationDigest: digestSchema,
     automationDigestScheme: z.literal("sha256-length-prefixed-v1"),
     automationDigestSources: z
@@ -785,6 +787,19 @@ export const derivedStateSchema = z
   })
   .strict();
 
+const checkResultSchema = z
+  .object({
+    name: z.string().min(1),
+    argv: z.array(z.string()).min(1),
+    exitCode: z.number().int(),
+    reused: z.boolean().optional(),
+    joined: z.boolean().optional(),
+    receiptId: z.string().min(1).optional(),
+    logPath: z.string().min(1).optional(),
+    attempts: z.number().int().min(1).optional()
+  })
+  .strict();
+
 export const acceptedSubmissionSchema = z
   .object({
     stepId: stepIdSchema,
@@ -800,22 +815,7 @@ export const acceptedSubmissionSchema = z
     disposition: z.enum(["approve", "revise", "escalate"]).optional(),
     approvedPaths: z.array(z.string().min(1)).optional(),
     choice: agentIdSchema.optional(),
-    checkResults: z
-      .array(
-        z
-          .object({
-            name: z.string().min(1),
-            argv: z.array(z.string()).min(1),
-            exitCode: z.number().int(),
-            reused: z.boolean().optional(),
-            joined: z.boolean().optional(),
-            receiptId: z.string().min(1).optional(),
-            logPath: z.string().min(1).optional(),
-            attempts: z.number().int().min(1).optional()
-          })
-          .strict()
-      )
-      .optional(),
+    checkResults: z.array(checkResultSchema).optional(),
     path: z.string().min(1),
     acceptedAt: timestampSchema
   })
@@ -1023,6 +1023,37 @@ const finalReviewStateSchema = z.object({
   }).strict().optional()
 }).strict();
 
+/** The full configured checks of one product commit under one check policy. */
+const reviewVerificationRecordSchema = z.object({
+  productPin: gitShaSchema,
+  policyDigest: digestSchema,
+  status: z.enum(["pending", "passed", "failed", "baseline-failed"]),
+  checkResults: z.array(checkResultSchema),
+  failure: z.string().optional(),
+  excerpt: z.string().optional(),
+  baselineExcerpt: z.string().optional(),
+  baselineLog: z.string().optional(),
+  /** Saved with a manual pause; the first tick after the owner resumes checks this target again. */
+  awaitingOwner: z.literal(true).optional(),
+  updatedAt: timestampSchema
+}).strict();
+
+const reviewVerificationStateSchema = z.object({
+  issueSessionId: issueSessionIdSchema,
+  baselineSha: gitShaSchema,
+  /** The one submission being decided. `actionId` is set while it is not accepted yet. */
+  binding: z.object({
+    stepId: z.enum(["R6.revise", "R6.ballot", "R6.final-review", "R6.final-fix"]),
+    round: z.number().int().min(1),
+    agent: agentIdSchema,
+    actionId: actionIdSchema.nullable(),
+    submissionSha: gitShaSchema,
+    productPin: gitShaSchema,
+    policyDigest: digestSchema
+  }).strict(),
+  records: z.array(reviewVerificationRecordSchema)
+}).strict();
+
 export const cursorsStateSchema = z
   .object({
     formatVersion: z.literal(RUNTIME_FORMAT_VERSION),
@@ -1050,6 +1081,7 @@ export const cursorsStateSchema = z
     checkAmendments: z.array(checkAmendmentSchema).optional(),
     /** Present once an enabled run concludes its consensus or records a skip. */
     finalReview: finalReviewStateSchema.optional(),
+    reviewVerification: reviewVerificationStateSchema.optional(),
     postComplete: z.array(postCompleteRecordSchema).optional(),
     // Publication precedes hooks and cleanup. Older runs have no teardown record.
     teardown: z.object({
@@ -1744,6 +1776,44 @@ export const currentFinalRetry = (cursors: CursorsState) => {
   const retry = cursors.finalRetry;
   return retry && activeFinalAction(cursors, retry) && cursors.agents[retry.agent]?.submissionSha === retry.submissionSha
     ? retry : undefined;
+};
+
+export type ReviewVerificationState = z.infer<typeof reviewVerificationStateSchema>;
+export type ReviewVerificationRecord = z.infer<typeof reviewVerificationRecordSchema>;
+
+/** The live check of the submission being decided; undefined once anything it is bound to has changed. */
+export const currentReviewVerification = (
+  start: Pick<StartState, "issueSessionId" | "baselineSha" | "reviewVerification">, cursors: CursorsState
+): { binding: ReviewVerificationState["binding"]; record: ReviewVerificationRecord } | undefined => {
+  const state = cursors.reviewVerification;
+  if (!start.reviewVerification || state === undefined || cursors.completed || cursors.abandoned ||
+      state.issueSessionId !== start.issueSessionId || state.baselineSha !== start.baselineSha) return undefined;
+  const { binding } = state;
+  if (cursors.issueCursor.stepId !== binding.stepId || cursors.issueCursor.round !== binding.round) return undefined;
+  const cursor = cursors.agents[binding.agent];
+  const live = binding.actionId !== null
+    ? cursor?.actionId === binding.actionId && cursor.submissionSha === binding.submissionSha
+    : cursors.accepted.some((entry) => entry.agent === binding.agent && entry.submissionSha === binding.submissionSha &&
+      entry.productPin === binding.productPin);
+  const record = state.records.find((entry) => entry.productPin === binding.productPin && entry.policyDigest === binding.policyDigest);
+  return live && record !== undefined ? { binding, record } : undefined;
+};
+
+/** Whether full checks allow this product to go on. Anything but a live matching result is pending. */
+export const reviewVerificationStatus = (
+  start: StartState, cursors: CursorsState, productPin: string | undefined
+): ReviewVerificationRecord["status"] => {
+  if (!start.reviewVerification) return "passed";
+  const current = currentReviewVerification(start, cursors);
+  return current !== undefined && current.binding.productPin === productPin ? current.record.status : "pending";
+};
+
+/** The revision under ballot, or null when its consensus is already recorded and only its roster is being confirmed. */
+export const undecidedRevision = (cursors: CursorsState, round: number): AcceptedSubmission | null => {
+  const revision = cursors.accepted.find((entry) => entry.stepId === "R6.revise" && entry.round === round &&
+    entry.agent === cursors.derived.implementationSelection?.reviser && cursors.activeRoster.includes(entry.agent));
+  const { consensus } = cursors.derived;
+  return revision === undefined || (consensus?.round === round && consensus.consensusPin === revision.productPin) ? null : revision;
 };
 
 /**

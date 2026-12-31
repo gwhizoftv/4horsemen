@@ -189,6 +189,25 @@ const candidateResultsSection = (results: InternalOrder["candidateResults"] = []
     `${PATH_ENCODING_NOTE}\n\n` + lines.join("\n");
 };
 
+const reviewEvidenceSection = (evidence: InternalOrder["reviewEvidence"]): string => {
+  if (evidence === undefined || !shaPattern.test(evidence.productPin)) return "";
+  const path = encodePath(evidence.path);
+  if (evidence.failed !== undefined) {
+    const { command, exitCode, failure, excerpt, logPath } = evidence.failed;
+    return "\n\n## Failed full checks to correct\n\n" +
+      `Coord ran the full configured checks on \`${evidence.productPin}\` and they failed. ` +
+      "Correct the cause even if every reviewer approved that commit. The values below are JSON-encoded.\n\n" +
+      `- Command: ${JSON.stringify(command)}, exit ${exitCode ?? "unavailable"}\n- Failure: ${JSON.stringify(failure)}\n` +
+      `- Excerpt: ${JSON.stringify(excerpt)}\n- Log: ${logPath === null ? "none" : encodePath(logPath)}\n- Full results: ${path}`;
+  }
+  return "\n\n## Full check results for this review\n\n" +
+    `Coord runs the full configured checks on \`${evidence.productPin}\` while you review. Results: ${path}\n\n` +
+    "Do not run the suite yourself. Before you submit, read that file. `pending` means the checks have not finished: " +
+    "finish your review, then read it again. If it says `failed`, read the named log, judge the cause and ask for the " +
+    "correction in your review. If it cannot finish while you wait, submit and say the result was pending. " +
+    "A missing or pending result is not a pass, and coord does not finalize the change without one.";
+};
+
 const WIDER_RUN_NOTE =
   "Only when this issue is about the tests themselves may its approved plan explicitly ask for a wider run.";
 
@@ -223,7 +242,7 @@ const verificationSection = (order: InternalOrder): string => {
       ? REVIEW_TESTS_RULE + " "
       : "Reviewers read existing verification results for unchanged implementations and run additional tests only to investigate a finding; missing results are not a pass. ";
   }
-  return candidateResultsSection(order.candidateResults) + "\n\n## Verification responsibilities\n\n" + responsibility +
+  return candidateResultsSection(order.candidateResults) + reviewEvidenceSection(order.reviewEvidence) + "\n\n## Verification responsibilities\n\n" + responsibility +
     coordinatorVerificationNote(order) + "\n\n" + reviewer +
     "Hooks classify the staged index and outgoing ranges: allowlisted documentation uses the declared docs profile; mixed or unknown changes retain product checks. " +
     "The coordinator validates artifacts, pins, and evidence, and owns any configured final checks at the approved pin against the frozen issue baseline. " +

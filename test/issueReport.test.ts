@@ -378,3 +378,26 @@ it("reports empty checks and pending future entry points without fabricating a p
   expect(report).toContain("Pending future check: Native suite has not merged");
   expect(report).not.toContain("Added checks verified");
 });
+
+it("explains a shared failure of the review checks and how to resume, only while that target is current", () => {
+  const run = { ...start("owner-only"), reviewVerification: true as const };
+  const policyDigest = "9".repeat(64);
+  const submission = { stepId: "R6.revise", agent: "cursor", submissionSha: "c".repeat(40), path: ".signals/issue-1/revision.json", acceptedAt: run.createdAt };
+  const state = cursorsStateSchema.parse({ ...initialCursors(run, run.createdAt), manualPaused: true, paused: true,
+    issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round: 1 },
+    accepted: [{ ...submission, round: 1, productPin: pin }, { ...submission, round: 2, submissionSha: impl, productPin: impl }],
+    reviewVerification: { issueSessionId: run.issueSessionId, baselineSha: run.baselineSha,
+      binding: { stepId: "R6.ballot", round: 1, agent: "cursor", actionId: null, submissionSha: submission.submissionSha, productPin: pin, policyDigest },
+      records: [{ productPin: pin, policyDigest, status: "baseline-failed", awaitingOwner: true, failure: "check failed with exit 1", updatedAt: run.createdAt,
+        checkResults: [{ name: "check", argv: ["true"], exitCode: 1, logPath: "/logs/target.log" }],
+        excerpt: "target excerpt", baselineExcerpt: "baseline excerpt", baselineLog: "/logs/baseline.log" }] } });
+  const report = renderIssueReport(run, state);
+  expect(report).toContain("Check check failed on both the review target and frozen baseline.\n" +
+    `Review target ${pin}: target excerpt (log: /logs/target.log)\nBaseline ${run.baselineSha}: baseline excerpt (log: /logs/baseline.log)\n` +
+    "Repair the shared failure and run coord resume --issue 1 --coord-runtime '/runtime' to verify the review target again.");
+  const review = state.reviewVerification!;
+  const replaced = { ...state, issueCursor: { ...state.issueCursor, round: 2 }, reviewVerification: { ...review,
+    binding: { ...review.binding, round: 2, submissionSha: impl, productPin: impl },
+    records: [...review.records, { productPin: impl, policyDigest, status: "pending" as const, checkResults: [], updatedAt: run.createdAt }] } };
+  expect(renderIssueReport(run, replaced)).not.toContain("review target");
+});
