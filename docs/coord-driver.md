@@ -177,7 +177,7 @@ competing implementations are not checked this way.
 Coord writes the ballot orders, waits until each reviewer has been sent its
 order, and then runs the checks inside the tick. Pull-only agents need only the
 published order. Every order names one results file under
-`<issue-root>/inputs/review-verification-<commit>-<policy>.json`. It says
+`<issue-root>/inputs/review-verification-<commit>.json`. It says
 `pending` first and later `passed`, `failed` or `baseline-failed`, with the
 command, exit code, receipt, log and excerpt. The saved cursor state is the
 authority; coord rewrites the file from it. An open owner question, a pause or a
@@ -190,7 +190,9 @@ answered first.
 
 Nothing after the last allowed revision or a final fix could correct a failure,
 so coord checks those before accepting them and returns a failure to the author
-in the same round. A final review reuses the pass. If its commit has no result,
+in the same round. A check proposal that cannot be adopted returns to its author
+in any round, even if the same commit passed without it. A final review reuses the
+pass. If its commit has no result,
 coord checks it during the review, and the reviewer must report a failure as a
 blocking finding. Skipping the review does not skip the checks.
 

@@ -6,6 +6,7 @@ import { plainHistory } from "./support/plainHistory.js";
 import { git, headOf } from "./support/workspaceFixture.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentRuntimePaths } from "../src/paths.js";
+import { decide } from "../src/machine.js";
 import { buildOrder, CoordinatorRunLoop, decideFinalizationChecks, type RunLoopDependencies } from "../src/runLoop.js";
 import * as checkAmendments from "../src/checkAmendments.js";
 import { sha256 } from "../src/hash.js";
@@ -856,15 +857,49 @@ describe("coordinator verification gates", () => {
       expect(run.suite.runs).toBe(2);
     });
 
+    /** A proposal whose entry point cannot be looked up, because this fixture's mirror is not a repository. */
+    const unresolvable = (pin: string) => ({ implementationCommitSha: pin, commands: [{ name: "extra", argv: ["extra"] }],
+      entryPointPaths: ["src/a.ts"], description: "Extra check" });
+
+    it("does not let a saved pass answer for a check proposal it never covered, or start work while the owner is asked", async () => {
+      const run = reviewFixture("R6.ballot", 1);
+      const { consensusSha: pin, implementationPin: signal } = run;
+      run.patch({ accepted: [run.revision(1, pin)] });
+      await run.tick();
+      expect(run.evidence()).toMatchObject([{ status: "passed", productPin: pin }]);
+
+      const saved = readCursorsState(run.paths);
+      const question = { id: randomUUID(), kind: "ballot-escalation", round: 1, allowedAnswers: ["retry"], createdAt: saved.updatedAt };
+      run.patch({ accepted: [{ ...run.revision(1, pin), submissionSha: signal, checkProposal: unresolvable(pin) }], ownerQuestion: question });
+      const start = readStartState(run.paths);
+      const asked = readCursorsState(run.paths);
+      expect(await run.loop()["bindReviewTarget"](start, asked)).toBe(asked);
+      expect(run.evidence()).toMatchObject([{ status: "passed" }]);
+
+      run.patch({ ownerQuestion: null });
+      const bound = await run.loop()["bindReviewTarget"](start, readCursorsState(run.paths));
+      expect(run.evidence()).toMatchObject([{ status: "pending" }]);
+      const failed = await run.loop()["verifyReviewTarget"](start, bound);
+      expect(run.evidence()).toMatchObject([{ status: "failed", failure: expect.stringContaining("Cannot adopt check proposal") }]);
+      expect(decide({ start, cursors: failed })).not.toContainEqual(expect.objectContaining({ type: "derive-consensus" }));
+
+      // A problem that clears before the checks run is not recorded against the policy that then passes.
+      run.patch({ reviewVerification: bound.reviewVerification, accepted: [{ ...run.revision(1, pin), submissionSha: signal }] });
+      const cleared = await run.loop()["verifyReviewTarget"](start, readCursorsState(run.paths));
+      expect(cleared.reviewVerification!.binding.policyDigest).toBe(saved.reviewVerification!.binding.policyDigest);
+      expect(run.evidence()).toMatchObject([{ status: "passed" }]);
+      expect(run.suite.runs).toBe(1);
+    });
+
     it.each([["R6.revise", 3], ["R6.final-fix", 1]] as const)("checks %s round %s before acceptance, so its author can correct it", async (stepId, round) => {
       const run = reviewFixture(stepId, round);
-      const submit = async (productPin: string) => {
+      const submit = async (productPin: string, checkProposal?: ReturnType<typeof unresolvable>, at: number = round) => {
         const start = readStartState(run.paths);
-        const order = buildOrder(run.paths, start, readCursorsState(run.paths), "codex", stepId, round, actionIdFor("codex"));
+        const order = buildOrder(run.paths, start, readCursorsState(run.paths), "codex", stepId, at, actionIdFor("codex"));
         run.patch({ agents: { ...readCursorsState(run.paths).agents, codex: { ...readCursorsState(run.paths).agents.codex, stepId,
           actionId: order.actionId, submissionSha: productPin, status: "verifying" } } });
         return run.loop()["verifyBeforeAcceptance"](start, order, { agent: "codex", actionId: order.actionId, submissionSha: productPin,
-          status: "satisfied", outstanding: [], productPin }, readCursorsState(run.paths));
+          status: "satisfied", outstanding: [], productPin, checkProposal }, readCursorsState(run.paths));
       };
       Object.assign(run.suite, { missing: true });
       const rejected = await submit(run.implementationPin);
@@ -880,6 +915,12 @@ describe("coordinator verification gates", () => {
       const { runs } = run.suite;
       expect((await submit(run.consensusSha)).observation.status).toBe("satisfied");
       expect(run.suite.runs).toBe(runs);
+
+      // The same commit passed without this proposal, in the round that must run the checks and in an earlier one.
+      for (const at of [round, 1]) {
+        expect((await submit(run.consensusSha, unresolvable(run.consensusSha), at)).observation).toMatchObject({ status: "rejected",
+          outstanding: [expect.stringContaining("Cannot adopt check proposal")] });
+      }
     });
 
     it("pauses when the starting commit fails the same way, and checks the same target again after a resume", async () => {

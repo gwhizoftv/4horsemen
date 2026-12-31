@@ -1193,8 +1193,9 @@ export const buildOrder = (
 };
 
 /** One stable file per checked commit and policy, so a result that settles later never changes a delivered order. */
-const reviewEvidencePath = (paths: IssueRuntimePaths, record: Pick<ReviewVerificationRecord, "productPin" | "policyDigest">): string =>
-  containedPath(paths.issueInputsRoot, `review-verification-${record.productPin}-${record.policyDigest}.json`);
+/** One file per commit, so the path in a delivered order stays right if the commit's checks are resolved again. */
+const reviewEvidencePath = (paths: IssueRuntimePaths, record: Pick<ReviewVerificationRecord, "productPin">): string =>
+  containedPath(paths.issueInputsRoot, `review-verification-${record.productPin}.json`);
 
 /** Reviewers get only the path, so their order stays the same bytes; an author gets the settled failure. */
 const reviewEvidenceFor = (
@@ -3914,8 +3915,10 @@ export class CoordinatorRunLoop {
       return { ...this.checkPolicy(start, pin, await this.checkAdditions(start, cursors, author, pin, incoming)), problem: null };
     } catch (error) {
       if (error instanceof StateConflictError) throw error;
-      return { ...this.checkPolicy(start, pin, undefined),
-        problem: `Cannot adopt check proposal: ${error instanceof Error ? error.message : String(error)}` };
+      const problem = `Cannot adopt check proposal: ${error instanceof Error ? error.message : String(error)}`;
+      const base = this.checkPolicy(start, pin, undefined);
+      // Its own digest: a pass saved for the checks without the proposal must not answer for it.
+      return { ...base, policyDigest: sha256(`${base.policyDigest}\0${problem}`), problem };
     }
   }
 
@@ -3937,7 +3940,7 @@ export class CoordinatorRunLoop {
   /** Bind the step's target before its orders are written, so each order can name the results file. */
   private async bindReviewTarget(start: StartState, cursors: CursorsState): Promise<CursorsState> {
     const target = this.reviewTarget(start, cursors)?.binding;
-    if (target === undefined) return cursors;
+    if (target === undefined || cursors.ownerQuestion !== null) return cursors;
     const bound = currentReviewVerification(start, cursors)?.binding;
     if (bound !== undefined && bound.actionId === null && bound.submissionSha === target.submissionSha) return cursors;
     const { policyDigest } = await this.reviewPolicy(start, cursors, target.agent, target.productPin);
@@ -4047,6 +4050,11 @@ export class CoordinatorRunLoop {
     if (!this.reviewersHaveOrders(start, cursors)) return cursors;
     const policy = await this.reviewPolicy(start, cursors, agent, productPin);
     this.authority(cursors);
+    // The result belongs to the policy that ran, which a proposal problem that has since cleared would change.
+    if (currentReviewVerification(start, cursors)?.binding.policyDigest !== policy.policyDigest) {
+      cursors = this.bindReview(start, cursors, { ...target.binding, policyDigest: policy.policyDigest });
+      if (reviewVerificationStatus(start, cursors, productPin) === "passed") return cursors;
+    }
     const outcome = await this.runReviewChecks(start, { agent }, cursors, productPin, policy);
     this.authority(cursors);
     return outcome === null ? cursors : this.settleReview(start, cursors, outcome, target.correctable);
@@ -4055,6 +4063,7 @@ export class CoordinatorRunLoop {
   /**
    * The last revision and every final fix are checked before acceptance: no
    * later step could correct them, so a failure returns to the author here.
+   * A check proposal that cannot be used returns from every round.
    */
   private async verifyBeforeAcceptance(
     start: StartState, order: InternalOrder, observation: EvidenceObservation, cursors: CursorsState
@@ -4062,9 +4071,11 @@ export class CoordinatorRunLoop {
     const { productPin } = observation;
     const { stepId, round } = order;
     if (!start.reviewVerification || observation.status !== "satisfied" || productPin === undefined || round === null ||
-        (stepId !== "R6.final-fix" && (stepId !== "R6.revise" || round < start.maxRevisionRounds))) return { cursors, observation };
+        (stepId !== "R6.final-fix" && stepId !== "R6.revise")) return { cursors, observation };
     const policy = await this.reviewPolicy(start, cursors, order.agent, productPin, observation.checkProposal);
     this.authority(cursors);
+    if (policy.problem !== null) return { cursors, observation: { ...observation, status: "rejected", outstanding: [policy.problem] } };
+    if (stepId === "R6.revise" && round < start.maxRevisionRounds) return { cursors, observation };
     cursors = this.bindReview(start, cursors, { stepId, round, agent: order.agent, actionId: order.actionId,
       submissionSha: observation.submissionSha, productPin, policyDigest: policy.policyDigest });
     if (reviewVerificationStatus(start, cursors, productPin) === "passed") return { cursors, observation };
