@@ -271,10 +271,11 @@ const COMMAND_KEY = "(?:enter|return|esc(?:ape)?)";
 const KEY_NAME = `(?:${COMMAND_KEY}|space|tab)`;
 const KEY_ACTION = String.raw`(?:to\s+\w+|accept|allow|apply|approve|cancel|choose|confirm|continue|decline|deny|dismiss|exit|go back|move|navigate|proceed|reject|select|submit|toggle)`;
 const CHOICE_OR_KEY = new RegExp([
-  String.raw`^\[?\d+[.)\]]\s|(?<![\w./-])y(?:es)?\s*\/\s*no?(?![\w./-])`,
+  // A period can end an instruction, but "y/n.txt" and "press enter.log" are paths.
+  String.raw`^\[?\d+[.)\]]\s|(?<![\w./-])y(?:es)?\s*\/\s*no?(?!\.?[\w/-])`,
   String.raw`^(?:allow|approve|confirm|deny|reject)(?:$|\s+\w)`,
   String.raw`^(?:do you want|do you trust|would you like|are you sure)\b.*\?$`,
-  String.raw`(?<![\w./-])press\s+(?:any|[yn]|ctrl[+-]\w+|${KEY_NAME})(?![\w./-])`,
+  String.raw`(?<![\w./-])press\s+(?:any|[yn]|ctrl[+-]\w+|${KEY_NAME})(?!\.?[\w/-])`,
   String.raw`\[\s*${KEY_NAME}\s*\]|(?<![\w./-])${COMMAND_KEY}\s*[=:]`,
   // Modified keys are instructions too, except Claude's ordinary mode switch.
   String.raw`(?<![\w./-])${KEY_NAME}\s+${KEY_ACTION}\b(?<!shift\+tab\s+to\s+cycle)`,
@@ -1456,8 +1457,12 @@ const promptProblem = (paneText: string, vendor: "antigravity" | "claude"): stri
   const first = lines[at];
   if (!first) return UNKNOWN_PROMPT;
   if (!composerLineEmpty(first.raw, vendor)) return draftProblem(first, first);
-  const earlier = lines.slice(0, at).find((line, index) => line.plain.startsWith(marker) && first.row - line.row === at - index);
-  if (earlier) return draftProblem(earlier, earlier);
+  const earlier = lines.findIndex((line, index) => index < at && line.plain.startsWith(marker) && first.row - line.row === at - index);
+  if (earlier >= 0) {
+    // A trailing marker can belong to a draft whose first row is empty.
+    const draft = lines.slice(earlier, at).find((line) => !line.plain.startsWith(marker) || !composerLineEmpty(line.raw, vendor));
+    return draft ? draftProblem(draft, lines[earlier]!) : UNKNOWN_PROMPT;
+  }
   const footer = lines[at + 1];
   if (!footer) return UNKNOWN_PROMPT;
   if (!UNBOXED_FOOTER[vendor].test(footer.plain)) return belowProblem(footer);

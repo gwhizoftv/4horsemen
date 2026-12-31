@@ -2018,6 +2018,7 @@ describe("tmux boundary", () => {
       ["claude", claudePane(sample, "Run this command?\nRun once\nSkip\nEnter to run")],
       ["claude", claudePane(sample, "Run this command?\nRun once\nSkip\nCtrl+Enter to confirm")],
       ["claude", claudePane(sample, "Enter to close")],
+      ["claude", claudePane(sample, "Press Enter.")],
       ["claude", claudePane(sample, "-- VISUAL")],
       ["claude", claudePane(sample, "Opus", "✻ Thinking… (3s · esc to interrupt)")],
       ["muse", musePane("", "\n  owner draft")],
@@ -2025,6 +2026,8 @@ describe("tmux boundary", () => {
       ["codex", "Choose one\n› 1. Yes\n  2. No\n↑/↓ Navigate  enter Select"],
       ["codex", "Choose one\n› 1. Yes\n  ? for shortcuts"],
       ["codex", "Choose one\n› Yes\n  No\n  ? for shortcuts"],
+      ["codex", boxedCodexPane("Reply y/n.")],
+      ["codex", boxedCodexPane("Press Ctrl+C.")],
       ["codex", unboxedCodexPane(sample, "  ? for shortcuts · Enter to select")],
       ["codex", "Choose one\n› Choice\n  2. No\n  ? for shortcuts"],
       ["codex", codexPane("done", sample, "Normal")]
@@ -2780,6 +2783,7 @@ describe("restarting a final reviewer in place", () => {
     ["claude", "a question mark and branch names", claudePane("", "ready?\n  fix-enter-key · issue-1/esc · press-release · main ↑1 ↓2")],
     ["claude", "resource counts", claudePane("", "disk space: 120GB free\ntab: 3 of 5\n↓2 ↑1 main")],
     ["claude", "key names in paths", claudePane("", "feat/esc: 3 files\nfeat/enter = 1\nfeat.return: 2\nrepo · feature/y/n · main")],
+    ["claude", "file extensions after key and choice names", claudePane("", "y/n.txt · press enter.log")],
     ["claude", "status rows starting with action words", claudePane("", "approve/login-flow\nallow/cors-fix\nconfirm · Opus")],
     ["claude", "a boxed prompt under an answer that quotes its status row", claudePane("", "Opus", quoted)],
     ["claude", "a prompt without a box", "❯ \n-- INSERT --\n"],
@@ -2805,6 +2809,7 @@ describe("restarting a final reviewer in place", () => {
       "Continue?\nYes, continue\nNo, go back", "Delete it?\nNo, keep it", "Continue?\nYes   No", "Continue?\nCancel. Go back",
       "Run this command?\nRun once\nSkip\nEnter to run", "Enter to close", "Return to retry", "Space to toggle",
       "Run this command?\nRun once\nSkip\nCtrl+Enter to confirm", "Shift+Enter to confirm",
+      "Press Enter.", "To confirm, press Esc.", "Press Ctrl+C.", "Reply y/n.", "Answer yes/no. Then wait.",
       "Press ctrl+c to cancel", "↓/↑ to move", "↑/↓ to pick", "Approve", "Allow once", "y/n", "yes/no"
     ].map((dialog) => ["claude", dialog, claudePane("", dialog)]),
     ["claude", "an unmarked action and cancel", claudePane("", "Overwrite existing file?\n  Overwrite\n  Cancel")],
@@ -2812,7 +2817,7 @@ describe("restarting a final reviewer in place", () => {
     ["claude", "a draft under a blank row without a box", "❯ \nmy draft\n"],
     ["claude", "that draft above a footer", "❯ \nmy draft\n-- INSERT --\n"],
     ["claude", "a draft that continues after a footer", "❯ \n-- INSERT --\nmy draft\n"],
-    ["claude", "a draft ending in a lone marker", "❯ \nmy draft\n❯ \n-- INSERT --\n"],
+    ["claude", "a draft ending in a lone marker", "❯ \nmy draft\n❯ \n-- INSERT --\n", 'its prompt holds text on line 2: "my draft"'],
     ["claude", "a running turn above its box", claudePane("", "Opus", "✻ Thinking… (3s · esc to interrupt)\n  ⎿ Tip: use /clear"), "its screen shows a running turn"],
     ["claude", "a running turn in its footer", claudePane("", "Opus · esc to interrupt"), "its screen shows a running turn"],
     ["claude", "a running turn that shows only its timer", "✽ Reading files (12s · 1.2k tokens)\n\n❯ \n-- INSERT --\n", "its screen shows a running turn"],
@@ -2860,6 +2865,7 @@ describe("restarting a final reviewer in place", () => {
     ["claude", claudePane("", "Opus", "Usage limit reached · please wait"), '"Usage limit reached · please wait"'],
     ["antigravity", agyPane(">", "Allow this command? (y/n)"), '"Allow this command? (y/n)"'],
     ["antigravity", olderAgy("> my draft\n? for shortcuts · Gemini\n"), 'line 1: "> my draft"'],
+    ["antigravity", olderAgy("> \nmy draft\n> \n? for shortcuts · Gemini\n"), 'line 2: "my draft"'],
     ["antigravity", agyPane(">", undefined, "Verifying your account"), 'antigravity-verify-overlay): "Verifying your account"'],
     ["codex", boxedCodexPane() + "\nUnexpected row", '"Unexpected row"']
   ] as [Vendor, string, string][])("quotes the blocking %s row on either capture (case %#)", async (id, screen, quote) => {
