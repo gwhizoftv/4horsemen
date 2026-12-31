@@ -1448,7 +1448,7 @@ export class CoordinatorRunLoop {
       const saved = start.guardReuse?.[agent.id];
       const coverage = containmentCoverage(entry, binding, saved);
       // The one-time launch report can precede the first session event.
-      const reused = entry?.sessionId === null && saved?.binding === binding ? saved : coverage.reused;
+      const reused = entry?.sessionId == null && saved?.binding === binding ? saved : coverage.reused;
       if (reused) {
         this.log(`[OK] ${agent.id}: Git guard active, reused from issue ${reused.issue} (verified ${reused.verifiedAt}, version ${reused.version}).`);
         continue;

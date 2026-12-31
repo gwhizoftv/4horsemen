@@ -70,7 +70,7 @@ export const reusableGuards = (
 };
 
 // Serialize only the owner file update, after lifecycle and journal locks are released.
-const updateGuard = (root: string, agent: string, observedAt: string, record?: VerifiedGuard): void => {
+const updateGuard = (root: string, agent: string, record?: VerifiedGuard): void => {
   const path = guardFile(root);
   const lock = `${path}.lock`;
   assertNoSymlink(root, lock);
@@ -78,7 +78,8 @@ const updateGuard = (root: string, agent: string, observedAt: string, record?: V
   try {
     const saved = readGuards(root);
     const prior = saved[agent];
-    if (prior && Date.parse(prior.verifiedAt) > Date.parse(observedAt)) return;
+    // Order competing successes by denial time. An accepted failure always invalidates reuse.
+    if (record && prior && Date.parse(prior.verifiedAt) > Date.parse(record.verifiedAt)) return;
     if (record) saved[agent] = record;
     else if (prior) delete saved[agent];
     else return;
@@ -430,13 +431,13 @@ export const ingestContainmentProbe = (paths: IssueRuntimePaths, clone: string, 
       eventId: `containment-probe:${agent}:${probe.sessionId}:${probe.binding}:${probe.at}`
     } });
     if (coverage.hook !== "active") {
-      updateGuard(paths.coordRoot, agent, probe.at);
+      updateGuard(paths.coordRoot, agent);
     } else if (current.retiredSessionIds.length === 0) {
       const record = verifiedGuardSchema.safeParse({
         issue: start.issue, version: start.agentVersions?.[agent], binding: probe.binding,
         verifiedAt: current.containment.hookDenial?.at
       });
-      if (record.success) updateGuard(paths.coordRoot, agent, record.data.verifiedAt, record.data);
+      if (record.success) updateGuard(paths.coordRoot, agent, record.data);
     }
   } catch { /* Advisory telemetry must not stop the workflow. */ }
 };

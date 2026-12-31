@@ -134,6 +134,16 @@ describe("native shell guard shared policy", () => {
     expect(saved()).toEqual({ claude: peer });
     expect(match()).toBeUndefined();
 
+    // After a clock rollback a failed probe must retire even a future-dated pass.
+    const failedAt = time;
+    const future = { ...record, verifiedAt: at(failedAt + 30_000) };
+    writeFileSync(file, JSON.stringify({ codex: future, claude: peer }));
+    expect(match("v1", failedAt)).toBeUndefined();
+    expect(match("v1", failedAt + 31_000)).toEqual(future);
+    ingest("replacement", "v1", "executed");
+    expect(saved()).toEqual({ claude: peer });
+    expect(match("v1", failedAt + 31_000)).toBeUndefined();
+
     const valid = JSON.stringify({ codex: record });
     writeFileSync(file, "{");
     expect(match()).toBeUndefined();

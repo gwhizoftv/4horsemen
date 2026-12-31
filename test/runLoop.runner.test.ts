@@ -382,10 +382,12 @@ describe("owner reminders and advisory diagnostics", () => {
     expect(f.ui.sends).toBe(3);
   });
 
-  it("names the saved guard at launch before the first session reports", async () => {
+  it.each(["initialized", "missing"])("names the saved guard at launch when the lifecycle entry is %s", async (entry) => {
     const f = safetyFixture();
     const { start } = seedGuardReuse(f.paths);
-    expect(readAgentLifecycle(f.paths).agents.codex?.sessionId).toBeNull();
+    const lifecycle = readAgentLifecycle(f.paths);
+    expect(lifecycle.agents.codex?.sessionId).toBeNull();
+    if (entry === "missing") writeFileSync(f.paths.agentLifecycle, JSON.stringify({ ...lifecycle, agents: {} }));
     await f.makeLoop().reportStartup();
     const messages = f.messages.join("\n");
     expect(messages).toContain(`active, reused from issue 313 (verified ${start.createdAt}, version v1)`);
