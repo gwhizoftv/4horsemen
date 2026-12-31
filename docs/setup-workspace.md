@@ -212,14 +212,46 @@ then run one of these commands there.
 
 ```sh
 coord remote my-server 42 ~/work/my-app
+coord remote my-server 42 ~/work/my-app --agents codex,claude
 coord remote my-server manual ~/work/my-app
 ```
 
-Use the repository path **on the server**. A path under your desktop home
-directory is interpreted relative to the server home. Quote paths containing
-spaces. The first command starts or joins issue 42. Select **Coord** for
-status, pause, guidance and questions. The second command opens a manual
-session with agent tabs only. Close the issue session before using manual mode.
+Use the repository path **on the server**. A typed path under your desktop home
+directory is interpreted relative to the server home so shell `~` expansion
+works across machines. Quote paths containing spaces. The first command starts
+or joins issue 42. Pass `--agents a,b,c` to choose which agents configured on
+the server run for that issue, using the same roster and resume rules as a local
+`coord <issue> --agents` run. Both machines need a current `coord` for
+`--agents`; an older server refuses the option rather than ignoring it. `--agents`
+is not supported with `manual`. Select **Coord** for status, pause, guidance and
+questions. The manual command opens agent tabs only. Close the issue session
+before using manual mode.
+
+To avoid repeating the SSH host and server path, add entries to the `remotes`
+array in the local workspace's runtime `config.json` (empty `[]` by default and
+preserved across reinstalls):
+
+```json
+"remotes": [
+  { "name": "aws", "host": "my-server", "repository": "~/work/my-app" }
+]
+```
+
+Then run the two-argument form from that onboarded repository (or with
+`--product <local-repo>`):
+
+```sh
+coord remote aws 42
+coord remote aws 42 --agents codex,claude
+coord remote aws manual
+```
+
+Unlike a typed argument, a saved `repository` in `config.json` is never
+expanded by the desktop shell, so only a leading `~/` is treated as relative to
+the server home; a saved absolute path is sent unchanged even if it starts with
+your desktop home directory. When `remotes` is empty, the three-argument form is
+required. When `remotes` is non-empty and the given name is absent, `coord`
+reports `remote "<name>" is not configured.`
 
 After publication, the page shows the pull request and updates as hooks and
 cleanup finish. If the coordinator stopped, repeating `coord remote` resumes

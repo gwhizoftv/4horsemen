@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ownsProductInstructions, writeProductAgentsProtocol } from "../src/agentsProtocol.js";
 import { readDeclaration } from "../src/install.js";
 import { resolveProjectChecks } from "../src/projectChecks.js";
-import { readConfig, type CoordinatorConfig } from "../src/state.js";
+import { coordinatorConfigSchema, readConfig, type CoordinatorConfig } from "../src/state.js";
 import { git, passingVerify, repoRoot, tryGit, writeDeclaration } from "./support/workspaceFixture.js";
 import {
   configuredWorkspace, fakeGit, generatedFiles, gitRepo, installOnce, localProduct, product, recordedEffects, tempProject, trackedProduct,
@@ -137,6 +137,30 @@ describe("coord install — emitted config", () => {
     expect(first.postComplete).toEqual(postComplete);
     expect(build({ declared: null, saved: first }).postComplete).toEqual(postComplete);
     expect(build({ declared: declare([]), saved: first }).postComplete).toEqual([]);
+  });
+
+  it("defaults remotes to empty, preserves them across rebuilds, and rejects duplicates or NUL characters", () => {
+    const { build } = configuredWorkspace();
+    const fresh = build();
+    expect(fresh.remotes).toEqual([]);
+    const remotes = [{ name: "aws", host: "my-server", repository: "~/work/my-app" }];
+    const saved = coordinatorConfigSchema.parse({ ...fresh, remotes });
+    expect(build({ declared: null, saved }).remotes).toEqual(remotes);
+    expect(
+      coordinatorConfigSchema.safeParse({
+        ...fresh,
+        remotes: [...remotes, { name: "aws", host: "other", repository: "/srv/app" }]
+      }).success
+    ).toBe(false);
+    for (const bad of [
+      { name: "a\0b", host: "my-server", repository: "/srv/app" },
+      { name: "aws", host: "my\0server", repository: "/srv/app" },
+      { name: "aws", host: "my-server", repository: "/srv/\0app" },
+      { name: "-bad", host: "my-server", repository: "/srv/app" },
+      { name: "aws", host: "bad host", repository: "/srv/app" }
+    ]) {
+      expect(coordinatorConfigSchema.safeParse({ ...fresh, remotes: [bad] }).success).toBe(false);
+    }
   });
 
   it("accepts intentional empty final checks for a new workspace", () => {
