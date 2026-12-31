@@ -1,0 +1,56 @@
+{
+  "actionId": "e4316441-f74b-43c1-a8bd-4d5bef7c3389",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "8fba62223b76c8373e68bb494815f026c993771e80768920ce58a9007305c6ce",
+  "issue": 389,
+  "issueSessionId": "issue-389:29834a4ad561593894a3ae8794d3f40f30a1abe4",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a6ebf3fb9bdbb4b730c6c1167add3a0747b28581",
+      "path": ".plans/issue-389/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "35888f18a5e07fac60e28adf2a63f82c3f3381b0",
+      "path": ".plans/issue-389/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "f26611ef0d97868647103c912f681e36b63af69b",
+      "path": ".plans/issue-389/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex's plan has the narrowest scope, keeps the existing tick model, checks final fixes before acceptance and gives current reviewers a structured result, and its gaps can be closed with the listed changes without redesigning it.",
+  "requiredChanges": [
+    "Give a failure in the last allowed revision a repair path. Run the full checks before accepting the R6.revise submission for round maxRevisionRounds, and reissue that same action with the command and log on failure. Do not leave retry or abandon as the only outcomes for a genuine product failure. Earlier rounds keep checking concurrently with R6.ballot.",
+    "On a review-check failure, run the frozen baseline and compare signatures by reusing the logic in verifyFinalizationChecks and decideFinalizationChecks. If the baseline fails the same way, pause for the owner without using a revision round, and rerun the checks after coord resume.",
+    "Add a distinct review phase to the runner and verificationMeasurementSchema instead of using the candidate phase. Handle ENOENT in that phase as finalization does, so a missing executable is a recorded exit 127 failure and cannot stop the coordinator. Reject hook-submitted records that claim the review phase.",
+    "Route each failure once. Accept and publish the ballots as cast, then advance to the next R6.revise round with the failure evidence. Remove the step that reissues premature approvals. Voters who have not yet submitted read the terminal result from the evidence path in their order.",
+    "Resolve pending checkProposal entries before the review gate by extracting that logic from prepareCheckAmendment. cursors.checkAmendments is filled only at R7.finalize, so reading it during R6.ballot misses proposed checks. Review and finalization must compute the same commands and policy digest.",
+    "Start the suite only after every nudge or both agent that owes a ballot has been sent its order, including orders deferred until a ready receipt. Keep awaiting the suite inside runTick; do not add a background task. Add one test that an unsent ballot order delays the suite.",
+    "Add test/action.test.ts, test/runLoop.decisions.test.ts, test/runLoop.workflow.test.ts and test/integration.test.ts to the file map. They cover the changed action text or reach R6.ballot with checks configured. Change only the cases that need it. Also add docs/coord-driver.md to describe timing, failure routes and the cache declaration needed for reuse.",
+    "State the upgrade behavior for issues already in R6.ballot, and do not start the checks while an owner question is open. An upgraded issue whose last-round revision was already accepted must not stall; finalization remains its check."
+  ],
+  "responseSha256": "ba55958b1a223076e373b73d2767ee23d5eedde6962959972bd022cbbb01b402",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "db2ec7ef5f66cf3e6e52b834f8a1507578ddd94b",
+      "path": ".plans/issue-389/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "dc4371988b7b88b8dea9e8d32c1cae6254474b20",
+      "path": ".plans/issue-389/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "bed9056717ac902413b855a5bce8d41a267c762c",
+      "path": ".plans/issue-389/review.md"
+    }
+  ]
+}

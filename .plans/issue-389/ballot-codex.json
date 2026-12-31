@@ -1,0 +1,55 @@
+{
+  "actionId": "fbbe776d-b9f7-40b0-8dbd-8f3b4e0cfe0a",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "8fba62223b76c8373e68bb494815f026c993771e80768920ce58a9007305c6ce",
+  "issue": 389,
+  "issueSessionId": "issue-389:29834a4ad561593894a3ae8794d3f40f30a1abe4",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a6ebf3fb9bdbb4b730c6c1167add3a0747b28581",
+      "path": ".plans/issue-389/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "35888f18a5e07fac60e28adf2a63f82c3f3381b0",
+      "path": ".plans/issue-389/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "f26611ef0d97868647103c912f681e36b63af69b",
+      "path": ".plans/issue-389/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex combines live evidence for current reviewers with the existing single tick and receipt mechanisms and checks every final fix while corrections remain possible.",
+  "requiredChanges": [
+    "Provide a real correction path at the revision cap. Verify before accepting that last revision and reissue the same action on failure if concurrent review cannot safely support same-round correction. Remove the retry-only owner path and test repair without a fourth round.",
+    "Wait for actual delivery of outstanding nudge or both orders before awaiting verification in the tick. Keep pull-only delivery working and test a deferred nudge. Preserve cursor authority checks and recover safely from interrupted runs.",
+    "Publish the evidence location before delivery and instruct voters to check it before submission. Route failure once through the revision transition, preserving escalation and sealed votes. Remove repeated approval reissues.",
+    "Resolve applicable check proposals using the same authorization rules as finalization before selecting commands and computing the policy digest. Cover a proposed check and matching cleanup receipt.",
+    "Reuse baseline diagnostics and matching failure signatures to pause shared failures for owner repair and recheck on resume without spending a revision.",
+    "Record missing executables as recoverable failed checks with exit 127 and logs. Distinguish review measurements from candidate checks and protect coordinator-only phases from hook ingestion.",
+    "Update the file map for all affected source and test files including action rendering. Specify legacy issue behavior and cover configured ballot fixtures and integration command counts, using a frozen start flag if needed to preserve in-flight runs."
+  ],
+  "responseSha256": "9b1014f8370b21a16af6596fce3a30105a663782f08cf973d51b6383ad8ba95d",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "db2ec7ef5f66cf3e6e52b834f8a1507578ddd94b",
+      "path": ".plans/issue-389/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "dc4371988b7b88b8dea9e8d32c1cae6254474b20",
+      "path": ".plans/issue-389/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "bed9056717ac902413b855a5bce8d41a267c762c",
+      "path": ".plans/issue-389/review.md"
+    }
+  ]
+}

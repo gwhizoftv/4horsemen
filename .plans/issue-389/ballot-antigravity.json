@@ -1,0 +1,52 @@
+{
+  "actionId": "eee6c2cf-64ae-4d69-82f8-aa8921ccd0f7",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "8fba62223b76c8373e68bb494815f026c993771e80768920ce58a9007305c6ce",
+  "issue": 389,
+  "issueSessionId": "issue-389:29834a4ad561593894a3ae8794d3f40f30a1abe4",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a6ebf3fb9bdbb4b730c6c1167add3a0747b28581",
+      "path": ".plans/issue-389/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "35888f18a5e07fac60e28adf2a63f82c3f3381b0",
+      "path": ".plans/issue-389/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "f26611ef0d97868647103c912f681e36b63af69b",
+      "path": ".plans/issue-389/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan best preserves the existing single-tick concurrency model without detached-task delivery races, checks terminal round-3 revisions and final fixes before acceptance so real failures remain repairable, handles shared-baseline pauses and ENOENT cleanly, and covers all affected test files; adding the structured runtime JSON evidence file, shared check-proposal resolution, and explicit typed status record resolves its remaining gaps.",
+  "requiredChanges": [
+    "Publish a deterministic structured verification evidence JSON file under paths.issueInputsRoot (initially pending before ballot orders are written, atomically updated on settlement with issue, productPin, command, status, exitCode, receiptId, logPath, failure/excerpt, and per-command results) and cite its path in action.md so current-round reviewers receive structured evidence and failure details without changing actionDigest.",
+    "Resolve pending checkProposal additions via a shared read-only helper matching prepareCheckAmendment so review verification runs proposed checks and computes the exact same commands and policyDigest as verifyFinalizationChecks for receipt reuse at R7.finalize.",
+    "Store review verification in a dedicated typed record with an explicit status (pending, passed, failed, baseline-failed) keyed by productPin and policyDigest instead of overloading acceptedSubmission.checkResults and optional policyDigest/checkFailure fields, preserving coordinator-mode candidate results and preventing stale checkFailure after baseline-failure recovery.",
+    "Guard review verification so it does not run while cursors.ownerQuestion is active or after consensus is already recorded, and verify any R6.final-review target that lacks a matching passed record while reusing consensusPin's pass without re-running."
+  ],
+  "responseSha256": "4e643c2ca6a049f7bc780552bf599251cc9a4331f7373cf2fd161c75edba9a4c",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "db2ec7ef5f66cf3e6e52b834f8a1507578ddd94b",
+      "path": ".plans/issue-389/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "dc4371988b7b88b8dea9e8d32c1cae6254474b20",
+      "path": ".plans/issue-389/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "bed9056717ac902413b855a5bce8d41a267c762c",
+      "path": ".plans/issue-389/review.md"
+    }
+  ]
+}
