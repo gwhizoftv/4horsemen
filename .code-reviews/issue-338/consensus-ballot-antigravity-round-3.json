@@ -1,0 +1,15 @@
+{
+  "actionId": "ef581ba6-5fa7-43cc-9bf6-86e8791a5392",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "3f089d8e58359ed455defbc92ef1c92e8bb6175800836304d0771893ee203177",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "Revision 630cdb7c347ed77a82a6929d2a38dbcfd0fb951b adds exact measured Copilot CLI 1.0.129 footer segments (tab next tab, # issues, close sidebar, and single right-aligned model ids on the final segment) while keeping strict rejection of unknown segments, generic shortcuts, and prose, and verifies the 110-column idle-to-typed wrapped prompt replay and pending Enter-only recovery.",
+  "requiredChanges": [],
+  "responseSha256": "b739498d7e15a0550b8252b780cad5aa6e3d3a6474d6de61415d5319241a4317",
+  "revisionCommitSha": "630cdb7c347ed77a82a6929d2a38dbcfd0fb951b",
+  "round": 3
+}
