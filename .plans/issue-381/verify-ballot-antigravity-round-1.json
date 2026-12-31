@@ -1,0 +1,19 @@
+{
+  "actionId": "fb6a3692-d999-43e7-b6fb-78183d666539",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a2cbbc0b19a7131baaf2753efaf776d93a222213f5dd5118bf688cbcd8d057a7",
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "protocolVersion": 2,
+  "rationale": "Codex's revised plan addresses every bound review finding and ballot requirement with plain Git cloning, remote-vs-local source precedence, scrubbed caller environments, credential-safe diagnostics, SHA-based reporting, option-like source guards, focused CLI and real-Git bootstrap tests, and a sound security justification for not trusting a local staging directory's own remote.",
+  "requiredChanges": [],
+  "responseSha256": "752de76a27616071a147410df54aff57a1e40a987781d8691998d9ee14d3c488",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "fac67ef3d5c6e2490d3e7ac3f16f90807e11b600",
+    "path": ".plans/issue-381/plan.md"
+  },
+  "round": 1
+}

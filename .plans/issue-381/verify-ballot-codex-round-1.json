@@ -1,0 +1,19 @@
+{
+  "actionId": "70c58376-c614-4657-b60c-c5d1797f2f2f",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a2cbbc0b19a7131baaf2753efaf776d93a222213f5dd5118bf688cbcd8d057a7",
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "protocolVersion": 2,
+  "rationale": "The five-file revision covers the review findings and all 24 ballot items with focused CLI and real Git tests, and its explicit local-source fallback avoids trusting a reused temporary directory to choose executable installer code.",
+  "requiredChanges": [],
+  "responseSha256": "837358a66d8c702f364c1bc33e178f45424d5a7395f9a23306b9d4a36c49e355",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "fac67ef3d5c6e2490d3e7ac3f16f90807e11b600",
+    "path": ".plans/issue-381/plan.md"
+  },
+  "round": 1
+}

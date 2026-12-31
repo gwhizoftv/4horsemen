@@ -1,0 +1,19 @@
+{
+  "actionId": "f423de59-63ba-44f5-97dc-e51351a49b59",
+  "agent": "muse",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a2cbbc0b19a7131baaf2753efaf776d93a222213f5dd5118bf688cbcd8d057a7",
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "protocolVersion": 2,
+  "rationale": "The revised codex plan incorporates every ballot change and review finding on the selected plan (plain git clone in a hermetic caller environment, origin-aware source precedence with category-only reporting, --update-from fast-forward with --no-path, SHA-based reporting, and real missing-origin recovery tests), and its one rejection (consulting a stale staging clone's upstream in muse#2) is convincingly justified on replacement-directory trust grounds with COORD_SOURCE as the explicit local-fork path.",
+  "requiredChanges": [],
+  "responseSha256": "72d0b2b2d2ac1cbad766759f7748108bb99a239f960f8c5fb9b2501c77042ea2",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "fac67ef3d5c6e2490d3e7ac3f16f90807e11b600",
+    "path": ".plans/issue-381/plan.md"
+  },
+  "round": 1
+}

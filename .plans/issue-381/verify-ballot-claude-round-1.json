@@ -1,0 +1,19 @@
+{
+  "actionId": "dcce33c1-221f-4a71-a0f7-1744a9737473",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a2cbbc0b19a7131baaf2753efaf776d93a222213f5dd5118bf688cbcd8d057a7",
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "protocolVersion": 2,
+  "rationale": "The revision addresses all 24 ballot changes in its design, file map and tests: it uses plain Git in an isolated environment, keeps remote fork origins, falls back safely for local or missing origins, runs the fresh bootstrap, reports by commit without exposing sources and tests missing-origin recovery with real Git; its one rejection, not following a local staging clone's own upstream, is convincing because that temporary path may have been replaced and COORD_SOURCE gives fork owners an explicit choice.",
+  "requiredChanges": [],
+  "responseSha256": "2cfd3e244ab15e4c94692b4465945b8780973ff7af2396eb0d4740e929f1b137",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "fac67ef3d5c6e2490d3e7ac3f16f90807e11b600",
+    "path": ".plans/issue-381/plan.md"
+  },
+  "round": 1
+}

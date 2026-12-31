@@ -1,0 +1,19 @@
+{
+  "actionId": "1fdf37b4-efe5-4f6e-b47e-2a9428f86c96",
+  "agent": "grok",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a2cbbc0b19a7131baaf2753efaf776d93a222213f5dd5118bf688cbcd8d057a7",
+  "issue": 381,
+  "issueSessionId": "issue-381:5a0326411857b0d9ed33f608bc369400ef76c225",
+  "protocolVersion": 2,
+  "rationale": "The revised Codex plan clones with Git from a remote origin or an explicit local-origin fallback, runs that clone's bootstrap with --update-from, keeps origin and credentials private, and the muse#2 refusal to trust a reused staging directory is convincing.",
+  "requiredChanges": [],
+  "responseSha256": "604a4137f12adae02799da548919802da6489263f9f5379feff899a299980991",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "fac67ef3d5c6e2490d3e7ac3f16f90807e11b600",
+    "path": ".plans/issue-381/plan.md"
+  },
+  "round": 1
+}
