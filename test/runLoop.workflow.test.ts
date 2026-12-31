@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readAction, writeAction } from "../src/action.js";
 import { markActionInjected, observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
 import { BareMirror } from "../src/mirror.js";
@@ -898,6 +898,7 @@ describe("effectful run loop", () => {
 
   it("accepts an in-flight completion while an owner question remains open", async () => {
     const { paths } = fixture();
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), reviewVerification: true }));
     const start = readStartState(paths);
     const current = readCursorsState(paths);
     const now = "2026-08-11T17:00:00.000Z";
@@ -978,9 +979,11 @@ describe("effectful run loop", () => {
     writeFileSync(agentRuntimePaths(paths, "claude").ready, `ready ${actionId}\n`);
 
     const progress: string[] = [];
-    const loop = new CoordinatorRunLoop(paths, { tmux: null, log: (message) => progress.push(message) });
+    const processRunner = vi.fn();
+    const loop = new CoordinatorRunLoop(paths, { tmux: null, processRunner, log: (message) => progress.push(message) });
     loop.reminders().find((item) => item.label === "claude")!.request();
     const after = await loop.runTick();
+    expect(processRunner).not.toHaveBeenCalled(); // The revision's checks wait for the owner's answer.
     expect(progress.findIndex((message) => message.includes("completion marker received")))
       .toBeLessThan(progress.findIndex((message) => message.includes("private response validated and accepted")));
     expect(progress.join("\n")).not.toMatch(/approve|The revision is ready/);

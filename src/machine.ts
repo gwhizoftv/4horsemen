@@ -1,6 +1,6 @@
 import { ballotBatchKindForStep } from "./ballotPublication.js";
 import { finalAuthority, nextFinalReview } from "./finalReview.js";
-import type { CursorsState, StartState } from "./state.js";
+import { reviewVerificationStatus, undecidedRevision, type CursorsState, type StartState } from "./state.js";
 import {
   STEP_DEFINITIONS,
   isBallotStep,
@@ -136,6 +136,14 @@ export const postConsensusStep = (
 
 const enterPostConsensus = (start: StartState, cursors: CursorsState): readonly MachineDecision[] => {
   const next = postConsensusStep(start, cursors);
+  const { stepId } = cursors.issueCursor;
+  if (next?.stepId === "R7.finalize" && (stepId === "R6.final-review" || stepId === "R6.final-fix")) {
+    // Also holds after a skipped review: skipping one never skips the checks.
+    const owed = nextFinalReview(start, cursors);
+    if (owed?.type === "finalize" && reviewVerificationStatus(start, cursors, owed.pin) !== "passed") {
+      return [{ type: "wait", reason: "the full checks of the final change have not passed" }];
+    }
+  }
   return next === null ? [{ type: "wait", reason: "the final review history is inconsistent" }]
     : [{ type: "advance-step", from: cursors.issueCursor.stepId, to: next.stepId, round: next.round }];
 };
@@ -381,7 +389,10 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
       const ballots = cursors.acceptedResponses.filter(
         (response) => response.stepId === current && response.round === round && participants.includes(response.agent)
       );
+      const undecided = undecidedRevision(cursors, round ?? 1);
+      const checked = undecided === null ? "passed" : reviewVerificationStatus(start, cursors, undecided.productPin);
       if ((round ?? 1) === start.maxRevisionRounds) {
+        if (checked !== "passed") return [{ type: "wait", reason: "the full checks of the last revision have not passed" }];
         if (needsConsensusDerive(cursors, round!)) return [{ type: "derive-consensus", round: round! }];
         return cursors.derived.consensus?.algorithm === "revision-limit-active-roster-v1"
           ? [{ type: "advance-step", from: current, to: "R6.follow-up", round }]
@@ -400,7 +411,11 @@ export const decide = (input: MachineInput): readonly MachineDecision[] => {
           }
         ];
       }
-      if (ballots.some((ballot) => ballot.disposition === "revise")) {
+      if (checked === "pending" || checked === "baseline-failed") {
+        return [{ type: "wait", reason: "waiting for the full checks of the revision" }];
+      }
+      // The votes stand as cast; failed checks alone are enough for another revision.
+      if (checked === "failed" || ballots.some((ballot) => ballot.disposition === "revise")) {
         return [{ type: "advance-step", from: current, to: "R6.revise", round: (round ?? 1) + 1 }];
       }
       if (needsConsensusDerive(cursors, round ?? 1)) {

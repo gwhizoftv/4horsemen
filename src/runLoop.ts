@@ -3,7 +3,7 @@ import { runPostComplete } from "./postComplete.js";
 import { NO_CHECKS } from "./projectChecks.js";
 import { issueCoordinationPaths, type CheckProposal } from "./protocol.js";
 import { randomUUID } from "node:crypto";
-import { existsSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -77,12 +77,16 @@ import {
   RESOURCE_WINDOW_LIMIT,
   type ResourceEvidence
 } from "./resourceEvidence.js";
-import { finalAuthority, finalReviewChain, finalReviewEnabled, finalReviewInputs, finalReviewOutcome, inputFromSubmission, nextFinalReview, savedPlans,
+import { blockersOf, finalAuthority, finalReviewChain, finalReviewEnabled, finalReviewInputs, finalReviewOutcome, inputFromSubmission, nextFinalReview, savedPlans,
   selectFinalReviewer, withCheckProposals } from "./finalReview.js";
 import { decide, postConsensusStep } from "./machine.js";
 import {
   appendJournal,
+  atomicWriteJson,
   bindOwnerGuidance,
+  currentReviewVerification,
+  reviewVerificationStatus,
+  undecidedRevision,
   ownerGuidanceFor,
   resetOwnerGuidance,
   suspendOwnerGuidance,
@@ -100,6 +104,7 @@ import {
   StateConflictError,
   type AcceptedResponse,
   type AcceptedSubmission,
+  type AdoptedCheck,
   type BallotBatch,
   type CheckCommand,
   type ConsensusDerived,
@@ -110,6 +115,8 @@ import {
   type FinalReviewAssignment,
   type ImplementationSelectionDerived,
   type PlanSelectionDerived,
+  type ReviewVerificationRecord,
+  type ReviewVerificationState,
   type StartState,
   isGrokSeat
 } from "./state.js";
@@ -125,6 +132,7 @@ import {
   type CandidateResults,
   type ChangeScopeEntry,
   type MaterializedInputs,
+  type ReviewEvidence,
   type EvidenceObservation,
   type InternalOrder,
   type MachineDecision,
@@ -132,7 +140,7 @@ import {
 } from "./steps.js";
 import { containmentPolicy, ingestContainmentProbe } from "./shellGuard.js";
 import { assertGrokLaunchReady, checkGrokHost } from "./grokSandbox.js";
-import { finalRetryMessage, currentScrollbackWait, holdRecoveryCommand, holdDescription, issueCommand, renderIssueReport, scrollbackWaitMessage } from "./issueReport.js";
+import { finalRetryMessage, reviewFailureMessage, currentScrollbackWait, holdRecoveryCommand, holdDescription, issueCommand, renderIssueReport, scrollbackWaitMessage } from "./issueReport.js";
 import { inspectStartupAgent } from "./doctor.js";
 import { assessFollowUpIssue, finalReviewMarker, followUpKey, formatFinalizationPullRequest, githubRepositoryFromOrigin, publishFinalReviewComment,
   readGitHubIssueSnapshot, renderFinalReviewComment } from "./githubIssue.js";
@@ -157,6 +165,14 @@ export type ProcessRunner = (argv: readonly string[], cwd: string, options?: Pro
 type FinalCheckCorrection = { failure: NonNullable<CursorsState["finalFailure"]>; baselineFailed: boolean };
 type FinalCheckObservation = EvidenceObservation & { finalRetry?: CursorsState["finalRetry"]; correction?: FinalCheckCorrection };
 type FailedCheck = Extract<RunVerificationResult, { status: "failed" }>;
+/** Who a verification run is recorded under; checks of an accepted commit have no action. */
+type VerificationOrder = { agent: string; actionId?: string };
+type ReviewBinding = ReviewVerificationState["binding"];
+type ReviewOutcome = Pick<ReviewVerificationRecord, "status" | "checkResults" | "failure" | "excerpt" | "baselineExcerpt" | "baselineLog">;
+type ReviewPolicy = ReturnType<CoordinatorRunLoop["checkPolicy"]> & { problem: string | null };
+
+const reviewFailureItem = ({ failure, excerpt, checkResults }: Pick<ReviewOutcome, "failure" | "excerpt" | "checkResults">): string =>
+  `full configured checks: ${failure}${excerpt ? `: ${excerpt}` : ""} (log: ${checkResults.at(-1)?.logPath ?? "none"})`;
 
 const unmatchedFailures = (approved: FailedCheck, baseline: FailedCheck): string[] => {
   const counts = new Map<string, number>();
@@ -1005,6 +1021,11 @@ const skippedBaselineReason = (checked: FailedCheck, selectedCommandCount: numbe
   }
 };
 
+/** The starting commit fails the same command the same way, so the product did not cause it. */
+const sharedBaselineFailure = (checked: FailedCheck, baseline: RunVerificationResult | undefined): FailedCheck | undefined =>
+  baseline?.status === "failed" && !baseline.modified && baseline.results.length === checked.results.length &&
+  checked.signature && baseline.signature === checked.signature ? baseline : undefined;
+
 /** Only a retry carrying finalRetry pauses the issue. A waiting check retries on the next tick. */
 export const decideFinalizationChecks = (input: {
   start: Pick<StartState, "issueSessionId" | "baselineSha">;
@@ -1035,9 +1056,9 @@ export const decideFinalizationChecks = (input: {
     finalSha, baselineSha, policyDigest, command: checked.failed.name,
     candidateExcerpt: checked.excerpt, candidateLog: checked.failed.logPath!
   };
-  if (baseline?.status === "failed" && !baseline.modified && baseline.results.length === checked.results.length &&
-      checked.signature && baseline.signature === checked.signature) {
-    const finalRetry = { ...common, baselineExcerpt: baseline.excerpt, baselineLog: baseline.failed.logPath! };
+  const shared = sharedBaselineFailure(checked, baseline);
+  if (shared) {
+    const finalRetry = { ...common, baselineExcerpt: shared.excerpt, baselineLog: shared.failed.logPath! };
     return { ...observation, status: "retry", outstanding: [summary], finalRetry };
   }
 
@@ -1080,6 +1101,7 @@ export const buildOrder = (
   const correction = outstanding.length === 0 ? "" : `\n\nCorrect these outstanding items:\n${outstanding.map((item) => `- ${item}`).join("\n")}`;
   const inputs = deriveBoundInputs(start, cursors, stepId, round);
   const candidateResults = candidateResultsFor(cursors, inputs);
+  const reviewEvidence = reviewEvidenceFor(paths, start, cursors, stepId, inputs);
   const planChoices = acceptedAt(cursors, "R2.plan").map((submission) => submission.agent);
   const implementationChoices = acceptedAt(cursors, "R4.implement").map((submission) => submission.agent);
   const approvedPaths =
@@ -1164,9 +1186,35 @@ export const buildOrder = (
     ...(materialized === undefined ? {} : { materialized }),
     ...(start.verification?.mode === "coordinator" ? { verificationMode: "coordinator" as const } : {}),
     ...(candidateResults.length === 0 ? {} : { candidateResults }),
+    ...(reviewEvidence === undefined ? {} : { reviewEvidence }),
     activeRoster: [...cursors.activeRoster],
     eligibleChoices
   };
+};
+
+/** One file per commit, so the path in a delivered order stays right if the commit's checks are resolved again. */
+const reviewEvidencePath = (paths: IssueRuntimePaths, record: Pick<ReviewVerificationRecord, "productPin">): string =>
+  containedPath(paths.issueInputsRoot, `review-verification-${record.productPin}.json`);
+
+/** Reviewers get only the path, so their order stays the same bytes; an author gets the settled failure. */
+const reviewEvidenceFor = (
+  paths: IssueRuntimePaths, start: StartState, cursors: CursorsState, stepId: WorkflowStepId, inputs: readonly BoundInput[]
+): ReviewEvidence | undefined => {
+  if (stepId === "R6.ballot" || stepId === "R6.final-review") {
+    const record = currentReviewVerification(start, cursors)?.record;
+    return record && { productPin: record.productPin, path: reviewEvidencePath(paths, record) };
+  }
+  if (!start.reviewVerification || (stepId !== "R6.revise" && stepId !== "R6.final-fix")) return undefined;
+  const saved = cursors.reviewVerification;
+  if (saved?.issueSessionId !== start.issueSessionId || saved.baselineSha !== start.baselineSha) return undefined;
+  // Only the commit's latest result counts: it may have passed since, under a corrected check proposal.
+  const record = saved.records.filter((entry) =>
+    inputs.some((input) => input.kind === "prior-revision" && input.commitSha === entry.productPin)).at(-1);
+  if (record?.status !== "failed") return undefined;
+  const result = record.checkResults.at(-1);
+  return { productPin: record.productPin, path: reviewEvidencePath(paths, record), failed: {
+    command: result?.name ?? null, exitCode: result?.exitCode ?? null, failure: record.failure ?? "", excerpt: record.excerpt ?? "",
+    logPath: result?.logPath ?? null } };
 };
 
 /** Coordinator results already recorded for each bound product pin, so every
@@ -3681,30 +3729,49 @@ export class CoordinatorRunLoop {
       : { ...observation, status: result.status, outstanding: result.outstanding };
   }
 
+  /** The checks this issue adds at one authorized commit, read only. `incoming` is a submission not accepted yet. */
+  private async checkAdditions(
+    start: StartState, cursors: CursorsState, author: string, authorizedPin: string, incoming?: CheckProposal
+  ): Promise<AdoptedCheck[] | undefined> {
+    const recorded = cursors.checkAmendments?.find((entry) => entry.authorizedPin === authorizedPin);
+    if (recorded !== undefined) return recorded.additions;
+    const pending = new Map<string, CheckProposal>();
+    const add = (proposal: CheckProposal) => pending.set([...proposal.entryPointPaths].sort().join("\0"), proposal);
+    for (const submission of cursors.accepted) {
+      const proposal = submission.checkProposal;
+      if (!proposal || !submission.productPin ||
+        (submission.stepId === "R4.implement" ? submission.agent !== (cursors.derived.implementationSelection?.winner ?? author) :
+          !isProductWorkStep(submission.stepId) || submission.agent !== author)) continue;
+      if (await this.mirror.isAncestor(submission.productPin, authorizedPin)) add(proposal);
+    }
+    this.authority(cursors);
+    if (incoming !== undefined) add(incoming);
+    if (!pending.size) return undefined;
+    const additions = [...new Map((cursors.checkAmendments ?? []).flatMap((entry) => entry.additions).map((entry) => [entry.id, entry])).values()];
+    for (const proposal of pending.values()) {
+      const addition = recordCheckAddition(this.mirror.path, start.issue, proposal);
+      if (!additions.some((entry) => entry.id === addition.id)) additions.push(addition);
+    }
+    return additions;
+  }
+
+  /** The full configured checks for one commit. Review and finalization must agree on this. */
+  private checkPolicy(start: StartState, pin: string, additions: readonly AdoptedCheck[] | undefined) {
+    // Always classify from the frozen issue baseline, never a commit's parent.
+    const selected = selectVerification(this.rangeChanges(start.baselineSha, pin), start, "finalization", start.checks);
+    const commands = amendedChecks(start, selected.commands, additions);
+    return { selected, commands, policyDigest: effectiveCheckDigest(start, commands, additions) };
+  }
+
   private async prepareCheckAmendment(start: StartState, order: InternalOrder, observation: EvidenceObservation, cursors: CursorsState): Promise<CursorsState> {
     if (observation.status !== "satisfied" || order.stepId !== "R7.finalize" || !observation.productPin) return cursors;
     const authorizedPin = order.inputs.find((input) => input.kind === "consensus")?.commitSha;
     if (!authorizedPin || (cursors.checkAmendments ?? []).some((entry) => entry.authorizedPin === authorizedPin)) return cursors;
     const final = verifyFinalization({ root: this.mirror.path, inspect: this.inspectRange, issue: start.issue, consensusSha: authorizedPin, finalSha: observation.productPin });
     if (!final.ok) return cursors;
-    const pending = new Map<string, CheckProposal>();
-    for (const submission of cursors.accepted) {
-      const proposal = submission.checkProposal;
-      if (!proposal || !submission.productPin ||
-        (submission.stepId === "R4.implement" ? submission.agent !== (cursors.derived.implementationSelection?.winner ?? order.agent) :
-          !isProductWorkStep(submission.stepId) || submission.agent !== order.agent)) continue;
-      if (await this.mirror.isAncestor(submission.productPin, authorizedPin)) pending.set([...proposal.entryPointPaths].sort().join("\0"), proposal);
-    }
-    this.authority(cursors);
-    if (!pending.size) return cursors;
-    const additions = [...new Map((cursors.checkAmendments ?? []).flatMap((entry) => entry.additions).map((entry) => [entry.id, entry])).values()];
-    for (const proposal of pending.values()) {
-      const addition = recordCheckAddition(this.mirror.path, start.issue, proposal);
-      if (!additions.some((entry) => entry.id === addition.id)) additions.push(addition);
-    }
-    const selected = selectVerification(this.rangeChanges(start.baselineSha, observation.productPin), start, "finalization", start.checks);
-    const commands = amendedChecks(start, selected.commands, additions);
-    const policyDigest = effectiveCheckDigest(start, commands, additions);
+    const additions = await this.checkAdditions(start, cursors, order.agent, authorizedPin);
+    if (additions === undefined) return cursors;
+    const { commands, policyDigest } = this.checkPolicy(start, observation.productPin, additions);
     const amendment = { id: policyDigest, authorizedPin, additions, commands, policyDigest, recordedAt: this.now() };
     return this.mutate(cursors, (current) => {
       appendJournal(this.paths, { type: "check-amendment-recorded", details: { authorizedPin, policyDigest, commands } }, this.now());
@@ -3754,13 +3821,9 @@ export class CoordinatorRunLoop {
     const verified = verifyFinalization({ root: this.mirror.path, inspect: this.inspectRange, issue: start.issue, consensusSha, finalSha: observation.productPin });
     if (!verified.ok) return { ...observation, status: "rejected", outstanding: [verified.details] };
 
-    // Evidence cleanup is the final commit, not the full issue change. Always
-    // classify from the frozen issue baseline, never the cleanup's parent.
-    const selected = selectVerification(this.rangeChanges(start.baselineSha, observation.productPin),
-      start, "finalization", start.checks);
+    // Evidence cleanup is the final commit, not the full issue change.
     const amendment = cursors.checkAmendments?.find((entry) => entry.authorizedPin === consensusSha);
-    const commands = amendedChecks(start, selected.commands, amendment?.additions);
-    const policyDigest = effectiveCheckDigest(start, commands, amendment?.additions);
+    const { selected, commands, policyDigest } = this.checkPolicy(start, observation.productPin, amendment?.additions);
     const retry = cursors.finalRetry;
     if (retry && (retry.issueSessionId !== start.issueSessionId || retry.agent !== order.agent ||
         retry.actionId !== order.actionId || retry.submissionSha !== observation.submissionSha ||
@@ -3771,12 +3834,7 @@ export class CoordinatorRunLoop {
     const checked = await this.runGateVerification(start, order, cursors, "finalization", observation.productPin, selected,
       commands, policyDigest, retry ? { execution: "fresh" } : {});
     const selectedCommandCount = selected.commands.length;
-    let baseline: RunVerificationResult | undefined;
-    if (checked.status === "failed" && !skippedBaselineReason(checked, selectedCommandCount) &&
-        await this.mirror.commitExists(start.baselineSha)) {
-      baseline = await this.runGateVerification(start, order, cursors, "finalization", start.baselineSha, selected,
-        commands.slice(0, checked.results.length), policyDigest, { execution: "baseline", environment: checked.environment });
-    }
+    const baseline = await this.baselineDiagnostic(start, order, cursors, "finalization", { selected, commands, policyDigest }, checked);
     const result = decideFinalizationChecks({
       start, order, observation: { ...observation, productPin: observation.productPin }, consensusSha, policyDigest,
       selectedCommandCount, checked, baseline, previous: cursors.finalFailure
@@ -3825,11 +3883,239 @@ export class CoordinatorRunLoop {
     return { ...observation, checkResults: verified.results };
   }
 
+  /** Run the starting commit through the failing command only, where that can explain the failure. */
+  private async baselineDiagnostic(
+    start: StartState, order: VerificationOrder, cursors: CursorsState, phase: "review" | "finalization",
+    { selected, commands, policyDigest }: ReturnType<CoordinatorRunLoop["checkPolicy"]>, checked: RunVerificationResult
+  ): Promise<RunVerificationResult | undefined> {
+    if (checked.status !== "failed" || skippedBaselineReason(checked, selected.commands.length) ||
+        !await this.mirror.commitExists(start.baselineSha)) return undefined;
+    return this.runGateVerification(start, order, cursors, phase, start.baselineSha, selected,
+      commands.slice(0, checked.results.length), policyDigest, { execution: "baseline", environment: checked.environment });
+  }
+
+  /** The accepted commit whose full checks decide the current step, or null when nothing depends on them. */
+  private reviewTarget(start: StartState, cursors: CursorsState): { binding: Omit<ReviewBinding, "policyDigest">; correctable: boolean } | null {
+    const { stepId, round } = cursors.issueCursor;
+    if (!start.reviewVerification || round === null || cursors.completed || cursors.abandoned) return null;
+    const target = (submission: AcceptedSubmission | null | undefined, step: ReviewBinding["stepId"], correctable: boolean) =>
+      submission?.productPin === undefined ? null : { correctable, binding: { stepId: step, round, agent: submission.agent, actionId: null,
+        submissionSha: submission.submissionSha, productPin: submission.productPin } };
+    if (stepId === "R6.ballot") return target(undecidedRevision(cursors, round), stepId, round < start.maxRevisionRounds);
+    if (stepId !== "R6.final-review" && stepId !== "R6.final-fix") return null;
+    const owed = nextFinalReview(start, cursors);
+    if (owed?.type !== "finalize" && (owed?.type !== "review" || stepId !== "R6.final-review")) return null;
+    const author = finalAuthority(cursors)?.author;
+    return target(cursors.accepted.filter((entry) => entry.agent === author && entry.productPin === owed.pin &&
+      (entry.stepId === "R6.revise" || entry.stepId === "R6.final-fix")).at(-1), stepId, owed.type === "review");
+  }
+
+  /** The policy finalization will use for this commit, or why its added checks cannot be used. */
+  private async reviewPolicy(
+    start: StartState, cursors: CursorsState, author: string, pin: string, incoming?: CheckProposal
+  ): Promise<ReviewPolicy> {
+    try {
+      return { ...this.checkPolicy(start, pin, await this.checkAdditions(start, cursors, author, pin, incoming)), problem: null };
+    } catch (error) {
+      if (error instanceof StateConflictError) throw error;
+      const problem = `Cannot adopt check proposal: ${error instanceof Error ? error.message : String(error)}`;
+      const base = this.checkPolicy(start, pin, undefined);
+      // Its own digest: a pass saved for the checks without the proposal must not answer for it.
+      return { ...base, policyDigest: sha256(`${base.policyDigest}\0${problem}`), problem };
+    }
+  }
+
+  /** Make one submission the subject of the review checks. Only an earlier pass carries over to it. */
+  private bindReview(start: StartState, cursors: CursorsState, binding: ReviewBinding): CursorsState {
+    const next = this.mutate(cursors, (current) => {
+      const saved = current.reviewVerification;
+      const records = saved?.issueSessionId === start.issueSessionId && saved.baselineSha === start.baselineSha ? saved.records : [];
+      const same = (entry: ReviewVerificationRecord) => entry.productPin === binding.productPin && entry.policyDigest === binding.policyDigest;
+      const record = records.find((entry) => same(entry) && entry.status === "passed") ?? { productPin: binding.productPin,
+        policyDigest: binding.policyDigest, status: "pending" as const, checkResults: [], updatedAt: this.now() };
+      return { ...current, updatedAt: this.now(), reviewVerification: { issueSessionId: start.issueSessionId, baselineSha: start.baselineSha,
+        binding, records: [...records.filter((entry) => !same(entry)), record] } };
+    });
+    this.exportReview(start, next);
+    return next;
+  }
+
+  /** Bind the step's target before its orders are written, so each order can name the results file. */
+  private async bindReviewTarget(start: StartState, cursors: CursorsState): Promise<CursorsState> {
+    const target = this.reviewTarget(start, cursors)?.binding;
+    if (target === undefined || cursors.ownerQuestion !== null) return cursors;
+    const bound = currentReviewVerification(start, cursors)?.binding;
+    if (bound !== undefined && bound.actionId === null && bound.submissionSha === target.submissionSha) return cursors;
+    const { policyDigest } = await this.reviewPolicy(start, cursors, target.agent, target.productPin);
+    this.authority(cursors);
+    return this.bindReview(start, cursors, { ...target, policyDigest });
+  }
+
+  /** Write the current result for its readers. The saved state is the authority; this file only repeats it. */
+  private exportReview(start: StartState, cursors: CursorsState): void {
+    const current = currentReviewVerification(start, cursors);
+    if (current === undefined) return;
+    const { binding, record } = current;
+    const last = record.checkResults.at(-1);
+    const value = {
+      issue: start.issue, issueSessionId: start.issueSessionId, baselineSha: start.baselineSha, round: binding.round,
+      productPin: record.productPin, policyDigest: record.policyDigest, status: record.status,
+      command: last?.name ?? null, exitCode: last?.exitCode ?? null, receiptId: last?.receiptId ?? null, logPath: last?.logPath ?? null,
+      failure: record.failure ?? null, excerpt: record.excerpt ?? null,
+      baselineExcerpt: record.baselineExcerpt ?? null, baselineLog: record.baselineLog ?? null,
+      results: record.checkResults, updatedAt: record.updatedAt
+    };
+    const path = reviewEvidencePath(this.paths, record);
+    try { if (JSON.stringify(JSON.parse(readFileSync(path, "utf8"))) === JSON.stringify(value)) return; }
+    catch { /* Missing or unreadable: write it again. */ }
+    atomicWriteJson(this.paths.issueRoot, path, value);
+  }
+
+  /** After a resume, check the paused target again; after a crash, restore its results file. */
+  private recoverReview(start: StartState, cursors: CursorsState): CursorsState {
+    const current = currentReviewVerification(start, cursors);
+    if (current?.record.awaitingOwner) return this.bindReview(start, cursors, current.binding);
+    this.exportReview(start, cursors);
+    return cursors;
+  }
+
+  /** Run the full checks and compare a failure with the starting commit. Null means another runner still holds them. */
+  private async runReviewChecks(
+    start: StartState, order: VerificationOrder, cursors: CursorsState, pin: string, policy: ReviewPolicy
+  ): Promise<ReviewOutcome | null> {
+    if (policy.problem !== null) return { status: "failed", checkResults: [], failure: policy.problem, excerpt: "" };
+    const checked = await this.runGateVerification(start, order, cursors, "review", pin, policy.selected, policy.commands, policy.policyDigest);
+    if (checked.status === "waiting") return null;
+    const checkResults = checked.results.map((result) => ({ ...result, argv: [...result.argv] }));
+    if (checked.status === "passed") return { status: "passed", checkResults };
+    const baseline = await this.baselineDiagnostic(start, order, cursors, "review", policy, checked);
+    if (baseline?.status === "waiting") return null;
+    const failure = checked.failure + (checked.note === null ? "" : `; ${checked.note}`);
+    const shared = sharedBaselineFailure(checked, baseline);
+    return shared
+      ? { status: "baseline-failed", checkResults, failure, excerpt: checked.excerpt,
+        baselineExcerpt: shared.excerpt, baselineLog: shared.failed.logPath }
+      : { status: "failed", checkResults, failure, excerpt: checked.excerpt };
+  }
+
+  /** Save one result. A failure no agent can correct pauses the issue without using a round. */
+  private settleReview(start: StartState, cursors: CursorsState, outcome: ReviewOutcome, correctable: boolean): CursorsState {
+    const pause = outcome.status === "baseline-failed" || (outcome.status === "failed" && !correctable);
+    const next = this.mutate(cursors, (current) => {
+      const live = currentReviewVerification(start, current);
+      if (live === undefined) throw new StateConflictError("The reviewed commit changed while its checks ran.");
+      const now = this.now();
+      const { productPin, policyDigest } = live.record;
+      const record: ReviewVerificationRecord = { productPin, policyDigest, ...outcome, ...(pause ? { awaitingOwner: true as const } : {}), updatedAt: now };
+      const saved = { ...current, updatedAt: now, reviewVerification: { ...current.reviewVerification!,
+        records: current.reviewVerification!.records.map((entry) => entry === live.record ? record : entry) } };
+      if (!pause) return saved;
+      appendJournal(this.paths, { type: "paused", agent: live.binding.agent, details: { reviewVerification: record } }, now);
+      return setPaused(saved, true, now);
+    });
+    this.exportReview(start, next);
+    const message = reviewFailureMessage(start, next);
+    if (message !== null) this.log(`[ACTION] ${message}`);
+    return next;
+  }
+
+  /** Every reviewer who still owes a submission has been given its current order. */
+  private reviewersHaveOrders(start: StartState, cursors: CursorsState): boolean {
+    const { stepId, round } = cursors.issueCursor;
+    const owed = stepId === "R6.ballot" ? null : nextFinalReview(start, cursors);
+    const reviewers = stepId === "R6.ballot"
+      ? cursors.activeRoster.filter((agent) => !acceptedResponsesAt(cursors, "R6.ballot", true, round).some((entry) => entry.agent === agent))
+      : owed?.type === "review" ? [owed.agent] : [];
+    const lifecycle = readAgentLifecycle(this.paths);
+    return reviewers.every((agent) => {
+      const cursor = cursors.agents[agent];
+      const runtime = agentRuntimePaths(this.paths, agent);
+      if (cursor?.actionId == null || cursor.stepId !== stepId || cursor.status === "idle") return false;
+      if (cursor.status !== "ordered" || readCompletion(runtime.complete).status !== "missing") return true;
+      if (!existsSync(runtime.action)) return false;
+      const delivery = start.agents.find((entry) => entry.id === agent)?.delivery;
+      if (this.terminal === null || (delivery !== "nudge" && delivery !== "both")) return true;
+      const action = lifecycle.agents[agent]?.action;
+      return action?.actionId === cursor.actionId && action.actionDigest === sha256OfFile(runtime.action) && action.delivery !== "ordered";
+    });
+  }
+
+  /**
+   * Check the commit under review while its reviewers read it. This waits inside
+   * the tick, as every other gate does, so it starts only once their orders are out.
+   */
+  private async verifyReviewTarget(start: StartState, cursors: CursorsState): Promise<CursorsState> {
+    if (cursors.paused || cursors.ownerQuestion !== null) return cursors;
+    const target = this.reviewTarget(start, cursors);
+    if (target === null) return cursors;
+    const { agent, productPin } = target.binding;
+    const status = reviewVerificationStatus(start, cursors, productPin);
+    // The review that could have answered this failure is gone, for example skipped since the checks ran.
+    if (status === "failed" && !target.correctable) {
+      return this.settleReview(start, cursors, currentReviewVerification(start, cursors)!.record, false);
+    }
+    if (status !== "pending") return cursors;
+    cursors = await this.bindReviewTarget(start, cursors);
+    if (!this.reviewersHaveOrders(start, cursors)) return cursors;
+    const policy = await this.reviewPolicy(start, cursors, agent, productPin);
+    this.authority(cursors);
+    // The result belongs to the policy that ran, which a proposal problem that has since cleared would change.
+    if (currentReviewVerification(start, cursors)?.binding.policyDigest !== policy.policyDigest) {
+      cursors = this.bindReview(start, cursors, { ...target.binding, policyDigest: policy.policyDigest });
+    }
+    // Binding can carry over an earlier pass.
+    if (reviewVerificationStatus(start, cursors, productPin) === "passed") return cursors;
+    const outcome = await this.runReviewChecks(start, { agent }, cursors, productPin, policy);
+    this.authority(cursors);
+    return outcome === null ? cursors : this.settleReview(start, cursors, outcome, target.correctable);
+  }
+
+  /**
+   * The last revision and every final fix are checked before acceptance: no
+   * later step could correct them, so a failure returns to the author here.
+   * A check proposal that cannot be used returns from every round.
+   */
+  private async verifyBeforeAcceptance(
+    start: StartState, order: InternalOrder, observation: EvidenceObservation, cursors: CursorsState
+  ): Promise<{ cursors: CursorsState; observation: EvidenceObservation }> {
+    const { productPin } = observation;
+    const { stepId, round } = order;
+    if (!start.reviewVerification || observation.status !== "satisfied" || productPin === undefined || round === null ||
+        (stepId !== "R6.final-fix" && stepId !== "R6.revise")) return { cursors, observation };
+    const policy = await this.reviewPolicy(start, cursors, order.agent, productPin, observation.checkProposal);
+    this.authority(cursors);
+    if (policy.problem !== null) return { cursors, observation: { ...observation, status: "rejected", outstanding: [policy.problem] } };
+    if (stepId === "R6.revise" && round < start.maxRevisionRounds) return { cursors, observation };
+    cursors = this.bindReview(start, cursors, { stepId, round, agent: order.agent, actionId: order.actionId,
+      submissionSha: observation.submissionSha, productPin, policyDigest: policy.policyDigest });
+    if (reviewVerificationStatus(start, cursors, productPin) === "passed") return { cursors, observation };
+    const outcome = await this.runReviewChecks(start, order, cursors, productPin, policy);
+    this.authority(cursors);
+    if (outcome === null) return { cursors, observation: waitingObservation(observation, "the full configured checks") };
+    cursors = this.settleReview(start, cursors, outcome, true);
+    if (outcome.status !== "failed") return { cursors, observation };
+    return { cursors, observation: { ...observation, status: "rejected", outstanding: [reviewFailureItem(outcome)] } };
+  }
+
+  /** A final review waits for the checks of the commit it read, and must block a commit that failed them. */
+  private reviewAgainstChecks(start: StartState, cursors: CursorsState, observation: EvidenceObservation): EvidenceObservation {
+    const review = observation.finalReview;
+    if (observation.status !== "satisfied" || review === undefined) return observation;
+    const status = reviewVerificationStatus(start, cursors, review.reviewedSha);
+    if (status === "passed") return observation;
+    if (status !== "failed") {
+      return { ...observation, status: "retry", outstanding: ["waiting for the full configured checks of the reviewed commit"] };
+    }
+    const { record } = currentReviewVerification(start, cursors)!;
+    return blockersOf(review).length > 0 ? observation : { ...observation, status: "rejected",
+      outstanding: [`${reviewFailureItem(record)}. Report this as a blocking finding so the author can correct it.`] };
+  }
+
   private async runGateVerification(
     start: StartState,
-    order: InternalOrder,
+    order: VerificationOrder,
     cursors: CursorsState,
-    phase: "candidate" | "finalization",
+    phase: "candidate" | "review" | "finalization",
     pin: string,
     classification: { kind: "coordination" | "documentation" | "product"; reason: string; inputIdentity: string },
     commands: readonly CheckCommand[],
@@ -3869,10 +4155,9 @@ export class CoordinatorRunLoop {
       const authorizedPin = deriveBoundInputs(start, cursors, "R7.finalize", null)
         .find((input) => input.kind === "consensus")?.commitSha;
       const amendment = cursors.checkAmendments?.find((entry) => entry.authorizedPin === authorizedPin);
-      const selected = selectVerification(this.rangeChanges(start.baselineSha, finalSha), start, "finalization", start.checks);
-      const commands = amendedChecks(start, selected.commands, amendment?.additions);
+      const { commands, policyDigest } = this.checkPolicy(start, finalSha, amendment?.additions);
       if ((accepted?.policyDigest !== undefined || amendment !== undefined) &&
-          accepted?.policyDigest !== effectiveCheckDigest(start, commands, amendment?.additions)) {
+          accepted?.policyDigest !== policyDigest) {
         throw new Error("Final verification belongs to an old check policy; verify the effective commands before publication.");
       }
       if (amendment) {
@@ -4109,7 +4394,13 @@ export class CoordinatorRunLoop {
     return this.persistDerivedDecision(
       cursors,
       "consensus",
-      (current, now, supersedes) => computeConsensusDerived(current, round, now, supersedes),
+      (current, now, supersedes) => {
+        const undecided = undecidedRevision(current, round);
+        if (undecided !== null && reviewVerificationStatus(start, current, undecided.productPin) !== "passed") {
+          throw new StateConflictError("Consensus needs a pass of the full checks for its exact commit.");
+        }
+        return computeConsensusDerived(current, round, now, supersedes);
+      },
       (persisted) => {
         const next = capped ? { stepId: "R6.follow-up" as const, round } : postConsensusStep(start, persisted);
         return next === null ? null : { type: "advance-step", from: "R6.ballot", to: next.stepId, round: next.round };
@@ -4268,6 +4559,7 @@ export class CoordinatorRunLoop {
       // this read. Keep that poll effect-free until initialization succeeds.
       if (options.observeOnly === true) return cursors;
       cursors = this.retireActions(cursors);
+      cursors = this.recoverReview(start, cursors);
       cursors = await this.superviseReview(start, cursors);
       if (cursors.paused) return cursors;
       const observations: EvidenceObservation[] = [];
@@ -4468,7 +4760,9 @@ export class CoordinatorRunLoop {
       this.authority(cursors);
       observation = await this.verifyCandidateChecks(start, order, observation, cursors);
       this.authority(cursors);
-      observations.push(observation);
+      ({ cursors, observation } = await this.verifyBeforeAcceptance(start, order, observation, cursors));
+      if (cursors.paused) return cursors;
+      observations.push(this.reviewAgainstChecks(start, cursors, observation));
       }
 
       if (cursors.paused) return cursors;
@@ -4497,6 +4791,7 @@ export class CoordinatorRunLoop {
       }
 
       for (let progress = 0; progress < 4; progress += 1) {
+        cursors = await this.bindReviewTarget(start, cursors);
         const decisions = decide({ start, cursors }).filter((decision) => decision.type !== "wait");
         if (decisions.length === 0) break;
         cursors = await this.applyDecisions(start, cursors, decisions);
@@ -4508,6 +4803,7 @@ export class CoordinatorRunLoop {
         }
         if (decisions.every((decision) => decision.type === "owner-action-required")) break;
       }
+      cursors = await this.verifyReviewTarget(start, cursors);
       const waiting = cursors.activeRoster
         .map((agent) => {
           const cursor = cursors.agents[agent];

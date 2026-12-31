@@ -1210,7 +1210,9 @@ describe("independent final review", () => {
 
   it.each([false, true])("finalizes the agreed product, not the original implementation, after an early drop to one (fix accepted: %s)", async (fixed) => {
     const run = agreedFixture(["claude", "codex"], 1);
-    expect((await run.tick()).issueCursor).toMatchObject({ stepId: "R6.final-review", round: 1 });
+    const entered = await run.tick();
+    expect(entered.issueCursor).toMatchObject({ stepId: "R6.final-review", round: 1 });
+    expect(entered.reviewVerification).toBeUndefined(); // Started before the feature: no review checks.
     if (fixed) {
       run.block("claude", 1, pins.revision);
       run.answer(1, pins.revision, pins.fixed);
