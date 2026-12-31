@@ -1,0 +1,15 @@
+{
+  "actionId": "f88e9891-5ae8-453d-8602-bf0e06b5b892",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f618a704b65817c0fde7cd95fe7df6713255be377e3a1faeb9c839882818749c",
+  "issue": 386,
+  "issueSessionId": "issue-386:235a6e12d938e9a1245cde5f3696053a58757e9f",
+  "protocolVersion": 2,
+  "rationale": "The revision makes both cleanups I asked for (one direct config read, no unused exports), keeps dash-prefixed repository paths working as at baseline, and tests that and missing option values; on a scratch copy the build, both typechecks and lint passed and my 19-case fake-ssh probe matched the previous pin. One minor, non-blocking effect remains: a mistyped option such as --agents=codex after a saved name is read as a repository path, as the baseline three-argument form does, and the server then refuses it without starting agents. I did not run the test suites, and no coordinator check results were listed.",
+  "requiredChanges": [],
+  "responseSha256": "d238bb335c3c20798ae10e29da9ae8daea450c3ade551794261eeab8fe2b78cb",
+  "revisionCommitSha": "b4f9d9c1b791881291da59739ef5c008182c21ac",
+  "round": 1
+}

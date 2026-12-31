@@ -1,0 +1,15 @@
+{
+  "actionId": "3cdec969-be58-4c7f-bbda-c651b0d8a312",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f618a704b65817c0fde7cd95fe7df6713255be377e3a1faeb9c839882818749c",
+  "issue": 386,
+  "issueSessionId": "issue-386:235a6e12d938e9a1245cde5f3696053a58757e9f",
+  "protocolVersion": 2,
+  "rationale": "Revision b4f9d9c1 addresses every required change cleanly by removing the load wrapper and unused schema/type exports, preserving legacy three-argument dash-prefixed repository paths such as --archive while keeping --agents/--product missing-value errors, and adding focused regression coverage for --archive and two-word older-server refusal.",
+  "requiredChanges": [],
+  "responseSha256": "537eb42accb55097f221ed44585178e93588aed9b5bb9e0fb760699f4fd101ee",
+  "revisionCommitSha": "b4f9d9c1b791881291da59739ef5c008182c21ac",
+  "round": 1
+}

@@ -1,0 +1,15 @@
+{
+  "actionId": "de242a32-f9a2-4555-8a07-3802369ad402",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f618a704b65817c0fde7cd95fe7df6713255be377e3a1faeb9c839882818749c",
+  "issue": 386,
+  "issueSessionId": "issue-386:235a6e12d938e9a1245cde5f3696053a58757e9f",
+  "protocolVersion": 2,
+  "rationale": "The revision restores literal --archive repository arguments, retains missing-value errors for --agents and --product before SSH, and covers those boundaries while preserving named lookup and server-side roster selection.",
+  "requiredChanges": [],
+  "responseSha256": "dc9dbee9650dacdac94a9dd62fbb20dfdb1228c993ec4dd9626b2336725f58d3",
+  "revisionCommitSha": "b4f9d9c1b791881291da59739ef5c008182c21ac",
+  "round": 1
+}
