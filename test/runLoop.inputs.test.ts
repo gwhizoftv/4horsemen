@@ -541,8 +541,29 @@ describe("coordinator-resolved change scope", () => {
       const raw = renderAction(order);
       expect(raw.split("Stay on the prepared branch").length - 1, stepId).toBe(1);
       expect(raw).toContain(order.branch);
-      expect(order.task.includes("Containment check"), stepId).toBe(stepId === "R1.join");
+      expect(order.task.includes("Containment check"), stepId).toBe(stepId === "R1.join" || stepId === "R2.plan");
     }
+    const reused = {
+      ...start,
+      guardReuse: {
+        claude: { issue: 313, version: "claude 2.0", binding: "a".repeat(64), verifiedAt: "2026-08-11T10:00:00.000Z" }
+      }
+    };
+    expect(buildOrder(paths, reused, cursors, "claude", "R2.plan", null).task).not.toContain("Containment check");
+    expect(buildOrder(paths, reused, cursors, "codex", "R2.plan", null).task).toContain("Containment check");
+    const afterJoin = {
+      ...cursors,
+      accepted: [{
+        stepId: "R1.join" as const,
+        agent: "claude",
+        round: null,
+        submissionSha: "c".repeat(40),
+        path: ".signals/issue-1/participation-ready-claude.json",
+        acceptedAt: "2026-08-11T10:00:00.000Z"
+      }]
+    };
+    expect(buildOrder(paths, start, afterJoin, "claude", "R2.plan", null).task).not.toContain("Containment check");
+    expect(buildOrder(paths, start, afterJoin, "codex", "R2.plan", null).task).toContain("Containment check");
     for (const [id, prefix] of [["opencode", "OpenCode: "], ["custom", "Custom: "]] as const) {
       expect(buildOrder(paths, start, cursors, id, "R2.plan", null).commitPrefix).toBe(prefix);
     }

@@ -1,20 +1,48 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { z } from "zod";
 import { object, stringField, type GuardVendor } from "./agentEvent.js";
 import { agentLifecycleHookPath, hasManagedGuard } from "./agentHookSync.js";
 import { containmentCoverage, containmentSchema, readAgentLifecycle, recordContainmentEvidence } from "./agentLifecycle.js";
 import { localConfigGet, trackedLookup } from "./gitExec.js";
 import { sha256 } from "./hash.js";
 import { resolveWorkspaceConfig } from "./hookPolicy.js";
-import { assertNoSymlink, issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
+import { assertNoSymlink, containedPath, issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
+import { agentIdSchema } from "./protocol.js";
 import { GIT_WRAPPER_RELATIVE_PATH } from "./setupWorkspace.js";
-import { appendJournal, atomicWriteJson, readStartState } from "./state.js";
+import {
+  acquireExclusiveLock,
+  appendJournal,
+  atomicWriteJson,
+  readStartState,
+  verifiedGuardSchema,
+  type AgentConfig,
+  type VerifiedGuard
+} from "./state.js";
 import { workspaceLocationFromConfig } from "./workspace.js";
 
 // Increment when recognition or response semantics change. Configuration and
 // shim bytes also participate, so an install/reconfiguration invalidates probes.
 const GUARD_REVISION = "shell-guard-v2";
+const VERIFIED_GUARDS_FORMAT_VERSION = 1;
+const VERIFIED_GUARDS_MAX_BYTES = 16_384;
+export const VERIFIED_GUARDS_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+const verifiedGuardsFileSchema = z
+  .object({
+    formatVersion: z.literal(VERIFIED_GUARDS_FORMAT_VERSION),
+    agents: z.record(agentIdSchema, verifiedGuardSchema)
+  })
+  .strict();
+
+export const verifiedGuardsPath = (coordRoot: string): string =>
+  containedPath(coordRoot, "verified-guards.json");
+
+const isExecutable = (path: string): boolean => {
+  try { accessSync(path, constants.X_OK); return true; } catch { return false; }
+};
+
 // The tool sandbox can write its clone, not the owner's lifecycle/journal.
 // This bounded, advisory mailbox uses the already-ignored managed directory.
 const probeMailbox = (clone: string) => join(clone, ".coord", "containment-observation.json");
@@ -22,13 +50,90 @@ export const containmentPolicy = (
   clone: string, vendor: string, tracked = trackedLookup(clone)
 ): { policyRevision: string; binding: string } | null => {
   try {
-    const shim = readFileSync(join(clone, GIT_WRAPPER_RELATIVE_PATH));
+    const shimPath = join(clone, GIT_WRAPPER_RELATIVE_PATH);
+    const shim = readFileSync(shimPath);
     const path = agentLifecycleHookPath(clone, vendor);
     if (!path || tracked(path)) return null;
     const raw = readFileSync(path, "utf8");
     if (!hasManagedGuard(JSON.parse(raw), vendor)) return null;
-    return { policyRevision: sha256(shim).slice(0, 12), binding: sha256(`${GUARD_REVISION}\n${sha256(shim)}\n${raw}`) };
+    // Include execute permission without returning null so Grok's launch check
+    // still prints its own "not executable" diagnostic.
+    const executable = isExecutable(shimPath) ? "exec" : "noexec";
+    return {
+      policyRevision: sha256(shim).slice(0, 12),
+      binding: sha256(`${GUARD_REVISION}\n${sha256(shim)}\n${executable}\n${raw}`)
+    };
   } catch { return null; }
+};
+
+/** Fail-closed read of coordinator-saved verified guard results. */
+export const readVerifiedGuards = (coordRoot: string): Record<string, VerifiedGuard> => {
+  try {
+    const path = verifiedGuardsPath(coordRoot);
+    assertNoSymlink(coordRoot, path);
+    if (!existsSync(path)) return {};
+    const stat = statSync(path);
+    if (!stat.isFile() || stat.size > VERIFIED_GUARDS_MAX_BYTES) return {};
+    const parsed = verifiedGuardsFileSchema.safeParse(JSON.parse(readFileSync(path, "utf8")) as unknown);
+    return parsed.success ? parsed.data.agents : {};
+  } catch {
+    return {};
+  }
+};
+
+const updateVerifiedGuards = (coordRoot: string, agent: string, record: VerifiedGuard | null): void => {
+  const path = verifiedGuardsPath(coordRoot);
+  const lockPath = `${path}.lock`;
+  assertNoSymlink(coordRoot, path);
+  assertNoSymlink(coordRoot, lockPath);
+  if (record === null && !existsSync(path)) return;
+  const handle = acquireExclusiveLock(lockPath);
+  try {
+    const current = readVerifiedGuards(coordRoot);
+    if (record === null) {
+      if (!Object.hasOwn(current, agent)) return;
+      const next = { ...current };
+      delete next[agent];
+      atomicWriteJson(coordRoot, path, verifiedGuardsFileSchema.parse({
+        formatVersion: VERIFIED_GUARDS_FORMAT_VERSION,
+        agents: next
+      }));
+      return;
+    }
+    const validated = verifiedGuardSchema.parse(record);
+    atomicWriteJson(coordRoot, path, verifiedGuardsFileSchema.parse({
+      formatVersion: VERIFIED_GUARDS_FORMAT_VERSION,
+      agents: { ...current, [agent]: validated }
+    }));
+  } finally {
+    closeSync(handle);
+    if (existsSync(lockPath)) unlinkSync(lockPath);
+  }
+};
+
+/** Read-only start-time comparison against coordinator-read CLI versions and live policy fingerprints. */
+export const reusableGuards = (input: {
+  coordRoot: string;
+  agents: readonly Pick<AgentConfig, "id" | "root">[];
+  agentVersions: Readonly<Record<string, string | null | undefined>>;
+  now?: string;
+}): Record<string, VerifiedGuard> => {
+  const saved = readVerifiedGuards(input.coordRoot);
+  const nowMs = Date.parse(input.now ?? new Date().toISOString());
+  if (!Number.isFinite(nowMs)) return {};
+  const matched: Record<string, VerifiedGuard> = {};
+  for (const agent of input.agents) {
+    const record = saved[agent.id];
+    if (record === undefined) continue;
+    const version = verifiedGuardSchema.shape.version.safeParse(input.agentVersions[agent.id]);
+    if (!version.success || record.version !== version.data) continue;
+    const policy = containmentPolicy(agent.root, agent.id);
+    if (policy === null || record.binding !== policy.binding) continue;
+    const verifiedMs = Date.parse(record.verifiedAt);
+    if (!Number.isFinite(verifiedMs) || verifiedMs > nowMs || nowMs - verifiedMs > VERIFIED_GUARDS_MAX_AGE_MS) continue;
+    matched[agent.id] = record;
+  }
+  return matched;
 };
 
 export const shellGuardResponse = (vendor: GuardVendor, reason?: string): Record<string, unknown> => {
@@ -357,16 +462,32 @@ export const ingestContainmentProbe = (paths: IssueRuntimePaths, clone: string, 
     const stat = statSync(path);
     if (!stat.isFile() || stat.size > 16384) return;
     const raw = object(JSON.parse(readFileSync(path, "utf8")) as unknown);
-    if (!raw || raw.agent !== agent || raw.issueSessionId !== readStartState(paths).issueSessionId) return;
+    const start = readStartState(paths);
+    if (!raw || raw.agent !== agent || raw.issueSessionId !== start.issueSessionId) return;
     const probe = containmentSchema.parse({ hookDenial: null, probe: raw.probe }).probe;
     const entry = readAgentLifecycle(paths).agents[agent];
     if (!probe || probe.sessionId !== entry?.sessionId || probe.at <= (entry.containment?.probe?.at ?? "") ||
       Date.parse(probe.at) > Date.now() + 60_000 || probe.binding !== containmentPolicy(clone, agent)?.binding) return;
     const state = recordContainmentEvidence(paths, agent, { probe });
-    const coverage = containmentCoverage(state.agents[agent], probe.binding);
+    const updated = state.agents[agent];
+    const coverage = containmentCoverage(updated, probe.binding);
     appendJournal(paths, { type: "agent-lifecycle", agent, details: {
       kind: "containment-coverage", ...probe, ...coverage, evidence: "agent-reported tool result",
       eventId: `containment-probe:${agent}:${probe.sessionId}:${probe.binding}:${probe.at}`
     } });
+    if (coverage.hook !== "active") {
+      updateVerifiedGuards(paths.coordRoot, agent, null);
+    } else if (updated && updated.retiredSessionIds.length === 0) {
+      const version = verifiedGuardSchema.shape.version.safeParse(start.agentVersions?.[agent]);
+      const denial = updated.containment?.hookDenial;
+      if (version.success && denial) {
+        updateVerifiedGuards(paths.coordRoot, agent, {
+          issue: start.issue,
+          version: version.data,
+          binding: probe.binding,
+          verifiedAt: denial.at
+        });
+      }
+    }
   } catch { /* Advisory telemetry must not stop the workflow. */ }
 };

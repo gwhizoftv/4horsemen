@@ -2,7 +2,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { git } from "./support/workspaceFixture.js";
+import { git, repoRoot } from "./support/workspaceFixture.js";
+import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
+import { effectOptions, writeGitWrapper } from "../src/setupWorkspace.js";
+import { containmentPolicy } from "../src/shellGuard.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
 import { BareMirror } from "../src/mirror.js";
 import { agentRuntimePaths } from "../src/paths.js";
@@ -396,6 +399,25 @@ describe("owner reminders and advisory diagnostics", () => {
     expect(readCursorsState(f.paths).holds).toEqual([]);
     expect(readAgentLifecycle(f.paths).agents.claude).toMatchObject({ health: "healthy" });
     expect(f.ui.sends).toBe(1);
+
+    // With a frozen matching guardReuse and no session reported yet, startup reports reuse without warning.
+    const warm = safetyFixture("claude");
+    const clone = mkdtempSync(join(tmpdir(), "coord-startup-guard-"));
+    roots.push(clone);
+    const options = effectOptions(() => undefined, false);
+    writeGitWrapper({ installRoot: repoRoot, clone, options });
+    syncAgentLifecycleHooks({ clone, agent: "claude", cliEntry: join(repoRoot, "dist/main.js"), options });
+    const policy = containmentPolicy(clone, "claude")!;
+    const start = readStartState(warm.paths);
+    writeFileSync(warm.paths.start, JSON.stringify({
+      ...start,
+      agents: start.agents.map((agent) => ({ ...agent, root: clone })),
+      guardReuse: { claude: { issue: 313, version: "claude 2.0", binding: policy.binding, verifiedAt: "2026-09-20T00:00:00.000Z" } }
+    }));
+    expect(readAgentLifecycle(warm.paths).agents.claude?.sessionId).toBeNull();
+    await warm.makeLoop().reportStartup();
+    expect(warm.messages.join("\n")).toContain("[OK] claude: Git guard active, reused from issue 313 (verified 2026-09-20T00:00:00.000Z, version claude 2.0).");
+    expect(warm.messages.join("\n")).not.toContain("runtime hook trust/activity not yet verified");
   });
 });
 
@@ -588,13 +610,13 @@ describe("runner waiting and initialization", () => {
     expect(readJournal(paths).filter((entry) => entry.type === "owner-guidance-bound")).toHaveLength(1);
     expect(readJournal(paths).filter((entry) => entry.type === "owner-guidance-queued")).toHaveLength(2);
     mutateCursorsState(paths, (current) => cursorsStateSchema.parse({ ...current,
-      accepted: current.activeRoster.map((agent) => ({ stepId: "R1.join", agent, round: null,
-        submissionSha: "c".repeat(40), path: `.signals/issue-1/participation-ready-${agent}.json`, acceptedAt: current.updatedAt })),
+      accepted: current.activeRoster.map((agent) => ({ stepId: "R2.plan", agent, round: null,
+        submissionSha: "c".repeat(40), path: ".plans/issue-1/plan.md", approvedPaths: ["src/main.ts"], acceptedAt: current.updatedAt })),
       agents: Object.fromEntries(current.activeRoster.map((agent) => [agent,
         { ...current.agents[agent], status: "waiting-peer", actionId: null, submissionSha: null, outstanding: [] }]))
     }));
     await restarted.runTick();
-    expect(readCursorsState(paths).issueCursor.stepId).toBe("R2.plan");
+    expect(readCursorsState(paths).issueCursor.stepId).toBe("R3.review");
     for (const agent of ["claude", "codex"]) {
       const text = readFileSync(agentRuntimePaths(paths, agent).action, "utf8");
       expect(text).toContain("- Next cohort only");

@@ -21,23 +21,22 @@ import { writeAgentResponse } from "../src/ballotResponse.js";
 import { applyOwnerAnswer, dropOwnerAgent } from "../src/ownerControls.js";
 import type { ConsensusBallotResponse } from "../src/protocol.js";
 import * as stateModule from "../src/state.js";
-import { actionIdFor, fixture, IDLE_PANE, safetyFixture } from "./support/runLoopFixture.js";
+import { actionIdFor, fixture, IDLE_PANE, MINIMAL_PLAN, safetyFixture, seedLegacyJoin } from "./support/runLoopFixture.js";
 
 describe("effectful run loop", () => {
   // Muse sends no lifecycle callbacks: JOIN and each handoff rest on complete and ready alone.
   it.each(["claude", "muse"])("records %s ready before verification and sends the next action exactly once after acceptance", async (vendor) => {
     const f = safetyFixture(vendor);
+    seedLegacyJoin(f.paths);
     await f.tick(); f.advance(10);
     if (vendor !== "muse") f.working();
     const runtime = agentRuntimePaths(f.paths, vendor);
     const completedId = readCursorsState(f.paths).agents[vendor]!.actionId!;
     const start = readStartState(f.paths);
     let sha = "d".repeat(40);
-    const plan = ["Exact File List to be changed or deleted", "Exact file list to be created", "Reuse and Scope", "Tests",
-      "Alternatives Rejected", "Risks and Mitigations", "Conclusion"].map((heading) => `## ${heading}\n\n\`src/main.ts\`\n`).join("\n");
     const mirror = new BareMirror(f.paths.mirror, start.origin, async (args) => {
       if (args[2] === "rev-parse") return { exitCode: 0, stdout: Buffer.from(`${sha}\n`), stderr: "" };
-      if (args[2] === "show") return { exitCode: 0, stdout: Buffer.from(args[3]?.endsWith("plan.md") ? plan : JSON.stringify({
+      if (args[2] === "show") return { exitCode: 0, stdout: Buffer.from(args[3]?.endsWith("plan.md") ? MINIMAL_PLAN : JSON.stringify({
         protocolVersion: 1, artifact: "participation-ready", issue: start.issue, issueSessionId: start.issueSessionId,
         agent: vendor, baselineSha: start.baselineSha, automationDigest: start.automationDigest
       })), stderr: "" };
@@ -53,7 +52,8 @@ describe("effectful run loop", () => {
     expect(readAgentLifecycle(f.paths).agents[vendor]!.ready).toEqual({ actionId: completedId, at: f.now() });
     expect(f.ui.sends).toBe(1);
     f.ui.foreground = "harness";
-    for (let tick = 0; tick < 5; tick++) { f.advance(1_000); await loop.runTick(); }
+    // One tick delivers the next action; one more tick verifies no duplicate send occurs.
+    for (let tick = 0; tick < 2; tick++) { f.advance(1_000); await loop.runTick(); }
     const next = readCursorsState(f.paths).agents[vendor]!;
     expect(next.lastAcceptedActionId).toBe(completedId);
     expect(next.actionId).not.toBe(completedId);
@@ -68,7 +68,7 @@ describe("effectful run loop", () => {
     sha = "e".repeat(40);
     writeFileSync(runtime.complete, sha);
     writeFileSync(runtime.ready, `ready ${next.actionId}\n`);
-    for (let tick = 0; tick < 5; tick++) { f.advance(1_000); await loop.runTick(); }
+    for (let tick = 0; tick < 2; tick++) { f.advance(1_000); await loop.runTick(); }
     const third = readCursorsState(f.paths).agents[vendor]!;
     expect(third.lastAcceptedActionId).toBe(next.actionId);
     expect(f.ui.sends).toBe(3);
@@ -122,18 +122,16 @@ describe("effectful run loop", () => {
     const action = readAction(agentRuntimePaths(paths, "codex").action);
     expect(action.submissionMode).not.toBe("response");
     if (action.submissionMode !== "response") {
-      expect(action.requiredPath).toBe(".signals/issue-1/participation-ready-codex.json");
+      expect(action.requiredPath).toBe(".plans/issue-1/plan.md");
     }
-    expect(action.body).not.toContain("gate-1-join");
-    expect(action.body).toContain('"artifact": "participation-ready"');
-    expect(action.body).toContain("```json");
-    const start = readStartState(paths);
-    expect(action.body).toContain(`"baselineSha": "${start.baselineSha}"`);
-    expect(action.body).toContain(`"automationDigest": "${start.automationDigest}"`);
+    expect(action.body).not.toContain("gate-2-plans");
+    expect(action.body).toContain("## Exact File List to be changed or deleted");
+    expect(action.body).toContain("Containment check");
   });
 
   it("logs phase start timestamps and elapsed time once per transition", async () => {
     const { paths } = fixture();
+    seedLegacyJoin(paths);
     const startedAt = readStartState(paths).createdAt;
     const now = new Date(Date.parse(startedAt) + 65_250).toISOString();
     const messages: string[] = [];
@@ -799,12 +797,10 @@ describe("effectful run loop", () => {
 
   it("holds rather than accepting an origin tip when a harness disappears without completion", async () => {
     const { paths } = fixture();
-    let branch = "";
     const tip = "d".repeat(40);
     const mirror = new BareMirror(paths.mirror, "/origin.git", async (args) => {
       const command = args[2];
       if (command === "fetch") {
-        branch = args.at(-1)?.includes("claude") === true ? "claude" : "codex";
         return { exitCode: 0, stdout: Buffer.alloc(0), stderr: "" };
       }
       if (command === "rev-parse") return { exitCode: 0, stdout: Buffer.from(`${tip}\n`), stderr: "" };
@@ -812,17 +808,7 @@ describe("effectful run loop", () => {
       if (command === "show") {
         return {
           exitCode: 0,
-          stdout: Buffer.from(
-            JSON.stringify({
-              protocolVersion: 1,
-              artifact: "participation-ready",
-              issue: 1,
-              issueSessionId: `issue-1:${"a".repeat(40)}`,
-              agent: branch,
-              baselineSha: "a".repeat(40),
-              automationDigest: "b".repeat(64)
-            })
-          ),
+          stdout: Buffer.from(MINIMAL_PLAN),
           stderr: ""
         };
       }
@@ -890,7 +876,7 @@ describe("effectful run loop", () => {
       if (control === "pause") expect(after.paused).toBe(true);
       if (control === "abandon") expect(after.abandoned).toBe(true);
       if (control === "drop") expect(after.activeRoster).toEqual(["codex"]);
-      expect(after.accepted.some((submission) => submission.agent === "codex" && submission.stepId === "R1.join")).toBe(false);
+      expect(after.accepted.some((submission) => submission.agent === "codex" && submission.stepId === "R2.plan")).toBe(false);
       expect(readFileSync(completion, "utf8")).toBe(`${"d".repeat(40)}\n`);
       expect(commands).not.toContain("show");
     }

@@ -13,7 +13,7 @@ import {
   type Classification,
   type FailureFields
 } from "./resourceEvidence.js";
-import { acquireExclusiveLock, atomicWriteJson, readCursorsState, readStartState, type FinalReviewAssignment } from "./state.js";
+import { acquireExclusiveLock, atomicWriteJson, readCursorsState, readStartState, type FinalReviewAssignment, type VerifiedGuard } from "./state.js";
 
 /** Independent from the workflow runtime format: hook traffic is not workflow authority. */
 export const AGENT_LIFECYCLE_FORMAT_VERSION = 1;
@@ -41,22 +41,41 @@ export const containmentSchema = z.object({
 });
 export type Containment = z.infer<typeof containmentSchema>;
 
-export const containmentCoverage = (entry: AgentLifecycleEntry | undefined, binding?: string | null): {
+export type ContainmentCoverage = {
   hook: "active" | "inactive" | "unverified";
   shim: "active" | "bypassed" | "unverified";
-} => {
+  reused?: VerifiedGuard;
+};
+
+export const containmentCoverage = (
+  entry: AgentLifecycleEntry | undefined,
+  binding?: string | null,
+  reused?: VerifiedGuard
+): ContainmentCoverage => {
   const probe = entry?.containment?.probe;
-  if (!probe || probe.sessionId !== entry?.sessionId || (binding !== undefined && probe.binding !== binding)) {
-    return { hook: "unverified", shim: "unverified" };
+  if (probe && probe.sessionId === entry?.sessionId) {
+    if (binding !== undefined && probe.binding !== binding) {
+      return { hook: "unverified", shim: "unverified" };
+    }
+    const denial = entry?.containment?.hookDenial;
+    const corroborated = denial?.probe === true && denial.sessionId === probe.sessionId &&
+      denial.binding === probe.binding && denial.policyRevision === probe.policyRevision && denial.at <= probe.at;
+    return {
+      hook: probe.toolResult === "executed" || probe.toolResult === "shim-refused" ? "inactive"
+        : probe.toolResult === "hook-denied" && corroborated && probe.vendorVersion !== "unknown" ? "active" : "unverified",
+      shim: probe.shim
+    };
   }
-  const denial = entry?.containment?.hookDenial;
-  const corroborated = denial?.probe === true && denial.sessionId === probe.sessionId &&
-    denial.binding === probe.binding && denial.policyRevision === probe.policyRevision && denial.at <= probe.at;
-  return {
-    hook: probe.toolResult === "executed" || probe.toolResult === "shim-refused" ? "inactive"
-      : probe.toolResult === "hook-denied" && corroborated && probe.vendorVersion !== "unknown" ? "active" : "unverified",
-    shim: probe.shim
-  };
+  if (
+    reused !== undefined &&
+    entry?.sessionId !== null &&
+    entry?.sessionId !== undefined &&
+    entry.retiredSessionIds.length === 0 &&
+    (binding === undefined || reused.binding === binding)
+  ) {
+    return { hook: "active", shim: "unverified", reused };
+  }
+  return { hook: "unverified", shim: "unverified" };
 };
 
 export const lifecycleActionSchema = z

@@ -114,6 +114,7 @@ import {
   isGrokSeat
 } from "./state.js";
 import {
+  CONTAINMENT_PROBE_NOTE,
   DEFAULT_MAX_REVISION_ROUNDS,
   STEP_DEFINITIONS,
   isBallotStep,
@@ -1073,8 +1074,13 @@ export const buildOrder = (
   materialized?: MaterializedInputs
 ): InternalOrder => {
   const definition = STEP_DEFINITIONS[stepId];
-  // Join requests the initial probe; durable protocol guidance covers restarts
-  // and configuration changes without repeating it or changing action digests.
+  // Ask for the initial probe on the opening plan action unless a verified guard
+  // result was frozen at start or this agent already completed a legacy join.
+  const needsProbe =
+    stepId === "R2.plan" &&
+    start.guardReuse?.[agent] === undefined &&
+    !cursors.accepted.some((submission) => submission.stepId === "R1.join" && submission.agent === agent);
+  const taskBody = needsProbe ? `${definition.task}${CONTAINMENT_PROBE_NOTE}` : definition.task;
   const runtime = agentRuntimePaths(paths, agent);
   const branch = start.branchTemplate.replaceAll("{issue}", String(start.issue)).replaceAll("{agent}", agent);
   const correction = outstanding.length === 0 ? "" : `\n\nCorrect these outstanding items:\n${outstanding.map((item) => `- ${item}`).join("\n")}`;
@@ -1148,7 +1154,7 @@ export const buildOrder = (
     issueSessionId: start.issueSessionId,
     baselineSha: start.baselineSha,
     automationDigest: start.automationDigest,
-    task: `${definition.task}${binding}${scaffold}${correction}${amendmentNotice}`,
+    task: `${taskBody}${binding}${scaffold}${correction}${amendmentNotice}`,
     inputs,
     approvedPaths,
     requiredChangeIds,
@@ -1437,10 +1443,24 @@ export class CoordinatorRunLoop {
     for (const agent of start.agents.filter((entry) => active.includes(entry.id))) {
       for (const message of inspectStartupAgent(start, agent)) this.log(`[WARN] ${agent.id}: ${message}`);
       const entry = lifecycle.agents[agent.id];
-      const coverage = containmentCoverage(entry, containmentPolicy(agent.root, agent.id)?.binding ?? null);
-      this.log(`${coverage.hook === "active" && entry?.hookReceipt ? "[OK]" : "[WARN]"} ${agent.id}: ` +
-        (coverage.hook === "active" && entry?.hookReceipt ? "current-session hook activity and actual-tool guard refusal observed." :
-          `runtime hook trust/activity not yet verified for issue ${start.issue}; inspect the terminal's trust prompt and hook setup, then restart the agent if repaired.`));
+      const binding = containmentPolicy(agent.root, agent.id)?.binding ?? null;
+      const saved = start.guardReuse?.[agent.id];
+      const coverage = containmentCoverage(entry, binding, saved);
+      const reused = coverage.reused ?? (
+        saved !== undefined &&
+        entry?.sessionId == null &&
+        (entry?.retiredSessionIds.length ?? 0) === 0 &&
+        saved.binding === binding
+          ? saved
+          : undefined
+      );
+      if (reused !== undefined) {
+        this.log(`[OK] ${agent.id}: Git guard active, reused from issue ${reused.issue} (verified ${reused.verifiedAt}, version ${reused.version}).`);
+      } else {
+        this.log(`${coverage.hook === "active" && entry?.hookReceipt ? "[OK]" : "[WARN]"} ${agent.id}: ` +
+          (coverage.hook === "active" && entry?.hookReceipt ? "current-session hook activity and actual-tool guard refusal observed." :
+            `runtime hook trust/activity not yet verified for issue ${start.issue}; inspect the terminal's trust prompt and hook setup, then restart the agent if repaired.`));
+      }
     }
     if (this.terminal?.issueEnvironmentDiagnostic) this.log(await this.terminal.issueEnvironmentDiagnostic(start.issue));
     if (this.terminal?.agentPlacementDiagnostics) {
@@ -2975,10 +2995,16 @@ export class CoordinatorRunLoop {
           : decision.finalFix?.parentSha !== owed.pin)) return cursors;
     }
     const path = STEP_DEFINITIONS[cursor.stepId].requiredPath(start.issue, decision.agent, round);
-    if (cursor.stepId === "R1.join") {
+    const firstAction = cursor.stepId === "R1.join" ||
+      (cursor.stepId === "R2.plan" && !cursors.accepted.some((item) => item.stepId === "R1.join" && item.agent === decision.agent));
+    if (firstAction) {
       const clone = start.agents.find((agent) => agent.id === decision.agent)?.root;
       const policy = clone === undefined ? null : containmentPolicy(clone, decision.agent);
-      const coverage = containmentCoverage(readAgentLifecycle(this.paths).agents[decision.agent], policy?.binding ?? null);
+      const coverage = containmentCoverage(
+        readAgentLifecycle(this.paths).agents[decision.agent],
+        policy?.binding ?? null,
+        start.guardReuse?.[decision.agent]
+      );
       appendJournal(this.paths, { type: "agent-lifecycle", agent: decision.agent, actionId: cursor.actionId,
         details: { kind: "containment-coverage", ...coverage, eventId: `containment-join:${cursor.actionId}` } }, this.now());
       if (coverage.hook !== "active") this.log(`WARNING: ${decision.agent} containment hook=${coverage.hook} shim=${coverage.shim}. ` +

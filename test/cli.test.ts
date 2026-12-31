@@ -39,7 +39,7 @@ import { assertGrokLaunchReady, checkGrokHost } from "../src/grokSandbox.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
 import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
 import { effectOptions, writeAgentLauncher, writeGitWrapper } from "../src/setupWorkspace.js";
-import { ingestContainmentProbe } from "../src/shellGuard.js";
+import { containmentPolicy, ingestContainmentProbe, readVerifiedGuards, verifiedGuardsPath } from "../src/shellGuard.js";
 import { renderGitHubIssueSnapshot } from "../src/githubIssue.js";
 import { plainClone } from "./support/plainClones.js";
 import { addConfig, configuredWorkspace, fakeGit, generatedFiles, gitRepo, localProduct, tempDirectory, tempProject } from "./support/installFixture.js";
@@ -1875,7 +1875,7 @@ describe("CLI version", () => {
     expect(code).toBe(0);
     expect(errors).toEqual([]);
     expect(runs).toBe(1); expect(ticks).toBe(0);
-    expect(printed).toContain("Active step: checking agent readiness (R1.join)");
+    expect(printed).toContain("Active step: writing plans (R2.plan)");
     expect(printed).toContain("Active roster: codex, claude, cursor");
     expect(printed).not.toContain("Clone readiness");
     expect(input.isRaw).toBe(false);
@@ -1937,8 +1937,44 @@ describe("CLI version", () => {
     const io = { cwd: clone, env, stdout: (text: string) => output.push(text), stdin: () => JSON.stringify({
       tool_input: { command: "git status --porcelain" }, cwd: clone, session_id: "tool-session"
     }) };
-    return { clone, local, paths, env, output, io };
+    return { clone, configPath, f, local, paths, env, output, io };
   };
+
+  it("reuses a coordinator-saved verified guard on the next issue and refuses a stale completion mailbox", async () => {
+    const { clone, configPath, f, paths, env, output, io } = await probedClone();
+    expect(await runCli(["git-guard", "--vendor", "codex", "--clone", clone], { io })).toBe(0);
+    expect(output.join("")).toContain('"deny"');
+
+    // The agent's probe command never writes verified-guards.json in the runtime root.
+    expect(await runCli(["containment-probe", "--resolved-git", join(clone, ".coord/bin/git"), "--tool-result", "hook-denied",
+      "--vendor-version", "agent-reported-9.9", "--issue", "1"], { io: { ...io, env } })).toBe(0);
+    expect(existsSync(verifiedGuardsPath(f.runtime))).toBe(false);
+
+    // Coordinator ingestion saves the result under coord's own version from issue 1.
+    ingestContainmentProbe(paths, clone, "codex");
+    const saved = readVerifiedGuards(f.runtime).codex;
+    expect(saved).toMatchObject({
+      issue: 1,
+      version: "codex fixture-version",
+      binding: containmentPolicy(clone, "codex")!.binding
+    });
+
+    // Starting issue 2 refuses while an old completion mailbox already exists.
+    const paths2 = issueRuntimePaths(f.runtime, 2);
+    mkdirSync(paths2.completesIssueRoot, { recursive: true });
+    const errors: string[] = [];
+    expect(await runCli(["start", "2", "--profile", "solo", "--config", configPath, "--coord-runtime", f.runtime], {
+      makeRunLoop: fakeLoop, processRunner: successfulStartGit, io: { stdout: () => undefined, stderr: (line) => errors.push(line) }
+    })).toBe(2);
+    expect(errors.join("")).toContain("A completion mailbox already exists for issue 2");
+    rmSync(paths2.completesIssueRoot, { recursive: true, force: true });
+
+    // Once the stale mailbox is gone, starting issue 2 freezes guardReuse with issue 1's record.
+    expect(await runCli(["start", "2", "--profile", "solo", "--config", configPath, "--coord-runtime", f.runtime], {
+      makeRunLoop: fakeLoop, processRunner: successfulStartGit, io: { stdout: () => undefined }
+    })).toBe(0);
+    expect(readStartState(paths2).guardReuse).toEqual({ codex: saved });
+  });
 
   it("records no probe for a guard file Git tracks", async () => {
     const { clone, local, output, io } = await probedClone();

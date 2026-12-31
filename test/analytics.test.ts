@@ -394,6 +394,25 @@ describe("analytics aggregation", () => {
     expect(report.usage?.tokenTotal).toBeNull();
   });
 
+  it("uses the started event stepId before the first gate for new runs", () => {
+    const base = readJournalFixture().filter((event) => event.sequence <= 5);
+    const journal = base.map((event) =>
+      event.type === "started" ? { ...event, details: { ...event.details, stepId: "R2.plan" } } : event
+    );
+    const report = buildAnalytics({
+      start,
+      journal,
+      activeRoster: ["claude"],
+      now: "2026-08-21T00:00:30.000Z",
+      transcriptRoots: transcriptRoots()
+    });
+    expect(report).toMatchObject({
+      phaseCount: 1,
+      run: { state: "in-progress", durationMs: 30_000 },
+      phases: [{ name: "R2.plan", state: "in-progress", actions: 1 }]
+    });
+  });
+
   it("pairs every retry response with the immediately preceding nudge", () => {
     const actionId = "44444444-4444-4444-8444-444444444444";
     const journal = [

@@ -1,11 +1,23 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
+import { observeAgentLifecycle, recordContainmentEvidence } from "../src/agentLifecycle.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
-import { initializeOperationalState } from "../src/state.js";
-import { containmentPolicy, recordContainmentProbe, guardShellRequest, shellGuardResponse, staticGitCalls } from "../src/shellGuard.js";
+import { initializeOperationalState, readStartState } from "../src/state.js";
+import {
+  containmentPolicy,
+  guardShellRequest,
+  ingestContainmentProbe,
+  readVerifiedGuards,
+  recordContainmentProbe,
+  reusableGuards,
+  shellGuardResponse,
+  staticGitCalls,
+  VERIFIED_GUARDS_MAX_AGE_MS,
+  verifiedGuardsPath
+} from "../src/shellGuard.js";
 import { effectOptions, writeGitWrapper } from "../src/setupWorkspace.js";
 import { plainClone } from "./support/plainClones.js";
 import { addConfig, git, makeGitRepo, makeTempDirectory, repoRoot, type TempDirectory } from "./support/workspaceFixture.js";
@@ -45,7 +57,7 @@ describe("native shell guard shared policy", () => {
     expect(containmentPolicy(clone, "codex")).toBeNull();
   });
 
-  it("reports the observed shim without creating lifecycle state or an unbound probe", () => {
+  const plainIssueFixture = (agentVersions?: Record<string, string | null>) => {
     const { workspaceRoot } = temporary();
     const clone = join(workspaceRoot, "clone"), coordRoot = join(workspaceRoot, "coord");
     for (const folder of [clone, coordRoot]) mkdirSync(folder);
@@ -63,8 +75,14 @@ describe("native shell guard shared policy", () => {
       ...shared, configPath, coordRoot, branchTemplate: branch, issue: 1, originalRoster: ["codex"],
       issueSessionId: `issue-1:${"a".repeat(40)}`, baselineSha: "a".repeat(40), trustedSourceCommit: "a".repeat(40),
       automationDigest: "b".repeat(64), automationDigestScheme: "sha256-length-prefixed-v1",
-      automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }]
+      automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }],
+      ...(agentVersions === undefined ? {} : { agentVersions })
     });
+    return { workspaceRoot, clone, coordRoot, paths, agents };
+  };
+
+  it("reports the observed shim without creating lifecycle state or an unbound probe", () => {
+    const { clone, paths } = plainIssueFixture();
     const probe = (toolResult: "shim-refused" | "executed" | "unknown") => recordContainmentProbe({
       clone, env: { COORD_ISSUE: "1" }, resolvedGit: join(clone, ".coord/bin/git"), vendorVersion: "test", toolResult
     });
@@ -75,6 +93,119 @@ describe("native shell guard shared policy", () => {
     expect(probe("unknown")).toMatchObject({ hook: "unverified", shim: "unverified", pending: false, reason: /session/ });
     expect(existsSync(paths.agentLifecycle)).toBe(false);
     expect(existsSync(join(clone, ".coord/containment-observation.json"))).toBe(false);
+  });
+
+  it("saves verified guard results under coord's version dated by denial, evicts on failure, and enforces reuse boundaries", () => {
+    const { workspaceRoot, clone, coordRoot, paths, agents } = plainIssueFixture({ codex: "codex-cli 1.0.0" });
+    const options = effectOptions(() => undefined, false);
+    writeGitWrapper({ installRoot: repoRoot, clone, options });
+    syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry: join(repoRoot, "dist/main.js"), options });
+    const policy = containmentPolicy(clone, "codex")!;
+    const peerRecord = { issue: 99, version: "claude 2.0", binding: "c".repeat(64), verifiedAt: "2026-09-20T00:00:00.000Z" };
+    const cacheFile = verifiedGuardsPath(coordRoot);
+    writeFileSync(cacheFile, JSON.stringify({ formatVersion: 1, agents: { claude: peerRecord } }));
+
+    // Denial at day 0, agent report one day later (must keep denial date, not report date).
+    const denialAt = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    let probeOffsetMs = 0;
+    const writeProbe = (
+      sessionId: string,
+      toolResult: "hook-denied" | "executed" | "unknown",
+      denialTime: string | null = denialAt
+    ) => {
+      const currentPolicy = containmentPolicy(clone, "codex")!;
+      if (denialTime !== null) {
+        recordContainmentEvidence(paths, "codex", {
+          hookDenial: { sessionId, ...currentPolicy, probe: true, at: denialTime }
+        }, denialTime);
+      }
+      const probeAt = new Date(Date.now() - 60_000 + (++probeOffsetMs * 1_000)).toISOString();
+      writeFileSync(join(clone, ".coord/containment-observation.json"), JSON.stringify({
+        issueSessionId: readStartState(paths).issueSessionId,
+        agent: "codex",
+        probe: {
+          sessionId, ...currentPolicy, vendorVersion: "agent-reported-9.9.9",
+          resolvedGit: join(clone, ".coord/bin/git"), issueEnv: true, shim: "unverified", toolResult, at: probeAt
+        }
+      }));
+      ingestContainmentProbe(paths, clone, "codex");
+    };
+
+    observeAgentLifecycle(paths, "codex", { kind: "session-start", eventName: "SessionStart", sessionId: "s1" }, denialAt);
+    writeProbe("s1", "hook-denied");
+
+    const saved = readVerifiedGuards(coordRoot);
+    expect(saved.claude).toEqual(peerRecord);
+    expect(saved.codex).toEqual({ issue: 1, version: "codex-cli 1.0.0", binding: policy.binding, verifiedAt: denialAt });
+
+    // Matching checks at a fixed clock relative to denialAt (not probeAt).
+    const denialMs = Date.parse(denialAt);
+    const match = (
+      agentVersions: Record<string, string | null> = { codex: "codex-cli 1.0.0" },
+      now = new Date(denialMs + VERIFIED_GUARDS_MAX_AGE_MS).toISOString()
+    ) => reusableGuards({ coordRoot, agents, agentVersions, now });
+
+    expect(match({ codex: "codex-cli 1.0.0" }, denialAt)).toEqual({ codex: saved.codex });
+    expect(match()).toEqual({ codex: saved.codex });
+    expect(match({ codex: "codex-cli 1.0.0" }, new Date(denialMs + VERIFIED_GUARDS_MAX_AGE_MS + 1).toISOString())).toEqual({});
+    expect(match({ codex: "codex-cli 1.0.0" }, new Date(denialMs - 1).toISOString())).toEqual({});
+    expect(match({ codex: "codex-cli 2.0.0" })).toEqual({});
+    expect(match({ codex: null })).toEqual({});
+    expect(match({ codex: "unknown" })).toEqual({});
+    expect(match({ codex: "   " })).toEqual({});
+    // Start-time misses never mutate verified-guards.json.
+    expect(readVerifiedGuards(coordRoot).codex).toEqual(saved.codex);
+
+    // Non-executable shim changes binding (miss), while containmentPolicy still returns non-null for Grok diagnostics.
+    const shimPath = join(clone, ".coord/bin/git");
+    chmodSync(shimPath, 0o644);
+    const nonExecPolicy = containmentPolicy(clone, "codex");
+    expect(nonExecPolicy).not.toBeNull();
+    expect(nonExecPolicy?.binding).not.toBe(policy.binding);
+    expect(match()).toEqual({});
+    chmodSync(shimPath, 0o700);
+    expect(match()).toEqual({ codex: saved.codex });
+
+    // Changed shim bytes invalidate reuse.
+    const originalShim = readFileSync(shimPath);
+    writeFileSync(shimPath, `${originalShim.toString("utf8")}\n# drift\n`, { mode: 0o700 });
+    expect(match()).toEqual({});
+    writeFileSync(shimPath, originalShim, { mode: 0o700 });
+    expect(match()).toEqual({ codex: saved.codex });
+
+    // Active pass with null or literal "unknown" coord version leaves prior saved record unchanged.
+    const originalStart = readStartState(paths);
+    for (const unreadable of [null, "unknown"] as const) {
+      writeFileSync(paths.start, JSON.stringify({ ...originalStart, agentVersions: { codex: unreadable } }));
+      writeProbe("s1", "hook-denied");
+      expect(readVerifiedGuards(coordRoot).codex).toEqual(saved.codex);
+    }
+
+    // Replacement session: pass leaves record unchanged; failure (even with null version) deletes codex while keeping claude;
+    // subsequent pass in the replacement session still saves nothing (A fails -> restart into B -> B passes).
+    observeAgentLifecycle(paths, "codex", { kind: "session-start", eventName: "SessionStart", sessionId: "s2" });
+    writeFileSync(paths.start, JSON.stringify(originalStart));
+    writeProbe("s2", "hook-denied");
+    expect(readVerifiedGuards(coordRoot).codex).toEqual(saved.codex);
+
+    writeFileSync(paths.start, JSON.stringify({ ...originalStart, agentVersions: { codex: null } }));
+    writeProbe("s2", "unknown", null);
+    expect(readVerifiedGuards(coordRoot)).toEqual({ claude: peerRecord });
+
+    writeFileSync(paths.start, JSON.stringify(originalStart));
+    writeProbe("s2", "hook-denied");
+    expect(readVerifiedGuards(coordRoot)).toEqual({ claude: peerRecord });
+
+    // Corrupt, oversized (>16 KB), and symlinked cache files fail closed.
+    writeFileSync(cacheFile, "{broken");
+    expect(match()).toEqual({});
+    writeFileSync(cacheFile, JSON.stringify({ formatVersion: 1, agents: { codex: saved.codex }, pad: "x".repeat(17_000) }));
+    expect(match()).toEqual({});
+    const target = join(workspaceRoot, "outside.json");
+    writeFileSync(target, JSON.stringify({ formatVersion: 1, agents: { codex: saved.codex } }));
+    rmSync(cacheFile);
+    symlinkSync(target, cacheFile);
+    expect(match()).toEqual({});
   });
 
   it("finds the literal Git calls in a command and leaves dynamic text alone", () => {

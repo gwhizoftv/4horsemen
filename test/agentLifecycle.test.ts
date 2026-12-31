@@ -103,6 +103,48 @@ describe("agent lifecycle policy", () => {
     const legacy = { ...entry(), containment: undefined };
     expect(agentLifecycleEntrySchema.parse(legacy).containment).toBeNull();
   });
+
+  it("reuses a verified guard only for the first reported session on a matching fingerprint with no own probe", () => {
+    const reused = { issue: 313, version: "1.2.3", binding: digest, verifiedAt: now };
+    const beforeSession = entry();
+    expect(containmentCoverage(undefined, digest, reused)).toEqual({ hook: "unverified", shim: "unverified" });
+    expect(containmentCoverage(beforeSession, digest, reused)).toEqual({ hook: "unverified", shim: "unverified" });
+
+    const firstSession = { ...entry(), sessionId: "s1" };
+    expect(containmentCoverage(firstSession, digest, reused)).toEqual({ hook: "active", shim: "unverified", reused });
+    expect(containmentCoverage(firstSession, undefined, reused)).toEqual({ hook: "active", shim: "unverified", reused });
+    expect(containmentCoverage(firstSession, "b".repeat(64), reused)).toEqual({ hook: "unverified", shim: "unverified" });
+    expect(containmentCoverage(firstSession, null, reused)).toEqual({ hook: "unverified", shim: "unverified" });
+
+    // A denial alone does not cancel reuse; an own probe result always wins (good or bad).
+    const identity = { sessionId: "s1", policyRevision: "policy", binding: digest, at: later };
+    const withDenialOnly = { ...firstSession, containment: { hookDenial: { ...identity, probe: true }, probe: null } };
+    expect(containmentCoverage(withDenialOnly, digest, reused)).toEqual({ hook: "active", shim: "unverified", reused });
+
+    const withFailedProbe = {
+      ...withDenialOnly,
+      containment: {
+        ...withDenialOnly.containment,
+        probe: { ...identity, vendorVersion: "1.2.3", resolvedGit: "/usr/bin/git", issueEnv: true, shim: "bypassed" as const, toolResult: "executed" as const }
+      }
+    };
+    expect(containmentCoverage(withFailedProbe, digest, reused)).toEqual({ hook: "inactive", shim: "bypassed" });
+
+    const withFreshPass = {
+      ...withDenialOnly,
+      containment: {
+        ...withDenialOnly.containment,
+        probe: { ...identity, vendorVersion: "1.2.3", resolvedGit: "/clone/.coord/bin/git", issueEnv: true, shim: "unverified" as const, toolResult: "hook-denied" as const }
+      }
+    };
+    expect(containmentCoverage(withFreshPass, digest, reused)).toEqual({ hook: "active", shim: "unverified" });
+
+    // Session replacement drops reuse; SessionEnd keeps the first session intact for completed reports.
+    const replaced = applyLifecycleObservation(firstSession, { kind: "session-start", eventName: "SessionStart", sessionId: "s2" }, later);
+    expect(containmentCoverage(replaced, digest, reused)).toEqual({ hook: "unverified", shim: "unverified" });
+    const ended = applyLifecycleObservation(firstSession, { kind: "session-end", eventName: "SessionEnd", sessionId: "s1" }, later);
+    expect(containmentCoverage(ended, undefined, reused)).toEqual({ hook: "active", shim: "unverified", reused });
+  });
   it("records acknowledgment for display and never treats injection as acceptance", () => {
     const accepted = applyLifecycleObservation({ ...entry(), action: action() }, { kind: "prompt-submitted", eventName: "UserPromptSubmit",
       sessionId: "session-1", turnId: "turn-1", actionId, actionDigest: digest }, later);

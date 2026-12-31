@@ -1,9 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
 import { computeInputSetHash } from "../src/evidence.js";
 import { completionStatus, renderIssueReport, roundHeading } from "../src/issueReport.js";
 import { applyLifecycleObservation, initialAgentLifecycle } from "../src/agentLifecycle.js";
+import { effectOptions, writeGitWrapper } from "../src/setupWorkspace.js";
+import { containmentPolicy } from "../src/shellGuard.js";
 import type { CursorsState, StartState } from "../src/state.js";
 import { cursorsStateSchema, initialCursors } from "../src/state.js";
+import { repoRoot } from "./support/workspaceFixture.js";
+
+const tempDirs: string[] = [];
+afterEach(() => { for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 const pin = "f".repeat(40);
 const impl = "e".repeat(40);
@@ -254,6 +264,52 @@ describe("issue report", () => {
     text = renderIssueReport(start("coord-open-unmerged"), { ...complete(), completed: false }, lifecycle);
     expect(text).toContain("[WARN] Issue 1:");
     expect(text).toContain("containment hook=unverified");
+  });
+
+  it("reports reused guard coverage on a running issue once a first session is reported, downgrades on drift, and keeps completed history", () => {
+    const clone = mkdtempSync(join(tmpdir(), "coord-report-guard-"));
+    tempDirs.push(clone);
+    const options = effectOptions(() => undefined, false);
+    writeGitWrapper({ installRoot: repoRoot, clone, options });
+    syncAgentLifecycleHooks({ clone, agent: "claude", cliEntry: join(repoRoot, "dist/main.js"), options });
+    const policy = containmentPolicy(clone, "claude")!;
+    const at = "2026-08-13T00:00:00.000Z";
+    const reused = { issue: 313, version: "claude 2.0", binding: policy.binding, verifiedAt: "2026-08-12T00:00:00.000Z" };
+    const config: StartState = {
+      ...start("coord-open-unmerged"),
+      originalRoster: ["claude"],
+      agents: [{ id: "claude", root: clone, launcher: "start-claude.sh", delivery: "pull" }],
+      guardReuse: { claude: reused }
+    };
+    const running = initialCursors(config, at);
+    const lifecycle = initialAgentLifecycle(["claude"], at);
+
+    // Before a session is reported, live status stays unverified and warns.
+    const beforeSession = renderIssueReport(config, running, lifecycle);
+    expect(beforeSession).toContain("[WARN] Issue 1:");
+    expect(beforeSession).toContain("containment hook=unverified shim=unverified (session identity unavailable)");
+    expect(beforeSession).toContain("runtime hook trust/activity not yet verified");
+
+    // Once the first session is reported and healthy with a matching live guard, status reports reuse with no warning.
+    lifecycle.agents.claude = { ...lifecycle.agents.claude!, sessionId: "s1", health: "healthy" };
+    const active = renderIssueReport(config, running, lifecycle);
+    expect(active).toContain("[WAIT] Issue 1:");
+    expect(active).not.toContain("[WARN] Issue 1:");
+    expect(active).toContain("containment hook=active, reused from issue 313 shim=unverified");
+    expect(active).not.toContain("runtime hook trust/activity not yet verified");
+
+    // Once the guard drifts on disk, the running issue warns again.
+    writeFileSync(join(clone, ".coord/bin/git"), "#!/bin/sh\n# drifted\n", { mode: 0o700 });
+    const drifted = renderIssueReport(config, running, lifecycle);
+    expect(drifted).toContain("[WARN] Issue 1:");
+    expect(drifted).toContain("containment hook=unverified shim=unverified");
+    expect(drifted).toContain("runtime hook trust/activity not yet verified");
+
+    // After completion, historical reused coverage stays active and [OK] despite post-run drift.
+    const finished = renderIssueReport(config, { ...complete(), activeRoster: ["claude"] }, lifecycle);
+    expect(finished).toContain("[OK] Issue 1: complete");
+    expect(finished).toContain("containment hook=active, reused from issue 313 shim=unverified");
+    expect(finished).not.toContain("runtime hook trust/activity not yet verified");
   });
 
   it("says that Grok reports no activity, separately from its missing Git guard", () => {

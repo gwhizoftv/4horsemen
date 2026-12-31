@@ -55,6 +55,25 @@ export const fixture = (options: { prPolicy?: "owner-only" | "coord-open-unmerge
   return { root, paths };
 };
 
+export const MINIMAL_PLAN = [
+  "Exact File List to be changed or deleted",
+  "Exact file list to be created",
+  "Reuse and Scope",
+  "Tests",
+  "Alternatives Rejected",
+  "Risks and Mitigations",
+  "Conclusion"
+].map((heading) => `## ${heading}\n\n\`src/main.ts\`\n`).join("\n");
+
+/** Place a freshly initialized issue at legacy R1.join to test mid-join upgrades. */
+export const seedLegacyJoin = (paths: ReturnType<typeof issueRuntimePaths>): void => {
+  const current = readCursorsState(paths);
+  writeCursorsState(paths, cursorsStateSchema.parse({
+    ...current,
+    issueCursor: { stepId: "R1.join", gateId: "gate-1-join", round: null }
+  }));
+};
+
 /** An idle prompt every vendor check accepts, including empty Claude, Antigravity and Codex composers. */
 export const IDLE_PANE = "Antigravity Gemini\n❯ \n> \n› \n? for shortcuts";
 /** Measured Muse Code 1.4.10 idle tail: voice-input rule, empty composer, rule and status footer. */

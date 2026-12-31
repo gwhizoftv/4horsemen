@@ -269,8 +269,8 @@ The coordinator prints each phase's start timestamp in UTC and its elapsed time
 in seconds when the phase ends, including the finalization phase. For example:
 
 ```text
-Issue 42: R1.join; started at 2026-10-12T16:00:00.000Z
-Issue 42: R1.join → R2.plan; R1.join took 65.250s; started at 2026-10-12T16:01:05.250Z
+Issue 42: R2.plan; started at 2026-10-12T16:00:00.000Z
+Issue 42: R2.plan → R3.review; R2.plan took 65.250s; started at 2026-10-12T16:01:05.250Z
 ```
 
 Timing comes from the durable journal and includes waiting, pauses, and runner
@@ -756,7 +756,7 @@ recognizable Grok prompt.
 Typed nudge text includes both the opaque `actionId` and the SHA-256 digest of the exact
 `action.md`. A delayed hook for an older rewrite therefore cannot accept the
 current action accidentally.
-Phase changes (R1.join → R2.plan, and later RN steps) always print.
+Phase changes (R2.plan → R3.review, and later RN steps) always print.
 Use `coord N -v` for tick-level nudge and roster logs.
 
 ### Agent-facing language boundary
@@ -848,9 +848,10 @@ COORD_AGENT=codex coord next --issue 42 --coord-runtime /path/to/runtime
   checks.
 - `reviewed`: all configured reviewers participate in plan selection, one
   designated implementer continues with solo final checks.
-- `consensus`: every active agent joins, plans, reviews, implements, compares,
+- `consensus`: every active agent plans, reviews, implements, compares,
   and ballots; one reviser prepares up to three rounds. An independent
-  [final review](#final-review) follows.
+  [final review](#final-review) follows. Legacy in-flight issues still at
+  `R1.join` finish their join and advance to `R2.plan`.
 
 In reviewed and consensus runs, the selected author revises the plan before
 implementation, even when ballots request no changes. The author and all
@@ -1286,9 +1287,21 @@ an unknown provider failure is not evidence of exhausted quota.
 
 Startup/resume inspect installed hook definitions, clone identity, wiring and
 issue branch read-only. Installed files and a matching tmux `COORD_ISSUE` do not
-prove an already-running child trusts hooks or inherited that environment. Until
-current-session activity and actual-tool containment observations exist, runtime
-trust remains “not yet verified”: inspect the trust prompt/hook setup and use
+prove an already-running child trusts hooks or inherited that environment. When
+a fresh containment probe confirms an active guard hook in an agent's first
+session with a known coordinator-read CLI version, the coordinator saves
+`{ issue, version, binding, verifiedAt }` (dated by the corroborated hook
+denial) in `verified-guards.json` under the workspace runtime root; any
+non-active probe removes that agent's saved entry. At the next issue start,
+matching coordinator-read CLI version, live guard fingerprint (including shim
+execute permission), and age up to 7 days freezes that record in `start.json`
+(`guardReuse`) and omits probe instructions from that agent's opening `R2.plan`
+action. Startup announces the reused source issue and verification time, while
+`coord status` and first-action acceptance report `"active, reused from issue N"`
+with `shim=unverified` only after the agent's first session is reported and only
+while the live fingerprint still matches and no session replacement or fresh
+probe overrides it. Without a fresh pass or qualifying reuse, runtime trust
+remains “not yet verified”: inspect the trust prompt/hook setup and use
 `coord doctor`, repairing/restarting through coord rather than inventing receipts.
 Repeated distinct turns without a matching Stop produce an advisory warning;
 when turn IDs are absent, completed actions are counted separately and labelled

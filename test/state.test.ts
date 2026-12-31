@@ -307,7 +307,9 @@ describe("operational state", () => {
     const { paths } = initialize();
     expect(readStartState(paths)).toMatchObject({ formatVersion: 4, maxRevisionRounds: 3 });
     expect(readCursorsState(paths).activeRoster).toEqual(["claude", "codex"]);
+    expect(readCursorsState(paths).issueCursor).toEqual({ stepId: "R2.plan", gateId: "gate-2-plans", round: null });
     expect(readJournal(paths).map((event) => event.type)).toEqual(["started"]);
+    expect(readJournal(paths)[0]?.details).toMatchObject({ stepId: "R2.plan" });
     appendJournal(paths, { type: "paused", details: {} }, "2026-08-11T10:01:00.000Z");
     expect(readJournal(paths).at(-1)?.sequence).toBe(1);
   });
@@ -349,11 +351,32 @@ describe("operational state", () => {
   it("reads optional fresh-start versions without invalidating older runs", () => {
     const { paths, start } = initialize();
     expect(readStartState(paths).agentVersions).toBeUndefined();
+    expect(readStartState(paths).guardReuse).toBeUndefined();
     const agentVersions = { claude: "claude 2.0", codex: null };
-    writeFileSync(paths.start, JSON.stringify({ ...start, agentVersions }));
-    expect(readStartState(paths).agentVersions).toEqual(agentVersions);
+    const validGuard = {
+      issue: 313,
+      version: "claude 2.0",
+      binding: "a".repeat(64),
+      verifiedAt: "2026-08-11T10:00:00.000Z"
+    };
+    writeFileSync(paths.start, JSON.stringify({ ...start, agentVersions, guardReuse: { claude: validGuard } }));
+    expect(readStartState(paths)).toMatchObject({ agentVersions, guardReuse: { claude: validGuard } });
     for (const version of ["", "   ", 123, { version: "1.0" }]) {
       expect(startStateSchema.safeParse({ ...start, agentVersions: { codex: version } }).success).toBe(false);
+    }
+    for (const badGuard of [
+      { ...validGuard, version: "" },
+      { ...validGuard, version: "   " },
+      { ...validGuard, version: "unknown" },
+      { ...validGuard, version: "UNKNOWN" },
+      { ...validGuard, version: "v".repeat(257) },
+      { ...validGuard, binding: "not-a-sha256" },
+      { ...validGuard, verifiedAt: "not-a-date" },
+      { issue: 313, version: "claude 2.0", binding: "a".repeat(64) },
+      { ...validGuard, issue: 0 },
+      { ...validGuard, extra: true }
+    ]) {
+      expect(startStateSchema.safeParse({ ...start, guardReuse: { claude: badGuard } }).success).toBe(false);
     }
   });
 

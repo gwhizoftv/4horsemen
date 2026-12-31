@@ -280,10 +280,11 @@ const phaseIndexAt = (phases: readonly PhaseAnalytics[], at: string): number | n
 };
 
 const derivePhases = (start: AnalyticsStart, journal: readonly JournalEvent[], now: string): PhaseAnalytics[] => {
-  const started = journal.find((event) => event.type === "started")?.at ?? start.createdAt;
+  const startedEvent = journal.find((event) => event.type === "started");
+  const started = startedEvent?.at ?? start.createdAt;
   const phases: PhaseAnalytics[] = [];
   let phaseStart = started;
-  let activeName: string | null = "R1.join";
+  let activeName: string | null = string(object(startedEvent?.details)?.stepId) ?? "R1.join";
   let activeRound: number | null = null;
   for (const gate of journal) {
     const transition = ownerPhaseTransition(gate);

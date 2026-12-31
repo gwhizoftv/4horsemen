@@ -363,11 +363,26 @@ describe("pure workflow machine", () => {
     }]);
   });
 
-  it("orders all four consensus participants at the join gate", () => {
-    const decisions = decide({ start, cursors: initialCursors(start, now) });
-    expect(decisions).toEqual(
+  it("orders all four consensus participants at the plan gate and keeps legacy joins working", () => {
+    const initial = initialCursors(start, now);
+    expect(initial.issueCursor).toEqual({ stepId: "R2.plan", gateId: "gate-2-plans", round: null });
+    expect(decide({ start, cursors: initial })).toEqual(
+      roster.map((agent) => ({ type: "prepare-action", agent, stepId: "R2.plan", round: null }))
+    );
+    const legacy = cursorsStateSchema.parse({
+      ...initial,
+      issueCursor: { stepId: "R1.join", gateId: "gate-1-join", round: null }
+    });
+    expect(decide({ start, cursors: legacy })).toEqual(
       roster.map((agent) => ({ type: "prepare-action", agent, stepId: "R1.join", round: null }))
     );
+    const joined = cursorsStateSchema.parse({
+      ...legacy,
+      accepted: roster.map((agent) => accepted("R1.join", agent))
+    });
+    expect(decide({ start, cursors: joined })).toEqual([
+      { type: "advance-step", from: "R1.join", to: "R2.plan", round: null }
+    ]);
   });
 
   it("advances only after the active gate denominator is satisfied", () => {
