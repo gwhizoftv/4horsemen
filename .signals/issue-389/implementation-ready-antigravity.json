@@ -1,0 +1,30 @@
+{
+  "protocolVersion": 1,
+  "issue": 389,
+  "issueSessionId": "issue-389:29834a4ad561593894a3ae8794d3f40f30a1abe4",
+  "agent": "antigravity",
+  "inputSetHash": "78a52315ad8f339d3b251b3f223c3191c665cbe9f0a79c823b0af31001e87844",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "b64729cc95a4ff70998259c3faa0d150b85a9741",
+  "scopeHash": "9b0995e1fd0e4ac58a1c0a29cbc89ff13d417c52adf4b328d23d4b66a23025ad",
+  "approvedPaths": [
+    "docs/coord-driver.md",
+    "src/action.ts",
+    "src/cli.ts",
+    "src/issueReport.ts",
+    "src/machine.ts",
+    "src/runLoop.ts",
+    "src/state.ts",
+    "src/steps.ts",
+    "src/verificationLog.ts",
+    "src/verificationRunner.ts",
+    "test/action.test.ts",
+    "test/cli.test.ts",
+    "test/integration.test.ts",
+    "test/issueReport.test.ts",
+    "test/machine.test.ts",
+    "test/runLoop.decisions.test.ts",
+    "test/runLoop.verification.test.ts",
+    "test/runLoop.workflow.test.ts"
+  ]
+}
