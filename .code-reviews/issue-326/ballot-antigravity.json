@@ -1,0 +1,33 @@
+{
+  "actionId": "c1e0a0f8-68d5-4273-b8f7-6ed01ed6a51c",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "4a9868002a530790d32a605a47d764746a5ba1c3",
+      "path": ".signals/issue-326/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "53f43b095500766707e1865b0844b16b1c0ea78c",
+      "path": ".signals/issue-326/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "91581602e9351cf8c846ceaed85e9a013917cd68",
+      "path": ".signals/issue-326/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "b9b754ac07fe240a28051196add0b5dd07cdafb271746aa5f4a9d9db293080b2",
+  "issue": 326,
+  "issueSessionId": "issue-326:85be1b409ef4ebdebb257097348aed5bc51dba7c",
+  "protocolVersion": 2,
+  "rationale": "Codex (91.25) is the strongest starting point because it is the only pin that simultaneously preserves baseline executable binding compatibility across upgrades, checks current-user execute permission via `accessSync(..., X_OK)`, guards the post-lock race in `ingestContainmentProbe`, and tests both unverified and reused coverage at the `R2.plan` acceptance boundary, leaving only two surgical fixes; coordinator check results were not recorded in the action inputs for any pin, so final verification still relies on coordinator checks.",
+  "requiredChanges": [
+    "In src/shellGuard.ts:81 (updateGuard), apply the `Date.parse(prior.verifiedAt) > Date.parse(observedAt)` guard only when replacing with a new record (`if (record && prior && ...) return;`) so a non-active probe always deletes even a future-dated saved guard entry, and add a regression assertion in test/shellGuard.test.ts verifying a failing probe evicts a future-dated entry.",
+    "In src/runLoop.ts:1451 (reportStartup), check `entry?.sessionId == null` instead of `entry?.sessionId === null` so a missing lifecycle entry (`entry === undefined`) with a matching live `guardReuse` binding logs the `[OK]` reuse line rather than a false `[WARN]`."
+  ],
+  "responseSha256": "81655585f10d7154217c2907b95ede036df2d47aecdd7e66e76a02c88a77df4a"
+}

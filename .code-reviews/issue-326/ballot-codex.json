@@ -1,0 +1,33 @@
+{
+  "actionId": "ab3ecb61-d5f8-435b-bb5c-8260ce4c5a63",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "4a9868002a530790d32a605a47d764746a5ba1c3",
+      "path": ".signals/issue-326/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "53f43b095500766707e1865b0844b16b1c0ea78c",
+      "path": ".signals/issue-326/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "91581602e9351cf8c846ceaed85e9a013917cd68",
+      "path": ".signals/issue-326/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "b9b754ac07fe240a28051196add0b5dd07cdafb271746aa5f4a9d9db293080b2",
+  "issue": 326,
+  "issueSessionId": "issue-326:85be1b409ef4ebdebb257097348aed5bc51dba7c",
+  "protocolVersion": 2,
+  "rationale": "Codex had my highest complete score, 82.5, with no critical finding. The margin was narrow and no coordinator results were supplied. My independent checks favored its handling of a session switch during ingestion, unreadable peer data, effective execute permission and existing fingerprints. Its handoff test also checks the source record and warning behavior at plan acceptance. The remaining clock rollback defect can revive a failed guard result, so I require a focused eviction fix and regression test.",
+  "requiredChanges": [
+    "src/shellGuard.ts:81 and 432-433. Once ingestion accepts an inactive or unverified probe, evict that agent’s saved success under the existing lock even if its verifiedAt is later than the report. Otherwise a clock rollback can make the old success reusable again after a confirmed failure. Keep rejected or stale reports inert and preserve peer records.",
+    "Extend the existing test/shellGuard.test.ts guard case with a matching success dated 30 seconds ahead of an accepted failed probe. Check that it initially misses, the failed probe removes only that agent’s record, and reuse still misses at 31 seconds with the same version and policy."
+  ],
+  "responseSha256": "8c4f64034d568ca00e23c875794d972a4d10819371c1e670cacee3e8a430c380"
+}

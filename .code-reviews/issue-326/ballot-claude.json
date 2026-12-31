@@ -1,0 +1,32 @@
+{
+  "actionId": "14c33f6c-3abb-4958-865b-0bad397e5799",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "4a9868002a530790d32a605a47d764746a5ba1c3",
+      "path": ".signals/issue-326/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "53f43b095500766707e1865b0844b16b1c0ea78c",
+      "path": ".signals/issue-326/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "91581602e9351cf8c846ceaed85e9a013917cd68",
+      "path": ".signals/issue-326/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "b9b754ac07fe240a28051196add0b5dd07cdafb271746aa5f4a9d9db293080b2",
+  "issue": 326,
+  "issueSessionId": "issue-326:85be1b409ef4ebdebb257097348aed5bc51dba7c",
+  "protocolVersion": 2,
+  "rationale": "Codex has my highest complete score (97.5, against 96.25 for claude and 90 for antigravity), so I am not departing from my comparison, and no implementation has a critical failure. All three behaved the same in nearly all of my own checks. Codex is ahead of claude because its suite is the only one that accepts a plan on a reused result and checks both the journal entry and that no false warning appears. It is ahead of antigravity because it leaves the fingerprint of a normal guard unchanged, so guard checks made before an upgrade still count. Its one defect is an ordering rule the plan does not ask for. I removed that rule in a scratch copy: the failed probe then deleted the saved result and my other checks gave the same output as before. The gap to claude is small and rests on one test. No test results were recorded for any pin and I ran none of the suites, so the coordinator's final checks still have to confirm that the tests pass.",
+  "requiredChanges": [
+    "src/shellGuard.ts:81: remove the early return in updateGuard that ignores an update dated before the saved result, and the observedAt parameter if nothing else uses it. The approved plan says any accepted probe that does not confirm the guard deletes that agent's saved result, and the issue says to probe again after a failed probe. As written, a failure recorded while the clock is behind the saved pass is ignored and the next issue still reuses that pass. No current test covers this rule. Keep the rest of updateGuard as it is."
+  ],
+  "responseSha256": "3de000387222a0e2b4a5012454cd00af92f3c5a606ee32608ecf83fd9d4fc108"
+}
