@@ -1,0 +1,56 @@
+{
+  "actionId": "399d1f90-e26d-4476-ada3-5ac006007057",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "3a74eb432554a4c2fe0106ba498afb9346551ee65e9808542c3001deff26f6d6",
+  "issue": 326,
+  "issueSessionId": "issue-326:85be1b409ef4ebdebb257097348aed5bc51dba7c",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "e8563b4aeba8be58a58db7fb2bb742c5844c9606",
+      "path": ".plans/issue-326/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "02f8af9eeb8465b1965b6d970f7cd3353b56ef23",
+      "path": ".plans/issue-326/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "3d65ba1dcfc35e8c36524e5ecf780fc2d2d799d6",
+      "path": ".plans/issue-326/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "I chose my own plan because it is the smallest complete design: it adds no new plan-format rule or cache deletion at start (codex) and no extra lifecycle field, inflated file map or missing docs (antigravity), and the valid points from both peer reviews can be fixed with the small edits listed here.",
+  "requiredChanges": [
+    "Design item 5 and the startup test: state what happens before an agent reports a session. Coord prints its one startup report before any session can exist (src/cli.ts, startIssue), so requiring a session there would print 'not yet verified' for a valid reuse. When no session is reported yet and the live fingerprint matches, the startup line must use the frozen record directly and name its issue and date. Plan acceptance and coord status keep requiring a reported, unreplaced session. The startup test must run with no session.",
+    "Design item 2: tighten when the saved file changes. Save a good result only when coord knows the version and the agent is still in its first session (no retired sessions), because after a restart the version read at issue start may not be the one that passed. A good probe that cannot be saved leaves the file unchanged; only a probe that does not confirm the guard deletes the record. Set verifiedAt to the time of the matching hook denial, not the later report. Write the coverage journal event before touching the file, so a failed save cannot drop it. Assert the unknown-version, replaced-session and date rules.",
+    "Design items 3 and 5: do not reuse a result, at start or in live coverage, when .coord/bin/git is not executable. Its bytes and fingerprint are unchanged in that state, but the hook cannot run it and lets the command through; I confirmed this in a scratch clone. The smallest fix is for containmentPolicy to return null for a non-executable shim. Cover it with one permission-only case.",
+    "Tests and file list: add `test/shellGuard.test.ts` and move the matching rules there (version, unknown version, 7-day limit, future date, changed fingerprint, non-executable shim), plus an unreadable or symlinked saved file and an update that keeps another agent's record. Keep the case in `test/cli.test.ts` to the two-issue flow and withdrawal after a failed probe. This uses the cheaper fast tier and avoids testing the same rules twice.",
+    "Tests and file list: add `test/state.test.ts` for one assertion, that a newly started issue's real started event records R2.plan as its first step. The planned analytics test uses a hand-built journal, so nothing else would notice if that field were not written.",
+    "Tests: replace 'Iteration counts are unchanged'. The two-handoff case in `test/runLoop.workflow.test.ts` is being edited, so reduce both of its five-tick loops to two ticks. That is enough to deliver the action and then detect a duplicate send; it passes for every agent in my scratch copy.",
+    "Alternatives Rejected: record why the plan carries no participation line. The plan commit is not checked against the session, baseline or automation digest today, even after a join, so folding the join does not weaken the plan check. A line that must match exactly would add a new way for a sound plan to be rejected and cost another turn.",
+    "Risks: correct the uninstall entry. With one workspace, --wipe-runtime removes the whole runtime root, including the saved file. The file stays only when several workspaces share that root, and there identical reinstalled hooks could match it again, within the 7-day limit."
+  ],
+  "responseSha256": "9e6ba196b562c574562a1d798ff8181798af8cf47853f4aace7d810c228ce080",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d73e87492795760fb37ec1634d60a348518104e1",
+      "path": ".plans/issue-326/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f93381c061399492dc45e7da658766cc2fcb2d5e",
+      "path": ".plans/issue-326/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d7fde259a4213fe63e6f0fda1663656d388dc1e3",
+      "path": ".plans/issue-326/review.md"
+    }
+  ]
+}

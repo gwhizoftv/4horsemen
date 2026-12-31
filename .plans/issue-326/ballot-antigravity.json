@@ -1,0 +1,55 @@
+{
+  "actionId": "3caf8604-498f-4a42-9038-874bd1f05bc3",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "3a74eb432554a4c2fe0106ba498afb9346551ee65e9808542c3001deff26f6d6",
+  "issue": 326,
+  "issueSessionId": "issue-326:85be1b409ef4ebdebb257097348aed5bc51dba7c",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "e8563b4aeba8be58a58db7fb2bb742c5844c9606",
+      "path": ".plans/issue-326/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "02f8af9eeb8465b1965b6d970f7cd3353b56ef23",
+      "path": ".plans/issue-326/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "3d65ba1dcfc35e8c36524e5ecf780fc2d2d799d6",
+      "path": ".plans/issue-326/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the cleanest and smallest starting design—avoiding brittle line-1 HTML-comment parsing in plan.md, start-time cache deletion, extra lifecycle fields, and stray file-map tokens while already covering docs and legacy mid-join handoffs—and becomes complete once the required changes fix startup pre-session reporting, unknown/replaced-session cache writes, shim executability, denial timestamps, and fast-tier cache/state unit tests.",
+  "requiredChanges": [
+    "Resolve the startup/pre-session reporting contradiction: reportStartup() runs synchronously in startIssue before SessionStart arrives (entry.sessionId === null), so report the frozen start-time reuse match (with source issue and verified time) in reportStartup() without a false 'not yet verified' warning even while sessionId is null, while keeping containmentCoverage for coord status and first-action acceptance gated on a reported, unreplaced session (entry.sessionId !== null && entry.retiredSessionIds.length === 0) so broken hooks still warn.",
+    "In ingestContainmentProbe, validate start.agentVersions?.[agent] explicitly (rejecting missing, null, blank, or 'unknown'): when a probe confirms the hook is active but coord's version is unknown, leave the saved results file unchanged without deleting any prior valid entry, and isolate cache I/O in its own best-effort try/catch after appendJournal so cache errors never drop the containment-coverage journal event.",
+    "Skip saving a positive guard-cache entry in ingestContainmentProbe when entry.retiredSessionIds.length > 0 (after a mid-issue session replacement), because coord only read agentVersions at issue start and cannot verify the replacement process's version; continue reporting fresh observations and evicting on failed probes.",
+    "Require the Git wrapper shim (.coord/bin/git) to be executable in containmentPolicy (or guard reuse and live confirmation) so a restored clone with unchanged shim bytes but missing execute permission cannot match a cached fingerprint or skip probing.",
+    "Record the corroborated matching hookDenial.at timestamp (rather than probe.at) as verifiedAt when saving an active guard result, so re-reporting an older denial later cannot extend the 7-day reuse window.",
+    "Add test/shellGuard.test.ts and test/state.test.ts to the file list and add fast-tier unit tests for symlinked/oversized/corrupt cache fail-closed reads, locked multi-agent preservation, non-executable shim rejection, denial-timestamp non-renewal, skipping positive cache saves after session replacement, active-probe-with-unknown-version preservation, guardReuse/verifiedGuardSchema validation, initialCursors, and started-event initial step; also reassess the five-tick handoff loops in test/runLoop.workflow.test.ts.",
+    "Correct the flat-runtime uninstall note in Risks and Mitigations: --wipe-runtime removes a single-workspace flat root, and only a shared flat root retains the results file."
+  ],
+  "responseSha256": "6661d8109ba36eeee394b3f774039faed2c4a2d6d7c76bef29a6bf9e05c11eaa",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d73e87492795760fb37ec1634d60a348518104e1",
+      "path": ".plans/issue-326/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f93381c061399492dc45e7da658766cc2fcb2d5e",
+      "path": ".plans/issue-326/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d7fde259a4213fe63e6f0fda1663656d388dc1e3",
+      "path": ".plans/issue-326/review.md"
+    }
+  ]
+}

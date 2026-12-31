@@ -1,0 +1,54 @@
+{
+  "actionId": "e78b6e5c-123f-4b61-96d6-c739e6a20557",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "3a74eb432554a4c2fe0106ba498afb9346551ee65e9808542c3001deff26f6d6",
+  "issue": 326,
+  "issueSessionId": "issue-326:85be1b409ef4ebdebb257097348aed5bc51dba7c",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "e8563b4aeba8be58a58db7fb2bb742c5844c9606",
+      "path": ".plans/issue-326/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "02f8af9eeb8465b1965b6d970f7cd3353b56ef23",
+      "path": ".plans/issue-326/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "3d65ba1dcfc35e8c36524e5ecf780fc2d2d799d6",
+      "path": ".plans/issue-326/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Codex plan preserves participation checks on reused branches in one submission, dates verification from the corroborated denial, and keeps the legacy handoff and operator documentation intact.",
+  "requiredChanges": [
+    "Keep the acknowledgment of the current plan order in the single submission, but remove the byte-exact first-line JSON requirement. A coordinator-supplied reference to the initial order's existing action ID anywhere in the plan can identify the bound agent, issue, session, baseline and automation settings. Verify a title-first plan and rejection of an otherwise valid stale reference on a reused branch. Leave older orders, revisions and approved path extraction unchanged.",
+    "Make cache selection at startup read-only. A transient version timeout, policy mismatch or aborted start must leave prior successes intact. Only an accepted probe may update the cache. A corroborated pass with a missing, blank or unknown coordinator version leaves it unchanged, while a newer valid failure or inconclusive probe evicts that agent's entry even when the version is unknown. Keep cache errors independent of the existing journal write.",
+    "Never save a replacement session's success under the version observed for the original process. Use the existing retired session list to skip positive writes after replacement unless coord has independently verified the replacement version. Keep reporting live probe results and evicting failures. Test a failure on version A followed by a restart and success on B, then confirm A still requires a probe.",
+    "Require the policy shim to be executable before skipping the probe or reporting live reuse. Unchanged file bytes with lost execute permission must cause a miss. Add a permission-only case to the existing temporary shell guard fixture.",
+    "Distinguish startup provenance from live coverage. Show the frozen hit and source issue while the first session is pending, without waiting or claiming live activity. At acceptance and in live status require a reported, unreplaced session and matching policy for active reuse. Preserve independent health warnings and keep the shim unverified. A denial callback alone cannot establish or revoke a saved result. An ingested fresh result always takes precedence.",
+    "Include test/issueReport.test.ts in the file map for focused assertions on pre-session status, active reuse, drift and completed history. Exercise startup before the first session event in the existing runner fixture. Use the existing fast tests for the cache and saved-state boundaries, avoiding duplicate CLI scenarios."
+  ],
+  "responseSha256": "68d15d57587885b562d911b932fc93fd02fd391d9fa0b9205481b639463a208a",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d73e87492795760fb37ec1634d60a348518104e1",
+      "path": ".plans/issue-326/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f93381c061399492dc45e7da658766cc2fcb2d5e",
+      "path": ".plans/issue-326/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d7fde259a4213fe63e6f0fda1663656d388dc1e3",
+      "path": ".plans/issue-326/review.md"
+    }
+  ]
+}
