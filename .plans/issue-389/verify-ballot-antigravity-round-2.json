@@ -1,0 +1,19 @@
+{
+  "actionId": "117b25e5-4120-428c-b496-dd826299d61d",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f09bf4083c74a4c7a67fadd424eb527e9e7c5f272c61eaae4bd2ea65b23d344f",
+  "issue": 389,
+  "issueSessionId": "issue-389:29834a4ad561593894a3ae8794d3f40f30a1abe4",
+  "protocolVersion": 2,
+  "rationale": "All nineteen original ballot changes and all three round-1 verification items are cleanly incorporated across the design, file map, and focused tests, including test/cli.test.ts coverage for startIssue and src/issueReport.ts plus test/issueReport.test.ts coverage for persisted baseline-failed recovery reporting.",
+  "requiredChanges": [],
+  "responseSha256": "6070da9e8c8513ede99b703d7a5980d06e09582bb78e188c6010a3f4fc20a95c",
+  "revisedPlan": {
+    "agent": "codex",
+    "commitSha": "01eb7dff37408cadc862cc97d9a50b3fb9381947",
+    "path": ".plans/issue-389/plan.md"
+  },
+  "round": 2
+}
