@@ -295,13 +295,32 @@ describe("coord bootstrap", () => {
     writeFileSync(join(input.source, "version.txt"), "three\n");
     git(input.source, "add", "version.txt");
     git(input.source, "commit", "-qm", "advance again");
-    git(input.source, "push", "-q", input.origin, "main");
+    // The staging clone this install came from is gone; only the fresh checkout has the new commit.
+    const missing = join(input.root, "deleted-staging-clone");
+    git(installRoot, "remote", "set-url", "origin", missing);
+    const update = ["--root", installRoot, "--update-from", input.source, "--no-path"];
     const before = headOf(installRoot);
-    const refused = bootstrap(input, ["--root", installRoot, "--source", input.origin, "--no-path"]);
+    const refused = bootstrap(input, update);
     expect(refused.status).not.toBe(0);
     expect(refused.stderr).toContain("install root is dirty");
     expect(headOf(installRoot)).toBe(before);
     expect(readFileSync(join(installRoot, "dirty.txt"), "utf8")).toBe("keep me\n");
+
+    unlinkSync(join(installRoot, "dirty.txt"));
+    const updated = bootstrap(input, update);
+    expect(updated.status, updated.stderr).toBe(0);
+    expect(headOf(installRoot)).toBe(headOf(input.source));
+    expect(headOf(installRoot)).not.toBe(before);
+    expect(git(installRoot, "remote", "get-url", "origin").trim()).toBe(missing);
+  });
+
+  it("rejects an option-like source before cloning", () => {
+    const input = plainFixture();
+    const root = join(input.root, "install");
+    const result = bootstrap(input, ["--root", root, "--source", "--upload-pack=x"]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("--source must not be empty or begin with");
+    expect(existsSync(root)).toBe(false);
   });
 
   it("does not claim a pre-existing checkout and refuses foreign launchers", () => {

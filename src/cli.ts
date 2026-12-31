@@ -2,10 +2,10 @@ import { activateCheckAdditions, matchesCheckActivation, persistCheckAdditions }
 import { prepareDependencies } from "./dependencyInstall.js";
 import { chooseProjectChecks, NO_CHECKS } from "./projectChecks.js";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { createInterface } from "node:readline/promises";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAction } from "./action.js";
 import { guardVendorSchema, handleAgentEvent, lifecycleVendorSchema } from "./agentEvent.js";
@@ -47,7 +47,7 @@ import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, op
 import { remote, remoteRequest, remoteUsage } from "./remote.js";
 import { issueIdentity, startIdentity, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
-import { BareMirror } from "./mirror.js";
+import { BareMirror, hermeticGitEnv } from "./mirror.js";
 import { localConfigGet, worktreeRoot } from "./gitExec.js";
 import { makeAgentClonesBaseReady, makeManualClonesBaseReady, prepareAgentIssueBranches, type CloneBaseReadyResult } from "./prepareAgentBranch.js";
 import {
@@ -177,8 +177,8 @@ export type CliDependencies = {
   /** Test/embedding override for an owner menu choice; the default returns null without a TTY. */
   choose?: (question: string, choices: readonly string[]) => Promise<string | null>;
   ask?: (question: string) => Promise<string | null>;
-  /** Test/embedding override for an owner-attended command sharing this terminal (gh auth login). */
-  interactive?: (argv: readonly string[], cwd: string) => Promise<number>;
+  /** Test/embedding override for an owner-attended command sharing this terminal (gh auth login, coord update). */
+  interactive?: (argv: readonly string[], cwd: string, env?: NodeJS.ProcessEnv) => Promise<number>;
 };
 
 /** Upper bound for one lifecycle hook or status-line payload. */
@@ -351,6 +351,7 @@ const help = `Four Horsemen (coord) — owner-side workflow driver
 
 Usage:
   coord --version | -V | version
+  coord update
   coord onboard <repository> [--coord-runtime <path>] [--completes-root <path>] [--agents <a,b,c>] [--profile <p>] [--declare <file>]
                 [--github-account <login>] [--base-branch <branch>] [--no-terminal-profiles] [--no-codex-quota]
   coord <issue> [--product <path>] [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [--pause] [-v|--verbose]
@@ -413,6 +414,10 @@ for that agent; if ambiguous, use \`--hold\`. Nudge-loop release still requires
 \`--reset-nudge-budget\`. Resume is state-only unless \`--run\` is supplied:
 use \`coord resume --issue N --agent claude --run\` only for a stopped coordinator.
 \`coord --version\` prints the package version (pre-1.0: \`0.0.N\`, advanced by CI on merge to main).
+\`coord update\` updates the coord installation you are running, from any directory. It
+clones main from that installation's remote origin. If origin is missing or local, it uses
+COORD_SOURCE when set, otherwise the public repository. Installations from a local clone of a
+fork must set COORD_SOURCE. It never changes origin or the coord launcher.
 \`coord status\` prints the chosen agent, final commit, published branch, evidence
 branch/tip and publication state, and PR URL. It never exposes ballot choices,
 dispositions, rationales, or pending response bytes.
@@ -505,6 +510,7 @@ const commandDescriptions: Record<string, string> = {
   doctor: "Inspect installation wiring read-only, not live harness trust. Example: coord doctor --coord-runtime /runtime --product /repository.",
   "wipe-issue": "Delete issue runtime and matching remote branches; inspect --dry-run first. Example: coord wipe-issue 161 --dry-run.",
   "reset-clones": "Restore matching agent clones to the base branch without deleting issue runtime. Example: coord reset-clones 161 --dry-run.",
+  update: "Update the running coord installation from the latest main, then rebuild it. Run it between issues; running coordinators are not restarted. Example: coord update.",
   version: "Print the installed coordinator package version without changing state. Example: coord --version.",
   "hook-verify": "Run the installed clone's declared Git verification phase; invoked by hooks, not an owner recovery command.",
   "hook-scope": "Read the clone's verification scope; invoked by hooks.",
@@ -632,14 +638,91 @@ const defaultChoose = async (question: string, choices: readonly string[]): Prom
   }
 };
 
-const defaultInteractive = (argv: readonly string[], cwd: string): Promise<number> =>
+const runInteractive = (argv: readonly string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<number> =>
   new Promise((resolvePromise, reject) => {
     const [command, ...args] = argv;
     if (command === undefined) { reject(new Error("Cannot run an empty argv.")); return; }
-    const child = spawn(command, args, { cwd, stdio: "inherit", env: withoutAmbientTokens() });
+    const child = spawn(command, args, { cwd, stdio: "inherit", env });
     child.once("error", reject);
     child.once("close", (code) => resolvePromise(code ?? 1));
   });
+
+const defaultInteractive = (argv: readonly string[], cwd: string): Promise<number> =>
+  runInteractive(argv, cwd, withoutAmbientTokens());
+
+const PUBLIC_COORD_SOURCE = "https://github.com/gwhizoftv/4horsemen.git";
+const isFileUrl = (source: string): boolean => /^file:/i.test(source);
+/** A URL or SCP-style address. Local paths and file: URLs may name an old staging clone. */
+const isRemoteSource = (source: string): boolean =>
+  !isFileUrl(source) && (/^[a-z][a-z0-9+.-]*:\/\//i.test(source) || /^[^/:]+:(?!:)/.test(source));
+
+/**
+ * Update the running installation with the bootstrap from a fresh clone of main.
+ * Sources may hold credentials, so messages name only their category.
+ */
+const updateCoord = async (
+  io: CliIo, runner: ProcessRunner, interactive: NonNullable<CliDependencies["interactive"]>
+): Promise<number> => {
+  const root = coordinatorSourceRoot;
+  const env = hermeticGitEnv(io.env);
+  delete env.CDPATH;
+  const readHead = async (): Promise<string> => {
+    const result = await runner(["git", "rev-parse", "--verify", "HEAD"], root, { env });
+    const sha = gitShaSchema.safeParse(result.stdout.trim());
+    if (result.exitCode !== 0 || !sha.success) throw new Error(`Cannot read the installed commit in ${root}.`);
+    return sha.data;
+  };
+
+  const before = await readHead();
+  const configured = await runner(["git", "config", "--local", "--get", "remote.origin.url"], root, { env });
+  if (configured.exitCode !== 0 && configured.exitCode !== 1) throw new Error(`Cannot read the Git origin of ${root}.`);
+  let source = configured.exitCode === 0 ? configured.stdout.trim() : "";
+  let category = "the installation's origin";
+  if (!isRemoteSource(source)) {
+    const override = io.env.COORD_SOURCE;
+    source = override ?? PUBLIC_COORD_SOURCE;
+    category = override === undefined ? "the public default repository" : "COORD_SOURCE";
+  }
+  if (source.trim() === "" || source.startsWith("-")) {
+    throw new Error(`Cannot update from ${category}: the source must not be blank or begin with "-".`);
+  }
+  if (!isRemoteSource(source) && !isFileUrl(source)) source = resolve(io.cwd, source);
+
+  io.stdout(`Updating coord in ${root} from ${category}.\n`);
+  const directory = mkdtempSync(join(resolve(tmpdir()), "coord-update-"));
+  // Ctrl-C also reaches the child. Outlive it so the clone is still removed.
+  const ignoreInterrupt = () => { /* The child's exit reports the interruption. */ };
+  process.on("SIGINT", ignoreInterrupt);
+  try {
+    const checkout = join(directory, "src");
+    let cloneStatus: number;
+    try {
+      cloneStatus = (await runner(["git", "clone", "--branch", "main", "--", source, checkout], directory, { env })).exitCode;
+    } catch {
+      throw new Error(`Cannot start git clone from ${category}.`);
+    }
+    if (cloneStatus !== 0) {
+      io.stderr(`coord: git clone from ${category} exited ${cloneStatus}. Check its access and network; the installation is unchanged.\n`);
+      return cloneStatus;
+    }
+    const status = await interactive(
+      ["sh", join(checkout, "scripts/bootstrap.sh"), "--root", root, "--update-from", checkout, "--no-path"], directory, env
+    );
+    if (status !== 0) {
+      io.stderr(`coord: bootstrap exited ${status}. Fix the problem reported above and rerun coord update.\n`);
+      return status;
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    process.off("SIGINT", ignoreInterrupt);
+  }
+  const after = await readHead();
+  const version = packageVersion(root);
+  io.stdout(before === after
+    ? `coord ${version} is already up to date at ${after.slice(0, 8)}.\n`
+    : `Updated coord from ${before.slice(0, 8)} to ${after.slice(0, 8)} (version ${version}).\n`);
+  return 0;
+};
 
 const SIGN_IN_ANOTHER_ACCOUNT = "Sign in with another account";
 
@@ -1887,6 +1970,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   }
 
   try {
+    if (command === "update") {
+      if (rest.length !== 0) throw new Error("coord update takes no arguments.");
+      return await updateCoord(io, runner, dependencies.interactive ?? runInteractive);
+    }
     if (command === "remote") {
       if (rest.length === 3 && !rest[0]!.startsWith("-") && !rest[1]!.startsWith("-") &&
           rest[2] !== "--agents" && rest[2] !== "--product") {

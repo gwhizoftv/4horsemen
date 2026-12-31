@@ -4220,11 +4220,75 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     expect(agentRuntimePaths(paths, "claude").complete.startsWith(`${resolve(runtime)}/`)).toBe(false);
   });
 
+  it.each([
+    { name: "remote fork, new commit", origin: "https://sentinel-secret@example.com/fork.git", category: "origin", advances: true },
+    { name: "local origin, failed clone", origin: "/tmp/4horsemen-src", category: "public default", cloneStatus: 128 },
+    { name: "file origin, failed bootstrap", origin: "file:///tmp/4horsemen-src", override: "./sentinel-secret", category: "COORD_SOURCE", bootstrapStatus: 7 },
+    { name: "missing origin, no new commit", category: "public default" }
+  ])("updates the running installation from a fresh clone ($name)", async ({ origin, override, category, advances = false, cloneStatus = 0, bootstrapStatus = 0 }) => {
+    const { workspaceRoot: cwd } = tempDirectory();
+    const source = override !== undefined ? join(cwd, override)
+      : category === "origin" ? origin : "https://github.com/gwhizoftv/4horsemen.git";
+    const old = "a".repeat(40), next = "b".repeat(40);
+    const output: string[] = [], steps: string[] = [];
+    let head = old, directory = "";
+    const checkEnv = (env?: NodeJS.ProcessEnv) => {
+      expect(env).toMatchObject({ GH_TOKEN: "token", GITHUB_TOKEN: "token" });
+      for (const key of ["GIT_DIR", "GIT_CONFIG_COUNT", "CDPATH"]) expect(env).not.toHaveProperty(key);
+    };
+    const processRunner = vi.fn<ProcessRunner>(async (argv, at, options) => {
+      checkEnv(options?.env);
+      if (argv[1] === "clone") {
+        steps.push("clone");
+        directory = at;
+        expect(existsSync(directory)).toBe(true);
+        expect(argv).toEqual(["git", "clone", "--branch", "main", "--", source, join(directory, "src")]);
+        return { exitCode: cloneStatus, stdout: "", stderr: "fatal: sentinel-secret" };
+      }
+      expect(at).toBe(repoRoot);
+      if (argv[1] === "rev-parse") return { exitCode: 0, stdout: `${head}\n`, stderr: "" };
+      expect(argv).toEqual(["git", "config", "--local", "--get", "remote.origin.url"]);
+      return { exitCode: origin === undefined ? 1 : 0, stdout: origin ?? "", stderr: "" };
+    });
+    const interactive = vi.fn(async (argv: readonly string[], at: string, env?: NodeJS.ProcessEnv) => {
+      steps.push("bootstrap");
+      checkEnv(env);
+      expect(at).toBe(directory);
+      expect(existsSync(directory)).toBe(true);
+      expect(argv).toEqual(["sh", join(directory, "src/scripts/bootstrap.sh"), "--root", repoRoot,
+        "--update-from", join(directory, "src"), "--no-path"]);
+      if (advances) head = next;
+      return bootstrapStatus;
+    });
+    const write = (text: string) => { output.push(text); };
+    expect(await runCli(["update"], { processRunner, interactive, io: { cwd, stdout: write, stderr: write, env: {
+      GH_TOKEN: "token", GITHUB_TOKEN: "token", GIT_DIR: "/elsewhere", GIT_CONFIG_COUNT: "0", CDPATH: "/elsewhere",
+      ...(override === undefined ? {} : { COORD_SOURCE: override })
+    } } })).toBe(cloneStatus || bootstrapStatus);
+    expect(steps).toEqual(cloneStatus === 0 ? ["clone", "bootstrap"] : ["clone"]);
+    expect(existsSync(directory)).toBe(false);
+    const text = output.join("");
+    expect(text).toContain(category);
+    expect(text).not.toContain("sentinel-secret");
+    if (cloneStatus !== 0 || bootstrapStatus !== 0) {
+      expect(text).toContain(`exited ${cloneStatus || bootstrapStatus}`);
+      expect(text).not.toMatch(/Updated coord|up to date/);
+    } else expect(text).toContain(advances ? "Updated coord from aaaaaaaa to bbbbbbbb" : "already up to date at aaaaaaaa");
+  });
+
+  it("rejects update arguments before running anything", async () => {
+    const processRunner = vi.fn<ProcessRunner>(), interactive = vi.fn(async () => 0), stderr = vi.fn();
+    expect(await runCli(["update", "--root"], { processRunner, interactive, io: { stderr } })).toBe(2);
+    expect(stderr.mock.calls.join("")).toContain("coord update takes no arguments");
+    expect(processRunner).not.toHaveBeenCalled();
+    expect(interactive).not.toHaveBeenCalled();
+  });
+
   it("serves command help outside a repository before validation or effects", async () => {
     const root = mkdtempSync(join(tmpdir(), "coord-help-")); roots.push(root);
     for (const args of [["resume", "--help"], ["help", "restart-action"], ["wipe-issue", "--help"],
       ["resume", "--issue", "161", "--help"], ["resume", "-h", "--issue", "161"],
-      ["restart-action", "--unknown-option", "--help"]]) {
+      ["restart-action", "--unknown-option", "--help"], ["update", "--help"]]) {
       const output: string[] = [];
       expect(await runCli(args, {
         io: { cwd: root, stdout: (text) => output.push(text) },
