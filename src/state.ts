@@ -353,6 +353,19 @@ export const postCompleteRecordSchema = z.object({
 }).strict();
 export type PostCompleteRecord = z.infer<typeof postCompleteRecordSchema>;
 
+const remoteTokenSchema = (field: string) => z
+  .string()
+  .min(1)
+  .refine((value) => !/^-|\s|\0/.test(value), `${field} must not start with '-', contain whitespace, or contain NUL`);
+
+const remoteConfigSchema = z
+  .object({
+    name: remoteTokenSchema("remote name"),
+    host: remoteTokenSchema("remote host"),
+    repository: z.string().min(1).refine((value) => !value.includes("\0"), "remote repository must not contain NUL")
+  })
+  .strict();
+
 export const coordinatorConfigSchema = z
   .object({
     ownerUi: ownerUiSchema.optional(),
@@ -382,6 +395,7 @@ export const coordinatorConfigSchema = z
           .refine((value) => !value.startsWith("/") && !value.split("/").includes(".."), "context path must be confined")
       )
       .default([]),
+    remotes: z.array(remoteConfigSchema).default([]),
     checks: z.array(finalCheckCommandSchema),
     dependencyInstall: dependencyInstallSchema.nullable().optional(),
     postComplete: postCompleteCommands.optional(),
@@ -426,6 +440,9 @@ export const coordinatorConfigSchema = z
     }
     if (new Set(config.contextPaths).size !== config.contextPaths.length) {
       context.addIssue({ code: "custom", message: "context paths must be unique", path: ["contextPaths"] });
+    }
+    if (new Set(config.remotes.map((remote) => remote.name)).size !== config.remotes.length) {
+      context.addIssue({ code: "custom", message: "remote names must be unique", path: ["remotes"] });
     }
     refineVerificationPolicy(config.verification, config.checks, context);
   });

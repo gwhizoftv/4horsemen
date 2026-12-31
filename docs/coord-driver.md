@@ -106,6 +106,9 @@ Start from `config.example.json`:
   adding to it. They are advisory documentation and are deliberately **not**
   digest material: an owner must be able to correct a stale context note
   mid-run without invalidating every published artifact.
+- `remotes[]`: optional saved remote targets (`name`, `host`, `repository`) for
+  `coord remote <remote-name> <issue|manual>`; defaults to `[]` and is preserved
+  across reinstalls
 - `checks[]`: explicit argv arrays executed in a clean worktree at the final
   pin; no shell is invoked
 - `pollIntervalMs`: bounded completion-file polling interval
@@ -319,8 +322,11 @@ refetching or rebinding an edited issue. From an unrelated worktree, pass
 machine-global registry.
 
 To choose agents for one issue, list their configured IDs in the order they should run.
-For example, use `coord 42 --agents claude,codex,antigravity` or
-`coord start 42 --agents claude,codex,antigravity`. Each ID must appear in the
+For example, use `coord 42 --agents claude,codex,antigravity`,
+`coord start 42 --agents claude,codex,antigravity`, or
+`coord remote my-server 42 ~/work/my-app --agents claude,codex,antigravity`
+(or `coord remote aws 42 --agents claude,codex,antigravity` with a saved remote).
+Each ID must appear in the
 workspace config and may appear only once in the list. Empty entries are errors.
 With the solo profile, pass a single ID. If you omit `--agents`, solo uses the
 first configured agent and the reviewed and consensus profiles use all configured
