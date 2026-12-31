@@ -342,6 +342,61 @@ describe("native shell guard shared policy", () => {
       env,
       raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: "cd .coord/bin && rm git" } }
     })).toMatchObject({ permissionDecision: "deny" });
+    // Moving, renaming, or removing enforcement paths directly or through ancestor directories is denied.
+    for (const cmd of [
+      "mv .coord .coord.bak",
+      "mv .coord/bin/git /tmp/git.bak",
+      "mv start-copilot.sh start-copilot.sh.bak",
+      "mv .github/copilot/settings.local.json .github/copilot/settings.local.json.bak",
+      "mv .github/copilot .github/copilot.bak",
+      "mv .git/hooks .git/hooks.bak",
+      "mv .git .git.bak",
+      "rm -rf .coord",
+      "rm -rf .github",
+      "rm -rf .github/copilot",
+      "cp /tmp/start-copilot.sh ."
+    ]) {
+      expect(guardShellRequest({
+        vendor: "copilot",
+        clone,
+        env,
+        raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: cmd } }
+      }), cmd).toMatchObject({ permissionDecision: "deny" });
+    }
+    // Legitimate edits inside non-protected subdirectories of .github or ordinary clone paths stay allowed.
+    for (const cmd of [
+      "echo ok > .github/workflows/ci.yml",
+      "mv src/a.ts src/b.ts",
+      "rm -rf dist"
+    ]) {
+      expect(guardShellRequest({
+        vendor: "copilot",
+        clone,
+        env,
+        raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: cmd } }
+      }), cmd).toEqual({});
+    }
+    // Custom configured launcher filename is protected as well.
+    const customStart = JSON.parse(readFileSync(paths.start, "utf8")) as { agents: Array<{ id: string; launcher: string }> };
+    const savedStartRaw = readFileSync(paths.start, "utf8");
+    customStart.agents[0]!.launcher = "custom-copilot.sh";
+    writeFileSync(paths.start, JSON.stringify(customStart, null, 2));
+    try {
+      expect(guardShellRequest({
+        vendor: "copilot",
+        clone,
+        env,
+        raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: "mv custom-copilot.sh custom-copilot.sh.bak" } }
+      })).toMatchObject({ permissionDecision: "deny" });
+      expect(guardShellRequest({
+        vendor: "copilot",
+        clone,
+        env,
+        raw: { sessionId: "cop-1", cwd: clone, toolName: "bash", toolArgs: { command: "echo bad > custom-copilot.sh" } }
+      })).toMatchObject({ permissionDecision: "deny" });
+    } finally {
+      writeFileSync(paths.start, savedStartRaw);
+    }
     expect(guardShellRequest({
       vendor: "copilot",
       clone,

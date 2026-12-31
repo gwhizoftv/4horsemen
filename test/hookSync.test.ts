@@ -569,6 +569,14 @@ describe("coordinator verification binding", () => {
     expect(pushed.exitCode, pushed.stderr).toBe(0);
     expect(readFileSync(join(fixture.originPath, "refs/heads/issue-1/copilot"), "utf8").trim()).toBe(tip(clone, "issue-1/copilot"));
 
+    // Corrupt cursors.json must NOT silently fall back to hook-seat.json for Copilot.
+    writeFileSync(paths.cursors, "{ corrupt");
+    expect(resolveHookBinding({ clone, configPath, phase: "precommit" })).toMatchObject({
+      bound: false,
+      reason: expect.stringContaining("runtime state unavailable")
+    });
+    rmSync(paths.cursors);
+
     // Stale or missing seat evidence fails closed and cannot authorize commit or push.
     const refs = pushing(tip(clone, "issue-1/copilot"), "issue-1/copilot");
     const validSeat = JSON.parse(readFileSync(seatFile, "utf8")) as Record<string, unknown>;

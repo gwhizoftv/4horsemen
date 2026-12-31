@@ -3909,6 +3909,77 @@ describe("Copilot CLI terminal adapter", () => {
       ["send-keys", "-t", "coord-338:copilot.0", "Enter"]
     ]);
 
+    expect(harnessLooksReady("copilot", "copilot", "copilot")).toBe(true);
+    expect(harnessLooksReady("node", "copilot", "copilot")).toBe(true);
+    expect(harnessLooksReady("bash", "copilot", "copilot")).toBe(false);
+
+    // Measured Copilot 1.0.129 footer variants (effort/multiplier suffix, use sidebar, Assisted Approval).
+    for (const variantFooter of [
+      "← use sidebar · Interactive · Assisted Approval     gpt-5.4 (high)",
+      "← open sidebar · Interactive · Manual Approval · / commands · ? help     claude-opus-4.6 · 3x",
+      "Interactive · Assisted Approval     claude-opus-4.6 (high) · 3x"
+    ]) {
+      const variantPane = `${rule}\n❯\n${rule}\n${variantFooter}\n`;
+      expect(harnessPromptReadiness(variantPane, "copilot"), variantFooter).toEqual({ ready: true, reason: "vendor-prompt" });
+    }
+
+    // 80-column prompt wrapping a long actionPath after `/` (and 68-column prompt wrapping UUID after `-`) submits cleanly without stranding.
+    const rule80 = "─".repeat(80);
+    const longActionPath = "/Volumes/4TB-SOURCE/REPOS/workspace-long-name/coord-runtime/issue-338-long-directory/agents/copilot/action.md";
+    const longPrompt = renderNudgeText(longActionPath, actionId, digest);
+    const wrappedPath80 = [
+      rule80,
+      `❯ Read and execute coordinator action ${actionId}`,
+      `  digest ${digest} at`,
+      "  /Volumes/4TB-SOURCE/REPOS/workspace-long-name/coord-runtime/",
+      "  issue-338-long-directory/agents/copilot/action.md",
+      rule80,
+      "Interactive · Assisted Approval     gpt-5.4 (high)",
+      ""
+    ].join("\n");
+    const wrapCalls: string[][] = [];
+    let wrapTyped = false;
+    const wrapController = new TmuxController(async (args) => {
+      wrapCalls.push([...args]);
+      if (args[0] === "display-message") return ok("0\tnode\t0\t0\n");
+      if (args[0] === "capture-pane") return ok(wrapTyped ? wrappedPath80 : `${rule80}\n❯\n${rule80}\n← use sidebar · Interactive · Assisted Approval     gpt-5.4 (high)\n`);
+      if (args[0] === "send-keys" && args.includes("-l")) wrapTyped = true;
+      return ok();
+    }, null, null, null, noopSleep);
+    expect(await wrapController.nudge(338, copilotAgent, longActionPath, () => undefined, actionId, digest))
+      .toEqual({ status: "sent", reason: "sent", stage: "complete" });
+    expect(wrapCalls.filter((args) => args[0] === "send-keys")).toEqual([
+      ["send-keys", "-l", "-t", "coord-338:copilot.0", longPrompt],
+      ["send-keys", "-t", "coord-338:copilot.0", "Enter"]
+    ]);
+
+    const rule68 = "─".repeat(68);
+    const wrappedUuid68 = [
+      rule68,
+      `❯ Read and execute coordinator action ${actionId.slice(0, 24)}`,
+      `  ${actionId.slice(24)} digest`,
+      `  ${digest}`,
+      `  at ${actionPath}`,
+      rule68,
+      "Interactive · Manual Approval     claude-opus-4.6 · 3x",
+      ""
+    ].join("\n");
+    const uuidCalls: string[][] = [];
+    let uuidTyped = false;
+    const uuidController = new TmuxController(async (args) => {
+      uuidCalls.push([...args]);
+      if (args[0] === "display-message") return ok("0\tcopilot\t0\t0\n");
+      if (args[0] === "capture-pane") return ok(uuidTyped ? wrappedUuid68 : `${rule68}\n❯\n${rule68}\nInteractive · Manual Approval     claude-opus-4.6 · 3x\n`);
+      if (args[0] === "send-keys" && args.includes("-l")) uuidTyped = true;
+      return ok();
+    }, null, null, null, noopSleep);
+    expect(await uuidController.nudge(338, copilotAgent, actionPath, () => undefined, actionId, digest))
+      .toEqual({ status: "sent", reason: "sent", stage: "complete" });
+    expect(uuidCalls.filter((args) => args[0] === "send-keys")).toEqual([
+      ["send-keys", "-l", "-t", "coord-338:copilot.0", fullPrompt],
+      ["send-keys", "-t", "coord-338:copilot.0", "Enter"]
+    ]);
+
     // Exact pending wrapped prompt on the measured typed footer submits with Enter alone.
     const pendingCalls: string[][] = [];
     const pendingController = new TmuxController(async (args) => {
@@ -3941,15 +4012,18 @@ describe("Copilot CLI terminal adapter", () => {
       ["extra unknown footer row", customFooterPane("", `${footer}\nPlan migration failed`), "copilot-no-prompt"],
       ["folder trust", "Confirm folder trust\nDo you trust the files in this folder?\n❯ 1. Yes, proceed\n", "trust-dialog"],
       ["permission prompt", "Do you want to run bash?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No, and tell Copilot what to do differently\n↑/↓ to navigate · enter to select · esc to cancel\n", "copilot-no-prompt"],
-      ["busy turn chrome", copilotPane("", "⠋ Thinking... (esc to cancel)"), "copilot-turn-chrome"],
+      ["busy turn chrome", `${rule}\n⠋ Thinking... (esc to cancel)\n${rule}\n❯\n${rule}\nInteractive · Manual Approval\n`, "copilot-turn-chrome"],
+      ["busy turn chrome after scrolled-off opening fence", "```\n⠋ Thinking... (esc to cancel)\n" + `${rule}\n❯\n${rule}\nInteractive · Manual Approval\n`, "copilot-turn-chrome"],
       ["unrecognized layout", "Some brand new Copilot UI without a composer\n", "copilot-no-prompt"]
     ];
     for (const [label, screen, expectedReason] of cases) {
       const calls: string[][] = [];
+      let typed = false;
       const controller = new TmuxController(async (args) => {
         calls.push([...args]);
         if (args[0] === "display-message") return ok("0\tcopilot\t0\t0\n");
-        if (args[0] === "capture-pane") return ok(screen);
+        if (args[0] === "capture-pane") return ok(typed ? screen.replace("\n❯\n", `\n❯ ${fullPrompt}\n`) : screen);
+        if (args[0] === "send-keys" && args.includes("-l")) typed = true;
         return ok();
       }, null, null, null, noopSleep);
       const outcome = await controller.nudge(338, copilotAgent, actionPath, () => undefined, actionId, digest, () => undefined, {
@@ -3958,6 +4032,10 @@ describe("Copilot CLI terminal adapter", () => {
       expect(outcome, label).toMatchObject({ status: "busy", reason: expectedReason });
       expect(calls.some((args) => args[0] === "send-keys"), label).toBe(false);
     }
+
+    // Balanced fenced block quoting a spinner followed by idle prose does not block delivery.
+    const quotedSpinnerPane = copilotPane("", "```\n⠋ Thinking... (esc to cancel)\n```\nDone.");
+    expect(harnessPromptReadiness(quotedSpinnerPane, "copilot")).toEqual({ ready: true, reason: "vendor-prompt" });
   });
 
   it("aborts mid-send without Enter if a permission prompt, draft edit, edited path, newline edit, or unknown footer intervenes after typing", async () => {
@@ -4060,14 +4138,32 @@ describe("Copilot CLI terminal adapter", () => {
         return ok();
       }, null, null, null, noopSleep);
 
+      const paths = issueRuntimePaths(join(root, "runtime"), 338);
       await controller.ensureSession(338, [agent], () => undefined, undefined, {
-        paths: issueRuntimePaths(join(root, "runtime"), 338),
+        paths,
         prepare: async (candidate) => { prepared.push(candidate.id); }
       });
       expect(prepared).toEqual(["copilot"]);
       const respawn = calls.find((args) => args.includes("respawn-pane") && args.some((part) => part.includes("--model")));
       expect(respawn?.join(" ")).toContain("--model");
       expect(respawn?.join(" ")).toContain("gpt-5.4");
+      expect(respawn?.join(" ")).toContain(`COORD_COPILOT_RUNTIME=${paths.coordRoot}`);
+      expect(respawn?.join(" ")).toContain("COORD_COPILOT_COMPLETE=");
+      expect(respawn?.join(" ")).toContain("COORD_COPILOT_RESPONSES=");
+
+      // startSession also carries the explicit runtime through to Copilot's launcher.
+      const startCalls: string[][] = [];
+      const startController = new TmuxController(async (args) => {
+        startCalls.push([...args]);
+        if (args[0] === "has-session") return { exitCode: 1, stdout: "", stderr: "" };
+        if (args[0] === "list-sessions") return ok("");
+        return ok();
+      }, null, null, null, noopSleep);
+      await startController.startSession(338, [agent], undefined, { paths });
+      const startRespawn = startCalls.find((args) => args.includes("respawn-pane") && args.some((part) => part.includes("--model")));
+      expect(startRespawn?.join(" ")).toContain(`COORD_COPILOT_RUNTIME=${paths.coordRoot}`);
+      expect(startRespawn?.join(" ")).toContain("COORD_COPILOT_COMPLETE=");
+      expect(startRespawn?.join(" ")).toContain("COORD_COPILOT_RESPONSES=");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -4079,7 +4175,20 @@ describe("Copilot CLI terminal adapter", () => {
       "copilot"
     ).permission).toBe(true);
     expect(ownerPaneFacts("Confirm folder trust\nDo you trust the files in this folder?\n", "copilot").permission).toBe(true);
+    expect(ownerPaneFacts(
+      "Confirm folder trust\nDo you trust the files in this folder?\n❯ Yes\n  Yes, and remember this folder for future sessions\n  No\n",
+      "copilot"
+    ).permission).toBe(true);
+    expect(ownerPaneFacts(
+      "Confirm folder trust\nDo you trust the files in this folder?\n❯ \n",
+      "copilot"
+    ).permission).toBe(false);
+    expect(ownerPaneFacts(
+      "Confirm folder trust\nDo you trust the files in this folder?\n❯ owner draft\n",
+      "copilot"
+    ).permission).toBe(false);
     expect(ownerPaneFacts(copilotPane("", "⠋ Thinking..."), "copilot").busy).toBe(true);
+    expect(ownerPaneFacts(copilotPane("", "```\n⠋ Thinking... (esc to cancel)"), "copilot").busy).toBe(true);
     for (const line of [
       "Plan: 100% used",
       "You've hit the rate limit for this model.",

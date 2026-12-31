@@ -4656,15 +4656,16 @@ describe("Copilot CLI startup, copilot-launch, and coord next --protocol", () =>
     expect(lines).toContain("model=gpt-5.4");
     expect(lines).toContain("allow_shell=pnpm");
     expect(lines).not.toContain("allow_shell=bash");
+    expect(lines.some((line) => line.startsWith("launcher=") && line.endsWith("start-copilot.sh"))).toBe(true);
 
-    // Manual mode copilot-launch prints manual.
+    // Manual mode copilot-launch prints manual when hook-clean.
     const manualOut: string[] = [];
     expect(await runCli(["copilot-launch", "--clone", f.clone], {
       io: { stdout: (line) => manualOut.push(line), stderr: () => undefined, env: { ...process.env, COORD_ISSUE: "", COORD_MANUAL: "1" } }
     })).toBe(0);
     expect(manualOut.join("").trim()).toBe("manual");
 
-    // 6. copilot-launch refuses when hook conflict or tampered wrapper exists.
+    // 6. copilot-launch refuses in BOTH issue mode AND manual mode when hook conflict exists.
     mkdirSync(join(f.clone, ".claude"), { recursive: true });
     writeFileSync(join(f.clone, ".claude/settings.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "true" }] }] } }));
     const conflictErr: string[] = [];
@@ -4672,7 +4673,55 @@ describe("Copilot CLI startup, copilot-launch, and coord next --protocol", () =>
       io: { stdout: () => undefined, stderr: (line) => conflictErr.push(line), env: { ...process.env, COORD_ISSUE: "1", COORD_MANUAL: "" } }
     })).toBe(2);
     expect(conflictErr.join("")).toContain("conflicting");
+    const manualConflictErr: string[] = [];
+    expect(await runCli(["copilot-launch", "--clone", f.clone], {
+      io: { stdout: () => undefined, stderr: (line) => manualConflictErr.push(line), env: { ...process.env, COORD_ISSUE: "", COORD_MANUAL: "1" } }
+    })).toBe(2);
+    expect(manualConflictErr.join("")).toContain("conflicting");
+    const manualCmdErr: string[] = [];
+    expect(await runCli(["manual", "--config", f.configPath, "--coord-runtime", f.coordRoot], {
+      manualUi: async () => { throw new Error("should not open manual panes on conflict"); },
+      io: { stdout: () => undefined, stderr: (line) => manualCmdErr.push(line), env: { ...process.env } }
+    })).toBe(2);
+    expect(manualCmdErr.join("")).toContain("conflicting");
     rmSync(join(f.clone, ".claude/settings.json"));
+
+    // 6b. Explicit --coord-runtime <separate-root> is carried through copilot-launch via COORD_COPILOT_* env vars.
+    const separateRuntime = join(f.product.workspaceRoot, "separate-runtime");
+    mkdirSync(separateRuntime, { recursive: true });
+    writeFileSync(join(f.home, ".copilot/settings.json"), JSON.stringify({ model: "gpt-5.4" }));
+    expect(await runCli(["start", "2", "--profile", "solo", "--config", f.configPath, "--coord-runtime", separateRuntime], {
+      home: f.home,
+      makeRunLoop: fakeLoop,
+      processRunner: copilotStartRunner(0, "GitHub Copilot CLI 1.0.129.\n"),
+      io: { stdout: () => undefined, stderr: () => undefined, env: { ...process.env, HOME: f.home, COPILOT_MODEL: "" } }
+    })).toBe(0);
+    const sepPaths = issueRuntimePaths(separateRuntime, 2, f.completesRoot);
+    const sepAgentRuntime = agentRuntimePaths(sepPaths, "copilot");
+    const sepOut: string[] = [];
+    expect(await runCli(["copilot-launch", "--clone", f.clone], {
+      io: {
+        stdout: (line) => sepOut.push(line),
+        stderr: () => undefined,
+        env: {
+          ...process.env,
+          COORD_ISSUE: "2",
+          COORD_MANUAL: "",
+          COORD_COPILOT_RUNTIME: sepPaths.coordRoot,
+          COORD_COPILOT_COMPLETE: sepAgentRuntime.completeDir,
+          COORD_COPILOT_RESPONSES: sepAgentRuntime.responsesDir
+        }
+      }
+    })).toBe(0);
+    expect(sepOut.join("")).toContain(`coord_root=${realpathSync(sepPaths.coordRoot)}`);
+    // Partial or mismatched COORD_COPILOT_* locations fail closed.
+    expect(await runCli(["copilot-launch", "--clone", f.clone], {
+      io: {
+        stdout: () => undefined,
+        stderr: () => undefined,
+        env: { ...process.env, COORD_ISSUE: "2", COORD_MANUAL: "", COORD_COPILOT_RUNTIME: sepPaths.coordRoot }
+      }
+    })).toBe(2);
 
     // 7. coord next --issue 1 emits only action.md; --protocol emits protocol.md without changing default output.
     const runtime = agentRuntimePaths(paths, "copilot");
@@ -4691,10 +4740,78 @@ describe("Copilot CLI startup, copilot-launch, and coord next --protocol", () =>
       io: { stdout: (line) => nextProto.push(line), stderr: () => undefined }
     })).toBe(0);
     expect(nextProto.join("")).toBe("PROTOCOL BODY\n");
+    expect(readFileSync(join(repoRoot, "templates/product/AGENTS.protocol.md"), "utf8")).toContain("coord next --issue <n> --protocol");
 
     // Unknown agent rejected on --protocol as well.
     expect(await runCli(["next", "--issue", "1", "--coord-runtime", f.coordRoot, "--agent", "unknown-agent", "--protocol"], {
       io: { stdout: () => undefined, stderr: () => undefined }
     })).toBe(2);
+  });
+
+  it("forwards io.env (such as COPILOT_HOME and COPILOT_GITHUB_TOKEN) through CLI onboard, install, and uninstall to trust sync and doctor", async () => {
+    const product = makeLocalProduct("plain");
+    productFixtures.push(product);
+    const bareOrigin = join(product.workspaceRoot, "origin.git");
+    fixtureGit(product.workspaceRoot, "init", "--bare", "-q", bareOrigin);
+    fixtureGit(product.productRoot, "remote", "add", "origin", bareOrigin);
+    fixtureGit(product.productRoot, "push", "-q", "-u", "origin", "main");
+    const home = join(product.workspaceRoot, "home");
+    const customCopilotHome = join(product.workspaceRoot, "custom-copilot-home");
+    const stubBin = join(product.workspaceRoot, "stub-bin");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(customCopilotHome, { recursive: true });
+    mkdirSync(stubBin, { recursive: true });
+    writeFileSync(join(stubBin, "copilot"), "#!/bin/sh\necho 'GitHub Copilot CLI 1.0.129.'\n", { mode: 0o755 });
+    const coordRoot = join(product.workspaceRoot, "coord-runtime");
+    const declarePath = writeDeclaration(product.workspaceRoot, { checks: [], verify: { precommit: [], prepush: [] } }, "copilot-env");
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      COPILOT_HOME: customCopilotHome,
+      COPILOT_GITHUB_TOKEN: "tok-copilot-env",
+      PATH: `${stubBin}:${process.env.PATH ?? ""}`
+    };
+    const out: string[] = [];
+    const err: string[] = [];
+    await runCli(
+      ["onboard", product.productRoot, "--coord-runtime", coordRoot, "--agents", "copilot", "--profile", "solo", "--base-branch", "main", "--declare", declarePath, "--no-terminal-profiles"],
+      {
+        home,
+        terminalProfileHost: null,
+        io: { env, stdout: (line) => out.push(line), stderr: (line) => err.push(line) }
+      }
+    );
+    const combined = out.join("") + err.join("");
+    // onboard's post-install doctor received io.env (found stub copilot on PATH and COPILOT_GITHUB_TOKEN).
+    expect(combined).not.toContain("GitHub Copilot CLI (`copilot`) was not found");
+    expect(combined).not.toContain("Run `copilot login`");
+    const trustConfigPath = join(customCopilotHome, "config.json");
+    expect(existsSync(trustConfigPath)).toBe(true);
+    const trusted = (JSON.parse(readFileSync(trustConfigPath, "utf8")) as { trustedFolders: string[] }).trustedFolders;
+    expect(trusted).toHaveLength(1);
+    expect(trusted[0]).toContain("copilot");
+
+    // Uninstall via CLI also forwards io.env so provenance-bound trust removal sees COPILOT_HOME.
+    const uninstallCode = await runCli(
+      ["uninstall", "--product", product.productRoot, "--coord-runtime", coordRoot],
+      {
+        home,
+        io: { env, stdout: () => undefined, stderr: () => undefined }
+      }
+    );
+    expect(uninstallCode).toBe(0);
+    expect((JSON.parse(readFileSync(trustConfigPath, "utf8")) as { trustedFolders: string[] }).trustedFolders).toEqual([]);
+
+    // install via CLI also forwards io.env to syncAgentTrust.
+    const installCode = await runCli(
+      ["install", "--product", product.productRoot, "--coord-runtime", coordRoot, "--agents", "copilot", "--profile", "solo", "--base-branch", "main", "--declare", declarePath, "--no-terminal-profiles"],
+      {
+        home,
+        terminalProfileHost: null,
+        io: { env, stdout: () => undefined, stderr: () => undefined }
+      }
+    );
+    expect(installCode).toBe(0);
+    expect((JSON.parse(readFileSync(trustConfigPath, "utf8")) as { trustedFolders: string[] }).trustedFolders).toHaveLength(1);
   });
 });

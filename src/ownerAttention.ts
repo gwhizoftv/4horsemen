@@ -76,12 +76,12 @@ export const projectOwner = (id: string, pane: Pane, evidence?: Evidence | null,
     /prompt/i.test(entry?.lastEvent ?? "") ? stamp(entry?.lastEventAt) : 0) : 0;
   const interruptAt = evidence?.event?.kind === "interrupt" ? stamp(evidence.event.at) : 0;
   const endedAt = session ? Math.max(interruptAt, stamp(entry?.idleEvidence.turnEndedAt),
-    /^(stop|stopfailure|sessionend|session-end|failed|turnfailed)$/i.test(entry?.lastEvent ?? "") ? stamp(entry?.lastEventAt) : 0) : 0;
+    /^(stop|agentstop|stopfailure|erroroccurred|sessionend|session-end|failed|turnfailed)$/i.test(entry?.lastEvent ?? "") ? stamp(entry?.lastEventAt) : 0) : 0;
   const ended = endedAt > 0 && endedAt >= Math.max(assignedAt, progressAt);
   // A duplicate failure keeps its first observation time, but the last event is
   // still that failure. A step found by rereading records no action ID.
   const last = entry?.lastFailure;
-  const failedAt = last ? Math.max(stamp(last.evidence.observedAt), /^stopfailure$/i.test(entry?.lastEvent ?? "") ? stamp(entry?.lastEventAt) : 0) : 0;
+  const failedAt = last ? Math.max(stamp(last.evidence.observedAt), /^(stopfailure|erroroccurred)$/i.test(entry?.lastEvent ?? "") ? stamp(entry?.lastEventAt) : 0) : 0;
   // Writing ready can finish just after the next order, or after a failed check
   // returned this one. That call and the normal end of its turn are not a pickup.
   // Coord keeps a receipt until it next sends a step, so check that this one is current.

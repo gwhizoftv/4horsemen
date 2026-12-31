@@ -1304,7 +1304,7 @@ const readJsonSource = (path: string) => {
     const source = readFileSync(path, "utf8");
     return { source, value: JSON.parse(source) as unknown };
   } catch (error) {
-    throw new Error(`Cannot parse ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`Cannot parse ${path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 };
 
@@ -1459,7 +1459,7 @@ export const readHookSeatSnapshot = (paths: IssueRuntimePaths, agent: string): H
   try {
     parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
   } catch (error) {
-    throw new Error(`Cannot parse ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`Cannot parse ${path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
   const result = hookSeatSnapshotSchema.safeParse(parsed);
   if (!result.success) throw new Error(`Invalid ${path}: ${z.prettifyError(result.error)}`);
