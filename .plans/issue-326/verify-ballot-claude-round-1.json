@@ -1,0 +1,22 @@
+{
+  "actionId": "51c36b7d-472a-4a73-9c52-e8aba844bfd9",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "5de491f7f81df0d55e83fb5b4143ae190f9d86cd294a32e0b503badbe05930ae",
+  "issue": 326,
+  "issueSessionId": "issue-326:85be1b409ef4ebdebb257097348aed5bc51dba7c",
+  "protocolVersion": 2,
+  "rationale": "The design, file map and other dispositions hold, including the rejection of codex#1, since current code accepts an old plan even with a different session, baseline and digest, but two requested tests are missing from my revision and one disposition says otherwise.",
+  "requiredChanges": [
+    "Tests, `test/state.test.ts` (ballot:antigravity#6): that change also asked for the guardReuse and verifiedGuardSchema format to be validated. The plan has no such test, and its disposition wrongly lists the size limit as the only exception. A malformed record in the frozen start state would go unnoticed. Extend the existing case that reads optional fresh-start versions: a start file without guardReuse still parses, a complete record parses, and one with a blank version or a bad fingerprint is refused. Correct the disposition.",
+    "Tests, reuse on a running issue (ballot:codex#6): the planned issue report case shows 'reused from issue 313' only for a completed issue, where the live guard is not compared. Nothing checks that coord status shows reuse for a running issue whose installed guard still matches, which is the normal case. Extend the planned two-issue case in `test/cli.test.ts`, which already has a real guard: report a session for issue 2 and check that its status names issue 1. No new case or fixture is needed."
+  ],
+  "responseSha256": "31a3f9729ef047496be0baf81ec2ee3735f6b8f5288526b22b6ff679a78c6a2b",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "2a8fc350e89601adaa18cd1444951346d18e1550",
+    "path": ".plans/issue-326/plan.md"
+  },
+  "round": 1
+}

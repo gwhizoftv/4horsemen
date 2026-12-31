@@ -1,0 +1,19 @@
+{
+  "actionId": "0981a978-0941-4ef8-b5bb-e692bbbd6a6d",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "5de491f7f81df0d55e83fb5b4143ae190f9d86cd294a32e0b503badbe05930ae",
+  "issue": 326,
+  "issueSessionId": "issue-326:85be1b409ef4ebdebb257097348aed5bc51dba7c",
+  "protocolVersion": 2,
+  "rationale": "The revised plan cleanly incorporates all required changes across design, file map, and tests—fixing pre-session startup reporting vs. live session-gated status/acceptance, unknown-version and replaced-session cache writes, denial-timestamp dating, shim execute-permission fingerprinting without breaking Grok launch diagnostics, fast-tier shellGuard/state tests, reduced handoff tick loops, and the uninstall risk note—with clean exact-path extraction and convincing dispositions for the two narrow rejections.",
+  "requiredChanges": [],
+  "responseSha256": "42a86515cbaedc02e304191fcb513efe7348db7b2642a6707cd6c8336936c948",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "2a8fc350e89601adaa18cd1444951346d18e1550",
+    "path": ".plans/issue-326/plan.md"
+  },
+  "round": 1
+}
