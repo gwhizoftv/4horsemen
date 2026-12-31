@@ -1,0 +1,15 @@
+{
+  "actionId": "d0ce850d-0479-4bcc-8c8f-d8b68df8d03a",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "e20733ef771c1ff47fff364b251ce3a49c7dcdea43e0592686ef77fcd11e1f56",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "Revision dd0d49b44d87dfb19d4f370838e028df7f32d7da resolves every required change from both comparison ballots: preserves interior whitespace with wrap-aware prompt matching, requires structured Copilot footer controls while rejecting unknown or extra rows, scopes complete Copilot allowance lines strictly to Copilot, recognizes Copilot's \"Allow Copilot to run ...\" permission prompts, resolves preToolUse write targets against tracked currentDir, refuses symlinked Copilot config.json files, propagates hook-seat snapshot write errors, and unifies Grok and Copilot split-send gating within the approved 40-file map.",
+  "requiredChanges": [],
+  "responseSha256": "b26eefb8c5640366c2acadf850512a1f12c0ee73f7c7c218c476ddd328fd2cb0",
+  "revisionCommitSha": "dd0d49b44d87dfb19d4f370838e028df7f32d7da",
+  "round": 1
+}

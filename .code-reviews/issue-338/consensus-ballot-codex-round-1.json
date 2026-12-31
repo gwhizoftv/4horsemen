@@ -1,0 +1,18 @@
+{
+  "actionId": "61c1c439-23ab-4656-9ede-021a63e4024e",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "e20733ef771c1ff47fff364b251ce3a49c7dcdea43e0592686ef77fcd11e1f56",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "At dd0d49b44d87dfb19d4f370838e028df7f32d7da my independent TmuxController.nudge probe confirmed that the single-line path edit and lone Plan migration failed footer now block delivery, and Codex no longer reports the migration sentence as quota exhaustion. Two safety gaps remain. The same live-process stub sent text and Enter on unrelated shortcut bars and sent Enter alone for a prompt with a line break after Read in a wide composer. These violate unknown-screen refusal and exact draft recovery. No coordinator test results were supplied.",
+  "requiredChanges": [
+    "src/tmux.ts:527-532 must recognize the actual Copilot control bar. Two generic Ctrl shortcuts suffice without any mode, and arbitrary prose containing Plan counts as a mode. My empty ruled composer with either 'ctrl+c to quit · ctrl+r to retry' or 'Plan migration failed · ctrl+c to dismiss' received text and Enter. Require a recognized mode segment and compatible measured controls, rejecting unrelated prose. Cover both initial and mid-send refusal while retaining measured idle and typed footers.",
+    "src/tmux.ts:377-381 treats arbitrary row boundaries as visual wraps. With 20-column rules, replacing 'Read and' with 'Read' followed by a newline and two spaces then 'and' in the current message caused Enter alone. A short first row with ample space for the next word cannot establish a soft wrap. Require evidence of wrapping from available width or equivalent capture metadata before joining rows and fail closed on ambiguous edits. Exercise initial and mid-send refusal and use physically consistent positive wrapped fixtures in test/tmux.test.ts:3943-3944."
+  ],
+  "responseSha256": "d45111ea3a770dfeb5843d222b10da57224c9147d63b441830f48b8d0425054f",
+  "revisionCommitSha": "dd0d49b44d87dfb19d4f370838e028df7f32d7da",
+  "round": 1
+}
