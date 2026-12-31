@@ -7,6 +7,7 @@ import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside } from 
 import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher, hasTerminalDeliveryAdapter } from "./setupWorkspace.js";
 import { shellQuote } from "./agentHookSync.js";
 import { sha256 } from "./hash.js";
+import { redactDiagnostic } from "./resourceEvidence.js";
 import type { ProcessRunner } from "./runLoop.js";
 import type {
   GateReason, GrokLaunch, NudgeOutcome, OpenOwnerAgentClientsResult, OwnerReminderOutcome,
@@ -255,12 +256,41 @@ const codexTail = (paneText: string): CodexTail | null => {
 /** Dialog rows can be framed, so borders are dropped before these tests, as `ownerPaneFacts` does. */
 const unframed = (line: PaneLine): string => line.plain.replace(/^[│┃]\s*|\s*[│┃]$/g, "");
 /** A selected menu entry. Below an input row it means Enter would answer a menu. */
-const menuBelow = (rows: readonly PaneLine[]): boolean => rows.some((line) => /^[❯›▶➤→>]\s*\S/.test(unframed(line)));
+const selectedEntry = (line: PaneLine): boolean => /^[❯›▶➤→>]\s*\S/.test(unframed(line));
 /** Antigravity's background-task and subagent rows, `● [10:01:02] <command>` and `● Agent(…)`, quote free text. */
 const TASK_ROW = /^● (?:\[\d|\w+\()/;
 /** A row that asks something, offers choices or says what to press belongs to a dialog, not a status line. */
-const dialogBelow = (rows: readonly PaneLine[]): boolean => menuBelow(rows) || rows.some((line) => !TASK_ROW.test(line.plain) &&
-  /\?$|\by(?:es)?\s*\/\s*no?\b|^\[?\d+[.)\]]\s|^(?:allow|approve|confirm|deny|reject)\b|\b(?:enter|esc(?:ape)?|press)\b|[↑↓]/i.test(unframed(line)));
+const DIALOG_ROW = /\?$|\by(?:es)?\s*\/\s*no?\b|^\[?\d+[.)\]]\s|^(?:allow|approve|confirm|deny|reject)\b|\b(?:enter|esc(?:ape)?|press)\b|[↑↓]/i;
+const dialogRow = (rows: readonly PaneLine[], pattern = DIALOG_ROW): PaneLine | undefined =>
+  rows.find((line) => selectedEntry(line) || (!TASK_ROW.test(line.plain) && pattern.test(unframed(line))));
+const dialogBelow = (rows: readonly PaneLine[]): boolean => dialogRow(rows) !== undefined;
+
+// Owners put token arrows, questions and branch names in Claude's footer.
+// Look for recognizable choices and instructions to press a key.
+const COMMAND_KEY = "(?:enter|return|esc(?:ape)?)";
+const KEY_NAME = `(?:${COMMAND_KEY}|space|tab)`;
+const KEY_ACTION = String.raw`(?:to\s+\w+|accept|allow|apply|approve|cancel|choose|confirm|continue|decline|deny|dismiss|exit|go back|move|navigate|proceed|reject|select|submit|toggle)`;
+const CHOICE_OR_KEY = new RegExp([
+  // A period can end an instruction, but "y/n.txt" and "press enter.log" are paths.
+  String.raw`^\[?\d+[.)\]]\s|(?<![\w./-])y(?:es)?\s*\/\s*no?(?!\.?[\w/-])`,
+  String.raw`^(?:allow|approve|confirm|deny|reject)(?:$|\s+\w)`,
+  String.raw`^(?:do you want|do you trust|would you like|are you sure)\b.*\?$`,
+  String.raw`(?<![\w./-])press\s+(?:any|[yn]|ctrl[+-]\w+|${KEY_NAME})(?!\.?[\w/-])`,
+  String.raw`\[\s*${KEY_NAME}\s*\]|(?<![\w./-])${COMMAND_KEY}\s*[=:]`,
+  // Modified keys are instructions too, except Claude's ordinary mode switch.
+  String.raw`(?<![\w./-])${KEY_NAME}\s+${KEY_ACTION}\b(?<!shift\+tab\s+to\s+cycle)`,
+  String.raw`(?:↑\s*\/?\s*↓|↓\s*\/?\s*↑)\s+(?:then\s+)?(?:${KEY_NAME}|${KEY_ACTION})\b`
+].join("|"), "i");
+
+const claudeDialogRow = (rows: readonly PaneLine[]): PaneLine | undefined => {
+  let question: PaneLine | undefined;
+  for (const row of rows) {
+    const plain = unframed(row);
+    if (question && /^(?:[•●○*-]\s*)?(?:yes|no|cancel)(?:[,.]|(?:\s+(?:yes|no|cancel))*$)/i.test(plain)) return question;
+    if (plain.endsWith("?")) question = row;
+  }
+  return dialogRow(rows, CHOICE_OR_KEY);
+};
 
 /** A live status row just above the input row, whatever text it starts with. */
 const turnHintAbove = (rows: readonly PaneLine[]): boolean => rows.slice(-8).some((line) => /esc to interrupt/i.test(line.plain));
@@ -365,12 +395,11 @@ const museTurnChrome = (paneText: string): boolean => {
 };
 
 /**
- * Muse and Antigravity submit-only recovery requires the whole current prompt in the live
- * composer, not just its action ID: an owner draft quoting the ID, or the
- * prompt for an older digest of the same action, must not be submitted.
+ * Require the whole current prompt for Muse, Antigravity and after probing a
+ * draft. Owner notes quoting the action ID do not authorize a submit.
  */
 const wholePromptPending = (rows: PaneLine[] | undefined, actionPath: string, actionId: string, actionDigest?: string): boolean => {
-  const typed = rows?.map((line) => line.plain).join("").replace(/^[❯>]/, "").replace(/\s+/g, "");
+  const typed = rows?.map((line) => line.plain).join("").replace(/^[❯›>]/, "").replace(/\s+/g, "");
   return typed !== undefined && [false, true].some((resend) =>
     renderNudgeText(actionPath, actionId, actionDigest, resend).replace(/\s+/g, "") === typed);
 };
@@ -397,7 +426,7 @@ const ruledComposer = (paneText: string, marker: ">" | "❯"): { above: PaneLine
  */
 const emptyInputAt = (lines: readonly PaneLine[], at: number, vendor: "antigravity" | "claude"): boolean => {
   const next = lines[at + 1];
-  return composerLineEmpty(lines[at]!.raw, vendor) && !menuBelow(lines.slice(at + 1)) && (next === undefined ||
+  return composerLineEmpty(lines[at]!.raw, vendor) && !lines.slice(at + 1).some(selectedEntry) && (next === undefined ||
     (startColumn(next) <= startColumn(lines[at]!) && (!isEdge(lines[at - 1]) || isEdge(next))));
 };
 
@@ -501,12 +530,15 @@ const grokComposerHolds = (paneText: string, messages: readonly string[]): boole
   });
 };
 
+const TRUST_DIALOG = /trust this folder|^[ \t]*(?:│[ \t]*)?(?:⚠\uFE0F?[ \t]*)?(?:workspace trust required|do you trust the contents of this directory\?|trust this workspace\??)[ \t]*│?[ \t]*$/im;
+const VERIFY_OVERLAY = /Verifying your account|account eligibility|Please try again shortly/i;
+
 /** Active unquoted terminal lines, not prose discussing a past limit. Fail closed. */
-const claudeUsageWait = (plain: string): boolean => {
-  const tail = plain.split("\n").slice(-12).join("\n");
+const claudeUsageRow = (plain: string): string | undefined => {
   // Keep the line anchor to reject quoted prose, but admit TUI spinners/boxes.
   const prefix = String.raw`${SPINNER_PREFIX}(?:[│┃⏸⏳!⎿●]${SPINNER_PREFIX})*`;
-  return new RegExp(String.raw`^${prefix}(?:Usage limit (?:reached|reset)|(?:You've|You’ve|You have) hit your(?: .+)? limit|continuing (?:automatically|shortly)|Your usage limit has reset|Automatic continue (?:cancelled|canceled|stopped)|Wait here, then continue automatically)`, "im").test(tail);
+  const usage = new RegExp(String.raw`^${prefix}(?:Usage limit (?:reached|reset)|(?:You've|You’ve|You have) hit your(?: .+)? limit|continuing (?:automatically|shortly)|Your usage limit has reset|Automatic continue (?:cancelled|canceled|stopped)|Wait here, then continue automatically)`, "im");
+  return plain.split("\n").slice(-12).find((row) => usage.test(row));
 };
 
 /** A composer input line: `❯` (Claude, Muse), `›` (Codex), `>` (Antigravity), `│ ❯` (Grok's box). */
@@ -617,14 +649,13 @@ export const harnessPromptReadiness = (
   }
   // Match a dialog's own lines (including its box and warning icon), not
   // phrases quoted in prose above an idle prompt.
-  if (/trust this folder/i.test(plain) ||
-    /^[ \t]*(?:│[ \t]*)?(?:⚠\uFE0F?[ \t]*)?(?:workspace trust required|do you trust the contents of this directory\?|trust this workspace\??)[ \t]*│?[ \t]*$/im.test(plain)) {
+  if (TRUST_DIALOG.test(plain)) {
     return { ready: false, reason: "trust-dialog" };
   }
   if (isGrokSeat(agentId)) return { ready: false, reason: "grok-no-prompt" };
   switch (agentId) {
     case "claude":
-      if (claudeUsageWait(plain)) return { ready: false, reason: "claude-usage-wait" };
+      if (claudeUsageRow(plain) !== undefined) return { ready: false, reason: "claude-usage-wait" };
       if (/❯|auto mode|-- INSERT --|-- NORMAL --|-- VISUAL/i.test(plain)) return ready();
       return { ready: false, reason: "claude-no-prompt" };
     case "antigravity":
@@ -633,7 +664,7 @@ export const harnessPromptReadiness = (
         return { ready: false, reason: "antigravity-turn-chrome" };
       }
       // Account-verify overlay still shows `>` / Accept-edits; keys are discarded.
-      if (/Verifying your account|account eligibility|Please try again shortly/i.test(plain)) {
+      if (VERIFY_OVERLAY.test(plain)) {
         return { ready: false, reason: "antigravity-verify-overlay" };
       }
       return antigravityPrompt(paneText) ? ready() : { ready: false, reason: "antigravity-no-prompt" };
@@ -760,6 +791,9 @@ export type GateOutcome = {
   reason: GateReason;
   detail?: string;
 };
+
+const vendorForeground = (gate: GateOutcome, agent: AgentConfig): boolean =>
+  harnessLooksReady(gate.detail ?? "", agent.harnessProcess || agentHarnessProcess(agent.id));
 
 /** An agent's usage-limit message, as a whole line. An explanation of one runs on, so further
  * text counts only where the vendor itself adds it: after a "·", or after a full first sentence. */
@@ -1327,10 +1361,79 @@ const UNBOXED_FOOTER = {
 /** A Codex footer row whose first item is complete. A draft can start with the same words, but then its sentence goes on. */
 const CODEX_FOOTER_ROW = /^(?:(?:←\s+for agents\s+·\s+)?\?\s+for shortcuts|Context \d+% left|\d+% context left)(?=\s+·\s|\s{2,}|$)/;
 
+/** A Space needs a focused composer even when ordinary delivery could queue a message.
+ * Reuse this same proof on each capture after the key. */
+const idleInput = (text: string, agent: AgentConfig): { text: string; empty: boolean } | null => {
+  if (!harnessPromptReadiness(text, agent.id).ready) return null;
+  const vendor = isGrokSeat(agent.id) ? "grok" : agent.id;
+  let rows: string[];
+  if (vendor === "claude" || vendor === "antigravity") {
+    const box = ruledComposer(text, vendor === "claude" ? "❯" : ">");
+    if (!box) return null;
+    if (vendor === "claude") {
+      if (claudeTurnChrome(text) || claudeDialogRow(box.below) || resolveNudgeKeys(agent, text).prelude.length > 0 ||
+          box.below.some((line) => /(?:--\s*|Vim:\s*)(?:Normal|Visual)\b/i.test(line.plain))) return null;
+    } else if (dialogBelow(box.below)) return null;
+    rows = box.rows.map((line) => line.raw);
+  } else if (vendor === "codex") {
+    const tail = codexTail(text);
+    if (!tail?.footer.length || !tail.footer.every((line) => CODEX_FOOTER_ROW.test(line.plain)) || codexVimNormal(tail)) return null;
+    // The prompt's own marker looks like a selected menu entry.
+    const first = tail.composer[0]!;
+    const content = first.plain.slice(1).trim();
+    if (/^(?:yes|no|cancel)(?:[,.]|$)/i.test(content) || dialogRow([{ ...first, plain: content }], CHOICE_OR_KEY) ||
+        dialogBelow(tail.composer.slice(1)) || dialogBelow(tail.footer)) return null;
+    rows = tail.composer.map((line) => line.raw);
+  } else if (vendor === "muse") {
+    const composer = museComposer(text);
+    if (!composer) return null;
+    rows = composer.map((line) => line.raw);
+    // Muse's placeholder styling can span multiple rows, but a draft may follow it.
+    if (rows.length > 1 && composerLineEmpty(rows.join("\n"), "muse")) return { text: "", empty: true };
+  } else if (vendor === "grok") {
+    const box = grokComposer(text);
+    if (!box?.focused) return null;
+    rows = box.rows.map(({ raw }) => raw.slice(0, raw.lastIndexOf("│")));
+  } else return null;
+  const empty = composerLineEmpty(rows[0]!, vendor);
+  // Text only under an empty first row is a continuation, never a suggestion.
+  if (empty && rows.length > 1) return null;
+  return { text: rows.map((row) => stripAnsi(row).trimEnd()).join("\n"), empty };
+};
+
+// A Space inserted at the cursor can first appear on a later poll. Trailing
+// spaces are already trimmed by idleInput.
+const sameTestedInput = (before: string | null | undefined, current: string): boolean => {
+  if (before === current) return true;
+  if (typeof before !== "string" || current.length !== before.length + 1) return false;
+  let at = 0;
+  while (at < before.length && current[at] === before[at]) at++;
+  return current[at] === " " && current.slice(at + 1) === before.slice(at);
+};
+
+// These reasons are displayed and saved in local state. Mask before shortening,
+// preserving the original spacing when the diagnostic needed no redaction.
+const quoteRow = (row: string, limit = 120): string => {
+  const plain = stripAnsi(row).replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ").trim();
+  const masked = redactDiagnostic(plain);
+  const text = masked === plain.replace(/\s+/g, " ") ? plain : masked ?? "";
+  return JSON.stringify(Array.from(text).slice(0, limit).join(""));
+};
+const UNKNOWN_PROMPT = "its prompt is not provably empty, or a dialog is open";
+const draftProblem = (line: PaneLine, first: PaneLine): string =>
+  `its prompt holds text on line ${line.row - first.row + 1}: ${quoteRow(line.plain, 40)}`;
+const belowProblem = (line: PaneLine): string => `a row below its prompt may be a dialog or a draft: ${quoteRow(line.plain)}`;
+
 /** Nothing typed, shown by the closed box or by the placeholder that only an empty prompt has, with known footer rows below. */
-const codexProvenEmpty = (paneText: string): boolean => {
+const codexPromptProblem = (paneText: string): string | null => {
   const input = codexInput(paneText);
-  return input !== null && input.empty && !dialogBelow(input.below) && input.below.every((line) => CODEX_FOOTER_ROW.test(line.plain));
+  if (!input) return UNKNOWN_PROMPT;
+  const first = input.rows[0]!;
+  if (!composerLineEmpty(first.raw)) return draftProblem(first, first);
+  if (input.rows[1]) return draftProblem(input.rows[1], first);
+  const blocked = dialogRow(input.below) ?? input.below.find((line) => !CODEX_FOOTER_ROW.test(line.plain));
+  if (blocked) return belowProblem(blocked);
+  return input.empty ? null : UNKNOWN_PROMPT;
 };
 
 /**
@@ -1339,26 +1442,53 @@ const codexProvenEmpty = (paneText: string): boolean => {
  * layouts paint a single footer row, so any other row below can be a draft, even
  * one worded like a footer, and so can this row if an earlier one runs into it.
  */
-const inputProvenEmpty = (paneText: string, marker: ">" | "❯", vendor: "antigravity" | "claude"): boolean => {
+const promptProblem = (paneText: string, vendor: "antigravity" | "claude"): string | null => {
+  const marker = vendor === "claude" ? "❯" : ">";
   const box = ruledComposer(paneText, marker);
-  if (box !== null) return box.rows.length === 1 && composerLineEmpty(box.rows[0]!.raw, vendor) && !dialogBelow(box.below);
+  if (box !== null) {
+    const first = box.rows[0]!;
+    if (!composerLineEmpty(first.raw, vendor)) return draftProblem(first, first);
+    if (box.rows[1]) return draftProblem(box.rows[1], first);
+    const blocked = vendor === "claude" ? claudeDialogRow(box.below) : dialogRow(box.below);
+    return blocked ? belowProblem(blocked) : null;
+  }
   const lines = paneLines(paneText);
   const at = inputRow(lines, marker);
-  return at >= 0 && lines.length === at + 2 && UNBOXED_FOOTER[vendor].test(lines[at + 1]!.plain) && composerLineEmpty(lines[at]!.raw, vendor) &&
-    !lines.slice(0, at).some((line, index) => line.plain.startsWith(marker) && lines[at]!.row - line.row === at - index);
+  const first = lines[at];
+  if (!first) return UNKNOWN_PROMPT;
+  if (!composerLineEmpty(first.raw, vendor)) return draftProblem(first, first);
+  const earlier = lines.findIndex((line, index) => index < at && line.plain.startsWith(marker) && first.row - line.row === at - index);
+  if (earlier >= 0) {
+    // A trailing marker can belong to a draft whose first row is empty.
+    const draft = lines.slice(earlier, at).find((line) => !line.plain.startsWith(marker) || !composerLineEmpty(line.raw, vendor));
+    return draft ? draftProblem(draft, lines[earlier]!) : UNKNOWN_PROMPT;
+  }
+  const footer = lines[at + 1];
+  if (!footer) return UNKNOWN_PROMPT;
+  if (!UNBOXED_FOOTER[vendor].test(footer.plain)) return belowProblem(footer);
+  return lines[at + 2] ? belowProblem(lines[at + 2]) : null;
 };
 
 /** An idle vendor screen with a visibly empty prompt. Anything unrecognized is a reason not to replace it. */
 const idleScreenProblem = (text: string, agentId: string): string | null => {
   if (stripAnsi(text).trim() === "") return "its screen cannot be read";
   const readiness = harnessPromptReadiness(text, agentId);
-  if (!readiness.ready) return `its screen does not show an idle prompt (${readiness.reason})`;
+  if (!readiness.ready) {
+    const reason = `its screen does not show an idle prompt (${readiness.reason})`;
+    if (readiness.reason === "antigravity-no-prompt") {
+      const problem = promptProblem(text, "antigravity");
+      return problem && problem !== UNKNOWN_PROMPT ? `${reason}: ${problem}` : reason;
+    }
+    const plain = stripAnsi(text);
+    const row = readiness.reason === "trust-dialog" ? plain.split("\n").find((line) => TRUST_DIALOG.test(line))
+      : readiness.reason === "claude-usage-wait" ? claudeUsageRow(plain)
+        : readiness.reason === "antigravity-verify-overlay" ? plain.split("\n").find((line) => VERIFY_OVERLAY.test(line)) : undefined;
+    return row ? `${reason}: ${quoteRow(row)}` : reason;
+  }
   // Claude's own readiness check does not read its status line.
   if (paneHasBusyIndicator(text, agentId) || (agentId === "claude" && claudeTurnChrome(text))) return "its screen shows a running turn";
-  const empty = agentId === "codex" ? codexProvenEmpty(text)
-    : agentId === "claude" ? inputProvenEmpty(text, "❯", "claude")
-      : agentId === "antigravity" && inputProvenEmpty(text, ">", "antigravity");
-  return empty ? null : "its prompt is not provably empty, or a dialog is open";
+  if (agentId === "codex") return codexPromptProblem(text);
+  return agentId === "claude" || agentId === "antigravity" ? promptProblem(text, agentId) : UNKNOWN_PROMPT;
 };
 
 const joinCommands = (commands: readonly string[][]): string[] =>
@@ -2567,23 +2697,80 @@ export class TmuxController implements TerminalAdapter {
     }
   }
 
+  /** Presence requires whole-message recovery. A null value means the input
+   * cleared, so the same suggestion can be tested if it reappears. */
+  private readonly spaceTested = new Map<string, string | null>();
+
+  /** A suggestion disappears on Space. Never undo the key in a draft, since the
+   * owner may have typed since. Only a fresh, empty input permits delivery. */
+  private async testSuggestion(
+    target: string, agent: AgentConfig, text: string, refused: NudgeOutcome, assertAuthority: () => void, review?: ReviewPane
+  ): Promise<string | NudgeOutcome> {
+    const before = idleInput(text, agent);
+    if (!before || before.empty || sameTestedInput(this.spaceTested.get(target), before.text)) return refused;
+    const gate = await this.injectionGate(target, agent, assertAuthority);
+    if (gate.status !== "ok") return { status: gate.status, reason: gate.reason, stage: "gate", ...(gate.detail === undefined ? {} : { detail: gate.detail }) };
+    if (review && !vendorForeground(gate, agent)) return { status: "busy", reason: "foreground-mismatch", stage: "gate" };
+    let pressed: TmuxResult;
+    try {
+      pressed = await this.sendKey(target, ["send-keys", "-t", target, "Space"], review);
+    } catch (error) {
+      if (error instanceof Error && error.message === REVIEW_PANE_CHANGED) return { status: "busy", reason: "pane-unknown", stage: "prompt" };
+      throw error;
+    }
+    assertAuthority();
+    if (pressed.exitCode !== 0) throw new Error(`tmux send-keys failed: ${pressed.stderr}`);
+    this.spaceTested.set(target, before.text);
+    // Allow the usual three reads for a delayed repaint, only while the same text is still visible.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await this.sleep(NUDGE_AFTER_TEXT_MS);
+      assertAuthority();
+      const screen = await this.capturePane(target);
+      assertAuthority();
+      const after = idleInput(screen, agent);
+      if (after?.empty) {
+        this.spaceTested.set(target, null);
+        return screen;
+      }
+      if (!after) {
+        const readiness = harnessPromptReadiness(screen, agent.id);
+        if (!readiness.ready) return { status: "busy", reason: readiness.reason, stage: "prompt" };
+      }
+      if (after?.text !== before.text) break;
+    }
+    return refused;
+  }
+
   /** One guarded Grok delivery: type into an empty composer, or submit the same message already there. */
   private async deliverGrok(
     target: string, agent: AgentConfig, message: string, accepts: readonly string[], assertAuthority: () => void, onBegin: () => void
   ): Promise<NudgeOutcome> {
     // Space only moves the keyboard to the box. The checks below still decide what is typed.
-    if (grokAwaitsFocus(await this.capturePane(target)) && (await this.injectionGate(target, agent, assertAuthority)).status === "ok") {
+    let screen = await this.capturePane(target);
+    assertAuthority();
+    if (grokAwaitsFocus(screen) && (await this.injectionGate(target, agent, assertAuthority)).status === "ok") {
       const focused = await this.runner(["send-keys", "-t", target, "Space"]);
       assertAuthority();
       if (focused.exitCode !== 0) throw new Error(`tmux send-keys failed: ${focused.stderr}`);
       await this.sleep(NUDGE_AFTER_TEXT_MS);
       assertAuthority();
+      screen = await this.capturePane(target);
+      assertAuthority();
     }
-    const submitOnly = grokComposerHolds(await this.capturePane(target), accepts);
-    assertAuthority();
+    const submitOnly = grokComposerHolds(screen, accepts);
+    const expected = [message];
+    if (submitOnly || grokComposerEmpty(screen)) this.spaceTested.delete(target);
+    else if (grokComposer(screen)?.focused && harnessPromptReadiness(screen, agent.id).ready) {
+      const result = await this.testSuggestion(target, agent, screen,
+        { status: "busy", reason: "grok-composer-not-ready", stage: "prompt" }, assertAuthority);
+      if (typeof result !== "string") return result;
+      this.spaceTested.delete(target);
+      // Only this successful test can account for a retained space before the typed message.
+      expected.push(` ${message}`);
+    }
     let began = false;
     const refused = await this.typeAndSubmit(target, agent, submitOnly ? null : message, [], ["Enter"], async (args) => {
-      const refusal = await this.grokRefusal(target, agent, submitOnly ? accepts : began ? [message] : null,
+      const refusal = await this.grokRefusal(target, agent, submitOnly ? accepts : began ? expected : null,
         began ? "mid-send" : "prompt", assertAuthority);
       if (refusal !== null) return refusal;
       if (!began) { onBegin(); began = true; }
@@ -2597,12 +2784,13 @@ export class TmuxController implements TerminalAdapter {
 
   /** The first review copy starts in an empty composer. Only its own complete paste can be submitted. */
   private async reviewComposerReady(
-    target: string, pasted: boolean, path: string, id: string | undefined, digest: string | undefined, assertAuthority: () => void
+    target: string, pasted: boolean, path: string, id: string | undefined, digest: string | undefined, assertAuthority: () => void,
+    tested: boolean
   ): Promise<boolean> {
     for (let attempt = 0; ; attempt++) {
       const screen = await this.capturePane(target);
       assertAuthority();
-      if (!pasted) return idleScreenProblem(screen, "antigravity") === null;
+      if (!pasted) return (!tested || ruledComposer(screen, ">") !== null) && idleScreenProblem(screen, "antigravity") === null;
       const box = ruledComposer(screen, ">");
       const ready = harnessPromptReadiness(screen, "antigravity");
       // The unboxed layout's normal prompt check accepts only an empty line.
@@ -2682,9 +2870,6 @@ export class TmuxController implements TerminalAdapter {
     }
   }
 
-  /** Antigravity box text that one Space did not clear, by target, so an unchanged draft gets no second one. */
-  private readonly spaceTested = new Map<string, string>();
-
   async nudge(
     issue: number,
     agent: AgentConfig,
@@ -2710,9 +2895,7 @@ export class TmuxController implements TerminalAdapter {
     }
     // Hook evidence may excuse changed status text only while the vendor's own
     // process is confirmed in the foreground, even if the config names none.
-    const vendorForeground = (gate: GateOutcome): boolean =>
-      harnessLooksReady(gate.detail ?? "", agent.harnessProcess || agentHarnessProcess(agent.id));
-    let confirmed = vendorForeground(initial);
+    let confirmed = vendorForeground(initial, agent);
     const firstReview = options.review && !options.review.correction;
     const hookIdle = (): boolean => !firstReview && confirmed && options.resend !== true && options.hookIdle?.() === true;
     // Both describe the latest capture: the refusal that hook evidence overrode, and Codex's tail as then parsed.
@@ -2762,55 +2945,55 @@ export class TmuxController implements TerminalAdapter {
       }
       return null;
     };
+    let tested: NudgeOutcome | null = null;
     const proofRefusal = (text: string, stage: "prompt" | "antigravity-recapture" | "mid-send"): NudgeOutcome | null => {
       overridden = null;
       codexDrift = null;
       const refused = strictRefusal(text, stage);
-      if (refused === null || stage === "mid-send" || !hookIdle()) return refused;
-      if (refused.reason === "codex-composer-not-ready") {
-        const drift = codexDriftTail(text);
-        if (drift === null || !(drift.empty || (actionId !== undefined && holdsActionId(drift.typed, actionId)))) return refused;
-        codexDrift = drift;
-      } else if (!(refused.reason === "antigravity-no-prompt" && bareInputMarker(text, "antigravity")) &&
-        !(refused.reason === "claude-no-prompt" && bareInputMarker(text, "claude"))) return refused;
-      overridden = refused;
+      if (stage === "mid-send") return refused;
+      // Every fresh capture after a successful probe must still show an idle, empty input.
+      if (tested) return refused ?? (idleInput(text, agent)?.empty && !promptPending(text) ? null : { ...tested, stage });
+      if (refused !== null) {
+        if (!hookIdle()) return refused;
+        if (refused.reason === "codex-composer-not-ready") {
+          const drift = codexDriftTail(text);
+          if (drift === null || !(drift.empty || (actionId !== undefined && holdsActionId(drift.typed, actionId)))) return refused;
+          codexDrift = drift;
+        } else if (!(refused.reason === "antigravity-no-prompt" && bareInputMarker(text, "antigravity")) &&
+          !(refused.reason === "claude-no-prompt" && bareInputMarker(text, "claude"))) return refused;
+        overridden = refused;
+      }
+      // On retry a dialog can still own the keys, even if hooks report idle.
+      // An edit during the probe can also have acquired the action ID.
+      if (this.spaceTested.has(target) && (agent.id === "claude" || agent.id === "codex")) {
+        const busy: NudgeOutcome = { status: "busy", reason: `${agent.id}-composer-not-ready`, stage };
+        const box = agent.id === "claude" ? ruledComposer(text, "❯") : null;
+        const dialog = agent.id === "claude" ? claudeDialogRow(box?.below ?? []) : dialogRow(codexTail(text)?.footer ?? []);
+        if (dialog) return busy;
+        if (actionId !== undefined && promptPending(text)) {
+          const rows = agent.id === "claude" ? box?.rows : codexDrift?.typed ?? codexInput(text)?.typed;
+          if (!wholePromptPending(rows, actionPath, actionId, actionDigest)) return busy;
+        }
+      }
       return null;
     };
     let paneText = await this.capturePane(target);
     assertAuthority();
     const refused = proofRefusal(paneText, "prompt");
-    if (refused?.reason === "antigravity-composer-not-ready" && !promptPending(paneText)) {
-      // A suggestion disappears when a key is typed; a draft does not. Space submits nothing and stays
-      // in a draft: removing it could delete what the owner typed since.
-      const rows = ruledComposer(paneText, ">")?.rows;
-      const boxed = rows?.map((line) => stripAnsi(line.raw).trimEnd()).join("\n");
-      if (rows === undefined || boxed === undefined || composerLineEmpty(rows[0]!.raw, "antigravity") ||
-          this.spaceTested.get(target) === boxed) return refused;
-      const gate = await this.injectionGate(target, agent, assertAuthority);
-      if (gate.status !== "ok") return { status: gate.status, reason: gate.reason, stage: "gate", ...(gate.detail === undefined ? {} : { detail: gate.detail }) };
-      if (options.review && !vendorForeground(gate)) return { status: "busy", reason: "foreground-mismatch", stage: "gate" };
-      let pressed: TmuxResult;
-      try {
-        pressed = await this.sendKey(target, ["send-keys", "-t", target, "Space"], options.review);
-      } catch (error) {
-        // tmux compared the pane before the key, so nothing was typed.
-        if (error instanceof Error && error.message === REVIEW_PANE_CHANGED) return { status: "busy", reason: "pane-unknown", stage: "prompt" };
-        throw error;
-      }
-      assertAuthority();
-      if (pressed.exitCode !== 0) throw new Error(`tmux send-keys failed: ${pressed.stderr}`);
-      this.spaceTested.set(target, boxed);
-      for (let attempt = 0; ; attempt += 1) {
-        await this.sleep(NUDGE_AFTER_TEXT_MS);
-        assertAuthority();
-        paneText = await this.capturePane(target);
-        assertAuthority();
-        if (proofRefusal(paneText, "prompt") === null) break;
-        if (attempt === 2) return refused;
-      }
-    } else if (refused !== null) return refused;
+    if (refused !== null) {
+      if (!refused.reason.endsWith("-composer-not-ready") || promptPending(paneText)) return refused;
+      const result = await this.testSuggestion(target, agent, paneText, refused, assertAuthority, options.review);
+      if (typeof result !== "string") return result;
+      paneText = result;
+      // testSuggestion already proved this capture empty. Keep the ordinary
+      // readiness and pending-message checks before choosing the key batch.
+      const blocked = strictRefusal(paneText, "prompt");
+      if (blocked || promptPending(paneText)) return blocked ?? refused;
+      tested = refused;
+    } else if (this.spaceTested.has(target) && !promptPending(paneText)) {
+      this.spaceTested.set(target, null);
+    }
     if (agent.id === "antigravity") {
-      this.spaceTested.delete(target);
       await this.sleep(NUDGE_BEFORE_ANTIGRAVITY_MS);
       assertAuthority();
       paneText = await this.capturePane(target);
@@ -2834,14 +3017,14 @@ export class TmuxController implements TerminalAdapter {
         const stage = began ? "mid-send" : "prompt";
         if (!pane || pane.dead || pane.token !== options.review.token || pane.windowId !== options.review.windowId ||
             pane.paneId !== options.review.paneId) return { status: "busy", reason: "pane-unknown", stage };
-        if (firstReview && !await this.reviewComposerReady(target, pasted, actionPath, actionId, actionDigest, assertAuthority)) {
+        if (firstReview && !await this.reviewComposerReady(target, pasted, actionPath, actionId, actionDigest, assertAuthority, tested !== null)) {
           return { status: "busy", reason: "antigravity-composer-not-ready", stage };
         }
       }
       const gate = await this.injectionGate(target, agent, assertAuthority);
       if (gate.status !== "ok") return { status: gate.status, reason: gate.reason,
         stage: began ? "mid-send" : "gate", ...(gate.detail === undefined ? {} : { detail: gate.detail }) };
-      confirmed = vendorForeground(gate);
+      confirmed = vendorForeground(gate, agent);
       if (options.review && !confirmed) return { status: "busy", reason: "foreground-mismatch", stage: began ? "mid-send" : "gate" };
       if (agent.id === "claude" || agent.id === "codex" || agent.id === "muse") {
         const latest = await this.capturePane(target);
@@ -2858,7 +3041,11 @@ export class TmuxController implements TerminalAdapter {
       }
       // Nothing runs between this reading and the reservation.
       if (!began && overridden !== null && !hookIdle()) return overridden;
-      if (!began) { reserveSend(); began = true; }
+      if (!began) {
+        reserveSend();
+        began = true;
+        this.spaceTested.delete(target);
+      }
       const result = await this.sendKey(target, args, options.review);
       if (args.includes("-l")) pasted = true;
       assertAuthority();
