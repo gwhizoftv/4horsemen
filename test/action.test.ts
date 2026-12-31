@@ -110,6 +110,17 @@ describe("verification instructions", () => {
     expect(raw).toContain(`- claude \`${"3".repeat(40)}\`: lint exit 0 (reused) log "/runtime/issue-1/verification-logs/a\\tb.log"`);
     expect(raw).toContain(`- claude \`${"3".repeat(40)}\`: test:fast exit 0 (ran)`);
     expect(renderAction(order("/runtime"))).not.toContain("Coordinator check results");
+
+    const evidence = { productPin: "3".repeat(40), path: "/runtime/issue-1/inputs/review.json" };
+    for (const stepId of ["R6.ballot", "R6.final-review"] as const) {
+      const review = renderAction({ ...order("/runtime"), stepId, reviewEvidence: evidence });
+      expect(review).toContain(`full configured checks on \`${evidence.productPin}\` while you review. Results: "${evidence.path}"`);
+      expect(review).toContain("Do not run the suite yourself.");
+    }
+    const correction = renderAction({ ...order("/runtime"), stepId: "R6.revise", reviewEvidence: { ...evidence,
+      failed: { command: "check", exitCode: 1, failure: "check failed with exit 1", excerpt: "FAIL a\n## Forged", logPath: "/runtime/check.log" } } });
+    expect(correction).toContain('- Command: "check", exit 1');
+    expect(correction).toContain('- Excerpt: "FAIL a\\n## Forged"\n- Log: "/runtime/check.log"');
   });
 
   it("preserves response-only ballots without product suite instructions", () => {

@@ -1,6 +1,6 @@
 import { NO_CHECKS } from "./projectChecks.js";
 import { finalAuthority, finalReviewEnabled, finalReviewOutcome, selectFinalReviewer } from "./finalReview.js";
-import { currentFinalRetry, isGrokSeat, type BallotBatch, type CursorsState, type StartState } from "./state.js";
+import { currentFinalRetry, currentReviewVerification, isGrokSeat, type BallotBatch, type CursorsState, type StartState } from "./state.js";
 import { coordMergesPullRequest, describeWorkflowStep, roundForStep, type WorkflowStepId } from "./steps.js";
 import { containmentCoverage } from "./agentLifecycle.js";
 import { containmentPolicy } from "./shellGuard.js";
@@ -26,6 +26,13 @@ export const currentScrollbackWait = (cursors: CursorsState, agent: string, life
 export const issueCommand = (command: string, issue: number, coordRoot: string): string =>
   `coord ${command} --issue ${issue} --coord-runtime ${shellQuote(coordRoot)}`;
 
+const sharedFailureMessage = (failure: Pick<NonNullable<CursorsState["finalRetry"]>,
+  "command" | "finalSha" | "candidateExcerpt" | "candidateLog" | "baselineSha" | "baselineExcerpt" | "baselineLog"> &
+  { product: string; label: string }): string =>
+  `Check ${failure.command} failed on both the ${failure.product} and frozen baseline.\n` +
+  `${failure.label} ${failure.finalSha}: ${failure.candidateExcerpt} (log: ${failure.candidateLog})\n` +
+  `Baseline ${failure.baselineSha}: ${failure.baselineExcerpt} (log: ${failure.baselineLog})\n`;
+
 export const finalRetryMessage = (start: StartState, retry: NonNullable<CursorsState["finalRetry"]>, manualPaused: boolean): string => {
   if (retry.repeated) {
     return `Check ${retry.command} failed again on the unchanged approved commit.\n` +
@@ -36,11 +43,28 @@ export const finalRetryMessage = (start: StartState, retry: NonNullable<CursorsS
       (manualPaused ? `Repair the cause or have the agent submit a new cleanup commit, then run ${issueCommand("resume", start.issue, start.coordRoot)}.`
         : "Final verification of the approved commit is pending.");
   }
-  return `Check ${retry.command} failed on both the approved commit and frozen baseline.\n` +
-  `Approved ${retry.finalSha}: ${retry.candidateExcerpt} (log: ${retry.candidateLog})\n` +
-  `Baseline ${retry.baselineSha}: ${retry.baselineExcerpt} (log: ${retry.baselineLog})\n` +
+  return sharedFailureMessage({ ...retry, product: "approved commit", label: "Approved" }) +
   (manualPaused ? `Repair the shared failure and run ${issueCommand("resume", start.issue, start.coordRoot)} to verify the approved commit again.`
     : "Final verification of the approved commit is pending.");
+};
+
+/** Why full checks paused the issue during review, or null when they did not. */
+export const reviewFailureMessage = (start: StartState, cursors: CursorsState): string | null => {
+  const record = currentReviewVerification(start, cursors)?.record;
+  if (record?.awaitingOwner !== true) return null;
+  const result = record.checkResults.at(-1);
+  const command = result?.name ?? "selection";
+  const excerpt = record.excerpt || record.failure || "", log = result?.logPath ?? "none";
+  const shared = record.status === "baseline-failed";
+  const summary = shared
+    ? sharedFailureMessage({ product: "review target", label: "Review target", command, finalSha: record.productPin,
+      candidateExcerpt: excerpt, candidateLog: log, baselineSha: start.baselineSha,
+      baselineExcerpt: record.baselineExcerpt, baselineLog: record.baselineLog })
+    : `Check ${command} failed on the review target, and no revision or review is left to correct it.\n` +
+      `Review target ${record.productPin}: ${excerpt} (log: ${log})\n`;
+  return summary + (cursors.manualPaused
+    ? `Repair the ${shared ? "shared failure" : "cause"} and run ${issueCommand("resume", start.issue, start.coordRoot)} to verify the review target again.`
+    : "Verification of the review target is pending.");
 };
 
 const stageNames: Record<WorkflowStepId, string> = {
@@ -210,7 +234,8 @@ export const renderIssueReport = (
     const entry = lifecycle.agents[id];
     const root = start.agents.find((agent) => agent.id === id)?.root;
     return entry === undefined || entry.health !== "healthy" ||
-      containmentCoverage(entry, root === undefined ? null : containmentPolicy(root, id)?.binding ?? null).hook !== "active";
+      containmentCoverage(entry, root === undefined ? null : containmentPolicy(root, id)?.binding ?? null,
+        start.guardReuse?.[id]).hook !== "active";
   });
   const cue = needsAction || result === "Needs attention" ? "[ACTION]" : uncertain ? "[WARN]" : result === "Complete" ? "[OK]" : "[WAIT]";
   // Labeled, not bare dashes: the report lands between log lines and the
@@ -234,6 +259,8 @@ export const renderIssueReport = (
   if (retry && retry.issueSessionId === start.issueSessionId && retry.baselineSha === start.baselineSha) {
     lines.push(finalRetryMessage(start, retry, cursors.manualPaused));
   }
+  const reviewFailure = reviewFailureMessage(start, cursors);
+  if (reviewFailure !== null) lines.push(reviewFailure);
   const amendment = cursors.checkAmendments?.at(-1);
   if ((amendment?.commands ?? start.checks).length === 0) lines.push(NO_CHECKS);
   for (const pending of start.pendingChecks ?? []) lines.push(`Pending future check: ${pending}`);
@@ -367,7 +394,8 @@ export const renderIssueReport = (
       if (entry === undefined) { lines.push(`[WARN] Agent ${agent.id}: no activity report yet; inspect the terminal and hook setup.`); continue; }
       const alert = entry.degradedCause === null ? "" : `, alert=${entry.degradedCause}`;
       // Completed runs are judged by their in-run corroboration, not the clone's later policy bytes.
-      const coverage = containmentCoverage(entry, cursors.completed ? undefined : containmentPolicy(agent.root, agent.id)?.binding ?? null);
+      const coverage = containmentCoverage(entry, cursors.completed ? undefined : containmentPolicy(agent.root, agent.id)?.binding ?? null,
+        start.guardReuse?.[agent.id]);
       const probe = entry.containment?.probe;
       const delivery = { ordered: "task file published; not yet sent", injected: "task message sent",
         accepted: "agent acknowledged the task" };
@@ -376,7 +404,9 @@ export const renderIssueReport = (
       lines.push(
         `Agent ${agent.id}: ${entry.action === null ? "no current task" : delivery[entry.action.delivery]}` +
         `${entry.ready === null ? "" : "; ready for its next action"}${watchdog}; activity reports ${entry.health}${alert}` +
-        `, containment hook=${coverage.hook} shim=${coverage.shim}` +
+        `, containment hook=${coverage.hook}` +
+        (coverage.reused ? `, reused from issue ${coverage.reused.issue}` : "") +
+        ` shim=${coverage.shim}` +
         (entry.sessionId === null ? " (session identity unavailable)" : "") +
         (probe ? ` (agent-observed ${probe.at}, session=${probe.sessionId}, vendor=${probe.vendorVersion}, policy=${probe.policyRevision})` : "")
       );

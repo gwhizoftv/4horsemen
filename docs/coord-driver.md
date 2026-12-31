@@ -106,6 +106,9 @@ Start from `config.example.json`:
   adding to it. They are advisory documentation and are deliberately **not**
   digest material: an owner must be able to correct a stale context note
   mid-run without invalidating every published artifact.
+- `remotes[]`: optional saved remote targets (`name`, `host`, `repository`) for
+  `coord remote <remote-name> <issue|manual>`; defaults to `[]` and is preserved
+  across reinstalls
 - `checks[]`: explicit argv arrays executed in a clean worktree at the final
   pin; no shell is invoked
 - `pollIntervalMs`: bounded completion-file polling interval
@@ -163,6 +166,49 @@ runner cannot stall this coordinator, and the key never has two live runners.
 (same host, dead process); age alone never reclaims it. Verification runs
 inside the tick, as finalization always has, with authority re-checked between
 steps; while a suite runs, other agents' completions wait for the next tick.
+
+### Full checks before consensus
+
+New consensus issues save `reviewVerification: true` in `start.json`, in either
+verification mode. Coord then runs the full configured checks, the same policy
+finalization uses, on each selected revision while the agents review it. The
+competing implementations are not checked this way.
+
+Coord writes the ballot orders, waits until each reviewer has been sent its
+order, and then runs the checks inside the tick. Pull-only agents need only the
+published order. Every order names one results file under
+`<issue-root>/inputs/review-verification-<commit>.json`. It says
+`pending` first and later `passed`, `failed` or `baseline-failed`, with the
+command, exit code, receipt, log and excerpt. The saved cursor state is the
+authority; coord rewrites the file from it. An open owner question, a pause or a
+hold delays the checks.
+
+Consensus needs both the published ballots and a pass for that exact commit and
+policy. A failure starts the next revision even if every vote approved. The votes
+stay as cast, and the author's order carries the failure. Escalations are still
+answered first.
+
+Nothing after the last allowed revision or a final fix could correct a failure,
+so coord checks those before accepting them and returns a failure to the author
+in the same round. A check proposal that cannot be adopted returns to its author
+in any round, even if the same commit passed without it. A final review reuses the
+pass. If its commit has no result,
+coord checks it during the review, and the reviewer must report a failure as a
+blocking finding. Skipping the review does not skip the checks.
+
+If the starting commit fails the same way, coord pauses without using a round.
+`coord status` shows both logs. Repair the shared failure and run `coord resume`
+to check the same commit again. Coord also pauses if a commit fails when no agent
+is left to correct it.
+
+Finalization still runs its own gate and reuses only valid receipts, never the
+saved review status. A check without a `cache` declaration therefore runs in
+review and again at finalization. To reuse its result after evidence cleanup,
+declare `"cache": { "inputs": "tree-excluding-evidence", ... }` with the probes,
+environment and dependencies that affect it.
+
+Issues started before this feature have no `reviewVerification` and keep their
+earlier sequence, with the full checks at finalization only.
 
 ### Post-completion hooks
 
@@ -262,12 +308,17 @@ Uninstall performs the same workspace-scoped cleanup even when there are no
 
 ## Starting and running
 
+New issues open at `R2.plan`. Each agent publishes its plan as its first
+submission. There is no separate participation commit or wait for other
+agents to join before planning. A run already at `R1.join` finishes that
+phase and continues to planning with its original instructions.
+
 The coordinator prints each phase's start timestamp in UTC and its elapsed time
 in seconds when the phase ends, including the finalization phase. For example:
 
 ```text
-Issue 42: R1.join; started at 2026-10-12T16:00:00.000Z
-Issue 42: R1.join → R2.plan; R1.join took 65.250s; started at 2026-10-12T16:01:05.250Z
+Issue 42: R2.plan; started at 2026-10-12T16:00:00.000Z
+Issue 42: R2.plan → R3.review; R2.plan took 65.250s; started at 2026-10-12T16:01:05.250Z
 ```
 
 Timing comes from the durable journal and includes waiting, pauses, and runner
@@ -319,8 +370,11 @@ refetching or rebinding an edited issue. From an unrelated worktree, pass
 machine-global registry.
 
 To choose agents for one issue, list their configured IDs in the order they should run.
-For example, use `coord 42 --agents claude,codex,antigravity` or
-`coord start 42 --agents claude,codex,antigravity`. Each ID must appear in the
+For example, use `coord 42 --agents claude,codex,antigravity`,
+`coord start 42 --agents claude,codex,antigravity`, or
+`coord remote my-server 42 ~/work/my-app --agents claude,codex,antigravity`
+(or `coord remote aws 42 --agents claude,codex,antigravity` with a saved remote).
+Each ID must appear in the
 workspace config and may appear only once in the list. Empty entries are errors.
 With the solo profile, pass a single ID. If you omit `--agents`, solo uses the
 first configured agent and the reviewed and consensus profiles use all configured
@@ -428,6 +482,29 @@ launch or later startup write is cleaned up, including the issue snapshot, and
 no apparently active issue runtime is left behind.
 Once state is committed, a failure in the initial tick is reported without
 deleting the resumable runtime or terminating the successfully launched panes.
+
+### Reusing Git guard checks
+
+At startup, coord compares each observed CLI version and guard fingerprint
+with the last verified result in `verified-guards.json` under the runtime root.
+The fingerprint covers the guard revision, hook configuration, shim contents
+and execute permission. A match up to seven days old lets the agent skip the
+probe. An unknown version, an unavailable or changed policy, a failed probe
+or an expired or unreadable record means the first plan action asks for a check.
+The decision stays fixed in `start.json` so resuming keeps the same instructions.
+
+Only coord updates this file. It pairs an observed tool refusal with the
+matching hook denial and dates the result from that denial. Reuse never
+extends the deadline. A failed or inconclusive probe clears the agent's entry.
+A pass after a harness restart can confirm live coverage, but the startup
+version no longer identifies the process, so coord leaves the saved entry alone.
+
+Startup names the source issue and verification time. Once the agent reports
+its first session, `coord status` can show `hook=active, reused from issue 313
+shim=unverified`. Shim resolution depends on that session's PATH. Status stays
+unverified before the session arrives. A fresh probe takes priority, and a
+restart or policy change calls for another check. Coverage warnings remain
+advisory and independent of delivery and activity checks.
 
 ### Checking and sandboxing Grok
 
@@ -750,13 +827,13 @@ recognizable Grok prompt.
 Typed nudge text includes both the opaque `actionId` and the SHA-256 digest of the exact
 `action.md`. A delayed hook for an older rewrite therefore cannot accept the
 current action accidentally.
-Phase changes (R1.join → R2.plan, and later RN steps) always print.
+Phase changes (R2.plan → R3.review, and later RN steps) always print.
 Use `coord N -v` for tick-level nudge and roster logs.
 
 ### Agent-facing language boundary
 
-Internal step ids (`R1.join`), gate ids (`gate-1-join`), evidence ids
-(`join-published`), and delivery vocabulary stay in cursors state, the journal,
+Internal step ids (`R2.plan`), gate ids (`gate-2-plans`), evidence ids
+(`plan-published`), and delivery vocabulary stay in cursors state, the journal,
 analytics, CLI output, and this document. They are the operator's and the
 owner's view of the workflow, and nothing here needs sanitizing.
 
@@ -842,7 +919,7 @@ COORD_AGENT=codex coord next --issue 42 --coord-runtime /path/to/runtime
   checks.
 - `reviewed`: all configured reviewers participate in plan selection, one
   designated implementer continues with solo final checks.
-- `consensus`: every active agent joins, plans, reviews, implements, compares,
+- `consensus`: every active agent plans, reviews, implements, compares,
   and ballots; one reviser prepares up to three rounds. An independent
   [final review](#final-review) follows.
 

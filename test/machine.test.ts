@@ -222,6 +222,19 @@ describe("independent final review", () => {
     expect(next([], {}, enabled({ profile: "reviewed" }))[0]).not.toMatchObject({ to: "R6.final-review" });
   });
 
+  it("finalizes after a skipped review only when the full checks passed", () => {
+    const skipped = { issueCursor: { stepId: "R6.final-review", gateId: "gate-6-consensus", round: 1 },
+      finalReview: { ...state().finalReview, skipped: { by: "owner", reason: "the owner skipped it", at: now } } };
+    const run = enabled({ reviewVerification: true });
+    const revision = { ...accepted("R6.revise", "codex", 1), productPin: agreed };
+    expect(next([revision], skipped, run)[0]?.type).toBe("wait");
+    const [productPin, policyDigest] = [agreed, "9".repeat(64)];
+    expect(next([revision], { ...skipped, reviewVerification: { issueSessionId: run.issueSessionId, baselineSha: run.baselineSha,
+      binding: { stepId: "R6.final-review", round: 1, agent: "codex", actionId: null, submissionSha: revision.submissionSha, productPin, policyDigest },
+      records: [{ productPin, policyDigest, status: "passed", checkResults: [], updatedAt: now }] } }, run))
+      .toEqual([{ type: "advance-step", from: "R6.final-review", to: "R7.finalize", round: null }]);
+  });
+
   it("chooses the first eligible reviewer in roster order and says why it passed over the others", () => {
     const select = (activeRoster: string[], author: string, run = enabled()) => selectFinalReviewer(run, { activeRoster }, author);
     expect(select(roster, "codex")).toEqual({ agent: "antigravity", passedOver: [] });
@@ -363,9 +376,13 @@ describe("pure workflow machine", () => {
     }]);
   });
 
-  it("orders all four consensus participants at the join gate", () => {
-    const decisions = decide({ start, cursors: initialCursors(start, now) });
-    expect(decisions).toEqual(
+  it("opens with all plans and still orders a saved join", () => {
+    const cursors = initialCursors(start, now);
+    expect(decide({ start, cursors })).toEqual(
+      roster.map((agent) => ({ type: "prepare-action", agent, stepId: "R2.plan", round: null }))
+    );
+    cursors.issueCursor = { stepId: "R1.join", gateId: "gate-1-join", round: null };
+    expect(decide({ start, cursors })).toEqual(
       roster.map((agent) => ({ type: "prepare-action", agent, stepId: "R1.join", round: null }))
     );
   });
@@ -426,6 +443,26 @@ describe("pure workflow machine", () => {
     expect(decide({ start, cursors: { ...legacy, ballotBatches: [] } })).toEqual([
       { type: "publish-ballot-batch", stepId: "R6.ballot", round: 3 }
     ]);
+  });
+
+  it("joins published ballots with the full checks of the exact revision", () => {
+    const base = initialCursors(start, now);
+    const [productPin, policyDigest] = ["e".repeat(40), "9".repeat(64)];
+    const checked = { ...start, reviewVerification: true as const };
+    const next = (round: number, status: string | null, responses = consensusResponses(round, null), boundRound = round) => {
+      const revision = { ...accepted("R6.revise", "codex", round), productPin };
+      return decide({ start: checked, cursors: cursorsStateSchema.parse({ ...base, issueCursor: { stepId: "R6.ballot", gateId: "gate-6-consensus", round },
+        derived: { ...base.derived, implementationSelection: implementationDerived }, accepted: [revision], acceptedResponses: responses, ballotBatches: [consensusBatch(round)],
+        ...(status === null ? {} : { reviewVerification: { issueSessionId: start.issueSessionId, baselineSha: start.baselineSha,
+          binding: { stepId: "R6.ballot", round: boundRound, agent: "codex", actionId: null, submissionSha: revision.submissionSha, productPin, policyDigest },
+          records: [{ productPin, policyDigest, status, checkResults: [], updatedAt: now }] } }) }) });
+    };
+    const derive = (round: number) => [{ type: "derive-consensus", round }];
+    expect([next(1, "passed"), next(3, "passed", consensusResponses(3, "codex"))]).toEqual([derive(1), derive(3)]);
+    for (const waiting of [next(1, null), next(1, "pending"), next(1, "baseline-failed"), next(1, "passed", undefined, 2),
+      next(1, "pending", consensusResponses(1, "codex")), next(3, null), next(3, "failed")]) expect(waiting[0]?.type).toBe("wait");
+    expect(next(1, "failed")).toEqual([{ type: "advance-step", from: "R6.ballot", to: "R6.revise", round: 2 }]);
+    expect(next(1, "failed", consensusResponses(1, null, "codex"))[0]).toMatchObject({ type: "owner-action-required", kind: "ballot-escalation" });
   });
 
   it("requires only active objectors' verified receipts for the exact final revision", () => {

@@ -205,8 +205,11 @@ Select `--owner-ui none` for those commands on either platform. Native Windows
 is unsupported. See [browser setup](docs/setup-workspace.md#browser-terminals)
 and [recovery](docs/coord-driver.md#browser-views-and-attention).
 To start or join an issue on an onboarded server, run
-`coord remote my-server 42 ~/work/my-app` on your desktop. Use `manual` in
-place of the number for manual work. Keep the [SSH tunnel](docs/setup-workspace.md#view-agents-from-another-computer)
+`coord remote my-server 42 ~/work/my-app` on your desktop, adding
+`--agents codex,claude` to choose the agents for that run. Save frequent
+destinations under `remotes` in runtime `config.json` to shorten this to
+`coord remote aws 42` from the onboarded repository. Use `manual` in place of
+the number for manual work. Keep the [SSH tunnel](docs/setup-workspace.md#view-agents-from-another-computer)
 open while viewing. Quitting the tunnel leaves work running on the server.
 
 ## Documentation

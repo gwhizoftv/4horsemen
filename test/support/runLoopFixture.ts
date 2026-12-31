@@ -2,6 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach } from "vitest";
+import { syncAgentLifecycleHooks } from "../../src/agentHookSync.js";
+import { containmentPolicy } from "../../src/shellGuard.js";
+import { effectOptions, writeGitWrapper } from "../../src/setupWorkspace.js";
+import { repoRoot } from "./workspaceFixture.js";
 import { initialAgentLifecycle, observeAgentLifecycle, readAgentLifecycle } from "../../src/agentLifecycle.js";
 import { createIssueRuntime, issueRuntimePaths } from "../../src/paths.js";
 import { CoordinatorRunLoop } from "../../src/runLoop.js";
@@ -18,6 +22,29 @@ export const actionIdFor = (agent: string, index = 0): string => {
   const nibble = (agent.charCodeAt(0) % 10).toString();
   const suffix = `${nibble}${index}`.padStart(12, "0").slice(-12);
   return `10000000-0000-4000-8000-${suffix}`;
+};
+
+export const minimalPlan = ["Exact File List to be changed or deleted", "Exact file list to be created", "Reuse and Scope", "Tests",
+  "Alternatives Rejected", "Risks and Mitigations", "Conclusion"].map((heading) => `## ${heading}\n\n\`src/main.ts\`\n`).join("\n");
+
+export const seedLegacyJoin = (paths: ReturnType<typeof issueRuntimePaths>) => {
+  const current = readCursorsState(paths);
+  writeCursorsState(paths, { ...current, issueCursor: { stepId: "R1.join", gateId: "gate-1-join", round: null } });
+};
+
+/** Startup and live status both compare the saved result with the installed guard. */
+export const seedGuardReuse = (paths: ReturnType<typeof issueRuntimePaths>) => {
+  const start = readStartState(paths);
+  const clone = join(paths.coordRoot, "..", "clone-codex");
+  mkdirSync(clone);
+  const options = effectOptions(() => undefined, false);
+  writeGitWrapper({ installRoot: repoRoot, clone, options });
+  syncAgentLifecycleHooks({ clone, agent: "codex", cliEntry: join(repoRoot, "dist/main.js"), options });
+  const binding = containmentPolicy(clone, "codex")!.binding;
+  start.agents.find(agent => agent.id === "codex")!.root = clone;
+  start.guardReuse = { codex: { issue: 313, version: "v1", binding, verifiedAt: start.createdAt } };
+  writeFileSync(paths.start, JSON.stringify(start));
+  return { start, clone };
 };
 
 export const fixture = (options: { prPolicy?: "owner-only" | "coord-open-unmerged" | "coord-merged"; origin?: string; roster?: string[] } = {}) => {

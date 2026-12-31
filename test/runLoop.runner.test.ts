@@ -21,7 +21,7 @@ import { agentClientManualCommand, renderNudgeText, TmuxController, WAKE_UP_TEXT
 import type { TerminalAdapter } from "../src/terminal.js";
 import { queueOwnerGuidance } from "../src/ownerControls.js";
 import { createHash, randomUUID } from "node:crypto";
-import { roots, fixture, IDLE_PANE, safetyFixture } from "./support/runLoopFixture.js";
+import { roots, fixture, IDLE_PANE, safetyFixture, seedGuardReuse } from "./support/runLoopFixture.js";
 
 describe("bounded process runner", () => {
   it("preserves ordinary results and handles bounded output and missing executables", async () => {
@@ -382,6 +382,19 @@ describe("owner reminders and advisory diagnostics", () => {
     expect(f.ui.sends).toBe(3);
   });
 
+  it.each(["initialized", "missing"])("names the saved guard at launch when the lifecycle entry is %s", async (entry) => {
+    const f = safetyFixture();
+    const { start } = seedGuardReuse(f.paths);
+    const lifecycle = readAgentLifecycle(f.paths);
+    expect(lifecycle.agents.codex?.sessionId).toBeNull();
+    if (entry === "missing") writeFileSync(f.paths.agentLifecycle, JSON.stringify({ ...lifecycle, agents: {} }));
+    await f.makeLoop().reportStartup();
+    const messages = f.messages.join("\n");
+    expect(messages).toContain(`active, reused from issue 313 (verified ${start.createdAt}, version v1)`);
+    expect(messages).not.toContain("runtime hook trust/activity not yet verified");
+    expect(messages).not.toContain("current-session hook activity");
+  });
+
   it("keeps startup diagnostics advisory and never warns about missing Stop hooks", async () => {
     const f = safetyFixture("claude"), loop = f.makeLoop();
     await loop.reportStartup();
@@ -588,13 +601,13 @@ describe("runner waiting and initialization", () => {
     expect(readJournal(paths).filter((entry) => entry.type === "owner-guidance-bound")).toHaveLength(1);
     expect(readJournal(paths).filter((entry) => entry.type === "owner-guidance-queued")).toHaveLength(2);
     mutateCursorsState(paths, (current) => cursorsStateSchema.parse({ ...current,
-      accepted: current.activeRoster.map((agent) => ({ stepId: "R1.join", agent, round: null,
-        submissionSha: "c".repeat(40), path: `.signals/issue-1/participation-ready-${agent}.json`, acceptedAt: current.updatedAt })),
+      accepted: current.activeRoster.map((agent) => ({ stepId: "R2.plan", agent, round: null,
+        submissionSha: "c".repeat(40), path: ".plans/issue-1/plan.md", acceptedAt: current.updatedAt })),
       agents: Object.fromEntries(current.activeRoster.map((agent) => [agent,
         { ...current.agents[agent], status: "waiting-peer", actionId: null, submissionSha: null, outstanding: [] }]))
     }));
     await restarted.runTick();
-    expect(readCursorsState(paths).issueCursor.stepId).toBe("R2.plan");
+    expect(readCursorsState(paths).issueCursor.stepId).toBe("R3.review");
     for (const agent of ["claude", "codex"]) {
       const text = readFileSync(agentRuntimePaths(paths, agent).action, "utf8");
       expect(text).toContain("- Next cohort only");

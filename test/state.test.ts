@@ -307,7 +307,7 @@ describe("operational state", () => {
     const { paths } = initialize();
     expect(readStartState(paths)).toMatchObject({ formatVersion: 4, maxRevisionRounds: 3 });
     expect(readCursorsState(paths).activeRoster).toEqual(["claude", "codex"]);
-    expect(readJournal(paths).map((event) => event.type)).toEqual(["started"]);
+    expect(readJournal(paths)).toMatchObject([{ type: "started", details: { stepId: "R2.plan" } }]);
     appendJournal(paths, { type: "paused", details: {} }, "2026-08-11T10:01:00.000Z");
     expect(readJournal(paths).at(-1)?.sequence).toBe(1);
   });
@@ -346,12 +346,20 @@ describe("operational state", () => {
     expect(readStartState(paths)).toMatchObject({ verification, verificationDigest: "d".repeat(64) });
   });
 
-  it("reads optional fresh-start versions without invalidating older runs", () => {
+  it("reads optional fresh-start versions and guard records without invalidating older runs", () => {
     const { paths, start } = initialize();
     expect(readStartState(paths).agentVersions).toBeUndefined();
+    expect(readStartState(paths).guardReuse).toBeUndefined();
     const agentVersions = { claude: "claude 2.0", codex: null };
     writeFileSync(paths.start, JSON.stringify({ ...start, agentVersions }));
     expect(readStartState(paths).agentVersions).toEqual(agentVersions);
+    const record = { issue: 313, version: agentVersions.claude, binding: "a".repeat(64), verifiedAt: start.createdAt };
+    const withGuard = (claude: unknown) => startStateSchema.parse({ ...start, guardReuse: { claude } });
+    expect(withGuard(record).guardReuse?.claude).toEqual(record);
+    for (const invalid of [{ version: " " }, { version: "unknown" }, { version: "x".repeat(257) },
+      { binding: "bad" }, { verifiedAt: undefined }]) {
+      expect(() => withGuard({ ...record, ...invalid })).toThrow();
+    }
     for (const version of ["", "   ", 123, { version: "1.0" }]) {
       expect(startStateSchema.safeParse({ ...start, agentVersions: { codex: version } }).success).toBe(false);
     }
