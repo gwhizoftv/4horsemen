@@ -1,0 +1,15 @@
+{
+  "actionId": "438655cf-4dbf-47bb-af78-b69613b3b840",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "7ecdf4202f0e63bcbce9d01576466cc770bbcf9120fd039ba394c0fe11f51bb1",
+  "issue": 389,
+  "issueSessionId": "issue-389:29834a4ad561593894a3ae8794d3f40f30a1abe4",
+  "protocolVersion": 2,
+  "rationale": "The revision rejects unresolved proposals before reusing a pass, keeps the evidence path stable across policy changes, and adds regression cases for previously passing pins in both revision and final-fix submissions.",
+  "requiredChanges": [],
+  "responseSha256": "769aeadcc87721e383511e1ac5e4fecf71265d22d8fd9a674ade814352ec4066",
+  "revisionCommitSha": "de9d1009f9a92694e635352bce053689d9ca8aa0",
+  "round": 1
+}

@@ -1,0 +1,15 @@
+{
+  "actionId": "184cb5f6-8c4b-400e-a04a-0ded84a6ff1b",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "7ecdf4202f0e63bcbce9d01576466cc770bbcf9120fd039ba394c0fe11f51bb1",
+  "issue": 389,
+  "issueSessionId": "issue-389:29834a4ad561593894a3ae8794d3f40f30a1abe4",
+  "protocolVersion": 2,
+  "rationale": "Revision de9d1009f9a92694e635352bce053689d9ca8aa0 addresses both required changes cleanly: reviewPolicy isolates unadoptable check proposals under a distinct digest, verifyBeforeAcceptance rejects broken proposals across all revision and final-fix rounds even for previously passing pins, bindReviewTarget returns early while ownerQuestion is open, and new tests cover every edge case without expanding scope.",
+  "requiredChanges": [],
+  "responseSha256": "c325950f0eb06eb8478ff9d5ec8b9c71ddc38d251fa280c15a5e1adfc0f2a926",
+  "revisionCommitSha": "de9d1009f9a92694e635352bce053689d9ca8aa0",
+  "round": 1
+}
