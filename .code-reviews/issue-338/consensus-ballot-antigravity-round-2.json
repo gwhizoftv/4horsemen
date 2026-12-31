@@ -1,0 +1,15 @@
+{
+  "actionId": "c44b3177-d47a-496f-a2d8-291020ace822",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "02eaca15f9f4f5e140be607feffda874a63d4149d235c2782a7cb9b56cd88fd9",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "Revision 92d4fc3af1b81e200e2ff8ae9765267e1d419545 addresses both round-1 required changes: isCopilotControlBar() now requires an exact Copilot mode segment plus measured Copilot control segments while rejecting generic Ctrl shortcuts and prose containing Plan, and copilotComposerHolds()/rowsHoldPrompt() enforces physical box-width wrap bounds and continuation indents to reject short-row newline edits and non-edge mid-word breaks while preserving physically consistent wrapped prompt recovery.",
+  "requiredChanges": [],
+  "responseSha256": "b821e5f297f397d7b4aa717e6ac5c560caad53dfd57ba92d42f798d1d909909f",
+  "revisionCommitSha": "92d4fc3af1b81e200e2ff8ae9765267e1d419545",
+  "round": 2
+}

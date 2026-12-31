@@ -1,0 +1,17 @@
+{
+  "actionId": "61819682-332e-41a2-bf76-003549aa1d71",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "02eaca15f9f4f5e140be607feffda874a63d4149d235c2782a7cb9b56cd88fd9",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "At 92d4fc3af1b81e200e2ff8ae9765267e1d419545 the independent nudge probe now blocks generic shortcuts, a short first row with an inserted newline, and an edited path. It sends text and Enter for the minimal idle fixture and Enter alone for its exact pending prompt. However, replaying the footer variants observed earlier in offline Copilot CLI 1.0.129 at 110 columns produced no keys on either the empty or exact pending prompt. The new segment whitelist blocks ordinary delivery. No coordinator test results were supplied.",
+  "requiredChanges": [
+    "src/tmux.ts:553-564 must recognize measured Copilot 1.0.129 footer controls while retaining strict rejection of unknown segments. The idle footer '← open sidebar · Interactive · Manual Approval · / commands · ? help · tab next tab                    test' fails on the last segment, and the typed footer 'Interactive · Manual Approval · @ files/sessions · # issues' fails on '# issues'. Add narrowly matched forms including the right-aligned model where present. In test/tmux.test.ts replay the idle-to-typed transition with an exact wrapped current action and verify text then Enter, plus Enter alone for the exact pending action. Preserve the generic shortcut, prose, and edited draft refusals."
+  ],
+  "responseSha256": "0edd3cac549fbf3503a16befe87ed62f237c81a413816c01da90061b59bf0cf2",
+  "revisionCommitSha": "92d4fc3af1b81e200e2ff8ae9765267e1d419545",
+  "round": 2
+}
