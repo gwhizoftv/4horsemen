@@ -1,0 +1,19 @@
+{
+  "actionId": "4d30cd0e-e79c-478f-93d6-226f938fabb8",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f94711e759d791a36136b8d414e0ad325b0344841c419f4972933aaf7a45aa50",
+  "issue": 386,
+  "issueSessionId": "issue-386:235a6e12d938e9a1245cde5f3696053a58757e9f",
+  "protocolVersion": 2,
+  "rationale": "All four changes requested by the three ballots appear in the design, file map and tests (literal saved paths, NUL rejection, usage with lookup errors, and a roster test that selects the non-default agent with its launcher), every change ID and review is accounted for, and declining --config is justified because the issue and ballots do not require it and --product covers that use.",
+  "requiredChanges": [],
+  "responseSha256": "7c68dcc3bb0210d50989e81f3f2d33bcbe85ff27f0eb0486f936426c4ee186a4",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "de750ed2f585cadc84e51c236d571a647423fb8e",
+    "path": ".plans/issue-386/plan.md"
+  },
+  "round": 1
+}

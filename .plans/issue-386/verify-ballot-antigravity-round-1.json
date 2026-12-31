@@ -1,0 +1,19 @@
+{
+  "actionId": "7ca408be-515e-4050-b10a-ec5d4c1946a1",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f94711e759d791a36136b8d414e0ad325b0344841c419f4972933aaf7a45aa50",
+  "issue": 386,
+  "issueSessionId": "issue-386:235a6e12d938e9a1245cde5f3696053a58757e9f",
+  "protocolVersion": 2,
+  "rationale": "The revised plan incorporates all twelve required ballot changes across its behavior, file map, and tests, clearly justifies deferring --config, and stays tightly scoped with clean reuse of existing fixtures and server-side validation.",
+  "requiredChanges": [],
+  "responseSha256": "6f823b8fc10166620268a09bdc5cc2b1df9023ee4ad3f1f9951d2b7b7eb82ebe",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "de750ed2f585cadc84e51c236d571a647423fb8e",
+    "path": ".plans/issue-386/plan.md"
+  },
+  "round": 1
+}

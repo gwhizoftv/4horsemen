@@ -1,0 +1,19 @@
+{
+  "actionId": "9601b0e5-2957-442d-bc35-46218880c353",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f94711e759d791a36136b8d414e0ad325b0344841c419f4972933aaf7a45aa50",
+  "issue": 386,
+  "issueSessionId": "issue-386:235a6e12d938e9a1245cde5f3696053a58757e9f",
+  "protocolVersion": 2,
+  "rationale": "The revised design, file map and tests cover all twelve change IDs and the relevant review findings, and the existing --product lookup adequately supports use outside the checkout without adding --config.",
+  "requiredChanges": [],
+  "responseSha256": "ac51ff369b8b666aebc8c362a82a602b8c2e9afed934f68b82f7bb10cb4916af",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "de750ed2f585cadc84e51c236d571a647423fb8e",
+    "path": ".plans/issue-386/plan.md"
+  },
+  "round": 1
+}
