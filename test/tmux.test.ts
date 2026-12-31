@@ -3882,14 +3882,20 @@ describe("Copilot CLI terminal adapter", () => {
     expect(sendCalls.flat()).not.toContain("Escape");
   });
 
-  it("refuses owner draft, edited action path, unknown footers, folder trust, permission prompt, busy chrome, and unrecognized layouts even when hookIdle is true", async () => {
+  it("refuses owner draft, edited action path, ambiguous newline edits, unknown footers, folder trust, permission prompt, busy chrome, and unrecognized layouts even when hookIdle is true", async () => {
     const editedPathPrompt = renderNudgeText("/run time/action.md", actionId, digest);
-    const customFooterPane = (content: string, customFooter: string) =>
-      `${rule}\n❯${content ? ` ${content}` : ""}\n${rule}\n${customFooter}\n`;
+    const customFooterPane = (content: string, customFooter: string, boxRule = rule) =>
+      `${boxRule}\n❯${content ? ` ${content}` : ""}\n${boxRule}\n${customFooter}\n`;
+    const shortLineBreak = `${"─".repeat(20)}\n❯ Read\n  ${fullPrompt.slice("Read ".length)}\n${"─".repeat(20)}\nInteractive · Manual Approval\n`;
+    const wideMidWordBreak = `${"─".repeat(160)}\n❯ Read and execute coordinator action ${actionId} digest ${digest} at /run\n  time/action.md\n${"─".repeat(160)}\nInteractive · Manual Approval\n`;
     const cases: Array<[string, string, string]> = [
       ["owner draft", copilotPane("owner typing a draft"), "copilot-composer-not-ready"],
       ["edited action path", copilotPane(editedPathPrompt), "copilot-composer-not-ready"],
+      ["short-row newline edit", shortLineBreak, "copilot-composer-not-ready"],
+      ["non-edge mid-word break", wideMidWordBreak, "copilot-composer-not-ready"],
       ["unknown lone footer keyword", customFooterPane("", "Plan migration failed"), "copilot-no-prompt"],
+      ["generic ctrl shortcut bar without mode", customFooterPane("", "ctrl+c to quit · ctrl+r to retry"), "copilot-no-prompt"],
+      ["prose Plan with ctrl shortcut", customFooterPane("", "Plan migration failed · ctrl+c to dismiss"), "copilot-no-prompt"],
       ["extra unknown footer row", customFooterPane("", `${footer}\nPlan migration failed`), "copilot-no-prompt"],
       ["folder trust", "Confirm folder trust\nDo you trust the files in this folder?\n❯ 1. Yes, proceed\n", "trust-dialog"],
       ["permission prompt", "Do you want to run bash?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No, and tell Copilot what to do differently\n↑/↓ to navigate · enter to select · esc to cancel\n", "copilot-no-prompt"],
@@ -3912,14 +3918,18 @@ describe("Copilot CLI terminal adapter", () => {
     }
   });
 
-  it("aborts mid-send without Enter if a permission prompt, draft edit, edited path, or unknown footer intervenes after typing", async () => {
+  it("aborts mid-send without Enter if a permission prompt, draft edit, edited path, newline edit, or unknown footer intervenes after typing", async () => {
     const editedPathPrompt = renderNudgeText("/run time/action.md", actionId, digest);
-    const badFooterAfterType = `${rule}\n❯ ${fullPrompt}\n${rule}\nPlan migration failed\n`;
+    const shortLineBreak = `${"─".repeat(20)}\n❯ Read\n  ${fullPrompt.slice("Read ".length)}\n${"─".repeat(20)}\nInteractive · Manual Approval\n`;
+    const badFooter = (customFooter: string) => `${rule}\n❯ ${fullPrompt}\n${rule}\n${customFooter}\n`;
     for (const intervened of [
       "Do you want to run bash?\n❯ 1. Yes\n  2. No, and tell Copilot what to do differently\n",
       copilotPane("owner changed the text"),
       copilotPane(editedPathPrompt),
-      badFooterAfterType
+      shortLineBreak,
+      badFooter("Plan migration failed"),
+      badFooter("ctrl+c to quit · ctrl+r to retry"),
+      badFooter("Plan migration failed · ctrl+c to dismiss")
     ]) {
       const calls: string[][] = [];
       let typed = false;
@@ -3939,13 +3949,29 @@ describe("Copilot CLI terminal adapter", () => {
     }
   });
 
-  it("submits pending exact and visually wrapped prompts without re-typing, accepts valid 2-line footers, and keeps remind() bypassing screen vetoes", async () => {
-    const wrappedAtSpace = `${rule}\n❯ Read and execute coordinator action ${actionId}\n  digest ${digest} at ${actionPath}\n${rule}\n~/repo [main]\nInteractive · Manual Approval\n`;
-    const wrappedMidWord = `${rule}\n❯ Read and execute coordinator action ${actionId} digest ${digest} at /run\n  time/action.md\n${rule}\nInteractive · Manual Approval\n`;
+  it("submits pending exact and physically wrapped prompts without re-typing, accepts valid 2-line footers, and keeps remind() bypassing screen vetoes", async () => {
+    // 60-column box: every line break is physically forced by the 60-column width
+    // (row 0 = 37 cols + 1 + 36-char UUID > 60; row 1 = 45 cols + 1 + 64-char digest > 60;
+    //  row 2 = 60 cols fills width and wraps mid-word onto row 3).
+    const wrapped60 = [
+      rule,
+      "❯ Read and execute coordinator action",
+      `  ${actionId} digest`,
+      `  ${digest.slice(0, 58)}`,
+      `  ${digest.slice(58)} at ${actionPath}`,
+      rule,
+      "~/repo [main]",
+      "Interactive · Manual Approval",
+      ""
+    ].join("\n");
+    // 154-column box: row 0 fills all 154 columns ending at "/run", forcing a mid-word wrap to "time/action.md".
     const midWordPath = "/runtime/action.md";
+    const midWordRow0 = `❯ Read and execute coordinator action ${actionId} digest ${digest} at /run`;
+    const midWordRule = "─".repeat(midWordRow0.length);
+    const wrappedMidWord = `${midWordRule}\n${midWordRow0}\n  time/action.md\n${midWordRule}\nPlan · Manual Approval\n`;
     for (const [screen, targetPath] of [
       [copilotPane(fullPrompt), actionPath],
-      [wrappedAtSpace, actionPath],
+      [wrapped60, actionPath],
       [wrappedMidWord, midWordPath]
     ] as const) {
       const calls: string[][] = [];

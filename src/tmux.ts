@@ -366,10 +366,17 @@ const museTurnChrome = (paneText: string): boolean => {
 
 /**
  * Match composer rows against expected prompts while preserving interior
- * whitespace, allowing only a single dropped space at a verified visual wrap
- * boundary (matching grokComposerHolds).
+ * whitespace. When `wrapBounds` is provided (from a ruled box's top/bottom
+ * border width), joining rows requires physical soft-wrap evidence:
+ * - word-boundary wrap: adding `" " + nextWord` to the previous row would exceed `width`
+ * - mid-word wrap: the previous row filled the box (`prevCols >= width - 1`)
+ * - wrapped rows stay within `width` and continuation lines use standard indent (0 or 2).
  */
-const rowsHoldPrompt = (rows: readonly PaneLine[] | undefined, messages: readonly string[]): boolean => {
+const rowsHoldPrompt = (
+  rows: readonly PaneLine[] | undefined,
+  messages: readonly string[],
+  wrapBounds?: { width: number; indent: number }
+): boolean => {
   if (!rows || rows.length === 0) return false;
   return messages.some((message) => {
     let rest = message;
@@ -377,8 +384,24 @@ const rowsHoldPrompt = (rows: readonly PaneLine[] | undefined, messages: readonl
       const raw = stripAnsi(row.raw).trimEnd();
       const text = index === 0 ? raw.replace(/^\s*[❯>] ?/, "") : row.plain;
       if (text === "") return false;
-      if (index > 0 && /^\s/.test(rest) && !rest.startsWith(text)) rest = rest.slice(1);
+      if (index > 0) {
+        const consumedSpace = /^\s/.test(rest) && !rest.startsWith(text);
+        if (wrapBounds !== undefined) {
+          const prevRaw = stripAnsi(rows[index - 1]!.raw).trimEnd();
+          const prevCols = prevRaw.length - wrapBounds.indent;
+          const contIndent = startColumn(row) - wrapBounds.indent;
+          if (contIndent !== 0 && contIndent !== 2) return false;
+          if (consumedSpace) {
+            const nextWord = rest.slice(1).match(/^\S+/)?.[0] ?? "";
+            if (nextWord === "" || prevCols + 1 + nextWord.length <= wrapBounds.width) return false;
+          } else if (prevCols < wrapBounds.width - 1) {
+            return false;
+          }
+        }
+        if (consumedSpace) rest = rest.slice(1);
+      }
       if (!rest.startsWith(text)) return false;
+      if (wrapBounds !== undefined && rows.length > 1 && raw.length - wrapBounds.indent > wrapBounds.width) return false;
       rest = rest.slice(text.length);
     }
     return rest.trimEnd() === "";
@@ -399,14 +422,20 @@ const wholePromptPending = (rows: PaneLine[] | undefined, actionPath: string, ac
  * are a transcript between dividers instead. The box stays painted during a turn,
  * so it is not evidence of idleness. Status and task rows can follow it.
  */
-const ruledComposer = (paneText: string, marker: ">" | "❯"): { above: PaneLine[]; rows: PaneLine[]; below: PaneLine[] } | null => {
+const ruledComposer = (
+  paneText: string,
+  marker: ">" | "❯"
+): { above: PaneLine[]; rows: PaneLine[]; below: PaneLine[]; width: number; indent: number } | null => {
   const lines = paneLines(paneText);
   const at = inputRow(lines, marker);
   if (at < 1) return null;
-  const end = closingRule(lines[at - 1], lines.slice(at), marker);
+  const top = lines[at - 1]!;
+  const end = closingRule(top, lines.slice(at), marker);
   if (end < 0) return null;
   const { indented, unbroken } = span(lines, at, at + end - 1, startColumn(lines[at]!));
-  return indented || unbroken ? { above: lines.slice(0, at - 1), rows: lines.slice(at, at + end), below: lines.slice(at + end + 1) } : null;
+  return indented || unbroken
+    ? { above: lines.slice(0, at - 1), rows: lines.slice(at, at + end), below: lines.slice(at + end + 1), width: top.plain.length, indent: startColumn(top) }
+    : null;
 };
 
 /**
@@ -520,16 +549,21 @@ const grokComposerHolds = (paneText: string, messages: readonly string[]): boole
 };
 
 /** Measured Copilot CLI 1.0.129 footer structure below its closed `❯` composer box. */
-const COPILOT_MODE_SEGMENT = /\b(?:Interactive|Plan|Autopilot)\b/i;
-const COPILOT_CONTROL_SEGMENT = /(?:\b(?:Manual Approval|Allow All)\b|open sidebar|switch mode|shift\+tab|ctrl\+[a-z]|\/\s*commands|\?\s*help|@\s*files\/sessions)/i;
+const COPILOT_MODE_SEGMENT = /^(?:Interactive|Plan|Autopilot)(?:\s+mode)?$/i;
+const COPILOT_CONTROL_SEGMENT = /^(?:Manual Approval|Allow All|(?:[←→]\s*)?(?:ctrl\+o\s+)?open sidebar|shift\+tab\s+(?:to\s+)?switch mode|\/\s*commands|\?\s*help(?:\s{2,}\S.*)?|@\s*files\/sessions(?:\s{2,}\S.*)?)$/i;
 const COPILOT_STATUS_LINE = /^(?:(?:~|\/|\.\.?\/)\S.*(?:\[[^\]]+\]|\s[·|•]\s)|[\w./-]+\s+\[[^\]]+\])/;
 
 const isCopilotControlBar = (plain: string): boolean => {
   const segments = plain.split(/\s*[·|•]\s*/).map((part) => part.trim()).filter(Boolean);
   if (segments.length < 2) return false;
-  const hasMode = segments.some((part) => COPILOT_MODE_SEGMENT.test(part) && part.split(/\s+/).length <= 3);
-  const controlCount = segments.filter((part) => COPILOT_CONTROL_SEGMENT.test(part)).length;
-  return (hasMode && controlCount >= 1) || controlCount >= 2;
+  let hasMode = false;
+  let hasControl = false;
+  for (const segment of segments) {
+    if (COPILOT_MODE_SEGMENT.test(segment)) hasMode = true;
+    else if (COPILOT_CONTROL_SEGMENT.test(segment)) hasControl = true;
+    else return false;
+  }
+  return hasMode && hasControl;
 };
 
 const copilotComposer = (paneText: string): ReturnType<typeof ruledComposer> => {
@@ -550,7 +584,7 @@ const copilotComposerEmpty = (paneText: string): boolean => {
 const copilotComposerHolds = (paneText: string, messages: readonly string[]): boolean => {
   const box = copilotComposer(paneText);
   if (box === null || copilotComposerEmpty(paneText)) return false;
-  return rowsHoldPrompt(box.rows, messages);
+  return rowsHoldPrompt(box.rows, messages, { width: box.width, indent: box.indent });
 };
 
 const copilotTurnChrome = (paneText: string): boolean => {
