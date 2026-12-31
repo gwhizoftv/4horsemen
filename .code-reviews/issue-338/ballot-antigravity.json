@@ -1,0 +1,30 @@
+{
+  "actionId": "9990475a-9e92-4175-bbcc-6867fd7ed777",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "antigravity",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5b5f7fe9d0de51ec3f08fbb6be1c63eea69a6ca7",
+      "path": ".signals/issue-338/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "654a7abf77e316f4fc50484a71620f0312b3d23b",
+      "path": ".signals/issue-338/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "710b62841b89c74bfe344c6c99905de645979f725a193e84660f25a4f838b36f",
+  "issue": 338,
+  "issueSessionId": "issue-338:0ac82b45c443a627785b0904d43c7b0e9e84385f",
+  "protocolVersion": 2,
+  "rationale": "antigravity (81.25/100, no critical failures) delivers full requirement coverage and passes all five symmetric repros across sandboxed hook binding, .coord/bin/gh PATH resolution, shellGuard input reads, 2-line Copilot footers, and malformed Claude hook conflicts, whereas codex (53.75/100) has demonstrated critical failures in hookPolicy.ts, write_gh_wrapper, and shellGuard.ts plus upgrade regressions and broad test gaps; the four requiredChanges repair the bounded defects observed in antigravity.",
+  "requiredChanges": [
+    "src/tmux.ts:824-831 and test/ownerAttention.test.ts:565: extend ownerPaneFacts() to detect Copilot's \"Allow Copilot to run ...\" permission prompt and Copilot option/control lines (\"Yes, and don't ask again\", \"No, and tell Copilot what to do differently\", \"enter to select · esc to cancel\"), and add a regression test with that wording.",
+    "src/shellGuard.ts:380 and test/shellGuard.test.ts: resolve target paths in isDeniedTarget() against tracked currentDir rather than initial cwd so \"cd .coord/bin && rm git\" is denied by preToolUse, and add a focused test.",
+    "src/agentTrust.ts:53-62 and test/install.setup.test.ts: check lstatSync(path)?.isSymbolicLink() before modifying $COPILOT_HOME/config.json so coord refuses symlinked config files instead of replacing the symlink via renameSync.",
+    "src/state.ts:1721-1724: stop silently swallowing errors from writeCopilotHookSeatSnapshot() in writeCursorsState() when start.json exists in a live runtime so hook-seat.json cannot silently lag behind cursors.json."
+  ],
+  "responseSha256": "ebcb43f43968b523e4305012219ca806b147fd65c74015eeaaae5facac00b06a"
+}
