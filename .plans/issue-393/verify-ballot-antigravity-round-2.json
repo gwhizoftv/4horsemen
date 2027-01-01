@@ -1,0 +1,19 @@
+{
+  "actionId": "c62db221-2c6e-4709-a145-8ab5330dfe2b",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a1c2fb7d7f0b2fafb549f6c631ec9ebbf7379b8318bad07191d2f3b422910398",
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "The round-2 revision cleanly resolves all 30 ballot and verification items, including sorting coordinator records in src/coordinatorRunner.ts for filesystem-independent issue-claim precedence and capturing start and primary identities before claim release, with an exact 11-file approved map and focused tests.",
+  "requiredChanges": [],
+  "responseSha256": "ce8fe43da5a2948551512c25c8b7b41a8977b9f4556c54cf47465be46d6ea584",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "fb5b62841fa96550db97de5ca70334a88e033700",
+    "path": ".plans/issue-393/plan.md"
+  },
+  "round": 2
+}

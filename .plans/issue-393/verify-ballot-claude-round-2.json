@@ -1,0 +1,19 @@
+{
+  "actionId": "3786e549-8bc2-4bd8-8b16-69ee053e16b0",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a1c2fb7d7f0b2fafb549f6c631ec9ebbf7379b8318bad07191d2f3b422910398",
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "The revision covers all 30 required changes and every review finding about this plan: with the workspace claim listed first, a temporary copy with the planned sort returned the issue's own claim and still agreed with the claim that blocks a joining command, which changing currentRunner alone would not, and the start identity is now captured at all three link replies before the claim is released.",
+  "requiredChanges": [],
+  "responseSha256": "2546e91109422526f1c9eeb6035fa75554741c8e17636c0fe589e997b8f6ae67",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "fb5b62841fa96550db97de5ca70334a88e033700",
+    "path": ".plans/issue-393/plan.md"
+  },
+  "round": 2
+}

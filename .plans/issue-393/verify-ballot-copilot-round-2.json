@@ -1,0 +1,19 @@
+{
+  "actionId": "e9def2d4-5946-4c79-8a45-488dffa6d30b",
+  "agent": "copilot",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a1c2fb7d7f0b2fafb549f6c631ec9ebbf7379b8318bad07191d2f3b422910398",
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "The revision incorporates all original ballot and review changes plus all three verification changes, with deterministic issue-first claim ordering, pre-release start-identity capture for live and completed links, matching file-map entries, and focused race coverage.",
+  "requiredChanges": [],
+  "responseSha256": "531569fc619ff08ee2f20c42ae012e56e87c857a61e6a8d1acbc643e5c93efac",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "fb5b62841fa96550db97de5ca70334a88e033700",
+    "path": ".plans/issue-393/plan.md"
+  },
+  "round": 2
+}

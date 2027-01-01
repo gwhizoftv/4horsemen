@@ -1,0 +1,19 @@
+{
+  "actionId": "026b8545-b384-4975-abe8-736b6af009fd",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "a1c2fb7d7f0b2fafb549f6c631ec9ebbf7379b8318bad07191d2f3b422910398",
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "The revision addresses all 30 changes and the relevant review findings, with a shared claim order that keeps active recovery visible, the original run identity retained for live and completed links, and focused tests for both races, reconnects and cleanup in the eleven-file scope.",
+  "requiredChanges": [],
+  "responseSha256": "5aad8a10ddb76a3d12ec90c044b9b0d7d67afc70c9f80468c3c9d3843cfe1858",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "fb5b62841fa96550db97de5ca70334a88e033700",
+    "path": ".plans/issue-393/plan.md"
+  },
+  "round": 2
+}
