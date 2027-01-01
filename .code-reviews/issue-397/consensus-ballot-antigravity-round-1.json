@@ -1,0 +1,15 @@
+{
+  "actionId": "e1346ea3-2449-4866-a12d-3c92d91faf7b",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "685aae9ed0275c5c6979c79e9b5d1395688f92978abb56de39400167b366185c",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "Claude's revision cleanly resolves all requested fixes—unique per-write record temp files, ambient TMUX/TMUX_PANE stripping in runner() and test/cli.test.ts, draining late defer() callbacks before hook completion, zombie-aware liveness checks, and focused tests for main.lock, late defer(), and run-scoped finishRun—with coordinator full check results still pending at review time.",
+  "requiredChanges": [],
+  "responseSha256": "4808d3de9c7b815b5162ed6e9a6a655606758ce722fa884c763763da2b806cb7",
+  "revisionCommitSha": "d2894f28df7c74b21f7f8b18de837e9ae8ec1546",
+  "round": 1
+}

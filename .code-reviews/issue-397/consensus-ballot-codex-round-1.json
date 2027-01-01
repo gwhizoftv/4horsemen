@@ -1,0 +1,18 @@
+{
+  "actionId": "5484fbd6-c648-4bd4-9d06-12e4a136de53",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "685aae9ed0275c5c6979c79e9b5d1395688f92978abb56de39400167b366185c",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "Both earlier repairs are present, but an independent reproduction showed cleanup killing an unrelated replacement server while reporting success, and the coordinator check status at submission was pending.",
+  "requiredChanges": [
+    "test/support/reclaimTmuxServers.ts:137 and 169 — A previously verified PID and start time authorize only that process. They cannot establish ownership of a new listener at the same path. In an isolated real-tmux check I renamed the original socket while PID 3708756 lived, bound a different-token server (3708762) at main, suspended it through the identity query and resumed it 1350 ms into cleanup. closeServers returned [] and both died. Only send kill-server over a currently token-verified connection, guarding identity at execution. For a silent endpoint use identity-checked process termination of the original only, preserving and reporting the unverified listener.",
+    "test/tmux.test.ts — Add focused coverage for replacement while a previously recorded server is alive. Withhold the replacement identity response through the query, then allow shutdown commands to run. Verify the original exits, the foreign session and socket survive, and unresolved ownership is reported. Guarantee independent teardown for both test servers."
+  ],
+  "responseSha256": "314a378d926c73645c33c7bd58e064b5dc64ff4334faddd19f852dde966494fd",
+  "revisionCommitSha": "d2894f28df7c74b21f7f8b18de837e9ae8ec1546",
+  "round": 1
+}
