@@ -59,6 +59,51 @@ git clone https://github.com/gwhizoftv/4horsemen.git 4horsemen-src
 sh 4horsemen-src/scripts/bootstrap.sh --source "$PWD/4horsemen-src"
 ```
 
+### Updating coord
+
+After a merge to `main`, update from any directory:
+
+```sh
+coord update
+coord --version
+```
+
+The command clones `main` into a private temporary directory and runs that
+clone's bootstrap on the installation you are running. The clone is removed
+afterwards. Your `coord` launcher and the installation's Git `origin` stay as
+they are. The installation must be a clean `main` checkout, and the build needs
+the tools listed below. You do not need to sign in to `gh`, but Git must be able
+to read the source.
+
+| Installation's `origin` | Source used |
+| --- | --- |
+| Remote URL, including a fork | That URL |
+| Missing, a local path or a `file:` URL | `COORD_SOURCE` if set, otherwise the public repository |
+
+A local origin is often a temporary clone that is old or deleted, so coord never
+updates from it. **If you installed from a local clone of a fork, set
+`COORD_SOURCE` to the fork's URL.** An update runs code from its source, so use
+one you trust.
+
+Update between issues. Running coordinators are not restarted, and the next
+`coord` command uses the new build. An installation older than this command needs
+one last manual bootstrap to get it.
+
+If an update fails after moving to the new commit, fix the reported problem and
+rerun `coord update`. If `coord` no longer starts, run the updated installer
+yourself. Set `ROOT` to the installation's absolute path and `SOURCE` to the same
+source as in the table (a URL or an absolute path):
+
+```sh
+(
+  set -eu
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  git clone --branch main -- "$SOURCE" "$dir/src"
+  sh "$ROOT/scripts/bootstrap.sh" --root "$ROOT" --update-from "$dir/src" --no-path
+)
+```
+
 ### Installing missing tools
 
 Bootstrap checks the same six tools for every product language. If Homebrew
@@ -94,8 +139,8 @@ The POSIX shell bootstrap clones or updates a complete install at
 `${COORD_INSTALL_ROOT:-$HOME/.local/share/coordination}` (override with
 `--root`), runs `pnpm install --frozen-lockfile` and `pnpm build`, and creates
 the managed `$HOME/.local/bin/coord` symlink unless `--no-path` is set.
-`--source` accepts a local path or git URL. A rerun fast-forwards a clean
-`main` checkout; it refuses dirty, diverged, non-worktree, or foreign launcher
+`--source` accepts a local path or git URL for a new install. A rerun
+fast-forwards a clean `main` checkout from its own `origin`; it refuses dirty, diverged, non-worktree, or foreign launcher
 paths without resetting or deleting anything.
 
 Only a checkout created by bootstrap receives ownership metadata under its
