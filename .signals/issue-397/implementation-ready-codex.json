@@ -1,0 +1,29 @@
+{
+  "protocolVersion": 1,
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "agent": "codex",
+  "inputSetHash": "aad8e476db1605dc2c5aa3a15ea08f152c6e9698e3564a680e7210e6905a81eb",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "58ca8e5c8956c2dcb2f750f8fd898ff3ab3d041f",
+  "scopeHash": "e4585157dd9fa931302c9ac35ee8015ae5f92c969e85503a07f105f22ad6a514",
+  "approvedPaths": [
+    "cli.test.ts",
+    "package.json",
+    "process.kill",
+    "record.json",
+    "runLoopFixture.ts",
+    "src/",
+    "test/cli.test.ts",
+    "test/support/reclaimTmuxServers.ts",
+    "test/support/tmuxServers.ts",
+    "test/tmux.test.ts",
+    "test/verify-config.test.ts",
+    "test/xtermDaemon.test.ts",
+    "tmux.test.ts",
+    "vitest.config.ts",
+    "vitest.e2e.config.ts",
+    "vitest.system.config.ts",
+    "xtermDaemon.test.ts"
+  ]
+}
