@@ -1866,7 +1866,7 @@ esac
     const f = setup();
     const clone = join(f.root, `clone-${id}`);
     mkdirSync(clone);
-    writeFileSync(join(clone, `start-${id}.sh`), "#!/bin/sh\n", { mode: 0o700 });
+    writeFileSync(join(clone, `start-${id}.sh`), "#!/bin/sh\n# coord-start-settings-v1\n", { mode: 0o700 });
     const config = JSON.parse(readFileSync(f.configPath, "utf8"));
     const model = id === "opencode" ? "openrouter/vendor/model:free" : undefined;
     config.agents.push({ id, root: clone, launcher: `start-${id}.sh`, delivery: "pull", model });

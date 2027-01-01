@@ -1317,7 +1317,7 @@ describe("tmux boundary", () => {
       .toEqual({ ready: false, reason: "muse-no-prompt" });
     // So is a missing or replaced footer, including Muse's transient steering notice.
     const tail = "── Voice input (alt(option)+v to start) ──\n❯\n──────────────────────────────\n";
-    for (const footer of ["", "Press Enter to confirm deletion\n", "  muse-wonder-1.0 steering th…\n"]) {
+    for (const footer of ["", "Press Enter to confirm deletion\n", "Confirm · yes · no\n", "  muse-wonder-1.0 steering th…\n"]) {
       expect(harnessPromptReadiness(`  Muse Code 1.4.10\n${tail}${footer}`, "muse")).toEqual({ ready: false, reason: "muse-no-prompt" });
     }
   });
@@ -1802,6 +1802,7 @@ describe("tmux boundary", () => {
 
     it.each([
       { state: "an empty composer", pane: musePane("❯ earlier prompt\n◆ done\n") },
+      { state: "an empty composer on an Anthropic model", pane: musePane("").replace("muse-wonder-1.0", "claude-opus-5-5") },
       { state: "the measured placeholder", pane: placeholderPane },
       { state: "a wrapped placeholder", pane: placeholderPane.replace("build or log", "build\n  or log") },
       { state: "a placeholder with background and underline colors", pane: placeholderPane.replace(hint,
@@ -2708,6 +2709,9 @@ describe("tmux boundary", () => {
     expect(resolveAgentLauncher(base)).toBe(launcher);
     expect(() => resolveAgentLauncher({ ...base, model: "gpt-5.4" })).toThrow(/coord install/);
     expect(() => resolveAgentLauncher({ ...base, effort: "high" })).toThrow(/coord install/);
+    const opencode = { ...base, id: "opencode" };
+    expect(resolveAgentLauncher(opencode)).toBe(launcher);
+    expect(() => resolveAgentLauncher({ ...opencode, model: "openrouter/vendor/model" })).toThrow(/Outdated launcher for opencode.*coord install/);
     expect(() => resolveAgentLauncher({ ...base, launcher: "../outside.sh" })).toThrow("outside coordinator root");
     expect(() => resolveAgentLauncher({ ...base, launcher })).toThrow("must be relative");
     const outside = join(root, "outside.sh");
@@ -2730,8 +2734,7 @@ it.each([
   roots.push(root);
   const capture = join(root, "args");
   const launcher = `start-${id}.sh`;
-  const marker = id === "claude" ? "# coord-start-settings-v1\n" : "";
-  writeFileSync(join(root, launcher), "#!/bin/sh\n" + marker + 'for arg do printf \'%s\\0\' "$arg"; done > "$CAPTURE"\n', { mode: 0o700 });
+  writeFileSync(join(root, launcher), '#!/bin/sh\n# coord-start-settings-v1\nfor arg do printf \'%s\\0\' "$arg"; done > "$CAPTURE"\n', { mode: 0o700 });
   const literal = "openrouter/vendor/model:free'$(touch${IFS}injected)\"";
   for (const model of [undefined, literal]) {
     let command = "";

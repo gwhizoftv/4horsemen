@@ -606,7 +606,9 @@ coverage as unverified. Usage analytics and quota recovery are unavailable.
 Muse's terminal adapter follows its measured screen (Muse Code 1.4.10). The
 pane command is the versioned `muse-bin-<version>`. The live composer is the
 last `❯` line above a `─` rule and exactly one status footer that starts with
-the model (`muse-wonder-1.0 · high · …`). A running turn keeps that composer
+the model (`muse-wonder-1.0 · high · …`). For model IDs outside the `muse-`
+family, coord also checks for a recognized effort level between the first
+two separators, as in `claude-opus-5-5 · high · …`. A running turn keeps that composer
 painted and shows `◈ Thinking (3s · esc to interrupt)` above it, so coord
 refuses delivery (`muse-turn-chrome`): Enter would steer the running turn.
 Narrow panes shorten or clip that line (`runn… (24s · esc to interrupt)`,
@@ -663,7 +665,8 @@ hooks:
 
 ### Starting model and effort
 
-After upgrading, run `coord install` to refresh the launchers. Edit an existing
+After upgrading, run `coord install` to refresh the launchers. Use `coord doctor`
+to check that they support your configured settings. Edit an existing
 entry in `agents` in the workspace `config.json`. Keep its generated paths and
 other settings. For example, add these two fields to the Codex entry.
 
@@ -696,9 +699,17 @@ vendor, except that [Copilot issues need a concrete model](#github-copilot-cli).
 Codex marks `-c` as deprecated. The override applies only to the launched
 process. OpenCode requires `provider/model` and rejects `effort` in coord's
 config. If bare OpenCode lacks `--model` and `mini` supports it, the launcher
-opens the minimal interactive interface. Model selection was verified on
-2.2.2 with `mini --standalone` and a private server. The default background
-service still needs an owner-attended check.
+opens the minimal interactive interface. If either help command fails or
+neither lists `--model`, the launcher warns and passes the original arguments
+to bare OpenCode. That command may reject the model option.
+
+Model selection was verified on OpenCode 2.2.2 with `mini --standalone` and
+a private server. The default background service still needs an owner-attended
+check. With the service already running from another issue, confirm the
+requested model in the new session. Ask OpenCode to run `printenv COORD_ISSUE`
+and `command -v git` in its shell. The first command should print the new
+issue number. The second should resolve to the current clone's
+`.coord/bin/git` through `PATH`.
 
 `coord status` shows the starting settings saved for an issue. Editing the
 workspace affects future issues and new manual launches. A repaired pane
