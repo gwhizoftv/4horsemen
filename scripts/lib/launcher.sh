@@ -718,6 +718,15 @@ if [[ "$os_name" == Linux ]]; then
     --bind "$clone" "$clone"
   )
 
+  # A read-only child mount does not prevent renaming its parent. Make
+  # each ancestor a mount point before mounting the protected children.
+  # Keep ordinary writes (Git index, containment observations) working.
+  for parent in "$clone/.coord" "$clone/.github" "$clone/.github/copilot" "$clone/.git"; do
+    if [[ -d "$parent" ]]; then
+      bwrap_args+=(--bind "$parent" "$parent")
+    fi
+  done
+
   # Protect enforcement files inside the writable clone from child modification.
   for ro_clone_path in \
     "$clone/.coord/bin" \
