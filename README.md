@@ -200,6 +200,10 @@ tab shows the coordinator console. Select an owner question in the header to
 answer it there. The page keeps the result and pull request link after completion.
 Manual mode has only agent tabs.
 
+Choose a [starting model and effort](docs/setup-workspace.md#starting-model-and-effort)
+for each agent in the workspace `config.json`. For `coord remote`, edit the
+server's workspace. Each issue keeps the settings it started with.
+
 macOS defaults to Terminal.app. Other hosts default to printed tmux commands.
 Select `--owner-ui none` for those commands on either platform. Native Windows
 is unsupported. See [browser setup](docs/setup-workspace.md#browser-terminals)

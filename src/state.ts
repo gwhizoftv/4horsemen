@@ -232,6 +232,7 @@ export const savedAgentId = (saved: readonly string[], requested: string): strin
 const uniqueSeats = (ids: readonly string[]): boolean => new Set(ids.map(agentSeat)).size === ids.length;
 
 const PROVIDER_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[^\s/\p{Cc}]+)+$/u;
+const effortSeats = ["claude", "codex", "antigravity", "muse", "grok", "copilot"];
 
 export const ownerUiKindSchema = z.enum(["terminal", "xterm", "none"]);
 export type OwnerUiKind = z.infer<typeof ownerUiKindSchema>;
@@ -258,9 +259,11 @@ export const agentConfigSchema = z
     launcher: z.string().min(1),
     delivery: deliverySchema.default("pull"),
     harnessProcess: z.string().min(1).optional(),
-    /** One literal `--model` value: any Grok CLI id, or OpenCode's provider/model (nested paths and : variants allowed). */
+    /** One literal CLI model id. OpenCode requires provider/model. */
     model: z.string().regex(/^[A-Za-z0-9][^\s\p{Cc}]*$/u,
       "model must be one id without a leading option, whitespace or control characters").optional(),
+    effort: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]*$/,
+      "effort must start with a letter and contain only letters, digits, underscores or hyphens").optional(),
     /** tmux send-keys before the nudge text (e.g. vim insert `i`). */
     nudgePrelude: z.array(z.string().min(1)).optional(),
     /** tmux send-keys after the nudge text (e.g. Enter or C-j). */
@@ -291,8 +294,14 @@ export const agentConfigSchema = z
   })
   .strict()
   .superRefine((agent, ctx) => {
-    if (agent.model !== undefined && agent.id !== "opencode" && !isGrokSeat(agent.id) && agent.id !== "copilot") {
-      ctx.addIssue({ code: "custom", path: ["model"], message: "model is only supported on the opencode, grok, and copilot agents" });
+    const supportsEffort = effortSeats.includes(agentSeat(agent.id));
+    if (agent.model !== undefined && !supportsEffort && agent.id !== "opencode") {
+      ctx.addIssue({ code: "custom", path: ["model"], message: `model is only supported on ${effortSeats.join(", ")}, cursor and opencode` });
+    }
+    if (agent.effort !== undefined && !supportsEffort) {
+      ctx.addIssue({ code: "custom", path: ["effort"], message: agent.id === "opencode"
+        ? "OpenCode's interactive CLI has no effort option"
+        : `effort is only supported on ${effortSeats.join(", ")} and cursor` });
     }
     if (agent.model !== undefined && agent.id === "copilot" && agent.model.toLowerCase() === "auto") {
       ctx.addIssue({ code: "custom", path: ["model"],

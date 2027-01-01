@@ -85,8 +85,10 @@ Internal step/gate/evidence identifiers remain in `cursors.json`.
 Start from `config.example.json`:
 
 - `origin`: canonical Git origin used by the bare mirror
-- `agents[]`: stable id, clone root, executable launcher, delivery policy, and
-  optional foreground harness process
+- `agents[]`: stable id, clone root, executable launcher, delivery policy,
+  optional foreground harness process and optional [starting `model` and
+  `effort`](setup-workspace.md#starting-model-and-effort). `coord status` shows
+  the starting values saved for the issue.
 - `branch`: must contain `{issue}` and `{agent}`
 - `profile`: persisted default (`solo`, `reviewed`, or `consensus`) used by
   product-resolved start and `coord N`
@@ -464,7 +466,10 @@ Custom agent IDs without a known updater warn and skip it.
 
 Existing generated launchers must be refreshed with `coord install` (or
 onboarding) after upgrading coordination. A pull alone does not refresh an
-existing launcher: the post-merge hook regenerates only missing launchers.
+existing launcher. The post-merge hook regenerates only missing launchers.
+Coord checks for launchers that can accept `effort` or a newly supported
+`model` before starting a pane. If an older launcher would ignore either
+setting, run `coord install` to replace it.
 
 After all updates finish, start probes `--version` (five-second timeout plus the
 same cleanup allowance), prints a line per agent, and freezes the results in
@@ -521,8 +526,9 @@ For an issue, the launcher asks coord to check the clone's saved binding and wri
 `.grok/sandbox.toml` in the clone. That profile extends Grok's `workspace` sandbox
 with exactly two writable directories: this agent's completion drop and its
 private responses. Peer mailboxes, accepted evidence, issue inputs and the rest of
-the runtime stay read-only. Grok starts with `--trust --sandbox <profile>`, plus
-`--model` when one is saved. `--add-dir` is not used, because it grants no write
+the runtime stay read-only. Grok starts with `--trust --sandbox <profile>` and
+receives `--model` and `--reasoning-effort` for the settings saved at issue
+start. Manual launches use the current workspace settings. `--add-dir` is not used, because it grants no write
 access. The permission mode stays the owner's: coord never passes an
 approve-everything option.
 

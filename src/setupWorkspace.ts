@@ -208,7 +208,7 @@ export type AgentSettingChoices = {
 
 const settingGroups = {
   id: "derived", root: "derived", launcher: "derived",
-  model: "owner", xterm: "owner", codexQuota: "owner",
+  model: "owner", effort: "owner", xterm: "owner", codexQuota: "owner",
   delivery: "default", nudgePrelude: "default", nudgeSubmit: "default",
   harnessProcess: "default", terminalProfile: "default"
 } as const satisfies Record<keyof AgentConfig, "derived" | "owner" | "default">;
@@ -631,7 +631,8 @@ export const writeAgentLauncher = (input: {
   });
 };
 
-/** What write_launcher stamps into the Grok launcher, under either agent id. */
+/** Capability markers written by write_launcher in scripts/lib/launcher.sh. */
+export const START_SETTINGS_MARKER = "# coord-start-settings-v1";
 const GROK_LAUNCHER_MARKER = "# coord-grok-launcher-v1";
 export const COPILOT_LAUNCHER_MARKER = "# coord-copilot-launcher-v1";
 const COPILOT_LAUNCHER_DIGEST_PREFIX = "# coord-copilot-launcher-v1 sha256=";
