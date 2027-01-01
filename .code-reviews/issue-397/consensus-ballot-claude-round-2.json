@@ -1,0 +1,15 @@
+{
+  "actionId": "f92a2081-ff19-4f1a-8d15-d33af79f4491",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "b6a6378fa1b49434a7212a4e5f8e9cfcd5ba515776b42d5885a1b5e33aa9e764",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "The revision commit e86622d1 (my own work) fixes the ownership bug codex reproduced: the stop command now goes only to a server that has just returned the token and that rechecks its own PID, a silent socket leads only to identity-checked termination of the recorded process, and any other listener is preserved and reported. The new replacement test failed against the previous revision's helpers and passes now, and I ran all four changed test files in full while preparing it (904 passed), with lint and typecheck clean. The coordinator's full check for this pin was still pending after more than nine minutes, with no check process or new log visible, so this approval does not rest on a full-suite result.",
+  "requiredChanges": [],
+  "responseSha256": "7578d463f3b859cba8e2dd91287c41eaeca8c724cc4847a850f1541cc9a8ef3d",
+  "revisionCommitSha": "e86622d169372e56e6dc501183f6f2ffacc171c5",
+  "round": 2
+}

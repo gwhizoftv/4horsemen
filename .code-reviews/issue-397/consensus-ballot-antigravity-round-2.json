@@ -1,0 +1,15 @@
+{
+  "actionId": "11174b85-ba3f-4e40-beba-875ec9ca03df",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "b6a6378fa1b49434a7212a4e5f8e9cfcd5ba515776b42d5885a1b5e33aa9e764",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "Claude's round-2 revision cleanly guards socket kill-server behind a verified token response and a PID-checked if-shell, stops recorded-only servers strictly by verified PID/start identity, reports unverified replacement servers on the same socket, and covers that replacement race with a focused real-tmux regression test, with coordinator full check results still pending at review time.",
+  "requiredChanges": [],
+  "responseSha256": "ef72aa067ad70b4d7f6a648e7d34e3c07c51b48c7fe99ceec86bf8463f5d14fa",
+  "revisionCommitSha": "e86622d169372e56e6dc501183f6f2ffacc171c5",
+  "round": 2
+}
