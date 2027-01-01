@@ -1,0 +1,54 @@
+{
+  "actionId": "0f30bcd3-b54d-4398-b59f-145ec9f2e3af",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "e903585f20e54243a4dc6e51c1520ec3735491f50a3749a8e72b5293bcd47094",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "182d80554c9eae51a1b5bea992860a251c7c062a",
+      "path": ".plans/issue-397/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "414a227287629fe61aa57f431d3f626cc165d7f6",
+      "path": ".plans/issue-397/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "5307b4d68fa7a85b84160c584312d23a4347c702",
+      "path": ".plans/issue-397/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude combines absolute socket isolation, Vitest lifecycle hooks, process-tree verification and a traced audit with fewer moving parts than a detached watchdog or parallel signal handlers, pending stronger ownership and teardown guarantees.",
+  "requiredChanges": [
+    "Use short canonical private paths under /tmp for both allocation and discovery across TMPDIR changes, and keep the fake gh outside the socket directory.",
+    "Before launch record declared endpoints and a random fixture token in the private directory. Require verified ownership before recovery, including matching live server tokens, dead owner and namespace checks. Reject links and unexpected entries, preserve ambiguous resources and test a mismatched live server.",
+    "Capture verified server PID and start identity while responsive, refresh after recreation and retain across teardown. Check process exit independently of socket refusal or argv, including TMUX-only CLI launches, and report every surviving PID and socket.",
+    "Register CLI child termination and await its exit, and register xterm daemon shutdown immediately on acquisition. Drain producers and pending launches before server cleanup and roots deletion even on timeout. Keep onTestFinished as a fallback and attempt all servers despite auxiliary errors.",
+    "Make setup failure and timeout regressions independently verify successful launch, intended failure, process exit and socket removal even when selected alone. Avoid relying on a later test or accepting arbitrary it.fails errors.",
+    "Limit shutdown fault injection to the intended hung server and signal, preserving real liveness checks and guaranteeing release in finally."
+  ],
+  "responseSha256": "ee0730a3c29038caf2140b973d72ee1323a8a7b12bc99a461dc4654166d18296",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a970756517b7b243e374e82ca438bfe8c16afaac",
+      "path": ".plans/issue-397/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "06d3d2b790daaf3e32235b341f9ab5eca2f321aa",
+      "path": ".plans/issue-397/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cc96420119d63e9ea459de044818a8c264aa7b6e",
+      "path": ".plans/issue-397/review.md"
+    }
+  ]
+}

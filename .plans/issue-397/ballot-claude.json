@@ -1,0 +1,56 @@
+{
+  "actionId": "0150d769-7900-4d21-afa8-ed547cc69d8b",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "e903585f20e54243a4dc6e51c1520ec3735491f50a3749a8e72b5293bcd47094",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "182d80554c9eae51a1b5bea992860a251c7c062a",
+      "path": ".plans/issue-397/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "414a227287629fe61aa57f431d3f626cc165d7f6",
+      "path": ".plans/issue-397/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "5307b4d68fa7a85b84160c584312d23a4347c702",
+      "path": ".plans/issue-397/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan covers the confirmed timeout leak with fail-safe -S sockets, per-fixture hooks, process-tree checks and owner-based reclaiming using the least machinery, and its remaining gaps are small corrections, whereas Codex's watchdog cannot recover if it is killed too and its .mjs file fails typecheck and lint, and Antigravity's -L design can start late servers in the shared tmux directory while its cleanup hook can be skipped.",
+  "requiredChanges": [
+    "Create each private socket directory directly under /tmp, not os.tmpdir(), canonicalize it with realpathSync, and scan that same location when reclaiming. A different TMPDIR must not hide leftovers or push socket paths past the macOS limit.",
+    "Let a fixture register cleanup callbacks that run in the onTestFinished hook before its tmux servers are stopped, each isolated so one failure cannot skip the rest. Use this to stop and await the spawned coord child in test/cli.test.ts and to stop the serve() daemon in test/xtermDaemon.test.ts, including when a test times out.",
+    "Probe only entries in the private directory that lstat reports as sockets, and keep the CLI test's fake gh in a separate directory under roots.",
+    "Record each server's PID and start time while it is responsive, and refresh the record if the server is recreated. A server started only through TMUX that later hangs must still be checked and reported by PID and socket, not as an unknown PID.",
+    "Make each failure-after-startup regression case valid when selected on its own: confirm that startup happened, that the intended error or timeout was the cause, and that every server, pane process and socket is gone. Do not rely on a separate following test. Keep a case that goes through a real Vitest timeout.",
+    "In the multi-server test, suppress only SIGKILL for the hung server and pass every other process.kill call through, including signal 0. Keep the unrelated server under its own guaranteed cleanup.",
+    "Before reclaiming, also require the directory to have mode 0700 and contain nothing but sockets. Otherwise leave it untouched and warn. Cover one skipped directory in the reclaim test.",
+    "Add test/verify-config.test.ts to the file map and extend its existing setup-file check to assert that the fast and system Vitest configs load the reclaim globalSetup file."
+  ],
+  "responseSha256": "56e46308dddd91c8572983aff1bc309c12220601a2259e0383d0456e96768e3e",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a970756517b7b243e374e82ca438bfe8c16afaac",
+      "path": ".plans/issue-397/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "06d3d2b790daaf3e32235b341f9ab5eca2f321aa",
+      "path": ".plans/issue-397/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cc96420119d63e9ea459de044818a8c264aa7b6e",
+      "path": ".plans/issue-397/review.md"
+    }
+  ]
+}

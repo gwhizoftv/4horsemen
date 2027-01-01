@@ -1,0 +1,55 @@
+{
+  "actionId": "bbbee115-f980-40f8-9572-809b682957cf",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "e903585f20e54243a4dc6e51c1520ec3735491f50a3749a8e72b5293bcd47094",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "182d80554c9eae51a1b5bea992860a251c7c062a",
+      "path": ".plans/issue-397/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "414a227287629fe61aa57f431d3f626cc165d7f6",
+      "path": ".plans/issue-397/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "5307b4d68fa7a85b84160c584312d23a4347c702",
+      "path": ".plans/issue-397/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan is the strongest base because it already uses absolute -S sockets, per-fixture onTestFinished hooks, full process-tree teardown, Vitest globalSetup reclamation without per-fixture watchdog forks, and a traced audit run, needing only targeted revisions to close ownership-proof, /tmp path, producer-cleanup, standalone-reclaim, and test-isolation gaps.",
+  "requiredChanges": [
+    "Allocate and canonicalize (realpathSync) each fixture's private socket directory directly under /tmp rather than os.tmpdir() and scan /tmp in reclaimServers(), avoiding macOS 104-byte sun_path overflow, TMPDIR divergence (such as the Copilot launcher), and /var vs /private/var path mismatches in ps and #{socket_path}.",
+    "Persist an ownership/endpoint record inside the private directory before startup (declared socket names, a per-fixture COORD_TEST_TMUX_TOKEN injected into server env, and captured server PID and start identity refreshed when responsive) so reclamation verifies token and non-symlink declared endpoints before destructive action and never reports an unknown PID for a TMUX=-launched server.",
+    "Support pre-tmux cleanup callbacks on the fixture and use them to stop serve() in test/xtermDaemon.test.ts and terminate and await the spawned coord child in test/cli.test.ts before closeServers runs (including on timeout), keep the fake gh script in a separate roots directory outside servers.dir, and filter socket probes with lstatSync(...).isSocket().",
+    "Ensure active fixtures drain before file-local afterEach removes roots (while keeping onTestFinished as the backstop if afterEach throws) so live tmux panes and xtermDaemon do not race recursive deletion of roots on timeout.",
+    "Make test/support/reclaimTmuxServers.ts runnable directly via Node 26 native type stripping (with a package.json script and zero relative non-Node imports) for safe standalone reclamation after a hard-killed Vitest run, and assert globalSetup wiring in test/verify-config.test.ts.",
+    "Make regression tests in test/tmux.test.ts self-contained and deterministic: verify failure and timeout postconditions without cross-test it.fails ordering coupling (including a SIGHUP-ignoring child that outlives its shell), fail the first server attempted in cleanup order without globally mocking process.kill(pid, 0) liveness checks, and verify reclamation leaves a mismatched-token unrelated live server untouched.",
+    "Remove the unrequested CONTRIBUTING.md edit from the file list and record the complete repository-wide audit inventory (including audited non-creating test files) in the plan."
+  ],
+  "responseSha256": "f57be16599f0372346157064e8da15b8c6e382fa1f32727c8b42dcbc7305df72",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "a970756517b7b243e374e82ca438bfe8c16afaac",
+      "path": ".plans/issue-397/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "06d3d2b790daaf3e32235b341f9ab5eca2f321aa",
+      "path": ".plans/issue-397/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "cc96420119d63e9ea459de044818a8c264aa7b6e",
+      "path": ".plans/issue-397/review.md"
+    }
+  ]
+}
