@@ -1,0 +1,22 @@
+{
+  "actionId": "54752de4-2871-4fcb-b677-3ddaafb27a65",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "2f8de671a01fd22c6cb97375e59b7ab95e9d82b09934ff76e7b9dc852f1d3b3c",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "protocolVersion": 2,
+  "rationale": "The revised file map and verification commands cover the affected fixtures, but the Claude confirmation veto and the Codex unknown-mode fallback still permit unsafe automatic keys.",
+  "requiredChanges": [
+    "[ballot:codex#3] Separate explicit confirmation instructions and corroborated choices from isolated selectedEntry matches in ordinary Claude delivery. The proposed AND with a hidden or displaced cursor allows Enter into a confirmation that leaves the input caret painted, the same case test 4 covers for Grok. Test a focused Claude box with this pending action and Enter to confirm, expecting no keys or reservation, while preserving repo followed by ❯ main.",
+    "[ballot:codex#6] A launcher default cannot exclude a later switch to Vim NORMAL, as the risk section acknowledges. With an unavailable cursor shape require current independent non-modal evidence or defer automatic text and Space even for a generated launcher. Adjust test 7 to cover the managed launcher with unknown current mode and document this boundary."
+  ],
+  "responseSha256": "4a56049ee820a1d1a2a8dbb20e64e6f1f9bab0428a3f5bbae703391b2cb41544",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "b12fffc44463d4b673dfc586059ff1cace4a357d",
+    "path": ".plans/issue-403/plan.md"
+  },
+  "round": 1
+}

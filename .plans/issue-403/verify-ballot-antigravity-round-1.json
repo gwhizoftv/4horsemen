@@ -1,0 +1,19 @@
+{
+  "actionId": "42d6a56c-9349-4b90-a36b-840e103187f5",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "2f8de671a01fd22c6cb97375e59b7ab95e9d82b09934ff76e7b9dc852f1d3b3c",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "protocolVersion": 2,
+  "rationale": "The revised plan cleanly incorporates all required safety, cursor, Vim, sidebar, pending-prompt, restart, file-map, documentation, and test changes, and gives a well-grounded rejection of [ballot:codex#7] to preserve Codex's existing mid-turn queuing behavior.",
+  "requiredChanges": [],
+  "responseSha256": "767c9c7974d9e64c1eb3d5b2b5172e00a5e61eb27434c39fe01ff394edd592a1",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "b12fffc44463d4b673dfc586059ff1cace4a357d",
+    "path": ".plans/issue-403/plan.md"
+  },
+  "round": 1
+}

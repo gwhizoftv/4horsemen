@@ -1,0 +1,19 @@
+{
+  "actionId": "ea5f811e-7de2-45c8-996c-6cec8fccfdf7",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "2f8de671a01fd22c6cb97375e59b7ab95e9d82b09934ff76e7b9dc852f1d3b3c",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "protocolVersion": 2,
+  "rationale": "I wrote this revision and, on rechecking it, found that it incorporates 24 of the 25 required changes in the design, file map and tests, and rejects only ballot:codex#7, because Codex's mid-turn queue does not read the footer and existing tests require it; its dialog patterns also passed the known built-in footers I tried and matched the dialog examples.",
+  "requiredChanges": [],
+  "responseSha256": "b1918fe9309212c4e910c61bff774a240c31767d394a73ecd8ece99c3cacc12d",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "b12fffc44463d4b673dfc586059ff1cace4a357d",
+    "path": ".plans/issue-403/plan.md"
+  },
+  "round": 1
+}
