@@ -1,6 +1,6 @@
 # Plan: tests own, stop and verify every tmux server they start (#397)
 
-Revised from `414a227287629fe61aa57f431d3f626cc165d7f6` after three reviews and three ballots.
+Revised from `2d72ee3381833ba459363d9663232b3163e38659` after the first verification round. The original plan was `414a227287629fe61aa57f431d3f626cc165d7f6`.
 
 ## Cause
 
@@ -21,6 +21,8 @@ Checked with real tmux 3.6, Vitest 4.1.12 and Node 26, using throwaway files out
 - A server started only through `TMUX=<socket>,1,0` has no socket path in its command line.
 - With a missing directory, `tmux -L` with `TMUX_TMPDIR` silently uses the shared `/tmp/tmux-<uid>`. `tmux -S` starts nothing.
 - A variable in the starting client's environment can be read back with `show-environment -g`. Later clients do not change it.
+- A plain socket connection tells a hung server from an exited one: a server stopped with SIGSTOP still accepts it, an exited server's
+  leftover socket gives `ECONNREFUSED`, and a missing one gives `ENOENT`. Each answer took a few milliseconds.
 - A nested Vitest run with one throwing and one timed-out test takes about a second and runs both cleanup hooks. Its JSON report
   hides the timeout message, but the console output shows it.
 
@@ -85,7 +87,7 @@ It creates a mode-0700 directory `/tmp/coord-tmux-<pid namespace>-<owner pid>-XX
 writes the record and registers `onTestFinished(close, 20_000)`, so both exist before any server can start. The PID namespace is the
 number in `/proc/self/ns/pid`, or `0` on macOS. Agent sandboxes may have their own PIDs, which would make a live owner look dead.
 
-`record.json`, replaced atomically, holds a random token, the allowed socket names (`main` and `pty`), and each observed server's PID and start time.
+`record.json`, replaced atomically, holds a random token, the allowed socket names (`main` and `pty`), and each observed server's PID and start time. `observe` adds an identity only after that server has returned the token.
 
 It returns:
 
@@ -104,18 +106,22 @@ and calls `closeServers`. Errors from every step are collected, and only the `on
 
 1. Check the directory: a real directory, owned by this user, mode 0700, containing only the record, its temporary file and declared names
    that `lstat` reports as sockets. Otherwise change nothing and report it.
-2. Find servers from three sources: recorded PIDs whose start time still matches, tmux processes in `ps` whose command names a declared socket,
-   and the PID each socket reports within one second.
-3. A responding server must return the record's token. If it does not, leave it and the directory alone and report it. A server that does not respond is
-   accepted only if it matches a recorded PID and start time, or its command names the private socket path.
-4. From one `ps` snapshot, record each accepted server and all its descendants by PID and start time. This is done before shutdown, so a child that outlives its shell is still tracked.
-5. Run `kill-server` on each accepted socket in parallel, each with a one-second limit, so one failure cannot affect another. Wait up to one second for exit. Send SIGKILL to recorded
-   processes that remain, after checking identity again, and wait up to one more second.
-6. Scan again. A server counts as gone only when its recorded process is gone, no tmux process names its socket, and the socket does not respond. A refused
-   connection alone is not enough. Repeat steps 2 to 5 once if anything is left, which also catches a server that was still starting.
-7. When nothing is left, unlink the sockets and record, then `rmdir`. There is no recursive delete. Otherwise keep the directory and report every survivor's PID and socket.
+2. Classify each declared socket by opening a plain `node:net` connection with a one-second limit. `ENOENT` or `ECONNREFUSED` means **closed**. A successful
+   connection means **open**, even if the server is hung. A timeout or any other error means **unresolved**.
+3. Decide which servers may be stopped. Only two proofs count:
+   - the server answers a tmux query, which has a one-second limit, with its PID and the record's token; or
+   - the server does not answer, but a recorded PID for that socket is still running with the same start time. Records are written only after the token was verified.
 
-A missing directory is already clean. An unavailable `ps` is an error, never proof of exit.
+   A tmux command line that names the socket is evidence that a server is alive, never permission to stop it. An open or unresolved socket without either proof is left
+   alone and reported, with its PID if the query or `ps` gives one and "PID unknown" otherwise. Its directory, socket and record are kept.
+4. From one `ps` snapshot, record each proven server and all its descendants by PID and start time. This is done before shutdown, so a child that outlives its shell is still tracked.
+5. Run `kill-server` on each proven server's socket in parallel, each with a one-second limit, so one failure cannot affect another. Wait up to one second for exit. Send SIGKILL to recorded
+   processes that remain, after checking identity again, and wait up to one more second.
+6. Scan again. Exit needs positive evidence, and all three must hold: every recorded process is gone, no tmux process in `ps` names a declared socket, and every declared socket is **closed**.
+   An unanswered query, a timeout or an unresolved socket is not evidence of exit. Repeat steps 2 to 5 once if anything is left, which also catches a server that was still starting.
+7. Only with that evidence, unlink the sockets and record, then `rmdir`. There is no recursive delete. Otherwise keep the directory and report every survivor's PID and socket.
+
+If the directory is missing, any identities the fixture still holds in memory are checked and reported the same way; with none still running, it is already clean. An unavailable `ps` is an error, never proof of exit.
 
 ### Interrupted workers: `reclaimServers(base = "/tmp")`
 
@@ -148,8 +154,9 @@ Each test checks its own results and can run alone.
    other call through, including signal 0. `closeServers` must report the hung PID and socket, keep its socket, and still stop `pty`. After the spy is restored in `finally`, a second call
    must succeed. `pty` has by then exited and left its real socket behind, so this also covers an already stopped server. A server in a separate fixture keeps its PID, session and socket throughout.
 3. **Interrupted worker.** Use a private base directory, so other runs never see these fixtures. A `sleep` child stands in for the owner.
-   While it lives, `reclaimServers(base)` changes nothing. After it is killed, its server, pane and directory go. A second dead-owner directory, whose socket belongs
-   to a server without the token, is left running and reported. A fixture owned by the current worker also survives. The test stops the mismatched server itself through a deferred callback.
+   While it lives, `reclaimServers(base)` changes nothing. After it is killed, its server, pane and directory go. A second dead-owner directory has a `main` socket that belongs
+   to a server without the token. It is checked twice: first suspended with SIGSTOP, so it cannot answer although its command line names the socket, then resumed, so it answers without the token. Both times its PID must
+   stay alive, its socket and record must remain, and the problem must be reported. SIGCONT is sent in `finally`. A fixture owned by the current worker also survives. The test stops the mismatched server itself through a deferred callback.
 4. In `test/verify-config.test.ts`, extend the existing "test Git isolation" config check with one assertion that `fastConfig` and `systemConfig` load the reclaim file.
 
 These fail before the change because neither the helper nor the config entry exists.
@@ -179,8 +186,10 @@ Also once, by hand: kill a Vitest worker with SIGKILL while a fixture server is 
 
 ## Risks and Mitigations
 
-- **Stopping something that is not ours.** Cleanup needs the private directory checks plus a matching token, a recorded identity, or the private path in the tmux command. Anything ambiguous is kept and reported.
-- **Clock changes altering a reported start time.** A mismatch stops a signal from being sent, but does not count as exit: the command and socket checks must also find nothing.
+- **Stopping something that is not ours.** Cleanup needs the private directory checks plus a matching token, or an identity recorded after the token matched. A command line is never enough. Anything ambiguous is kept and reported.
+- **Clock changes altering a reported start time.** A mismatch stops a signal from being sent, but does not count as exit: the command and socket checks must also show that nothing is left.
+- **A server that hangs before it was ever observed.** It cannot be proven, so it is left running and reported rather than stopped. The run fails in teardown, and a person can decide. Each fixture observes its
+  server right after starting it, so this window is short.
 - **PID reuse or another PID namespace.** Leftovers may stay longer. This is the safe direction.
 - **A pane process detached from its server before cleanup starts.** It can no longer be linked to the server. No current fixture does this, and the before-and-after process comparison checks it.
 - **Cleanup that takes too long.** The step limits add up to about nine seconds in the usual worst case of one deferred callback, within the 20-second hook limit. Normal cleanup adds a few `ps` calls.
@@ -204,7 +213,7 @@ sockets. Directories whose worker is dead are reclaimed by teardown, the next ru
 ### Codex review `cc96420119d63e9ea459de044818a8c264aa7b6e`
 
 - Claude 1, ownership before recovery: incorporated through the record, token, entry checks and non-recursive removal. Test 3 covers a mismatched live server.
-- Claude 2, unknown PIDs and refused connections: incorporated through `observe`, the recorded identities and `closeServers` step 6.
+- Claude 2, unknown PIDs and refused connections: incorporated through `observe`, the recorded identities and the positive exit evidence in `closeServers` step 6.
 - Claude 3, tests that depend on a later test: incorporated as the nested run in test 1.
 - Its Antigravity findings concern that plan. The child that outlives its shell and the real timeout are in test 1 here, and the failed server is the first declared in test 2.
 
@@ -215,6 +224,13 @@ sockets. Directories whose worker is dead are reclaimed by teardown, the next ru
 - Claude 3, macOS path length and real paths: incorporated in Fixture.
 - Claude 4, direct command, narrow fault injection, independent tests and no `CONTRIBUTING.md` edit: all incorporated.
 - Its Codex and Antigravity findings concern those plans. Commands are rejected once cleanup starts, `-S` is used throughout, and the traced run stays.
+
+### Verification round 1, ballots at `d96e159909e6296cb995eae80bda5cd017c514d2`
+
+- [verification-1:codex#1] Incorporated: `closeServers` step 3 no longer accepts a command line as proof. An unresponsive server needs an identity recorded after its token was verified. Test 3 suspends the mismatched server, with SIGCONT in `finally`.
+- [verification-1:codex#2] Incorporated: step 2 separates closed, open and unresolved sockets, and step 6 requires positive evidence before anything is unlinked. A hung server that was never observed still accepts a connection, so it counts as open, is reported and keeps its files. Test 3's suspended server has no recorded identity, so it covers this path too.
+- Claude's approval noted that a missing directory must not hide a live recorded PID: incorporated after `closeServers` step 7.
+- Antigravity approved without changes.
 
 ### Required changes
 
@@ -227,8 +243,8 @@ sockets. Directories whose worker is dead are reclaimed by teardown, the next ru
 - [ballot:claude#7] Incorporated with one change: the directory may also hold the record that the other ballots require. Test 3's skipped case uses a mismatched server, the more dangerous case. The mode and entry checks share the same "change nothing and report" path.
 - [ballot:claude#8] Incorporated: test 4 and the file list.
 - [ballot:codex#1] Incorporated: `/tmp` for creation and discovery; `gh` stays outside.
-- [ballot:codex#2] Incorporated: the record, token, and owner, namespace, link and entry checks. Test 3 covers the mismatch.
-- [ballot:codex#3] Incorporated: recorded identities are checked independently of sockets and command lines.
+- [ballot:codex#2] Incorporated: the record, token, and owner, namespace, link and entry checks. Recovery needs a verified token or an identity recorded after verification. Test 3 covers the mismatch, both suspended and responsive.
+- [ballot:codex#3] Incorporated: recorded identities are checked independently of sockets and command lines, and silence never counts as exit.
 - [ballot:codex#4] Incorporated: callbacks and unfinished commands drain before servers stop and before `roots` removal, with `onTestFinished` as the fallback.
 - [ballot:codex#5] Incorporated: test 1.
 - [ballot:codex#6] Incorporated: test 2, with the spy restored in `finally`.
