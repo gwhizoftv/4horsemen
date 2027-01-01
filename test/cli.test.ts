@@ -46,14 +46,16 @@ import { plainClone } from "./support/plainClones.js";
 import { addConfig, configuredWorkspace, fakeGit, generatedFiles, gitRepo, localProduct, tempDirectory, tempProject } from "./support/installFixture.js";
 import { ensureBuilt, git as fixtureGit, makeLocalProduct, repoRoot, writeDeclaration, type LocalProduct } from "./support/workspaceFixture.js";
 import { createHash } from "node:crypto";
+import { CLEANUP_TIMEOUT, stopTmuxServers, tmuxServers } from "./support/tmuxServers.js";
 import type { AcceptedResponse, BallotBatch } from "../src/state.js";
 
 const roots: string[] = [];
 const productFixtures: LocalProduct[] = [];
-afterEach(() => {
+afterEach(async () => {
+  await stopTmuxServers();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   for (const fixture of productFixtures.splice(0)) fixture.cleanup();
-});
+}, CLEANUP_TIMEOUT);
 
 const responseDigest = (seed: string): string => createHash("sha256").update(seed, "utf8").digest("hex");
 const gitSha = (seed: string): string =>
@@ -811,14 +813,16 @@ it("hosts a paused run on an isolated tmux server, follows redirected output and
   writeFileSync(paths.start, JSON.stringify(start));
   writeFileSync(join(agent.root, agent.launcher), "#!/bin/sh\nprintf '› \\n'\nexec cat\n");
   const entry = ensureBuilt();
-  const socket = join(mkdtempSync("/tmp/coord-console-"), "tmux");
-  roots.push(resolve(socket, ".."));
-  const env: NodeJS.ProcessEnv = { ...process.env, TMUX: socket + ",1,0", PATH: `${resolve(socket, "..")}:${process.env.PATH}` };
-  for (const name of ["VITEST", "COORD_ISSUE", "COORD_MANUAL"]) Reflect.deleteProperty(env, name);
+  const servers = tmuxServers();
+  const bin = mkdtempSync("/tmp/coord-console-");
+  roots.push(bin);
+  const env: NodeJS.ProcessEnv = { ...process.env, ...servers.env("main"), PATH: `${bin}:${process.env.PATH}` };
+  for (const name of ["VITEST", "COORD_ISSUE", "COORD_MANUAL", "TMUX_PANE"]) Reflect.deleteProperty(env, name);
   // A paused run is checked on GitHub. Keep that off the network.
-  writeFileSync(join(socket, "..", "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  const tmux = (...argv: string[]) => spawnSync("tmux", ["-S", socket, "-f", "/dev/null", ...argv], { env, encoding: "utf8" });
+  writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const tmux = (...argv: string[]) => spawnSync("tmux", ["-S", servers.path("main"), "-f", "/dev/null", ...argv], { env, encoding: "utf8" });
   expect(tmux("new-session", "-d", "-s", "sentinel").status).toBe(0);
+  await servers.observe("main");
   try {
     for (const mode of ["quit", "quit-close", "detach", "crash", "complete", "abandon"]) {
       if (mode === "abandon") mutateCursorsState(paths, s => ({ ...s, completed: false, teardown: undefined }));
@@ -827,6 +831,11 @@ it("hosts a paused run on an isolated tmux server, follows redirected output and
       child.stdout.on("data", text => { output += text; });
       child.stderr.on("data", text => { output += text; });
       const done = new Promise(resolve => child.once("close", resolve));
+      servers.defer(async () => {
+        child.kill();
+        const force = setTimeout(() => child.kill("SIGKILL"), 1000);
+        try { await done; } finally { clearTimeout(force); }
+      });
       await expect.poll(() => child.exitCode !== null ? output : currentRunner(paths.coordRoot, 1)?.purpose,
         { timeout: 9000 }).toBe("coordinator");
       await expect.poll(() => tmux("capture-pane", "-p", "-t", "coord-1:control").stdout).toContain("coord [? help]");
@@ -865,7 +874,7 @@ it("hosts a paused run on an isolated tmux server, follows redirected output and
       expect(tmux("has-session", "-t", "=sentinel").status).toBe(0);
     }
     expect(readCursorsState(paths).abandoned).toBe(true);
-  } finally { tmux("kill-server"); }
+  } finally { await servers.stop(); }
 }, 45000);
 
 /** Issue 1, stopped with its session still open. Issue 2's solo run would use the same clone. */
