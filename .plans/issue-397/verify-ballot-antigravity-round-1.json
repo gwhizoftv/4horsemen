@@ -1,0 +1,19 @@
+{
+  "actionId": "22d7f2e0-d7c4-4cd8-a2b3-728cdb5fad49",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "3e71f2736624083092a69cb17d421eebc35d40060b8280a5a9b8169abd1de382",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "The revised plan cleanly incorporates all 21 required changes and peer review findings with a complete file map, /tmp canonical private socket directories, token-and-identity-verified cleanup, pre-tmux producer teardown, standalone and globalSetup reclamation, and self-contained real-tmux regression coverage.",
+  "requiredChanges": [],
+  "responseSha256": "a6de1ab97d7e1ffafef08daa7374fb24d0c82f77de770d63b2b422de8ff3d9b9",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "2d72ee3381833ba459363d9663232b3163e38659",
+    "path": ".plans/issue-397/plan.md"
+  },
+  "round": 1
+}

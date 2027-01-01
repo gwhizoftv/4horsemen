@@ -1,0 +1,19 @@
+{
+  "actionId": "ae024958-642c-4de1-84b8-2f9a4f3a7beb",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "3e71f2736624083092a69cb17d421eebc35d40060b8280a5a9b8169abd1de382",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "All 21 required changes and every review finding about the selected plan are reflected in its design, file map or tests, with one stated adjustment (the record file is allowed beside the sockets); the implementer should read \"a missing directory is already clean\" together with closeServers step 6, so a fixture that still holds a live recorded PID must report it even if its directory has vanished.",
+  "requiredChanges": [],
+  "responseSha256": "b1540c30f0daaab020b4301d7d5de2c2c7435b5826619e7fb54fae331e36fa3f",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "2d72ee3381833ba459363d9663232b3163e38659",
+    "path": ".plans/issue-397/plan.md"
+  },
+  "round": 1
+}

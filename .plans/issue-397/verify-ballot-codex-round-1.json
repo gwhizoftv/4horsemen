@@ -1,0 +1,22 @@
+{
+  "actionId": "b4cb10e4-9d87-494c-8f3f-36e760cbefb7",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "3e71f2736624083092a69cb17d421eebc35d40060b8280a5a9b8169abd1de382",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "The revision addresses the fixture lifecycle, audit and test structure, but its recovery rules can still kill an unverified server or unlink a live server’s socket when a probe times out.",
+  "requiredChanges": [
+    "[ballot:codex#2] [ballot:antigravity#2] Remove the command-path-only authorization in closeServers step 3. A stopped unrelated tmux server at the mismatched endpoint in test 3 cannot answer the token probe but its -S command matches, so the proposed fallback would SIGKILL it. Require a verified token or a previously token-verified matching server identity for an unresponsive server, preserve and report uncertain cases, and exercise this by suspending the mismatched server with guaranteed resume in finally.",
+    "[ballot:codex#3] Distinguish an unanswered probe from confirmed absence in closeServers step 6. If a worker dies before observe persists a TMUX-only server PID and the server hangs, no recorded process, no path in argv and no response all hold while the server is live. Preserve the socket and record on timeout or ambiguous probe errors and report the unresolved endpoint. Require positive exit evidence before unlinking."
+  ],
+  "responseSha256": "621f20b57b25ab42324f808f765b7a13ac66e2b74f5df9c41552ef629a100d7b",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "2d72ee3381833ba459363d9663232b3163e38659",
+    "path": ".plans/issue-397/plan.md"
+  },
+  "round": 1
+}
