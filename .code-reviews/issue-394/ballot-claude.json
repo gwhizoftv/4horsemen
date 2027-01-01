@@ -1,0 +1,34 @@
+{
+  "actionId": "252930e9-fef0-4c95-93ba-4d0ec1b0e672",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c1b86fb892761f19b6fef2a7dcf730019b768a7c",
+      "path": ".signals/issue-394/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "c89da063080d05d2dca87e71cf02d5a999155849",
+      "path": ".signals/issue-394/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d464c843439fc806291279cce02afc61ccfb2885",
+      "path": ".signals/issue-394/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "34320fd3f92ea03fa79143f9b89c1692a43049ccef989863be61375a8fae418d",
+  "issue": 394,
+  "issueSessionId": "issue-394:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "My comparison scores claude and codex equally at 78.75, with no critical failure in any implementation, so the scores do not decide this, and I am voting for my own work. I prefer claude because its known defects need three small local repairs, while codex's affect ordinary starts: it refuses to start while another product in the same flat runtime root is live on different clones, one issue's unreadable state blocks unrelated starts, and a refused resume --run still clears the owner's pause. In my shared checks claude gave the safe result in each of those cases. Codex has the stronger tests, the smaller source change and exact session kills, and two of my required changes adopt what it does better. Antigravity scored 70: it ignores an open session whose saved state is unreadable, so coord manual launched agents in clones already in use. The main uncertainty is that no recorded test results were supplied for any pin and I did not run the implementations' suites for the comparison or this ballot, so the judgment rests on reading the code and on small checks of my own.",
+  "requiredChanges": [
+    "src/tmux.ts:1986 (killIssueSessions): when agent ids are given, target sessions exactly with \"=\" + name for both recordPaneExits and kill-session. A bare name is resolved as a prefix, so if coord-2 disappears between the list and the kill, coord-2-other in another workspace is closed. Keep the no-ids path used by uninstall unchanged. Update the kill expectations in test/detachIssue.test.ts so they require the exact target.",
+    "src/wipeIssue.ts:164 (savedAgentIds): read the saved roster so older formats work, using readStartStateHeader(paths).originalRoster, and keep the empty fallback for absent or unreadable state. Today a format 3 run loses agents that have left the config, so their linked sessions stay open after a wipe. Replace the readStartState spy in test/wipeIssue.test.ts:164 with a real saved start.json whose roster includes an agent missing from the config.",
+    "src/cli.ts:3050 (status): render with existingLifecycle(paths) ?? undefined instead of readAgentLifecycle(paths), which creates a missing lifecycle file. The plan and the command's help say status changes nothing. Extend the existing status test to remove the lifecycle file first and assert that status does not recreate it."
+  ],
+  "responseSha256": "8aa871c9ad11a813f5a5558e2a5731ccf1228ce5f4a4e6805cbf8a5d86d93382"
+}

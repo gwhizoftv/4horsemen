@@ -1,0 +1,35 @@
+{
+  "actionId": "1a9ce010-0aaa-4d5a-8b3a-316f410d4ab1",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c1b86fb892761f19b6fef2a7dcf730019b768a7c",
+      "path": ".signals/issue-394/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "c89da063080d05d2dca87e71cf02d5a999155849",
+      "path": ".signals/issue-394/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d464c843439fc806291279cce02afc61ccfb2885",
+      "path": ".signals/issue-394/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "34320fd3f92ea03fa79143f9b89c1692a43049ccef989863be61375a8fae418d",
+  "issue": 394,
+  "issueSessionId": "issue-394:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "Claude's implementation (87.5 vs 66.25 for codex and 63.75 for antigravity) is the only candidate that validates clone freedom before clearing pause state on resume --run, runs parallel GitHub queries with second-precision merged:>= timestamps, stays both cross-product-safe and fail-safe on corrupt runtime state and daemon runner checks, updates every contradictory documentation passage, and keeps all 12 plan test cases offline and deterministic; its remaining issues are bounded edge cases listed in requiredChanges.",
+  "requiredChanges": [
+    "In src/cli.ts (reviewRuns and closeLeftover), return a boolean from closeLeftover indicating whether the leftover session was actually closed, and only short-circuit with exit 0 for issue === named when closing succeeded so an aborted close does not exit 0 having neither closed nor attached/resumed.",
+    "In src/cli.ts (closeIssue), catch Occupied from claimRunner(root, options.issue, \"detach\"), report it to stderr, and return null so endRun and detach consistently exit 1 with their retry command if another runner claims the issue between stopRunner and claimRunner.",
+    "In src/githubIssue.ts (finishedOnGitHub), validate recorded pullRequest URLs against an exact repository /pull/<number> path rather than startsWith and guard invalid input.since values so Date#toISOString cannot throw synchronously.",
+    "In test/wipeIssue.test.ts, replace the vi.spyOn(state, \"readStartState\") mock with a real start.json fixture containing an agent absent from config, and in test/cli.test.ts assert that coordinator.log is retained on abandon."
+  ],
+  "responseSha256": "b152438afe039e7bad971505338f46988ee90df30b8d2a772fca90e0c3ac5c43"
+}

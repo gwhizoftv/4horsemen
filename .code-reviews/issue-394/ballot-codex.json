@@ -1,0 +1,34 @@
+{
+  "actionId": "a8d86765-1f9f-4ad8-8aef-aac26c3deb26",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c1b86fb892761f19b6fef2a7dcf730019b768a7c",
+      "path": ".signals/issue-394/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "c89da063080d05d2dca87e71cf02d5a999155849",
+      "path": ".signals/issue-394/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "d464c843439fc806291279cce02afc61ccfb2885",
+      "path": ".signals/issue-394/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "34320fd3f92ea03fa79143f9b89c1692a43049ccef989863be61375a8fae418d",
+  "issue": 394,
+  "issueSessionId": "issue-394:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "Codex has my highest complete score and protects exact tmux targets through the kill, preserves read-only status even without lifecycle data and handles pinless submissions. Claude checks resume conflicts earlier, which the selected implementation also needs, while the isolated Antigravity probe demonstrated a recovery blocker. No coordinator check results were supplied, so I relied on the pinned code and tests and treated the timing and overlap risks as inferences.",
+  "requiredChanges": [
+    "Check clone conflicts under the acquired issue claim before setOwnerPause in resume --run, retaining the guard before hosting. Add a CLI test proving a conflicting live run or leftover cannot clear a pause, release a hold or reset its budget.",
+    "Distinguish a saved run belonging to another config on a shared flat root from a live start whose state is missing. Compare canonical clone paths for readable owners, allowing disjoint rosters and refusing genuine overlaps or unknown startup ownership. Cover two configs sharing the root and keep teardown workspace-scoped.",
+    "Replace the fixed 50 ms wait in the daemon runner-only test with synchronization on the asynchronous runner inspection. Assert survival after that inspection completes and before registering the finished page."
+  ],
+  "responseSha256": "e4fd46cd6b5a3a24727242fdd43ae99bdae6d4dbc865c27a5177ccc9a3ac3cf5"
+}
