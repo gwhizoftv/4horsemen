@@ -158,7 +158,7 @@ export const prepareAgentIssueBranches = (input: {
   return results;
 };
 
-type CloneReadinessSnapshot = {
+export type CloneReadinessSnapshot = {
   agent: string;
   clone: string;
   branch: string;
@@ -167,7 +167,7 @@ type CloneReadinessSnapshot = {
   dirtyLines: readonly string[];
 };
 
-const snapshotCloneReadiness = (input: {
+export const snapshotCloneReadiness = (input: {
   agents: readonly { id: string; root: string }[];
   issue: number;
   branchTemplate: string;

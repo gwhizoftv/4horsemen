@@ -72,6 +72,35 @@ describe("detachIssue", () => {
     expect(outcome.terminalClose).toBe("closed");
   });
 
+  it("matches exact numeric session and agent/control links without killing other workspaces in flat mode", async () => {
+    const killed: string[] = [];
+    const runner: TmuxRunner = async (args) => {
+      if (args[0] === "list-sessions") {
+        return ok(
+          "coord-2\n" +
+            "coord-2-claude\n" +
+            "coord-2-_xterm-control\n" +
+            "coord-2-other\n" +
+            "coord-2-other-claude\n"
+        );
+      }
+      if (args[0] === "kill-session") {
+        killed.push(args[2] ?? "");
+        return ok();
+      }
+      return ok();
+    };
+    const outcome = await detachIssue({
+      issue: 2,
+      agentIds: ["claude"],
+      tmuxRunner: runner,
+      terminalCloser: null,
+      log: () => undefined
+    });
+    expect(outcome.killedSessions).toEqual(["coord-2", "coord-2-claude", "coord-2-_xterm-control"]);
+    expect(killed).toEqual(["coord-2", "coord-2-claude", "coord-2-_xterm-control"]);
+  });
+
   it("dry-run lists sessions and titles without killing or closing", async () => {
     const killed: string[] = [];
     const closed: string[] = [];

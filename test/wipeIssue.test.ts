@@ -312,4 +312,53 @@ describe("wipeIssue", () => {
     expect(existsSync(worktree)).toBe(false);
     expect(git(mirror, "worktree", "list")).not.toContain(worktree);
   });
+
+  it("passes saved agents missing from current config to teardown", async () => {
+    const at = workspace();
+    const issueDir = join(at.coordRoot, "issue-5");
+    mkdirSync(issueDir, { recursive: true });
+    const opts = configured(at, "claude");
+    writeFileSync(join(issueDir, "start.json"), JSON.stringify({
+      formatVersion: 4,
+      issue: 5,
+      issueSessionId: "issue-5:" + "a".repeat(40),
+      baselineSha: "a".repeat(40),
+      profile: "reviewed",
+      originalRoster: ["claude", "codex"],
+      branchTemplate: "issue-{issue}/{agent}",
+      baseBranch: "main",
+      maxRevisionRounds: 3,
+      prPolicy: "coord-open-unmerged",
+      automationDigest: "b".repeat(64),
+      automationDigestScheme: "sha256-length-prefixed-v1",
+      automationDigestSources: [{ id: "config", sha256: "d".repeat(64) }],
+      trustedSourceCommit: "c".repeat(40),
+      origin: at.origin,
+      coordRoot: at.coordRoot,
+      configPath: opts.configPath,
+      agents: [
+        { id: "claude", root: at.claude, launcher: "./start-claude.sh", delivery: "both" },
+        { id: "codex", root: join(at.coordRoot, "missing-codex"), launcher: "./start-codex.sh", delivery: "both" }
+      ],
+      checks: [],
+      verify: { precommit: [], prepush: [] },
+      workflowCriticalPrefixes: [],
+      workflowCriticalFiles: [],
+      pollIntervalMs: 1000,
+      contextPaths: [],
+      createdAt: "2026-01-01T00:00:00.000Z"
+    }));
+    const seenAgentIds: string[] = [];
+    await wipeIssue({
+      ...opts,
+      issue: 5,
+      terminalBackend: {
+        detachIssue: async (detachOptions) => {
+          seenAgentIds.push(...detachOptions.agentIds);
+          return { killedSessions: [], closedTerminalTitles: [], terminalClose: "skipped" };
+        }
+      }
+    });
+    expect(seenAgentIds).toEqual(["claude", "codex"]);
+  });
 });

@@ -7,6 +7,7 @@ import {
   followUpKey,
   fetchGitHubDefaultBranch,
   fetchGitHubIssue,
+  finishedOnGitHub,
   formatFinalizationPullRequest,
   githubRepositoryFromOrigin,
   readGitHubIssueSnapshot,
@@ -239,5 +240,105 @@ describe("follow-up issue verification", () => {
     expect(pr.body).toContain(input.url);
     expect(pr.body).toContain("Dropped agents: claude");
     expect(pr.body).toContain(draft ? "Owner merges" : "Coordinator merges");
+  });
+});
+
+describe("finishedOnGitHub", () => {
+  const base = {
+    origin: "https://github.com/acme/app.git",
+    issue: 42,
+    branches: ["issue-42/claude", "issue-42/claude-final"],
+    baseBranch: "main",
+    since: "2026-08-01T12:00:00.000Z",
+    cwd: "/tmp"
+  };
+
+  it("detects an issue closed after start, ignoring earlier closures", async () => {
+    const after = await finishedOnGitHub({
+      ...base,
+      runner: async (argv) => argv[1] === "issue"
+        ? { exitCode: 0, stdout: JSON.stringify({ state: "CLOSED", closedAt: "2026-08-01T13:00:00.000Z" }), stderr: "" }
+        : { exitCode: 0, stdout: "[]", stderr: "" }
+    });
+    expect(after).toContain("closed");
+
+    const before = await finishedOnGitHub({
+      ...base,
+      runner: async (argv) => argv[1] === "issue"
+        ? { exitCode: 0, stdout: JSON.stringify({ state: "CLOSED", closedAt: "2026-08-01T11:00:00.000Z" }), stderr: "" }
+        : { exitCode: 0, stdout: "[]", stderr: "" }
+    });
+    expect(before).toBeNull();
+  });
+
+  it("detects merged issue/-final branch PRs and ignores unrelated branches or failures", async () => {
+    const matched = await finishedOnGitHub({
+      ...base,
+      runner: async (argv) => argv[1] === "issue"
+        ? { exitCode: 0, stdout: JSON.stringify({ state: "OPEN", closedAt: null }), stderr: "" }
+        : { exitCode: 0, stdout: JSON.stringify([{ headRefName: "issue-42/claude-final", url: "https://github.com/acme/app/pull/9" }]), stderr: "" }
+    });
+    expect(matched).toContain("pull/9");
+
+    const unrelated = await finishedOnGitHub({
+      ...base,
+      runner: async (argv) => argv[1] === "issue"
+        ? { exitCode: 0, stdout: JSON.stringify({ state: "OPEN", closedAt: null }), stderr: "" }
+        : { exitCode: 0, stdout: JSON.stringify([{ headRefName: "other-branch", url: "https://github.com/acme/app/pull/10" }]), stderr: "" }
+    });
+    expect(unrelated).toBeNull();
+
+    const failed = await finishedOnGitHub({
+      ...base,
+      runner: async () => ({ exitCode: 1, stdout: "", stderr: "network error" })
+    });
+    expect(failed).toBeNull();
+  });
+
+  it("detects a commit merged into the remote base via gh compare without consulting local git", async () => {
+    const calls: string[][] = [];
+    const sha = "a".repeat(40);
+    const detected = await finishedOnGitHub({
+      ...base,
+      commits: [sha],
+      runner: async (argv) => {
+        calls.push([...argv]);
+        if (argv[1] === "api" && argv[2]?.includes("/compare/main...")) {
+          return { exitCode: 0, stdout: JSON.stringify({ status: "behind" }), stderr: "" };
+        }
+        return { exitCode: 0, stdout: argv[1] === "issue" ? JSON.stringify({ state: "OPEN", closedAt: null }) : "[]", stderr: "" };
+      }
+    });
+    expect(detected).toContain(sha.slice(0, 12));
+    expect(calls.every((argv) => argv[0] === "gh")).toBe(true);
+  });
+
+  it("queries a recorded publication pull request directly and verifies repository and base branch", async () => {
+    const prUrl = "https://github.com/acme/app/pull/77";
+    const mergedBase = await finishedOnGitHub({
+      ...base,
+      pullRequest: prUrl,
+      commits: ["b".repeat(40)],
+      runner: async (argv) => {
+        if (argv[1] === "pr" && argv[2] === "view") {
+          return { exitCode: 0, stdout: JSON.stringify({ state: "MERGED", baseRefName: "main" }), stderr: "" };
+        }
+        if (argv[1] === "api") return { exitCode: 0, stdout: JSON.stringify({ status: "diverged" }), stderr: "" };
+        return { exitCode: 0, stdout: argv[1] === "issue" ? JSON.stringify({ state: "OPEN", closedAt: null }) : "[]", stderr: "" };
+      }
+    });
+    expect(mergedBase).toContain(prUrl);
+
+    const otherBase = await finishedOnGitHub({
+      ...base,
+      pullRequest: prUrl,
+      runner: async (argv) => {
+        if (argv[1] === "pr" && argv[2] === "view") {
+          return { exitCode: 0, stdout: JSON.stringify({ state: "MERGED", baseRefName: "release" }), stderr: "" };
+        }
+        return { exitCode: 0, stdout: argv[1] === "issue" ? JSON.stringify({ state: "OPEN", closedAt: null }) : "[]", stderr: "" };
+      }
+    });
+    expect(otherBase).toBeNull();
   });
 });

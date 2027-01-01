@@ -5,7 +5,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
 import { issueRuntimePaths } from "./paths.js";
-import { observeRunner, ownsConsole, paneDiagnostic, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
+import { observeLiveRunners, observeRunner, ownsConsole, paneDiagnostic, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
 import { existingLifecycle } from "./agentLifecycle.js";
 import { completionStatus, issueCommand, renderIssueReport } from "./issueReport.js";
 import { readStartState, atomicWriteJson, readCursorsState, themeNames, type AgentConfig, type ViewerSettings } from "./state.js";
@@ -286,6 +286,21 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
   const pages = new Map<string, Page>();
   // Fence a registration still resolving panes while a detach is in progress.
   let closeSequence = 0;
+  let lastActive = now();
+  let registering = 0;
+  let checkingIdle = false;
+  const markActive = () => { lastActive = now(); };
+  const hasLocalActivity = () => {
+    if (registering > 0) return true;
+    const currentNow = now();
+    for (const page of pages.values()) {
+      if (!page.finished) return true;
+      if (page.feed || page.views.size > 0) return true;
+      if (page.pending && page.pending.until > currentNow) return true;
+      for (const { until } of page.codes.values()) if (until > currentNow) return true;
+    }
+    return false;
+  };
   const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_QUEUE });
   const server = createServer();
   const record: DaemonRecord = { port: await listen(server), pid: process.pid, version: 1, instance: secret(), token: secret() };
@@ -416,69 +431,87 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     } finally { page.polling = false; }
   };
   const beats = new WeakMap<WebSocket, number>();
+  const checkIdle = async () => {
+    if (stopped || checkingIdle) return;
+    checkingIdle = true;
+    try {
+      if (hasLocalActivity()) { markActive(); return; }
+      const runners = await observeLiveRunners(root).catch(() => []);
+      if (stopped) return;
+      if (runners.length > 0 || hasLocalActivity()) { markActive(); return; }
+      if (now() - lastActive >= 10000) stop();
+    } finally { checkingIdle = false; }
+  };
   const timer = setInterval(() => {
-    for (const page of pages.values()) void poll(page);
+    void Promise.all([...pages.values()].map(page => poll(page))).then(() => checkIdle());
     for (const socket of sockets.clients) {
       if (now() - (beats.get(socket) ?? 0) > 15000) socket.terminate();
       else if (socket.readyState === WebSocket.OPEN) socket.ping();
     }
   }, 2000);
   const register = async (spec: Registration, onlyMissing: boolean, reopen = false) => {
-    const sequence = closeSequence;
-    const { primary, namespace, group, key, agents } = spec;
-    const complete = key !== "manual" && readCursorsState(issueRuntimePaths(root, key)).completed;
-    if (!primary && !complete) throw new Error("Missing primary");
-    const bound = onServer(primary?.socket ?? "", runner);
-    const observer = new TmuxController(bound, namespace, null, null, undefined, group, null, null, "xterm");
-    const candidate: Page = {
-      generation: secret(), codes: new Map(), lastLaunch: 0, observer, spec, runner: bound, views: new Map(), panes: new Map(),
-      dropped: new Set(), uncertain: false,
-      titles: observer.agentAttachLaunches(key, agents).map(a => a.windowTitle)
-    };
-    if (!complete) {
-      if (!await samePrimary(candidate)) throw new Error("Wrong server");
-      for (const agent of agents) candidate.panes.set(agent.id, await paneId(candidate, agent.id));
-    }
-    if (sequence !== closeSequence) throw new Error("Viewer closed");
-    let page = candidate;
-    for (const old of pages.values()) {
-      if (old.spec.group !== group || old.spec.key !== key || (!complete && old.spec.primary?.socket !== primary?.socket)) continue;
-      if (!current(old)) {
-        if (old.uncertain) throw new Error("Issue unavailable");
-        continue;
+    registering++;
+    markActive();
+    try {
+      const sequence = closeSequence;
+      const { primary, namespace, group, key, agents } = spec;
+      const complete = key !== "manual" && readCursorsState(issueRuntimePaths(root, key)).completed;
+      if (!primary && !complete) throw new Error("Missing primary");
+      const bound = onServer(primary?.socket ?? "", runner);
+      const observer = new TmuxController(bound, namespace, null, null, undefined, group, null, null, "xterm");
+      const candidate: Page = {
+        generation: secret(), codes: new Map(), lastLaunch: 0, observer, spec, runner: bound, views: new Map(), panes: new Map(),
+        dropped: new Set(), uncertain: false,
+        titles: observer.agentAttachLaunches(key, agents).map(a => a.windowTitle)
+      };
+      if (!complete) {
+        if (!await samePrimary(candidate)) throw new Error("Wrong server");
+        for (const agent of agents) candidate.panes.set(agent.id, await paneId(candidate, agent.id));
       }
-      if (complete && old.finished && old.spec.start === spec.start) { page = old; continue; }
-      // A drop can happen while resolving panes. Compare both rosters at
-      // the same point in time so the stale request keeps the surviving PTYs.
-      const retained = old.spec.agents.filter(a => !old.dropped.has(a.id));
-      const requested = agents.filter(a => !old.dropped.has(a.id));
-      if (isDeepStrictEqual({ ...old.spec, agents: retained }, { ...spec, agents: requested }) &&
-          requested.every(a => old.panes.get(a.id) === candidate.panes.get(a.id))) page = old;
-      else revoke(old);
-    }
-    pages.set(page.generation, page);
-    if (!current(page)) {
-      if (page === candidate) revoke(page);
-      throw new Error("Inactive");
-    }
-    const generation = page.generation;
-    if (reopen) {
+      if (sequence !== closeSequence) throw new Error("Viewer closed");
+      let page = candidate;
+      for (const old of pages.values()) {
+        if (old.spec.group !== group || old.spec.key !== key || (!complete && old.spec.primary?.socket !== primary?.socket)) continue;
+        if (!current(old)) {
+          if (old.uncertain) throw new Error("Issue unavailable");
+          continue;
+        }
+        if (complete && old.finished && old.spec.start === spec.start) { page = old; continue; }
+        // A drop can happen while resolving panes. Compare both rosters at
+        // the same point in time so the stale request keeps the surviving PTYs.
+        const retained = old.spec.agents.filter(a => !old.dropped.has(a.id));
+        const requested = agents.filter(a => !old.dropped.has(a.id));
+        if (isDeepStrictEqual({ ...old.spec, agents: retained }, { ...spec, agents: requested }) &&
+            requested.every(a => old.panes.get(a.id) === candidate.panes.get(a.id))) page = old;
+        else revoke(old);
+      }
+      pages.set(page.generation, page);
+      if (!current(page)) {
+        if (page === candidate) revoke(page);
+        throw new Error("Inactive");
+      }
+      const generation = page.generation;
+      if (reopen) {
+        const code = secret();
+        page.codes.set(code, { until: now() + 60000, file: "" });
+        return { generation, code };
+      }
+      if (page.feed || (page.lastLaunch && now() - page.lastLaunch < (onlyMissing ? 5500 : 5000))) return { generation };
       const code = secret();
-      page.codes.set(code, { until: now() + 60000, file: "" });
-      return { generation, code };
+      const file = writeLaunchFile(root, record, code);
+      page.lastLaunch = now();
+      page.codes.set(code, { until: now() + 60000, file });
+      return { generation, file };
+    } finally {
+      registering--;
+      markActive();
     }
-    if (page.feed || (page.lastLaunch && now() - page.lastLaunch < (onlyMissing ? 5500 : 5000))) return { generation };
-    const code = secret();
-    const file = writeLaunchFile(root, record, code);
-    page.lastLaunch = now();
-    page.codes.set(code, { until: now() + 60000, file });
-    return { generation, file };
   };
   const control = async (input: {
     op: string; socket?: string; reopen?: boolean; generation: string; registration: Registration; titles: string[]; onlyMissing: boolean; file?: string
   }) => {
     if (stopped) throw new Error("Viewer stopped");
-    if (input.op === "health") return { build };
+    if (input.op === "health") { markActive(); return { build }; }
     if (input.op === "shutdown") { stop(); return {}; }
     if (input.op === "register") return register(input.registration, input.onlyMissing, input.reopen);
     if (input.op === "probe" || input.op === "close" || input.op === "finish") {
@@ -553,6 +586,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       }
       const scoped = resolvePage(url);
       if (!scoped) return deny();
+      markActive();
       const { path, page } = scoped;
       if (path === "config") {
         const { key, agents, settings } = page.spec;
@@ -606,9 +640,11 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
         for (const { file } of page.codes.values()) if (file) clearLaunches(page, Infinity, file);
         page.feed = { socket: ws, id: secret() };
         page.lastLaunch = 0;
+        markActive();
         ws.on("close", () => {
           if (page.feed?.socket !== ws) return;
           page.feed = undefined;
+          markActive();
           for (const view of page.views.values()) view.close();
         });
         send(ws, { ready: true, feed: page.feed.id, finished: page.finished, dropped: [...page.dropped] });

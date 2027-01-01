@@ -93,6 +93,27 @@ export function currentRunner(root: string, issue: number): RunnerRecord | undef
   return owners.find(r => r.purpose === "coordinator") ?? owners[0];
 }
 
+export function liveRunners(root: string): RunnerRecord[] {
+  return records(root, null).map(r => r.row).filter(r => r.owner && liveRunner(r));
+}
+
+export function deadRunners(root: string): number[] {
+  const issues = new Set<number>();
+  for (const { row } of records(root, null)) {
+    if (row.owner && (row.purpose === "start" || row.purpose === "coordinator") &&
+        row.issue !== null && !liveRunner(row)) {
+      issues.add(row.issue);
+    }
+  }
+  return [...issues].sort((left, right) => left - right);
+}
+
+export async function observeLiveRunners(root: string): Promise<RunnerRecord[]> {
+  const owners = records(root, null).map(r => r.row).filter(r => r.owner);
+  const live = await Promise.all(owners.map(inspectRunner));
+  return owners.filter((_, i) => live[i]);
+}
+
 export async function observeRunner(root: string, issue: number) {
   const owners = records(root, issue).map(r => r.row).filter(r => r.owner);
   const live = await Promise.all(owners.map(inspectRunner));

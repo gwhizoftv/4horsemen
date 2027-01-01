@@ -652,16 +652,21 @@ The server opens no browser. Repeating the command moves control only when
 the new page connects. Ctrl-C in the tunnel command leaves the server running. Permission and interrupt callbacks replace the current agent's `owner-observation.json` with session,
 action, turn and receipt identity. They do not record prompts or tool arguments.
 
-Closing the browser detaches its clients. The coordinator, agents and daemon survive.
-Use `coord attach 42` to reconnect. After a failed launch or a five-second
-page timeout, use the printed tmux commands or retry attach. A late page can
-still connect. The browser's `-_xterm-` links and the commands' `-_fallback-`
-links use the same tmux server and independent window selections. After an
-upgrade the next open replaces the old daemon and closes its pages. Reattach
-other open issues to restore their views. Agents continue running in tmux.
-Explicit detach and wipe revoke the matching page and close matching
-Terminal windows, including those opened with an attach override, before
-killing sessions. Uninstall also shuts down the daemon for that workspace.
+Closing the browser detaches its clients while an active run, live runner or
+manual session remains. Once no run or manual session is active and no page is
+open (including finished report pages), the browser server exits automatically
+about 10–12 seconds after the last activity or live runner. After it exits,
+`coord N` prints the saved finished report and `coord remote` starts a fresh
+server and opens the report in a new page. Use `coord attach 42` to reconnect
+to an active run. After a failed launch or a five-second page timeout, use the
+printed tmux commands or retry attach. A late page can still connect. The
+browser's `-_xterm-` links and the commands' `-_fallback-` links use the same
+tmux server and independent window selections. After an upgrade the next open
+replaces the old daemon and closes its pages. Reattach other open issues to
+restore their views. Agents continue running in tmux. Explicit detach, abandon
+and wipe revoke the matching page and close matching Terminal windows,
+including those opened with an attach override, before killing sessions.
+Uninstall also shuts down the daemon for that workspace.
 
 ### Terminal sessions and recovery
 
@@ -743,6 +748,31 @@ branch keep local commits, staged and unstaged edits and untracked work.
 Before switching branches, coordination checks the whole batch. Dirty work in
 a clone that needs to switch blocks the batch. Git checks out the existing
 issue branch or creates it at the baseline. Agents stay on the prepared branch.
+
+### What each way of ending a run leaves behind
+
+| How the run ends or stops | Agents and tmux | Browser page and server | Clones | Saved state and logs | Next command |
+| --- | --- | --- | --- | --- | --- |
+| Complete (`coord N` / `coord run`) | Closed (exact workspace/issue sessions only) | Page becomes a read-only report; server exits ~10–12 s after the page closes and no run/manual session remains | Eligible `issue-N/<agent>` clones returned to `origin/<base>` | Kept (analytics and report stay readable) | `coord N` (prints report) or `coord remote ... N` (opens report) |
+| Abandon (`coord abandon --issue N` or answering `abandon`) | Closed (exact workspace/issue sessions only); live coordinator stopped first | Page revoked; idle server exits ~10–12 s later when unused | Untouched; uncommitted and unpushed work never discarded; clones off base or dirty are reported | Kept (marked `abandoned`; repeating abandon is safe) | Inspect clones, or `coord reset-clones N` for `issue-N/*` branches |
+| Quit (`q` then Enter or `n`, default) | Kept running | Kept open while tmux session lives | Untouched | Kept open and resumable | `coord N` to rejoin, or `coord detach N --config ... --coord-runtime ...` |
+| Quit (`q` then `y`) | Closed (same teardown as `detach`) | Page revoked; idle server exits ~10–12 s later when unused | Untouched | Kept open and resumable | `coord N --config ... --coord-runtime ...` |
+| Ctrl-C, EOF, `SIGINT` / `SIGTERM` | Kept running (no prompt) | Kept open while tmux session lives | Untouched | Kept open and resumable | `coord N` to rejoin, or `coord detach N --config ... --coord-runtime ...` |
+| Detach (`coord detach N`) | Closed (exact workspace/issue sessions only); live coordinator stopped first | Page revoked; idle server exits ~10–12 s later when unused | Untouched (`detach manual` checks and returns clean, pushed clones to base) | Kept open and resumable | `coord N` |
+| Coordinator crash (dead `start`/`coordinator` claim or missing/abnormal log exit) | Left running until closed or resumed | Page shows stopped console until closed | Untouched | Kept open (never treated as ended) | Next workspace command reports leftover agents and offers close or resume; `status` prints exact commands read-only |
+| Paused / held / waiting run merged by hand | Closed only if owner confirms ending the run | Page revoked only if owner confirms | Untouched; off-base/dirty clones reported if ended | Kept paused unless owner confirms; confirming marks `abandoned` | Confirm the prompt, or run `coord abandon --issue N --coord-runtime ...` |
+
+Starting or hosting an issue checks other issues in the same workspace first.
+Leftover sessions from other issues are listed with an offer to close them or
+resume that issue; closing a leftover takes its `detach` claim without stopping
+a live coordinator and rechecks both run and tmux session identity first. If
+another live coordinator or an unclosed leftover session still uses any of the
+same clones, startup refuses before touching clones and names the conflicting
+run and exact cleanup command. Disjoint `--agents` rosters may run side by
+side. A squash merge from an unrelated branch with the GitHub issue left open
+cannot be detected automatically; run `coord abandon --issue N` to end that run.
+Scripts that previously sent only `q` to stop the coordinator should send `q`
+followed by Enter, or send Ctrl-C / `SIGTERM`.
 
 Nudge delivery uses literal `send-keys -l` (not paste-buffer — some TUIs such
 as Antigravity ignore paste). New agents default to `delivery: both` except

@@ -374,3 +374,119 @@ export const assessFollowUpIssue = async (input: {
   }
   return { status: "satisfied", followUp: { number, url: issue.url, revisionCommitSha: input.revisionCommitSha } };
 };
+
+const issueStateSchema = z.object({
+  state: z.string(),
+  closedAt: z.string().nullable().optional()
+});
+
+const mergedPullRequestListSchema = z.array(
+  z.object({
+    headRefName: z.string(),
+    url: z.string()
+  })
+);
+
+const pullRequestViewSchema = z.object({
+  state: z.string(),
+  baseRefName: z.string()
+});
+
+const compareStatusSchema = z.object({
+  status: z.string()
+});
+
+const githubPullRequestRepository = (url: string): string | null => {
+  const matched = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/[1-9][0-9]*\/?$/i.exec(url);
+  return matched?.[1] ?? null;
+};
+
+/** Read-only check for whether a paused run's issue was closed or its work was merged on GitHub. */
+export const finishedOnGitHub = async (input: {
+  origin: string;
+  issue: number;
+  pullRequest?: string | null;
+  branches: readonly string[];
+  commits?: readonly string[];
+  baseBranch: string;
+  since: string;
+  cwd: string;
+  runner: CommandRunner;
+}): Promise<string | null> => {
+  const repository = githubRepositoryFromOrigin(input.origin);
+  if (repository === null) return null;
+  const sinceMs = Date.parse(input.since);
+
+  const runGhJson = async (argv: readonly string[]): Promise<unknown | null> => {
+    try {
+      const result = await input.runner(argv, input.cwd);
+      if (result.exitCode !== 0) return null;
+      return JSON.parse(result.stdout) as unknown;
+    } catch {
+      return null;
+    }
+  };
+
+  const checkIssueClosed = async (): Promise<string | null> => {
+    const raw = await runGhJson([
+      "gh", "issue", "view", String(input.issue), "--repo", repository, "--json", "state,closedAt"
+    ]);
+    const parsed = issueStateSchema.safeParse(raw);
+    if (!parsed.success || parsed.data.state.toUpperCase() !== "CLOSED") return null;
+    const closedAt = parsed.data.closedAt ?? null;
+    if (closedAt === null) return null;
+    const closedMs = Date.parse(closedAt);
+    if (!Number.isFinite(closedMs) || (Number.isFinite(sinceMs) && closedMs < sinceMs)) return null;
+    return `GitHub issue #${input.issue} was closed on ${closedAt}.`;
+  };
+
+  const checkRecordedPr = async (): Promise<string | null> => {
+    const url = input.pullRequest ?? null;
+    if (url === null) return null;
+    const prRepo = githubPullRequestRepository(url);
+    if (prRepo === null || prRepo.toLowerCase() !== repository.toLowerCase()) return null;
+    const raw = await runGhJson(["gh", "pr", "view", url, "--json", "state,baseRefName"]);
+    const parsed = pullRequestViewSchema.safeParse(raw);
+    if (!parsed.success) return null;
+    if (parsed.data.state.toUpperCase() !== "MERGED" || parsed.data.baseRefName !== input.baseBranch) return null;
+    return `Pull request ${url} was merged into ${input.baseBranch}.`;
+  };
+
+  const checkBranchPrs = async (): Promise<string | null> => {
+    if (input.branches.length === 0) return null;
+    const branchSet = new Set(input.branches);
+    const raw = await runGhJson([
+      "gh", "pr", "list", "--repo", repository, "--state", "merged",
+      "--base", input.baseBranch, "--search", `merged:>=${input.since}`,
+      "--limit", "200", "--json", "headRefName,url"
+    ]);
+    const parsed = mergedPullRequestListSchema.safeParse(raw);
+    if (!parsed.success) return null;
+    const matched = parsed.data.find((pr) => branchSet.has(pr.headRefName));
+    if (matched === undefined) return null;
+    return `Pull request ${matched.url} (${matched.headRefName}) was merged into ${input.baseBranch}.`;
+  };
+
+  const checkCommits = async (): Promise<string | null> => {
+    const uniqueCommits = [...new Set((input.commits ?? []).filter((sha) => sha.trim() !== ""))];
+    if (uniqueCommits.length === 0) return null;
+    const results = await Promise.all(uniqueCommits.map(async (sha): Promise<string | null> => {
+      const raw = await runGhJson([
+        "gh", "api", `repos/${repository}/compare/${encodeURIComponent(input.baseBranch)}...${encodeURIComponent(sha)}`
+      ]);
+      const parsed = compareStatusSchema.safeParse(raw);
+      if (!parsed.success) return null;
+      if (parsed.data.status !== "behind" && parsed.data.status !== "identical") return null;
+      return `Commit ${sha.slice(0, 12)} is already merged into ${repository} ${input.baseBranch}.`;
+    }));
+    return results.find((entry) => entry !== null) ?? null;
+  };
+
+  const [closed, recordedPr, branchPr, commit] = await Promise.all([
+    checkIssueClosed(),
+    checkRecordedPr(),
+    checkBranchPrs(),
+    checkCommits()
+  ]);
+  return closed ?? recordedPr ?? branchPr ?? commit;
+};

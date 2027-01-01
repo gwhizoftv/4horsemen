@@ -1437,3 +1437,60 @@ it.for([true, false])("retires a missing primary (another session remains: %s)",
     expect((await fetch(daemonAddress(record) + path)).status).toBe(403);
   } finally { stop(); await wait(20); await runner(["kill-server"]); }
 });
+
+it("stays alive for active runs, live runners and open finished reports, then exits after 10s idle and reopens reports", async () => {
+  const { root, paths } = fixture({ roster: ["codex", "claude"] });
+  mkdirSync(join(root, "owner-ui"), { mode: 0o700 });
+  const url = "https://github.com/example/app/pull/55";
+  mutateCursorsState(paths, s => ({ ...s, completed: true, publication: { ...s.publication, url } }));
+  let time = Date.now();
+  const { record, stop } = await serve(root, fake, mockRunner, () => time);
+  const { control, redeem, connect } = requests(record);
+  const claim = claimRunner(root, 2, "coordinator");
+  try {
+    // 1. Active manual registration keeps the server alive past 10s.
+    await control("register", { registration });
+    time += 12000;
+    await wait(2300);
+    expect(readDaemon(root)?.instance).toBe(record.instance);
+    expect((await control("health")).status).toBe(200);
+
+    // 2. Closing the manual page still leaves the live runner claim keeping the server alive.
+    await control("close", {
+      titles: new TmuxController(undefined, null, null, null, undefined, "test").ownerTerminalTitles("manual", ["claude"])
+    });
+    time += 12000;
+    await wait(2300);
+    expect(readDaemon(root)?.instance).toBe(record.instance);
+
+    // 3. A connected finished report keeps the server alive after the runner claim is released.
+    const finishedSpec = { ...registration, key: 1, primary: null, start: startIdentity(root, 1) };
+    const { file } = await (await control("register", { registration: finishedSpec })).json();
+    const path = (await redeem(launchUrl(file))).headers.get("location")!;
+    const feed = connect(path + "status");
+    await once(feed, "message");
+    claim.release();
+    time += 12000;
+    await wait(2300);
+    expect(readDaemon(root)?.instance).toBe(record.instance);
+    expect(feed.readyState).toBe(WebSocket.OPEN);
+
+    // 4. Closing the last feed lets the server exit once 10s pass with no active runs or pages.
+    const feedClosed = once(feed, "close");
+    feed.close();
+    await feedClosed;
+    time += 12000;
+    await expect.poll(() => readDaemon(root), { timeout: 5000 }).toBeNull();
+    expect(existsSync(daemonFile(root))).toBe(false);
+
+    // 5. A new server on the same root rebuilds and serves the finished report from saved state.
+    const restarted = await serve(root, fake, mockRunner, () => time);
+    try {
+      const next = requests(restarted.record);
+      const { code } = await (await next.control("register", { registration: finishedSpec, reopen: true })).json();
+      const nextPath = (await next.redeem(next.origin + "/launch/" + code)).headers.get("location")!;
+      const config = await (await fetch(next.origin + nextPath + "config")).json();
+      expect(config.finished).toMatchObject({ url, report: expect.stringContaining(url) });
+    } finally { restarted.stop(); }
+  } finally { claim.release(); stop(); }
+}, 25000);

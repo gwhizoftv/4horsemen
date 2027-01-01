@@ -190,6 +190,7 @@ describe("foreground owner terminal", () => {
     await f.send("\r");
     expect(f.commands.steer).toHaveBeenLastCalledWith("a".repeat(58));
     await f.send("q");
+    await f.send("\r");
     expect(f.stop).toHaveBeenCalledTimes(1);
   });
 
@@ -213,6 +214,37 @@ describe("foreground owner terminal", () => {
     expect(f.commands.steer).toHaveBeenCalledTimes(2);
   });
 
+  it("prompts on q with y, Enter, n, Esc, mistyped keys, paste and Ctrl-C", async () => {
+    const f = fixture();
+    await f.send("q");
+    expect(f.stop).not.toHaveBeenCalled();
+    expect(f.printed()).toContain("Also close the agents? [y/N]");
+    await f.send("x");
+    expect(f.stop).not.toHaveBeenCalled();
+    await f.send("q");
+    expect(f.stop).not.toHaveBeenCalled();
+    await f.send("yy");
+    expect(f.stop).not.toHaveBeenCalled();
+    await f.send("\x1b");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(f.stop).not.toHaveBeenCalled();
+    await f.send("s");
+    expect(f.commands.status).toHaveBeenCalledOnce();
+    await f.send("q");
+    await f.send("y");
+    expect(f.stop).toHaveBeenCalledExactlyOnceWith("close");
+
+    const f2 = fixture();
+    await f2.send("q");
+    await f2.send("n");
+    expect(f2.stop).toHaveBeenCalledExactlyOnceWith("quit");
+
+    const f3 = fixture();
+    await f3.send("q");
+    await f3.send("\x03");
+    expect(f3.stop).toHaveBeenCalledExactlyOnceWith("interrupt");
+  });
+
   it.each(["q", "\x03", "\x04", "end", "error", "abort", "SIGTERM"])("restores terminal and removes its listeners on %j", async (reason) => {
     const before = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
     const f = fixture();
@@ -220,6 +252,7 @@ describe("foreground owner terminal", () => {
     if (reason === "abort") f.controller.abort();
     else if (reason === "end" || reason === "error") f.input.emit(reason);
     else if (reason === "SIGTERM") process.emit("SIGTERM");
+    else if (reason === "q") { await f.send("q"); await f.send("\r"); }
     else await f.send(reason);
     expect(f.input.isRaw).toBe(false);
     expect(f.input.isPaused()).toBe(true);
