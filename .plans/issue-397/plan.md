@@ -1,181 +1,241 @@
 # Plan: tests own, stop and verify every tmux server they start (#397)
 
+Revised from `414a227287629fe61aa57f431d3f626cc165d7f6` after three reviews and three ballots.
+
 ## Cause
 
-One leak path is now confirmed. On this Linux host, two servers from
-`test/cli.test.ts` ("hosts a paused run on an isolated tmux server") were still
-running while their `/tmp/coord-console-*` directories were gone. That test puts
-the socket directory in `roots`. When the test times out, Vitest runs `afterEach`
-while the body is still waiting. `afterEach` deletes the socket, so the body's
-later `tmux kill-server` cannot connect, and its exit code is ignored.
+One leak path is confirmed. On this Linux host, two servers from `test/cli.test.ts` ("hosts a paused run on an
+isolated tmux server") were still running while their `/tmp/coord-console-*` directories were gone. That test puts its socket
+directory in `roots`. When the test times out, Vitest runs `afterEach` while the body is still waiting. `afterEach`
+deletes the socket, so the body's later `tmux kill-server` cannot connect, and its exit code is ignored.
 
-So two rules drive the design: cleanup must run from a Vitest hook, not only from
-the body's `finally`, and a socket must never be deleted before its server has exited.
+So cleanup must run from Vitest hooks, not only from the body's `finally`, and a socket must never be deleted
+before its server has exited.
 
-Checked while planning with real tmux 3.6 and Vitest 4.1.12, using throwaway files outside the repository:
+Checked with real tmux 3.6, Vitest 4.1.12 and Node 26, using throwaway files outside the repository:
 
-- `onTestFinished` runs after a failure, `ctx.skip()` and a timeout, and after a
-  throwing `afterEach`. An error it throws fails the test and is reported beside the original error.
+- `onTestFinished` runs after a failure, a skip, a timeout and a throwing `afterEach`. An error it throws fails the test
+  and appears beside the original error. An `afterEach` in a setup file does not run if the test file's own `afterEach` throws.
 - `globalSetup` teardown runs after a worker is killed with SIGKILL. An error there makes the run exit 1.
-- `kill-server` returns 0 but leaves a pane that ignores SIGHUP running.
+- `kill-server` can return 0 while a pane process that ignores SIGHUP survives. If its shell exits first, that process gets a new parent.
 - A server started only through `TMUX=<socket>,1,0` has no socket path in its command line.
-- With a missing `TMUX_TMPDIR`, `tmux -L` silently uses the shared `/tmp/tmux-<uid>`. With a missing parent directory, `tmux -S` starts nothing.
+- With a missing directory, `tmux -L` with `TMUX_TMPDIR` silently uses the shared `/tmp/tmux-<uid>`. `tmux -S` starts nothing.
+- A variable in the starting client's environment can be read back with `show-environment -g`. Later clients do not change it.
+- A nested Vitest run with one throwing and one timed-out test takes about a second and runs both cleanup hooks. Its JSON report
+  hides the timeout message, but the console output shows it.
 
 ## Exact File List to be changed or deleted
 
-- `test/tmux.test.ts`: move its six real-server fixtures to the helper and add the regression tests.
-- `test/xtermDaemon.test.ts`: move its two real-server fixtures to the helper.
-- `test/cli.test.ts`: move the isolated-server test to the helper.
-- `vitest.config.ts`, `vitest.system.config.ts`: add the helper's `globalSetup` file.
-- `CONTRIBUTING.md`: one sentence telling new tests to start tmux through the helper.
+- `test/tmux.test.ts`: move its six real-server fixtures to the helper, drain servers before `roots` removal, add the regression tests.
+- `test/xtermDaemon.test.ts`: move its two real-server fixtures to the helper, register daemon shutdown, drain before `roots` removal.
+- `test/cli.test.ts`: move the isolated-server test to the helper, register its CLI child, drain before `roots` removal.
+- `test/verify-config.test.ts`: assert that the fast and system configs load the reclaim file.
+- `vitest.config.ts`, `vitest.system.config.ts`: add `globalSetup: ["./test/support/reclaimTmuxServers.ts"]`.
+- `package.json`: add the script `"test:reclaim-tmux": "node test/support/reclaimTmuxServers.ts"`.
 
-Nothing is deleted and nothing in `src/` changes. `vitest.e2e.config.ts` stays as it is, because
-`test/integration.test.ts` only uses an injected runner.
+Nothing is deleted and nothing in `src/` changes. `vitest.e2e.config.ts` stays as it is, because that tier starts no real server.
 
-### Audit: where real servers start today
+### Audit: tests that start real servers
 
 | Creation path | Servers | Cleanup today | After |
 | --- | --- | --- | --- |
-| `tmux.test.ts` owner text, review token and process replacement tests | one `-L` server each | `finally`, result ignored | helper |
-| `tmux.test.ts` `realOwnerViews` (all its callers) | main and `-pty`; also the `tmux` wrapper in `slowShellTabs` and `-S` clients in generated scripts | `stop()`, results ignored; a throw on the first skips the second | helper |
-| `tmux.test.ts` cleared startup output test | one `-L` server | `finally`, result ignored | helper |
-| `tmux.test.ts` clipboard drag test | main and `-pty` | two calls in sequence, results ignored | helper |
-| `xtermDaemon.test.ts` "preserves the original panes" | one `-L` server; node-pty clients | `serve()` runs before `try` | helper |
+| `tmux.test.ts` "types owner text exactly", "scopes Antigravity's review token", "replaces exactly the process it saw" | one `-L` server each | `finally`, result ignored | helper |
+| `tmux.test.ts` `realOwnerViews`, all its callers | main and `-pty`; also pasted shell commands through the `tmux` wrapper in `slowShellTabs`, and `-S` clients in generated scripts | `stop()`, results ignored; a throw on the first skips the second | helper |
+| `tmux.test.ts` "keeps cleared startup output" | one `-L` server | `finally`, result ignored | helper |
+| `tmux.test.ts` "copies real drags" (clipboard) | main and `-pty` | two calls in sequence, results ignored | helper |
+| `xtermDaemon.test.ts` "preserves the original panes" | one `-L` server; node-pty clients through `serve()` | `serve()` runs before `try` | helper |
 | `xtermDaemon.test.ts` "retires a missing primary" | one `-L` server | `serve()` runs before `try` | helper |
-| `cli.test.ts` "hosts a paused run" | one `-S` server; CLI children reach it through `TMUX` | `finally`, after `afterEach` may have deleted the socket | helper |
+| `cli.test.ts` "hosts a paused run" | one `-S` server; CLI children reach it through `TMUX` with `VITEST` removed | `finally`, possibly after `afterEach` deleted the socket | helper |
 
-By reading, the other tests that mention tmux use injected runners, stubbed methods, fake binaries,
-or production code that does nothing under `VITEST`. The traced run under Tests must confirm this,
-and the final table goes in the PR.
+### Audit: tests that mention tmux but start no server
+
+Established by reading. The traced run under Tests must confirm it, and the final tables go in the PR.
+
+| Tests | Why no server starts |
+| --- | --- |
+| Other `tmux.test.ts` tests | injected runners or the in-memory server; `runTmux` runs against a fake binary or `-V` |
+| Other `xtermDaemon.test.ts` tests | mock runner and fake PTY; the daemon tests register no real primary; two controllers only format titles |
+| Other `cli.test.ts` tests | stubbed controller methods, injected backends, or production code that does nothing under `VITEST` |
+| `detachIssue`, `ownerAttention`, `integration`, `runLoop.*` tests and `runLoopFixture.ts` | injected runners; omitted runners do nothing under `VITEST` |
+| `bootstrap`, `remoteView` | fake `tmux` binaries |
+| `doctor`, `install.*`, `onboard`, `wipeIssue`, `wrapper`, `agentLanguage` and the rest | version probes, text or names only |
 
 ### Changes at each site
 
-- Replace each `-L <name>` runner with `servers.runner("main", env)` or `servers.runner("pty", env)`.
-  Keep each fixture's current environment (`LC_ALL`, removed `TMUX`, and so on) and its argument rewriting.
-- `slowShellTabs` takes a socket path and its wrapper uses `-S '<path>'`.
-- Keep the existing `finally` blocks for ordering, but call `await servers.stop()` in place of `kill-server`.
-  This avoids re-indenting long tests. The xterm tests still stop their daemon first.
-- The xterm `serve()` calls can stay where they are: the cleanup hook is registered before tmux starts.
-- In the CLI test, the socket and the fake `gh` live in `servers.dir`, which is **not** added to `roots`.
-  Its synchronous `tmux()` function stays.
+- Replace each `-L <name>` runner with `servers.runner("main", env)` or `servers.runner("pty", env)`. Keep each fixture's
+  environment and argument rewriting. `slowShellTabs` takes a socket path, and its wrapper uses `-S '<path>'`.
+- Keep the existing `finally` blocks, but call `await servers.stop()` in place of `kill-server`.
+- In each of the three files, the existing `afterEach` first awaits `stopTmuxServers()` and then removes `roots`, with a 20-second limit.
+  Hooks in the shared fixture modules are registered earlier, so they already run later.
+- In the xterm tests, call `servers.defer(...)` with the daemon's `stop()` as soon as `serve()` returns.
+- In the CLI test, call `servers.defer(...)` right after each `spawn`. It sends SIGTERM, then SIGKILL after one second, and awaits exit.
+  The fake `gh` stays in its own `roots` directory; only the socket moves. The synchronous `tmux()` function stays, and the
+  test calls `await servers.observe("main")` after starting `sentinel`.
 
 ## Exact file list to be created
 
-- `test/support/tmuxServers.ts`: the helper below. Three test files need it, so it cannot live in one of them.
-- `test/support/reclaimTmuxServers.ts`: the `globalSetup` entry point. It is separate because
-  Vitest loads it in the main process, where test hooks such as `onTestFinished` must not be used.
-  It holds `closeServers` and `reclaimServers`, and `tmuxServers.ts` imports them.
+- `test/support/reclaimTmuxServers.ts`: ownership record, `closeServers`, `reclaimServers`, the `globalSetup` function and the direct entry point.
+  It imports only `node:` modules, so Vitest's main process and plain `node` can both load it without a build.
+- `test/support/tmuxServers.ts`: the per-test fixture. It is separate because it needs Vitest's `onTestFinished` and `runTmux` from `src/`, neither of which
+  the first file can import. Three test files share it.
 
-### Ownership
+### Fixture: `tmuxServers()`
 
-`tmuxServers(owner = process.pid)` creates a private directory,
-`<tmpdir>/coord-tmux-<pid namespace>-<owner pid>-XXXXXX`, and immediately registers
-`onTestFinished(close, 20_000)`. No server can start before both exist. Every socket is a
-`-S` path directly inside the directory. It returns:
+It creates a mode-0700 directory `/tmp/coord-tmux-<pid namespace>-<owner pid>-XXXXXX`, using the real path of `/tmp`. Before returning, it
+writes the record and registers `onTestFinished(close, 20_000)`, so both exist before any server can start. The PID namespace is the
+number in `/proc/self/ns/pid`, or `0` on macOS. Agent sandboxes may have their own PIDs, which would make a live owner look dead.
 
-- `dir`, for tests that need a path;
-- `runner(name, env)`, a `TmuxRunner` that rejects once cleanup has started, so a timed-out body cannot start another server;
-- `stop()`, which shares one cleanup promise with the hook and does not throw. The hook reports
-  any failure, so a cleanup error never replaces the test's own assertion error.
+`record.json`, replaced atomically, holds a random token, the allowed socket names (`main` and `pty`), and each observed server's PID and start time.
 
-The directory name is the whole ownership record. The PID namespace is the number in
-`/proc/self/ns/pid`, or `0` where that does not exist (macOS). Agent sandboxes can share `/tmp`
-but have their own PIDs, and without this part a live run in a sandbox would look dead.
+It returns:
+
+- `path(name)`, the absolute socket path;
+- `runner(name, env)`, a `TmuxRunner` that adds `COORD_TEST_TMUX_TOKEN` to the environment. After a command containing `new-session` it observes the server again,
+  which covers recreated servers. It tracks unfinished commands and rejects new ones once cleanup starts;
+- `env(name)`, the token and `TMUX` value for CLI children, and `observe(name)`, which records the server's PID and start time;
+- `defer(fn)`, a callback to run before tmux is stopped. If cleanup has already started, it runs at once, which covers a `serve()` that finishes late;
+- `stop()`, which shares one cleanup promise with the hook and does not throw.
+
+Cleanup runs the deferred callbacks in reverse order, each isolated and limited to two seconds. It then waits up to one second for unfinished commands and aborts the rest,
+and calls `closeServers`. Errors from every step are collected, and only the `onTestFinished` hook throws them, so they never replace the test's own error.
+`stopTmuxServers()` runs `stop()` for every active fixture. `onTestFinished` remains the backstop if `afterEach` throws.
 
 ### `closeServers(dir)`
 
-1. Find servers. Match `ps` rows that are tmux processes whose command names a socket in `dir`.
-   For each socket with no match, ask it for `#{pid}` with a one-second limit. A refused connection means already stopped.
-2. From one `ps` snapshot, record each server and all its descendants by PID and start time.
-   This covers panes, their children and the log recorders.
-3. Run `kill-server` on every socket in parallel, each with a one-second limit. One failure does not affect the others.
-4. Wait up to one second for the recorded processes to exit. Send SIGKILL to those that remain,
-   after checking PID and start time again, and wait up to one more second.
-5. Scan again. If nothing is found, remove `dir`. Otherwise repeat once, which also catches a server that was still starting.
-6. If a server or recorded process is still alive, or a socket neither refuses nor gives a PID, keep `dir`
-   and throw an error that lists every survivor's PID (or "unknown") and socket.
+1. Check the directory: a real directory, owned by this user, mode 0700, containing only the record, its temporary file and declared names
+   that `lstat` reports as sockets. Otherwise change nothing and report it.
+2. Find servers from three sources: recorded PIDs whose start time still matches, tmux processes in `ps` whose command names a declared socket,
+   and the PID each socket reports within one second.
+3. A responding server must return the record's token. If it does not, leave it and the directory alone and report it. A server that does not respond is
+   accepted only if it matches a recorded PID and start time, or its command names the private socket path.
+4. From one `ps` snapshot, record each accepted server and all its descendants by PID and start time. This is done before shutdown, so a child that outlives its shell is still tracked.
+5. Run `kill-server` on each accepted socket in parallel, each with a one-second limit, so one failure cannot affect another. Wait up to one second for exit. Send SIGKILL to recorded
+   processes that remain, after checking identity again, and wait up to one more second.
+6. Scan again. A server counts as gone only when its recorded process is gone, no tmux process names its socket, and the socket does not respond. A refused
+   connection alone is not enough. Repeat steps 2 to 5 once if anything is left, which also catches a server that was still starting.
+7. When nothing is left, unlink the sockets and record, then `rmdir`. There is no recursive delete. Otherwise keep the directory and report every survivor's PID and socket.
 
-A missing `dir` counts as already clean. An unavailable `ps` is an error, never proof of exit.
+A missing directory is already clean. An unavailable `ps` is an error, never proof of exit.
 
-### Interrupted workers
+### Interrupted workers: `reclaimServers(base = "/tmp")`
 
-`reclaimServers()` looks in `tmpdir()` only for directories with the exact name pattern. It acts on one only if it is
-a real directory (not a link), belongs to this user, carries this PID namespace, and its owner PID does not exist
-(`ESRCH`). It then calls `closeServers`. Any doubt means it is skipped.
+It looks in `base` only for directories with the exact name pattern and this PID namespace, whose owner PID does not exist (`ESRCH`). It calls `closeServers` on each
+and returns any problems. A directory without a record is removed only if empty, because no server starts before the record exists.
 
-The `globalSetup` function runs this at the start, which recovers from a whole run being killed, and again in
-teardown, which recovers from a worker killed during this run. At the start, a failure is a warning, so an old leftover
-cannot block testing. In teardown it throws and fails the run.
+- At the start of a run, problems are warnings, so an old leftover cannot block testing.
+- In teardown, a problem that was not already present at the start fails the run.
+- `pnpm test:reclaim-tmux` does the same on demand, without a test run, and exits 1 if anything could not be reclaimed.
 
 ## Reuse and Scope
 
-- Reuse `runTmux` and `TmuxRunner` from `src/tmux.ts`, including its `AbortSignal` argument for the time limits.
-- Reuse the existing `realOwnerViews`, `slowShellTabs`, `roots` and `ensureBuilt` fixtures, and the `globalSetup` and
-  `onTestFinished` features of Vitest. No new dependency.
-- `processIdentity` in `src/postComplete.ts` is private and runs `ps` once per PID. The helper needs the whole process tree
-  in one snapshot, so it does not export or reuse that function.
-- Test bodies, assertions and production behaviour do not change. I reviewed the loops in the tests being moved: each covers
-  a distinct agent, mode or wait, so their counts stay.
-- Cleaning up servers and socket files left by older versions is out of scope: nothing proves who owns them. #394 covers real runs.
+- Reuse `runTmux`, `TmuxRunner` and its `AbortSignal` argument for every test command. The reclaim file has one small `tmux` call of its own,
+  because plain Node cannot resolve `src/tmux.js` without a build.
+- Reuse `realOwnerViews`, `slowShellTabs`, `roots`, the existing `afterEach` hooks, `ensureBuilt`, the `tmuxInstalled` guard, and the setup-file check in `test/verify-config.test.ts`. No new dependency.
+- Follow the `ps` start-time approach of `processIdentity` in `src/postComplete.ts`. It is private and reads one PID at a time; this needs the whole tree in one snapshot.
+- Migrated test bodies, assertions and loop counts do not change. I reviewed the loops: each covers a distinct agent, mode or wait.
+- Servers and sockets left by older versions are out of scope, because nothing proves who owns them. #394 covers real runs.
 
 ## Tests
 
-Add one `describe.skipIf(!tmuxInstalled)` block to `test/tmux.test.ts`, using real tmux because process and socket
-lifetime is the behaviour under test. No Git repositories or clones are needed.
+Add one `describe.skipIf(!tmuxInstalled)` block to `test/tmux.test.ts`. Real tmux is needed because process and socket lifetime is the behaviour under test. No Git repositories are needed.
+Each test checks its own results and can run alone.
 
-1. **Failure after startup.** Two `it.fails` rows, one that throws and one that exceeds a short timeout. Each starts a main
-   server, whose pane ignores SIGHUP, and a `pty` server. A following test asserts that all server and pane PIDs are
-   dead and both directories are gone. The timeout row covers the confirmed leak.
-2. **Several servers.** In one fixture: a server stopped with SIGSTOP so `kill-server` hangs, a healthy one, and one that has already
-   exited and left its socket. With `process.kill` mocked to do nothing, cleanup must reject with the hung server's PID and socket
-   while the healthy server is gone. With the mock restored, a second cleanup must succeed and remove the directory.
-   A server in a separate fixture must keep its PID and session throughout.
-3. **Interrupted worker.** A `sleep` child stands in for the worker and owns a fixture. `reclaimServers()` leaves the fixture alone while
-   the child lives. After the child is killed, it stops the server and pane and removes the directory, while
-   the current worker's server survives.
+1. **Failure and timeout after startup.** Run one nested Vitest process on a small generated file, with one test that throws and one that exceeds a 300 ms limit. Each starts `main` and
+   `pty` servers, writes their server and process PIDs to a file, then fails. One pane has a child that ignores SIGHUP and outlives its shell. The outer test asserts that
+   startup was recorded for both, that the output contains the intended error and the timeout message but no cleanup error, and that every PID, socket and directory is gone. The nested file
+   does not call `stopTmuxServers()`, so this proves the hook itself works. One nested run covers both cases.
+2. **Several servers.** In one fixture, `main` is stopped with SIGSTOP so its `kill-server` hangs, and `pty` is healthy. A `process.kill` spy drops only SIGKILL for the hung PID and passes every
+   other call through, including signal 0. `closeServers` must report the hung PID and socket, keep its socket, and still stop `pty`. After the spy is restored in `finally`, a second call
+   must succeed. `pty` has by then exited and left its real socket behind, so this also covers an already stopped server. A server in a separate fixture keeps its PID, session and socket throughout.
+3. **Interrupted worker.** Use a private base directory, so other runs never see these fixtures. A `sleep` child stands in for the owner.
+   While it lives, `reclaimServers(base)` changes nothing. After it is killed, its server, pane and directory go. A second dead-owner directory, whose socket belongs
+   to a server without the token, is left running and reported. A fixture owned by the current worker also survives. The test stops the mismatched server itself through a deferred callback.
+4. In `test/verify-config.test.ts`, extend the existing "test Git isolation" config check with one assertion that `fastConfig` and `systemConfig` load the reclaim file.
 
-These fail before the change because the helper does not exist. The timeout row also fails if cleanup moves back into `finally`.
+These fail before the change because neither the helper nor the config entry exists.
 
 Commands for the implementer:
 
 - `pnpm lint` and `pnpm typecheck`
-- `pnpm vitest run --config vitest.config.ts test/tmux.test.ts test/xtermDaemon.test.ts`
+- `pnpm vitest run --config vitest.config.ts test/tmux.test.ts test/xtermDaemon.test.ts test/verify-config.test.ts`
 - `pnpm vitest run --config vitest.system.config.ts test/cli.test.ts`
+- `pnpm test:reclaim-tmux`
 
-This issue is about the tests themselves, so this plan also asks for **one wider run**: `pnpm test:fast`, `pnpm test:system`
-and `pnpm test:e2e` once each, with a temporary `tmux` wrapper first on `PATH` that logs its arguments and `TMUX`, then runs the
-real tmux. Use the log to complete the audit table. Any server-starting command outside a `coord-tmux-*` directory is a missed
-fixture. Compare tmux processes and the names in the shared tmux directory before and after: this run must add none,
-and existing sessions must survive.
+This issue is about the tests themselves, so this plan also asks for **one wider run**: `pnpm test:fast`, `pnpm test:system` and `pnpm test:e2e` once each, with a temporary `tmux` wrapper first on
+`PATH` that logs its arguments and `TMUX`, then runs the real tmux. Any command that starts a server outside a private fixture directory is a missed fixture. Compare tmux processes and the names in the shared
+tmux directory before and after: this run must add none, and existing sessions must survive.
 
-Also once, by hand: kill a Vitest worker with SIGKILL while a fixture server is running, and confirm that teardown reclaims it.
-Record the results in the PR. Do not commit the wrapper.
+Also once, by hand: kill a Vitest worker with SIGKILL while a fixture server is running, and confirm that teardown reclaims it. Record the results in the PR. Do not commit the wrapper.
 
 ## Alternatives Rejected
 
 - **Only fix the `finally` blocks.** They run too late on a timeout, which is the confirmed leak.
-- **A private `TMUX_TMPDIR` with `-L`.** If the directory is gone, tmux falls back to the shared directory. `-S` fails safely.
-- **Put the socket directory in `roots`.** That deletes sockets before their servers exit.
+- **A private `TMUX_TMPDIR` with `-L`.** It falls back to the shared directory when its own is gone. `-S` fails safely.
+- **Cleanup in a shared setup file.** It is skipped if a test file's own `afterEach` throws.
 - **Match names in the shared tmux directory.** This cannot prove ownership and could hit a concurrent run.
-- **A watchdog process per fixture.** It adds another process that can leak. Setup and teardown cover the same case.
-- **Store the owner's start time to detect PID reuse.** Clock changes can alter the reported time and make a live owner
-  look dead. Checking only that the PID exists can delay reclaiming, but cannot stop a live run.
+- **A watchdog process per fixture, or signal and exit handlers.** They add processes or shutdown paths that can fail themselves. Teardown, the next run and the direct command cover the same cases.
+- **A separate registry of leases.** A second location must be kept consistent. The record lives in the directory it describes.
+- **Use the owner's start time to detect PID reuse.** A clock change could make a live owner look dead. Checking only that the PID exists can delay reclaiming but cannot stop a live run.
 
 ## Risks and Mitigations
 
-- **Stopping something that is not ours.** Only sockets inside a private, randomly named directory are used, and SIGKILL goes only to
-  recorded processes whose PID and start time still match.
-- **PID reuse or a different PID namespace.** Leftovers may stay until a later run. This is the safe direction.
-- **A pane process detached from its server before cleanup.** Once it has another parent it cannot be found. No current fixture does this;
-  the before-and-after process comparison checks it.
-- **Long socket paths on macOS (limit about 104 bytes).** With the usual macOS temporary directory the longest path is about 85 bytes. A longer
-  one makes tmux fail visibly.
-- **Slower tests.** Normal cleanup adds a few `ps` calls. Only a hung server reaches the time limits, about six seconds in
-  the worst case, which is inside the hook's 20-second limit.
-- **Overlapping reclaimers.** Two runs may clean the same dead owner's directory. Each step accepts a process or file that is already gone.
+- **Stopping something that is not ours.** Cleanup needs the private directory checks plus a matching token, a recorded identity, or the private path in the tmux command. Anything ambiguous is kept and reported.
+- **Clock changes altering a reported start time.** A mismatch stops a signal from being sent, but does not count as exit: the command and socket checks must also find nothing.
+- **PID reuse or another PID namespace.** Leftovers may stay longer. This is the safe direction.
+- **A pane process detached from its server before cleanup starts.** It can no longer be linked to the server. No current fixture does this, and the before-and-after process comparison checks it.
+- **Cleanup that takes too long.** The step limits add up to about nine seconds in the usual worst case of one deferred callback, within the 20-second hook limit. Normal cleanup adds a few `ps` calls.
+- **Overlapping reclaimers.** Two runs may clean the same dead owner's directory. Every step accepts a process or file that is already gone.
+- **Nested Vitest in a test.** It uses only its own temporary directory and config, and its process is stopped in `finally`.
 
 ## Conclusion
 
-Give each fixture a private socket directory and a cleanup hook before its first server starts, verify process exit before
-removing sockets, and reclaim directories whose worker is dead. This fixes the confirmed timeout leak and the
-visible cleanup gaps with two small support files and no production change.
+Each fixture gets a private, recorded socket directory and a cleanup hook before its first server starts. Cleanup stops related processes first, proves that servers and their children have exited, and only then removes
+sockets. Directories whose worker is dead are reclaimed by teardown, the next run or a direct command. This fixes the confirmed timeout leak and the visible gaps with two support files and no production change.
+
+## Review Dispositions
+
+### Claude review `06d3d2b790daaf3e32235b341f9ab5eca2f321aa`
+
+- L1, `/tmp` instead of `tmpdir()`: incorporated in Fixture and Interrupted workers.
+- L2, stop the CLI child: incorporated in Changes at each site.
+- L3, test the `globalSetup` wiring: incorporated as test 4.
+- Findings A1 to A4 and C1 to C4 concern the other plans. This design avoids the same problems.
+
+### Codex review `cc96420119d63e9ea459de044818a8c264aa7b6e`
+
+- Claude 1, ownership before recovery: incorporated through the record, token, entry checks and non-recursive removal. Test 3 covers a mismatched live server.
+- Claude 2, unknown PIDs and refused connections: incorporated through `observe`, the recorded identities and `closeServers` step 6.
+- Claude 3, tests that depend on a later test: incorporated as the nested run in test 1.
+- Its Antigravity findings concern that plan. The child that outlives its shell and the real timeout are in test 1 here, and the failed server is the first declared in test 2.
+
+### Antigravity review `a970756517b7b243e374e82ca438bfe8c16afaac`
+
+- Claude 1, CLI child, `gh` and socket filter: incorporated in Changes at each site and `closeServers` step 1.
+- Claude 2, daemon shutdown and hook order: incorporated through `defer` and draining in `afterEach` before `roots` removal.
+- Claude 3, macOS path length and real paths: incorporated in Fixture.
+- Claude 4, direct command, narrow fault injection, independent tests and no `CONTRIBUTING.md` edit: all incorporated.
+- Its Codex and Antigravity findings concern those plans. Commands are rejected once cleanup starts, `-S` is used throughout, and the traced run stays.
+
+### Required changes
+
+- [ballot:claude#1] Incorporated: Fixture and Interrupted workers use the real path of `/tmp`.
+- [ballot:claude#2] Incorporated: `defer`, with isolated callbacks, for the CLI child and the daemon.
+- [ballot:claude#3] Incorporated: `lstat` socket check; `gh` stays in `roots`.
+- [ballot:claude#4] Incorporated: `observe`, refreshed after each `new-session`.
+- [ballot:claude#5] Incorporated: test 1 is self-contained and uses a real Vitest timeout.
+- [ballot:claude#6] Incorporated: test 2's spy drops one signal for one PID. The unrelated server has its own fixture.
+- [ballot:claude#7] Incorporated with one change: the directory may also hold the record that the other ballots require. Test 3's skipped case uses a mismatched server, the more dangerous case. The mode and entry checks share the same "change nothing and report" path.
+- [ballot:claude#8] Incorporated: test 4 and the file list.
+- [ballot:codex#1] Incorporated: `/tmp` for creation and discovery; `gh` stays outside.
+- [ballot:codex#2] Incorporated: the record, token, and owner, namespace, link and entry checks. Test 3 covers the mismatch.
+- [ballot:codex#3] Incorporated: recorded identities are checked independently of sockets and command lines.
+- [ballot:codex#4] Incorporated: callbacks and unfinished commands drain before servers stop and before `roots` removal, with `onTestFinished` as the fallback.
+- [ballot:codex#5] Incorporated: test 1.
+- [ballot:codex#6] Incorporated: test 2, with the spy restored in `finally`.
+- [ballot:antigravity#1] Incorporated: Fixture and Interrupted workers.
+- [ballot:antigravity#2] Incorporated: the record with declared names, token and identities, and `closeServers` steps 1 to 3.
+- [ballot:antigravity#3] Incorporated: `defer`, the separate `gh` directory and the socket check.
+- [ballot:antigravity#4] Incorporated: `stopTmuxServers()` runs first in each file's `afterEach`.
+- [ballot:antigravity#5] Incorporated: the direct entry point, the `package.json` script and test 4.
+- [ballot:antigravity#6] Incorporated: tests 1 to 3, including the child that outlives its shell. Servers shut down in parallel, so there is no cleanup order to skip; test 2 fails the first declared server.
+- [ballot:antigravity#7] Incorporated: the `CONTRIBUTING.md` edit is gone, and both audit tables are in this plan.
