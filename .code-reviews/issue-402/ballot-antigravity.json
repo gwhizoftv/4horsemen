@@ -1,0 +1,30 @@
+{
+  "actionId": "59c70302-77ea-44af-8ba4-8f0afb7b81a2",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "bcbd0d74dc5f19a06e4067be29d996330443359f",
+      "path": ".signals/issue-402/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f7063c1b573202947e83c322b57564be81d55d58",
+      "path": ".signals/issue-402/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "a31fd3ba9d5b0f148ad1b5d441b4432777811398",
+      "path": ".signals/issue-402/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "bf902b08ea9c7d8ca8fdc0eecee1ea06b2bd7798914cc9a2a76f4d9af39005a8",
+  "issue": 402,
+  "issueSessionId": "issue-402:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "Claude (f7063c1b573202947e83c322b57564be81d55d58) earned the highest comparison score (100/100) with zero observed defects, passing all standalone Bash 3.2 launcher_settings and real OpenCode v2.2.2 probes (including --prompt mini --model, where Codex's early mini/run return fails), keeping the implementation compact and readable, and providing the strongest real-tmux quoting and refusal tests. Coordinator-recorded candidate verification results were missing for all three pins, so this choice rests on full diff review and symmetric standalone checks without running any implementation's test suites.",
+  "requiredChanges": [],
+  "responseSha256": "ed57b9c3b60726995ca5862df4c37a582ce62e4a75861c6fce203ba676f2e632"
+}

@@ -1,0 +1,32 @@
+{
+  "actionId": "66430e78-8273-4081-80f2-387f65e2c94c",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "bcbd0d74dc5f19a06e4067be29d996330443359f",
+      "path": ".signals/issue-402/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f7063c1b573202947e83c322b57564be81d55d58",
+      "path": ".signals/issue-402/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "a31fd3ba9d5b0f148ad1b5d441b4432777811398",
+      "path": ".signals/issue-402/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "bf902b08ea9c7d8ca8fdc0eecee1ea06b2bd7798914cc9a2a76f4d9af39005a8",
+  "issue": 402,
+  "issueSessionId": "issue-402:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "Codex has the highest complete score in my comparison (96.25, against 90 for Antigravity and 87.5 for my own) and no critical failure, so this vote does not depart from it. In identical checks with stub CLIs, all three pins passed every planned launch and refusal. Codex is also the only pin that keeps an explicit OpenCode subcommand working after an option: the other two turn `--standalone mini --model x` into a doubled `mini`, which OpenCode 2.2.2 rejects. It is the only one that tests an outdated Grok launcher with effort set, its docs are the most complete, and its source diff is the smallest. Its one real defect is the unplanned refusal of `auto`. I removed that block in a scratch copy, and the other 44 launcher checks gave the same results. I am not requiring a change for an OpenCode prompt or agent named exactly `mini` or `run`, because that input is contrived and fails just as it does today. Two uncertainties remain: no recorded check results were listed for any pin, and whether OpenCode's default background service applies the model is unverified for all three. Neither favours one pin over another.",
+  "requiredChanges": [
+    "scripts/lib/launcher.sh:491-494: remove the launcher's own refusal of a Copilot model named auto. The approved plan says manual mode accepts a supplied model when none is saved, and Copilot's help documents auto. Today start-copilot.sh --model auto starts Copilot outside an issue; at this pin it exits 1. Issue launches stay protected, because src/state.ts:306 refuses auto in the config and src/cli.ts:935 and 1027 refuse it at issue start and launch. Cover it in the existing Copilot launcher test with one manual run using --model auto that reaches the stub with that argument."
+  ],
+  "responseSha256": "455f46a512c531689310408d8f5ff4f554844c42c5c1dc18993d832c218fee0d"
+}

@@ -1,0 +1,33 @@
+{
+  "actionId": "1c09a5f6-427c-43e6-b14a-dde5c4e4ef4b",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "bcbd0d74dc5f19a06e4067be29d996330443359f",
+      "path": ".signals/issue-402/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "f7063c1b573202947e83c322b57564be81d55d58",
+      "path": ".signals/issue-402/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "a31fd3ba9d5b0f148ad1b5d441b4432777811398",
+      "path": ".signals/issue-402/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "bf902b08ea9c7d8ca8fdc0eecee1ea06b2bd7798914cc9a2a76f4d9af39005a8",
+  "issue": 402,
+  "issueSessionId": "issue-402:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "Codex and Claude tied at 87.5 with no critical failures. I chose Codex because it preserved an explicit OpenCode run after global flags in my probe and rejected a malformed Copilot auto record at the shell boundary. Claude had stronger restart tests, but redirecting a working run into an interactive session carries more risk than Codex's prompt-value edge case and missing effort-only test. The auto record was synthetic and all three real producers reject it. No coordinator check results were supplied, and the OpenCode help probes did not establish live background-service behavior.",
+  "requiredChanges": [
+    "In scripts/lib/launcher.sh, make launcher_prepare_opencode distinguish option values from explicit subcommands. For example, --prompt mini --model provider/model currently stops at the prompt value and sends an unsupported bare --model to OpenCode 2.2.2. Consume values of options such as --prompt, --session/-s, --server and --log-level when scanning, preserve the original argv and stop at -- or a real subcommand. Keep the bounded help checks and no-model behavior. In the existing test/install.launchers.test.ts table cover the prompt example selecting mini and --log-level info run --model provider/model passing through unchanged without a probe.",
+    "Extend the literal-argument case in test/tmux.test.ts to cover a Claude dead-pane repair with only effort configured. Build the expected argument pairs independently, so the capture must contain exactly --effort and high when the model is absent. Retain the combined case with shell metacharacters."
+  ],
+  "responseSha256": "e72f5a8aa9011518406bbefbe93ef7efdad5747d1c9b5be1757709393dc9b3bf"
+}
