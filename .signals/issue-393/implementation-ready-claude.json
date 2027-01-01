@@ -1,0 +1,23 @@
+{
+  "protocolVersion": 1,
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "agent": "claude",
+  "inputSetHash": "97ec884972113b6bf56c0639660f40a521fe953e8851d23d573e0f5a78ef7a3f",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "df83504b8f56ff1a2d388208c83ef8ed46a44fbc",
+  "scopeHash": "f6a15e2adef6e083bface566cc53baa1a674bd6de3c5ec8c21e058ac23c4f21c",
+  "approvedPaths": [
+    "docs/setup-workspace.md",
+    "src/cli.ts",
+    "src/coordinatorRunner.ts",
+    "src/issueReport.ts",
+    "src/remote.ts",
+    "src/terminal.ts",
+    "src/tmux.ts",
+    "src/xtermDaemon.ts",
+    "test/cli.test.ts",
+    "test/issueReport.test.ts",
+    "test/remoteView.test.ts"
+  ]
+}
