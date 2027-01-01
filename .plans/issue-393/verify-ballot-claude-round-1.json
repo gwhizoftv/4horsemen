@@ -1,18 +1,18 @@
 {
-  "actionId": "03ca43cd-65fc-43e0-8457-5c0e24987c5e",
+  "actionId": "b40205ca-4f9b-4a83-b181-e28fddd997cb",
   "agent": "claude",
   "artifact": "plan-verify-ballot",
   "disposition": "approve",
-  "inputSetHash": "f68d17ce0d582a831180264b250579ab69d73040b57002dde8a480d8a8a522ab",
+  "inputSetHash": "d6d0502e6826e641d780d842405e1a4215c7a407d04d633be620e0d29c658b4d",
   "issue": 393,
   "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
   "protocolVersion": 2,
-  "rationale": "The revision addresses all 27 required changes and every review finding about this plan in its design, file map and tests, and its two rebuttals hold against the code: nothing updates a null cleanup code once no process holds the issue's claim, and the server cannot tell which desktop version called it, so it must still send the page link.",
+  "rationale": "The design, file map, tests and dispositions account for all 20 required changes and every review finding about this plan, its claim and wipe rules match the baseline code, and the late EPIPE rule was reproduced for both server commands, although only remote-watch has a planned test for it, so implementers should also send the late error in the remote-host case of CLI test 1.",
   "requiredChanges": [],
-  "responseSha256": "30b63a4dcff2b3ec16202fc670ee73ca97b91754cdcaf4fba949dcfe57276ee4",
+  "responseSha256": "dd46ed8cefcad87cd1ecf64fd37d9318f3303a4b8c9296a256ca3bda063a4898",
   "revisedPlan": {
     "agent": "claude",
-    "commitSha": "3100a4de035d26266d84e19878de34de8ec26d3a",
+    "commitSha": "44de1d0157a5ef91596944493dd493a13971e9f5",
     "path": ".plans/issue-393/plan.md"
   },
   "round": 1
