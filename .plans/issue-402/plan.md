@@ -6,8 +6,9 @@ the launcher the same two options, `--model <id>` and `--effort <level>`. The la
 template translates them into each vendor's flags, because it is already the only place
 those flags are recorded.
 
-This revision fixes the Codex value's type, the OpenCode check, Copilot's issue-mode rules
-and the test commands. The file map is unchanged.
+The first revision fixed the Codex value's type, the OpenCode check, Copilot's issue-mode
+rules and the test commands. This one moves the bad-argument tests onto the Grok and Copilot
+launchers, and states which launchers embed the shared help matcher. The file map is unchanged.
 
 ## What was measured
 
@@ -99,7 +100,8 @@ No files are deleted.
 
 **OpenCode**
 - Move the option-line expression out of `launcher_check_grok` into `launcher_help_lists`,
-  used by Grok's check and the new one.
+  used by Grok's check and the new one. `write_launcher` must embed it in both the Grok and
+  OpenCode launchers; without it, every Grok launch would fail its option check.
 - Add `launcher_prepare_opencode`. It acts only when the first argument starts with `-` and
   `--model`, `--model=...` or `-m` appears before `--`. An explicit subcommand or directory is
   left alone, and a launch without a model runs no probe.
@@ -108,9 +110,9 @@ No files are deleted.
   launcher run `opencode mini` with the original arguments.
 - In every other case, including a failed or timed-out probe, it runs the command as given,
   so older releases keep working and the CLI reports its own errors.
-- `write_launcher` embeds these two functions and `launcher_probe`, which only Grok's launcher
-  receives today. The call goes in OpenCode's launch command, not in `prepare`, because
-  setting `prepare` would drop the mailbox messages and warnings.
+- OpenCode's launcher also embeds `launcher_prepare_opencode` and `launcher_probe`, which only
+  Grok's launcher receives today. The call goes in OpenCode's launch command, not in
+  `prepare`, because setting `prepare` would drop the mailbox messages and warnings.
 
 ### `src/tmux.ts`
 
@@ -210,16 +212,22 @@ All cases extend existing tests or tables, and use stub executables unless noted
      existing manual-mode loop with both settings, asserting exact arguments. Codex's must
      contain the literal TOML quotes. The existing issue-mode runs still prove that omission
      changes nothing.
-   - Through the Claude launcher, one run each for an unknown option, a repeated option and a
-     missing value. The vendor must not start.
-   - Grok: saved effort applies with and without matching arguments. A mismatch, an effort
-     with none saved, and a repeated saved line each stop before the vendor starts.
+   - Through the Claude launcher, one run with an unknown option. The vendor must not start.
+   - Grok: saved effort applies with and without matching arguments, which also runs the moved
+     help matcher in the generated script. A mismatch, an effort with none saved, and a repeated
+     saved line each stop before the vendor starts.
+   - Grok, with valid saved output: the matching `--effort` pair given twice exits nonzero and
+     leaves no vendor capture. Each pair is valid alone, so this catches a prepare function that
+     forwards only the first one.
 4. `test/install.launchers.test.ts`:
    - The Muse manual run adds both settings.
    - Copilot: the first issue run supplies both saved values, and the existing
      custom-launcher run omits them to show that saved values still apply. Two new refusals
      cover an effort with none saved, and a missing saved model when one is supplied. The
      existing manual run, with nothing saved, accepts both settings.
+   - Copilot, with valid saved output: a matching `--model` pair followed by `--effort` with no
+     value exits nonzero and leaves no vendor capture. The test removes the earlier capture
+     first.
    - OpenCode: replace the three nested loops, eight runs today, with a table of eight runs.
      A 2.2.2-style stub in issue mode and an older-style stub in manual mode each run with and
      without a model. The other four are `--standalone -m`, an explicit `mini`, `--model` after
@@ -312,13 +320,13 @@ Every required change is incorporated. None is rejected or deferred.
 | [ballot:antigravity#2] | Incorporated | Launcher, vendor flags. The quotes are asserted in test 3. |
 | [ballot:antigravity#3] | Incorporated | Launcher, Grok and Copilot. Saved lines go through `launcher_settings`, which refuses repeats. Tests 3 and 4. |
 | [ballot:antigravity#4] | Incorporated | Commands at the end of Tests, with `pnpm build` first. |
-| [ballot:antigravity#5] | Incorporated | Tests 3, 4, 5 and 7. |
+| [ballot:antigravity#5] | Incorporated | Absent saved effort: tests 3 (Grok) and 4 (Copilot). Repeated option: test 3, Grok. Missing value: test 4, Copilot. Copilot delivery: test 5. Effort-only report: test 7. |
 | [ballot:antigravity#6] | Incorporated | Documentation, setup guide list. |
 | [ballot:codex#1] | Incorporated | Launcher, shared parser (same patterns as the config) and vendor flags. Test 3. |
 | [ballot:codex#2] | Incorporated | Launcher, OpenCode, including the call placed so mailbox messages remain. Test 4. |
 | [ballot:codex#3] | Incorporated | Launcher, OpenCode: no probe without a model, subcommands left alone, scanning stops at `--`. Test 4 and the setup guide. |
 | [ballot:codex#4] | Incorporated | Launcher, Grok and Copilot: saved values are authoritative and the fallback is manual only. Tests 3 and 4. |
-| [ballot:codex#5] | Incorporated | Tests 3 and 4. Repeated and malformed options are checked once, through the Claude launcher. |
+| [ballot:codex#5] | Incorporated | Tests 3 and 4. The repeated option is checked once through Grok's launcher and the missing value once through Copilot's. Both reach the shared parser. |
 | [ballot:codex#6] | Incorporated | Test 5. |
 | [ballot:codex#7] | Incorporated | Test 7. |
 | [ballot:codex#8] | Incorporated | Commands at the end of Tests. |
@@ -326,9 +334,10 @@ Every required change is incorporated. None is rejected or deferred.
 | [ballot:claude#2] | Incorporated | Commands at the end of Tests. |
 | [ballot:claude#3] | Incorporated, and extended | Launcher, OpenCode. The other two ballots also asked for the `mini --help` check and more option positions, so both are included. Test 4. |
 | [ballot:claude#4] | Incorporated | Launcher, Grok and Copilot. Tests 3 and 4. |
-| [ballot:claude#5] | Incorporated | Tests 3 and 4. |
+| [ballot:claude#5] | Incorporated | Tests 3 and 4, with the repeated option on Grok's launcher and the missing value on Copilot's. |
 | [ballot:claude#6] | Incorporated | Test 5. |
 | [ballot:claude#7] | Incorporated | Test 7. |
+| [verification-1:codex#1] | Incorporated | Test 3, the repeated matching `--effort` pair on Grok's launcher. Test 4, the matching `--model` pair followed by a valueless `--effort` on Copilot's. Both use valid saved output, and check for a nonzero exit and no vendor capture. They replace the two Claude runs, so the number of runs is the same. |
 
 ### Review from claude, `4b632af6bf3f53a42f4c854caf4f81a90d285ae9`
 
@@ -354,6 +363,14 @@ Every required change is incorporated. None is rejected or deferred.
 - Claude finding 2, Copilot fallback and repeated saved lines: incorporated in the Grok and
   Copilot rules.
 - Claude finding 3, unquoted Codex effort: incorporated in the launcher's vendor flags.
-- Claude finding 4, missing tests: incorporated in tests 3, 4, 5 and 7.
+- Claude finding 4, missing tests: incorporated in tests 3, 4, 5 and 7. The repeated and
+  valueless options now run through the Grok and Copilot launchers themselves.
 - Its findings on the Codex and Antigravity plans do not apply here. Its note that an agent
   without settings must keep the unquoted command is now stated under the tmux changes.
+
+### First verification round, `2e7361c2b090eb350d1eff896d1b15bc43353562`
+
+- Codex asked for one change, listed above as [verification-1:codex#1].
+- Antigravity approved with no changes.
+- Claude approved and noted that Grok's launcher must embed `launcher_help_lists`. The
+  OpenCode section now says so, and the Grok runs in test 3 depend on it.
