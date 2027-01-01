@@ -120,6 +120,10 @@ with `--agents` (including opt-in participants such as `opencode` and
 coord onboard /path/to/app --agents codex --profile solo
 ```
 
+You can also set optional starting `agents[].model` and `agents[].effort` per
+agent in the workspace runtime `config.json` (preserved on reinstall and frozen
+per issue); see [starting model and effort](docs/setup-workspace.md#starting-model-and-effort).
+
 To run workspaces under different GitHub accounts at the same time, select one
 account per workspace. Onboarding asks once in a terminal, or pass it:
 
@@ -209,7 +213,9 @@ To start or join an issue on an onboarded server, run
 `--agents codex,claude` to choose the agents for that run. Save frequent
 destinations under `remotes` in runtime `config.json` to shorten this to
 `coord remote aws 42` from the onboarded repository. Use `manual` in place of
-the number for manual work. Keep the [SSH tunnel](docs/setup-workspace.md#view-agents-from-another-computer)
+the number for manual work. Remote runs honor the remote server's own
+`agents[].model` and `agents[].effort` in its onboarded `config.json` without
+syncing local config files. Keep the [SSH tunnel](docs/setup-workspace.md#view-agents-from-another-computer)
 open while viewing. Quitting the tunnel leaves work running on the server.
 
 ## Documentation

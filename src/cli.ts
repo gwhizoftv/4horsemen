@@ -87,7 +87,7 @@ import {
   appendJournal,
   atomicWriteJson,
   cursorsStateSchema,
-  initializeOperationalState, ownerUiKindSchema, resolveOwnerUi, type OwnerUiKind, type ViewerSettings,
+  initializeOperationalState, MODEL_VALUE_PATTERN, ownerUiKindSchema, resolveOwnerUi, type OwnerUiKind, type ViewerSettings,
   isGrokSeat,
   mutateCursorsState,
   savedAgentId,
@@ -542,7 +542,7 @@ const commandDescriptions: Record<string, string> = {
   "hook-scope": "Read the clone's verification scope; invoked by hooks.",
   "agent-event": "Record a vendor hook callback supplied on stdin; this is not an owner command for marking work complete.",
   "git-guard": "Evaluate a native shell-tool hook request supplied on stdin, using the installed clone binding.",
-  "copilot-launch": "Internal launcher preflight for Copilot clones; validates hooks, enforcement wrappers, sandbox, and frozen model.",
+  "copilot-launch": "Internal launcher preflight for Copilot clones; validates hooks, enforcement wrappers, sandbox, and frozen model/effort.",
   auth: "Show (status) or renew (login) this workspace's GitHub account credentials; git-credential is Git's helper. Example: coord auth status.",
   "containment-probe": "Record an actual harness-tool observation, not an invented trust result; follow the agent action's probe instructions."
 };
@@ -869,6 +869,9 @@ const prepareIssueStart = (parsed: ParsedArgs, io: CliIo) => {
  * binding, then write the sandbox profile an issue needs. Prints one record per
  * line; the launcher treats them as data. Invalid issue state always fails.
  */
+const agentSettingLines = (agent: { model?: string; effort?: string }): string =>
+  `${agent.model === undefined ? "" : `model=${agent.model}\n`}${agent.effort === undefined ? "" : `effort=${agent.effort}\n`}`;
+
 const prepareGrokLaunch = (requestedClone: string, io: CliIo, host: GrokHost): string => {
   const clone = realpathSync(requestedClone);
   const configPath = localConfigGet(clone, WORKSPACE_CONFIG_KEY);
@@ -884,11 +887,10 @@ const prepareGrokLaunch = (requestedClone: string, io: CliIo, host: GrokHost): s
   if (registered === undefined || !isGrokSeat(registered.id)) {
     throw new Error(`${clone} is not the Grok clone registered in ${workspace.configPath}. Run coord install.`);
   }
-  const model = (agent: { model?: string }): string => agent.model === undefined ? "" : `model=${agent.model}\n`;
   const supplied = ["COORD_GROK_RUNTIME", "COORD_GROK_COMPLETE", "COORD_GROK_RESPONSES"].map((name) => io.env[name] || undefined);
   if (!io.env.COORD_ISSUE) {
     if (supplied.some((value) => value !== undefined)) throw new Error("Issue locations were supplied without COORD_ISSUE.");
-    return `manual\n${model(registered)}`;
+    return `manual\n${agentSettingLines(registered)}`;
   }
   const issue = parseIssue(io.env.COORD_ISSUE);
   if (supplied.some((value) => value === undefined) && supplied.some((value) => value !== undefined)) {
@@ -913,10 +915,9 @@ const prepareGrokLaunch = (requestedClone: string, io: CliIo, host: GrokHost): s
     throw new Error(`The supplied locations do not match the saved state of issue ${issue}.`);
   }
   assertGrokLaunchReady({ paths, agent, host });
-  return `profile=${prepareGrokProfile({ paths, agent: agent.id, clone, host })}\n${model(agent)}`;
+  return `profile=${prepareGrokProfile({ paths, agent: agent.id, clone, host })}\n${agentSettingLines(agent)}`;
 };
 
-const COPILOT_MODEL_PATTERN = /^[A-Za-z0-9][^\s\p{Cc}]*$/u;
 const COPILOT_DISALLOWED_SHELLS = new Set([
   "sh", "bash", "zsh", "dash", "fish", "csh", "tcsh", "ksh", "pwsh", "powershell", "cmd",
   "env", "sudo", "su", "xargs", "find", "git", "coord", "gh"
@@ -928,7 +929,7 @@ const resolveConcreteCopilotModel = (
   env: NodeJS.ProcessEnv
 ): string => {
   const candidate = agent.model ?? copilotConfiguredModel(home, env);
-  if (!candidate || candidate.toLowerCase() === "auto" || !COPILOT_MODEL_PATTERN.test(candidate)) {
+  if (!candidate || candidate.toLowerCase() === "auto" || !MODEL_VALUE_PATTERN.test(candidate)) {
     throw new Error(
       `Copilot requires a concrete model id before starting an issue (got ${candidate ? JSON.stringify(candidate) : "none"}). ` +
         "Set agents[].model in workspace config.json, COPILOT_MODEL, or `model` in $COPILOT_HOME/settings.json " +
@@ -985,7 +986,6 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
   if (registered === undefined || registered.id !== "copilot") {
     throw new Error(`${clone} is not the Copilot clone registered in ${workspace.configPath}. Run coord install.`);
   }
-  const modelLine = (agent: { model?: string }): string => agent.model === undefined ? "" : `model=${agent.model}\n`;
   // Hook exclusivity applies in manual mode too: Copilot must never load product
   // Claude hooks alongside coord's hooks, while issue-only permissions stay separate.
   assertCopilotHookExclusivity(clone);
@@ -994,7 +994,7 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
     if (!io.env.COORD_ISSUE && io.env.COORD_MANUAL !== "1" && supplied.some((value) => value !== undefined)) {
       throw new Error("Issue locations were supplied without COORD_ISSUE.");
     }
-    return `manual\n${modelLine(registered)}`;
+    return `manual\n${agentSettingLines(registered)}`;
   }
   const issue = parseIssue(io.env.COORD_ISSUE);
   if (supplied.some((value) => value === undefined) && supplied.some((value) => value !== undefined)) {
@@ -1021,7 +1021,7 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
   if (runtimeRoot !== undefined && (resolve(complete!) !== expected.completeDir || resolve(responses!) !== expected.responsesDir)) {
     throw new Error(`The supplied locations do not match the saved state of issue ${issue}.`);
   }
-  if (!agent.model || agent.model.toLowerCase() === "auto" || !COPILOT_MODEL_PATTERN.test(agent.model)) {
+  if (!agent.model || agent.model.toLowerCase() === "auto" || !MODEL_VALUE_PATTERN.test(agent.model)) {
     throw new Error(`Issue ${issue} does not have a valid frozen concrete model for Copilot.`);
   }
   assertCopilotLaunchReady({ paths, agent, baseBranch: start.baseBranch, env: io.env });
@@ -1048,6 +1048,7 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
     : "";
   const lines = [
     `model=${agent.model}`,
+    ...(agent.effort === undefined ? [] : [`effort=${agent.effort}`]),
     `clone=${sandboxPaths.clone}`,
     `coord_root=${sandboxPaths.coordRoot}`,
     `completes_root=${sandboxPaths.completesRoot}`,

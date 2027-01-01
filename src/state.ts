@@ -232,6 +232,12 @@ export const savedAgentId = (saved: readonly string[], requested: string): strin
 const uniqueSeats = (ids: readonly string[]): boolean => new Set(ids.map(agentSeat)).size === ids.length;
 
 const PROVIDER_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[^\s/\p{Cc}]+)+$/u;
+export const MODEL_VALUE_PATTERN = /^[A-Za-z0-9][^\s\p{Cc}]*$/u;
+export const EFFORT_VALUE_PATTERN = /^[A-Za-z][A-Za-z0-9_-]*$/;
+const MODEL_SUPPORTED_SEATS = new Set(["codex", "claude", "antigravity", "muse", "grok", "copilot", "opencode"]);
+const EFFORT_SUPPORTED_SEATS = new Set(["codex", "claude", "antigravity", "muse", "grok", "copilot"]);
+export const supportsAgentModel = (id: string): boolean => MODEL_SUPPORTED_SEATS.has(agentSeat(id));
+export const supportsAgentEffort = (id: string): boolean => EFFORT_SUPPORTED_SEATS.has(agentSeat(id));
 
 export const ownerUiKindSchema = z.enum(["terminal", "xterm", "none"]);
 export type OwnerUiKind = z.infer<typeof ownerUiKindSchema>;
@@ -258,9 +264,12 @@ export const agentConfigSchema = z
     launcher: z.string().min(1),
     delivery: deliverySchema.default("pull"),
     harnessProcess: z.string().min(1).optional(),
-    /** One literal `--model` value: any Grok CLI id, or OpenCode's provider/model (nested paths and : variants allowed). */
-    model: z.string().regex(/^[A-Za-z0-9][^\s\p{Cc}]*$/u,
+    /** One literal `--model` value (or OpenCode's provider/model; nested paths and : variants allowed). */
+    model: z.string().regex(MODEL_VALUE_PATTERN,
       "model must be one id without a leading option, whitespace or control characters").optional(),
+    /** One literal effort / reasoning-effort token passed to the agent CLI on launch. */
+    effort: z.string().regex(EFFORT_VALUE_PATTERN,
+      "effort must start with a letter and contain only letters, digits, '_' or '-' (no leading option, whitespace or control characters)").optional(),
     /** tmux send-keys before the nudge text (e.g. vim insert `i`). */
     nudgePrelude: z.array(z.string().min(1)).optional(),
     /** tmux send-keys after the nudge text (e.g. Enter or C-j). */
@@ -291,8 +300,12 @@ export const agentConfigSchema = z
   })
   .strict()
   .superRefine((agent, ctx) => {
-    if (agent.model !== undefined && agent.id !== "opencode" && !isGrokSeat(agent.id) && agent.id !== "copilot") {
-      ctx.addIssue({ code: "custom", path: ["model"], message: "model is only supported on the opencode, grok, and copilot agents" });
+    if (agent.model !== undefined && !supportsAgentModel(agent.id)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["model"],
+        message: "model is only supported on the codex, claude, antigravity, muse, grok, copilot, and opencode agents"
+      });
     }
     if (agent.model !== undefined && agent.id === "copilot" && agent.model.toLowerCase() === "auto") {
       ctx.addIssue({ code: "custom", path: ["model"],
@@ -301,6 +314,15 @@ export const agentConfigSchema = z
     if (agent.model !== undefined && agent.id === "opencode" && !PROVIDER_MODEL.test(agent.model)) {
       ctx.addIssue({ code: "custom", path: ["model"],
         message: "model must be provider/model without empty segments, whitespace or control characters" });
+    }
+    if (agent.effort !== undefined && !supportsAgentEffort(agent.id)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["effort"],
+        message: agent.id === "opencode"
+          ? "opencode has no interactive effort option; remove effort from its agent config"
+          : "effort is only supported on the codex, claude, antigravity, muse, grok, and copilot agents"
+      });
     }
     if (agent.id === "opencode" && agent.delivery !== "pull") {
       ctx.addIssue({ code: "custom", path: ["delivery"],

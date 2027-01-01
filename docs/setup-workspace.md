@@ -311,6 +311,13 @@ again to reopen the page. When the new page connects, the earlier one loses
 control. If the local port is busy, close the old tunnel or the program using
 that port and retry.
 
+`coord remote` does not sync local workspace settings to the server. To set
+starting `agents[].model` or `agents[].effort` for remote runs, edit the
+remote server's own onboarded workspace `config.json` (the server must also run
+a `coord` release that supports `effort` in its schema). `coord remote-host`
+passes the run through the server's normal `coord <issue>` / `coord manual`
+path, honoring whatever `model` and `effort` are configured there.
+
 Both ends listen on `127.0.0.1`. The browser opens a private file containing a
 single-use link. Never share the page, publish the port or open a firewall
 rule for it. Anyone with access to the page can type into your terminals.
@@ -516,8 +523,8 @@ verification, caching, documentation and other policy overrides. Setup keeps
 saved workspace policy unless you replace it with a declaration or new choices.
 Keep the declaration if you want to apply those overrides again.
 
-For agents you keep on the roster, both commands preserve `model`, `xterm` and
-`codexQuota`. Setup rebuilds `root` from the clone location and retains the
+For agents you keep on the roster, both commands preserve `model`, `effort`,
+`xterm` and `codexQuota`. Setup rebuilds `root` from the clone location and retains the
 existing launcher and Grok/Cursor seat rules. Custom `delivery`, `nudgePrelude`,
 `nudgeSubmit`, `harnessProcess` and `terminalProfile` survive. Values matching
 retired defaults for that agent move to current defaults. Each reset prints
@@ -640,6 +647,65 @@ hooks:
 - **Containment:** Muse's own `git status --porcelain` request was refused by
   the PATH Git shim.
 
+### Starting model and effort
+
+Each configured agent in the workspace runtime `config.json` accepts optional
+`model` and `effort` fields to request a starting model and reasoning/effort
+level on launch:
+
+```json
+{
+  "id": "claude",
+  "root": "../app-claude",
+  "launcher": "start-claude.sh",
+  "delivery": "both",
+  "model": "opus",
+  "effort": "high"
+}
+```
+
+`model` must be a single literal token starting with a letter or digit with no
+whitespace or control characters (for Antigravity, use the single-token model id
+from `agy models` such as `gemini-4-neon-high`, not the display label; for
+OpenCode, use `provider/model`; for Copilot, `auto` is rejected). `effort` must
+start with a letter and contain only letters, digits, `_`, or `-`; each vendor
+CLI decides which effort tiers are valid for the chosen model. Omit either field
+to leave the CLI on its own default.
+
+| Agent | Model flag | Effort flag | Notes |
+| --- | --- | --- | --- |
+| `claude` | `--model <id>` | `--effort <level>` | e.g. `low`, `medium`, `high`, `xhigh`, `max` |
+| `antigravity` (`agy`) | `--model <id>` | `--effort <level>` | Use single-token id from `agy models`; e.g. `none`..`max` |
+| `muse` | `--model <id>` | `--reasoning-effort <level>` | e.g. `none`, `minimal`, `low`..`ultra` |
+| `grok` / `cursor` | `--model <id>` | `--reasoning-effort <level>` | Validated against `grok-launch` |
+| `copilot` | `--model <id>` | `--reasoning-effort <level>` | Concrete non-`auto` model required for issues; validated against `copilot-launch` |
+| `codex` | `--model <id>` | `-c 'model_reasoning_effort="<level>"'` | Codex 0.180.0 marks `-c` deprecated in favor of `config.toml` / `-p <profile>`, but still honors per-launch `-c` without editing `$CODEX_HOME` |
+| `opencode` | `--model <provider/model>` | Not supported (rejected) | On OpenCode 2.2.2, bare `opencode --model` fails, so `start-opencode.sh` probes `--help` and `mini --help` and runs `opencode mini` when bare help lacks `--model`. Verified on 2.2.2 with `--standalone` only; default background service mode remains an owner-attended check |
+
+Key lifecycle details:
+
+- **Refresh launchers after upgrading:** Run `coord install` after upgrading
+  `coord` so existing clone launchers gain `--model` / `--effort` support.
+  Launching with `effort` configured (or `model` on `claude`, `codex`,
+  `antigravity`, or `muse`) fails closed with a `coord install` prompt if the
+  clone still holds an older launcher.
+- **Frozen per issue, switchable in pane:** `coord start` freezes each agent's
+  `model` and `effort` into `start.json`. Dead-pane repair (`coord attach` /
+  recovery) and final-review restarts reapply those frozen values even if
+  `config.json` changes later. `coord status` and issue reports print
+  `Starting models:` and `Starting effort:` when set — these reflect the
+  requested starting values, since you can still switch models or effort
+  interactively mid-session.
+- **Direct launcher runs:** Running `start-grok.sh` or `start-copilot.sh`
+  directly reads the saved values via `grok-launch` / `copilot-launch` (and
+  refuses mismatched overrides). Running `start-claude.sh`, `start-codex.sh`,
+  `start-antigravity.sh`, `start-muse.sh`, or `start-opencode.sh` directly does
+  not read `config.json`; pass `--model` / `--effort` explicitly (except
+  OpenCode, which accepts `--model` only).
+- **Reinstall preservation:** `coord onboard` and `coord install` preserve
+  `model` and `effort` on retained agents. Delete either key from `config.json`
+  to return that agent to its CLI defaults.
+
 ### OpenCode and OpenRouter
 
 OpenCode is an opt-in participant with attended, pull-only delivery. Install
@@ -681,13 +747,20 @@ reported by `opencode models openrouter`:
 }
 ```
 
-The optional `model` field is supported only for OpenCode. It accepts a provider
-and model separated by `/`, including further slashes and suffixes such as
-`:free` or `:nitro`, without whitespace or control characters. Coordination
-validates that shape; OpenCode validates whether the provider/model exists.
-The model is passed as one literal `--model` argument, and is preserved when
-reinstalling a selected OpenCode agent. Delete the field to return to OpenCode's
-own selection defaults. No OpenCode configuration file is generated or rewritten.
+For OpenCode, `model` accepts a provider and model separated by `/`, including
+further slashes and suffixes such as `:free` or `:nitro`, without whitespace or
+control characters. Coordination validates that shape; OpenCode validates
+whether the provider/model exists. `agents[].effort` is rejected for OpenCode
+because its interactive CLI has no effort flag. On OpenCode 2.2.2, bare
+`opencode --model` fails with an unrecognized flag, so `start-opencode.sh`
+probes `--help` and `mini --help` (five-second timeout, only when a model flag
+is passed) and launches `opencode mini` when bare help does not declare
+`--model` while `mini --help` does. Older releases whose bare help declares
+`--model` continue running bare `opencode`. Standalone mode (`--standalone`)
+was verified on OpenCode 2.2.2; default background service mode remains an
+owner-attended check. The model is preserved when reinstalling a selected
+OpenCode agent; delete the field to return to OpenCode's own selection defaults.
+No OpenCode configuration file is generated or rewritten.
 
 An issue freezes its model with the rest of its agent configuration. Changing
 runtime config.json affects future issues; restarting a dead pane in an existing
@@ -755,7 +828,9 @@ coord onboard /path/to/app --agents codex,claude,copilot
   (`model`). Pick a model from Copilot's `/model` list that differs from your
   other agents. Coordination freezes that model in `start.json` and passes it
   literally with `--model <id>` on initial launch and dead-pane repair even if
-  `config.json` or `$COPILOT_HOME/settings.json` changes later.
+  `config.json` or `$COPILOT_HOME/settings.json` changes later. An optional
+  `agents[].effort` is also frozen into `start.json`, validated by
+  `copilot-launch`, and passed as `--reasoning-effort <level>`.
 - **Version recording without self-update:** `start-copilot.sh` sets
   `COPILOT_AUTO_UPDATE=false` and passes `--no-auto-update`. Fresh issue start
   records `copilot --version` into `start.agentVersions` without running
@@ -830,8 +905,9 @@ hooks. Coord keeps a launcher that you wrote or that Git tracks, but it
 will not start Grok through it, because it cannot verify the sandbox. Move it
 aside and run `coord install` to generate one. If both `<app>-cursor` and `<app>-grok` clones exist, move one aside first.
 
-To choose a model, set `"model"` on the agent in the workspace `config.json`. A
-started issue keeps the model it started with.
+To choose a starting model or reasoning effort, set `"model"` and/or `"effort"`
+on the agent in the workspace `config.json`. A started issue keeps the values it
+started with.
 
 Startup checks, the sandbox and its limits are described in
 [coord-driver.md](coord-driver.md#checking-and-sandboxing-grok).

@@ -128,18 +128,34 @@ describe("completion mailbox wiring", () => {
       expect(argv).not.toContain(join(fixture.coordRoot, "issue-17", "agents", agents[(index + 1) % agents.length], "responses"));
     }
 
-    // Manual mode: no issue, so no grant — and the harness must still start.
-    for (const [index, agent] of ["claude", "codex"].entries()) {
+    // Manual mode: no issue, so no grant — and starting model/effort translate to each vendor's flags.
+    const manualSettings = {
+      claude: { model: "opus", effort: "high", expected: ["--model", "opus", "--effort", "high"] },
+      codex: { model: "gpt-5.4", effort: "true", expected: ["--model", "gpt-5.4", "-c", 'model_reasoning_effort="true"'] },
+      antigravity: { model: "gemini-4-neon-high", effort: "xhigh", expected: ["--model", "gemini-4-neon-high", "--effort", "xhigh"] }
+    } as const;
+    for (const [index, agent] of agents.entries()) {
       const clone = fixture.clones[index]!;
       const manual = join(fixture.workspaceRoot, `${agent}-manual.args`);
-      execFileSync("/bin/bash", [join(clone, `start-${agent}.sh`)], {
+      const settings = manualSettings[agent];
+      execFileSync("/bin/bash", [join(clone, `start-${agent}.sh`), "--model", settings.model, "--effort", settings.effort], {
         cwd: clone,
         env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: join(bin, "node"), COORD_ISSUE: "", CAPTURE: manual },
         stdio: "ignore"
       });
       const args = readFileSync(manual, "utf8").trimEnd();
-      expect(args.split("\n")).toEqual(expected[agent as "claude" | "codex"]);
+      expect(args.split("\n")).toEqual([...expected[agent], ...settings.expected]);
     }
+
+    // Unexpected flags are refused before the vendor starts.
+    const badCapture = join(fixture.workspaceRoot, "claude-bad.args");
+    const badRun = spawnSync("/bin/bash", [join(fixture.clones[0]!, "start-claude.sh"), "--sandbox", "off"], {
+      cwd: fixture.clones[0]!,
+      encoding: "utf8",
+      env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: join(bin, "node"), COORD_ISSUE: "", CAPTURE: badCapture }
+    });
+    expect(badRun.status).not.toBe(0);
+    expect(existsSync(badCapture)).toBe(false);
   });
 
   it("starts Grok only with the prepared profile, passing no added directories and no approval mode", () => {
@@ -172,13 +188,24 @@ esac
     mkdirSync(dirname(entry), { recursive: true });
     symlinkSync(join(repoRoot, "scripts"), join(fixture.workspaceRoot, "stub install/scripts"));
     fakeGit(bin, { ...registered, "coord.cliEntry": entry });
-    writeFileSync(entry, 'console.log("profile=coord-issue-17-grok-0123456789\\nmodel=grok-build");\n');
+    writeFileSync(entry, 'console.log("profile=coord-issue-17-grok-0123456789\\nmodel=grok-build\\neffort=high");\n');
     const issue = { COORD_ISSUE: "17", COORD_GROK_RUNTIME: "/runtime" };
-    const argv = ["--trust", "--sandbox", "coord-issue-17-grok-0123456789", "--no-alt-screen", "--model", "grok-build", "runtime=unset"];
+    const argv = ["--trust", "--sandbox", "coord-issue-17-grok-0123456789", "--no-alt-screen", "--model", "grok-build", "--reasoning-effort", "high", "runtime=unset"];
     expect(launch(issue).argv).toEqual(argv);
-    expect(launch(issue, "--model", "grok-build").argv).toEqual(argv);
+    expect(launch(issue, "--model", "grok-build", "--effort", "high").argv).toEqual(argv);
     expect(launch(issue, "--model", "another")).toMatchObject({ status: 1, argv: null });
+    expect(launch(issue, "--effort", "low")).toMatchObject({ status: 1, argv: null });
+    // Duplicate matching option pair must still fail before vendor exec.
+    expect(launch(issue, "--effort", "high", "--effort", "high")).toMatchObject({ status: 1, argv: null });
     expect(launch(issue, "--sandbox", "off")).toMatchObject({ status: 1, argv: null });
+    // When no effort is saved, supplying --effort fails closed.
+    writeFileSync(entry, 'console.log("profile=coord-issue-17-grok-0123456789\\nmodel=grok-build");\n');
+    const noEffortArgv = ["--trust", "--sandbox", "coord-issue-17-grok-0123456789", "--no-alt-screen", "--model", "grok-build", "runtime=unset"];
+    expect(launch(issue, "--model", "grok-build").argv).toEqual(noEffortArgv);
+    expect(launch(issue, "--model", "grok-build", "--effort", "high")).toMatchObject({ status: 1, argv: null });
+    // Repeated saved setting line in preflight output fails closed.
+    writeFileSync(entry, 'console.log("profile=coord-issue-17-grok-0123456789\\nmodel=grok-build\\neffort=high\\neffort=low");\n');
+    expect(launch(issue)).toMatchObject({ status: 1, argv: null });
     writeFileSync(entry, "process.exit(2);\n");
     expect(launch(issue)).toMatchObject({ status: 1, argv: null });
     writeFileSync(entry, 'console.log("manual");\n');

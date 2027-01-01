@@ -85,8 +85,8 @@ Internal step/gate/evidence identifiers remain in `cursors.json`.
 Start from `config.example.json`:
 
 - `origin`: canonical Git origin used by the bare mirror
-- `agents[]`: stable id, clone root, executable launcher, delivery policy, and
-  optional foreground harness process
+- `agents[]`: stable id, clone root, executable launcher, delivery policy,
+  optional starting `model` and `effort`, and optional foreground harness process
 - `branch`: must contain `{issue}` and `{agent}`
 - `profile`: persisted default (`solo`, `reviewed`, or `consensus`) used by
   product-resolved start and `coord N`
@@ -465,6 +465,9 @@ Custom agent IDs without a known updater warn and skip it.
 Existing generated launchers must be refreshed with `coord install` (or
 onboarding) after upgrading coordination. A pull alone does not refresh an
 existing launcher: the post-merge hook regenerates only missing launchers.
+When `agents[].effort` is set, or `agents[].model` is set on `claude`, `codex`,
+`antigravity`, or `muse`, startup and recovery refuse launchers that have not
+been refreshed with `coord install`.
 
 After all updates finish, start probes `--version` (five-second timeout plus the
 same cleanup allowance), prints a line per agent, and freezes the results in
@@ -522,7 +525,7 @@ For an issue, the launcher asks coord to check the clone's saved binding and wri
 with exactly two writable directories: this agent's completion drop and its
 private responses. Peer mailboxes, accepted evidence, issue inputs and the rest of
 the runtime stay read-only. Grok starts with `--trust --sandbox <profile>`, plus
-`--model` when one is saved. `--add-dir` is not used, because it grants no write
+`--model` and `--reasoning-effort` when saved. `--add-dir` is not used, because it grants no write
 access. The permission mode stays the owner's: coord never passes an
 approve-everything option.
 

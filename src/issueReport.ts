@@ -256,6 +256,12 @@ export const renderIssueReport = (
   if (startingModels.length > 0) {
     lines.push(`Starting models: ${startingModels.join(", ")}`);
   }
+  const startingEffort = start.agents
+    .filter((agent) => agent.effort !== undefined)
+    .map((agent) => `${agent.id}=${agent.effort}`);
+  if (startingEffort.length > 0) {
+    lines.push(`Starting effort: ${startingEffort.join(", ")}`);
+  }
   const retry = currentFinalRetry(cursors);
   if (retry && retry.issueSessionId === start.issueSessionId && retry.baselineSha === start.baselineSha) {
     lines.push(finalRetryMessage(start, retry, cursors.manualPaused));

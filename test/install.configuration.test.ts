@@ -19,7 +19,8 @@ describe("agent settings on reinstall", () => {
     const agent = config.agents[0]!;
     Object.assign(agent, { root: "stale", delivery: "pull", xterm: { theme: "Grass" }, terminalProfile: "Custom",
       nudgePrelude: ["Custom"], nudgeSubmit: ["C-x"], harnessProcess: "custom" });
-    if (grok || id === "opencode" || id === "copilot") agent.model = id === "copilot" ? "gpt-5.4" : "vendor/model";
+    agent.model = id === "opencode" ? "vendor/model" : id === "copilot" ? "gpt-5.4" : `${id}-model`;
+    if (id !== "opencode") agent.effort = "high";
     if (id === "codex") agent.codexQuota = { accountId: "account", codexHome: "/custom", validatedVersion: "1.2.3" };
     const log = vi.fn();
     const saved = build({ saved: config, log });

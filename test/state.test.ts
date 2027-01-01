@@ -98,9 +98,61 @@ describe("operational state", () => {
       expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, delivery }] })).toThrow(/requires pull delivery/);
       expect(() => startStateSchema.parse({ ...legacy, agents: [{ ...agent, delivery }] })).toThrow(/requires pull delivery/);
     }
-    expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, id: "claude", model: "provider/model" }] }))
-      .toThrow(/only supported on the opencode, grok, and copilot agents/);
+    expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, effort: "high" }] }))
+      .toThrow(/no interactive effort option/);
+    expect(() => startStateSchema.parse({ ...legacy, agents: [{ ...agent, effort: "high" }] }))
+      .toThrow(/no interactive effort option/);
     expect(startStateSchema.parse(legacy)).toEqual(legacy);
+  });
+
+  it("validates starting model and effort across all supported agents in config and frozen start state", () => {
+    const { paths } = initialize();
+    const legacy = readStartState(paths);
+    const config = { project: "p", origin: "file:///origin.git", branch: "issue-{issue}/{agent}", checks: [] };
+    const cases = [
+      { id: "codex", model: "gpt-5.4", effort: "high" },
+      { id: "claude", model: "opus", effort: "xhigh" },
+      { id: "antigravity", model: "gemini-4-neon-high", effort: "max" },
+      { id: "muse", model: "muse-spark-1.3", effort: "ultra" },
+      { id: "grok", model: "grok-4.7", effort: "high" },
+      { id: "cursor", model: "grok-4.7", effort: "medium" },
+      { id: "copilot", model: "gpt-5.4", effort: "minimal" },
+      { id: "opencode", model: "openrouter/vendor/model:free", effort: undefined }
+    ] as const;
+
+    for (const { id, model, effort } of cases) {
+      const base = { id, root: `/clones/${id}`, launcher: `start-${id}.sh`, delivery: id === "opencode" ? "pull" : "both" };
+      const parsed = coordinatorConfigSchema.parse({
+        ...config,
+        agents: [{ ...base, model, ...(effort === undefined ? {} : { effort }) }]
+      });
+      expect(parsed.agents[0]).toMatchObject({ id, model, ...(effort === undefined ? {} : { effort }) });
+      const snapshot = startStateSchema.parse({ ...legacy, agents: parsed.agents, originalRoster: [id] });
+      expect(startStateSchema.parse(JSON.parse(JSON.stringify(snapshot))).agents[0]).toMatchObject({
+        id,
+        model,
+        ...(effort === undefined ? {} : { effort })
+      });
+      if (effort !== undefined) {
+        const effortOnly = coordinatorConfigSchema.parse({ ...config, agents: [{ ...base, effort }] });
+        expect(effortOnly.agents[0]?.model).toBeUndefined();
+        expect(effortOnly.agents[0]?.effort).toBe(effort);
+      }
+    }
+
+    const claude = { id: "claude", root: "/clones/claude", launcher: "start-claude.sh", delivery: "both" };
+    for (const invalidEffort of ["", " ", "--effort", "-c", "high level", 'high"x', "high\n", "high\u0000", "high\u007f", "1high", "high=1"]) {
+      expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...claude, effort: invalidEffort }] }), invalidEffort).toThrow(/effort/);
+      expect(() => startStateSchema.parse({ ...legacy, agents: [{ ...claude, effort: invalidEffort }] }), invalidEffort).toThrow(/effort/);
+    }
+    for (const unknownId of ["custom", "gemini"]) {
+      const unknown = { id: unknownId, root: `/clones/${unknownId}`, launcher: `start-${unknownId}.sh`, delivery: "pull" };
+      expect(coordinatorConfigSchema.parse({ ...config, agents: [unknown] }).agents[0]?.id).toBe(unknownId);
+      expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...unknown, model: "some-model" }] }))
+        .toThrow(/only supported on the codex, claude, antigravity, muse, grok, copilot, and opencode agents/);
+      expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...unknown, effort: "high" }] }))
+        .toThrow(/only supported on the codex, claude, antigravity, muse, grok, and copilot agents/);
+    }
   });
 
   it("keeps one Grok participant under its saved id, with an optional single-token model", () => {
