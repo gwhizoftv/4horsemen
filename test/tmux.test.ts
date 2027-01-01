@@ -2730,7 +2730,7 @@ it.each([
   const marker = id === "claude" ? "# coord-start-settings-v1\n" : "";
   writeFileSync(join(root, launcher), "#!/bin/sh\n" + marker + 'for arg do printf \'%s\\0\' "$arg"; done > "$CAPTURE"\n', { mode: 0o700 });
   const literal = "openrouter/vendor/model:free'$(touch${IFS}injected)\"";
-  for (const model of id === "claude" ? [literal] : [undefined, literal]) {
+  for (const model of [undefined, literal]) {
     let command = "";
     const controller = new TmuxController(async (args) => {
       if (args[0] === "has-session") return { exitCode: 1, stdout: "", stderr: "" };
@@ -2747,7 +2747,9 @@ it.each([
     expect(command).not.toBe("");
     const run = spawnSync("/bin/sh", ["-c", command], { cwd: root, encoding: "utf8", env: { ...process.env, CAPTURE: capture } });
     expect(run.status, run.stderr).toBe(0);
-    expect(readFileSync(capture, "utf8")).toBe(model === undefined ? "" : `--model\0${model}\0` + (agent.effort ? "--effort\0high\0" : ""));
+    const expectedModel = model === undefined ? "" : `--model\0${model}\0`;
+    const expectedEffort = id === "claude" ? "--effort\0high\0" : "";
+    expect(readFileSync(capture, "utf8")).toBe(expectedModel + expectedEffort);
     expect(existsSync(join(root, "injected"))).toBe(false);
   }
 });

@@ -220,11 +220,15 @@ launcher_check_grok() {
 # OpenCode 2.2.2 only accepts --model in its minimal interactive interface.
 # Older versions treat "mini" as a project path. Leave ambiguous launches alone.
 launcher_prepare_opencode() {
-  local arg output
-  [[ "${1:-}" == -* ]] || return 0
-  for arg in "$@"; do
-    case "$arg" in
-      --|mini|run) return 0 ;;
+  local output
+  # Scan only this function's copy of argv. A prompt can itself be "mini" or "run".
+  while (( $# )); do
+    case "$1" in
+      --) return 0 ;;
+      --prompt|--session|-s|--server|--log-level|--completions|--agent|--replay-limit)
+        [[ $# -gt 1 && "$2" != -- ]] || return 0
+        shift
+        ;;
       --model|--model=*|-m)
         output="$(launcher_probe "${coord_agent_cmd[@]}" --help)" || return 0
         if launcher_help_lists "$output" --model; then return 0; fi
@@ -232,7 +236,10 @@ launcher_prepare_opencode() {
         if launcher_help_lists "$output" --model; then coord_agent_cmd+=(mini); fi
         return 0
         ;;
+      -*) ;;
+      *) return 0 ;; # Explicit subcommand or directory.
     esac
+    shift
   done
 }
 
@@ -487,10 +494,6 @@ launcher_prepare_copilot() {
       echo "ERROR: the supplied model or effort does not match the saved Copilot settings." >&2
       return 1
     fi
-  fi
-  if [[ "$coord_model" == [Aa][Uu][Tt][Oo] ]]; then
-    echo "ERROR: Copilot requires a concrete model id." >&2
-    return 1
   fi
   unset COORD_COPILOT_RUNTIME COORD_COPILOT_COMPLETE COORD_COPILOT_RESPONSES
 

@@ -292,6 +292,8 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({args, cwd:process.cwd(),
       { mode: "old", args: [], probes: "" },
       { mode: "old", args: ["--model", model], probes: "--help\n" },
       { mode: "v2", args: ["--standalone", "-m", model], probes: both, mini: true },
+      { mode: "v2", args: ["--prompt", "mini", "--model", model], probes: both, mini: true },
+      { mode: "v2", args: ["--log-level", "info", "run", "--model", model], probes: "" },
       { mode: "v2", args: ["mini", "--model", model], probes: "" },
       { mode: "v2", args: ["--standalone", "--", "--model", model], probes: "" },
       { mode: "fail", args: ["--model", model], probes: "--help\n" }
@@ -610,8 +612,8 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     expect(customData.sandboxLauncher).toBe(customLauncher);
     expect(customData.args.some((arg) => arg.includes("--deny-tool=write(") && arg.includes("custom-copilot.sh"))).toBe(true);
 
-    // Manual mode: no issue grants, no COPILOT_BASH_PATH.
-    const manualRun = spawnSync("/bin/bash", [launcher, ...settings], {
+    // Manual launches can use auto when no model is saved and receive no issue grants.
+    const manualRun = spawnSync("/bin/bash", [launcher, "--model", "auto", "--effort", "high"], {
       cwd: clone,
       encoding: "utf8",
       env: { ...baseEnv, COORD_ISSUE: "", COORD_MANUAL: "1" }
@@ -619,7 +621,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     expect(manualRun.status, manualRun.stderr).toBe(0);
     const manualData = JSON.parse(readFileSync(capture, "utf8")) as typeof data;
     expect(manualData.bashPath).toBeNull();
-    expect(manualData.args).toEqual(["--no-auto-update", ...vendorSettings]);
+    expect(manualData.args).toEqual(["--no-auto-update", "--model", "auto", "--reasoning-effort", "high"]);
 
     // A matching first pair cannot mask a malformed tail or incomplete issue settings.
     rmSync(capture);
