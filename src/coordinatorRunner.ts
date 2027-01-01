@@ -136,11 +136,11 @@ export function claimRunner(root: string, issue: number | null, purpose: Purpose
 }
 
 /**
- * Hold an issue while attach relaunches its agents. This can sit beside the
- * issue's own coordinator, which may stop before the launch is finished.
+ * Keep the issue claimed while its sessions change, even if the coordinator
+ * exits partway through an attach, detach or abandon.
  */
-export function claimAttach(root: string, issue: number) {
-  return publishClaim(root, issue, "attach", { besideCoordinator: true });
+export function claimSessionChange(root: string, issue: number, purpose: "attach" | "detach") {
+  return publishClaim(root, issue, purpose, { besideCoordinator: true });
 }
 
 // Publish before scanning. Every pair of overlapping contenders sees at least

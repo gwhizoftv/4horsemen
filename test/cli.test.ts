@@ -955,14 +955,13 @@ it("abandons by closing only its own agents and reporting the clones it kept", a
   mutateCursorsState(paths, state => ({ ...state, abandoned: false, ownerQuestion: {
     id, kind: "revision-limit", round: 1, allowedAnswers: ["abandon"], createdAt: state.updatedAt
   } }));
+  // Without a coordinator, the detach claim must precede the answer itself.
+  const wipe = claimRunner(f.runtime, 1, "wipe");
+  try { expect(await run("answer", id, "abandon")).toBe(1); } finally { wipe.release(); }
+  expect(errors).toContain(`Nothing closed. Retry coord answer '${id}' abandon --issue 1`);
+  expect(readCursorsState(paths)).toMatchObject({ abandoned: false, ownerQuestion: { id } });
+  expect(detachIssue).toHaveBeenCalledTimes(2);
   expect(await run("answer", id, "abandon")).toBe(0);
-  expect(detachIssue).toHaveBeenCalledTimes(3);
-  // Another command can claim the issue just before abandon does.
-  const { row, release } = claimRunner(f.runtime, 1, "coordinator");
-  release();
-  const claim = vi.spyOn(runners, "claimRunner").mockImplementationOnce(() => { throw new runners.Occupied(row, f.runtime); });
-  try { expect(await run("abandon")).toBe(1); } finally { claim.mockRestore(); }
-  expect(errors).toMatch(/Nothing closed\. Retry coord abandon --issue 1/);
   expect(detachIssue).toHaveBeenCalledTimes(3);
 });
 
@@ -4766,10 +4765,9 @@ describe("CLI — install, doctor, and the hook bridge", () => {
   });
 
   const noServer = { exitCode: 1, stdout: "", stderr: "no server running" };
-  const watchFixture = async () => {
-    const product = registeredWorkspace();
+  const watchFixture = async (product = registeredWorkspace()) => {
     product.save({ ...product.config, pollIntervalMs: 100 });
-    expect(await runCli(["start", "1", "--product", product.productRoot], {
+    expect(await runCli(["start", "1", "--config", product.configPath, "--coord-runtime", product.coordRoot], {
       processRunner: successfulStartGit, makeRunLoop: fakeLoop, io: { stdout: () => undefined }
     })).toBe(0);
     const paths = issueRuntimePaths(product.coordRoot, 1);
@@ -4860,6 +4858,54 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       owner.release();
       workspace?.release();
     }
+  });
+
+  it("waits across coordinator shutdown on abandon but exits even if closing the session fails", async () => {
+    const { paths, listing, watch } = await watchFixture();
+    listing.mockResolvedValue({ exitCode: 0, stdout: "$2:100:123:coord-1\n", stderr: "" });
+    const owner = claimRunner(paths.coordRoot, 1, "coordinator");
+    const waiting = vi.fn(lateDisconnect);
+    const stop = vi.spyOn(runners, "stopRunner").mockImplementationOnce(async () => {
+      owner.release(); // The coordinator has exited, but stopRunner has not returned yet.
+      expect(readCursorsState(paths).abandoned).toBe(true);
+      expect(await watch(waiting)).toBeUndefined();
+      return true;
+    });
+    const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockRejectedValue(new Error("session still open"));
+    try {
+      const code = await runCli(["abandon", "--issue", "1", "--coord-runtime", paths.coordRoot], {
+        terminalBackend: { ...defaultTerminalBackend, detachIssue }, io: { stdout: vi.fn(), stderr: vi.fn() }
+      });
+      expect(code).toBe(2);
+      expect(waiting).toHaveBeenCalledOnce();
+      expect(detachIssue).toHaveBeenCalledOnce();
+      expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("Abandoned") });
+    } finally { stop.mockRestore(); owner.release(); }
+  });
+
+  it("waits for both partial legacy state and a wipe claim in the outer runtime", async () => {
+    const outer = tempDirectory().workspaceRoot;
+    const { paths, watch } = await watchFixture(registeredWorkspace({
+      coordRoot: outer, configPath: join(outer, "workspaces", "myserver", "config.json")
+    }));
+    const start = readStartState(paths);
+    rmSync(paths.start);
+    let wipe: ReturnType<typeof claimRunner> | undefined;
+    const advance = vi.fn(() => {
+      if (!wipe) {
+        wipe = claimRunner(outer, 1, "wipe");
+        rmSync(paths.issueRoot, { recursive: true });
+      } else {
+        wipe.release();
+        // An unrelated flat workspace can reuse the same issue number.
+        mkdirSync(paths.issueRoot);
+        writeFileSync(paths.start, JSON.stringify({ ...start, configPath: join(outer, "config.json") }));
+      }
+    });
+    try {
+      expect(await watch(advance)).toMatchObject({ code: 4, text: expect.stringContaining("removed") });
+      expect(advance).toHaveBeenCalledTimes(2);
+    } finally { wipe?.release(); }
   });
 
   it("confirms detach, stalled cleanup, abandonment, replacement and wipe against the original run", async () => {
