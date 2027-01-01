@@ -11,7 +11,7 @@ import { completionStatus, issueCommand, renderIssueReport } from "./issueReport
 import { readStartState, atomicWriteJson, readCursorsState, themeNames, type AgentConfig, type ViewerSettings } from "./state.js";
 import { agentOwnerUiDefaults } from "./setupWorkspace.js";
 import { ownerSnapshot } from "./ownerAttention.js";
-import { resolveTerminalProfile, TmuxController, runTmux, type TmuxRunner } from "./tmux.js";
+import { noTmuxServer, resolveTerminalProfile, TmuxController, runTmux, type TmuxRunner } from "./tmux.js";
 import {
   assets, daemonAddress, daemonBuild, daemonFile, nativePty, readDaemon, secret, issueIdentity, writeLaunchFile,
   type DaemonRecord, type Pty, type Registration, type SpawnPty
@@ -131,7 +131,7 @@ const samePrimary = async (page: Page) => {
     const rows = sessions.stdout.trimEnd().split("\n");
     if (!sessions.exitCode && rows.every(row => /^\$\d+:[^:]+$/.test(row)) &&
         !rows.includes(expected.id + ":" + expected.session)) return false;
-    if (sessions.exitCode && /no server running|error connecting to .*\((?:No such file or directory|Connection refused)\)/i.test(sessions.stderr)) return false;
+    if (sessions.exitCode && noTmuxServer.test(sessions.stderr)) return false;
     throw error;
   }
   return actual.id === expected.id && actual.created === expected.created && actual.session === expected.session &&

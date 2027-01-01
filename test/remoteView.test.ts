@@ -5,12 +5,18 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { afterEach, expect, it } from "vitest";
 import { ensureBuilt } from "./support/workspaceFixture.js";
-import { remoteRequest } from "../src/remote.js";
+import { remoteLine, remoteRequest } from "../src/remote.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const link = `http://127.0.0.1:41234/launch/${"a".repeat(64)}`;
 const product = "work/app with 'quotes' $(exit 1)";
+const runLine = remoteLine("run", { start: "issue-42/created", primary: {
+  socket: "/tmp/tmux.sock", session: "coord-42", id: "$1", created: "100", server: "10"
+} });
+const reply = "coord-link: " + link + "\n" + runLine;
+const text = "Issue 42: Needs attention.\nPull request: https://github.com/owner/project/pull/1";
+const outcome = remoteLine("outcome", { code: 3, text });
 
 // The fake master runs the actual command in an isolated "login shell".
 const fixture = () => {
@@ -36,15 +42,31 @@ case " $* " in
   *" -O forward "*) exit "\${BUSY:-0}" ;;
   *" -O check "*)
     if [ -n "$INTERRUPT_CHECK" ]; then kill -INT "$PPID"; exec sleep 5; fi
+    if [ -n "$DURING_CHECK" ]; then read -r <"$HOME/check"; exit 1; fi
+    if [ -n "$HEALTHY" ]; then touch "$HOME/retried"; fi
+    if [ -n "$WATCH" ] && [ -f "$HOME/retried" ]; then test -e "$2"; exit $?; fi
     exit 1 ;;
   *" -O exit "*) if [ -e "$2" ]; then touch "$HOME/closed"; fi; exit 0 ;;
   *" -O "*) exit 0 ;;
-  *" BatchMode=yes "*) if [ ! -f "$HOME/retried" ]; then touch "$HOME/retried"; exit 1; fi; exit 0 ;;
+  *" remote-watch "*) test -e "$2" || exit 255 ;;
+  *" BatchMode=yes "*)
+    if [ -n "$WATCH" ]; then touch "$5" "$HOME/retried"; exit 0; fi
+    if [ ! -f "$HOME/retried" ]; then touch "$HOME/retried"; exit 1; fi; exit 0 ;;
   *" -M "*) touch "$5"; exit "\${FAIL:-0}" ;;
 esac
 cd "$HOME" && exec /bin/bash -c "\${!#}"`);
   script("tmux", "exit 1");
   script("../.local/bin/coord", `echo "$STARTUP:$1:$2\${3:+:$3}" >>"$HOME/args"
+if [ "$1" = "remote-watch" ]; then
+  if [ -n "$LINGER" ]; then echo $$ >"$HOME/watch.pid"; kill -INT "$PPID"; exec sleep 20; fi
+  if [ -n "$DURING_CHECK" ]; then
+    # Opening the writer waits for -O check. The reader sees EOF only after we print the outcome.
+    mkfifo "$HOME/check" || exit 1
+    exec 3>"$HOME/check"
+  elif [ ! -f "$HOME/retried" ]; then exit 2; fi
+  echo "$WATCH"
+  exit 0
+fi
 echo "$DIAGNOSTIC" >&2
 if [ -n "$PROGRESS" ]; then
   for i in {1..100}; do [ -f "$HOME/seen" ] && break; sleep .02; done
@@ -73,7 +95,9 @@ fi`);
     let output = "";
     child.stdout.on("data", data => {
       output += data;
-      if (!env.INTERRUPT_CHECK && output.includes(env.RECONNECT ? "Reconnected" : "Tunnel open")) child.kill(env.LINGER ? "SIGINT" : "SIGTERM");
+      if (env.WATCH) {
+        if (data.toString().includes("The run has ended")) child.kill("SIGINT");
+      } else if (!env.INTERRUPT_CHECK && output.includes(env.RECONNECT ? "Reconnected" : "Tunnel open")) child.kill("SIGTERM");
     });
     child.stderr.on("data", data => {
       output += data;
@@ -139,10 +163,56 @@ it("preserves a dash-prefixed relative repository in the explicit three-argument
   expect(remoteRequest(view.read("args").trim().split(":").slice(2))).toEqual({ key: "42", product: "--archive" });
 });
 
-it("keeps the tunnel interruptible while the desktop opener stays in the foreground", async () => {
+it.each(["healthy", "dropped"])("retries the same watch on a %s connection and preserves the outcome on Ctrl-C", async connection => {
   const view = fixture();
-  const { code, output } = await view.run({ LINGER: "1" });
+  const healthy = connection === "healthy";
+  const { code, output } = await view.run({ REPLY: reply, WATCH: outcome, HEALTHY: healthy ? "1" : "" });
+  expect(code, output).toBe(3);
+  expect(output.match(/Still trying/g)).toHaveLength(1);
+  if (healthy) expect(output).not.toMatch(/Lost the connection|Reconnected/);
+  else expect(output.match(/Reconnected/g)).toHaveLength(1);
+  expect(output.trimEnd().endsWith("Closed the connection to coord-aws.\n" + text)).toBe(true);
+  const calls = view.read("args").trim().split("\n");
+  expect(calls).toHaveLength(3);
+  const expected = calls[0].replace("remote-host", "remote-watch") + ":" + runLine.trim().split(" ")[1];
+  expect(calls.slice(1)).toEqual([expected, expected]);
+  const ssh = view.read("ssh.log");
+  expect(ssh.match(/ProxyCommand=false/g)).toHaveLength(2);
+  if (healthy) expect(ssh).not.toContain("BatchMode=yes");
+  expect(view.closed()).toBe(true);
+  const folder = ssh.match(/-S (.*coord-view-[^/]+)\/ssh -O exit/)![1];
+  expect(existsSync(folder)).toBe(false);
+});
+
+it("keeps an outcome received during a failing master check when Ctrl-C shortens the final wait", async () => {
+  const view = fixture();
+  const { code, output } = await view.run({ REPLY: reply, WATCH: outcome, DURING_CHECK: "1" });
+  expect(code, output).toBe(3);
+  expect(output).toContain("The run has ended. Closing the connection.");
+  expect(output.trimEnd().endsWith("Closed the connection to coord-aws.\n" + text)).toBe(true);
+  expect(output).not.toContain("Lost the connection");
+  expect(view.read("ssh.log")).toContain("-O check");
+  expect(view.read("ssh.log")).not.toContain("BatchMode=yes");
+  expect(view.closed()).toBe(true);
+});
+
+it("accepts extra fields from a newer server on an already finished run without a forward or browser", async () => {
+  const view = fixture();
+  const extended = { code: 3, text, extra: true };
+  const { code, output } = await view.run({ REPLY: reply + remoteLine("outcome", extended) });
+  expect(code, output).toBe(3);
+  expect(output.trimEnd().endsWith(text)).toBe(true);
+  expect(view.read("ssh.log")).not.toMatch(/-O forward|remote-watch/);
+  expect(view.read("open.log")).toBe("");
+  expect(view.closed()).toBe(true);
+});
+
+it("stops the watch on Ctrl-C while the desktop opener stays in the foreground", async () => {
+  const view = fixture();
+  const { code, output } = await view.run({ LINGER: "1", REPLY: reply, WATCH: outcome });
   expect(code, output).toBe(130);
+  expect(() => process.kill(Number(view.read("watch.pid")), 0)).toThrow(/ESRCH/);
+  expect(output).not.toContain(text);
   expect(output).toContain("Tunnel open");
   expect(view.read("opened.html")).toContain(link);
   expect(view.read("open.log")).not.toContain("exited");
