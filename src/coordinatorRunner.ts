@@ -71,7 +71,9 @@ const records = (root: string, issue: number | null) => {
   const dir = coordinatorDirectory(root);
   assertNoSymlink(root, dir);
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).flatMap(name => {
+  // Node does not promise an order. Digits sort before "all", so an issue's own
+  // claim always comes before a workspace-wide claim held beside it.
+  return readdirSync(dir).sort().flatMap(name => {
     const match = /^(all|\d+)-([a-f0-9-]{36})\.json$/.exec(name);
     if (!match || (issue !== null && match[1] !== "all" && match[1] !== String(issue))) return [];
     const file = containedPath(dir, name);

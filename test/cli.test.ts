@@ -14,7 +14,8 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
-import { remoteRequest } from "../src/remote.js";
+import { remoteLine, remoteRequest, type RemoteOutcome, type RemoteRun } from "../src/remote.js";
+import { issueIdentity } from "../src/xtermOwnerUi.js";
 import { agentRuntimePaths, coordinatorLog, defaultCompletesRoot, issueRuntimePaths } from "../src/paths.js";
 import { buildOrder, CoordinatorRunLoop, computeImplementationSelectionDerived, computePlanSelectionDerived, runArgv, type ProcessRunner } from "../src/runLoop.js";
 import { issueCommand } from "../src/issueReport.js";
@@ -4331,16 +4332,25 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     expect(calls).toEqual(["diagnose", "tick"]); // start-only still diagnoses before its first tick
   });
 
-  it("answers remote-host with one private line for manual, new, live and completed issues", async () => {
+  const primary = { socket: "/tmp/coord-fixture/default", session: "coord-1", id: "$3", created: "1700000000", server: "4321" };
+  const sessions = {
+    open: { exitCode: 0, stdout: "$1:1600000000:4321:coord-12\n$3:1700000000:4321:coord-1\n", stderr: "" },
+    reopened: { exitCode: 0, stdout: "$4:1700000009:4321:coord-1\n", stderr: "" },
+    closed: { exitCode: 1, stdout: "", stderr: "no server running on /tmp/coord-fixture/default\n" },
+    unreadable: { exitCode: 1, stdout: "", stderr: "error connecting to /tmp/coord-fixture/default (Permission denied)\n" }
+  };
+
+  it("answers remote-host with private lines for manual, new, live and completed issues", async () => {
     const product = registeredWorkspace({ agents: ["claude", "codex"] });
     generatedFiles(product.clones[1]!, "codex");
     const paths = issueRuntimePaths(product.coordRoot, 1);
-    const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
     const link = "http://127.0.0.1:41234/launch/" + "b".repeat(64);
+    const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup, null, null, "terminal",
+      undefined, async () => link);
     const open = vi.spyOn(terminal, "openOwnerAgentClients");
     vi.spyOn(terminal, "preflight").mockResolvedValue();
     vi.spyOn(terminal, "ensureSession").mockResolvedValue();
-    vi.spyOn(terminal, "remoteLink").mockResolvedValue(link);
+    vi.spyOn(terminal, "primaryIdentity").mockResolvedValue(primary);
     let child: ReturnType<typeof claimRunner> | undefined;
     let disconnected = false;
     const listeners = process.listenerCount("SIGHUP");
@@ -4355,39 +4365,154 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       child = claimRunner(product.coordRoot, issue, "coordinator", env.COORD_CLAIM_HANDOVER, token => openRunnerLog(paths, token));
       return "%32";
     });
-    const launch = async (key: string, agents?: string) => {
+    const launch = async (key: string, agents?: string, expected: string[] = [], linked = () => {}) => {
       const output: string[] = [], diagnostics: string[] = [];
       const word = Buffer.from(JSON.stringify({ key, product: product.productRoot })).toString("base64url");
       const argv = ["remote-host", word, ...(agents === undefined ? [] : [Buffer.from(JSON.stringify(agents)).toString("base64url")])];
       const result = await runCli(argv, {
-        terminalBackend: { ...defaultTerminalBackend, create: () => terminal }, processRunner: successfulStartGit,
+        terminalBackend: { ...defaultTerminalBackend, create: () => terminal },
+        processRunner: async argv => argv.includes("list-sessions") ? sessions.open : successfulStartGit(argv),
         makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: async () => undefined }),
         io: { stdout: s => {
           if (disconnected) throw Object.assign(new Error("SSH closed"), { code: "EPIPE" });
           output.push(s);
+          if (s.startsWith("coord-link:")) linked();
         }, stderr: s => diagnostics.push(s) }
       });
       expect(result, diagnostics.join("")).toBe(0);
       expect(process.listenerCount("SIGHUP")).toBe(listeners);
-      expect(output).toEqual(disconnected ? [] : ["coord-link: " + link + "\n"]);
+      expect(output).toEqual(disconnected ? [] : ["coord-link: " + link + "\n", ...expected]);
       expect(diagnostics.join("")).not.toMatch(/Could not open owner views|\/launch\//);
     };
     try {
-      await launch("manual");
-      await launch("manual");
+      const manual = [remoteLine("coord-run", { start: null, primary })];
+      await launch("manual", undefined, manual);
+      await launch("manual", undefined, manual);
       expect(host).not.toHaveBeenCalled();
       await launch("1", "codex");
       expect(readStartState(paths).originalRoster).toEqual(["codex"]);
       expect(disconnected).toBe(true);
       expect(currentRunner(product.coordRoot, 1)?.token).toBe(child!.row.token);
       disconnected = false;
-      await launch("1");
+      const original = readStartState(paths);
+      const start = issueIdentity(1, original);
+      await launch("1", undefined, [remoteLine("coord-run", { start, primary })]);
       child!.release();
       mutateCursorsState(paths, s => ({ ...s, completed: true }));
-      await launch("1");
+      const completed = remoteLine("coord-run", { start, primary: null });
+      await launch("1", undefined, [completed,
+        remoteLine("coord-outcome", { code: 0, text: "Issue 1: Complete\nPull request: pending publication" })]);
+      // A new run can take this one's place as soon as the link has been sent.
+      await launch("1", undefined, [completed, remoteLine("coord-outcome",
+        { code: 4, text: "Issue 1: Replaced by a new run. Run the same command to view it." })], () => {
+        writeFileSync(paths.start, JSON.stringify({ ...original, createdAt: "2030-01-01T00:00:00.000Z" }));
+        mutateCursorsState(paths, s => ({ ...s, publication: { ...s.publication, url: "https://github.com/example/fixture/pull/2" } }));
+      });
       expect(host).toHaveBeenCalledTimes(1);
       expect(open).not.toHaveBeenCalled();
     } finally { child?.release(); vi.unstubAllEnvs(); }
+  });
+
+  const watchedIssue = async () => {
+    const product = registeredWorkspace();
+    product.save(coordinatorConfigSchema.parse({ ...readConfig(product.configPath), pollIntervalMs: 100 }));
+    expect(await runCli(["start", "1", "--product", product.productRoot], {
+      processRunner: successfulStartGit, makeRunLoop: fakeLoop, io: { stdout: () => undefined }
+    })).toBe(0);
+    const paths = issueRuntimePaths(product.coordRoot, 1);
+    const view = { sessions: sessions.open };
+    const processRunner = vi.fn<ProcessRunner>(async () => view.sessions);
+    /** Make one change after each check that finds nothing, then close the connection. */
+    const watch = async (key: string, run: RemoteRun, ...changes: (() => void)[]) => {
+      let outcome: RemoteOutcome | undefined;
+      const words = [{ key, product: product.productRoot }, run].map(value => Buffer.from(JSON.stringify(value)).toString("base64url"));
+      const stderr = vi.fn();
+      const code = await runCli(["remote-watch", ...words], { processRunner, io: { stderr, stdout: line => {
+        const word = /^coord-outcome: (.+)\n$/.exec(line)?.[1];
+        // Node reports a failed write only after the write has returned.
+        const closed = () => process.nextTick(() => process.stdout.emit("error", Object.assign(new Error("SSH closed"), { code: "EPIPE" })));
+        if (word) { outcome = JSON.parse(Buffer.from(word, "base64url").toString()) as RemoteOutcome; closed(); return; }
+        expect(line).toBe("\n");
+        const change = changes.shift();
+        if (change) change(); else closed();
+      } } });
+      expect(stderr).not.toHaveBeenCalled();
+      expect(code).toBe(outcome ? 0 : 1);
+      expect(changes).toEqual([]);
+      return outcome;
+    };
+    return { product, paths, view, processRunner, watch, run: { start: issueIdentity(1, readStartState(paths)), primary } };
+  };
+  const pull = "https://github.com/example/fixture/pull/1";
+
+  it("follows a remote run through a stop, a failed probe and a cleanup retry, and ignores other claims", async () => {
+    const f = await watchedIssue();
+    const resolution = { runtimeRoot: f.product.coordRoot, configPath: f.product.configPath, config: readConfig(f.product.configPath) };
+    writeFileSync(f.paths.start, JSON.stringify({ ...readStartState(f.paths), postComplete: [{ name: "grade", argv: ["grade"] }] }));
+    mutateCursorsState(f.paths, s => ({ ...s, manualPaused: true, paused: true }));
+    let own = claimRunner(f.product.coordRoot, 1, "coordinator");
+    let wider: typeof own | undefined;
+    // List the workspace-wide claim first, as a directory may.
+    const list = fs.readdirSync;
+    const listing = vi.spyOn(fs, "readdirSync").mockImplementation(((...args: Parameters<typeof list>) => list(...args).reverse()) as typeof list);
+    syncBuiltinESMExports();
+    try {
+      const outcome = await f.watch("1", f.run,
+        () => { own.release(); f.view.sessions = sessions.unreadable; },
+        () => {
+          own = claimRunner(f.product.coordRoot, 1, "start");
+          wider = runners.claimWorkspace(resolution, null, "start", { held: own.tokens }) as typeof own;
+          mutateCursorsState(f.paths, s => ({ ...s, completed: true, manualPaused: false, paused: false, teardown: { exitCode: null },
+            postComplete: [{ name: "grade", status: "failed", exitCode: 7, error: null, pid: null, logPath: null }],
+            publication: { ...s.publication, status: "completed", url: pull } }));
+        },
+        () => { mutateCursorsState(f.paths, s => ({ ...s, teardown: { exitCode: 2, error: "late detach" } })); },
+        () => {
+          mutateCursorsState(f.paths, s => ({ ...s, teardown: { exitCode: 1, refused: [{ agent: "codex", reason: "new work" }] } }));
+          own.release();
+        });
+      expect(outcome?.code).toBe(3);
+      for (const text of ["'grade' failed (exit 7)", "Clone reset refused for codex: new work", "Pull request: " + pull]) {
+        expect(outcome?.text).toContain(text);
+      }
+      expect(outcome?.text).not.toContain("late detach");
+      expect(f.processRunner.mock.calls[0]![0].slice(0, 5)).toEqual(["tmux", "-u", "-S", primary.socket, "list-sessions"]);
+    } finally {
+      listing.mockRestore();
+      syncBuiltinESMExports();
+      own.release();
+      wider?.release();
+    }
+  });
+
+  it("tells every other end of a remote run from one that may continue", async () => {
+    const { product: { coordRoot }, paths, view, watch, run } = await watchedIssue();
+    const whileHeld = async (key: number | null, purpose: Parameters<typeof claimRunner>[2], look: () => Promise<RemoteOutcome | undefined>) => {
+      const claim = claimRunner(coordRoot, key, purpose);
+      try { return await look(); } finally { claim.release(); }
+    };
+    view.sessions = sessions.closed;
+    expect(await watch("1", run)).toMatchObject({ code: 4, text: expect.stringContaining("Detached") });
+    view.sessions = sessions.reopened;
+    expect(await whileHeld(1, "coordinator", () => watch("1", run))).toMatchObject({ code: 4, text: expect.stringContaining("opened again") });
+    expect(await watch("1", { ...run, start: "an earlier run" })).toMatchObject({ code: 4, text: expect.stringContaining("Replaced") });
+    mutateCursorsState(paths, s => ({ ...s, completed: true, teardown: { exitCode: null } }));
+    expect(await watch("1", run)).toMatchObject({ code: 3, text: expect.stringContaining("cleanup did not finish") });
+    mutateCursorsState(paths, s => ({ ...s, completed: false, abandoned: true, publication: { ...s.publication, url: pull } }));
+    expect(await watch("1", run)).toEqual({ code: 4, text: "Issue 1: Abandoned\nPull request: " + pull });
+
+    rmSync(paths.issueRoot, { recursive: true });
+    view.sessions = sessions.open;
+    expect(await watch("1", run)).toBeUndefined();
+    view.sessions = sessions.closed;
+    expect(await whileHeld(1, "wipe", () => watch("1", run))).toBeUndefined();
+    expect(await watch("1", run)).toMatchObject({ code: 4, text: expect.stringContaining("Removed") });
+
+    const manual = { start: null, primary };
+    expect(await whileHeld(null, "detach", () => watch("manual", manual))).toBeUndefined();
+    expect(await watch("manual", manual)).toMatchObject({ code: 0, text: expect.stringContaining("Detached") });
+    view.sessions = sessions.reopened;
+    expect(await watch("manual", manual)).toMatchObject({ code: 0 });
   });
 
   it("resolves saved remotes without desktop HOME stripping and rejects missing or invalid short forms before SSH", async () => {

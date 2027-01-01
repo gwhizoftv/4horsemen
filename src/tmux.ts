@@ -27,6 +27,26 @@ export type TmuxRunner = (
 export const tmuxSessionExists = async (name: string, runner: ProcessRunner, cwd: string): Promise<boolean> =>
   (await runner(["tmux", "has-session", "-t", name], cwd)).exitCode === 0;
 
+/** What tmux prints when nothing is listening on a socket, rather than when it cannot look. */
+export const NO_TMUX_SERVER = /no server running|error connecting to .*\((?:No such file or directory|Connection refused)\)/i;
+
+/** Whether this exact session is still open. Throws when tmux cannot say, which is never proof that it closed. */
+export const primaryState = async (
+  { socket, id, created, server, session }: PrimaryIdentity, runner: ProcessRunner, cwd: string
+): Promise<"open" | "reopened" | "gone"> => {
+  const listed = await runner(["tmux", "-u", "-S", socket, "list-sessions", "-F",
+    "#{session_id}:#{session_created}:#{pid}:#{session_name}"], cwd, { timeoutMs: 2500 });
+  if (listed.exitCode) {
+    if (NO_TMUX_SERVER.test(listed.stderr)) return "gone";
+    throw new Error("Cannot list tmux sessions");
+  }
+  const rows = listed.stdout.trimEnd().split("\n");
+  // A session name cannot contain a colon.
+  if (!rows.every(row => /^\$\d+:\d+:\d+:[^:]+$/.test(row))) throw new Error("Cannot read tmux sessions");
+  if (rows.includes([id, created, server, session].join(":"))) return "open";
+  return rows.some(row => row.endsWith(":" + session)) ? "reopened" : "gone";
+};
+
 export const runTmux: TmuxRunner = (args, input, env, signal) =>
   new Promise((resolvePromise, reject) => {
     // A C-locale client otherwise replaces even tab field separators with underscores.
@@ -1767,9 +1787,12 @@ export class TmuxController implements TerminalAdapter {
     } finally { await this.closeCapture(); }
   }
 
-  async remoteLink(key: SessionKey, agents: readonly AgentConfig[], completed = false) {
+  async remoteLink(key: SessionKey, agents: readonly AgentConfig[], completed = false, registered?: (primary: PrimaryIdentity) => void) {
     if (!this.headless) throw new Error("The browser viewer is unavailable.");
-    return this.headless(key, completed ? null : await this.primaryIdentity(key), agents);
+    const primary = completed ? null : await this.primaryIdentity(key);
+    const url = await this.headless(key, primary, agents);
+    if (primary) registered?.(primary);
+    return url;
   }
 
   async hostConsole(issue: number, argv: string[], env: NodeJS.ProcessEnv, cwd: string) {

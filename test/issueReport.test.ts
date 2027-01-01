@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { fixture, seedGuardReuse } from "./support/runLoopFixture.js";
 import { computeInputSetHash } from "../src/evidence.js";
-import { completionStatus, renderIssueReport, roundHeading } from "../src/issueReport.js";
+import { completionStatus, renderIssueReport, roundHeading, runOutcome } from "../src/issueReport.js";
 import { applyLifecycleObservation, initialAgentLifecycle } from "../src/agentLifecycle.js";
 import type { CursorsState, StartState } from "../src/state.js";
 import { cursorsStateSchema, initialCursors } from "../src/state.js";
@@ -339,6 +339,30 @@ it("keeps missing legacy hooks pending and flags an unposted review after succes
   state.finalReview = { authority: null, assignment: null, skipped: null, comment: { finalSha: pin, id: null, warning: "offline" } };
   expect(completionStatus(run, state)).toBe("Needs attention");
   expect(renderIssueReport(run, state)).toContain("[ACTION] Issue 1: needs attention");
+});
+
+it("gives every ended run an exit code and keeps its pull request link", () => {
+  const run = { ...start("coord-open-unmerged"), postComplete: [{ name: "grade", argv: ["grade"] }] };
+  const link = "Pull request: https://github.com/example/project/pull/9";
+  const hook = (status: "succeeded" | "failed") =>
+    [{ name: "grade", status, exitCode: 0, error: null, pid: null, logPath: null }] as CursorsState["postComplete"];
+  const ended = (change: Partial<CursorsState>, reopened?: boolean) => {
+    const outcome = runOutcome(run, { ...complete(), postComplete: hook("succeeded"), teardown: { exitCode: 0 }, ...change }, reopened);
+    expect(outcome.text).toContain(link);
+    return outcome;
+  };
+  expect(ended({})).toEqual({ code: 0, text: "Issue 1: Complete\nCleanup exited with code 0.\n" + link +
+    "\nMerge: owner merges this PR (draft until you mark it ready)." });
+  const refused = ended({ postComplete: hook("failed"), teardown: { exitCode: 1, refused: [{ agent: "cursor", reason: "new work" }] } });
+  expect(refused.code).toBe(3);
+  expect(refused.text).toMatch(/^Issue 1: Needs attention\n[^]*'grade' failed[^]*Clone reset refused for cursor: new work/);
+  const unfinished = ended({ postComplete: hook("failed"), teardown: { exitCode: null } });
+  expect(unfinished.code).toBe(3);
+  expect(unfinished.text).toContain("cleanup did not finish. Run coord 1 on the server");
+  expect(ended({ publication: { ...complete().publication, status: "failed", error: "offline" } }).code).toBe(3);
+  expect(ended({ completed: false, abandoned: true })).toMatchObject({ code: 4, text: expect.stringContaining("Abandoned") });
+  expect(ended({ completed: false })).toMatchObject({ code: 4, text: expect.stringContaining("Detached\nResume with coord 1.") });
+  expect(ended({ completed: false }, true)).toMatchObject({ code: 4, text: expect.stringContaining("opened again") });
 });
 
 it("reports a final review's reviewer, wait, recovery commands and effect on merging", () => {

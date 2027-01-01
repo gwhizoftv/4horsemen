@@ -299,17 +299,33 @@ required. When `remotes` is non-empty and the given name is absent, `coord`
 reports `remote "<name>" is not configured.`
 
 After publication, the page shows the pull request and updates as hooks and
-cleanup finish. If the coordinator stopped, repeating `coord remote` resumes
-unfinished hooks, retries a missing final review comment and completes pending
-cleanup before returning the report. Completed hooks and recorded clone resets
-are skipped. If another issue holds the clones, reopen the report after that
-run stops to resume cleanup. The report lists failed hooks and refused resets.
+cleanup finish. The desktop command then closes the tunnel and exits by itself.
+Its last lines give the result, any failed hooks or refused resets, and the pull
+request. The page keeps its final report but cannot be reloaded.
 
-Keep the desktop command running while viewing. It reconnects after a network
-drop. Ctrl-C in the desktop command closes only the tunnel. Run the command
-again to reopen the page. When the new page connects, the earlier one loses
-control. If the local port is busy, close the old tunnel or the program using
-that port and retry.
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The run completed cleanly, or manual mode was detached |
+| 1, 2 | The command could not start or connect, or was used incorrectly |
+| 3 | The run completed, but something needs attention or cleanup did not finish |
+| 4 | The run ended without completing: abandoned, detached, replaced or wiped |
+| 129, 130, 143 | The command was interrupted before the run ended |
+
+If the coordinator stopped, repeating `coord remote` resumes unfinished hooks,
+retries a missing final review comment and completes pending cleanup. Completed
+hooks and recorded clone resets are skipped. For a run that has already
+completed, the command then prints the result without opening the page. If
+another issue holds the clones, repeat the command after that run stops to
+resume cleanup.
+
+Keep the desktop command running while viewing. The tunnel stays open while the
+run is paused, held or waiting for you, and it reconnects after a network drop.
+If the run ended during the drop, the command reports that after reconnecting.
+Ctrl-C in the desktop command closes only the tunnel. If the run has not ended,
+run the command again to reopen the page. When the new page connects, the earlier
+one loses control. If the local port is busy, close the old tunnel or the program
+using that port and retry. With an older `coord` on the server, the tunnel stays
+open until Ctrl-C.
 
 Both ends listen on `127.0.0.1`. The browser opens a private file containing a
 single-use link. Never share the page, publish the port or open a firewall

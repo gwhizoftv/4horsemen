@@ -55,7 +55,7 @@ import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, r
 import { setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
 import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, openRunnerLog, followRunner, ownsConsole, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
-import { remote, remoteRequest, remoteUsage } from "./remote.js";
+import { remote, remoteLine, remoteRequest, remoteUsage, watchRequest, type RemoteOutcome, type RemoteRun } from "./remote.js";
 import { issueIdentity, startIdentity, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
 import { BareMirror, hermeticGitEnv } from "./mirror.js";
@@ -122,7 +122,8 @@ import {
   workspaceLocationFromConfig,
   type WorkspaceLocation
 } from "./workspace.js";
-import { issueCommand, renderIssueReport } from "./issueReport.js";
+import { issueCommand, renderIssueReport, runOutcome } from "./issueReport.js";
+import { primaryState, type PrimaryIdentity } from "./tmux.js";
 import { shellQuote } from "./agentHookSync.js";
 import { wipeIssue } from "./wipeIssue.js";
 
@@ -151,6 +152,8 @@ type StartedEffects = { cleanup: () => Promise<void>; opened?: OpenOwnerAgentCli
 export type CliDependencies = {
   codexQuota?: CodexQuotaReader;
   remoteReply?: (url: string) => void;
+  /** Receives the run that the next `remoteReply` page shows, while its claim is still held. */
+  remoteRun?: (run: RemoteRun) => void;
   io?: Partial<CliIo>;
   terminalBackend?: TerminalBackend;
   terminalProfileHost?: TerminalProfileHost | null;
@@ -509,7 +512,7 @@ Use the Coord tab to answer questions. Closing the page keeps work running.
 
 const commandDescriptions: Record<string, string> = {
   start: "Start an issue from its GitHub description and launch agents; existing runtime is not overwritten. Example: coord start 161 --product /repository.",
-  remote: "Run coord remote <ssh-host> <issue|manual> <repository-on-host> [--agents <a,b,c>] or coord remote <remote-name> <issue|manual> [--agents <a,b,c>] [--product <path>] to open the server page through a private SSH tunnel. Keep this command open while viewing.",
+  remote: "Run coord remote <ssh-host> <issue|manual> <repository-on-host> [--agents <a,b,c>] or coord remote <remote-name> <issue|manual> [--agents <a,b,c>] [--product <path>] to open the server page through a private SSH tunnel. The command closes the tunnel and reports the result when the run ends.",
   run: "Start or join the coordinator for an existing issue. Example: coord run --issue 161.",
   status: "Read an issue's progress, warnings and recovery commands without changing work. Example: coord status --issue 161.",
   resume: "Clear manual pause, or release one named hold; this changes state only unless --run is supplied for a stopped coordinator. Example: coord resume --issue 161 --agent codex --reset-nudge-budget.",
@@ -1282,7 +1285,8 @@ const defaultStartEffects = (backend: TerminalBackend, headless: boolean): NonNu
 
 class LaunchFailure extends Error {}
 
-const defaultManualUi = (backend: TerminalBackend, reply?: (url: string) => void): NonNullable<CliDependencies["manualUi"]> => async (input) => {
+const defaultManualUi = (backend: TerminalBackend, reply?: (url: string) => void,
+  bind?: (run: RemoteRun) => void): NonNullable<CliDependencies["manualUi"]> => async (input) => {
   const terminal = backend.create({ ...terminalWorkspace(input), root: input.root, settings: input.settings });
   await terminal.preflight(input.agents);
   terminal.beginManualCapture?.();
@@ -1297,9 +1301,53 @@ const defaultManualUi = (backend: TerminalBackend, reply?: (url: string) => void
     if (problems.length) throw new LaunchFailure(problems.join("\n"));
     if (opened) return { ...opened, pending };
     if (!terminal.remoteLink || !reply) throw new LaunchFailure("Remote viewer unavailable");
-    reply(await terminal.remoteLink("manual", input.agents));
+    let primary: PrimaryIdentity | null = null;
+    const url = await terminal.remoteLink("manual", input.agents, false, session => { primary = session; });
+    bind?.({ start: null, primary });
+    reply(url);
     return { status: "opened", count: 0 };
   } finally { await terminal.closeCapture?.(); }
+};
+
+/**
+ * How a run shown by `coord remote` ended, or undefined while it can continue.
+ * Anything that cannot be read is no evidence, so the caller looks again.
+ */
+const remoteEnd = async (workspace: ResolvedWorkspace, key: number | "manual", run: RemoteRun, runner: ProcessRunner,
+  cwd: string): Promise<RemoteOutcome | undefined> => {
+  const session = async () => run.primary && await primaryState(run.primary, runner, cwd);
+  const look = async (): Promise<RemoteOutcome | undefined> => {
+    if (key === "manual") {
+      const state = await session();
+      // Detach keeps a workspace-wide claim until the clones are back on the
+      // base branch. No issue is numbered 0, so this finds only those claims.
+      if (state !== "reopened" && (state !== "gone" || currentRunner(workspace.runtimeRoot, 0))) return undefined;
+      return { code: 0, text: "Manual mode: Detached. Any clone that was not returned to its base branch is listed where coord detach manual ran." };
+    }
+    const paths = existingIssueRuntime(workspace, key);
+    // The cleanup result is saved before the claim is released, so read the
+    // claim first. Only this issue's own claim can still change its result.
+    const busy = currentRunner(paths?.coordRoot ?? workspace.runtimeRoot, key)?.issue === key;
+    if (!paths) {
+      return busy || await session() === "open" ? undefined : { code: 4, text: `Issue ${key}: Removed. Its saved run no longer exists.` };
+    }
+    const start = readStartState(paths);
+    if (issueIdentity(key, start) !== run.start) {
+      return { code: 4, text: `Issue ${key}: Replaced by a new run. Run the same command to view it.` };
+    }
+    const state = readCursorsState(paths);
+    const finished = state.completed || state.abandoned;
+    const shown = finished ? null : await session();
+    // A new session is a new page, even while its coordinator is running.
+    if (shown === "reopened") return runOutcome(start, state, true);
+    return !busy && (finished || shown === "gone") ? runOutcome(start, state) : undefined;
+  };
+  try {
+    // A detach or recovery can begin between two of these reads. Check everything again before believing it.
+    const first = await look();
+    const second = first && await look();
+    return second?.text === first?.text ? second : undefined;
+  } catch { return undefined; }
 };
 
 const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend: TerminalBackend,
@@ -1426,7 +1474,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     (dependencies.makeRunLoop === undefined
       ? defaultStartEffects(terminalBackend, !!reply)
       : async () => ({ cleanup: async () => undefined }));
-  const manualUi = dependencies.manualUi ?? defaultManualUi(terminalBackend, reply);
+  const manualUi = dependencies.manualUi ?? defaultManualUi(terminalBackend, reply, dependencies.remoteRun);
   const setup = { ...workspaceCommands, ...dependencies.workspaceCommands };
   const sessionExists =
     dependencies.sessionExists ??
@@ -1776,9 +1824,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     const view = issueTerminalWorkspace(paths, ownerUi);
     const terminal = terminalBackend.create(view);
     const start = readStartState(paths);
+    const identity = issueIdentity(issue, start);
     const currentState = () => {
       const latest = readCursorsState(paths);
-      if (latest.abandoned || startIdentity(coordRoot, issue) !== issueIdentity(issue, start)) {
+      if (latest.abandoned || startIdentity(coordRoot, issue) !== identity) {
         throw new Error("The issue was abandoned or replaced. There is no active page for this run.");
       }
       return latest;
@@ -1835,7 +1884,9 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (!reply || !terminal.remoteLink) throw new Error("Remote viewer unavailable");
       await recoverCompletion(latest);
       if (!currentState().completed) throw new Error("Issue completion changed.");
-      reply(await terminal.remoteLink(issue, start.agents, true));
+      const url = await terminal.remoteLink(issue, start.agents, true);
+      dependencies.remoteRun?.({ start: identity, primary: null });
+      reply(url);
       return 0;
     };
     // The live primary may disappear during recovery or link registration.
@@ -1853,9 +1904,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const latest = currentState();
       if (latest.completed) return completedLink(latest);
       const agents = start.agents.filter(agent => latest.activeRoster.includes(agent.id));
-      let url;
-      try { url = await terminal.remoteLink(issue, agents, false); }
+      let url, primary: PrimaryIdentity | null = null;
+      try { url = await terminal.remoteLink(issue, agents, false, session => { primary = session; }); }
       catch (error) { return linkAfterCompletion(error); }
+      dependencies.remoteRun?.({ start: identity, primary });
       reply(url);
       return 0;
     };
@@ -2185,23 +2237,54 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         try { write(message); }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== "EPIPE") throw error; }
       };
+      let run = undefined as RemoteRun | undefined;
       process.on("SIGHUP", ignore);
       process.stdout.on("error", ignore);
       process.stderr.on("error", ignore);
       try {
         if (!existsSync(cwd)) throw new Error(`No repository at ${cwd}. Check the server path and run coord onboard ${shellQuote(cwd)}.`);
-        return await runCli(
+        // Resolve this first. Nothing may fail once the link has been sent.
+        const workspace = resolveStart(parseArgs(["--product", cwd]), io);
+        const code = await runCli(
           [key, "--product", cwd, "--owner-ui", "xterm", ...(agents === undefined ? [] : ["--agents", agents])],
           {
             ...dependencies,
             io: { ...io, cwd, stdout: message => send(io.stderr, message), stderr: message => send(io.stderr, message) },
+            remoteRun: value => { run = value; },
             remoteReply: url => send(io.stdout, "coord-link: " + url + "\n")
           }
         );
+        if (code === 0 && run) {
+          send(io.stdout, remoteLine("coord-run", run));
+          const outcome = await remoteEnd(workspace, key === "manual" ? key : Number(key), run, runner, io.cwd);
+          if (outcome) send(io.stdout, remoteLine("coord-outcome", outcome));
+        }
+        return code;
       } finally {
+        await wait(0); // A failed write reports its error only after this turn.
         process.off("SIGHUP", ignore);
         process.stdout.off("error", ignore);
         process.stderr.off("error", ignore);
+      }
+    }
+    if (command === "remote-watch") {
+      const { key, product, run } = watchRequest(rest);
+      const workspace = resolveStart(parseArgs(["--product", resolve(io.env.HOME ?? homedir(), product)]), io);
+      let closed = false;
+      const close = () => { closed = true; };
+      process.stdout.on("error", close);
+      try {
+        while (!closed) {
+          const outcome = await remoteEnd(workspace, key, run, runner, io.cwd);
+          // An empty line shows that the watch works, and fails once the desktop has gone.
+          io.stdout(outcome ? remoteLine("coord-outcome", outcome) : "\n");
+          if (outcome) return 0;
+          await wait(Math.min(workspace.config.pollIntervalMs, 3000));
+        }
+        return 1;
+      } finally {
+        await wait(0); // A failed write reports its error only after this turn.
+        process.stdout.off("error", close);
       }
     }
     const analyticsRoots: string[] = [];

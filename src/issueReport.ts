@@ -157,11 +157,15 @@ const finalReviewLines = (start: StartState, cursors: CursorsState): string[] =>
   return lines;
 };
 
+/** Hooks or teardown are still owed. One failed hook does not settle the rest. */
+const cleanupPending = (start: StartState, state: CursorsState) =>
+  state.teardown?.exitCode === null || outstandingHooks(start, state);
+
 export function completionStatus(start: StartState, state: CursorsState) {
   if (state.teardown?.exitCode || state.teardown?.warning || state.finalReview?.comment?.warning != null ||
       state.postComplete?.some(row => row.status === "failed"))
     return "Needs attention";
-  if (state.teardown?.exitCode === null || outstandingHooks(start, state)) return "Cleanup pending";
+  if (cleanupPending(start, state)) return "Cleanup pending";
   return "Complete";
 }
 
@@ -189,6 +193,61 @@ function completionLines(start: StartState, state: CursorsState) {
   return lines;
 }
 
+const finalPin = (cursors: CursorsState) =>
+  cursors.publication.finalSha ?? finalization(cursors)?.productPin ?? null;
+
+// Until finalization the configured policy stands: a later review can still clear an objection.
+const coordMerges = (start: StartState, cursors: CursorsState) =>
+  cursors.completed || cursors.issueCursor.stepId === "R7.finalize"
+    ? finalReviewOutcome(start, cursors).merges : coordMergesPullRequest(start.prPolicy);
+
+/** The pull request, who merges it, and any publication error. */
+const publicationLines = (start: StartState, cursors: CursorsState): string[] => {
+  const { status, url, error } = cursors.publication;
+  const merges = coordMerges(start, cursors);
+  const lines: string[] = [];
+  if (url !== null) lines.push(`Pull request: ${url}`);
+  else if (finalPin(cursors) !== null && status === "not-required") {
+    lines.push(
+      `Pull request: none (legacy owner-only). Open a PR from the final commit, not from issue-${start.issue}/<agent>.`
+    );
+  } else if (status === "failed") {
+    lines.push(`Pull request: not opened (${error ?? "publication failed"})`);
+  } else if (cursors.completed) {
+    lines.push("Pull request: pending publication");
+  }
+  if (status === "completed" && url !== null) {
+    lines.push(
+      merges
+        ? "Merge: coordinator merged this PR."
+        : "Merge: owner merges this PR (draft until you mark it ready)."
+    );
+  } else if (status === "failed" && url !== null && merges) {
+    lines.push(`Merge: coordinator merge failed (${error}). Merge at the URL above.`);
+  }
+  if (error !== null && status === "failed") lines.push(`Error: ${error}`);
+  return lines;
+};
+
+/** The exit code and closing text for `coord remote` once nothing more will happen to this run. */
+export function runOutcome(start: StartState, state: CursorsState, reopened = false) {
+  const { issue } = start;
+  const lines: string[] = [];
+  let code = 4;
+  if (state.abandoned) lines.push(`Issue ${issue}: Abandoned`);
+  else if (!state.completed) {
+    lines.push(`Issue ${issue}: Detached`, reopened
+      ? "It was opened again. Run the same command to view it." : `Resume with coord ${issue}.`);
+  } else {
+    const status = state.publication.status === "failed" ? "Needs attention" : completionStatus(start, state);
+    code = status === "Complete" ? 0 : 3;
+    lines.push(cleanupPending(start, state)
+      ? `Issue ${issue}: Completed, but cleanup did not finish. Run coord ${issue} on the server to resume it.`
+      : `Issue ${issue}: ${status}`, ...finalReviewLines(start, state), ...completionLines(start, state));
+  }
+  return { code, text: [...lines, ...publicationLines(start, state)].join("\n") };
+}
+
 /**
  * What the owner needs after a run: who won, which commit is the PR head,
  * which branch coord pushed, evidence publication state, and whether they
@@ -207,7 +266,7 @@ export const renderIssueReport = (
         submission.stepId === "R4.implement" && cursors.activeRoster.includes(submission.agent)
     )
     .at(-1);
-  const pin = cursors.publication.finalSha ?? r7?.productPin ?? null;
+  const pin = finalPin(cursors);
   const chosen =
     cursors.derived.implementationSelection?.winner ?? acceptedImplementation?.agent ?? r7?.agent;
   const implementationPin =
@@ -216,7 +275,6 @@ export const renderIssueReport = (
     r7?.productPin ??
     null;
   const branch = cursors.publication.branch;
-  const url = cursors.publication.url;
   const result = cursors.completed ? completionStatus(start, cursors) : undefined;
   const phase = cursors.abandoned
     ? "abandoned"
@@ -225,9 +283,7 @@ export const renderIssueReport = (
       : result
         ? result.toLowerCase()
         : (stageNames[cursors.issueCursor.stepId] ?? "running");
-  // Until finalization the configured policy stands: a later review can still clear an objection.
-  const merges = cursors.completed || cursors.issueCursor.stepId === "R7.finalize"
-    ? finalReviewOutcome(start, cursors).merges : coordMergesPullRequest(start.prPolicy);
+  const merges = coordMerges(start, cursors);
   const needsAction = cursors.paused || cursors.holds.length > 0 || cursors.ownerQuestion != null || cursors.publication.status === "failed";
   // A finished issue has no live containment risk; post-run agent state must not downgrade it.
   const uncertain = !cursors.completed && lifecycle !== undefined && cursors.activeRoster.some((id) => {
@@ -333,28 +389,7 @@ export const renderIssueReport = (
       lines.push(`Resource observation (${agent}): none scheduled; owner release required. Quota reads ${resource.starts}/6.`);
     }
   }
-  if (url !== null) lines.push(`Pull request: ${url}`);
-  else if (pin !== null && cursors.publication.status === "not-required") {
-    lines.push(
-      `Pull request: none (legacy owner-only). Open a PR from the final commit, not from issue-${start.issue}/<agent>.`
-    );
-  } else if (cursors.publication.status === "failed") {
-    lines.push(`Pull request: not opened (${cursors.publication.error ?? "publication failed"})`);
-  } else if (cursors.completed) {
-    lines.push("Pull request: pending publication");
-  }
-  if (cursors.publication.status === "completed" && url !== null) {
-    lines.push(
-      merges
-        ? "Merge: coordinator merged this PR."
-        : "Merge: owner merges this PR (draft until you mark it ready)."
-    );
-  } else if (cursors.publication.status === "failed" && url !== null && merges) {
-    lines.push(`Merge: coordinator merge failed (${cursors.publication.error}). Merge at the URL above.`);
-  }
-  if (cursors.publication.error !== null && cursors.publication.status === "failed") {
-    lines.push(`Error: ${cursors.publication.error}`);
-  }
+  lines.push(...publicationLines(start, cursors));
 
   const evidenceBranch = cursors.evidence.branch;
   const evidenceTip = cursors.evidence.tip;
