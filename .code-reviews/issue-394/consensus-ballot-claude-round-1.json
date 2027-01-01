@@ -1,0 +1,15 @@
+{
+  "actionId": "0741dba1-047e-4af4-a668-9d06dbe6beb9",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "b63e49f21d0e28e3471c3ef70cc6111b70c515e1702f5e254bb72f14462fec6c",
+  "issue": 394,
+  "issueSessionId": "issue-394:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "This is my own revision, and all ten required changes from the three ballots are present in 089afc49a2d7eabd87838e33a2265c93deb57b87. Session kills use exact names, wipe reads older saved rosters, status no longer creates a lifecycle file, a claim conflict exits 1 with the retry command, an aborted close no longer ends the command, and invalid pull request URLs or start times are not evidence. A live run from another config is now refused when it shares clones and allowed when it does not. The resume --run refusal was already correct and is now covered for a pause, a hold and its budget, and the browser server test waits for the runner inspection instead of a fixed delay. I reread the source diff from c89da063080d05d2dca87e71cf02d5a999155849 and found no outstanding defect. During the revision action I ran the six changed test files in full, with 367 tests passing, plus typecheck, lint and build; I ran no tests for this ballot. The coordinator's full check result for this pin was still pending more than nine minutes after it was created, so this approval does not claim that it passed.",
+  "requiredChanges": [],
+  "responseSha256": "d717160e5c699a873a7bd3fb78ef0acc731b3179ec01ae27742b1587bafbd45d",
+  "revisionCommitSha": "089afc49a2d7eabd87838e33a2265c93deb57b87",
+  "round": 1
+}

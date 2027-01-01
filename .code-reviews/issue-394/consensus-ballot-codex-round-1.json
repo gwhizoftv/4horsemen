@@ -1,0 +1,19 @@
+{
+  "actionId": "001c3d38-aeb3-4b48-baa4-6db2f2d69824",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "revise",
+  "inputSetHash": "b63e49f21d0e28e3471c3ef70cc6111b70c515e1702f5e254bb72f14462fec6c",
+  "issue": 394,
+  "issueSessionId": "issue-394:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "Exact tmux targeting and read-only status are fixed, but surviving sessions across configs and attach repairs can still put agents on occupied clones, and abandonment can invalidate a finished report. Coordinator verification was pending at submission.",
+  "requiredChanges": [
+    "src/cli.ts:1978 and 2175: protect shared clones from stopped sessions belonging to a second config on the same flat runtime root. The live-owner check handles this until q or a crash releases the owner, then workspaceIssues excludes the other config and startup can switch branches under its surviving agents. Check readable overlapping rosters for refusal independently of which sessions may be offered for cleanup. Extend the two-config case at test/cli.test.ts:1005 with an open session and no runner, verifying refusal, no cross-workspace teardown and disjoint success.",
+    "src/cli.ts:1721: guard agent relaunch during attach. After detaching issue 1 and starting issue 2 on the same clones, coord attach 1 can recreate the issue 1 agents via restoreTerminals while issue 2 owns their working directories. Check overlap in the existing beforeRepair callback before any launch, preserving view-only attachment. Test that repair refuses while a disjoint roster can still recover.",
+    "src/cli.ts:1826: prevent an already completed issue from being marked abandoned. That leaves both flags true, revokes its report in src/xtermDaemon.ts:311 and bypasses completion recovery. Check completed inside the state mutation before journaling and test that an attempted abandon leaves the completed state, journal and report intact."
+  ],
+  "responseSha256": "be6c040ebbdd235ffdb41597e2ad87a6be1b6cb673ee6179d5a49351071955c9",
+  "revisionCommitSha": "089afc49a2d7eabd87838e33a2265c93deb57b87",
+  "round": 1
+}

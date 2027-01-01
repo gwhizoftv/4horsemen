@@ -1,0 +1,15 @@
+{
+  "actionId": "9563416d-bc16-472a-9612-dc7cc9161f2c",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "b63e49f21d0e28e3471c3ef70cc6111b70c515e1702f5e254bb72f14462fec6c",
+  "issue": 394,
+  "issueSessionId": "issue-394:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "Claude's round-1 revision 089afc49a2d7eabd87838e33a2265c93deb57b87 resolves all four of our required changes—returning a boolean from closeLeftover so aborted closes do not skip attach/resume, catching Occupied in closeIssue for consistent exit-1 retries, tightening finishedOnGitHub URL/since validation, and exercising real start.json parsing in test/wipeIssue.test.ts plus coordinator.log retention on abandon—alongside exact =name kill targets, read-only status lifecycle lookup, cross-config clone conflict checks, and deterministic daemon idle tests; coordinator review-verification was still pending at submission time and is not claimed as a pass.",
+  "requiredChanges": [],
+  "responseSha256": "25009f49679b961861a7e9d421d217e940089b9df5a84c453d70b87987ceaab3",
+  "revisionCommitSha": "089afc49a2d7eabd87838e33a2265c93deb57b87",
+  "round": 1
+}
