@@ -1,0 +1,15 @@
+{
+  "actionId": "1a0e9c4c-ec3b-485c-abbf-ddeaace1185d",
+  "agent": "codex",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f607d5db40493100c7edcbc945e0fced5c548aa79fabcbc047ad8293bf853d17",
+  "issue": 402,
+  "issueSessionId": "issue-402:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "Revision cd188ff40aabeaa521afe031e6c5ba0cdc2d9f99 distinguishes OpenCode option values from explicit commands, restores manual Copilot auto selection while retaining concrete issue models, and tests exact effort-only Claude repair arguments, and the coordinator recorded passing install and check runs at this pin.",
+  "requiredChanges": [],
+  "responseSha256": "9d07aa234800c50059e6f929ca8049ef731186457ffb027ab61a0d6da93c5aef",
+  "revisionCommitSha": "cd188ff40aabeaa521afe031e6c5ba0cdc2d9f99",
+  "round": 1
+}

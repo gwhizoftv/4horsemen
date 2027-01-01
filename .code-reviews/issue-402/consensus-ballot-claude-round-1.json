@@ -1,0 +1,15 @@
+{
+  "actionId": "ce99f1df-9fe1-429c-8555-684ba3768c05",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f607d5db40493100c7edcbc945e0fced5c548aa79fabcbc047ad8293bf853d17",
+  "issue": 402,
+  "issueSessionId": "issue-402:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "The revision at cd188ff40aabeaa521afe031e6c5ba0cdc2d9f99 makes the one change I required: Copilot's launcher accepts a supplied `auto` model outside an issue again, a manual launcher test covers it, and issue launches still refuse it in src/cli.ts and src/state.ts. It also fixes the OpenCode case I had noted without requiring: option values named `mini` or `run` are no longer mistaken for subcommands, and explicit subcommands and directories are still left alone. Only scripts/lib/launcher.sh and two test files changed since the pin I compared. I reran my 45 stub launcher checks, and only those two cases changed, both to the correct result. My schema, launcher-refusal and tmux command checks were identical. Twelve more OpenCode argument forms behaved correctly, and the list of options that take a value matches the help of the installed OpenCode 2.2.2. The coordinator's full check of this pin reports passed, exit 0; I did not run the suite myself. Whether OpenCode's default background service applies the model is still unverified, and the docs say so.",
+  "requiredChanges": [],
+  "responseSha256": "e3e8b0fce2a0bd577bd6dfeed2a4e156ca261f00ca86fdbff2485e6845a475ca",
+  "revisionCommitSha": "cd188ff40aabeaa521afe031e6c5ba0cdc2d9f99",
+  "round": 1
+}

@@ -1,0 +1,15 @@
+{
+  "actionId": "8aa49e4a-99ef-47f4-aa28-a8e865bc197b",
+  "agent": "antigravity",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f607d5db40493100c7edcbc945e0fced5c548aa79fabcbc047ad8293bf853d17",
+  "issue": 402,
+  "issueSessionId": "issue-402:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "Codex's round-1 revision (cd188ff40aabeaa521afe031e6c5ba0cdc2d9f99) stays within the 16 approved files, fixes launcher_prepare_opencode to skip value-taking flags while preserving subcommands and directories (verified via standalone Bash 3.2 and real OpenCode v2.2.2 probes), allows manual Copilot auto when no model is saved while keeping concrete-model enforcement for issues and config, and adds Claude effort-only test coverage; coordinator full check results in review-verification-cd188ff40aabeaa521afe031e6c5ba0cdc2d9f99.json were still pending at submission time and are not treated as a pass.",
+  "requiredChanges": [],
+  "responseSha256": "770cb34c706a983f49885dd7433b1c8c1915156b6de53fad48a321198f8bb9c2",
+  "revisionCommitSha": "cd188ff40aabeaa521afe031e6c5ba0cdc2d9f99",
+  "round": 1
+}
