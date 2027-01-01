@@ -1,0 +1,54 @@
+{
+  "actionId": "7b7280ca-1ac8-419d-9342-213cfe70c814",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "8c1fe05f96df2f53fe7aee86c88bd0eaf985bd160f43ec207aa916ae7806a3a1",
+  "issue": 402,
+  "issueSessionId": "issue-402:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d96338fc5e03ccdd0af7cb284bd77ceb4baaa3c6",
+      "path": ".plans/issue-402/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "1d75b68473080ce48d97193a88724a74033e2925",
+      "path": ".plans/issue-402/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6fd048ece1634b32d914e3af560d10a7fec83524",
+      "path": ".plans/issue-402/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan already has the cleanest exact 16-file scope, single-site vendor flag mapping in launcher.sh, non-hardcoded effort validation, and stale-launcher marker refusal, needing only small targeted fixes to OpenCode probing, Codex TOML quoting, Copilot issue-mode fallback, and system-test commands.",
+  "requiredChanges": [
+    "In scripts/lib/launcher.sh, embed launcher_probe into start-opencode.sh via declare -f; when $1 starts with '-' and --model, --model=*, or -m appears before '--', match both opencode --help and opencode mini --help with an anchored option-line regex (as in launcher_check_grok), distinguish probe failure from successful help lacking --model, and prepend mini only when bare help succeeds without --model and mini --help declares --model.",
+    "In scripts/lib/launcher.sh, emit Codex effort as a TOML-quoted string (-c \"model_reasoning_effort=\\\"$coord_effort\\\"\") so Codex 0.180.0 cannot coerce bare schema-accepted tokens such as true or false into non-string TOML types, and assert the quotes survive in test/install.mailbox.test.ts.",
+    "In scripts/lib/launcher.sh, confine Copilot's empty-saved argv fallback for both model and effort to manual mode only, fail closed in issue mode whenever supplied model or effort differs from copilot-launch output (including when frozen effort is absent or model= is missing), and reject repeated model=/effort= preflight lines in both launcher_prepare_grok and launcher_prepare_copilot.",
+    "In the Tests section, replace `pnpm exec vitest run <file>` with `pnpm build` (before built-CLI system tests), `pnpm test:fast test/state.test.ts test/tmux.test.ts test/issueReport.test.ts`, and `pnpm test:system test/install.configuration.test.ts test/install.mailbox.test.ts test/install.launchers.test.ts test/cli.test.ts` (plus typecheck and lint) because vitest.config.ts excludes the four system test files.",
+    "In the Tests section, cover Copilot effort delivery in test/tmux.test.ts, absent-saved-effort and duplicate/malformed-option refusal in the Grok and Copilot launcher tests (test/install.mailbox.test.ts and test/install.launchers.test.ts), and effort-only rendering (omitting Starting models:) in test/issueReport.test.ts.",
+    "In docs/setup-workspace.md, note that OpenCode v2.2.2 mini --model was verified in standalone mode and that default background service mode remains an owner-attended check."
+  ],
+  "responseSha256": "464f7ad56e037630f4d4ef087c2ce708db31ddc1493be811f5db553f884ef5fe",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "aef1800772656325eca825d97d6c8dd4b1ca283e",
+      "path": ".plans/issue-402/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "4b632af6bf3f53a42f4c854caf4f81a90d285ae9",
+      "path": ".plans/issue-402/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1f1386eabe8699cd81805a2b6ae330c435018a6e",
+      "path": ".plans/issue-402/review.md"
+    }
+  ]
+}

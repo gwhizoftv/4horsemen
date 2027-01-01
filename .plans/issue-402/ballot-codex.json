@@ -1,0 +1,56 @@
+{
+  "actionId": "20900d6c-2490-4df2-a01f-af787b281a4d",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "8c1fe05f96df2f53fe7aee86c88bd0eaf985bd160f43ec207aa916ae7806a3a1",
+  "issue": 402,
+  "issueSessionId": "issue-402:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d96338fc5e03ccdd0af7cb284bd77ceb4baaa3c6",
+      "path": ".plans/issue-402/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "1d75b68473080ce48d97193a88724a74033e2925",
+      "path": ".plans/issue-402/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6fd048ece1634b32d914e3af560d10a7fec83524",
+      "path": ".plans/issue-402/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude’s plan keeps vendor options in one launcher template, detects older launchers that silently drop settings, preserves bare OpenCode support and reuses existing fixtures within an accurate file map.",
+  "requiredChanges": [
+    "Pass Codex a separate -c followed by one argument containing literal TOML quotes, such as model_reasoning_effort=\"high\". Shell quoting alone loses the string type for accepted tokens such as true. Restrict direct effort input to the same safe token grammar as config before interpolation and assert the actual vendor argv in the existing Codex capture.",
+    "Embed launcher_probe in the generated OpenCode script without suppressing existing mailbox diagnostics. Match option declarations at line starts, including --model, -m and -m, --model forms. Retain bare launch when supported. Prepend mini only after successful bare help lacks the option and bounded mini help confirms it. Distinguish failure or timeout from successful negative help and avoid guessing a subcommand. Check both help shapes with the existing stubs.",
+    "Keep OpenCode launches without a model probe-free and preserve explicit subcommands. Handle direct model options before the argument terminator, including -m and --standalone --model, without adding mini twice or treating a post-terminator argument as a flag. Document the limits of the standalone verification.",
+    "Use only validated preflight values for Grok and Copilot issue launches. Reject duplicate or malformed model and effort lines, supplied values differing from or absent in the frozen settings, and a missing concrete Copilot model even if argv supplies one. Apply saved values when arguments are omitted. Limit Copilot fallback for either unset field to manual mode and preserve its manual conflict checks.",
+    "Extend the existing managed launcher stubs to prove refusal before vendor exec for supplied effort absent from the issue snapshot and a missing Copilot model masked by argv. Check manual Copilot fallback for both fields. Cover duplicate and malformed pairs once through the shared parser.",
+    "In the existing tmux tests, mark configured positive launcher stubs as settings-capable, retain the stale launcher rejection case, and check Copilot effort through start and repair alongside runtime locations. Capture the reviewer arguments in the existing token-bearing tmux restart test so the outer if-shell quoting is exercised.",
+    "Check effort-only reporting with no Starting models line using the existing report fixture, as well as combined and omitted settings.",
+    "Replace the default Vitest invocation that excludes four changed files with pnpm test:fast test/state.test.ts test/tmux.test.ts test/issueReport.test.ts and pnpm test:system test/install.configuration.test.ts test/install.mailbox.test.ts test/install.launchers.test.ts test/cli.test.ts. Run each file in full during implementation."
+  ],
+  "responseSha256": "88249bff79020811ee44e436509d4c538f514e63ede40a35f19382ca059207be",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "aef1800772656325eca825d97d6c8dd4b1ca283e",
+      "path": ".plans/issue-402/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "4b632af6bf3f53a42f4c854caf4f81a90d285ae9",
+      "path": ".plans/issue-402/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1f1386eabe8699cd81805a2b6ae330c435018a6e",
+      "path": ".plans/issue-402/review.md"
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "actionId": "4792b5c6-1ecd-47cb-b480-728c04fb59b9",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "8c1fe05f96df2f53fe7aee86c88bd0eaf985bd160f43ec207aa916ae7806a3a1",
+  "issue": 402,
+  "issueSessionId": "issue-402:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "d96338fc5e03ccdd0af7cb284bd77ceb4baaa3c6",
+      "path": ".plans/issue-402/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "1d75b68473080ce48d97193a88724a74033e2925",
+      "path": ".plans/issue-402/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "6fd048ece1634b32d914e3af560d10a7fec83524",
+      "path": ".plans/issue-402/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "I choose my own plan because all three reviews support its central decisions (refusing outdated launchers that would silently drop the settings, one strict parser with vendor flags kept in the launcher template, and effort levels left to each CLI), and its defects are local fixes listed here, whereas the Codex plan would need its outdated-launcher handling, fixed level lists and OpenCode routing redesigned and the Antigravity plan its launcher interface, outdated-launcher handling and file map.",
+  "requiredChanges": [
+    "Codex effort must stay a string. Pass it as one argument after -c with literal TOML quotes: model_reasoning_effort=\"LEVEL\". Unquoted, the accepted token true makes Codex 0.180.0 exit 1 with \"invalid type: boolean\". Assert that the quotes survive in the generated-launcher Codex capture.",
+    "Replace the test commands. The default vitest config excludes test/cli.test.ts and the three test/install.* files, so they would be skipped. Use: pnpm test:fast test/state.test.ts test/tmux.test.ts test/issueReport.test.ts, and pnpm test:system test/install.configuration.test.ts test/install.mailbox.test.ts test/install.launchers.test.ts test/cli.test.ts.",
+    "Make the OpenCode check work in the generated script. Embed launcher_probe in the OpenCode launcher with declare -f; today only the Grok launcher gets it. Detect --model with the line-start option expression used by launcher_check_grok, not a substring. Add mini only when bare --help succeeds and does not declare --model. If the probe fails or times out, run the command as given so the CLI reports its own error. Do not probe when no model is passed, and keep the existing mailbox messages for OpenCode.",
+    "Align Copilot's model and effort rules. In issue mode, take both from copilot-launch and refuse a supplied value that differs from the saved one or has no saved value. Allow a supplied value with nothing saved only in manual mode, for effort as well as model. Grok keeps its strict comparison in both modes.",
+    "Cover the refusals in the existing launcher tests. For both Grok and Copilot in issue mode, a supplied effort with no saved effort must stop before the vendor starts. Copilot in manual mode with nothing saved must accept both settings. Check a duplicate option and a missing value once each through the shared parser.",
+    "Complete the tmux coverage using existing tests. Add effort to the Copilot start and dead-pane case. Check the reviewer restart by capturing launcher arguments in the existing real-tmux Antigravity review-token test, because restartPane sends an encoded if-shell command that a mocked shell run cannot parse. Add the new launcher marker to every stub launcher whose agent sets effort, or sets a model on claude, codex, antigravity or muse.",
+    "In test/issueReport.test.ts, add an agent with effort and no model, and assert that the Starting effort line appears while an empty Starting models line does not."
+  ],
+  "responseSha256": "b2351e5f3cacd7c965d3613c186b573744bc245d265f65499744b489db63689f",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "aef1800772656325eca825d97d6c8dd4b1ca283e",
+      "path": ".plans/issue-402/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "4b632af6bf3f53a42f4c854caf4f81a90d285ae9",
+      "path": ".plans/issue-402/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "1f1386eabe8699cd81805a2b6ae330c435018a6e",
+      "path": ".plans/issue-402/review.md"
+    }
+  ]
+}
