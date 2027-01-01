@@ -1419,8 +1419,9 @@ async function remoteOutcome(workspace: StartResolution, key: string, run: Remot
     // without clearing it and publishes the new result before releasing.
     const busy = currentRunner(paths?.coordRoot ?? workspace.runtimeRoot, issue)?.issue === issue;
     if (!paths) {
-      if (!busy && !statSync(issueRuntimePaths(workspace.runtimeRoot, issue).issueRoot, { throwIfNoEntry: false }) &&
-          (!run.primary || await probe() === "gone"))
+      if (busy || statSync(issueRuntimePaths(workspace.runtimeRoot, issue).issueRoot, { throwIfNoEntry: false })) return;
+      const session = await probe();
+      if (!run.primary || session === "gone" || session === "reopened")
         return { code: 4, text: `Issue ${issue}: The original run was removed.` };
       return;
     }
@@ -2230,11 +2231,12 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
     if (command === "remote-watch" || command === "remote-host") {
       const watch = command === "remote-watch";
-      const { key, product, agents } = remoteRequest(watch ? rest.slice(0, -1) : rest);
+      if (watch && rest.length !== 2) throw new Error("Invalid remote watch request");
+      const { key, product, agents } = remoteRequest(watch ? [rest[0]] : rest);
       const cwd = resolve(io.env.HOME ?? homedir(), product);
       const workspace = () => resolveStart({ flags: new Map([["product", cwd]]), positionals: [] }, io);
       if (watch) {
-        const run = remoteRun(rest[rest.length - 1], key);
+        const run = remoteRun(rest[1], key);
         const target = workspace();
         const closed = new AbortController();
         const stop = () => closed.abort();

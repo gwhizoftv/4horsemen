@@ -24,7 +24,7 @@ const runSchema = z.object({
   }).strict().nullable()
 }).strict();
 export type RemoteRun = z.infer<typeof runSchema>;
-const outcomeSchema = z.object({ code: z.number().int().min(0).max(255), text: z.string().min(1) }).strict();
+const outcomeSchema = z.object({ code: z.number().int().min(0).max(255), text: z.string().min(1) });
 export type RemoteOutcome = z.infer<typeof outcomeSchema>;
 
 export const remoteLine = (name: "run" | "outcome", value: RemoteRun | RemoteOutcome) =>
@@ -202,6 +202,13 @@ export async function remote(args: string[], io: CliIo, options: RemoteOptions =
       void done.then(reply => { received = reply; });
       watch = { controller, done };
     };
+    const finish = async (outcome: RemoteOutcome) => {
+      ended = outcome;
+      io.stdout("The run has ended. Closing the connection.\n");
+      // Allow one final page refresh. An interrupt here just skips the delay.
+      await wait(3000, undefined, { signal: abort.signal }).catch(() => undefined);
+      return outcome.code;
+    };
     const tunnel = `127.0.0.1:${port}:127.0.0.1:${port}`;
     if (!(await control("forward", "-L", tunnel)).ok)
       throw new Error(`Cannot use port ${port} on this computer. Close the other coord remote or program using that port.`);
@@ -228,28 +235,20 @@ export async function remote(args: string[], io: CliIo, options: RemoteOptions =
       if (seen) {
         watch = undefined;
         received = undefined;
-        ended = readOutcome(seen.stdout);
-        if (ended) {
-          io.stdout("The run has ended. Closing the connection.\n");
-          // Allow one final page refresh. An interrupt here just skips the delay.
-          await wait(3000, undefined, { signal: abort.signal }).catch(() => undefined);
-          return ended.code;
-        }
+        const outcome = readOutcome(seen.stdout);
+        if (outcome) return await finish(outcome);
         if (!warned && seen.status !== null && seen.status !== 255) {
           io.stderr(`Cannot read the run's state on ${host}. Still trying. Ctrl-C closes the tunnel.\n`);
           warned = true;
         }
       }
       if ((await control("check")).ok) { lost = false; follow(); continue; }
+      // Preserve a reply delivered during the check, even if Ctrl-C interrupts shutdown.
+      const previous = await stopWatch();
+      const outcome = previous && readOutcome(previous.stdout);
+      if (outcome) return await finish(outcome);
       // An interrupted check says nothing about the master. Keep its socket for -O exit.
       abort.signal.throwIfAborted();
-      const previous = await stopWatch();
-      abort.signal.throwIfAborted();
-      // The last reply may have arrived while the master check was in flight.
-      if (previous) {
-        ended = readOutcome(previous.stdout);
-        if (ended) return ended.code;
-      }
       if (!lost) io.stdout(`Lost the connection to ${host}. Reconnecting.\n`);
       lost = true;
       rmSync(socket, { force: true });

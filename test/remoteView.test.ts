@@ -42,6 +42,8 @@ case " $* " in
   *" -O forward "*) exit "\${BUSY:-0}" ;;
   *" -O check "*)
     if [ -n "$INTERRUPT_CHECK" ]; then kill -INT "$PPID"; exec sleep 5; fi
+    if [ -n "$DURING_CHECK" ]; then read -r <"$HOME/check"; exit 1; fi
+    if [ -n "$HEALTHY" ]; then touch "$HOME/retried"; fi
     if [ -n "$WATCH" ] && [ -f "$HOME/retried" ]; then test -e "$2"; exit $?; fi
     exit 1 ;;
   *" -O exit "*) if [ -e "$2" ]; then touch "$HOME/closed"; fi; exit 0 ;;
@@ -57,7 +59,11 @@ cd "$HOME" && exec /bin/bash -c "\${!#}"`);
   script("../.local/bin/coord", `echo "$STARTUP:$1:$2\${3:+:$3}" >>"$HOME/args"
 if [ "$1" = "remote-watch" ]; then
   if [ -n "$LINGER" ]; then echo $$ >"$HOME/watch.pid"; kill -INT "$PPID"; exec sleep 20; fi
-  [ -f "$HOME/retried" ] || exit 2
+  if [ -n "$DURING_CHECK" ]; then
+    # Opening the writer waits for -O check. The reader sees EOF only after we print the outcome.
+    mkfifo "$HOME/check" || exit 1
+    exec 3>"$HOME/check"
+  elif [ ! -f "$HOME/retried" ]; then exit 2; fi
   echo "$WATCH"
   exit 0
 fi
@@ -157,12 +163,14 @@ it("preserves a dash-prefixed relative repository in the explicit three-argument
   expect(remoteRequest(view.read("args").trim().split(":").slice(2))).toEqual({ key: "42", product: "--archive" });
 });
 
-it("retries the same watch after a failure and reconnect, preserving the outcome on a final Ctrl-C", async () => {
+it.each(["healthy", "dropped"])("retries the same watch on a %s connection and preserves the outcome on Ctrl-C", async connection => {
   const view = fixture();
-  const { code, output } = await view.run({ REPLY: reply, WATCH: outcome });
+  const healthy = connection === "healthy";
+  const { code, output } = await view.run({ REPLY: reply, WATCH: outcome, HEALTHY: healthy ? "1" : "" });
   expect(code, output).toBe(3);
   expect(output.match(/Still trying/g)).toHaveLength(1);
-  expect(output.match(/Reconnected/g)).toHaveLength(1);
+  if (healthy) expect(output).not.toMatch(/Lost the connection|Reconnected/);
+  else expect(output.match(/Reconnected/g)).toHaveLength(1);
   expect(output.trimEnd().endsWith("Closed the connection to coord-aws.\n" + text)).toBe(true);
   const calls = view.read("args").trim().split("\n");
   expect(calls).toHaveLength(3);
@@ -170,14 +178,28 @@ it("retries the same watch after a failure and reconnect, preserving the outcome
   expect(calls.slice(1)).toEqual([expected, expected]);
   const ssh = view.read("ssh.log");
   expect(ssh.match(/ProxyCommand=false/g)).toHaveLength(2);
+  if (healthy) expect(ssh).not.toContain("BatchMode=yes");
   expect(view.closed()).toBe(true);
   const folder = ssh.match(/-S (.*coord-view-[^/]+)\/ssh -O exit/)![1];
   expect(existsSync(folder)).toBe(false);
 });
 
-it("reports an already finished run without a forward or browser", async () => {
+it("keeps an outcome received during a failing master check when Ctrl-C shortens the final wait", async () => {
   const view = fixture();
-  const { code, output } = await view.run({ REPLY: reply + outcome });
+  const { code, output } = await view.run({ REPLY: reply, WATCH: outcome, DURING_CHECK: "1" });
+  expect(code, output).toBe(3);
+  expect(output).toContain("The run has ended. Closing the connection.");
+  expect(output.trimEnd().endsWith("Closed the connection to coord-aws.\n" + text)).toBe(true);
+  expect(output).not.toContain("Lost the connection");
+  expect(view.read("ssh.log")).toContain("-O check");
+  expect(view.read("ssh.log")).not.toContain("BatchMode=yes");
+  expect(view.closed()).toBe(true);
+});
+
+it("accepts extra fields from a newer server on an already finished run without a forward or browser", async () => {
+  const view = fixture();
+  const extended = { code: 3, text, extra: true };
+  const { code, output } = await view.run({ REPLY: reply + remoteLine("outcome", extended) });
   expect(code, output).toBe(3);
   expect(output.trimEnd().endsWith(text)).toBe(true);
   expect(view.read("ssh.log")).not.toMatch(/-O forward|remote-watch/);

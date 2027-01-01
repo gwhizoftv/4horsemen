@@ -4423,6 +4423,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     } finally { child?.release(); vi.unstubAllEnvs(); }
   });
 
+  const noServer = { exitCode: 1, stdout: "", stderr: "no server running" };
   const watchFixture = async () => {
     const product = registeredWorkspace();
     product.save({ ...product.config, pollIntervalMs: 100 });
@@ -4431,7 +4432,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     })).toBe(0);
     const paths = issueRuntimePaths(product.coordRoot, 1);
     const start = issueIdentity(1, readStartState(paths));
-    const listing = vi.fn<ProcessRunner>().mockResolvedValue({ exitCode: 1, stdout: "", stderr: "no server running" });
+    const listing = vi.fn<ProcessRunner>().mockResolvedValue(noServer);
     const watch = async (onWait?: () => void, manual = false) => {
       const request = encode({ key: manual ? "manual" : "1", product: product.productRoot });
       const run: RemoteRun = { start: manual ? null : start, primary };
@@ -4457,10 +4458,21 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     return { paths, product, listing, watch };
   };
 
+  it("rejects an agent list on remote-watch before looking up the workspace", async () => {
+    const errors: string[] = [];
+    const request = encode({ key: "1", product: "unused" });
+    const run = encode({ start: "issue-1/created", primary });
+    expect(await runCli(["remote-watch", request, encode("codex"), run], {
+      io: { stderr: line => errors.push(line) }
+    })).toBe(2);
+    expect(errors.join("")).toContain("Invalid remote watch request");
+  });
+
   it("waits through failed probes and recovery even with the workspace claim listed first", async () => {
     const { paths, product, listing, watch } = await watchFixture();
     const root = paths.coordRoot;
     const url = "https://github.com/example/project/pull/9";
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), postComplete: [{ name: "grade", argv: ["grade"] }] }));
     mutateCursorsState(paths, state => ({ ...state, paused: true, manualPaused: true }));
     let owner = claimRunner(root, 1, "coordinator");
     let workspace: ReturnType<typeof runners.claimWorkspace> | undefined;
@@ -4516,9 +4528,14 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     const owner = claimRunner(root, 1, "coordinator");
     try {
       listing.mockResolvedValue(reopened);
-      expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("Detached.\nA new session is open. Run coord 1 to view it.") });
+      expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("Detached.\nA new session is open. Repeat the same coord remote command") });
       listing.mockResolvedValue({ exitCode: 0, stdout: "$4:110:123:coord-10\n", stderr: "" });
-      expect(await watch(() => { throw Object.assign(new Error("closed"), { code: "EPIPE" }); })).toBeUndefined();
+      let heartbeats = 0;
+      expect(await watch(() => {
+        expect(++heartbeats).toBe(1);
+        lateDisconnect();
+      })).toBeUndefined();
+      expect(heartbeats).toBe(1);
     } finally { owner.release(); }
     mutateCursorsState(paths, state => ({ ...state, completed: true, teardown: { exitCode: null } }));
     expect(await watch()).toMatchObject({ code: 3, text: expect.stringContaining("cleanup did not finish") });
@@ -4531,10 +4548,20 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     const releaseWipe = vi.fn(wipe.release);
     expect(await watch(releaseWipe)).toMatchObject({ code: 4, text: expect.stringContaining("removed") });
     expect(releaseWipe).toHaveBeenCalledOnce();
-    const detach = claimRunner(root, null, "detach");
-    const releaseManual = vi.fn(detach.release);
-    expect(await watch(releaseManual, true)).toMatchObject({ code: 0, text: expect.stringContaining("Manual mode detached") });
-    expect(releaseManual).toHaveBeenCalledOnce();
+    listing.mockResolvedValue(reopened);
+    expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("removed") });
+
+    // Detach starts after the first ownership read. Only the confirmation sees it.
+    let detach: ReturnType<typeof claimRunner> | undefined;
+    listing.mockResolvedValue(noServer).mockImplementationOnce(async () => {
+      detach = claimRunner(root, null, "detach");
+      return noServer;
+    });
+    const releaseManual = vi.fn(() => detach!.release());
+    try {
+      expect(await watch(releaseManual, true)).toMatchObject({ code: 0, text: expect.stringContaining("Manual mode detached") });
+      expect(releaseManual).toHaveBeenCalledOnce();
+    } finally { detach?.release(); }
     listing.mockResolvedValue(reopened);
     expect(await watch(undefined, true)).toMatchObject({ code: 0, text: expect.stringContaining("A new session is open.") });
   });

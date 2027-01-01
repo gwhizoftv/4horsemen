@@ -240,7 +240,7 @@ export function runOutcome(start: StartState, state: CursorsState, reopened = fa
       ? `Completed, but cleanup did not finish. Run coord ${start.issue} on the server to resume it.`
       : status + "."), ...finalReviewLines(start, state), ...completionLines(start, state));
   } else lines.push(issue + "Detached.", reopened
-    ? `A new session is open. Run coord ${start.issue} to view it.`
+    ? "A new session is open. Repeat the same coord remote command to view it."
     : `Resume with coord ${start.issue}.`);
   lines.push(...publicationLines(start, state));
   return { code, text: lines.join("\n") };

@@ -140,8 +140,17 @@ describe("issue report", () => {
     const state = complete();
     const url = state.publication.url!;
     const outcome = (changes: Partial<CursorsState> = {}) => runOutcome(config, { ...state, ...changes });
-    expect(outcome()).toEqual({ code: 0, text: expect.stringContaining(url) });
-    expect(runOutcome(config, complete({ status: "failed", error: "merge failed" }))).toMatchObject({ code: 3 });
+    expect(outcome({ teardown: { exitCode: 0 } })).toEqual({ code: 0, text: expect.stringContaining(url) });
+    expect(runOutcome(config, complete({ status: "failed", error: "merge failed" }))).toMatchObject({
+      code: 3, text: expect.stringContaining("Issue 1: Needs attention")
+    });
+    const reopened = runOutcome(config, { ...state, completed: false }, true);
+    expect(reopened).toEqual({ code: 4, text: expect.stringContaining("Repeat the same coord remote command") });
+    expect(reopened.text).toContain(url);
+    config.postComplete = [{ name: "grade", argv: ["grade"] }];
+    expect(outcome({ teardown: { exitCode: 0 } })).toMatchObject({
+      code: 3, text: expect.stringContaining("cleanup did not finish")
+    });
     state.postComplete = [{ name: "grade", status: "failed", exitCode: 1, pid: null, error: null, logPath: null }];
     const refused = outcome({ teardown: { exitCode: 1, refused: [{ agent: "cursor", reason: "dirty" }] } });
     expect(refused.code).toBe(3);
