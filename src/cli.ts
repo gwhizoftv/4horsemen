@@ -55,7 +55,7 @@ import { hookVerificationRecorder } from "./verificationLog.js";
 import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, readPreviousConfig, readDeclaration, uninstall } from "./install.js";
 import { setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
-import { awaitHandover, claimRunner, claimWorkspace, currentRunner, deadRunners, liveRunners, Occupied, openRunnerLog, followRunner, ownsConsole, stopRunner, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
+import { awaitHandover, claimAttach, claimRunner, claimWorkspace, currentRunner, deadRunners, liveRunners, Occupied, openRunnerLog, followRunner, ownsConsole, stopRunner, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
 import { remote, remoteRequest, remoteUsage } from "./remote.js";
 import { issueIdentity, startIdentity, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
@@ -1682,11 +1682,11 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   };
 
   /** A leftover manual session blocks automation; offer to close it rather than only refusing. */
-  const assertNoManualSession = async (workspace: ResolvedWorkspace): Promise<void> => {
+  const assertNoManualSession = async (workspace: ResolvedWorkspace, offer = true): Promise<void> => {
     const identity = workspaceUiIdentity(workspace.runtimeRoot);
     const manual = sessionName("manual", identity);
     if (!(await sessionExists(manual))) return;
-    if (await confirm(
+    if (offer && await confirm(
       `Manual mode is still open for this workspace (session ${manual}). ` +
         `Close its agents and return their clones to ${workspace.config.baseBranch}?`
     )) {
@@ -1718,7 +1718,19 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     if (mode === "resume") await preflightIssueGitHub(paths);
     const loop = dependencies.makeRunLoop?.(paths) ?? defaultMakeRunLoop(paths, mode === "attach");
     if (loop.restoreTerminals === undefined) throw new Error("This runner does not support terminal recovery.");
-    return await loop.restoreTerminals(mode === "resume" ? undefined : () => preflightIssueGitHub(paths));
+    if (mode === "resume") return await loop.restoreTerminals();
+    let guard: ReturnType<typeof claimAttach> | undefined;
+    try {
+      return await loop.restoreTerminals(async () => {
+        // Runs only before agents are launched, so an open view can always be reattached.
+        // Hold the claim until they are up, or another start could take the clones first.
+        guard = claimAttach(paths.coordRoot, paths.issue);
+        const workspace = issueWorkspace(paths);
+        await assertNoManualSession(workspace, false);
+        await assertClonesFree(workspace, paths.issue, readStartState(paths).agents);
+        await preflightIssueGitHub(paths);
+      });
+    } finally { guard?.release(); }
   };
 
   /** A loop handed over by startIssue was already validated against the account. */
@@ -1824,6 +1836,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     const now = new Date().toISOString();
     mutateCursorsState(paths, (current) => {
       if (current.abandoned) return current;
+      if (current.completed) {
+        throw new Error(`Issue ${paths.issue} is already complete, so it was not abandoned. ` +
+          `Close any agents still open with ${ownerCommand(`detach ${paths.issue}`, readStartState(paths))}`);
+      }
       appendJournal(paths, { type: "abandoned", details }, now);
       return cursorsStateSchema.parse({ ...current, abandoned: true, ownerQuestion: null, updatedAt: now });
     });
@@ -1962,24 +1978,27 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       throw new Error(`Issue ${other} ${why} and ${shared ? `uses the same clones (${shared.join(", ")})` : "may use the same clones"}. ` +
         `${fix} ${ownerCommand(`detach ${other}`, { configPath, coordRoot })}`);
     };
-    const runs = workspaceIssues(workspace);
+    const own = new Set(workspaceIssues(workspace).map((run) => run.issueRoot));
     const outer = legacyRoot(workspace.runtimeRoot, workspace.configPath, workspace.config.project);
-    for (const root of [workspace.runtimeRoot, ...(outer ? [outer] : [])]) {
+    const roots = [workspace.runtimeRoot, ...(outer ? [outer] : [])];
+    // Another config can share a flat or outer runtime root. Only its known clones can conflict.
+    for (const root of roots) {
       for (const row of liveRunners(root)) {
-        if (row.issue === null || row.issue === issue || (row.purpose !== "start" && row.purpose !== "coordinator")) continue;
+        if (row.issue === null || row.issue === issue || !["start", "coordinator", "attach"].includes(row.purpose)) continue;
         const other = issueRuntimePaths(root, row.issue);
         const shared = sharedAgents(other, mine, real);
-        // Another config can share a flat or outer runtime root. Only its known clones can conflict.
-        if (shared === null && (existsSync(other.start) ? !runs.some((run) => run.issueRoot === other.issueRoot) : root === outer)) continue;
+        if (shared === null && (existsSync(other.start) ? !own.has(other.issueRoot) : root === outer)) continue;
         if (shared === null || shared.length) refuse(row.issue, root, shared, `is running (${row.purpose}, pid ${row.pid})`,
           "Wait for it, or stop it with", shared ? readStartState(other).configPath : undefined);
       }
     }
-    for (const other of runs) {
+    for (const other of roots.flatMap((root) => listIssueNumbersInWorkspace(root).map((number) => issueRuntimePaths(root, number)))) {
       if (other.issue === issue) continue;
       const shared = sharedAgents(other, mine, real);
-      if ((shared === null || shared.length) && await sessionExists("=" + sessionName(other.issue, other))) {
-        refuse(other.issue, other.coordRoot, shared, `still has agents open (session ${sessionName(other.issue, other)})`, "Close them with");
+      if (shared === null ? !own.has(other.issueRoot) : !shared.length) continue;
+      if (await sessionExists("=" + sessionName(other.issue, other))) {
+        refuse(other.issue, other.coordRoot, shared, `still has agents open (session ${sessionName(other.issue, other)})`, "Close them with",
+          shared ? readStartState(other).configPath : undefined);
       }
     }
   };
@@ -2002,7 +2021,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
           throw error;
         }
         let owner: RunnerRecord | undefined = error.record;
-        if (owner.purpose === "start") {
+        if (owner.purpose === "start" || owner.purpose === "attach") {
           while ((owner = currentRunner(error.root, issue))?.token === error.record.token) await wait(150);
           // A one-shot start can release without handing over. Retry the
           // workspace lookup under a fresh claim in that case.
@@ -2185,6 +2204,15 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     });
     const outer = legacyRoot(runtimeRoot, configPath, config.project);
     return outer ? [...own, ...matchingLegacyIssues(outer, configPath).map((issue) => issueRuntimePaths(outer, issue))] : own;
+  };
+
+  /** A readable saved run, or null. Claiming the issue reports one that cannot be read. */
+  const savedRun = (resolution: StartResolution, issue: number): IssueRuntimePaths | null => {
+    try {
+      const paths = existingIssueRuntime(resolution, issue);
+      if (paths) readStartState(paths);
+      return paths;
+    } catch { return null; }
   };
 
   const assertNoAutomatedSession = async (resolution: StartResolution): Promise<void> => {
@@ -2479,20 +2507,25 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(command);
       const { resolution, issueAgents, agentRoots, recheck } = prepareIssueStart(parsed, io);
+      const assertMatches = (existing: IssueRuntimePaths) => {
+        if (flagIsSet(parsed, "pause")) throw pauseNeedsNewIssue(issue, existing.coordRoot);
+        if (!parsed.flags.has("agents")) return;
+        const selected = issueAgents.roster;
+        const saved = readStartState(existing).originalRoster;
+        if (selected.length !== saved.length || selected.some((agent, index) => agentSeat(agent.id) !== agentSeat(saved[index]!))) {
+          throw new Error(`Issue ${issue} started with agents ${saved.join(", ")}. Use coord ${issue} to resume with its saved roster.`);
+        }
+      };
+      // Refuse a mismatched command before it can offer to close anything.
+      const known = savedRun(resolution, issue);
+      if (known) assertMatches(known);
       const replaced = await reviewRuns(resolution, issue, "host");
       if (replaced !== null) return replaced;
       const existing = await acquire(resolution, issue, true);
       recheck(existing);
       if (existing !== null) {
         resolveSafeCoordRoot({ coordRoot: existing.coordRoot, agentRoots, create: false });
-        if (flagIsSet(parsed, "pause")) throw pauseNeedsNewIssue(issue, existing.coordRoot);
-        if (parsed.flags.has("agents")) {
-          const selected = issueAgents.roster;
-          const saved = readStartState(existing).originalRoster;
-          if (selected.length !== saved.length || selected.some((agent, index) => agentSeat(agent.id) !== agentSeat(saved[index]!))) {
-            throw new Error(`Issue ${issue} started with agents ${saved.join(", ")}. Use coord ${issue} to resume with its saved roster.`);
-          }
-        }
+        assertMatches(existing);
         return await runIssue(existing, resolution);
       }
       const started = await startIssue(issue, resolution, issueAgents, flagIsSet(parsed, "pause"));
@@ -2876,7 +2909,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(parsed.positionals[0] as string);
       const { resolution, issueAgents, recheck } = prepareIssueStart(parsed, io);
-      const replaced = await reviewRuns(resolution, issue, "host");
+      // An existing run is refused below, so offer nothing first.
+      const replaced = savedRun(resolution, issue) ? null : await reviewRuns(resolution, issue, "host");
       if (replaced !== null) return replaced;
       const guard = claimWorkspace(resolution, issue, "start");
       claim = guard;

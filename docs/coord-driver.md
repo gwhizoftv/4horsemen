@@ -1253,7 +1253,7 @@ session and page. It keeps the audit state and never changes a clone: it lists
 each clone that is off the base branch or has uncommitted files. If the
 coordinator is still in a step after 30 seconds, nothing is closed and the
 command exits 1. Repeat it to finish. Answering `abandon` to an owner question
-does the same.
+does the same. A completed run cannot be abandoned, so its report is kept.
 
 ### What each ending leaves behind
 
@@ -1281,6 +1281,9 @@ Two issues can run side by side only with different clones. Starting or
 resuming one is refused, before any clone is touched, while another issue that
 uses any of the same clones is running or still has its session open. The
 message names that issue, the shared agents and the command that closes it.
+This includes issues from another config that shares the runtime root. `attach`
+makes the same check before it relaunches agents, and keeps other starts off those
+clones until the agents are up. It can always reopen views.
 
 For a paused, held or waiting run, these commands also ask GitHub whether the
 issue was closed or its work merged since the run started. They check the

@@ -29,7 +29,7 @@ export const issueCommand = (command: string, issue: number, coordRoot: string):
 const sharedFailureMessage = (failure: Pick<NonNullable<CursorsState["finalRetry"]>,
   "command" | "finalSha" | "candidateExcerpt" | "candidateLog" | "baselineSha" | "baselineExcerpt" | "baselineLog"> &
   { product: string; label: string }): string =>
-  `Check ${failure.command} failed on both the ${failure.product} and frozen baseline.\n` +
+  `${failure.command === "check" ? "Check" : `Check ${failure.command}`} failed on both the ${failure.product} and frozen baseline.\n` +
   `${failure.label} ${failure.finalSha}: ${failure.candidateExcerpt} (log: ${failure.candidateLog})\n` +
   `Baseline ${failure.baselineSha}: ${failure.baselineExcerpt} (log: ${failure.baselineLog})\n`;
 
@@ -218,10 +218,11 @@ export const renderIssueReport = (
   const branch = cursors.publication.branch;
   const url = cursors.publication.url;
   const result = cursors.completed ? completionStatus(start, cursors) : undefined;
+  const reviewFailure = reviewFailureMessage(start, cursors);
   const phase = cursors.abandoned
     ? "abandoned"
     : cursors.paused
-      ? "paused"
+      ? (reviewFailure ? "paused (review verification failed)" : "paused")
       : result
         ? result.toLowerCase()
         : (stageNames[cursors.issueCursor.stepId] ?? "running");
@@ -259,7 +260,6 @@ export const renderIssueReport = (
   if (retry && retry.issueSessionId === start.issueSessionId && retry.baselineSha === start.baselineSha) {
     lines.push(finalRetryMessage(start, retry, cursors.manualPaused));
   }
-  const reviewFailure = reviewFailureMessage(start, cursors);
   if (reviewFailure !== null) lines.push(reviewFailure);
   const amendment = cursors.checkAmendments?.at(-1);
   if ((amendment?.commands ?? start.checks).length === 0) lines.push(NO_CHECKS);
