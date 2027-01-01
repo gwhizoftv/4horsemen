@@ -39,6 +39,10 @@ desktop is still bound to the original run.
 - **Older server:** it prints no `coord-run` line. The desktop never starts a
   watch and runs today's loop unchanged.
 - **Older desktop:** it reads only `coord-link` lines and ignores the new ones.
+- **Connection already gone:** Node reports a failed write only after the write has
+  returned. Both server commands therefore keep their stdout error listener for one
+  more event loop turn after their last line. Otherwise a command whose desktop has
+  gone crashes with an unhandled `EPIPE` while it reports the end of the run.
 
 ### When a run has ended (server)
 
@@ -138,21 +142,22 @@ No files are deleted.
 
 ### 1. `src/issueReport.ts`
 
-- Export `cleanupPending(start, state)`: the saved teardown has a null exit code,
-  or `outstandingHooks` is true. `completionStatus` uses it for its existing
-  "Cleanup pending" test. The server needs it separately because
+- Add a private `cleanupPending(start, state)`: the saved teardown has a null exit
+  code, or `outstandingHooks` is true. `completionStatus` uses it for its existing
+  "Cleanup pending" test. `runOutcome` needs it separately because
   `completionStatus` returns "Needs attention" as soon as one hook fails, even
   while cleanup is unfinished.
 - Move the block of `renderIssueReport` that prints the pull request, merge and
   publication error into a private `publicationLines` helper. Report output must
   stay byte-for-byte the same.
-- Export `runOutcome(start, state)`, returning `{ code, text }`. The text has, in
-  order:
+- Export `runOutcome(start, state, reopened = false)`, returning `{ code, text }`.
+  The text has, in order:
   1. `Issue <n>: <status>`: Abandoned, the unfinished cleanup sentence above, the
      existing completion status, or Detached.
   2. For a completed run, `finalReviewLines` and `completionLines`. These cover
      failed hooks, refused clone resets and an unposted review record. For a
-     detached run, `Resume with coord <n>.`
+     detached run, `Resume with coord <n>.`, or, if its session was opened again,
+     that the same command shows the new one.
   3. `publicationLines`, for every status, so an abandoned or detached run keeps
      its pull request link.
 - A completed run with a failed publication returns code 3. The run loop does not
@@ -177,6 +182,9 @@ No files are deleted.
 - `remoteLink` takes an optional last argument, a callback that receives the
   `PrimaryIdentity` it registers. It is not called for a completed run.
 - Export the existing "no server running" pattern as a constant.
+- Export `primaryState(primary, runner, cwd)`, which runs the listing described above
+  through the given process runner, with a 2.5 second limit. It returns open,
+  reopened or gone, and throws when tmux gives no usable answer.
 
 ### 4. `src/terminal.ts`
 
@@ -210,7 +218,11 @@ No files are deleted.
   malformed run word, and resolves the workspace once, as `--product` does. It
   checks at the workspace's poll interval, or every 3 seconds if that is shorter.
   It never takes a claim, changes state, or starts or restores anything.
-- Run the tmux listing through the injected process runner with a 2.5 second limit.
+- `remote-host` resolves the workspace before it runs the inner command, with the
+  same `resolveStart` call. Nothing can then fail after the link has been sent.
+- Both commands wait one event loop turn before they remove their stdout error
+  listener, as described under "Messages between the two computers".
+- Check the session with `primaryState` and the CLI's injected process runner.
 - On each poll the watch writes an empty line. When the desktop has gone, that
   write fails with `EPIPE` and the watch exits. Without it, every Ctrl-C or dropped
   connection would leave a process on the server until the run ended.
@@ -269,7 +281,8 @@ while (!abort.signal.aborted) {
   every 3 seconds while the connection is healthy.
 - In `finally`, stop any running watch and wait for it, then run the existing
   `-O exit` and folder cleanup. Then print `Closed the connection to <host>.` and
-  the outcome text if there is one. The outcome is always the last output.
+  the outcome text if there is one. The outcome is always the last output. Remove the
+  signal handlers only after printing it, so a second Ctrl-C cannot cut it off.
 
 ### 8. `docs/setup-workspace.md`
 
@@ -310,12 +323,12 @@ Reused without change:
   `registeredWorkspace` and `fakeLoop` in `test/cli.test.ts`, and `start` and
   `complete` in `test/issueReport.test.ts`.
 
-Compared with the first version, four more source files change, by a few lines
-each. The ballots require the exact registered session, and a callback gets it
-without a second lookup that could fail or find a newer session. Sharing the tmux
-pattern avoids a second copy that could drift. Sorting the claim records is one
-call, and the watch then needs no claim lookup of its own. It is the order Node
-already returned when I checked, so current behavior stays the same there.
+Compared with the bound plan, four more source files change, by a few lines each.
+The ballots require the exact registered session, and a callback gets it without a
+second lookup that could fail or find a newer session. Sharing the tmux pattern
+avoids a second copy that could drift. Sorting the claim records is one call, and
+the watch then needs no claim lookup of its own. It is the order Node already
+returned when I checked, so current behavior stays the same there.
 
 The coordinator, teardown, page, how claims are taken and released, saved-state
 format and SSH port forward do not change. There are no new files or dependencies, and no second server process
@@ -323,7 +336,8 @@ beyond the watch itself.
 
 ## Tests
 
-Every new case fails today because neither the new lines nor the watch exists.
+Every new case fails at the issue baseline, `50e2dade`, because neither the new lines
+nor the watch exists there.
 
 **`test/issueReport.test.ts`**, one new case, no processes:
 
@@ -373,7 +387,9 @@ fixtures already poll every 100 ms.
    - manual mode, first with a live detach claim and then without it, giving code 0
    - manual mode reopened as a different session, giving code 0
 
-   A stdout error must end the watch without an outcome.
+   A stdout error must end the watch without an outcome. In tests 2 and 3, every
+   outcome line is also followed by a late `EPIPE` event, as Node sends it. Without
+   the extra turn, that event is unhandled and fails the run.
 
 **`test/remoteView.test.ts`**, using the built CLI with fake `ssh` and `coord`.
 The fake `coord` gains a `remote-watch` reply. The fake `ssh` runs a watch only
@@ -410,7 +426,7 @@ pnpm typecheck
 ```
 
 While planning, I checked these assumptions on temporary local servers, with
-OpenSSH 10.5 and the installed tmux. I ran no product tests.
+OpenSSH 10.5 and the installed tmux:
 
 - A watch with `ProxyCommand=false` works through a live master and exits 255
   without one. With only `BatchMode=yes` it connected directly. The option also
@@ -429,6 +445,19 @@ OpenSSH 10.5 and the installed tmux. I ran no product tests.
 - With both claims live and the workspace claim listed first, `currentRunner`
   returned the workspace claim. That claim was also the one that blocked a second
   start, which is why the lookup and the blocking claim must share one order.
+
+This branch already holds an implementation of the previous revision of this plan,
+`df83504b8f56ff1a2d388208c83ef8ed46a44fbc`. The coordinator asked for it before the
+roster changed and planning reopened. This revision does not depend on it, and its
+commit changes only this file. That work gave two results that matter here:
+
+- In a live trial over a temporary SSH server, a watch whose connection had died
+  crashed with an unhandled `EPIPE`. The bound plan and the previous revision both
+  missed this. The listener rule above fixes it, and the trial then passed: drop,
+  reconnect, detach with code 0, and Ctrl-C with code 130 and no process left. The
+  trial covered manual mode only, with a script in place of `remote-host`.
+- The cases above passed there when I ran the three test files in full, as did lint
+  and typecheck. I ran nothing again for this revision.
 
 ## Alternatives Rejected
 
@@ -496,22 +525,17 @@ Reviews accounted for:
 - antigravity `2ac03345d67bb0c17d40de01a44b5a4a2b9d4da5`
 - claude `e5e614a5d1b4f965557e4ca757c875e31eb495f1`
 - codex `91a008281fde0dcfe4ac0721c167865982b43c71`
-- copilot `d752a17c04846eacc7c6013819aa0bf43bdc5f07`
+
+Copilot has left the roster, so its review and ballot are not inputs to this action.
+The same points, where they concern this plan, are covered by the rows below.
 
 ### Required changes
 
 | Change | Disposition |
 | --- | --- |
-| [ballot:copilot#1] | Incorporated. "Why unfinished cleanup is an end" and `runOutcome`: code 3 with recovery text, link, failed hooks and refused resets. CLI test 3, report test |
-| [ballot:copilot#2] | Incorporated. Replaced and removed rows of the issue table. Unreadable state keeps watching. CLI test 3 |
-| [ballot:copilot#3] | Incorporated. The run word holds the socket path, and "Checking the tmux session" separates gone from unknown. CLI tests 2 and 3 |
-| [ballot:copilot#4] | Incorporated. One lasting watch, `ProxyCommand=false`, stopped and awaited by the desktop. Remote tests 1 and 3 |
-| [ballot:copilot#5] | Incorporated, with one code for all runs that did not complete. Codes 3 and 4 do not overlap existing ones. The closing text names abandoned, detached, replaced or removed. Separate codes were rejected under Alternatives |
-| [ballot:copilot#6] | Incorporated. Failed publication gives code 3, and a live claim outranks a saved result. Report test, CLI test 2 |
-| [ballot:copilot#7] | Incorporated. CLI tests 2 and 3 cover stalled, wiped, replaced, reopened, no-server and probe-error cases. Remote test 1 covers a temporary watch failure |
 | [ballot:antigravity#1] | Incorporated. `primary` in the run word, for issues and manual mode |
 | [ballot:antigravity#2] | Incorporated. Exact, bounded listing on the registered socket. The two-poll rule is gone |
-| [ballot:antigravity#3] | Incorporated. Only the issue's own claim counts, even with a saved code. Manual mode waits for workspace-wide claims. The issue's own claim now always comes first, see verification-1:antigravity#1. CLI test 2 |
+| [ballot:antigravity#3] | Incorporated. Only the issue's own claim counts, even with a saved code. Manual mode waits for workspace-wide claims. The issue's own claim now always comes first, see "Corrections after the first revision". CLI test 2 |
 | [ballot:antigravity#4] | Incorporated. Code 3 for failed publication, and `publicationLines` for every status. Report test |
 | [ballot:antigravity#5] | Incorporated. The watch starts after the forward, a healthy check or a reconnect. `ProxyCommand=false` also covers a connection lost after the check. `finally` stops and awaits the watch, and empty lines are collapsed |
 | [ballot:antigravity#6] | Incorporated. One notice, then retries every 3 seconds. Remote test 1 |
@@ -530,15 +554,16 @@ Reviews accounted for:
 | [ballot:codex#4] | Incorporated. 0 only for clean completion or manual detach, 4 for runs that did not complete. Text, documentation and tests change together |
 | [ballot:codex#5] | Incorporated. One watch at a time, a 20 second silence limit, `ProxyCommand=false`, stop and wait in `finally`, and a new watch straight after reconnecting. One lasting process replaces repeated shell and Node starts |
 
-### Changes required by the first verification
+### Corrections after the first revision
 
-Copilot and claude approved the previous version, `3100a4de035d26266d84e19878de34de8ec26d3a`.
+These are not bound change IDs. Antigravity and Codex found the first two when an
+earlier revision of this plan was checked, and both still apply.
 
-| Change | Disposition |
+| Correction | Where |
 | --- | --- |
-| [verification-1:antigravity#1] | Incorporated, in `records` instead of `currentRunner`. The module is in the file map, and `currentRunner` returns the issue's own claim whatever order the directory gives. The suggested expression alone would let the lookup differ from the claim that blocked a joining command (`src/cli.ts:1748`), which would then retry without its 150 ms pause. CLI test 2 lists the workspace claim first |
-| [verification-1:codex#1] | Incorporated by the same change. The issue's claim is ordered first before a record is chosen. The coordinator preference, existing callers and the manual lookup are kept. CLI test 2 holds both claims live with the workspace entry first and code 2 saved, then releases only the issue's claim with a new result |
-| [verification-1:codex#2] | Incorporated. `runIssue` sends its own `issueIdentity(issue, start)` with both live and completed links, before the claim is released. `remote-host` only keeps and compares it. CLI test 1 replaces the run right after the link is sent, and expects the original identity and no new pull request link |
+| Put the issue's own claim first, whatever order the directory gives | `records` in the coordinator runner. Changing only `currentRunner` would let the lookup differ from the claim that blocked a joining command (`src/cli.ts:1748` at the baseline), which would then retry without its 150 ms pause. CLI test 2 lists the workspace claim first |
+| Capture the start identity before the claim is released | `runIssue` sends its own `issueIdentity(issue, start)` with live and completed links. `remote-host` only keeps and compares it. CLI test 1 replaces the run right after the link is sent |
+| Handle a write that fails after the desktop has gone | Found in the live trial. Both server commands keep their error listener for one more turn. CLI tests 2 and 3 |
 
 ### Review findings about this plan
 
@@ -556,10 +581,8 @@ Copilot and claude approved the previous version, `3100a4de035d26266d84e19878de3
 | codex 2, tmux error read as detach | Incorporated, see codex#3 |
 | codex 3, replacement during a drop | Incorporated, see codex#2 and codex#3 |
 | codex 5, old failure reported during recovery | Incorporated, see codex#1 |
-| copilot 1, unfinished cleanup must stay pending | Partly incorporated. It stays pending while the issue's claim is live, and it is never reported as a clean completion. Waiting with no live claim is rejected: nothing would update the state, and copilot#1, claude#4 and codex#1 all require an end. CLI tests 2 and 3 cover both sides |
-| copilot 3, failed probe is not proof | Incorporated, see copilot#3 |
 
-Codex findings 1, 4, 6, 7 and 8, copilot finding 2, and the other sections of the
-antigravity and claude reviews concern the other plans. This plan already waits for
+Codex findings 1, 4, 6, 7 and 8, and the other sections of the antigravity and claude
+reviews, concern the other plans. This plan already waits for
 the manual detach claim, keeps pull request links, and uses test commands that run
 only the changed files.
