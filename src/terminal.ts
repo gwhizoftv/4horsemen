@@ -8,7 +8,8 @@ import {
   detachAllOwnerUiSync, detachIssue, type DetachIssueOptions, type DetachIssueResult
 } from "./detachIssue.js";
 import {
-  agentLinkName, agentLinks, closeDarwinTerminalWindows, ownerTerminalTitlesToClose, TmuxController, tmuxSessionExists
+  agentLinkName, agentLinks, closeDarwinTerminalWindows, ownerTerminalTitlesToClose, TmuxController, tmuxSessionExists,
+  type PrimaryIdentity
 } from "./tmux.js";
 
 export {
@@ -111,6 +112,8 @@ export type PaneRestartOutcome =
 /** Session names must be stable across commands. Only the issuing adapter interprets a pane target. */
 export interface TerminalAdapter {
   sessionName(key: SessionKey): string;
+  /** The exact session now using this name. Throws when it cannot be identified. */
+  primaryIdentity?(key: SessionKey): Promise<PrimaryIdentity>;
   hostConsole?(issue: number, argv: string[], env: NodeJS.ProcessEnv, cwd: string): Promise<string>;
   followConsole?(issue: number, pane: string, isCurrent?: () => boolean): Promise<void>;
   consoleExit?(issue: number): Promise<{ code: number; output: string } | null>;

@@ -5,7 +5,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
 import { issueRuntimePaths } from "./paths.js";
-import { observeRunner, ownsConsole, paneDiagnostic, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
+import { observeLiveRunners, observeRunner, ownsConsole, paneDiagnostic, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
 import { existingLifecycle } from "./agentLifecycle.js";
 import { completionStatus, issueCommand, renderIssueReport } from "./issueReport.js";
 import { readStartState, atomicWriteJson, readCursorsState, themeNames, type AgentConfig, type ViewerSettings } from "./state.js";
@@ -63,6 +63,8 @@ export const appearance = (agent: AgentConfig, settings: ViewerSettings) => {
 
 const consoleAgent: AgentConfig = { id: "control", root: "/", launcher: "", delivery: "pull", terminalProfile: "Pro" };
 const MAX_QUEUE = 1024 * 1024;
+/** Long enough to cover startup and a page reload. */
+const IDLE_MS = 10_000;
 const send = (socket: WebSocket, value: object) => {
   if (socket.readyState !== WebSocket.OPEN) return;
   if (socket.bufferedAmount > MAX_QUEUE) socket.terminate();
@@ -415,6 +417,19 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       suspend(page);
     } finally { page.polling = false; }
   };
+  let quietSince = now(), registering = 0, checkingIdle = false;
+  const inUse = () => registering > 0 || [...pages.values()].some(p => !p.finished || p.feed || p.codes.size || p.pending);
+  const stopIfIdle = async () => {
+    if (inUse()) { quietSince = now(); return; }
+    if (checkingIdle || now() - quietSince < IDLE_MS) return;
+    checkingIdle = true;
+    try {
+      if ((await observeLiveRunners(root)).length) quietSince = now();
+      // A page can register while the runners are being checked.
+      else if (!inUse() && now() - quietSince >= IDLE_MS) stop();
+    } catch { quietSince = now(); /* unreadable claims do not prove that no run is live */ }
+    finally { checkingIdle = false; }
+  };
   const beats = new WeakMap<WebSocket, number>();
   const timer = setInterval(() => {
     for (const page of pages.values()) void poll(page);
@@ -422,6 +437,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       if (now() - (beats.get(socket) ?? 0) > 15000) socket.terminate();
       else if (socket.readyState === WebSocket.OPEN) socket.ping();
     }
+    void stopIfIdle();
   }, 2000);
   const register = async (spec: Registration, onlyMissing: boolean, reopen = false) => {
     const sequence = closeSequence;
@@ -478,9 +494,14 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     op: string; socket?: string; reopen?: boolean; generation: string; registration: Registration; titles: string[]; onlyMissing: boolean; file?: string
   }) => {
     if (stopped) throw new Error("Viewer stopped");
+    if (input.op === "health" || input.op === "register") quietSince = now();
     if (input.op === "health") return { build };
     if (input.op === "shutdown") { stop(); return {}; }
-    if (input.op === "register") return register(input.registration, input.onlyMissing, input.reopen);
+    if (input.op === "register") {
+      registering++;
+      try { return await register(input.registration, input.onlyMissing, input.reopen); }
+      finally { registering--; quietSince = now(); }
+    }
     if (input.op === "probe" || input.op === "close" || input.op === "finish") {
       if (input.op === "close") closeSequence++;
       const titles: string[] = [];
@@ -583,6 +604,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
       beat();
       ws.on("pong", beat);
       ws.on("error", () => ws.terminate());
+      ws.on("close", () => { quietSince = now(); });
       if (scoped.pending) {
         if (page.feed) closeSocket(page.feed.socket, DUPLICATE, "Session moved to another page");
         page.feed = undefined;

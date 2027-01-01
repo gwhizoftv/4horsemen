@@ -1964,19 +1964,19 @@ export class TmuxController implements TerminalAdapter {
     return ownerTerminalTitlesToClose(key, agentIds, this.terminalTitleGroup());
   }
 
-  /** List the primary issue session and any linked per-agent client sessions. */
+  /** List the primary issue session and its linked client sessions: only these windows' links when given, else any by prefix. */
   async listIssueSessions(key: SessionKey, agentIds?: readonly string[]): Promise<string[]> {
     const session = this.sessionName(key);
     const listed = await this.runner(["list-sessions", "-F", "#{session_name}"]);
     if (listed.exitCode !== 0) return [];
-    const exactManualNames =
-      key === "manual" && agentIds !== undefined
+    const exactNames =
+      agentIds !== undefined
         ? new Set([session, ...agentIds.flatMap((agentId) => agentLinks(session, agentId))])
         : null;
     return listed.stdout
       .split("\n")
       .map((line) => line.trim())
-      .filter((name) => exactManualNames?.has(name) ?? (name === session || name.startsWith(`${session}-`)));
+      .filter((name) => exactNames?.has(name) ?? (name === session || name.startsWith(`${session}-`)));
   }
 
   async killIssueSessions(key: SessionKey, agentIds?: readonly string[]): Promise<string[]> {

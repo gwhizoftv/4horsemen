@@ -891,6 +891,53 @@ it("updates the retained report with hook failures and clone refusals after the 
   } finally { stop(); }
 });
 
+it("exits once nothing uses it, and a new server still shows the finished report", async () => {
+  const { root, paths } = fixture({ roster: ["codex", "claude"] });
+  mkdirSync(join(root, "owner-ui"), { mode: 0o700 });
+  mutateCursorsState(paths, s => ({ ...s, completed: true }));
+  const finished = { ...registration, key: 1, primary: null, start: startIdentity(root, 1) };
+  let time = Date.now();
+  // Drive the poll timer by hand; sockets and the process check stay real.
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const servers: Awaited<ReturnType<typeof serve>>[] = [];
+  const open = async () => {
+    const server = await serve(root, fake, mockRunner, () => time);
+    servers.push(server);
+    return requests(server.record);
+  };
+  const idle = async () => {
+    time += 12_000;
+    vi.advanceTimersByTime(2000);
+    await wait(300);
+    return readDaemon(root) === null;
+  };
+  const live = claimRunner(root, 2, "coordinator");
+  try {
+    const { control, redeem, connect } = await open();
+    await control("register", { registration });
+    live.release();
+    expect(await idle()).toBe(false);
+    const again = claimRunner(root, 2, "coordinator");
+    try {
+      await control("close", { titles: new TmuxController(undefined, null, null, null, undefined, "test")
+        .ownerTerminalTitles("manual", ["claude"]) });
+      expect(await idle()).toBe(false);
+      const { file } = await (await control("register", { registration: finished })).json();
+      const feed = connect((await redeem(launchUrl(file))).headers.get("location")! + "status");
+      await once(feed, "message");
+      again.release();
+      expect(await idle()).toBe(false);
+      feed.close();
+      await once(feed, "close");
+    } finally { again.release(); }
+    await expect.poll(idle, { timeout: 3000 }).toBe(true);
+    const next = await open();
+    const { file } = await (await next.control("register", { registration: finished })).json();
+    const path = (await next.redeem(launchUrl(file))).headers.get("location")!;
+    expect((await (await fetch(next.origin + path + "config")).json()).finished.report).toContain("Issue 1");
+  } finally { live.release(); vi.useRealTimers(); for (const { stop } of servers) stop(); }
+});
+
 it.each(["missing", "corrupt"])("serves a cached completion across upgrades with %s lifecycle data", async lifecycle => {
   const { root, paths } = fixture({ roster: ["codex", "claude"] });
   mkdirSync(join(root, "owner-ui"), { mode: 0o700 });

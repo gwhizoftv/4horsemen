@@ -99,6 +99,21 @@ export async function observeRunner(root: string, issue: number) {
   return owners.find((row, i) => live[i] && row.purpose === "coordinator") ?? owners.find((_, i) => live[i]);
 }
 
+const owned = (root: string) => records(root, null).map(r => r.row).filter(r => r.owner);
+
+/** Every live claim, including a start that has no issue directory yet. */
+export const liveRunners = (root: string) => owned(root).filter(liveRunner);
+
+/** Issues whose coordinator, or the start launching it, died without releasing its claim. */
+export const deadRunners = (root: string): number[] => owned(root).flatMap(row =>
+  row.issue !== null && (row.purpose === "start" || row.purpose === "coordinator") && !liveRunner(row) ? [row.issue] : []);
+
+export async function observeLiveRunners(root: string) {
+  const rows = owned(root);
+  const live = await Promise.all(rows.map(inspectRunner));
+  return rows.filter((_, i) => live[i]);
+}
+
 // Check the exact claim verified by the latest poll again at the point of
 // input. A new coordinator can reuse the same pane, even in the same PID.
 export function ownsConsole(root: string, issue: number, expected: RunnerRecord) {

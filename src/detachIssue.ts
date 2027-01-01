@@ -158,13 +158,14 @@ export const detachIssue = async (options: DetachIssueOptions): Promise<DetachIs
   const titles = ownerTerminalTitlesToClose(options.issue, options.agentIds, titleGroup);
   const closed = closeTitles(titles, closer, dryRun, log);
 
-  const manualAgentIds = options.issue === "manual" ? options.agentIds : undefined;
-  const names = await tmux.listIssueSessions(options.issue, manualAgentIds);
+  // Exact names only: a prefix also matches another workspace's sessions.
+  const windows = options.issue === "manual" ? options.agentIds : [...options.agentIds, "control"];
+  const names = await tmux.listIssueSessions(options.issue, windows);
   for (const name of names) {
     log(`${dryRun ? "would kill" : "killing"} tmux session ${name}\n`);
   }
   if (!dryRun && names.length > 0) {
-    await tmux.killIssueSessions(options.issue, manualAgentIds);
+    await tmux.killIssueSessions(options.issue, windows);
   }
 
   return { killedSessions: names, ...closed };
