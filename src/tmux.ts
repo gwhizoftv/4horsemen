@@ -1139,13 +1139,17 @@ export type PrimaryIdentity = { socket: string; session: string; id: string; cre
 export const noTmuxServer = /no server running|error connecting to .*\((?:No such file or directory|Connection refused)\)/i;
 
 /** A failed lookup alone cannot distinguish a detached session from an inaccessible server. */
-export async function probePrimary(primary: PrimaryIdentity, runner: ProcessRunner, cwd: string) {
+export async function primaryState(primary: PrimaryIdentity, runner: ProcessRunner, cwd: string) {
   const result = await runner(["tmux", "-u", "-S", primary.socket, "list-sessions", "-F",
     "#{session_id}:#{session_created}:#{pid}:#{session_name}"], cwd, { timeoutMs: 2500 });
-  if (result.exitCode !== 0) return result.exitCode === 1 && noTmuxServer.test(result.stderr) ? "gone" : "unknown";
+  if (result.exitCode !== 0) {
+    if (result.exitCode === 1 && noTmuxServer.test(result.stderr)) return "gone";
+    throw new Error("Cannot read tmux sessions");
+  }
   // Timed process reads keep only the last 32 KiB. Never infer absence from a partial listing.
   const rows = result.stdout.trimEnd().split("\n");
-  if (Buffer.byteLength(result.stdout) >= 32768 || !rows.every(row => /^\$\d+:\d+:\d+:[^:]+$/.test(row))) return "unknown";
+  if (Buffer.byteLength(result.stdout) >= 32768 || !rows.every(row => /^\$\d+:\d+:\d+:[^:]+$/.test(row)))
+    throw new Error("Invalid tmux session listing");
   const match = rows.find(row => row.endsWith(":" + primary.session));
   if (!match) return "gone";
   return match === [primary.id, primary.created, primary.server, primary.session].join(":") ? "open" : "reopened";

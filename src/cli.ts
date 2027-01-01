@@ -52,7 +52,7 @@ import { assertRequiredArtifact, renderHookScope, resolveHookBinding, resolveWor
 import { inspectOutgoingChanges, inspectStagedChanges } from "./changeClassification.js";
 import { hookVerificationRecorder } from "./verificationLog.js";
 import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, readPreviousConfig, readDeclaration, uninstall } from "./install.js";
-import { setTimeout as wait } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
 import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, openRunnerLog, followRunner, ownsConsole, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
 import { remote, remoteLine, remoteRequest, remoteRun, remoteUsage, type RemoteOutcome, type RemoteRun } from "./remote.js";
@@ -107,7 +107,7 @@ import { applyOwnerAnswer, clearAgentLocalWork, dropOwnerAgent, invalidateUnpubl
   queueOwnerGuidance, setOwnerPause, skipFinalReview } from "./ownerControls.js";
 import { startInteractiveSession, type InteractiveSession, type TerminalInput, type TerminalOutput } from "./interactive.js";
 import {
-  closerFor, defaultTerminalBackend, probePrimary,
+  closerFor, defaultTerminalBackend, primaryState,
   resolveAgentLauncher,
   terminalWorkspace, issueTerminalWorkspace,
   type TerminalBackend,
@@ -1401,14 +1401,16 @@ function readyClones(paths: IssueRuntimePaths, start: ReturnType<typeof readStar
 /** Observe the original registration without launching a coordinator or taking a claim. */
 async function remoteOutcome(workspace: StartResolution, key: string, run: RemoteRun, runner: ProcessRunner,
   cwd: string): Promise<RemoteOutcome | undefined> {
-  const probe = () => run.primary ? probePrimary(run.primary, runner, cwd) : "unknown";
+  const probe = () => run.primary ? primaryState(run.primary, runner, cwd) : undefined;
   const check = async (): Promise<RemoteOutcome | undefined> => {
     if (key === "manual") {
       // Issue numbers are positive, so zero selects only workspace-wide claims.
       const owner = currentRunner(workspace.runtimeRoot, 0);
       const session = await probe();
-      if (session === "reopened" || (session === "gone" && !owner))
-        return { code: 0, text: "Manual mode detached. Check the output of coord detach manual for any refused clone resets." };
+      if (session === "reopened" || (session === "gone" && !owner)) {
+        const reopened = session === "reopened" ? " A new session is open." : "";
+        return { code: 0, text: `Manual mode detached.${reopened} Check the output of coord detach manual for any refused clone resets.` };
+      }
       return;
     }
     const issue = parseIssue(key);
@@ -1429,7 +1431,7 @@ async function remoteOutcome(workspace: StartResolution, key: string, run: Remot
     if (state.completed || state.abandoned) return busy ? undefined : runOutcome(start, state);
     const session = await probe();
     // A new coordinator can already own a reopened session of the same run.
-    if (session === "reopened" || (session === "gone" && !busy)) return runOutcome(start, state);
+    if (session === "reopened" || (session === "gone" && !busy)) return runOutcome(start, state, session === "reopened");
   };
   try {
     const first = await check();
@@ -2248,7 +2250,11 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
           }
         } catch (error) {
           if (!closed.signal.aborted && (error as NodeJS.ErrnoException).code !== "EPIPE") throw error;
-        } finally { process.stdout.off("error", stop); }
+        } finally {
+          // Node can emit EPIPE after the final stdout write returns.
+          await nextTurn();
+          process.stdout.off("error", stop);
+        }
         return 0;
       }
       const ignore = () => { /* SSH may disappear during startup. */ };
@@ -2261,6 +2267,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       process.stderr.on("error", ignore);
       try {
         if (!existsSync(cwd)) throw new Error(`No repository at ${cwd}. Check the server path and run coord onboard ${shellQuote(cwd)}.`);
+        const target = workspace();
         let registration: RemoteRun | undefined;
         const code = await runCli(
           [key, "--product", cwd, "--owner-ui", "xterm", ...(agents === undefined ? [] : ["--agents", agents])],
@@ -2273,11 +2280,12 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         );
         if (code === 0 && registration) {
           send(io.stdout, remoteLine("run", registration));
-          const outcome = await remoteOutcome(workspace(), key, registration, runner, cwd);
+          const outcome = await remoteOutcome(target, key, registration, runner, cwd);
           if (outcome) send(io.stdout, remoteLine("outcome", outcome));
         }
         return code;
       } finally {
+        await nextTurn();
         process.off("SIGHUP", ignore);
         process.stdout.off("error", ignore);
         process.stderr.off("error", ignore);

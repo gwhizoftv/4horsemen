@@ -4338,6 +4338,10 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     expect(line).toMatch(new RegExp("^coord-" + name + ": [\\w-]+\\n$"));
     return JSON.parse(Buffer.from(line.split(" ")[1], "base64url").toString());
   };
+  // A closed SSH pipe reports the error asynchronously, even on the last write.
+  const lateDisconnect = () => process.nextTick(() => {
+    process.stdout.emit("error", Object.assign(new Error("SSH closed"), { code: "EPIPE" }));
+  });
 
   it("binds remote-host to the registered manual, new, live or completed run even across replacement", async () => {
     const product = registeredWorkspace({ agents: ["claude", "codex"] });
@@ -4366,6 +4370,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     });
     const launch = async (key: string, agents?: string, replace = false) => {
       const output: string[] = [], diagnostics: string[] = [];
+      const stdoutListeners = process.stdout.listenerCount("error");
       const word = encode({ key, product: product.productRoot });
       const argv = ["remote-host", word, ...(agents === undefined ? [] : [encode(agents)])];
       const original = replace ? readStartState(paths) : undefined;
@@ -4376,6 +4381,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
         io: { stdout: s => {
           output.push(s);
           if (disconnected) throw Object.assign(new Error("SSH closed"), { code: "EPIPE" });
+          if (s.startsWith("coord-outcome:")) lateDisconnect();
           if (original && s.startsWith("coord-link:")) {
             writeFileSync(paths.start, JSON.stringify({ ...original, createdAt: "2020-01-01T00:00:00.000Z" }));
             mutateCursorsState(paths, state => ({ ...state, publication: { ...state.publication, url: other } }));
@@ -4384,6 +4390,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       });
       expect(result, diagnostics.join("")).toBe(0);
       expect(process.listenerCount("SIGHUP")).toBe(listeners);
+      expect(process.stdout.listenerCount("error")).toBe(stdoutListeners);
       expect(output[0]).toBe("coord-link: " + link + "\n");
       const completed = key !== "manual" && readCursorsState(paths).completed;
       expect(decode(output[1], "run")).toEqual({
@@ -4428,6 +4435,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     const watch = async (onWait?: () => void, manual = false) => {
       const request = encode({ key: manual ? "manual" : "1", product: product.productRoot });
       const run: RemoteRun = { start: manual ? null : start, primary };
+      const stdoutListeners = process.stdout.listenerCount("error");
       let result: RemoteOutcome | undefined;
       const errors: string[] = [];
       const code = await runCli(["remote-watch", request, encode(run)], {
@@ -4436,10 +4444,14 @@ describe("CLI — install, doctor, and the hook bridge", () => {
           if (line === "\n") {
             if (!onWait) throw new Error("Unexpected extra poll");
             onWait();
-          } else result = decode(line, "outcome");
+          } else {
+            result = decode(line, "outcome");
+            lateDisconnect();
+          }
         } }
       });
       expect(code, errors.join("")).toBe(0);
+      expect(process.stdout.listenerCount("error")).toBe(stdoutListeners);
       return result;
     };
     return { paths, product, listing, watch };
@@ -4500,11 +4512,11 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     const { paths, listing, watch } = await watchFixture();
     const root = paths.coordRoot;
     const reopened = { exitCode: 0, stdout: "$3:110:123:coord-1\n", stderr: "" };
-    expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("Detached") });
+    expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("Detached.\nResume with coord 1.") });
     const owner = claimRunner(root, 1, "coordinator");
     try {
       listing.mockResolvedValue(reopened);
-      expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("Detached") });
+      expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("Detached.\nA new session is open. Run coord 1 to view it.") });
       listing.mockResolvedValue({ exitCode: 0, stdout: "$4:110:123:coord-10\n", stderr: "" });
       expect(await watch(() => { throw Object.assign(new Error("closed"), { code: "EPIPE" }); })).toBeUndefined();
     } finally { owner.release(); }
@@ -4524,7 +4536,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     expect(await watch(releaseManual, true)).toMatchObject({ code: 0, text: expect.stringContaining("Manual mode detached") });
     expect(releaseManual).toHaveBeenCalledOnce();
     listing.mockResolvedValue(reopened);
-    expect(await watch(undefined, true)).toMatchObject({ code: 0 });
+    expect(await watch(undefined, true)).toMatchObject({ code: 0, text: expect.stringContaining("A new session is open.") });
   });
 
   it("resolves saved remotes without desktop HOME stripping and rejects missing or invalid short forms before SSH", async () => {

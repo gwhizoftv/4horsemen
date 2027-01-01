@@ -265,11 +265,14 @@ export async function remote(args: string[], io: CliIo, options: RemoteOptions =
       return 1;
     }
   } finally {
-    await stopWatch();
-    await control("exit");
-    rmSync(dir, { recursive: true, force: true });
-    for (const signal of signals) process.off(signal, stop);
-    if (ended) io.stdout(`Closed the connection to ${host}.\n${ended.text}\n`);
+    try {
+      await stopWatch();
+      await control("exit");
+      rmSync(dir, { recursive: true, force: true });
+      if (ended) io.stdout(`Closed the connection to ${host}.\n${ended.text}\n`);
+    } finally {
+      for (const signal of signals) process.off(signal, stop);
+    }
   }
   return abort.signal.reason === "SIGINT" ? 130 : abort.signal.reason === "SIGHUP" ? 129 : 143;
 }

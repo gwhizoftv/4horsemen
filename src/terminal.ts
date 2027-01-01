@@ -14,7 +14,7 @@ import {
 
 export {
   harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, WAKE_UP_TEXT, resolveAgentLauncher,
-  probePrimary
+  primaryState
 } from "./tmux.js";
 
 export type SessionKey = number | "manual";

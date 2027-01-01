@@ -157,7 +157,7 @@ const finalReviewLines = (start: StartState, cursors: CursorsState): string[] =>
   return lines;
 };
 
-export const cleanupPending = (start: StartState, state: CursorsState) =>
+const cleanupPending = (start: StartState, state: CursorsState) =>
   state.teardown?.exitCode === null || outstandingHooks(start, state);
 
 export function completionStatus(start: StartState, state: CursorsState) {
@@ -227,7 +227,7 @@ function publicationLines(start: StartState, cursors: CursorsState,
 }
 
 /** Call only after the run has ended and its cleanup owner has exited. */
-export function runOutcome(start: StartState, state: CursorsState) {
+export function runOutcome(start: StartState, state: CursorsState, reopened = false) {
   const lines: string[] = [];
   let code = 4;
   const issue = `Issue ${start.issue}: `;
@@ -239,7 +239,9 @@ export function runOutcome(start: StartState, state: CursorsState) {
     lines.push(issue + (pending
       ? `Completed, but cleanup did not finish. Run coord ${start.issue} on the server to resume it.`
       : status + "."), ...finalReviewLines(start, state), ...completionLines(start, state));
-  } else lines.push(issue + "Detached.", `Resume with coord ${start.issue}.`);
+  } else lines.push(issue + "Detached.", reopened
+    ? `A new session is open. Run coord ${start.issue} to view it.`
+    : `Resume with coord ${start.issue}.`);
   lines.push(...publicationLines(start, state));
   return { code, text: lines.join("\n") };
 }
