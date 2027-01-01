@@ -227,6 +227,55 @@ export const githubRepositoryFromOrigin = (origin: string): string | null => {
   return ssh?.[1]?.replace(/\.git$/, "") ?? null;
 };
 
+/**
+ * Why this run's work already looks finished on GitHub, or null without proof.
+ * Read-only. A call that fails or times out is not evidence.
+ */
+export const finishedOnGitHub = async (input: {
+  origin: string;
+  issue: number;
+  /** The pull request this run recorded, if any. */
+  pullRequest: string | null;
+  branches: readonly string[];
+  commits: readonly string[];
+  baseBranch: string;
+  /** When the run started, so an earlier run of the same issue cannot match. */
+  since: string;
+  cwd: string;
+  runner: (argv: readonly string[], cwd: string, options: { timeoutMs: number }) => Promise<CommandResult>;
+}): Promise<string | null> => {
+  const repository = githubRepositoryFromOrigin(input.origin);
+  if (repository === null) return null;
+  const gh = async (...args: string[]): Promise<string> => {
+    try {
+      const result = await input.runner(["gh", ...args], input.cwd, { timeoutMs: 10_000 });
+      return result.exitCode === 0 ? result.stdout.trim() : "";
+    } catch { return ""; }
+  };
+  const pulls = `https://github.com/${repository}/pull/`, url = input.pullRequest ?? "";
+  const recorded = url.toLowerCase().startsWith(pulls.toLowerCase()) && /^\d+$/.test(url.slice(pulls.length)) ? url : null;
+  const since = new Date(input.since);
+  // Without a start time, an earlier run's merge cannot be ruled out.
+  if (Number.isNaN(since.getTime())) return null;
+  const [issue, merged, pull, ...comparisons] = await Promise.all([
+    gh("issue", "view", String(input.issue), "--repo", repository, "--json", "state,closedAt", "--jq", "[.state, .closedAt] | @tsv"),
+    gh("pr", "list", "--repo", repository, "--state", "merged", "--base", input.baseBranch,
+      "--search", `merged:>=${since.toISOString().replace(/\.\d+Z$/, "Z")}`, "--limit", "200",
+      "--json", "headRefName,url", "--jq", ".[] | [.headRefName, .url] | @tsv"),
+    recorded === null ? "" : gh("pr", "view", recorded, "--json", "state,baseRefName", "--jq", "[.state, .baseRefName] | @tsv"),
+    ...input.commits.map((sha) =>
+      gh("api", `repos/${repository}/compare/${encodeURIComponent(input.baseBranch)}...${sha}`, "--jq", ".status"))
+  ]);
+  const [state, closedAt = ""] = issue.split("\t");
+  if (state === "CLOSED" && Date.parse(closedAt) >= since.getTime()) return `issue ${input.issue} was closed on GitHub`;
+  if (pull === `MERGED\t${input.baseBranch}`) return `${recorded} was merged into ${input.baseBranch}`;
+  for (const [head = "", url] of merged.split("\n").map((line) => line.split("\t"))) {
+    if (url && input.branches.includes(head)) return `${url} was merged into ${input.baseBranch}`;
+  }
+  const landed = input.commits.find((_, index) => comparisons[index] === "behind" || comparisons[index] === "identical");
+  return landed === undefined ? null : `commit ${landed.slice(0, 12)} is already in ${input.baseBranch}`;
+};
+
 /** Non-GitHub origins keep the installer's compatibility default without an API call. */
 export const fetchGitHubDefaultBranch = async (input: {
   origin: string;
