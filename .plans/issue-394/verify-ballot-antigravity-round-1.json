@@ -1,0 +1,19 @@
+{
+  "actionId": "7b25d2f0-5a93-41b4-8d2c-fa56e3aabae1",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "fb57f902ab9b80b6e67832d5b8f5a249de6fd419232445f9c5aa6dcc088c9719",
+  "issue": 394,
+  "issueSessionId": "issue-394:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "The revised plan incorporates all 24 required changes and review findings with a minimal file map, safe leftover claim rechecks, complete crash and remote merge detection, read-only status and clone reporting, exact tmux matching, responsive idle daemon exit, and focused tests.",
+  "requiredChanges": [],
+  "responseSha256": "25979996de608410fcc171ee565f4b19ed9f435195929ed41139d9a88da9e68f",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "0d9702f3719d2d19526ca75c0c0de502ad28bd8b",
+    "path": ".plans/issue-394/plan.md"
+  },
+  "round": 1
+}

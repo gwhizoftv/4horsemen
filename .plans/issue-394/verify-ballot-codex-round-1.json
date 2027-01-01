@@ -1,0 +1,23 @@
+{
+  "actionId": "7a7bad6a-864f-4c9d-9197-bc07a74fa111",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "fb57f902ab9b80b6e67832d5b8f5a249de6fd419232445f9c5aa6dcc088c9719",
+  "issue": 394,
+  "issueSessionId": "issue-394:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "The revision lists all 24 dispositions, but session replacement, recorded pull requests outside the search window and foreground claim handling remain unresolved.",
+  "requiredChanges": [
+    "[ballot:codex#2] [ballot:antigravity#3] Item 2 checks only startIdentity and exact session existence. Detaching and restoring panes during choose can recreate the same name with unchanged start.json and no remaining live owner. Capture and compare the actual tmux primary identity before prompting and under the detach claim, skipping unknown or replaced sessions. Reuse TmuxController.primaryIdentity, include src/terminal.ts if exposing it via the adapter, and extend test 4 for same-name replacement.",
+    "[ballot:antigravity#6] A 200-result merged PR listing cannot guarantee detection of the recorded publication.url. A squash merge outside that window leaves the issue open and the original accepted commit absent from base ancestry. Query the recorded PR directly when present and verify the target repository and base. Cover a merged recorded PR missing from the branch search.",
+    "[ballot:antigravity#2] [ballot:codex#3] Address actual foreground claim purposes. acquire in src/cli.ts uses start, and the non-hostConsole fallback can enter runForeground holding it without opening a log. A killed foreground runner then leaves a dead start claim that deadCoordinators ignores. Cover this actual path or establish why unreachable in production, distinguishing a clean coord start that released its claim."
+  ],
+  "responseSha256": "6adcd39654845555a50f66874381d85c886be601e6503db8e724f5f6cf270cac",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "0d9702f3719d2d19526ca75c0c0de502ad28bd8b",
+    "path": ".plans/issue-394/plan.md"
+  },
+  "round": 1
+}
