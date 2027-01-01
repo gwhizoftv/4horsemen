@@ -2,6 +2,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
+    globalSetup: ["./test/support/reclaimTmuxServers.ts"],
     include: ["test/**/*.test.ts"],
     // Filesystem/process-heavy suites run in vitest.system.config.ts; both stay in `pnpm check`.
     exclude: [

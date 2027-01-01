@@ -10,6 +10,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p test/tsconfig.json",
     "lint": "eslint src test",
     "test": "pnpm test:fast && pnpm test:system && pnpm test:e2e",
+    "test:reclaim-tmux": "node test/support/reclaimTmuxServers.ts",
     "test:fast": "vitest run --config vitest.config.ts",
     "test:system": "vitest run --config vitest.system.config.ts",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",

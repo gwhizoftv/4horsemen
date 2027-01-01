@@ -1,9 +1,11 @@
+import { closeServers, reclaimServers } from "./support/reclaimTmuxServers.js";
+import { tmuxServers, stopTmuxServers } from "./support/tmuxServers.js";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { issueRuntimePaths } from "../src/paths.js";
 import type { ProcessRunner } from "../src/runLoop.js";
 import { ensureBuilt } from "./support/workspaceFixture.js";
@@ -215,9 +217,10 @@ it("reports per-agent tmux placement and missing Terminal windows read-only", as
 });
 
 const roots: string[] = [];
-afterEach(() => {
+afterEach(async () => {
+  await stopTmuxServers();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
+}, 20_000);
 
 const promptFor = (agentId: string): string => {
   switch (agentId) {
@@ -2973,8 +2976,8 @@ describe("restarting a final reviewer in place", () => {
 
   it.skipIf(!tmuxInstalled)("types owner text exactly, through tmux's option and command parsing", async () => {
     const root = mkdtempSync(join(tmpdir(), "coord-literal-"));
-    const socket = `coord-literal-${process.pid}-${Date.now()}`;
-    const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input);
+    const servers = tmuxServers();
+    const runner = servers.runner("main");
     const controller = new TmuxController(runner, null, null, null, noopSleep);
     const texts = ["-foo", "foo;", "- both\\;", ";"];
     try {
@@ -2996,13 +2999,13 @@ describe("restarting a final reviewer in place", () => {
         await expect.poll(() => readFileSync(got, "utf8")).toBe(texts.map((text) => `${text}\n`).join(""));
         await runner(["kill-session", "-t", session]);
       }
-    } finally { await runner(["kill-server"]); rmSync(root, { recursive: true, force: true }); }
+    } finally { await servers.stop(); rmSync(root, { recursive: true, force: true }); }
   });
 
   it.skipIf(!tmuxInstalled)("scopes Antigravity's review token to the respawned process, even in the same pane", async () => {
     const agent = reviewer("sleep", "#!/bin/sh\nprintf 'Antigravity CLI\\n> \\n? for shortcuts\\n'\nprintf '%s' \"$COORD_REVIEW_LAUNCH\" > launch\nexec sleep 60\n", "antigravity");
-    const socket = `coord-agy-${process.pid}-${Date.now()}`;
-    const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input);
+    const servers = tmuxServers();
+    const runner = servers.runner("main");
     const controller = new TmuxController(runner, null, null, null, noopSleep, "grp", null);
     const target = controller.target(3, agent.id);
     const launch = join(agent.root, "launch");
@@ -3017,12 +3020,13 @@ describe("restarting a final reviewer in place", () => {
       expect((await runner(["respawn-pane", "-k", "-t", target, join(agent.root, agent.launcher)])).exitCode).toBe(0);
       await expect.poll(() => readFileSync(launch, "utf8")).toBe("");
       expect(await controller.identifyPane(target)).toMatchObject({ token: null });
-    } finally { await runner(["kill-server"]); }
+    } finally { await servers.stop(); }
   });
 
   it.skipIf(!tmuxInstalled)("replaces exactly the process it saw, live or dead, in the same pane with a new log", async () => {
     const agent = reviewer("sleep", "#!/bin/sh\nprintf '❯ \\nauto mode on\\n'\nexec sleep 60\n");
-    const socket = `coord-review-${process.pid}-${Date.now()}`;
+    const servers = tmuxServers();
+    const real = servers.runner("main");
     let failLaunch = false;
     const runner: TmuxRunner = (args, input) => {
       const sent = failLaunch && args[0] === "if-shell" ? args.map((arg) => {
@@ -3030,7 +3034,7 @@ describe("restarting a final reviewer in place", () => {
         const at = arg.lastIndexOf("respawn-pane");
         return at < 0 ? arg : arg.slice(0, at) + arg.slice(at).replace(target, `${target}-missing`);
       }) : args;
-      return runTmux(["-L", socket, "-f", "/dev/null", ...sent], input);
+      return real(sent, input);
     };
     const controller = new TmuxController(runner, null, null, null, undefined, "grp", null);
     const logs = join(agent.root, "logs");
@@ -3064,7 +3068,7 @@ describe("restarting a final reviewer in place", () => {
       // Three launches, and the failed one, which had already opened its log.
       expect(readdirSync(logs).filter((name) => name.endsWith(".log"))).toHaveLength(4);
       expect(await controller.identifyPane(controller.target(3, "missing"))).toBeNull();
-    } finally { await runner(["kill-server"]); }
+    } finally { await servers.stop(); }
   });
 });
 
@@ -3113,7 +3117,7 @@ const slowShellTabs = (root: string, socket: string, terminal: TmuxRunner) => {
   const bin = join(root, "bin");
   mkdirSync(bin);
   const tmux = spawnSync("/bin/sh", ["-c", "command -v tmux"], { encoding: "utf8" }).stdout.trim();
-  writeFileSync(join(bin, "tmux"), `#!/bin/sh\nexec '${tmux}' -L ${socket} -f /dev/null "$@"\n`, { mode: 0o700 });
+  writeFileSync(join(bin, "tmux"), `#!/bin/sh\nexec '${tmux}' -S '${socket}' -f /dev/null "$@"\n`, { mode: 0o700 });
   let tabs = 0;
   /** Run a printed command the way an owner's ready shell would. */
   const paste = async (command: string): Promise<string> => {
@@ -3138,25 +3142,25 @@ const slowShellTabs = (root: string, socket: string, terminal: TmuxRunner) => {
 };
 
 /** Isolated servers for real owner views: coord's own and the one that stands in for Terminal.app. */
-const realOwnerViews = (label: string, locale: NodeJS.ProcessEnv = {}) => {
+const realOwnerViews = (_label: string, locale: NodeJS.ProcessEnv = {}) => {
   const root = mkdtempSync(join(tmpdir(), "coord-tmux-open-"));
   roots.push(root);
   const env: NodeJS.ProcessEnv = { ...process.env, ...locale };
   delete env.TMUX;
   delete env.TMUX_PANE;
-  const socket = `coord-open-test-${label}-${process.pid}-${Date.now()}`;
-  const runner: TmuxRunner = (args, input, _env, signal) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input, env, signal);
-  const terminal: TmuxRunner = (args) => runTmux(["-L", `${socket}-pty`, "-f", "/dev/null", ...args], undefined, env);
+  const servers = tmuxServers();
+  const runner = servers.runner("main", env);
+  const terminal = servers.runner("pty", env);
   const agents = ["claude", "antigravity"].map((id) => {
     writeFileSync(join(root, `start-${id}.sh`), "#!/bin/sh\nexec sleep 60\n", { mode: 0o700 });
     return { id, root, launcher: `start-${id}.sh`, delivery: "both" as const };
   });
   const lines = async (...args: string[]) => (await runner(args)).stdout.trim().split("\n").sort();
   return {
-    runner, terminal, agents, lines, tabs: slowShellTabs(root, socket, terminal),
+    runner, terminal, agents, lines, tabs: slowShellTabs(root, servers.path("main"), terminal),
     clients: () => lines("list-clients", "-F", "#{client_tty} #{session_name} #{window_name}"),
     panes: (session: string) => lines("list-panes", "-s", "-t", `=${session}:`, "-F", "#{pane_id} #{pane_pid}"),
-    stop: async () => { await terminal(["kill-server"]); await runner(["kill-server"]); }
+    stop: servers.stop
   };
 };
 
@@ -3609,8 +3613,8 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     // A legal directory name that tmux would expand as a format if it reached pipe-pane unescaped.
     const logs = join(root, "terminal-#{pane_id}-%Y");
     mkdirSync(clone);
-    const socket = `coord-test-${process.pid}-${Date.now()}`;
-    const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input, { ...process.env, LC_ALL: "C" });
+    const servers = tmuxServers();
+    const runner = servers.runner("main", { ...process.env, LC_ALL: "C" });
     const controller = new TmuxController(runner, null, null, null, noopSleep, "grp", null);
     const agent = { id: "claude", root: clone, launcher: "start-claude.sh", delivery: "both" as const };
     const logDir = () => logs;
@@ -3681,7 +3685,7 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
         }
       }
     } finally {
-      await runner(["kill-server"]);
+      await servers.stop();
     }
     expect(readdirSync(logs).filter((entry) => entry.endsWith(".log"))).toHaveLength(3);
     // Each relaunch wrote a new log; the earlier runs keep their dialogue and the clear that followed it.
@@ -3704,15 +3708,15 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
     const clone = join(root, "clone");
     mkdirSync(clone);
     const clipFile = join(root, "clipboard.txt");
-    const socket = `coord-copy-test-${process.pid}-${Date.now()}`;
+    const servers = tmuxServers();
     const cleanEnv: NodeJS.ProcessEnv = { ...process.env, VISUAL: "emacs", EDITOR: "emacs" };
     delete cleanEnv.TMUX;
     delete cleanEnv.TMUX_PANE;
     delete cleanEnv.COORD_COPY_TO_CLIPBOARD;
-    const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input, cleanEnv);
+    const runner = servers.runner("main", cleanEnv);
     // A second isolated tmux server supplies the PTY and renders the real
     // client's screen. Keep raw mouse bytes out of the inner command channel.
-    const terminal: TmuxRunner = (args) => runTmux(["-L", `${socket}-pty`, "-f", "/dev/null", ...args], undefined, cleanEnv);
+    const terminal = servers.runner("pty", cleanEnv);
     const agents = clipboardAgents.map((id) => {
       const prefix = id === "codex"
         ? "printf 'codex-scrollback-history\\n'; i=0; while [ $i -lt 40 ]; do echo filler-$i; i=$((i+1)); done\n"
@@ -3723,7 +3727,7 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       return { id, root: clone, launcher: `start-${id}.sh`, delivery: "both" as const };
     });
     const sink = `cat > '${clipFile.replaceAll("'", "'\\''")}'`;
-    const controller = new TmuxController(runner, null, slowShellTabs(root, socket, terminal).open, null, pause, "grp", null, sink);
+    const controller = new TmuxController(runner, null, slowShellTabs(root, servers.path("main"), terminal).open, null, pause, "grp", null, sink);
     const run = async (tmux: TmuxRunner, ...args: string[]): Promise<string> => {
       const result = await tmux(args);
       expect(result.exitCode, `${args[0]}: ${result.stderr}`).toBe(0);
@@ -3920,9 +3924,124 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
       expect(await originalKeys()).toBe(ownerKeys);
       expect((await run(runner, "show-options", "-sv", "copy-command")).trim()).toBe("owner-custom-copy");
     } finally {
-      await terminal(["kill-server"]);
-      await runner(["kill-server"]);
+      await servers.stop();
     }
+  });
+});
+
+describe.skipIf(!tmuxInstalled)("tmux fixture cleanup", () => {
+  const alive = (pid: number) => {
+    const ps = spawnSync("ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" });
+    if (ps.error) throw ps.error;
+    return !!ps.stdout.trim() && !ps.stdout.trim().startsWith("Z");
+  };
+  const start = async (runner: TmuxRunner) => {
+    const result = await runner(["new-session", "-d", "-s", "live", "-P", "-F", "#{pid} #{pane_pid}", "exec sleep 60"]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    return result.stdout.trim().split(" ").map(Number);
+  };
+
+  it("cleans both servers on setup failure and Vitest timeout without a body finally", () => {
+    const dir = mkdtempSync(join(process.cwd(), ".tmux-case-"));
+    roots.push(dir);
+    writeFileSync(join(dir, "vitest.config.mjs"), "export default {test:{include:['case.ts']}}");
+    writeFileSync(join(dir, "case.ts"), `
+      import { it } from "vitest";
+      import { writeFileSync, readFileSync } from "node:fs";
+      import { tmuxServers } from "../test/support/tmuxServers.ts";
+      for (const mode of ["throw", "timeout"]) it(mode, async () => {
+        const fixture = tmuxServers();
+        const pids = [];
+        for (const name of ["main", "pty"]) {
+          const cmd = name === "main" ? "sh -c 'trap \\"\\" HUP; echo $$ > child-" + mode + "; exec sleep 60' & wait" : "exec sleep 60";
+          const result = await fixture.runner(name)(["new-session", "-d", "-P", "-F", "#{pid} #{pane_pid}", cmd]);
+          if (result.exitCode) throw Error(result.stderr);
+          pids.push(...result.stdout.trim().split(" ").map(Number));
+        }
+        pids.push(Number(readFileSync("child-" + mode, "utf8")));
+        writeFileSync(mode, JSON.stringify({pids, dir: fixture.dir}));
+        if (mode === "throw") throw Error("injected setup failure");
+        await new Promise(() => {});
+      }, 1000);
+    `);
+    const result = spawnSync(process.execPath, [join(process.cwd(), "node_modules/vitest/vitest.mjs"), "run"], {
+      cwd: dir, encoding: "utf8", timeout: 20_000, env: { ...process.env, NO_COLOR: "1" }
+    });
+    const output = result.stdout + result.stderr;
+    expect(result.status, output).toBe(1);
+    expect(output).toContain("injected setup failure");
+    expect(output).toContain("Test timed out");
+    expect(output).not.toContain("tmux fixture cleanup");
+    for (const mode of ["throw", "timeout"]) {
+      const data = JSON.parse(readFileSync(join(dir, mode), "utf8"));
+      expect(data.pids).toHaveLength(5);
+      for (const pid of data.pids) {
+        expect(pid).toBeGreaterThan(1);
+        expect(alive(pid)).toBe(false);
+      }
+      expect(existsSync(data.dir)).toBe(false);
+    }
+  }, 25_000);
+
+  it("reports a hung server while stopping its peer and preserving an independent session", async () => {
+    const other = tmuxServers();
+    const [otherPid] = await start(other.runner("main"));
+    const fixture = tmuxServers();
+    const [hung] = await start(fixture.runner("main"));
+    const [healthy] = await start(fixture.runner("pty"));
+    const kill = process.kill;
+    kill(hung, "SIGSTOP");
+    const spy = vi.spyOn(process, "kill").mockImplementation((pid, sig) =>
+      pid === hung && sig === "SIGKILL" ? true : kill(pid, sig));
+    try {
+      await expect(closeServers(fixture.dir)).rejects.toThrow("PID " + hung + " at " + fixture.path("main"));
+      expect(alive(healthy)).toBe(false);
+      expect(alive(hung)).toBe(true);
+      expect(existsSync(fixture.path("main"))).toBe(true);
+    } finally {
+      spy.mockRestore();
+      if (alive(hung)) kill(hung, "SIGCONT");
+      await fixture.stop();
+    }
+    expect(alive(hung)).toBe(false);
+    expect(existsSync(fixture.dir)).toBe(false);
+    expect(alive(otherPid)).toBe(true);
+    expect((await other.runner("main")(["has-session", "-t", "live"])).exitCode).toBe(0);
+  }, 25_000);
+
+  it("reclaims only a dead worker's verified servers, even when an unrelated server hangs", async () => {
+    const base = mkdtempSync("/tmp/reclaim-");
+    // Never recursively remove the sockets if a fixture reports a survivor.
+    onTestFinished(() => rmdirSync(base));
+    const worker = spawn("sleep", ["60"]);
+    const done = new Promise(resolve => worker.once("exit", resolve));
+    const abandoned = tmuxServers(worker.pid, base);
+    abandoned.defer(() => worker.kill());
+    const [server, pane] = await start(abandoned.runner("main"));
+    const current = tmuxServers(process.pid, base);
+    const [live] = await start(current.runner("main"));
+    const foreign = tmuxServers(worker.pid, base);
+    const path = foreign.path("main");
+    const unrelated: TmuxRunner = args => runTmux(["-S", path, "-f", "/dev/null", ...args]);
+    foreign.defer(() => unrelated(["kill-server"]));
+    const [pid] = await start(unrelated);
+    expect(await reclaimServers(base)).toEqual([]);
+    expect(alive(server)).toBe(true);
+    worker.kill("SIGKILL");
+    await done;
+    const check = async () => {
+      expect((await reclaimServers(base)).join()).toContain(path);
+      expect(alive(pid)).toBe(true);
+      expect(existsSync(path)).toBe(true);
+      expect(existsSync(join(foreign.dir, "record.json"))).toBe(true);
+    };
+    process.kill(pid, "SIGSTOP");
+    try { await check(); } finally { process.kill(pid, "SIGCONT"); }
+    await check();
+    expect(alive(server)).toBe(false);
+    expect(alive(pane)).toBe(false);
+    expect(existsSync(abandoned.dir)).toBe(false);
+    expect(alive(live)).toBe(true);
   });
 });
 

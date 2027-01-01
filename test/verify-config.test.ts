@@ -899,6 +899,7 @@ it("keeps saved choices and explicitly changes commands with quoted arguments", 
 
 describe("test Git isolation", () => {
   it("keeps every suite's fixtures off the index of a path-limited commit", async () => {
+    for (const suite of [fastConfig, systemConfig]) expect(suite.test!.globalSetup).toContain("./test/support/reclaimTmuxServers.ts");
     for (const suite of [fastConfig, systemConfig, e2eConfig]) {
       expect(suite.test!.setupFiles).toContain("./test/support/isolateGitEnvironment.ts");
     }
