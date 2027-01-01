@@ -157,7 +157,7 @@ const finalReviewLines = (start: StartState, cursors: CursorsState): string[] =>
   return lines;
 };
 
-export const cleanupPending = (start: StartState, state: CursorsState): boolean =>
+const cleanupPending = (start: StartState, state: CursorsState): boolean =>
   state.teardown?.exitCode === null || outstandingHooks(start, state);
 
 export function completionStatus(start: StartState, state: CursorsState) {
@@ -220,7 +220,7 @@ function publicationLines(start: StartState, cursors: CursorsState, merges: bool
   return lines;
 }
 
-export function runOutcome(start: StartState, state: CursorsState): { code: number; text: string } {
+export function runOutcome(start: StartState, state: CursorsState, reopened = false): { code: number; text: string } {
   const r7 = finalization(state);
   const pin = state.publication.finalSha ?? r7?.productPin ?? null;
   const merges = state.completed || state.issueCursor.stepId === "R7.finalize"
@@ -242,7 +242,12 @@ export function runOutcome(start: StartState, state: CursorsState): { code: numb
     lines = [header, ...finalReviewLines(start, state), ...completionLines(start, state)];
   } else {
     code = 4;
-    lines = [`Issue ${start.issue}: Detached`, `Resume with coord ${start.issue}.`];
+    lines = [
+      `Issue ${start.issue}: Detached`,
+      reopened
+        ? `The session was opened again. Run coord ${start.issue} to view the new one.`
+        : `Resume with coord ${start.issue}.`
+    ];
   }
   lines.push(...publicationLines(start, state, merges, pin));
   return { code, text: lines.join("\n") };

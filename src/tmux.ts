@@ -27,6 +27,35 @@ export type TmuxRunner = (
 export const TMUX_NO_SERVER_PATTERN =
   /no server running|error connecting to .*\((?:No such file or directory|Connection refused)\)/i;
 
+export async function primaryState(
+  primary: PrimaryIdentity,
+  runner: ProcessRunner,
+  cwd: string,
+  env?: NodeJS.ProcessEnv
+): Promise<"open" | "reopened" | "gone"> {
+  const result = await runner(
+    ["tmux", "-u", "-S", primary.socket, "list-sessions", "-F", "#{session_id}:#{session_created}:#{pid}:#{session_name}"],
+    cwd,
+    { timeoutMs: 2500, ...(env === undefined ? {} : { env }) }
+  );
+  if (result.exitCode !== 0) {
+    if (TMUX_NO_SERVER_PATTERN.test(result.stderr)) return "gone";
+    throw new Error(result.stderr.trim() || `tmux exited ${result.exitCode}`);
+  }
+  const trimmed = result.stdout.trimEnd();
+  if (!trimmed) throw new Error("Empty tmux session listing");
+  let sawName = false;
+  for (const row of trimmed.split("\n")) {
+    const match = /^(\$\d+):(\d+):(\d+):([^:\r\n]+)$/.exec(row);
+    if (!match) throw new Error("Malformed tmux session listing");
+    const [, id, created, server, name] = match;
+    if (name !== primary.session) continue;
+    if (id === primary.id && created === primary.created && server === primary.server) return "open";
+    sawName = true;
+  }
+  return sawName ? "reopened" : "gone";
+}
+
 export const tmuxSessionExists = async (name: string, runner: ProcessRunner, cwd: string): Promise<boolean> =>
   (await runner(["tmux", "has-session", "-t", name], cwd)).exitCode === 0;
 

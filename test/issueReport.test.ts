@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { fixture, seedGuardReuse } from "./support/runLoopFixture.js";
 import { computeInputSetHash } from "../src/evidence.js";
-import { cleanupPending, completionStatus, renderIssueReport, roundHeading, runOutcome } from "../src/issueReport.js";
+import { completionStatus, renderIssueReport, roundHeading, runOutcome } from "../src/issueReport.js";
 import { applyLifecycleObservation, initialAgentLifecycle } from "../src/agentLifecycle.js";
 import type { CursorsState, StartState } from "../src/state.js";
 import { cursorsStateSchema, initialCursors } from "../src/state.js";
@@ -439,7 +439,6 @@ it("explains a shared failure of the review checks and how to resume, only while
 it("classifies remote run outcomes across clean, failed, unfinished, abandoned, and detached states", () => {
   const run = start("coord-open-unmerged");
   const clean = { ...complete(), teardown: { exitCode: 0 as const } };
-  expect(cleanupPending(run, clean)).toBe(false);
   expect(runOutcome(run, clean)).toMatchObject({
     code: 0,
     text: expect.stringMatching(/^Issue 1: Complete[\s\S]*Pull request: https:\/\/github\.com\/example\/project\/pull\/9/)
@@ -460,7 +459,6 @@ it("classifies remote run outcomes across clean, failed, unfinished, abandoned, 
   expect(attention.text).toContain("Pull request: https://github.com/example/project/pull/9");
 
   const stalled = { ...complete(), postComplete: [failedHook], teardown: { exitCode: null } };
-  expect(cleanupPending(hooks, stalled)).toBe(true);
   const unfinished = runOutcome(hooks, stalled);
   expect(unfinished.code).toBe(3);
   expect(unfinished.text).toContain("Issue 1: Completed, but cleanup did not finish. Run coord 1 on the server to resume it.");
@@ -484,4 +482,10 @@ it("classifies remote run outcomes across clean, failed, unfinished, abandoned, 
   expect(detached.text).toContain("Issue 1: Detached");
   expect(detached.text).toContain("Resume with coord 1.");
   expect(detached.text).toContain("Pull request: https://github.com/example/project/pull/9");
+
+  const reopened = runOutcome(run, { ...complete(), completed: false, abandoned: false }, true);
+  expect(reopened.code).toBe(4);
+  expect(reopened.text).toContain("Issue 1: Detached");
+  expect(reopened.text).toContain("Run coord 1 to view the new one.");
+  expect(reopened.text).toContain("Pull request: https://github.com/example/project/pull/9");
 });

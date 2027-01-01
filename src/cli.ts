@@ -124,7 +124,7 @@ import {
   type WorkspaceLocation
 } from "./workspace.js";
 import { issueCommand, renderIssueReport, runOutcome } from "./issueReport.js";
-import { TMUX_NO_SERVER_PATTERN, type PrimaryIdentity } from "./tmux.js";
+import { primaryState, type PrimaryIdentity } from "./tmux.js";
 import { shellQuote } from "./agentHookSync.js";
 import { wipeIssue } from "./wipeIssue.js";
 
@@ -1316,38 +1316,13 @@ const parseRemoteRun = (word: string, key: string): RemoteRunIdentity => {
 
 type PrimaryProbe = "open" | "reopened" | "gone" | "unknown";
 
-const probeRemotePrimary = async (
+const probeRemotePrimary = (
   primary: PrimaryIdentity,
   processRunner: ProcessRunner,
   cwd: string,
   env: NodeJS.ProcessEnv
-): Promise<PrimaryProbe> => {
-  let result;
-  try {
-    result = await processRunner(
-      ["tmux", "-u", "-S", primary.socket, "list-sessions", "-F", "#{session_id}:#{session_created}:#{pid}:#{session_name}"],
-      cwd,
-      { timeoutMs: 2500, env }
-    );
-  } catch {
-    return "unknown";
-  }
-  if (result.exitCode !== 0) {
-    return TMUX_NO_SERVER_PATTERN.test(result.stderr) ? "gone" : "unknown";
-  }
-  const trimmed = result.stdout.trimEnd();
-  if (!trimmed) return "unknown";
-  let sawName = false;
-  for (const row of trimmed.split("\n")) {
-    const match = /^(\$\d+):(\d+):(\d+):([^:\r\n]+)$/.exec(row);
-    if (!match) return "unknown";
-    const [, id, created, server, name] = match;
-    if (name !== primary.session) continue;
-    if (id === primary.id && created === primary.created && server === primary.server) return "open";
-    sawName = true;
-  }
-  return sawName ? "reopened" : "gone";
-};
+): Promise<PrimaryProbe> =>
+  primaryState(primary, processRunner, cwd, env).catch(() => "unknown");
 
 const manualDetachedOutcome: RemoteOutcome = {
   code: 0,
@@ -1417,7 +1392,7 @@ const inspectRemoteRunOnce = async (
   let session: PrimaryProbe | null = null;
   if (!finished && startState !== null && cursorsState !== null && run.primary !== null) {
     session = await probeRemotePrimary(run.primary, processRunner, cwd, io.env);
-    if (session === "reopened") return runOutcome(startState, cursorsState);
+    if (session === "reopened") return runOutcome(startState, cursorsState, true);
   }
   if (claimLive) return null;
   if (startState !== null && cursorsState !== null && (cursorsState.abandoned || cursorsState.completed)) {
@@ -2370,6 +2345,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       process.stderr.on("error", ignore);
       try {
         if (!existsSync(cwd)) throw new Error(`No repository at ${cwd}. Check the server path and run coord onboard ${shellQuote(cwd)}.`);
+        const resolution = resolveStart({ positionals: [], flags: new Map([["product", cwd]]) }, io);
         let capturedRun: RemoteRunIdentity | undefined;
         const code = await runCli(
           [key, "--product", cwd, "--owner-ui", "xterm", ...(agents === undefined ? [] : ["--agents", agents])],
@@ -2382,16 +2358,13 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         );
         if (code === 0 && capturedRun) {
           send(io.stdout, remoteLine("coord-run", capturedRun));
-          let resolution: StartResolution | null = null;
-          try { resolution = resolveStart({ positionals: [], flags: new Map([["product", cwd]]) }, io); }
-          catch { /* Workspace unreadable; watch will retry. */ }
-          if (resolution) {
-            const ended = await confirmRemoteRunEnded(resolution, cwd, key, capturedRun, io, runner);
-            if (ended) send(io.stdout, remoteLine("coord-outcome", ended));
-          }
+          const ended = await confirmRemoteRunEnded(resolution, cwd, key, capturedRun, io, runner);
+          if (ended) send(io.stdout, remoteLine("coord-outcome", ended));
         }
         return code;
       } finally {
+        // Keep stdout/stderr error listeners for one more turn so a late EPIPE after the final write is handled.
+        await new Promise<void>(resolveTurn => setImmediate(resolveTurn));
         process.off("SIGHUP", ignore);
         process.stdout.off("error", ignore);
         process.stderr.off("error", ignore);
@@ -2427,6 +2400,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         }
         return 0;
       } finally {
+        // Keep stdout error listener for one more turn so a late EPIPE after the final write is handled.
+        await new Promise<void>(resolveTurn => setImmediate(resolveTurn));
         for (const signal of signals) process.off(signal, abort);
         process.stdout.off("error", abort);
       }

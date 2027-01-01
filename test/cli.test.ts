@@ -4495,12 +4495,16 @@ describe("CLI — install, doctor, and the hook bridge", () => {
 
     let step = 0;
     const out: string[] = [];
+    const stdoutErrors = process.stdout.listenerCount("error");
     try {
       const code = await runCli(["remote-watch", requestWord, runWord], {
         processRunner: watchRunner,
         io: {
           stdout: s => {
             out.push(s);
+            if (s.startsWith("coord-outcome: ")) {
+              setImmediate(() => process.stdout.emit("error", Object.assign(new Error("late EPIPE"), { code: "EPIPE" })));
+            }
             if (s !== "\n") return;
             step += 1;
             if (step === 1) {
@@ -4534,6 +4538,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
         }
       });
       expect(code).toBe(0);
+      expect(process.stdout.listenerCount("error")).toBe(stdoutErrors);
       expect(step).toBe(4);
       const outcomeLine = out.find(line => line.startsWith("coord-outcome: "));
       expect(outcomeLine).toBeDefined();
@@ -4586,11 +4591,15 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     ) => {
       let beats = 0;
       const out: string[] = [];
+      const stdoutErrors = process.stdout.listenerCount("error");
       const code = await runCli(["remote-watch", req, run], {
         processRunner: tmux,
         io: {
           stdout: s => {
             out.push(s);
+            if (s.startsWith("coord-outcome: ")) {
+              setImmediate(() => process.stdout.emit("error", Object.assign(new Error("late EPIPE"), { code: "EPIPE" })));
+            }
             if (s === "\n") {
               beats += 1;
               onHeartbeat?.(beats);
@@ -4599,6 +4608,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
           stderr: () => undefined
         }
       });
+      expect(process.stdout.listenerCount("error")).toBe(stdoutErrors);
       const line = out.find(l => l.startsWith("coord-outcome: "));
       const outcome = line ? JSON.parse(Buffer.from(line.slice(15).trim(), "base64url").toString()) as RemoteOutcome : undefined;
       return { code, beats, outcome };
@@ -4629,6 +4639,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       const reopened = await watchOnce(issueReq, issueRun, reopenedIssue);
       expect(reopened).toMatchObject({ code: 0, beats: 0, outcome: { code: 4 } });
       expect(reopened.outcome?.text).toContain("Issue 1: Detached");
+      expect(reopened.outcome?.text).toContain("Run coord 1 to view the new one.");
     } finally { liveCoord.release(); }
 
     // 3. Completed with teardown null and no claim -> code 3 unfinished cleanup.
