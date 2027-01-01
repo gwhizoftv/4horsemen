@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { issueRuntimePaths, workspaceTerminalGroup } from "../src/paths.js";
 import type { TerminalBackend } from "../src/terminal.js";
 import { wipeIssue } from "../src/wipeIssue.js";
-import * as state from "../src/state.js";
 import { coordinatorConfigSchema } from "../src/state.js";
 import { repositoryTemplate } from "./support/repositoryTemplate.js";
 import { branchOf, git, headOf, tipOf, tryGit } from "./support/workspaceFixture.js";
@@ -161,9 +160,10 @@ describe("wipeIssue", () => {
       killedSessions: ["alternate-9"], closedTerminalTitles: ["window-9"], terminalClose: "skipped"
     });
     // An agent removed from the config since the start can still have a session.
-    const saved = vi.spyOn(state, "readStartState").mockReturnValue({ agents: [{ id: "claude" }, { id: "retired" }] } as state.StartState);
-    const outcome = await wipeIssue({ ...options, issue: 9, terminalBackend: { detachIssue }, completesRoot })
-      .finally(() => saved.mockRestore());
+    writeFileSync(join(coordRoot, "issue-9", "start.json"), JSON.stringify({
+      issue: 9, configPath: options.configPath, formatVersion: 3, originalRoster: ["claude", "retired"], createdAt: new Date().toISOString()
+    }));
+    const outcome = await wipeIssue({ ...options, issue: 9, terminalBackend: { detachIssue }, completesRoot });
 
     expect(detachIssue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       issue: 9, namespace: null, terminalGroup: workspaceTerminalGroup(coordRoot),

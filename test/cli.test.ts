@@ -877,7 +877,7 @@ const leftoverRun = async (paused = false) => {
     const name = `coord-${issue}`;
     return { killedSessions: sessions.delete(name) ? [name] : [], closedTerminalTitles: [], terminalClose: "skipped" };
   });
-  const errors: string[] = [], ran: number[] = [];
+  const errors: string[] = [], ran: number[] = [], attached: number[] = [];
   const choose = vi.fn<(question: string, choices: readonly string[]) => Promise<string | null>>().mockResolvedValue(null);
   const confirm = vi.fn(async () => false);
   const gh = vi.fn(async (argv: readonly string[]) => argv[1] === "issue" && argv.includes("--jq")
@@ -888,13 +888,13 @@ const leftoverRun = async (paused = false) => {
     choose, confirm, sessionExists: async name => sessions.has(name.replace(/^=/, "")),
     io: { env, stdout: () => {}, stderr: text => errors.push(text) },
     processRunner: async argv => argv[0] === "gh" && argv.includes("--jq") ? gh(argv) : successfulStartGit(argv),
-    makeRunLoop: paths => ({ ...fakeLoop(paths), restoreTerminals: async () => {}, run: async () => { ran.push(paths.issue); } }),
+    makeRunLoop: paths => ({ ...fakeLoop(paths), restoreTerminals: async () => { attached.push(paths.issue); }, run: async () => { ran.push(paths.issue); } }),
     terminalBackend: { ...defaultTerminalBackend, detachIssue, create: workspace =>
       Object.assign(defaultTerminalBackend.create(workspace), { hostConsole: undefined, primaryIdentity: async () => ({ ...primary }) }) }
   });
   const start = (...extra: string[]) => run("start", "2", "--profile", "solo", ...extra, ...args);
   const next = issueRuntimePaths(fixture.runtime, 2);
-  return { fixture, paths, args, sessions, primary, detachIssue, errors, ran, choose, confirm, gh, run, start, next };
+  return { fixture, paths, args, sessions, primary, detachIssue, errors, ran, attached, choose, confirm, gh, run, start, next };
 };
 /** Leave a claim behind as a killed process would. */
 const deadClaim = (root: string, purpose: "start" | "coordinator") => {
@@ -919,15 +919,17 @@ it("abandons by closing only its own agents and reporting the clones it kept", a
   const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockResolvedValue({
     killedSessions: ["coord-1"], closedTerminalTitles: [], terminalClose: "skipped"
   });
-  let output = "";
+  writeFileSync(coordinatorLog(paths), "kept");
+  let output = "", errors = "";
   const run = (...command: string[]) => runCli([...command, "--issue", "1", "--coord-runtime", f.runtime],
-    { io: { stdout: text => { output += text; } }, terminalBackend: { ...defaultTerminalBackend, detachIssue } });
+    { io: { stdout: text => { output += text; }, stderr: text => { errors += text; } }, terminalBackend: { ...defaultTerminalBackend, detachIssue } });
   expect(await run("abandon")).toBe(0);
   expect(detachIssue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ issue: 1, agentIds: ["codex", "claude", "cursor"] }));
   expect(output).toMatch(/codex's clone \S+ is on issue-1\/codex with 1 uncommitted file/);
   expect(output).toMatch(/claude's clone \S+ is on issue-9\/claude\. Its work was kept/);
   expect(output.match(/coord reset-clones 1 --config/g)).toHaveLength(1);
   expect(readFileSync(dirty, "utf8")).toBe("unfinished");
+  expect(readFileSync(coordinatorLog(paths), "utf8")).toBe("kept");
   for (const [agent, branch] of Object.entries(clones)) {
     expect(fixtureGit(join(f.root, `clone-${agent}`), "branch", "--show-current")).toBe(branch);
   }
@@ -940,6 +942,13 @@ it("abandons by closing only its own agents and reporting the clones it kept", a
     id, kind: "revision-limit", round: 1, allowedAnswers: ["abandon"], createdAt: state.updatedAt
   } }));
   expect(await run("answer", id, "abandon")).toBe(0);
+  expect(detachIssue).toHaveBeenCalledTimes(3);
+  // Another command can claim the issue just before abandon does.
+  const { row, release } = claimRunner(f.runtime, 1, "coordinator");
+  release();
+  const claim = vi.spyOn(runners, "claimRunner").mockImplementationOnce(() => { throw new runners.Occupied(row, f.runtime); });
+  try { expect(await run("abandon")).toBe(1); } finally { claim.mockRestore(); }
+  expect(errors).toMatch(/Nothing closed\. Retry coord abandon --issue 1/);
   expect(detachIssue).toHaveBeenCalledTimes(3);
 });
 
@@ -982,16 +991,31 @@ it.each(["resumed", "replaced"])("closes nothing when the run is %s while the ow
     expect(f.detachIssue).not.toHaveBeenCalled();
     expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([]);
     expect(f.errors.join("")).toContain(change === "resumed" ? "is running (coordinator, pid" : "session changed while you were answering");
+    if (change === "replaced") {
+      // The command still does its own work when its offer closed nothing.
+      deadClaim(f.paths.coordRoot, "coordinator");
+      f.choose.mockImplementationOnce(async () => { f.primary.id = "$10"; return "Close its agents"; });
+      expect(await f.run("attach", "1", ...f.args)).toBe(0);
+      expect(f.detachIssue).not.toHaveBeenCalled();
+      expect(f.attached).toEqual([1]);
+    }
   } finally { kill.mockRestore(); live?.release(); }
 });
 
-it("refuses to start beside a live run on the same clones, even before it has a session", async () => {
+it.each(["the same", "another"])("refuses to start beside a live run from %s config on the same clones, even before it has a session", async config => {
   const f = await leftoverRun();
   f.sessions.clear();
+  const own = f.fixture.configPath;
+  if (config === "another") {
+    // Two configs can share one flat runtime root.
+    f.args[1] = join(f.fixture.root, "other.json");
+    copyFileSync(own, f.args[1]);
+  }
   const live = claimRunner(f.paths.coordRoot, 1, "coordinator");
   try {
     expect(await f.start()).toBe(2);
     expect(f.errors.join("")).toMatch(/Issue 1 is running \(coordinator, pid \d+\) and uses the same clones \(codex\)/);
+    expect(f.errors.join("")).toContain(`coord detach 1 --config '${own}'`);
     expect(existsSync(f.next.issueRoot)).toBe(false);
     expect(await f.start("--agents", "claude"), f.errors.join("")).toBe(0);
   } finally { live.release(); }
@@ -1020,7 +1044,9 @@ it.each<[string, boolean, (paths: ReturnType<typeof issueRuntimePaths>) => void]
 it("offers to end a paused run whose issue was closed by hand, and never ends it without a yes", async () => {
   const f = await leftoverRun(true);
   const before = readCursorsState(f.paths);
+  rmSync(f.paths.agentLifecycle, { force: true });
   expect(await f.run("status", "--issue", "1", "--coord-runtime", f.paths.coordRoot)).toBe(0);
+  expect(existsSync(f.paths.agentLifecycle)).toBe(false);
   expect(f.errors.join("")).toMatch(/issue 1 was closed on GitHub[^]*To end it: coord abandon --issue 1/);
   expect(f.confirm).not.toHaveBeenCalled();
   expect(await f.run("attach", "1", ...f.args)).toBe(0);
@@ -2886,6 +2912,22 @@ describe("CLI", () => {
     const errors: string[] = [];
     const io = { stdout: (s: string) => output.push(s), stderr: (s: string) => errors.push(s) };
     const args = ["--issue", "1", "--coord-runtime", fixture.runtime];
+    // A run refused for its clones keeps its pause, hold and budget.
+    expect(await runCli(["start", "2", "--profile", "solo", "--config", fixture.configPath, "--coord-runtime", fixture.runtime],
+      { processRunner: successfulStartGit, makeRunLoop: fakeLoop })).toBe(0);
+    const held = readCursorsState(paths);
+    for (const conflict of ["live", "leftover"]) {
+      const live = conflict === "live" ? claimRunner(fixture.runtime, 2, "coordinator") : undefined;
+      try {
+        for (const release of [[], ["--hold", id, "--reset-nudge-budget"]]) {
+          errors.length = 0;
+          expect(await runCli(["resume", ...args, "--run", ...release], { io, processRunner: successfulStartGit, makeRunLoop: fakeLoop,
+            sessionExists: async name => !live && name === "=coord-2" })).toBe(2);
+          expect(errors.join("")).toContain("uses the same clones (codex)");
+          expect(readCursorsState(paths)).toEqual(held);
+        }
+      } finally { live?.release(); }
+    }
     expect(await runCli(["resume", ...args], { io })).toBe(0);
     expect(readCursorsState(paths).paused).toBe(true);
     expect(output.join("")).toContain("1 active hold");

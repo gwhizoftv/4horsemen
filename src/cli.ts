@@ -1808,7 +1808,13 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         return null;
       }
     }
-    const guard = claimRunner(root, options.issue, "detach");
+    let guard;
+    try { guard = claimRunner(root, options.issue, "detach"); }
+    catch (error) {
+      if (!(error instanceof Occupied)) throw error;
+      io.stderr(`${error.message} Nothing closed. Retry ${retry}.\n`);
+      return null;
+    }
     try { return await terminalBackend.detachIssue(options); }
     finally { guard.release(); }
   };
@@ -1842,22 +1848,23 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     } catch { return null; }
   };
 
-  /** Close only the stopped session the owner was asked about. It never stops a coordinator. */
-  const closeLeftover = async (paths: IssueRuntimePaths, observed: NonNullable<Awaited<ReturnType<typeof observeLeftover>>>) => {
+  /** Close only the stopped session the owner was asked about. It never stops a coordinator. False if nothing was closed. */
+  const closeLeftover = async (paths: IssueRuntimePaths, observed: NonNullable<Awaited<ReturnType<typeof observeLeftover>>>): Promise<boolean> => {
     let guard;
     try { guard = claimRunner(paths.coordRoot, paths.issue, "detach"); }
     catch (error) {
       if (!(error instanceof Occupied)) throw error;
       io.stderr(`Issue ${paths.issue} is in use again, so nothing was closed. ${error.message}\n`);
-      return;
+      return false;
     }
     try {
       if (!isDeepStrictEqual(await observeLeftover(paths), observed)) {
         io.stderr(`Issue ${paths.issue}'s session changed while you were answering, so nothing was closed.\n`);
-        return;
+        return false;
       }
       const outcome = await terminalBackend.detachIssue(issueTeardown(paths, io));
       io.stdout(`Closed ${outcome.killedSessions.length} session(s) for issue ${paths.issue}. Its work and saved state were kept.\n`);
+      return true;
     } finally { guard.release(); }
   };
 
@@ -1932,8 +1939,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const answer = observed && await choose(`What should happen to issue ${issue}?`,
         [close, ...(finished ? [] : [resume]), "Leave it as it is"]);
       if (observed && answer === close) {
-        await closeLeftover(paths, observed);
-        if (issue === named) return 0;
+        if (await closeLeftover(paths, observed) && issue === named) return 0;
       } else if (answer === resume) {
         io.stdout(`Resuming issue ${issue} instead of running this command.\n`);
         return runCli([String(issue), "--config", workspace.configPath, "--coord-runtime", coordRoot], { ...dependencies, skipOffers: true });
@@ -1951,9 +1957,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   const assertClonesFree = async (workspace: ResolvedWorkspace, issue: number, agents: readonly { id: string; root: string }[]): Promise<void> => {
     const real = (root: string) => existsSync(root) ? realpathSync(root) : resolve(root);
     const mine = new Set(agents.map((agent) => real(agent.root)));
-    const refuse = (other: number, coordRoot: string, shared: string[] | null, why: string, fix: string): never => {
+    const refuse = (other: number, coordRoot: string, shared: string[] | null, why: string, fix: string,
+      configPath = workspace.configPath): never => {
       throw new Error(`Issue ${other} ${why} and ${shared ? `uses the same clones (${shared.join(", ")})` : "may use the same clones"}. ` +
-        `${fix} ${ownerCommand(`detach ${other}`, { configPath: workspace.configPath, coordRoot })}`);
+        `${fix} ${ownerCommand(`detach ${other}`, { configPath, coordRoot })}`);
     };
     const runs = workspaceIssues(workspace);
     const outer = legacyRoot(workspace.runtimeRoot, workspace.configPath, workspace.config.project);
@@ -1961,10 +1968,11 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       for (const row of liveRunners(root)) {
         if (row.issue === null || row.issue === issue || (row.purpose !== "start" && row.purpose !== "coordinator")) continue;
         const other = issueRuntimePaths(root, row.issue);
-        // Another product can share a flat or outer runtime root.
-        if (existsSync(other.start) ? !runs.some((run) => run.issueRoot === other.issueRoot) : root === outer) continue;
         const shared = sharedAgents(other, mine, real);
-        if (shared === null || shared.length) refuse(row.issue, root, shared, `is running (${row.purpose}, pid ${row.pid})`, "Wait for it, or stop it with");
+        // Another config can share a flat or outer runtime root. Only its known clones can conflict.
+        if (shared === null && (existsSync(other.start) ? !runs.some((run) => run.issueRoot === other.issueRoot) : root === outer)) continue;
+        if (shared === null || shared.length) refuse(row.issue, root, shared, `is running (${row.purpose}, pid ${row.pid})`,
+          "Wait for it, or stop it with", shared ? readStartState(other).configPath : undefined);
       }
     }
     for (const other of runs) {
@@ -3047,7 +3055,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       allowedFlags(parsed, ["issue", "coord-runtime", "product"]);
       if (parsed.positionals.length !== 0) throw new Error("status takes no positional arguments.");
       const paths = existingContext(parsed, io);
-      io.stdout(renderIssueReport(readStartState(paths), readCursorsState(paths), readAgentLifecycle(paths)));
+      io.stdout(renderIssueReport(readStartState(paths), readCursorsState(paths), existingLifecycle(paths) ?? undefined));
       // The report stands on its own if the other runs cannot be checked.
       try { await reviewRuns(issueWorkspace(paths), paths.issue, "status"); }
       catch (error) { io.stderr(`Cannot check for leftover agents: ${error instanceof Error ? error.message : String(error)}\n`); }

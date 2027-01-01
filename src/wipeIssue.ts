@@ -13,7 +13,7 @@ import {
   makeAgentClonesBaseReady,
   type CloneBaseReadyResult
 } from "./prepareAgentBranch.js";
-import { readStartState, type CoordinatorConfig } from "./state.js";
+import { readStartStateHeader, type CoordinatorConfig } from "./state.js";
 
 export type WipeIssueLogger = (message: string) => void;
 
@@ -161,8 +161,9 @@ const rosterBranchMap = (
   return { byBranch, finals };
 };
 
-const savedAgentIds = (paths: IssueRuntimePaths): string[] => {
-  try { return readStartState(paths).agents.map((agent) => agent.id); }
+const savedAgentIds = (paths: IssueRuntimePaths): readonly string[] => {
+  // The header also reads runs saved by older versions.
+  try { return readStartStateHeader(paths).originalRoster; }
   catch { return []; /* wipe also handles absent or incomplete runtime state */ }
 };
 

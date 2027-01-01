@@ -12,6 +12,7 @@ import { WebSocket } from "ws";
 import { ensureBuilt } from "./support/workspaceFixture.js";
 import { mutateCursorsState, readCursorsState, resolveOwnerUi, StateConflictError } from "../src/state.js";
 import { claimRunner, openRunnerLog } from "../src/coordinatorRunner.js";
+import * as runners from "../src/coordinatorRunner.js";
 import { projectOwner } from "../src/ownerAttention.js";
 import * as issueReport from "../src/issueReport.js";
 import { fixture } from "./support/runLoopFixture.js";
@@ -905,23 +906,29 @@ it("exits once nothing uses it, and a new server still shows the finished report
     servers.push(server);
     return requests(server.record);
   };
+  const inspect = vi.spyOn(runners, "observeLiveRunners");
+  /** One idle check, after any runner inspection it started has finished. */
   const idle = async () => {
+    inspect.mockClear();
     time += 12_000;
     vi.advanceTimersByTime(2000);
-    await wait(300);
+    await Promise.all(inspect.mock.results.map(result => result.value));
+    await wait(0);
     return readDaemon(root) === null;
   };
-  const live = claimRunner(root, 2, "coordinator");
   try {
     const { control, redeem, connect } = await open();
-    await control("register", { registration });
-    live.release();
+    const manual = await (await control("register", { registration })).json();
+    // Only the session itself may keep the server: use up the launch code first.
+    await redeem(launchUrl(manual.file));
     expect(await idle()).toBe(false);
+    expect(inspect).not.toHaveBeenCalled();
     const again = claimRunner(root, 2, "coordinator");
     try {
       await control("close", { titles: new TmuxController(undefined, null, null, null, undefined, "test")
         .ownerTerminalTitles("manual", ["claude"]) });
       expect(await idle()).toBe(false);
+      expect(inspect).toHaveBeenCalledOnce();
       const { file } = await (await control("register", { registration: finished })).json();
       const feed = connect((await redeem(launchUrl(file))).headers.get("location")! + "status");
       await once(feed, "message");
@@ -935,7 +942,7 @@ it("exits once nothing uses it, and a new server still shows the finished report
     const { file } = await (await next.control("register", { registration: finished })).json();
     const path = (await next.redeem(launchUrl(file))).headers.get("location")!;
     expect((await (await fetch(next.origin + path + "config")).json()).finished.report).toContain("Issue 1");
-  } finally { live.release(); vi.useRealTimers(); for (const { stop } of servers) stop(); }
+  } finally { inspect.mockRestore(); vi.useRealTimers(); for (const { stop } of servers) stop(); }
 });
 
 it.each(["missing", "corrupt"])("serves a cached completion across upgrades with %s lifecycle data", async lifecycle => {

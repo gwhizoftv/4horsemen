@@ -252,9 +252,11 @@ export const finishedOnGitHub = async (input: {
       return result.exitCode === 0 ? result.stdout.trim() : "";
     } catch { return ""; }
   };
-  const recorded = input.pullRequest?.toLowerCase().startsWith(`https://github.com/${repository}/pull/`.toLowerCase())
-    ? input.pullRequest : null;
+  const pulls = `https://github.com/${repository}/pull/`, url = input.pullRequest ?? "";
+  const recorded = url.toLowerCase().startsWith(pulls.toLowerCase()) && /^\d+$/.test(url.slice(pulls.length)) ? url : null;
   const since = new Date(input.since);
+  // Without a start time, an earlier run's merge cannot be ruled out.
+  if (Number.isNaN(since.getTime())) return null;
   const [issue, merged, pull, ...comparisons] = await Promise.all([
     gh("issue", "view", String(input.issue), "--repo", repository, "--json", "state,closedAt", "--jq", "[.state, .closedAt] | @tsv"),
     gh("pr", "list", "--repo", repository, "--state", "merged", "--base", input.baseBranch,

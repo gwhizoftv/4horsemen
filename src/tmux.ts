@@ -1982,8 +1982,10 @@ export class TmuxController implements TerminalAdapter {
   async killIssueSessions(key: SessionKey, agentIds?: readonly string[]): Promise<string[]> {
     const names = await this.listIssueSessions(key, agentIds);
     for (const name of names) {
-      await this.recordPaneExits(["-s", "-t", name]);
-      await this.runner(["kill-session", "-t", name]);
+      // A session can vanish after the listing. Its bare name would then match another workspace's by prefix.
+      const target = agentIds === undefined ? name : "=" + name;
+      await this.recordPaneExits(["-s", "-t", target]);
+      await this.runner(["kill-session", "-t", target]);
     }
     return names;
   }

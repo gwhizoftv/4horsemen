@@ -79,6 +79,12 @@ describe("work finished outside coord", () => {
     if (expected === null) expect(reason).toBeNull();
     else expect(reason).toMatch(expected);
   });
+  it.each([[`${url}/files`, "2026-01-01T00:00:00Z"], [url, "unknown"]])("ignores an invalid record: %s since %s", async (pullRequest, since) => {
+    expect(await finishedOnGitHub({
+      origin: "https://github.com/acme/app.git", issue: 5, pullRequest, branches: [], commits: [], baseBranch: "main", since, cwd: "/work",
+      runner: async argv => ({ exitCode: argv[2] === "view" && argv[1] === "pr" ? 0 : 1, stdout: "MERGED\tmain", stderr: "" })
+    })).toBeNull();
+  });
 });
 
 describe("GitHub issue snapshots", () => {
