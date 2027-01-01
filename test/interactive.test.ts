@@ -189,8 +189,22 @@ describe("foreground owner terminal", () => {
     await f.send("\x1b[335;0~");
     await f.send("\r");
     expect(f.commands.steer).toHaveBeenLastCalledWith("a".repeat(58));
-    await f.send("q");
+    await f.send("q"); await f.send("\r");
     expect(f.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["y", "close"], ["\r", "quit"], ["\x03", "interrupt"]])("asks q about the agents, then %j stops with %s", async (answer, reason) => {
+    vi.useFakeTimers();
+    const f = fixture();
+    await f.send("q"); await f.send("\x1b");
+    await vi.advanceTimersByTimeAsync(40);
+    await f.send("s");
+    expect(f.commands.status).toHaveBeenCalledOnce();
+    await f.send("q"); await f.send("x"); await f.send("yy");
+    expect(f.stop).not.toHaveBeenCalled();
+    expect(f.printed()).toMatch(/Also close the agents\? \[y\/N\] > $/);
+    await f.send(answer);
+    expect(f.stop).toHaveBeenCalledExactlyOnceWith(reason);
   });
 
   it("cancels edits on Escape and treats bracketed paste as text, never commands", async () => {
@@ -221,6 +235,7 @@ describe("foreground owner terminal", () => {
     else if (reason === "end" || reason === "error") f.input.emit(reason);
     else if (reason === "SIGTERM") process.emit("SIGTERM");
     else await f.send(reason);
+    if (reason === "q") await f.send("\r");
     expect(f.input.isRaw).toBe(false);
     expect(f.input.isPaused()).toBe(true);
     expect(f.input.listenerCount("data")).toBe(0);
