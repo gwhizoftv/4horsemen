@@ -883,15 +883,23 @@ const leftoverRun = async (paused = false) => {
   const gh = vi.fn(async (argv: readonly string[]) => argv[1] === "issue" && argv.includes("--jq")
     ? { exitCode: 0, stdout: "CLOSED\t2999-01-01T00:00:00Z\n", stderr: "" } : { exitCode: 1, stdout: "", stderr: "" });
   /** Set when attach finds agents it must relaunch, not only views to reopen. */
-  const repair = { needed: false };
+  const repair: { needed: boolean; during: (step: "found" | "preflight" | "launch") => Promise<void> } = { needed: false, during: async () => {} };
   // Agent panes set COORD_ISSUE, which turns the offers off.
   const env: NodeJS.ProcessEnv = { ...process.env, COORD_ISSUE: undefined, COORD_MANUAL: undefined };
   const run = (...command: string[]) => runCli(command, {
     choose, confirm, sessionExists: async name => sessions.has(name.replace(/^=/, "")),
     io: { env, stdout: () => {}, stderr: text => errors.push(text) },
-    processRunner: async argv => argv[0] === "gh" && argv.includes("--jq") ? gh(argv) : successfulStartGit(argv),
+    processRunner: async argv => {
+      if (argv[0] === "gh" && argv.includes("--jq")) return gh(argv);
+      if (argv[0] === "gh" && argv[1] === "auth") await repair.during("preflight");
+      return successfulStartGit(argv);
+    },
     makeRunLoop: paths => ({ ...fakeLoop(paths), restoreTerminals: async before => {
-      if (repair.needed) await before?.();
+      if (repair.needed) {
+        await repair.during("found");
+        await before?.();
+        await repair.during("launch");
+      }
       attached.push(paths.issue);
     }, run: async () => { ran.push(paths.issue); } }),
     terminalBackend: { ...defaultTerminalBackend, detachIssue, create: workspace =>
@@ -1056,6 +1064,45 @@ it.each(["codex", "claude"])("attach relaunches agents only when their clones ar
   expect(await f.run("attach", "1", ...f.args)).toBe(agent === "codex" ? 2 : 0);
   expect(f.attached).toEqual(agent === "codex" ? [1] : [1, 1]);
   if (agent === "codex") expect(f.errors.join("")).toContain("Issue 2 still has agents open (session coord-2) and uses the same clones (codex)");
+});
+
+it.each([
+  ["preflight", false], ["launch", false], ["launch", true]
+] as const)("keeps other starts off the clones while attach relaunches agents (%s, own coordinator stops: %s)", async (step, coordinator) => {
+  const f = await leftoverRun();
+  f.sessions.clear();
+  // Only a run with a saved account reaches GitHub during the preflight.
+  if (step === "preflight") writeFileSync(f.paths.start, JSON.stringify({ ...readStartState(f.paths), githubAccount: "acct" }));
+  const own = coordinator ? claimRunner(f.paths.coordRoot, 1, "coordinator") : undefined;
+  let competing: number | undefined;
+  f.repair.needed = true;
+  f.repair.during = async at => {
+    if (at !== step || competing !== undefined) return;
+    own?.release();
+    competing = await f.start();
+  };
+  try {
+    // The fixture has no real GitHub access, so that preflight then fails.
+    expect(await f.run("attach", "1", ...f.args)).toBe(step === "preflight" ? 2 : 0);
+  } finally { own?.release(); }
+  expect(competing).toBe(2);
+  expect(f.errors.join("")).toMatch(/Issue 1 is running \(attach, pid \d+\) and uses the same clones \(codex\)/);
+  expect(existsSync(f.next.issueRoot)).toBe(false);
+  // The claim ends with the attach, whether it succeeded or failed.
+  expect(await f.start(), f.errors.join("")).toBe(0);
+});
+
+it("attach launches nothing if manual mode opened after its first check", async () => {
+  const f = await leftoverRun();
+  f.sessions.clear();
+  f.repair.needed = true;
+  f.repair.during = async step => {
+    if (step === "found") vi.spyOn(f.sessions, "has").mockImplementation(name => name.startsWith("coord-manual"));
+  };
+  expect(await f.run("attach", "1", ...f.args)).toBe(2);
+  expect(f.errors.join("")).toContain("Manual mode is active for this workspace");
+  expect(f.confirm).not.toHaveBeenCalled();
+  expect(f.attached).toEqual([]);
 });
 
 it("does not abandon a completed run", async () => {

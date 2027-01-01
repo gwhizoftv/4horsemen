@@ -55,7 +55,7 @@ import { hookVerificationRecorder } from "./verificationLog.js";
 import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, readPreviousConfig, readDeclaration, uninstall } from "./install.js";
 import { setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
-import { awaitHandover, claimRunner, claimWorkspace, currentRunner, deadRunners, liveRunners, Occupied, openRunnerLog, followRunner, ownsConsole, stopRunner, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
+import { awaitHandover, claimAttach, claimRunner, claimWorkspace, currentRunner, deadRunners, liveRunners, Occupied, openRunnerLog, followRunner, ownsConsole, stopRunner, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
 import { remote, remoteRequest, remoteUsage } from "./remote.js";
 import { issueIdentity, startIdentity, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
@@ -1682,11 +1682,11 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   };
 
   /** A leftover manual session blocks automation; offer to close it rather than only refusing. */
-  const assertNoManualSession = async (workspace: ResolvedWorkspace): Promise<void> => {
+  const assertNoManualSession = async (workspace: ResolvedWorkspace, offer = true): Promise<void> => {
     const identity = workspaceUiIdentity(workspace.runtimeRoot);
     const manual = sessionName("manual", identity);
     if (!(await sessionExists(manual))) return;
-    if (await confirm(
+    if (offer && await confirm(
       `Manual mode is still open for this workspace (session ${manual}). ` +
         `Close its agents and return their clones to ${workspace.config.baseBranch}?`
     )) {
@@ -1718,11 +1718,19 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     if (mode === "resume") await preflightIssueGitHub(paths);
     const loop = dependencies.makeRunLoop?.(paths) ?? defaultMakeRunLoop(paths, mode === "attach");
     if (loop.restoreTerminals === undefined) throw new Error("This runner does not support terminal recovery.");
-    return await loop.restoreTerminals(mode === "resume" ? undefined : async () => {
-      // Runs only before agents are launched, so an open view can always be reattached.
-      await assertClonesFree(issueWorkspace(paths), paths.issue, readStartState(paths).agents);
-      await preflightIssueGitHub(paths);
-    });
+    if (mode === "resume") return await loop.restoreTerminals();
+    let guard: ReturnType<typeof claimAttach> | undefined;
+    try {
+      return await loop.restoreTerminals(async () => {
+        // Runs only before agents are launched, so an open view can always be reattached.
+        // Hold the claim until they are up, or another start could take the clones first.
+        guard = claimAttach(paths.coordRoot, paths.issue);
+        const workspace = issueWorkspace(paths);
+        await assertNoManualSession(workspace, false);
+        await assertClonesFree(workspace, paths.issue, readStartState(paths).agents);
+        await preflightIssueGitHub(paths);
+      });
+    } finally { guard?.release(); }
   };
 
   /** A loop handed over by startIssue was already validated against the account. */
@@ -1976,7 +1984,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     // Another config can share a flat or outer runtime root. Only its known clones can conflict.
     for (const root of roots) {
       for (const row of liveRunners(root)) {
-        if (row.issue === null || row.issue === issue || (row.purpose !== "start" && row.purpose !== "coordinator")) continue;
+        if (row.issue === null || row.issue === issue || !["start", "coordinator", "attach"].includes(row.purpose)) continue;
         const other = issueRuntimePaths(root, row.issue);
         const shared = sharedAgents(other, mine, real);
         if (shared === null && (existsSync(other.start) ? !own.has(other.issueRoot) : root === outer)) continue;
@@ -2013,7 +2021,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
           throw error;
         }
         let owner: RunnerRecord | undefined = error.record;
-        if (owner.purpose === "start") {
+        if (owner.purpose === "start" || owner.purpose === "attach") {
           while ((owner = currentRunner(error.root, issue))?.token === error.record.token) await wait(150);
           // A one-shot start can release without handing over. Retry the
           // workspace lookup under a fresh claim in that case.

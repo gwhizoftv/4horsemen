@@ -1282,7 +1282,8 @@ resuming one is refused, before any clone is touched, while another issue that
 uses any of the same clones is running or still has its session open. The
 message names that issue, the shared agents and the command that closes it.
 This includes issues from another config that shares the runtime root. `attach`
-makes the same check before it relaunches agents, but can always reopen views.
+makes the same check before it relaunches agents, and keeps other starts off those
+clones until the agents are up. It can always reopen views.
 
 For a paused, held or waiting run, these commands also ask GitHub whether the
 issue was closed or its work merged since the run started. They check the

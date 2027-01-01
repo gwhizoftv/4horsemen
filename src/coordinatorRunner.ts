@@ -14,7 +14,7 @@ import { outstandingHooks } from "./postComplete.js";
 import { existingIssueRuntime, legacyRoot, matchingLegacyIssues } from "./workspace.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
 
-type Purpose = "start" | "coordinator" | "wipe" | "detach" | "uninstall" | "reset-clones" | "manual";
+type Purpose = "start" | "coordinator" | "attach" | "wipe" | "detach" | "uninstall" | "reset-clones" | "manual";
 export type RunnerRecord = {
   issue: number | null; purpose: Purpose; owner: boolean; token: string; pid: number; command: string; pane: string | null;
 };
@@ -133,10 +133,19 @@ export function claimRunner(root: string, issue: number | null, purpose: Purpose
   return publishClaim(root, issue, purpose, { handover, beforePublish });
 }
 
+/**
+ * Hold an issue while attach relaunches its agents. This can sit beside the
+ * issue's own coordinator, which may stop before the launch is finished.
+ */
+export function claimAttach(root: string, issue: number) {
+  return publishClaim(root, issue, "attach", { besideCoordinator: true });
+}
+
 // Publish before scanning. Every pair of overlapping contenders sees at least
 // one intent. Only discard dead, uniquely named records, never a successor.
 function publishClaim(root: string, issue: number | null, purpose: Purpose,
-  { handover, beforePublish, held }: { handover?: string; beforePublish?: (token: string) => void; held?: readonly string[] }) {
+  { handover, beforePublish, held, besideCoordinator }: { handover?: string; beforePublish?: (token: string) => void;
+    held?: readonly string[]; besideCoordinator?: boolean }) {
   const dir = coordinatorDirectory(root);
   assertNoSymlink(root, dir);
   const pid = process.pid;
@@ -170,6 +179,7 @@ function publishClaim(root: string, issue: number | null, purpose: Purpose,
           parent = true;
           continue;
         }
+        if (besideCoordinator && other.row.owner && other.row.purpose === "coordinator") continue;
         if (other.row.owner) throw new Occupied(other.row, root);
         pending = true;
       }
