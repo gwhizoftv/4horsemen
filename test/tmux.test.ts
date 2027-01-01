@@ -4049,6 +4049,28 @@ describe.skipIf(!tmuxInstalled)("tmux servers owned by a test", () => {
     expect(current.every(running)).toBe(true);
   }, 30_000);
 
+  it("stops a recorded server without stopping the one that replaced it on its socket", async () => {
+    const servers = tmuxServers();
+    const socket = servers.path("main");
+    const original = await start(servers.runner("main"));
+    rmSync(socket); // The original keeps running, and its recorded PID still lets cleanup stop it.
+    const plain: TmuxRunner = (args) => runTmux(["-S", socket, "-f", "/dev/null", ...args]);
+    servers.defer(async () => { await plain(["kill-server"]); });
+    const replacement = await start(plain);
+    process.kill(replacement[0], "SIGSTOP");
+    // It misses the one-second ownership query, then could run any shutdown command already sent to it.
+    const resume = setTimeout(() => process.kill(replacement[0], "SIGCONT"), 1350);
+    try {
+      expect(await closeServers(servers.dir, servers.record)).toEqual([`tmux server PID ${replacement[0]} at ${socket} (not started by this fixture)`]);
+    } finally {
+      clearTimeout(resume);
+      if (running(replacement[0])) process.kill(replacement[0], "SIGCONT");
+    }
+    expect(original.filter(running)).toEqual([]);
+    expect(replacement.every(running)).toBe(true);
+    expect((await plain(["has-session", "-t", "=owned"])).exitCode).toBe(0);
+  }, 30_000);
+
   it("waits for cleanup that is added while it is stopping", async () => {
     const servers = tmuxServers();
     let finished = false;

@@ -113,7 +113,8 @@ const remove = (dir: string): void => {
 /**
  * Stop every server proven to belong to this fixture, and remove the directory
  * once all of them have exited. Returns what is left, and never stops a server
- * on the evidence of its command line alone.
+ * on the evidence of its command line alone. A recorded identity proves only
+ * that process: another server may have replaced it on the same socket.
  */
 export const closeServers = async (dir: string, record: FixtureRecord): Promise<string[]> => {
   const tracked: Array<Row & { socket: string }> = [];
@@ -121,7 +122,7 @@ export const closeServers = async (dir: string, record: FixtureRecord): Promise<
     const refused = refusal(dir);
     if (refused !== undefined) return [refused];
     const left = new Set<string>();
-    const proven: Array<{ pid: number; socket: string; open: boolean }> = [];
+    const proven: Array<{ pid: number; socket: string; answered: boolean }> = [];
     const states = await Promise.all(serverNames.map(async (name) => {
       const socket = join(dir, name);
       const state = await connection(socket);
@@ -132,14 +133,17 @@ export const closeServers = async (dir: string, record: FixtureRecord): Promise<
       const recorded = record.servers.filter((server) => server.name === name && rows.some(same(server)));
       const named = rows.filter((row) => /^(\S*\/)?tmux\s/.test(row.command) && `${row.command} `.includes(` ${socket} `));
       const mismatch = answer !== undefined && answer.token !== record.token;
-      if (answer !== undefined && !mismatch) proven.push({ pid: answer.pid, socket, open: true });
+      if (answer !== undefined && !mismatch) proven.push({ pid: answer.pid, socket, answered: true });
       for (const { pid } of recorded) {
-        if (pid !== answer?.pid) proven.push({ pid, socket, open: state !== "closed" && !mismatch });
+        if (pid !== answer?.pid) proven.push({ pid, socket, answered: false });
       }
-      for (const { pid } of proven.filter((server) => server.socket === socket)) left.add(`tmux server PID ${pid} at ${socket}`);
+      const owned = proven.filter((server) => server.socket === socket);
+      for (const { pid } of owned) left.add(`tmux server PID ${pid} at ${socket}`);
+      // A process just forked by an owned server still shows that server's command line.
+      const others = named.filter((row) => !owned.some(({ pid }) => pid === row.pid || pid === row.parent));
       if (mismatch) left.add(`tmux server PID ${answer.pid} at ${socket} (not started by this fixture)`);
-      else if (!proven.some((server) => server.socket === socket) && (state !== "closed" || named.length > 0)) {
-        left.add(`tmux PID ${named.map((row) => row.pid).join(", ") || "unknown"} at ${socket} (ownership unproven)`);
+      else if (others.length > 0 || (state !== "closed" && owned.length === 0)) {
+        left.add(`tmux PID ${others.map((row) => row.pid).join(", ") || "unknown"} at ${socket} (ownership unproven)`);
       }
     }
     // Recorded before shutdown, so a child that outlives its shell is still known.
@@ -164,9 +168,9 @@ export const closeServers = async (dir: string, record: FixtureRecord): Promise<
       return true;
     };
     if (tracked.length === 0) { await wait(100); continue; } // Nothing here may be stopped; it may still be leaving.
-    // A hung server uses up its query's limit while the others exit.
-    const [stopped] = await Promise.all([exited(1000),
-      ...proven.filter((server) => server.open).map((server) => query(server.socket, "kill-server"))]);
+    // Only a server that returned the token is asked to stop, and it checks its own PID in case it was just replaced.
+    const [stopped] = await Promise.all([exited(1000), ...proven.filter((server) => server.answered)
+      .map((server) => query(server.socket, "if-shell", "-F", `#{==:#{pid},${server.pid}}`, "kill-server"))]);
     if (stopped) continue;
     for (const { pid } of alive()) {
       try { process.kill(pid, "SIGKILL"); }
