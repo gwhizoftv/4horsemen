@@ -3,10 +3,10 @@
   "issue": 393,
   "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
   "agent": "claude",
-  "inputSetHash": "97ec884972113b6bf56c0639660f40a521fe953e8851d23d573e0f5a78ef7a3f",
+  "inputSetHash": "b460ec973786a9521d27d501f9b56899eb3a84f9e4fae6edcff0977711116d45",
   "artifact": "implementation-ready",
-  "implementationCommitSha": "df83504b8f56ff1a2d388208c83ef8ed46a44fbc",
-  "scopeHash": "f6a15e2adef6e083bface566cc53baa1a674bd6de3c5ec8c21e058ac23c4f21c",
+  "implementationCommitSha": "8c32e0d074ea15c171181f1f543553ea09d882d4",
+  "scopeHash": "2bbcd9686c335055d850cdb108e6152be87efbff9648cdc72d117c5565b60afa",
   "approvedPaths": [
     "docs/setup-workspace.md",
     "src/cli.ts",
