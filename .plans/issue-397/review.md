@@ -1,8 +1,9 @@
 # Plan Review — Issue #397
 
-Reviewed bound peer plans:
+Reviewed bound plans:
 - Claude: `414a227287629fe61aa57f431d3f626cc165d7f6` (`.plans/issue-397/plan.md`)
 - Codex: `5307b4d68fa7a85b84160c584312d23a4347c702` (`.plans/issue-397/plan.md`)
+- Antigravity: `182d80554c9eae51a1b5bea992860a251c7c062a` (`.plans/issue-397/plan.md`)
 
 ## Findings
 
@@ -56,8 +57,18 @@ Reviewed bound peer plans:
 
 - **Scope, reuse, new files, and tests assessment (Codex):** Stays strictly within issue scope and proposes only one new file, but the `.mjs` choice breaks `test/tsconfig.json` typechecking and `runTmux` reuse, and the per-fixture detached watchdog fork introduces heavy unnecessary process architecture that still fails AC3 when both worker and watchdog are killed. Tests are focused and avoid Git fixtures, but substitute a synthetic socket for a real stopped tmux server and omit timeout and SIGHUP-ignoring pane coverage.
 
+---
+
+### Antigravity (`182d80554c9eae51a1b5bea992860a251c7c062a`)
+
+1. **Plan claim / section:** `## Exact file list to be created` (`test/support/tmuxFixture.ts`, `server()` using `-L <name>` with `TMUX_TMPDIR`) and `## Tests` (`Verification commands during implementation`).
+   **Rule:** A fixture must not fall back to the shared `/tmp/tmux-<uid>` directory if its private directory is missing when a timed-out test body attempts another command, and the repository-wide audit should be backed by an empirical trace as well as static inspection.
+   **Concrete failure:** When a test times out, `afterEach` cleans up and removes `tmuxTmpDir`. If a suspended async test body subsequently invokes `server.runner(...)` using `-L <name>` with a now-deleted `TMUX_TMPDIR`, `tmux -L` silently falls back to the shared `/tmp/tmux-<uid>` directory and can create a leaked server outside the fixture. In addition, relying solely on static reading for the audit leaves any subtle indirect tmux invocation unchecked by a runtime trace.
+   **Smallest correction:** Gate `runner`/`syncRunner` to reject immediately once cleanup starts (and/or use `-S <socketPath>` directly inside `tmuxTmpDir`, which fails closed when the directory is gone), and include one traced audit verification run (permitted by `AGENTS.md` because issue #397 is about the test suite itself) without committing any temporary wrapper.
+
 ## Conclusion
 
-Both peer plans correctly identify the three files with real tmux servers (`test/tmux.test.ts`, `test/xtermDaemon.test.ts`, `test/cli.test.ts`), the need for private per-fixture socket directories, and the need to confirm server exit before removing sockets. Neither plan should be implemented as written without resolving the blocking findings above:
-- **Claude (`414a227287629fe61aa57f431d3f626cc165d7f6`)** has the stronger overall architecture (no per-fixture watchdog forks, uses Vitest `globalSetup`, and includes an explicit audit + traced verification run), but must fix: (1) `cli.test.ts` child-process teardown and separating the `gh` stub from `servers.dir` / `isSocket()` filtering, (2) `xtermDaemon.test.ts` `serve()` shutdown and `afterEach`-before-`onTestFinished` ordering on timeouts, (3) canonical short `/tmp` socket paths for macOS `sun_path` safety, and (4) standalone post-crash reclamation plus self-contained regression tests without a global `process.kill` mock.
+All three bound plans (`414a227287629fe61aa57f431d3f626cc165d7f6`, `5307b4d68fa7a85b84160c584312d23a4347c702`, and `182d80554c9eae51a1b5bea992860a251c7c062a`) correctly identify the three files with real tmux servers (`test/tmux.test.ts`, `test/xtermDaemon.test.ts`, `test/cli.test.ts`), the need for private per-fixture socket directories, and the need to confirm server exit before removing sockets:
+- **Claude (`414a227287629fe61aa57f431d3f626cc165d7f6`)** has a strong architecture (no per-fixture watchdog forks, Vitest `globalSetup`, and an explicit audit + traced verification run), but must fix: (1) `cli.test.ts` child-process teardown and separating the `gh` stub from `servers.dir` / `isSocket()` filtering, (2) `xtermDaemon.test.ts` `serve()` shutdown and `afterEach`-before-`onTestFinished` ordering on timeouts, (3) canonical short `/tmp` socket paths for macOS `sun_path` safety, and (4) standalone post-crash reclamation plus self-contained regression tests without a global `process.kill` mock.
 - **Codex (`5307b4d68fa7a85b84160c584312d23a4347c702`)** must replace the untyped `.mjs` module (which breaks `pnpm typecheck` and `runTmux` reuse), drop the per-fixture detached watchdog fork in favor of lease-backed reclamation that survives whole-tree kills, test real stopped tmux servers plus timeouts/SIGHUP-ignoring panes, and include the completed audit inventory in the plan.
+- **Antigravity (`182d80554c9eae51a1b5bea992860a251c7c062a`)** should gate `runner`/`syncRunner` after cleanup starts (and/or prefer `-S` inside `tmuxTmpDir` so a post-cleanup call cannot fall back to `/tmp/tmux-<uid>`) and add a single traced wider audit run to empirically confirm no missed test fixtures.
