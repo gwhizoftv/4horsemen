@@ -7,13 +7,13 @@ import { deriveEvidenceBranch } from "./ballotPublication.js";
 import { defaultTerminalBackend, issueTerminalWorkspace, type OwnerTerminalCloser, type TerminalBackend } from "./terminal.js";
 import { git, gitOrThrow, hasUncommittedChanges } from "./gitExec.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
-import { issueRuntimePaths, removeIssueMailbox, RESERVED_EVIDENCE_AGENT } from "./paths.js";
+import { issueRuntimePaths, removeIssueMailbox, RESERVED_EVIDENCE_AGENT, type IssueRuntimePaths } from "./paths.js";
 import {
   AgentCloneReadinessRefusal,
   makeAgentClonesBaseReady,
   type CloneBaseReadyResult
 } from "./prepareAgentBranch.js";
-import type { CoordinatorConfig } from "./state.js";
+import { readStartStateHeader, type CoordinatorConfig } from "./state.js";
 
 export type WipeIssueLogger = (message: string) => void;
 
@@ -161,6 +161,12 @@ const rosterBranchMap = (
   return { byBranch, finals };
 };
 
+const savedAgentIds = (paths: IssueRuntimePaths): readonly string[] => {
+  // The header also reads runs saved by older versions.
+  try { return readStartStateHeader(paths).originalRoster; }
+  catch { return []; /* wipe also handles absent or incomplete runtime state */ }
+};
+
 /**
  * Drop leftover issue-N refs. `dropLocalHeads` omitted means every local issue head;
  * a set drops only those names. Remote-tracking refs whose origin branch still
@@ -254,6 +260,8 @@ const wipeClaimed = async (options: WipeIssueOptions): Promise<WipeIssueResult> 
   // fallback, even when the issue itself lives in the outer runtime.
   const paths = withStoredMailbox(issueRuntimePaths(options.coordRoot, options.issue, options.completesRoot));
   const workspace = issueTerminalWorkspace(paths, undefined, options.config.ownerUi);
+  // An agent that has since left the config can still have a session open.
+  const agentIds = [...new Set([...options.config.agents.map((agent) => agent.id), ...savedAgentIds(paths)])];
   const productRoot = options.config.coordination?.productRoot;
   const evidenceBranch = deriveEvidenceBranch(options.config.branch, options.issue);
   const { byBranch: rosterByBranch, finals: finalBranches } = rosterBranchMap(
@@ -479,7 +487,7 @@ const wipeClaimed = async (options: WipeIssueOptions): Promise<WipeIssueResult> 
     // remotes fail or were already removed by uninstall --delete-clones.
     const ui = await (options.terminalBackend ?? defaultTerminalBackend).detachIssue({
       issue: options.issue,
-      agentIds: options.config.agents.map((agent) => agent.id),
+      agentIds,
       ...workspace,
       dryRun,
       log,

@@ -40,7 +40,7 @@ describe("detachIssue", () => {
       },
       log: () => undefined
     });
-    expect(order).toEqual(["close:coord-2/claude", "kill:coord-2"]);
+    expect(order).toEqual(["close:coord-2/claude", "kill:=coord-2"]);
   });
 
   it("kills issue tmux sessions and closes matching Terminal titles", async () => {
@@ -66,10 +66,17 @@ describe("detachIssue", () => {
       log: () => undefined
     });
     expect(outcome.killedSessions).toEqual(["coord-2", "coord-2-claude"]);
-    expect(killed).toEqual(["coord-2", "coord-2-claude"]);
+    expect(killed).toEqual(["=coord-2", "=coord-2-claude"]);
     expect(outcome.closedTerminalTitles).toEqual(["coord-2/claude", "coord-2/codex"]);
     expect(closed).toEqual(["coord-2/claude", "coord-2/codex"]);
     expect(outcome.terminalClose).toBe("closed");
+  });
+
+  it("leaves another workspace's sessions for the same issue number running", async () => {
+    const sessions = ["coord-2", "coord-2-claude", "coord-2-_xterm-claude", "coord-2-control", "coord-2-other", "coord-2-other-claude"];
+    const outcome = await detachIssue({ issue: 2, agentIds: ["claude"], terminalCloser: null,
+      tmuxRunner: async (args) => ok(args[0] === "list-sessions" ? sessions.join("\n") : "") });
+    expect(outcome.killedSessions).toEqual(sessions.slice(0, 4));
   });
 
   it("dry-run lists sessions and titles without killing or closing", async () => {
@@ -126,10 +133,10 @@ describe("detachIssue", () => {
     });
     expect(order).toEqual([
       "close:coord-manual-abc12def00/claude",
-      "kill:coord-manual-abc12def00",
-      "kill:coord-manual-abc12def00-claude",
-      "kill:coord-manual-abc12def00-_xterm-claude",
-      "kill:coord-manual-abc12def00-_fallback-claude"
+      "kill:=coord-manual-abc12def00",
+      "kill:=coord-manual-abc12def00-claude",
+      "kill:=coord-manual-abc12def00-_xterm-claude",
+      "kill:=coord-manual-abc12def00-_fallback-claude"
     ]);
     expect(outcome.killedSessions).toEqual([
       "coord-manual-abc12def00",

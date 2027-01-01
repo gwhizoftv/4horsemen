@@ -14,7 +14,7 @@ import { outstandingHooks } from "./postComplete.js";
 import { existingIssueRuntime, legacyRoot, matchingLegacyIssues } from "./workspace.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
 
-type Purpose = "start" | "coordinator" | "wipe" | "detach" | "uninstall" | "reset-clones" | "manual";
+type Purpose = "start" | "coordinator" | "attach" | "wipe" | "detach" | "uninstall" | "reset-clones" | "manual";
 export type RunnerRecord = {
   issue: number | null; purpose: Purpose; owner: boolean; token: string; pid: number; command: string; pane: string | null;
 };
@@ -101,6 +101,21 @@ export async function observeRunner(root: string, issue: number) {
   return owners.find((row, i) => live[i] && row.purpose === "coordinator") ?? owners.find((_, i) => live[i]);
 }
 
+const owned = (root: string) => records(root, null).map(r => r.row).filter(r => r.owner);
+
+/** Every live claim, including a start that has no issue directory yet. */
+export const liveRunners = (root: string) => owned(root).filter(liveRunner);
+
+/** Issues whose coordinator, or the start launching it, died without releasing its claim. */
+export const deadRunners = (root: string): number[] => owned(root).flatMap(row =>
+  row.issue !== null && (row.purpose === "start" || row.purpose === "coordinator") && !liveRunner(row) ? [row.issue] : []);
+
+export async function observeLiveRunners(root: string) {
+  const rows = owned(root);
+  const live = await Promise.all(rows.map(inspectRunner));
+  return rows.filter((_, i) => live[i]);
+}
+
 // Check the exact claim verified by the latest poll again at the point of
 // input. A new coordinator can reuse the same pane, even in the same PID.
 export function ownsConsole(root: string, issue: number, expected: RunnerRecord) {
@@ -120,10 +135,19 @@ export function claimRunner(root: string, issue: number | null, purpose: Purpose
   return publishClaim(root, issue, purpose, { handover, beforePublish });
 }
 
+/**
+ * Hold an issue while attach relaunches its agents. This can sit beside the
+ * issue's own coordinator, which may stop before the launch is finished.
+ */
+export function claimAttach(root: string, issue: number) {
+  return publishClaim(root, issue, "attach", { besideCoordinator: true });
+}
+
 // Publish before scanning. Every pair of overlapping contenders sees at least
 // one intent. Only discard dead, uniquely named records, never a successor.
 function publishClaim(root: string, issue: number | null, purpose: Purpose,
-  { handover, beforePublish, held }: { handover?: string; beforePublish?: (token: string) => void; held?: readonly string[] }) {
+  { handover, beforePublish, held, besideCoordinator }: { handover?: string; beforePublish?: (token: string) => void;
+    held?: readonly string[]; besideCoordinator?: boolean }) {
   const dir = coordinatorDirectory(root);
   assertNoSymlink(root, dir);
   const pid = process.pid;
@@ -157,6 +181,7 @@ function publishClaim(root: string, issue: number | null, purpose: Purpose,
           parent = true;
           continue;
         }
+        if (besideCoordinator && other.row.owner && other.row.purpose === "coordinator") continue;
         if (other.row.owner) throw new Occupied(other.row, root);
         pending = true;
       }

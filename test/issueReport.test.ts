@@ -457,7 +457,8 @@ it("explains a shared failure of the review checks and how to resume, only while
         checkResults: [{ name: "check", argv: ["true"], exitCode: 1, logPath: "/logs/target.log" }],
         excerpt: "target excerpt", baselineExcerpt: "baseline excerpt", baselineLog: "/logs/baseline.log" }] } });
   const report = renderIssueReport(run, state);
-  expect(report).toContain("Check check failed on both the review target and frozen baseline.\n" +
+  expect(report).toContain("[ACTION] Issue 1: paused (review verification failed)");
+  expect(report).toContain("Check failed on both the review target and frozen baseline.\n" +
     `Review target ${pin}: target excerpt (log: /logs/target.log)\nBaseline ${run.baselineSha}: baseline excerpt (log: /logs/baseline.log)\n` +
     "Repair the shared failure and run coord resume --issue 1 --coord-runtime '/runtime' to verify the review target again.");
   const review = state.reviewVerification!;
@@ -465,4 +466,5 @@ it("explains a shared failure of the review checks and how to resume, only while
     binding: { ...review.binding, round: 2, submissionSha: impl, productPin: impl },
     records: [...review.records, { productPin: impl, policyDigest, status: "pending" as const, checkResults: [], updatedAt: run.createdAt }] } };
   expect(renderIssueReport(run, replaced)).not.toContain("review target");
+  expect(renderIssueReport(run, replaced)).not.toContain("review verification failed");
 });

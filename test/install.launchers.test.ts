@@ -764,6 +764,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     // Allowed writes: ordinary clone file, containment-observation.json, own response, own complete mailbox.
     const okWrites = runInSandbox([
       `echo ok > ${JSON.stringify(join(clone, "src-file.txt"))}`,
+      `echo ok > ${JSON.stringify(join(clone, ".git/index.lock"))}`,
       `echo '{}' > ${JSON.stringify(join(clone, ".coord/containment-observation.json"))}`,
       `echo '{"ok":true}' > ${JSON.stringify(join(ownResponses, "ballot.json"))}`,
       `echo deadbeef > ${JSON.stringify(join(ownDrop, "complete"))}`

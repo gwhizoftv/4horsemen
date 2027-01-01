@@ -159,12 +159,16 @@ describe("wipeIssue", () => {
     const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockResolvedValue({
       killedSessions: ["alternate-9"], closedTerminalTitles: ["window-9"], terminalClose: "skipped"
     });
+    // An agent removed from the config since the start can still have a session.
+    writeFileSync(join(coordRoot, "issue-9", "start.json"), JSON.stringify({
+      issue: 9, configPath: options.configPath, formatVersion: 3, originalRoster: ["claude", "retired"], createdAt: new Date().toISOString()
+    }));
     const outcome = await wipeIssue({ ...options, issue: 9, terminalBackend: { detachIssue }, completesRoot });
 
     expect(detachIssue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       issue: 9, namespace: null, terminalGroup: workspaceTerminalGroup(coordRoot),
       root: coordRoot, settings: expect.objectContaining({ kind: "xterm" }),
-      agentIds: ["claude", "codex"], terminalCloser: null, dryRun: false
+      agentIds: ["claude", "codex", "retired"], terminalCloser: null, dryRun: false
     }));
     expect(outcome.killedSessions).toEqual(["alternate-9"]);
     expect(outcome.closedTerminalTitles).toEqual(["window-9"]);

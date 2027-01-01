@@ -7,6 +7,7 @@ import {
   followUpKey,
   fetchGitHubDefaultBranch,
   fetchGitHubIssue,
+  finishedOnGitHub,
   formatFinalizationPullRequest,
   githubRepositoryFromOrigin,
   readGitHubIssueSnapshot,
@@ -48,6 +49,41 @@ describe("GitHub default branch", () => {
       if (failure === "unavailable") throw new Error("gh unavailable");
       return { exitCode: 1, stdout: "", stderr: "HTTP 404" };
     } })).rejects.toThrow(new RegExp(`acme/app.*${failure}.*--base-branch`));
+  });
+});
+
+describe("work finished outside coord", () => {
+  const sha = "a".repeat(40), url = "https://github.com/acme/app/pull/7";
+  const closed = (at: string) => ({ issue: `CLOSED\t${at}` });
+  it.each<[string, Partial<Record<"issue" | "list" | "view" | "api", string>>, RegExp | null]>([
+    ["an issue closed after the start", closed("2026-02-01T00:00:00Z"), /issue 5 was closed/],
+    ["an issue closed before the start", closed("2025-12-01T00:00:00Z"), null],
+    ["a merged final branch", { list: `other\t${url}0\nissue-5/claude-final\t${url}` }, /pull\/7 was merged into main/],
+    ["an unrelated merged branch", { list: `other\t${url}` }, null],
+    ["an accepted commit in the remote base", { issue: "OPEN\t", api: "behind" }, /commit a{12} is already in main/],
+    ["an accepted commit ahead of the base", { api: "ahead" }, null],
+    ["a recorded pull request missing from the list", { issue: "OPEN\t", view: "MERGED\tmain", api: "diverged" }, /pull\/7 was merged/],
+    ["a recorded pull request merged elsewhere", { view: "MERGED\trelease" }, null],
+    ["a failed gh", {}, null]
+  ])("recognizes only proof: %s", async (_, answers, expected) => {
+    const reason = await finishedOnGitHub({
+      origin: "https://github.com/acme/app.git", issue: 5, pullRequest: url, branches: ["issue-5/claude", "issue-5/claude-final"],
+      commits: [sha], baseBranch: "main", since: "2026-01-01T00:00:00.123Z", cwd: "/work",
+      runner: async (argv, _cwd, { timeoutMs }) => {
+        expect([argv[0], timeoutMs]).toEqual(["gh", 10_000]);
+        const key = argv[1] === "pr" ? argv[2] : argv[1];
+        const stdout = answers[key as keyof typeof answers];
+        return { exitCode: stdout === undefined ? 1 : 0, stdout: stdout ?? "", stderr: "" };
+      }
+    });
+    if (expected === null) expect(reason).toBeNull();
+    else expect(reason).toMatch(expected);
+  });
+  it.each([[`${url}/files`, "2026-01-01T00:00:00Z"], [url, "unknown"]])("ignores an invalid record: %s since %s", async (pullRequest, since) => {
+    expect(await finishedOnGitHub({
+      origin: "https://github.com/acme/app.git", issue: 5, pullRequest, branches: [], commits: [], baseBranch: "main", since, cwd: "/work",
+      runner: async argv => ({ exitCode: argv[2] === "view" && argv[1] === "pr" ? 0 : 1, stdout: "MERGED\tmain", stderr: "" })
+    })).toBeNull();
   });
 });
 
