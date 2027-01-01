@@ -2,20 +2,22 @@
 
 Abandon, quit, startup and crash recovery all close a run through the existing
 `detach` teardown. The browser server gains an idle exit. This revision keeps that
-design and corrects refusal, prompt races, crash detection, merge detection, clone
-reporting and idle timing.
+design and corrects how leftover sessions are identified, how a recorded pull request
+is checked, and which dead claims count as a crash.
 
 Terms used below:
 
 - **Live**: `currentRunner(root, issue)` returns a record.
 - **Leftover**: the issue's exact tmux session exists and no runner is live.
 - **Crashed**: a leftover with either of these signs:
-  - a dead `coordinator` claim for that issue
+  - a dead `start` or `coordinator` claim for that issue. A coordinator running in
+    the foreground without a host pane holds a `start` claim and writes no log, and a
+    start killed while launching agents leaves the same claim.
   - a log that `stoppedConsole` reports as stopped with `exitCode: null`, or with a
     code other than 0, 130 or 143
 
-  A missing log with no dead claim is not a crash, because `coord start` leaves
-  that state on purpose.
+  A missing log with no dead claim is not a crash. A clean `coord start` releases its
+  claim and leaves that state on purpose.
 - **Hosting command**: one that will run a coordinator for issue N: `coord N`,
   `start`, `run` or `resume --run`.
 
@@ -31,13 +33,15 @@ No files are deleted.
    claim is local and released in `finally`. It returns the outcome, or `null`
    after printing why nothing closed. `detach` keeps its output and exit codes.
    Only explicit `detach` and a confirmed or explicit end of the run use it.
-2. **Leftover close, `closeLeftover(paths, identity)`.** It never calls
-   `stopRunner`.
+2. **Leftover close, `closeLeftover(paths, observed)`.** It never calls `stopRunner`.
+   - Before the prompt, record `startIdentity` and the session's `primaryIdentity`:
+     tmux socket, server, session id and creation time. If the tmux identity cannot
+     be read, do not offer to close; print the commands instead.
    - After the owner's answer, take the `detach` claim. An `Occupied` error means
      the run became live: report that and close nothing.
-   - Under the claim, recheck `startIdentity` against the identity shown in the
-     prompt, and recheck that the exact session still exists. Skip and report a
-     changed target.
+   - Under the claim, read both again. Skip and report the target if either differs
+     or cannot be read. This catches a session that was detached and restored under
+     the same name while the prompt was open.
    - Then call `terminalBackend.detachIssue`. The run stays open.
 3. **End a run, `endRun(paths, details)`.**
    - If not already abandoned, set `abandoned: true` and append the `abandoned`
@@ -138,10 +142,16 @@ Three read-only exports over the existing private `records(root, null)`:
 
 - `liveRunners(root)`, using `liveRunner`. A starting issue has a claim for minutes
   before it has an issue directory, so directories alone are not enough.
-- `deadCoordinators(root)`: issue numbers of owned `coordinator` records that are
-  not live. It deletes nothing.
+- `deadRunners(root)`: issue numbers of owned `start` or `coordinator` records that
+  are not live. It deletes nothing.
 - `observeLiveRunners(root)`: the same as `liveRunners`, using the non-blocking
   `inspectRunner` as `observeRunner` does, for the browser server.
+
+### `src/terminal.ts`
+
+- Add the existing `TmuxController.primaryIdentity` to `TerminalAdapter` as an
+  optional method, so `closeLeftover` can use it. The method does not change. An
+  adapter without it counts as an unreadable identity.
 
 ### `src/prepareAgentBranch.ts`
 
@@ -163,13 +173,16 @@ Three read-only exports over the existing private `records(root, null)`:
 
 ### `src/githubIssue.ts`
 
-- Add `finishedOnGitHub({ origin, issue, branches, commits, baseBranch, since, cwd, runner })`.
+- Add `finishedOnGitHub({ origin, issue, pullRequest, branches, commits, baseBranch, since, cwd, runner })`.
   It returns a reason or `null`. All calls are read-only:
   - `gh issue view N --json state,closedAt`: closed after the run started.
   - `gh pr list --state merged --base <base> --search "merged:>=<since>" --limit 200
     --json headRefName,url`: a head equal to one of this run's issue branches or its
-    `-final` branch. Coord's own pull request uses the `-final` branch, so it is
-    covered too.
+    `-final` branch.
+  - `gh pr view <url> --json state,baseRefName`, when the run has a recorded
+    `publication.url`. It must be a pull request in this repository, merged into this
+    run's base branch. The list above is limited, and a squash merge leaves the
+    accepted commit out of the base, so neither can stand in for this check.
   - `gh api repos/<repo>/compare/<base>...<sha>`: a status of `behind` or
     `identical` means the current remote base contains that commit.
 - `commits` are the distinct product commits this run has accepted or published,
@@ -221,7 +234,7 @@ None. Every change fits an existing module and every test fits an existing file.
 | --- | --- |
 | Stop, claim and close a run | `stopRunner`, `claimRunner`, `currentRunner`, `Occupied`, `TerminalBackend.detachIssue` |
 | Close from inside the hosted session | `stopAgents`, `closerFor` and the `detachCompletedIssue` order |
-| Recheck a run after a prompt | `startIdentity`, `readCursorsState` |
+| Recheck a run after a prompt | `startIdentity`, `readCursorsState`, `TmuxController.primaryIdentity` |
 | Tell a crash from a stop | `stoppedConsole`, `records` |
 | Ask the owner | `confirm` and `choose`, which already answer no without a terminal |
 | Find runs and sessions | `listIssueNumbersInWorkspace`, `matchingLegacyIssues`, `matchesConfig`, `sessionExists` |
@@ -269,15 +282,18 @@ Each item below includes at least one case that fails on the current code.
    `null`. Close detaches only the other issue, then starts. Resume runs the other
    issue and does not start this one. Leave and `null` refuse, print the command and
    leave runtime and clones untouched. One disjoint roster starts.
-4. *Prompt race.* The injected `choose` takes a coordinator claim for the other
-   issue and then answers close. Nothing is closed, no signal is sent, and the start
-   refuses naming the now-live run.
+4. *Prompt race.* Two cases, each answering close. In the first, the injected
+   `choose` takes a coordinator claim for the other issue. In the second, it replaces
+   the session: the adapter then returns the same name with a new id and creation
+   time, `start.json` is unchanged and no runner is live. Nothing is closed and no
+   signal is sent in either case, and the start refuses.
 5. *Starting beside a live run.* Another issue's coordinator claim with a shared
    clone refuses, names that run and creates no runtime, even with no session. A
    disjoint roster starts.
-6. *Crash signs.* One table: a logged exit 2, and a dead claim with no log, are both
-   reported by `attach` for the same issue. Logged exit 0, and no log with no dead
-   claim, are not. For the dead claim, `coord N` without a terminal still resumes N.
+6. *Crash signs.* One table, using `attach` for the same issue. Reported: a logged
+   exit 2, and a dead `coordinator` or `start` claim with no log. Not reported: a
+   logged exit 0, and no log after a clean start released its claim. For the dead
+   `start` claim, `coord N` without a terminal still resumes N.
 7. *Merged by hand.* A paused run with a closed issue: declining leaves state
    unchanged, and accepting abandons and closes it. `status` prints the command,
    never calls `confirm` and changes nothing. A stopped run that is not paused makes
@@ -295,7 +311,9 @@ Each item below includes at least one case that fails on the current code.
 11. `test/githubIssue.test.ts`: closed after start, closed before start, merged
     `-final` branch, unrelated branch, and failed `gh`. Also an open issue with no
     pull request whose accepted commit is in the remote base; the runner sees only
-    `gh` calls, so local refs are not consulted.
+    `gh` calls, so local refs are not consulted. Also a recorded pull request that is
+    merged but missing from the list, with the issue open and the commit not in the
+    base; the same pull request merged into another base gives no reason.
 12. `test/xtermDaemon.test.ts`, with the injected clock. The server stays past 10
     seconds with an active manual registration, with only a live runner claim, and
     with a connected finished report. Each uses one 12-second step, which is below
@@ -336,7 +354,8 @@ pnpm exec vitest run --config vitest.config.ts test/interactive.test.ts test/det
 | --- | --- |
 | Abandon races with the coordinator's own cleanup | The command waits for the coordinator to exit, then claims the issue. Closing again is harmless. |
 | The coordinator is mid-step for over 30 seconds | Nothing is closed, the run stays abandoned, and the output gives the command to repeat. |
-| A run changes while a prompt is open | Leftover close needs the claim and an unchanged identity. Ending a run rechecks identity and paused state. |
+| A run changes while a prompt is open | Leftover close needs the claim and unchanged run and tmux identities. Ending a run rechecks identity and paused state. |
+| A launcher killed after handing over leaves a dead `start` claim | The run may later be reported as not having exited cleanly. The report only offers choices, and resuming or closing clears the claim. |
 | Two issues start at once on the same clones | Each publishes its claim before checking, so at least one sees the other. Both may refuse; a retry then works. |
 | Unattended starts beside a leftover session now fail | This is intended when clones overlap. The message gives the exact cleanup command, and disjoint rosters are unaffected. |
 | A paused or held run is treated as ended | Only the owner's explicit yes ends a run. Closing leftovers keeps it open and resumable. |
@@ -370,15 +389,15 @@ Item numbers refer to the `src/cli.ts` list unless a file is named.
 | Change ID | Disposition |
 | --- | --- |
 | [ballot:antigravity#1] | Incorporated: items 9 and 10, tests 3 and 5. |
-| [ballot:antigravity#2] | Incorporated: the crash definition, `deadCoordinators`, item 7, tests 2 and 6. |
-| [ballot:antigravity#3] | Incorporated: item 2, test 4. |
+| [ballot:antigravity#2] | Incorporated: the crash definition, `deadRunners`, item 7, tests 2 and 6. Foreground claims are covered under verification-1:codex#3. |
+| [ballot:antigravity#3] | Incorporated: item 2, including the tmux session identity, test 4. |
 | [ballot:antigravity#4] | Incorporated: items 7 and 8, tests 2 and 7. |
 | [ballot:antigravity#5] | Incorporated: item 4, test 1. It uses the exported `snapshotCloneReadiness`, which reads the same two values. |
-| [ballot:antigravity#6] | Incorporated: item 8 and `finishedOnGitHub`, tests 7 and 11. Ancestry is checked on GitHub, not locally. The recorded pull request is found by its `-final` branch, so it needs no separate call. |
+| [ballot:antigravity#6] | Incorporated: item 8 and `finishedOnGitHub`, tests 7 and 11. Ancestry is checked on GitHub, not locally. The recorded pull request is now queried directly; the previous revision was wrong to rely on the branch list. |
 | [ballot:antigravity#7] | Incorporated: `src/interactive.ts`, test 8. |
 | [ballot:antigravity#8] | Incorporated except one part: live runners count, `close` and `finish` do not restart the wait, the wait is 10 seconds, and test 12 reopens a finished report. Rejected: calling `closeIdleConnections()`. This package requires Node 26, and `server.close()` has closed idle connections itself since Node 19. |
 | [ballot:codex#1] | Incorporated: items 9 and 10, tests 2, 3 and 5. Test 2 runs the printed detach command. |
-| [ballot:codex#2] | Incorporated: items 2 and 8, tests 4 and 7. |
+| [ballot:codex#2] | Incorporated: item 2, including the tmux session identity, and item 8, tests 4 and 7. |
 | [ballot:codex#3] | Incorporated: the crash definition and item 7, test 6. The nested resume skips offers, so recovery cannot recurse. |
 | [ballot:codex#4] | Incorporated: items 7 and 8, tests 2 and 7. |
 | [ballot:codex#5] | Incorporated: `finishedOnGitHub` and item 8, tests 7 and 11. |
@@ -393,6 +412,9 @@ Item numbers refer to the `src/cli.ts` list unless a file is named.
 | [ballot:claude#7] | Incorporated: `finishedOnGitHub`, test 11. |
 | [ballot:claude#8] | Incorporated: `src/interactive.ts`, test 8. |
 | [ballot:claude#9] | Incorporated: `observeLiveRunners` and `src/xtermDaemon.ts`, test 12. |
+| [verification-1:codex#1] | Incorporated: item 2 compares `primaryIdentity` before the prompt and under the claim, `src/terminal.ts` exposes it, and test 4 covers a same-name replacement. |
+| [verification-1:codex#2] | Incorporated: `finishedOnGitHub` queries the recorded pull request and checks its repository and base, test 11. |
+| [verification-1:codex#3] | Incorporated: the crash definition and `deadRunners` include dead `start` claims, test 6. A clean `coord start` has released its claim, so it is not reported. |
 
 ### Review findings about this plan
 
@@ -403,7 +425,7 @@ Item numbers refer to the `src/cli.ts` list unless a file is named.
 | claude C1, starting beside another issue's agents | Incorporated: item 9, test 3. |
 | claude C2, coordinator that dies from an error | Incorporated: the crash definition, test 6. |
 | claude C3, closing a leftover can stop a resumed run | Incorporated: item 2, test 4. |
-| antigravity Claude 1, missed crashes | Incorporated: the crash definition and `deadCoordinators`, test 6. |
+| antigravity Claude 1, missed crashes | Incorporated: the crash definition and `deadRunners`, test 6. |
 | antigravity Claude 2, idle timing | Timing and live runners incorporated in `src/xtermDaemon.ts`, test 12. |
 | antigravity Claude 2, `check-idle` operation | Rejected. The timer reaches the same state within about 12 seconds without a second mechanism. Codex's review also prefers the timer alone. |
 | antigravity Claude 2, reopening a finished report from a local `coord attach` | Deferred. `coord attach` has never opened finished runs. After the server exits the report stays readable through `coord N`, which prints it, and `coord remote`, which opens it. An open page keeps the server running, so reloading it still works. Test 12 covers serving the report after a restart. |
