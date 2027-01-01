@@ -902,6 +902,9 @@ describe("test Git isolation", () => {
     for (const suite of [fastConfig, systemConfig, e2eConfig]) {
       expect(suite.test!.setupFiles).toContain("./test/support/isolateGitEnvironment.ts");
     }
+    for (const suite of [fastConfig, systemConfig]) {
+      expect(suite.test!.globalSetup).toContain("./test/support/reclaimTmuxServers.ts");
+    }
     const outer = makeLocalProduct();
     let inner: ReturnType<typeof makeLocalProduct> | undefined;
     try {
