@@ -1,0 +1,33 @@
+{
+  "actionId": "9b4f0fce-df3b-4c21-9e3d-3cb5bddb4cee",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "37cfeec0ac72c1b0918871f2fe58ff4c88dea40a",
+      "path": ".signals/issue-393/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8c32e0d074ea15c171181f1f543553ea09d882d4",
+      "path": ".signals/issue-393/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "f1ba0643a234a8195e048f3b137eae21c5d0c24e",
+      "path": ".signals/issue-393/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "d4f270e398c05378bb9b3527fc22bf03735a2bb90415a2ed64b40a0a91cea2d2",
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "Codex earned my highest complete score. It kept watching on a truncated tmux listing and a timeout, preserved the cleanup failure received during a failed master check and delivered a large valid outcome intact. Claude and Antigravity both inferred a detach from the partial listing. Claude lost a known outcome when reconnect was interrupted, and Antigravity discarded the large reply. The desktop probes simulated SSH, and no coordinator results were supplied. A persistently oversized listing can delay detach detection, but that uncertainty favors preserving a potentially live session. The remaining gaps concern the closing sequence and a test of confirmation during detach.",
+  "requiredChanges": [
+    "src/remote.ts:249-251 must handle a valid watch result received during a failed SSH master check through the same closing notice and interruptible three-second refresh interval as a normal watch result. Keep the outcome text last, return its code even on Ctrl-C during that interval and skip reconnect. Exercise this ordering in the existing fake SSH fixture in test/remoteView.test.ts.",
+    "test/cli.test.ts:4533-4537 should exercise the second ownership check. Have the first manual tmux probe acquire the workspace detach claim before returning a gone result. Require a heartbeat while that claim is live, release it on the heartbeat and expect manual detach with code 0 only afterward. This must fail if confirmation is removed."
+  ],
+  "responseSha256": "3975cac5409f05583f888e2e315f6aea8564af53b961ae31f970018b09669f84"
+}

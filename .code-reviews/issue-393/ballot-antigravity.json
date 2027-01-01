@@ -1,0 +1,35 @@
+{
+  "actionId": "5bcaa5f2-6f2f-4bc0-bebd-ec1d9e4c6482",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "37cfeec0ac72c1b0918871f2fe58ff4c88dea40a",
+      "path": ".signals/issue-393/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8c32e0d074ea15c171181f1f543553ea09d882d4",
+      "path": ".signals/issue-393/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "f1ba0643a234a8195e048f3b137eae21c5d0c24e",
+      "path": ".signals/issue-393/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "d4f270e398c05378bb9b3527fc22bf03735a2bb90415a2ed64b40a0a91cea2d2",
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "Codex ties for the highest complete score (87.5 with claude, ahead of antigravity at 81.25) and is the strongest implementation because it passes all key runtime boundary checks—proper Needs attention status on failed publication, 32 KiB tmux truncation rejection, no spurious SSH reconnect when an outcome arrives during a failing control check, immediate AbortController cancellation of remote-watch waits on EPIPE, inner-finally signal-handler cleanup, and stdout listener-count plus real TmuxController.remoteLink test assertions—leaving only narrow edge-case repairs; no coordinator-recorded suite results were available for any pin, which leaves full-suite runtime verification to the coordinator.",
+  "requiredChanges": [
+    "In src/cli.ts:2233, reject remote-watch unless rest has exactly two arguments (<request> <run>) before workspace resolution, rather than passing rest.slice(0, -1) to remoteRequest (which accepts a 3-argument [request, agents, run] call).",
+    "In src/remote.ts:251-256, read and preserve any outcome from previous.stdout before calling abort.signal.throwIfAborted() so a concurrent Ctrl-C during stopWatch() cannot discard an already-received outcome.",
+    "In src/cli.ts:1419-1420, treat a wiped runtime whose watched tmux session reports \"reopened\" (not only \"gone\") as removed so a reused session name after a wipe does not leave the watch open indefinitely.",
+    "In test/cli.test.ts:4476 and test/issueReport.test.ts:138-158, include start.postComplete in the recovery watch test (exercising outstandingHooks alongside teardown: { exitCode: null }), cover explicit teardown: { exitCode: 0 } and reopened=true in test/issueReport.test.ts, and cover an async process.stdout error event ending remote-watch without an outcome."
+  ],
+  "responseSha256": "8d9119d5467956b55ab574e20c1512c13b5c8f5b33471ec5f7b0c87149693a52"
+}

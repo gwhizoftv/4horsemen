@@ -1,0 +1,35 @@
+{
+  "actionId": "8a7c9b81-5bfc-4e32-a31f-4808d6c13dd5",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "codex",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "37cfeec0ac72c1b0918871f2fe58ff4c88dea40a",
+      "path": ".signals/issue-393/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8c32e0d074ea15c171181f1f543553ea09d882d4",
+      "path": ".signals/issue-393/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "f1ba0643a234a8195e048f3b137eae21c5d0c24e",
+      "path": ".signals/issue-393/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "d4f270e398c05378bb9b3527fc22bf03735a2bb90415a2ed64b40a0a91cea2d2",
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "Codex has the highest complete score in my published comparison (96.25, against 87.5 for my own and 85 for Antigravity), and I am not departing from it. All three returned the right exit code in the same 31 scenarios of mine, with no critical failure, so small differences decide: Codex reports an outcome received just before a drop at once, and it is the only one that refuses to read a cut-off tmux listing as a closed session. The required changes are small, stay within the approved files and do not alter the design. The main uncertainty is that no check results were recorded for any pin and I ran none of the test files, so the two test gaps come from reading the code. My scenarios used a fake ssh on the desktop side.",
+  "requiredChanges": [
+    "test/remoteView.test.ts: cover a watch that fails while the SSH connection stays healthy. Expect the same watch to start again without a \"Lost the connection\" message, and its outcome to be reported. Today the fake connection check never succeeds before the outcome arrives, so removing follow() from the healthy branch at src/remote.ts:243 should go unnoticed. Extend an existing case if that is enough.",
+    "test/cli.test.ts:4521: end the lost-desktop watch with an asynchronous stdout \"error\" event, as Node reports a closed pipe, instead of throwing from the output function. The existing lateDisconnect helper already sends that event. The case must fail if the listener no longer stops the loop, because such a watch would stay on the server after its desktop has gone.",
+    "src/remote.ts:27: let the desktop ignore unknown fields in the outcome by removing .strict() from outcomeSchema, while still checking code and text. Desktop and server versions can differ. With one added field, this desktop never saw the end of the run and stayed open until it was stopped.",
+    "src/issueReport.ts:243: when the session was opened again, tell the desktop user to repeat the same coord remote command, as the plan asks. \"Run coord <n> to view it\" is printed on the desktop, where that command does not show the server's run. Update the matching assertion at test/cli.test.ts:4519."
+  ],
+  "responseSha256": "56b700a202423765345328b4b0e16f3be7ab66400224be91df342c70b376beba"
+}
