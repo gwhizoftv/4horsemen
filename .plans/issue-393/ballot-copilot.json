@@ -1,0 +1,65 @@
+{
+  "actionId": "b5caf7b2-1cb7-496c-af84-cd7b1d2c78bd",
+  "agent": "copilot",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "0b5398e89867c6d1966de48837bbb0d2b3703c48b9ea1dfbcef2b1a5ccb17e71",
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "06b56b4913630f612373df4966db79225ff061ec",
+      "path": ".plans/issue-393/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8611c06d6018d9afdb89b78e5d6bfad2608bb34d",
+      "path": ".plans/issue-393/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "f760f870ed28314bfd83bd727ab6a860b85ee59b",
+      "path": ".plans/issue-393/plan.md"
+    },
+    {
+      "agent": "copilot",
+      "commitSha": "e0aa18739c3b20d2c13d93275056496345c1e678",
+      "path": ".plans/issue-393/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex is the strongest base on run binding, cleanup ordering, manual-detach claims, and authoritative primary evidence, but it must be revised to terminate stalled or removed runs safely and keep its polling transport fully tracked.",
+  "requiredChanges": [
+    "When completed hooks or teardown are still pending but no live coordinator/start claim can finish them, return a terminal nonzero cleanup-pending outcome with recovery text, PR link, failed hooks, and refused-reset details instead of polling forever.",
+    "Treat a confirmed missing runtime with no live claim and a confirmed changed start identity as terminal ended outcomes; only unreadable or ambiguous reads remain pending.",
+    "Bind and validate the exact original tmux server socket path, query detach state through that socket, and distinguish a successful exact-session absence or recognized no-server result from timeout, permission, missing-tmux, malformed-output, and other unknown failures.",
+    "Keep status observation tied to a tracked multiplexed connection or a persistent read-only watcher so polling cannot silently fall back to an untracked direct SSH session, and avoid spawning a login shell and Node process every three seconds.",
+    "Reserve 0 for clean completion or manual detach, use non-overlapping documented nonzero codes for abandoned, detached, replaced/wiped, and cleanup-needing-attention outcomes, and do not reuse existing connection, usage, or signal codes.",
+    "Classify failed publication or merge and an active pendingReviewComment/teardown recovery as needing attention or pending respectively; never report an earlier numeric result while the relevant issue-scoped owner is still live.",
+    "Add focused tests for stalled cleanup without a live claim, wiped and replaced runs, a changed primary on reconnect, exact tmux socket/no-server evidence versus probe errors, and temporary polling failures after negotiation."
+  ],
+  "responseSha256": "2bff7dc552842cc22ecc578e6a73c8aafcf305cd5711eaef1b06124cfa6af295",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "2ac03345d67bb0c17d40de01a44b5a4a2b9d4da5",
+      "path": ".plans/issue-393/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "e5e614a5d1b4f965557e4ca757c875e31eb495f1",
+      "path": ".plans/issue-393/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "91a008281fde0dcfe4ac0721c167865982b43c71",
+      "path": ".plans/issue-393/review.md"
+    },
+    {
+      "agent": "copilot",
+      "commitSha": "d752a17c04846eacc7c6013819aa0bf43bdc5f07",
+      "path": ".plans/issue-393/review.md"
+    }
+  ]
+}

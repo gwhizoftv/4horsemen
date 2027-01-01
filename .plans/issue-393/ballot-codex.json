@@ -1,0 +1,63 @@
+{
+  "actionId": "0d1832ee-8996-4552-828d-a20ec7c25d9c",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "0b5398e89867c6d1966de48837bbb0d2b3703c48b9ea1dfbcef2b1a5ccb17e71",
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "06b56b4913630f612373df4966db79225ff061ec",
+      "path": ".plans/issue-393/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8611c06d6018d9afdb89b78e5d6bfad2608bb34d",
+      "path": ".plans/issue-393/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "f760f870ed28314bfd83bd727ab6a860b85ee59b",
+      "path": ".plans/issue-393/plan.md"
+    },
+    {
+      "agent": "copilot",
+      "commitSha": "e0aa18739c3b20d2c13d93275056496345c1e678",
+      "path": ".plans/issue-393/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The Codex plan captures the actual registration for both modes, keeps observation independent of browser lifetime and reuses the sequential SSH loop, with focused corrections needed for stalled cleanup, session replacement and exit reporting.",
+  "requiredChanges": [
+    "Distinguish active cleanup from interrupted or deferred cleanup. Read relevant live claims before reading final state and wait through this issue's coordinator, recovery and detach work, even during a retry with a previous teardown code already saved. After release reread the same run. If hooks or teardown are still outstanding with no one finishing them, return a separate nonzero cleanup-incomplete outcome with the PR and recovery advice. Never report that as successful completion or poll indefinitely. Test the same null teardown with and without a live owner.",
+    "Handle confirmed loss of the original run explicitly. A valid different start identity, or a confirmed wipe of the bound runtime after the wipe claim ends, must end the original watch without using any replacement PR or state. Keep ambiguous lookup, conflicting workspaces and transient read failures retryable. Test a replacement during disconnection and a completed wipe.",
+    "Bind the exact tmux socket and primary at registration for live issues and manual mode. A socket hash alone cannot select the server. Use a bounded exact probe against the registered socket, including last-session server exit, and keep uncertain errors retryable. Detect a detach followed by a same-name restart across a drop even when the replacement has a live coordinator. Recheck the original run and applicable claims after probing, including manual clone cleanup. Cover last-session detach and replacement in the existing injected fixtures.",
+    "Reserve zero for a clean completed issue or ordinary manual detach. Give unfinished numeric detach, abandonment, replacement or wipe a nonzero outcome distinct from completion with problems. Keep existing startup, usage and signal codes unambiguous and update the wire schema, closing text, documentation and focused assertions together.",
+    "Keep status checks bounded, single-flight and tied to the current SSH master. Account for a socket lost between the health check and the request, since BatchMode alone allows direct fallback. Ensure any pending status child is terminated and reaped on interruption or timeout, and check the original binding immediately after reconnect. Explain or reduce repeated login-shell and Node startup cost without changing the SSH forward or introducing a second daemon."
+  ],
+  "responseSha256": "21f8ff5d1301fd485cf1fe256e64dffb972ce74c2f9ca02e3ebff8e7e7bac0c1",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "2ac03345d67bb0c17d40de01a44b5a4a2b9d4da5",
+      "path": ".plans/issue-393/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "e5e614a5d1b4f965557e4ca757c875e31eb495f1",
+      "path": ".plans/issue-393/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "91a008281fde0dcfe4ac0721c167865982b43c71",
+      "path": ".plans/issue-393/review.md"
+    },
+    {
+      "agent": "copilot",
+      "commitSha": "d752a17c04846eacc7c6013819aa0bf43bdc5f07",
+      "path": ".plans/issue-393/review.md"
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "actionId": "5d786bbf-3350-4c1a-85ed-f09d21f1151b",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "0b5398e89867c6d1966de48837bbb0d2b3703c48b9ea1dfbcef2b1a5ccb17e71",
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "06b56b4913630f612373df4966db79225ff061ec",
+      "path": ".plans/issue-393/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8611c06d6018d9afdb89b78e5d6bfad2608bb34d",
+      "path": ".plans/issue-393/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "f760f870ed28314bfd83bd727ab6a860b85ee59b",
+      "path": ".plans/issue-393/plan.md"
+    },
+    {
+      "agent": "copilot",
+      "commitSha": "e0aa18739c3b20d2c13d93275056496345c1e678",
+      "path": ".plans/issue-393/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's single long-lived remote-watch architecture over SSH has the smallest footprint, avoids per-poll login-shell and Node startup overhead as well as browser-daemon restart loss, and handles stalled cleanup, wiped runs, and distinct exit codes once the targeted identity, tmux-probe, claim-scoping, and SSH-check gaps are fixed.",
+  "requiredChanges": [
+    "Bind coord-run to the watched tmux PrimaryIdentity (socket, server, session, id, created) for both issues and manual mode, not only startIdentity or the literal 'manual', so detaching and reopening a session during a drop is reported as ended instead of silently following the replacement.",
+    "Replace raw tmuxSessionExists and the two-poll heuristic in remote-watch with an exact, bounded tmux -S <socket> -u list-sessions probe (matching samePrimary in src/xtermDaemon.ts) that distinguishes confirmed absence or replacement from transient tmux errors and avoids unprefixed session-name collisions (e.g. coord-4 matching coord-42).",
+    "Check live claims scoped to the watched run before declaring any completed outcome — even when teardown already has a numeric exit code (e.g. pendingReviewComment retry, recovery from teardown exit code 2, or before claim.release()) — and distinguish issue-scoped claims (row.issue === issue) from unrelated workspace-wide 'all' claims (updating src/coordinatorRunner.ts in the file list if needed), while still waiting on workspace-wide detach claims for manual mode.",
+    "Classify completed runs with state.publication.status === 'failed' as exit code 3 (needs attention) rather than 0, and preserve saved PR links in runOutcome for abandoned and detached issues when a URL already exists.",
+    "In src/remote.ts, verify control('check') before calling startWatch() so ssh -S <socket> -o BatchMode=yes never falls back to a direct un-multiplexed SSH connection when the master has died; explicitly terminate and await any active watch child in finally; and avoid unbounded memory growth from heartbeat newlines.",
+    "Do not permanently disable outcome watching after a single non-255 watch exit once coord-run has confirmed server support: report the warning once and keep retrying at the loop cadence.",
+    "Guard printing the outcome in finally on !abort.signal.aborted so Ctrl-C during the post-outcome 3-second wait does not print a completed outcome while exiting 130.",
+    "Add focused tests in test/cli.test.ts and test/remoteView.test.ts covering PrimaryIdentity mismatch on reconnect, transient tmux probe errors without false detach, live recovery with recorded teardown exit code 2 or pendingReviewComment, unrelated workspace-wide claim isolation, and temporary non-255 watch retry."
+  ],
+  "responseSha256": "416b46491ebf423a2ed727d30921c8347423aa63d80751ee1c5a573fda8992bd",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "2ac03345d67bb0c17d40de01a44b5a4a2b9d4da5",
+      "path": ".plans/issue-393/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "e5e614a5d1b4f965557e4ca757c875e31eb495f1",
+      "path": ".plans/issue-393/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "91a008281fde0dcfe4ac0721c167865982b43c71",
+      "path": ".plans/issue-393/review.md"
+    },
+    {
+      "agent": "copilot",
+      "commitSha": "d752a17c04846eacc7c6013819aa0bf43bdc5f07",
+      "path": ".plans/issue-393/review.md"
+    }
+  ]
+}

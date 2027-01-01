@@ -1,0 +1,65 @@
+{
+  "actionId": "622b170e-048a-4463-a077-865dcbb55d35",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "0b5398e89867c6d1966de48837bbb0d2b3703c48b9ea1dfbcef2b1a5ccb17e71",
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "06b56b4913630f612373df4966db79225ff061ec",
+      "path": ".plans/issue-393/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8611c06d6018d9afdb89b78e5d6bfad2608bb34d",
+      "path": ".plans/issue-393/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "f760f870ed28314bfd83bd727ab6a860b85ee59b",
+      "path": ".plans/issue-393/plan.md"
+    },
+    {
+      "agent": "copilot",
+      "commitSha": "e0aa18739c3b20d2c13d93275056496345c1e678",
+      "path": ".plans/issue-393/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan changes the fewest source modules of the plans that already report stalled, wiped and replaced runs, keeps the pull request link on every outcome and reads the result from saved state so a viewer restart cannot lose it, and its remaining gaps in session identity, tmux probing, live recovery and watch retries have small, specific fixes.",
+  "requiredChanges": [
+    "Bind the watch to the tmux session that opened the page, not only to the start identity or the word \"manual\". Include the primary session's ID and creation time in the coord-run word, for issues and manual mode, and allow null for a run that has already completed. If a different session now has the same name, report the original as detached. Test manual mode detached and reopened during a dropped connection.",
+    "Replace the sessionExists check and the two-poll rule with one read-only tmux session listing through the injected process runner. The session is gone only if a valid listing lacks the exact session ID, creation time and name, or if tmux reports that no server is running, using the diagnostics samePrimary already recognizes. Treat a timeout, permission error, malformed listing or missing tmux as unknown and keep watching. Test one failed probe with the session still open, then a confirmed disappearance.",
+    "For a completed run, keep watching while any claim that currentRunner returns is live, even if a cleanup exit code is already saved. Recovery can retry a saved exit code 2 or a missing review comment without clearing the old result first. Read the claim, then the saved state, and report only once no claim is live. Test a live recovery claim with saved code 2, followed by code 0 and release.",
+    "Keep reporting stalled cleanup when no claim is live, but word it as unfinished. The closing text must say that cleanup is pending and how to resume it, must not say that the run completed cleanly, and must return code 3. Explain in the plan why waiting longer cannot help: the coordinator exits normally after an interrupted hook or a deferred teardown, and nothing else updates that state.",
+    "Stop the watch from ever opening its own SSH connection. BatchMode=yes only prevents prompts: with key authentication, ssh -S with a missing socket still connects directly. Also pass ProxyCommand=false on the watch command. With OpenSSH 10.5 this exits 255 without a master and still works through a live one. Correct the plan text that relies on BatchMode alone.",
+    "Do not give up on outcome reporting after one watch failure. The coord-run line already proves that the server supports it, so print the notice once and start the watch again at the existing three-second pace after a healthy connection check. Test a watch that fails once and then returns the outcome.",
+    "Define Ctrl-C during the final three-second wait. Once an outcome is known, an interrupt should only shorten the wait, and the command should then print that outcome and return its code. It must not print a completed outcome and return 130. An interrupt before any outcome is known still returns 130."
+  ],
+  "responseSha256": "dbb79c6ab37899893a64d6ad7bbfed01a588aab2faf62bbca24969688dbce99b",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "2ac03345d67bb0c17d40de01a44b5a4a2b9d4da5",
+      "path": ".plans/issue-393/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "e5e614a5d1b4f965557e4ca757c875e31eb495f1",
+      "path": ".plans/issue-393/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "91a008281fde0dcfe4ac0721c167865982b43c71",
+      "path": ".plans/issue-393/review.md"
+    },
+    {
+      "agent": "copilot",
+      "commitSha": "d752a17c04846eacc7c6013819aa0bf43bdc5f07",
+      "path": ".plans/issue-393/review.md"
+    }
+  ]
+}
