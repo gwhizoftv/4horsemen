@@ -1,0 +1,21 @@
+{
+  "actionId": "94148e4c-438c-4447-9c44-6a384547ddb5",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "67d0102c796d08aa09791eb6e59c090fbf30bb2debe335f6ff432379fd557ca1",
+  "issue": 402,
+  "issueSessionId": "issue-402:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "The revised design and file map address the launch behavior, but the planned tests leave the Grok and Copilot argument forwarding gap in Antigravity finding 4 untested.",
+  "requiredChanges": [
+    "[ballot:antigravity#5] and Antigravity finding 4 on the Claude plan require malformed or duplicate option checks through the managed launchers. Tests 3–4 put both argv checks on Claude, and repeated Grok preflight output exercises a different input. A prepare function could forward only the first valid pair to launcher_settings and silently drop a bad trailing option while those tests pass. Move the duplicate and missing-value cases to the existing issue stubs, one per managed launcher. For example, give Grok a matching --effort pair twice and Copilot a matching --model pair followed by a valueless --effort, with otherwise valid preflight output. Assert nonzero exit and no vendor capture in each. Update the dispositions to identify those cases. This keeps the same number of runs."
+  ],
+  "responseSha256": "cec9f66e4c71327c79a991c31dba5fd646ac7dedcb29e95cf910910f0d8ac309",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "0a41e88abfc3da66e9aa02fe549ff0f899afeaf7",
+    "path": ".plans/issue-402/plan.md"
+  },
+  "round": 1
+}

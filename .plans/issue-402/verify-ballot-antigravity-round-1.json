@@ -1,0 +1,19 @@
+{
+  "actionId": "e7303e0a-0f1f-4d2a-ba85-1e7cececd6f8",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "67d0102c796d08aa09791eb6e59c090fbf30bb2debe335f6ff432379fd557ca1",
+  "issue": 402,
+  "issueSessionId": "issue-402:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "The revised plan incorporates all 21 required ballot changes and every applicable review finding, verifies Bash 3.2 TOML quoting and dual-probe OpenCode routing, tightens Grok/Copilot preflight enforcement, fixes the fast/system test commands, and extracts to the exact 16 intended files.",
+  "requiredChanges": [],
+  "responseSha256": "71fdb6ab0bb666f1752b0ed3de52b32e4be1f01d7355018a48d6e7480c192010",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "0a41e88abfc3da66e9aa02fe549ff0f899afeaf7",
+    "path": ".plans/issue-402/plan.md"
+  },
+  "round": 1
+}
