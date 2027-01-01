@@ -1,0 +1,34 @@
+{
+  "actionId": "a85d722f-d66d-4e33-916e-819866da54f8",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "f64de5a5b4d97992c31fb186022d517ef307d2bd",
+      "path": ".signals/issue-397/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "398f8698a91654e47b929253b96ab75131458cd6",
+      "path": ".signals/issue-397/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "58ca8e5c8956c2dcb2f750f8fd898ff3ab3d041f",
+      "path": ".signals/issue-397/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "7409d77ff9584ba6790170c6cef1f3d20fcf8d1820beeee2fe08b6c102382068",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "I chose my own implementation, which is also the highest complete score in my comparison (88.75, against 78.75 for codex and 66.25 for antigravity); no implementation has a demonstrated critical failure. In the same probe of all three, it was the only one that still stopped its own server when tmux's lock file was left behind, and it reported no false failures when two reclaimers overlapped, where antigravity reported one in 10 of 10 attempts. It is also the only one whose teardown ignores leftovers from other runs, which matters because several clones share /tmp on this host. Codex is smaller and its test removes its base directory more safely, so I ask for that technique here. Two uncertainties remain: I was rating my own work, and the coordinator listed no recorded suite results for any pin. The lock file in my probe was placed by hand, so how often an interrupted tmux leaves one is an inference.",
+  "requiredChanges": [
+    "In test/tmux.test.ts, stop the reclaim test from deleting its base directory recursively through `roots`. After fixture cleanup, remove it with `rmdirSync` in an `onTestFinished` hook registered before the fixtures, as codex does, so a surviving server's socket is never deleted.",
+    "Extend the existing dead-worker reclaim test, without adding new servers, so that the abandoned fixture also holds a leftover `main.lock` file. The proven server must still be stopped and its directory removed.",
+    "Add focused coverage for the teardown filter in test/support/reclaimTmuxServers.ts: a leftover that cannot be reclaimed fails teardown when its record names this Vitest run, and does not fail it when the record names another run. Use plain files with no tmux server, and do not touch other runs' directories."
+  ],
+  "responseSha256": "4359888827b93ff89bb549868ec1dfc70214c0858ee6c83afe0a353434b5ab35"
+}

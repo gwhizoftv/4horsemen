@@ -1,0 +1,34 @@
+{
+  "actionId": "e259f91b-2ec3-41b2-a20e-e0ef32ba66f3",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "f64de5a5b4d97992c31fb186022d517ef307d2bd",
+      "path": ".signals/issue-397/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "398f8698a91654e47b929253b96ab75131458cd6",
+      "path": ".signals/issue-397/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "58ca8e5c8956c2dcb2f750f8fd898ff3ab3d041f",
+      "path": ".signals/issue-397/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "7409d77ff9584ba6790170c6cef1f3d20fcf8d1820beeee2fe08b6c102382068",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "Claude earned the highest score (91.25 vs 81.25 and 71.25) with no critical failures, uniquely handles tmux's transient <socket>.lock files and run-scoped globalSetup teardown, keeps the support code concise and non-flaky, and needs only three targeted fixes for concurrent record writes, ambient TMUX/TMUX_PANE stripping, and awaiting late defer() callbacks; no coordinator check results were recorded for any pin.",
+  "requiredChanges": [
+    "In test/support/reclaimTmuxServers.ts (saveRecord, refusal, remove), write atomic record updates to a unique per-write temp filename (e.g. record.json.tmp.<random>) rather than a fixed record.json.tmp so concurrent observeServer calls for main and pty cannot race on renameSync and throw ENOENT.",
+    "In test/support/tmuxServers.ts (runner), strip ambient TMUX and TMUX_PANE from the copied environment before setting COORD_TEST_TMUX_TOKEN, and delete TMUX_PANE from env in test/cli.test.ts so isolated test servers do not inherit outer tmux variables when tests run from inside tmux.",
+    "In test/support/tmuxServers.ts (defer and cleanUp), track and await any late defer() callbacks registered after cleanup begins before onTestFinished completes (and drain them before closeServers when possible) so a late serve() shutdown cannot race closeServers or outlive the test hook."
+  ],
+  "responseSha256": "ead10394c9261ec0b774a884a59e4bf303e57b9790aaf205dd5ece627bd94cd3"
+}

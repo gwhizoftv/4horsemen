@@ -1,0 +1,33 @@
+{
+  "actionId": "4a1779f1-b7c9-40cf-abd8-9395fb5d27b2",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "f64de5a5b4d97992c31fb186022d517ef307d2bd",
+      "path": ".signals/issue-397/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "398f8698a91654e47b929253b96ab75131458cd6",
+      "path": ".signals/issue-397/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "58ca8e5c8956c2dcb2f750f8fd898ff3ab3d041f",
+      "path": ".signals/issue-397/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "7409d77ff9584ba6790170c6cef1f3d20fcf8d1820beeee2fe08b6c102382068",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "Claude earned my highest complete score (87.5) because it retains verified server generations, checks descendants and attributes teardown failures to the initiating run. No critical failure was demonstrated, and no coordinator results were supplied, so I relied on code and test inspection and requested the two remaining recovery-test repairs.",
+  "requiredChanges": [
+    "test/tmux.test.ts:4014 — Keep the recovery test base out of recursive roots cleanup. Remove it only with nonrecursive rmdir after fixtures drain, preserving the socket and record if the mismatched server fails to exit.",
+    "test/tmux.test.ts:3933 — Make child and server liveness assertions distinguish zombies from running processes and treat unexpected inspection errors as failures. Signal zero alone can misclassify an exited child awaiting reaping."
+  ],
+  "responseSha256": "315faa1a23585b9b08cdc6b212ba1db3004996698bf456bd92959e047beed23d"
+}
