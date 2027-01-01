@@ -1,13 +1,13 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { issueRuntimePaths } from "../src/paths.js";
 import type { ProcessRunner } from "../src/runLoop.js";
 import { ensureBuilt } from "./support/workspaceFixture.js";
-import { closeServers, reclaimServers } from "./support/reclaimTmuxServers.js";
+import { closeServers, createDirectory, finishRun, reclaimServers, saveRecord } from "./support/reclaimTmuxServers.js";
 import { CLEANUP_TIMEOUT, stopTmuxServers, tmuxServers } from "./support/tmuxServers.js";
 import { defaultTerminalBackend } from "../src/terminal.js";
 import {
@@ -3930,9 +3930,11 @@ describe.skipIf(!tmuxInstalled)("isolated tmux exit diagnostics", () => {
 });
 
 describe.skipIf(!tmuxInstalled)("tmux servers owned by a test", () => {
+  /** An exited process that its parent has not reaped is not running. */
   const running = (pid: number): boolean => {
-    try { process.kill(pid, 0); return true; }
-    catch { return false; }
+    const { error, status, stdout, stderr } = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+    if (error !== undefined || stderr !== "" || (status !== 0 && status !== 1)) throw new Error(`Cannot inspect PID ${pid}: ${stderr}`, { cause: error });
+    return status === 0 && !stdout.trim().startsWith("Z");
   };
   const start = async (runner: TmuxRunner, command = "sleep 300"): Promise<[server: number, pane: number]> => {
     expect((await runner(["new-session", "-d", "-s", "owned", command])).exitCode).toBe(0);
@@ -4011,13 +4013,14 @@ describe.skipIf(!tmuxInstalled)("tmux servers owned by a test", () => {
 
   it("reclaims only the proven servers of a worker that died", async () => {
     const base = mkdtempSync("/tmp/coord-reclaim-"); // Other runs never look here.
-    roots.push(base);
+    onTestFinished(() => rmdirSync(base)); // Runs last. Never removes the socket of a server that survived.
     const live = tmuxServers(process.pid, base);
     const current = await start(live.runner("main"));
     const worker = spawn("sleep", ["300"]);
     live.defer(() => { worker.kill("SIGKILL"); });
     const orphan = tmuxServers(worker.pid!, base);
     const abandoned = await start(orphan.runner("main"));
+    writeFileSync(join(orphan.dir, "main.lock"), ""); // Left by a tmux client killed while starting.
     const foreign = tmuxServers(worker.pid!, base);
     const plain: TmuxRunner = (args) => runTmux(["-S", foreign.path("main"), "-f", "/dev/null", ...args]);
     foreign.defer(async () => { await plain(["kill-server"]); });
@@ -4045,6 +4048,29 @@ describe.skipIf(!tmuxInstalled)("tmux servers owned by a test", () => {
     expect(existsSync(orphan.dir)).toBe(false);
     expect(current.every(running)).toBe(true);
   }, 30_000);
+
+  it("waits for cleanup that is added while it is stopping", async () => {
+    const servers = tmuxServers();
+    let finished = false;
+    servers.defer(async () => {
+      await pause(1);
+      servers.defer(async () => { await pause(500); finished = true; });
+    });
+    await servers.stop();
+    expect(finished).toBe(true);
+  });
+
+  it("fails a run only for directories that the run created", async () => {
+    const base = mkdtempSync("/tmp/coord-finish-");
+    roots.push(base);
+    const { dir, record } = createDirectory(spawnSync("true").pid, base);
+    writeFileSync(join(dir, "unexpected"), ""); // Cleanup must refuse this directory.
+    saveRecord(dir, { ...record, run: process.pid });
+    await expect(finishRun(base)).rejects.toThrow("unexpected entry: unexpected");
+    saveRecord(dir, { ...record, run: process.ppid });
+    await finishRun(base);
+    expect(existsSync(dir)).toBe(true);
+  });
 });
 
 describe("runTmux", () => {

@@ -816,7 +816,7 @@ it("hosts a paused run on an isolated tmux server, follows redirected output and
   const bin = mkdtempSync("/tmp/coord-console-");
   roots.push(bin);
   const env: NodeJS.ProcessEnv = { ...process.env, ...servers.env("main"), PATH: `${bin}:${process.env.PATH}` };
-  for (const name of ["VITEST", "COORD_ISSUE", "COORD_MANUAL"]) Reflect.deleteProperty(env, name);
+  for (const name of ["VITEST", "COORD_ISSUE", "COORD_MANUAL", "TMUX_PANE"]) Reflect.deleteProperty(env, name);
   // A paused run is checked on GitHub. Keep that off the network.
   writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   const tmux = (...argv: string[]) => spawnSync("tmux", ["-S", servers.path("main"), "-f", "/dev/null", ...argv], { env, encoding: "utf8" });

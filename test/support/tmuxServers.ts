@@ -29,19 +29,27 @@ export const tmuxServers = (owner = process.pid, base = "/tmp") => {
   const pending = new Set<Promise<unknown>>();
   const abort = new AbortController();
   let closing: Promise<void> | undefined;
+  let closed = false;
   const runDeferred = async (callback: () => unknown): Promise<void> => {
     try {
       if (!await settles(Promise.resolve(callback()), 2000)) errors.push("A cleanup callback did not finish");
     } catch (error) { errors.push(String(error)); }
   };
+  /** Newest first, including any added while this runs. */
+  const drain = async (): Promise<void> => {
+    while (deferred.length > 0) await runDeferred(deferred.pop()!);
+  };
   const cleanUp = async (): Promise<void> => {
-    for (const callback of deferred.reverse()) await runDeferred(callback);
+    await drain();
     if (!await settles(Promise.allSettled(pending), 1000)) {
       abort.abort();
       await settles(Promise.allSettled(pending), 1000);
     }
+    await drain();
     try { errors.push(...await closeServers(dir, record)); }
     catch (error) { errors.push(String(error)); }
+    while (deferred.length > 0) await drain();
+    closed = true;
     active.delete(stop);
     if (errors.length > 0) throw new Error(`tmux fixture cleanup failed:\n${errors.join("\n")}`);
   };
@@ -55,7 +63,7 @@ export const tmuxServers = (owner = process.pid, base = "/tmp") => {
   const runner = (name: ServerName, env: NodeJS.ProcessEnv = process.env): TmuxRunner => (args, input, _env, signal) => {
     if (closing !== undefined) return Promise.reject(new Error("This test's tmux servers are already stopped"));
     const work = (async () => {
-      const result = await runTmux(["-S", path(name), "-f", "/dev/null", ...args], input, { ...env, [TOKEN]: record.token },
+      const result = await runTmux(["-S", path(name), "-f", "/dev/null", ...args], input, { ...env, TMUX: undefined, TMUX_PANE: undefined, [TOKEN]: record.token },
         signal === undefined ? abort.signal : AbortSignal.any([signal, abort.signal]));
       if (args.includes("new-session")) await observeServer(dir, record, name);
       return result;
@@ -73,9 +81,9 @@ export const tmuxServers = (owner = process.pid, base = "/tmp") => {
       if (pid === undefined) throw new Error(`No tmux server of this test at ${path(name)}`);
       return pid;
     },
-    /** Run before tmux stops, newest first. Runs at once if cleanup has already started. */
+    /** Run before tmux stops, newest first. Cleanup also waits for one added while it runs; after that it runs at once. */
     defer: (callback: () => unknown): void => {
-      if (closing === undefined) deferred.push(callback);
+      if (!closed) deferred.push(callback);
       else void runDeferred(callback);
     }
   };

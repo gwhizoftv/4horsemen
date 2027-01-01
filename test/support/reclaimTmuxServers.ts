@@ -17,7 +17,10 @@ type Identity = { pid: number; started: string };
 export type FixtureRecord = { token: string; run: number; servers: Array<Identity & { name: ServerName }> };
 
 const RECORD = "record.json";
-const files = [RECORD, `${RECORD}.tmp`, ...serverNames.map((name) => `${name}.lock`)]; // tmux holds <socket>.lock while starting.
+const partialRecord = /^record\.json\.[\w-]+\.tmp$/;
+/** tmux holds <socket>.lock while starting. */
+const isFixtureFile = (entry: string): boolean =>
+  entry === RECORD || partialRecord.test(entry) || serverNames.some((name) => entry === `${name}.lock`);
 
 /** A sandbox can share /tmp but have its own PIDs, where a live owner would look dead. */
 const pidNamespace = (): string => {
@@ -26,8 +29,9 @@ const pidNamespace = (): string => {
 };
 
 export const saveRecord = (dir: string, record: FixtureRecord): void => {
-  writeFileSync(join(dir, `${RECORD}.tmp`), JSON.stringify(record), { mode: 0o600 });
-  renameSync(join(dir, `${RECORD}.tmp`), join(dir, RECORD));
+  const partial = join(dir, `${RECORD}.${randomUUID()}.tmp`);
+  writeFileSync(partial, JSON.stringify(record), { mode: 0o600 });
+  renameSync(partial, join(dir, RECORD));
 };
 
 /** The directory name holds the owner, and the record exists before any server can start. */
@@ -91,14 +95,18 @@ const refusal = (dir: string): string | undefined => {
   if (!stat.isDirectory() || stat.uid !== process.getuid!() || (stat.mode & 0o777) !== 0o700) return `${dir} is not a private directory`;
   const unexpected = readdirSync(dir).find((entry) => {
     const item = lstatSync(join(dir, entry), { throwIfNoEntry: false });
-    return item !== undefined && !(files.includes(entry) ? item.isFile() : (serverNames as readonly string[]).includes(entry) && item.isSocket());
+    return item !== undefined && !(isFixtureFile(entry) ? item.isFile() : (serverNames as readonly string[]).includes(entry) && item.isSocket());
   });
   return unexpected === undefined ? undefined : `${dir} holds an unexpected entry: ${unexpected}`;
 };
 
 const remove = (dir: string): void => {
-  for (const entry of [...serverNames, ...files]) rmSync(join(dir, entry), { force: true });
-  try { rmdirSync(dir); }
+  try {
+    for (const entry of readdirSync(dir)) {
+      if (isFixtureFile(entry) || (serverNames as readonly string[]).includes(entry)) rmSync(join(dir, entry), { force: true });
+    }
+    rmdirSync(dir);
+  }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 };
 
@@ -204,7 +212,7 @@ export const reclaimServers = async (base = "/tmp"): Promise<Map<string, string>
         if (left.length > 0) problems.set(dir, left.join("\n"));
       } else if (refused !== undefined) problems.set(dir, refused);
       // No server starts before the record exists, so nothing else can be here.
-      else if (readdirSync(dir).every((name) => name === `${RECORD}.tmp`)) remove(dir);
+      else if (readdirSync(dir).every((name) => partialRecord.test(name))) remove(dir);
       else problems.set(dir, `${dir} has no record`);
     } catch (error) {
       if (lstatSync(dir, { throwIfNoEntry: false }) !== undefined) problems.set(dir, `${dir}: ${String(error)}`);
@@ -220,15 +228,17 @@ const startedByThisRun = (dir: string): boolean => {
   catch { return false; }
 };
 
+/** A concurrent run, perhaps of another branch, must not fail this one. */
+export const finishRun = async (base = "/tmp"): Promise<void> => {
+  const problems = new Map([...await reclaimServers(base)].filter(([dir]) => startedByThisRun(dir)));
+  if (problems.size > 0) throw new Error(report(problems));
+};
+
 /** Vitest globalSetup: reclaim what earlier runs left, then what this run's killed workers left. */
 export default async (): Promise<() => Promise<void>> => {
   const earlier = await reclaimServers();
   if (earlier.size > 0) console.warn(report(earlier));
-  return async () => {
-    // A concurrent run, perhaps of another branch, must not fail this one.
-    const problems = new Map([...await reclaimServers()].filter(([dir]) => startedByThisRun(dir)));
-    if (problems.size > 0) throw new Error(report(problems));
-  };
+  return () => finishRun();
 };
 
 if (import.meta.main) {
