@@ -111,7 +111,7 @@ describe("wipeIssue", () => {
     mkdirSync(legacy.issueRoot);
     writeFileSync(configPath, JSON.stringify(config));
     writeFileSync(legacy.start, JSON.stringify({
-      issue: 8, configPath, formatVersion: 3, originalRoster: ["codex"], createdAt: new Date().toISOString(),
+      issue: 8, configPath, formatVersion: 3, originalRoster: ["codex", "claude"], createdAt: new Date().toISOString(),
       ...(frozen ? { completesRoot: stored } : {})
     }));
     const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockResolvedValue({
@@ -119,7 +119,7 @@ describe("wipeIssue", () => {
     });
     const outcome = await wipeIssue({ issue: 8, config, configPath, coordRoot, completesRoot, terminalBackend: { detachIssue } });
     expect(outcome.wipedRuntime).toBe(legacy.issueRoot);
-    expect(detachIssue).toHaveBeenCalledWith(expect.objectContaining({ root: outer }));
+    expect(detachIssue).toHaveBeenCalledWith(expect.objectContaining({ root: outer, agentIds: ["codex", "claude"] }));
     for (const mailbox of mailboxes) {
       expect(existsSync(join(mailbox, "issue-8"))).toBe(mailbox !== (frozen ? stored : completesRoot));
     }

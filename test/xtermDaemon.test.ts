@@ -1437,3 +1437,51 @@ it.for([true, false])("retires a missing primary (another session remains: %s)",
     expect((await fetch(daemonAddress(record) + path)).status).toBe(403);
   } finally { stop(); await wait(20); await runner(["kill-server"]); }
 });
+
+it("waits for manual sessions, runners and report readers, then reopens the saved report", async () => {
+  const { root, paths } = fixture({ roster: ["codex", "claude"] });
+  mkdirSync(join(root, "owner-ui"), { mode: 0o700 });
+  mutateCursorsState(paths, state => ({ ...state, completed: true }));
+  let clock = Date.now();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const tick = async () => {
+    clock += 12000;
+    await vi.advanceTimersByTimeAsync(2000);
+  };
+  const daemon = await serve(root, fake, mockRunner, () => clock);
+  const open = async (server: typeof daemon) => {
+    const { control, origin, redeem, connect } = requests(server.record);
+    const spec = { ...registration, key: 1, primary: null, start: startIdentity(root, 1) };
+    const { code } = await (await control("register", { registration: spec, reopen: true })).json();
+    const path = (await redeem(origin + "/launch/" + code)).headers.get("location")!;
+    const feed = connect(path + "status");
+    const [first] = await once(feed, "message");
+    expect(JSON.parse(first.toString()).finished.report).toContain("Issue 1");
+    return feed;
+  };
+  try {
+    const { control, redeem } = requests(daemon.record);
+    const { file } = await (await control("register", { registration })).json();
+    await redeem(launchUrl(file));
+    await tick();
+    expect(readDaemon(root)).toBeTruthy();
+    const titles = new TmuxController(mockRunner, null, null, null, undefined, "test").ownerTerminalTitles("manual", ["codex"]);
+    await control("close", { titles });
+    const claim = claimRunner(root, 1, "coordinator");
+    try {
+      await tick();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(readDaemon(root)).toBeTruthy();
+    } finally { claim.release(); }
+    const feed = await open(daemon);
+    await tick();
+    expect(readDaemon(root)).toBeTruthy();
+    feed.close();
+    await once(feed, "close");
+    await tick();
+    expect(existsSync(daemonFile(root))).toBe(false);
+    const next = await serve(root, fake, mockRunner);
+    try { (await open(next)).close(); }
+    finally { next.stop(); }
+  } finally { daemon.stop(); vi.useRealTimers(); }
+});

@@ -1,6 +1,8 @@
 import { activateCheckAdditions, matchesCheckActivation, persistCheckAdditions } from "./checkAmendments.js";
 import { prepareDependencies } from "./dependencyInstall.js";
 import { chooseProjectChecks, NO_CHECKS } from "./projectChecks.js";
+import { isDeepStrictEqual } from "node:util";
+import type { PrimaryIdentity } from "./tmux.js";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -18,7 +20,7 @@ import { buildAnalytics, finalReviewForRun, renderAnalytics, renderElections, re
 import { electionRows, type ElectionRow } from "./electionAnalytics.js";
 import { existingLifecycle, initializeAgentLifecycle, readAgentLifecycle } from "./agentLifecycle.js";
 import { doctor, renderDoctorReport } from "./doctor.js";
-import { fetchGitHubDefaultBranch, fetchGitHubIssue, githubRepositoryFromOrigin, renderGitHubIssueSnapshot } from "./githubIssue.js";
+import { finishedOnGitHub, fetchGitHubDefaultBranch, fetchGitHubIssue, githubRepositoryFromOrigin, renderGitHubIssueSnapshot } from "./githubIssue.js";
 import {
   coordCliEntry,
   gitCredentialArgs,
@@ -54,13 +56,13 @@ import { hookVerificationRecorder } from "./verificationLog.js";
 import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, readPreviousConfig, readDeclaration, uninstall } from "./install.js";
 import { setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
-import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, openRunnerLog, followRunner, ownsConsole, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
+import { awaitHandover, claimRunner, claimWorkspace, currentRunner, liveRunners, deadRunners, stoppedConsole, Occupied, openRunnerLog, followRunner, ownsConsole, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
 import { remote, remoteRequest, remoteUsage } from "./remote.js";
 import { issueIdentity, startIdentity, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
 import { BareMirror, hermeticGitEnv } from "./mirror.js";
 import { localConfigGet, worktreeRoot } from "./gitExec.js";
-import { makeAgentClonesBaseReady, makeManualClonesBaseReady, prepareAgentIssueBranches, type CloneBaseReadyResult } from "./prepareAgentBranch.js";
+import { snapshotCloneReadiness, issueBranchFor, makeAgentClonesBaseReady, makeManualClonesBaseReady, prepareAgentIssueBranches, type CloneBaseReadyResult } from "./prepareAgentBranch.js";
 import {
   agentRuntimePaths,
   assertNoSymlink,
@@ -503,7 +505,7 @@ the clones to the base branch; uncommitted or unpushed work refuses it and nothi
 discarded. In a terminal, coord <issue>/start/attach/run offer to close a leftover manual
 session instead of only refusing.
 The coordinator runs in the control window. Repeating coord N joins it.
-Quit stops the coordinator and keeps the agent panes. Detach stops both.
+Quit offers to close agents too (default keeps panes). Detach stops both.
 Use the Coord tab to answer questions. Closing the page keeps work running.
 `;
 
@@ -511,14 +513,14 @@ const commandDescriptions: Record<string, string> = {
   start: "Start an issue from its GitHub description and launch agents; existing runtime is not overwritten. Example: coord start 161 --product /repository.",
   remote: "Run coord remote <ssh-host> <issue|manual> <repository-on-host> [--agents <a,b,c>] or coord remote <remote-name> <issue|manual> [--agents <a,b,c>] [--product <path>] to open the server page through a private SSH tunnel. Keep this command open while viewing.",
   run: "Start or join the coordinator for an existing issue. Example: coord run --issue 161.",
-  status: "Read an issue's progress, warnings and recovery commands without changing work. Example: coord status --issue 161.",
+  status: "Read an issue's progress, crash notices and recovery commands without changing work. Example: coord status --issue 161.",
   resume: "Clear manual pause, or release one named hold; this changes state only unless --run is supplied for a stopped coordinator. Example: coord resume --issue 161 --agent codex --reset-nudge-budget.",
   pause: "Pause coordinator work without stopping agent terminals or releasing holds. Example: coord pause --issue 161.",
   "restart-action": "Discard the selected pending action/response and issue a new assignment; use interactive n for a nondestructive reminder instead. Example: coord restart-action --issue 161 --agent codex.",
   answer: "Answer the exact pending owner question; only its permitted choices are accepted. Example: coord answer QUESTION retry --issue 161.",
   drop: "Remove an active agent and rederive decisions; this can invalidate pending work. Example: coord drop cursor --issue 161.",
   "skip-final-review": "Stop waiting for the independent final review and continue to finalization; unanswered objections cannot be skipped. Example: coord skip-final-review --issue 161.",
-  abandon: "End an issue without accepting further work. Example: coord abandon --issue 161.",
+  abandon: "End an issue and close agents while retaining logs and clone work. Example: coord abandon --issue 161.",
   attach: "Reopen missing terminal windows for a running issue without starting a runner. Example: coord attach 161.",
   detach: "Stop the coordinator and close agent terminals, retaining issue runtime and branches; detach manual also returns clean, pushed clones to base. Example: coord detach 161 --dry-run.",
   analytics: "Read timing, usage and published selections with --issue 161. Summarize completed elections with --issues 255,285 and repeat --coord-runtime for multiple roots.",
@@ -1302,18 +1304,37 @@ const defaultManualUi = (backend: TerminalBackend, reply?: (url: string) => void
   } finally { await terminal.closeCapture?.(); }
 };
 
+type SavedRun = ReturnType<typeof readStartState>;
+
+const workspaceArgs = (start: SavedRun) =>
+  "--config " + shellQuote(start.configPath) + " --coord-runtime " + shellQuote(start.coordRoot);
+const detachCommand = (start: SavedRun) => "coord detach " + start.issue + " " + workspaceArgs(start);
+const resumeCommand = (start: SavedRun) => "coord " + start.issue + " " + workspaceArgs(start);
+
+function reportClones(start: SavedRun, io: CliIo) {
+  for (const clone of snapshotCloneReadiness(start)) {
+    if (!clone.available || (clone.head === start.baseBranch && !clone.dirtyLines.length)) continue;
+    const head = clone.head === "HEAD" ? "detached HEAD" : clone.head;
+    io.stdout(clone.agent + " at " + clone.clone + " on " + head + ": work kept.\n");
+    if (clone.head === clone.branch)
+      io.stdout("To return to base, coord reset-clones " + start.issue + " " + workspaceArgs(start) +
+        " discards uncommitted issue-branch work.\n");
+  }
+}
+
 const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend: TerminalBackend,
-  mode: "hosted" | "foreground" | "recovery"): Promise<number> => {
+  mode: "hosted" | "foreground" | "recovery", close = false): Promise<number> => {
   const cursors = readCursorsState(paths);
-  if (!cursors.completed || cursors.abandoned) return 0;
+  const finish = cursors.completed && !cursors.abandoned;
+  if (!finish && !cursors.abandoned && !close) return 0;
   const start = readStartState(paths);
-  if (outstandingHooks(start, cursors)) {
+  if (finish && outstandingHooks(start, cursors)) {
     io.stdout("Automatic teardown deferred while post-completion hooks are outstanding.\n");
     return 0;
   }
   const agentIds = start.agents.map(agent => agent.id);
   const workspace = issueTerminalWorkspace(paths);
-  const options = { issue: start.issue, agentIds, ...workspace, log: io.stdout, finish: true };
+  const options = { issue: start.issue, agentIds, ...workspace, log: io.stdout, finish };
   const teardown: NonNullable<CursorsState["teardown"]> = { exitCode: null };
   const hosted = mode === "hosted";
   // A failed final detach can follow successful clone cleanup. Do not
@@ -1331,10 +1352,11 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend
     }
     const outcome = hosted ? null : await backend.detachIssue(options);
     if (outcome?.terminalClose === "failed") teardown.warning = "Cannot close all owner views. The report is saved.";
-    teardown.refused ??= readyClones(paths, start, io, outcome?.killedSessions.length);
+    if (cursors.abandoned) reportClones(start, io);
+    if (finish) teardown.refused ??= readyClones(paths, start, io, outcome?.killedSessions.length);
     // runCli writes the only exit trailer after this last session closes.
     if (hosted) await backend.detachIssue({ ...options, agentIds: [], terminalCloser: null });
-    teardown.exitCode = teardown.refused.length ? 1 : 0;
+    teardown.exitCode = teardown.refused?.length ? 1 : 0;
     return teardown.exitCode;
   } catch (error) {
     teardown.exitCode = 2;
@@ -1343,7 +1365,7 @@ const detachCompletedIssue = async (paths: IssueRuntimePaths, io: CliIo, backend
   } finally {
     // The viewer may already be showing the published PR. Advance its
     // report revision even when the final session has disappeared.
-    mutateCursorsState(paths, current => ({ ...current, teardown }));
+    if (finish) mutateCursorsState(paths, current => ({ ...current, teardown }));
   }
 };
 
@@ -1396,7 +1418,7 @@ function readyClones(paths: IssueRuntimePaths, start: ReturnType<typeof readStar
   return refused.map(({ agent, reason }) => ({ agent, reason: redactDiagnostic(reason) ?? "readiness refused" }));
 }
 
-export const runCli = async (argv: readonly string[], dependencies: CliDependencies = {}): Promise<number> => {
+export const runCli = async (argv: readonly string[], dependencies: CliDependencies = {}, recovering = false): Promise<number> => {
   const io: CliIo = { ...defaultIo, ...dependencies.io };
   const reply = dependencies.remoteReply;
   const handover = argv[0] === "run" ? io.env.COORD_CLAIM_HANDOVER : undefined;
@@ -1671,7 +1693,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     if (started === undefined) await preflightIssueGitHub(paths);
     const loop = started ?? makeRunLoop(paths);
     const controller = new AbortController();
-    let stopCode = 0;
+    let stopCode = 0, closeAgents = false, showDetach = false;
     let session: InteractiveSession | null = null;
     const stdout = io.stdout, stderr = io.stderr;
     // Like sessionExists, test defaults must not operate on the host UI.
@@ -1685,6 +1707,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         log: log?.write,
         signal: controller.signal,
         stop: (reason) => {
+          closeAgents = reason === "close";
+          showDetach = ["quit", "interrupt", "eof"].includes(reason);
           stopCode = reason === "interrupt" ? 130 : reason === "terminate" ? 143 : reason === "error" ? 1 : 0;
           controller.abort();
         },
@@ -1721,9 +1745,14 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       io.stdout = stdout; io.stderr = stderr;
       await session?.settled();
     }
-    // A final tick may complete while q is pending; stopping never tears down
-    // agent sessions, even if completed became true during that last effect.
-    return controller.signal.aborted ? stopCode : detachCompletedIssue(paths, io, terminalBackend, log ? "hosted" : "foreground");
+    const final = readCursorsState(paths);
+    if (controller.signal.aborted && !closeAgents && !final.abandoned) {
+      if (showDetach) io.stdout("Agents kept. Close with " + detachCommand(readStartState(paths)) + "\n");
+      return stopCode;
+    }
+    if (closeAgents && !final.completed && !final.abandoned)
+      io.stdout("Closing agents. Resume with " + resumeCommand(readStartState(paths)) + "\n");
+    return detachCompletedIssue(paths, io, terminalBackend, log ? "hosted" : "foreground", closeAgents);
   };
 
   const acquire = async (target: string | StartResolution, issue: number, join: boolean) => {
@@ -1765,6 +1794,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     const { issue, coordRoot } = paths;
     const state = readCursorsState(paths);
     if (reply && state.abandoned) throw new Error("This issue was abandoned. There is no active page.");
+    if (!state.completed && !state.abandoned && !joined && !started && !handover)
+      await assertClonesFree(resolution ?? issueWorkspace(paths), issue, readStartState(paths).agents);
     if (!state.completed && resolution && !started) {
       await assertNoManualSession(resolution);
     }
@@ -1910,27 +1941,187 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       } : undefined);
   };
 
-  const assertNoAutomatedSession = async (resolution: StartResolution): Promise<void> => {
-    const sessions = new Map<string, number>();
-    const currentIdentity = workspaceUiIdentity(resolution.runtimeRoot);
-    for (const issue of listIssueNumbersInWorkspace(resolution.runtimeRoot)) {
-      const paths = issueRuntimePaths(resolution.runtimeRoot, issue);
-      // A flat root can be supplied explicitly with a config stored elsewhere.
-      // Keep incomplete issue dirs conservative, but do not let durable state
-      // that identifies another config create a cross-product false conflict.
-      if (existsSync(paths.start) && !matchesConfig(paths, resolution.configPath)) continue;
-      sessions.set(sessionName(issue, currentIdentity), issue);
-    }
-
-    const installed = workspaceLocationFromConfig(resolution.configPath, resolution.config.project);
-    if (installed.layout === "nested" && resolve(installed.workspaceRoot) === resolve(resolution.runtimeRoot)) {
-      const legacyIdentity = workspaceUiIdentity(installed.coordRoot);
-      for (const issue of matchingLegacyIssues(installed.coordRoot, resolution.configPath)) {
-        sessions.set(sessionName(issue, legacyIdentity), issue);
+  const closeIssue = async (issue: number, paths: IssueRuntimePaths | null, resolution?: ResolvedWorkspace, dryRun = false) => {
+    const root = paths?.coordRoot ?? resolution?.runtimeRoot;
+    if (!root) throw new Error("Cannot determine the workspace for cleanup.");
+    let guard: ReturnType<typeof claimRunner> | undefined;
+    try {
+      if (!dryRun) {
+        const owner = currentRunner(root, issue);
+        if (owner) {
+          if (owner.purpose !== "coordinator") { io.stderr(new Occupied(owner, root).message + "\n"); return null; }
+          if (!await stopRunner(owner, 30000)) {
+            io.stderr(`Coordinator pid ${owner.pid} will stop after its current step. Nothing closed. Retry coord detach ${issue}.\n`);
+            return null;
+          }
+        }
+        guard = claimRunner(root, issue, "detach");
       }
-    }
+      const agentIds = paths ? readStartState(paths).originalRoster : resolution!.config.agents.map(agent => agent.id);
+      const workspace = paths ? issueTerminalWorkspace(paths, undefined, resolution?.config.ownerUi) :
+        { ...terminalWorkspace(workspaceUiIdentity(root)), root, settings: resolveOwnerUi(resolution!.config.ownerUi) };
+      return await terminalBackend.detachIssue({ ...workspace, issue, agentIds, dryRun, log: io.stdout });
+    } finally { guard?.release(); }
+  };
 
-    for (const [candidate, issue] of sessions) {
+  const endRun = async (paths: IssueRuntimePaths, details: Record<string, string> = {}) => {
+    const start = readStartState(paths);
+    if (!readCursorsState(paths).abandoned) {
+      const now = new Date().toISOString();
+      mutateCursorsState(paths, current => {
+        if (current.abandoned) return current;
+        if (current.completed) throw new Error("Cannot abandon a completed run.");
+        appendJournal(paths, { type: "abandoned", details }, now);
+        return cursorsStateSchema.parse({ ...current, abandoned: true, ownerQuestion: null, updatedAt: now });
+      });
+    }
+    io.stdout("Workflow abandoned; runtime state was retained.\n");
+    const result = await closeIssue(paths.issue, paths);
+    reportClones(start, io);
+    if (result) return 0;
+    io.stderr("Retry " + issueCommand("abandon", paths.issue, paths.coordRoot) + "\n");
+    return 1;
+  };
+
+  const workspaceIssues = (workspace: ResolvedWorkspace) => {
+    const { runtimeRoot, configPath, config } = workspace;
+    const issues = listIssueNumbersInWorkspace(runtimeRoot).map(n => issueRuntimePaths(runtimeRoot, n))
+      .filter(paths => {
+        if (!existsSync(paths.start)) return true;
+        try { return matchesConfig(paths, configPath); }
+        catch (error) {
+          if (error instanceof IssueStateReadError && !existsSync(paths.cursors)) return true;
+          throw error;
+        }
+      });
+    const installed = workspaceLocationFromConfig(configPath, config.project);
+    if (installed.layout === "nested" && resolve(installed.workspaceRoot) === resolve(runtimeRoot)) {
+      for (const n of matchingLegacyIssues(installed.coordRoot, configPath))
+        issues.push(issueRuntimePaths(installed.coordRoot, n));
+    }
+    return issues;
+  };
+
+  const assertClonesFree = async (workspace: ResolvedWorkspace, issue: number, agents: readonly { root: string }[]) => {
+    const canonical = (path: string) => existsSync(path) ? realpathSync(path) : resolve(path);
+    const roots = new Set(agents.map(agent => canonical(agent.root)));
+    const issues = workspaceIssues(workspace);
+    // A competing launcher may already hold a claim before creating its issue directory.
+    for (const owner of liveRunners(workspace.runtimeRoot)) {
+      if (owner.issue === null || owner.issue === issue || !["start", "coordinator"].includes(owner.purpose)) continue;
+      if (!issues.some(paths => paths.issue === owner.issue && existsSync(paths.start)))
+        throw new Error("Issue " + owner.issue + " (pid " + owner.pid + ") is starting. Cannot verify clone ownership.");
+    }
+    for (const paths of issues) {
+      if (paths.issue === issue) continue;
+      const session = await sessionExists("=" + sessionName(paths.issue, paths));
+      const owner = currentRunner(paths.coordRoot, paths.issue);
+      if (!session && !owner) continue;
+      const start = readStartState(paths);
+      const shared = start.agents.filter(agent => roots.has(canonical(agent.root)));
+      if (!shared.length) continue;
+      const who = owner ? " (pid " + owner.pid + ")" : "";
+      throw new Error("Issue " + paths.issue + who + " occupies clones " + shared.map(a => a.id).join(", ") +
+        ". Close with " + detachCommand(start));
+    }
+  };
+
+  const closeLeftover = async (paths: IssueRuntimePaths, start: SavedRun, observed: PrimaryIdentity) => {
+    let guard;
+    try { guard = claimRunner(paths.coordRoot, paths.issue, "detach"); }
+    catch (error) {
+      if (!(error instanceof Occupied)) throw error;
+      io.stderr(error.message + " Nothing closed.\n");
+      return;
+    }
+    try {
+      const workspace = issueTerminalWorkspace(paths);
+      const primary = await terminalBackend.create(workspace).primaryIdentity?.(paths.issue).catch(() => null);
+      if (!primary || !isDeepStrictEqual(primary, observed) ||
+          startIdentity(paths.coordRoot, paths.issue) !== issueIdentity(paths.issue, start)) {
+        io.stderr("Session changed. Nothing closed.\n");
+        return;
+      }
+      await terminalBackend.detachIssue({ ...workspace, issue: paths.issue, agentIds: start.originalRoster, log: io.stdout });
+    } finally { guard.release(); }
+  };
+
+  const waiting = (state: CursorsState) => !state.completed && !state.abandoned &&
+    (state.paused || state.holds.length > 0 || state.ownerQuestion !== null);
+
+  const mergeReason = async (start: SavedRun, state: CursorsState) => {
+    if (process.env.VITEST && !dependencies.processRunner) return null;
+    const gh = withGitHubAccount(runner, start.githubAccount);
+    const pins = [...state.accepted.map(item => item.productPin), state.publication.finalSha];
+    return finishedOnGitHub({
+      origin: start.origin, issue: start.issue, baseBranch: start.baseBranch, since: start.createdAt,
+      pullRequest: state.publication.url, cwd: io.cwd,
+      branches: start.originalRoster.map(agent => issueBranchFor(start.branchTemplate, start.issue, agent)),
+      commits: [...new Set(pins.filter((pin): pin is string => !!pin && pin !== start.baselineSha))],
+      runner: (args, cwd) => gh(args, cwd, { timeoutMs: 10000 })
+    });
+  };
+
+  const reviewRuns = async (workspace: ResolvedWorkspace, target: number | null, mode: "host" | "inspect" | "status") => {
+    if (recovering || handover || reply || io.env.COORD_ISSUE || io.env.COORD_MANUAL === "1") return;
+    const dead = new Map<string, Set<number>>();
+    for (const paths of workspaceIssues(workspace)) {
+      if (!existsSync(paths.start) || !existsSync(paths.cursors)) continue;
+      const { issue, coordRoot } = paths;
+      const name = sessionName(issue, paths);
+      const session = await sessionExists("=" + name);
+      if (!session && target !== issue) continue;
+      const state = readCursorsState(paths);
+      const start = readStartState(paths);
+      if (waiting(state)) {
+        const reason = await mergeReason(start, state);
+        if (reason) {
+          io.stderr("Issue " + issue + ": " + reason + "\n");
+          if (mode !== "status" && await confirm("End issue " + issue + " and close its agents?")) {
+            if (startIdentity(coordRoot, issue) !== issueIdentity(issue, start) || !waiting(readCursorsState(paths))) {
+              io.stderr("Run changed. Nothing closed.\n");
+              continue;
+            }
+            const result = await endRun(paths, { reason });
+            if (issue === target || result) return result;
+            continue;
+          }
+          io.stderr(issueCommand("abandon", issue, coordRoot) + "\n");
+        }
+      }
+      if (!session || currentRunner(coordRoot, issue)) continue;
+      if (!dead.has(coordRoot)) dead.set(coordRoot, deadRunners(coordRoot));
+      const logState = stoppedConsole(paths);
+      const crashed = dead.get(coordRoot)?.has(issue) ||
+        (logState.stopped && ![0, 130, 143].includes(logState.exitCode ?? -1));
+      const resuming = mode === "host" && issue === target;
+      if (!crashed && (mode !== "host" || resuming)) continue;
+      io.stderr("Issue " + issue + (crashed ? " crashed" : " stopped") + ". Leftover agents " +
+        start.originalRoster.join(", ") + " in " + name + "\n");
+      if (resuming) continue;
+      const resumable = !state.completed && !state.abandoned;
+      if (mode !== "status" && (dependencies.choose || (process.stdin.isTTY && process.stdout.isTTY))) {
+        const primary = await terminalBackend.create(issueTerminalWorkspace(paths)).primaryIdentity?.(issue).catch(() => null);
+        const choices = [...(primary ? ["Close"] : []), ...(resumable ? ["Resume"] : []), "Leave"];
+        const choice = choices.length > 1 ? await choose("Issue " + issue + " in " + name, choices) : null;
+        if (choice === "Close" && primary) {
+          await closeLeftover(paths, start, primary);
+          if (target === issue) return 0;
+          continue;
+        }
+        if (choice === "Resume" && resumable) {
+          io.stderr("Resuming issue " + issue + " instead.\n");
+          return runCli([String(issue), "--config", start.configPath, "--coord-runtime", start.coordRoot], dependencies, true);
+        }
+      }
+      io.stderr(detachCommand(start) + (resumable ? "\n" + resumeCommand(start) : "") + "\n");
+    }
+  };
+
+  const assertNoAutomatedSession = async (resolution: StartResolution): Promise<void> => {
+    for (const paths of workspaceIssues(resolution)) {
+      const issue = paths.issue;
+      const candidate = sessionName(issue, paths);
       if (await sessionExists(candidate)) {
         throw new Error(
           `Issue ${issue} is running for this workspace (session ${candidate}). ` +
@@ -1949,6 +2140,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     }
     if (roster.length === 0) throw new Error(`Profile ${profile} requires at least one configured agent.`);
     await assertNoManualSession(resolution);
+    await assertClonesFree(resolution, issue, roster);
     for (const agent of roster) resolveAgentLauncher(agent);
     const grok = roster.find((agent) => isGrokSeat(agent.id));
     if (grok) await checkGrokHost(grok.root, runner, io.env);
@@ -1991,7 +2183,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     // A session left by a wiped or failed start would only be found after the
     // clones were switched and runtime created; catch it before any effect.
     const leftover = sessionName(issue, paths);
-    if (await sessionExists(leftover)) {
+    if (await sessionExists("=" + leftover)) {
       if (!(await confirm(`Session ${leftover} for issue ${issue} is still open with no runtime state. Close it and start fresh?`))) {
         throw new Error(`Session ${leftover} is left over from an earlier run of issue ${issue}. Run \`coord detach ${issue}\` first.`);
       }
@@ -2218,6 +2410,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(command);
       const { resolution, issueAgents, agentRoots, recheck } = prepareIssueStart(parsed, io);
+      const reviewed = await reviewRuns(resolution, issue, "host");
+      if (reviewed !== undefined) return reviewed;
       const existing = await acquire(resolution, issue, true);
       recheck(existing);
       if (existing !== null) {
@@ -2247,6 +2441,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         agentRoots: agents.map((agent) => agent.root),
         create: false
       });
+      const reviewed = await reviewRuns(resolution, null, "host");
+      if (reviewed !== undefined) return reviewed;
       claim = claimWorkspace(resolution, null, "manual");
       checkLaunchPins(agents.map(agent => agent.root), io.env);
       for (const agent of agents) resolveAgentLauncher(agent);
@@ -2611,6 +2807,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const issue = parseIssue(parsed.positionals[0] as string);
       const { resolution, issueAgents, recheck } = prepareIssueStart(parsed, io);
+      const reviewed = await reviewRuns(resolution, issue, "host");
+      if (reviewed !== undefined) return reviewed;
       const guard = claimWorkspace(resolution, issue, "start");
       claim = guard;
       if (guard.existing) {
@@ -2632,6 +2830,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (paths === null) {
         throw new Error(`No runtime state exists for issue ${issue}. Start it with coord ${issue} first.`);
       }
+      const reviewed = await reviewRuns(resolution, issue, "inspect");
+      if (reviewed !== undefined) return reviewed;
       await attachIssue(paths);
       return 0;
     }
@@ -2645,33 +2845,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       }
       const issue = parseIssue(parsed.positionals[0] as string);
       const paths = existingIssueRuntime(resolution, issue);
-      if (!flagIsSet(parsed, "dry-run")) {
-        const root = paths?.coordRoot ?? resolution.runtimeRoot;
-        const owner = currentRunner(root, issue);
-        if (owner) {
-          if (owner.purpose !== "coordinator") { io.stderr(new Occupied(owner, root).message + "\n"); return 1; }
-          if (!await stopRunner(owner, 30000)) {
-            io.stderr(`Coordinator pid ${owner.pid} will stop after its current step. Nothing closed. Retry coord detach ${issue}.\n`);
-            return 1;
-          }
-        }
-        claim = claimRunner(root, issue, "detach");
-      }
-      const agentIds =
-        paths === null
-          ? resolution.config.agents.map((agent) => agent.id)
-          : readStartState(paths).agents.map((agent) => agent.id);
-      // Without a runtime, scope to the workspace an issue would start in here,
-      // never to every workspace's coord-N-* sessions.
-      const identity = paths ?? workspaceUiIdentity(resolution.runtimeRoot);
-      const outcome = await terminalBackend.detachIssue({
-        issue,
-        agentIds,
-        ...(paths ? issueTerminalWorkspace(paths, undefined, resolution.config.ownerUi) :
-          { ...terminalWorkspace(identity), root: resolution.runtimeRoot, settings: resolveOwnerUi(resolution.config.ownerUi) }),
-        dryRun: flagIsSet(parsed, "dry-run"),
-        log: io.stdout
-      });
+      const outcome = await closeIssue(issue, paths, resolution, flagIsSet(parsed, "dry-run"));
+      if (!outcome) return 1;
       io.stdout(`Detached issue ${issue}: killed ${outcome.killedSessions.length} session(s). Runtime left intact. Resume with coord ${issue}.\n`);
       return 0;
     }
@@ -2782,6 +2957,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (parsed.positionals.length !== 0) throw new Error("run takes no positional arguments.");
       verboseState.enabled = flagIsSet(parsed, "verbose");
       const paths = existingContext(parsed, io);
+      const reviewed = handover ? undefined : await reviewRuns(issueWorkspace(paths), paths.issue, "host");
+      if (reviewed !== undefined) return reviewed;
       if (handover) {
         if (!/^%\d+$/.test(process.env.TMUX_PANE ?? "")) throw new Error("Missing control pane");
         claim = claimRunner(paths.coordRoot, paths.issue, "coordinator", handover, token => { log = openRunnerLog(paths, token); });
@@ -2798,7 +2975,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       allowedFlags(parsed, ["issue", "coord-runtime", "product"]);
       if (parsed.positionals.length !== 0) throw new Error("status takes no positional arguments.");
       const paths = existingContext(parsed, io);
-      io.stdout(renderIssueReport(readStartState(paths), readCursorsState(paths), readAgentLifecycle(paths)));
+      io.stdout(renderIssueReport(readStartState(paths), readCursorsState(paths), existingLifecycle(paths) ?? undefined));
+      // A saved report remains readable even when the workspace has moved.
+      try { await reviewRuns(issueWorkspace(paths), paths.issue, "status"); }
+      catch (error) { io.stderr("Recovery information unavailable: " + (error instanceof Error ? error.message : error) + "\n"); }
       return 0;
     }
 
@@ -2872,6 +3052,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         throw new Error("answer must be retry, revise, or abandon.");
       }
       const result = applyOwnerAnswer(paths, questionId, answer);
+      if (answer === "abandon" && result.state.abandoned) return await endRun(paths);
       if (result.alreadyApplied) {
         io.stdout("Owner answer was already applied.\n");
         return 0;
@@ -2915,6 +3096,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         throw new Error("--reset-nudge-budget requires --hold or --agent.");
       }
       const run = flagIsSet(parsed, "run");
+      const reviewed = paused ? undefined : await reviewRuns(issueWorkspace(paths), paths.issue, run ? "host" : "inspect");
+      if (reviewed !== undefined) return reviewed;
       if (run) {
         await acquire(paths.coordRoot, paths.issue, false);
         if (!readCursorsState(paths).completed) await assertIssueCanRun(paths);
@@ -2971,13 +3154,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       allowedFlags(parsed, ["issue", "coord-runtime", "product"]);
       if (parsed.positionals.length !== 0) throw new Error("abandon takes no positional arguments.");
       const paths = existingContext(parsed, io);
-      const now = new Date().toISOString();
-      mutateCursorsState(paths, (current) => {
-        appendJournal(paths, { type: "abandoned", details: {} }, now);
-        return cursorsStateSchema.parse({ ...current, abandoned: true, ownerQuestion: null, updatedAt: now });
-      });
-      io.stdout("Workflow abandoned; runtime state was retained.\n");
-      return 0;
+      return await endRun(paths);
     }
 
     throw new Error(`Unknown command ${command}.`);

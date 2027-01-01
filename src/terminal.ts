@@ -110,6 +110,7 @@ export type PaneRestartOutcome =
 
 /** Session names must be stable across commands. Only the issuing adapter interprets a pane target. */
 export interface TerminalAdapter {
+  primaryIdentity?: TmuxController["primaryIdentity"];
   sessionName(key: SessionKey): string;
   hostConsole?(issue: number, argv: string[], env: NodeJS.ProcessEnv, cwd: string): Promise<string>;
   followConsole?(issue: number, pane: string, isCurrent?: () => boolean): Promise<void>;

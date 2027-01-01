@@ -5,7 +5,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
 import { issueRuntimePaths } from "./paths.js";
-import { observeRunner, ownsConsole, paneDiagnostic, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
+import { observeLiveRunners, observeRunner, ownsConsole, paneDiagnostic, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
 import { existingLifecycle } from "./agentLifecycle.js";
 import { completionStatus, issueCommand, renderIssueReport } from "./issueReport.js";
 import { readStartState, atomicWriteJson, readCursorsState, themeNames, type AgentConfig, type ViewerSettings } from "./state.js";
@@ -416,8 +416,22 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     } finally { page.polling = false; }
   };
   const beats = new WeakMap<WebSocket, number>();
+  let lastUse = now(), registering = 0, checking = false;
+  const busy = () => registering > 0 || sockets.clients.size > 0 || [...pages.values()].some(page =>
+    !page.finished || page.feed || page.codes.size || page.pending);
+  const checkIdle = async () => {
+    if (busy()) { lastUse = now(); return; }
+    if (checking || now() - lastUse < 10_000) return;
+    checking = true;
+    try {
+      if ((await observeLiveRunners(root)).length || busy()) lastUse = now();
+      else if (!stopped && now() - lastUse >= 10_000) stop();
+    } catch { lastUse = now(); } // Uncertain runner ownership. Try again next interval.
+    finally { checking = false; }
+  };
   const timer = setInterval(() => {
     for (const page of pages.values()) void poll(page);
+    void checkIdle();
     for (const socket of sockets.clients) {
       if (now() - (beats.get(socket) ?? 0) > 15000) socket.terminate();
       else if (socket.readyState === WebSocket.OPEN) socket.ping();
@@ -478,9 +492,13 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
     op: string; socket?: string; reopen?: boolean; generation: string; registration: Registration; titles: string[]; onlyMissing: boolean; file?: string
   }) => {
     if (stopped) throw new Error("Viewer stopped");
-    if (input.op === "health") return { build };
+    if (input.op === "health") { lastUse = now(); return { build }; }
     if (input.op === "shutdown") { stop(); return {}; }
-    if (input.op === "register") return register(input.registration, input.onlyMissing, input.reopen);
+    if (input.op === "register") {
+      registering++;
+      try { return await register(input.registration, input.onlyMissing, input.reopen); }
+      finally { registering--; lastUse = now(); }
+    }
     if (input.op === "probe" || input.op === "close" || input.op === "finish") {
       if (input.op === "close") closeSequence++;
       const titles: string[] = [];
@@ -608,6 +626,7 @@ export const serve = async (root: string, spawn = nativePty(true), runner = runT
         page.lastLaunch = 0;
         ws.on("close", () => {
           if (page.feed?.socket !== ws) return;
+          lastUse = now();
           page.feed = undefined;
           for (const view of page.views.values()) view.close();
         });

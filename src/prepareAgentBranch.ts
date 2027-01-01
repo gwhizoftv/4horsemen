@@ -167,7 +167,7 @@ type CloneReadinessSnapshot = {
   dirtyLines: readonly string[];
 };
 
-const snapshotCloneReadiness = (input: {
+export const snapshotCloneReadiness = (input: {
   agents: readonly { id: string; root: string }[];
   issue: number;
   branchTemplate: string;

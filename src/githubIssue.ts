@@ -374,3 +374,41 @@ export const assessFollowUpIssue = async (input: {
   }
   return { status: "satisfied", followUp: { number, url: issue.url, revisionCommitSha: input.revisionCommitSha } };
 };
+
+/** A positive result is evidence for an owner prompt, never authority to end a run. */
+export async function finishedOnGitHub(input: {
+  origin: string; issue: number; branches: string[]; commits: string[]; baseBranch: string;
+  since: string; pullRequest: string | null; cwd: string; runner: CommandRunner
+}): Promise<string | null> {
+  const repo = githubRepositoryFromOrigin(input.origin);
+  if (!repo) return null;
+  const query = async <T>(args: string[], schema: z.ZodType<T>): Promise<T | null> => {
+    try {
+      const result = await input.runner(["gh", ...args], input.cwd);
+      return result.exitCode === 0 ? schema.parse(JSON.parse(result.stdout)) : null;
+    } catch { return null; }
+  };
+  const issue = await query(["issue", "view", String(input.issue), "--repo", repo, "--json", "state,closedAt"],
+    z.object({ state: z.string(), closedAt: z.string().nullable() }));
+  if (issue?.state === "CLOSED" && issue.closedAt && Date.parse(issue.closedAt) >= Date.parse(input.since))
+    return "GitHub issue closed on " + issue.closedAt;
+  const url = input.pullRequest;
+  if (url && url.toLowerCase().startsWith("https://github.com/" + repo.toLowerCase() + "/pull/") &&
+      /\/pull\/\d+$/.test(url)) {
+    const pr = await query(["pr", "view", url, "--json", "state,baseRefName"],
+      z.object({ state: z.string(), baseRefName: z.string() }));
+    if (pr?.state === "MERGED" && pr.baseRefName === input.baseBranch) return "Merged " + url;
+  }
+  const merged = await query(["pr", "list", "--repo", repo, "--state", "merged", "--base", input.baseBranch,
+    "--search", "merged:>=" + input.since, "--limit", "200", "--json", "headRefName,url"],
+  z.array(z.object({ headRefName: z.string(), url: z.string() })));
+  const match = merged?.find(pr => input.branches.some(b => pr.headRefName === b || pr.headRefName === b + "-final"));
+  if (match) return "Merged " + match.url;
+  const contained = await Promise.all(input.commits.map(async sha => {
+    const comparison = await query(["api", "repos/" + repo + "/compare/" + encodeURIComponent(input.baseBranch) + "..." + sha],
+      z.object({ status: z.string() }));
+    return comparison?.status === "behind" || comparison?.status === "identical" ? sha : null;
+  }));
+  const sha = contained.find(Boolean);
+  return sha ? input.baseBranch + " contains " + sha : null;
+}

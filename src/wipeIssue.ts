@@ -13,7 +13,7 @@ import {
   makeAgentClonesBaseReady,
   type CloneBaseReadyResult
 } from "./prepareAgentBranch.js";
-import type { CoordinatorConfig } from "./state.js";
+import { readStartStateHeader, type CoordinatorConfig } from "./state.js";
 
 export type WipeIssueLogger = (message: string) => void;
 
@@ -253,6 +253,10 @@ const wipeClaimed = async (options: WipeIssueOptions): Promise<WipeIssueResult> 
   // Old headers may omit completesRoot. Keep the configured mailbox as the
   // fallback, even when the issue itself lives in the outer runtime.
   const paths = withStoredMailbox(issueRuntimePaths(options.coordRoot, options.issue, options.completesRoot));
+  const agentIds = new Set(options.config.agents.map(agent => agent.id));
+  if (existsSync(paths.start)) {
+    for (const id of readStartStateHeader(paths).originalRoster) agentIds.add(id);
+  }
   const workspace = issueTerminalWorkspace(paths, undefined, options.config.ownerUi);
   const productRoot = options.config.coordination?.productRoot;
   const evidenceBranch = deriveEvidenceBranch(options.config.branch, options.issue);
@@ -479,7 +483,7 @@ const wipeClaimed = async (options: WipeIssueOptions): Promise<WipeIssueResult> 
     // remotes fail or were already removed by uninstall --delete-clones.
     const ui = await (options.terminalBackend ?? defaultTerminalBackend).detachIssue({
       issue: options.issue,
-      agentIds: options.config.agents.map((agent) => agent.id),
+      agentIds: [...agentIds],
       ...workspace,
       dryRun,
       log,

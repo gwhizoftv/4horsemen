@@ -189,8 +189,21 @@ describe("foreground owner terminal", () => {
     await f.send("\x1b[335;0~");
     await f.send("\r");
     expect(f.commands.steer).toHaveBeenLastCalledWith("a".repeat(58));
-    await f.send("q");
-    expect(f.stop).toHaveBeenCalledTimes(1);
+    await f.send("q"); await f.send("n");
+    expect(f.stop).toHaveBeenCalledWith("quit");
+  });
+
+  it("cancels quit on Escape and ignores typos before closing", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    await f.send("q"); await f.send("\x1b");
+    await vi.advanceTimersByTimeAsync(40);
+    await f.send("s");
+    expect(f.commands.status).toHaveBeenCalledOnce();
+    await f.send("q"); await f.send("u");
+    expect(f.stop).not.toHaveBeenCalled();
+    await f.send("y");
+    expect(f.stop).toHaveBeenCalledWith("close");
   });
 
   it("cancels edits on Escape and treats bracketed paste as text, never commands", async () => {
@@ -220,7 +233,11 @@ describe("foreground owner terminal", () => {
     if (reason === "abort") f.controller.abort();
     else if (reason === "end" || reason === "error") f.input.emit(reason);
     else if (reason === "SIGTERM") process.emit("SIGTERM");
-    else await f.send(reason);
+    else {
+      if (reason === "\x03") await f.send("q");
+      await f.send(reason);
+    }
+    if (reason === "q") await f.send("\r");
     expect(f.input.isRaw).toBe(false);
     expect(f.input.isPaused()).toBe(true);
     expect(f.input.listenerCount("data")).toBe(0);

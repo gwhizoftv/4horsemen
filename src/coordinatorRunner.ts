@@ -88,6 +88,19 @@ const records = (root: string, issue: number | null) => {
   });
 };
 
+const owners = (root: string) => records(root, null).map(record => record.row).filter(row => row.owner);
+
+export const liveRunners = (root: string) => owners(root).filter(liveRunner);
+
+export const deadRunners = (root: string) => new Set(owners(root).flatMap(row =>
+  row.issue !== null && (row.purpose === "start" || row.purpose === "coordinator") && !liveRunner(row) ? [row.issue] : []));
+
+export const observeLiveRunners = async (root: string) => {
+  const rows = owners(root);
+  const live = await Promise.all(rows.map(inspectRunner));
+  return rows.filter((_, index) => live[index]);
+};
+
 export function currentRunner(root: string, issue: number): RunnerRecord | undefined {
   const owners = records(root, issue).map(r => r.row).filter(r => r.owner && liveRunner(r));
   return owners.find(r => r.purpose === "coordinator") ?? owners[0];

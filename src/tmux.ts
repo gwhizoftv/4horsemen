@@ -1969,21 +1969,23 @@ export class TmuxController implements TerminalAdapter {
     const session = this.sessionName(key);
     const listed = await this.runner(["list-sessions", "-F", "#{session_name}"]);
     if (listed.exitCode !== 0) return [];
-    const exactManualNames =
-      key === "manual" && agentIds !== undefined
-        ? new Set([session, ...agentIds.flatMap((agentId) => agentLinks(session, agentId))])
-        : null;
+    const exactNames = agentIds !== undefined
+      ? new Set([session, ...agentIds.flatMap((agentId) => agentLinks(session, agentId))])
+      : null;
     return listed.stdout
       .split("\n")
       .map((line) => line.trim())
-      .filter((name) => exactManualNames?.has(name) ?? (name === session || name.startsWith(`${session}-`)));
+      .filter((name) => exactNames?.has(name) ?? (name === session || name.startsWith(`${session}-`)));
   }
 
   async killIssueSessions(key: SessionKey, agentIds?: readonly string[]): Promise<string[]> {
     const names = await this.listIssueSessions(key, agentIds);
     for (const name of names) {
-      await this.recordPaneExits(["-s", "-t", name]);
-      await this.runner(["kill-session", "-t", name]);
+      // A listed target can disappear before the kill. Never let tmux resolve
+      // its former name as a prefix of a different workspace's session.
+      const target = agentIds === undefined ? name : "=" + name;
+      await this.recordPaneExits(["-s", "-t", target]);
+      await this.runner(["kill-session", "-t", target]);
     }
     return names;
   }

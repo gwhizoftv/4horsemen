@@ -652,7 +652,11 @@ The server opens no browser. Repeating the command moves control only when
 the new page connects. Ctrl-C in the tunnel command leaves the server running. Permission and interrupt callbacks replace the current agent's `owner-observation.json` with session,
 action, turn and receipt identity. They do not record prompts or tool arguments.
 
-Closing the browser detaches its clients. The coordinator, agents and daemon survive.
+Closing the browser detaches its clients. The coordinator and agents keep running.
+The browser server exits within about 12 seconds of becoming idle. A live runner,
+an active issue or manual page, an open finished report, or a pending launch
+keeps it available. The next open starts it again. After shutdown, read a saved
+report with `coord 42` or open it in a browser with `coord remote` as above.
 Use `coord attach 42` to reconnect. After a failed launch or a five-second
 page timeout, use the printed tmux commands or retry attach. A late page can
 still connect. The browser's `-_xterm-` links and the commands' `-_fallback-`
@@ -1228,8 +1232,8 @@ that terminal on the console. `coord start N` still prepares a one-shot start.
 Plain `resume` changes state beside a running coordinator. `resume --run`
 refuses to change a pause or hold while one is running.
 
-Use `q` or Ctrl-C in the console to stop the coordinator while keeping
-agent terminals. `coord detach N` asks the coordinator to stop between steps
+Use `q` then Enter, or Ctrl-C, to stop the coordinator while keeping
+agent terminals. Press `q` then `y` to close the agents too. `coord detach N` asks the coordinator to stop between steps
 and closes the session and page, keeping state for `coord N`. If it is
 starting or takes more than 30 seconds to stop, detach closes nothing.
 Wait for the step to finish and repeat detach. Wipe and uninstall refuse
@@ -1267,7 +1271,7 @@ remain usable from another shell. Logs clear and redraw the current edit.
 | `?` / `h` | Help |
 | Return | Newline and prompt redraw in hotkey mode; no state change |
 | `/` | Begin a `/steer <text>` line to queue guidance, or `/steer! <text>` to send it now; Backspace edits, Esc cancels |
-| `q` | Quit outside an edit, stopping only the coordinator |
+| `q` | Quit outside an edit. Enter or n keeps agents, y closes them, Esc cancels |
 
 Owner questions appear as numbered menus with only `allowedAnswers`. Select a
 number and press Enter; abandon also requires `y`. The captured question ID is
@@ -1336,11 +1340,33 @@ Git and response actions render this as advisory **Owner guidance**; it cannot
 expand the file map, alter pins or paths, or override checks or evidence rules.
 There is no external `coord steer` command. Only `/steer!` types into a running turn.
 
-Quit, Ctrl-C, EOF and termination restore terminal settings and stop waiting;
-an already-running workflow effect may finish before the runner exits. They do
-not call `detach`, kill tmux, close agent clients, or wipe state, even if that
-last tick completes the issue. Normal un-interrupted completion retains its
-existing cleanup behavior. Direct typing into agent panes is unchanged.
+Quit, Ctrl-C, EOF and termination restore terminal settings. An effect already
+in progress may finish before the coordinator stops. Only `q` asks a question.
+
+### Ending or recovering a run
+
+| Event | Agents and tmux | Browser page | Clones | Saved state and logs | Next action |
+| --- | --- | --- | --- | --- | --- |
+| Completion after hooks | Closed | Read-only report | Returned to base where safe | Retained | Read `coord 42` |
+| Abandon, including an owner answer | Closed | Revoked | Untouched, off-base branches reported | Retained as abandoned | Inspect any reported branches |
+| `q` then Enter or `n`, Ctrl-C, EOF or termination | Kept | Kept | Untouched | Retained | Resume with `coord 42` or close with `coord detach 42` |
+| `q` then `y` or `coord detach 42` | Closed | Revoked | Untouched | Retained | Resume with `coord 42` |
+| Crash | May remain | May remain | Untouched by recovery | Retained | Check `coord status --issue 42`, resume or detach |
+| Pause, hold or pending question | Kept | Kept | Untouched | Retained | Answer or resume |
+
+Before starting, coord lists leftover sessions in the workspace. You can close
+one, resume its run instead, or leave it alone. Startup refuses to share clones
+with another live run or agents left behind. Disjoint agent sets can proceed.
+If the session changes during the prompt, coord skips cleanup. After a crash,
+resuming that same issue still works without a prompt. Without a terminal the
+offers print the commands to use. Explicit detach and abandon still close agents.
+If a coordinator cannot stop within 30 seconds, repeat the printed command.
+
+For paused runs, coord checks whether GitHub shows the issue closed, a merged
+pull request or an accepted commit in the remote base. It asks before ending
+the run as abandoned. Status only reports the evidence and recovery commands.
+An unrelated squash merge with the issue still open can escape detection.
+Use `coord abandon --issue 42` to end that run explicitly.
 
 ### Reading progress and startup diagnostics
 

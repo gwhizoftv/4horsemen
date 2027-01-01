@@ -7,6 +7,7 @@ import {
   followUpKey,
   fetchGitHubDefaultBranch,
   fetchGitHubIssue,
+  finishedOnGitHub,
   formatFinalizationPullRequest,
   githubRepositoryFromOrigin,
   readGitHubIssueSnapshot,
@@ -240,4 +241,25 @@ describe("follow-up issue verification", () => {
     expect(pr.body).toContain("Dropped agents: claude");
     expect(pr.body).toContain(draft ? "Owner merges" : "Coordinator merges");
   });
+});
+
+it("checks closure dates, the recorded PR and fresh base ancestry independently", async () => {
+  const url = "https://github.com/org/app/pull/1";
+  const check = (issue: object, pulls: object[], recorded?: string, status?: string) => finishedOnGitHub({
+    origin: "https://github.com/org/app.git", issue: 1, baseBranch: "main", since: "2026-01-01T00:00:00Z",
+    branches: ["issue-1/a"], commits: ["abc"], pullRequest: recorded ? url : null, cwd: "/",
+    runner: async args => {
+      const data = args[1] === "issue" ? issue : args[2] === "list" ? pulls :
+        args[2] === "view" && args[3] === url ? { state: "MERGED", baseRefName: recorded } :
+          args[2] === "repos/org/app/compare/main...abc" && status ? { status } : null;
+      return { exitCode: data ? 0 : 1, stdout: JSON.stringify(data), stderr: "" };
+    }
+  });
+  const open = { state: "OPEN", closedAt: null };
+  expect(await check({ state: "CLOSED", closedAt: "2026-02-01" }, [])).toContain("closed");
+  expect(await check({ state: "CLOSED", closedAt: "2025-01-01" }, [{ headRefName: "other", url }])).toBeNull();
+  expect(await check(open, [{ headRefName: "issue-1/a-final", url }])).toContain(url);
+  expect(await check(open, [], "main")).toContain(url);
+  expect(await check(open, [], "other")).toBeNull();
+  expect(await check(open, [], undefined, "behind")).toContain("abc");
 });

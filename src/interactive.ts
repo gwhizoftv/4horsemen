@@ -23,7 +23,7 @@ export type InteractiveCommands = {
 export type InteractiveSession = { print(message: string): void; close(): void; settled(): Promise<void> };
 
 type Menu = { kind: "drop" | "hold" | "question" | "reminder"; id?: string; items: { label: string; run(): void; confirm?: boolean }[] };
-const banner = "Controls: s status · p/Space manual pause · a attach · d drop · n remind · r release hold · /steer <text> · /steer! <text> · q quit · ?/h help\n";
+const banner = "Controls: s status · p/Space manual pause · a attach · d drop · n remind · r release hold · /steer <text> · /steer! <text> · q quit (optionally close agents) · ?/h help\n";
 const help = `${banner}
 s: Show status, accepted commits, warnings and recovery commands.
 p / Space: Toggle your manual pause; this never releases an agent hold.
@@ -34,7 +34,7 @@ r: Release one inspected hold; resetting its reminder allowance requires confirm
 /steer <text>: Queue guidance for every recipient of the next assigned cohort, not an immediate broadcast.
 /steer! <text>: Type guidance into one agent or all agents now, including during pauses and holds.
 n and /steer! ignore what is on the agent's screen: they can answer a dialog, join a draft or interrupt a turn. You judge when that is safe.
-q: Stop this coordinator only; agent terminals remain open.
+q: Stop the coordinator. Enter keeps agents, y closes them, Esc cancels.
 Enter: Print a new prompt to confirm this terminal is responsive.
 ? / h: Show this help.
 An action is a task in action.md; a turn is one agent prompt/reply cycle; a pin is a commit.
@@ -50,7 +50,7 @@ export const startInteractiveSession = (options: {
   log?: (text: string) => void;
   readQuestion(): OwnerQuestion | null;
   signal: AbortSignal;
-  stop(reason: "quit" | "interrupt" | "terminate" | "eof" | "error"): void;
+  stop(reason: "close" | "quit" | "interrupt" | "terminate" | "eof" | "error"): void;
 }): InteractiveSession | null => {
   const { input, output, commands, signal } = options;
   if (input.isTTY !== true || output.isTTY !== true || typeof input.setRawMode !== "function" || signal.aborted) return null;
@@ -58,7 +58,7 @@ export const startInteractiveSession = (options: {
   const wasFlowing = input.readableFlowing === true;
   const decoder = new StringDecoder("utf8");
   let closed = false;
-  let mode: "keys" | "line" | "menu" | "confirm" = "keys";
+  let mode: "keys" | "line" | "menu" | "confirm" | "quit" = "keys";
   let buffer = "";
   let menu: Menu | null = null;
   let confirmation: Menu["items"][number] | null = null;
@@ -79,7 +79,7 @@ export const startInteractiveSession = (options: {
   };
   const prompt = () => {
     const value = mode === "line" ? buffer : mode === "menu" ? `Select number + Enter (Esc cancels) > ${buffer}` :
-      mode === "confirm" ? `${confirmation?.label}? [y/N] > ` : "coord [? help] > ";
+      mode === "quit" ? "Also close the agents? [y/N] > " : mode === "confirm" ? `${confirmation?.label}? [y/N] > ` : "coord [? help] > ";
     // Conservative width for non-ASCII input avoids wrapping a prompt that we
     // subsequently clear with a single-line escape sequence.
     const chars = Array.from(value);
@@ -158,7 +158,13 @@ export const startInteractiveSession = (options: {
     if (value === "\x03") { stop("interrupt"); return; }
     if (value === "\x04") { stop("eof"); return; }
     if (value === "\x1b") { cancel(); return; }
-    if (value === "q" && mode !== "line") { stop("quit"); return; }
+    if (mode === "quit") {
+      if (value.toLowerCase() === "y") stop("close");
+      else if (value.toLowerCase() === "n" || value === "\r" || value === "\n") stop("quit");
+      else draw();
+      return;
+    }
+    if (value === "q" && mode !== "line") { mode = "quit"; draw(); return; }
     if (mode === "confirm") {
       const selected = confirmation;
       reset();
@@ -224,7 +230,7 @@ export const startInteractiveSession = (options: {
     if (text.length === 0) return;
     const multiple = Array.from(text).length > 1;
     // Plain pasted chunks cannot expand into quick controls or confirmations.
-    if ((mode === "keys" || mode === "confirm") && escape === "" && paste === null &&
+    if ((mode === "keys" || mode === "confirm" || mode === "quit") && escape === "" && paste === null &&
         multiple && !text.includes("\x1b")) {
       if (mode === "keys") {
         if (/^[\r\n]+$/.test(text)) { raw("\n"); draw(); }
@@ -262,7 +268,7 @@ export const startInteractiveSession = (options: {
       if (paste !== null) { if (paste.length < 2008) paste += char; continue; }
       // Even a plain multi-line paste (or an escape-bearing chunk) must not
       // submit an edit and execute the remaining bytes as quick controls.
-      if (multiple && (mode === "keys" || mode === "confirm")) continue;
+      if (multiple && (mode === "keys" || mode === "confirm" || mode === "quit")) continue;
       if (multiple && mode === "menu" && !/^\d$/.test(char)) continue;
       if (multiple && mode === "line" && /[\p{Cc}\p{Zl}\p{Zp}]/u.test(char)) { key(" "); continue; }
       key(char);
